@@ -1,0 +1,17 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "thunder-rl-lab"
+version = "0.1.0"
+description = "Standalone Isaac Lab 3 / Newton MoE-CTS locomotion package for the Thunder 16-DoF wheeled-legged quadruped"
+requires-python = ">=3.12"
+dependencies = ["rsl-rl-lib==3.3.0"]
+
+[tool.setuptools.packages.find]
+where = ["source"]
+include = ["thunder_lab3*"]
+
+[tool.setuptools.package-data]
+thunder_lab3 = ["assets/thunder/urdf/*.urdf", "assets/thunder/meshes/*.STL"]

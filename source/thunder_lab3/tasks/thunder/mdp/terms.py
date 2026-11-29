@@ -1,0 +1,473 @@
+"""Thunder rewards, restricted stair commands and command-aware terrain grading.
+
+Ported from the frozen NEWPOSE mixed branch, using Lab 3 XYZW/ProxyArray APIs.
+Newton contact terms explicitly use net normal forces; backend equivalence is not claimed.
+"""
+from dataclasses import dataclass, replace
+import math
+import torch
+from isaaclab.envs import mdp as lab_mdp
+from isaaclab.managers import SceneEntityCfg,ManagerTermBase
+from isaaclab.utils import configclass
+from isaaclab.utils.math import euler_xyz_from_quat,quat_from_euler_xyz,wrap_to_pi
+from go2_rl_lab.utils.terrains import get_terrain_masks,get_assigned_terrain_masks
+from go2_rl_lab.tasks.mixed.mdp.events import reset_root_state_uniform as go2_reset_root_state_uniform
+from .privileged import tensor
+
+
+@dataclass
+class HeightOptions:
+    # Lab 3 configclass recursively assigns fields while resolving config values.
+    target_height: float
+    tolerance: float
+    max_reference_speed: float
+    max_reference_lag: float
+    min_valid_fraction: float = 1.0
+
+    def __post_init__(self):
+        values = (self.target_height, self.tolerance, self.max_reference_speed,
+                  self.max_reference_lag, self.min_valid_fraction)
+        if not all(math.isfinite(x) for x in values):
+            raise ValueError("height settings must be finite")
+        if self.target_height <= 0 or not 0 <= self.tolerance < self.target_height:
+            raise ValueError("require target_height > tolerance >= 0")
+        if self.max_reference_speed <= 0 or self.max_reference_lag <= 0:
+            raise ValueError("reference speed and lag must be positive")
+        if not 0 < self.min_valid_fraction <= 1:
+            raise ValueError("min_valid_fraction must be in (0, 1]")
+
+
+class HeightReference:
+    """Track a cropped ground estimate; return an unweighted squared height cost.
+
+    During a scan discontinuity the reference is rate-limited and the cost is
+    suppressed while it lags too far. This does not estimate a support plane.
+    """
+    def __init__(self, count, device, dtype, dt, options):
+        if count <= 0 or not math.isfinite(dt) or dt <= 0:
+            raise ValueError("count and dt must be positive")
+        self.options = replace(options)  # Revalidate composed values and isolate runtime state.
+        self.max_step = self.options.max_reference_speed * dt
+        self.ground_z = torch.zeros(count, device=device, dtype=dtype)
+        self.initialized = torch.zeros(count, device=device, dtype=torch.bool)
+        self.active = torch.zeros_like(self.initialized)
+        self.lag = torch.zeros_like(self.ground_z)
+        self.relative_height = torch.zeros_like(self.ground_z)
+
+    def reset(self, env_ids=None):
+        ids = slice(None) if env_ids is None else env_ids
+        self.ground_z[ids] = 0
+        self.initialized[ids] = False
+        self.active[ids] = False
+        self.lag[ids] = 0
+        self.relative_height[ids] = 0
+
+    def step(self, base_z, hits_z):
+        if base_z.shape != self.ground_z.shape or hits_z.ndim != 2:
+            raise ValueError("expected base_z [N], hits_z [N, rays]")
+        if hits_z.shape[0] != len(base_z) or hits_z.shape[1] == 0:
+            raise ValueError("height scan requires at least one ray per environment")
+        if base_z.device != self.ground_z.device or hits_z.device != base_z.device:
+            raise ValueError("state, base, and rays must use the same device")
+        finite = torch.isfinite(hits_z)
+        count = finite.sum(dim=1)
+        enough = count >= math.ceil(hits_z.shape[1] * self.options.min_valid_fraction)
+        valid = enough & torch.isfinite(base_z)
+        raw = torch.where(finite, hits_z, 0).sum(dim=1) / count.clamp_min(1)
+        first = valid & ~self.initialized
+        previous = self.ground_z
+        limited = previous + torch.clamp(raw - previous, -self.max_step, self.max_step)
+        self.ground_z = torch.where(first, raw, torch.where(valid, limited, previous))
+        self.initialized |= valid
+        self.lag = torch.where(valid, torch.abs(raw - self.ground_z), 0)
+        self.active = valid & (self.lag <= self.options.max_reference_lag)
+        # Missing data never produces a fabricated height penalty.
+        self.relative_height = torch.where(valid, base_z - self.ground_z, 0)
+        error = (torch.abs(self.relative_height - self.options.target_height)
+                 - self.options.tolerance).clamp_min(0)
+        return torch.where(self.active, error.square(), 0)
+
+
+class CroppedGroundHeight(ManagerTermBase):
+    def __init__(self, cfg, env):
+        super().__init__(cfg, env)
+        p = cfg.params
+        sensor = env.scene.sensors[p['sensor_cfg'].name]
+        if getattr(sensor.cfg, 'ray_alignment', None) != 'yaw':
+            raise ValueError('height candidate requires a yaw-aligned scanner')
+        if sensor.cfg.update_period > env.step_dt + 1e-9:
+            raise ValueError('height scanner must update at least once per policy step')
+        # Crop the yaw-aligned ray pattern, not the variable hit positions.
+        local = tensor(sensor.ray_starts)[0, :, :2]
+        tolerance = max(1e-6, float(getattr(sensor.cfg.pattern_cfg, 'resolution', 0)) * 1e-5)
+        x, y = p['x_range'], p['y_range']
+        self.crop = ((local[:, 0] >= x[0] - tolerance) & (local[:, 0] <= x[1] + tolerance)
+                     & (local[:, 1] >= y[0] - tolerance) & (local[:, 1] <= y[1] + tolerance))
+        if not bool(self.crop.any()):
+            raise ValueError('height reward crop contains no scanner rays')
+        base = tensor(env.scene[p['asset_cfg'].name].data.root_pos_w)
+        self.reference = HeightReference(env.num_envs, base.device, base.dtype,
+                                         env.step_dt, p['options'])
+
+    def reset(self, env_ids=None):
+        self.reference.reset(env_ids)
+
+    def __call__(self, env, options, asset_cfg, sensor_cfg, x_range, y_range):
+        base_z = tensor(env.scene[asset_cfg.name].data.root_pos_w)[:, 2]
+        hits_z = tensor(env.scene.sensors[sensor_cfg.name].data.ray_hits_w)[:, self.crop, 2]
+        return self.reference.step(base_z, hits_z)
+
+
+def follow_play_camera(env, env_ids, eye_offset=(2.,-2.,1.2)):
+    """Point official visualizers at environment zero; never write robot or command state."""
+    target=tuple(env.scene['robot'].data.root_pos_w.torch[0].detach().cpu().tolist())
+    eye=tuple(position+offset for position,offset in zip(target,eye_offset))
+    env.sim.set_camera_view(eye=eye,target=target)
+
+
+def env_indices(env_ids,num_envs,device):
+    """Normalize Lab 3 whole/partial reset selectors to explicit backend indices."""
+    if env_ids is None:return torch.arange(num_envs,device=device,dtype=torch.long)
+    if isinstance(env_ids,slice):
+        return torch.tensor(list(range(*env_ids.indices(num_envs))),device=device,dtype=torch.long)
+    ids=torch.as_tensor(env_ids,device=device)
+    if ids.ndim!=1:raise ValueError('environment indices must be one-dimensional')
+    if ids.dtype==torch.bool:
+        if len(ids)!=num_envs:raise ValueError('environment mask length must match num_envs')
+        return ids.nonzero().flatten()
+    if ids.numel() and (ids.is_floating_point() or ids.is_complex()):
+        raise TypeError('environment indices must be integral')
+    ids=ids.long()
+    if torch.any((ids<0)|(ids>=num_envs)):raise IndexError('environment index out of range')
+    return ids
+
+
+def stairs(env,assigned=False):
+    masks=(get_assigned_terrain_masks if assigned else get_terrain_masks)(env)
+    zero=torch.zeros(env.num_envs,device=env.device,dtype=torch.bool)
+    return masks.get('pyramid_stairs',zero)|masks.get('pyramid_stairs_inv',zero)
+
+
+def upright_scale(env):
+    return (-env.scene['robot'].data.projected_gravity_b.torch[:,2]).clamp(0,.7)/.7
+
+
+def moving_stairs(env):
+    return stairs(env)&(env.command_manager.get_command('base_velocity')[:,0]>.1)
+
+
+def track_xy(env,std=.5,command_name='base_velocity',stair_std=.25):
+    err=(env.command_manager.get_command(command_name)[:,:2]-env.scene['robot'].data.root_lin_vel_b.torch[:,:2]).square().sum(1)
+    variance=torch.where(moving_stairs(env),stair_std**2,std**2)
+    return torch.exp(-err/variance)*upright_scale(env)
+
+
+def track_yaw(env,std=.5,command_name='base_velocity'):
+    return lab_mdp.track_ang_vel_z_exp(env,std,command_name)*upright_scale(env)
+
+
+def vertical(env):
+    cost=env.scene['robot'].data.root_lin_vel_b.torch[:,2].square()*upright_scale(env)
+    return torch.where(moving_stairs(env),0.,cost)
+
+
+def angular_xy(env):
+    return env.scene['robot'].data.root_ang_vel_b.torch[:,:2].square().sum(1)*upright_scale(env)
+
+
+def lateral_rate(env):
+    cmd=env.command_manager.get_command('base_velocity')
+    cost=env.scene['robot'].data.root_ang_vel_b.torch[:,:2].square().sum(1)
+    return torch.where(cmd[:,1].abs()>=.2,cost,0.)
+
+
+def upward(env):
+    value=(1-env.scene['robot'].data.projected_gravity_b.torch[:,2]).square()
+    return torch.where(moving_stairs(env),.25*value,value)
+
+
+def power(env,asset_cfg):
+    data=env.scene[asset_cfg.name].data;ids=asset_cfg.joint_ids
+    return (data.joint_vel.torch[:,ids]*data.applied_torque.torch[:,ids]).abs().sum(1)
+
+
+def stand_still(env,asset_cfg,command_name='base_velocity',command_threshold=.1):
+    value=lab_mdp.joint_deviation_l1(env,asset_cfg)
+    return value*(env.command_manager.get_command(command_name).norm(dim=1)<command_threshold)*upright_scale(env)
+
+
+def posture(env,asset_cfg,stand_still_scale=5.,velocity_threshold=.5,command_threshold=.1,command_name='base_velocity'):
+    data=env.scene[asset_cfg.name].data
+    deviation=(data.joint_pos.torch[:,asset_cfg.joint_ids]-data.default_joint_pos.torch[:,asset_cfg.joint_ids]).norm(dim=1)
+    moving=(env.command_manager.get_command(command_name).norm(dim=1)>command_threshold)|(data.root_lin_vel_b.torch[:,:2].norm(dim=1)>velocity_threshold)
+    cost=torch.where(moving,deviation,stand_still_scale*deviation)*upright_scale(env)
+    return torch.where(moving_stairs(env),.25*cost,cost)
+
+
+def diagonal_mirror(env):
+    robot=env.scene['robot'];data=robot.data
+    q=data.joint_pos.torch-data.default_joint_pos.torch
+    costs=[]
+    for a,b in [('fr','rl'),('fl','rr')]:
+        ai=[robot.joint_names.index(f'{a}_{kind}_joint') for kind in ('hip','thigh','calf')]
+        bi=[robot.joint_names.index(f'{b}_{kind}_joint') for kind in ('hip','thigh','calf')]
+        costs.append((q[:,ai]-q[:,bi]).square().sum(1))
+    return .5*(costs[0]+costs[1])*upright_scale(env)
+
+
+def nonwheel_contact_cost(env,threshold,sensor_cfg):
+    forces=env.scene.sensors[sensor_cfg.name].data.net_normal_forces_w_history.torch
+    peak=forces[:,:,sensor_cfg.body_ids].norm(dim=-1).amax(1)
+    return 4.*(peak>threshold).float().sum(1)+(peak/100.).clamp(max=10.).sum(1)
+
+
+def leg_contact_failure(env,sensor_cfg):
+    if not hasattr(env,'_leg_contact'):
+        env._leg_contact={'duration':torch.zeros(env.num_envs,device=env.device),
+            'touched':torch.zeros(env.num_envs,device=env.device,dtype=torch.bool),
+            'failed':torch.zeros(env.num_envs,device=env.device,dtype=torch.bool),'step':-1}
+    state=env._leg_contact
+    if state['step']!=env.common_step_counter:
+        force=env.scene.sensors[sensor_cfg.name].data.net_normal_forces_w_history.torch
+        peak=force[:,:,sensor_cfg.body_ids].norm(dim=-1).amax((1,2))
+        state['duration']=torch.where(peak>20.,state['duration']+env.step_dt,0.)
+        state['touched']|=peak>5.;state['failed']|=(peak>=500.)|(state['duration']>=.1)
+        state['step']=env.common_step_counter
+    return state['failed']
+
+
+def fresh_leg_contact_failure(env, sensor_cfg):
+    """Count consecutive physics samples, not whole windows containing one contact."""
+    sensor = env.scene.sensors[sensor_cfg.name]
+    if not hasattr(env, '_leg_contact'):
+        sample_dt = float(sensor.cfg.update_period)
+        history = sensor.data.net_normal_forces_w_history.torch
+        if (not math.isfinite(sample_dt) or sample_dt <= 0
+                or not math.isclose(sample_dt, env.physics_dt, rel_tol=1.e-6, abs_tol=1.e-9)
+                or history.shape[1] != sensor.cfg.history_length
+                or not math.isclose(history.shape[1] * sample_dt, env.step_dt, rel_tol=1.e-6, abs_tol=1.e-9)
+                or env.cfg.scene.lazy_sensor_update
+                or getattr(env, '_physics_handles_decimation', False)):
+            raise ValueError('Fresh leg contact duration requires one eager sensor update per physics sample and one nonoverlapping control window')
+        env._leg_contact = {
+            'duration': torch.zeros(env.num_envs, device=env.device),
+            'samples': torch.zeros(env.num_envs, device=env.device, dtype=torch.long),
+            'touched': torch.zeros(env.num_envs, device=env.device, dtype=torch.bool),
+            'failed': torch.zeros(env.num_envs, device=env.device, dtype=torch.bool),
+            'step': -1,
+            'sample_dt': sample_dt,
+            'failure_samples': math.ceil(.1 / sample_dt - 1.e-9),
+        }
+    state = env._leg_contact
+    if state['step'] != env.common_step_counter:
+        history = sensor.data.net_normal_forces_w_history.torch
+        peaks = history[:, :, sensor_cfg.body_ids].norm(dim=-1).amax(dim=2)
+        state['touched'] |= peaks.amax(dim=1) > 5.
+        state['failed'] |= peaks.amax(dim=1) >= 500.
+        # Newton stores newest first; a below-threshold sample breaks continuity.
+        for index in range(peaks.shape[1] - 1, -1, -1):
+            state['samples'] = torch.where(peaks[:, index] > 20., state['samples'] + 1, 0)
+            state['failed'] |= state['samples'] >= state['failure_samples']
+        state['duration'].copy_((state['samples'].double() * state['sample_dt']).to(state['duration'].dtype))
+        state['step'] = env.common_step_counter
+    return state['failed']
+
+
+def base_contact(env,sensor_cfg,threshold=1.):
+    return stairs(env)&lab_mdp.illegal_contact(env,threshold,sensor_cfg)
+
+
+def feet_contact_without_cmd(env,sensor_cfg,command_name='base_velocity'):
+    first=env.scene.sensors[sensor_cfg.name].compute_first_contact(env.step_dt)
+    if not isinstance(first,torch.Tensor):first=first.torch
+    return first[:,sensor_cfg.body_ids].sum(1).float()*(env.command_manager.get_command(command_name).norm(dim=1)<.1)*upright_scale(env)
+
+
+class TouchdownVelocity(ManagerTermBase):
+    def __init__(self,cfg,env):
+        super().__init__(cfg,env)
+        asset=cfg.params['asset_cfg'];sensor=cfg.params['sensor_cfg']
+        asset_names=[env.scene[asset.name].body_names[i] for i in asset.body_ids]
+        sensor_names=[env.scene.sensors[sensor.name].body_names[i] for i in sensor.body_ids]
+        if asset_names!=sensor_names:raise ValueError('Touchdown robot/sensor body order differs')
+        self.previous=torch.zeros((env.num_envs,len(asset.body_ids)),device=env.device)
+
+    def reset(self,env_ids=None):
+        self.previous[env_indices(env_ids,self.previous.shape[0],self.previous.device)]=0.
+
+    def __call__(self,env,asset_cfg,sensor_cfg,velocity_threshold):
+        first=env.scene.sensors[sensor_cfg.name].compute_first_contact(env.step_dt)
+        if not isinstance(first,torch.Tensor):first=first.torch
+        cost=(first[:,sensor_cfg.body_ids].float()*(-self.previous-velocity_threshold).clamp_min(0).square()).sum(1)
+        self.previous.copy_(env.scene[asset_cfg.name].data.body_lin_vel_w.torch[:,asset_cfg.body_ids,2])
+        return cost
+
+
+def tilt_flags(gravity):
+    roll=torch.atan2(-gravity[:,1],-gravity[:,2]).abs()
+    pitch=torch.atan2(gravity[:,0],gravity[:,1:].norm(dim=1)).abs()
+    return (roll>math.radians(50))|(pitch>math.radians(60)),gravity[:,2]>=0
+
+
+def reset_stair_aligned(env,env_ids,pose_range,velocity_range,asset_cfg=SceneEntityCfg('robot')):
+    ids=env_indices(env_ids,env.num_envs,env.device)
+    # Lab 3's namesake is a manager class; Go2 supplies the reusable function.
+    go2_reset_root_state_uniform(env,ids,pose_range,velocity_range,asset_cfg)
+    ids=ids[stairs(env,assigned=True)[ids]]
+    if not len(ids):return
+    robot=env.scene[asset_cfg.name];pose=robot.data.root_pose_w.torch[ids].clone()
+    roll,pitch,yaw=euler_xyz_from_quat(pose[:,3:7]);yaw=torch.round(yaw/(math.pi/2))*(math.pi/2)
+    pose[:,3:7]=quat_from_euler_xyz(roll,pitch,yaw)
+    robot.write_root_pose_to_sim_index(root_pose=pose,env_ids=ids)
+
+
+class TerrainProgress:
+    """Shared tracking for the unchanged Thunder terrain-promotion gate."""
+
+    def _init_travel_statistics(self):
+        zeros=torch.zeros(self.num_envs,device=self.device)
+        self.travel_expected=zeros.clone();self.travel_progress=zeros.clone()
+        self.travel_peak=zeros.clone();self.travel_radius=zeros.clone()
+        self.travel_failed=zeros.bool();self.tilt_duration=zeros.clone()
+        self.travel_previous=self.robot.data.root_pos_w.torch[:,:2].clone()
+        self.travel_yaw=euler_xyz_from_quat(self.robot.data.root_quat_w.torch)[2].clone()
+        self.travel_axis=torch.zeros((self.num_envs,2),device=self.device)
+        self.travel_step=torch.full((self.num_envs,),-1,device=self.device,dtype=torch.long)
+
+    def _reset_travel_statistics(self,ids):
+        state=getattr(self._env,'_leg_contact',None)
+        if state is not None:
+            for key in ('duration','touched','failed'):state[key][ids]=0
+            if 'samples' in state:state['samples'][ids]=0
+        for name in ('travel_expected','travel_progress','travel_peak','travel_radius','tilt_duration'):getattr(self,name)[ids]=0
+        self.travel_failed[ids]=False;self.travel_previous[ids]=self.robot.data.root_pos_w.torch[ids,:2];self.travel_step[ids]=-1
+        yaw=euler_xyz_from_quat(self.robot.data.root_quat_w.torch[ids])[2];self.travel_yaw[ids]=yaw
+        yaw=torch.round(yaw/(math.pi/2))*(math.pi/2);self.travel_axis[ids]=torch.stack((yaw.cos(),yaw.sin()),1)
+
+    def accumulate(self,ids):
+        ids=env_indices(ids,self.num_envs,self.device)
+        step=self._env.common_step_counter
+        ids=ids[(self._env.episode_length_buf[ids]>0)&(self.travel_step[ids]!=step)]
+        if not len(ids):return
+        position=self.robot.data.root_pos_w.torch[ids,:2];delta=position-self.travel_previous[ids]
+        command=self.command[ids,:2];speed=command.norm(dim=1);yaw=self.travel_yaw[ids]
+        direction=torch.stack((yaw.cos()*command[:,0]-yaw.sin()*command[:,1],yaw.sin()*command[:,0]+yaw.cos()*command[:,1]),1)/speed.clamp_min(1e-6)[:,None]
+        budget=speed*self._env.step_dt;self.travel_expected[ids]+=budget
+        self.travel_progress[ids]+=torch.minimum((delta*direction).sum(1).clamp_min(0),budget)
+        offset=position-self._env.scene.env_origins[ids,:2]
+        self.travel_peak[ids]=torch.maximum(self.travel_peak[ids],(offset*self.travel_axis[ids]).sum(1))
+        self.travel_radius[ids]=torch.maximum(self.travel_radius[ids],offset.abs().amax(1))
+        bad,inverted=tilt_flags(self.robot.data.projected_gravity_b.torch[ids])
+        self.tilt_duration[ids]=torch.where(bad,self.tilt_duration[ids]+self._env.step_dt,0.)
+        self.travel_failed[ids]|=inverted|(self.tilt_duration[ids]>=.2)
+        self.travel_previous[ids]=position;self.travel_yaw[ids]=euler_xyz_from_quat(self.robot.data.root_quat_w.torch[ids])[2]
+        self.travel_step[ids]=step
+
+
+class ThunderVelocityCommand(TerrainProgress,lab_mdp.UniformVelocityCommand):
+    """Legacy command sampler retained for existing policy diagnostics."""
+
+    def __init__(self,cfg,env):
+        super().__init__(cfg,env)
+        if cfg.rel_standing_envs+cfg.rel_pure_yaw_envs+cfg.rel_pure_lateral_envs>1:
+            raise ValueError('command mode proportions exceed one')
+        self.is_pure_yaw_env=torch.zeros(self.num_envs,device=self.device,dtype=torch.bool)
+        self.is_pure_lateral_env=torch.zeros_like(self.is_pure_yaw_env)
+        self.was_on_stairs=torch.zeros_like(self.is_pure_yaw_env)
+        self.stair_heading=torch.zeros(self.num_envs,device=self.device)
+        self._init_travel_statistics()
+
+    def _set_stair_targets(self,ids):
+        if not len(ids):return
+        yaw=euler_xyz_from_quat(self.robot.data.root_quat_w.torch[ids])[2]
+        self.stair_heading[ids]=torch.round(yaw/(math.pi/2))*(math.pi/2)+torch.empty(len(ids),device=self.device).uniform_(-math.pi/18,math.pi/18)
+        self.vel_command_b[ids,0]=torch.empty(len(ids),device=self.device).uniform_(.25,.5)
+        self.vel_command_b[ids,1]=0.;self.is_pure_yaw_env[ids]=False;self.is_pure_lateral_env[ids]=False;self.is_heading_env[ids]=False
+
+    def _constrain_stairs(self,mask):
+        ids=mask.nonzero().flatten()
+        if not len(ids):return
+        yaw=euler_xyz_from_quat(self.robot.data.root_quat_w.torch[ids])[2]
+        self.vel_command_b[ids,0]=self.vel_command_b[ids,0].clamp(.25,.5)
+        self.vel_command_b[ids,1]=0.
+        self.vel_command_b[ids,2]=(.5*wrap_to_pi(self.stair_heading[ids]-yaw)).clamp(-.2,.2)
+        self.vel_command_b[ids[self.is_standing_env[ids]]]=0.
+
+    def _resample_command(self,env_ids):
+        ids=env_indices(env_ids,self.num_envs,self.device)
+        probability=self.cfg.rel_standing_envs;self.cfg.rel_standing_envs=0.
+        try:super()._resample_command(ids)
+        finally:self.cfg.rel_standing_envs=probability
+        self.vel_command_b[ids,:2]*=(self.vel_command_b[ids,:2].norm(dim=1)>.2)[:,None]
+        mode=torch.rand(len(ids),device=self.device);yaw_end=probability+self.cfg.rel_pure_yaw_envs
+        standing=mode<probability;pure_yaw=(mode>=probability)&(mode<yaw_end)
+        lateral=(mode>=yaw_end)&(mode<yaw_end+self.cfg.rel_pure_lateral_envs)
+        self.is_standing_env[ids]=standing;self.is_pure_yaw_env[ids]=pure_yaw;self.is_pure_lateral_env[ids]=lateral
+        self.is_heading_env[ids[standing|pure_yaw|lateral]]=False;self.vel_command_b[ids[standing]]=0.
+        for mask,axis,limits in ((pure_yaw,2,self.cfg.ranges.ang_vel_z),(lateral,1,self.cfg.ranges.lin_vel_y)):
+            selected=ids[mask]
+            if len(selected):
+                value=torch.empty(len(selected),device=self.device).uniform_(*limits)
+                value=torch.where(value>=0,value.clamp(min=.2),value.clamp(max=-.2))
+                self.vel_command_b[selected]=0.;self.vel_command_b[selected,axis]=value
+        mask=stairs(self._env);self._set_stair_targets(ids[mask[ids]]);self._constrain_stairs(mask)
+
+    def _update_command(self):
+        super()._update_command();mask=stairs(self._env)
+        leaving=self.was_on_stairs&~mask
+        if leaving.any():self._resample_command(leaving.nonzero().flatten())
+        self._set_stair_targets((mask&~self.was_on_stairs).nonzero().flatten())
+        self._constrain_stairs(mask);self.was_on_stairs=mask
+
+    def reset(self,env_ids=None):
+        ids=env_indices(env_ids,self.num_envs,self.device)
+        result=super().reset(ids)
+        self._reset_travel_statistics(ids)
+        return result
+
+    def _update_metrics(self):
+        super()._update_metrics();self.accumulate(torch.arange(self.num_envs,device=self.device))
+
+@configclass
+class ThunderVelocityCommandCfg(lab_mdp.UniformVelocityCommandCfg):
+    class_type: type=ThunderVelocityCommand
+    rel_pure_yaw_envs: float=.1
+    rel_pure_lateral_envs: float=.1
+
+
+def terrain_levels(env,env_ids):
+    ids=env_indices(env_ids,env.num_envs,env.device)
+    terrain=env.scene.terrain;robot=env.scene['robot'];term=env.command_manager.get_term('base_velocity')
+    term.accumulate(ids);expected=term.travel_expected[ids]
+    delta=robot.data.root_pos_w.torch[ids,:2]-env.scene.env_origins[ids,:2]
+    forward=(delta*term.travel_axis[ids]).sum(1);lateral=delta[:,0]*term.travel_axis[ids,1]-delta[:,1]*term.travel_axis[ids,0]
+    failed=term.travel_failed[ids]|env.termination_manager.terminated[ids]
+    bad,inverted=tilt_flags(robot.data.projected_gravity_b.torch[ids]);stable=~bad&~inverted
+    contacts=getattr(env,'_leg_contact',None)
+    if contacts is not None:stable&=~contacts['touched'][ids]
+    stair=stairs(env,assigned=True)[ids]
+    crossed=torch.where(stair,torch.minimum(torch.maximum(forward,term.travel_peak[ids]),forward),term.travel_radius[ids])
+    stable&=~stair|(lateral.abs()<1.5)
+    moving=expected>.5;tracked=term.travel_progress[ids]>=expected*.5
+    up=moving&~failed&stable&tracked&(crossed>terrain.cfg.terrain_generator.size[0]/2)
+    down=~up&(failed|(moving&~tracked))
+    terrain.update_env_origins(ids,up,down)
+    return terrain.terrain_levels.float().mean()
+
+
+def terrain_out_of_bounds(env,distance_buffer=3.):
+    gen=env.scene.terrain.cfg.terrain_generator;xy=env.scene['robot'].data.root_pos_w.torch[:,:2]
+    extent=torch.tensor([gen.num_rows*gen.size[0],gen.num_cols*gen.size[1]],device=env.device)/2+gen.border_width-distance_buffer
+    return (xy.abs()>extent).any(1)
+
+
+def terrain_tile_exit(env):
+    """End at the assigned tile boundary before neighbouring terrain affects its grade."""
+    size=torch.tensor(env.scene.terrain.cfg.terrain_generator.size,device=env.device)
+    offset=env.scene['robot'].data.root_pos_w.torch[:,:2]-env.scene.env_origins[:,:2]
+    return (offset.abs()>size/2).any(1)
+
+
+def body_inverted(env):
+    """A body tilted past vertical is a failure; a normal 40-degree climb is not."""
+    return env.scene['robot'].data.projected_gravity_b.torch[:,2]>=0

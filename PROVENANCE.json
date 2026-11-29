@@ -1,0 +1,224 @@
+{
+  "project": "Thunder NEWPOSE from-scratch training baseline",
+  "decision_date": "2026-11-03",
+  "training": {
+    "start_update": 0,
+    "target_updates": 100000,
+    "formal_training_started": true,
+    "fresh_training_entry_ready": true,
+    "isolated_native_updates_total": 14,
+    "final_diagnostic_completed_updates": 1,
+    "historical_reference_updates": 19538,
+    "accepted_formal_checkpoint": null,
+    "formal_run_name": "2026-11-03_21-15-30_NEWPOSE_A2_GO2_INIT05_FORMAL100K_20261103",
+    "formal_source_commit": "f4f1030eba0afb3d8afc48d53b73696813a6a0e3",
+    "formal_started_at_utc": "2026-11-03T13:15:26Z",
+    "formal_startup_snapshot": {
+      "verified_at_utc": "2026-11-03T13:16:41.332134+00:00",
+      "completed_updates": 10,
+      "latest_saved_update": 1,
+      "num_envs": 16384,
+      "seed": 42,
+      "state_at_verification": "running",
+      "motion_acceptance_passed": false
+    },
+    "superseded_formal_runs": [
+      {
+        "run_name": "2026-11-03_20-39-21_NEWPOSE_A2_GO2_FORMAL100K_20261103",
+        "source_commit": "3755051e9c0a27e69e32902f57c8daabb6d301fc",
+        "last_printed_update": 503,
+        "latest_saved_update": 501,
+        "checkpoint_sha256": "e0892c2e56e593c6626cd4a478833916f4a32a0146f39f0724a8ff2192e0d4eb",
+        "state": "stopped; checkpoint and logs preserved",
+        "reason": "Initial terrain distribution changed from all L0 to Go2 L0-L5; new independent run starts at zero"
+      }
+    ]
+  },
+  "go2": {
+    "url": "https://github.com/wty-yy/go2_rl_lab",
+    "commit": "6c95d9feef4814c25eb6536e61bb38e1d1d718d4",
+    "path": "upstream/go2_rl_lab",
+    "vendored_rsl_rl": "3.3.0"
+  },
+  "isaac_lab": {
+    "tag": "v3.0.0",
+    "commit": "e3f7d9ff1f5d7f8280de3ece9000b7117f66bcf4",
+    "backend": "Newton / MJWarp"
+  },
+  "robot": {
+    "urdf": "source/thunder_lab3/assets/thunder/urdf/thunder_v4.urdf",
+    "sha256": "83ba02ca52863238ce4050fff7c122fb159e381fb106ba31e39e44bfc0b66af3",
+    "mesh_count": 21,
+    "mechanical_limits_verified": false,
+    "new_stance_accepted": false,
+    "default_pose": "A_POSE_truncated_two_decimals"
+  },
+  "excluded": [
+    "checkpoints",
+    "results",
+    "generated USD",
+    "videos",
+    "trajectories",
+    "remote access helpers",
+    "credentials"
+  ],
+  "source_manifest": "docs/source_manifest.json",
+  "repository_cleanup": {
+    "date": "2026-11-03",
+    "height_specific_files_before": 3,
+    "height_specific_files_after": 0,
+    "runner_config_at_task_root": true,
+    "offline_cpu_tests_passed": 17,
+    "offline_cpu_tests_commit": "47bed1a",
+    "boxes_merged_into_terrain": true,
+    "box_functions_ast_unchanged": true,
+    "isolated_box_tests_passed": 2,
+    "all_height_classes_ast_unchanged": true,
+    "height_adapter_ast_unchanged": true,
+    "height_math_and_runner_config_unchanged": true,
+    "isaaclab_runtime_regression_completed": false,
+    "deployed_to_running_training": false,
+    "running_source_commit": "f4f1030eba0afb3d8afc48d53b73696813a6a0e3",
+    "source_files_in_current_checkout": 54,
+    "source_dictionary_sha256": "1dbb845ca01bf07db3cdfa37f9f7ff48552c327bf80fce185fe92f2813b3ad6f",
+    "resume_compatible_with_running_checkpoint": false,
+    "note": "Preserve the frozen running source for checkpoint continuation; previous alignment evidence below is version-specific."
+  },
+  "baseline_manifest": "docs/baseline_manifest.json",
+  "layout": {
+    "package": "source/thunder_lab3",
+    "historical_archive": "archive/v33",
+    "parameters_changed": false,
+    "prior_diagnostic_resume_compatible": false,
+    "prior_diagnostic_playback_allowed": true,
+    "note": "Module names and source paths change the training fingerprint; do not bypass resume checks."
+  },
+  "layout_validation": {
+    "cpu_unique_tests_passed": 49,
+    "native_probe_envs": 32,
+    "native_probe_control_steps": 16,
+    "native_probe_interface_passed": true,
+    "native_training_updates_added": 0,
+    "wheel_external_import_passed": true,
+    "gym_tasks_resolved": 2,
+    "source_files_matched": 48,
+    "wheel_source_files_matched": 29,
+    "archived_files_unchanged": 8949,
+    "robot_asset_files_unchanged": 22,
+    "stance_acceptance_passed": false,
+    "motion_acceptance_passed": false,
+    "evidence_archive_sha256": "b08f2c558a1b41afbdd7d8a4f2ed7fc0528c6111f11e3db6bf19e7514795c4ad"
+  },
+  "validation": {
+    "scope": "pre_directory_restructure",
+    "cpu_tests_passed": 49,
+    "native_probe_envs": 32,
+    "native_probe_control_steps": 1002,
+    "native_probe_interface_passed": true,
+    "native_smoke_update_sequence": [
+      0,
+      2,
+      3
+    ],
+    "final_terrain_schema": "thunder_fresh_10level_v2",
+    "stance_acceptance_passed": false,
+    "motion_acceptance_passed": false,
+    "evidence_archive_sha256": "b61c6682e0cdd47be0f29eb6265e12803e7fc0a9493bdce8b3c8700260f64c0b",
+    "source_files_matched": 40,
+    "final_checkpoint_sha256": "a79f0534a2011bf1170d9ee6cffae6075f9f6ca9b742485cd44b509bb0b43f99d"
+  },
+  "alignment": {
+    "date": "2026-11-03",
+    "scope": "new from-scratch task; legacy 19538 playback preserved",
+    "terrain_schema": "thunder_fresh_10level_v4_go2_aligned_a_2dp",
+    "default_num_envs": 16384,
+    "max_init_terrain_level": 5,
+    "pose": "A_POSE_truncated_two_decimals",
+    "pose_spawn_height_m": 0.41141468661229086,
+    "geometric_contact_base_height_m": 0.39141468661229084,
+    "base_height_initial_weight": -1.0,
+    "base_height_final_weight": -10.0,
+    "base_height_final_update": 5000,
+    "command_sampler": "full pinned Go2 curriculum and terrain speed caps; Thunder geometry; actual elapsed-command budget",
+    "velocity_policy": "Go2 full curriculum; previous user_velocity_cap is historical and no longer enforced",
+    "previous_user_velocity_cap": {
+      "x": [
+        -1,
+        1
+      ],
+      "y": [
+        -1,
+        1
+      ],
+      "yaw": [
+        -1.5,
+        1.5
+      ]
+    },
+    "ppo_noise_std_type": "scalar",
+    "clip_rewards": 10.0,
+    "save_interval": 500,
+    "prior_diagnostic_resume_compatible": false,
+    "prior_diagnostic_playback_requires_matching_source": true,
+    "formal_training_started": true,
+    "motion_acceptance_passed": false,
+    "validation_status": "Prior baseline passed 98 CPU checks and nominal/DR stance. Initial-level change passed 38 focused CPU checks and 128-env native probe; new 16384-env formal run has verified updates. Learned movement acceptance pending.",
+    "server_synced": true,
+    "episode_length_s": 25,
+    "physics_dt_s": 0.005,
+    "decimation": 4,
+    "student_sensor_noise_enabled": true,
+    "thunder_16_action_symmetry_enabled": true,
+    "domain_randomization_enabled": true,
+    "prior_two_decimal_validation": {
+      "source_commit": "cb7b22d",
+      "local_tests": 14,
+      "native_verified": false
+    },
+    "physics": {
+      "integrator": "implicitfast",
+      "nconmax": 128,
+      "max_triangle_pairs": 2500000,
+      "margin_m": 0.01
+    },
+    "previous_full_precision_a_validation": {
+      "source_commit": "0e54d37",
+      "cpu_tests_passed": 68,
+      "source_files_matched": 51,
+      "basic_stance_envs": 128,
+      "basic_stance_seconds": 20,
+      "basic_stance_seed": 42,
+      "basic_stance_screen_passed": true,
+      "base_height_steady_median_m": 0.34846705198287964,
+      "capacity_sim_only_envs": 16384,
+      "capacity_hash_overflow_observed": false,
+      "capacity_sim_only_env_steps_per_second": 93250.15291259103,
+      "final_isolated_smoke_updates": 2,
+      "final_checkpoint_sha256": "cae78c4a77e5020e233dc3e19a4de145995331da4591f825ea99f44fba3e6158",
+      "evidence_archive_sha256": "4d2d0e05310ff3cde19a392e100721ef44b3d5293c12177af4cf9ac987e78990",
+      "official_19538_unchanged": true
+    },
+    "cpu_tests_passed_current_config": 38,
+    "cpu_tests_passed_before_initial_level_change": 98,
+    "source_files_matched_current_config": 59,
+    "source_digest_current_config": "086c309dfc216ab153510b83de620de702a74c3216fe1c5ab68257b0d6984398",
+    "native_validation_current_pose": true,
+    "server_synced_current_pose": true,
+    "training_updates_added_current_pose": 4,
+    "capacity_training_envs": 16384,
+    "capacity_training_updates": 1,
+    "capacity_gpu_peak_MiB": 29836,
+    "current_contract_smoke_checkpoint_sha256": "d8524505623a9626495be5433bcd46e98afee2adb413bd396bc0b111a960a9333",
+    "evidence_archive_sha256": "5511eb0059a09615652e09f2e75544d4e02be3d31ffc891e58fd94f1c04433e7",
+    "initial_level_validation": {
+      "source_commit": "f4f1030eba0afb3d8afc48d53b73696813a6a0e3",
+      "probe_envs": 128,
+      "probe_control_steps": 16,
+      "probe_passed": true,
+      "probe_optimizer_updates": 0,
+      "formal_initial_counts_L0_to_L9": [2761, 2685, 2710, 2732, 2705, 2791, 0, 0, 0, 0],
+      "formal_initial_mean_level": 2.507080078125,
+      "receipt_local": "D:/doso/visonRL/artifacts/go2_alignment_v4_20261103/init05_startup_receipt.json"
+    }
+  }
+}
