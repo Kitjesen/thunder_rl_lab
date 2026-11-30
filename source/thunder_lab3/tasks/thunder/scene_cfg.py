@@ -29,7 +29,9 @@ class ActionsCfg:
 
 
 def fresh_actions_cfg():
-    """Bound fresh-policy leg targets by URDF limits after scale and default-pose offset."""
+    """Bound fresh-policy leg targets and wheel velocity targets by URDF limits after scale and offset."""
+    asset = validate_urdf(os.environ["NEWPOSE_URDF"])
     actions = ActionsCfg()
-    actions.joint_pos.clip = validate_urdf(os.environ["NEWPOSE_URDF"])["joint_position_limits"]
+    actions.joint_pos.clip = asset["joint_position_limits"]
+    actions.joint_vel.clip = {name: (-limit, limit) for name, limit in asset["wheel_velocity_limits"].items()}
     return actions

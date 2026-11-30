@@ -224,13 +224,17 @@ def verify_student_contract(env, *, fresh=False):
     targets=probe[:,:12]*scales+offset
     if fresh:
         import os
-        limits=validate_urdf(os.environ["NEWPOSE_URDF"],pose=pose)["joint_position_limits"]
+        asset=validate_urdf(os.environ["NEWPOSE_URDF"],pose=pose)
+        limits=asset["joint_position_limits"]
         bounds=torch.tensor([limits[name] for name in LEG_JOINTS],device=env.device)
         targets=targets.clamp(min=bounds[:,0],max=bounds[:,1])
+        wheel_limits=torch.tensor([asset["wheel_velocity_limits"][name] for name in JOINTS[12:]],device=env.device)
+        wheel_targets=(probe[:,12:]*5.).clamp(min=-wheel_limits,max=wheel_limits)
     else:
         targets=targets.clamp(-100,100)
+        wheel_targets=(probe[:,12:]*5.).clamp(-44,44)
     torch.testing.assert_close(position.processed_actions,targets)
-    torch.testing.assert_close(velocity.processed_actions,(probe[:,12:]*5.).clamp(-44,44))
+    torch.testing.assert_close(velocity.processed_actions,wheel_targets)
     return {"action_order":list(JOINTS),"pose":dict(pose),"observation_clip_before_scale":True,
             "action_clip_after_scale":True,
             "motor_zero_offset":{"enabled":event is not None,

@@ -7,10 +7,10 @@ import tempfile
 import unittest
 import xml.etree.ElementTree as ET
 
-from thunder_lab3.assets.contract import POSE, validate_urdf
+from thunder_lab3.assets.contract import POSE, WHEEL_VELOCITY_LIMIT, packaged_urdf, validate_urdf
 
 
-URDF = Path(__file__).resolve().parents[1] / "source/thunder_lab3/assets/thunder/urdf/thunder_v4.urdf"
+URDF = packaged_urdf()
 
 
 class RobotAssetTests(unittest.TestCase):
@@ -19,18 +19,22 @@ class RobotAssetTests(unittest.TestCase):
         self.assertEqual(report["mesh_count"], 21)
         self.assertEqual(len(report["joint_names"]), 16)
         self.assertEqual(report["root_link"], "base_link")
-        self.assertAlmostEqual(report["total_urdf_mass_kg"], 45.8086)
+        self.assertAlmostEqual(report["total_urdf_mass_kg"], 49.152118914, places=5)
         for name, limits in report["joint_position_limits"].items():
             self.assertLessEqual(limits[0], POSE[name])
             self.assertLessEqual(POSE[name], limits[1])
         self.assertEqual(len(report["joint_position_limits"]), 12)
+        self.assertEqual(len(report["wheel_velocity_limits"]), 4)
+        self.assertAlmostEqual(report["wheel_velocity_limit"], WHEEL_VELOCITY_LIMIT, places=6)
+        for leg in ("fr", "fl", "rr", "rl"):
+            self.assertAlmostEqual(report["wheel_velocity_limits"][f"{leg}_foot_joint"], WHEEL_VELOCITY_LIMIT, places=6)
 
     def test_asymmetric_calf_limits_are_not_silently_widened(self):
         limits = validate_urdf(URDF)["joint_position_limits"]
         self.assertEqual(limits["fr_calf_joint"], (0., 3.14))
         self.assertEqual(limits["fl_calf_joint"], (-3.14, 0.))
-        self.assertEqual(limits["rr_calf_joint"], (-3.14, 3.14))
-        self.assertEqual(limits["rl_calf_joint"], (-3.14, 3.14))
+        self.assertEqual(limits["rr_calf_joint"], (-6.28, 0.))
+        self.assertEqual(limits["rl_calf_joint"], (0., 6.28))
         for leg in ("fr", "fl", "rr", "rl"):
             self.assertEqual(limits[f"{leg}_hip_joint"], (-.41, .41))
 

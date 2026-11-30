@@ -66,7 +66,7 @@ class LaunchTests(unittest.TestCase):
                                 capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stderr)
         plan = json.loads(result.stdout)
-        self.assertTrue(plan["urdf"].endswith("thunder_v4.urdf"))
+        self.assertTrue(plan["urdf"].endswith("thunder_smallwheel_25mm.urdf"))
         self.assertTrue(Path(plan["urdf"]).is_file())
 
         warm = self.plan("train", "--updates", "100", "--warmstart", "--checkpoint", "model_50000.pt")

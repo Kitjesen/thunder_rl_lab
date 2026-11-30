@@ -17,6 +17,7 @@ from thunder_lab3.assets.contract import (
     POSE,
     POSE_CONTACT_HEIGHT,
     POSE_SPAWN_HEIGHT,
+    WHEEL_VELOCITY_LIMIT,
     packaged_urdf,
     validate_urdf,
 )
@@ -74,8 +75,11 @@ class LocomotionV001OfflineTests(unittest.TestCase):
     def test_packaged_urdf_and_pose_contract(self):
         urdf = packaged_urdf()
         self.assertTrue(urdf.is_file())
+        self.assertEqual(urdf.name, "thunder_smallwheel_25mm.urdf")
         report = validate_urdf(urdf, pose=POSE)
         self.assertEqual(len(report["joint_names"]), 16)
+        self.assertAlmostEqual(report["total_urdf_mass_kg"], 49.152118914, places=5)
+        self.assertAlmostEqual(report["wheel_velocity_limit"], WHEEL_VELOCITY_LIMIT, places=6)
         self.assertAlmostEqual(POSE_SPAWN_HEIGHT - POSE_CONTACT_HEIGHT, 0.02, places=10)
 
     def test_interpolate_command_ranges_linear_ramp_and_clamping(self):

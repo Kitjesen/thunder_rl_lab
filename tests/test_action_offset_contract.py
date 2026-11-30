@@ -9,19 +9,21 @@ import torch
 from isaaclab.envs.mdp.actions.joint_actions import JointPositionAction,JointVelocityAction
 from go2_rl_lab.tasks.mixed.mdp.events import randomize_action_joint_pos_offset
 
-from thunder_lab3.assets.contract import POSE,validate_urdf
+from thunder_lab3.assets.contract import POSE,packaged_urdf,validate_urdf
 from thunder_lab3.tasks.thunder.mdp.observations import verify_student_contract
 from thunder_lab3.tasks.thunder.mdp.privileged import JOINTS
 
 
-URDF=Path(__file__).resolve().parents[1]/'source/thunder_lab3/assets/thunder/urdf/thunder_v4.urdf'
+URDF=packaged_urdf()
 
 
 def fixture(randomized=True):
     n=8
     defaults=torch.tensor([[POSE[name] for name in JOINTS]]).repeat(n,1)
     robot=NS(joint_names=list(JOINTS),data=NS(default_joint_pos=NS(torch=defaults)))
-    limits=validate_urdf(URDF,pose=POSE)['joint_position_limits']
+    asset=validate_urdf(URDF,pose=POSE)
+    limits=asset['joint_position_limits']
+    wheel_limits=asset['wheel_velocity_limits']
     # Allocate only the tensors used by the unmodified real process_actions;
     # constructing a physics articulation is unnecessary for this boundary check.
     position=object.__new__(JointPositionAction)
@@ -34,7 +36,7 @@ def fixture(randomized=True):
     velocity.cfg=NS(clip={'enabled':True});velocity._joint_ids=list(range(12,16))
     velocity._raw_actions=torch.zeros(n,4);velocity._processed_actions=torch.zeros(n,4)
     velocity._offset=torch.zeros(n,4);velocity._scale=5.
-    velocity._clip=torch.tensor([-44.,44.])[None,None].repeat(n,4,1)
+    velocity._clip=torch.tensor([[-wheel_limits[name],wheel_limits[name]] for name in JOINTS[12:]])[None].repeat(n,1,1)
     terms={'joint_pos':position,'joint_vel':velocity}
     def process(value):
         position.process_actions(value[:,:12])

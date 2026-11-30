@@ -1,26 +1,29 @@
-"""Asset checks, default POSE (front-wheel-leading), historical A_POSE and level-B pose."""
+"""Asset checks, default symmetric X-stance POSE, and historical thunder_v4 reference poses."""
 import hashlib
 import math
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
+# Symmetric X-mirror stance (><) for thunder_smallwheel_25mm.urdf:
+# 0.00 mm 4-wheel coplanarity, front wheel leads nose (+2.18 cm @ R=100mm), 50.1/49.9 F/R load split.
 POSE = {
     "fr_hip_joint": -0.12, "fr_thigh_joint": -0.93, "fr_calf_joint": 1.96,
     "fl_hip_joint": 0.12, "fl_thigh_joint": 0.93, "fl_calf_joint": -1.96,
-    "rr_hip_joint": 0.12, "rr_thigh_joint": 2.1501, "rr_calf_joint": 1.8405,
-    "rl_hip_joint": -0.12, "rl_thigh_joint": -2.1501, "rl_calf_joint": -1.8405,
+    "rr_hip_joint": 0.12, "rr_thigh_joint": 0.93, "rr_calf_joint": -1.96,
+    "rl_hip_joint": -0.12, "rl_thigh_joint": -0.93, "rl_calf_joint": 1.96,
     "fr_foot_joint": 0.0, "fl_foot_joint": 0.0, "rr_foot_joint": 0.0, "rl_foot_joint": 0.0,
 }
-POSE_CONTACT_HEIGHT = 0.44057023590740707
+POSE_CONTACT_HEIGHT = 0.46064236667480085
 POSE_SPAWN_HEIGHT = POSE_CONTACT_HEIGHT + 0.02
+WHEEL_VELOCITY_LIMIT = 37.699112
 
 
 def packaged_urdf() -> Path:
-    """Return the absolute path to the packaged thunder_v4.urdf asset."""
-    return (Path(__file__).resolve().parent / "thunder" / "urdf" / "thunder_v4.urdf").resolve()
+    """Return the absolute path to the packaged thunder_smallwheel_25mm.urdf asset."""
+    return (Path(__file__).resolve().parent / "thunder" / "urdf" / "thunder_smallwheel_25mm.urdf").resolve()
 
-# User-selected A, truncated toward zero to two decimals with mirrored motor angles.
-# Raw-angle symmetry is not exact geometric symmetry in this URDF.
+# Historical thunder_v4.urdf poses kept for reference only (their positive rr_calf / negative rl_calf
+# values are outside thunder_smallwheel_25mm.urdf's rr [-6.28, 0] / rl [0, 6.28] calf limits).
 A_POSE = {
     "fr_hip_joint": -0.12, "fr_thigh_joint": -0.68, "fr_calf_joint": 1.65,
     "fl_hip_joint": 0.12, "fl_thigh_joint": 0.68, "fl_calf_joint": -1.65,
@@ -60,6 +63,7 @@ def validate_urdf(path, *, pose=None, verify_meshes=True):
     if len(moving) != len(POSE) or set(joints) != set(POSE):
         raise ValueError(f"Expected precisely 16 NEWPOSE joints; got {sorted(joints)}")
     position_limits = {}
+    wheel_velocity_limits = {}
     for name, q in pose.items():
         j = joints[name]
         expected_type = "continuous" if name.endswith("_foot_joint") else "revolute"
@@ -74,6 +78,8 @@ def validate_urdf(path, *, pose=None, verify_meshes=True):
             if not math.isfinite(lower) or not math.isfinite(upper) or lower >= upper or not lower <= q <= upper:
                 raise ValueError(f"Default pose violates URDF range: {name}={q}")
             position_limits[name] = (lower, upper)
+        else:
+            wheel_velocity_limits[name] = float(lim.attrib["velocity"])
     links = {v.attrib["name"] for v in root.findall("link")}
     children = {j.find("child").attrib["link"] for j in root.findall("joint")}
     bases = links - children
@@ -95,4 +101,6 @@ def validate_urdf(path, *, pose=None, verify_meshes=True):
     return {"urdf": str(path), "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
             "root_link": next(iter(bases)), "total_urdf_mass_kg": total_mass,
             "joint_names": list(joints), "mesh_count": len(meshes),
-            "joint_position_limits": position_limits}
+            "joint_position_limits": position_limits,
+            "wheel_velocity_limits": wheel_velocity_limits,
+            "wheel_velocity_limit": min(wheel_velocity_limits.values())}

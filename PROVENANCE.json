@@ -50,14 +50,16 @@
   },
   "robot": {
     "name": "thunder_16dof",
-    "urdf": "source/thunder_lab3/assets/thunder/urdf/thunder_v4.urdf",
-    "sha256": "83ba02ca52863238ce4050fff7c122fb159e381fb106ba31e39e44bfc0b66af3",
+    "urdf": "source/thunder_lab3/assets/thunder/urdf/thunder_smallwheel_25mm.urdf",
+    "sha256": "38de6ccdf1920215ccb9fecae08d450a798312b98b045edfcb53c1fd8cf7dab0",
+    "total_mass_kg": 49.152118914,
+    "wheel_velocity_limit_rad_s": 37.699112,
     "mesh_count": 21,
-    "default_pose": "POSE",
-    "pose_contact_height_m": 0.44057023590740707,
-    "pose_spawn_height_m": 0.46057023590740707,
-    "four_wheel_coplanarity_m": 0.000031,
-    "front_wheel_leads_nose_m": 0.0036
+    "default_pose": "POSE (symmetric X-mirror ><)",
+    "pose_contact_height_m": 0.46064236667480085,
+    "pose_spawn_height_m": 0.48064236667480085,
+    "four_wheel_coplanarity_m": 0.0,
+    "front_wheel_leads_nose_m": 0.0218
   },
   "go2": {
     "url": "https://github.com/wty-yy/go2_rl_lab",

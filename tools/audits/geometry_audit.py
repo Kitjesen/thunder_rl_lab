@@ -6,7 +6,7 @@ import xml.etree.ElementTree as ET
 
 import numpy as np
 
-URDF_SHA256 = '83ba02ca52863238ce4050fff7c122fb159e381fb106ba31e39e44bfc0b66af3'
+URDF_SHA256 = '38de6ccdf1920215ccb9fecae08d450a798312b98b045edfcb53c1fd8cf7dab0'
 S = np.diag([1., -1., 1.])
 
 

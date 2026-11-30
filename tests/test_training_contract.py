@@ -33,10 +33,10 @@ class ConfigurationEncodingTests(unittest.TestCase):
 
     def test_real_fresh_config_hashes_on_cpu_and_detects_reward_change(self):
         from isaacsim.asset.importer.urdf import URDFImporter  # noqa: F401
+        from thunder_lab3.assets.contract import packaged_urdf
         from thunder_lab3.tasks.thunder.env_cfg import ThunderFreshEnvCfg
 
-        project = Path(__file__).resolve().parents[1]
-        asset = project / "source/thunder_lab3/assets/thunder/urdf/thunder_v4.urdf"
+        asset = packaged_urdf()
         with tempfile.TemporaryDirectory(prefix="thunder_cfg_cpu_") as cache, patch.dict(os.environ, {
                 "NEWPOSE_URDF": str(asset), "NEWPOSE_USD_CACHE": cache}):
             cfg = ThunderFreshEnvCfg()

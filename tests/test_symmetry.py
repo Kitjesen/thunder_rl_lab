@@ -8,14 +8,21 @@ import numpy as np
 import torch
 from tensordict import TensorDict
 
-from thunder_lab3.assets.contract import A_POSE,POSE,validate_urdf
+from thunder_lab3.assets.contract import POSE,packaged_urdf,validate_urdf
 from thunder_lab3.tasks.thunder.mdp.privileged import JOINTS
 from thunder_lab3.tasks.thunder.mdp.symmetry import (ThunderSymmetry,ThunderSymmetryMapper,
     JOINT_PERM,FOOT_PERM,GAIN_PERM,reflected_ray_indices)
 from tools.audits.geometry_audit import leg_fk,S
 
 
-URDF=Path(__file__).resolve().parents[1]/'source/thunder_lab3/assets/thunder/urdf/thunder_v4.urdf'
+URDF=packaged_urdf()
+ALT_X_POSE={
+    'fr_hip_joint':-0.12,'fr_thigh_joint':-0.68,'fr_calf_joint':1.65,
+    'fl_hip_joint':0.12,'fl_thigh_joint':0.68,'fl_calf_joint':-1.65,
+    'rr_hip_joint':0.12,'rr_thigh_joint':0.68,'rr_calf_joint':-1.65,
+    'rl_hip_joint':-0.12,'rl_thigh_joint':-0.68,'rl_calf_joint':1.65,
+    'fr_foot_joint':0.0,'fl_foot_joint':0.0,'rr_foot_joint':0.0,'rl_foot_joint':0.0,
+}
 
 
 def make_env(ordering='xy',pose=POSE):
@@ -64,16 +71,18 @@ class SymmetryTests(unittest.TestCase):
         self.assertTrue(torch.equal(result[:,305:309],original[:,305:309][:,list(FOOT_PERM)]))
 
     def test_target_clipping_pd_torque_and_joint_power_commute_with_mirror(self):
-        for pose in (POSE,A_POSE):
+        for pose in (POSE,ALT_X_POSE):
             env,_=make_env(pose=pose);mapper=ThunderSymmetryMapper(env)
-            limits=validate_urdf(URDF,pose=pose)['joint_position_limits']
+            asset=validate_urdf(URDF,pose=pose)
+            limits=asset['joint_position_limits']
+            wlim=asset['wheel_velocity_limit']
             bounds=torch.tensor([limits[name] for name in JOINTS[:12]])
             default=torch.tensor([pose[name] for name in JOINTS[:12]])
             scale=torch.tensor([.125,.25,.25]*4+[5.]*4)
             action=torch.randn(20,16)*20
             def targets(a):
                 return torch.cat(((a[:,:12]*scale[:12]+default).clamp(bounds[:,0],bounds[:,1]),
-                                  (a[:,12:]*scale[12:]).clamp(-44.,44.)),dim=-1)
+                                  (a[:,12:]*scale[12:]).clamp(-wlim,wlim)),dim=-1)
             torch.testing.assert_close(targets(mapper.reverse_joints(action)),mapper.reverse_joints(targets(action)))
             q,dq=torch.randn(20,16),torch.randn(20,16)
             kp,kd=torch.rand(20,16)*100,torch.rand(20,16)*10

@@ -79,7 +79,8 @@ def main():
         parser.error('steps must be positive; num-envs must be positive and divisible by four')
     output = args.output.resolve()
     output.mkdir(parents=True, exist_ok=False)
-    os.environ['NEWPOSE_URDF'] = str(project / 'source/thunder_lab3/assets/thunder/urdf/thunder_v4.urdf')
+    from thunder_lab3.assets.contract import packaged_urdf
+    os.environ['NEWPOSE_URDF'] = str(packaged_urdf())
     os.environ['NEWPOSE_USD_CACHE'] = str(output / 'converted')
     os.environ.pop('NEWPOSE_CANDIDATE_OVERRIDES', None)
 
