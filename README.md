@@ -1,6 +1,7 @@
 # thunder_rl_lab
 
 [![Version](https://img.shields.io/badge/Version-v0.0.1-2EA44F)](https://github.com/Kitjesen/thunder_rl_lab/releases/tag/v0.0.1)
+[![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/Kitjesen/thunder_rl_lab/blob/main/notebooks/colab_thunder_v0_0_1.ipynb)
 [![Python 3.12](https://img.shields.io/badge/Python-3.12-3776AB?logo=python&logoColor=white)](https://www.python.org/)
 [![Isaac Lab 3.0](https://img.shields.io/badge/Isaac%20Lab-3.0.0-76B900?logo=nvidia&logoColor=white)](https://github.com/isaac-sim/IsaacLab)
 [![Physics: Newton / MJWarp](https://img.shields.io/badge/Physics-Newton%20%2F%20MJWarp-00A8E8)](https://github.com/newton-physics/newton)
