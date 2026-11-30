@@ -22,7 +22,7 @@ class LaunchTests(unittest.TestCase):
         self.assertIsNone(plan["checkpoint_source"])
         self.assertNotIn("--resume", plan["argv"])
         self.assertNotIn("--checkpoint", plan["argv"])
-        self.assertIn("Thunder-Newpose-Newton3-Fresh-v0", plan["argv"])
+        self.assertIn("Thunder-Locomotion-v0", plan["argv"])
         self.assertEqual(plan["training_state"], "fresh_random_initialization_from_0")
 
     def test_resume_is_explicit(self):
@@ -52,13 +52,37 @@ class LaunchTests(unittest.TestCase):
     def test_play_requires_model_and_distinguishes_legacy(self):
         self.plan("play", success=False)
         fresh = self.plan("play", "--checkpoint", "model_2.pt", "--terrain", "stairs_up", "--level", "9")
-        self.assertIn("Thunder-Newpose-Newton3-Fresh-v0", fresh["argv"])
+        self.assertIn("Thunder-Locomotion-v0", fresh["argv"])
         self.assertNotIn("--seed", fresh["argv"])
         old = self.plan("play", "--checkpoint", "model_19538.pt", "--legacy")
         self.assertIn("Thunder-Newpose-Newton3-v0", old["argv"])
         self.assertEqual(old['cumulative_target'],20000)
         self.assertNotIn("--num_envs", fresh["argv"])
         self.assertNotIn("--num_envs", old["argv"])
+
+    def test_default_urdf_warmstart_and_all_eight_playback_terrains(self):
+        entry = Path(__file__).resolve().parents[1] / "scripts/rsl_rl/launch.py"
+        result = subprocess.run([sys.executable, str(entry), "train", "--updates", "2"],
+                                capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        plan = json.loads(result.stdout)
+        self.assertTrue(plan["urdf"].endswith("thunder_v4.urdf"))
+        self.assertTrue(Path(plan["urdf"]).is_file())
+
+        warm = self.plan("train", "--updates", "100", "--warmstart", "--checkpoint", "model_50000.pt")
+        self.assertIn("--resume", warm["argv"])
+        self.assertIn("--checkpoint", warm["argv"])
+        self.assertEqual(warm["training_state"], "warmstart_weights_only_from_0")
+        self.plan("train", "--updates", "100", "--warmstart", success=False)
+        self.plan("train", "--updates", "100", "--warmstart", "--resume", "--checkpoint", "m.pt", success=False)
+        self.plan("play", "--warmstart", "--checkpoint", "m.pt", success=False)
+
+        for terrain in ("mixed", "flat", "stairs_up", "stairs_down", "boxes",
+                        "random_rough", "slope_down", "slope_up", "wave"):
+            with self.subTest(terrain=terrain):
+                level_args = () if terrain == "flat" else ("--level", "9")
+                p = self.plan("play", "--checkpoint", "model_2.pt", "--terrain", terrain, *level_args)
+                self.assertEqual(p["play_terrain"], terrain)
 
 
 if __name__ == "__main__":

@@ -9,6 +9,7 @@ from isaaclab.managers import EventTermCfg, SceneEntityCfg
 from go2_rl_lab.physics import BodyComBucketRandomizationCfg, RandomizedMJWarpSolverCfg
 from go2_rl_lab.tasks.mixed.mdp.events import randomize_action_joint_pos_offset
 
+from ..config import FRICTION_RANGE, SOLVER_NJMAX
 from .privileged import LEG_JOINTS, JOINTS
 
 
@@ -40,8 +41,8 @@ def configure_randomization(cfg):
         mode="startup",
         params={
             "asset_cfg": SceneEntityCfg("robot", body_names=".*"),
-            "static_friction_range": (0.0, 2.0),
-            "dynamic_friction_range": (0.0, 2.0),
+            "static_friction_range": FRICTION_RANGE,
+            "dynamic_friction_range": FRICTION_RANGE,
             "restitution_range": (0.0, 0.5),
             "num_buckets": 64,
             "make_consistent": True,
@@ -87,7 +88,7 @@ def configure_randomization(cfg):
     # CoM changes must precede model finalization so MJWarp builds the correct mass matrix.
     solver = RandomizedMJWarpSolverCfg(
         class_type="go2_rl_lab.physics.resettable_mjwarp_manager:NewtonMJWarpResettableManager",
-        njmax=300,
+        njmax=SOLVER_NJMAX,
         nconmax=128,
         cone="pyramidal",
         impratio=1,

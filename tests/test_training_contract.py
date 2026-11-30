@@ -63,21 +63,28 @@ class ConfigurationEncodingTests(unittest.TestCase):
     def test_fresh_runner_matches_official_core_and_keeps_legacy_separate(self):
         import gymnasium as gym
         from go2_rl_lab.tasks.mixed.rsl_rl_cfg import Go2MoECTSRunnerCfg
-        from thunder_lab3.tasks.thunder import FRESH_TASK_ID,TASK_ID
+        from thunder_lab3.tasks.thunder import FRESH_TASK_ID,LOCOMOTION_TASK_ID,TASK_ID
+        from thunder_lab3.tasks.thunder.config import ENTROPY_COEF,EXPERIMENT_NAME,TEACHER_ENV_RATIO
         from thunder_lab3.tasks.thunder.rsl_rl_cfg import ThunderFreshMoeCtsRunnerCfg,ThunderMoeCtsRunnerCfg
 
         fresh=ThunderFreshMoeCtsRunnerCfg();official=Go2MoECTSRunnerCfg();legacy=ThunderMoeCtsRunnerCfg()
+        self.assertEqual(LOCOMOTION_TASK_ID,'Thunder-Locomotion-v0')
+        self.assertEqual(FRESH_TASK_ID,LOCOMOTION_TASK_ID)
+        self.assertEqual(fresh.experiment_name,EXPERIMENT_NAME)
+        self.assertEqual(legacy.experiment_name,'NEWPOSE_NEWTON3_FRESH')
         for field in ('num_steps_per_env','clip_rewards','save_interval','obs_groups'):
             self.assertEqual(getattr(fresh,field),getattr(official,field),field)
         for field in ('init_noise_std','noise_std_type','actor_hidden_dims','critic_hidden_dims',
                 'teacher_encoder_hidden_dims','student_encoder_hidden_dims','expert_num','latent_dim',
                 'norm_type','activation'):
             self.assertEqual(getattr(fresh.policy,field),getattr(official.policy,field),field)
-        for field in ('value_loss_coef','load_balance_coef','use_clipped_value_loss','clip_param','entropy_coef',
+        for field in ('value_loss_coef','load_balance_coef','use_clipped_value_loss','clip_param',
                 'num_learning_epochs','num_mini_batches','learning_rate','student_encoder_learning_rate',
                 'schedule','gamma','lam','betas','weight_decay','desired_kl','max_grad_norm',
-                'teacher_env_ratio','normalize_advantage_per_mini_batch'):
+                'normalize_advantage_per_mini_batch'):
             self.assertEqual(getattr(fresh.algorithm,field),getattr(official.algorithm,field),field)
+        self.assertEqual(fresh.algorithm.entropy_coef,ENTROPY_COEF)
+        self.assertEqual(fresh.algorithm.teacher_env_ratio,TEACHER_ENV_RATIO)
         self.assertTrue(fresh.algorithm.symmetry_cfg.use_symmetric_augmentation)
         self.assertEqual(fresh.algorithm.symmetry_cfg.symmetry_class,
             'thunder_lab3.tasks.thunder.mdp.symmetry:ThunderSymmetry')

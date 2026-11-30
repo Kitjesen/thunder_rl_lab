@@ -1,10 +1,16 @@
 """Thunder task registration; implementation imports remain owned by the runtime bootstrap."""
 import json
 import os
-import gymnasium as gym
+
+try:
+    import gymnasium as gym
+except ModuleNotFoundError:
+    gym = None
 
 TASK_ID = "Thunder-Newpose-Newton3-v0"
-FRESH_TASK_ID = "Thunder-Newpose-Newton3-Fresh-v0"
+LEGACY_TASK_ID = TASK_ID
+LOCOMOTION_TASK_ID = "Thunder-Locomotion-v0"
+FRESH_TASK_ID = LOCOMOTION_TASK_ID
 
 
 def make_env(cfg, **kwargs):
@@ -26,24 +32,31 @@ def make_env(cfg, **kwargs):
     return ManagerBasedRLEnv(cfg=cfg, **kwargs)
 
 
-gym.register(
-    id=TASK_ID,
-    entry_point="thunder_lab3.tasks.thunder:make_env",
-    disable_env_checker=True,
-    kwargs={
-        "env_cfg_entry_point": "thunder_lab3.tasks.thunder.env_cfg:ThunderNewposeEnvCfg",
-        "play_env_cfg_entry_point": "thunder_lab3.tasks.thunder.env_cfg:ThunderNewposePlayEnvCfg",
-        "rsl_rl_cfg_entry_point": "thunder_lab3.tasks.thunder.rsl_rl_cfg:ThunderMoeCtsRunnerCfg",
-    },
-)
+def register_tasks():
+    """Register legacy and fresh Thunder Gym environments."""
+    if gym is None:
+        raise ModuleNotFoundError("gymnasium is required to register Thunder Gym tasks")
+    gym.register(
+        id=TASK_ID,
+        entry_point="thunder_lab3.tasks.thunder:make_env",
+        disable_env_checker=True,
+        kwargs={
+            "env_cfg_entry_point": "thunder_lab3.tasks.thunder.env_cfg:ThunderNewposeEnvCfg",
+            "play_env_cfg_entry_point": "thunder_lab3.tasks.thunder.env_cfg:ThunderNewposePlayEnvCfg",
+            "rsl_rl_cfg_entry_point": "thunder_lab3.tasks.thunder.rsl_rl_cfg:ThunderMoeCtsRunnerCfg",
+        },
+    )
+    gym.register(
+        id=FRESH_TASK_ID,
+        entry_point="thunder_lab3.tasks.thunder:make_env",
+        disable_env_checker=True,
+        kwargs={
+            "env_cfg_entry_point": "thunder_lab3.tasks.thunder.env_cfg:ThunderFreshEnvCfg",
+            "play_env_cfg_entry_point": "thunder_lab3.tasks.thunder.env_cfg:ThunderFreshPlayEnvCfg",
+            "rsl_rl_cfg_entry_point": "thunder_lab3.tasks.thunder.rsl_rl_cfg:ThunderFreshMoeCtsRunnerCfg",
+        },
+    )
 
-gym.register(
-    id=FRESH_TASK_ID,
-    entry_point="thunder_lab3.tasks.thunder:make_env",
-    disable_env_checker=True,
-    kwargs={
-        "env_cfg_entry_point": "thunder_lab3.tasks.thunder.env_cfg:ThunderFreshEnvCfg",
-        "play_env_cfg_entry_point": "thunder_lab3.tasks.thunder.env_cfg:ThunderFreshPlayEnvCfg",
-        "rsl_rl_cfg_entry_point": "thunder_lab3.tasks.thunder.rsl_rl_cfg:ThunderFreshMoeCtsRunnerCfg",
-    },
-)
+
+if gym is not None:
+    register_tasks()

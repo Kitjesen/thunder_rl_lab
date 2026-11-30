@@ -48,7 +48,7 @@ def normalize_checkpoint(saved, source_sha256, critic_dim=309):
     if native:
         result = dict(saved)
         provenance = saved.get("compat_provenance", {})
-        if provenance.get("initialization") != "random" or not provenance.get("run_id"):
+        if provenance.get("initialization") not in ("random", "warmstart_weights_only") or not provenance.get("run_id"):
             raise ValueError("Missing fresh-run ancestry")
         if saved.get("upstream_commit") != UPSTREAM_COMMIT:
             raise ValueError("Native checkpoint uses a different upstream algorithm revision")

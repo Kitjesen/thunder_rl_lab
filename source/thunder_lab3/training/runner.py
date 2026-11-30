@@ -66,8 +66,9 @@ class ThunderMoeCtsRunner(MoeCtsRunner):
         super().__init__(env, train_cfg, log_dir, device)
 
     def load(self, path, load_optimizer=True, map_location=None):
-        # The upstream play entry loads with its default True; playback never resumes a course.
-        if os.environ.get("NEWPOSE_RUN_MODE") == "play":
+        warmstart = os.environ.get("NEWPOSE_WARMSTART_WEIGHTS_ONLY") == "1"
+        # The upstream play entry loads with its default True; playback and warmstart never resume optimizers/course.
+        if os.environ.get("NEWPOSE_RUN_MODE") == "play" or warmstart:
             load_optimizer = False
         saved = load_checkpoint(path, self.critic_dim, map_location or self.device)
         validate_for_algorithm(saved, self.alg)
@@ -75,6 +76,36 @@ class ThunderMoeCtsRunner(MoeCtsRunner):
         if native != self._native_run:
             raise ValueError("Checkpoint lineage and task differ: select the fresh task, or --legacy for 19538 playback")
         raw_env = getattr(self.env, "unwrapped", self.env)
+        if warmstart:
+            if not native:
+                raise ValueError("Warmstart weights-only requires a native fresh-run checkpoint")
+            for key in ("urdf_sha256", "network"):
+                if self._training_contract.get(key) != saved["training_contract"].get(key):
+                    raise ValueError(f"Thunder warmstart mismatch on locked field: {key}")
+            infos = super()._load_checkpoint_state(saved, load_optimizer=False)
+            self.completed_updates = 0
+            self.current_learning_iteration = 0
+            self._checkpoint_loaded = True
+            self._optimizer_loaded = True
+            self._resume_course_pending = False
+            self._environment_state = None
+            self._compat_signature = saved["signature"]
+            self._compat_provenance = copy.deepcopy(self._compat_provenance)
+            self._compat_provenance.update(
+                initialization="warmstart_weights_only",
+                warmstart_source_updates=int(saved["completed_updates"]),
+                warmstart_source_contract_sha256=saved["training_contract"].get("sha256"),
+                warmstart_source_run_id=saved.get("compat_provenance", {}).get("run_id"),
+            )
+            self.environment_resume_status = {
+                "mode": "warmstart_weights_only",
+                "start_update": 0,
+                "source_updates": int(saved["completed_updates"]),
+                "course_restored": False,
+                "physics_state_restored": False,
+            }
+            print("NEWPOSE_ENVIRONMENT_RESUME", self.environment_resume_status, flush=True)
+            return infos
         if native and load_optimizer:
             if self._training_contract != saved["training_contract"]:
                 raise ValueError("Native resume requires the saved task/asset/control/reward configuration")

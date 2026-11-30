@@ -90,14 +90,21 @@ class CommandTests(unittest.TestCase):
                   (25000, (-3., 3.), (-1., 1.), (-3., 3.)),
                   (35000, (-4., 4.), (-1., 1.), (-3., 3.)),
                   (45000, (-4.5, 4.2), (-1., 1.), (-3., 3.))]
-        checkpoints = [(0, 0, stages[0][1:])]
-        for prior, current in zip(stages, stages[1:]):
-            checkpoints.extend(((current[0] - 1, 23, prior[1:]), (current[0], 0, current[1:])))
+        # Exact milestone bounds plus linear midpoints in monotonic iteration order.
+        checkpoints = sorted(
+            [(it, 0, bounds) for it, *bounds in stages]
+            + [
+                (2500, 0, ((-.75, .75), (-.75, .75), (-1.5, 1.5))),
+                (10000, 0, ((-1.5, 1.5), (-1., 1.), (-2.5, 2.5))),
+            ],
+            key=lambda item: (item[0], item[1]),
+        )
         for iteration, remainder, expected in checkpoints:
             env.common_step_counter = iteration * 24 + remainder
             term.reset()
-            self.assertEqual(tuple(tuple(term.command_ranges[axis]) for axis in
-                ("lin_vel_x", "lin_vel_y", "ang_vel_yaw")), expected)
+            for axis, want in zip(("lin_vel_x", "lin_vel_y", "ang_vel_yaw"), expected):
+                self.assertAlmostEqual(term.command_ranges[axis][0], want[0], places=6)
+                self.assertAlmostEqual(term.command_ranges[axis][1], want[1], places=6)
             self.assertEqual(term.limit_vel["lin_vel_y"], [0] if iteration >= 25000 else [-1, 1])
         self.assertEqual(cfg.to_dict(), original)
         for iteration, *expected in stages[1:]:
@@ -105,8 +112,9 @@ class CommandTests(unittest.TestCase):
             # Mirrors restore_course: construct first, restore counter, then reset.
             resume_env.common_step_counter = iteration * 24
             resumed.reset()
-            self.assertEqual(tuple(tuple(resumed.command_ranges[axis]) for axis in
-                ("lin_vel_x", "lin_vel_y", "ang_vel_yaw")), tuple(expected))
+            for axis, want in zip(("lin_vel_x", "lin_vel_y", "ang_vel_yaw"), expected):
+                self.assertAlmostEqual(resumed.command_ranges[axis][0], want[0], places=6)
+                self.assertAlmostEqual(resumed.command_ranges[axis][1], want[1], places=6)
             self.assertEqual(resumed.limit_vel["lin_vel_y"], [0] if iteration >= 25000 else [-1, 1])
             self.assertEqual(resumed.zero_command_prob, .1)
         self.assertEqual(cfg.to_dict(), original)
@@ -261,8 +269,38 @@ class CommandTests(unittest.TestCase):
             self.assertEqual(decisions[-1][1].tolist(), [False, False, False, True])
             self.assertEqual(terrain.terrain_levels.tolist(), [4, 4, 4, 2])
             self.assertEqual(result["pyramid_stairs_inv/max_level_reached"].item(), 4.)
+            for key in ("l9_ratio", "l7_plus_ratio", "up_rate", "down_rate"):
+                self.assertIn(f"pyramid_stairs_inv/{key}", result)
+            self.assertAlmostEqual(result["pyramid_stairs_inv/up_rate"].item(), 0.75, places=6)
+            self.assertAlmostEqual(result["pyramid_stairs_inv/down_rate"].item(), 0.25, places=6)
             torch.testing.assert_close(term.commands_xy_accumulation,
                 before_budget + term.command[:, :2] * (.02 / 5.))
+
+    def test_early_termination_blocks_promotion_and_yaw_curve_avoids_false_demotion(self):
+        term, env, _ = fixture(("pyramid_stairs_inv",) * 3, counter=5000 * 24)
+        env.scene["robot"].data.root_lin_vel_b = NS(torch=torch.tensor([[1., 0., 0.], [1., 0., 0.], [0.1, 0., 0.]]))
+        term.reset()
+        terrain = env.scene.terrain
+        terrain.terrain_types = torch.full((3,), 2, dtype=torch.long)
+        terrain.terrain_levels = torch.full((3,), 5, dtype=torch.long)
+        decisions = []
+        terrain.update_env_origins = lambda ids, up, down: decisions.append((up.clone(), down.clone()))
+        env.command_manager = NS(get_term=lambda _: term)
+        # Env 0: terminated early even though max_move_distance > 4 m -> must demote, NOT promote.
+        # Env 1: followed curved yaw path (projected 4.0 / commanded 5.0 >= 50%), net radial 1.5 m -> hold level.
+        # Env 2: genuinely stalled (projected 0.5 / commanded 5.0 < 50%) -> demote.
+        env.reset_terminated = torch.tensor([True, False, False])
+        course = ThunderTerrainLevels(CurriculumTermCfg(func=ThunderTerrainLevels), env)
+        term._requested_velocity_command_b[:] = torch.tensor([[1., 0., 0.], [1., 0., 1.], [1., 0., 0.]])
+        term._update_command()
+        term.max_move_distance[:] = torch.tensor([4.5, 1.5, 0.5])
+        term.projected_move_distance[:] = torch.tensor([4.5, 4.0, 0.5])
+        term.commanded_move_distance[:] = torch.tensor([5.0, 5.0, 5.0])
+        env.episode_length_buf[:] = 250
+        env.common_step_counter += 1
+        course(env, torch.arange(3))
+        self.assertEqual(decisions[-1][0].tolist(), [False, False, False])
+        self.assertEqual(decisions[-1][1].tolist(), [True, False, True])
 
 
 if __name__ == "__main__":

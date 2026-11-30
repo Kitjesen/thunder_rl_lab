@@ -7,7 +7,8 @@ import xml.etree.ElementTree as ET
 import numpy as np
 
 from thunder_lab3.assets.contract import (A_POSE,A_POSE_CONTACT_HEIGHT,A_POSE_SPAWN_HEIGHT,
-    B_POSE,B_POSE_CONTACT_HEIGHT,B_POSE_SPAWN_HEIGHT,POSE,validate_urdf)
+    B_POSE,B_POSE_CONTACT_HEIGHT,B_POSE_SPAWN_HEIGHT,POSE,POSE_CONTACT_HEIGHT,POSE_SPAWN_HEIGHT,
+    packaged_urdf,validate_urdf)
 from tools.audits.geometry_audit import URDF_SHA256, rotate, transform, vec
 
 
@@ -84,6 +85,21 @@ class PoseCandidateTests(unittest.TestCase):
         np.testing.assert_allclose(inclinations, [-45.980, -45.980, -57.426, -57.426], atol=.002, rtol=0.)
         # The 0.4 mm FL calf-origin offset requires unequal raw front angles.
         self.assertGreater(abs(B_POSE["fr_thigh_joint"] + B_POSE["fl_thigh_joint"]), .001)
+
+    def test_default_pose_is_coplanar_mirrored_soft_limited_and_packaged(self):
+        self.assertEqual(packaged_urdf().resolve(), URDF.resolve())
+        report = validate_urdf(URDF, pose=POSE)
+        self.assertEqual(report["sha256"], URDF_SHA256)
+        for right, left in (("fr", "fl"), ("rr", "rl")):
+            for part in ("hip", "thigh", "calf", "foot"):
+                self.assertEqual(POSE[f"{right}_{part}_joint"], -POSE[f"{left}_{part}_joint"])
+        for name, (low, high) in report["joint_position_limits"].items():
+            center, half = (low + high) / 2, .9 * (high - low) / 2
+            self.assertLessEqual(abs(POSE[name] - center), half, name)
+        bottoms, _, _ = self.geometry(POSE)
+        self.assertAlmostEqual(-bottoms.min(), POSE_CONTACT_HEIGHT, places=10)
+        self.assertLess(np.ptp(bottoms), 5e-5)  # < 0.05 mm four-wheel coplanarity
+        self.assertAlmostEqual(POSE_SPAWN_HEIGHT - POSE_CONTACT_HEIGHT, .02, places=10)
 
 
 if __name__ == "__main__":

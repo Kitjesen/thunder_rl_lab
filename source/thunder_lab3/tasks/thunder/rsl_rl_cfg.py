@@ -8,6 +8,8 @@ from rsl_rl.moe_cts.config import (
 )
 from rsl_rl.utils.robogauge_evaluator import RoboGaugeEvaluatorCfg
 
+from .config import ENTROPY_COEF, EXPERIMENT_NAME, TEACHER_ENV_RATIO
+
 
 @configclass
 class ThunderMoeCtsRunnerCfg(RslRlMoeCtsRunnerCfg):
@@ -67,13 +69,18 @@ class ThunderMoeCtsRunnerCfg(RslRlMoeCtsRunnerCfg):
 
 @configclass
 class ThunderFreshMoeCtsRunnerCfg(ThunderMoeCtsRunnerCfg):
-    """Go2 optimizer defaults for new runs; the legacy log-std policy is unchanged."""
+    """Thunder Locomotion v0.0.1 MoE-CTS runner defaults; legacy log-std config is unchanged."""
+    experiment_name = EXPERIMENT_NAME
     clip_rewards = 10.0
     save_interval = 500
     max_iterations = 100000
 
     def __post_init__(self):
         self.policy.noise_std_type = "scalar"
+        # Learned from lope_rl_lab: 0.005 keeps scalar action noise std bounded (0.01 diverged to 40+ at 120k),
+        # and 50/50 teacher/student doubles blind student rollout data on stairs and obstacles.
+        self.algorithm.entropy_coef = ENTROPY_COEF
+        self.algorithm.teacher_env_ratio = TEACHER_ENV_RATIO
         self.newpose_compat['cumulative_target'] = 100000
         self.algorithm.symmetry_cfg = MoeCtsSymmetryCfg(
             symmetry_class='thunder_lab3.tasks.thunder.mdp.symmetry:ThunderSymmetry')

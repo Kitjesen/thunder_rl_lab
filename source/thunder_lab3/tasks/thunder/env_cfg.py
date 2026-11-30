@@ -14,15 +14,26 @@ from isaaclab.terrains import TerrainImporterCfg
 from isaaclab.utils import configclass
 from isaaclab_newton.physics import NewtonCfg,MJWarpSolverCfg,NewtonCollisionPipelineCfg,NewtonShapeCfg
 from thunder_lab3.assets.robot import robot_cfg
-from thunder_lab3.assets.contract import A_POSE,A_POSE_CONTACT_HEIGHT,A_POSE_SPAWN_HEIGHT
+from thunder_lab3.assets.contract import POSE,POSE_CONTACT_HEIGHT,POSE_SPAWN_HEIGHT
 from go2_rl_lab.tasks.mixed.mdp.curriculums import gradual_reward_weight_modification
 from go2_rl_lab.tasks.mixed.mdp import rewards as go2_rewards
 from .commands import ThunderRLGymVelocityCommandCfg,ThunderTerrainLevels
+from .config import (
+    EVAL_TERRAIN_MAP,
+    MAX_INIT_TERRAIN_LEVEL,
+    PHYSICS_SCHEMA,
+    STAIR_STEP_WIDTH_RANGE,
+    TERRAIN_SCHEMA,
+    UNDESIRED_CONTACT_FINAL_UPDATE,
+    UNDESIRED_CONTACT_FINAL_WEIGHT,
+    UNDESIRED_CONTACT_THRESHOLD_N,
+    UNDESIRED_CONTACT_WEIGHT,
+)
 from .scene_cfg import SceneCfg,ActionsCfg,fresh_actions_cfg
 from thunder_lab3.tasks.thunder.mdp.observations import policy_frame,critic_frame,NoisyPolicyFrame
 from .mdp.randomization import configure_randomization
 from thunder_lab3.tasks.thunder.mdp.privileged import LEG_JOINTS,JOINTS,WHEEL_BODIES
-from .terrain import terrain_cfg,ThunderTerrainImporterCfg,gradual_random_grid_terrain
+from .terrain import terrain_cfg,ThunderExactStairsGenerator,ThunderTerrainImporterCfg,gradual_random_grid_terrain
 from .mdp import terms as mdp
 
 
@@ -123,6 +134,9 @@ class FreshRewardsCfg(RewardsCfg):
         params={'max_penalty':20.})
     action_smoothness_l2=RewardTermCfg(func=go2_rewards.clipped_action_smoothness_l2,weight=-.01,
         params={'max_penalty':50.})
+    # Anti-knock non-wheel contact penalty (10 N ignores light sensor noise; ramps -1 -> -2 over 5k updates).
+    undesired_contacts=RewardTermCfg(func=mdp.nonwheel_contact_cost,weight=UNDESIRED_CONTACT_WEIGHT,
+        params={'threshold':UNDESIRED_CONTACT_THRESHOLD_N,'sensor_cfg':NONWHEEL_CONTACTS})
     # Replace the old whole-leg posture costs instead of stacking both objectives.
     stand_still=None
     joint_pos_penalty=None
@@ -163,6 +177,10 @@ class FreshCurriculumCfg(CurriculumCfg):
     base_height=CurriculumTermCfg(func=gradual_reward_weight_modification,
         params={'term_name':'cropped_ground_height','initial_weight':-1.,'final_weight':-10.,
                 'start_it':0,'end_it':5000})
+    undesired_contacts=CurriculumTermCfg(func=gradual_reward_weight_modification,
+        params={'term_name':'undesired_contacts','initial_weight':UNDESIRED_CONTACT_WEIGHT,
+                'final_weight':UNDESIRED_CONTACT_FINAL_WEIGHT,'start_it':0,
+                'end_it':UNDESIRED_CONTACT_FINAL_UPDATE})
 
 
 @configclass
@@ -244,12 +262,12 @@ def configure_playback(cfg):
     cfg.events.play_camera_interval=EventTermCfg(func=mdp.follow_play_camera,mode='interval',
         interval_range_s=(.02,.02),is_global_time=True,resample_interval_on_reset=False)
     choice=os.environ.get('NEWPOSE_EVAL_TERRAIN','mixed')
-    names={'flat':'flat','stairs_up':'pyramid_stairs_inv','stairs_down':'pyramid_stairs'}
     if choice!='mixed':
-        if choice not in names:raise ValueError('unknown NEWPOSE_EVAL_TERRAIN')
-        key=names[choice];selected=cfg.scene.terrain.terrain_generator.sub_terrains[key]
+        if choice not in EVAL_TERRAIN_MAP:raise ValueError('unknown NEWPOSE_EVAL_TERRAIN')
+        key=EVAL_TERRAIN_MAP[choice];selected=cfg.scene.terrain.terrain_generator.sub_terrains[key]
         selected.proportion=1.;cfg.scene.terrain.terrain_generator.sub_terrains={key:selected}
-        cfg.gradual_boxes=False
+        if key!='boxes':
+            cfg.gradual_boxes=False
     level=os.environ.get('NEWPOSE_EVAL_LEVEL')
     if level is not None:
         level=int(level)
@@ -274,18 +292,22 @@ class ThunderFreshEnvCfg(ThunderNewposeEnvCfg):
     terminations=FreshTerminationsCfg()
     gradual_boxes: bool=True
     height_weight: float=-1.
-    height_options: object=mdp.HeightOptions(target_height=A_POSE_CONTACT_HEIGHT,tolerance=.02,
+    height_options: object=mdp.HeightOptions(target_height=POSE_CONTACT_HEIGHT,tolerance=.02,
         max_reference_speed=.5,max_reference_lag=.1,min_valid_fraction=.8)
-    newpose_terrain_schema: str='thunder_fresh_10level_v4_go2_aligned_a_2dp'
-    newpose_physics_schema: str='newton_mjwarp_triangle_v1'
+    newpose_terrain_schema: str=TERRAIN_SCHEMA
+    newpose_physics_schema: str=PHYSICS_SCHEMA
 
     def __post_init__(self):
         super().__post_init__()
-        self.scene.robot=robot_cfg(pose=A_POSE,spawn_height=A_POSE_SPAWN_HEIGHT)
+        self.scene.robot=robot_cfg(pose=POSE,spawn_height=POSE_SPAWN_HEIGHT)
+        self.scene.terrain.physics_material=sim_utils.RigidBodyMaterialCfg(
+            friction_combine_mode='average',restitution_combine_mode='average',
+            static_friction=1.,dynamic_friction=1.,restitution=0.)
         self.decimation=4
         self.episode_length_s=25.
         self.sim.dt=.005
         self.sim.render_interval=self.decimation
+        self.sim.physics_material=self.scene.terrain.physics_material
         self.observations.policy.frame.func=NoisyPolicyFrame
         self.observations.single_obs.frame.func=NoisyPolicyFrame
         self.observations.policy.enable_corruption=True
@@ -296,8 +318,13 @@ class ThunderFreshEnvCfg(ThunderNewposeEnvCfg):
         self.sim.physics.solver_cfg.nconmax=128
         self.sim.physics.default_shape_cfg=NewtonShapeCfg(margin=.01)
         self.actions=fresh_actions_cfg()
-        self.scene.terrain.max_init_terrain_level=5
-        self.scene.terrain.terrain_generator.sub_terrains['boxes'].grid_height_range=(.01,.20)
+        self.scene.terrain.max_init_terrain_level=MAX_INIT_TERRAIN_LEVEL
+        generator=self.scene.terrain.terrain_generator
+        generator.class_type=ThunderExactStairsGenerator
+        for stair_key in ('pyramid_stairs','pyramid_stairs_inv'):
+            if stair_key in generator.sub_terrains:
+                generator.sub_terrains[stair_key].step_width_range=STAIR_STEP_WIDTH_RANGE
+        generator.sub_terrains['boxes'].grid_height_range=(.01,.20)
         self.scene.contact_forces.update_period=self.sim.dt
         self.scene.contact_forces.history_length=self.decimation
         configure_randomization(self)

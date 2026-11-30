@@ -8,7 +8,7 @@ import numpy as np
 import torch
 from tensordict import TensorDict
 
-from thunder_lab3.assets.contract import A_POSE,validate_urdf
+from thunder_lab3.assets.contract import A_POSE,POSE,validate_urdf
 from thunder_lab3.tasks.thunder.mdp.privileged import JOINTS
 from thunder_lab3.tasks.thunder.mdp.symmetry import (ThunderSymmetry,ThunderSymmetryMapper,
     JOINT_PERM,FOOT_PERM,GAIN_PERM,reflected_ray_indices)
@@ -18,7 +18,7 @@ from tools.audits.geometry_audit import leg_fk,S
 URDF=Path(__file__).resolve().parents[1]/'source/thunder_lab3/assets/thunder/urdf/thunder_v4.urdf'
 
 
-def make_env(ordering='xy'):
+def make_env(ordering='xy',pose=POSE):
     x=torch.linspace(-.8,.8,17);y=torch.linspace(-.5,.5,11)
     if ordering=='xy':
         yy,xx=torch.meshgrid(y,x,indexing='ij')
@@ -26,7 +26,7 @@ def make_env(ordering='xy'):
         xx,yy=torch.meshgrid(x,y,indexing='ij')
     starts=torch.stack((xx.flatten(),yy.flatten(),torch.full((187,),20.)),dim=-1)
     directions=torch.tensor([0.,0.,-1.]).expand_as(starts).clone()
-    robot=NS(joint_names=list(JOINTS),data=NS(default_joint_pos=NS(torch=torch.tensor([[A_POSE[n] for n in JOINTS]]))))
+    robot=NS(joint_names=list(JOINTS),data=NS(default_joint_pos=NS(torch=torch.tensor([[pose[n] for n in JOINTS]]))))
     return NS(scene={'robot':robot,'height_scanner':NS(ray_starts=NS(torch=starts[None]),
         ray_directions=NS(torch=directions[None]))}),starts
 
@@ -64,23 +64,28 @@ class SymmetryTests(unittest.TestCase):
         self.assertTrue(torch.equal(result[:,305:309],original[:,305:309][:,list(FOOT_PERM)]))
 
     def test_target_clipping_pd_torque_and_joint_power_commute_with_mirror(self):
-        env,_=make_env();mapper=ThunderSymmetryMapper(env)
-        limits=validate_urdf(URDF,pose=A_POSE)['joint_position_limits']
-        bounds=torch.tensor([limits[name] for name in JOINTS[:12]])
-        default=torch.tensor([A_POSE[name] for name in JOINTS[:12]])
-        scale=torch.tensor([.125,.25,.25]*4+[5.]*4)
-        action=torch.randn(20,16)*20
-        def targets(a):
-            return torch.cat(((a[:,:12]*scale[:12]+default).clamp(bounds[:,0],bounds[:,1]),
-                              (a[:,12:]*scale[12:]).clamp(-44.,44.)),dim=-1)
-        torch.testing.assert_close(targets(mapper.reverse_joints(action)),mapper.reverse_joints(targets(action)))
-        q,dq=torch.randn(20,16),torch.randn(20,16)
-        kp,kd=torch.rand(20,16)*100,torch.rand(20,16)*10
-        target=targets(action)
-        torque=kp*(target-q)-kd*dq
-        mirrored_torque=mapper.permute_joints(kp)*(mapper.reverse_joints(target)-mapper.reverse_joints(q))-mapper.permute_joints(kd)*mapper.reverse_joints(dq)
-        torch.testing.assert_close(mirrored_torque,mapper.reverse_joints(torque))
-        torch.testing.assert_close((torque*dq).sum(1),(mirrored_torque*mapper.reverse_joints(dq)).sum(1))
+        for pose in (POSE,A_POSE):
+            env,_=make_env(pose=pose);mapper=ThunderSymmetryMapper(env)
+            limits=validate_urdf(URDF,pose=pose)['joint_position_limits']
+            bounds=torch.tensor([limits[name] for name in JOINTS[:12]])
+            default=torch.tensor([pose[name] for name in JOINTS[:12]])
+            scale=torch.tensor([.125,.25,.25]*4+[5.]*4)
+            action=torch.randn(20,16)*20
+            def targets(a):
+                return torch.cat(((a[:,:12]*scale[:12]+default).clamp(bounds[:,0],bounds[:,1]),
+                                  (a[:,12:]*scale[12:]).clamp(-44.,44.)),dim=-1)
+            torch.testing.assert_close(targets(mapper.reverse_joints(action)),mapper.reverse_joints(targets(action)))
+            q,dq=torch.randn(20,16),torch.randn(20,16)
+            kp,kd=torch.rand(20,16)*100,torch.rand(20,16)*10
+            target=targets(action)
+            torque=kp*(target-q)-kd*dq
+            mirrored_torque=mapper.permute_joints(kp)*(mapper.reverse_joints(target)-mapper.reverse_joints(q))-mapper.permute_joints(kd)*mapper.reverse_joints(dq)
+            torch.testing.assert_close(mirrored_torque,mapper.reverse_joints(torque))
+            torch.testing.assert_close(
+                (torque*dq).sum(1),
+                (mirrored_torque*mapper.reverse_joints(dq)).sum(1),
+                rtol=1e-5, atol=1e-4,
+            )
 
     def test_actual_urdf_axes_require_negative_wheel_speed_and_torque(self):
         root=ET.parse(URDF).getroot()

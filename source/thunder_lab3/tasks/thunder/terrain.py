@@ -10,6 +10,49 @@ from go2_rl_lab.tasks.mixed.terrain_mesh import MixedTerrainImporter
 from isaaclab.terrains import TerrainImporterCfg
 from isaaclab.utils import configclass
 
+from .config import build_exact_stairs_mesh
+
+
+@configclass
+class ThunderPyramidStairsTerrainCfg(terrain_gen.MeshPyramidStairsTerrainCfg):
+    step_width_range: tuple[float, float] | None = None
+
+
+@configclass
+class ThunderInvertedPyramidStairsTerrainCfg(terrain_gen.MeshInvertedPyramidStairsTerrainCfg):
+    step_width_range: tuple[float, float] | None = None
+
+
+class ThunderExactStairsGenerator(PerSubTerrainSlopeThresholdGenerator):
+    """Exact 90-deg box-ring stair generator with per-tile GB randomized tread widths (26-30 cm)."""
+
+    def _get_terrain_mesh(self, difficulty, cfg):
+        width_range = getattr(cfg, "step_width_range", None)
+        if width_range is not None and isinstance(
+            cfg, (terrain_gen.MeshPyramidStairsTerrainCfg, terrain_gen.MeshInvertedPyramidStairsTerrainCfg)
+        ):
+            step_height = float(cfg.step_height_range[0]) + float(difficulty) * (
+                float(cfg.step_height_range[1]) - float(cfg.step_height_range[0])
+            )
+            if len(width_range) == 2 and float(width_range[1]) > float(width_range[0]):
+                step_width = float(self.np_rng.uniform(float(width_range[0]), float(width_range[1])))
+            else:
+                step_width = float(cfg.step_width)
+            inverted = isinstance(cfg, terrain_gen.MeshInvertedPyramidStairsTerrainCfg)
+            mesh, origin = build_exact_stairs_mesh(
+                size=tuple(float(v) for v in cfg.size),
+                border_width=float(cfg.border_width),
+                platform_width=float(cfg.platform_width),
+                step_width=step_width,
+                step_height=step_height,
+                inverted=inverted,
+            )
+            transform = np.eye(4)
+            transform[:2, 3] = -float(cfg.size[0]) * 0.5, -float(cfg.size[1]) * 0.5
+            mesh.apply_transform(transform)
+            return mesh, np.asarray(origin, dtype=np.float64) + transform[:3, 3]
+        return super()._get_terrain_mesh(difficulty, cfg)
+
 
 class ThunderTerrainImporter(MixedTerrainImporter):
     def _compute_env_origins_curriculum(self,num_envs,origins):
@@ -84,8 +127,8 @@ def terrain_cfg():
         difficulty_range=(0.,1.),use_cache=False,curriculum=True,color_scheme='none',
         sub_terrains={
             'flat':MeshFlatSlabTerrainCfg(proportion=.10),
-            'pyramid_stairs':terrain_gen.MeshPyramidStairsTerrainCfg(proportion=.15,border_width=1.,step_height_range=(.05,.25),step_width=.3,platform_width=3.,holes=False),
-            'pyramid_stairs_inv':terrain_gen.MeshInvertedPyramidStairsTerrainCfg(proportion=.15,border_width=1.,step_height_range=(.05,.25),step_width=.3,platform_width=3.,holes=False),
+            'pyramid_stairs':ThunderPyramidStairsTerrainCfg(proportion=.15,border_width=1.,step_height_range=(.05,.25),step_width=.3,platform_width=3.,holes=False),
+            'pyramid_stairs_inv':ThunderInvertedPyramidStairsTerrainCfg(proportion=.15,border_width=1.,step_height_range=(.05,.25),step_width=.3,platform_width=3.,holes=False),
             'boxes':terrain_gen.MeshRandomGridTerrainCfg(proportion=.15,grid_width=.45,grid_height_range=(.05,.20),platform_width=2.,holes=False),
             'random_rough':terrain_gen.HfRandomUniformTerrainCfg(proportion=.15,border_width=.25,noise_range=(.02,.10),noise_step=.02,function=progressive_rough),
             'hf_pyramid_slope':terrain_gen.HfPyramidSlopedTerrainCfg(proportion=.10,border_width=.25,slope_range=(0.,math.tan(math.radians(40))),platform_width=2.,function=pyramid_slope),

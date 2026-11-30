@@ -1,0 +1,160 @@
+"""Dependency-free offline tests for Thunder Locomotion v0.0.1.
+
+Run locally without Isaac Lab / Newton / Go2:
+    PYTHONPATH=source python -m unittest tests.test_locomotion_v0_0_1 -v
+"""
+from __future__ import annotations
+
+import importlib.util
+from pathlib import Path
+import unittest
+
+import numpy as np
+import torch
+
+import thunder_lab3
+from thunder_lab3.assets.contract import (
+    POSE,
+    POSE_CONTACT_HEIGHT,
+    POSE_SPAWN_HEIGHT,
+    packaged_urdf,
+    validate_urdf,
+)
+from thunder_lab3.tasks.thunder import FRESH_TASK_ID, LEGACY_TASK_ID, LOCOMOTION_TASK_ID
+from thunder_lab3.tasks.thunder.config import (
+    ENTROPY_COEF,
+    EVAL_TERRAIN_MAP,
+    EXPERIMENT_NAME,
+    FRICTION_RANGE,
+    IMU_TILT_BIAS_RAD,
+    MAX_INIT_TERRAIN_LEVEL,
+    SOLVER_NJMAX,
+    STAIR_STEP_WIDTH_RANGE,
+    TEACHER_ENV_RATIO,
+    TERRAIN_SCHEMA,
+    UNDESIRED_CONTACT_FINAL_UPDATE,
+    UNDESIRED_CONTACT_FINAL_WEIGHT,
+    UNDESIRED_CONTACT_THRESHOLD_N,
+    UNDESIRED_CONTACT_WEIGHT,
+    VERSION,
+    apply_gravity_tilt_bias,
+    build_exact_stairs_mesh,
+    compute_terrain_level_updates,
+    interpolate_command_ranges,
+)
+
+
+class LocomotionV001OfflineTests(unittest.TestCase):
+    def test_release_version_identifiers_and_cli_terrain_parity(self):
+        self.assertEqual(thunder_lab3.__version__, "0.0.1")
+        self.assertEqual(VERSION, "0.0.1")
+        self.assertEqual(LOCOMOTION_TASK_ID, "Thunder-Locomotion-v0")
+        self.assertEqual(FRESH_TASK_ID, "Thunder-Locomotion-v0")
+        self.assertEqual(LEGACY_TASK_ID, "Thunder-Newpose-Newton3-v0")
+        self.assertEqual(EXPERIMENT_NAME, "thunder_locomotion")
+        self.assertEqual(TERRAIN_SCHEMA, "thunder_locomotion_v0_0_1")
+        self.assertEqual(ENTROPY_COEF, 0.005)
+        self.assertEqual(TEACHER_ENV_RATIO, 0.5)
+        self.assertEqual(FRICTION_RANGE, (0.25, 2.0))
+        self.assertEqual(IMU_TILT_BIAS_RAD, 0.04)
+        self.assertEqual(SOLVER_NJMAX, 512)
+        self.assertEqual(MAX_INIT_TERRAIN_LEVEL, 1)
+        self.assertEqual(STAIR_STEP_WIDTH_RANGE, (0.26, 0.30))
+        self.assertEqual(UNDESIRED_CONTACT_THRESHOLD_N, 10.0)
+        self.assertEqual(UNDESIRED_CONTACT_WEIGHT, -1.0)
+        self.assertEqual(UNDESIRED_CONTACT_FINAL_WEIGHT, -2.0)
+        self.assertEqual(UNDESIRED_CONTACT_FINAL_UPDATE, 5000)
+
+        launch_path = Path(__file__).resolve().parents[1] / "scripts" / "rsl_rl" / "launch.py"
+        spec = importlib.util.spec_from_file_location("thunder_launch_cli", launch_path)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        self.assertEqual(tuple(module.EVAL_TERRAINS), ("mixed", *EVAL_TERRAIN_MAP.keys()))
+
+    def test_packaged_urdf_and_pose_contract(self):
+        urdf = packaged_urdf()
+        self.assertTrue(urdf.is_file())
+        report = validate_urdf(urdf, pose=POSE)
+        self.assertEqual(len(report["joint_names"]), 16)
+        self.assertAlmostEqual(POSE_SPAWN_HEIGHT - POSE_CONTACT_HEIGHT, 0.02, places=10)
+
+    def test_interpolate_command_ranges_linear_ramp_and_clamping(self):
+        initial = {"lin_vel_x": (-0.5, 0.5), "lin_vel_y": (-0.5, 0.5), "ang_vel_yaw": (-1.0, 1.0)}
+        stages = [
+            {"iter": 15000, "lin_vel_x": (-2.0, 2.0), "ang_vel_yaw": (-3.0, 3.0)},
+            {"iter": 5000, "lin_vel_x": (-1.0, 1.0), "lin_vel_y": (-1.0, 1.0), "ang_vel_yaw": (-2.0, 2.0)},
+        ]
+        self.assertEqual(interpolate_command_ranges(-10.0, initial, stages), initial)
+        self.assertEqual(interpolate_command_ranges(0.0, initial, stages), initial)
+        mid1 = interpolate_command_ranges(2500.0, initial, stages)
+        self.assertEqual(mid1["lin_vel_x"], (-0.75, 0.75))
+        self.assertEqual(mid1["lin_vel_y"], (-0.75, 0.75))
+        self.assertEqual(mid1["ang_vel_yaw"], (-1.5, 1.5))
+        mid2 = interpolate_command_ranges(10000.0, initial, stages)
+        self.assertEqual(mid2["lin_vel_x"], (-1.5, 1.5))
+        self.assertEqual(mid2["lin_vel_y"], (-1.0, 1.0))
+        self.assertEqual(mid2["ang_vel_yaw"], (-2.5, 2.5))
+        after = interpolate_command_ranges(99999.0, initial, stages)
+        self.assertEqual(after, {"lin_vel_x": (-2.0, 2.0), "lin_vel_y": (-1.0, 1.0), "ang_vel_yaw": (-3.0, 3.0)})
+
+    def test_compute_terrain_level_updates_clean_climb_and_yaw_guard(self):
+        max_dist = torch.tensor([4.2, 4.5, 1.8, 0.4, 0.05])
+        terminated = torch.tensor([False, True, False, False, False])
+        projected = torch.tensor([4.2, 4.5, 3.5, 0.8, 0.05])
+        commanded = torch.tensor([5.0, 5.0, 5.0, 5.0, 0.5])
+        up, down = compute_terrain_level_updates(max_dist, 8.0, terminated, projected, commanded)
+        self.assertEqual(up.tolist(), [True, False, False, False, False])
+        self.assertEqual(down.tolist(), [False, True, False, True, False])
+        self.assertFalse(bool((up & down).any()))
+
+    def test_apply_gravity_tilt_bias_preserves_unit_norm_and_direction(self):
+        g = torch.tensor([[0.0, 0.0, -1.0]] * 5, dtype=torch.float64)
+        roll = torch.tensor([0.0, 0.04, -0.04, 0.0, 0.03], dtype=torch.float64)
+        pitch = torch.tensor([0.0, 0.0, 0.0, 0.04, -0.035], dtype=torch.float64)
+        rotated = apply_gravity_tilt_bias(g, roll, pitch)
+        norms = torch.linalg.vector_norm(rotated, dim=-1)
+        torch.testing.assert_close(norms, torch.ones(5, dtype=torch.float64), atol=1e-12, rtol=0.0)
+        torch.testing.assert_close(rotated[0], g[0], atol=1e-12, rtol=0.0)
+        self.assertAlmostEqual(rotated[3, 0].item(), -np.sin(0.04), places=12)
+        self.assertAlmostEqual(rotated[3, 1].item(), 0.0, places=12)
+        self.assertAlmostEqual(rotated[3, 2].item(), -np.cos(0.04), places=12)
+        self.assertAlmostEqual(rotated[1, 0].item(), 0.0, places=12)
+        self.assertAlmostEqual(rotated[1, 1].item(), np.sin(0.04), places=12)
+        self.assertAlmostEqual(rotated[1, 2].item(), -np.cos(0.04), places=12)
+
+    def test_build_exact_stairs_mesh_watertight_and_exact_gb_dimensions(self):
+        for inverted in (False, True):
+            for step_width in (0.26, 0.28, 0.30):
+                for step_height in (0.05, 0.15, 0.25):
+                    with self.subTest(inverted=inverted, w=step_width, h=step_height):
+                        mesh, origin = build_exact_stairs_mesh(
+                            size=(8.0, 8.0),
+                            border_width=1.0,
+                            platform_width=3.0,
+                            step_width=step_width,
+                            step_height=step_height,
+                            inverted=inverted,
+                        )
+                        self.assertTrue(mesh.is_watertight)
+                        self.assertGreater(mesh.volume, 0.0)
+                        np.testing.assert_allclose(origin[:2], [4.0, 4.0], atol=1e-12)
+                        expected_steps = int((6.0 - 3.0) // (2.0 * step_width))
+                        expected_z = (-1.0 if inverted else 1.0) * (expected_steps + 1) * step_height
+                        self.assertAlmostEqual(origin[2], expected_z, places=10)
+                        np.testing.assert_allclose(mesh.bounds[0, :2], [0.0, 0.0], atol=1e-12)
+                        np.testing.assert_allclose(mesh.bounds[1, :2], [8.0, 8.0], atol=1e-12)
+                        if inverted:
+                            self.assertAlmostEqual(mesh.bounds[1, 2], 0.0, places=10)
+                            self.assertAlmostEqual(mesh.bounds[0, 2], expected_z - 0.1, places=10)
+                        else:
+                            self.assertAlmostEqual(mesh.bounds[1, 2], expected_z, places=10)
+                            self.assertAlmostEqual(mesh.bounds[0, 2], -0.1, places=10)
+
+        with self.assertRaises(ValueError):
+            build_exact_stairs_mesh((8.0, 8.0), 1.0, 3.0, 0.0, 0.15, inverted=False)
+        with self.assertRaises(ValueError):
+            build_exact_stairs_mesh((8.0, 8.0), 1.0, 3.0, 2.0, 0.15, inverted=True)
+
+
+if __name__ == "__main__":
+    unittest.main()

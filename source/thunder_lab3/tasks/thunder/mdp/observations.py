@@ -2,6 +2,7 @@
 import torch
 from isaaclab.managers import ManagerTermBase
 
+from ..config import IMU_TILT_BIAS_RAD, apply_gravity_tilt_bias
 from thunder_lab3.tasks.thunder.mdp.privileged import JOINTS, LEG_JOINTS, WHEEL_BODIES, normalized_features
 
 
@@ -33,15 +34,22 @@ def policy_tensor_frame(angular_velocity, gravity, commands, relative_legs, rela
 
 
 class _SharedFrameNoise:
-    """One sensor-noise sample per physics observation, shared by both actor groups."""
-    def __init__(self):
+    """One sensor-noise sample + per-episode IMU tilt bias per physics observation, shared by both actor groups."""
+    def __init__(self, imu_tilt_bias_rad=IMU_TILT_BIAS_RAD):
         self.sample = None
         self.valid = None
         self.step = None
+        self.imu_tilt_bias_rad = float(imu_tilt_bias_rad)
+        self.imu_roll_bias = None
+        self.imu_pitch_bias = None
+        self.bias_valid = None
 
     def reset(self, env_ids=None):
+        idx = slice(None) if env_ids is None else env_ids
         if self.valid is not None:
-            self.valid[slice(None) if env_ids is None else env_ids] = False
+            self.valid[idx] = False
+        if self.bias_valid is not None:
+            self.bias_valid[idx] = False
 
     def apply(self, raw, step):
         if raw.ndim != 2 or raw.shape[1] != 53:
@@ -49,8 +57,25 @@ class _SharedFrameNoise:
         if self.sample is None:
             self.sample = torch.zeros_like(raw)
             self.valid = torch.zeros(len(raw), dtype=torch.bool, device=raw.device)
+            self.imu_roll_bias = torch.zeros(len(raw), dtype=raw.dtype, device=raw.device)
+            self.imu_pitch_bias = torch.zeros(len(raw), dtype=raw.dtype, device=raw.device)
+            self.bias_valid = torch.zeros(len(raw), dtype=torch.bool, device=raw.device)
         elif self.sample.shape != raw.shape or self.sample.device != raw.device or self.sample.dtype != raw.dtype:
             raise ValueError("Observation noise cache shape/device/dtype changed")
+        refresh_bias = ~self.bias_valid
+        if refresh_bias.any():
+            if self.imu_tilt_bias_rad > 0.0:
+                count = int(refresh_bias.sum().item())
+                self.imu_roll_bias[refresh_bias] = (
+                    2.0 * torch.rand(count, dtype=raw.dtype, device=raw.device) - 1.0
+                ) * self.imu_tilt_bias_rad
+                self.imu_pitch_bias[refresh_bias] = (
+                    2.0 * torch.rand(count, dtype=raw.dtype, device=raw.device) - 1.0
+                ) * self.imu_tilt_bias_rad
+            else:
+                self.imu_roll_bias[refresh_bias] = 0.0
+                self.imu_pitch_bias[refresh_bias] = 0.0
+            self.bias_valid[refresh_bias] = True
         if self.step != step:
             self.valid.zero_()
             self.step = step
@@ -59,8 +84,13 @@ class _SharedFrameNoise:
         amplitude = raw.new_tensor([.2]*3 + [.05]*3 + [0.]*3 + [.03]*12 + [2.]*16 + [0.]*16)
         self.sample[refresh] = (2*torch.rand_like(raw[refresh])-1)*amplitude
         self.valid[refresh] = True
+        if self.imu_tilt_bias_rad > 0.0:
+            biased = raw.clone()
+            biased[:, 3:6] = apply_gravity_tilt_bias(raw[:, 3:6], self.imu_roll_bias, self.imu_pitch_bias)
+        else:
+            biased = raw
         scale = raw.new_tensor([.25]*3 + [1.]*18 + [.05]*16 + [1.]*16)
-        return (raw+self.sample).clamp(-100,100)*scale
+        return (biased+self.sample).clamp(-100,100)*scale
 
 
 class NoisyPolicyFrame(ManagerTermBase):

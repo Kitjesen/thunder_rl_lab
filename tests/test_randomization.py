@@ -12,6 +12,7 @@ from scripts.probe_alignment import qualified_class
 
 from go2_rl_lab.physics.randomize import apply_body_com_buckets
 from go2_rl_lab.tasks.mixed.mdp.events import randomize_action_joint_pos_offset
+from thunder_lab3.tasks.thunder.config import FRICTION_RANGE, SOLVER_NJMAX
 from thunder_lab3.tasks.thunder.mdp.randomization import configure_randomization
 from thunder_lab3.tasks.thunder.mdp.privileged import LEG_JOINTS, JOINTS
 
@@ -88,12 +89,17 @@ class RandomizationTest(unittest.TestCase):
         from go2_rl_lab.tasks.mixed.env_cfg import EventCfg
         cfg = configured()
         official = EventCfg()
+        self.assertEqual(cfg.sim.physics.solver_cfg.njmax, SOLVER_NJMAX)
         for name in ("randomize_rigid_body_material", "randomize_push_robot"):
             ours, reference = getattr(cfg.events, name), getattr(official, name)
             self.assertIs(ours.func, reference.func)
             self.assertEqual(ours.mode, reference.mode)
             for key, value in reference.params.items():
-                if key != "asset_cfg":
+                if key == "asset_cfg":
+                    continue
+                if name == "randomize_rigid_body_material" and key in ("static_friction_range", "dynamic_friction_range"):
+                    self.assertEqual(ours.params[key], FRICTION_RANGE)
+                else:
                     self.assertEqual(ours.params[key], value)
         self.assertEqual(cfg.events.randomize_push_robot.interval_range_s, (4., 4.))
 

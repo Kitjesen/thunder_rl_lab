@@ -1,4 +1,4 @@
-"""Asset checks, legacy pose, symmetric two-decimal A and historical level-B pose."""
+"""Asset checks, default POSE (front-wheel-leading), historical A_POSE and level-B pose."""
 import hashlib
 import math
 import xml.etree.ElementTree as ET
@@ -11,6 +11,13 @@ POSE = {
     "rl_hip_joint": -0.12, "rl_thigh_joint": -2.1501, "rl_calf_joint": -1.8405,
     "fr_foot_joint": 0.0, "fl_foot_joint": 0.0, "rr_foot_joint": 0.0, "rl_foot_joint": 0.0,
 }
+POSE_CONTACT_HEIGHT = 0.44057023590740707
+POSE_SPAWN_HEIGHT = POSE_CONTACT_HEIGHT + 0.02
+
+
+def packaged_urdf() -> Path:
+    """Return the absolute path to the packaged thunder_v4.urdf asset."""
+    return (Path(__file__).resolve().parent / "thunder" / "urdf" / "thunder_v4.urdf").resolve()
 
 # User-selected A, truncated toward zero to two decimals with mirrored motor angles.
 # Raw-angle symmetry is not exact geometric symmetry in this URDF.

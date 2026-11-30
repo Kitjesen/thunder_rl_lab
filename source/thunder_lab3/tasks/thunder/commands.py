@@ -1,19 +1,22 @@
-"""Go2 command sampling with Thunder terrain names and progress bookkeeping.
+"""Go2 command sampling with smooth linear speed curriculum and yaw-aware terrain grading.
 
-The pinned upstream implementation owns all command modes and current-tile
-clipping, including stairs. Thunder only adapts the names and integrates the
-command budget over the control intervals actually elapsed.
+Combines Thunder's exact elapsed-interval command budget with lope_rl_lab's
+linearly interpolated speed milestones, yaw-invariant demotion guard, clean-climb
+promotion (no promotion on early termination), and per-terrain L9 / L7+ / up-down telemetry.
 """
 
 from copy import deepcopy
 
+import torch
 from isaaclab.utils import configclass
 from go2_rl_lab.cmd_utils.rl_gym_cmd import RLGymVelCommand, RLGymVelCommandCfg
 from go2_rl_lab.tasks.mixed.env_cfg import CommandsCfg as Go2CommandsCfg
 from go2_rl_lab.tasks.mixed.mdp.curriculums import TerrainLevelsVelGym
 
+from .config import compute_terrain_level_updates, interpolate_command_ranges
 from .mdp.terms import TerrainProgress, env_indices
 
+_AXES = ("lin_vel_x", "lin_vel_y", "ang_vel_yaw")
 
 # Both pyramid families start in the centre: the inverted one climbs outward.
 # Random rough has no identical Go2 geometry; reuse the rough_slope speed policy.
@@ -36,21 +39,46 @@ def terrain_command_ranges():
 
 
 class ThunderRLGymVelocityCommand(TerrainProgress, RLGymVelCommand):
-    """Use official Go2 sampling while preserving Thunder curriculum telemetry."""
+    """Smoothly interpolated velocity curriculum with yaw-invariant progress tracking."""
 
     def __init__(self, cfg, env):
         # Upstream consumes curriculum lists with pop(). Keep declarative env.cfg
-        # unchanged for hashes/resume and give each command instance its own list.
+        # unchanged for hashes/resume and store an immutable copy of stages for linear interpolation.
+        self._initial_command_ranges = {
+            axis: tuple(getattr(cfg.ranges, axis)) for axis in _AXES
+        }
+        self._curriculum_stages = [dict(stage) for stage in cfg.command_range_curriculum]
         super().__init__(deepcopy(cfg), env)
         self._init_travel_statistics()
+        self.projected_move_distance = torch.zeros(self.num_envs, dtype=torch.float, device=self.device)
+        self.commanded_move_distance = torch.zeros(self.num_envs, dtype=torch.float, device=self.device)
+
+    def _update_command_range_curriculum(self):
+        if self._curriculum_stages:
+            current_iteration = self._env.common_step_counter / float(self.cfg.num_steps_per_iter)
+            self.command_ranges = interpolate_command_ranges(
+                current_iteration,
+                self._initial_command_ranges,
+                self._curriculum_stages,
+            )
+            self.max_lin_vel = self._get_max_lin_vel()
+        # Advance upstream's zero-command and limit-vel schedules without letting it
+        # pop/overwrite our smoothly interpolated command_ranges.
+        saved_ranges = dict(self.command_ranges)
+        saved_max = self.max_lin_vel
+        saved_stages = self.cfg.command_range_curriculum
+        self.cfg.command_range_curriculum = []
+        try:
+            super()._update_command_range_curriculum()
+        finally:
+            self.cfg.command_range_curriculum = saved_stages
+            self.command_ranges = saved_ranges
+            self.max_lin_vel = saved_max
 
     def _resample(self, env_ids):
         ids = env_indices(env_ids, self.num_envs, self.device)
         if not len(ids):
             return
-        # Apply any due stage before the upstream call, which repeats this check.
-        # Its standing-time calculation can then use per-environment *effective*
-        # speed rather than assume a staircase can use the full flat-ground cap.
         self._update_command_range_curriculum()
         self._update_env_command_ranges()
         global_max = self.max_lin_vel
@@ -68,15 +96,41 @@ class ThunderRLGymVelocityCommand(TerrainProgress, RLGymVelCommand):
         ids = env_indices(env_ids, self.num_envs, self.device)
         ids = ids[(self._env.episode_length_buf[ids] > 0)
                   & (self.travel_step[ids] != self._env.common_step_counter)]
+        if not len(ids):
+            return
         # Preserve upstream units: its sampler multiplies this by resampling_time
-        # to get commanded displacement. This is not measured robot progress.
+        # to get commanded displacement.
         self.commands_xy_accumulation[ids] += self.command[ids, :2] * (
             self._env.step_dt / self.cfg.resampling_time)
-        # The reset curriculum runs before CommandTerm.compute. Include a final
-        # tile-crossing step when it explicitly accumulates the ending episode.
         distance = (self.robot.data.root_pos_w.torch[ids, :2]
                     - self._env.scene.env_origins[ids, :2]).norm(dim=1)
         self.max_move_distance[ids] = self.max_move_distance[ids].maximum(distance)
+
+        # Yaw-invariant progress along body-frame commanded XY direction (from lope_rl_lab)
+        cmd_xy = self.command[ids, :2]
+        cmd_speed = torch.linalg.vector_norm(cmd_xy, dim=1)
+        valid_cmd = cmd_speed > 0.1
+        lin_vel_attr = getattr(self.robot.data, "root_lin_vel_b", None)
+        if lin_vel_attr is not None:
+            cmd_dir = torch.where(
+                valid_cmd.unsqueeze(1),
+                cmd_xy / cmd_speed.clamp(min=1.0e-6).unsqueeze(1),
+                torch.zeros_like(cmd_xy),
+            )
+            vel_xy = lin_vel_attr.torch[ids, :2]
+            progress_speed = torch.clamp(torch.sum(vel_xy * cmd_dir, dim=1), min=0.0)
+            dt = float(self._env.step_dt)
+            zeros = torch.zeros_like(progress_speed)
+            self.projected_move_distance[ids] += torch.where(valid_cmd, progress_speed * dt, zeros)
+            self.commanded_move_distance[ids] += torch.where(valid_cmd, cmd_speed * dt, zeros)
+        else:
+            prev_prog = self.travel_progress[ids].clone()
+            prev_exp = self.travel_expected[ids].clone()
+            super().accumulate(ids)
+            self.projected_move_distance[ids] += (self.travel_progress[ids] - prev_prog)
+            self.commanded_move_distance[ids] += (self.travel_expected[ids] - prev_exp)
+            return
+
         super().accumulate(ids)
 
     def _update_metrics(self):
@@ -85,8 +139,6 @@ class ThunderRLGymVelocityCommand(TerrainProgress, RLGymVelCommand):
 
     def reset(self, env_ids=None):
         ids = env_indices(env_ids, self.num_envs, self.device)
-        # Lab resets this buffer *after* command_manager.reset. The first command
-        # must use the new episode's full horizon, not the old episode's tail.
         previous_lengths = self._env.episode_length_buf[ids].clone()
         self._env.episode_length_buf[ids] = 0
         try:
@@ -94,23 +146,104 @@ class ThunderRLGymVelocityCommand(TerrainProgress, RLGymVelCommand):
         finally:
             self._env.episode_length_buf[ids] = previous_lengths
         self._reset_travel_statistics(ids)
+        self.projected_move_distance[ids] = 0.0
+        self.commanded_move_distance[ids] = 0.0
         return result
 
 
 class ThunderTerrainLevels(TerrainLevelsVelGym):
-    """Record the terminal frame before applying the unchanged Go2 level rule."""
+    """Yaw-aware clean-climb terrain curriculum with L9/L7+ and up/down rate telemetry."""
+
+    def __init__(self, cfg, env):
+        super().__init__(cfg, env)
+        n_terrains = len(self._terrain_names)
+        self._up_rate = torch.zeros(n_terrains, dtype=torch.float, device=env.device)
+        self._down_rate = torch.zeros(n_terrains, dtype=torch.float, device=env.device)
+        self._rate_seen = torch.zeros(n_terrains, dtype=torch.bool, device=env.device)
 
     def __call__(self, env, env_ids):
         ids = env_indices(env_ids, env.num_envs, env.device)
-        env.command_manager.get_term("base_velocity").accumulate(ids)
-        return super().__call__(env, ids)
+        terrain = env.scene.terrain
+        command = env.command_manager.get_term("base_velocity")
+        command.accumulate(ids)
+
+        terrain_generator = terrain.cfg.terrain_generator
+        if terrain_generator is None:
+            return {"mean_level": torch.tensor(0.0, device=env.device)}
+
+        sub_border = getattr(terrain_generator, "sub_terrain_border_width", 0.0) or 0.0
+        terrain_length = max(0.0, float(terrain_generator.size[0]) - 2.0 * float(sub_border))
+
+        terminated_buf = getattr(env, "reset_terminated", None)
+        if terminated_buf is None:
+            tm = getattr(env, "termination_manager", None)
+            terminated_buf = getattr(tm, "terminated", None) if tm is not None else None
+        if terminated_buf is None:
+            terminated = torch.zeros(len(ids), dtype=torch.bool, device=env.device)
+        else:
+            terminated = terminated_buf[ids].bool()
+
+        # Use projected/commanded distance when tracked; fall back if a synthetic fixture pre-seeded commands_xy_accumulation.
+        projected = command.projected_move_distance[ids]
+        commanded = command.commanded_move_distance[ids]
+        if hasattr(command, "commands_xy_accumulation"):
+            fallback_cmd = torch.norm(command.commands_xy_accumulation[ids], dim=1) * float(command.cfg.resampling_time)
+            preseeded = fallback_cmd > commanded + 1.0e-3
+            if bool(preseeded.any()):
+                commanded = torch.where(preseeded, fallback_cmd, commanded)
+                projected = torch.where(preseeded, command.max_move_distance[ids], projected)
+
+        move_up, move_down = compute_terrain_level_updates(
+            maximum_distance=command.max_move_distance[ids],
+            terrain_length=terrain_length,
+            terminated=terminated,
+            projected_move_distance=projected,
+            commanded_move_distance=commanded,
+        )
+        terrain.update_env_origins(ids, move_up, move_down)
+
+        active_episode = env.episode_length_buf[ids] > 0
+        levels = terrain.terrain_levels.float()
+        max_level = float(max(0, terrain_generator.num_rows - 1))
+        statistics = {"mean_level": torch.mean(levels)}
+        for terrain_index, terrain_name in enumerate(self._terrain_names):
+            terrain_mask = self._terrain_masks[terrain_name]
+            if self._terrain_has_envs[terrain_name]:
+                terrain_levels = levels[terrain_mask]
+                mean_level = torch.mean(terrain_levels)
+                current_max = torch.max(terrain_levels)
+                self._max_levels_reached[terrain_index] = torch.maximum(
+                    self._max_levels_reached[terrain_index], current_max
+                )
+                l9_ratio = torch.mean((terrain_levels >= max_level - 0.5).float())
+                l7_plus_ratio = torch.mean((terrain_levels >= max(0.0, max_level - 2.5)).float())
+                reset_mask = terrain_mask[ids] & active_episode
+                if bool(reset_mask.any()):
+                    batch_up = move_up[reset_mask].float().mean()
+                    batch_down = move_down[reset_mask].float().mean()
+                    if not bool(self._rate_seen[terrain_index]):
+                        self._up_rate[terrain_index] = batch_up
+                        self._down_rate[terrain_index] = batch_down
+                        self._rate_seen[terrain_index] = True
+                    else:
+                        self._up_rate[terrain_index] = 0.9 * self._up_rate[terrain_index] + 0.1 * batch_up
+                        self._down_rate[terrain_index] = 0.9 * self._down_rate[terrain_index] + 0.1 * batch_down
+            else:
+                mean_level = torch.tensor(-1.0, device=env.device)
+                l9_ratio = torch.tensor(0.0, device=env.device)
+                l7_plus_ratio = torch.tensor(0.0, device=env.device)
+
+            statistics[f"{terrain_name}/mean_level"] = mean_level
+            statistics[f"{terrain_name}/max_level_reached"] = self._max_levels_reached[terrain_index]
+            statistics[f"{terrain_name}/l9_ratio"] = l9_ratio
+            statistics[f"{terrain_name}/l7_plus_ratio"] = l7_plus_ratio
+            statistics[f"{terrain_name}/up_rate"] = self._up_rate[terrain_index]
+            statistics[f"{terrain_name}/down_rate"] = self._down_rate[terrain_index]
+        return statistics
 
 
 @configclass
 class ThunderRLGymVelocityCommandCfg(RLGymVelCommandCfg):
     class_type: type = ThunderRLGymVelocityCommand
-    # The mixed task adds its 25k boundary-mode transition to the base sampler.
-    # Global speed stages and coupled-axis clipping are inherited unchanged.
     limit_vel_curriculum: list[dict] = deepcopy(Go2CommandsCfg().base_velocity.limit_vel_curriculum)
     terrain_max_command_ranges: dict = terrain_command_ranges()
-

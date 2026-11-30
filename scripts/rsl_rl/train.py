@@ -8,10 +8,10 @@
 """Train Thunder/Go2 policies with the vendored RSL-RL runners.
 
 Quick Start:
-    python scripts/rsl_rl/train.py --task Thunder-Newpose-Newton3-Fresh-v0
+    python scripts/rsl_rl/train.py --task Thunder-Locomotion-v0
 
 Full Command:
-    python scripts/rsl_rl/train.py --task Thunder-Newpose-Newton3-Fresh-v0 --num_envs 32 \
+    python scripts/rsl_rl/train.py --task Thunder-Locomotion-v0 --num_envs 32 \
         --max_iterations 2 --seed 42 --run_name thunder-smoke
 
 Notes:

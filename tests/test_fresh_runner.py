@@ -200,7 +200,8 @@ class FreshRunnerTests(unittest.TestCase):
         env.common_step_counter=5000*24
         env._sim_step_counter=env.common_step_counter*8
         env.cfg.rewards=SimpleNamespace(lin_vel_z_l2=SimpleNamespace(weight=-2.),
-            cropped_ground_height=SimpleNamespace(weight=-1.))
+            cropped_ground_height=SimpleNamespace(weight=-1.),
+            undesired_contacts=SimpleNamespace(weight=-1.))
         weights=copy.deepcopy(vars(env.cfg.rewards))
         env.reward_manager=SimpleNamespace(get_term_cfg=lambda name:weights[name],
             set_term_cfg=lambda name,cfg:weights.update({name:cfg}))
@@ -209,19 +210,57 @@ class FreshRunnerTests(unittest.TestCase):
                 params=dict(term_name=term_name,initial_weight=initial,final_weight=final,start_it=0,end_it=end))
         env.cfg.curriculum=SimpleNamespace(
             base_linear_velocity_z=schedule('lin_vel_z_l2',-2.,0.,1500),
-            base_height=schedule('cropped_ground_height',-1.,-10.,5000))
+            base_height=schedule('cropped_ground_height',-1.,-10.,5000),
+            undesired_contacts=schedule('undesired_contacts',-1.,-2.,5000))
         state=capture_course(env,5000)
         env.common_step_counter=0
         env.scene.terrain.terrain_levels.zero_()
         restore_course(env,state,5000)
         self.assertEqual(weights['lin_vel_z_l2'].weight,0.)
         self.assertEqual(weights['cropped_ground_height'].weight,-10.)
+        self.assertEqual(weights['undesired_contacts'].weight,-2.)
         self.assertEqual(env.cfg.rewards.lin_vel_z_l2.weight,-2.)
         self.assertEqual(env.cfg.rewards.cropped_ground_height.weight,-1.)
+        self.assertEqual(env.cfg.rewards.undesired_contacts.weight,-1.)
         self.assertEqual(env.common_step_counter,5000*24)
         self.assertEqual(env.curriculum_calls,0)
         self.assertEqual(env.reset_calls,1)
         torch.testing.assert_close(env.scene.terrain.terrain_levels,state['terrain_levels'])
+
+    def test_warmstart_weights_only_resets_counters_and_validates_locked_fields(self):
+        with tempfile.TemporaryDirectory(prefix="thunder_warmstart_cpu_") as directory:
+            source_env = NativeSyntheticEnv()
+            source_env.cfg.newpose_test_contract["urdf_sha256"] = "abc123"
+            source = ThunderMoeCtsRunner(source_env, runner_config(), directory, "cpu")
+            source.learn(2)
+            ckpt = Path(directory) / "model_2.pt"
+            source_weights = {k: v.clone() for k, v in source.alg.policy.state_dict().items()}
+
+            target_env = NativeSyntheticEnv()
+            target_env.cfg.newpose_test_contract["urdf_sha256"] = "abc123"
+            target_env.cfg.newpose_test_contract["changed_reward"] = True
+            target = ThunderMoeCtsRunner(target_env, runner_config(), str(Path(directory) / "warm"), "cpu")
+            with patch.dict(os.environ, {"NEWPOSE_WARMSTART_WEIGHTS_ONLY": "1"}):
+                target.load(ckpt)
+            self.assertEqual(target.completed_updates, 0)
+            self.assertEqual(target.current_learning_iteration, 0)
+            self.assertFalse(target.alg.optimizer.state)
+            self.assertFalse(target.alg.optimizer_stu_enc.state)
+            self.assertTrue(equal_nested(target.alg.policy.state_dict(), source_weights))
+            self.assertEqual(target._compat_provenance["initialization"], "warmstart_weights_only")
+            self.assertEqual(target._compat_provenance["warmstart_source_updates"], 2)
+            target.learn(1)
+            self.assertEqual(target.completed_updates, 1)
+            saved = load_checkpoint(Path(directory) / "warm" / "model_1.pt")
+            self.assertEqual(saved["completed_updates"], 1)
+            self.assertEqual(saved["compat_provenance"]["initialization"], "warmstart_weights_only")
+
+            bad_env = NativeSyntheticEnv()
+            bad_env.cfg.newpose_test_contract["urdf_sha256"] = "different_urdf"
+            bad = ThunderMoeCtsRunner(bad_env, runner_config(), device="cpu")
+            with patch.dict(os.environ, {"NEWPOSE_WARMSTART_WEIGHTS_ONLY": "1"}):
+                with self.assertRaisesRegex(ValueError, "urdf_sha256"):
+                    bad.load(ckpt)
 
 
 if __name__ == "__main__":

@@ -1,0 +1,214 @@
+"""Pure-Python / NumPy / Torch constants and math helpers for Thunder Locomotion v0.0.1.
+
+Kept free of Isaac Lab / Newton imports so every formula, curriculum rule,
+IMU tilt-bias transform, and exact watertight stair mesh builder can be
+unit-tested offline on any machine.
+"""
+from __future__ import annotations
+
+from collections.abc import Sequence
+
+import numpy as np
+import torch
+
+# Release version, task & schema identifiers
+VERSION = "0.0.1"
+LOCOMOTION_TASK_ID = "Thunder-Locomotion-v0"
+LEGACY_TASK_ID = "Thunder-Newpose-Newton3-v0"
+EXPERIMENT_NAME = "thunder_locomotion"
+TERRAIN_SCHEMA = "thunder_locomotion_v0_0_1"
+PHYSICS_SCHEMA = "newton_mjwarp_triangle_v1"
+
+# PPO / MoE-CTS anti-divergence & blind-student balance (learned from lope_rl_lab)
+ENTROPY_COEF = 0.005          # Prevents scalar action noise std divergence (was 0.01 -> std 40.55)
+TEACHER_ENV_RATIO = 0.5       # 50/50 split gives blind Student 2x rollout samples (was 0.75)
+
+# Sim2Real domain randomization & solver headroom (learned from lope_rl_lab)
+FRICTION_RANGE = (0.25, 2.0)  # Drops unsolvable zero-friction ice-stairs (was 0.0..2.0)
+IMU_TILT_BIAS_RAD = 0.04      # Per-episode +-2.3 deg IMU mounting bias on projected_gravity_b
+SOLVER_NJMAX = 512            # Headroom for multi-link sharp-stair Newton contacts (was 300)
+
+# Initial curriculum & anti-knock leg-clearance ramp (learned from lope_rl_lab)
+MAX_INIT_TERRAIN_LEVEL = 1    # Start on L0-L1 (5-7 cm) so POSE stabilizes before climbing to L9
+UNDESIRED_CONTACT_THRESHOLD_N = 10.0
+UNDESIRED_CONTACT_WEIGHT = -1.0
+UNDESIRED_CONTACT_FINAL_WEIGHT = -2.0
+UNDESIRED_CONTACT_FINAL_UPDATE = 5000
+
+# Exact GB building-code randomized stair treads (m), avoiding fixed 30 cm overfitting
+STAIR_STEP_WIDTH_DEFAULT = 0.30
+STAIR_STEP_WIDTH_RANGE = (0.26, 0.30)
+
+# Evaluation terrain aliases accepted by CLI & playback env
+EVAL_TERRAIN_MAP = {
+    "flat": "flat",
+    "stairs_up": "pyramid_stairs_inv",
+    "stairs_down": "pyramid_stairs",
+    "boxes": "boxes",
+    "random_rough": "random_rough",
+    "slope_down": "hf_pyramid_slope",
+    "slope_up": "hf_pyramid_slope_inv",
+    "wave": "wave",
+}
+
+_CMD_AXES = ("lin_vel_x", "lin_vel_y", "ang_vel_yaw")
+
+
+def interpolate_command_ranges(
+    current_iteration: float,
+    initial_ranges: dict[str, tuple[float, float]],
+    stages: Sequence[dict],
+) -> dict[str, tuple[float, float]]:
+    """Linearly interpolate velocity command bounds across curriculum milestone iterations."""
+    knots = [{"iter": 0.0, **{axis: tuple(initial_ranges[axis]) for axis in _CMD_AXES}}]
+    for stage in sorted(stages, key=lambda item: float(item["iter"])):
+        prev = knots[-1]
+        entry = {"iter": float(stage["iter"])}
+        for axis in _CMD_AXES:
+            entry[axis] = tuple(stage.get(axis, prev[axis]))
+        if entry["iter"] == prev["iter"]:
+            knots[-1] = entry
+        else:
+            knots.append(entry)
+
+    it = float(current_iteration)
+    if it <= knots[0]["iter"]:
+        return {axis: (float(knots[0][axis][0]), float(knots[0][axis][1])) for axis in _CMD_AXES}
+    if it >= knots[-1]["iter"]:
+        return {axis: (float(knots[-1][axis][0]), float(knots[-1][axis][1])) for axis in _CMD_AXES}
+
+    for left, right in zip(knots[:-1], knots[1:]):
+        if left["iter"] <= it <= right["iter"]:
+            span = max(right["iter"] - left["iter"], 1.0e-9)
+            alpha = (it - left["iter"]) / span
+            return {
+                axis: (
+                    float(left[axis][0] + alpha * (right[axis][0] - left[axis][0])),
+                    float(left[axis][1] + alpha * (right[axis][1] - left[axis][1])),
+                )
+                for axis in _CMD_AXES
+            }
+    return {axis: (float(knots[-1][axis][0]), float(knots[-1][axis][1])) for axis in _CMD_AXES}
+
+
+def compute_terrain_level_updates(
+    maximum_distance: torch.Tensor,
+    terrain_length: float,
+    terminated: torch.Tensor,
+    projected_move_distance: torch.Tensor,
+    commanded_move_distance: torch.Tensor,
+    min_commanded_distance: float = 1.0,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Yaw-aware clean-climb curriculum rule (ported from lope_rl_lab).
+
+    Promotion requires crossing half the usable tile length without early termination.
+    Demotion triggers on early termination (falls/leg-contact failure) or genuine
+    stalling along the commanded XY direction, preventing false demotions on curved yaw paths.
+    """
+    move_up = (maximum_distance > (terrain_length / 2.0)) & (~terminated)
+    stalled = (commanded_move_distance >= min_commanded_distance) & (
+        projected_move_distance < commanded_move_distance * 0.5
+    )
+    move_down = (terminated | stalled) & (~move_up)
+    return move_up, move_down
+
+
+def apply_gravity_tilt_bias(
+    gravity_b: torch.Tensor,
+    roll_rad: torch.Tensor,
+    pitch_rad: torch.Tensor,
+) -> torch.Tensor:
+    """Rotate body-frame projected gravity by a per-episode IMU roll/pitch mounting bias.
+
+    Applies Ry(pitch) followed by Rx(roll), preserving exact unit norm ||g|| == 1.
+    """
+    cr, sr = torch.cos(roll_rad), torch.sin(roll_rad)
+    cp, sp = torch.cos(pitch_rad), torch.sin(pitch_rad)
+    gx, gy, gz = gravity_b[:, 0], gravity_b[:, 1], gravity_b[:, 2]
+    x1 = cp * gx + sp * gz
+    y1 = gy
+    z1 = -sp * gx + cp * gz
+    x2 = x1
+    y2 = cr * y1 - sr * z1
+    z2 = sr * y1 + cr * z1
+    return torch.stack((x2, y2, z2), dim=-1)
+
+
+def build_exact_stairs_mesh(
+    size: tuple[float, float],
+    border_width: float,
+    platform_width: float,
+    step_width: float,
+    step_height: float,
+    *,
+    inverted: bool,
+    base_thickness: float = 0.1,
+):
+    """Build exact 90-deg concentric box-ring stairs without heightfield quantization.
+
+    All treads have exact continuous width ``step_width`` (m) and all risers have
+    exact height ``step_height`` (m). The outer border top sits flush at ``z = 0.0``
+    and every ring extrudes down to a common closed solid base for Newton/MJWarp.
+    """
+    import trimesh
+
+    size_x, size_y = float(size[0]), float(size[1])
+    border = float(border_width)
+    platform = float(platform_width)
+    w = float(step_width)
+    h = float(step_height)
+    if w <= 0.0 or h <= 0.0:
+        raise ValueError(f"Stair dimensions must be positive, got step_width={w}, step_height={h}")
+
+    inner_x = size_x - 2.0 * border
+    inner_y = size_y - 2.0 * border
+    num_steps = int(min((inner_x - platform) // (2.0 * w), (inner_y - platform) // (2.0 * w)))
+    if num_steps < 1:
+        raise ValueError(
+            f"Stair tile ({size_x}x{size_y}, border={border}, platform={platform}) cannot fit step_width={w}"
+        )
+
+    sign = -1.0 if inverted else 1.0
+    center_z = sign * (num_steps + 1) * h
+    min_top_z = min(0.0, center_z)
+    bottom_z = min_top_z - float(base_thickness)
+    tol = 1.0e-9
+    boxes = []
+
+    def add_box(x0: float, x1: float, y0: float, y1: float, top_z: float) -> None:
+        if x1 - x0 <= tol or y1 - y0 <= tol:
+            return
+        extents = (x1 - x0, y1 - y0, top_z - bottom_z)
+        center = (0.5 * (x0 + x1), 0.5 * (y0 + y1), 0.5 * (top_z + bottom_z))
+        boxes.append(
+            trimesh.creation.box(
+                extents=extents,
+                transform=trimesh.transformations.translation_matrix(center),
+            )
+        )
+
+    def add_ring(ox0, ox1, oy0, oy1, ix0, ix1, iy0, iy1, top_z) -> None:
+        add_box(ox0, ox1, oy0, iy0, top_z)
+        add_box(ox0, ox1, iy1, oy1, top_z)
+        add_box(ox0, ix0, iy0, iy1, top_z)
+        add_box(ix1, ox1, iy0, iy1, top_z)
+
+    if border > tol:
+        add_ring(0.0, size_x, 0.0, size_y, border, size_x - border, border, size_y - border, 0.0)
+
+    for k in range(num_steps):
+        ox0 = border + k * w
+        ox1 = size_x - border - k * w
+        oy0 = border + k * w
+        oy1 = size_y - border - k * w
+        add_ring(ox0, ox1, oy0, oy1, ox0 + w, ox1 - w, oy0 + w, oy1 - w, sign * (k + 1) * h)
+
+    cx0 = border + num_steps * w
+    cx1 = size_x - border - num_steps * w
+    cy0 = border + num_steps * w
+    cy1 = size_y - border - num_steps * w
+    add_box(cx0, cx1, cy0, cy1, center_z)
+
+    mesh = trimesh.util.concatenate(boxes)
+    origin = np.array((0.5 * size_x, 0.5 * size_y, center_z), dtype=np.float64)
+    return mesh, origin

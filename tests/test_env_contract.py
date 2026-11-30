@@ -10,11 +10,16 @@ import yaml
 
 from thunder_lab3.tasks.thunder.env_cfg import (RewardsCfg,FreshRewardsCfg,CommandsCfg,ObservationsCfg,
     ThunderNewposeEnvCfg,ThunderNewposePlayEnvCfg,ThunderFreshEnvCfg,ThunderFreshPlayEnvCfg)
+from thunder_lab3.tasks.thunder.config import (
+    EVAL_TERRAIN_MAP,MAX_INIT_TERRAIN_LEVEL,SOLVER_NJMAX,STAIR_STEP_WIDTH_RANGE,TERRAIN_SCHEMA,
+    UNDESIRED_CONTACT_FINAL_UPDATE,UNDESIRED_CONTACT_FINAL_WEIGHT,UNDESIRED_CONTACT_THRESHOLD_N,
+    UNDESIRED_CONTACT_WEIGHT)
 from thunder_lab3.tasks.thunder.mdp.terms import HeightOptions
-from thunder_lab3.tasks.thunder.terrain import terrain_cfg,pyramid_slope,gradual_random_grid_terrain
+from thunder_lab3.tasks.thunder.terrain import (terrain_cfg,pyramid_slope,gradual_random_grid_terrain,
+    ThunderExactStairsGenerator)
 from thunder_lab3.tasks.thunder.mdp import terms as mdp
 from thunder_lab3.tasks.thunder import make_env
-from thunder_lab3.assets.contract import A_POSE,A_POSE_CONTACT_HEIGHT,A_POSE_SPAWN_HEIGHT,POSE
+from thunder_lab3.assets.contract import POSE,POSE_CONTACT_HEIGHT,POSE_SPAWN_HEIGHT
 
 
 class FullContractTest(unittest.TestCase):
@@ -121,10 +126,15 @@ class FullContractTest(unittest.TestCase):
         with patch('thunder_lab3.tasks.thunder.env_cfg.robot_cfg',return_value=None), \
                 patch('thunder_lab3.tasks.thunder.env_cfg.fresh_actions_cfg',return_value=NS(fresh_actions=True)):
             fresh=ThunderFreshEnvCfg();legacy=ThunderNewposeEnvCfg()
-        self.assertEqual(fresh.newpose_terrain_schema,'thunder_fresh_10level_v4_go2_aligned_a_2dp')
+        self.assertEqual(fresh.newpose_terrain_schema,TERRAIN_SCHEMA)
         self.assertEqual(fresh.newpose_physics_schema,'newton_mjwarp_triangle_v1')
-        self.assertEqual(fresh.scene.terrain.max_init_terrain_level,5)
+        self.assertEqual(fresh.scene.terrain.max_init_terrain_level,MAX_INIT_TERRAIN_LEVEL)
         self.assertEqual(legacy.scene.terrain.max_init_terrain_level,5)
+        self.assertEqual(fresh.sim.physics_material,fresh.scene.terrain.physics_material)
+        self.assertIs(fresh.scene.terrain.terrain_generator.class_type,ThunderExactStairsGenerator)
+        self.assertEqual(fresh.scene.terrain.terrain_generator.sub_terrains['pyramid_stairs'].step_width_range,STAIR_STEP_WIDTH_RANGE)
+        self.assertEqual(fresh.scene.terrain.terrain_generator.sub_terrains['pyramid_stairs_inv'].step_width_range,STAIR_STEP_WIDTH_RANGE)
+        self.assertIsNone(legacy.scene.terrain.terrain_generator.sub_terrains['pyramid_stairs'].step_width_range)
         self.assertTrue(fresh.actions.fresh_actions)
         self.assertEqual(fresh.episode_length_s,25.)
         self.assertEqual(fresh.scene.contact_forces.update_period,.005)
@@ -137,6 +147,11 @@ class FullContractTest(unittest.TestCase):
         self.assertIsNot(legacy.scene.terrain.terrain_generator.sub_terrains['boxes'].function,gradual_random_grid_terrain)
         self.assertEqual((fresh.height_weight,fresh.hip_extra_weight),(-1.,0.))
         self.assertEqual((legacy.height_weight,legacy.hip_extra_weight),(0.,0.))
+        self.assertEqual(fresh.rewards.undesired_contacts.weight,UNDESIRED_CONTACT_WEIGHT)
+        self.assertEqual(fresh.rewards.undesired_contacts.params['threshold'],UNDESIRED_CONTACT_THRESHOLD_N)
+        self.assertEqual(fresh.curriculum.undesired_contacts.params,dict(
+            term_name='undesired_contacts',initial_weight=UNDESIRED_CONTACT_WEIGHT,
+            final_weight=UNDESIRED_CONTACT_FINAL_WEIGHT,start_it=0,end_it=UNDESIRED_CONTACT_FINAL_UPDATE))
         self.assertIs(fresh.terminations.terrain_tile_exit.func,mdp.terrain_tile_exit)
         self.assertTrue(fresh.terminations.terrain_tile_exit.time_out)
         self.assertFalse(fresh.terminations.body_inverted.time_out)
@@ -153,8 +168,8 @@ class FullContractTest(unittest.TestCase):
         with patch('thunder_lab3.tasks.thunder.env_cfg.robot_cfg',side_effect=asset), \
                 patch('thunder_lab3.tasks.thunder.env_cfg.fresh_actions_cfg',return_value=None):
             fresh=ThunderFreshEnvCfg();legacy=ThunderNewposeEnvCfg();other=ThunderFreshEnvCfg()
-        self.assertEqual(fresh.scene.robot.init_state.joint_pos,A_POSE)
-        self.assertEqual(fresh.scene.robot.init_state.pos[2],A_POSE_SPAWN_HEIGHT)
+        self.assertEqual(fresh.scene.robot.init_state.joint_pos,POSE)
+        self.assertEqual(fresh.scene.robot.init_state.pos[2],POSE_SPAWN_HEIGHT)
         self.assertEqual(legacy.scene.robot.init_state.joint_pos,POSE)
         self.assertEqual(legacy.scene.robot.init_state.pos[2],.46)
         self.assertEqual(fresh.scene.num_envs,16384)
@@ -165,13 +180,14 @@ class FullContractTest(unittest.TestCase):
         self.assertIsNone(legacy.sim.physics.collision_cfg)
         self.assertEqual(NewtonCollisionPipelineCfg().max_triangle_pairs,1_000_000)
         official=Go2PhysicsCfg().newton_mjwarp
-        for name in ('integrator','njmax','nconmax','cone','impratio','update_data_interval','use_mujoco_contacts'):
+        for name in ('integrator','nconmax','cone','impratio','update_data_interval','use_mujoco_contacts'):
             self.assertEqual(getattr(fresh.sim.physics.solver_cfg,name),getattr(official.solver_cfg,name))
+        self.assertEqual(fresh.sim.physics.solver_cfg.njmax,SOLVER_NJMAX)
         self.assertEqual(fresh.sim.physics.default_shape_cfg.margin,official.default_shape_cfg.margin)
         self.assertEqual((legacy.sim.physics.solver_cfg.integrator,legacy.sim.physics.solver_cfg.nconmax,
             legacy.sim.physics.default_shape_cfg.margin),('euler',None,0.))
         self.assertEqual((fresh.sim.dt,fresh.decimation,fresh.episode_length_s),(.005,4,25.))
-        self.assertEqual(fresh.height_options.target_height,A_POSE_CONTACT_HEIGHT)
+        self.assertEqual(fresh.height_options.target_height,POSE_CONTACT_HEIGHT)
         self.assertEqual(fresh.height_options.tolerance,.02)
         self.assertEqual(fresh.height_options.max_reference_speed,.5)
         self.assertEqual(fresh.height_options.max_reference_lag,.1)
@@ -185,8 +201,8 @@ class FullContractTest(unittest.TestCase):
         self.assertFalse(hasattr(legacy.curriculum,'base_height'))
         fresh.scene.robot.init_state.joint_pos['fr_thigh_joint']=0.
         fresh.height_options.target_height=.5
-        self.assertEqual(other.scene.robot.init_state.joint_pos,A_POSE)
-        self.assertEqual(other.height_options.target_height,A_POSE_CONTACT_HEIGHT)
+        self.assertEqual(other.scene.robot.init_state.joint_pos,POSE)
+        self.assertEqual(other.height_options.target_height,POSE_CONTACT_HEIGHT)
         self.assertEqual(legacy.scene.robot.init_state.joint_pos,POSE)
 
     def test_fresh_height_ablation_removes_and_restores_its_schedule(self):
@@ -268,14 +284,17 @@ class FullContractTest(unittest.TestCase):
 
     def test_fresh_playback_holds_exact_stair_level_and_disables_curriculum(self):
         with patch('thunder_lab3.tasks.thunder.env_cfg.robot_cfg',return_value=None), \
-                patch('thunder_lab3.tasks.thunder.env_cfg.fresh_actions_cfg',return_value=None), \
-                patch.dict('os.environ',{'NEWPOSE_EVAL_TERRAIN':'stairs_up','NEWPOSE_EVAL_LEVEL':'9'}):
-            cfg=ThunderFreshPlayEnvCfg()
-        self.assertIsNone(cfg.curriculum)
-        self.assertEqual(list(cfg.scene.terrain.terrain_generator.sub_terrains),['pyramid_stairs_inv'])
-        self.assertEqual(cfg.scene.terrain.fixed_level,9)
-        self.assertFalse(cfg.gradual_boxes)
-        cfg.apply_candidate_features()
+                patch('thunder_lab3.tasks.thunder.env_cfg.fresh_actions_cfg',return_value=None):
+            for alias,key in EVAL_TERRAIN_MAP.items():
+                level='0' if alias=='flat' else '9'
+                with self.subTest(terrain=alias), patch.dict('os.environ',
+                        {'NEWPOSE_EVAL_TERRAIN':alias,'NEWPOSE_EVAL_LEVEL':level}):
+                    cfg=ThunderFreshPlayEnvCfg()
+                    self.assertIsNone(cfg.curriculum)
+                    self.assertEqual(list(cfg.scene.terrain.terrain_generator.sub_terrains),[key])
+                    self.assertEqual(cfg.scene.terrain.fixed_level,int(level))
+                    self.assertEqual(cfg.gradual_boxes,key=='boxes')
+                    cfg.apply_candidate_features()
 
     def test_play_camera_tracks_far_environment_without_changing_robot_or_training(self):
         positions=torch.tensor([[80.,-24.,.5],[0.,0.,1.]])

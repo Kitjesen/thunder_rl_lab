@@ -77,6 +77,33 @@ class ObservationNoiseTests(unittest.TestCase):
         result=state.apply(raw,0)
         torch.testing.assert_close(result[:,0],torch.full((2,),24.95))
 
+    def test_imu_tilt_bias_persists_within_episode_and_resets_partially(self):
+        torch.manual_seed(17)
+        env=make_env(16)
+        env.scene['robot'].data.projected_gravity_b.torch[:,2]=-1.
+        term=NoisyPolicyFrame(ObservationTermCfg(func=NoisyPolicyFrame),env)
+        first=term(env)
+        roll_before=term.state.imu_roll_bias.clone()
+        pitch_before=term.state.imu_pitch_bias.clone()
+        self.assertTrue(bool((roll_before.abs()<=.040001).all()))
+        self.assertTrue(bool((pitch_before.abs()<=.040001).all()))
+        self.assertGreater(float(roll_before.abs().max()),.01)
+        env.common_step_counter+=1
+        _second=term(env)
+        # Same episode -> IMU mounting bias stays fixed while white noise updates.
+        self.assertTrue(torch.equal(term.state.imu_roll_bias,roll_before))
+        self.assertTrue(torch.equal(term.state.imu_pitch_bias,pitch_before))
+        # Partial reset refreshes bias only for reset envs.
+        term.reset(torch.tensor([1,4]))
+        env.common_step_counter+=1
+        _third=term(env)
+        keep=[i for i in range(16) if i not in (1,4)]
+        self.assertTrue(torch.equal(term.state.imu_roll_bias[keep],roll_before[keep]))
+        self.assertFalse(torch.equal(term.state.imu_roll_bias[[1,4]],roll_before[[1,4]]))
+        # Clean gravity remains untouched.
+        self.assertTrue(torch.equal(policy_frame(env)[:,3:6],torch.tensor([[0.,0.,-1.]]).repeat(16,1)))
+        self.assertFalse(torch.equal(first[:,3:6],policy_frame(env)[:,3:6]))
+
 
 if __name__=='__main__':
     unittest.main()

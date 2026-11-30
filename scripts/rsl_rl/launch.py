@@ -1,7 +1,7 @@
 """Plan or run pinned Go2 train/play entry points with the Thunder task registered.
 
-Example (prints a plan only): python scripts/rsl_rl/launch.py train --urdf /abs/thunder_v4.urdf --updates 2
-Add --execute to run. Fresh training loads no checkpoint; --resume must be explicit.
+Example (prints a plan only): python scripts/rsl_rl/launch.py train --updates 2
+Add --execute to run. Fresh training loads no checkpoint; --resume or --warmstart must be explicit.
 """
 import argparse
 from datetime import datetime, timezone
@@ -14,15 +14,35 @@ import shutil
 import sys
 import uuid
 
+_SOURCE = Path(__file__).resolve().parents[2] / "source"
+if str(_SOURCE) not in sys.path:
+    sys.path.insert(0, str(_SOURCE))
+
+from thunder_lab3.assets.contract import packaged_urdf
+
+EVAL_TERRAINS = (
+    "mixed",
+    "flat",
+    "stairs_up",
+    "stairs_down",
+    "boxes",
+    "random_rough",
+    "slope_down",
+    "slope_up",
+    "wave",
+)
+
 
 def main():
     project = Path(__file__).resolve().parents[2]
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("mode", choices=("train", "play"))
     parser.add_argument("--go2-root", type=Path, default=project / "upstream" / "go2_rl_lab")
-    parser.add_argument("--urdf", type=Path, required=True)
+    parser.add_argument("--urdf", type=Path, default=packaged_urdf())
     parser.add_argument("--checkpoint", type=Path)
     parser.add_argument("--resume", action="store_true", help="Resume a native fresh-run checkpoint")
+    parser.add_argument("--warmstart", action="store_true",
+                        help="Load neural weights only from --checkpoint and reset optimizers/curriculum to iter 0")
     parser.add_argument("--legacy", action="store_true", help="Playback only: use the frozen 19538 environment")
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--run-name", default="")
@@ -33,7 +53,7 @@ def main():
     parser.add_argument("--updates", type=int, help="Additional updates; adapter enforces completed + updates <= 100000")
     parser.add_argument("--video", action="store_true")
     parser.add_argument("--video-length", type=int, default=600)
-    parser.add_argument("--terrain", choices=("mixed", "flat", "stairs_up", "stairs_down"),
+    parser.add_argument("--terrain", choices=EVAL_TERRAINS,
                         help="Playback scene selection; does not change the training curriculum")
     parser.add_argument("--level", type=int, choices=range(10), help="Fixed playback terrain row L0..L9")
     parser.add_argument("--env-override", action="append", default=[], metavar="FIELD=JSON",
@@ -41,17 +61,21 @@ def main():
     parser.add_argument("--execute", action="store_true", help="Run the printed plan; omitted means no simulation or learning")
     args = parser.parse_args()
     if args.num_envs is not None and (args.num_envs < 4 or args.num_envs % 4):
-        parser.error("num-envs must be a positive multiple of four for the 75/25 teacher/student split")
+        parser.error("num-envs must be a positive multiple of four for the teacher/student split")
     if args.mode == "train" and (args.updates is None or not 1 <= args.updates <= 100000):
         parser.error("Training requires an explicit --updates value in [1,100000]")
     if args.mode == "play" and args.updates is not None:
         parser.error("--updates only applies to training")
     if args.mode == "play" and args.checkpoint is None:
         parser.error("Playback requires --checkpoint")
+    if args.resume and args.warmstart:
+        parser.error("--resume and --warmstart are mutually exclusive")
     if args.resume and (args.mode != "train" or args.checkpoint is None):
         parser.error("--resume requires training and an explicit --checkpoint")
-    if args.mode == "train" and args.checkpoint is not None and not args.resume:
-        parser.error("Fresh training loads no checkpoint; use --resume explicitly for native continuation")
+    if args.warmstart and (args.mode != "train" or args.checkpoint is None):
+        parser.error("--warmstart requires training and an explicit --checkpoint")
+    if args.mode == "train" and args.checkpoint is not None and not (args.resume or args.warmstart):
+        parser.error("Fresh training loads no checkpoint; use --resume or --warmstart explicitly")
     if args.legacy and args.mode != "play":
         parser.error("Legacy checkpoints are playback-only; fresh training uses the new task")
     if args.mode != "play" and (args.terrain is not None or args.level is not None):
@@ -75,7 +99,7 @@ def main():
     play_output = (project / "results" / ("play_" + datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
                    + "_" + uuid.uuid4().hex[:8])) if args.mode == "play" else None
     checkpoint = (play_output / args.checkpoint.name if play_output else args.checkpoint.resolve()) if args.checkpoint else None
-    task = "Thunder-Newpose-Newton3-v0" if args.legacy else "Thunder-Newpose-Newton3-Fresh-v0"
+    task = "Thunder-Newpose-Newton3-v0" if args.legacy else "Thunder-Locomotion-v0"
     upstream_args = [str(entry), "--task", task, "--device", args.device]
     if args.num_envs is not None:
         upstream_args += ["--num_envs", str(args.num_envs)]
@@ -83,7 +107,7 @@ def main():
         upstream_args += ["--checkpoint", str(checkpoint)]
     if args.mode == "train":
         upstream_args += ["--max_iterations", str(args.updates), "--logger", "tensorboard", "--seed", str(args.seed)]
-        if args.resume:
+        if args.resume or args.warmstart:
             upstream_args += ["--resume"]
         if args.run_name:
             upstream_args += ["--run_name", args.run_name]
@@ -102,8 +126,9 @@ def main():
             "checkpoint_source": str(args.checkpoint.resolve()) if args.checkpoint else None,
             "play_output": str(play_output) if play_output else None,
             "training_state": ("playback" if args.mode == "play" else
+                               "warmstart_weights_only_from_0" if args.warmstart else
                                "native_resume_with_episode_reset" if args.resume else "fresh_random_initialization_from_0"),
-            "checkpoint_validation": "native format/task/course checked for resume; legacy continuation remains blocked",
+            "checkpoint_validation": "native format/task/course checked for resume; warmstart locks URDF/network; legacy continuation remains blocked",
             "recording": "Go2 video_utils / env.video_recorders / Newton GL" if args.video else "disabled"}
     print(json.dumps(plan, indent=2), flush=True)
     if not args.execute:
@@ -139,6 +164,10 @@ def main():
     os.environ["NEWPOSE_CANDIDATE_OVERRIDES"] = json.dumps(candidate_overrides)
     os.environ["NEWPOSE_RUN_MODE"] = args.mode
     os.environ["NEWPOSE_SEED"] = str(args.seed)
+    if args.warmstart:
+        os.environ["NEWPOSE_WARMSTART_WEIGHTS_ONLY"] = "1"
+    else:
+        os.environ.pop("NEWPOSE_WARMSTART_WEIGHTS_ONLY", None)
     if args.mode == "play":
         os.environ["NEWPOSE_EVAL_TERRAIN"] = args.terrain or "mixed"
         if args.level is not None:

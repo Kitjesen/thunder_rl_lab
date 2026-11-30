@@ -8,10 +8,10 @@
 """Play and export a trained Thunder/Go2 RSL-RL policy.
 
 Quick Start:
-    python scripts/rsl_rl/play.py --task Thunder-Newpose-Newton3-Fresh-v0 --checkpoint path/to/model.pt --viz newton_gl
+    python scripts/rsl_rl/play.py --task Thunder-Locomotion-v0 --checkpoint path/to/model.pt --viz newton_gl
 
 Full Command:
-    python scripts/rsl_rl/play.py --task Thunder-Newpose-Newton3-Fresh-v0 --checkpoint path/to/model.pt \
+    python scripts/rsl_rl/play.py --task Thunder-Locomotion-v0 --checkpoint path/to/model.pt \
         --num_envs 4 --video --video_length 200
 
 Notes:

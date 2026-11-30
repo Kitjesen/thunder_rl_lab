@@ -9,7 +9,7 @@ import torch
 from isaaclab.envs.mdp.actions.joint_actions import JointPositionAction,JointVelocityAction
 from go2_rl_lab.tasks.mixed.mdp.events import randomize_action_joint_pos_offset
 
-from thunder_lab3.assets.contract import A_POSE,validate_urdf
+from thunder_lab3.assets.contract import POSE,validate_urdf
 from thunder_lab3.tasks.thunder.mdp.observations import verify_student_contract
 from thunder_lab3.tasks.thunder.mdp.privileged import JOINTS
 
@@ -19,9 +19,9 @@ URDF=Path(__file__).resolve().parents[1]/'source/thunder_lab3/assets/thunder/urd
 
 def fixture(randomized=True):
     n=8
-    defaults=torch.tensor([[A_POSE[name] for name in JOINTS]]).repeat(n,1)
+    defaults=torch.tensor([[POSE[name] for name in JOINTS]]).repeat(n,1)
     robot=NS(joint_names=list(JOINTS),data=NS(default_joint_pos=NS(torch=defaults)))
-    limits=validate_urdf(URDF,pose=A_POSE)['joint_position_limits']
+    limits=validate_urdf(URDF,pose=POSE)['joint_position_limits']
     # Allocate only the tensors used by the unmodified real process_actions;
     # constructing a physics articulation is unnecessary for this boundary check.
     position=object.__new__(JointPositionAction)
@@ -43,7 +43,7 @@ def fixture(randomized=True):
     scene=Scene(robot=robot);scene.num_envs=n
     event=NS(params={'action_term_name':'joint_pos','offset_range':(-.035,.035)}) if randomized else None
     env=NS(num_envs=n,device='cpu',scene=scene,
-        cfg=NS(scene=NS(robot=NS(init_state=NS(joint_pos=A_POSE))),
+        cfg=NS(scene=NS(robot=NS(init_state=NS(joint_pos=POSE))),
             events=NS(randomize_motor_zero_offset=event),observations=NS(policy=NS(enable_corruption=True))),
         action_manager=NS(get_term=lambda name:terms[name],process_action=process))
     if randomized:
@@ -70,7 +70,7 @@ class ActionOffsetContractTests(unittest.TestCase):
 
     def test_out_of_range_offset_fails_before_exercising_actions(self):
         env,position=fixture()
-        position._offset[0,0]=A_POSE['fr_hip_joint']+.04
+        position._offset[0,0]=POSE['fr_hip_joint']+.04
         with self.assertRaisesRegex(ValueError,'exceeds'):self.verify(env)
         self.assertEqual(torch.count_nonzero(position.raw_actions).item(),0)
 
