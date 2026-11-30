@@ -75,7 +75,7 @@ class LocomotionV001OfflineTests(unittest.TestCase):
     def test_packaged_urdf_and_pose_contract(self):
         urdf = packaged_urdf()
         self.assertTrue(urdf.is_file())
-        self.assertEqual(urdf.name, "thunder_smallwheel_25mm.urdf")
+        self.assertEqual(urdf.name, "thunder_v5.urdf")
         report = validate_urdf(urdf, pose=POSE)
         self.assertEqual(len(report["joint_names"]), 16)
         self.assertAlmostEqual(report["total_urdf_mass_kg"], 49.152118914, places=5)

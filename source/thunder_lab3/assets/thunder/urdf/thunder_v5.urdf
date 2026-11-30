@@ -2,7 +2,7 @@
 <!-- URDF generated programmatically from SolidWorks 2025 native MassProperty2 & Zero-Decimation STL engine -->
 <!-- Source assembly: 新版小轮子机器狗装配_完整集成版_25mm加高底垫_含电池四Hip壳版.SLDASM -->
 <robot
-  name="thunder_smallwheel_25mm">
+  name="thunder_v5">
   <material name="body_silver">
     <color rgba="0.898039215686275 0.917647058823529 0.929411764705882 1" />
   </material>

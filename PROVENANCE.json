@@ -50,8 +50,8 @@
   },
   "robot": {
     "name": "thunder_16dof",
-    "urdf": "source/thunder_lab3/assets/thunder/urdf/thunder_smallwheel_25mm.urdf",
-    "sha256": "38de6ccdf1920215ccb9fecae08d450a798312b98b045edfcb53c1fd8cf7dab0",
+    "urdf": "source/thunder_lab3/assets/thunder/urdf/thunder_v5.urdf",
+    "sha256": "55fd280b2e146715eb1a2cb999bbf878bdf71194ae518511e789d75db42cd62e",
     "total_mass_kg": 49.152118914,
     "wheel_velocity_limit_rad_s": 37.699112,
     "mesh_count": 21,

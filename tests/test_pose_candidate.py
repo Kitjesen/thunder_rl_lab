@@ -1,4 +1,4 @@
-"""Static geometry checks for the packaged thunder_smallwheel_25mm.urdf symmetric X-stance POSE."""
+"""Static geometry checks for the packaged thunder_v5.urdf symmetric X-stance POSE."""
 from decimal import Decimal
 import unittest
 import xml.etree.ElementTree as ET
@@ -44,7 +44,7 @@ class PoseCandidateTests(unittest.TestCase):
         return np.array(bottoms), np.array(wheel_x), np.array(inclinations), np.array(knees)
 
     def test_default_pose_is_x_mirrored_coplanar_soft_limited_and_packaged(self):
-        self.assertEqual(packaged_urdf().name, "thunder_smallwheel_25mm.urdf")
+        self.assertEqual(packaged_urdf().name, "thunder_v5.urdf")
         report = validate_urdf(URDF, pose=POSE)
         self.assertEqual(report["sha256"], URDF_SHA256)
         self.assertAlmostEqual(report["total_urdf_mass_kg"], 49.152118914, places=5)

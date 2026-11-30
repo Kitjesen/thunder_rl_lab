@@ -4,7 +4,7 @@ import math
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
-# Symmetric X-mirror stance (><) for thunder_smallwheel_25mm.urdf:
+# Symmetric X-mirror stance (><) for thunder_v5.urdf:
 # 0.00 mm 4-wheel coplanarity, front wheel leads nose (+2.18 cm @ R=100mm), 50.1/49.9 F/R load split.
 POSE = {
     "fr_hip_joint": -0.12, "fr_thigh_joint": -0.93, "fr_calf_joint": 1.96,
@@ -19,11 +19,11 @@ WHEEL_VELOCITY_LIMIT = 37.699112
 
 
 def packaged_urdf() -> Path:
-    """Return the absolute path to the packaged thunder_smallwheel_25mm.urdf asset."""
-    return (Path(__file__).resolve().parent / "thunder" / "urdf" / "thunder_smallwheel_25mm.urdf").resolve()
+    """Return the absolute path to the packaged thunder_v5.urdf asset."""
+    return (Path(__file__).resolve().parent / "thunder" / "urdf" / "thunder_v5.urdf").resolve()
 
 # Historical thunder_v4.urdf poses kept for reference only (their positive rr_calf / negative rl_calf
-# values are outside thunder_smallwheel_25mm.urdf's rr [-6.28, 0] / rl [0, 6.28] calf limits).
+# values are outside thunder_v5.urdf's rr [-6.28, 0] / rl [0, 6.28] calf limits).
 A_POSE = {
     "fr_hip_joint": -0.12, "fr_thigh_joint": -0.68, "fr_calf_joint": 1.65,
     "fl_hip_joint": 0.12, "fl_thigh_joint": 0.68, "fl_calf_joint": -1.65,

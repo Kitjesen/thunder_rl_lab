@@ -15,7 +15,7 @@ Standalone Isaac Lab 3 / Newton training, evaluation, and deployment package for
 ## Highlights
 
 - **16-DoF Wheeled-Legged Control** — 12 revolute leg joints (`FR, FL, RR, RL` hip/thigh/calf position targets) + 4 continuous wheel joints (velocity targets) with exact 16-action sagittal symmetry (`ThunderSymmetry`).
-- **Locked Asset & Symmetric X-Stance `POSE`** — Ships `thunder_smallwheel_25mm.urdf` (`49.15 kg`, `37.70 rad/s` wheel limit) + 21 STL meshes (`POSE` symmetric `><` stance: contact height `0.4606 m`, spawn `0.4806 m`, four wheels coplanar `< 0.001 mm`, front wheel leading nose by `+2.18 cm`, `50.1/49.9` F/R load split) with SHA-256 task/URDF/course resume validation (`training/fresh_state.py`) and `--warmstart` weights-only initialization.
+- **Locked Asset & Symmetric X-Stance `POSE`** — Ships `thunder_v5.urdf` (`49.15 kg`, `37.70 rad/s` wheel limit) + 21 STL meshes (`POSE` symmetric `><` stance: contact height `0.4606 m`, spawn `0.4806 m`, four wheels coplanar `< 0.001 mm`, front wheel leading nose by `+2.18 cm`, `50.1/49.9` F/R load split) with SHA-256 task/URDF/course resume validation (`training/fresh_state.py`) and `--warmstart` weights-only initialization.
 - **8-Terrain Mixed Curriculum on Newton / MJWarp** — Exact watertight stairs (`5–25 cm` risers, `26–30 cm` randomized GB treads), slopes up to `40°`, gradual boxes, waves, and flat ground starting from `L0–L1`, with `16,384` parallel environments, `50/50` teacher/student MoE-CTS distillation, and anti-divergence `entropy_coef = 0.005`.
 - **Sim2Real Domain Randomization & Yaw-Aware Grading** — Realistic friction `(0.25, 2.0)`, per-episode `±0.04 rad` IMU tilt bias, `njmax = 512`, linear speed curriculum ramp, anti-knock `undesired_contacts` ramp (`-1 → -2` over `5k` updates, `10 N` threshold), clean-climb promotion, and yaw-invariant demotion guard.
 - **Native Resume & Legacy Playback Separation** — Strict separation between `Thunder-Locomotion-v0` (100k budget, native resume & warmstart) and `Thunder-Newpose-Newton3-v0` (`--legacy` playback-only comparison).
@@ -60,7 +60,7 @@ uv pip install --no-deps -e source/rsl_rl -e .
 > `scripts/rsl_rl/launch.py` prints a dry-run JSON execution plan by default; add `--execute` to run.
 
 ```bash
-# Fresh smoke test (32 envs, 2 updates; uses packaged thunder_smallwheel_25mm.urdf by default)
+# Fresh smoke test (32 envs, 2 updates; uses packaged thunder_v5.urdf by default)
 python scripts/rsl_rl/launch.py train \
   --num-envs 32 --updates 2 --seed 42 --run-name thunder-smoke --execute
 
@@ -88,7 +88,7 @@ python scripts/rsl_rl/launch.py play \
 
 | Item | Value |
 | --- | --- |
-| **Robot** | Thunder 16-DoF wheeled-legged quadruped (`thunder_smallwheel_25mm.urdf`, `49.15 kg`, 21 STLs, X-stance `POSE` contact `0.4606 m` / spawn `0.4806 m`) |
+| **Robot** | Thunder 16-DoF wheeled-legged quadruped (`thunder_v5.urdf`, `49.15 kg`, 21 STLs, X-stance `POSE` contact `0.4606 m` / spawn `0.4806 m`) |
 | **Obs / Action** | Policy `530` (`10×53` frame-major, newest last) · Actions `16` (`12` leg position targets + `4` wheel velocity targets) |
 | **Policy & PPO** | 8-expert MoE-CTS (`latent=32`), `[512, 256, 128]`, `50/50` teacher/student, `entropy_coef=0.005`, `100,000` updates |
 | **Terrain Ceilings** | Exact GB stairs `5–25 cm` (treads `26–30 cm`), slopes `0–40°`, gradual boxes, waves, flat (`L0–L1` init → `L0..L9`) |
