@@ -177,7 +177,7 @@ class ThunderMoeCtsRunner(MoeCtsRunner):
             raw_env = getattr(self.env, "unwrapped", self.env)
             terminated = getattr(raw_env, "reset_terminated", None)
             corrected, clean_extras, count = terminal_timeout_reward(
-                self.alg, rewards, dones, extras, terminated)
+                self.alg, rewards, dones, extras, terminated, frame_dim=self.frame_dim)
             self.terminal_bootstraps += count
             return upstream_process(obs, corrected, dones, clean_extras)
 
