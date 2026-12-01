@@ -19,7 +19,10 @@ from go2_rl_lab.tasks.mixed.mdp.curriculums import gradual_reward_weight_modific
 from go2_rl_lab.tasks.mixed.mdp import rewards as go2_rewards
 from .commands import ThunderRLGymVelocityCommandCfg,ThunderTerrainLevels
 from .config import (
+    CONTACT_FORCE_THRESHOLD_N,
     EVAL_TERRAIN_MAP,
+    FRESH_JOINT_TORQUES_L2_WEIGHT,
+    FRESH_WHEEL_TORQUES_L2_WEIGHT,
     MAX_INIT_TERRAIN_LEVEL,
     PHYSICS_SCHEMA,
     RANDOM_ROUGH_PROPORTION,
@@ -127,7 +130,9 @@ class FreshRewardsCfg(RewardsCfg):
     track_ang_vel_z_exp=RewardTermCfg(func=go2_rewards.track_ang_vel_z_exp,weight=1.,
         params={'command_name':'base_velocity','std':.5})
     lin_vel_z_l2=RewardTermCfg(func=go2_rewards.lin_vel_z_l2,weight=-2.)
-    joint_torques_l2=RewardTermCfg(func=lab_mdp.joint_torques_l2,weight=-6.e-5,params={'asset_cfg':LEGS})
+    # Scaled for 49.15 kg Thunder V5 (120 Nm legs, 17 Nm wheels) instead of 15 kg Go2 (-6e-5).
+    joint_torques_l2=RewardTermCfg(func=lab_mdp.joint_torques_l2,weight=FRESH_JOINT_TORQUES_L2_WEIGHT,params={'asset_cfg':LEGS})
+    wheel_torques_l2=RewardTermCfg(func=lab_mdp.joint_torques_l2,weight=FRESH_WHEEL_TORQUES_L2_WEIGHT,params={'asset_cfg':WHEELS})
     joint_acc_l2=RewardTermCfg(func=go2_rewards.clipped_joint_acc_l2,weight=-3.e-7,
         params={'asset_cfg':LEGS,'max_penalty':1.e8})
     joint_power=RewardTermCfg(func=go2_rewards.joint_power,weight=-1.5e-5,params={'asset_cfg':LEGS})
@@ -136,8 +141,11 @@ class FreshRewardsCfg(RewardsCfg):
         params={'max_penalty':20.})
     action_smoothness_l2=RewardTermCfg(func=go2_rewards.clipped_action_smoothness_l2,weight=-.01,
         params={'max_penalty':50.})
-    # Anti-knock non-wheel contact penalty (10 N ignores light sensor noise; ramps -1 -> -2 over 5k updates).
-    undesired_contacts=RewardTermCfg(func=mdp.nonwheel_contact_cost,weight=UNDESIRED_CONTACT_WEIGHT,
+    # Wheel impact guard scaled to ~2.07x static weight (482 N): clears normal L7/L9 climb load (<889 N p99.5).
+    contact_forces=RewardTermCfg(func=lab_mdp.contact_forces,weight=-.01,
+        params={'threshold':CONTACT_FORCE_THRESHOLD_N,'sensor_cfg':WHEEL_CONTACTS})
+    # Standard binary count (matching go2_rl_lab/lope_rl_lab, without 4x+F/100 amplification); ramps -1 -> -2 over 5k updates.
+    undesired_contacts=RewardTermCfg(func=lab_mdp.undesired_contacts,weight=UNDESIRED_CONTACT_WEIGHT,
         params={'threshold':UNDESIRED_CONTACT_THRESHOLD_N,'sensor_cfg':NONWHEEL_CONTACTS})
     # Replace the old whole-leg posture costs instead of stacking both objectives.
     stand_still=None

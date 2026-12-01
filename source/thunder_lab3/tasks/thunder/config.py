@@ -28,12 +28,15 @@ FRICTION_RANGE = (0.25, 2.0)  # Drops unsolvable zero-friction ice-stairs (was 0
 IMU_TILT_BIAS_RAD = 0.04      # Per-episode +-2.3 deg IMU mounting bias on projected_gravity_b
 SOLVER_NJMAX = 512            # Headroom for multi-link sharp-stair Newton contacts (was 300)
 
-# Initial curriculum & anti-knock leg-clearance ramp (learned from lope_rl_lab)
+# Initial curriculum & 49.15 kg Thunder V5 contact/torque scaling (measured across 7 Newton terrains)
 MAX_INIT_TERRAIN_LEVEL = 1    # Start on L0-L1 (5-7 cm) so POSE stabilizes before climbing to L9
-UNDESIRED_CONTACT_THRESHOLD_N = 10.0
+CONTACT_FORCE_THRESHOLD_N = 1000.0  # ~2.07x static weight (482 N): clears L7/L9 p99.5 (828-889 N), guards >100 kgf/wheel impacts
+UNDESIRED_CONTACT_THRESHOLD_N = 50.0  # Standard binary count (no 4x+F/100 amplification); filters light Newton edge rubs (< Go2's 110 N)
 UNDESIRED_CONTACT_WEIGHT = -1.0
 UNDESIRED_CONTACT_FINAL_WEIGHT = -2.0
 UNDESIRED_CONTACT_FINAL_UPDATE = 5000
+FRESH_JOINT_TORQUES_L2_WEIGHT = -2.0e-5  # Scaled for 49.15 kg / 120 Nm legs (was -6e-5 copied from 15 kg Go2)
+FRESH_WHEEL_TORQUES_L2_WEIGHT = -7.5e-4  # Halved from -1.5e-3 for 49 kg 40-deg slope & 25 cm stair traction
 
 # Exact GB building-code randomized stair treads (m), avoiding fixed 30 cm overfitting
 STAIR_STEP_WIDTH_DEFAULT = 0.30

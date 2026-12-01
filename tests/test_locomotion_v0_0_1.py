@@ -23,9 +23,12 @@ from thunder_lab3.assets.contract import (
 )
 from thunder_lab3.tasks.thunder import FRESH_TASK_ID, LEGACY_TASK_ID, LOCOMOTION_TASK_ID
 from thunder_lab3.tasks.thunder.config import (
+    CONTACT_FORCE_THRESHOLD_N,
     ENTROPY_COEF,
     EVAL_TERRAIN_MAP,
     EXPERIMENT_NAME,
+    FRESH_JOINT_TORQUES_L2_WEIGHT,
+    FRESH_WHEEL_TORQUES_L2_WEIGHT,
     FRICTION_RANGE,
     IMU_TILT_BIAS_RAD,
     MAX_INIT_TERRAIN_LEVEL,
@@ -69,10 +72,13 @@ class LocomotionV001OfflineTests(unittest.TestCase):
         self.assertEqual(STAIR_COMMAND_RESAMPLING_TIME_S, 10.0)
         self.assertEqual(STAIRS_UP_PROPORTION, 0.20)
         self.assertEqual(RANDOM_ROUGH_PROPORTION, 0.10)
-        self.assertEqual(UNDESIRED_CONTACT_THRESHOLD_N, 10.0)
+        self.assertEqual(CONTACT_FORCE_THRESHOLD_N, 1000.0)
+        self.assertEqual(UNDESIRED_CONTACT_THRESHOLD_N, 50.0)
         self.assertEqual(UNDESIRED_CONTACT_WEIGHT, -1.0)
         self.assertEqual(UNDESIRED_CONTACT_FINAL_WEIGHT, -2.0)
         self.assertEqual(UNDESIRED_CONTACT_FINAL_UPDATE, 5000)
+        self.assertEqual(FRESH_JOINT_TORQUES_L2_WEIGHT, -2.0e-5)
+        self.assertEqual(FRESH_WHEEL_TORQUES_L2_WEIGHT, -7.5e-4)
 
         launch_path = Path(__file__).resolve().parents[1] / "scripts" / "rsl_rl" / "launch.py"
         spec = importlib.util.spec_from_file_location("thunder_launch_cli", launch_path)

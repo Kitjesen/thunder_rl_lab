@@ -11,7 +11,8 @@ import yaml
 from thunder_lab3.tasks.thunder.env_cfg import (RewardsCfg,FreshRewardsCfg,CommandsCfg,ObservationsCfg,
     ThunderNewposeEnvCfg,ThunderNewposePlayEnvCfg,ThunderFreshEnvCfg,ThunderFreshPlayEnvCfg)
 from thunder_lab3.tasks.thunder.config import (
-    EVAL_TERRAIN_MAP,MAX_INIT_TERRAIN_LEVEL,RANDOM_ROUGH_PROPORTION,SOLVER_NJMAX,
+    CONTACT_FORCE_THRESHOLD_N,EVAL_TERRAIN_MAP,FRESH_JOINT_TORQUES_L2_WEIGHT,
+    FRESH_WHEEL_TORQUES_L2_WEIGHT,MAX_INIT_TERRAIN_LEVEL,RANDOM_ROUGH_PROPORTION,SOLVER_NJMAX,
     STAIR_STEP_WIDTH_RANGE,STAIRS_UP_PROPORTION,TERRAIN_SCHEMA,
     UNDESIRED_CONTACT_FINAL_UPDATE,UNDESIRED_CONTACT_FINAL_WEIGHT,UNDESIRED_CONTACT_THRESHOLD_N,
     UNDESIRED_CONTACT_WEIGHT)
@@ -148,6 +149,11 @@ class FullContractTest(unittest.TestCase):
         self.assertIsNot(legacy.scene.terrain.terrain_generator.sub_terrains['boxes'].function,gradual_random_grid_terrain)
         self.assertEqual((fresh.height_weight,fresh.hip_extra_weight),(-1.,0.))
         self.assertEqual((legacy.height_weight,legacy.hip_extra_weight),(0.,0.))
+        from isaaclab.envs import mdp as lab_mdp
+        self.assertEqual(fresh.rewards.contact_forces.params['threshold'],CONTACT_FORCE_THRESHOLD_N)
+        self.assertEqual(legacy.rewards.contact_forces.params['threshold'],450.)
+        self.assertIs(fresh.rewards.undesired_contacts.func,lab_mdp.undesired_contacts)
+        self.assertIs(legacy.rewards.undesired_contacts.func,mdp.nonwheel_contact_cost)
         self.assertEqual(fresh.rewards.undesired_contacts.weight,UNDESIRED_CONTACT_WEIGHT)
         self.assertEqual(fresh.rewards.undesired_contacts.params['threshold'],UNDESIRED_CONTACT_THRESHOLD_N)
         self.assertEqual(fresh.curriculum.undesired_contacts.params,dict(
@@ -241,16 +247,22 @@ class FullContractTest(unittest.TestCase):
         from go2_rl_lab.tasks.mixed.env_cfg import RewardsCfg as Go2RewardsCfg
         official=Go2RewardsCfg()
         for name in ('track_lin_vel_xy_exp','track_ang_vel_z_exp','joint_acc_l2','joint_power',
-                'joint_torques_l2','joint_pos_limits','action_rate_l2','action_smoothness_l2',
+                'joint_pos_limits','action_rate_l2','action_smoothness_l2',
                 'hip_pos_penalty_l1','joint_pos_penalty_l1'):
             expected=getattr(official,name).weight
             self.assertEqual(getattr(fresh,name).weight,getattr(expected,'newton_mjwarp',expected),name)
+        self.assertEqual(fresh.joint_torques_l2.weight,FRESH_JOINT_TORQUES_L2_WEIGHT)
+        self.assertEqual(old.joint_torques_l2.weight,-3.e-5)
+        self.assertEqual(fresh.wheel_torques_l2.weight,FRESH_WHEEL_TORQUES_L2_WEIGHT)
+        self.assertEqual(old.wheel_torques_l2.weight,-.0015)
+        self.assertEqual(fresh.contact_forces.params['threshold'],CONTACT_FORCE_THRESHOLD_N)
+        self.assertEqual(old.contact_forces.params['threshold'],450.)
         for name in ('feet_contact_without_cmd','joint_mirror','upward','stand_still','joint_pos_penalty'):
             self.assertIsNone(getattr(fresh,name))
         self.assertEqual(fresh.track_lin_vel_xy_exp.params,{'command_name':'base_velocity','std':.5})
         self.assertEqual(fresh.action_rate_l2.params,{'max_penalty':20.})
         self.assertEqual(fresh.action_smoothness_l2.params,{'max_penalty':50.})
-        for name in ('wheel_torques_l2','wheel_power','joint_acc_wheel_l2','touchdown_velocity_l2'):
+        for name in ('wheel_power','joint_acc_wheel_l2','touchdown_velocity_l2'):
             self.assertEqual(getattr(old,name).weight,getattr(fresh,name).weight)
         self.assertIsNone(fresh.upward)
         self.assertFalse(any('air_time' in name or 'lift' in name for name in weights(fresh)))
