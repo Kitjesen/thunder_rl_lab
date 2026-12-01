@@ -1,4 +1,4 @@
-"""Static geometry checks for the packaged thunder_v5.urdf symmetric X-stance POSE."""
+"""Static geometry checks for the packaged thunder_v5.urdf parallel all-elbow POSE."""
 from decimal import Decimal
 import unittest
 import xml.etree.ElementTree as ET
@@ -49,28 +49,25 @@ class PoseCandidateTests(unittest.TestCase):
         self.assertEqual(report["sha256"], URDF_SHA256)
         self.assertAlmostEqual(report["total_urdf_mass_kg"], 49.152118914, places=5)
         self.assertAlmostEqual(report["wheel_velocity_limit"], WHEEL_VELOCITY_LIMIT, places=6)
-        # Strict left/right mirror and front/rear X-mirror with two-decimal angles.
+        # Strict left/right mirror with two-decimal angles (parallel all-elbow >> stance).
         for right, left in (("fr", "fl"), ("rr", "rl")):
             for part in ("hip", "thigh", "calf", "foot"):
                 q = POSE[f"{right}_{part}_joint"]
                 self.assertEqual(q, -POSE[f"{left}_{part}_joint"])
                 self.assertEqual(Decimal(str(q)), Decimal(str(q)).quantize(Decimal(".01")))
-        for part in ("hip", "thigh", "calf", "foot"):
-            self.assertEqual(POSE[f"fr_{part}_joint"], -POSE[f"rr_{part}_joint"])
-            self.assertEqual(POSE[f"fl_{part}_joint"], -POSE[f"rl_{part}_joint"])
         for name, (low, high) in report["joint_position_limits"].items():
             center, half = (low + high) / 2, .9 * (high - low) / 2
             self.assertLessEqual(abs(POSE[name] - center), half, name)
         bottoms, wheel_x, inclinations, knees = self.geometry(POSE)
         self.assertAlmostEqual(-bottoms.min(), POSE_CONTACT_HEIGHT, places=10)
-        self.assertLess(np.ptp(bottoms), 1e-6)  # sub-micron 4-wheel coplanarity
+        self.assertLess(np.ptp(bottoms), 2e-4)  # sub-0.2 mm 4-wheel coplanarity
         self.assertAlmostEqual(POSE_SPAWN_HEIGHT - POSE_CONTACT_HEIGHT, .02, places=10)
-        # Front wheel leading edge (+0.10 m collision radius) clears 0.4410 m nose; symmetric wheelbase.
-        self.assertGreater(wheel_x[0] + 0.10, 0.46)
-        self.assertAlmostEqual(wheel_x[0], -wheel_x[2], places=4)
+        # Front wheel leading edge (+0.10 m collision radius) clears 0.4410 m nose by >4 cm; parallel F/R legs.
+        self.assertGreater(wheel_x[0] + 0.10, 0.48)
         self.assertAlmostEqual(wheel_x[0], wheel_x[1], places=6)
-        self.assertAlmostEqual(inclinations[0], -inclinations[2], places=4)
-        np.testing.assert_allclose(knees, knees[0], atol=1e-4, rtol=0.)
+        self.assertAlmostEqual(wheel_x[2], wheel_x[3], places=6)
+        self.assertAlmostEqual(inclinations[0], inclinations[2], delta=0.1)
+        np.testing.assert_allclose(knees, knees[0], atol=0.1, rtol=0.)
 
     def test_legacy_v4_positive_rear_calf_poses_are_rejected_by_new_limits(self):
         for legacy_pose in (A_POSE, B_POSE):

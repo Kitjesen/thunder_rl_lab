@@ -1,21 +1,32 @@
-"""Asset checks, default symmetric X-stance POSE, and historical thunder_v4 reference poses."""
+"""Asset checks, default parallel all-elbow POSE, and historical reference poses."""
 import hashlib
 import math
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
-# Symmetric X-mirror stance (><) for thunder_v5.urdf:
-# 0.00 mm 4-wheel coplanarity, front wheel leads nose (+2.18 cm @ R=100mm), 50.1/49.9 F/R load split.
+# Front-rear parallel all-elbow stance (>>) for thunder_v5.urdf:
+# 0.17 mm 4-wheel coplanarity, front wheel leads nose (+4.16 cm @ R=100mm / +3.66 cm @ R=95mm),
+# front/rear thigh inclination -28.76/-28.71 deg (0.05 deg match), knee 105.3 deg, H=0.4300 m.
 POSE = {
+    "fr_hip_joint": -0.12, "fr_thigh_joint": -0.89, "fr_calf_joint": 1.76,
+    "fl_hip_joint": 0.12, "fl_thigh_joint": 0.89, "fl_calf_joint": -1.76,
+    "rr_hip_joint": 0.12, "rr_thigh_joint": 1.92, "rr_calf_joint": -4.44,
+    "rl_hip_joint": -0.12, "rl_thigh_joint": -1.92, "rl_calf_joint": 4.44,
+    "fr_foot_joint": 0.0, "fl_foot_joint": 0.0, "rr_foot_joint": 0.0, "rl_foot_joint": 0.0,
+}
+POSE_CONTACT_HEIGHT = 0.4299778482135391
+POSE_SPAWN_HEIGHT = POSE_CONTACT_HEIGHT + 0.02
+WHEEL_VELOCITY_LIMIT = 37.699112
+
+# Previous symmetric X-mirror stance (><) kept for reference.
+X_POSE = {
     "fr_hip_joint": -0.12, "fr_thigh_joint": -0.93, "fr_calf_joint": 1.96,
     "fl_hip_joint": 0.12, "fl_thigh_joint": 0.93, "fl_calf_joint": -1.96,
     "rr_hip_joint": 0.12, "rr_thigh_joint": 0.93, "rr_calf_joint": -1.96,
     "rl_hip_joint": -0.12, "rl_thigh_joint": -0.93, "rl_calf_joint": 1.96,
     "fr_foot_joint": 0.0, "fl_foot_joint": 0.0, "rr_foot_joint": 0.0, "rl_foot_joint": 0.0,
 }
-POSE_CONTACT_HEIGHT = 0.46064236667480085
-POSE_SPAWN_HEIGHT = POSE_CONTACT_HEIGHT + 0.02
-WHEEL_VELOCITY_LIMIT = 37.699112
+X_POSE_CONTACT_HEIGHT = 0.46064236667480085
 
 
 def packaged_urdf() -> Path:

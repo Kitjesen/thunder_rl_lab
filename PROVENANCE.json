@@ -59,11 +59,11 @@
     "total_mass_kg": 49.152118914,
     "wheel_velocity_limit_rad_s": 37.699112,
     "mesh_count": 21,
-    "default_pose": "POSE (symmetric X-mirror ><)",
-    "pose_contact_height_m": 0.46064236667480085,
-    "pose_spawn_height_m": 0.48064236667480085,
-    "four_wheel_coplanarity_m": 0.0,
-    "front_wheel_leads_nose_m": 0.0218
+    "default_pose": "POSE (parallel all-elbow >>, H=0.43m)",
+    "pose_contact_height_m": 0.4299778482135391,
+    "pose_spawn_height_m": 0.4499778482135391,
+    "four_wheel_coplanarity_m": 0.000168,
+    "front_wheel_leads_nose_m": 0.0416
   },
   "go2": {
     "url": "https://github.com/wty-yy/go2_rl_lab",

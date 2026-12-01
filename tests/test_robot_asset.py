@@ -102,7 +102,7 @@ class RobotAssetTests(unittest.TestCase):
         alternative = dict(POSE, fr_thigh_joint=-.7)
         validate_urdf(URDF, pose=alternative)
         self.assertEqual(POSE, before)
-        self.assertEqual(POSE["fr_thigh_joint"], -.93)
+        self.assertEqual(POSE["fr_thigh_joint"], -.89)
 
 
 if __name__ == "__main__":
