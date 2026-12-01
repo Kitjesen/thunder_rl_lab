@@ -30,9 +30,15 @@ from .config import (
     FRESH_LEG_JOINT_VEL_L2_WEIGHT,
     FRESH_MAX_PITCH_DEG,
     FRESH_MAX_ROLL_DEG,
+    FRESH_OBSTACLE_STRIDE_MAX_S,
+    FRESH_OBSTACLE_STRIDE_MIN_S,
+    FRESH_OBSTACLE_STRIDE_WEIGHT,
+    FRESH_OBSTACLE_TROT_WEIGHT,
     FRESH_SMOOTH_LEG_VEL_SCALE,
+    FRESH_SMOOTH_WHEEL_AIR_WEIGHT,
     FRESH_STAND_STILL_POSTURE_SCALE,
     FRESH_TRACK_YAW_STD,
+    FRESH_WHEEL_CONTACT_THRESHOLD_N,
     FRESH_WHEEL_TORQUES_L2_WEIGHT,
     MAX_INIT_TERRAIN_LEVEL,
     PHYSICS_SCHEMA,
@@ -173,6 +179,13 @@ class FreshRewardsCfg(RewardsCfg):
                 'flat_moving_scale':FRESH_FLAT_POSTURE_SCALE,'stand_still_scale':FRESH_STAND_STILL_POSTURE_SCALE})
     leg_joint_vel_l2=RewardTermCfg(func=mdp.smooth_terrain_leg_vel_l2,weight=FRESH_LEG_JOINT_VEL_L2_WEIGHT,
         params={'asset_cfg':LEGS,'smooth_scale':FRESH_SMOOTH_LEG_VEL_SCALE})
+    smooth_wheel_airborne=RewardTermCfg(func=mdp.smooth_terrain_wheel_airborne,weight=FRESH_SMOOTH_WHEEL_AIR_WEIGHT,
+        params={'sensor_cfg':WHEEL_CONTACTS,'force_threshold':FRESH_WHEEL_CONTACT_THRESHOLD_N})
+    obstacle_trot_cadence=RewardTermCfg(func=mdp.obstacle_trot_cadence,weight=FRESH_OBSTACLE_TROT_WEIGHT,
+        params={'command_name':'base_velocity','sensor_cfg':WHEEL_CONTACTS,'force_threshold':FRESH_WHEEL_CONTACT_THRESHOLD_N})
+    obstacle_stride_clearance=RewardTermCfg(func=mdp.obstacle_stride_clearance,weight=FRESH_OBSTACLE_STRIDE_WEIGHT,
+        params={'command_name':'base_velocity','sensor_cfg':WHEEL_CONTACTS,
+                'min_air_time':FRESH_OBSTACLE_STRIDE_MIN_S,'max_air_time':FRESH_OBSTACLE_STRIDE_MAX_S})
 
 
 @configclass

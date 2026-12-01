@@ -262,6 +262,39 @@ def smooth_terrain_leg_vel_l2(env, asset_cfg, smooth_scale=20.0,
     return torch.where(on_smooth, float(smooth_scale), 1.0) * vel_sq
 
 
+def smooth_terrain_wheel_airborne(env, sensor_cfg, force_threshold=10.0,
+                                  smooth_terrains=SMOOTH_ROLLING_TERRAINS):
+    """Count airborne wheels (< force_threshold) on flat/slopes to keep all 4 wheels planted on steep ramps."""
+    forces = tensor(env.scene.sensors[sensor_cfg.name].data.net_normal_forces_w)[:, sensor_cfg.body_ids].norm(dim=-1)
+    airborne = (forces < float(force_threshold)).float().sum(dim=1)
+    return torch.where(_terrain_type_mask(env, smooth_terrains), airborne, 0.0)
+
+
+def obstacle_trot_cadence(env, sensor_cfg, command_name='base_velocity', force_threshold=10.0,
+                          cmd_threshold=0.1, smooth_terrains=SMOOTH_ROLLING_TERRAINS):
+    """Reward crisp 2-beat diagonal trot contact (FR+RL vs FL+RR) when traversing obstacles."""
+    forces = tensor(env.scene.sensors[sensor_cfg.name].data.net_normal_forces_w)[:, sensor_cfg.body_ids].norm(dim=-1)
+    grounded = forces > float(force_threshold)
+    # Canonical WHEEL_CONTACTS order (preserve_order=True): [0:FR, 1:FL, 2:RR, 3:RL].
+    trot = (grounded[:, 0] == grounded[:, 3]) & (grounded[:, 1] == grounded[:, 2]) & (grounded[:, 0] != grounded[:, 1])
+    moving = torch.linalg.vector_norm(env.command_manager.get_command(command_name)[:, :2], dim=1) > float(cmd_threshold)
+    on_obstacle = ~_terrain_type_mask(env, smooth_terrains)
+    return (trot & moving & on_obstacle).float()
+
+
+def obstacle_stride_clearance(env, sensor_cfg, command_name='base_velocity', min_air_time=0.12,
+                              max_air_time=0.32, cmd_threshold=0.1, smooth_terrains=SMOOTH_ROLLING_TERRAINS):
+    """Reward deliberate stair/obstacle foot swing clearance (0.12-0.32 s) on touchdown, zero on flat/slopes."""
+    sensor = env.scene.sensors[sensor_cfg.name]
+    first_contact = tensor(sensor.compute_first_contact(env.step_dt))[:, sensor_cfg.body_ids].float()
+    last_air = tensor(sensor.data.last_air_time)[:, sensor_cfg.body_ids]
+    max_span = max(float(max_air_time) - float(min_air_time), 0.0)
+    bonus = (last_air - float(min_air_time)).clamp(min=0.0, max=max_span)
+    moving = torch.linalg.vector_norm(env.command_manager.get_command(command_name)[:, :2], dim=1) > float(cmd_threshold)
+    on_obstacle = ~_terrain_type_mask(env, smooth_terrains)
+    return (bonus * first_contact).sum(dim=1) * (moving & on_obstacle).float()
+
+
 def hip_deviation_l1(env, asset_cfg, command_name='base_velocity', lateral_cmd_idxs=(1, 2),
                      straight_scale=4.0, lateral_threshold=0.05):
     """Penalize hip abduction deviation from default pose across all terrains.

@@ -53,6 +53,14 @@ FRESH_STAND_STILL_POSTURE_SCALE = 10.0       # -0.10 on flat while standing (unc
 FRESH_LEG_JOINT_VEL_L2_WEIGHT = -1.0e-3      # 1x light global damping on stairs/boxes/rough/wave (~-0.05/s on L9 stairs)
 FRESH_SMOOTH_LEG_VEL_SCALE = 20.0            # -0.02 on flat & smooth slopes (allows static slope lean, kills 1.75 Hz pumping)
 
+# Smooth-terrain 4-wheel traction (anti-wheelie on 40-deg ramps) & obstacle diagonal stepping cadence
+FRESH_SMOOTH_WHEEL_AIR_WEIGHT = -0.40        # Per airborne wheel (<10 N) on flat/slopes; forces low forward crouch on 40-deg ramps
+FRESH_WHEEL_CONTACT_THRESHOLD_N = 10.0       # Normal force threshold (N) distinguishing grounded vs airborne wheel
+FRESH_OBSTACLE_TROT_WEIGHT = 0.25            # +0.25 for crisp 2-beat diagonal trot (FR+RL vs FL+RR) on stairs/boxes/rough/wave
+FRESH_OBSTACLE_STRIDE_WEIGHT = 4.0           # Touchdown bonus (scaled for 50 Hz step_dt=0.02s -> ~+0.08..+0.15/s) for clean strides
+FRESH_OBSTACLE_STRIDE_MIN_S = 0.12           # Filters <120 ms riser-scuffing micro-hops
+FRESH_OBSTACLE_STRIDE_MAX_S = 0.32           # Caps bonus at 0.20 s above min to prevent exaggerated leaping
+
 # Exact GB building-code randomized stair treads (m), avoiding fixed 30 cm overfitting
 STAIR_STEP_WIDTH_DEFAULT = 0.30
 STAIR_STEP_WIDTH_RANGE = (0.26, 0.30)

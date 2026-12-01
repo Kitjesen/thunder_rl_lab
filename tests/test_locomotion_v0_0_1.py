@@ -36,9 +36,15 @@ from thunder_lab3.tasks.thunder.config import (
     FRESH_LEG_JOINT_VEL_L2_WEIGHT,
     FRESH_MAX_PITCH_DEG,
     FRESH_MAX_ROLL_DEG,
+    FRESH_OBSTACLE_STRIDE_MAX_S,
+    FRESH_OBSTACLE_STRIDE_MIN_S,
+    FRESH_OBSTACLE_STRIDE_WEIGHT,
+    FRESH_OBSTACLE_TROT_WEIGHT,
     FRESH_SMOOTH_LEG_VEL_SCALE,
+    FRESH_SMOOTH_WHEEL_AIR_WEIGHT,
     FRESH_STAND_STILL_POSTURE_SCALE,
     FRESH_TRACK_YAW_STD,
+    FRESH_WHEEL_CONTACT_THRESHOLD_N,
     FRESH_WHEEL_TORQUES_L2_WEIGHT,
     FRICTION_RANGE,
     IMU_TILT_BIAS_RAD,
@@ -101,6 +107,12 @@ class LocomotionV001OfflineTests(unittest.TestCase):
         self.assertEqual(FRESH_STAND_STILL_POSTURE_SCALE, 10.0)
         self.assertEqual(FRESH_LEG_JOINT_VEL_L2_WEIGHT, -1.0e-3)
         self.assertEqual(FRESH_SMOOTH_LEG_VEL_SCALE, 20.0)
+        self.assertEqual(FRESH_SMOOTH_WHEEL_AIR_WEIGHT, -0.40)
+        self.assertEqual(FRESH_WHEEL_CONTACT_THRESHOLD_N, 10.0)
+        self.assertEqual(FRESH_OBSTACLE_TROT_WEIGHT, 0.25)
+        self.assertEqual(FRESH_OBSTACLE_STRIDE_WEIGHT, 4.0)
+        self.assertEqual(FRESH_OBSTACLE_STRIDE_MIN_S, 0.12)
+        self.assertEqual(FRESH_OBSTACLE_STRIDE_MAX_S, 0.32)
 
         launch_path = Path(__file__).resolve().parents[1] / "scripts" / "rsl_rl" / "launch.py"
         spec = importlib.util.spec_from_file_location("thunder_launch_cli", launch_path)
