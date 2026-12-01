@@ -53,7 +53,7 @@ WHEELS = SceneEntityCfg("robot", joint_names=list(JOINTS[12:]), preserve_order=T
 REAR_WHEELS = SceneEntityCfg("robot", joint_names=["rr_foot_joint", "rl_foot_joint"], preserve_order=True)
 WHEEL_CONTACTS = SceneEntityCfg("contact_forces", body_names=list(WHEEL_BODIES), preserve_order=True)
 NONWHEEL_CONTACTS = SceneEntityCfg("contact_forces", body_names=["^(?!.*_foot_Link).*"])
-BASE_CONTACTS = SceneEntityCfg("contact_forces", body_names=["base_link", "lidar2_Link"])
+BASE_CONTACTS = SceneEntityCfg("contact_forces", body_names="base_link")
 
 
 def flat_arena_terrain_cfg() -> TerrainGeneratorCfg:
