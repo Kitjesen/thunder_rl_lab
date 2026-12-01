@@ -27,6 +27,7 @@ from .config import (
     FRESH_JOINT_TORQUES_L2_WEIGHT,
     FRESH_MAX_PITCH_DEG,
     FRESH_MAX_ROLL_DEG,
+    FRESH_TRACK_YAW_STD,
     FRESH_WHEEL_TORQUES_L2_WEIGHT,
     MAX_INIT_TERRAIN_LEVEL,
     PHYSICS_SCHEMA,
@@ -133,7 +134,7 @@ class FreshRewardsCfg(RewardsCfg):
     track_lin_vel_xy_exp=RewardTermCfg(func=go2_rewards.track_lin_vel_xy_exp,weight=2.,
         params={'command_name':'base_velocity','std':.5})
     track_ang_vel_z_exp=RewardTermCfg(func=go2_rewards.track_ang_vel_z_exp,weight=1.,
-        params={'command_name':'base_velocity','std':.5})
+        params={'command_name':'base_velocity','std':FRESH_TRACK_YAW_STD})
     lin_vel_z_l2=RewardTermCfg(func=go2_rewards.lin_vel_z_l2,weight=-2.)
     # Scaled for 49.15 kg Thunder V5 (120 Nm legs, 17 Nm wheels) instead of 15 kg Go2 (-6e-5).
     joint_torques_l2=RewardTermCfg(func=lab_mdp.joint_torques_l2,weight=FRESH_JOINT_TORQUES_L2_WEIGHT,params={'asset_cfg':LEGS})
@@ -159,7 +160,7 @@ class FreshRewardsCfg(RewardsCfg):
     hip_pos_penalty_l1=RewardTermCfg(func=mdp.hip_deviation_l1,weight=FRESH_HIP_POS_PENALTY_WEIGHT,
         params={'command_name':'base_velocity','asset_cfg':SceneEntityCfg('robot',joint_names=['.*_hip_joint']),
                 'straight_scale':FRESH_HIP_STRAIGHT_SCALE})
-    # Deadbanded anti-rearing & roll guard: free up to 38 deg pitch / 8 deg roll, quadratic above.
+    # Deadbanded anti-rearing & roll guard: free up to 42 deg pitch / 10 deg roll, quadratic above.
     excess_tilt_l2=RewardTermCfg(func=mdp.excess_tilt_l2,weight=FRESH_EXCESS_TILT_WEIGHT,
         params={'max_pitch_deg':FRESH_MAX_PITCH_DEG,'max_roll_deg':FRESH_MAX_ROLL_DEG})
     joint_pos_penalty_l1=RewardTermCfg(func=go2_rewards.joint_pos_penalty_l1,weight=-.01,

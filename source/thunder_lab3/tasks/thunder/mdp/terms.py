@@ -231,7 +231,7 @@ def hip_deviation_l1(env, asset_cfg, command_name='base_velocity', lateral_cmd_i
     return torch.where(straight, straight_scale * dev, dev)
 
 
-def excess_tilt_l2(env, max_pitch_deg=38.0, max_roll_deg=8.0):
+def excess_tilt_l2(env, max_pitch_deg=42.0, max_roll_deg=10.0):
     """Quadratic penalty for pitch/roll exceeding comfortable stair/slope deadbands.
 
     Uses decoupled pitch/roll elevation angles from projected gravity so a 40-deg pitch
