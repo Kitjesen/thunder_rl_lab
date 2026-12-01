@@ -11,7 +11,8 @@ import yaml
 from thunder_lab3.tasks.thunder.env_cfg import (RewardsCfg,FreshRewardsCfg,CommandsCfg,ObservationsCfg,
     ThunderNewposeEnvCfg,ThunderNewposePlayEnvCfg,ThunderFreshEnvCfg,ThunderFreshPlayEnvCfg)
 from thunder_lab3.tasks.thunder.config import (
-    EVAL_TERRAIN_MAP,MAX_INIT_TERRAIN_LEVEL,SOLVER_NJMAX,STAIR_STEP_WIDTH_RANGE,TERRAIN_SCHEMA,
+    EVAL_TERRAIN_MAP,MAX_INIT_TERRAIN_LEVEL,RANDOM_ROUGH_PROPORTION,SOLVER_NJMAX,
+    STAIR_STEP_WIDTH_RANGE,STAIRS_UP_PROPORTION,TERRAIN_SCHEMA,
     UNDESIRED_CONTACT_FINAL_UPDATE,UNDESIRED_CONTACT_FINAL_WEIGHT,UNDESIRED_CONTACT_THRESHOLD_N,
     UNDESIRED_CONTACT_WEIGHT)
 from thunder_lab3.tasks.thunder.mdp.terms import HeightOptions
@@ -155,8 +156,11 @@ class FullContractTest(unittest.TestCase):
         self.assertIs(fresh.terminations.terrain_tile_exit.func,mdp.terrain_tile_exit)
         self.assertTrue(fresh.terminations.terrain_tile_exit.time_out)
         self.assertFalse(fresh.terminations.body_inverted.time_out)
-        self.assertIs(fresh.terminations.leg_contact.func,mdp.fresh_leg_contact_failure)
+        self.assertIsNone(fresh.terminations.leg_contact)
         self.assertIs(legacy.terminations.leg_contact.func,mdp.leg_contact_failure)
+        self.assertEqual(fresh.scene.terrain.terrain_generator.sub_terrains['pyramid_stairs_inv'].proportion,STAIRS_UP_PROPORTION)
+        self.assertEqual(fresh.scene.terrain.terrain_generator.sub_terrains['random_rough'].proportion,RANDOM_ROUGH_PROPORTION)
+        self.assertAlmostEqual(sum(x.proportion for x in fresh.scene.terrain.terrain_generator.sub_terrains.values()),1.)
 
     def test_fresh_pose_height_and_reward_course_do_not_mutate_legacy(self):
         from go2_rl_lab.tasks.mixed.env_cfg import PhysicsCfg as Go2PhysicsCfg

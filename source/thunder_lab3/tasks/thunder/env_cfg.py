@@ -22,7 +22,9 @@ from .config import (
     EVAL_TERRAIN_MAP,
     MAX_INIT_TERRAIN_LEVEL,
     PHYSICS_SCHEMA,
+    RANDOM_ROUGH_PROPORTION,
     STAIR_STEP_WIDTH_RANGE,
+    STAIRS_UP_PROPORTION,
     TERRAIN_SCHEMA,
     UNDESIRED_CONTACT_FINAL_UPDATE,
     UNDESIRED_CONTACT_FINAL_WEIGHT,
@@ -158,7 +160,9 @@ class TerminationsCfg:
 
 @configclass
 class FreshTerminationsCfg(TerminationsCfg):
-    leg_contact=TerminationTermCfg(func=mdp.fresh_leg_contact_failure,params={'sensor_cfg':LEG_CONTACTS})
+    # Box-ring 90-deg stairs amplify single-step calf impulses under Newton; use soft
+    # undesired_contacts (-1 -> -2, 10 N) instead of instant calf-spike kill, matching lope_rl_lab.
+    leg_contact=None
     terrain_tile_exit=TerminationTermCfg(func=mdp.terrain_tile_exit,time_out=True)
     body_inverted=TerminationTermCfg(func=mdp.body_inverted)
 
@@ -324,6 +328,9 @@ class ThunderFreshEnvCfg(ThunderNewposeEnvCfg):
         for stair_key in ('pyramid_stairs','pyramid_stairs_inv'):
             if stair_key in generator.sub_terrains:
                 generator.sub_terrains[stair_key].step_width_range=STAIR_STEP_WIDTH_RANGE
+        if 'pyramid_stairs_inv' in generator.sub_terrains and 'random_rough' in generator.sub_terrains:
+            generator.sub_terrains['pyramid_stairs_inv'].proportion=STAIRS_UP_PROPORTION
+            generator.sub_terrains['random_rough'].proportion=RANDOM_ROUGH_PROPORTION
         generator.sub_terrains['boxes'].grid_height_range=(.01,.20)
         self.scene.contact_forces.update_period=self.sim.dt
         self.scene.contact_forces.history_length=self.decimation

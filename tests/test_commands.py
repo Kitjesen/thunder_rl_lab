@@ -17,6 +17,7 @@ from go2_rl_lab.tasks.mixed.env_cfg import CommandsCfg as Go2CommandsCfg
 from thunder_lab3.tasks.thunder.commands import (
     TERRAIN_COMMAND_SOURCE, ThunderRLGymVelocityCommand, ThunderRLGymVelocityCommandCfg, ThunderTerrainLevels,
 )
+from thunder_lab3.tasks.thunder.config import STAIR_COMMAND_RANGES, STAIR_COMMAND_RESAMPLING_TIME_S
 
 
 class Scene(dict):
@@ -77,8 +78,10 @@ class CommandTests(unittest.TestCase):
         self.assertFalse(hasattr(cfg, "rel_pure_yaw_envs"))
         self.assertIs(ThunderRLGymVelocityCommand._apply_terrain_command_limits,
                       upstream.RLGymVelCommand._apply_terrain_command_limits)
+        self.assertEqual(cfg.stair_resampling_time, STAIR_COMMAND_RESAMPLING_TIME_S)
         for terrain, original in TERRAIN_COMMAND_SOURCE.items():
-            self.assertEqual(cfg.terrain_max_command_ranges[terrain], official.terrain_max_command_ranges[original])
+            expected = STAIR_COMMAND_RANGES if terrain.startswith("pyramid_stairs") else official.terrain_max_command_ranges[original]
+            self.assertEqual(cfg.terrain_max_command_ranges[terrain], expected)
 
     def test_exact_iteration_boundary_and_resume_do_not_mutate_declarative_cfg(self):
         cfg = ThunderRLGymVelocityCommandCfg(debug_vis=False)
@@ -166,10 +169,12 @@ class CommandTests(unittest.TestCase):
         term._requested_velocity_command_b[:8] = 100.
         term._requested_velocity_command_b[8:] = -100.
         term._update_command()
-        upper = torch.tensor([[4.2, .5, 1.], [1., 1., 1.5], [1., 1., 1.5], [1., 1., 1.5],
+        upper = torch.tensor([[4.2, .5, 1.], [1., .5, 1.], [1., .5, 1.], [1., 1., 1.5],
                               [1.5, 1., 1.5], [1.5, 1., 1.5], [1.5, 1., 1.5], [1.5, 1., 1.5]])
         lower = -upper.clone()
         lower[0, 0] = -4.5
+        lower[1, 0] = -0.6
+        lower[2, 0] = -0.6
         torch.testing.assert_close(term.command, torch.cat((upper, lower)))
         flat, _, _ = fixture(("flat",) * 4, counter=45000 * 24)
         flat.reset()
@@ -301,6 +306,21 @@ class CommandTests(unittest.TestCase):
         course(env, torch.arange(3))
         self.assertEqual(decisions[-1][0].tolist(), [False, False, False])
         self.assertEqual(decisions[-1][1].tolist(), [True, False, True])
+
+    def test_stair_moving_commands_hold_longer_without_changing_flat_or_standing(self):
+        term, env, _ = fixture(("flat", "pyramid_stairs", "pyramid_stairs_inv"), counter=5000 * 24)
+        # .95 bypasses limit_vel (.20) and zero_command (.10), producing normal moving commands.
+        with patch.object(upstream.torch, "rand", side_effect=lambda n, device=None: torch.full((n,), .95, device=device)):
+            term._resample([0, 1, 2])
+        self.assertAlmostEqual(float(term.time_left[0]), 5.0, places=6)
+        self.assertAlmostEqual(float(term.time_left[1]), STAIR_COMMAND_RESAMPLING_TIME_S, places=6)
+        self.assertAlmostEqual(float(term.time_left[2]), STAIR_COMMAND_RESAMPLING_TIME_S, places=6)
+        # Standing / zero command must keep upstream budget reservation (<= 5.0 s).
+        env.episode_length_buf[:] = 700
+        with patch.object(upstream.torch, "rand", side_effect=lambda n, device=None: torch.full((n,), .25, device=device)):
+            term._resample([0, 1, 2])
+        torch.testing.assert_close(term.command, torch.zeros(3, 3))
+        self.assertLessEqual(float(term.time_left.max()), 5.0)
 
 
 if __name__ == "__main__":

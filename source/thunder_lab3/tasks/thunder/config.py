@@ -39,6 +39,17 @@ UNDESIRED_CONTACT_FINAL_UPDATE = 5000
 STAIR_STEP_WIDTH_DEFAULT = 0.30
 STAIR_STEP_WIDTH_RANGE = (0.26, 0.30)
 
+# Stair command bounds, hold time, and fresh-task stairs_up curriculum share
+# Prevents 1.41 m/s 45-deg corner slams and 5 s mid-climb reversals on 90-deg box-ring stairs
+STAIR_COMMAND_RANGES = {
+    "lin_vel_x": (-0.6, 1.0),
+    "lin_vel_y": (-0.5, 0.5),
+    "ang_vel_yaw": (-1.0, 1.0),
+}
+STAIR_COMMAND_RESAMPLING_TIME_S = 10.0
+STAIRS_UP_PROPORTION = 0.20
+RANDOM_ROUGH_PROPORTION = 0.10
+
 # Evaluation terrain aliases accepted by CLI & playback env
 EVAL_TERRAIN_MAP = {
     "flat": "flat",

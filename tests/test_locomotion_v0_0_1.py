@@ -29,8 +29,12 @@ from thunder_lab3.tasks.thunder.config import (
     FRICTION_RANGE,
     IMU_TILT_BIAS_RAD,
     MAX_INIT_TERRAIN_LEVEL,
+    RANDOM_ROUGH_PROPORTION,
     SOLVER_NJMAX,
+    STAIR_COMMAND_RANGES,
+    STAIR_COMMAND_RESAMPLING_TIME_S,
     STAIR_STEP_WIDTH_RANGE,
+    STAIRS_UP_PROPORTION,
     TEACHER_ENV_RATIO,
     TERRAIN_SCHEMA,
     UNDESIRED_CONTACT_FINAL_UPDATE,
@@ -61,6 +65,10 @@ class LocomotionV001OfflineTests(unittest.TestCase):
         self.assertEqual(SOLVER_NJMAX, 512)
         self.assertEqual(MAX_INIT_TERRAIN_LEVEL, 1)
         self.assertEqual(STAIR_STEP_WIDTH_RANGE, (0.26, 0.30))
+        self.assertEqual(STAIR_COMMAND_RANGES, {"lin_vel_x": (-0.6, 1.0), "lin_vel_y": (-0.5, 0.5), "ang_vel_yaw": (-1.0, 1.0)})
+        self.assertEqual(STAIR_COMMAND_RESAMPLING_TIME_S, 10.0)
+        self.assertEqual(STAIRS_UP_PROPORTION, 0.20)
+        self.assertEqual(RANDOM_ROUGH_PROPORTION, 0.10)
         self.assertEqual(UNDESIRED_CONTACT_THRESHOLD_N, 10.0)
         self.assertEqual(UNDESIRED_CONTACT_WEIGHT, -1.0)
         self.assertEqual(UNDESIRED_CONTACT_FINAL_WEIGHT, -2.0)
