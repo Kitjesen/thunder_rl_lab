@@ -23,12 +23,16 @@ class ThunderMoeCtsRunner(MoeCtsRunner):
         train_cfg = copy.deepcopy(train_cfg)  # upstream consumes class_name keys
         contract = train_cfg.get("newpose_compat", {})
         self.critic_dim = int(contract.get("critic_dim", 309))
+        self.frame_dim = int(contract.get("frame_dim", 53))
         self.cumulative_target = int(contract.get("cumulative_target", 20000))
         if self.cumulative_target not in (20000, 100000) or contract.get("history_layout") != HISTORY_LAYOUT:
             raise ValueError("Explicit Thunder history layout and supported cumulative target are required")
         symmetry = train_cfg.get("algorithm", {}).get("symmetry_cfg") or {}
-        if symmetry.get("use_symmetric_augmentation", False) and symmetry.get("symmetry_class") != (
-                "thunder_lab3.tasks.thunder.mdp.symmetry:ThunderSymmetry"):
+        allowed_symmetries = {
+            "thunder_lab3.tasks.thunder.mdp.symmetry:ThunderSymmetry",
+            "thunder_lab3.tasks.handstand.mdp.symmetry:ThunderHandstandSymmetry",
+        }
+        if symmetry.get("use_symmetric_augmentation", False) and symmetry.get("symmetry_class") not in allowed_symmetries:
             raise ValueError("Thunder requires its own 16-action symmetry mapping")
         if train_cfg.get("robogauge", {}).get("enabled", False):
             raise ValueError("Go2 RoboGauge export/task must be disabled for Thunder")
@@ -41,10 +45,13 @@ class ThunderMoeCtsRunner(MoeCtsRunner):
             raise ValueError("compute_final_obs=True is required for the old NEWPOSE timeout semantics")
         if getattr(env.cfg, "is_finite_horizon", False):
             raise ValueError("Old NEWPOSE uses time-limit bootstrapping, not a finite-horizon terminal value")
-        validate_observations(env.get_observations(), self.critic_dim)
+        validate_observations(env.get_observations(), self.critic_dim, frame_dim=self.frame_dim)
         self.completed_updates = 0
         self._checkpoint_loaded = False
-        self._native_run = getattr(env.cfg, "newpose_physics_schema", None) == "newton_mjwarp_triangle_v1"
+        self._native_run = getattr(env.cfg, "newpose_physics_schema", None) in (
+            "newton_mjwarp_triangle_v1",
+            "newton_mjwarp_plane_handstand_v1",
+        )
         self._optimizer_loaded = self._native_run
         self._resume_course_pending = False
         self._compat_signature = None
@@ -59,7 +66,7 @@ class ThunderMoeCtsRunner(MoeCtsRunner):
                                            clip_rewards=train_cfg.get("clip_rewards"),
                                            clip_actions=train_cfg.get("clip_actions"))
             self._training_contract['cumulative_target'] = self.cumulative_target
-            self._compat_signature = fresh_signature(self.critic_dim)
+            self._compat_signature = fresh_signature(self.critic_dim, frame_dim=self.frame_dim)
             self._compat_provenance = {"initialization": "random", "run_id": uuid.uuid4().hex,
                                        "upstream_commit": UPSTREAM_COMMIT}
             self.environment_resume_status = {"mode": "fresh_random_initialization", "start_update": 0}
@@ -70,7 +77,7 @@ class ThunderMoeCtsRunner(MoeCtsRunner):
         # The upstream play entry loads with its default True; playback and warmstart never resume optimizers/course.
         if os.environ.get("NEWPOSE_RUN_MODE") == "play" or warmstart:
             load_optimizer = False
-        saved = load_checkpoint(path, self.critic_dim, map_location or self.device)
+        saved = load_checkpoint(path, self.critic_dim, map_location or self.device, frame_dim=self.frame_dim)
         validate_for_algorithm(saved, self.alg)
         native = saved["compat_format"] == FRESH_FORMAT
         if native != self._native_run:
