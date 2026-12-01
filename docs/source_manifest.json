@@ -36,7 +36,7 @@
     "tests/__init__.py": "aa867267e53b513b5556f4bc9787ea8a1ba6983571c1af3f2417531681b0e77d",
     "tests/test_action_offset_contract.py": "e48979763a4d9d67410fbbfe544b92067ab9fdddd984f2fbe7a0b08dc7c40f5f",
     "tests/test_alignment_probe.py": "ea95bbd80de3a8badba931e231b82b99fbcf4dbc9c002c4dff9d109502530c94",
-    "tests/test_commands.py": "b31315fc4533037d8900ea4e998841ad52bc57285a0defb74ef58349980cdbf8",
+    "tests/test_commands.py": "07c4ab7ca477b55793965f2ab257a5c780b31e8a5400d429b5ea8bb050008777",
     "tests/test_env_contract.py": "34615da73d091509c067c8339904786e767c3a7111c6c6ec5b77e454d99ae918",
     "tests/test_fresh_runner.py": "a61eaf6184c542d8e06872037818c309e5d55d6116760bb1a2b2079f637373f1",
     "tests/test_height_curriculum.py": "f884733154b12a19143e6c45dab5f54e04963cea76ad4e69b56b241b6f5cb1ef",

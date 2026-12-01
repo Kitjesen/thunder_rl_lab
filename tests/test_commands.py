@@ -317,6 +317,7 @@ class CommandTests(unittest.TestCase):
         self.assertAlmostEqual(float(term.time_left[2]), STAIR_COMMAND_RESAMPLING_TIME_S, places=6)
         # Standing / zero command must keep upstream budget reservation (<= 5.0 s).
         env.episode_length_buf[:] = 700
+        term.commands_xy_accumulation[:] = torch.tensor([.6, 0.])
         with patch.object(upstream.torch, "rand", side_effect=lambda n, device=None: torch.full((n,), .25, device=device)):
             term._resample([0, 1, 2])
         torch.testing.assert_close(term.command, torch.zeros(3, 3))
