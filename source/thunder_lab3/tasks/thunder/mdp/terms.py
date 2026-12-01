@@ -215,6 +215,53 @@ def diagonal_mirror(env):
     return .5*(costs[0]+costs[1])*upright_scale(env)
 
 
+SMOOTH_ROLLING_TERRAINS = ('flat', 'hf_pyramid_slope', 'hf_pyramid_slope_inv')
+
+
+def _terrain_type_mask(env, terrain_names):
+    """Return a boolean mask for environments currently positioned on any named sub-terrain."""
+    terrain = getattr(env.scene, 'terrain', None)
+    if terrain is None or not hasattr(terrain, 'terrain_types'):
+        fill = 'flat' in terrain_names
+        return torch.full((env.num_envs,), fill, dtype=torch.bool, device=env.device)
+    generator = terrain.cfg.terrain_generator
+    if terrain.cfg.terrain_type != 'generator' or generator is None:
+        fill = 'flat' in terrain_names
+        return torch.full((env.num_envs,), fill, dtype=torch.bool, device=env.device)
+    if generator.sub_terrains is None:
+        return torch.zeros(env.num_envs, dtype=torch.bool, device=env.device)
+    masks = get_terrain_masks(env)
+    result = torch.zeros(env.num_envs, dtype=torch.bool, device=env.device)
+    for name in terrain_names:
+        mask = masks.get(name)
+        if mask is not None:
+            result = result | mask
+    return result
+
+
+def flat_rolling_posture_l1(env, asset_cfg, command_name='base_velocity', flat_moving_scale=8.0,
+                            stand_still_scale=10.0, stand_cmd_idxs=(0, 1, 2)):
+    """Keep flat rolling posture close to POSE at all speeds while preserving rough/stair leg compliance."""
+    data = env.scene[asset_cfg.name].data
+    ids = asset_cfg.joint_ids
+    dev = (data.joint_pos.torch[:, ids] - data.default_joint_pos.torch[:, ids]).abs().sum(dim=1)
+    cmd = env.command_manager.get_command(command_name)[:, list(stand_cmd_idxs)]
+    standing = torch.linalg.vector_norm(cmd, dim=1) < 1.0e-3
+    on_flat = _terrain_type_mask(env, ('flat',))
+    scale = torch.where(on_flat & standing, float(stand_still_scale),
+                        torch.where(on_flat, float(flat_moving_scale), 1.0))
+    return scale * dev
+
+
+def smooth_terrain_leg_vel_l2(env, asset_cfg, smooth_scale=20.0,
+                              smooth_terrains=SMOOTH_ROLLING_TERRAINS, max_penalty=500.0):
+    """Damp oscillatory leg pumping strongly on flat/slopes while staying light on stairs/boxes."""
+    data = env.scene[asset_cfg.name].data
+    vel_sq = data.joint_vel.torch[:, asset_cfg.joint_ids].square().sum(dim=1).clamp(max=float(max_penalty))
+    on_smooth = _terrain_type_mask(env, smooth_terrains)
+    return torch.where(on_smooth, float(smooth_scale), 1.0) * vel_sq
+
+
 def hip_deviation_l1(env, asset_cfg, command_name='base_velocity', lateral_cmd_idxs=(1, 2),
                      straight_scale=4.0, lateral_threshold=0.05):
     """Penalize hip abduction deviation from default pose across all terrains.

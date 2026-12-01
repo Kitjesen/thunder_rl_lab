@@ -12,8 +12,10 @@ from thunder_lab3.tasks.thunder.env_cfg import (RewardsCfg,FreshRewardsCfg,Comma
     ThunderNewposeEnvCfg,ThunderNewposePlayEnvCfg,ThunderFreshEnvCfg,ThunderFreshPlayEnvCfg)
 from thunder_lab3.tasks.thunder.config import (
     CONTACT_FORCE_THRESHOLD_N,EVAL_TERRAIN_MAP,FRESH_EXCESS_TILT_WEIGHT,
-    FRESH_HIP_POS_PENALTY_WEIGHT,FRESH_HIP_STRAIGHT_SCALE,FRESH_JOINT_TORQUES_L2_WEIGHT,
-    FRESH_MAX_PITCH_DEG,FRESH_MAX_ROLL_DEG,FRESH_TRACK_YAW_STD,FRESH_WHEEL_TORQUES_L2_WEIGHT,
+    FRESH_FLAT_POSTURE_SCALE,FRESH_HIP_POS_PENALTY_WEIGHT,FRESH_HIP_STRAIGHT_SCALE,
+    FRESH_JOINT_POS_PENALTY_WEIGHT,FRESH_JOINT_TORQUES_L2_WEIGHT,FRESH_LEG_JOINT_VEL_L2_WEIGHT,
+    FRESH_MAX_PITCH_DEG,FRESH_MAX_ROLL_DEG,FRESH_SMOOTH_LEG_VEL_SCALE,
+    FRESH_STAND_STILL_POSTURE_SCALE,FRESH_TRACK_YAW_STD,FRESH_WHEEL_TORQUES_L2_WEIGHT,
     MAX_INIT_TERRAIN_LEVEL,RANDOM_ROUGH_PROPORTION,SOLVER_NJMAX,
     STAIR_STEP_WIDTH_RANGE,STAIRS_UP_PROPORTION,TERRAIN_SCHEMA,
     UNDESIRED_CONTACT_FINAL_UPDATE,UNDESIRED_CONTACT_FINAL_WEIGHT,UNDESIRED_CONTACT_THRESHOLD_N,
@@ -266,6 +268,14 @@ class FullContractTest(unittest.TestCase):
         self.assertEqual(fresh.excess_tilt_l2.weight,FRESH_EXCESS_TILT_WEIGHT)
         self.assertEqual(fresh.excess_tilt_l2.params,{'max_pitch_deg':FRESH_MAX_PITCH_DEG,'max_roll_deg':FRESH_MAX_ROLL_DEG})
         self.assertFalse(hasattr(old,'excess_tilt_l2'))
+        self.assertIs(fresh.joint_pos_penalty_l1.func,mdp.flat_rolling_posture_l1)
+        self.assertEqual(fresh.joint_pos_penalty_l1.weight,FRESH_JOINT_POS_PENALTY_WEIGHT)
+        self.assertEqual(fresh.joint_pos_penalty_l1.params['flat_moving_scale'],FRESH_FLAT_POSTURE_SCALE)
+        self.assertEqual(fresh.joint_pos_penalty_l1.params['stand_still_scale'],FRESH_STAND_STILL_POSTURE_SCALE)
+        self.assertIs(fresh.leg_joint_vel_l2.func,mdp.smooth_terrain_leg_vel_l2)
+        self.assertEqual(fresh.leg_joint_vel_l2.weight,FRESH_LEG_JOINT_VEL_L2_WEIGHT)
+        self.assertEqual(fresh.leg_joint_vel_l2.params['smooth_scale'],FRESH_SMOOTH_LEG_VEL_SCALE)
+        self.assertFalse(hasattr(old,'leg_joint_vel_l2'))
         for name in ('feet_contact_without_cmd','joint_mirror','upward','stand_still','joint_pos_penalty'):
             self.assertIsNone(getattr(fresh,name))
         self.assertEqual(fresh.track_lin_vel_xy_exp.params,{'command_name':'base_velocity','std':.5})
@@ -312,6 +322,36 @@ class FullContractTest(unittest.TestCase):
         self.assertAlmostEqual(float(tilt[2]),math.radians(12.)**2,places=5)
         self.assertAlmostEqual(float(tilt[3]),math.radians(7.)**2,places=5)
         self.assertAlmostEqual(float(tilt[3]),float(tilt[4]),places=7)
+
+    def test_flat_rolling_posture_and_smooth_leg_vel_terrain_gating_and_clamp(self):
+        n=4
+        default=torch.zeros(n,3)
+        pos=torch.full((n,3),0.2)
+        vel=torch.tensor([[1.,0.,0.],[1.,0.,0.],[1.,0.,0.],[30.,0.,0.]])
+        cmds=torch.tensor([[0.,0.,0.],[0.65,0.,0.],[0.65,0.,0.],[0.65,0.,0.]])
+        masks={
+            'flat':torch.tensor([True,True,False,False]),
+            'hf_pyramid_slope_inv':torch.tensor([False,False,True,False]),
+            'pyramid_stairs_inv':torch.tensor([False,False,False,True]),
+        }
+        terrain=NS(cfg=NS(terrain_type='generator',terrain_generator=NS(sub_terrains={'flat':None})),
+            terrain_types=torch.arange(n))
+        class Scene(dict):pass
+        scene=Scene(robot=NS(data=NS(joint_pos=NS(torch=pos),default_joint_pos=NS(torch=default),
+            joint_vel=NS(torch=vel))));scene.terrain=terrain
+        env=NS(scene=scene,num_envs=n,device='cpu',command_manager=NS(get_command=lambda _:cmds))
+        cfg_pos=NS(name='robot',joint_ids=[0,1,2])
+        with patch.object(mdp,'get_terrain_masks',return_value=masks):
+            posture_vals=mdp.flat_rolling_posture_l1(env,cfg_pos,flat_moving_scale=8.,stand_still_scale=10.)
+            vel_vals=mdp.smooth_terrain_leg_vel_l2(env,cfg_pos,smooth_scale=20.,max_penalty=500.)
+        # flat stand -> 10x * 0.6 = 6.0; flat move -> 8x * 0.6 = 4.8; slope/stairs move -> 1x * 0.6 = 0.6
+        torch.testing.assert_close(posture_vals,torch.tensor([6.0,4.8,0.6,0.6]))
+        # flat & slope_inv -> 20x * 1^2 = 20; stairs with vel=30 (900 clamped to 500) -> 1x * 500 = 500
+        torch.testing.assert_close(vel_vals,torch.tensor([20.0,20.0,20.0,500.0]))
+        # Non-generator plane fallback treats all envs as flat
+        terrain.cfg.terrain_type='plane'
+        plane_vel=mdp.smooth_terrain_leg_vel_l2(env,cfg_pos,smooth_scale=20.,max_penalty=500.)
+        torch.testing.assert_close(plane_vel,torch.tensor([20.0,20.0,20.0,10000.0]))
 
     def test_tile_exit_and_promotion_use_the_same_boundary(self):
         n=3;called=[]

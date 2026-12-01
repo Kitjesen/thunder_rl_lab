@@ -22,11 +22,16 @@ from .config import (
     CONTACT_FORCE_THRESHOLD_N,
     EVAL_TERRAIN_MAP,
     FRESH_EXCESS_TILT_WEIGHT,
+    FRESH_FLAT_POSTURE_SCALE,
     FRESH_HIP_POS_PENALTY_WEIGHT,
     FRESH_HIP_STRAIGHT_SCALE,
+    FRESH_JOINT_POS_PENALTY_WEIGHT,
     FRESH_JOINT_TORQUES_L2_WEIGHT,
+    FRESH_LEG_JOINT_VEL_L2_WEIGHT,
     FRESH_MAX_PITCH_DEG,
     FRESH_MAX_ROLL_DEG,
+    FRESH_SMOOTH_LEG_VEL_SCALE,
+    FRESH_STAND_STILL_POSTURE_SCALE,
     FRESH_TRACK_YAW_STD,
     FRESH_WHEEL_TORQUES_L2_WEIGHT,
     MAX_INIT_TERRAIN_LEVEL,
@@ -163,9 +168,11 @@ class FreshRewardsCfg(RewardsCfg):
     # Deadbanded anti-rearing & roll guard: free up to 42 deg pitch / 10 deg roll, quadratic above.
     excess_tilt_l2=RewardTermCfg(func=mdp.excess_tilt_l2,weight=FRESH_EXCESS_TILT_WEIGHT,
         params={'max_pitch_deg':FRESH_MAX_PITCH_DEG,'max_roll_deg':FRESH_MAX_ROLL_DEG})
-    joint_pos_penalty_l1=RewardTermCfg(func=go2_rewards.joint_pos_penalty_l1,weight=-.01,
+    joint_pos_penalty_l1=RewardTermCfg(func=mdp.flat_rolling_posture_l1,weight=FRESH_JOINT_POS_PENALTY_WEIGHT,
         params={'command_name':'base_velocity','asset_cfg':SceneEntityCfg('robot',joint_names=['.*_(thigh|calf)_joint']),
-                'stand_still_scale':10.})
+                'flat_moving_scale':FRESH_FLAT_POSTURE_SCALE,'stand_still_scale':FRESH_STAND_STILL_POSTURE_SCALE})
+    leg_joint_vel_l2=RewardTermCfg(func=mdp.smooth_terrain_leg_vel_l2,weight=FRESH_LEG_JOINT_VEL_L2_WEIGHT,
+        params={'asset_cfg':LEGS,'smooth_scale':FRESH_SMOOTH_LEG_VEL_SCALE})
 
 
 @configclass

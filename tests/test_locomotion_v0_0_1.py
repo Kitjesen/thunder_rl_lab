@@ -28,11 +28,16 @@ from thunder_lab3.tasks.thunder.config import (
     EVAL_TERRAIN_MAP,
     EXPERIMENT_NAME,
     FRESH_EXCESS_TILT_WEIGHT,
+    FRESH_FLAT_POSTURE_SCALE,
     FRESH_HIP_POS_PENALTY_WEIGHT,
     FRESH_HIP_STRAIGHT_SCALE,
+    FRESH_JOINT_POS_PENALTY_WEIGHT,
     FRESH_JOINT_TORQUES_L2_WEIGHT,
+    FRESH_LEG_JOINT_VEL_L2_WEIGHT,
     FRESH_MAX_PITCH_DEG,
     FRESH_MAX_ROLL_DEG,
+    FRESH_SMOOTH_LEG_VEL_SCALE,
+    FRESH_STAND_STILL_POSTURE_SCALE,
     FRESH_TRACK_YAW_STD,
     FRESH_WHEEL_TORQUES_L2_WEIGHT,
     FRICTION_RANGE,
@@ -84,13 +89,18 @@ class LocomotionV001OfflineTests(unittest.TestCase):
         self.assertEqual(UNDESIRED_CONTACT_FINAL_WEIGHT, -2.0)
         self.assertEqual(UNDESIRED_CONTACT_FINAL_UPDATE, 5000)
         self.assertEqual(FRESH_JOINT_TORQUES_L2_WEIGHT, -2.0e-5)
-        self.assertEqual(FRESH_WHEEL_TORQUES_L2_WEIGHT, -7.5e-4)
+        self.assertEqual(FRESH_WHEEL_TORQUES_L2_WEIGHT, -1.5e-4)
         self.assertEqual(FRESH_HIP_POS_PENALTY_WEIGHT, -0.10)
         self.assertEqual(FRESH_HIP_STRAIGHT_SCALE, 4.0)
         self.assertEqual(FRESH_EXCESS_TILT_WEIGHT, -8.0)
         self.assertEqual(FRESH_MAX_PITCH_DEG, 42.0)
         self.assertEqual(FRESH_MAX_ROLL_DEG, 10.0)
         self.assertEqual(FRESH_TRACK_YAW_STD, 0.35)
+        self.assertEqual(FRESH_JOINT_POS_PENALTY_WEIGHT, -0.01)
+        self.assertEqual(FRESH_FLAT_POSTURE_SCALE, 8.0)
+        self.assertEqual(FRESH_STAND_STILL_POSTURE_SCALE, 10.0)
+        self.assertEqual(FRESH_LEG_JOINT_VEL_L2_WEIGHT, -1.0e-3)
+        self.assertEqual(FRESH_SMOOTH_LEG_VEL_SCALE, 20.0)
 
         launch_path = Path(__file__).resolve().parents[1] / "scripts" / "rsl_rl" / "launch.py"
         spec = importlib.util.spec_from_file_location("thunder_launch_cli", launch_path)
