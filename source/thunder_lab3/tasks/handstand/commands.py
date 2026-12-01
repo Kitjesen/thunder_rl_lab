@@ -229,17 +229,17 @@ class HandstandSpinCommand(CommandTerm):
         fh, yh = horizontal_heading_frame(self.robot.data.root_quat_w.torch)
         v_fwd = (vel_xy * fh).sum(dim=-1)
         v_lat = (vel_xy * yh).sum(dim=-1)
-        self.metrics["error_vel_horiz"] = torch.hypot(v_fwd - self._cmd[:, 0], v_lat - self._cmd[:, 1])
+        self.metrics["error_vel_horiz"][:] = torch.hypot(v_fwd - self._cmd[:, 0], v_lat - self._cmd[:, 1])
 
         g = self.robot.data.projected_gravity_b.torch
         w_spin = vertical_spin_rate(self.robot.data.root_ang_vel_b.torch, g)
-        self.metrics["error_spin_vel"] = (w_spin - self._cmd[:, 2]).abs()
-        self.metrics["abs_spin_rate"] = w_spin.abs()
+        self.metrics["error_spin_vel"][:] = (w_spin - self._cmd[:, 2]).abs()
+        self.metrics["abs_spin_rate"][:] = w_spin.abs()
         is_flare = (self._cmd[:, 3] > 0.5) & (self._cmd[:, 4] > 0.5)
-        self.metrics["flare_abs_spin_rate"] = torch.where(is_flare, w_spin.abs(), torch.zeros_like(w_spin))
+        self.metrics["flare_abs_spin_rate"][:] = torch.where(is_flare, w_spin.abs(), torch.zeros_like(w_spin))
         g_star = target_gravity_b(self._cmd[:, 3], self._cmd[:, 4])
-        self.metrics["handstand_align"] = (g * g_star).sum(dim=-1)
-        self.metrics["base_height"] = self.robot.data.root_pos_w.torch[:, 2]
+        self.metrics["handstand_align"][:] = (g * g_star).sum(dim=-1)
+        self.metrics["base_height"][:] = self.robot.data.root_pos_w.torch[:, 2]
 
 
 @configclass
