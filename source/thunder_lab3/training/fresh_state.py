@@ -93,7 +93,11 @@ def training_contract(env):
 
 def capture_course(env, completed_updates):
     terrain = env.scene.terrain
-    has_grid = getattr(terrain, "terrain_origins", None) is not None
+    has_grid = (
+        getattr(terrain, "terrain_origins", None) is not None
+        and getattr(terrain, "terrain_levels", None) is not None
+        and getattr(terrain, "terrain_types", None) is not None
+    )
     state = {"format": "thunder_newton_course_v1", "num_envs": env.num_envs,
              "completed_updates": completed_updates,
              "terrain_mode": "generator" if has_grid else "plane",
@@ -115,15 +119,19 @@ def validate_course(env, state, completed_updates):
     if state["num_envs"] != env.num_envs or state["completed_updates"] != completed_updates:
         raise ValueError("Resume requires the saved environment count and update count")
     terrain = env.scene.terrain
-    origins = getattr(terrain, "terrain_origins", None)
+    has_grid = (
+        getattr(terrain, "terrain_origins", None) is not None
+        and getattr(terrain, "terrain_levels", None) is not None
+        and getattr(terrain, "terrain_types", None) is not None
+    )
     saved_mode = state.get("terrain_mode", "generator")
     if saved_mode == "plane":
-        if origins is not None:
-            raise ValueError("Saved plane course cannot be resumed on a generated terrain grid")
+        if has_grid:
+            raise ValueError("Saved plane course cannot be resumed on a curriculum terrain grid")
     else:
-        if origins is None:
-            raise ValueError("Saved terrain grid course cannot be resumed on a flat plane")
-        origins_cpu = origins.detach().cpu()
+        if not has_grid:
+            raise ValueError("Saved terrain grid course cannot be resumed on a flat arena")
+        origins_cpu = terrain.terrain_origins.detach().cpu()
         if not torch.equal(origins_cpu, state["terrain_origins"].cpu()):
             raise ValueError("Generated terrain geometry layout differs; use the saved task/seed")
         for key, maximum in (("terrain_levels", origins_cpu.shape[0]), ("terrain_types", origins_cpu.shape[1])):

@@ -17,13 +17,14 @@ from isaaclab.managers import (
 )
 from isaaclab.scene import InteractiveSceneCfg
 from isaaclab.sensors import ContactSensorCfg
-from isaaclab.terrains import TerrainImporterCfg
+from isaaclab.terrains import TerrainGeneratorCfg, TerrainImporterCfg
 from isaaclab.utils import configclass
 from isaaclab_newton.physics import MJWarpSolverCfg, NewtonCfg, NewtonCollisionPipelineCfg, NewtonShapeCfg
 
 from go2_rl_lab.physics import BodyComBucketRandomizationCfg, RandomizedMJWarpSolverCfg
 from go2_rl_lab.tasks.mixed.mdp import rewards as go2_rewards
 from go2_rl_lab.tasks.mixed.mdp.events import randomize_action_joint_pos_offset
+from go2_rl_lab.tasks.mixed.terrain import MeshFlatSlabTerrainCfg, PerSubTerrainSlopeThresholdGenerator
 
 from thunder_lab3.assets.contract import POSE, POSE_SPAWN_HEIGHT, validate_urdf
 from thunder_lab3.assets.robot import robot_cfg
@@ -55,12 +56,34 @@ NONWHEEL_CONTACTS = SceneEntityCfg("contact_forces", body_names=["^(?!.*_foot_Li
 BASE_CONTACTS = SceneEntityCfg("contact_forces", body_names=["base_link", "lidar2_Link"])
 
 
+def flat_arena_terrain_cfg() -> TerrainGeneratorCfg:
+    """Purely local flat slab mesh (no online USD / omni.client dependency, ~48 triangles total)."""
+    return TerrainGeneratorCfg(
+        class_type=PerSubTerrainSlopeThresholdGenerator,
+        size=(24.0, 24.0),
+        border_width=20.0,
+        border_height=0.5,
+        num_rows=1,
+        num_cols=4,
+        horizontal_scale=0.5,
+        vertical_scale=0.005,
+        slope_threshold=0.75,
+        difficulty_range=(0.0, 0.0),
+        use_cache=False,
+        curriculum=False,
+        color_scheme="none",
+        sub_terrains={"flat": MeshFlatSlabTerrainCfg(proportion=1.0)},
+    )
+
+
 @configclass
 class HandstandSceneCfg(InteractiveSceneCfg):
     terrain = TerrainImporterCfg(
         prim_path="/World/ground",
-        terrain_type="plane",
+        terrain_type="generator",
+        terrain_generator=flat_arena_terrain_cfg(),
         collision_group=-1,
+        visual_material=None,
         physics_material=sim_utils.RigidBodyMaterialCfg(
             friction_combine_mode="average",
             restitution_combine_mode="average",
