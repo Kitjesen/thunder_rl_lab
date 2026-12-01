@@ -11,8 +11,10 @@ import yaml
 from thunder_lab3.tasks.thunder.env_cfg import (RewardsCfg,FreshRewardsCfg,CommandsCfg,ObservationsCfg,
     ThunderNewposeEnvCfg,ThunderNewposePlayEnvCfg,ThunderFreshEnvCfg,ThunderFreshPlayEnvCfg)
 from thunder_lab3.tasks.thunder.config import (
-    CONTACT_FORCE_THRESHOLD_N,EVAL_TERRAIN_MAP,FRESH_JOINT_TORQUES_L2_WEIGHT,
-    FRESH_WHEEL_TORQUES_L2_WEIGHT,MAX_INIT_TERRAIN_LEVEL,RANDOM_ROUGH_PROPORTION,SOLVER_NJMAX,
+    CONTACT_FORCE_THRESHOLD_N,EVAL_TERRAIN_MAP,FRESH_EXCESS_TILT_WEIGHT,
+    FRESH_HIP_POS_PENALTY_WEIGHT,FRESH_HIP_STRAIGHT_SCALE,FRESH_JOINT_TORQUES_L2_WEIGHT,
+    FRESH_MAX_PITCH_DEG,FRESH_MAX_ROLL_DEG,FRESH_WHEEL_TORQUES_L2_WEIGHT,
+    MAX_INIT_TERRAIN_LEVEL,RANDOM_ROUGH_PROPORTION,SOLVER_NJMAX,
     STAIR_STEP_WIDTH_RANGE,STAIRS_UP_PROPORTION,TERRAIN_SCHEMA,
     UNDESIRED_CONTACT_FINAL_UPDATE,UNDESIRED_CONTACT_FINAL_WEIGHT,UNDESIRED_CONTACT_THRESHOLD_N,
     UNDESIRED_CONTACT_WEIGHT)
@@ -248,7 +250,7 @@ class FullContractTest(unittest.TestCase):
         official=Go2RewardsCfg()
         for name in ('track_lin_vel_xy_exp','track_ang_vel_z_exp','joint_acc_l2','joint_power',
                 'joint_pos_limits','action_rate_l2','action_smoothness_l2',
-                'hip_pos_penalty_l1','joint_pos_penalty_l1'):
+                'joint_pos_penalty_l1'):
             expected=getattr(official,name).weight
             self.assertEqual(getattr(fresh,name).weight,getattr(expected,'newton_mjwarp',expected),name)
         self.assertEqual(fresh.joint_torques_l2.weight,FRESH_JOINT_TORQUES_L2_WEIGHT)
@@ -257,6 +259,13 @@ class FullContractTest(unittest.TestCase):
         self.assertEqual(old.wheel_torques_l2.weight,-.0015)
         self.assertEqual(fresh.contact_forces.params['threshold'],CONTACT_FORCE_THRESHOLD_N)
         self.assertEqual(old.contact_forces.params['threshold'],450.)
+        self.assertIs(fresh.hip_pos_penalty_l1.func,mdp.hip_deviation_l1)
+        self.assertEqual(fresh.hip_pos_penalty_l1.weight,FRESH_HIP_POS_PENALTY_WEIGHT)
+        self.assertEqual(fresh.hip_pos_penalty_l1.params['straight_scale'],FRESH_HIP_STRAIGHT_SCALE)
+        self.assertIs(fresh.excess_tilt_l2.func,mdp.excess_tilt_l2)
+        self.assertEqual(fresh.excess_tilt_l2.weight,FRESH_EXCESS_TILT_WEIGHT)
+        self.assertEqual(fresh.excess_tilt_l2.params,{'max_pitch_deg':FRESH_MAX_PITCH_DEG,'max_roll_deg':FRESH_MAX_ROLL_DEG})
+        self.assertFalse(hasattr(old,'excess_tilt_l2'))
         for name in ('feet_contact_without_cmd','joint_mirror','upward','stand_still','joint_pos_penalty'):
             self.assertIsNone(getattr(fresh,name))
         self.assertEqual(fresh.track_lin_vel_xy_exp.params,{'command_name':'base_velocity','std':.5})
@@ -278,6 +287,30 @@ class FullContractTest(unittest.TestCase):
         self.assertFalse(bool(mdp.body_inverted(env).any()))
         data.projected_gravity_b.torch[1,2]=.1
         self.assertEqual(mdp.body_inverted(env).tolist(),[False,True])
+
+    def test_hip_deviation_l1_and_excess_tilt_l2_semantics_and_mirror_invariance(self):
+        default=torch.tensor([[-.12,.12,.12,-.12]]).repeat(3,1)
+        pos=default+torch.tensor([[-.20,.20,.20,-.20],[-.20,.20,.20,-.20],[-.20,.20,.20,-.20]])
+        cmds=torch.tensor([[.65,0.,0.],[0.,0.,0.],[.5,.3,0.]])
+        env=NS(scene={'robot':NS(data=NS(joint_pos=NS(torch=pos),default_joint_pos=NS(torch=default)))},
+               command_manager=NS(get_command=lambda _:cmds))
+        cfg=NS(name='robot',joint_ids=[0,1,2,3])
+        # Straight forward & standing both receive 4x anti-splay on any terrain; lateral relaxes to 1x.
+        vals=mdp.hip_deviation_l1(env,cfg,straight_scale=4.)
+        torch.testing.assert_close(vals,torch.tensor([3.2,3.2,.8]))
+
+        # Excess tilt: 0 inside 38 deg pitch / 8 deg roll deadband, quadratic above, L/R mirror invariant.
+        def grav(p_deg,r_deg):
+            sx,sy=math.sin(math.radians(p_deg)),math.sin(math.radians(r_deg))
+            return [-sx,sy,-math.sqrt(max(1.-sx*sx-sy*sy,1e-9))]
+        g=torch.tensor([grav(0,0),grav(38,8),grav(50,0),grav(0,15),grav(0,-15)])
+        env_t=NS(scene={'robot':NS(data=NS(projected_gravity_b=NS(torch=g)))})
+        tilt=mdp.excess_tilt_l2(env_t,max_pitch_deg=38.,max_roll_deg=8.)
+        self.assertAlmostEqual(float(tilt[0]),0.,places=7)
+        self.assertAlmostEqual(float(tilt[1]),0.,places=6)
+        self.assertAlmostEqual(float(tilt[2]),math.radians(12.)**2,places=5)
+        self.assertAlmostEqual(float(tilt[3]),math.radians(7.)**2,places=5)
+        self.assertAlmostEqual(float(tilt[3]),float(tilt[4]),places=7)
 
     def test_tile_exit_and_promotion_use_the_same_boundary(self):
         n=3;called=[]

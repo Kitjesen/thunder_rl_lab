@@ -21,7 +21,12 @@ from .commands import ThunderRLGymVelocityCommandCfg,ThunderTerrainLevels
 from .config import (
     CONTACT_FORCE_THRESHOLD_N,
     EVAL_TERRAIN_MAP,
+    FRESH_EXCESS_TILT_WEIGHT,
+    FRESH_HIP_POS_PENALTY_WEIGHT,
+    FRESH_HIP_STRAIGHT_SCALE,
     FRESH_JOINT_TORQUES_L2_WEIGHT,
+    FRESH_MAX_PITCH_DEG,
+    FRESH_MAX_ROLL_DEG,
     FRESH_WHEEL_TORQUES_L2_WEIGHT,
     MAX_INIT_TERRAIN_LEVEL,
     PHYSICS_SCHEMA,
@@ -150,9 +155,13 @@ class FreshRewardsCfg(RewardsCfg):
     # Replace the old whole-leg posture costs instead of stacking both objectives.
     stand_still=None
     joint_pos_penalty=None
-    hip_pos_penalty_l1=RewardTermCfg(func=go2_rewards.joint_pos_penalty_l1,weight=-.05,
+    # All-terrain hip anti-splay (4x when straight/standing on stairs, slopes, boxes, and flat; 1x during lateral/yaw).
+    hip_pos_penalty_l1=RewardTermCfg(func=mdp.hip_deviation_l1,weight=FRESH_HIP_POS_PENALTY_WEIGHT,
         params={'command_name':'base_velocity','asset_cfg':SceneEntityCfg('robot',joint_names=['.*_hip_joint']),
-                'stand_still_scale':10.,'stand_cmd_idxs':[1,2]})
+                'straight_scale':FRESH_HIP_STRAIGHT_SCALE})
+    # Deadbanded anti-rearing & roll guard: free up to 38 deg pitch / 8 deg roll, quadratic above.
+    excess_tilt_l2=RewardTermCfg(func=mdp.excess_tilt_l2,weight=FRESH_EXCESS_TILT_WEIGHT,
+        params={'max_pitch_deg':FRESH_MAX_PITCH_DEG,'max_roll_deg':FRESH_MAX_ROLL_DEG})
     joint_pos_penalty_l1=RewardTermCfg(func=go2_rewards.joint_pos_penalty_l1,weight=-.01,
         params={'command_name':'base_velocity','asset_cfg':SceneEntityCfg('robot',joint_names=['.*_(thigh|calf)_joint']),
                 'stand_still_scale':10.})

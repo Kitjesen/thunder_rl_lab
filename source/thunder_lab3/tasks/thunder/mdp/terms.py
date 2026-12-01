@@ -215,6 +215,38 @@ def diagonal_mirror(env):
     return .5*(costs[0]+costs[1])*upright_scale(env)
 
 
+def hip_deviation_l1(env, asset_cfg, command_name='base_velocity', lateral_cmd_idxs=(1, 2),
+                     straight_scale=4.0, lateral_threshold=0.05):
+    """Penalize hip abduction deviation from default pose across all terrains.
+
+    Unlike Go2's flat-only stand_still gate, applies straight_scale whenever lateral/yaw
+    commands are near zero on stairs, slopes, boxes, and flat alike, while relaxing to 1x
+    during active lateral/yaw motion so sidestepping and turning remain natural.
+    """
+    data = env.scene[asset_cfg.name].data
+    ids = asset_cfg.joint_ids
+    dev = (data.joint_pos.torch[:, ids] - data.default_joint_pos.torch[:, ids]).abs().sum(dim=1)
+    cmd = env.command_manager.get_command(command_name)[:, list(lateral_cmd_idxs)]
+    straight = torch.linalg.vector_norm(cmd, dim=1) < lateral_threshold
+    return torch.where(straight, straight_scale * dev, dev)
+
+
+def excess_tilt_l2(env, max_pitch_deg=38.0, max_roll_deg=8.0):
+    """Quadratic penalty for pitch/roll exceeding comfortable stair/slope deadbands.
+
+    Uses decoupled pitch/roll elevation angles from projected gravity so a 40-deg pitch
+    slope never inflates lateral roll, leaves pitch <= max_pitch_deg and roll <= max_roll_deg
+    unpenalized, and strongly penalizes 50-69 deg rearing.
+    """
+    g = env.scene['robot'].data.projected_gravity_b.torch
+    down = (-g[:, 2]).clamp_min(1.0e-6)
+    pitch = torch.atan2(g[:, 0].abs(), torch.hypot(g[:, 1], down))
+    roll = torch.atan2(g[:, 1].abs(), torch.hypot(g[:, 0], down))
+    pitch_excess = (pitch - math.radians(max_pitch_deg)).clamp_min(0.0)
+    roll_excess = (roll - math.radians(max_roll_deg)).clamp_min(0.0)
+    return pitch_excess.square() + roll_excess.square()
+
+
 def nonwheel_contact_cost(env,threshold,sensor_cfg):
     forces=env.scene.sensors[sensor_cfg.name].data.net_normal_forces_w_history.torch
     peak=forces[:,:,sensor_cfg.body_ids].norm(dim=-1).amax(1)

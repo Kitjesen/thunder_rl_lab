@@ -27,7 +27,12 @@ from thunder_lab3.tasks.thunder.config import (
     ENTROPY_COEF,
     EVAL_TERRAIN_MAP,
     EXPERIMENT_NAME,
+    FRESH_EXCESS_TILT_WEIGHT,
+    FRESH_HIP_POS_PENALTY_WEIGHT,
+    FRESH_HIP_STRAIGHT_SCALE,
     FRESH_JOINT_TORQUES_L2_WEIGHT,
+    FRESH_MAX_PITCH_DEG,
+    FRESH_MAX_ROLL_DEG,
     FRESH_WHEEL_TORQUES_L2_WEIGHT,
     FRICTION_RANGE,
     IMU_TILT_BIAS_RAD,
@@ -79,6 +84,11 @@ class LocomotionV001OfflineTests(unittest.TestCase):
         self.assertEqual(UNDESIRED_CONTACT_FINAL_UPDATE, 5000)
         self.assertEqual(FRESH_JOINT_TORQUES_L2_WEIGHT, -2.0e-5)
         self.assertEqual(FRESH_WHEEL_TORQUES_L2_WEIGHT, -7.5e-4)
+        self.assertEqual(FRESH_HIP_POS_PENALTY_WEIGHT, -0.10)
+        self.assertEqual(FRESH_HIP_STRAIGHT_SCALE, 4.0)
+        self.assertEqual(FRESH_EXCESS_TILT_WEIGHT, -8.0)
+        self.assertEqual(FRESH_MAX_PITCH_DEG, 38.0)
+        self.assertEqual(FRESH_MAX_ROLL_DEG, 8.0)
 
         launch_path = Path(__file__).resolve().parents[1] / "scripts" / "rsl_rl" / "launch.py"
         spec = importlib.util.spec_from_file_location("thunder_launch_cli", launch_path)

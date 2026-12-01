@@ -38,6 +38,13 @@ UNDESIRED_CONTACT_FINAL_UPDATE = 5000
 FRESH_JOINT_TORQUES_L2_WEIGHT = -2.0e-5  # Scaled for 49.15 kg / 120 Nm legs (was -6e-5 copied from 15 kg Go2)
 FRESH_WHEEL_TORQUES_L2_WEIGHT = -7.5e-4  # Halved from -1.5e-3 for 49 kg 40-deg slope & 25 cm stair traction
 
+# All-terrain hip anti-splay and deadbanded anti-rearing posture rewards (for L7-L9 stairs & slopes)
+FRESH_HIP_POS_PENALTY_WEIGHT = -0.10     # Active on all terrains (not flat-only); 4x (-0.40) when straight/standing
+FRESH_HIP_STRAIGHT_SCALE = 4.0
+FRESH_EXCESS_TILT_WEIGHT = -8.0          # Quadratic penalty only beyond pitch > 38 deg or roll > 8 deg
+FRESH_MAX_PITCH_DEG = 38.0
+FRESH_MAX_ROLL_DEG = 8.0
+
 # Exact GB building-code randomized stair treads (m), avoiding fixed 30 cm overfitting
 STAIR_STEP_WIDTH_DEFAULT = 0.30
 STAIR_STEP_WIDTH_RANGE = (0.26, 0.30)
