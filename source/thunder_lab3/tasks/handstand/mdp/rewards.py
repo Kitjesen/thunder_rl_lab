@@ -8,6 +8,7 @@ from ..config import (
     LEG_ORDER_12,
     SPIN4_TUCK_START_RAD_S,
     handstand_alignment_gate,
+    handstand_high_spin_alpha,
     horizontal_heading_frame,
     target_base_height,
     target_four_wheel_legs,
@@ -103,12 +104,14 @@ def mode_wheel_contacts(env, sensor_cfg, force_threshold: float = 15.0) -> torch
     return torch.where(cmd[:, 3] > 0.5, hs_reward, four_wheel_reward)
 
 
-def rear_wheels_height(env, min_h: float = 0.15, span_h: float = 0.80) -> torch.Tensor:
-    """Monotonic kick-up progress up to 0.95 m (saturates cleanly before Pose B's 1.005 m)."""
+def rear_wheels_height(env, min_h: float = 0.15, span_b: float = 0.80, span_d: float = 1.50) -> torch.Tensor:
+    """Adaptive monotonic wheel-lift progress: saturates at 0.95 m for Pose B and 1.65 m for Pose D'."""
     cmd = _cmd(env)
     robot = env.scene["robot"]
     rear_z = robot.data.body_pos_w.torch[:, _rear_wheel_body_ids(env), 2]
-    progress = ((rear_z - min_h) / span_h).clamp(0.0, 1.0).mean(dim=-1)
+    alpha_d = handstand_high_spin_alpha(cmd[:, 2]).unsqueeze(-1)
+    span = span_b + alpha_d * (span_d - span_b)
+    progress = ((rear_z - min_h) / span).clamp(0.0, 1.0).mean(dim=-1)
     return torch.where(cmd[:, 3] > 0.5, progress, torch.zeros_like(progress))
 
 
@@ -160,8 +163,13 @@ def track_spin_vel_exp(env, fine_std: float = 0.5, high_spin_boost: float = 1.35
     return boost * gate * kernel
 
 
-def handstand_rear_posture_exp(env, sigma: float = 1.2) -> torch.Tensor:
-    """Track smooth rear-leg target in handstand: Pose B side-hang -> zero-splay Pose D' straight-up at full spin."""
+def handstand_rear_posture_exp(env, broad_sigma: float = 14.0, fine_sigma: float = 1.2) -> torch.Tensor:
+    """Multi-scale rear-leg tracker in handstand: Pose B side-hang -> zero-splay Pose D' straight-up.
+
+    Broad kernel (sigma=14) provides strong non-zero gradient across the ~25.4 rad^2 gap between
+    Pose B and Pose D' so policies starting from Pose B smoothly lift legs overhead at high spin;
+    fine kernel (sigma=1.2) locks the exact target angles once near Pose B or Pose D'.
+    """
     cmd = _cmd(env)
     robot = env.scene["robot"]
     is_hs = cmd[:, 3] > 0.5
@@ -172,7 +180,8 @@ def handstand_rear_posture_exp(env, sigma: float = 1.2) -> torch.Tensor:
     g = robot.data.projected_gravity_b.torch
     g_star = target_gravity_b(cmd[:, 3], cmd[:, 2])
     gate = handstand_alignment_gate(g, g_star)
-    return torch.where(is_hs, gate * torch.exp(-err_sq / sigma), torch.zeros_like(err_sq))
+    kernel = 0.55 * torch.exp(-err_sq / broad_sigma) + 0.45 * torch.exp(-err_sq / fine_sigma)
+    return torch.where(is_hs, gate * kernel, torch.zeros_like(err_sq))
 
 
 def four_wheel_posture_exp(env, sigma: float = 1.8) -> torch.Tensor:

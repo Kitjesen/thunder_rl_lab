@@ -130,7 +130,9 @@ class HandstandSpinCommand(CommandTerm):
         self.metrics["abs_spin_rate"] = torch.zeros(self.num_envs, device=self.device)
         self.metrics["four_spin_rate"] = torch.zeros(self.num_envs, device=self.device)
         self.metrics["hs_high_spin_rate"] = torch.zeros(self.num_envs, device=self.device)
+        self.metrics["hs_high_spin_rear_z"] = torch.zeros(self.num_envs, device=self.device)
         self.metrics["base_height"] = torch.zeros(self.num_envs, device=self.device)
+        self._rear_wheel_ids = [self.robot.body_names.index(n) for n in ("rr_foot_Link", "rl_foot_Link")]
 
     @property
     def command(self) -> torch.Tensor:
@@ -195,23 +197,31 @@ class HandstandSpinCommand(CommandTerm):
         self._prev_hs[ids] = new_hs
 
     def _apply_showcase_schedule(self, ids: torch.Tensor):
-        """Deterministic playback demo: tucked 4-wheel spin -> Pose B kick-up & glide -> Pose D' +-9.5 rad/s -> land."""
+        """Deterministic playback demo with smooth joystick-like ramps across all 4 actions."""
         t = self._env.episode_length_buf[ids].float() * float(self._env.step_dt)
         cmd = torch.zeros((len(ids), HANDSTAND_CMD_DIM), device=self.device, dtype=self._cmd.dtype)
-        s0 = (t >= 0.0) & (t < 3.5)    # Action 2: inward-tucked low 4-wheel spin (+7 rad/s)
-        s1 = (t >= 3.5) & (t < 5.5)    # Action 3: kick-up to Pose B balance
-        s2 = (t >= 5.5) & (t < 8.5)    # Action 3: Pose B handstand forward glide (+0.9 m/s)
-        s3 = (t >= 8.5) & (t < 14.0)   # Action 4: Pose D' full-speed CCW spin (+9.5 rad/s)
-        s4 = (t >= 14.0) & (t < 19.5)  # Action 4: Pose D' full-speed CW spin (-9.5 rad/s)
-        # 19.5+s: Action 1 smooth 4-wheel landing & stop (all zeros)
-        cmd[s0, 2] = 7.0
+        # 0..3.5s: 4-wheel inward-tucked spin (+6.5 rad/s, smooth 0.5s ramp)
+        s0 = (t >= 0.0) & (t < 3.5)
+        w0 = 6.5 * (t / 0.5).clamp(0.0, 1.0) * ((3.5 - t) / 0.4).clamp(0.0, 1.0)
+        cmd[s0, 2] = w0[s0]
+        # 3.5..5.5s: kick-up & Pose B balance
+        s1 = (t >= 3.5) & (t < 5.5)
         cmd[s1, 3] = 1.0
-        cmd[s2, 0] = 0.9
+        # 5.5..8.5s: Pose B handstand forward glide (+0.9 m/s)
+        s2 = (t >= 5.5) & (t < 8.5)
+        cmd[s2, 0] = 0.9 * ((t[s2] - 5.5) / 0.5).clamp(0.0, 1.0) * ((8.5 - t[s2]) / 0.4).clamp(0.0, 1.0)
         cmd[s2, 3] = 1.0
-        cmd[s3, 2] = 9.5
+        # 8.5..14.0s: smooth ramp into Pose D' full-speed CCW spin (+9.0 rad/s)
+        s3 = (t >= 8.5) & (t < 14.0)
+        cmd[s3, 2] = 9.0 * ((t[s3] - 8.5) / 1.0).clamp(0.0, 1.0)
         cmd[s3, 3] = 1.0
-        cmd[s4, 2] = -9.5
+        # 14.0..19.5s: smooth reversal to Pose D' CW spin (-9.0 rad/s), then decel to 0
+        s4 = (t >= 14.0) & (t < 19.5)
+        rev = 9.0 - 18.0 * ((t[s4] - 14.0) / 1.4).clamp(0.0, 1.0)
+        decel = ((19.5 - t[s4]) / 0.8).clamp(0.0, 1.0)
+        cmd[s4, 2] = rev * decel
         cmd[s4, 3] = 1.0
+        # 19.5+s: smooth 4-wheel landing & stop (all zeros)
         self._cmd[ids] = cmd
 
     def _update_command(self):
@@ -244,6 +254,8 @@ class HandstandSpinCommand(CommandTerm):
         is_hs_spin = (self._cmd[:, 3] > 0.5) & (self._cmd[:, 2].abs() >= HS_HIGH_SPIN_START_RAD_S)
         self.metrics["four_spin_rate"][:] = torch.where(is_four_spin, w_spin.abs(), torch.zeros_like(w_spin))
         self.metrics["hs_high_spin_rate"][:] = torch.where(is_hs_spin, w_spin.abs(), torch.zeros_like(w_spin))
+        rear_z_mean = self.robot.data.body_pos_w.torch[:, self._rear_wheel_ids, 2].mean(dim=-1)
+        self.metrics["hs_high_spin_rear_z"][:] = torch.where(is_hs_spin, rear_z_mean, torch.zeros_like(rear_z_mean))
 
         g_star = target_gravity_b(self._cmd[:, 3], self._cmd[:, 2])
         self.metrics["handstand_align"][:] = (g * g_star).sum(dim=-1)

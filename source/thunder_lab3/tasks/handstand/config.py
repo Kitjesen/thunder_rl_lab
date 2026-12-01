@@ -115,17 +115,18 @@ FOUR_WHEEL_TUCK_LEGS = tuple(SPIN4_TUCK_POSE[n] for n in LEG_ORDER_12)
 # Smooth speed thresholds driving automatic posture transitions
 SPIN4_TUCK_START_RAD_S = 2.0
 SPIN4_TUCK_FULL_RAD_S = 4.5
-HS_HIGH_SPIN_START_RAD_S = 3.5
-HS_HIGH_SPIN_FULL_RAD_S = 6.0
+HS_HIGH_SPIN_START_RAD_S = 3.0
+HS_HIGH_SPIN_FULL_RAD_S = 5.0
 
 # Curriculum schedules: (iteration, value) piecewise-linear knots
-RSI_PROB_SCHEDULE = ((0.0, 0.50), (2000.0, 0.50), (6000.0, 0.25))
-SPIN4_MIN_SCHEDULE = ((0.0, 2.50), (2000.0, 3.50), (5000.0, 4.00), (8000.0, 4.50))
-SPIN4_MAX_SCHEDULE = ((0.0, 4.50), (2000.0, 6.00), (5000.0, 7.20), (8000.0, 8.00))
-HANDSTAND_LIN_VEL_SCHEDULE = ((0.0, 0.50), (2500.0, 1.00), (6000.0, 1.50))
-HANDSTAND_LOCO_SPIN_SCHEDULE = ((0.0, 1.50), (2500.0, 2.50), (6000.0, 3.50))
-HS_HIGH_SPIN_MIN_SCHEDULE = ((0.0, 2.50), (2000.0, 4.00), (5000.0, 5.50), (8000.0, 6.00))
-HS_HIGH_SPIN_MAX_SCHEDULE = ((0.0, 4.50), (2000.0, 7.00), (5000.0, 9.00), (8000.0, 10.50))
+# Tuned for v2.1 warmstart from model_2501.pt: keep strong kick-up/transition exposure & reach full D' fast
+RSI_PROB_SCHEDULE = ((0.0, 0.35), (2500.0, 0.25), (5000.0, 0.20))
+SPIN4_MIN_SCHEDULE = ((0.0, 3.00), (1500.0, 4.00), (3500.0, 4.50))
+SPIN4_MAX_SCHEDULE = ((0.0, 6.00), (1500.0, 7.20), (3500.0, 8.00))
+HANDSTAND_LIN_VEL_SCHEDULE = ((0.0, 0.80), (1500.0, 1.20), (3500.0, 1.50))
+HANDSTAND_LOCO_SPIN_SCHEDULE = ((0.0, 2.00), (1500.0, 2.80), (3500.0, 3.50))
+HS_HIGH_SPIN_MIN_SCHEDULE = ((0.0, 3.50), (1500.0, 5.00), (3500.0, 6.00))
+HS_HIGH_SPIN_MAX_SCHEDULE = ((0.0, 6.50), (1500.0, 8.50), (3500.0, 10.50))
 
 PLAY_MODES = ("showcase", "handstand", "spin", "auto")
 

@@ -247,8 +247,8 @@ class HandstandRewardsCfg:
     )
     rear_wheels_height = RewardTermCfg(
         func=hs_mdp.rear_wheels_height,
-        weight=1.8,
-        params={"min_h": 0.15, "span_h": 0.80},
+        weight=2.0,
+        params={"min_h": 0.15, "span_b": 0.80, "span_d": 1.50},
     )
     mode_base_height = RewardTermCfg(
         func=hs_mdp.mode_base_height_exp,
@@ -265,7 +265,11 @@ class HandstandRewardsCfg:
     )
 
     # Mode-specific clean postures: Pose B (84 deg) -> zero-splay Pose D' (89 deg), and 4-wheel POSE -> low tuck spin
-    handstand_rear_posture = RewardTermCfg(func=hs_mdp.handstand_rear_posture_exp, weight=2.2, params={"sigma": 1.2})
+    handstand_rear_posture = RewardTermCfg(
+        func=hs_mdp.handstand_rear_posture_exp,
+        weight=2.8,
+        params={"broad_sigma": 14.0, "fine_sigma": 1.2},
+    )
     four_wheel_posture = RewardTermCfg(func=hs_mdp.four_wheel_posture_exp, weight=1.6, params={"sigma": 1.8})
     front_hip_splay = RewardTermCfg(func=hs_mdp.front_hip_splay_l1, weight=-0.35)
 

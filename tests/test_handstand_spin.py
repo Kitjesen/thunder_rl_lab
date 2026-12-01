@@ -149,10 +149,10 @@ class HandstandSpinMathTests(unittest.TestCase):
 
     def test_curriculum_schedules_ramp_smoothly_for_all_four_actions(self):
         c0 = handstand_curriculum_state(0)
-        cmid = handstand_curriculum_state(3000)
+        cmid = handstand_curriculum_state(1500)
         cmax = handstand_curriculum_state(10000)
-        self.assertAlmostEqual(c0["rsi_prob"], 0.50)
-        self.assertAlmostEqual(cmax["rsi_prob"], 0.25)
+        self.assertAlmostEqual(c0["rsi_prob"], 0.35)
+        self.assertAlmostEqual(cmax["rsi_prob"], 0.20)
         self.assertLess(c0["spin4_max"], cmid["spin4_max"])
         self.assertAlmostEqual(cmax["spin4_max"], 8.0)
         self.assertLess(c0["high_spin_max"], cmid["high_spin_max"])
