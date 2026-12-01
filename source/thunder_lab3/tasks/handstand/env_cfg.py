@@ -331,14 +331,14 @@ class ThunderHandstandEnvCfg(ManagerBasedRLEnvCfg):
             physics=NewtonCfg(
                 solver_cfg=MJWarpSolverCfg(use_mujoco_contacts=False),
                 num_substeps=1,
-                collision_cfg=NewtonCollisionPipelineCfg(max_triangle_pairs=500_000),
+                collision_cfg=NewtonCollisionPipelineCfg(max_triangle_pairs=2_500_000),
                 default_shape_cfg=NewtonShapeCfg(margin=0.01),
             ),
         )
         solver = RandomizedMJWarpSolverCfg(
             class_type="go2_rl_lab.physics.resettable_mjwarp_manager:NewtonMJWarpResettableManager",
             njmax=HANDSTAND_SOLVER_NJMAX,
-            nconmax=64,
+            nconmax=128,
             cone="pyramidal",
             impratio=1,
             integrator="implicitfast",

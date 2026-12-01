@@ -35,7 +35,7 @@ HANDSTAND_WHEEL_ACTION_SCALE = 8.0
 # Sim2Real domain randomization for high-dynamic flat-ground handstand & spin
 HANDSTAND_FRICTION_RANGE = (0.40, 1.80)
 HANDSTAND_IMU_TILT_BIAS_RAD = 0.03
-HANDSTAND_SOLVER_NJMAX = 256
+HANDSTAND_SOLVER_NJMAX = 512
 
 # Full-body 49.15 kg CoM-balanced front-wheel handstand pose (pitch=+90 deg):
 # CoM horizontal offset over front wheel axle = 0.07 cm, nose clearance = 33.4 cm,
