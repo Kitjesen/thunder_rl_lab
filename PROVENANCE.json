@@ -55,7 +55,7 @@
   "robot": {
     "name": "thunder_16dof",
     "urdf": "source/thunder_lab3/assets/thunder/urdf/thunder_v5.urdf",
-    "sha256": "55fd280b2e146715eb1a2cb999bbf878bdf71194ae518511e789d75db42cd62e",
+    "sha256": "6205b5d0c710b6b03c6b326d5cd670268fc08a2b5b41801f66902317f363a3d3",
     "total_mass_kg": 49.152118914,
     "wheel_velocity_limit_rad_s": 37.699112,
     "mesh_count": 21,
