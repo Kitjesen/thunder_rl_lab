@@ -237,7 +237,7 @@ class HandstandEventsCfg:
 
 @configclass
 class HandstandRewardsCfg:
-    # Core attitude & 2-wheel support structure
+    # Core attitude & 2-wheel / 4-wheel support structure
     orientation_shaping = RewardTermCfg(func=hs_mdp.orientation_shaping, weight=4.0, params={"sigma": 0.25})
     orientation_precision = RewardTermCfg(func=hs_mdp.orientation_precision, weight=2.0, params={"sigma": 0.03})
     mode_wheel_contacts = RewardTermCfg(
@@ -245,22 +245,29 @@ class HandstandRewardsCfg:
         weight=2.5,
         params={"sensor_cfg": WHEEL_CONTACTS, "force_threshold": 15.0},
     )
-    rear_wheels_height = RewardTermCfg(func=hs_mdp.rear_wheels_height, weight=2.0)
-    mode_base_height = RewardTermCfg(func=hs_mdp.mode_base_height_exp, weight=1.5)
+    rear_wheels_height = RewardTermCfg(
+        func=hs_mdp.rear_wheels_height,
+        weight=1.8,
+        params={"min_h": 0.15, "span_h": 0.80},
+    )
+    mode_base_height = RewardTermCfg(
+        func=hs_mdp.mode_base_height_exp,
+        weight=2.0,
+        params={"hs_std": 0.12, "flat_std": 0.07},
+    )
 
     # Singularity-free horizontal locomotion & high-speed vertical spin tracking
     track_lin_vel_horiz = RewardTermCfg(func=hs_mdp.track_lin_vel_horiz_exp, weight=3.0, params={"std": 0.5})
     track_spin_vel = RewardTermCfg(
         func=hs_mdp.track_spin_vel_exp,
-        weight=3.5,
-        params={"fine_std": 0.5, "flare_boost": 1.4},
+        weight=3.8,
+        params={"fine_std": 0.5, "high_spin_boost": 1.35},
     )
 
-    # Style & aerial leg choreography: Thomas flare vs neat handstand vs 4-wheel stance
-    thomas_flare_legs = RewardTermCfg(func=hs_mdp.thomas_flare_rear_legs, weight=2.2, params={"sigma": 1.2})
-    handstand_rear_posture = RewardTermCfg(func=hs_mdp.handstand_rear_neat_posture, weight=0.8, params={"sigma": 1.5})
-    flat_pose_l1 = RewardTermCfg(func=hs_mdp.flat_pose_deviation_l1, weight=-0.15, params={"asset_cfg": LEGS})
-    front_hip_splay = RewardTermCfg(func=hs_mdp.front_hip_splay_l1, weight=-0.30)
+    # Mode-specific clean postures: Pose B (84 deg) -> zero-splay Pose D' (89 deg), and 4-wheel POSE -> low tuck spin
+    handstand_rear_posture = RewardTermCfg(func=hs_mdp.handstand_rear_posture_exp, weight=2.2, params={"sigma": 1.2})
+    four_wheel_posture = RewardTermCfg(func=hs_mdp.four_wheel_posture_exp, weight=1.6, params={"sigma": 1.8})
+    front_hip_splay = RewardTermCfg(func=hs_mdp.front_hip_splay_l1, weight=-0.35)
 
     # Stability, smoothness & hardware protection (zero penalty on pure vertical spin!)
     non_spin_ang_vel = RewardTermCfg(func=hs_mdp.non_spin_ang_vel_l2, weight=-0.08)

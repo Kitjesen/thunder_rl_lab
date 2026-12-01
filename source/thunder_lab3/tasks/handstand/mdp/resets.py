@@ -1,4 +1,4 @@
-"""Hybrid RSI + 4-wheel kick-up reset event for Thunder-Handstand-Spin-v0."""
+"""Hybrid RSI + 4-wheel kick-up / tuck-spin reset event for Thunder-Handstand-Spin-v0 (v2)."""
 from __future__ import annotations
 
 import math
@@ -10,10 +10,17 @@ from thunder_lab3.assets.contract import POSE, POSE_SPAWN_HEIGHT
 from thunder_lab3.tasks.thunder.mdp.terms import env_indices
 from ..commands import sample_handstand_commands
 from ..config import (
+    HANDSTAND_B_PITCH_RAD,
+    HANDSTAND_B_POSE,
+    HANDSTAND_B_SPAWN_HEIGHT,
     HANDSTAND_CMD_DIM,
-    HANDSTAND_POSE,
-    HANDSTAND_SPAWN_HEIGHT,
-    HANDSTAND_SPAWN_PITCH_RAD,
+    HANDSTAND_D_PITCH_RAD,
+    HANDSTAND_D_POSE,
+    HANDSTAND_D_SPAWN_HEIGHT,
+    HS_HIGH_SPIN_START_RAD_S,
+    SPIN4_TUCK_POSE,
+    SPIN4_TUCK_SPAWN_HEIGHT,
+    SPIN4_TUCK_START_RAD_S,
     handstand_curriculum_state,
 )
 
@@ -30,11 +37,10 @@ def reset_handstand_hybrid(
     fixed_rsi_prob: float | None = None,
     landing_rsi_prob: float = 0.35,
 ):
-    """Spawn a curriculum-scheduled mix of 4-wheel POSE and balanced HANDSTAND_POSE states.
-
-    Rolls the episode's initial command FIRST inside event_manager so the spawned physics pose
-    (RSI vertical handstand vs flat 4-wheel kick-up) and initial spin seed match the command
-    with zero race against command_manager.reset().
+    """Spawn a curriculum-scheduled mix across all 4 actions with zero command/pose race:
+    - Handstand Pose B & D': RSI in Pose B (84 deg) or Pose D' (89 deg + spin seed) vs flat/spinning 4-wheel kick-up.
+    - 4-wheel tuck spin: 50% POSE / 50% SPIN4_TUCK_POSE (with partial spin seed).
+    - 4-wheel normal/landing: 35% RSI in Pose B to practice smooth handstand -> 4-wheel landing.
     """
     ids = env_indices(env_ids, env.num_envs, env.device)
     if not len(ids):
@@ -55,69 +61,107 @@ def reset_handstand_hybrid(
 
     if not hasattr(env, "_pending_handstand_reset_cmd"):
         env._pending_handstand_reset_cmd = torch.zeros((env.num_envs, HANDSTAND_CMD_DIM), device=device, dtype=dtype)
-        env._pending_handstand_reset_phase = torch.zeros(env.num_envs, device=device, dtype=dtype)
         env._has_pending_handstand_reset = torch.zeros(env.num_envs, dtype=torch.bool, device=device)
         env._handstand_started_rsi = torch.zeros(env.num_envs, dtype=torch.bool, device=device)
 
     play_mode = getattr(cmd_cfg, "play_mode", None)
     if play_mode == "showcase":
         cmd = torch.zeros((n, HANDSTAND_CMD_DIM), device=device, dtype=dtype)
-        cmd[:, 3] = 1.0  # Showcase starts flat on 4 wheels and immediately kicks up!
-        phase = torch.zeros(n, device=device, dtype=dtype)
+        cmd[:, 2] = 7.0  # Showcase starts flat on 4 wheels into tucked spin -> kick-up -> D' spin -> land
     else:
-        cmd, phase = sample_handstand_commands(
+        cmd = sample_handstand_commands(
             n,
             device,
             dtype,
             current_it,
-            rel_four_wheel=cmd_cfg.rel_four_wheel,
-            rel_handstand=cmd_cfg.rel_handstand,
-            rel_flare=cmd_cfg.rel_flare,
+            rel_four_loco=cmd_cfg.rel_four_loco,
+            rel_four_spin=cmd_cfg.rel_four_spin,
+            rel_hs_loco=cmd_cfg.rel_hs_loco,
+            rel_hs_spin=cmd_cfg.rel_hs_spin,
             fixed_mode=play_mode if play_mode in ("handstand", "spin") else None,
         )
 
     env._pending_handstand_reset_cmd[ids] = cmd
-    env._pending_handstand_reset_phase[ids] = phase
     env._has_pending_handstand_reset[ids] = True
 
     is_hs_cmd = cmd[:, 3] > 0.5
-    is_flare_cmd = is_hs_cmd & (cmd[:, 4] > 0.5)
     w_spin_cmd = cmd[:, 2]
+    is_hs_high_spin = is_hs_cmd & (w_spin_cmd.abs() >= HS_HIGH_SPIN_START_RAD_S)
+    is_four_spin = (~is_hs_cmd) & (w_spin_cmd.abs() >= SPIN4_TUCK_START_RAD_S)
+    is_four_loco = (~is_hs_cmd) & (~is_four_spin)
 
     u = torch.rand(n, device=device)
-    use_rsi = torch.where(is_hs_cmd, u < p_rsi, u < float(landing_rsi_prob))
-    env._handstand_started_rsi[ids] = use_rsi
+    # RSI handstand spawn for handstand tasks (p_rsi) and 4-wheel landing practice (landing_rsi_prob)
+    use_hs_rsi = torch.where(
+        is_hs_cmd,
+        u < p_rsi,
+        torch.where(is_four_loco, u < float(landing_rsi_prob), torch.zeros(n, dtype=torch.bool, device=device)),
+    )
+    # Within RSI handstand, spawn Pose D' for high-spin handstand commands, Pose B otherwise
+    spawn_pose_d = use_hs_rsi & is_hs_high_spin
+    spawn_pose_b = use_hs_rsi & (~spawn_pose_d)
+
+    # Within flat 4-wheel starts, spawn tucked low crouch on 50% of 4-wheel spin envs and 25% of kick-up envs
+    u2 = torch.rand(n, device=device)
+    spawn_tuck4 = (~use_hs_rsi) & (
+        (is_four_spin & (u2 < 0.50)) | (is_hs_cmd & (u2 < 0.25))
+    ) & (torch.zeros(n, dtype=torch.bool, device=device) if play_mode else torch.ones(n, dtype=torch.bool, device=device))
+
+    env._handstand_started_rsi[ids] = use_hs_rsi
 
     # Root positions & orientations
     origins = env.scene.env_origins[ids]
     xy_jitter = (2.0 * torch.rand((n, 2), device=device, dtype=dtype) - 1.0) * (0.0 if play_mode else 0.3)
-    z_flat = POSE_SPAWN_HEIGHT + torch.rand(n, device=device, dtype=dtype) * (0.0 if play_mode else 0.02)
-    z_hs = HANDSTAND_SPAWN_HEIGHT + (2.0 * torch.rand(n, device=device, dtype=dtype) - 1.0) * 0.015
+    z_jitter = (2.0 * torch.rand(n, device=device, dtype=dtype) - 1.0) * (0.0 if play_mode else 0.015)
+
+    z_target = torch.full((n,), POSE_SPAWN_HEIGHT, device=device, dtype=dtype)
+    z_target = torch.where(spawn_tuck4, torch.full_like(z_target, SPIN4_TUCK_SPAWN_HEIGHT), z_target)
+    z_target = torch.where(spawn_pose_b, torch.full_like(z_target, HANDSTAND_B_SPAWN_HEIGHT), z_target)
+    z_target = torch.where(spawn_pose_d, torch.full_like(z_target, HANDSTAND_D_SPAWN_HEIGHT), z_target)
+
     pos = torch.empty((n, 3), device=device, dtype=dtype)
     pos[:, :2] = origins[:, :2] + xy_jitter
-    pos[:, 2] = origins[:, 2] + torch.where(use_rsi, z_hs, z_flat)
+    pos[:, 2] = origins[:, 2] + z_target + z_jitter
 
     roll_amp = 0.0 if play_mode else math.radians(4.0)
     roll = (2.0 * torch.rand(n, device=device, dtype=dtype) - 1.0) * roll_amp
-    pitch_flat = (2.0 * torch.rand(n, device=device, dtype=dtype) - 1.0) * (0.0 if play_mode else math.radians(5.0))
-    pitch_hs = HANDSTAND_SPAWN_PITCH_RAD + (2.0 * torch.rand(n, device=device, dtype=dtype) - 1.0) * math.radians(6.0)
-    pitch = torch.where(use_rsi, pitch_hs, pitch_flat)
+    pitch_noise_flat = (2.0 * torch.rand(n, device=device, dtype=dtype) - 1.0) * (0.0 if play_mode else math.radians(5.0))
+    pitch_noise_hs = (2.0 * torch.rand(n, device=device, dtype=dtype) - 1.0) * math.radians(5.0)
+    pitch = torch.where(
+        spawn_pose_d,
+        HANDSTAND_D_PITCH_RAD + pitch_noise_hs,
+        torch.where(spawn_pose_b, HANDSTAND_B_PITCH_RAD + pitch_noise_hs, pitch_noise_flat),
+    )
     yaw = torch.zeros(n, device=device, dtype=dtype) if play_mode else (2.0 * torch.rand(n, device=device, dtype=dtype) - 1.0) * math.pi
     quat = quat_from_euler_xyz(roll, pitch, yaw)
     root_pose = torch.cat((pos, quat), dim=-1)
 
-    # Seed partial world-Z spin velocity in RSI flare episodes
+    # Seed partial world-Z spin velocity for RSI high-speed handstand spin, 4-wheel tuck spin, and spinning kick-ups
     root_vel = torch.zeros((n, 6), device=device, dtype=dtype)
-    spin_seed_mask = use_rsi & is_flare_cmd
-    if bool(spin_seed_mask.any()):
-        seed_frac = torch.rand(n, device=device, dtype=dtype) * 0.55
-        root_vel[:, 5] = torch.where(spin_seed_mask, seed_frac * w_spin_cmd, torch.zeros_like(w_spin_cmd))
+    if not play_mode:
+        seed_mask = spawn_pose_d | (spawn_tuck4 & is_four_spin) | (spawn_tuck4 & is_hs_cmd)
+        if bool(seed_mask.any()):
+            seed_frac = torch.rand(n, device=device, dtype=dtype) * 0.55
+            # For spinning kick-ups where w_spin_cmd may be small, use random +-5 rad/s angular momentum
+            kick_spin = torch.where(torch.rand(n, device=device) < 0.5, -5.0, 5.0).to(dtype)
+            target_seed_w = torch.where(
+                spawn_tuck4 & is_hs_cmd & (w_spin_cmd.abs() < 2.0),
+                kick_spin,
+                w_spin_cmd,
+            )
+            root_vel[:, 5] = torch.where(seed_mask, seed_frac * target_seed_w, torch.zeros_like(w_spin_cmd))
 
     # Joint positions & velocities
     q_flat = _pose_tensor(robot, POSE, device, dtype).unsqueeze(0).expand(n, -1)
-    q_hs = _pose_tensor(robot, HANDSTAND_POSE, device, dtype).unsqueeze(0).expand(n, -1)
-    q_base = torch.where(use_rsi[:, None], q_hs, q_flat)
-    q_noise = (2.0 * torch.rand_like(q_base) - 1.0) * (0.0 if play_mode else 0.06)
+    q_tuck4 = _pose_tensor(robot, SPIN4_TUCK_POSE, device, dtype).unsqueeze(0).expand(n, -1)
+    q_b = _pose_tensor(robot, HANDSTAND_B_POSE, device, dtype).unsqueeze(0).expand(n, -1)
+    q_d = _pose_tensor(robot, HANDSTAND_D_POSE, device, dtype).unsqueeze(0).expand(n, -1)
+
+    q_base = torch.where(spawn_tuck4[:, None], q_tuck4, q_flat)
+    q_base = torch.where(spawn_pose_b[:, None], q_b, q_base)
+    q_base = torch.where(spawn_pose_d[:, None], q_d, q_base)
+
+    q_noise = (2.0 * torch.rand_like(q_base) - 1.0) * (0.0 if play_mode else 0.05)
     wheel_mask = torch.tensor([name.endswith("_foot_joint") for name in robot.joint_names], device=device)
     q_noise[:, wheel_mask] = 0.0
     q_init = q_base + q_noise

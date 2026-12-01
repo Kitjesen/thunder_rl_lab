@@ -1,9 +1,7 @@
-"""Exact sagittal symmetry for Thunder-Handstand-Spin-v0 (57-D actor, 135-D critic, 16 actions).
+"""Exact sagittal symmetry for Thunder-Handstand-Spin-v0 (v2: 54-D actor, 132-D critic, 16 actions).
 
 Under Left <-> Right reflection:
-  - v_fwd unchanged, v_lat negated, w_spin negated (CW <-> CCW)
-  - handstand_cmd and flare_cmd unchanged
-  - (flare_sin, flare_cos) both negated (phase shift phi -> phi + pi swaps RR <-> RL flare arcs!)
+  - v_fwd unchanged, v_lat negated, w_spin negated (CW <-> CCW), handstand_cmd unchanged
   - All 16 joints permuted via JOINT_PERM and negated (verified against thunder_v5.urdf axes)
 """
 from __future__ import annotations
@@ -39,20 +37,20 @@ class ThunderHandstandSymmetryMapper:
 
     @staticmethod
     def _cmd_signs(ref: torch.Tensor) -> torch.Tensor:
-        # [v_fwd, v_lat, w_spin, handstand_cmd, flare_cmd, flare_sin, flare_cos]
-        return ref.new_tensor([1.0, -1.0, -1.0, 1.0, 1.0, -1.0, -1.0])
+        # [v_fwd, v_lat, w_spin, handstand_cmd]
+        return ref.new_tensor([1.0, -1.0, -1.0, 1.0])
 
     def reverse_frame(self, value: torch.Tensor) -> torch.Tensor:
         if value.shape[-1] != HANDSTAND_FRAME_DIM:
             raise ValueError(f"Handstand actor frame must contain {HANDSTAND_FRAME_DIM} values")
         return torch.cat(
             (
-                value[..., 0:3] * value.new_tensor([-1.0, 1.0, -1.0]),
-                value[..., 3:6] * value.new_tensor([1.0, -1.0, 1.0]),
-                value[..., 6:13] * self._cmd_signs(value),
-                -value[..., 13:25][..., list(JOINT_PERM[:12])],
-                self.reverse_joints(value[..., 25:41]),
-                self.reverse_joints(value[..., 41:57]),
+                value[..., 0:3] * value.new_tensor([-1.0, 1.0, -1.0]),   # root_ang_vel_b (3)
+                value[..., 3:6] * value.new_tensor([1.0, -1.0, 1.0]),    # projected_gravity_b (3)
+                value[..., 6:10] * self._cmd_signs(value),               # commands (4)
+                -value[..., 10:22][..., list(JOINT_PERM[:12])],          # leg_pos (12)
+                self.reverse_joints(value[..., 22:38]),                  # joint_vel (16)
+                self.reverse_joints(value[..., 38:54]),                  # prev_actions (16)
             ),
             dim=-1,
         )
@@ -62,23 +60,23 @@ class ThunderHandstandSymmetryMapper:
             raise ValueError(f"Handstand critic must contain {HANDSTAND_CRITIC_DIM} values")
         return torch.cat(
             (
-                value[..., 0:3] * value.new_tensor([1.0, -1.0, 1.0]),       # root_lin_vel_b
-                value[..., 3:6] * value.new_tensor([-1.0, 1.0, -1.0]),      # root_ang_vel_b
-                value[..., 6:9] * value.new_tensor([1.0, -1.0, 1.0]),       # projected_gravity_b
-                value[..., 9:16] * self._cmd_signs(value),                  # commands (7)
-                -value[..., 16:28][..., list(JOINT_PERM[:12])],             # leg_pos (12)
-                self.reverse_joints(value[..., 28:44]),                     # joint_vel (16)
-                self.reverse_joints(value[..., 44:60]),                     # prev_actions (16)
-                value[..., 60:61],                                          # base_height_w (1)
-                value[..., 61:63] * value.new_tensor([1.0, -1.0]),          # com_offset [fwd, lat] (2)
-                value[..., 63:65][..., [1, 0]],                             # rear_wheel_heights [RR, RL] -> [RL, RR]
-                value[..., 65:77][..., list(GAIN_PERM[:12])],               # kp (12)
-                value[..., 77:93][..., list(GAIN_PERM)],                    # kd (16)
-                value[..., 93:95],                                          # wheel_material (2)
-                self.reverse_joints(value[..., 95:111]),                    # joint_acc (16)
-                self.reverse_joints(value[..., 111:127]),                   # applied_torque (16)
-                value[..., 127:131][..., list(FOOT_PERM)],                  # wheel_normal_force (4)
-                value[..., 131:135][..., list(FOOT_PERM)],                  # wheel_contact_flags (4)
+                value[..., 0:3] * value.new_tensor([1.0, -1.0, 1.0]),       # root_lin_vel_b (3)
+                value[..., 3:6] * value.new_tensor([-1.0, 1.0, -1.0]),      # root_ang_vel_b (3)
+                value[..., 6:9] * value.new_tensor([1.0, -1.0, 1.0]),       # projected_gravity_b (3)
+                value[..., 9:13] * self._cmd_signs(value),                  # commands (4)
+                -value[..., 13:25][..., list(JOINT_PERM[:12])],             # leg_pos (12)
+                self.reverse_joints(value[..., 25:41]),                     # joint_vel (16)
+                self.reverse_joints(value[..., 41:57]),                     # prev_actions (16)
+                value[..., 57:58],                                          # base_height_w (1)
+                value[..., 58:60] * value.new_tensor([1.0, -1.0]),          # com_offset [fwd, lat] (2)
+                value[..., 60:62][..., [1, 0]],                             # rear_wheel_heights [RR, RL] -> [RL, RR]
+                value[..., 62:74][..., list(GAIN_PERM[:12])],               # kp (12)
+                value[..., 74:90][..., list(GAIN_PERM)],                    # kd (16)
+                value[..., 90:92],                                          # wheel_material (2)
+                self.reverse_joints(value[..., 92:108]),                    # joint_acc (16)
+                self.reverse_joints(value[..., 108:124]),                   # applied_torque (16)
+                value[..., 124:128][..., list(FOOT_PERM)],                  # wheel_normal_force (4)
+                value[..., 128:132][..., list(FOOT_PERM)],                  # wheel_contact_flags (4)
             ),
             dim=-1,
         )

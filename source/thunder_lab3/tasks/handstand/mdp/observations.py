@@ -1,4 +1,4 @@
-"""Observations for Thunder-Handstand-Spin-v0: 57-D actor frame (x10 = 570) and 135-D privileged critic."""
+"""Observations for Thunder-Handstand-Spin-v0 (v2): 54-D actor frame (x10 = 540) and 132-D privileged critic."""
 from __future__ import annotations
 
 import torch
@@ -11,6 +11,7 @@ from ..config import (
     HANDSTAND_CRITIC_DIM,
     HANDSTAND_FRAME_DIM,
     HANDSTAND_IMU_TILT_BIAS_RAD,
+    HANDSTAND_W_SPIN_OBS_SCALE,
     horizontal_heading_frame,
     scale_handstand_command_obs,
 )
@@ -57,7 +58,7 @@ def handstand_policy_tensor_frame(
     relative_velocities: torch.Tensor,
     actions: torch.Tensor,
 ) -> torch.Tensor:
-    """57 values: omega 3, gravity 3, command 7 (w_spin*0.25), leg q 12, joint dq 16, prev action 16."""
+    """54 values: omega 3, gravity 3, command 4 (w_spin*0.25), leg q 12, joint dq 16, prev action 16."""
     scaled_cmd = scale_handstand_command_obs(commands.clamp(-100.0, 100.0))
     return torch.cat(
         (
@@ -77,7 +78,7 @@ def handstand_policy_frame(env) -> torch.Tensor:
 
 
 class _SharedHandstandNoise:
-    """Shared per-step sensor noise + per-episode IMU tilt bias for 57-D actor observations."""
+    """Shared per-step sensor noise + per-episode IMU tilt bias for 54-D actor observations."""
 
     def __init__(self, imu_tilt_bias_rad: float = HANDSTAND_IMU_TILT_BIAS_RAD):
         self.sample = None
@@ -122,8 +123,8 @@ class _SharedHandstandNoise:
             self.valid.zero_()
             self.step = step
         refresh = ~self.valid
-        # Noise on gyro(3), gravity(3), leg_q(12), joint_dq(16); commands(7) and prev_actions(16) exact.
-        amplitude = raw.new_tensor([0.2] * 3 + [0.04] * 3 + [0.0] * 7 + [0.025] * 12 + [1.5] * 16 + [0.0] * 16)
+        # Noise on gyro(3), gravity(3), leg_q(12), joint_dq(16); commands(4) and prev_actions(16) exact.
+        amplitude = raw.new_tensor([0.2] * 3 + [0.04] * 3 + [0.0] * 4 + [0.025] * 12 + [1.5] * 16 + [0.0] * 16)
         self.sample[refresh] = (2.0 * torch.rand_like(raw[refresh]) - 1.0) * amplitude
         self.valid[refresh] = True
         if self.imu_tilt_bias_rad > 0.0:
@@ -134,7 +135,7 @@ class _SharedHandstandNoise:
         scale = raw.new_tensor(
             [0.25] * 3
             + [1.0] * 3
-            + [1.0, 1.0, 0.25, 1.0, 1.0, 1.0, 1.0]
+            + [1.0, 1.0, HANDSTAND_W_SPIN_OBS_SCALE, 1.0]
             + [1.0] * 12
             + [0.05] * 16
             + [1.0] * 16
@@ -143,7 +144,7 @@ class _SharedHandstandNoise:
 
 
 class NoisyHandstandFrame(ManagerTermBase):
-    """Consistent 57-D current + history actor observation term."""
+    """Consistent 54-D current + history actor observation term."""
 
     def __init__(self, cfg, env):
         super().__init__(cfg, env)
@@ -166,26 +167,26 @@ class NoisyHandstandFrame(ManagerTermBase):
 
 
 def handstand_critic_frame(env) -> torch.Tensor:
-    """135-D privileged teacher/critic frame for inverted-pendulum handstand & spin balance.
+    """132-D privileged teacher/critic frame for 4-wheel tuck spin, Pose B handstand & Pose D' high-speed spin.
 
     Layout:
       [0:3]     root_lin_vel_b (3)
       [3:6]     root_ang_vel_b (3)
       [6:9]     projected_gravity_b (3)
-      [9:16]    commands scaled (7)
-      [16:28]   relative_leg_pos (12)
-      [28:44]   relative_joint_vel (16)
-      [44:60]   previous_actions (16)
-      [60:61]   base_height_w (1)
-      [61:63]   base_offset_over_front_wheels in horizontal (f_h, y_h) frame (2)
-      [63:65]   rear_wheel_heights_w [RR, RL] (2)
-      [65:77]   kp_ratios (12)
-      [77:93]   kd_ratios (16)
-      [93:95]   wheel_material [mu, restitution] (2)
-      [95:111]  joint_acc_scaled (16)
-      [111:127] applied_torque_scaled (16)
-      [127:131] wheel_normal_force_scaled [FR, FL, RR, RL] (4)
-      [131:135] wheel_contact_flags [FR, FL, RR, RL] (4)
+      [9:13]    commands scaled (4)
+      [13:25]   relative_leg_pos (12)
+      [25:41]   relative_joint_vel (16)
+      [41:57]   previous_actions (16)
+      [57:58]   base_height_w (1)
+      [58:60]   base_offset_over_front_wheels in horizontal (f_h, y_h) frame (2)
+      [60:62]   rear_wheel_heights_w [RR, RL] (2)
+      [62:74]   kp_ratios (12)
+      [74:90]   kd_ratios (16)
+      [90:92]   wheel_material [mu, restitution] (2)
+      [92:108]  joint_acc_scaled (16)
+      [108:124] applied_torque_scaled (16)
+      [124:128] wheel_normal_force_scaled [FR, FL, RR, RL] (4)
+      [128:132] wheel_contact_flags [FR, FL, RR, RL] (4)
     """
     robot = env.scene["robot"]
     ids = _joint_ids(env)

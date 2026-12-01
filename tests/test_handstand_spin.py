@@ -1,4 +1,4 @@
-"""Dependency-free CPU unit tests for Thunder-Handstand-Spin-v0 math, URDF limits, symmetry & CLI."""
+"""Dependency-free CPU unit tests for Thunder-Handstand-Spin-v0 (v2: 4 unified actions)."""
 from __future__ import annotations
 
 import json
@@ -11,26 +11,36 @@ import unittest
 
 import torch
 
-from thunder_lab3.assets.contract import POSE, packaged_urdf, validate_urdf
+from thunder_lab3.assets.contract import POSE, POSE_CONTACT_HEIGHT, packaged_urdf, validate_urdf
 from thunder_lab3.tasks.handstand.config import (
     HANDSTAND_ACTOR_OBS_DIM,
+    HANDSTAND_B_BASE_HEIGHT,
+    HANDSTAND_B_POSE,
     HANDSTAND_CRITIC_DIM,
+    HANDSTAND_D_BASE_HEIGHT,
+    HANDSTAND_D_POSE,
     HANDSTAND_FRAME_DIM,
     HANDSTAND_HISTORY_LEN,
-    HANDSTAND_POSE,
     HANDSTAND_TASK_ID,
+    SPIN4_TUCK_BASE_HEIGHT,
+    SPIN4_TUCK_POSE,
+    four_wheel_tuck_alpha,
     handstand_alignment_gate,
     handstand_curriculum_state,
+    handstand_high_spin_alpha,
     horizontal_heading_frame,
     scale_handstand_command_obs,
+    target_base_height,
+    target_four_wheel_legs,
     target_gravity_b,
-    thomas_flare_rear_targets,
+    target_handstand_rear_legs,
     vertical_spin_rate,
 )
 from thunder_lab3.tasks.thunder.mdp.privileged import JOINTS
-from thunder_lab3.tasks.thunder.mdp.symmetry import JOINT_PERM
 from thunder_lab3.training.checkpoint import fresh_signature, validate_signature
 from thunder_lab3.training.history import validate_observations
+
+JOINT_PERM_12 = (3, 4, 5, 0, 1, 2, 9, 10, 11, 6, 7, 8)
 
 
 def _quat_from_euler_xyzw(roll: float, pitch: float, yaw: float) -> torch.Tensor:
@@ -57,18 +67,28 @@ def _rot_from_quat_xyzw(q: torch.Tensor) -> torch.Tensor:
 
 
 class HandstandSpinMathTests(unittest.TestCase):
-    def test_handstand_pose_validates_against_thunder_v5_urdf_and_is_symmetric(self):
-        asset = validate_urdf(packaged_urdf(), pose=HANDSTAND_POSE)
-        self.assertGreater(asset["total_urdf_mass_kg"], 48.0)
-        q = torch.tensor([HANDSTAND_POSE[name] for name in JOINTS[:12]])
-        torch.testing.assert_close(q, -q[list(JOINT_PERM[:12])], atol=1e-7, rtol=0.0)
+    def test_all_four_target_poses_validate_against_thunder_v5_urdf_and_are_symmetric(self):
+        urdf = packaged_urdf()
+        for name, pose in (
+            ("POSE", POSE),
+            ("SPIN4_TUCK_POSE", SPIN4_TUCK_POSE),
+            ("HANDSTAND_B_POSE", HANDSTAND_B_POSE),
+            ("HANDSTAND_D_POSE", HANDSTAND_D_POSE),
+        ):
+            asset = validate_urdf(urdf, pose=pose)
+            self.assertGreater(asset["total_urdf_mass_kg"], 48.0, name)
+            q = torch.tensor([pose[j] for j in JOINTS[:12]])
+            torch.testing.assert_close(q, -q[list(JOINT_PERM_12)], atol=1e-7, rtol=0.0)
+        # Pose D' must have zero outward hip splay
+        self.assertEqual(HANDSTAND_D_POSE["rr_hip_joint"], 0.0)
+        self.assertEqual(HANDSTAND_D_POSE["rl_hip_joint"], 0.0)
 
     def test_horizontal_heading_frame_is_continuous_from_flat_to_vertical_handstand(self):
         for yaw_deg in (-135.0, -90.0, 0.0, 45.0, 90.0, 180.0):
             yaw = math.radians(yaw_deg)
             expected_fh = torch.tensor([math.cos(yaw), math.sin(yaw)])
             expected_yh = torch.tensor([-math.sin(yaw), math.cos(yaw)])
-            for pitch_deg in (0.0, 45.0, 82.0, 88.0, 90.0):
+            for pitch_deg in (0.0, 45.0, 84.0, 89.0, 90.0):
                 q = _quat_from_euler_xyzw(0.0, math.radians(pitch_deg), yaw)[None]
                 fh, yh = horizontal_heading_frame(q)
                 torch.testing.assert_close(fh[0], expected_fh, atol=1e-5, rtol=0.0)
@@ -88,46 +108,77 @@ class HandstandSpinMathTests(unittest.TestCase):
             w_spin = vertical_spin_rate(w_b[None], g_b[None])[0]
             torch.testing.assert_close(w_spin, w_w[2], atol=1e-4, rtol=1e-4)
 
-    def test_thomas_flare_targets_stay_in_urdf_limits_and_satisfy_sagittal_symmetry(self):
+    def test_speed_blended_targets_stay_in_urdf_limits_and_are_symmetric(self):
         asset = validate_urdf(packaged_urdf(), pose=POSE)
         limits = asset["joint_position_limits"]
+        w = torch.linspace(-10.5, 10.5, 43)
+
+        # Rear-leg handstand blend B -> D'
         rear_names = ("rr_hip_joint", "rr_thigh_joint", "rr_calf_joint", "rl_hip_joint", "rl_thigh_joint", "rl_calf_joint")
-        phi = torch.linspace(0.0, 2.0 * math.pi, 360)
-        targets = thomas_flare_rear_targets(torch.sin(phi), torch.cos(phi))
+        rear = target_handstand_rear_legs(w)
         for idx, name in enumerate(rear_names):
             lo, hi = limits[name]
-            self.assertGreaterEqual(float(targets[:, idx].min()), lo + 0.02, name)
-            self.assertLessEqual(float(targets[:, idx].max()), hi - 0.02, name)
-        # Sagittal reflection swaps RR<->RL, negates all joints, and shifts phase by pi (negates sin, cos)
-        shifted = thomas_flare_rear_targets(-torch.sin(phi), -torch.cos(phi))
-        mirrored = -shifted[:, [3, 4, 5, 0, 1, 2]]
-        torch.testing.assert_close(mirrored, targets, atol=1e-6, rtol=0.0)
+            self.assertGreaterEqual(float(rear[:, idx].min()), lo + 0.05, name)
+            self.assertLessEqual(float(rear[:, idx].max()), hi - 0.05, name)
+        # Even in w_spin, and exact sagittal mirror at every spin speed
+        torch.testing.assert_close(rear, target_handstand_rear_legs(-w), atol=1e-6, rtol=0.0)
+        torch.testing.assert_close(-rear[:, [3, 4, 5, 0, 1, 2]], rear, atol=1e-6, rtol=0.0)
 
-    def test_curriculum_schedules_ramp_smoothly_to_high_speed_spin(self):
+        # 4-wheel leg blend POSE -> SPIN4_TUCK_POSE
+        legs4 = target_four_wheel_legs(w)
+        for idx, name in enumerate(JOINTS[:12]):
+            lo, hi = limits[name]
+            self.assertGreaterEqual(float(legs4[:, idx].min()), lo + 0.05, name)
+            self.assertLessEqual(float(legs4[:, idx].max()), hi - 0.05, name)
+        torch.testing.assert_close(-legs4[:, list(JOINT_PERM_12)], legs4, atol=1e-6, rtol=0.0)
+
+        # Smooth height targets across all 4 actions
+        z_four_slow = target_base_height(torch.tensor([0.0]), torch.tensor([0.0]))[0].item()
+        z_four_fast = target_base_height(torch.tensor([0.0]), torch.tensor([7.0]))[0].item()
+        z_hs_b = target_base_height(torch.tensor([1.0]), torch.tensor([1.0]))[0].item()
+        z_hs_d = target_base_height(torch.tensor([1.0]), torch.tensor([-9.5]))[0].item()
+        self.assertAlmostEqual(z_four_slow, POSE_CONTACT_HEIGHT, places=4)
+        self.assertAlmostEqual(z_four_fast, SPIN4_TUCK_BASE_HEIGHT, places=4)
+        self.assertAlmostEqual(z_hs_b, HANDSTAND_B_BASE_HEIGHT, places=4)
+        self.assertAlmostEqual(z_hs_d, HANDSTAND_D_BASE_HEIGHT, places=4)
+
+        self.assertEqual(float(four_wheel_tuck_alpha(torch.tensor([0.0]))[0]), 0.0)
+        self.assertEqual(float(four_wheel_tuck_alpha(torch.tensor([6.0]))[0]), 1.0)
+        self.assertEqual(float(handstand_high_spin_alpha(torch.tensor([2.0]))[0]), 0.0)
+        self.assertEqual(float(handstand_high_spin_alpha(torch.tensor([-8.0]))[0]), 1.0)
+
+    def test_curriculum_schedules_ramp_smoothly_for_all_four_actions(self):
         c0 = handstand_curriculum_state(0)
         cmid = handstand_curriculum_state(3000)
         cmax = handstand_curriculum_state(10000)
         self.assertAlmostEqual(c0["rsi_prob"], 0.50)
         self.assertAlmostEqual(cmax["rsi_prob"], 0.25)
-        self.assertLess(c0["flare_spin_max"], cmid["flare_spin_max"])
-        self.assertAlmostEqual(cmax["flare_spin_max"], 10.5)
+        self.assertLess(c0["spin4_max"], cmid["spin4_max"])
+        self.assertAlmostEqual(cmax["spin4_max"], 8.0)
+        self.assertLess(c0["high_spin_max"], cmid["high_spin_max"])
+        self.assertAlmostEqual(cmax["high_spin_max"], 10.5)
         self.assertAlmostEqual(cmax["handstand_lin_vel_max"], 1.5)
 
     def test_target_gravity_and_alignment_gate(self):
         g_flat = target_gravity_b(torch.tensor([0.0]), torch.tensor([0.0]))
         torch.testing.assert_close(g_flat[0], torch.tensor([0.0, 0.0, -1.0]), atol=1e-6, rtol=0.0)
-        g_hs = target_gravity_b(torch.tensor([1.0]), torch.tensor([0.0]))
-        self.assertGreater(float(g_hs[0, 0]), 0.99)
-        self.assertAlmostEqual(float(handstand_alignment_gate(g_hs, g_hs)[0]), 1.0, places=5)
-        self.assertAlmostEqual(float(handstand_alignment_gate(g_flat, g_hs)[0]), 0.0, places=5)
+        g_b = target_gravity_b(torch.tensor([1.0]), torch.tensor([0.0]))
+        g_d = target_gravity_b(torch.tensor([1.0]), torch.tensor([9.0]))
+        self.assertAlmostEqual(float(g_b[0, 0]), math.sin(math.radians(84.0)), places=5)
+        self.assertAlmostEqual(float(g_d[0, 0]), math.sin(math.radians(89.0)), places=5)
+        self.assertAlmostEqual(float(handstand_alignment_gate(g_b, g_b)[0]), 1.0, places=5)
+        self.assertAlmostEqual(float(handstand_alignment_gate(g_flat, g_b)[0]), 0.0, places=5)
 
-    def test_observation_and_checkpoint_signatures_support_57_135_layout(self):
+    def test_observation_and_checkpoint_signatures_support_54_132_layout(self):
+        self.assertEqual(HANDSTAND_FRAME_DIM, 54)
+        self.assertEqual(HANDSTAND_ACTOR_OBS_DIM, 540)
+        self.assertEqual(HANDSTAND_CRITIC_DIM, 132)
         frame = torch.randn(4, HANDSTAND_HISTORY_LEN, HANDSTAND_FRAME_DIM)
         obs = {"policy": frame.flatten(1), "single_obs": frame[:, -1].clone(), "critic": torch.randn(4, HANDSTAND_CRITIC_DIM)}
         validate_observations(obs, critic_dim=HANDSTAND_CRITIC_DIM, frame_dim=HANDSTAND_FRAME_DIM)
         sig = fresh_signature(critic_dim=HANDSTAND_CRITIC_DIM, frame_dim=HANDSTAND_FRAME_DIM)
         validate_signature(sig, critic_dim=HANDSTAND_CRITIC_DIM, frame_dim=HANDSTAND_FRAME_DIM)
-        scaled = scale_handstand_command_obs(torch.tensor([[1.0, -0.5, 8.0, 1.0, 1.0, 0.5, -0.5]]))
+        scaled = scale_handstand_command_obs(torch.tensor([[1.0, -0.5, 8.0, 1.0]]))
         self.assertAlmostEqual(float(scaled[0, 2]), 2.0)
 
     def test_launch_cli_plans_handstand_train_and_play_modes(self):

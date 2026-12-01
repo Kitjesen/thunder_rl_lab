@@ -1,18 +1,20 @@
-"""Reward and termination terms for Thunder-Handstand-Spin-v0."""
+"""Reward and termination terms for Thunder-Handstand-Spin-v0 (v2: 4 unified actions)."""
 from __future__ import annotations
 
 import torch
 
 from ..config import (
-    HANDSTAND_BASE_HEIGHT,
-    REAR_HANDSTAND_TARGET,
+    HS_HIGH_SPIN_START_RAD_S,
+    LEG_ORDER_12,
+    SPIN4_TUCK_START_RAD_S,
     handstand_alignment_gate,
     horizontal_heading_frame,
+    target_base_height,
+    target_four_wheel_legs,
     target_gravity_b,
-    thomas_flare_rear_targets,
+    target_handstand_rear_legs,
     vertical_spin_rate,
 )
-from thunder_lab3.assets.contract import POSE_CONTACT_HEIGHT
 from thunder_lab3.tasks.thunder.mdp.privileged import WHEEL_BODIES
 
 REAR_LEG_JOINTS = (
@@ -49,6 +51,13 @@ def _rear_joint_ids(env):
     return env._hs_rear_joint_ids
 
 
+def _leg12_joint_ids(env):
+    if not hasattr(env, "_hs_leg12_joint_ids"):
+        robot = env.scene["robot"]
+        env._hs_leg12_joint_ids = [robot.joint_names.index(n) for n in LEG_ORDER_12]
+    return env._hs_leg12_joint_ids
+
+
 def _front_hip_ids(env):
     if not hasattr(env, "_hs_front_hip_ids"):
         robot = env.scene["robot"]
@@ -67,16 +76,16 @@ def _mode_transition_scale(env, grace_s: float = 1.5, min_scale: float = 0.2) ->
 
 
 def orientation_shaping(env, sigma: float = 0.25) -> torch.Tensor:
-    """Broad exponential alignment of projected_gravity_b to mode-dependent target gravity vector."""
+    """Broad exponential alignment of projected_gravity_b to target pitch (0 deg, 84 deg B -> 89 deg D')."""
     cmd = _cmd(env)
     g = env.scene["robot"].data.projected_gravity_b.torch
-    g_star = target_gravity_b(cmd[:, 3], cmd[:, 4])
+    g_star = target_gravity_b(cmd[:, 3], cmd[:, 2])
     err_sq = (g - g_star).square().sum(dim=-1)
     return torch.exp(-err_sq / sigma)
 
 
 def orientation_precision(env, sigma: float = 0.03) -> torch.Tensor:
-    """Tight exponential lock on vertical handstand (or flat 4-wheel) attitude once near target."""
+    """Tight exponential lock on target handstand or flat 4-wheel attitude."""
     return orientation_shaping(env, sigma=sigma)
 
 
@@ -94,8 +103,8 @@ def mode_wheel_contacts(env, sensor_cfg, force_threshold: float = 15.0) -> torch
     return torch.where(cmd[:, 3] > 0.5, hs_reward, four_wheel_reward)
 
 
-def rear_wheels_height(env, min_h: float = 0.15, span_h: float = 0.85) -> torch.Tensor:
-    """Dense monotonic kick-up reward for lifting RR and RL wheels high into the sky during handstand."""
+def rear_wheels_height(env, min_h: float = 0.15, span_h: float = 0.80) -> torch.Tensor:
+    """Monotonic kick-up progress up to 0.95 m (saturates cleanly before Pose B's 1.005 m)."""
     cmd = _cmd(env)
     robot = env.scene["robot"]
     rear_z = robot.data.body_pos_w.torch[:, _rear_wheel_body_ids(env), 2]
@@ -103,12 +112,12 @@ def rear_wheels_height(env, min_h: float = 0.15, span_h: float = 0.85) -> torch.
     return torch.where(cmd[:, 3] > 0.5, progress, torch.zeros_like(progress))
 
 
-def mode_base_height_exp(env, hs_std: float = 0.14, flat_std: float = 0.08) -> torch.Tensor:
-    """Keep base high (~0.775 m, >30 cm nose clearance) in handstand and 0.46 m in 4-wheel mode."""
+def mode_base_height_exp(env, hs_std: float = 0.12, flat_std: float = 0.07) -> torch.Tensor:
+    """Track mode/speed-dependent base Z: 0.461 -> 0.312 m (4-wheel tuck spin), 0.841 (B) -> 0.884 m (D')."""
     cmd = _cmd(env)
     base_z = env.scene["robot"].data.root_pos_w.torch[:, 2]
     is_hs = cmd[:, 3] > 0.5
-    target = torch.where(is_hs, torch.full_like(base_z, HANDSTAND_BASE_HEIGHT), torch.full_like(base_z, POSE_CONTACT_HEIGHT))
+    target = target_base_height(cmd[:, 3], cmd[:, 2])
     std = torch.where(is_hs, torch.full_like(base_z, hs_std), torch.full_like(base_z, flat_std))
     return torch.exp(-((base_z - target) / std).square())
 
@@ -124,17 +133,13 @@ def track_lin_vel_horiz_exp(env, std: float = 0.5) -> torch.Tensor:
     err_sq = (v_fwd - cmd[:, 0]).square() + (v_lat - cmd[:, 1]).square()
 
     g = robot.data.projected_gravity_b.torch
-    g_star = target_gravity_b(cmd[:, 3], cmd[:, 4])
+    g_star = target_gravity_b(cmd[:, 3], cmd[:, 2])
     gate = handstand_alignment_gate(g, g_star)
     return gate * torch.exp(-err_sq / (std * std))
 
 
-def track_spin_vel_exp(env, fine_std: float = 0.5, flare_boost: float = 1.4) -> torch.Tensor:
-    """Multi-scale vertical-axis spin velocity tracking up to +-10.5 rad/s.
-
-    Broad adaptive sigma provides strong gradient from rest up to high spin speeds;
-    fine sigma locks exact target angular velocity; boosted in Thomas-flare spin mode.
-    """
+def track_spin_vel_exp(env, fine_std: float = 0.5, high_spin_boost: float = 1.35) -> torch.Tensor:
+    """Multi-scale vertical-axis spin velocity tracking up to +-8 rad/s (4-wheel) and +-10.5 rad/s (handstand)."""
     cmd = _cmd(env)
     robot = env.scene["robot"]
     w_spin = vertical_spin_rate(robot.data.root_ang_vel_b.torch, robot.data.projected_gravity_b.torch)
@@ -145,53 +150,48 @@ def track_spin_vel_exp(env, fine_std: float = 0.5, flare_boost: float = 1.4) -> 
     kernel = 0.60 * torch.exp(-err_sq / (broad_sigma * broad_sigma)) + 0.40 * torch.exp(-err_sq / (fine_std * fine_std))
 
     g = robot.data.projected_gravity_b.torch
-    g_star = target_gravity_b(cmd[:, 3], cmd[:, 4])
+    g_star = target_gravity_b(cmd[:, 3], cmd[:, 2])
     gate = handstand_alignment_gate(g, g_star)
-    boost = torch.where((cmd[:, 3] > 0.5) & (cmd[:, 4] > 0.5), torch.full_like(kernel, flare_boost), torch.ones_like(kernel))
+
+    is_fast_spin = ((cmd[:, 3] > 0.5) & (w_cmd.abs() >= HS_HIGH_SPIN_START_RAD_S)) | (
+        (cmd[:, 3] <= 0.5) & (w_cmd.abs() >= SPIN4_TUCK_START_RAD_S)
+    )
+    boost = torch.where(is_fast_spin, torch.full_like(kernel, high_spin_boost), torch.ones_like(kernel))
     return boost * gate * kernel
 
 
-def thomas_flare_rear_legs(env, sigma: float = 1.2) -> torch.Tensor:
-    """Reward counter-phased 3D circular rear-leg flare sweep when flare_cmd == 1 in handstand."""
+def handstand_rear_posture_exp(env, sigma: float = 1.2) -> torch.Tensor:
+    """Track smooth rear-leg target in handstand: Pose B side-hang -> zero-splay Pose D' straight-up at full spin."""
     cmd = _cmd(env)
     robot = env.scene["robot"]
-    is_flare = (cmd[:, 3] > 0.5) & (cmd[:, 4] > 0.5)
+    is_hs = cmd[:, 3] > 0.5
     q_rear = robot.data.joint_pos.torch[:, _rear_joint_ids(env)]
-    q_target = thomas_flare_rear_targets(cmd[:, 5], cmd[:, 6])
+    q_target = target_handstand_rear_legs(cmd[:, 2])
     err_sq = (q_rear - q_target).square().sum(dim=-1)
 
     g = robot.data.projected_gravity_b.torch
-    g_star = target_gravity_b(cmd[:, 3], cmd[:, 4])
+    g_star = target_gravity_b(cmd[:, 3], cmd[:, 2])
     gate = handstand_alignment_gate(g, g_star)
-    return torch.where(is_flare, gate * torch.exp(-err_sq / sigma), torch.zeros_like(err_sq))
+    return torch.where(is_hs, gate * torch.exp(-err_sq / sigma), torch.zeros_like(err_sq))
 
 
-def handstand_rear_neat_posture(env, sigma: float = 1.5) -> torch.Tensor:
-    """Keep rear legs poised and symmetric overhead during normal (non-flare) handstand locomotion."""
+def four_wheel_posture_exp(env, sigma: float = 1.8) -> torch.Tensor:
+    """Track smooth 12-leg target in 4-wheel mode: normal POSE -> inward-tucked low SPIN4_TUCK_POSE on fast spin."""
     cmd = _cmd(env)
     robot = env.scene["robot"]
-    is_hs_plain = (cmd[:, 3] > 0.5) & (cmd[:, 4] <= 0.5)
-    q_rear = robot.data.joint_pos.torch[:, _rear_joint_ids(env)]
-    q_ref = q_rear.new_tensor(REAR_HANDSTAND_TARGET)
-    err_sq = (q_rear - q_ref).square().sum(dim=-1)
+    is_four = cmd[:, 3] <= 0.5
+    q_legs = robot.data.joint_pos.torch[:, _leg12_joint_ids(env)]
+    q_target = target_four_wheel_legs(cmd[:, 2])
+    err_sq = (q_legs - q_target).square().sum(dim=-1)
 
     g = robot.data.projected_gravity_b.torch
-    g_star = target_gravity_b(cmd[:, 3], cmd[:, 4])
+    g_star = target_gravity_b(cmd[:, 3], cmd[:, 2])
     gate = handstand_alignment_gate(g, g_star)
-    return torch.where(is_hs_plain, gate * torch.exp(-err_sq / sigma), torch.zeros_like(err_sq))
-
-
-def flat_pose_deviation_l1(env, asset_cfg) -> torch.Tensor:
-    """Regularize leg posture toward POSE only in 4-wheel mode (never fights handstand)."""
-    cmd = _cmd(env)
-    data = env.scene[asset_cfg.name].data
-    ids = asset_cfg.joint_ids
-    dev = (data.joint_pos.torch[:, ids] - data.default_joint_pos.torch[:, ids]).abs().sum(dim=-1)
-    return torch.where(cmd[:, 3] <= 0.5, dev, torch.zeros_like(dev))
+    return torch.where(is_four, gate * torch.exp(-err_sq / sigma), torch.zeros_like(err_sq))
 
 
 def front_hip_splay_l1(env) -> torch.Tensor:
-    """Keep supporting front hips aligned near 0 rad during handstand so wheels roll cleanly."""
+    """Keep supporting front hips aligned near 0 rad during handstand so front wheels roll cleanly."""
     cmd = _cmd(env)
     q_fhip = env.scene["robot"].data.joint_pos.torch[:, _front_hip_ids(env)]
     return torch.where(cmd[:, 3] > 0.5, q_fhip.abs().sum(dim=-1), torch.zeros(env.num_envs, device=env.device))
@@ -218,8 +218,8 @@ def rear_wheel_idle_vel_l2(env, asset_cfg) -> torch.Tensor:
     return torch.where(cmd[:, 3] > 0.5, vel_sq, torch.zeros_like(vel_sq))
 
 
-def base_collapsed_or_flipped(env, min_base_z: float = 0.24, max_gz_flipped: float = 0.55) -> torch.Tensor:
-    """Terminate if chassis collapses to the floor or flips over on its back (never kills vertical handstand)."""
+def base_collapsed_or_flipped(env, min_base_z: float = 0.21, max_gz_flipped: float = 0.55) -> torch.Tensor:
+    """Terminate if chassis collapses to the floor (<0.21 m) or flips on its back (safe for 0.312 m tuck spin)."""
     robot = env.scene["robot"]
     base_z = robot.data.root_pos_w.torch[:, 2]
     gz = robot.data.projected_gravity_b.torch[:, 2]
