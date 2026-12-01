@@ -248,7 +248,7 @@ class HandstandRewardsCfg:
     rear_wheels_height = RewardTermCfg(
         func=hs_mdp.rear_wheels_height,
         weight=2.0,
-        params={"min_h": 0.15, "span_b": 0.80, "span_d": 1.50},
+        params={"min_h": 0.15, "span_b": 0.80, "span_d": 1.55},
     )
     mode_base_height = RewardTermCfg(
         func=hs_mdp.mode_base_height_exp,
@@ -272,6 +272,7 @@ class HandstandRewardsCfg:
     )
     four_wheel_posture = RewardTermCfg(func=hs_mdp.four_wheel_posture_exp, weight=1.6, params={"sigma": 1.8})
     front_hip_splay = RewardTermCfg(func=hs_mdp.front_hip_splay_l1, weight=-0.35)
+    rear_hip_splay = RewardTermCfg(func=hs_mdp.rear_hip_splay_l1, weight=-0.40)
 
     # Stability, smoothness & hardware protection (zero penalty on pure vertical spin!)
     non_spin_ang_vel = RewardTermCfg(func=hs_mdp.non_spin_ang_vel_l2, weight=-0.08)
@@ -298,12 +299,12 @@ class HandstandRewardsCfg:
     rear_wheel_idle = RewardTermCfg(func=hs_mdp.rear_wheel_idle_vel_l2, weight=-0.002, params={"asset_cfg": REAR_WHEELS})
     action_rate_l2 = RewardTermCfg(
         func=go2_rewards.clipped_action_rate_l2,
-        weight=-0.01,
+        weight=-0.015,
         params={"max_penalty": 20.0},
     )
     action_smoothness_l2 = RewardTermCfg(
         func=go2_rewards.clipped_action_smoothness_l2,
-        weight=-0.008,
+        weight=-0.012,
         params={"max_penalty": 50.0},
     )
 

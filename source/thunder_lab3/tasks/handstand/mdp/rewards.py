@@ -23,6 +23,7 @@ REAR_LEG_JOINTS = (
     "rl_hip_joint", "rl_thigh_joint", "rl_calf_joint",
 )
 FRONT_HIP_JOINTS = ("fr_hip_joint", "fl_hip_joint")
+REAR_HIP_JOINTS = ("rr_hip_joint", "rl_hip_joint")
 REAR_WHEEL_BODIES = ("rr_foot_Link", "rl_foot_Link")
 
 
@@ -64,6 +65,13 @@ def _front_hip_ids(env):
         robot = env.scene["robot"]
         env._hs_front_hip_ids = [robot.joint_names.index(n) for n in FRONT_HIP_JOINTS]
     return env._hs_front_hip_ids
+
+
+def _rear_hip_ids(env):
+    if not hasattr(env, "_hs_rear_hip_ids"):
+        robot = env.scene["robot"]
+        env._hs_rear_hip_ids = [robot.joint_names.index(n) for n in REAR_HIP_JOINTS]
+    return env._hs_rear_hip_ids
 
 
 def _mode_transition_scale(env, grace_s: float = 1.5, min_scale: float = 0.2) -> torch.Tensor:
@@ -204,6 +212,14 @@ def front_hip_splay_l1(env) -> torch.Tensor:
     cmd = _cmd(env)
     q_fhip = env.scene["robot"].data.joint_pos.torch[:, _front_hip_ids(env)]
     return torch.where(cmd[:, 3] > 0.5, q_fhip.abs().sum(dim=-1), torch.zeros(env.num_envs, device=env.device))
+
+
+def rear_hip_splay_l1(env) -> torch.Tensor:
+    """Lock overhead rear hips to zero outward splay (0.00 rad) during high-speed Pose D' spin."""
+    cmd = _cmd(env)
+    alpha_d = handstand_high_spin_alpha(cmd[:, 2])
+    q_rhip = env.scene["robot"].data.joint_pos.torch[:, _rear_hip_ids(env)]
+    return torch.where(cmd[:, 3] > 0.5, alpha_d * q_rhip.abs().sum(dim=-1), torch.zeros(env.num_envs, device=env.device))
 
 
 def non_spin_ang_vel_l2(env) -> torch.Tensor:

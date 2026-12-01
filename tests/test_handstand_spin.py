@@ -79,9 +79,15 @@ class HandstandSpinMathTests(unittest.TestCase):
             self.assertGreater(asset["total_urdf_mass_kg"], 48.0, name)
             q = torch.tensor([pose[j] for j in JOINTS[:12]])
             torch.testing.assert_close(q, -q[list(JOINT_PERM_12)], atol=1e-7, rtol=0.0)
-        # Pose D' must have zero outward hip splay
+        # Pose D' must have zero outward hip splay and stay safely inside 90% soft joint limits
         self.assertEqual(HANDSTAND_D_POSE["rr_hip_joint"], 0.0)
         self.assertEqual(HANDSTAND_D_POSE["rl_hip_joint"], 0.0)
+        limits = validate_urdf(urdf, pose=HANDSTAND_D_POSE)["joint_position_limits"]
+        for j, (lo, hi) in limits.items():
+            mid = 0.5 * (lo + hi)
+            half = 0.5 * (hi - lo) * 0.9
+            self.assertGreater(HANDSTAND_D_POSE[j], mid - half, f"{j} hits lower 90% soft limit")
+            self.assertLess(HANDSTAND_D_POSE[j], mid + half, f"{j} hits upper 90% soft limit")
 
     def test_horizontal_heading_frame_is_continuous_from_flat_to_vertical_handstand(self):
         for yaw_deg in (-135.0, -90.0, 0.0, 45.0, 90.0, 180.0):
@@ -149,10 +155,10 @@ class HandstandSpinMathTests(unittest.TestCase):
 
     def test_curriculum_schedules_ramp_smoothly_for_all_four_actions(self):
         c0 = handstand_curriculum_state(0)
-        cmid = handstand_curriculum_state(1500)
+        cmid = handstand_curriculum_state(750)
         cmax = handstand_curriculum_state(10000)
-        self.assertAlmostEqual(c0["rsi_prob"], 0.35)
-        self.assertAlmostEqual(cmax["rsi_prob"], 0.20)
+        self.assertAlmostEqual(c0["rsi_prob"], 0.22)
+        self.assertAlmostEqual(cmax["rsi_prob"], 0.15)
         self.assertLess(c0["spin4_max"], cmid["spin4_max"])
         self.assertAlmostEqual(cmax["spin4_max"], 8.0)
         self.assertLess(c0["high_spin_max"], cmid["high_spin_max"])

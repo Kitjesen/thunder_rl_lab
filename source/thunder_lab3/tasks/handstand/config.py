@@ -29,7 +29,8 @@ HANDSTAND_CRITIC_DIM = 132
 HANDSTAND_W_SPIN_OBS_SCALE = 0.25
 
 # PPO / MoE-CTS settings
-HANDSTAND_ENTROPY_COEF = 0.005
+# 0.001 keeps scalar action_noise_std cleanly bounded (~0.25-0.35); 0.005 diverged to 0.78+ on flat ground.
+HANDSTAND_ENTROPY_COEF = 0.001
 HANDSTAND_TEACHER_ENV_RATIO = 0.5
 HANDSTAND_DEFAULT_NUM_ENVS = 16384
 HANDSTAND_TARGET_UPDATES = 50000
@@ -76,19 +77,17 @@ HANDSTAND_B_SPAWN_HEIGHT = 0.855
 HANDSTAND_B_PITCH_RAD = math.radians(84.0)
 
 # Action 4: Pose D' — Zero-splay vertical full-speed handstand spin (pitch = +89 deg)
-# CoM offset = -0.01 cm, base_z = 0.884 m, nose LiDAR clearance = 49.1 cm,
-# rear legs extend straight up parallel (rr_hip = 0.00, span = 0.583 m, zero outward splay!),
-# I_zz = 1.495 kg*m^2 (max yaw accel 66.3 rad/s^2), static fr_calf = 16.9 Nm (14.1%),
-# @10 rad/s rr_thigh centrifugal load = only -2.8 Nm (2.3%), min URDF margin = 17.8+ deg.
+# CoM offset = -0.02 cm, base_z = 0.888 m, rear wheels straight up at z = 1.701 m (zero outward splay!),
+# rr_thigh = 2.75 rad stays 4.4 deg INSIDE the 90% soft joint limit (2.826 rad) so joint_pos_limits is zero.
 HANDSTAND_D_POSE = {
-    "fr_hip_joint": 0.00, "fr_thigh_joint": -2.53, "fr_calf_joint": 2.36,
-    "fl_hip_joint": 0.00, "fl_thigh_joint": 2.53, "fl_calf_joint": -2.36,
-    "rr_hip_joint": 0.00, "rr_thigh_joint": 2.85, "rr_calf_joint": -3.02,
-    "rl_hip_joint": 0.00, "rl_thigh_joint": -2.85, "rl_calf_joint": 3.02,
+    "fr_hip_joint": 0.00, "fr_thigh_joint": -2.54, "fr_calf_joint": 2.40,
+    "fl_hip_joint": 0.00, "fl_thigh_joint": 2.54, "fl_calf_joint": -2.40,
+    "rr_hip_joint": 0.00, "rr_thigh_joint": 2.75, "rr_calf_joint": -2.95,
+    "rl_hip_joint": 0.00, "rl_thigh_joint": -2.75, "rl_calf_joint": 2.95,
     "fr_foot_joint": 0.0, "fl_foot_joint": 0.0, "rr_foot_joint": 0.0, "rl_foot_joint": 0.0,
 }
-HANDSTAND_D_BASE_HEIGHT = 0.884
-HANDSTAND_D_SPAWN_HEIGHT = 0.898
+HANDSTAND_D_BASE_HEIGHT = 0.888
+HANDSTAND_D_SPAWN_HEIGHT = 0.902
 HANDSTAND_D_PITCH_RAD = math.radians(89.0)
 
 # Backward-compatible aliases pointing to default handstand Pose B
@@ -100,7 +99,7 @@ HANDSTAND_SPAWN_PITCH_RAD = HANDSTAND_B_PITCH_RAD
 # Canonical leg target tuples:
 # Rear legs in [rr_hip, rr_thigh, rr_calf, rl_hip, rl_thigh, rl_calf] order
 REAR_HANDSTAND_B_TARGET = (0.08, -0.15, -1.10, -0.08, 0.15, 1.10)
-REAR_HANDSTAND_D_TARGET = (0.00, 2.85, -3.02, 0.00, -2.85, 3.02)
+REAR_HANDSTAND_D_TARGET = (0.00, 2.75, -2.95, 0.00, -2.75, 2.95)
 
 # All 12 legs in canonical LEG_JOINTS order [fr_h, fr_t, fr_c, fl_h, fl_t, fl_c, rr_h, rr_t, rr_c, rl_h, rl_t, rl_c]
 LEG_ORDER_12 = (
@@ -119,14 +118,14 @@ HS_HIGH_SPIN_START_RAD_S = 3.0
 HS_HIGH_SPIN_FULL_RAD_S = 5.0
 
 # Curriculum schedules: (iteration, value) piecewise-linear knots
-# Tuned for v2.1 warmstart from model_2501.pt: keep strong kick-up/transition exposure & reach full D' fast
-RSI_PROB_SCHEDULE = ((0.0, 0.35), (2500.0, 0.25), (5000.0, 0.20))
-SPIN4_MIN_SCHEDULE = ((0.0, 3.00), (1500.0, 4.00), (3500.0, 4.50))
-SPIN4_MAX_SCHEDULE = ((0.0, 6.00), (1500.0, 7.20), (3500.0, 8.00))
-HANDSTAND_LIN_VEL_SCHEDULE = ((0.0, 0.80), (1500.0, 1.20), (3500.0, 1.50))
-HANDSTAND_LOCO_SPIN_SCHEDULE = ((0.0, 2.00), (1500.0, 2.80), (3500.0, 3.50))
-HS_HIGH_SPIN_MIN_SCHEDULE = ((0.0, 3.50), (1500.0, 5.00), (3500.0, 6.00))
-HS_HIGH_SPIN_MAX_SCHEDULE = ((0.0, 6.50), (1500.0, 8.50), (3500.0, 10.50))
+# Tuned for v2.2 polish warmstart from full-curriculum model_3501.pt: hold full speed & focus on kick-up/smoothness
+RSI_PROB_SCHEDULE = ((0.0, 0.22), (2000.0, 0.15))
+SPIN4_MIN_SCHEDULE = ((0.0, 4.00), (1500.0, 4.50))
+SPIN4_MAX_SCHEDULE = ((0.0, 7.50), (1500.0, 8.00))
+HANDSTAND_LIN_VEL_SCHEDULE = ((0.0, 1.30), (1500.0, 1.50))
+HANDSTAND_LOCO_SPIN_SCHEDULE = ((0.0, 3.00), (1500.0, 3.50))
+HS_HIGH_SPIN_MIN_SCHEDULE = ((0.0, 5.20), (1500.0, 6.00))
+HS_HIGH_SPIN_MAX_SCHEDULE = ((0.0, 9.50), (1500.0, 10.50))
 
 PLAY_MODES = ("showcase", "handstand", "spin", "auto")
 
