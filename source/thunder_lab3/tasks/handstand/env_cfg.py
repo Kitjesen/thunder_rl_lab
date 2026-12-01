@@ -57,11 +57,16 @@ BASE_CONTACTS = SceneEntityCfg("contact_forces", body_names="base_link")
 
 
 def flat_arena_terrain_cfg() -> TerrainGeneratorCfg:
-    """Purely local flat slab mesh (no online USD / omni.client dependency, ~48 triangles total)."""
+    """Purely local flat slab mesh (no online USD / omni.client dependency).
+
+    Uses curriculum=True so TerrainImporter assigns all 16,384 envs onto the
+    slab tile centers (isolated Newton worlds) rather than a 384 m grid that
+    spills past the slab border.
+    """
     return TerrainGeneratorCfg(
         class_type=PerSubTerrainSlopeThresholdGenerator,
-        size=(24.0, 24.0),
-        border_width=20.0,
+        size=(32.0, 32.0),
+        border_width=24.0,
         border_height=0.5,
         num_rows=1,
         num_cols=4,
@@ -70,7 +75,7 @@ def flat_arena_terrain_cfg() -> TerrainGeneratorCfg:
         slope_threshold=0.75,
         difficulty_range=(0.0, 0.0),
         use_cache=False,
-        curriculum=False,
+        curriculum=True,
         color_scheme="none",
         sub_terrains={"flat": MeshFlatSlabTerrainCfg(proportion=1.0)},
     )
