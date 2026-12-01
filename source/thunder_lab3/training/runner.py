@@ -79,7 +79,9 @@ class ThunderMoeCtsRunner(MoeCtsRunner):
         if warmstart:
             if not native:
                 raise ValueError("Warmstart weights-only requires a native fresh-run checkpoint")
-            for key in ("urdf_sha256", "network"):
+            allow_urdf_change = os.environ.get("NEWPOSE_WARMSTART_ALLOW_URDF_CHANGE") == "1"
+            locked_fields = ("network",) if allow_urdf_change else ("urdf_sha256", "network")
+            for key in locked_fields:
                 if self._training_contract.get(key) != saved["training_contract"].get(key):
                     raise ValueError(f"Thunder warmstart mismatch on locked field: {key}")
             infos = super()._load_checkpoint_state(saved, load_optimizer=False)
@@ -95,12 +97,15 @@ class ThunderMoeCtsRunner(MoeCtsRunner):
                 initialization="warmstart_weights_only",
                 warmstart_source_updates=int(saved["completed_updates"]),
                 warmstart_source_contract_sha256=saved["training_contract"].get("sha256"),
+                warmstart_source_urdf_sha256=saved["training_contract"].get("urdf_sha256"),
+                warmstart_allow_urdf_change=allow_urdf_change,
                 warmstart_source_run_id=saved.get("compat_provenance", {}).get("run_id"),
             )
             self.environment_resume_status = {
                 "mode": "warmstart_weights_only",
                 "start_update": 0,
                 "source_updates": int(saved["completed_updates"]),
+                "allow_urdf_change": allow_urdf_change,
                 "course_restored": False,
                 "physics_state_restored": False,
             }
