@@ -64,17 +64,17 @@ HANDSTAND_SOLVER_NJMAX = 512
 # Verified Thunder V5 (49.15 kg) target postures (all exact sagittal mirrors)
 # ---------------------------------------------------------------------------
 
-# Action 2: Inward-tucked low-crouch 4-wheel spin pose
-# Wheelbase shrinks 0.726 m -> 0.45 m, track shrinks 0.481 m -> 0.39 m, base_z drops 0.461 m -> 0.312 m
+# Action 2: Upright-hip symmetric square-tuck low-crouch 4-wheel spin pose
+# Wheelbase shrinks 0.726 m -> 0.509 m (+31 cm tire gap), track = 0.501 m (square!), base_z drops 0.461 m -> 0.306 m
 SPIN4_TUCK_POSE = {
-    "fr_hip_joint": -0.34, "fr_thigh_joint": 0.00, "fr_calf_joint": 1.05,
-    "fl_hip_joint": 0.34, "fl_thigh_joint": 0.00, "fl_calf_joint": -1.05,
-    "rr_hip_joint": 0.34, "rr_thigh_joint": 0.00, "rr_calf_joint": -1.05,
-    "rl_hip_joint": -0.34, "rl_thigh_joint": 0.00, "rl_calf_joint": 1.05,
+    "fr_hip_joint": -0.15, "fr_thigh_joint": -0.15, "fr_calf_joint": 1.10,
+    "fl_hip_joint": 0.15, "fl_thigh_joint": 0.15, "fl_calf_joint": -1.10,
+    "rr_hip_joint": 0.15, "rr_thigh_joint": 0.15, "rr_calf_joint": -1.10,
+    "rl_hip_joint": -0.15, "rl_thigh_joint": -0.15, "rl_calf_joint": 1.10,
     "fr_foot_joint": 0.0, "fl_foot_joint": 0.0, "rr_foot_joint": 0.0, "rl_foot_joint": 0.0,
 }
-SPIN4_TUCK_BASE_HEIGHT = 0.312
-SPIN4_TUCK_SPAWN_HEIGHT = 0.330
+SPIN4_TUCK_BASE_HEIGHT = 0.306
+SPIN4_TUCK_SPAWN_HEIGHT = 0.325
 
 # Action 3: Pose B — DEEP Robotics Lynx-style tall handstand locomotion (pitch = +84 deg)
 # CoM offset = +0.06 cm, base_z = 0.841 m, nose LiDAR clearance = 45.3 cm,

@@ -330,6 +330,27 @@ class HandstandSpinMathTests(unittest.TestCase):
         self.assertAlmostEqual(float(cost[1]), 0.0, places=6)
         self.assertGreater(float(cost[2]), 18.0)
 
+    def test_four_wheel_leg_symmetry_is_zero_on_symmetric_poses_and_penalizes_crab_twist(self):
+        from thunder_lab3.tasks.handstand.config import FOUR_WHEEL_NORMAL_LEGS, FOUR_WHEEL_TUCK_LEGS, LEG_ORDER_12
+        from thunder_lab3.tasks.handstand.mdp.rewards import four_wheel_leg_symmetry_l2
+
+        # 3 envs: [0] POSE, [1] SPIN4_TUCK_POSE, [2] crooked asymmetric crab
+        crab = list(FOUR_WHEEL_TUCK_LEGS)
+        crab[0] = 0.07  # FR hip popped out vs FL hip +0.15
+        crab[10] = -0.51  # RL thigh kicked back vs RR thigh +0.15
+        q = torch.tensor([FOUR_WHEEL_NORMAL_LEGS, FOUR_WHEEL_TUCK_LEGS, crab], dtype=torch.float32)
+        g = torch.tensor([[0.0, 0.0, -1.0]] * 3, dtype=torch.float32)
+        cmd = torch.tensor([[0.0, 0.0, 0.0, 0.0], [0.0, 0.0, 6.5, 0.0], [0.0, 0.0, 6.5, 0.0]], dtype=torch.float32)
+        robot = NS(
+            joint_names=list(LEG_ORDER_12),
+            data=NS(joint_pos=NS(torch=q), projected_gravity_b=NS(torch=g)),
+        )
+        env = NS(scene={"robot": robot}, command_manager=NS(get_command=lambda name: cmd))
+        pen = four_wheel_leg_symmetry_l2(env)
+        self.assertAlmostEqual(float(pen[0]), 0.0, places=6)
+        self.assertAlmostEqual(float(pen[1]), 0.0, places=6)
+        self.assertGreater(float(pen[2]), 0.25)
+
     def test_handstand_symmetry_is_exact_involution(self):
         try:
             from tensordict import TensorDict

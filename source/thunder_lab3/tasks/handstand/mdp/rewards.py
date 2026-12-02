@@ -209,7 +209,7 @@ def handstand_rear_posture_exp(env, broad_sigma: float = 14.0, fine_sigma: float
 
 
 def four_wheel_posture_exp(env, sigma: float = 1.8) -> torch.Tensor:
-    """Track smooth 12-leg target in 4-wheel mode: normal POSE -> inward-tucked low SPIN4_TUCK_POSE on fast spin."""
+    """Track smooth 12-leg target in 4-wheel mode: normal POSE -> upright-hip symmetric SPIN4_TUCK_POSE on fast spin."""
     cmd = _cmd(env)
     robot = env.scene["robot"]
     is_four = cmd[:, 3] <= 0.5
@@ -221,6 +221,29 @@ def four_wheel_posture_exp(env, sigma: float = 1.8) -> torch.Tensor:
     g_star = target_gravity_b(cmd[:, 3], cmd[:, 2])
     gate = handstand_alignment_gate(g, g_star)
     return torch.where(is_four, gate * torch.exp(-err_sq / sigma), torch.zeros_like(err_sq))
+
+
+def four_wheel_leg_symmetry_l2(env, front_rear_weight: float = 0.6) -> torch.Tensor:
+    """Enforce crisp left-right mirror symmetry in 4-wheel mode and 4-way mirror symmetry during in-place spin.
+
+    Eliminates asymmetrical crab-twisting (one hip popped out, one rear thigh kicked back) during high-speed
+    4-wheel spin while still letting all 4 legs flex symmetrically together on high-friction surfaces.
+    """
+    cmd = _cmd(env)
+    robot = env.scene["robot"]
+    is_four = cmd[:, 3] <= 0.5
+    q = robot.data.joint_pos.torch[:, _leg12_joint_ids(env)]
+    q_fr, q_fl, q_rr, q_rl = q[:, 0:3], q[:, 3:6], q[:, 6:9], q[:, 9:12]
+    # Thunder V5 exact sagittal & front-rear mirror sign identities: q_FL = -q_FR, q_RL = -q_RR, q_RR = -q_FR
+    lr_err = (q_fr + q_fl).square().sum(dim=-1) + (q_rr + q_rl).square().sum(dim=-1)
+
+    g = robot.data.projected_gravity_b.torch
+    g_star = target_gravity_b(cmd[:, 3], cmd[:, 2])
+    flat_gate = handstand_alignment_gate(g, g_star)
+    in_place_spin = is_four & (cmd[:, 0].abs() < 0.35) & (cmd[:, 2].abs() >= SPIN4_TUCK_START_RAD_S)
+    fr_err = (q_fr + q_rr).square().sum(dim=-1) + (q_fl + q_rl).square().sum(dim=-1)
+    total = lr_err + torch.where(in_place_spin, front_rear_weight * flat_gate * fr_err, torch.zeros_like(fr_err))
+    return torch.where(is_four, total, torch.zeros_like(total))
 
 
 def front_hip_splay_l1(env) -> torch.Tensor:
