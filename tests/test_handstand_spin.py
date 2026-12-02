@@ -282,8 +282,8 @@ class HandstandSpinMathTests(unittest.TestCase):
         env = NS(scene={"robot": robot})
         pen = wheel_self_clearance_l2(env)
         self.assertAlmostEqual(float(pen[0]), 0.0, places=6)
-        self.assertGreater(float(pen[1]), 6.0)
-        self.assertGreater(float(pen[2]), float(pen[1]) * 2.0)
+        self.assertGreater(float(pen[1]), 3.0)
+        self.assertGreater(float(pen[2]), float(pen[1]) * 2.5)
 
         hit = wheel_self_contact(env)
         self.assertEqual(hit.tolist(), [False, False, True])

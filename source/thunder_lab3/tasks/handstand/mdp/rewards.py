@@ -288,18 +288,17 @@ def rear_wheel_idle_vel_l2(env, asset_cfg, min_air_clearance: float = 0.15) -> t
 
 def wheel_self_clearance_l2(
     env,
-    min_same_side_dist: float = 0.34,
+    min_same_side_dist: float = 0.27,
     min_lr_dist: float = 0.24,
-    scale: float = 0.10,
-    hard_same_side_dist: float = 0.26,
-    hard_scale: float = 0.05,
-    hard_boost: float = 8.0,
+    scale: float = 0.06,
+    hard_same_side_dist: float = 0.24,
+    hard_scale: float = 0.04,
+    hard_boost: float = 10.0,
 ) -> torch.Tensor:
-    """Two-zone geometric anti-collision barrier preventing wheels from squeezing or grazing (tire diameter = 20 cm).
+    """Two-zone geometric anti-collision barrier tuned for T2 (+9 cm static gap, tire diameter = 20 cm).
 
-    Zone 1 (soft buffer): d < 0.34 m (+14 cm gap) applies gentle quadratic pressure to keep wide wheel clearance.
-    Zone 2 (hard red-line): d < 0.26 m (+6 cm gap) escalates 8x steeper so even a 2-3 frame kick-up graze costs
-    far more than any early-handstand reward gain.
+    Zone 1 (soft buffer): d < 0.27 m (+7 cm gap) gently prevents wheels from creeping closer than T2.
+    Zone 2 (hard red-line): d < 0.24 m (+4 cm gap) escalates 10x steeper so dynamic spin or kick-up never grazes tires.
     """
     pos = env.scene["robot"].data.body_pos_w.torch[:, _all_wheel_body_ids(env), :]
     # WHEEL_BODIES order: [fr, fl, rr, rl]

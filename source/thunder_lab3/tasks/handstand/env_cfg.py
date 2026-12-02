@@ -352,17 +352,17 @@ class HandstandRewardsCfg:
     front_hip_splay = RewardTermCfg(func=hs_mdp.front_hip_splay_l1, weight=-0.50)
     rear_hip_splay = RewardTermCfg(func=hs_mdp.rear_hip_splay_l1, weight=-0.50)
 
-    # Hard two-zone geometric wheel anti-collision barrier (soft <+14cm, 8x hard wall <+6cm)
+    # Hard two-zone geometric wheel anti-collision barrier matched to T2 (+9 cm static: soft <+7cm, 10x wall <+4cm)
     wheel_self_clearance = RewardTermCfg(
         func=hs_mdp.wheel_self_clearance_l2,
         weight=-25.0,
         params={
-            "min_same_side_dist": 0.34,
+            "min_same_side_dist": 0.27,
             "min_lr_dist": 0.24,
-            "scale": 0.10,
-            "hard_same_side_dist": 0.26,
-            "hard_scale": 0.05,
-            "hard_boost": 8.0,
+            "scale": 0.06,
+            "hard_same_side_dist": 0.24,
+            "hard_scale": 0.04,
+            "hard_boost": 10.0,
         },
     )
 
