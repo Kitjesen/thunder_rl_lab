@@ -56,9 +56,9 @@ class ActionDelayBuffer:
         elif self.max_delay == self.min_delay:
             self.delay_steps[ids] = self.min_delay
         elif self.min_delay == 0 and self.max_delay == 2:
-            # Realistic RTOS bus distribution: 35% 0ms, 45% 20ms, 20% 40ms
+            # Realistic real-hardware CAN+IMU+50Hz loop latency: 15% 0ms, 55% 20ms, 30% 40ms
             u = torch.rand(len(ids), device=self.device)
-            sampled = torch.where(u < 0.35, 0, torch.where(u < 0.80, 1, 2)).to(torch.long)
+            sampled = torch.where(u < 0.15, 0, torch.where(u < 0.70, 1, 2)).to(torch.long)
             self.delay_steps[ids] = sampled
         else:
             self.delay_steps[ids] = torch.randint(

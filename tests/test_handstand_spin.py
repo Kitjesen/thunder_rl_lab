@@ -407,6 +407,55 @@ class HandstandSpinMathTests(unittest.TestCase):
         self.assertAlmostEqual(float(pen[1]), 0.0, places=6)
         self.assertAlmostEqual(float(pen[2]), 18.0, places=4)
 
+    def test_handstand_standstill_brake_targets_settled_zero_cmd_only(self):
+        from thunder_lab3.tasks.handstand.mdp.rewards import (
+            handstand_standstill_brake_l2,
+            handstand_standstill_precision_exp,
+        )
+
+        # 5 envs:
+        # [0] 4-wheel standstill -> gated 0
+        # [1] handstand glide (v_fwd=0.5) -> gated 0
+        # [2] handstand during kick-up grace (t=0.5s < 1.2s) -> gated 0
+        # [3] settled handstand standstill dead-still (dq=0, v=0) -> brake=0, precision=1
+        # [4] settled handstand standstill rocking (dq=+-6 rad/s, v=0.6 m/s) -> high brake, low precision
+        cmd = torch.tensor(
+            [
+                [0.0, 0.0, 0.0, 0.0],
+                [0.5, 0.0, 0.0, 1.0],
+                [0.0, 0.0, 0.0, 1.0],
+                [0.0, 0.0, 0.0, 1.0],
+                [0.0, 0.0, 0.0, 1.0],
+            ],
+            dtype=torch.float32,
+        )
+        g_star = target_gravity_b(cmd[:, 3], cmd[:, 2])
+        elapsed = torch.tensor([3.0, 3.0, 0.5, 3.0, 3.0], dtype=torch.float32)
+        jvel = torch.tensor([[5.0, -5.0], [6.0, -6.0], [10.0, -10.0], [0.0, 0.0], [6.0, -6.0]], dtype=torch.float32)
+        lvel = torch.tensor([[0.0, 0.0, 0.0], [0.5, 0.0, 0.0], [0.5, 0.0, 0.0], [0.0, 0.0, 0.0], [0.6, 0.0, 0.0]])
+        robot = NS(
+            data=NS(
+                projected_gravity_b=NS(torch=g_star),
+                joint_vel=NS(torch=jvel),
+                root_lin_vel_w=NS(torch=lvel),
+            )
+        )
+        term = NS(time_since_mode_switch=elapsed)
+        env = NS(
+            scene={"robot": robot},
+            command_manager=NS(get_command=lambda name: cmd, get_term=lambda name: term),
+        )
+        cfg = NS(name="robot", joint_ids=[0, 1])
+        brake = handstand_standstill_brake_l2(env, cfg)
+        prec = handstand_standstill_precision_exp(env, cfg)
+        for idx in (0, 1, 2):
+            self.assertAlmostEqual(float(brake[idx]), 0.0, places=6)
+            self.assertAlmostEqual(float(prec[idx]), 0.0, places=6)
+        self.assertAlmostEqual(float(brake[3]), 0.0, places=6)
+        self.assertAlmostEqual(float(prec[3]), 1.0, places=5)
+        self.assertGreater(float(brake[4]), 2.0)
+        self.assertLess(float(prec[4]), 0.05)
+
     def test_action_clip_excess_is_zero_inside_bounds_and_monotonic_when_saturated(self):
         from thunder_lab3.tasks.handstand.mdp.actions import compute_clip_excess_raw
         from thunder_lab3.tasks.handstand.mdp.rewards import action_clip_excess_penalty

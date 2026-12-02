@@ -333,6 +333,69 @@ def rear_wheel_idle_vel_l2(env, asset_cfg, min_air_clearance: float = 0.15) -> t
     return torch.where(cmd[:, 3] > 0.5, vel_sq, torch.zeros_like(vel_sq))
 
 
+def _handstand_standstill_gate(
+    env,
+    lin_deadband: float = 0.05,
+    spin_deadband: float = 0.15,
+    grace_s: float = 1.2,
+) -> torch.Tensor:
+    """Gate in [0, 1] active only during settled, aligned handstand standstill (cmd=[0,0,0,1])."""
+    cmd = _cmd(env)
+    robot = env.scene["robot"]
+    is_still_hs = (
+        (cmd[:, 3] > 0.5)
+        & (cmd[:, 0].abs() < lin_deadband)
+        & (cmd[:, 1].abs() < lin_deadband)
+        & (cmd[:, 2].abs() < spin_deadband)
+    )
+    term = env.command_manager.get_term("handstand_spin")
+    elapsed = getattr(term, "time_since_mode_switch", None)
+    if elapsed is not None:
+        is_still_hs = is_still_hs & (elapsed >= grace_s)
+    g = robot.data.projected_gravity_b.torch
+    g_star = target_gravity_b(cmd[:, 3], cmd[:, 2])
+    gate = handstand_alignment_gate(g, g_star)
+    return torch.where(is_still_hs, gate, torch.zeros_like(gate))
+
+
+def handstand_standstill_brake_l2(
+    env,
+    asset_cfg,
+    lin_deadband: float = 0.05,
+    spin_deadband: float = 0.15,
+    grace_s: float = 1.2,
+    wheel_weight: float = 0.025,
+    vel_weight: float = 1.0,
+) -> torch.Tensor:
+    """Kill 1.3 Hz inverted-pendulum front-wheel rocking when commanding stationary handstand (cmd=[0,0,0,1])."""
+    gate = _handstand_standstill_gate(env, lin_deadband=lin_deadband, spin_deadband=spin_deadband, grace_s=grace_s)
+    robot = env.scene[asset_cfg.name]
+    dq_front = robot.data.joint_vel.torch[:, asset_cfg.joint_ids]
+    wheel_sq = dq_front.square().sum(dim=-1)
+    vel_sq = robot.data.root_lin_vel_w.torch[:, :2].square().sum(dim=-1)
+    cost = (wheel_weight * wheel_sq + vel_weight * vel_sq).clamp_max(25.0)
+    return gate * cost
+
+
+def handstand_standstill_precision_exp(
+    env,
+    asset_cfg,
+    lin_deadband: float = 0.05,
+    spin_deadband: float = 0.15,
+    grace_s: float = 1.2,
+    vel_std: float = 0.10,
+    wheel_std: float = 1.2,
+) -> torch.Tensor:
+    """Sharp positive attractor at v=0, front_wheel_vel=0 during settled handstand standstill."""
+    gate = _handstand_standstill_gate(env, lin_deadband=lin_deadband, spin_deadband=spin_deadband, grace_s=grace_s)
+    robot = env.scene[asset_cfg.name]
+    dq_front = robot.data.joint_vel.torch[:, asset_cfg.joint_ids]
+    wheel_mean_sq = dq_front.square().mean(dim=-1)
+    vel_sq = robot.data.root_lin_vel_w.torch[:, :2].square().sum(dim=-1)
+    kernel = 0.5 * torch.exp(-vel_sq / (vel_std * vel_std)) + 0.5 * torch.exp(-wheel_mean_sq / (wheel_std * wheel_std))
+    return gate * kernel
+
+
 def wheel_self_clearance_l2(
     env,
     min_same_side_dist: float = 0.27,
