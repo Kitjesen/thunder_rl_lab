@@ -48,12 +48,12 @@ HANDSTAND_EFFORT_SCALE_LEG_RANGE = (0.78, 1.05)     # Battery voltage sag & ther
 HANDSTAND_EFFORT_SCALE_WHEEL_RANGE = (0.85, 1.05)
 HANDSTAND_JOINT_FRICTION_LEG_RANGE = (0.0, 2.5)     # Gearbox Coulomb/viscous friction (Nm)
 HANDSTAND_JOINT_ARMATURE_LEG_RANGE = (0.0, 0.08)    # Reflected rotor inertia (kg*m^2)
-HANDSTAND_JOINT_FRICTION_WHEEL_RANGE = (0.0, 1.80)  # Real RS00/RS03 wheel cogging + tire rolling drag (Nm)
+HANDSTAND_JOINT_FRICTION_WHEEL_RANGE = (0.0, 0.60)  # Realistic RS00/RS03 wheel cogging + tire rolling drag (Nm)
 HANDSTAND_KP_SCALE_RANGE = (0.80, 1.20)
 HANDSTAND_KD_SCALE_LEG_RANGE = (0.80, 1.20)
-HANDSTAND_KD_SCALE_WHEEL_RANGE = (0.80, 2.20)       # Covers deployed wkd=1.0..2.0 robustly
+HANDSTAND_KD_SCALE_WHEEL_RANGE = (0.85, 1.65)       # Covers real-hardware wheel KD spread without blind-student collapse
 HANDSTAND_ACTION_DELAY_MAX_STEPS = 2                # 0..2 control steps (0..40 ms) bus/RTOS latency
-HANDSTAND_ACTION_DELAY_JITTER_PROB = 0.20           # Per-step +1 frame bus jitter probability
+HANDSTAND_ACTION_DELAY_JITTER_PROB = 0.15           # Per-step +1 frame bus jitter probability
 HANDSTAND_IMU_TILT_BIAS_RAD = 0.04                  # 3D (Rx, Ry, Rz) +-2.3 deg IMU mounting bias
 HANDSTAND_GYRO_BIAS_RAD_S = 0.10                    # Per-episode +-0.10 rad/s gyro constant drift
 HANDSTAND_ENCODER_ZERO_BIAS_RAD = 0.035             # Per-episode +-0.035 rad (+-2 deg) leg encoder calibration drift

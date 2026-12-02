@@ -339,7 +339,7 @@ class HandstandRewardsCfg:
     )
     handstand_standstill_brake = RewardTermCfg(
         func=hs_mdp.handstand_standstill_brake_l2,
-        weight=-1.0,
+        weight=-0.8,
         params={"asset_cfg": FRONT_WHEELS, "wheel_weight": 0.025, "vel_weight": 1.0},
     )
     track_spin_vel = RewardTermCfg(
@@ -416,8 +416,8 @@ class HandstandRewardsCfg:
     )
     leg_torque_excess = RewardTermCfg(
         func=hs_mdp.leg_torque_excess_l2,
-        weight=-2.0e-2,
-        params={"asset_cfg": LEGS, "threshold": 72.0},
+        weight=-1.5e-2,
+        params={"asset_cfg": LEGS, "threshold": 80.0},
     )
     joint_pos_limits = RewardTermCfg(func=lab_mdp.joint_pos_limits, weight=-3.0, params={"asset_cfg": LEGS})
     joint_torques_l2 = RewardTermCfg(func=lab_mdp.joint_torques_l2, weight=-1.5e-5, params={"asset_cfg": LEGS})
@@ -435,7 +435,7 @@ class HandstandRewardsCfg:
     )
     action_rate_l2 = RewardTermCfg(
         func=go2_rewards.clipped_action_rate_l2,
-        weight=-0.025,
+        weight=-0.015,
         params={"max_penalty": 20.0},
     )
     action_smoothness_l2 = RewardTermCfg(
