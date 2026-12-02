@@ -70,6 +70,16 @@ FRESH_ROUGH_TROT_GAIT_WEIGHT = 0.30          # Gentle diagonal trot sync + L/R a
 FRESH_GAIT_CONTACT_THRESHOLD_N = 10.0        # Wheel normal-contact threshold (~8% of 120 N static per-wheel load)
 FRESH_GAIT_MIN_CMD_SPEED = 0.1               # Planar XY command speed threshold (m/s) enabling uneven gait shaping
 
+# Wheel traction discipline & stair-riser anti-thrashing guards
+FRESH_WHEEL_RADIUS_M = 0.10                  # Exact thunder_v5.urdf wheel collision cylinder radius (m)
+FRESH_WHEEL_SLIP_WEIGHT = -0.25              # Suppresses grounded wheel skid/reverse-roll & airborne overspin (0 during clean rolling)
+FRESH_WHEEL_GND_SLIP_DEADBAND = 0.10         # 10 cm/s deadband for normal tire compliance / rolling micro-slip
+FRESH_WHEEL_AIR_SPEED_MARGIN = 0.35          # Airborne wheel rim speed margin around [min(0,vx), max(0,vx)] before touchdown
+FRESH_WHEEL_YAW_MARGIN_SCALE = 0.35          # Extra airborne rim speed margin per rad/s yaw command (covers y_wheel=0.25 m)
+FRESH_WHEEL_RISER_IMPACT_WEIGHT = -0.30      # Penalizes slamming 90-deg stair risers (horizontal normal force); 0 on treads/slopes/flat
+FRESH_RISER_SLOPE_RATIO = 0.35               # Ignores surface normals <= ~19 deg (rough/wave slopes); fires on vertical risers
+FRESH_RISER_FORCE_DEADBAND_N = 25.0          # Deadband (N) ignoring light bevel grazes before penalizing riser slams
+
 # Exact GB building-code randomized stair treads (m), avoiding fixed 30 cm overfitting
 STAIR_STEP_WIDTH_DEFAULT = 0.30
 STAIR_STEP_WIDTH_RANGE = (0.26, 0.30)

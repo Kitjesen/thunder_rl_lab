@@ -19,9 +19,12 @@ from thunder_lab3.tasks.thunder.config import (
     FRESH_KNEE_ABOVE_CHASSIS_WEIGHT,FRESH_LEG_JOINT_VEL_L2_WEIGHT,
     FRESH_LOCAL_FLAT_LEG_LOCK_L2_WEIGHT,FRESH_LOCAL_FLAT_MAX_PTP_M,FRESH_LOCAL_FLAT_SYM_SCALE,
     FRESH_MAX_KNEE_ABOVE_HIP_M,FRESH_MAX_PITCH_DEG,FRESH_MAX_ROLL_DEG,FRESH_MAX_WHEEL_BEHIND_HIP_M,FRESH_MIN_CALF_FWD_DEG,
+    FRESH_RISER_FORCE_DEADBAND_N,FRESH_RISER_SLOPE_RATIO,
     FRESH_ROUGH_DOUBLE_FLIGHT_WEIGHT,FRESH_ROUGH_TROT_GAIT_WEIGHT,
     FRESH_SMOOTH_LEG_VEL_SCALE,FRESH_STAND_STILL_POSTURE_SCALE,FRESH_TRACK_YAW_STD,
-    FRESH_WHEEL_RETREAT_WEIGHT,FRESH_WHEEL_TORQUES_L2_WEIGHT,
+    FRESH_WHEEL_AIR_SPEED_MARGIN,FRESH_WHEEL_GND_SLIP_DEADBAND,FRESH_WHEEL_RADIUS_M,
+    FRESH_WHEEL_RETREAT_WEIGHT,FRESH_WHEEL_RISER_IMPACT_WEIGHT,FRESH_WHEEL_SLIP_WEIGHT,
+    FRESH_WHEEL_TORQUES_L2_WEIGHT,FRESH_WHEEL_YAW_MARGIN_SCALE,
     MAX_INIT_TERRAIN_LEVEL,RANDOM_ROUGH_PROPORTION,SOLVER_NJMAX,
     STAIR_STEP_WIDTH_RANGE,STAIRS_UP_PROPORTION,TERRAIN_SCHEMA,
     UNDESIRED_CONTACT_FINAL_UPDATE,UNDESIRED_CONTACT_FINAL_WEIGHT,UNDESIRED_CONTACT_THRESHOLD_N,
@@ -313,6 +316,18 @@ class FullContractTest(unittest.TestCase):
         self.assertEqual(fresh.rough_trot_gait_reward.params['contact_threshold_n'],FRESH_GAIT_CONTACT_THRESHOLD_N)
         self.assertEqual(fresh.rough_trot_gait_reward.params['min_cmd_speed'],FRESH_GAIT_MIN_CMD_SPEED)
         self.assertFalse(hasattr(old,'rough_trot_gait_reward'))
+        self.assertIs(fresh.wheel_slip_and_overspin_l2.func,mdp.wheel_slip_and_overspin_l2)
+        self.assertEqual(fresh.wheel_slip_and_overspin_l2.weight,FRESH_WHEEL_SLIP_WEIGHT)
+        self.assertEqual(fresh.wheel_slip_and_overspin_l2.params['wheel_radius_m'],FRESH_WHEEL_RADIUS_M)
+        self.assertEqual(fresh.wheel_slip_and_overspin_l2.params['gnd_slip_deadband'],FRESH_WHEEL_GND_SLIP_DEADBAND)
+        self.assertEqual(fresh.wheel_slip_and_overspin_l2.params['air_margin'],FRESH_WHEEL_AIR_SPEED_MARGIN)
+        self.assertEqual(fresh.wheel_slip_and_overspin_l2.params['yaw_margin_scale'],FRESH_WHEEL_YAW_MARGIN_SCALE)
+        self.assertFalse(hasattr(old,'wheel_slip_and_overspin_l2'))
+        self.assertIs(fresh.rough_wheel_riser_impact.func,mdp.rough_wheel_riser_impact)
+        self.assertEqual(fresh.rough_wheel_riser_impact.weight,FRESH_WHEEL_RISER_IMPACT_WEIGHT)
+        self.assertEqual(fresh.rough_wheel_riser_impact.params['slope_ratio'],FRESH_RISER_SLOPE_RATIO)
+        self.assertEqual(fresh.rough_wheel_riser_impact.params['force_deadband_n'],FRESH_RISER_FORCE_DEADBAND_N)
+        self.assertFalse(hasattr(old,'rough_wheel_riser_impact'))
         for name in ('feet_contact_without_cmd','joint_mirror','upward','stand_still','joint_pos_penalty'):
             self.assertIsNone(getattr(fresh,name))
         self.assertEqual(fresh.track_lin_vel_xy_exp.params,{'command_name':'base_velocity','std':.5})
@@ -591,6 +606,93 @@ class FullContractTest(unittest.TestCase):
             0.,0.,0.,0.,0.,
             1.,1.,0.,0.,0.,0.,0.,.25,.25,0.,
         ]))
+
+    def test_wheel_slip_overspin_and_riser_impact_semantics_gating_and_mirror(self):
+        # 7 envs:
+        #   0: clean pure rolling on flat (v_rim=0.8 == v_hub=0.8) -> slip=0, riser=0
+        #   1: clean spot-turn (FR/RR +0.4, FL/RL -0.4 matching v_foot_b_x) -> slip=0, riser=0
+        #   2: 40-deg smooth slope with riser-like angled normal -> riser gated 0; pure roll -> slip=0
+        #   3: stairs pit floor local_flat with horizontal normal -> riser gated 0
+        #   4: stairs step clean tread landing (F_xy=0, F_z=200) + calm air FR (v_rim=0.9, cmd=0.8) -> slip=0, riser=0
+        #   5: stairs step FR airborne overspin (v_rim=2.15, excess=1.0 -> 1.0^2) + RR grounded slip (v_rim=1.4, hub=0.5, excess=0.8 -> 0.64) + FR riser slam (Fx=-260, Fz=100 -> excess=200 -> 2.0)
+        #   6: exact sagittal mirror of env 5 (FL airborne overspin, RL grounded slip, FL riser slam) -> identical costs
+        n=7
+        # URDF axes: FR +1, FL -1, RR +1, RL -1; R=0.10m -> omega = v_rim / (sign * 0.10)
+        def omegas(v_fr, v_fl, v_rr, v_rl):
+            return [v_fr/0.1, -v_fl/0.1, v_rr/0.1, -v_rl/0.1]
+        w_vel=torch.tensor([
+            omegas(0.8, 0.8, 0.8, 0.8),
+            omegas(0.4, -0.4, 0.4, -0.4),
+            omegas(0.8, 0.8, 0.8, 0.8),
+            omegas(0.8, 0.8, 0.8, 0.8),
+            omegas(0.9, 0.8, 0.8, 0.8),
+            omegas(2.15, 0.8, 1.4, 0.8),
+            omegas(0.8, 2.15, 0.8, 1.4),
+        ], dtype=torch.float32)
+        v_foot=torch.zeros(n, 4, 3)
+        v_foot[0,:,0]=0.8
+        v_foot[1,:,0]=torch.tensor([0.4, -0.4, 0.4, -0.4])
+        v_foot[2,:,0]=0.8
+        v_foot[3,:,0]=0.8
+        v_foot[4,:,0]=0.8
+        v_foot[5,:,0]=torch.tensor([1.0, 0.8, 0.5, 0.8])
+        v_foot[6,:,0]=torch.tensor([0.8, 1.0, 0.8, 0.5])
+
+        q_id=mdp.quat_from_euler_xyz(torch.tensor([0.0]), torch.tensor([0.0]), torch.tensor([0.0]))
+        q_40=mdp.quat_from_euler_xyz(torch.tensor([0.0]), torch.tensor([math.radians(-40.0)]), torch.tensor([0.0]))
+        from isaaclab.utils.math import quat_apply
+        v_foot[2]=quat_apply(q_40.expand(4, 4), v_foot[2])
+        root_quat=torch.cat([q_id, q_id, q_40, q_id, q_id, q_id, q_id], dim=0)
+
+        # Contact normal forces
+        nn=torch.zeros(n, 4, 3)
+        nn[:,:,2]=150.0
+        nn[2,:,0]=-120.0; nn[2,:,2]=140.0  # 40-deg slope normal
+        nn[3,0,0]=-260.0; nn[3,0,2]=100.0  # pit floor local_flat -> gated 0
+        nn[4,0,:]=0.0                      # FR airborne calm
+        nn[5,0,:]=0.0                      # FR airborne overspin (riser check done separately below)
+        nn[6,1,:]=0.0                      # FL airborne overspin
+
+        cmds=torch.tensor([[0.8,0.,0.]]*n)
+        cmds[1]=torch.tensor([0.,0.,1.5])
+        rays=torch.tensor([[[-0.4,0.,0.],[0.0,0.,0.],[0.55,0.,0.]]])
+        hits=torch.zeros(n, 3, 3)
+        hits[3,:,2]=torch.tensor([-0.7,-0.7,-0.69])  # local_flat
+        for i in (4,5,6):
+            hits[i,:,2]=torch.tensor([-0.7,-0.7,-0.52])  # stairs step ptp=0.18
+        masks={
+            'flat':torch.tensor([True,True,False,False,False,False,False]),
+            'hf_pyramid_slope_inv':torch.tensor([False,False,True,False,False,False,False]),
+            'pyramid_stairs_inv':torch.tensor([False,False,False,True,True,True,True]),
+        }
+        terrain=NS(cfg=NS(terrain_type='generator',terrain_generator=NS(sub_terrains={'pyramid_stairs_inv':None})),
+            terrain_types=torch.zeros(n,dtype=torch.long))
+        class Scene(dict):pass
+        scene=Scene(robot=NS(data=NS(joint_vel=NS(torch=w_vel),body_lin_vel_w=NS(torch=v_foot),root_quat_w=NS(torch=root_quat))))
+        scene.terrain=terrain
+        scene.sensors={
+            'contact_forces':NS(data=NS(net_normal_forces_w=NS(torch=nn))),
+            'height_scanner':NS(ray_starts=rays,cfg=NS(pattern_cfg=NS(resolution=.1)),data=NS(ray_hits_w=hits)),
+        }
+        env=NS(scene=scene,num_envs=n,device='cpu',command_manager=NS(get_command=lambda _:cmds))
+        wj=NS(name='robot',joint_ids=[0,1,2,3])
+        wb=NS(name='robot',body_ids=[0,1,2,3])
+        wc=NS(name='contact_forces',body_ids=[0,1,2,3])
+        hc=NS(name='height_scanner')
+
+        slip=mdp.wheel_slip_and_overspin_l2(env,wj,wb,wc)
+        torch.testing.assert_close(slip[:5], torch.zeros(5), atol=1e-5, rtol=0.0)
+        self.assertAlmostEqual(float(slip[5]), 1.0**2 + 0.8**2, places=5)
+        self.assertAlmostEqual(float(slip[5]), float(slip[6]), places=6)
+
+        # Now apply symmetric riser slams on env 5 (FR) and env 6 (FL): Fx=-260, Fz=100 -> excess=260-35-25=200 -> 2.0
+        nn[5,0,0]=-260.0; nn[5,0,2]=100.0
+        nn[6,1,0]=-260.0; nn[6,1,2]=100.0
+        with patch.object(mdp,'get_terrain_masks',return_value=masks):
+            riser=mdp.rough_wheel_riser_impact(env,wc,height_sensor_cfg=hc)
+        torch.testing.assert_close(riser[:5], torch.zeros(5), atol=1e-6, rtol=0.0)
+        self.assertAlmostEqual(float(riser[5]), 2.0, places=5)
+        self.assertAlmostEqual(float(riser[5]), float(riser[6]), places=6)
 
     def test_tile_exit_and_promotion_use_the_same_boundary(self):
         n=3;called=[]

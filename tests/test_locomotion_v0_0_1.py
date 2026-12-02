@@ -48,13 +48,21 @@ from thunder_lab3.tasks.thunder.config import (
     FRESH_MAX_ROLL_DEG,
     FRESH_MAX_WHEEL_BEHIND_HIP_M,
     FRESH_MIN_CALF_FWD_DEG,
+    FRESH_RISER_FORCE_DEADBAND_N,
+    FRESH_RISER_SLOPE_RATIO,
     FRESH_ROUGH_DOUBLE_FLIGHT_WEIGHT,
     FRESH_ROUGH_TROT_GAIT_WEIGHT,
     FRESH_SMOOTH_LEG_VEL_SCALE,
     FRESH_STAND_STILL_POSTURE_SCALE,
     FRESH_TRACK_YAW_STD,
+    FRESH_WHEEL_AIR_SPEED_MARGIN,
+    FRESH_WHEEL_GND_SLIP_DEADBAND,
+    FRESH_WHEEL_RADIUS_M,
     FRESH_WHEEL_RETREAT_WEIGHT,
+    FRESH_WHEEL_RISER_IMPACT_WEIGHT,
+    FRESH_WHEEL_SLIP_WEIGHT,
     FRESH_WHEEL_TORQUES_L2_WEIGHT,
+    FRESH_WHEEL_YAW_MARGIN_SCALE,
     FRICTION_RANGE,
     IMU_TILT_BIAS_RAD,
     MAX_INIT_TERRAIN_LEVEL,
@@ -133,6 +141,14 @@ class LocomotionV001OfflineTests(unittest.TestCase):
         self.assertEqual(FRESH_ROUGH_TROT_GAIT_WEIGHT, 0.30)
         self.assertEqual(FRESH_GAIT_CONTACT_THRESHOLD_N, 10.0)
         self.assertEqual(FRESH_GAIT_MIN_CMD_SPEED, 0.1)
+        self.assertEqual(FRESH_WHEEL_RADIUS_M, 0.10)
+        self.assertEqual(FRESH_WHEEL_SLIP_WEIGHT, -0.25)
+        self.assertEqual(FRESH_WHEEL_GND_SLIP_DEADBAND, 0.10)
+        self.assertEqual(FRESH_WHEEL_AIR_SPEED_MARGIN, 0.35)
+        self.assertEqual(FRESH_WHEEL_YAW_MARGIN_SCALE, 0.35)
+        self.assertEqual(FRESH_WHEEL_RISER_IMPACT_WEIGHT, -0.30)
+        self.assertEqual(FRESH_RISER_SLOPE_RATIO, 0.35)
+        self.assertEqual(FRESH_RISER_FORCE_DEADBAND_N, 25.0)
 
         launch_path = Path(__file__).resolve().parents[1] / "scripts" / "rsl_rl" / "launch.py"
         spec = importlib.util.spec_from_file_location("thunder_launch_cli", launch_path)

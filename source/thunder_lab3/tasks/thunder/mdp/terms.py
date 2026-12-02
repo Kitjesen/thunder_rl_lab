@@ -506,6 +506,72 @@ def rough_trot_gait_reward(env, sensor_cfg, command_name='base_velocity',
     return torch.where(active, diag_sync * anti_phase * two_plus_grounded, 0.0)
 
 
+def wheel_slip_and_overspin_l2(env, wheel_joint_cfg, wheel_body_cfg, sensor_cfg,
+                               command_name='base_velocity', wheel_radius_m=0.10,
+                               contact_threshold_n=10.0, gnd_slip_deadband=0.10,
+                               air_margin=0.35, yaw_margin_scale=0.35, max_per_wheel=25.0):
+    """Penalize grounded wheel-ground longitudinal slip and airborne wheel overspin/reverse-spin.
+
+    Expects canonical [FR, FL, RR, RL] ordering across ``wheel_joint_cfg``, ``wheel_body_cfg``,
+    and ``sensor_cfg`` (matching URDF wheel axes +Y, -Y, +Y, -Y). Exact 0 during pure rolling on
+    flat ground, 40-deg ramps, curves, and spot turns; suppresses 2+ m/s airborne wheelspin and
+    reverse-roll skidding that cause step drop-offs.
+    """
+    data = env.scene[wheel_joint_cfg.name].data
+    w_vel = tensor(data.joint_vel)[:, wheel_joint_cfg.joint_ids]
+    v_foot_w = tensor(data.body_lin_vel_w)[:, wheel_body_cfg.body_ids, :]
+    root_quat_w = tensor(data.root_quat_w)
+    if w_vel.shape[1] != 4 or v_foot_w.shape[1] != 4:
+        raise ValueError(f'Expected 4 wheels in [FR, FL, RR, RL] order, got {tuple(w_vel.shape)} / {tuple(v_foot_w.shape)}')
+    w_sign = w_vel.new_tensor([1.0, -1.0, 1.0, -1.0])
+    v_rim = w_vel * w_sign * float(wheel_radius_m)
+
+    n = v_foot_w.shape[0]
+    quat_flat = root_quat_w[:, None, :].expand(n, 4, 4).reshape(-1, 4)
+    v_foot_b_x = quat_apply_inverse(quat_flat, v_foot_w.reshape(-1, 3)).reshape(n, 4, 3)[..., 0]
+
+    c = _wheel_contact_mask(env, sensor_cfg, contact_threshold_n)
+    gnd_err = ((v_rim - v_foot_b_x).abs() - float(gnd_slip_deadband)).clamp_min(0.0)
+    gnd_cost = c * gnd_err.square()
+
+    cmd = env.command_manager.get_command(command_name)
+    margin = float(air_margin) + float(yaw_margin_scale) * cmd[:, 2:3].abs()
+    lo = cmd[:, 0:1].clamp_max(0.0) - margin
+    hi = cmd[:, 0:1].clamp_min(0.0) + margin
+    air_err = (v_rim - hi).clamp_min(0.0) + (lo - v_rim).clamp_min(0.0)
+    air_cost = (1.0 - c) * air_err.square()
+
+    return (gnd_cost + air_cost).clamp(max=float(max_per_wheel)).sum(dim=1)
+
+
+def rough_wheel_riser_impact(env, sensor_cfg, height_sensor_cfg=None,
+                             smooth_terrains=SMOOTH_ROLLING_TERRAINS,
+                             local_flat_x=(-0.5, 0.6), local_flat_y=(-0.4, 0.4),
+                             local_flat_max_ptp_m=0.03, slope_ratio=0.35,
+                             force_deadband_n=25.0, force_scale_n=100.0, max_per_wheel=5.0):
+    """Penalize horizontal wheel normal forces from slamming vertical stair risers / box walls.
+
+    Strictly 0 on flat tiles, stair/slope pit floors (local-flat), 40-deg smooth slopes, and
+    clean landings on horizontal stair treads (where normal force is purely vertical). Fires on
+    horizontal normal-force spikes ``||F_n_xy|| > slope_ratio * F_n_z + force_deadband_n``.
+    """
+    sensor = env.scene.sensors[sensor_cfg.name]
+    raw = getattr(sensor.data, 'net_normal_forces_w', None)
+    if raw is None:
+        raw = sensor.data.net_forces_w
+    nn = tensor(raw)[:, sensor_cfg.body_ids]
+    if nn.ndim != 3 or nn.shape[1] != 4:
+        raise ValueError(f'Expected 4 wheel contacts in [FR, FL, RR, RL] order, got {tuple(nn.shape)}')
+    f_xy = torch.linalg.vector_norm(nn[..., :2], dim=-1)
+    f_z = nn[..., 2].clamp_min(0.0)
+    excess = (f_xy - float(slope_ratio) * f_z - float(force_deadband_n)).clamp_min(0.0)
+    cost = (excess / float(force_scale_n)).clamp(max=float(max_per_wheel)).sum(dim=1)
+    on_smooth = _terrain_type_mask(env, smooth_terrains) | _local_flat_mask(
+        env, height_sensor_cfg, local_flat_x, local_flat_y, local_flat_max_ptp_m
+    )
+    return torch.where(~on_smooth, cost, 0.0)
+
+
 def nonwheel_contact_cost(env,threshold,sensor_cfg):
     forces=env.scene.sensors[sensor_cfg.name].data.net_normal_forces_w_history.torch
     peak=forces[:,:,sensor_cfg.body_ids].norm(dim=-1).amax(1)
