@@ -11,11 +11,12 @@ import yaml
 from thunder_lab3.tasks.thunder.env_cfg import (RewardsCfg,FreshRewardsCfg,CommandsCfg,ObservationsCfg,
     ThunderNewposeEnvCfg,ThunderNewposePlayEnvCfg,ThunderFreshEnvCfg,ThunderFreshPlayEnvCfg)
 from thunder_lab3.tasks.thunder.config import (
-    CONTACT_FORCE_THRESHOLD_N,EVAL_TERRAIN_MAP,FRESH_EXCESS_TILT_WEIGHT,
+    CONTACT_FORCE_THRESHOLD_N,EVAL_TERRAIN_MAP,FRESH_CALF_SPLAY_WEIGHT,FRESH_EXCESS_TILT_WEIGHT,
     FRESH_FLAT_POSTURE_SCALE,FRESH_HIP_POS_PENALTY_WEIGHT,FRESH_HIP_STRAIGHT_SCALE,
     FRESH_JOINT_POS_PENALTY_WEIGHT,FRESH_JOINT_TORQUES_L2_WEIGHT,FRESH_LEG_JOINT_VEL_L2_WEIGHT,
-    FRESH_MAX_PITCH_DEG,FRESH_MAX_ROLL_DEG,FRESH_SMOOTH_LEG_VEL_SCALE,
-    FRESH_STAND_STILL_POSTURE_SCALE,FRESH_TRACK_YAW_STD,FRESH_WHEEL_TORQUES_L2_WEIGHT,
+    FRESH_MAX_PITCH_DEG,FRESH_MAX_ROLL_DEG,FRESH_MAX_WHEEL_BEHIND_HIP_M,FRESH_MIN_CALF_FWD_DEG,
+    FRESH_SMOOTH_LEG_VEL_SCALE,FRESH_STAND_STILL_POSTURE_SCALE,FRESH_TRACK_YAW_STD,
+    FRESH_WHEEL_RETREAT_WEIGHT,FRESH_WHEEL_TORQUES_L2_WEIGHT,
     MAX_INIT_TERRAIN_LEVEL,RANDOM_ROUGH_PROPORTION,SOLVER_NJMAX,
     STAIR_STEP_WIDTH_RANGE,STAIRS_UP_PROPORTION,TERRAIN_SCHEMA,
     UNDESIRED_CONTACT_FINAL_UPDATE,UNDESIRED_CONTACT_FINAL_WEIGHT,UNDESIRED_CONTACT_THRESHOLD_N,
@@ -251,8 +252,7 @@ class FullContractTest(unittest.TestCase):
         from go2_rl_lab.tasks.mixed.env_cfg import RewardsCfg as Go2RewardsCfg
         official=Go2RewardsCfg()
         for name in ('track_lin_vel_xy_exp','track_ang_vel_z_exp','joint_acc_l2','joint_power',
-                'joint_pos_limits','action_rate_l2','action_smoothness_l2',
-                'joint_pos_penalty_l1'):
+                'joint_pos_limits','action_rate_l2','action_smoothness_l2'):
             expected=getattr(official,name).weight
             self.assertEqual(getattr(fresh,name).weight,getattr(expected,'newton_mjwarp',expected),name)
         self.assertEqual(fresh.joint_torques_l2.weight,FRESH_JOINT_TORQUES_L2_WEIGHT)
@@ -272,6 +272,14 @@ class FullContractTest(unittest.TestCase):
         self.assertEqual(fresh.joint_pos_penalty_l1.weight,FRESH_JOINT_POS_PENALTY_WEIGHT)
         self.assertEqual(fresh.joint_pos_penalty_l1.params['flat_moving_scale'],FRESH_FLAT_POSTURE_SCALE)
         self.assertEqual(fresh.joint_pos_penalty_l1.params['stand_still_scale'],FRESH_STAND_STILL_POSTURE_SCALE)
+        self.assertIs(fresh.calf_backward_splay_l2.func,mdp.calf_backward_splay_l2)
+        self.assertEqual(fresh.calf_backward_splay_l2.weight,FRESH_CALF_SPLAY_WEIGHT)
+        self.assertEqual(fresh.calf_backward_splay_l2.params['min_calf_fwd_deg'],FRESH_MIN_CALF_FWD_DEG)
+        self.assertFalse(hasattr(old,'calf_backward_splay_l2'))
+        self.assertIs(fresh.wheel_backward_retreat_l2.func,mdp.wheel_backward_retreat_l2)
+        self.assertEqual(fresh.wheel_backward_retreat_l2.weight,FRESH_WHEEL_RETREAT_WEIGHT)
+        self.assertEqual(fresh.wheel_backward_retreat_l2.params['max_behind_hip_m'],FRESH_MAX_WHEEL_BEHIND_HIP_M)
+        self.assertFalse(hasattr(old,'wheel_backward_retreat_l2'))
         self.assertIs(fresh.leg_joint_vel_l2.func,mdp.smooth_terrain_leg_vel_l2)
         self.assertEqual(fresh.leg_joint_vel_l2.weight,FRESH_LEG_JOINT_VEL_L2_WEIGHT)
         self.assertEqual(fresh.leg_joint_vel_l2.params['smooth_scale'],FRESH_SMOOTH_LEG_VEL_SCALE)
@@ -322,6 +330,61 @@ class FullContractTest(unittest.TestCase):
         self.assertAlmostEqual(float(tilt[2]),math.radians(12.)**2,places=5)
         self.assertAlmostEqual(float(tilt[3]),math.radians(7.)**2,places=5)
         self.assertAlmostEqual(float(tilt[3]),float(tilt[4]),places=7)
+
+    def test_calf_backward_splay_and_wheel_retreat_guards_deadband_rotation_and_mirror(self):
+        # 12 bodies per env: 0..3 thighs (FR,FL,RR,RL), 4..7 calves, 8..11 wheels
+        # Env 0: POSE (+46 deg calf, wheel +0.056m ahead of hip) -> 0
+        # Env 1: 40-deg slope (+20 deg calf, wheel -0.12m behind hip) -> 0
+        # Env 2: collapsed stair (FR calf -44 deg, wheel -0.35m behind hip; other 3 clean) -> positive
+        # Env 3: exact sagittal mirror of Env 2 (FL collapsed instead of FR) -> identical cost
+        # Env 4: Env 2 pitched nose-up 30 deg & yawed 90 deg -> rotation invariant
+        def make_bodies(fr_cf_deg, fl_cf_deg, fr_dx, fl_dx):
+            thigh = torch.tensor([[0.327,-0.25,0.072],[0.327,0.25,0.072],[-0.328,-0.25,0.072],[-0.328,0.25,0.072]])
+            L = 0.25
+            ang = [math.radians(fr_cf_deg), math.radians(fl_cf_deg), math.radians(30.0), math.radians(30.0)]
+            dxs = [fr_dx, fl_dx, -0.05, -0.05]
+            wheel = thigh.clone()
+            calf = thigh.clone()
+            for i in range(4):
+                wheel[i, 0] = thigh[i, 0] + dxs[i]
+                wheel[i, 2] = thigh[i, 2] - 0.30
+                calf[i, 0] = wheel[i, 0] - L * math.sin(ang[i])
+                calf[i, 2] = wheel[i, 2] + L * math.cos(ang[i])
+            return torch.cat([thigh, calf, wheel], dim=0)
+
+        b0 = make_bodies(46.0, 46.0, 0.056, 0.056)
+        b1 = make_bodies(20.0, 20.0, -0.12, -0.12)
+        b2 = make_bodies(-44.0, 46.0, -0.35, 0.056)
+        b3 = make_bodies(46.0, -44.0, 0.056, -0.35)
+        # Rotate b2 by pitch=-30 deg, yaw=+90 deg using Isaac Lab quat_from_euler_xyz
+        q_rot = mdp.quat_from_euler_xyz(torch.tensor([0.0]), torch.tensor([math.radians(-30.0)]), torch.tensor([math.radians(90.0)]))
+        from isaaclab.utils.math import quat_apply
+        b4 = quat_apply(q_rot.expand(12, 4), b2) + torch.tensor([5.0, -3.0, 1.2])
+
+        body_pos_w = torch.stack([b0, b1, b2, b3, b4], dim=0)
+        q_id = mdp.quat_from_euler_xyz(torch.tensor([0.0]), torch.tensor([0.0]), torch.tensor([0.0]))
+        root_quat_w = torch.cat([q_id, q_id, q_id, q_id, q_rot], dim=0)
+        env = NS(scene={'robot': NS(data=NS(body_pos_w=NS(torch=body_pos_w), root_quat_w=NS(torch=root_quat_w)))})
+        thigh_cfg = NS(name='robot', body_ids=[0, 1, 2, 3])
+        calf_cfg = NS(name='robot', body_ids=[4, 5, 6, 7])
+        wheel_cfg = NS(name='robot', body_ids=[8, 9, 10, 11])
+
+        splay = mdp.calf_backward_splay_l2(env, calf_cfg, wheel_cfg, min_calf_fwd_deg=15.0)
+        retreat = mdp.wheel_backward_retreat_l2(env, thigh_cfg, wheel_cfg, max_behind_hip_m=0.13)
+
+        self.assertAlmostEqual(float(splay[0]), 0.0, places=7)
+        self.assertAlmostEqual(float(splay[1]), 0.0, places=7)
+        expected_splay = (math.sin(math.radians(15.0)) - math.sin(math.radians(-44.0))) ** 2
+        self.assertAlmostEqual(float(splay[2]), expected_splay, places=5)
+        self.assertAlmostEqual(float(splay[2]), float(splay[3]), places=6)
+        self.assertAlmostEqual(float(splay[2]), float(splay[4]), places=5)
+
+        self.assertAlmostEqual(float(retreat[0]), 0.0, places=7)
+        self.assertAlmostEqual(float(retreat[1]), 0.0, places=7)
+        expected_retreat = (0.35 - 0.13) ** 2
+        self.assertAlmostEqual(float(retreat[2]), expected_retreat, places=5)
+        self.assertAlmostEqual(float(retreat[2]), float(retreat[3]), places=6)
+        self.assertAlmostEqual(float(retreat[2]), float(retreat[4]), places=5)
 
     def test_flat_rolling_posture_and_smooth_leg_vel_terrain_gating_and_clamp(self):
         n=4

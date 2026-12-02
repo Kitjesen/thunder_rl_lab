@@ -9,7 +9,7 @@ import torch
 from isaaclab.envs import mdp as lab_mdp
 from isaaclab.managers import SceneEntityCfg,ManagerTermBase
 from isaaclab.utils import configclass
-from isaaclab.utils.math import euler_xyz_from_quat,quat_from_euler_xyz,wrap_to_pi
+from isaaclab.utils.math import euler_xyz_from_quat,quat_apply_inverse,quat_from_euler_xyz,wrap_to_pi
 from go2_rl_lab.utils.terrains import get_terrain_masks,get_assigned_terrain_masks
 from go2_rl_lab.tasks.mixed.mdp.events import reset_root_state_uniform as go2_reset_root_state_uniform
 from .privileged import tensor
@@ -292,6 +292,52 @@ def excess_tilt_l2(env, max_pitch_deg=42.0, max_roll_deg=10.0):
     pitch_excess = (pitch - math.radians(max_pitch_deg)).clamp_min(0.0)
     roll_excess = (roll - math.radians(max_roll_deg)).clamp_min(0.0)
     return pitch_excess.square() + roll_excess.square()
+
+
+def _body_frame_link_vectors(env, from_cfg, to_cfg):
+    """Return body-frame vectors from ``from_cfg`` bodies to ``to_cfg`` bodies, shape (N, K, 3)."""
+    if from_cfg.name != to_cfg.name:
+        raise ValueError("Paired body link configs must reference the same robot asset")
+    from_ids = from_cfg.body_ids
+    to_ids = to_cfg.body_ids
+    if len(from_ids) != len(to_ids):
+        raise ValueError("Paired body link configs must have identical body counts")
+    data = env.scene[from_cfg.name].data
+    body_pos_w = tensor(data.body_pos_w)
+    root_quat_w = tensor(data.root_quat_w)
+    diff_w = body_pos_w[:, to_ids, :] - body_pos_w[:, from_ids, :]
+    n, k, _ = diff_w.shape
+    quat_flat = root_quat_w[:, None, :].expand(n, k, 4).reshape(-1, 4)
+    return quat_apply_inverse(quat_flat, diff_w.reshape(-1, 3)).reshape(n, k, 3)
+
+
+def calf_backward_splay_l2(env, calf_cfg, wheel_cfg, min_calf_fwd_deg=15.0):
+    """One-sided quadratic guard preventing calves from kicking backward behind the knees.
+
+    Measures each leg's body-frame calf vector (knee -> wheel) forward sine ``dx / ||v||``.
+    Zero whenever the wheel leads the knee by at least ``min_calf_fwd_deg`` (clearing flat
+    POSE +46 deg, 40-deg ramps +19..29 deg, and active knee-flex stair lifts +48..60 deg);
+    quadratically penalizes vertical or backward-splayed calves.
+    """
+    calf_vec_b = _body_frame_link_vectors(env, calf_cfg, wheel_cfg)
+    calf_len = torch.linalg.vector_norm(calf_vec_b, dim=-1).clamp_min(1.0e-6)
+    fwd_sin = calf_vec_b[..., 0] / calf_len
+    min_sin = math.sin(math.radians(float(min_calf_fwd_deg)))
+    deficit = (min_sin - fwd_sin).clamp_min(0.0)
+    return deficit.square().sum(dim=1)
+
+
+def wheel_backward_retreat_l2(env, thigh_cfg, wheel_cfg, max_behind_hip_m=0.13):
+    """One-sided quadratic guard preventing wheels from retreating far behind their hips.
+
+    Measures each wheel's body-frame X coordinate relative to its own thigh/hip pivot
+    (identical +0.056 m across all four legs in POSE). Zero whenever ``wheel_x - hip_x >=
+    -max_behind_hip_m``, blocking front belly-tuck and rear tail-drag without restricting
+    vertical knee flexion onto 18-22 cm stair steps.
+    """
+    rel_b = _body_frame_link_vectors(env, thigh_cfg, wheel_cfg)
+    retreat = (-float(max_behind_hip_m) - rel_b[..., 0]).clamp_min(0.0)
+    return retreat.square().sum(dim=1)
 
 
 def nonwheel_contact_cost(env,threshold,sensor_cfg):

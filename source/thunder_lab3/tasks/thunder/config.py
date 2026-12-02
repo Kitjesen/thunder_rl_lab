@@ -41,15 +41,19 @@ FRESH_WHEEL_TORQUES_L2_WEIGHT = -1.5e-4  # Lowered 5x from -7.5e-4 so 40-deg slo
 # All-terrain hip anti-splay, deadbanded anti-rearing, and sharper yaw-drift tracking
 FRESH_HIP_POS_PENALTY_WEIGHT = -0.10     # Active on all terrains (not flat-only); 4x (-0.40) when straight/standing
 FRESH_HIP_STRAIGHT_SCALE = 4.0
-FRESH_EXCESS_TILT_WEIGHT = -8.0          # Quadratic penalty only beyond pitch > 42 deg or roll > 10 deg
+FRESH_EXCESS_TILT_WEIGHT = -8.0          # Quadratic penalty only beyond pitch > 42 deg or roll > 5 deg
 FRESH_MAX_PITCH_DEG = 42.0               # Clears 40-deg ramps & parallel L9 stairs straight-on (38 deg caused ramp crabbing)
-FRESH_MAX_ROLL_DEG = 10.0                # Headroom for lateral stairs & 20 cm boxes while guarding against roll
+FRESH_MAX_ROLL_DEG = 5.0                 # Tightened from 10 deg to eliminate lopsided roll on stairs
 FRESH_TRACK_YAW_STD = 0.35               # 2x sharper restoring gradient vs slow yaw drift on L9 stairs/slopes (was 0.5)
 
-# Wheeled-legged rolling suspension discipline (suppress flat/slope leg skating without restricting stairs/boxes)
-FRESH_JOINT_POS_PENALTY_WEIGHT = -0.01       # 1x moving baseline on stairs/slopes/boxes/rough/wave
-FRESH_FLAT_POSTURE_SCALE = 8.0               # -0.08 on flat while moving (holds POSE instead of dropping 10x like legged Go2)
-FRESH_STAND_STILL_POSTURE_SCALE = 10.0       # -0.10 on flat while standing (unchanged)
+# Wheeled-legged rolling suspension discipline + parallel elbow (>>) stair-posture guards
+FRESH_JOINT_POS_PENALTY_WEIGHT = -0.025      # 2.5x stronger non-flat baseline (was -0.01 -> 50-deg stair collapse)
+FRESH_FLAT_POSTURE_SCALE = 3.2               # Keeps flat moving effective weight at -0.08 (= -0.025 * 3.2)
+FRESH_STAND_STILL_POSTURE_SCALE = 4.0        # Keeps flat standing effective weight at -0.10 (= -0.025 * 4.0)
+FRESH_CALF_SPLAY_WEIGHT = -2.0               # Penalizes calves kicking backward below +15 deg forward-down; 0 on flat/slope/clean stair
+FRESH_MIN_CALF_FWD_DEG = 15.0                # Wheel must stay >= 15 deg forward of knee in body frame (POSE +46 deg, L9 slope +19..29 deg)
+FRESH_WHEEL_RETREAT_WEIGHT = -10.0           # Penalizes wheels retreating > 13 cm behind their hip (blocks belly tuck & rear drag)
+FRESH_MAX_WHEEL_BEHIND_HIP_M = 0.13          # Clears flat (+0.056 m), L9 slope (-0.08..-0.128 m), and clean L7 stairs (-0.10..0.00 m)
 FRESH_LEG_JOINT_VEL_L2_WEIGHT = -1.0e-3      # 1x light global damping on stairs/boxes/rough/wave (~-0.05/s on L9 stairs)
 FRESH_SMOOTH_LEG_VEL_SCALE = 20.0            # -0.02 on flat & smooth slopes (allows static slope lean, kills 1.75 Hz pumping)
 

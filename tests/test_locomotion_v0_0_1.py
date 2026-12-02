@@ -27,6 +27,7 @@ from thunder_lab3.tasks.thunder.config import (
     ENTROPY_COEF,
     EVAL_TERRAIN_MAP,
     EXPERIMENT_NAME,
+    FRESH_CALF_SPLAY_WEIGHT,
     FRESH_EXCESS_TILT_WEIGHT,
     FRESH_FLAT_POSTURE_SCALE,
     FRESH_HIP_POS_PENALTY_WEIGHT,
@@ -36,9 +37,12 @@ from thunder_lab3.tasks.thunder.config import (
     FRESH_LEG_JOINT_VEL_L2_WEIGHT,
     FRESH_MAX_PITCH_DEG,
     FRESH_MAX_ROLL_DEG,
+    FRESH_MAX_WHEEL_BEHIND_HIP_M,
+    FRESH_MIN_CALF_FWD_DEG,
     FRESH_SMOOTH_LEG_VEL_SCALE,
     FRESH_STAND_STILL_POSTURE_SCALE,
     FRESH_TRACK_YAW_STD,
+    FRESH_WHEEL_RETREAT_WEIGHT,
     FRESH_WHEEL_TORQUES_L2_WEIGHT,
     FRICTION_RANGE,
     IMU_TILT_BIAS_RAD,
@@ -94,11 +98,17 @@ class LocomotionV001OfflineTests(unittest.TestCase):
         self.assertEqual(FRESH_HIP_STRAIGHT_SCALE, 4.0)
         self.assertEqual(FRESH_EXCESS_TILT_WEIGHT, -8.0)
         self.assertEqual(FRESH_MAX_PITCH_DEG, 42.0)
-        self.assertEqual(FRESH_MAX_ROLL_DEG, 10.0)
+        self.assertEqual(FRESH_MAX_ROLL_DEG, 5.0)
         self.assertEqual(FRESH_TRACK_YAW_STD, 0.35)
-        self.assertEqual(FRESH_JOINT_POS_PENALTY_WEIGHT, -0.01)
-        self.assertEqual(FRESH_FLAT_POSTURE_SCALE, 8.0)
-        self.assertEqual(FRESH_STAND_STILL_POSTURE_SCALE, 10.0)
+        self.assertEqual(FRESH_JOINT_POS_PENALTY_WEIGHT, -0.025)
+        self.assertEqual(FRESH_FLAT_POSTURE_SCALE, 3.2)
+        self.assertEqual(FRESH_STAND_STILL_POSTURE_SCALE, 4.0)
+        self.assertAlmostEqual(FRESH_JOINT_POS_PENALTY_WEIGHT * FRESH_FLAT_POSTURE_SCALE, -0.08, places=12)
+        self.assertAlmostEqual(FRESH_JOINT_POS_PENALTY_WEIGHT * FRESH_STAND_STILL_POSTURE_SCALE, -0.10, places=12)
+        self.assertEqual(FRESH_CALF_SPLAY_WEIGHT, -2.0)
+        self.assertEqual(FRESH_MIN_CALF_FWD_DEG, 15.0)
+        self.assertEqual(FRESH_WHEEL_RETREAT_WEIGHT, -10.0)
+        self.assertEqual(FRESH_MAX_WHEEL_BEHIND_HIP_M, 0.13)
         self.assertEqual(FRESH_LEG_JOINT_VEL_L2_WEIGHT, -1.0e-3)
         self.assertEqual(FRESH_SMOOTH_LEG_VEL_SCALE, 20.0)
 
