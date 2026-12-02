@@ -216,6 +216,9 @@ def diagonal_mirror(env):
 
 
 SMOOTH_ROLLING_TERRAINS = ('flat', 'hf_pyramid_slope', 'hf_pyramid_slope_inv')
+SLOPE_TERRAINS = ('hf_pyramid_slope', 'hf_pyramid_slope_inv')
+STAIRS_DOWN_TERRAINS = ('pyramid_stairs',)
+CLIMBING_OBSTACLE_TERRAINS = ('pyramid_stairs_inv', 'boxes', 'random_rough', 'wave')
 
 
 def _terrain_type_mask(env, terrain_names):
@@ -240,17 +243,35 @@ def _terrain_type_mask(env, terrain_names):
 
 
 def flat_rolling_posture_l1(env, asset_cfg, command_name='base_velocity', flat_moving_scale=8.0,
-                            stand_still_scale=10.0, stand_cmd_idxs=(0, 1, 2)):
-    """Keep flat rolling posture close to POSE at all speeds while preserving rough/stair leg compliance."""
+                            stand_still_scale=10.0, slope_scale=1.0, stairs_down_scale=1.0,
+                            stand_cmd_idxs=(0, 1, 2)):
+    """Hold tight POSE on flat, prevent slope/stairs_down leg sprawl, and leave climbing obstacles compliant."""
     data = env.scene[asset_cfg.name].data
     ids = asset_cfg.joint_ids
     dev = (data.joint_pos.torch[:, ids] - data.default_joint_pos.torch[:, ids]).abs().sum(dim=1)
     cmd = env.command_manager.get_command(command_name)[:, list(stand_cmd_idxs)]
     standing = torch.linalg.vector_norm(cmd, dim=1) < 1.0e-3
     on_flat = _terrain_type_mask(env, ('flat',))
-    scale = torch.where(on_flat & standing, float(stand_still_scale),
-                        torch.where(on_flat, float(flat_moving_scale), 1.0))
+    on_slope = _terrain_type_mask(env, SLOPE_TERRAINS)
+    on_stairs_down = _terrain_type_mask(env, STAIRS_DOWN_TERRAINS)
+    scale = torch.where(
+        on_flat & standing, float(stand_still_scale),
+        torch.where(
+            on_flat, float(flat_moving_scale),
+            torch.where(
+                on_slope, float(slope_scale),
+                torch.where(on_stairs_down, float(stairs_down_scale), 1.0),
+            ),
+        ),
+    )
     return scale * dev
+
+
+def flat_orientation_l2(env):
+    """Penalize chassis pitch/roll (gx^2 + gy^2) strictly on flat terrain; zero on slopes/stairs/obstacles."""
+    g = env.scene['robot'].data.projected_gravity_b.torch
+    tilt_sq = g[:, 0].square() + g[:, 1].square()
+    return torch.where(_terrain_type_mask(env, ('flat',)), tilt_sq, 0.0)
 
 
 def smooth_terrain_leg_vel_l2(env, asset_cfg, smooth_scale=20.0,
@@ -263,35 +284,39 @@ def smooth_terrain_leg_vel_l2(env, asset_cfg, smooth_scale=20.0,
 
 
 def smooth_terrain_wheel_airborne(env, sensor_cfg, force_threshold=10.0,
-                                  smooth_terrains=SMOOTH_ROLLING_TERRAINS):
-    """Count airborne wheels (< force_threshold) on flat/slopes to keep all 4 wheels planted on steep ramps."""
+                                  smooth_terrains=SMOOTH_ROLLING_TERRAINS, stairs_down_scale=0.0):
+    """Count airborne wheels (< force_threshold) on flat/slopes (1x) and optionally stairs_down."""
     forces = tensor(env.scene.sensors[sensor_cfg.name].data.net_normal_forces_w)[:, sensor_cfg.body_ids].norm(dim=-1)
     airborne = (forces < float(force_threshold)).float().sum(dim=1)
-    return torch.where(_terrain_type_mask(env, smooth_terrains), airborne, 0.0)
+    on_smooth = _terrain_type_mask(env, smooth_terrains)
+    on_stairs_down = _terrain_type_mask(env, STAIRS_DOWN_TERRAINS)
+    scale = torch.where(on_smooth, 1.0, torch.where(on_stairs_down, float(stairs_down_scale), 0.0))
+    return scale * airborne
 
 
 def obstacle_trot_cadence(env, sensor_cfg, command_name='base_velocity', force_threshold=10.0,
-                          cmd_threshold=0.1, smooth_terrains=SMOOTH_ROLLING_TERRAINS):
-    """Reward crisp 2-beat diagonal trot contact (FR+RL vs FL+RR) when traversing obstacles."""
+                          cmd_threshold=0.1, obstacle_terrains=CLIMBING_OBSTACLE_TERRAINS):
+    """Reward crisp 2-beat diagonal trot contact (FR+RL vs FL+RR) on climbing obstacles (excludes stairs_down)."""
     forces = tensor(env.scene.sensors[sensor_cfg.name].data.net_normal_forces_w)[:, sensor_cfg.body_ids].norm(dim=-1)
     grounded = forces > float(force_threshold)
     # Canonical WHEEL_CONTACTS order (preserve_order=True): [0:FR, 1:FL, 2:RR, 3:RL].
     trot = (grounded[:, 0] == grounded[:, 3]) & (grounded[:, 1] == grounded[:, 2]) & (grounded[:, 0] != grounded[:, 1])
     moving = torch.linalg.vector_norm(env.command_manager.get_command(command_name)[:, :2], dim=1) > float(cmd_threshold)
-    on_obstacle = ~_terrain_type_mask(env, smooth_terrains)
+    on_obstacle = _terrain_type_mask(env, obstacle_terrains)
     return (trot & moving & on_obstacle).float()
 
 
 def obstacle_stride_clearance(env, sensor_cfg, command_name='base_velocity', min_air_time=0.12,
-                              max_air_time=0.32, cmd_threshold=0.1, smooth_terrains=SMOOTH_ROLLING_TERRAINS):
-    """Reward deliberate stair/obstacle foot swing clearance (0.12-0.32 s) on touchdown, zero on flat/slopes."""
+                              max_air_time=0.32, cmd_threshold=0.1,
+                              obstacle_terrains=CLIMBING_OBSTACLE_TERRAINS):
+    """Reward deliberate stair/obstacle foot swing clearance (0.12-0.32 s) on climbing obstacles (excludes stairs_down)."""
     sensor = env.scene.sensors[sensor_cfg.name]
     first_contact = tensor(sensor.compute_first_contact(env.step_dt))[:, sensor_cfg.body_ids].float()
     last_air = tensor(sensor.data.last_air_time)[:, sensor_cfg.body_ids]
     max_span = max(float(max_air_time) - float(min_air_time), 0.0)
     bonus = (last_air - float(min_air_time)).clamp(min=0.0, max=max_span)
     moving = torch.linalg.vector_norm(env.command_manager.get_command(command_name)[:, :2], dim=1) > float(cmd_threshold)
-    on_obstacle = ~_terrain_type_mask(env, smooth_terrains)
+    on_obstacle = _terrain_type_mask(env, obstacle_terrains)
     return (bonus * first_contact).sum(dim=1) * (moving & on_obstacle).float()
 
 

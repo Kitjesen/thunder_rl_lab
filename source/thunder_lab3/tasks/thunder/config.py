@@ -39,25 +39,29 @@ UNDESIRED_CONTACT_FINAL_UPDATE = 5000
 FRESH_JOINT_TORQUES_L2_WEIGHT = -2.0e-5  # Scaled for 49.15 kg / 120 Nm legs (was -6e-5 copied from 15 kg Go2)
 FRESH_WHEEL_TORQUES_L2_WEIGHT = -1.5e-4  # Lowered 5x from -7.5e-4 so 40-deg slope traction isn't penalized 4x more than legs
 
-# All-terrain hip anti-splay, deadbanded anti-rearing, and sharper yaw-drift tracking
-FRESH_HIP_POS_PENALTY_WEIGHT = -0.10     # Active on all terrains (not flat-only); 4x (-0.40) when straight/standing
+# All-terrain hip anti-splay, deadbanded anti-rearing, flat levelness, and sharper yaw-drift tracking
+FRESH_HIP_POS_PENALTY_WEIGHT = -0.15     # Active on all terrains; 4x (-0.60) when straight/standing to hold splay tight
 FRESH_HIP_STRAIGHT_SCALE = 4.0
 FRESH_EXCESS_TILT_WEIGHT = -8.0          # Quadratic penalty only beyond pitch > 42 deg or roll > 10 deg
 FRESH_MAX_PITCH_DEG = 42.0               # Clears 40-deg ramps & parallel L9 stairs straight-on (38 deg caused ramp crabbing)
 FRESH_MAX_ROLL_DEG = 10.0                # Headroom for lateral stairs & 20 cm boxes while guarding against roll
+FRESH_FLAT_ORIENTATION_L2_WEIGHT = -5.0  # Keeps chassis flat/level at high speed on flat without resisting 40-deg slopes
 FRESH_TRACK_YAW_STD = 0.35               # 2x sharper restoring gradient vs slow yaw drift on L9 stairs/slopes (was 0.5)
 
-# Wheeled-legged rolling suspension discipline (suppress flat/slope leg skating without restricting stairs/boxes)
-FRESH_JOINT_POS_PENALTY_WEIGHT = -0.01       # 1x moving baseline on stairs/slopes/boxes/rough/wave
-FRESH_FLAT_POSTURE_SCALE = 8.0               # -0.08 on flat while moving (holds POSE instead of dropping 10x like legged Go2)
-FRESH_STAND_STILL_POSTURE_SCALE = 10.0       # -0.10 on flat while standing (unchanged)
+# Wheeled-legged rolling suspension discipline (hold tight posture on flat/slopes/stairs_down without restricting climb)
+FRESH_JOINT_POS_PENALTY_WEIGHT = -0.01       # 1x moving baseline on stairs_up/boxes/rough/wave
+FRESH_FLAT_POSTURE_SCALE = 20.0              # -0.20 on flat while moving (holds symmetrical POSE even at 2+ m/s)
+FRESH_STAND_STILL_POSTURE_SCALE = 25.0       # -0.25 on flat while standing
+FRESH_SLOPE_POSTURE_SCALE = 8.0              # -0.08 on slopes (stops Superman leg sprawl on 40-deg ramps)
+FRESH_STAIRS_DOWN_POSTURE_SCALE = 4.0        # -0.04 on stairs_down (replaces leg flailing with compliant wheel step-downs)
 FRESH_LEG_JOINT_VEL_L2_WEIGHT = -1.0e-3      # 1x light global damping on stairs/boxes/rough/wave (~-0.05/s on L9 stairs)
 FRESH_SMOOTH_LEG_VEL_SCALE = 20.0            # -0.02 on flat & smooth slopes (allows static slope lean, kills 1.75 Hz pumping)
 
-# Smooth-terrain 4-wheel traction (anti-wheelie on 40-deg ramps) & obstacle diagonal stepping cadence
-FRESH_SMOOTH_WHEEL_AIR_WEIGHT = -0.40        # Per airborne wheel (<10 N) on flat/slopes; forces low forward crouch on 40-deg ramps
+# Smooth-terrain 4-wheel traction, stair-descent grounding, and obstacle stepping cadence (climbing/rough only)
+FRESH_SMOOTH_WHEEL_AIR_WEIGHT = -0.80        # Per airborne wheel (<10 N) on flat/slopes (pins all 4 wheels at high speed & 40-deg)
+FRESH_STAIRS_DOWN_WHEEL_AIR_SCALE = 0.25     # -0.20 per airborne wheel on stairs_down (kills 0-wheel jumps down steps)
 FRESH_WHEEL_CONTACT_THRESHOLD_N = 10.0       # Normal force threshold (N) distinguishing grounded vs airborne wheel
-FRESH_OBSTACLE_TROT_WEIGHT = 0.25            # +0.25 for crisp 2-beat diagonal trot (FR+RL vs FL+RR) on stairs/boxes/rough/wave
+FRESH_OBSTACLE_TROT_WEIGHT = 0.25            # +0.25 for crisp 2-beat diagonal trot on climbing obstacles (excludes stairs_down)
 FRESH_OBSTACLE_STRIDE_WEIGHT = 4.0           # Touchdown bonus (scaled for 50 Hz step_dt=0.02s -> ~+0.08..+0.15/s) for clean strides
 FRESH_OBSTACLE_STRIDE_MIN_S = 0.12           # Filters <120 ms riser-scuffing micro-hops
 FRESH_OBSTACLE_STRIDE_MAX_S = 0.32           # Caps bonus at 0.20 s above min to prevent exaggerated leaping

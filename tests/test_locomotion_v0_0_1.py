@@ -28,6 +28,7 @@ from thunder_lab3.tasks.thunder.config import (
     EVAL_TERRAIN_MAP,
     EXPERIMENT_NAME,
     FRESH_EXCESS_TILT_WEIGHT,
+    FRESH_FLAT_ORIENTATION_L2_WEIGHT,
     FRESH_FLAT_POSTURE_SCALE,
     FRESH_HIP_POS_PENALTY_WEIGHT,
     FRESH_HIP_STRAIGHT_SCALE,
@@ -40,8 +41,11 @@ from thunder_lab3.tasks.thunder.config import (
     FRESH_OBSTACLE_STRIDE_MIN_S,
     FRESH_OBSTACLE_STRIDE_WEIGHT,
     FRESH_OBSTACLE_TROT_WEIGHT,
+    FRESH_SLOPE_POSTURE_SCALE,
     FRESH_SMOOTH_LEG_VEL_SCALE,
     FRESH_SMOOTH_WHEEL_AIR_WEIGHT,
+    FRESH_STAIRS_DOWN_POSTURE_SCALE,
+    FRESH_STAIRS_DOWN_WHEEL_AIR_SCALE,
     FRESH_STAND_STILL_POSTURE_SCALE,
     FRESH_TRACK_YAW_STD,
     FRESH_WHEEL_CONTACT_THRESHOLD_N,
@@ -98,18 +102,22 @@ class LocomotionV001OfflineTests(unittest.TestCase):
         self.assertEqual(UNDESIRED_CONTACT_FINAL_UPDATE, 5000)
         self.assertEqual(FRESH_JOINT_TORQUES_L2_WEIGHT, -2.0e-5)
         self.assertEqual(FRESH_WHEEL_TORQUES_L2_WEIGHT, -1.5e-4)
-        self.assertEqual(FRESH_HIP_POS_PENALTY_WEIGHT, -0.10)
+        self.assertEqual(FRESH_HIP_POS_PENALTY_WEIGHT, -0.15)
         self.assertEqual(FRESH_HIP_STRAIGHT_SCALE, 4.0)
         self.assertEqual(FRESH_EXCESS_TILT_WEIGHT, -8.0)
         self.assertEqual(FRESH_MAX_PITCH_DEG, 42.0)
         self.assertEqual(FRESH_MAX_ROLL_DEG, 10.0)
+        self.assertEqual(FRESH_FLAT_ORIENTATION_L2_WEIGHT, -5.0)
         self.assertEqual(FRESH_TRACK_YAW_STD, 0.35)
         self.assertEqual(FRESH_JOINT_POS_PENALTY_WEIGHT, -0.01)
-        self.assertEqual(FRESH_FLAT_POSTURE_SCALE, 8.0)
-        self.assertEqual(FRESH_STAND_STILL_POSTURE_SCALE, 10.0)
+        self.assertEqual(FRESH_FLAT_POSTURE_SCALE, 20.0)
+        self.assertEqual(FRESH_STAND_STILL_POSTURE_SCALE, 25.0)
+        self.assertEqual(FRESH_SLOPE_POSTURE_SCALE, 8.0)
+        self.assertEqual(FRESH_STAIRS_DOWN_POSTURE_SCALE, 4.0)
         self.assertEqual(FRESH_LEG_JOINT_VEL_L2_WEIGHT, -1.0e-3)
         self.assertEqual(FRESH_SMOOTH_LEG_VEL_SCALE, 20.0)
-        self.assertEqual(FRESH_SMOOTH_WHEEL_AIR_WEIGHT, -0.40)
+        self.assertEqual(FRESH_SMOOTH_WHEEL_AIR_WEIGHT, -0.80)
+        self.assertEqual(FRESH_STAIRS_DOWN_WHEEL_AIR_SCALE, 0.25)
         self.assertEqual(FRESH_WHEEL_CONTACT_THRESHOLD_N, 10.0)
         self.assertEqual(FRESH_OBSTACLE_TROT_WEIGHT, 0.25)
         self.assertEqual(FRESH_OBSTACLE_STRIDE_WEIGHT, 4.0)
