@@ -76,6 +76,22 @@ class LaunchTests(unittest.TestCase):
         self.assertFalse(warm["allow_urdf_change"])
         warm_urdf = self.plan("train", "--updates", "100", "--warmstart", "--allow-urdf-change", "--checkpoint", "model_50000.pt")
         self.assertTrue(warm_urdf["allow_urdf_change"])
+        warm_sched = self.plan(
+            "train", "--updates", "100", "--warmstart", "--checkpoint", "model_3501.pt",
+            "--prior-updates", "20507", "--speed-start-iter", "3502", "--speed-catchup-rate", "5.0",
+        )
+        self.assertEqual(warm_sched["prior_updates"], 20507)
+        self.assertEqual(warm_sched["speed_start_iter"], 3502.0)
+        self.assertEqual(warm_sched["speed_catchup_rate"], 5.0)
+        for bad_args in (
+            ("train", "--updates", "100", "--prior-updates", "10"),
+            ("train", "--updates", "100", "--speed-start-iter", "10"),
+            ("train", "--updates", "100", "--speed-catchup-rate", "2"),
+            ("train", "--updates", "100", "--warmstart", "--checkpoint", "m.pt", "--prior-updates", "-1"),
+            ("train", "--updates", "100", "--warmstart", "--checkpoint", "m.pt", "--speed-start-iter", "-1"),
+            ("train", "--updates", "100", "--warmstart", "--checkpoint", "m.pt", "--speed-catchup-rate", "-0.5"),
+        ):
+            self.plan(*bad_args, success=False)
         self.plan("train", "--updates", "100", "--allow-urdf-change", success=False)
         self.plan("train", "--updates", "100", "--resume", "--allow-urdf-change", "--checkpoint", "m.pt", success=False)
         self.plan("train", "--updates", "100", "--warmstart", success=False)

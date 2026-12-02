@@ -62,9 +62,11 @@ from thunder_lab3.tasks.thunder.config import (
     UNDESIRED_CONTACT_THRESHOLD_N,
     UNDESIRED_CONTACT_WEIGHT,
     VERSION,
+    WARMSTART_SPEED_CATCHUP_RATE,
     apply_gravity_tilt_bias,
     build_exact_stairs_mesh,
     compute_terrain_level_updates,
+    effective_speed_curriculum_iter,
     interpolate_command_ranges,
 )
 
@@ -113,6 +115,7 @@ class LocomotionV001OfflineTests(unittest.TestCase):
         self.assertEqual(FRESH_OBSTACLE_STRIDE_WEIGHT, 4.0)
         self.assertEqual(FRESH_OBSTACLE_STRIDE_MIN_S, 0.12)
         self.assertEqual(FRESH_OBSTACLE_STRIDE_MAX_S, 0.32)
+        self.assertEqual(WARMSTART_SPEED_CATCHUP_RATE, 5.0)
 
         launch_path = Path(__file__).resolve().parents[1] / "scripts" / "rsl_rl" / "launch.py"
         spec = importlib.util.spec_from_file_location("thunder_launch_cli", launch_path)
@@ -148,6 +151,31 @@ class LocomotionV001OfflineTests(unittest.TestCase):
         self.assertEqual(mid2["ang_vel_yaw"], (-2.5, 2.5))
         after = interpolate_command_ranges(99999.0, initial, stages)
         self.assertEqual(after, {"lin_vel_x": (-2.0, 2.0), "lin_vel_y": (-1.0, 1.0), "ang_vel_yaw": (-3.0, 3.0)})
+
+    def test_effective_speed_curriculum_iter_catchup_and_validation(self):
+        # Fresh run (prior=0, start=0): exact 1:1 identity
+        self.assertEqual(effective_speed_curriculum_iter(0.0), 0.0)
+        self.assertEqual(effective_speed_curriculum_iter(2500.0), 2500.0)
+        # Caught-up warmstart (prior==start): seamless 1:1 continuation
+        self.assertEqual(effective_speed_curriculum_iter(0.0, prior_updates=25000, speed_start_iter=25000.0), 25000.0)
+        self.assertEqual(effective_speed_curriculum_iter(500.0, prior_updates=25000, speed_start_iter=25000.0), 25500.0)
+        # Lagging warmstart (Stage 7 -> 8: prior=20507, start=3502, rate=5.0 => slope 6x until intersection at 3401)
+        self.assertEqual(effective_speed_curriculum_iter(0.0, 20507, 3502.0, 5.0), 3502.0)
+        self.assertEqual(effective_speed_curriculum_iter(250.0, 20507, 3502.0, 5.0), 5002.0)
+        self.assertEqual(effective_speed_curriculum_iter(1083.0, 20507, 3502.0, 5.0), 10000.0)
+        self.assertEqual(effective_speed_curriculum_iter(3401.0, 20507, 3502.0, 5.0), 23908.0)
+        self.assertEqual(effective_speed_curriculum_iter(5000.0, 20507, 3502.0, 5.0), 25507.0)
+        # Disabled catch-up (rate=0.0) advances 1x from start
+        self.assertEqual(effective_speed_curriculum_iter(1000.0, 20507, 3502.0, 0.0), 4502.0)
+        for bad_kwargs in (
+            {"local_iteration": 0.0, "prior_updates": -1},
+            {"local_iteration": 0.0, "prior_updates": True},
+            {"local_iteration": 0.0, "speed_start_iter": -0.1},
+            {"local_iteration": 0.0, "catchup_rate": -1.0},
+            {"local_iteration": float("nan")},
+        ):
+            with self.assertRaises(ValueError):
+                effective_speed_curriculum_iter(**bad_kwargs)
 
     def test_compute_terrain_level_updates_clean_climb_and_yaw_guard(self):
         max_dist = torch.tensor([4.2, 4.5, 1.8, 0.4, 0.05])

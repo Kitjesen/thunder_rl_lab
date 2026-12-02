@@ -7,6 +7,7 @@ unit-tested offline on any machine.
 from __future__ import annotations
 
 from collections.abc import Sequence
+import math
 
 import numpy as np
 import torch
@@ -88,7 +89,33 @@ EVAL_TERRAIN_MAP = {
     "wave": "wave",
 }
 
+# Warmstart speed curriculum catch-up slope: total advance <= (1 + 5) = 6x eff iters per update (<= +0.60 m/s per 1k iters)
+WARMSTART_SPEED_CATCHUP_RATE = 5.0
+
 _CMD_AXES = ("lin_vel_x", "lin_vel_y", "ang_vel_yaw")
+
+
+def effective_speed_curriculum_iter(
+    local_iteration: float,
+    prior_updates: int = 0,
+    speed_start_iter: float = 0.0,
+    catchup_rate: float = WARMSTART_SPEED_CATCHUP_RATE,
+) -> float:
+    """Compute effective speed-curriculum iteration with bounded catch-up after warmstarts."""
+    if isinstance(prior_updates, bool) or not isinstance(prior_updates, int) or prior_updates < 0:
+        raise ValueError(f"prior_updates must be a non-negative integer, got {prior_updates!r}")
+    local_val = float(local_iteration)
+    start_val = float(speed_start_iter)
+    rate_val = float(catchup_rate)
+    if not math.isfinite(local_val) or not math.isfinite(start_val) or not math.isfinite(rate_val):
+        raise ValueError("curriculum iteration parameters must be finite")
+    if start_val < 0.0 or rate_val < 0.0:
+        raise ValueError("speed_start_iter and catchup_rate must be non-negative")
+    t = max(0.0, local_val)
+    prior_val = float(prior_updates)
+    if prior_val <= start_val:
+        return start_val + t
+    return min(prior_val + t, start_val + (1.0 + rate_val) * t)
 
 
 def interpolate_command_ranges(

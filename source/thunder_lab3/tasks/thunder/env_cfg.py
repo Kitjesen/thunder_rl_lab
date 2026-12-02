@@ -15,9 +15,12 @@ from isaaclab.utils import configclass
 from isaaclab_newton.physics import NewtonCfg,MJWarpSolverCfg,NewtonCollisionPipelineCfg,NewtonShapeCfg
 from thunder_lab3.assets.robot import robot_cfg
 from thunder_lab3.assets.contract import POSE,POSE_CONTACT_HEIGHT,POSE_SPAWN_HEIGHT
-from go2_rl_lab.tasks.mixed.mdp.curriculums import gradual_reward_weight_modification
 from go2_rl_lab.tasks.mixed.mdp import rewards as go2_rewards
-from .commands import ThunderRLGymVelocityCommandCfg,ThunderTerrainLevels
+from .commands import (
+    ThunderRLGymVelocityCommandCfg,
+    ThunderTerrainLevels,
+    thunder_gradual_reward_weight_modification,
+)
 from .config import (
     CONTACT_FORCE_THRESHOLD_N,
     EVAL_TERRAIN_MAP,
@@ -213,13 +216,13 @@ class CurriculumCfg:
 @configclass
 class FreshCurriculumCfg(CurriculumCfg):
     terrain_levels=CurriculumTermCfg(func=ThunderTerrainLevels)
-    base_linear_velocity_z=CurriculumTermCfg(func=gradual_reward_weight_modification,
+    base_linear_velocity_z=CurriculumTermCfg(func=thunder_gradual_reward_weight_modification,
         params={'term_name':'lin_vel_z_l2','initial_weight':-2.,'final_weight':0.,
                 'start_it':0,'end_it':1500})
-    base_height=CurriculumTermCfg(func=gradual_reward_weight_modification,
+    base_height=CurriculumTermCfg(func=thunder_gradual_reward_weight_modification,
         params={'term_name':'cropped_ground_height','initial_weight':-1.,'final_weight':-10.,
                 'start_it':0,'end_it':5000})
-    undesired_contacts=CurriculumTermCfg(func=gradual_reward_weight_modification,
+    undesired_contacts=CurriculumTermCfg(func=thunder_gradual_reward_weight_modification,
         params={'term_name':'undesired_contacts','initial_weight':UNDESIRED_CONTACT_WEIGHT,
                 'final_weight':UNDESIRED_CONTACT_FINAL_WEIGHT,'start_it':0,
                 'end_it':UNDESIRED_CONTACT_FINAL_UPDATE})
@@ -280,7 +283,7 @@ class ThunderNewposeEnvCfg(ManagerBasedRLEnvCfg):
         if height_term is not None:self.rewards.cropped_ground_height=height_term
         elif hasattr(self.rewards,'cropped_ground_height'):delattr(self.rewards,'cropped_ground_height')
         if isinstance(self.curriculum,FreshCurriculumCfg):
-            self.curriculum.base_height=(CurriculumTermCfg(func=gradual_reward_weight_modification,
+            self.curriculum.base_height=(CurriculumTermCfg(func=thunder_gradual_reward_weight_modification,
                 params={'term_name':'cropped_ground_height','initial_weight':self.height_weight,
                         'final_weight':10*self.height_weight,'start_it':0,'end_it':5000})
                 if self.height_weight else None)

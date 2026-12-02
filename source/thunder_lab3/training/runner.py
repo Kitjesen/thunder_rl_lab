@@ -1,6 +1,7 @@
 """Small boundary adapter around the unmodified upstream MoeCtsRunner."""
 
 import copy
+import math
 import os
 import re
 import uuid
@@ -8,6 +9,10 @@ from pathlib import Path
 
 import torch
 from rsl_rl.moe_cts.runner import MoeCtsRunner
+from thunder_lab3.tasks.thunder.config import (
+    WARMSTART_SPEED_CATCHUP_RATE,
+    effective_speed_curriculum_iter,
+)
 
 from . import HISTORY_LAYOUT, UPSTREAM_COMMIT
 from .checkpoint import FORMAT, FRESH_FORMAT, fresh_signature, load_checkpoint, validate_for_algorithm
@@ -43,6 +48,9 @@ class ThunderMoeCtsRunner(MoeCtsRunner):
             raise ValueError("Old NEWPOSE uses time-limit bootstrapping, not a finite-horizon terminal value")
         validate_observations(env.get_observations(), self.critic_dim)
         self.completed_updates = 0
+        self._prior_cumulative_updates = 0
+        self._curriculum_schedule = None
+        self._warmstart_sync_pending = False
         self._checkpoint_loaded = False
         self._native_run = getattr(env.cfg, "newpose_physics_schema", None) == "newton_mjwarp_triangle_v1"
         self._optimizer_loaded = self._native_run
@@ -60,8 +68,14 @@ class ThunderMoeCtsRunner(MoeCtsRunner):
                                            clip_actions=train_cfg.get("clip_actions"))
             self._training_contract['cumulative_target'] = self.cumulative_target
             self._compat_signature = fresh_signature(self.critic_dim)
-            self._compat_provenance = {"initialization": "random", "run_id": uuid.uuid4().hex,
-                                       "upstream_commit": UPSTREAM_COMMIT}
+            self._compat_provenance = {
+                "initialization": "random",
+                "run_id": uuid.uuid4().hex,
+                "upstream_commit": UPSTREAM_COMMIT,
+                "prior_cumulative_updates": 0,
+                "cumulative_updates": 0,
+                "speed_curriculum_iter": 0.0,
+            }
             self.environment_resume_status = {"mode": "fresh_random_initialization", "start_update": 0}
         super().__init__(env, train_cfg, log_dir, device)
 
@@ -91,20 +105,78 @@ class ThunderMoeCtsRunner(MoeCtsRunner):
             self._optimizer_loaded = True
             self._resume_course_pending = False
             self._environment_state = None
+            saved_prov = saved.get("compat_provenance") or {}
+            source_local_updates = int(saved["completed_updates"])
+            prior_env = os.environ.get("NEWPOSE_WARMSTART_PRIOR_UPDATES")
+            if prior_env:
+                prior_updates = int(prior_env)
+                if prior_updates < source_local_updates:
+                    raise ValueError(
+                        f"NEWPOSE_WARMSTART_PRIOR_UPDATES ({prior_updates}) cannot be less than "
+                        f"source completed_updates ({source_local_updates})"
+                    )
+            else:
+                prior_updates = max(int(saved_prov.get("cumulative_updates") or 0), source_local_updates)
+
+            start_env = os.environ.get("NEWPOSE_WARMSTART_SPEED_START_ITER")
+            if start_env:
+                speed_start_iter = float(start_env)
+                if not math.isfinite(speed_start_iter) or speed_start_iter < 0.0:
+                    raise ValueError("NEWPOSE_WARMSTART_SPEED_START_ITER must be finite and non-negative")
+            elif saved_prov.get("speed_curriculum_iter") is not None:
+                speed_start_iter = float(saved_prov["speed_curriculum_iter"])
+            else:
+                saved_steps = (saved.get("environment_state") or {}).get("common_step_counter")
+                rollout_steps = (
+                    (saved.get("training_contract") or {}).get("rollout_steps")
+                    or self.cfg.get("num_steps_per_env")
+                    or 24
+                )
+                speed_start_iter = (
+                    float(saved_steps) / float(rollout_steps)
+                    if saved_steps is not None
+                    else float(source_local_updates)
+                )
+
+            rate_env = os.environ.get("NEWPOSE_WARMSTART_SPEED_CATCHUP_RATE")
+            if rate_env:
+                speed_catchup_rate = float(rate_env)
+                if not math.isfinite(speed_catchup_rate) or speed_catchup_rate < 0.0:
+                    raise ValueError("NEWPOSE_WARMSTART_SPEED_CATCHUP_RATE must be finite and non-negative")
+            else:
+                speed_catchup_rate = float(WARMSTART_SPEED_CATCHUP_RATE)
+
+            self._prior_cumulative_updates = int(prior_updates)
+            self._curriculum_schedule = {
+                "prior_updates": int(prior_updates),
+                "speed_start_iter": float(speed_start_iter),
+                "speed_catchup_rate": float(speed_catchup_rate),
+            }
+            raw_env._thunder_curriculum_schedule = dict(self._curriculum_schedule)
+            self._warmstart_sync_pending = True
+
             self._compat_signature = saved["signature"]
             self._compat_provenance = copy.deepcopy(self._compat_provenance)
             self._compat_provenance.update(
                 initialization="warmstart_weights_only",
-                warmstart_source_updates=int(saved["completed_updates"]),
+                warmstart_source_updates=source_local_updates,
                 warmstart_source_contract_sha256=saved["training_contract"].get("sha256"),
                 warmstart_source_urdf_sha256=saved["training_contract"].get("urdf_sha256"),
                 warmstart_allow_urdf_change=allow_urdf_change,
-                warmstart_source_run_id=saved.get("compat_provenance", {}).get("run_id"),
+                warmstart_source_run_id=saved_prov.get("run_id"),
+                prior_cumulative_updates=int(prior_updates),
+                cumulative_updates=int(prior_updates),
+                speed_curriculum_start_iter=float(speed_start_iter),
+                speed_curriculum_catchup_rate=float(speed_catchup_rate),
+                speed_curriculum_iter=float(speed_start_iter),
             )
             self.environment_resume_status = {
                 "mode": "warmstart_weights_only",
                 "start_update": 0,
-                "source_updates": int(saved["completed_updates"]),
+                "source_updates": source_local_updates,
+                "prior_cumulative_updates": int(prior_updates),
+                "speed_start_iter": float(speed_start_iter),
+                "speed_catchup_rate": float(speed_catchup_rate),
                 "allow_urdf_change": allow_urdf_change,
                 "course_restored": False,
                 "physics_state_restored": False,
@@ -127,6 +199,11 @@ class ThunderMoeCtsRunner(MoeCtsRunner):
         self._compat_provenance = saved["compat_provenance"]
         self._environment_state = saved.get("environment_state")
         if native:
+            saved_prov = self._compat_provenance or {}
+            self._prior_cumulative_updates = int(saved_prov.get("prior_cumulative_updates", 0))
+            env_sched = (self._environment_state or {}).get("curriculum_schedule")
+            self._curriculum_schedule = dict(env_sched) if env_sched is not None else None
+            self._warmstart_sync_pending = False
             self._training_contract = saved["training_contract"]
             self._resume_course_pending = bool(load_optimizer)
             self.environment_resume_status = {"mode": "native_resume_pending" if load_optimizer else "diagnostic_fresh_course",
@@ -153,6 +230,30 @@ class ThunderMoeCtsRunner(MoeCtsRunner):
                     getattr(self.env, "unwrapped", self.env), self._environment_state, self.completed_updates)
                 self._resume_course_pending = False
                 init_at_random_ep_len = False
+            elif self._warmstart_sync_pending:
+                # Upstream train.py sets common_step_counter = (iter + 1) * num_steps_per_env after load();
+                # reset local step counter to 0 and synchronize mature reward/command schedules before rollout.
+                raw_env = getattr(self.env, "unwrapped", self.env)
+                raw_env.common_step_counter = 0
+                if self._curriculum_schedule is not None:
+                    raw_env._thunder_curriculum_schedule = dict(self._curriculum_schedule)
+                if getattr(raw_env, "reward_manager", None) is not None:
+                    curriculum_cfg = getattr(getattr(raw_env, "cfg", None), "curriculum", None)
+                    for name in ("base_linear_velocity_z", "base_height", "undesired_contacts"):
+                        term = getattr(curriculum_cfg, name, None)
+                        if term is not None:
+                            term.func(raw_env, env_ids=None, **term.params)
+                if getattr(raw_env, "command_manager", None) is not None:
+                    cmd = raw_env.command_manager.get_term("base_velocity")
+                    if cmd is not None and hasattr(cmd, "_update_command_range_curriculum"):
+                        cmd._update_command_range_curriculum()
+                        if hasattr(cmd, "_update_limit_vel_curriculum"):
+                            cmd._update_limit_vel_curriculum()
+                        if hasattr(cmd, "_update_env_command_ranges"):
+                            cmd._update_env_command_ranges()
+                        if hasattr(cmd, "reset"):
+                            cmd.reset()
+                self._warmstart_sync_pending = False
         else:
             self._validate_formal_continuation()
         self.current_learning_iteration = self.completed_updates
@@ -188,10 +289,21 @@ class ThunderMoeCtsRunner(MoeCtsRunner):
         if not self._optimizer_loaded or (not self._native_run and not self._checkpoint_loaded):
             raise ValueError("A training checkpoint requires initialized or restored model and both optimizers")
         result = super()._checkpoint_state(infos)
+        prov = copy.deepcopy(self._compat_provenance)
         if self._native_run:
             self._environment_state = capture_course(getattr(self.env, "unwrapped", self.env), self.completed_updates)
+            sched = self._curriculum_schedule or {}
+            prior = int(self._prior_cumulative_updates)
+            start = float(sched.get("speed_start_iter", 0.0))
+            rate = float(sched.get("speed_catchup_rate", WARMSTART_SPEED_CATCHUP_RATE))
+            prov["prior_cumulative_updates"] = prior
+            prov["cumulative_updates"] = prior + int(self.completed_updates)
+            prov["speed_curriculum_iter"] = float(
+                effective_speed_curriculum_iter(self.completed_updates, prior, start, rate)
+            )
+            self._compat_provenance = prov
         result.update(compat_format=FRESH_FORMAT if self._native_run else FORMAT, history_layout=HISTORY_LAYOUT,
-                      signature=self._compat_signature, compat_provenance=self._compat_provenance,
+                      signature=self._compat_signature, compat_provenance=prov,
                       completed_updates=self.completed_updates, iter=self.completed_updates,
                       timeout_bootstrap="terminal_observation",
                       environment_state=self._environment_state,
