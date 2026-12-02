@@ -71,7 +71,7 @@ def reset_handstand_hybrid(
     asset_cfg: SceneEntityCfg = SceneEntityCfg("robot"),
     num_steps_per_iter: int = 24,
     fixed_rsi_prob: float | None = None,
-    landing_rsi_prob: float = 0.35,
+    landing_rsi_prob: float = 0.55,
 ):
     """Spawn a curriculum-scheduled mix across all 4 actions with zero command/pose race:
     - Handstand Pose B & D': RSI in Pose B (84 deg) or Pose D' (89 deg + spin seed) vs flat/spinning 4-wheel kick-up.

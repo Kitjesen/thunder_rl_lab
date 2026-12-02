@@ -303,6 +303,37 @@ def wheel_self_contact(
     return (d_fr_rr < min_same_side_dist) | (d_fl_rl < min_same_side_dist) | (d_fr_fl < min_lr_dist) | (d_rr_rl < min_lr_dist)
 
 
+def wheel_descent_vel_l2(
+    env,
+    touchdown_speed_cap: float = 0.75,
+    high_speed_cap: float = 1.20,
+    cap_ramp_height: float = 0.60,
+    handstand_active_height: float = 0.35,
+) -> torch.Tensor:
+    """Dense pre-impact vertical descent speed limit for silent, cat-soft handstand landings.
+
+    In 4-wheel / landing mode (cmd[3] <= 0.5), caps downward wheel velocity continuously across the
+    full descent from 1.70 m -> 0.0 m (1.20 m/s aloft -> 0.75 m/s at touchdown) so the policy brakes
+    the pitch-down fall with front-wheel roll and knee compliance instead of slamming at 3.2g.
+    In handstand mode (cmd[3] > 0.5), activates only near the floor (<0.35 m) so Pose D' -> Pose B
+    rear-leg folding stays fast and unconstrained.
+    """
+    cmd = _cmd(env)
+    robot = env.scene["robot"]
+    w_ids = _all_wheel_body_ids(env)
+    z_ground = _ground_z_estimate(env).unsqueeze(-1)
+    h_clear = (robot.data.body_pos_w.torch[:, w_ids, 2] - z_ground - HANDSTAND_WHEEL_RADIUS_M).clamp_min(0.0)
+    vz = robot.data.body_lin_vel_w.torch[:, w_ids, 2]
+
+    ramp = (h_clear / max(cap_ramp_height, 1.0e-3)).clamp(0.0, 1.0)
+    v_cap = touchdown_speed_cap + (high_speed_cap - touchdown_speed_cap) * ramp
+    excess = (-vz - v_cap).clamp_min(0.0)
+
+    is_landing_or_four = (cmd[:, 3] <= 0.5).unsqueeze(-1)
+    active = is_landing_or_four | (h_clear < handstand_active_height)
+    return torch.where(active, excess.square(), torch.zeros_like(excess)).sum(dim=-1)
+
+
 def leg_torque_excess_l2(env, asset_cfg, threshold: float = 80.0) -> torch.Tensor:
     """Deadbanded quadratic penalty on leg torque spikes above 80 Nm (67% of 120 Nm limit).
 

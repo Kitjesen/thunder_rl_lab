@@ -293,6 +293,43 @@ class HandstandSpinMathTests(unittest.TestCase):
         self.assertAlmostEqual(float(ex[1]), 100.0, places=4)
         self.assertAlmostEqual(float(ex[2]), 3200.0, places=3)
 
+    def test_wheel_descent_vel_brakes_hard_landings_without_blocking_handstand_fold(self):
+        from thunder_lab3.tasks.handstand.mdp.rewards import wheel_descent_vel_l2
+
+        # 3 envs: [0] Pose D'->B fold in handstand (h=1.2m, vz=-2.5m/s -> 0 cost),
+        #         [1] soft landing (cmd3=0, h=0.05m, vz=-0.70m/s -> 0 cost),
+        #         [2] hard 3.2g slam (cmd3=0, h=0.05m, vz=-3.90m/s -> strong penalty)
+        pos = torch.tensor(
+            [
+                [[0.0, -0.2, 0.1], [0.0, 0.2, 0.1], [0.0, -0.2, 1.3], [0.0, 0.2, 1.3]],
+                [[0.0, -0.2, 0.1], [0.0, 0.2, 0.1], [0.0, -0.2, 0.15], [0.0, 0.2, 0.15]],
+                [[0.0, -0.2, 0.1], [0.0, 0.2, 0.1], [0.0, -0.2, 0.15], [0.0, 0.2, 0.15]],
+            ],
+            dtype=torch.float32,
+        )
+        vel = torch.tensor(
+            [
+                [[0.0, 0.0, 0.0], [0.0, 0.0, 0.0], [0.0, 0.0, -2.5], [0.0, 0.0, -2.5]],
+                [[0.0, 0.0, 0.0], [0.0, 0.0, 0.0], [0.0, 0.0, -0.7], [0.0, 0.0, -0.7]],
+                [[0.0, 0.0, 0.0], [0.0, 0.0, 0.0], [0.0, 0.0, -3.9], [0.0, 0.0, -3.9]],
+            ],
+            dtype=torch.float32,
+        )
+        cmd = torch.tensor(
+            [[0.0, 0.0, 0.0, 1.0], [0.0, 0.0, 0.0, 0.0], [0.0, 0.0, 0.0, 0.0]],
+            dtype=torch.float32,
+        )
+        robot = NS(
+            body_names=["fr_foot_Link", "fl_foot_Link", "rr_foot_Link", "rl_foot_Link"],
+            data=NS(body_pos_w=NS(torch=pos), body_lin_vel_w=NS(torch=vel)),
+        )
+        cm = NS(get_command=lambda name: cmd)
+        env = NS(scene={"robot": robot}, command_manager=cm)
+        cost = wheel_descent_vel_l2(env)
+        self.assertAlmostEqual(float(cost[0]), 0.0, places=6)
+        self.assertAlmostEqual(float(cost[1]), 0.0, places=6)
+        self.assertGreater(float(cost[2]), 18.0)
+
     def test_handstand_symmetry_is_exact_involution(self):
         try:
             from tensordict import TensorDict

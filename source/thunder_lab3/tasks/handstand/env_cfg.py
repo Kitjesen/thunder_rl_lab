@@ -371,13 +371,23 @@ class HandstandRewardsCfg:
     )
     contact_forces = RewardTermCfg(
         func=lab_mdp.contact_forces,
-        weight=-0.008,
-        params={"threshold": 650.0, "sensor_cfg": WHEEL_CONTACTS},
+        weight=-0.05,
+        params={"threshold": 550.0, "sensor_cfg": WHEEL_CONTACTS},
+    )
+    wheel_descent_vel = RewardTermCfg(
+        func=hs_mdp.wheel_descent_vel_l2,
+        weight=-6.0,
+        params={
+            "touchdown_speed_cap": 0.75,
+            "high_speed_cap": 1.20,
+            "cap_ramp_height": 0.60,
+            "handstand_active_height": 0.35,
+        },
     )
     touchdown_velocity_l2 = RewardTermCfg(
         func=thunder_terms.TouchdownVelocity,
-        weight=-0.80,
-        params={"velocity_threshold": 0.15, "sensor_cfg": WHEEL_CONTACTS, "asset_cfg": WHEEL_BODIES_CFG},
+        weight=-20.0,
+        params={"velocity_threshold": 0.20, "sensor_cfg": WHEEL_CONTACTS, "asset_cfg": WHEEL_BODIES_CFG},
     )
     leg_torque_excess = RewardTermCfg(
         func=hs_mdp.leg_torque_excess_l2,
