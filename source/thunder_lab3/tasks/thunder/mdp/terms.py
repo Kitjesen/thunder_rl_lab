@@ -421,6 +421,77 @@ def wheel_backward_retreat_l2(env, thigh_cfg, wheel_cfg, max_behind_hip_m=0.13):
     return retreat.square().sum(dim=1)
 
 
+def _wheel_contact_mask(env, sensor_cfg, contact_threshold_n=10.0):
+    """Return float (N, 4) wheel ground-contact indicator in canonical [FR, FL, RR, RL] order."""
+    sensor = env.scene.sensors[sensor_cfg.name]
+    raw = getattr(sensor.data, 'net_normal_forces_w', None)
+    if raw is None:
+        raw = sensor.data.net_forces_w
+    forces = tensor(raw)[:, sensor_cfg.body_ids]
+    if forces.ndim != 3 or forces.shape[1] != 4:
+        raise ValueError(f'Expected 4 wheel contacts in [FR, FL, RR, RL] order, got {tuple(forces.shape)}')
+    return (torch.linalg.vector_norm(forces, dim=-1) > float(contact_threshold_n)).float()
+
+
+def _uneven_moving_mask(env, command_name='base_velocity', height_sensor_cfg=None,
+                        smooth_terrains=SMOOTH_ROLLING_TERRAINS,
+                        local_flat_x=(-0.5, 0.6), local_flat_y=(-0.4, 0.4),
+                        local_flat_max_ptp_m=0.03, min_cmd_speed=0.1):
+    """Return True only when actively translating on non-smooth, non-locally-flat terrain."""
+    on_smooth = _terrain_type_mask(env, smooth_terrains) | _local_flat_mask(
+        env, height_sensor_cfg, local_flat_x, local_flat_y, local_flat_max_ptp_m
+    )
+    cmd_xy = env.command_manager.get_command(command_name)[:, :2]
+    moving = torch.linalg.vector_norm(cmd_xy, dim=1) > float(min_cmd_speed)
+    return (~on_smooth) & moving
+
+
+def rough_double_flight_penalty(env, sensor_cfg, command_name='base_velocity',
+                                height_sensor_cfg=None, smooth_terrains=SMOOTH_ROLLING_TERRAINS,
+                                local_flat_x=(-0.5, 0.6), local_flat_y=(-0.4, 0.4),
+                                local_flat_max_ptp_m=0.03, contact_threshold_n=10.0,
+                                min_cmd_speed=0.1):
+    """Penalize simultaneous front-pair or rear-pair flight while moving on uneven terrain.
+
+    Strictly 0 on flat tiles, stair/slope pit starting platforms (local-flat), smooth slopes,
+    and standing commands. Eliminates front-wheel double-hop pouncing onto stairs while keeping
+    single-wheel stepping and diagonal trot completely unpenalized.
+    """
+    c = _wheel_contact_mask(env, sensor_cfg, contact_threshold_n)
+    front_double_air = (1.0 - c[:, 0]) * (1.0 - c[:, 1])
+    rear_double_air = (1.0 - c[:, 2]) * (1.0 - c[:, 3])
+    active = _uneven_moving_mask(
+        env, command_name, height_sensor_cfg, smooth_terrains,
+        local_flat_x, local_flat_y, local_flat_max_ptp_m, min_cmd_speed,
+    )
+    return torch.where(active, front_double_air + rear_double_air, 0.0)
+
+
+def rough_trot_gait_reward(env, sensor_cfg, command_name='base_velocity',
+                           height_sensor_cfg=None, smooth_terrains=SMOOTH_ROLLING_TERRAINS,
+                           local_flat_x=(-0.5, 0.6), local_flat_y=(-0.4, 0.4),
+                           local_flat_max_ptp_m=0.03, contact_threshold_n=10.0,
+                           min_cmd_speed=0.1):
+    """Gentle diagonal trot-phase reward on uneven moving terrain (100% L/R mirror invariant).
+
+    Scores 1.0 for clean diagonal trot (FR+RL or FL+RR grounded with opposite diagonal swinging),
+    0.25 for 3-wheel alternating transition, and 0.0 for all-4 grounded, all-4 air, 1-wheel
+    balance, front/rear double-hop, same-side pace, or any flat/smooth/standing state.
+    """
+    c = _wheel_contact_mask(env, sensor_cfg, contact_threshold_n)
+    diag_sync = 0.5 * (
+        (c[:, 0] * c[:, 3] + (1.0 - c[:, 0]) * (1.0 - c[:, 3]))
+        + (c[:, 1] * c[:, 2] + (1.0 - c[:, 1]) * (1.0 - c[:, 2]))
+    )
+    anti_phase = 0.5 * ((c[:, 0] - c[:, 1]).abs() + (c[:, 2] - c[:, 3]).abs())
+    two_plus_grounded = (c.sum(dim=1) >= 2.0).float()
+    active = _uneven_moving_mask(
+        env, command_name, height_sensor_cfg, smooth_terrains,
+        local_flat_x, local_flat_y, local_flat_max_ptp_m, min_cmd_speed,
+    )
+    return torch.where(active, diag_sync * anti_phase * two_plus_grounded, 0.0)
+
+
 def nonwheel_contact_cost(env,threshold,sensor_cfg):
     forces=env.scene.sensors[sensor_cfg.name].data.net_normal_forces_w_history.torch
     peak=forces[:,:,sensor_cfg.body_ids].norm(dim=-1).amax(1)

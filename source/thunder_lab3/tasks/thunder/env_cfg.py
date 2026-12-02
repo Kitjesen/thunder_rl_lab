@@ -24,6 +24,8 @@ from .config import (
     FRESH_CALF_SPLAY_WEIGHT,
     FRESH_EXCESS_TILT_WEIGHT,
     FRESH_FLAT_POSTURE_SCALE,
+    FRESH_GAIT_CONTACT_THRESHOLD_N,
+    FRESH_GAIT_MIN_CMD_SPEED,
     FRESH_HIP_LATERAL_L2_SCALE,
     FRESH_HIP_POS_PENALTY_WEIGHT,
     FRESH_HIP_SPLAY_L2_WEIGHT,
@@ -38,6 +40,8 @@ from .config import (
     FRESH_MAX_ROLL_DEG,
     FRESH_MAX_WHEEL_BEHIND_HIP_M,
     FRESH_MIN_CALF_FWD_DEG,
+    FRESH_ROUGH_DOUBLE_FLIGHT_WEIGHT,
+    FRESH_ROUGH_TROT_GAIT_WEIGHT,
     FRESH_SMOOTH_LEG_VEL_SCALE,
     FRESH_STAND_STILL_POSTURE_SCALE,
     FRESH_TRACK_YAW_STD,
@@ -201,6 +205,17 @@ class FreshRewardsCfg(RewardsCfg):
     leg_joint_vel_l2=RewardTermCfg(func=mdp.smooth_terrain_leg_vel_l2,weight=FRESH_LEG_JOINT_VEL_L2_WEIGHT,
         params={'asset_cfg':LEGS,'smooth_scale':FRESH_SMOOTH_LEG_VEL_SCALE,
                 'sensor_cfg':HEIGHT_SCANNER,'local_flat_max_ptp_m':FRESH_LOCAL_FLAT_MAX_PTP_M})
+    # Gentle uneven-terrain-only gait-rhythm shaping: 0 on flat, pit floors, smooth slopes & standing.
+    rough_double_flight_penalty=RewardTermCfg(func=mdp.rough_double_flight_penalty,
+        weight=FRESH_ROUGH_DOUBLE_FLIGHT_WEIGHT,
+        params={'sensor_cfg':WHEEL_CONTACTS,'command_name':'base_velocity',
+                'height_sensor_cfg':HEIGHT_SCANNER,'local_flat_max_ptp_m':FRESH_LOCAL_FLAT_MAX_PTP_M,
+                'contact_threshold_n':FRESH_GAIT_CONTACT_THRESHOLD_N,'min_cmd_speed':FRESH_GAIT_MIN_CMD_SPEED})
+    rough_trot_gait_reward=RewardTermCfg(func=mdp.rough_trot_gait_reward,
+        weight=FRESH_ROUGH_TROT_GAIT_WEIGHT,
+        params={'sensor_cfg':WHEEL_CONTACTS,'command_name':'base_velocity',
+                'height_sensor_cfg':HEIGHT_SCANNER,'local_flat_max_ptp_m':FRESH_LOCAL_FLAT_MAX_PTP_M,
+                'contact_threshold_n':FRESH_GAIT_CONTACT_THRESHOLD_N,'min_cmd_speed':FRESH_GAIT_MIN_CMD_SPEED})
 
 
 @configclass

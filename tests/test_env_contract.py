@@ -12,11 +12,13 @@ from thunder_lab3.tasks.thunder.env_cfg import (RewardsCfg,FreshRewardsCfg,Comma
     ThunderNewposeEnvCfg,ThunderNewposePlayEnvCfg,ThunderFreshEnvCfg,ThunderFreshPlayEnvCfg)
 from thunder_lab3.tasks.thunder.config import (
     CONTACT_FORCE_THRESHOLD_N,EVAL_TERRAIN_MAP,FRESH_CALF_SPLAY_WEIGHT,FRESH_EXCESS_TILT_WEIGHT,
-    FRESH_FLAT_POSTURE_SCALE,FRESH_HIP_LATERAL_L2_SCALE,FRESH_HIP_POS_PENALTY_WEIGHT,
+    FRESH_FLAT_POSTURE_SCALE,FRESH_GAIT_CONTACT_THRESHOLD_N,FRESH_GAIT_MIN_CMD_SPEED,
+    FRESH_HIP_LATERAL_L2_SCALE,FRESH_HIP_POS_PENALTY_WEIGHT,
     FRESH_HIP_SPLAY_L2_WEIGHT,FRESH_HIP_STRAIGHT_SCALE,
     FRESH_JOINT_POS_PENALTY_WEIGHT,FRESH_JOINT_TORQUES_L2_WEIGHT,FRESH_LEG_JOINT_VEL_L2_WEIGHT,
     FRESH_LOCAL_FLAT_LEG_LOCK_L2_WEIGHT,FRESH_LOCAL_FLAT_MAX_PTP_M,FRESH_LOCAL_FLAT_SYM_SCALE,
     FRESH_MAX_PITCH_DEG,FRESH_MAX_ROLL_DEG,FRESH_MAX_WHEEL_BEHIND_HIP_M,FRESH_MIN_CALF_FWD_DEG,
+    FRESH_ROUGH_DOUBLE_FLIGHT_WEIGHT,FRESH_ROUGH_TROT_GAIT_WEIGHT,
     FRESH_SMOOTH_LEG_VEL_SCALE,FRESH_STAND_STILL_POSTURE_SCALE,FRESH_TRACK_YAW_STD,
     FRESH_WHEEL_RETREAT_WEIGHT,FRESH_WHEEL_TORQUES_L2_WEIGHT,
     MAX_INIT_TERRAIN_LEVEL,RANDOM_ROUGH_PROPORTION,SOLVER_NJMAX,
@@ -296,6 +298,16 @@ class FullContractTest(unittest.TestCase):
         self.assertEqual(fresh.leg_joint_vel_l2.weight,FRESH_LEG_JOINT_VEL_L2_WEIGHT)
         self.assertEqual(fresh.leg_joint_vel_l2.params['smooth_scale'],FRESH_SMOOTH_LEG_VEL_SCALE)
         self.assertFalse(hasattr(old,'leg_joint_vel_l2'))
+        self.assertIs(fresh.rough_double_flight_penalty.func,mdp.rough_double_flight_penalty)
+        self.assertEqual(fresh.rough_double_flight_penalty.weight,FRESH_ROUGH_DOUBLE_FLIGHT_WEIGHT)
+        self.assertEqual(fresh.rough_double_flight_penalty.params['contact_threshold_n'],FRESH_GAIT_CONTACT_THRESHOLD_N)
+        self.assertEqual(fresh.rough_double_flight_penalty.params['min_cmd_speed'],FRESH_GAIT_MIN_CMD_SPEED)
+        self.assertFalse(hasattr(old,'rough_double_flight_penalty'))
+        self.assertIs(fresh.rough_trot_gait_reward.func,mdp.rough_trot_gait_reward)
+        self.assertEqual(fresh.rough_trot_gait_reward.weight,FRESH_ROUGH_TROT_GAIT_WEIGHT)
+        self.assertEqual(fresh.rough_trot_gait_reward.params['contact_threshold_n'],FRESH_GAIT_CONTACT_THRESHOLD_N)
+        self.assertEqual(fresh.rough_trot_gait_reward.params['min_cmd_speed'],FRESH_GAIT_MIN_CMD_SPEED)
+        self.assertFalse(hasattr(old,'rough_trot_gait_reward'))
         for name in ('feet_contact_without_cmd','joint_mirror','upward','stand_still','joint_pos_penalty'):
             self.assertIsNone(getattr(fresh,name))
         self.assertEqual(fresh.track_lin_vel_xy_exp.params,{'command_name':'base_velocity','std':.5})
@@ -475,6 +487,71 @@ class FullContractTest(unittest.TestCase):
         self.assertAlmostEqual(float(p_l1[3]),1.0*0.4,places=5)  # step gets 1x scale
         self.assertAlmostEqual(float(v_l2[0]),20.0*8.0,places=5)  # pit floor gets 20x damping
         self.assertAlmostEqual(float(v_l2[3]),1.0*8.0,places=5)  # step gets 1x damping
+
+    def test_rough_gait_terms_gate_smooth_flat_and_score_all_contact_patterns(self):
+        # 14 envs:
+        #   0: flat tile moving (trot contact) -> gated 0, 0
+        #   1: slope_inv moving (front double-air) -> gated 0, 0
+        #   2: stairs pit floor local_flat (ptp=0.01) moving (front double-air) -> gated 0, 0
+        #   3: stairs step (ptp=0.18) standing (0,0,0) -> gated 0, 0
+        #   4: stairs step (ptp=0.18) spot-turn (0,0,0.8) -> gated 0, 0
+        #   5..13: stairs step (ptp=0.18) moving (0.8,0,0) across contact patterns:
+        #     5: (1,0,0,1) trot A      -> df=0, trot=1.0
+        #     6: (0,1,1,0) trot B      -> df=0, trot=1.0 (mirror of 5)
+        #     7: (0,0,1,1) front hop   -> df=1, trot=0.0
+        #     8: (1,1,0,0) rear hop    -> df=1, trot=0.0
+        #     9: (0,0,0,0) full air    -> df=2, trot=0.0
+        #    10: (1,1,1,1) all ground  -> df=0, trot=0.0
+        #    11: (1,0,1,0) pace        -> df=0, trot=0.0
+        #    12: (1,0,1,1) 3-wheel A   -> df=0, trot=0.25
+        #    13: (0,1,1,1) 3-wheel B   -> df=0, trot=0.25 (mirror of 12)
+        #    14: (0,0,0,1) 1-wheel     -> df=1, trot=0.0
+        patterns=[
+            (1,0,0,1),(0,0,1,1),(0,0,1,1),(0,0,1,1),(0,0,1,1),
+            (1,0,0,1),(0,1,1,0),(0,0,1,1),(1,1,0,0),(0,0,0,0),
+            (1,1,1,1),(1,0,1,0),(1,0,1,1),(0,1,1,1),(0,0,0,1),
+        ]
+        n=len(patterns)
+        forces=torch.zeros(n,4,3)
+        for i,pat in enumerate(patterns):
+            for j,gnd in enumerate(pat):
+                forces[i,j,2]=120.0 if gnd else 0.0
+        rays=torch.tensor([[[-0.4,0.,0.],[0.0,0.,0.],[0.55,0.,0.]]])
+        hits=torch.zeros(n,3,3)
+        hits[2,:,2]=torch.tensor([-0.7,-0.7,-0.69])  # pit floor local_flat
+        for i in range(3,n):
+            hits[i,:,2]=torch.tensor([-0.7,-0.7,-0.52])  # step ptp=0.18
+        cmds=torch.tensor([[0.8,0.,0.]]*n)
+        cmds[3]=torch.tensor([0.,0.,0.])
+        cmds[4]=torch.tensor([0.,0.,0.8])
+        masks={
+            'flat':torch.tensor([i==0 for i in range(n)],dtype=torch.bool),
+            'hf_pyramid_slope_inv':torch.tensor([i==1 for i in range(n)],dtype=torch.bool),
+            'pyramid_stairs_inv':torch.tensor([i>=2 for i in range(n)],dtype=torch.bool),
+        }
+        terrain=NS(cfg=NS(terrain_type='generator',terrain_generator=NS(sub_terrains={'pyramid_stairs_inv':None})),
+            terrain_types=torch.zeros(n,dtype=torch.long))
+        class Scene(dict):pass
+        scene=Scene()
+        scene.terrain=terrain
+        scene.sensors={
+            'contact_forces':NS(data=NS(net_normal_forces_w=NS(torch=forces))),
+            'height_scanner':NS(ray_starts=rays,cfg=NS(pattern_cfg=NS(resolution=.1)),data=NS(ray_hits_w=hits)),
+        }
+        env=NS(scene=scene,num_envs=n,device='cpu',command_manager=NS(get_command=lambda _:cmds))
+        wcfg=NS(name='contact_forces',body_ids=[0,1,2,3])
+        hcfg=NS(name='height_scanner')
+        with patch.object(mdp,'get_terrain_masks',return_value=masks):
+            df=mdp.rough_double_flight_penalty(env,wcfg,height_sensor_cfg=hcfg)
+            trot=mdp.rough_trot_gait_reward(env,wcfg,height_sensor_cfg=hcfg)
+        torch.testing.assert_close(df,torch.tensor([
+            0.,0.,0.,0.,0.,
+            0.,0.,1.,1.,2.,0.,0.,0.,0.,1.,
+        ]))
+        torch.testing.assert_close(trot,torch.tensor([
+            0.,0.,0.,0.,0.,
+            1.,1.,0.,0.,0.,0.,0.,.25,.25,0.,
+        ]))
 
     def test_tile_exit_and_promotion_use_the_same_boundary(self):
         n=3;called=[]

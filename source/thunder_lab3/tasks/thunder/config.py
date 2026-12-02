@@ -62,6 +62,12 @@ FRESH_MAX_WHEEL_BEHIND_HIP_M = 0.13          # Clears flat (+0.056 m), L9 slope 
 FRESH_LEG_JOINT_VEL_L2_WEIGHT = -1.0e-3      # 1x light global damping on stairs/boxes/rough/wave (~-0.05/s on L9 stairs)
 FRESH_SMOOTH_LEG_VEL_SCALE = 20.0            # -0.02 on flat, local-flat pit floors & smooth slopes (kills startup kick & pumping)
 
+# Gentle uneven-terrain-only gait-rhythm shaping (strictly 0 on flat, local-flat pit floors, smooth slopes & standing)
+FRESH_ROUGH_DOUBLE_FLIGHT_WEIGHT = -0.5      # Penalizes simultaneous front-pair or rear-pair flight (stops front double-hop pouncing)
+FRESH_ROUGH_TROT_GAIT_WEIGHT = 0.30          # Gentle diagonal trot sync + L/R anti-phase reward for crisp 1-2 stair cadence
+FRESH_GAIT_CONTACT_THRESHOLD_N = 10.0        # Wheel normal-contact threshold (~8% of 120 N static per-wheel load)
+FRESH_GAIT_MIN_CMD_SPEED = 0.1               # Planar XY command speed threshold (m/s) enabling uneven gait shaping
+
 # Exact GB building-code randomized stair treads (m), avoiding fixed 30 cm overfitting
 STAIR_STEP_WIDTH_DEFAULT = 0.30
 STAIR_STEP_WIDTH_RANGE = (0.26, 0.30)
