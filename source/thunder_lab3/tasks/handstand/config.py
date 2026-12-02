@@ -18,7 +18,7 @@ from thunder_lab3.assets.contract import POSE, POSE_CONTACT_HEIGHT
 
 HANDSTAND_TASK_ID = "Thunder-Handstand-Spin-v0"
 HANDSTAND_EXPERIMENT_NAME = "thunder_handstand_spin"
-HANDSTAND_TERRAIN_SCHEMA = "thunder_handstand_sim2real_v2"
+HANDSTAND_TERRAIN_SCHEMA = "thunder_handstand_sim2real_v3"
 HANDSTAND_PHYSICS_SCHEMA = "newton_mjwarp_plane_handstand_v1"
 
 HANDSTAND_CMD_DIM = 4  # [v_fwd, v_lat, w_spin, handstand_cmd]
@@ -44,9 +44,9 @@ HANDSTAND_WHEEL_ACTION_SCALE = 8.0
 # Used with terrain friction_combine_mode="multiply" (ground=1.0) so contact mu spans true [0.35, 1.80].
 HANDSTAND_FRICTION_RANGE = (0.35, 1.80)
 HANDSTAND_MASS_SCALE_RANGE = (0.85, 1.15)
-HANDSTAND_EFFORT_SCALE_LEG_RANGE = (0.80, 1.05)     # Battery voltage sag & thermal derating
+HANDSTAND_EFFORT_SCALE_LEG_RANGE = (0.78, 1.05)     # Battery voltage sag & thermal derating
 HANDSTAND_EFFORT_SCALE_WHEEL_RANGE = (0.85, 1.05)
-HANDSTAND_JOINT_FRICTION_LEG_RANGE = (0.0, 2.0)     # Gearbox Coulomb/viscous friction (Nm)
+HANDSTAND_JOINT_FRICTION_LEG_RANGE = (0.0, 2.5)     # Gearbox Coulomb/viscous friction (Nm)
 HANDSTAND_JOINT_ARMATURE_LEG_RANGE = (0.0, 0.08)    # Reflected rotor inertia (kg*m^2)
 HANDSTAND_JOINT_FRICTION_WHEEL_RANGE = (0.0, 0.20)
 HANDSTAND_KP_SCALE_RANGE = (0.80, 1.20)
@@ -56,7 +56,7 @@ HANDSTAND_ACTION_DELAY_MAX_STEPS = 2                # 0..2 control steps (0..40 
 HANDSTAND_ACTION_DELAY_JITTER_PROB = 0.15           # Per-step +1 frame bus jitter probability
 HANDSTAND_IMU_TILT_BIAS_RAD = 0.04                  # 3D (Rx, Ry, Rz) +-2.3 deg IMU mounting bias
 HANDSTAND_GYRO_BIAS_RAD_S = 0.10                    # Per-episode +-0.10 rad/s gyro constant drift
-HANDSTAND_ENCODER_ZERO_BIAS_RAD = 0.025             # Per-episode +-0.025 rad leg encoder calibration drift
+HANDSTAND_ENCODER_ZERO_BIAS_RAD = 0.035             # Per-episode +-0.035 rad (+-2 deg) leg encoder calibration drift
 HANDSTAND_WHEEL_RADIUS_M = 0.100
 HANDSTAND_SOLVER_NJMAX = 512
 

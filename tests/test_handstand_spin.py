@@ -251,6 +251,48 @@ class HandstandSpinMathTests(unittest.TestCase):
         )
         self.assertNotEqual(bad.returncode, 0)
 
+    def test_wheel_clearance_two_zone_barrier_contact_termination_and_torque_excess(self):
+        from thunder_lab3.tasks.handstand.mdp.rewards import (
+            leg_torque_excess_l2,
+            wheel_self_clearance_l2,
+            wheel_self_contact,
+        )
+
+        # 3 envs: [0] wide (+16cm gap, d=0.36m), [1] grazing (+2cm gap, d=0.22m), [2] touching (-1cm gap, d=0.19m)
+        pos = torch.tensor(
+            [
+                [[0.18, -0.22, 0.1], [0.18, 0.22, 0.1], [-0.18, -0.22, 0.1], [-0.18, 0.22, 0.1]],
+                [[0.11, -0.22, 0.1], [0.18, 0.22, 0.1], [-0.11, -0.22, 0.1], [-0.18, 0.22, 0.1]],
+                [[0.095, -0.22, 0.1], [0.18, 0.22, 0.1], [-0.095, -0.22, 0.1], [-0.18, 0.22, 0.1]],
+            ],
+            dtype=torch.float32,
+        )
+        torques = torch.tensor(
+            [
+                [50.0, 79.9, -80.0],
+                [90.0, 0.0, 0.0],
+                [120.0, -120.0, 0.0],
+            ],
+            dtype=torch.float32,
+        )
+        robot = NS(
+            body_names=["fr_foot_Link", "fl_foot_Link", "rr_foot_Link", "rl_foot_Link"],
+            data=NS(body_pos_w=NS(torch=pos), applied_torque=NS(torch=torques)),
+        )
+        env = NS(scene={"robot": robot})
+        pen = wheel_self_clearance_l2(env)
+        self.assertAlmostEqual(float(pen[0]), 0.0, places=6)
+        self.assertGreater(float(pen[1]), 6.0)
+        self.assertGreater(float(pen[2]), float(pen[1]) * 2.0)
+
+        hit = wheel_self_contact(env)
+        self.assertEqual(hit.tolist(), [False, False, True])
+
+        ex = leg_torque_excess_l2(env, NS(name="robot", joint_ids=[0, 1, 2]), threshold=80.0)
+        self.assertAlmostEqual(float(ex[0]), 0.0, places=6)
+        self.assertAlmostEqual(float(ex[1]), 100.0, places=4)
+        self.assertAlmostEqual(float(ex[2]), 3200.0, places=3)
+
     def test_handstand_symmetry_is_exact_involution(self):
         try:
             from tensordict import TensorDict

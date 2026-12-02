@@ -194,6 +194,16 @@ class HandstandSpinCommand(CommandTerm):
             rel_hs_spin=self.cfg.rel_hs_spin,
             fixed_mode=play_mode if play_mode in ("handstand", "spin") else None,
         )
+        # On 25% of resamples while actively spinning in Pose D', command a full bidirectional reversal (+w <-> -w)
+        # so the policy masters aggressive spin reversals under slopes, battery sag, and encoder bias.
+        if play_mode is None:
+            prev_cmd = self._cmd[ids]
+            was_hs_spin = (prev_cmd[:, 3] > 0.5) & (prev_cmd[:, 2].abs() >= HS_HIGH_SPIN_START_RAD_S)
+            do_reverse = was_hs_spin & (torch.rand(len(ids), device=self.device) < 0.25)
+            if bool(do_reverse.any()):
+                rev_cmd = prev_cmd.clone()
+                rev_cmd[:, 2] = -prev_cmd[:, 2]
+                new_cmd = torch.where(do_reverse.unsqueeze(-1), rev_cmd, new_cmd)
         new_hs = new_cmd[:, 3] > 0.5
         switched = new_hs != self._prev_hs[ids]
         self.time_since_mode_switch[ids] = torch.where(

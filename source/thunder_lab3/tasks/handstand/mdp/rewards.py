@@ -261,14 +261,18 @@ def rear_wheel_idle_vel_l2(env, asset_cfg) -> torch.Tensor:
 
 def wheel_self_clearance_l2(
     env,
-    min_same_side_dist: float = 0.32,
+    min_same_side_dist: float = 0.34,
     min_lr_dist: float = 0.24,
     scale: float = 0.10,
+    hard_same_side_dist: float = 0.26,
+    hard_scale: float = 0.05,
+    hard_boost: float = 8.0,
 ) -> torch.Tensor:
-    """Hard geometric anti-collision barrier preventing wheels from squeezing together (tire diameter = 20 cm).
+    """Two-zone geometric anti-collision barrier preventing wheels from squeezing or grazing (tire diameter = 20 cm).
 
-    Enforces >= +12 cm surface gap between same-side wheels (FR-RR, FL-RL) and >= +18.9 cm between
-    left/right wheels (FR-FL, RR-RL) so policies cannot cheat 4-wheel spin or kick-up by overlapping tires.
+    Zone 1 (soft buffer): d < 0.34 m (+14 cm gap) applies gentle quadratic pressure to keep wide wheel clearance.
+    Zone 2 (hard red-line): d < 0.26 m (+6 cm gap) escalates 8x steeper so even a 2-3 frame kick-up graze costs
+    far more than any early-handstand reward gain.
     """
     pos = env.scene["robot"].data.body_pos_w.torch[:, _all_wheel_body_ids(env), :]
     # WHEEL_BODIES order: [fr, fl, rr, rl]
@@ -278,16 +282,32 @@ def wheel_self_clearance_l2(
     d_rr_rl = torch.linalg.vector_norm(pos[:, 2] - pos[:, 3], dim=-1)
     v_fr_rr = ((min_same_side_dist - d_fr_rr).clamp_min(0.0) / scale).square()
     v_fl_rl = ((min_same_side_dist - d_fl_rl).clamp_min(0.0) / scale).square()
+    h_fr_rr = hard_boost * ((hard_same_side_dist - d_fr_rr).clamp_min(0.0) / hard_scale).square()
+    h_fl_rl = hard_boost * ((hard_same_side_dist - d_fl_rl).clamp_min(0.0) / hard_scale).square()
     v_fr_fl = ((min_lr_dist - d_fr_fl).clamp_min(0.0) / scale).square()
     v_rr_rl = ((min_lr_dist - d_rr_rl).clamp_min(0.0) / scale).square()
-    return v_fr_rr + v_fl_rl + v_fr_fl + v_rr_rl
+    return v_fr_rr + v_fl_rl + h_fr_rr + h_fl_rl + v_fr_fl + v_rr_rl
 
 
-def leg_torque_excess_l2(env, asset_cfg, threshold: float = 85.0) -> torch.Tensor:
-    """Deadbanded quadratic penalty on leg torque spikes above 85 Nm (71% of 120 Nm limit).
+def wheel_self_contact(
+    env,
+    min_same_side_dist: float = 0.205,
+    min_lr_dist: float = 0.12,
+) -> torch.Tensor:
+    """Hard red-line termination if same-side tires physically touch (<0.5 cm gap) or L-R wheels scissor."""
+    pos = env.scene["robot"].data.body_pos_w.torch[:, _all_wheel_body_ids(env), :]
+    d_fr_rr = torch.linalg.vector_norm(pos[:, 0] - pos[:, 2], dim=-1)
+    d_fl_rl = torch.linalg.vector_norm(pos[:, 1] - pos[:, 3], dim=-1)
+    d_fr_fl = torch.linalg.vector_norm(pos[:, 0] - pos[:, 1], dim=-1)
+    d_rr_rl = torch.linalg.vector_norm(pos[:, 2] - pos[:, 3], dim=-1)
+    return (d_fr_rr < min_same_side_dist) | (d_fl_rl < min_same_side_dist) | (d_fr_fl < min_lr_dist) | (d_rr_rl < min_lr_dist)
 
-    Zero cost during normal locomotion/handstand balance (<= 85 Nm), strongly suppressing 1-2 frame
-    120 Nm transient slams during kick-up and landing.
+
+def leg_torque_excess_l2(env, asset_cfg, threshold: float = 80.0) -> torch.Tensor:
+    """Deadbanded quadratic penalty on leg torque spikes above 80 Nm (67% of 120 Nm limit).
+
+    Zero cost during normal locomotion/handstand balance (<= 80 Nm), strongly suppressing 1-4 frame
+    120 Nm transient slams during kick-up, crouch spin entry, and landing.
     """
     tau = env.scene[asset_cfg.name].data.applied_torque.torch[:, asset_cfg.joint_ids]
     excess = (tau.abs() - threshold).clamp_min(0.0)

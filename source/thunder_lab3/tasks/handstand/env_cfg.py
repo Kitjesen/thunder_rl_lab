@@ -91,7 +91,7 @@ def flat_arena_terrain_cfg() -> TerrainGeneratorCfg:
 
 
 def sim2real_arena_terrain_cfg() -> TerrainGeneratorCfg:
-    """Real-world floor generalization mix: 50% flat, 30% smooth +-4 deg waves, 20% +-1.2 cm micro-rough."""
+    """Real-world floor generalization mix: 45% flat, 35% sustained +-3..5 deg waves, 20% +-1.5 cm micro-rough."""
     return TerrainGeneratorCfg(
         class_type=PerSubTerrainSlopeThresholdGenerator,
         size=(32.0, 32.0),
@@ -107,12 +107,12 @@ def sim2real_arena_terrain_cfg() -> TerrainGeneratorCfg:
         curriculum=True,
         color_scheme="none",
         sub_terrains={
-            "flat": MeshFlatSlabTerrainCfg(proportion=0.50),
+            "flat": MeshFlatSlabTerrainCfg(proportion=0.45),
             "gentle_wave": terrain_gen.HfWaveTerrainCfg(
-                proportion=0.30, border_width=0.5, amplitude_range=(0.04, 0.12), num_waves=3
+                proportion=0.35, border_width=0.5, amplitude_range=(0.06, 0.15), num_waves=3
             ),
             "micro_rough": terrain_gen.HfRandomUniformTerrainCfg(
-                proportion=0.20, border_width=0.5, noise_range=(-0.012, 0.012), noise_step=0.004
+                proportion=0.20, border_width=0.5, noise_range=(-0.015, 0.015), noise_step=0.005
             ),
         },
     )
@@ -347,11 +347,18 @@ class HandstandRewardsCfg:
     front_hip_splay = RewardTermCfg(func=hs_mdp.front_hip_splay_l1, weight=-0.50)
     rear_hip_splay = RewardTermCfg(func=hs_mdp.rear_hip_splay_l1, weight=-0.50)
 
-    # Hard red-line geometric wheel anti-collision barrier (>= +12 cm same-side surface clearance)
+    # Hard two-zone geometric wheel anti-collision barrier (soft <+14cm, 8x hard wall <+6cm)
     wheel_self_clearance = RewardTermCfg(
         func=hs_mdp.wheel_self_clearance_l2,
-        weight=-12.0,
-        params={"min_same_side_dist": 0.32, "min_lr_dist": 0.24, "scale": 0.10},
+        weight=-25.0,
+        params={
+            "min_same_side_dist": 0.34,
+            "min_lr_dist": 0.24,
+            "scale": 0.10,
+            "hard_same_side_dist": 0.26,
+            "hard_scale": 0.05,
+            "hard_boost": 8.0,
+        },
     )
 
     # Stability, smoothness & hardware protection (zero penalty on pure vertical spin!)
@@ -369,13 +376,13 @@ class HandstandRewardsCfg:
     )
     touchdown_velocity_l2 = RewardTermCfg(
         func=thunder_terms.TouchdownVelocity,
-        weight=-0.40,
+        weight=-0.80,
         params={"velocity_threshold": 0.15, "sensor_cfg": WHEEL_CONTACTS, "asset_cfg": WHEEL_BODIES_CFG},
     )
     leg_torque_excess = RewardTermCfg(
         func=hs_mdp.leg_torque_excess_l2,
-        weight=-1.5e-3,
-        params={"asset_cfg": LEGS, "threshold": 85.0},
+        weight=-1.5e-2,
+        params={"asset_cfg": LEGS, "threshold": 80.0},
     )
     joint_pos_limits = RewardTermCfg(func=lab_mdp.joint_pos_limits, weight=-3.0, params={"asset_cfg": LEGS})
     joint_torques_l2 = RewardTermCfg(func=lab_mdp.joint_torques_l2, weight=-1.5e-5, params={"asset_cfg": LEGS})
@@ -407,6 +414,7 @@ class HandstandTerminationsCfg:
         params={"threshold": 15.0, "sensor_cfg": BASE_CONTACTS},
     )
     collapsed_or_flipped = TerminationTermCfg(func=hs_mdp.base_collapsed_or_flipped)
+    wheel_self_contact = TerminationTermCfg(func=hs_mdp.wheel_self_contact)
 
 
 @configclass
