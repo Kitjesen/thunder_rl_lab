@@ -98,9 +98,9 @@ def configure_randomization(cfg):
         sensor_bvh_shape_flags=int(ShapeFlags.COLLIDE_SHAPES),
         body_com_buckets=BodyComBucketRandomizationCfg(
             body_name_pattern=r"(?:^|/)Robot/Geometry/base_link$",
-            x_offset_range=(0.0, 0.1),
+            x_offset_range=(-0.05, 0.05),
             y_offset_range=(-0.05, 0.05),
-            z_offset_range=(0.0, 0.05),
+            z_offset_range=(-0.02, 0.02),
             num_buckets=10,
             seed=42,
         ),

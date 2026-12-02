@@ -52,6 +52,8 @@ def main():
                         help="With --warmstart only: starting speed-curriculum iteration (defaults to checkpoint value)")
     parser.add_argument("--speed-catchup-rate", type=float, default=None,
                         help="With --warmstart only: extra speed-curriculum iterations caught up per update")
+    parser.add_argument("--warmstart-min-std", type=float, default=None,
+                        help="With --warmstart only: minimum policy action noise std floor applied on load")
     parser.add_argument("--legacy", action="store_true", help="Playback only: use the frozen 19538 environment")
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--run-name", default="")
@@ -95,6 +97,11 @@ def main():
                 parser.error(f"{flag_name} requires --warmstart")
             if not math.isfinite(float(value)) or float(value) < 0.0:
                 parser.error(f"{flag_name} must be finite and non-negative")
+    if args.warmstart_min_std is not None:
+        if not args.warmstart:
+            parser.error("--warmstart-min-std requires --warmstart")
+        if not math.isfinite(float(args.warmstart_min_std)) or float(args.warmstart_min_std) <= 0.0:
+            parser.error("--warmstart-min-std must be finite and positive")
     if args.mode == "train" and args.checkpoint is not None and not (args.resume or args.warmstart):
         parser.error("Fresh training loads no checkpoint; use --resume or --warmstart explicitly")
     if args.legacy and args.mode != "play":
@@ -156,6 +163,7 @@ def main():
             "prior_updates": args.prior_updates,
             "speed_start_iter": args.speed_start_iter,
             "speed_catchup_rate": args.speed_catchup_rate,
+            "warmstart_min_std": args.warmstart_min_std,
             "recording": "Go2 video_utils / env.video_recorders / Newton GL" if args.video else "disabled"}
     print(json.dumps(plan, indent=2), flush=True)
     if not args.execute:
@@ -203,6 +211,7 @@ def main():
         ("NEWPOSE_WARMSTART_PRIOR_UPDATES", args.prior_updates),
         ("NEWPOSE_WARMSTART_SPEED_START_ITER", args.speed_start_iter),
         ("NEWPOSE_WARMSTART_SPEED_CATCHUP_RATE", args.speed_catchup_rate),
+        ("NEWPOSE_WARMSTART_MIN_STD", args.warmstart_min_std),
     ):
         if arg_val is not None:
             os.environ[env_key] = str(arg_val)

@@ -358,6 +358,55 @@ class FreshRunnerTests(unittest.TestCase):
             with patch.dict(os.environ, {"NEWPOSE_WARMSTART_WEIGHTS_ONLY": "1", "NEWPOSE_WARMSTART_PRIOR_UPDATES": "1"}):
                 with self.assertRaisesRegex(ValueError, "NEWPOSE_WARMSTART_PRIOR_UPDATES"):
                     s_bad.load(ckpt1)
+            with patch.dict(os.environ, {"NEWPOSE_WARMSTART_WEIGHTS_ONLY": "1", "NEWPOSE_WARMSTART_MIN_STD": "0"}):
+                with self.assertRaisesRegex(ValueError, "NEWPOSE_WARMSTART_MIN_STD"):
+                    s_bad.load(ckpt1)
+
+            # Warmstart min-std floor lifts shrunk scalar/log exploration noise while keeping larger dims intact
+            s_src = ThunderMoeCtsRunner(NativeSyntheticEnv(), runner_config(), str(Path(directory) / "s_src"), "cpu")
+            with torch.no_grad():
+                init_std = torch.full_like(s_src.alg.policy.std, 0.35)
+                init_std[-1] = 1.2
+                s_src.alg.policy.std.copy_(init_std)
+            ckpt_min = Path(directory) / "s_src" / "model_1.pt"
+            s_src.completed_updates = 1
+            s_src.save(ckpt_min)
+
+            s_min = ThunderMoeCtsRunner(NativeSyntheticEnv(), runner_config(), str(Path(directory) / "s_min"), "cpu")
+            with patch.dict(os.environ, {
+                "NEWPOSE_WARMSTART_WEIGHTS_ONLY": "1",
+                "NEWPOSE_WARMSTART_MIN_STD": "0.75",
+            }):
+                s_min.load(ckpt_min)
+            expected_std = torch.full_like(s_min.alg.policy.std, 0.75)
+            expected_std[-1] = 1.2
+            self.assertTrue(torch.allclose(s_min.alg.policy.std.detach(), expected_std, atol=1e-6))
+            self.assertAlmostEqual(s_min.environment_resume_status["warmstart_min_std"], 0.75)
+            self.assertAlmostEqual(s_min._compat_provenance["warmstart_min_std"], 0.75)
+            s_min.learn(1)
+            saved_min = load_checkpoint(Path(directory) / "s_min" / "model_1.pt")
+            self.assertAlmostEqual(saved_min["compat_provenance"]["warmstart_min_std"], 0.75)
+
+            cfg_log = runner_config()
+            cfg_log["policy"]["noise_std_type"] = "log"
+            s_log_src = ThunderMoeCtsRunner(NativeSyntheticEnv(), cfg_log, str(Path(directory) / "s_log_src"), "cpu")
+            with torch.no_grad():
+                init_log = torch.full_like(s_log_src.alg.policy.log_std, math.log(0.4))
+                init_log[-1] = math.log(1.1)
+                s_log_src.alg.policy.log_std.copy_(init_log)
+            ckpt_log = Path(directory) / "s_log_src" / "model_1.pt"
+            s_log_src.completed_updates = 1
+            s_log_src.save(ckpt_log)
+
+            s_log_min = ThunderMoeCtsRunner(NativeSyntheticEnv(), cfg_log, str(Path(directory) / "s_log_min"), "cpu")
+            with patch.dict(os.environ, {
+                "NEWPOSE_WARMSTART_WEIGHTS_ONLY": "1",
+                "NEWPOSE_WARMSTART_MIN_STD": "0.75",
+            }):
+                s_log_min.load(ckpt_log)
+            expected_log_std = torch.full_like(s_log_min.alg.policy.log_std, 0.75)
+            expected_log_std[-1] = 1.1
+            self.assertTrue(torch.allclose(s_log_min.alg.policy.log_std.detach().exp(), expected_log_std, atol=1e-6))
 
 
 if __name__ == "__main__":

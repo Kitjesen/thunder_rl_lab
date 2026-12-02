@@ -13,13 +13,17 @@ from thunder_lab3.tasks.thunder.env_cfg import (RewardsCfg,FreshRewardsCfg,Comma
 from thunder_lab3.tasks.thunder.config import (
     BOXES_PROPORTION,CONTACT_FORCE_THRESHOLD_N,EVAL_TERRAIN_MAP,FLAT_PROPORTION,
     FRESH_EXCESS_TILT_WEIGHT,FRESH_FLAT_ORIENTATION_L2_WEIGHT,FRESH_FLAT_POSTURE_SCALE,
-    FRESH_HEIGHT_MAX_REF_LAG,FRESH_HEIGHT_MAX_REF_SPEED,FRESH_HEIGHT_MIN_NORMAL_COS,
-    FRESH_HEIGHT_TOLERANCE,FRESH_HIP_INWARD_SCALE,FRESH_HIP_LATERAL_STD,
-    FRESH_HIP_POS_PENALTY_WEIGHT,FRESH_HIP_STRAIGHT_SCALE,FRESH_HIP_TARGET_POS,
+    FRESH_HEIGHT_FINAL_SCALE,FRESH_HEIGHT_MAX_REF_LAG,FRESH_HEIGHT_MAX_REF_SPEED,FRESH_HEIGHT_MIN_NORMAL_COS,
+    FRESH_HEIGHT_TOLERANCE,FRESH_HIP_L2_SCALE,FRESH_HIP_LATERAL_STD,
+    FRESH_HIP_OUTWARD_L1_SCALE,FRESH_HIP_OUTWARD_L2_SCALE,
+    FRESH_HIP_OVER_INWARD_L2_SCALE,FRESH_HIP_OVER_INWARD_RAD,
+    FRESH_HIP_POS_PENALTY_WEIGHT,FRESH_HIP_STRAIGHT_SCALE,FRESH_HIP_TUCK_TARGET_RAD,
     FRESH_JOINT_POS_PENALTY_WEIGHT,FRESH_JOINT_TORQUES_L2_WEIGHT,
     FRESH_LEG_JOINT_VEL_L2_WEIGHT,FRESH_MAX_PITCH_DEG,FRESH_MAX_ROLL_DEG,
     FRESH_OBSTACLE_STRIDE_MAX_S,FRESH_OBSTACLE_STRIDE_MIN_S,FRESH_OBSTACLE_STRIDE_WEIGHT,
-    FRESH_OBSTACLE_TROT_WEIGHT,FRESH_SLOPE_POSTURE_SCALE,FRESH_SMOOTH_LEG_VEL_SCALE,
+    FRESH_OBSTACLE_TROT_WEIGHT,FRESH_POSTURE_L2_SCALE,
+    FRESH_SLOPE_POSTURE_SCALE,FRESH_SLOPE_WHEEL_AIR_SCALE,FRESH_SMOOTH_LEG_VEL_SCALE,
+    FRESH_SMOOTH_SYMMETRY_LAT_STD,FRESH_SMOOTH_SYMMETRY_WEIGHT,
     FRESH_SMOOTH_WHEEL_AIR_WEIGHT,FRESH_STAIRS_DOWN_POSTURE_SCALE,
     FRESH_STAIRS_DOWN_WHEEL_AIR_SCALE,FRESH_STAND_STILL_POSTURE_SCALE,FRESH_TARGET_HEIGHT,
     FRESH_TRACK_YAW_STD,FRESH_WHEEL_CONTACT_THRESHOLD_N,FRESH_WHEEL_TORQUES_L2_WEIGHT,
@@ -227,7 +231,7 @@ class FullContractTest(unittest.TestCase):
         self.assertEqual(fresh.curriculum.base_linear_velocity_z.params,
             dict(term_name='lin_vel_z_l2',initial_weight=-2.,final_weight=0.,start_it=0,end_it=1500))
         self.assertEqual(fresh.curriculum.base_height.params,
-            dict(term_name='cropped_ground_height',initial_weight=-1.,final_weight=-10.,start_it=0,end_it=5000))
+            dict(term_name='cropped_ground_height',initial_weight=-1.,final_weight=-FRESH_HEIGHT_FINAL_SCALE,start_it=0,end_it=5000))
         self.assertFalse(hasattr(legacy.curriculum,'base_height'))
         fresh.scene.robot.init_state.joint_pos['fr_thigh_joint']=0.
         fresh.height_options.target_height=.5
@@ -245,7 +249,7 @@ class FullContractTest(unittest.TestCase):
         cfg.height_weight=-.5;cfg.apply_candidate_features()
         self.assertEqual(cfg.rewards.cropped_ground_height.weight,-.5)
         self.assertEqual(cfg.curriculum.base_height.params['initial_weight'],-.5)
-        self.assertEqual(cfg.curriculum.base_height.params['final_weight'],-5.)
+        self.assertEqual(cfg.curriculum.base_height.params['final_weight'],-.5*FRESH_HEIGHT_FINAL_SCALE)
 
     def test_playback_disables_new_uncertainty_without_mutating_training(self):
         with patch('thunder_lab3.tasks.thunder.env_cfg.robot_cfg',return_value=None), \
@@ -282,9 +286,13 @@ class FullContractTest(unittest.TestCase):
         self.assertEqual(fresh.hip_pos_penalty_l1.weight,FRESH_HIP_POS_PENALTY_WEIGHT)
         self.assertEqual(fresh.hip_pos_penalty_l1.params['asset_cfg'].joint_names,HIPS.joint_names)
         self.assertEqual(fresh.hip_pos_penalty_l1.params['straight_scale'],FRESH_HIP_STRAIGHT_SCALE)
-        self.assertEqual(fresh.hip_pos_penalty_l1.params['target_pos'],FRESH_HIP_TARGET_POS)
+        self.assertEqual(fresh.hip_pos_penalty_l1.params['tuck_target_rad'],FRESH_HIP_TUCK_TARGET_RAD)
         self.assertEqual(fresh.hip_pos_penalty_l1.params['lateral_std'],FRESH_HIP_LATERAL_STD)
-        self.assertEqual(fresh.hip_pos_penalty_l1.params['inward_scale'],FRESH_HIP_INWARD_SCALE)
+        self.assertEqual(fresh.hip_pos_penalty_l1.params['l2_scale'],FRESH_HIP_L2_SCALE)
+        self.assertEqual(fresh.hip_pos_penalty_l1.params['outward_l1_scale'],FRESH_HIP_OUTWARD_L1_SCALE)
+        self.assertEqual(fresh.hip_pos_penalty_l1.params['outward_l2_scale'],FRESH_HIP_OUTWARD_L2_SCALE)
+        self.assertEqual(fresh.hip_pos_penalty_l1.params['over_inward_rad'],FRESH_HIP_OVER_INWARD_RAD)
+        self.assertEqual(fresh.hip_pos_penalty_l1.params['over_inward_l2_scale'],FRESH_HIP_OVER_INWARD_L2_SCALE)
         self.assertIs(fresh.excess_tilt_l2.func,mdp.excess_tilt_l2)
         self.assertEqual(fresh.excess_tilt_l2.weight,FRESH_EXCESS_TILT_WEIGHT)
         self.assertEqual(fresh.excess_tilt_l2.params,{'max_pitch_deg':FRESH_MAX_PITCH_DEG,'max_roll_deg':FRESH_MAX_ROLL_DEG})
@@ -298,6 +306,11 @@ class FullContractTest(unittest.TestCase):
         self.assertEqual(fresh.joint_pos_penalty_l1.params['stand_still_scale'],FRESH_STAND_STILL_POSTURE_SCALE)
         self.assertEqual(fresh.joint_pos_penalty_l1.params['slope_scale'],FRESH_SLOPE_POSTURE_SCALE)
         self.assertEqual(fresh.joint_pos_penalty_l1.params['stairs_down_scale'],FRESH_STAIRS_DOWN_POSTURE_SCALE)
+        self.assertEqual(fresh.joint_pos_penalty_l1.params['l2_scale'],FRESH_POSTURE_L2_SCALE)
+        self.assertIs(fresh.smooth_leg_symmetry_l2.func,mdp.smooth_leg_symmetry_l2)
+        self.assertEqual(fresh.smooth_leg_symmetry_l2.weight,FRESH_SMOOTH_SYMMETRY_WEIGHT)
+        self.assertEqual(fresh.smooth_leg_symmetry_l2.params['lateral_std'],FRESH_SMOOTH_SYMMETRY_LAT_STD)
+        self.assertFalse(hasattr(old,'smooth_leg_symmetry_l2'))
         self.assertIs(fresh.leg_joint_vel_l2.func,mdp.smooth_terrain_leg_vel_l2)
         self.assertEqual(fresh.leg_joint_vel_l2.weight,FRESH_LEG_JOINT_VEL_L2_WEIGHT)
         self.assertEqual(fresh.leg_joint_vel_l2.params['smooth_scale'],FRESH_SMOOTH_LEG_VEL_SCALE)
@@ -305,6 +318,7 @@ class FullContractTest(unittest.TestCase):
         self.assertIs(fresh.smooth_wheel_airborne.func,mdp.smooth_terrain_wheel_airborne)
         self.assertEqual(fresh.smooth_wheel_airborne.weight,FRESH_SMOOTH_WHEEL_AIR_WEIGHT)
         self.assertEqual(fresh.smooth_wheel_airborne.params['force_threshold'],FRESH_WHEEL_CONTACT_THRESHOLD_N)
+        self.assertEqual(fresh.smooth_wheel_airborne.params['slope_scale'],FRESH_SLOPE_WHEEL_AIR_SCALE)
         self.assertEqual(fresh.smooth_wheel_airborne.params['stairs_down_scale'],FRESH_STAIRS_DOWN_WHEEL_AIR_SCALE)
         self.assertIs(fresh.obstacle_trot_cadence.func,mdp.obstacle_trot_cadence)
         self.assertEqual(fresh.obstacle_trot_cadence.weight,FRESH_OBSTACLE_TROT_WEIGHT)
@@ -370,6 +384,27 @@ class FullContractTest(unittest.TestCase):
             2.5*(4*.20*1.5),2.5*(4*.20),2.5*(2*.20*1.5),2.5*(2*.20*1.5),
             expected_lat_scale*(4*.20*1.5),expected_lat_scale*(4*.20*1.5),
         ]))
+
+        # Slight 0.08 rad inward tuck + L2 + outward/over-inward barriers (exact minimum at 0.08, mirror-invariant)
+        q_tuck=torch.tensor([
+            [-0.08, 0.08, 0.08,-0.08],  # exact 0.08 rad tuck -> 0
+            [ 0.12,-0.12,-0.12, 0.12],  # 0.12 rad outward splay on all 4 hips
+            [-0.12, 0.08, 0.24,-0.02],  # asymmetric + over-inward rr
+            [-0.08, 0.12, 0.02,-0.24],  # sagittal mirror of env 2
+            [-0.24, 0.24, 0.24,-0.24],  # over-inward (+0.24 rad) hitting barrier above 0.14
+        ])
+        env_tuck=NS(scene={'robot':NS(joint_names=['fr_hip_joint','fl_hip_joint','rr_hip_joint','rl_hip_joint'],
+            data=NS(joint_pos=NS(torch=q_tuck),default_joint_pos=NS(torch=torch.zeros_like(q_tuck))))},
+            command_manager=NS(get_command=lambda _:torch.zeros(5,3)))
+        vals_tuck=mdp.hip_deviation_l1(
+            env_tuck,cfg,straight_scale=2.5,lateral_std=.35,
+            tuck_target_rad=0.08,l2_scale=2.0,outward_l1_scale=1.5,outward_l2_scale=6.0,
+            over_inward_rad=0.14,over_inward_l2_scale=4.0)
+        torch.testing.assert_close(vals_tuck[0],torch.tensor(0.0))
+        torch.testing.assert_close(vals_tuck[1],torch.tensor(2.5*4*(0.20+2.0*0.04+0.5*0.12+6.0*0.0144)),atol=1e-5,rtol=0.)
+        torch.testing.assert_close(vals_tuck[2],vals_tuck[3])
+        torch.testing.assert_close(vals_tuck[4],torch.tensor(2.5*4*(0.16+2.0*0.0256+4.0*0.01)),atol=1e-5,rtol=0.)
+        self.assertGreater(float(vals_tuck[1]),float(vals_tuck[4]))
 
         # Excess tilt: 0 inside 38 deg pitch / 8 deg roll deadband, quadratic above, L/R mirror invariant.
         def grav(p_deg,r_deg):
@@ -445,6 +480,35 @@ class FullContractTest(unittest.TestCase):
         torch.testing.assert_close(plane_vel,torch.tensor([20.0,20.0,20.0,20.0,10000.0]))
         self.assertGreater(float(mdp.flat_orientation_l2(env)[2]),0.0)
 
+        # Flat posture L1+L2 and smooth L/R leg mirror symmetry (active on flat/slopes, gated on turns, 0 on stairs)
+        leg_names=[
+            'fr_hip_joint','fr_thigh_joint','fr_calf_joint',
+            'fl_hip_joint','fl_thigh_joint','fl_calf_joint',
+            'rr_hip_joint','rr_thigh_joint','rr_calf_joint',
+            'rl_hip_joint','rl_thigh_joint','rl_calf_joint',
+        ]
+        q_sym_base=torch.tensor([-0.08,-0.93,1.96, 0.08,0.93,-1.96, 0.08,0.93,-1.96, -0.08,-0.93,1.96])
+        q_sym=q_sym_base.repeat(6,1)
+        q_sym[1,1]+=0.50; q_sym[2,1]+=0.50; q_sym[3,1]+=0.50  # fr_thigh asymmetry -> (q_fr+q_fl)^2 = 0.25
+        q_sym[4,1]+=3.00                                        # huge asymmetry on stairs -> gated to 0
+        q_sym[5,4]-=0.50                                        # mirrored asymmetry on fl_thigh -> identical to env 1
+        cmd_sym=torch.tensor([[2.,0.,0.],[2.,0.,0.],[1.5,0.,0.],[1.0,0.,0.7],[0.6,0.,0.],[2.,0.,0.]])
+        terr_sym=['flat','flat','hf_pyramid_slope','hf_pyramid_slope_inv','stairs_up','flat']
+        env_sym=NS(
+            scene={'robot':NS(joint_names=leg_names,data=NS(joint_pos=NS(torch=q_sym),
+                default_joint_pos=NS(torch=q_sym_base.repeat(6,1))))},
+            command_manager=NS(get_command=lambda _:cmd_sym))
+        cfg_legs=NS(name='robot',joint_ids=list(range(12)))
+        with patch.object(mdp,'_terrain_type_mask',side_effect=lambda _e,ts:torch.tensor([t in ts for t in terr_sym])):
+            sym_vals=mdp.smooth_leg_symmetry_l2(env_sym,cfg_legs,lateral_std=0.35)
+            p_l1=mdp.flat_rolling_posture_l1(env_sym,cfg_legs,flat_moving_scale=20.,l2_scale=0.0)
+            p_l12=mdp.flat_rolling_posture_l1(env_sym,cfg_legs,flat_moving_scale=20.,l2_scale=3.0)
+        torch.testing.assert_close(sym_vals,torch.tensor([
+            0.0,0.25,0.25,0.25*math.exp(-1.0),0.0,0.25
+        ]),atol=1e-6,rtol=0.)
+        torch.testing.assert_close(p_l1[1],torch.tensor(20.0*0.50))
+        torch.testing.assert_close(p_l12[1],torch.tensor(20.0*(0.50+3.0*0.25)))
+
     def test_smooth_wheel_airborne_and_obstacle_cadence_and_stride_clearance(self):
         # 11 environments checking terrain gating (including stairs_down exclusion), diagonal trot, and stride bounds
         n=11
@@ -512,9 +576,12 @@ class FullContractTest(unittest.TestCase):
         scfg=NS(name='contact_forces',body_ids=[0,1,2,3])
         with patch.object(mdp,'get_terrain_masks',return_value=masks):
             air_vals=mdp.smooth_terrain_wheel_airborne(env,scfg,force_threshold=10.,stairs_down_scale=0.25)
+            slope_air_vals=mdp.smooth_terrain_wheel_airborne(
+                env,scfg,force_threshold=10.,slope_scale=0.15,stairs_down_scale=0.25)
             trot_vals=mdp.obstacle_trot_cadence(env,scfg,force_threshold=10.)
             stride_vals=mdp.obstacle_stride_clearance(env,scfg,min_air_time=0.12,max_air_time=0.32)
         torch.testing.assert_close(air_vals,torch.tensor([2.,1.,0.,0.,0.,0.,0.,0.,0.,0.,0.5]))
+        torch.testing.assert_close(slope_air_vals,torch.tensor([2.,0.15,0.,0.,0.,0.,0.,0.,0.,0.,0.5]))
         torch.testing.assert_close(trot_vals,torch.tensor([0.,0.,0.,1.,1.,0.,0.,0.,0.,0.,0.]))
         torch.testing.assert_close(stride_vals,torch.tensor([0.,0.,0.,.10,.10,.20,0.,0.,0.,0.,0.]),atol=1e-6,rtol=0.)
 

@@ -146,6 +146,24 @@ class ThunderMoeCtsRunner(MoeCtsRunner):
             else:
                 speed_catchup_rate = float(WARMSTART_SPEED_CATCHUP_RATE)
 
+            min_std_env = os.environ.get("NEWPOSE_WARMSTART_MIN_STD")
+            warmstart_min_std = None
+            if min_std_env:
+                warmstart_min_std = float(min_std_env)
+                if not math.isfinite(warmstart_min_std) or warmstart_min_std <= 0.0:
+                    raise ValueError("NEWPOSE_WARMSTART_MIN_STD must be finite and positive")
+                policy = self.alg.policy
+                clamped = False
+                with torch.no_grad():
+                    if getattr(policy, "std", None) is not None:
+                        policy.std.clamp_min_(warmstart_min_std)
+                        clamped = True
+                    if getattr(policy, "log_std", None) is not None:
+                        policy.log_std.clamp_min_(math.log(warmstart_min_std))
+                        clamped = True
+                if not clamped:
+                    raise ValueError("Policy exposes neither std nor log_std for NEWPOSE_WARMSTART_MIN_STD")
+
             self._prior_cumulative_updates = int(prior_updates)
             self._curriculum_schedule = {
                 "prior_updates": int(prior_updates),
@@ -164,6 +182,7 @@ class ThunderMoeCtsRunner(MoeCtsRunner):
                 warmstart_source_urdf_sha256=saved["training_contract"].get("urdf_sha256"),
                 warmstart_allow_urdf_change=allow_urdf_change,
                 warmstart_source_run_id=saved_prov.get("run_id"),
+                warmstart_min_std=warmstart_min_std,
                 prior_cumulative_updates=int(prior_updates),
                 cumulative_updates=int(prior_updates),
                 speed_curriculum_start_iter=float(speed_start_iter),
@@ -177,6 +196,7 @@ class ThunderMoeCtsRunner(MoeCtsRunner):
                 "prior_cumulative_updates": int(prior_updates),
                 "speed_start_iter": float(speed_start_iter),
                 "speed_catchup_rate": float(speed_catchup_rate),
+                "warmstart_min_std": warmstart_min_std,
                 "allow_urdf_change": allow_urdf_change,
                 "course_restored": False,
                 "physics_state_restored": False,

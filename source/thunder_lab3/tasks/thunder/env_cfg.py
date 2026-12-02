@@ -29,15 +29,20 @@ from .config import (
     FRESH_EXCESS_TILT_WEIGHT,
     FRESH_FLAT_ORIENTATION_L2_WEIGHT,
     FRESH_FLAT_POSTURE_SCALE,
+    FRESH_HEIGHT_FINAL_SCALE,
     FRESH_HEIGHT_MAX_REF_LAG,
     FRESH_HEIGHT_MAX_REF_SPEED,
     FRESH_HEIGHT_MIN_NORMAL_COS,
     FRESH_HEIGHT_TOLERANCE,
-    FRESH_HIP_INWARD_SCALE,
+    FRESH_HIP_L2_SCALE,
     FRESH_HIP_LATERAL_STD,
+    FRESH_HIP_OUTWARD_L1_SCALE,
+    FRESH_HIP_OUTWARD_L2_SCALE,
+    FRESH_HIP_OVER_INWARD_L2_SCALE,
+    FRESH_HIP_OVER_INWARD_RAD,
     FRESH_HIP_POS_PENALTY_WEIGHT,
     FRESH_HIP_STRAIGHT_SCALE,
-    FRESH_HIP_TARGET_POS,
+    FRESH_HIP_TUCK_TARGET_RAD,
     FRESH_JOINT_POS_PENALTY_WEIGHT,
     FRESH_JOINT_TORQUES_L2_WEIGHT,
     FRESH_LEG_JOINT_VEL_L2_WEIGHT,
@@ -47,8 +52,12 @@ from .config import (
     FRESH_OBSTACLE_STRIDE_MIN_S,
     FRESH_OBSTACLE_STRIDE_WEIGHT,
     FRESH_OBSTACLE_TROT_WEIGHT,
+    FRESH_POSTURE_L2_SCALE,
     FRESH_SLOPE_POSTURE_SCALE,
+    FRESH_SLOPE_WHEEL_AIR_SCALE,
     FRESH_SMOOTH_LEG_VEL_SCALE,
+    FRESH_SMOOTH_SYMMETRY_LAT_STD,
+    FRESH_SMOOTH_SYMMETRY_WEIGHT,
     FRESH_SMOOTH_WHEEL_AIR_WEIGHT,
     FRESH_STAIRS_DOWN_POSTURE_SCALE,
     FRESH_STAIRS_DOWN_WHEEL_AIR_SCALE,
@@ -193,8 +202,10 @@ class FreshRewardsCfg(RewardsCfg):
     # All-terrain hip anti-splay/anti-pinch centered on vertical 0.0 rad (1.5x inward, Gaussian lateral relaxation).
     hip_pos_penalty_l1=RewardTermCfg(func=mdp.hip_deviation_l1,weight=FRESH_HIP_POS_PENALTY_WEIGHT,
         params={'command_name':'base_velocity','asset_cfg':HIPS,
-                'straight_scale':FRESH_HIP_STRAIGHT_SCALE,'target_pos':FRESH_HIP_TARGET_POS,
-                'lateral_std':FRESH_HIP_LATERAL_STD,'inward_scale':FRESH_HIP_INWARD_SCALE})
+                'straight_scale':FRESH_HIP_STRAIGHT_SCALE,'tuck_target_rad':FRESH_HIP_TUCK_TARGET_RAD,
+                'lateral_std':FRESH_HIP_LATERAL_STD,'l2_scale':FRESH_HIP_L2_SCALE,
+                'outward_l1_scale':FRESH_HIP_OUTWARD_L1_SCALE,'outward_l2_scale':FRESH_HIP_OUTWARD_L2_SCALE,
+                'over_inward_rad':FRESH_HIP_OVER_INWARD_RAD,'over_inward_l2_scale':FRESH_HIP_OVER_INWARD_L2_SCALE})
     # Deadbanded anti-rearing & roll guard: free up to 42 deg pitch / 10 deg roll, quadratic above.
     excess_tilt_l2=RewardTermCfg(func=mdp.excess_tilt_l2,weight=FRESH_EXCESS_TILT_WEIGHT,
         params={'max_pitch_deg':FRESH_MAX_PITCH_DEG,'max_roll_deg':FRESH_MAX_ROLL_DEG})
@@ -203,12 +214,15 @@ class FreshRewardsCfg(RewardsCfg):
     joint_pos_penalty_l1=RewardTermCfg(func=mdp.flat_rolling_posture_l1,weight=FRESH_JOINT_POS_PENALTY_WEIGHT,
         params={'command_name':'base_velocity','asset_cfg':SceneEntityCfg('robot',joint_names=['.*_(thigh|calf)_joint']),
                 'flat_moving_scale':FRESH_FLAT_POSTURE_SCALE,'stand_still_scale':FRESH_STAND_STILL_POSTURE_SCALE,
-                'slope_scale':FRESH_SLOPE_POSTURE_SCALE,'stairs_down_scale':FRESH_STAIRS_DOWN_POSTURE_SCALE})
+                'slope_scale':FRESH_SLOPE_POSTURE_SCALE,'stairs_down_scale':FRESH_STAIRS_DOWN_POSTURE_SCALE,
+                'l2_scale':FRESH_POSTURE_L2_SCALE})
+    smooth_leg_symmetry_l2=RewardTermCfg(func=mdp.smooth_leg_symmetry_l2,weight=FRESH_SMOOTH_SYMMETRY_WEIGHT,
+        params={'command_name':'base_velocity','asset_cfg':LEGS,'lateral_std':FRESH_SMOOTH_SYMMETRY_LAT_STD})
     leg_joint_vel_l2=RewardTermCfg(func=mdp.smooth_terrain_leg_vel_l2,weight=FRESH_LEG_JOINT_VEL_L2_WEIGHT,
         params={'asset_cfg':LEGS,'smooth_scale':FRESH_SMOOTH_LEG_VEL_SCALE})
     smooth_wheel_airborne=RewardTermCfg(func=mdp.smooth_terrain_wheel_airborne,weight=FRESH_SMOOTH_WHEEL_AIR_WEIGHT,
         params={'sensor_cfg':WHEEL_CONTACTS,'force_threshold':FRESH_WHEEL_CONTACT_THRESHOLD_N,
-                'stairs_down_scale':FRESH_STAIRS_DOWN_WHEEL_AIR_SCALE})
+                'slope_scale':FRESH_SLOPE_WHEEL_AIR_SCALE,'stairs_down_scale':FRESH_STAIRS_DOWN_WHEEL_AIR_SCALE})
     obstacle_trot_cadence=RewardTermCfg(func=mdp.obstacle_trot_cadence,weight=FRESH_OBSTACLE_TROT_WEIGHT,
         params={'command_name':'base_velocity','sensor_cfg':WHEEL_CONTACTS,'force_threshold':FRESH_WHEEL_CONTACT_THRESHOLD_N})
     obstacle_stride_clearance=RewardTermCfg(func=mdp.obstacle_stride_clearance,weight=FRESH_OBSTACLE_STRIDE_WEIGHT,
@@ -246,7 +260,7 @@ class FreshCurriculumCfg(CurriculumCfg):
         params={'term_name':'lin_vel_z_l2','initial_weight':-2.,'final_weight':0.,
                 'start_it':0,'end_it':1500})
     base_height=CurriculumTermCfg(func=thunder_gradual_reward_weight_modification,
-        params={'term_name':'cropped_ground_height','initial_weight':-1.,'final_weight':-10.,
+        params={'term_name':'cropped_ground_height','initial_weight':-1.,'final_weight':-FRESH_HEIGHT_FINAL_SCALE,
                 'start_it':0,'end_it':5000})
     undesired_contacts=CurriculumTermCfg(func=thunder_gradual_reward_weight_modification,
         params={'term_name':'undesired_contacts','initial_weight':UNDESIRED_CONTACT_WEIGHT,
@@ -311,7 +325,7 @@ class ThunderNewposeEnvCfg(ManagerBasedRLEnvCfg):
         if isinstance(self.curriculum,FreshCurriculumCfg):
             self.curriculum.base_height=(CurriculumTermCfg(func=thunder_gradual_reward_weight_modification,
                 params={'term_name':'cropped_ground_height','initial_weight':self.height_weight,
-                        'final_weight':10*self.height_weight,'start_it':0,'end_it':5000})
+                        'final_weight':FRESH_HEIGHT_FINAL_SCALE*self.height_weight,'start_it':0,'end_it':5000})
                 if self.height_weight else None)
         if self.gradual_boxes:
             if boxes.function is not gradual_random_grid_terrain:self._baseline_boxes_function=boxes.function

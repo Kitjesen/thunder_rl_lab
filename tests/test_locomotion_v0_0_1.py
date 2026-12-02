@@ -32,15 +32,20 @@ from thunder_lab3.tasks.thunder.config import (
     FRESH_EXCESS_TILT_WEIGHT,
     FRESH_FLAT_ORIENTATION_L2_WEIGHT,
     FRESH_FLAT_POSTURE_SCALE,
+    FRESH_HEIGHT_FINAL_SCALE,
     FRESH_HEIGHT_MAX_REF_LAG,
     FRESH_HEIGHT_MAX_REF_SPEED,
     FRESH_HEIGHT_MIN_NORMAL_COS,
     FRESH_HEIGHT_TOLERANCE,
-    FRESH_HIP_INWARD_SCALE,
+    FRESH_HIP_L2_SCALE,
     FRESH_HIP_LATERAL_STD,
+    FRESH_HIP_OUTWARD_L1_SCALE,
+    FRESH_HIP_OUTWARD_L2_SCALE,
+    FRESH_HIP_OVER_INWARD_L2_SCALE,
+    FRESH_HIP_OVER_INWARD_RAD,
     FRESH_HIP_POS_PENALTY_WEIGHT,
     FRESH_HIP_STRAIGHT_SCALE,
-    FRESH_HIP_TARGET_POS,
+    FRESH_HIP_TUCK_TARGET_RAD,
     FRESH_JOINT_POS_PENALTY_WEIGHT,
     FRESH_JOINT_TORQUES_L2_WEIGHT,
     FRESH_LEG_JOINT_VEL_L2_WEIGHT,
@@ -51,7 +56,11 @@ from thunder_lab3.tasks.thunder.config import (
     FRESH_OBSTACLE_STRIDE_WEIGHT,
     FRESH_OBSTACLE_TROT_WEIGHT,
     FRESH_SLOPE_POSTURE_SCALE,
+    FRESH_SLOPE_WHEEL_AIR_SCALE,
+    FRESH_POSTURE_L2_SCALE,
     FRESH_SMOOTH_LEG_VEL_SCALE,
+    FRESH_SMOOTH_SYMMETRY_LAT_STD,
+    FRESH_SMOOTH_SYMMETRY_WEIGHT,
     FRESH_SMOOTH_WHEEL_AIR_WEIGHT,
     FRESH_STAIRS_DOWN_POSTURE_SCALE,
     FRESH_STAIRS_DOWN_WHEEL_AIR_SCALE,
@@ -98,7 +107,7 @@ class LocomotionV001OfflineTests(unittest.TestCase):
         self.assertEqual(TERRAIN_SCHEMA, "thunder_locomotion_v0_0_1")
         self.assertEqual(ENTROPY_COEF, 0.005)
         self.assertEqual(TEACHER_ENV_RATIO, 0.5)
-        self.assertEqual(FRICTION_RANGE, (0.25, 2.0))
+        self.assertEqual(FRICTION_RANGE, (0.35, 2.0))
         self.assertEqual(IMU_TILT_BIAS_RAD, 0.04)
         self.assertEqual(SOLVER_NJMAX, 512)
         self.assertEqual(MAX_INIT_TERRAIN_LEVEL, 1)
@@ -119,10 +128,14 @@ class LocomotionV001OfflineTests(unittest.TestCase):
         self.assertEqual(FRESH_JOINT_TORQUES_L2_WEIGHT, -2.0e-5)
         self.assertEqual(FRESH_WHEEL_TORQUES_L2_WEIGHT, -1.5e-4)
         self.assertEqual(FRESH_HIP_POS_PENALTY_WEIGHT, -0.25)
-        self.assertEqual(FRESH_HIP_TARGET_POS, 0.0)
+        self.assertEqual(FRESH_HIP_TUCK_TARGET_RAD, 0.08)
         self.assertEqual(FRESH_HIP_STRAIGHT_SCALE, 2.5)
         self.assertEqual(FRESH_HIP_LATERAL_STD, 0.35)
-        self.assertEqual(FRESH_HIP_INWARD_SCALE, 1.5)
+        self.assertEqual(FRESH_HIP_L2_SCALE, 2.0)
+        self.assertEqual(FRESH_HIP_OUTWARD_L1_SCALE, 1.5)
+        self.assertEqual(FRESH_HIP_OUTWARD_L2_SCALE, 6.0)
+        self.assertEqual(FRESH_HIP_OVER_INWARD_RAD, 0.14)
+        self.assertEqual(FRESH_HIP_OVER_INWARD_L2_SCALE, 4.0)
         self.assertEqual(FRESH_EXCESS_TILT_WEIGHT, -8.0)
         self.assertEqual(FRESH_MAX_PITCH_DEG, 42.0)
         self.assertEqual(FRESH_MAX_ROLL_DEG, 10.0)
@@ -135,11 +148,16 @@ class LocomotionV001OfflineTests(unittest.TestCase):
         self.assertEqual(FRESH_STAIRS_DOWN_POSTURE_SCALE, 4.0)
         self.assertEqual(FRESH_LEG_JOINT_VEL_L2_WEIGHT, -1.0e-3)
         self.assertEqual(FRESH_SMOOTH_LEG_VEL_SCALE, 20.0)
+        self.assertEqual(FRESH_POSTURE_L2_SCALE, 3.0)
+        self.assertEqual(FRESH_SMOOTH_SYMMETRY_WEIGHT, -0.80)
+        self.assertEqual(FRESH_SMOOTH_SYMMETRY_LAT_STD, 0.35)
         self.assertEqual(FRESH_SMOOTH_WHEEL_AIR_WEIGHT, -1.00)
+        self.assertEqual(FRESH_SLOPE_WHEEL_AIR_SCALE, 0.15)
         self.assertEqual(FRESH_STAIRS_DOWN_WHEEL_AIR_SCALE, 0.20)
         self.assertEqual(FRESH_WHEEL_CONTACT_THRESHOLD_N, 10.0)
-        self.assertEqual(FRESH_TARGET_HEIGHT, 0.445)
-        self.assertEqual(FRESH_HEIGHT_TOLERANCE, 0.025)
+        self.assertEqual(FRESH_TARGET_HEIGHT, 0.450)
+        self.assertEqual(FRESH_HEIGHT_TOLERANCE, 0.020)
+        self.assertEqual(FRESH_HEIGHT_FINAL_SCALE, 15.0)
         self.assertEqual(FRESH_HEIGHT_MAX_REF_SPEED, 1.2)
         self.assertEqual(FRESH_HEIGHT_MAX_REF_LAG, 0.15)
         self.assertAlmostEqual(FRESH_HEIGHT_MIN_NORMAL_COS, np.cos(np.radians(45.0)), places=12)
