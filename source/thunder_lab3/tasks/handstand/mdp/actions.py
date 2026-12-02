@@ -1,14 +1,13 @@
-"""Control-loop latency-randomized action terms for Thunder-Handstand-Spin-v0 (Sim2Real)."""
+"""Control-loop latency & jitter-randomized action terms for Thunder-Handstand-Spin-v0 (Sim2Real)."""
 from __future__ import annotations
 
 from collections.abc import Sequence
-from dataclasses import MISSING
 
 import torch
 
 
 class ActionDelayBuffer:
-    """Per-environment ring buffer simulating 0..max_delay control-step bus/driver latency."""
+    """Per-environment ring buffer simulating 0..max_delay control-step bus/driver latency + step jitter."""
 
     def __init__(
         self,
@@ -18,6 +17,7 @@ class ActionDelayBuffer:
         max_delay: int,
         device: torch.device | str,
         dtype: torch.dtype = torch.float32,
+        jitter_prob: float = 0.0,
     ):
         if min_delay < 0 or max_delay < min_delay:
             raise ValueError(f"Invalid delay range: min_delay={min_delay}, max_delay={max_delay}")
@@ -25,6 +25,7 @@ class ActionDelayBuffer:
         self.action_dim = int(action_dim)
         self.min_delay = int(min_delay)
         self.max_delay = int(max_delay)
+        self.jitter_prob = float(jitter_prob)
         self.device = torch.device(device)
         self.dtype = dtype
         self.history = torch.zeros((self.num_envs, self.max_delay + 1, self.action_dim), device=self.device, dtype=self.dtype)
@@ -54,6 +55,11 @@ class ActionDelayBuffer:
             self.delay_steps[ids] = shared_delay_steps[ids].clamp(self.min_delay, self.max_delay)
         elif self.max_delay == self.min_delay:
             self.delay_steps[ids] = self.min_delay
+        elif self.min_delay == 0 and self.max_delay == 2:
+            # Realistic RTOS bus distribution: 35% 0ms, 45% 20ms, 20% 40ms
+            u = torch.rand(len(ids), device=self.device)
+            sampled = torch.where(u < 0.35, 0, torch.where(u < 0.80, 1, 2)).to(torch.long)
+            self.delay_steps[ids] = sampled
         else:
             self.delay_steps[ids] = torch.randint(
                 self.min_delay,
@@ -64,20 +70,29 @@ class ActionDelayBuffer:
             )
         return self.delay_steps
 
-    def push_and_select(self, actions: torch.Tensor) -> torch.Tensor:
+    def push_and_select(
+        self,
+        actions: torch.Tensor,
+        step_jitter_override: torch.Tensor | None = None,
+    ) -> tuple[torch.Tensor, torch.Tensor]:
         if self.max_delay == 0:
-            return actions
+            return actions, self.delay_steps
         if actions.dtype != self.history.dtype:
             self.history = self.history.to(dtype=actions.dtype)
-        # Shift history back by 1 step and write newest processed action at slot 0
         self.history[:, 1:, :] = self.history[:, :-1, :].clone()
         self.history[:, 0, :] = actions
-        # Fill full buffer on the very first step after reset to avoid zero-target transients
         if not bool(self.initialized.all()):
             uninit = ~self.initialized
             self.history[uninit] = actions[uninit].unsqueeze(1)
             self.initialized[uninit] = True
-        return self.history[self._env_idx, self.delay_steps]
+        if step_jitter_override is not None:
+            eff_delay = step_jitter_override.clamp(self.min_delay, self.max_delay)
+        elif self.jitter_prob > 0.0:
+            spike = (torch.rand(self.num_envs, device=self.device) < self.jitter_prob).to(torch.long)
+            eff_delay = (self.delay_steps + spike).clamp(self.min_delay, self.max_delay)
+        else:
+            eff_delay = self.delay_steps
+        return self.history[self._env_idx, eff_delay], eff_delay
 
 
 try:
@@ -91,7 +106,7 @@ except ModuleNotFoundError:  # pragma: no cover - local CPU tests without Isaac 
 if lab_mdp is not None and configclass is not None:
 
     class DelayedJointPositionAction(lab_mdp.JointPositionAction):
-        """JointPositionAction with per-episode control-step latency randomization."""
+        """JointPositionAction with per-episode latency and per-step +1 frame bus jitter."""
 
         cfg: DelayedJointPositionActionCfg
 
@@ -104,9 +119,11 @@ if lab_mdp is not None and configclass is not None:
                 max_delay=cfg.max_delay,
                 device=self.device,
                 dtype=self._processed_actions.dtype,
+                jitter_prob=cfg.jitter_prob,
             )
             self._delayed_actions = self._processed_actions.clone()
             env._handstand_action_delay_steps = self._delay_buf.delay_steps
+            env._handstand_step_eff_delay = self._delay_buf.delay_steps.clone()
 
         def reset(self, env_ids: Sequence[int] | None = None) -> None:
             super().reset(env_ids)
@@ -115,7 +132,8 @@ if lab_mdp is not None and configclass is not None:
 
         def process_actions(self, actions: torch.Tensor):
             super().process_actions(actions)
-            self._delayed_actions = self._delay_buf.push_and_select(self._processed_actions)
+            self._delayed_actions, eff_delay = self._delay_buf.push_and_select(self._processed_actions)
+            self._env._handstand_step_eff_delay = eff_delay
 
         def apply_actions(self):
             self._asset.set_joint_position_target_index(target=self._delayed_actions, joint_ids=self._joint_ids)
@@ -125,9 +143,10 @@ if lab_mdp is not None and configclass is not None:
         class_type: type = DelayedJointPositionAction
         min_delay: int = 0
         max_delay: int = 0
+        jitter_prob: float = 0.0
 
     class DelayedJointVelocityAction(lab_mdp.JointVelocityAction):
-        """JointVelocityAction sharing per-episode bus latency with DelayedJointPositionAction."""
+        """JointVelocityAction sharing per-episode latency and per-step jitter with legs."""
 
         cfg: DelayedJointVelocityActionCfg
 
@@ -140,6 +159,7 @@ if lab_mdp is not None and configclass is not None:
                 max_delay=cfg.max_delay,
                 device=self.device,
                 dtype=self._processed_actions.dtype,
+                jitter_prob=cfg.jitter_prob,
             )
             shared = getattr(env, "_handstand_action_delay_steps", None)
             if shared is not None:
@@ -153,7 +173,10 @@ if lab_mdp is not None and configclass is not None:
 
         def process_actions(self, actions: torch.Tensor):
             super().process_actions(actions)
-            self._delayed_actions = self._delay_buf.push_and_select(self._processed_actions)
+            eff_override = getattr(self._env, "_handstand_step_eff_delay", None)
+            self._delayed_actions, _ = self._delay_buf.push_and_select(
+                self._processed_actions, step_jitter_override=eff_override
+            )
 
         def apply_actions(self):
             self._asset.set_joint_velocity_target_index(target=self._delayed_actions, joint_ids=self._joint_ids)
@@ -163,3 +186,4 @@ if lab_mdp is not None and configclass is not None:
         class_type: type = DelayedJointVelocityAction
         min_delay: int = 0
         max_delay: int = 0
+        jitter_prob: float = 0.0

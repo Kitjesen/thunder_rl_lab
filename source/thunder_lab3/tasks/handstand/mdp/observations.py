@@ -4,14 +4,17 @@ from __future__ import annotations
 import torch
 from isaaclab.managers import ManagerTermBase
 
-from thunder_lab3.tasks.thunder.config import apply_gravity_tilt_bias
 from thunder_lab3.tasks.thunder.mdp.observations import NewtonWheelMaterial, actuator_ratios
 from thunder_lab3.tasks.thunder.mdp.privileged import JOINTS, WHEEL_BODIES, normalized_features
 from ..config import (
     HANDSTAND_CRITIC_DIM,
+    HANDSTAND_ENCODER_ZERO_BIAS_RAD,
     HANDSTAND_FRAME_DIM,
+    HANDSTAND_GYRO_BIAS_RAD_S,
     HANDSTAND_IMU_TILT_BIAS_RAD,
     HANDSTAND_W_SPIN_OBS_SCALE,
+    HANDSTAND_WHEEL_RADIUS_M,
+    apply_gravity_tilt_bias_3d,
     horizontal_heading_frame,
     scale_handstand_command_obs,
 )
@@ -78,15 +81,25 @@ def handstand_policy_frame(env) -> torch.Tensor:
 
 
 class _SharedHandstandNoise:
-    """Shared per-step sensor noise + per-episode IMU tilt bias for 54-D actor observations."""
+    """Shared per-step sensor noise + per-episode 3D IMU, gyro drift, and encoder zero biases."""
 
-    def __init__(self, imu_tilt_bias_rad: float = HANDSTAND_IMU_TILT_BIAS_RAD):
+    def __init__(
+        self,
+        imu_tilt_bias_rad: float = HANDSTAND_IMU_TILT_BIAS_RAD,
+        gyro_bias_rad_s: float = HANDSTAND_GYRO_BIAS_RAD_S,
+        encoder_zero_bias_rad: float = HANDSTAND_ENCODER_ZERO_BIAS_RAD,
+    ):
         self.sample = None
         self.valid = None
         self.step = None
         self.imu_tilt_bias_rad = float(imu_tilt_bias_rad)
+        self.gyro_bias_rad_s = float(gyro_bias_rad_s)
+        self.encoder_zero_bias_rad = float(encoder_zero_bias_rad)
         self.imu_roll_bias = None
         self.imu_pitch_bias = None
+        self.imu_yaw_bias = None
+        self.gyro_bias = None
+        self.encoder_bias = None
         self.bias_valid = None
 
     def reset(self, env_ids=None):
@@ -104,34 +117,57 @@ class _SharedHandstandNoise:
             self.valid = torch.zeros(len(raw), dtype=torch.bool, device=raw.device)
             self.imu_roll_bias = torch.zeros(len(raw), dtype=raw.dtype, device=raw.device)
             self.imu_pitch_bias = torch.zeros(len(raw), dtype=raw.dtype, device=raw.device)
+            self.imu_yaw_bias = torch.zeros(len(raw), dtype=raw.dtype, device=raw.device)
+            self.gyro_bias = torch.zeros((len(raw), 3), dtype=raw.dtype, device=raw.device)
+            self.encoder_bias = torch.zeros((len(raw), 12), dtype=raw.dtype, device=raw.device)
             self.bias_valid = torch.zeros(len(raw), dtype=torch.bool, device=raw.device)
         refresh_bias = ~self.bias_valid
         if refresh_bias.any():
+            count = int(refresh_bias.sum().item())
             if self.imu_tilt_bias_rad > 0.0:
-                count = int(refresh_bias.sum().item())
                 self.imu_roll_bias[refresh_bias] = (
                     2.0 * torch.rand(count, dtype=raw.dtype, device=raw.device) - 1.0
                 ) * self.imu_tilt_bias_rad
                 self.imu_pitch_bias[refresh_bias] = (
                     2.0 * torch.rand(count, dtype=raw.dtype, device=raw.device) - 1.0
                 ) * self.imu_tilt_bias_rad
+                self.imu_yaw_bias[refresh_bias] = (
+                    2.0 * torch.rand(count, dtype=raw.dtype, device=raw.device) - 1.0
+                ) * self.imu_tilt_bias_rad
             else:
                 self.imu_roll_bias[refresh_bias] = 0.0
                 self.imu_pitch_bias[refresh_bias] = 0.0
+                self.imu_yaw_bias[refresh_bias] = 0.0
+            if self.gyro_bias_rad_s > 0.0:
+                self.gyro_bias[refresh_bias] = (
+                    2.0 * torch.rand((count, 3), dtype=raw.dtype, device=raw.device) - 1.0
+                ) * self.gyro_bias_rad_s
+            else:
+                self.gyro_bias[refresh_bias] = 0.0
+            if self.encoder_zero_bias_rad > 0.0:
+                self.encoder_bias[refresh_bias] = (
+                    2.0 * torch.rand((count, 12), dtype=raw.dtype, device=raw.device) - 1.0
+                ) * self.encoder_zero_bias_rad
+            else:
+                self.encoder_bias[refresh_bias] = 0.0
             self.bias_valid[refresh_bias] = True
         if self.step != step:
             self.valid.zero_()
             self.step = step
         refresh = ~self.valid
         # Noise on gyro(3), gravity(3), leg_q(12), joint_dq(16); commands(4) and prev_actions(16) exact.
-        amplitude = raw.new_tensor([0.2] * 3 + [0.04] * 3 + [0.0] * 4 + [0.025] * 12 + [1.5] * 16 + [0.0] * 16)
+        amplitude = raw.new_tensor([0.2] * 3 + [0.05] * 3 + [0.0] * 4 + [0.03] * 12 + [1.5] * 16 + [0.0] * 16)
         self.sample[refresh] = (2.0 * torch.rand_like(raw[refresh]) - 1.0) * amplitude
         self.valid[refresh] = True
+        biased = raw.clone()
+        if self.gyro_bias_rad_s > 0.0:
+            biased[:, 0:3] = biased[:, 0:3] + self.gyro_bias
         if self.imu_tilt_bias_rad > 0.0:
-            biased = raw.clone()
-            biased[:, 3:6] = apply_gravity_tilt_bias(raw[:, 3:6], self.imu_roll_bias, self.imu_pitch_bias)
-        else:
-            biased = raw
+            biased[:, 3:6] = apply_gravity_tilt_bias_3d(
+                biased[:, 3:6], self.imu_roll_bias, self.imu_pitch_bias, self.imu_yaw_bias
+            )
+        if self.encoder_zero_bias_rad > 0.0:
+            biased[:, 10:22] = biased[:, 10:22] + self.encoder_bias
         scale = raw.new_tensor(
             [0.25] * 3
             + [1.0] * 3
@@ -211,9 +247,11 @@ def handstand_critic_frame(env) -> torch.Tensor:
     ).clamp(-100.0, 100.0)
 
     root_pos_w = robot.data.root_pos_w.torch
-    base_h = root_pos_w[:, 2:3].clamp(-2.0, 3.0)
-
     body_pos_w = robot.data.body_pos_w.torch
+    all_w_ids = w_ids["front"] + w_ids["rear"]
+    z_ground = body_pos_w[:, all_w_ids, 2].amin(dim=-1, keepdim=True) - HANDSTAND_WHEEL_RADIUS_M
+    base_h = (root_pos_w[:, 2:3] - z_ground).clamp(-2.0, 3.0)
+
     front_mid_xy = body_pos_w[:, w_ids["front"], :2].mean(dim=1)
     delta_xy = root_pos_w[:, :2] - front_mid_xy
     fh, yh = horizontal_heading_frame(robot.data.root_quat_w.torch)
@@ -221,7 +259,7 @@ def handstand_critic_frame(env) -> torch.Tensor:
     com_lat = (delta_xy * yh).sum(dim=-1, keepdim=True)
     com_offset = torch.cat((com_fwd, com_lat), dim=-1).clamp(-2.0, 2.0)
 
-    rear_h = body_pos_w[:, w_ids["rear"], 2].clamp(-1.0, 3.0)
+    rear_h = (body_pos_w[:, w_ids["rear"], 2] - z_ground).clamp(-1.0, 3.0)
 
     kp, kd = actuator_ratios(robot, ids)
     wheel_forces_w = sensor.data.net_normal_forces_w.torch[:, env._handstand_wheel_sensor_order]

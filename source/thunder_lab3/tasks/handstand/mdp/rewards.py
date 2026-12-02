@@ -4,6 +4,7 @@ from __future__ import annotations
 import torch
 
 from ..config import (
+    HANDSTAND_WHEEL_RADIUS_M,
     HS_HIGH_SPIN_START_RAD_S,
     LEG_ORDER_12,
     SPIN4_TUCK_START_RAD_S,
@@ -39,11 +40,25 @@ def _wheel_sensor_ids(env, sensor_name="contact_forces"):
     return getattr(env, key)
 
 
+def _all_wheel_body_ids(env):
+    if not hasattr(env, "_hs_all_wheel_body_ids"):
+        robot = env.scene["robot"]
+        env._hs_all_wheel_body_ids = [robot.body_names.index(n) for n in WHEEL_BODIES]
+    return env._hs_all_wheel_body_ids
+
+
 def _rear_wheel_body_ids(env):
     if not hasattr(env, "_hs_rear_wheel_body_ids"):
         robot = env.scene["robot"]
         env._hs_rear_wheel_body_ids = [robot.body_names.index(n) for n in REAR_WHEEL_BODIES]
     return env._hs_rear_wheel_body_ids
+
+
+def _ground_z_estimate(env) -> torch.Tensor:
+    """Slope-invariant local floor Z estimated from the lowest supporting wheel center."""
+    robot = env.scene["robot"]
+    wheel_z = robot.data.body_pos_w.torch[:, _all_wheel_body_ids(env), 2]
+    return wheel_z.amin(dim=-1) - HANDSTAND_WHEEL_RADIUS_M
 
 
 def _rear_joint_ids(env):
@@ -112,11 +127,12 @@ def mode_wheel_contacts(env, sensor_cfg, force_threshold: float = 15.0) -> torch
     return torch.where(cmd[:, 3] > 0.5, hs_reward, four_wheel_reward)
 
 
-def rear_wheels_height(env, min_h: float = 0.15, span_b: float = 0.80, span_d: float = 1.50) -> torch.Tensor:
-    """Adaptive monotonic wheel-lift progress: saturates at 0.95 m for Pose B and 1.65 m for Pose D'."""
+def rear_wheels_height(env, min_h: float = 0.15, span_b: float = 0.80, span_d: float = 1.55) -> torch.Tensor:
+    """Adaptive monotonic wheel-lift progress above local ground: saturates at 0.95 m (B) and 1.70 m (D')."""
     cmd = _cmd(env)
     robot = env.scene["robot"]
-    rear_z = robot.data.body_pos_w.torch[:, _rear_wheel_body_ids(env), 2]
+    z_ground = _ground_z_estimate(env).unsqueeze(-1)
+    rear_z = robot.data.body_pos_w.torch[:, _rear_wheel_body_ids(env), 2] - z_ground
     alpha_d = handstand_high_spin_alpha(cmd[:, 2]).unsqueeze(-1)
     span = span_b + alpha_d * (span_d - span_b)
     progress = ((rear_z - min_h) / span).clamp(0.0, 1.0).mean(dim=-1)
@@ -124,9 +140,9 @@ def rear_wheels_height(env, min_h: float = 0.15, span_b: float = 0.80, span_d: f
 
 
 def mode_base_height_exp(env, hs_std: float = 0.12, flat_std: float = 0.07) -> torch.Tensor:
-    """Track mode/speed-dependent base Z: 0.461 -> 0.312 m (4-wheel tuck spin), 0.841 (B) -> 0.884 m (D')."""
+    """Track slope-invariant base height above local ground: 0.461 -> 0.312 m (4-wheel tuck), 0.841 -> 0.888 m (B->D')."""
     cmd = _cmd(env)
-    base_z = env.scene["robot"].data.root_pos_w.torch[:, 2]
+    base_z = env.scene["robot"].data.root_pos_w.torch[:, 2] - _ground_z_estimate(env)
     is_hs = cmd[:, 3] > 0.5
     target = target_base_height(cmd[:, 3], cmd[:, 2])
     std = torch.where(is_hs, torch.full_like(base_z, hs_std), torch.full_like(base_z, flat_std))
@@ -243,9 +259,44 @@ def rear_wheel_idle_vel_l2(env, asset_cfg) -> torch.Tensor:
     return torch.where(cmd[:, 3] > 0.5, vel_sq, torch.zeros_like(vel_sq))
 
 
+def wheel_self_clearance_l2(
+    env,
+    min_same_side_dist: float = 0.32,
+    min_lr_dist: float = 0.24,
+    scale: float = 0.10,
+) -> torch.Tensor:
+    """Hard geometric anti-collision barrier preventing wheels from squeezing together (tire diameter = 20 cm).
+
+    Enforces >= +12 cm surface gap between same-side wheels (FR-RR, FL-RL) and >= +18.9 cm between
+    left/right wheels (FR-FL, RR-RL) so policies cannot cheat 4-wheel spin or kick-up by overlapping tires.
+    """
+    pos = env.scene["robot"].data.body_pos_w.torch[:, _all_wheel_body_ids(env), :]
+    # WHEEL_BODIES order: [fr, fl, rr, rl]
+    d_fr_rr = torch.linalg.vector_norm(pos[:, 0] - pos[:, 2], dim=-1)
+    d_fl_rl = torch.linalg.vector_norm(pos[:, 1] - pos[:, 3], dim=-1)
+    d_fr_fl = torch.linalg.vector_norm(pos[:, 0] - pos[:, 1], dim=-1)
+    d_rr_rl = torch.linalg.vector_norm(pos[:, 2] - pos[:, 3], dim=-1)
+    v_fr_rr = ((min_same_side_dist - d_fr_rr).clamp_min(0.0) / scale).square()
+    v_fl_rl = ((min_same_side_dist - d_fl_rl).clamp_min(0.0) / scale).square()
+    v_fr_fl = ((min_lr_dist - d_fr_fl).clamp_min(0.0) / scale).square()
+    v_rr_rl = ((min_lr_dist - d_rr_rl).clamp_min(0.0) / scale).square()
+    return v_fr_rr + v_fl_rl + v_fr_fl + v_rr_rl
+
+
+def leg_torque_excess_l2(env, asset_cfg, threshold: float = 85.0) -> torch.Tensor:
+    """Deadbanded quadratic penalty on leg torque spikes above 85 Nm (71% of 120 Nm limit).
+
+    Zero cost during normal locomotion/handstand balance (<= 85 Nm), strongly suppressing 1-2 frame
+    120 Nm transient slams during kick-up and landing.
+    """
+    tau = env.scene[asset_cfg.name].data.applied_torque.torch[:, asset_cfg.joint_ids]
+    excess = (tau.abs() - threshold).clamp_min(0.0)
+    return excess.square().sum(dim=-1)
+
+
 def base_collapsed_or_flipped(env, min_base_z: float = 0.21, max_gz_flipped: float = 0.55) -> torch.Tensor:
-    """Terminate if chassis collapses to the floor (<0.21 m) or flips on its back (safe for 0.312 m tuck spin)."""
+    """Terminate if chassis collapses to the floor (<0.21 m above local ground) or flips on its back."""
     robot = env.scene["robot"]
-    base_z = robot.data.root_pos_w.torch[:, 2]
+    base_z_rel = robot.data.root_pos_w.torch[:, 2] - _ground_z_estimate(env)
     gz = robot.data.projected_gravity_b.torch[:, 2]
-    return (base_z < min_base_z) | (gz > max_gz_flipped)
+    return (base_z_rel < min_base_z) | (gz > max_gz_flipped)

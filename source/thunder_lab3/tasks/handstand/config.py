@@ -18,7 +18,7 @@ from thunder_lab3.assets.contract import POSE, POSE_CONTACT_HEIGHT
 
 HANDSTAND_TASK_ID = "Thunder-Handstand-Spin-v0"
 HANDSTAND_EXPERIMENT_NAME = "thunder_handstand_spin"
-HANDSTAND_TERRAIN_SCHEMA = "thunder_handstand_flat_v1"
+HANDSTAND_TERRAIN_SCHEMA = "thunder_handstand_sim2real_v2"
 HANDSTAND_PHYSICS_SCHEMA = "newton_mjwarp_plane_handstand_v1"
 
 HANDSTAND_CMD_DIM = 4  # [v_fwd, v_lat, w_spin, handstand_cmd]
@@ -40,12 +40,24 @@ HANDSTAND_HIP_ACTION_SCALE = 0.25
 HANDSTAND_LEG_ACTION_SCALE = 0.50
 HANDSTAND_WHEEL_ACTION_SCALE = 8.0
 
-# Sim2Real domain randomization for flat-ground high-dynamic stunts
+# Sim2Real domain randomization for real-hardware deployment generalization (v2.5)
 # Used with terrain friction_combine_mode="multiply" (ground=1.0) so contact mu spans true [0.35, 1.80].
 HANDSTAND_FRICTION_RANGE = (0.35, 1.80)
 HANDSTAND_MASS_SCALE_RANGE = (0.85, 1.15)
-HANDSTAND_ACTION_DELAY_MAX_STEPS = 1  # 0..1 control steps (0..20 ms) bus/driver latency
-HANDSTAND_IMU_TILT_BIAS_RAD = 0.03
+HANDSTAND_EFFORT_SCALE_LEG_RANGE = (0.80, 1.05)     # Battery voltage sag & thermal derating
+HANDSTAND_EFFORT_SCALE_WHEEL_RANGE = (0.85, 1.05)
+HANDSTAND_JOINT_FRICTION_LEG_RANGE = (0.0, 2.0)     # Gearbox Coulomb/viscous friction (Nm)
+HANDSTAND_JOINT_ARMATURE_LEG_RANGE = (0.0, 0.08)    # Reflected rotor inertia (kg*m^2)
+HANDSTAND_JOINT_FRICTION_WHEEL_RANGE = (0.0, 0.20)
+HANDSTAND_KP_SCALE_RANGE = (0.80, 1.20)
+HANDSTAND_KD_SCALE_LEG_RANGE = (0.80, 1.20)
+HANDSTAND_KD_SCALE_WHEEL_RANGE = (0.80, 1.25)
+HANDSTAND_ACTION_DELAY_MAX_STEPS = 2                # 0..2 control steps (0..40 ms) bus/RTOS latency
+HANDSTAND_ACTION_DELAY_JITTER_PROB = 0.15           # Per-step +1 frame bus jitter probability
+HANDSTAND_IMU_TILT_BIAS_RAD = 0.04                  # 3D (Rx, Ry, Rz) +-2.3 deg IMU mounting bias
+HANDSTAND_GYRO_BIAS_RAD_S = 0.10                    # Per-episode +-0.10 rad/s gyro constant drift
+HANDSTAND_ENCODER_ZERO_BIAS_RAD = 0.025             # Per-episode +-0.025 rad leg encoder calibration drift
+HANDSTAND_WHEEL_RADIUS_M = 0.100
 HANDSTAND_SOLVER_NJMAX = 512
 
 # ---------------------------------------------------------------------------
@@ -241,3 +253,33 @@ def handstand_alignment_gate(projected_gravity_b: torch.Tensor, target_g: torch.
     """Smooth progress gate in [0, 1] ramping from dot=0.3 (~72 deg error) to dot=1.0 (aligned)."""
     cos_sim = (projected_gravity_b * target_g).sum(dim=-1)
     return ((cos_sim - 0.3) / 0.7).clamp(0.0, 1.0)
+
+
+def apply_gravity_tilt_bias_3d(
+    gravity_b: torch.Tensor,
+    roll_rad: torch.Tensor,
+    pitch_rad: torch.Tensor,
+    yaw_rad: torch.Tensor,
+) -> torch.Tensor:
+    """Apply full 3D IMU mounting bias Rz(yaw) @ Rx(roll) @ Ry(pitch) preserving ||g|| == 1.
+
+    Unlike flat-only (Rx, Ry) tilt bias, including Rz(yaw) directly covers lateral roll mounting
+    bias during vertical 84-89 deg handstands where body +X aligns with gravity.
+    """
+    cr, sr = torch.cos(roll_rad), torch.sin(roll_rad)
+    cp, sp = torch.cos(pitch_rad), torch.sin(pitch_rad)
+    cy, sy = torch.cos(yaw_rad), torch.sin(yaw_rad)
+    gx, gy, gz = gravity_b[:, 0], gravity_b[:, 1], gravity_b[:, 2]
+    # Ry(pitch)
+    x1 = cp * gx + sp * gz
+    y1 = gy
+    z1 = -sp * gx + cp * gz
+    # Rx(roll)
+    x2 = x1
+    y2 = cr * y1 - sr * z1
+    z2 = sr * y1 + cr * z1
+    # Rz(yaw)
+    x3 = cy * x2 - sy * y2
+    y3 = sy * x2 + cy * y2
+    z3 = z2
+    return torch.stack((x3, y3, z3), dim=-1)

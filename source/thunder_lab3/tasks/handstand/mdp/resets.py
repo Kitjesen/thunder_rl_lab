@@ -17,12 +17,48 @@ from ..config import (
     HANDSTAND_D_PITCH_RAD,
     HANDSTAND_D_POSE,
     HANDSTAND_D_SPAWN_HEIGHT,
+    HANDSTAND_EFFORT_SCALE_LEG_RANGE,
+    HANDSTAND_EFFORT_SCALE_WHEEL_RANGE,
     HS_HIGH_SPIN_START_RAD_S,
     SPIN4_TUCK_POSE,
     SPIN4_TUCK_SPAWN_HEIGHT,
     SPIN4_TUCK_START_RAD_S,
     handstand_curriculum_state,
 )
+
+
+def randomize_actuator_effort_limits(
+    env,
+    env_ids,
+    asset_cfg: SceneEntityCfg = SceneEntityCfg("robot"),
+    leg_scale_range: tuple[float, float] = HANDSTAND_EFFORT_SCALE_LEG_RANGE,
+    wheel_scale_range: tuple[float, float] = HANDSTAND_EFFORT_SCALE_WHEEL_RANGE,
+):
+    """Per-episode battery voltage sag / thermal derating scaling on leg & wheel torque limits."""
+    ids = env_indices(env_ids, env.num_envs, env.device)
+    if not len(ids):
+        return
+    robot = env.scene[asset_cfg.name]
+    for group_name, s_range in (("legs", leg_scale_range), ("wheels", wheel_scale_range)):
+        act = robot.actuators.get(group_name)
+        if act is None:
+            continue
+        lo, hi = float(s_range[0]), float(s_range[1])
+        scale = (lo + torch.rand((len(ids), 1), device=env.device) * (hi - lo))
+        for attr in ("effort_limit", "saturation_effort"):
+            val = getattr(act, attr, None)
+            if isinstance(val, torch.Tensor) and val.ndim == 2 and val.shape[0] == env.num_envs:
+                cache_key = f"_hs_default_{group_name}_{attr}"
+                default = getattr(env, cache_key, None)
+                if default is None:
+                    default = val.clone()
+                    setattr(env, cache_key, default)
+                val[ids] = default[ids] * scale.to(dtype=val.dtype)
+        # Sync implicit wheel effort limit into Newton backend if supported
+        if group_name == "wheels" and hasattr(robot, "write_joint_effort_limit_to_sim"):
+            lim = getattr(act, "effort_limit", None)
+            if isinstance(lim, torch.Tensor) and lim.ndim == 2:
+                robot.write_joint_effort_limit_to_sim(lim[ids], joint_ids=act.joint_indices, env_ids=ids)
 
 
 def _pose_tensor(robot, pose_dict, device, dtype):
@@ -97,8 +133,12 @@ def reset_handstand_hybrid(
         u < p_rsi,
         torch.where(is_four_loco, u < float(landing_rsi_prob), torch.zeros(n, dtype=torch.bool, device=device)),
     )
-    # Within RSI handstand, spawn Pose D' for high-spin handstand commands, Pose B otherwise
-    spawn_pose_d = use_hs_rsi & is_hs_high_spin
+    # Within RSI handstand:
+    # - High-spin handstand commands spawn in Pose D'
+    # - Emergency 4-wheel landing RSI spawns 50% in Pose B (0 spin) and 50% in spinning Pose D' (mid-spin drop!)
+    u_land_d = torch.rand(n, device=device)
+    spawn_emergency_spin_land = use_hs_rsi & is_four_loco & (u_land_d < 0.50)
+    spawn_pose_d = use_hs_rsi & (is_hs_high_spin | spawn_emergency_spin_land)
     spawn_pose_b = use_hs_rsi & (~spawn_pose_d)
 
     # Within flat 4-wheel starts, spawn tucked low crouch on 50% of 4-wheel spin envs and 45% of kick-up envs
@@ -136,20 +176,24 @@ def reset_handstand_hybrid(
     quat = quat_from_euler_xyz(roll, pitch, yaw)
     root_pose = torch.cat((pos, quat), dim=-1)
 
-    # Seed partial world-Z spin velocity for RSI high-speed handstand spin, 4-wheel tuck spin, and spinning kick-ups
+    # Seed partial world-Z spin velocity for RSI high-speed spin, emergency mid-spin landings, & spinning kick-ups
     root_vel = torch.zeros((n, 6), device=device, dtype=dtype)
     if not play_mode:
         seed_mask = spawn_pose_d | (spawn_tuck4 & is_four_spin) | (spawn_tuck4 & is_hs_cmd)
         if bool(seed_mask.any()):
             seed_frac = torch.rand(n, device=device, dtype=dtype) * 0.55
-            # For spinning kick-ups where w_spin_cmd may be small, use random +-7 rad/s angular momentum
+            # For spinning kick-ups or emergency mid-spin drops where w_spin_cmd is small, seed +-5..9 rad/s spin
             kick_spin = torch.where(torch.rand(n, device=device) < 0.5, -7.0, 7.0).to(dtype)
-            target_seed_w = torch.where(
-                spawn_tuck4 & is_hs_cmd & (w_spin_cmd.abs() < 2.0),
-                kick_spin,
-                w_spin_cmd,
+            emerg_spin = torch.where(torch.rand(n, device=device) < 0.5, -1.0, 1.0).to(dtype) * (
+                5.0 + 4.0 * torch.rand(n, device=device, dtype=dtype)
             )
-            root_vel[:, 5] = torch.where(seed_mask, seed_frac * target_seed_w, torch.zeros_like(w_spin_cmd))
+            target_seed_w = torch.where(
+                spawn_emergency_spin_land,
+                emerg_spin,
+                torch.where(spawn_tuck4 & is_hs_cmd & (w_spin_cmd.abs() < 2.0), kick_spin, w_spin_cmd),
+            )
+            eff_frac = torch.where(spawn_emergency_spin_land, torch.ones_like(seed_frac), seed_frac)
+            root_vel[:, 5] = torch.where(seed_mask, eff_frac * target_seed_w, torch.zeros_like(w_spin_cmd))
 
     # Joint positions & velocities
     q_flat = _pose_tensor(robot, POSE, device, dtype).unsqueeze(0).expand(n, -1)

@@ -6,6 +6,7 @@ import os
 from newton import ShapeFlags
 
 import isaaclab.sim as sim_utils
+import isaaclab.terrains as terrain_gen
 from isaaclab.envs import ManagerBasedRLEnvCfg, mdp as lab_mdp
 from isaaclab.managers import (
     EventTermCfg,
@@ -33,11 +34,20 @@ from thunder_lab3.tasks.thunder.mdp.privileged import JOINTS, LEG_JOINTS, WHEEL_
 
 from .commands import HandstandSpinCommandCfg
 from .config import (
+    HANDSTAND_ACTION_DELAY_JITTER_PROB,
     HANDSTAND_ACTION_DELAY_MAX_STEPS,
     HANDSTAND_DEFAULT_NUM_ENVS,
+    HANDSTAND_EFFORT_SCALE_LEG_RANGE,
+    HANDSTAND_EFFORT_SCALE_WHEEL_RANGE,
     HANDSTAND_FRICTION_RANGE,
     HANDSTAND_HIP_ACTION_SCALE,
     HANDSTAND_HISTORY_LEN,
+    HANDSTAND_JOINT_ARMATURE_LEG_RANGE,
+    HANDSTAND_JOINT_FRICTION_LEG_RANGE,
+    HANDSTAND_JOINT_FRICTION_WHEEL_RANGE,
+    HANDSTAND_KD_SCALE_LEG_RANGE,
+    HANDSTAND_KD_SCALE_WHEEL_RANGE,
+    HANDSTAND_KP_SCALE_RANGE,
     HANDSTAND_LEG_ACTION_SCALE,
     HANDSTAND_MASS_SCALE_RANGE,
     HANDSTAND_PHYSICS_SCHEMA,
@@ -49,10 +59,11 @@ from .config import (
 from .mdp import rewards as hs_mdp
 from .mdp.actions import DelayedJointPositionActionCfg, DelayedJointVelocityActionCfg
 from .mdp.observations import NoisyHandstandFrame, handstand_critic_frame
-from .mdp.resets import reset_handstand_hybrid
+from .mdp.resets import randomize_actuator_effort_limits, reset_handstand_hybrid
 
 LEGS = SceneEntityCfg("robot", joint_names=list(LEG_JOINTS), preserve_order=True)
 WHEELS = SceneEntityCfg("robot", joint_names=list(JOINTS[12:]), preserve_order=True)
+WHEEL_BODIES_CFG = SceneEntityCfg("robot", body_names=list(WHEEL_BODIES), preserve_order=True)
 REAR_WHEELS = SceneEntityCfg("robot", joint_names=["rr_foot_joint", "rl_foot_joint"], preserve_order=True)
 WHEEL_CONTACTS = SceneEntityCfg("contact_forces", body_names=list(WHEEL_BODIES), preserve_order=True)
 NONWHEEL_CONTACTS = SceneEntityCfg("contact_forces", body_names=["^(?!.*_foot_Link).*"])
@@ -60,12 +71,7 @@ BASE_CONTACTS = SceneEntityCfg("contact_forces", body_names="base_link")
 
 
 def flat_arena_terrain_cfg() -> TerrainGeneratorCfg:
-    """Purely local flat slab mesh (no online USD / omni.client dependency).
-
-    Uses curriculum=True so TerrainImporter assigns all 16,384 envs onto the
-    slab tile centers (isolated Newton worlds) rather than a 384 m grid that
-    spills past the slab border.
-    """
+    """Purely local flat slab mesh (used for deterministic showcase playback)."""
     return TerrainGeneratorCfg(
         class_type=PerSubTerrainSlopeThresholdGenerator,
         size=(32.0, 32.0),
@@ -84,12 +90,40 @@ def flat_arena_terrain_cfg() -> TerrainGeneratorCfg:
     )
 
 
+def sim2real_arena_terrain_cfg() -> TerrainGeneratorCfg:
+    """Real-world floor generalization mix: 50% flat, 30% smooth +-4 deg waves, 20% +-1.2 cm micro-rough."""
+    return TerrainGeneratorCfg(
+        class_type=PerSubTerrainSlopeThresholdGenerator,
+        size=(32.0, 32.0),
+        border_width=24.0,
+        border_height=0.5,
+        num_rows=2,
+        num_cols=5,
+        horizontal_scale=0.25,
+        vertical_scale=0.004,
+        slope_threshold=0.75,
+        difficulty_range=(0.0, 1.0),
+        use_cache=False,
+        curriculum=True,
+        color_scheme="none",
+        sub_terrains={
+            "flat": MeshFlatSlabTerrainCfg(proportion=0.50),
+            "gentle_wave": terrain_gen.HfWaveTerrainCfg(
+                proportion=0.30, border_width=0.5, amplitude_range=(0.04, 0.12), num_waves=3
+            ),
+            "micro_rough": terrain_gen.HfRandomUniformTerrainCfg(
+                proportion=0.20, border_width=0.5, noise_range=(-0.012, 0.012), noise_step=0.004
+            ),
+        },
+    )
+
+
 @configclass
 class HandstandSceneCfg(InteractiveSceneCfg):
     terrain = TerrainImporterCfg(
         prim_path="/World/ground",
         terrain_type="generator",
-        terrain_generator=flat_arena_terrain_cfg(),
+        terrain_generator=sim2real_arena_terrain_cfg(),
         collision_group=-1,
         visual_material=None,
         physics_material=sim_utils.RigidBodyMaterialCfg(
@@ -115,6 +149,7 @@ class HandstandActionsCfg:
         clip={".*": (-100.0, 100.0)},
         min_delay=0,
         max_delay=HANDSTAND_ACTION_DELAY_MAX_STEPS,
+        jitter_prob=HANDSTAND_ACTION_DELAY_JITTER_PROB,
     )
     joint_vel = DelayedJointVelocityActionCfg(
         asset_name="robot",
@@ -125,6 +160,7 @@ class HandstandActionsCfg:
         clip={".*": (-37.7, 37.7)},
         min_delay=0,
         max_delay=HANDSTAND_ACTION_DELAY_MAX_STEPS,
+        jitter_prob=HANDSTAND_ACTION_DELAY_JITTER_PROB,
     )
 
 
@@ -207,8 +243,8 @@ class HandstandEventsCfg:
         mode="reset",
         params={
             "asset_cfg": SceneEntityCfg("robot", joint_names=list(LEG_JOINTS), preserve_order=True),
-            "stiffness_distribution_params": (0.9, 1.1),
-            "damping_distribution_params": (0.9, 1.1),
+            "stiffness_distribution_params": HANDSTAND_KP_SCALE_RANGE,
+            "damping_distribution_params": HANDSTAND_KD_SCALE_LEG_RANGE,
             "operation": "scale",
             "distribution": "uniform",
         },
@@ -219,15 +255,45 @@ class HandstandEventsCfg:
         params={
             "asset_cfg": SceneEntityCfg("robot", joint_names=list(JOINTS[12:]), preserve_order=True),
             "stiffness_distribution_params": None,
-            "damping_distribution_params": (0.9, 1.1),
+            "damping_distribution_params": HANDSTAND_KD_SCALE_WHEEL_RANGE,
             "operation": "scale",
+            "distribution": "uniform",
+        },
+    )
+    randomize_effort_limits = EventTermCfg(
+        func=randomize_actuator_effort_limits,
+        mode="reset",
+        params={
+            "asset_cfg": SceneEntityCfg("robot"),
+            "leg_scale_range": HANDSTAND_EFFORT_SCALE_LEG_RANGE,
+            "wheel_scale_range": HANDSTAND_EFFORT_SCALE_WHEEL_RANGE,
+        },
+    )
+    randomize_joint_params_legs = EventTermCfg(
+        func=lab_mdp.randomize_joint_parameters,
+        mode="startup",
+        params={
+            "asset_cfg": SceneEntityCfg("robot", joint_names=list(LEG_JOINTS), preserve_order=True),
+            "friction_distribution_params": HANDSTAND_JOINT_FRICTION_LEG_RANGE,
+            "armature_distribution_params": HANDSTAND_JOINT_ARMATURE_LEG_RANGE,
+            "operation": "abs",
+            "distribution": "uniform",
+        },
+    )
+    randomize_joint_params_wheels = EventTermCfg(
+        func=lab_mdp.randomize_joint_parameters,
+        mode="startup",
+        params={
+            "asset_cfg": SceneEntityCfg("robot", joint_names=list(JOINTS[12:]), preserve_order=True),
+            "friction_distribution_params": HANDSTAND_JOINT_FRICTION_WHEEL_RANGE,
+            "operation": "abs",
             "distribution": "uniform",
         },
     )
     randomize_motor_zero_offset = EventTermCfg(
         func=randomize_action_joint_pos_offset,
         mode="reset",
-        params={"action_term_name": "joint_pos", "offset_range": (-0.03, 0.03)},
+        params={"action_term_name": "joint_pos", "offset_range": (-0.035, 0.035)},
     )
     randomize_push_robot = EventTermCfg(
         func=lab_mdp.push_by_setting_velocity,
@@ -281,6 +347,13 @@ class HandstandRewardsCfg:
     front_hip_splay = RewardTermCfg(func=hs_mdp.front_hip_splay_l1, weight=-0.50)
     rear_hip_splay = RewardTermCfg(func=hs_mdp.rear_hip_splay_l1, weight=-0.50)
 
+    # Hard red-line geometric wheel anti-collision barrier (>= +12 cm same-side surface clearance)
+    wheel_self_clearance = RewardTermCfg(
+        func=hs_mdp.wheel_self_clearance_l2,
+        weight=-12.0,
+        params={"min_same_side_dist": 0.32, "min_lr_dist": 0.24, "scale": 0.10},
+    )
+
     # Stability, smoothness & hardware protection (zero penalty on pure vertical spin!)
     non_spin_ang_vel = RewardTermCfg(func=hs_mdp.non_spin_ang_vel_l2, weight=-0.08)
     world_lin_vel_z = RewardTermCfg(func=hs_mdp.world_lin_vel_z_l2, weight=-0.50)
@@ -291,8 +364,18 @@ class HandstandRewardsCfg:
     )
     contact_forces = RewardTermCfg(
         func=lab_mdp.contact_forces,
-        weight=-0.005,
-        params={"threshold": 900.0, "sensor_cfg": WHEEL_CONTACTS},
+        weight=-0.008,
+        params={"threshold": 650.0, "sensor_cfg": WHEEL_CONTACTS},
+    )
+    touchdown_velocity_l2 = RewardTermCfg(
+        func=thunder_terms.TouchdownVelocity,
+        weight=-0.40,
+        params={"velocity_threshold": 0.15, "sensor_cfg": WHEEL_CONTACTS, "asset_cfg": WHEEL_BODIES_CFG},
+    )
+    leg_torque_excess = RewardTermCfg(
+        func=hs_mdp.leg_torque_excess_l2,
+        weight=-1.5e-3,
+        params={"asset_cfg": LEGS, "threshold": 85.0},
     )
     joint_pos_limits = RewardTermCfg(func=lab_mdp.joint_pos_limits, weight=-3.0, params={"asset_cfg": LEGS})
     joint_torques_l2 = RewardTermCfg(func=lab_mdp.joint_torques_l2, weight=-1.5e-5, params={"asset_cfg": LEGS})
@@ -396,8 +479,11 @@ class ThunderHandstandPlayEnvCfg(ThunderHandstandEnvCfg):
             if name.startswith("randomize_"):
                 setattr(self.events, name, None)
         self.sim.physics.solver_cfg.body_com_buckets = None
+        self.scene.terrain.terrain_generator = flat_arena_terrain_cfg()
         self.actions.joint_pos.max_delay = 0
+        self.actions.joint_pos.jitter_prob = 0.0
         self.actions.joint_vel.max_delay = 0
+        self.actions.joint_vel.jitter_prob = 0.0
         # Always start flat on 4 wheels during playback so demos prove true kick-up -> spin -> land!
         self.events.reset_handstand.params["fixed_rsi_prob"] = 0.0
         self.events.reset_handstand.params["landing_rsi_prob"] = 0.0

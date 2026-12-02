@@ -8,6 +8,7 @@ from isaaclab.utils import configclass
 from thunder_lab3.tasks.thunder.mdp.terms import env_indices
 from .config import (
     HANDSTAND_CMD_DIM,
+    HANDSTAND_WHEEL_RADIUS_M,
     HS_HIGH_SPIN_START_RAD_S,
     SPIN4_TUCK_START_RAD_S,
     handstand_curriculum_state,
@@ -75,8 +76,9 @@ def sample_handstand_commands(
         mag = w_min + torch.rand(k, device=device, dtype=dtype) * max(w_max - w_min, 0.1)
         sign = torch.where(torch.rand(k, device=device) < 0.5, -1.0, 1.0).to(dtype)
         vx = (2.0 * torch.rand(k, device=device, dtype=dtype) - 1.0) * 0.20
+        vy_drift = (2.0 * torch.rand(k, device=device, dtype=dtype) - 1.0) * 0.15
         cmd[is_four_spin, 0] = torch.where(sub < 0.75, torch.zeros_like(vx), vx)
-        cmd[is_four_spin, 1] = 0.0
+        cmd[is_four_spin, 1] = torch.where(torch.rand(k, device=device) < 0.20, vy_drift, torch.zeros_like(vy_drift))
         cmd[is_four_spin, 2] = sign * mag
         cmd[is_four_spin, 3] = 0.0
 
@@ -88,11 +90,12 @@ def sample_handstand_commands(
         w_max = sched["handstand_ang_vel_max"]
         vf = (2.0 * torch.rand(k, device=device, dtype=dtype) - 1.0) * v_max
         ws = (2.0 * torch.rand(k, device=device, dtype=dtype) - 1.0) * w_max
+        vy_drift = (2.0 * torch.rand(k, device=device, dtype=dtype) - 1.0) * 0.15
         still = sub < 0.20
         straight = (sub >= 0.20) & (sub < 0.55)
         turn = (sub >= 0.55) & (sub < 0.75)
         cmd[is_hs_loco, 0] = torch.where(still | turn, torch.zeros_like(vf), vf)
-        cmd[is_hs_loco, 1] = 0.0
+        cmd[is_hs_loco, 1] = torch.where(torch.rand(k, device=device) < 0.20, vy_drift, torch.zeros_like(vy_drift))
         cmd[is_hs_loco, 2] = torch.where(still | straight, torch.zeros_like(ws), ws)
         cmd[is_hs_loco, 3] = 1.0
 
@@ -105,8 +108,9 @@ def sample_handstand_commands(
         mag = w_min + torch.rand(k, device=device, dtype=dtype) * max(w_max - w_min, 0.1)
         sign = torch.where(torch.rand(k, device=device) < 0.5, -1.0, 1.0).to(dtype)
         vf = (2.0 * torch.rand(k, device=device, dtype=dtype) - 1.0) * 0.25
+        vy_drift = (2.0 * torch.rand(k, device=device, dtype=dtype) - 1.0) * 0.15
         cmd[is_hs_spin, 0] = torch.where(sub < 0.75, torch.zeros_like(vf), vf)
-        cmd[is_hs_spin, 1] = 0.0
+        cmd[is_hs_spin, 1] = torch.where(torch.rand(k, device=device) < 0.20, vy_drift, torch.zeros_like(vy_drift))
         cmd[is_hs_spin, 2] = sign * mag
         cmd[is_hs_spin, 3] = 1.0
 
@@ -132,7 +136,11 @@ class HandstandSpinCommand(CommandTerm):
         self.metrics["hs_high_spin_rate"] = torch.zeros(self.num_envs, device=self.device)
         self.metrics["hs_high_spin_rear_z"] = torch.zeros(self.num_envs, device=self.device)
         self.metrics["base_height"] = torch.zeros(self.num_envs, device=self.device)
-        self._rear_wheel_ids = [self.robot.body_names.index(n) for n in ("rr_foot_Link", "rl_foot_Link")]
+        self.metrics["min_same_side_wheel_gap"] = torch.zeros(self.num_envs, device=self.device)
+        self._all_wheel_ids = [
+            self.robot.body_names.index(n) for n in ("fr_foot_Link", "fl_foot_Link", "rr_foot_Link", "rl_foot_Link")
+        ]
+        self._rear_wheel_ids = self._all_wheel_ids[2:]
 
     @property
     def command(self) -> torch.Tensor:
@@ -254,13 +262,18 @@ class HandstandSpinCommand(CommandTerm):
         is_hs_spin = (self._cmd[:, 3] > 0.5) & (self._cmd[:, 2].abs() >= HS_HIGH_SPIN_START_RAD_S)
         self.metrics["four_spin_rate"][:] = torch.where(is_four_spin, w_spin.abs(), torch.zeros_like(w_spin))
         self.metrics["hs_high_spin_rate"][:] = torch.where(is_hs_spin, w_spin.abs(), torch.zeros_like(w_spin))
-        rear_z_mean = self.robot.data.body_pos_w.torch[:, self._rear_wheel_ids, 2].mean(dim=-1)
+        wheel_pos = self.robot.data.body_pos_w.torch[:, self._all_wheel_ids, :]
+        z_ground = wheel_pos[:, :, 2].amin(dim=-1) - HANDSTAND_WHEEL_RADIUS_M
+        rear_z_mean = wheel_pos[:, 2:, 2].mean(dim=-1) - z_ground
         self.metrics["hs_high_spin_rear_z"][:] = torch.where(is_hs_spin, rear_z_mean, torch.zeros_like(rear_z_mean))
+        d_fr_rr = torch.linalg.vector_norm(wheel_pos[:, 0] - wheel_pos[:, 2], dim=-1)
+        d_fl_rl = torch.linalg.vector_norm(wheel_pos[:, 1] - wheel_pos[:, 3], dim=-1)
+        self.metrics["min_same_side_wheel_gap"][:] = torch.minimum(d_fr_rr, d_fl_rl) - 2.0 * HANDSTAND_WHEEL_RADIUS_M
 
         g_star = target_gravity_b(self._cmd[:, 3], self._cmd[:, 2])
         self.metrics["handstand_align"][:] = (g * g_star).sum(dim=-1)
         # In-place copy avoids aliasing Newton's live state_0.joint_q[:, 2] view!
-        self.metrics["base_height"][:] = self.robot.data.root_pos_w.torch[:, 2]
+        self.metrics["base_height"][:] = self.robot.data.root_pos_w.torch[:, 2] - z_ground
 
 
 @configclass

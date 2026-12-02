@@ -168,22 +168,45 @@ class HandstandSpinMathTests(unittest.TestCase):
     def test_action_delay_buffer_handles_zero_one_step_lag_and_shared_reset(self):
         from thunder_lab3.tasks.handstand.mdp.actions import ActionDelayBuffer
 
-        buf = ActionDelayBuffer(num_envs=4, action_dim=3, min_delay=0, max_delay=1, device="cpu")
-        buf.delay_steps[:] = torch.tensor([0, 1, 0, 1])
+        buf = ActionDelayBuffer(num_envs=4, action_dim=3, min_delay=0, max_delay=2, device="cpu", jitter_prob=0.0)
+        buf.delay_steps[:] = torch.tensor([0, 1, 2, 1])
         a0 = torch.tensor([[1.0, 2.0, 3.0]] * 4)
         a1 = torch.tensor([[10.0, 20.0, 30.0]] * 4)
+        a2 = torch.tensor([[5.0, 6.0, 7.0]] * 4)
         # First step after reset fills full history so delayed envs do not jump to zero
-        torch.testing.assert_close(buf.push_and_select(a0), a0)
-        # Second step: delay=0 gets a1, delay=1 gets a0
-        out1 = buf.push_and_select(a1)
+        out0, _ = buf.push_and_select(a0)
+        torch.testing.assert_close(out0, a0)
+        # Second step: delay=0 gets a1, delay=1 & 2 get a0
+        out1, _ = buf.push_and_select(a1)
         torch.testing.assert_close(out1[0], a1[0])
         torch.testing.assert_close(out1[1], a0[1])
-        # Selective reset on env 1 clears history without affecting env 3
-        buf.reset(torch.tensor([1]), shared_delay_steps=torch.tensor([0, 1, 0, 1]))
-        a2 = torch.tensor([[5.0, 6.0, 7.0]] * 4)
-        out2 = buf.push_and_select(a2)
-        torch.testing.assert_close(out2[1], a2[1])
-        torch.testing.assert_close(out2[3], a1[3])
+        torch.testing.assert_close(out1[2], a0[2])
+        # Third step: delay=0 gets a2, delay=1 gets a1, delay=2 gets a0
+        out2, _ = buf.push_and_select(a2)
+        torch.testing.assert_close(out2[0], a2[0])
+        torch.testing.assert_close(out2[1], a1[1])
+        torch.testing.assert_close(out2[2], a0[2])
+        # Step jitter override forces env 0 to use 1-step delayed action
+        out_jit, _ = buf.push_and_select(a0, step_jitter_override=torch.tensor([1, 1, 2, 0]))
+        torch.testing.assert_close(out_jit[0], a2[0])
+        torch.testing.assert_close(out_jit[3], a0[3])
+        # Selective reset on env 1 clears history without affecting env 2
+        buf.reset(torch.tensor([1]), shared_delay_steps=torch.tensor([0, 1, 2, 1]))
+        out3, _ = buf.push_and_select(a1)
+        torch.testing.assert_close(out3[1], a1[1])
+        torch.testing.assert_close(out3[2], a2[2])
+
+    def test_3d_imu_tilt_bias_preserves_norm_and_covers_vertical_handstand_roll(self):
+        from thunder_lab3.tasks.handstand.config import apply_gravity_tilt_bias_3d
+
+        g_vert = torch.tensor([[1.0, 0.0, 0.0], [0.0, 0.0, -1.0]])
+        roll = torch.tensor([0.04, 0.04])
+        pitch = torch.tensor([0.03, -0.03])
+        yaw = torch.tensor([0.05, 0.05])
+        biased = apply_gravity_tilt_bias_3d(g_vert, roll, pitch, yaw)
+        torch.testing.assert_close(biased.norm(dim=-1), torch.ones(2), atol=1e-6, rtol=0.0)
+        # In vertical handstand (g=[1,0,0]), Rz(yaw=0.05) must tilt lateral gy (~0.05)
+        self.assertGreater(abs(float(biased[0, 1])), 0.04)
 
     def test_target_gravity_and_alignment_gate(self):
         g_flat = target_gravity_b(torch.tensor([0.0]), torch.tensor([0.0]))
