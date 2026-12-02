@@ -364,12 +364,12 @@ class FreshRunnerTests(unittest.TestCase):
 
             # Warmstart min-std floor lifts shrunk scalar/log exploration noise while keeping larger dims intact
             s_src = ThunderMoeCtsRunner(NativeSyntheticEnv(), runner_config(), str(Path(directory) / "s_src"), "cpu")
+            s_src.learn(1)
             with torch.no_grad():
                 init_std = torch.full_like(s_src.alg.policy.std, 0.35)
                 init_std[-1] = 1.2
                 s_src.alg.policy.std.copy_(init_std)
             ckpt_min = Path(directory) / "s_src" / "model_1.pt"
-            s_src.completed_updates = 1
             s_src.save(ckpt_min)
 
             s_min = ThunderMoeCtsRunner(NativeSyntheticEnv(), runner_config(), str(Path(directory) / "s_min"), "cpu")
@@ -390,12 +390,12 @@ class FreshRunnerTests(unittest.TestCase):
             cfg_log = runner_config()
             cfg_log["policy"]["noise_std_type"] = "log"
             s_log_src = ThunderMoeCtsRunner(NativeSyntheticEnv(), cfg_log, str(Path(directory) / "s_log_src"), "cpu")
+            s_log_src.learn(1)
             with torch.no_grad():
                 init_log = torch.full_like(s_log_src.alg.policy.log_std, math.log(0.4))
                 init_log[-1] = math.log(1.1)
                 s_log_src.alg.policy.log_std.copy_(init_log)
             ckpt_log = Path(directory) / "s_log_src" / "model_1.pt"
-            s_log_src.completed_updates = 1
             s_log_src.save(ckpt_log)
 
             s_log_min = ThunderMoeCtsRunner(NativeSyntheticEnv(), cfg_log, str(Path(directory) / "s_log_min"), "cpu")
