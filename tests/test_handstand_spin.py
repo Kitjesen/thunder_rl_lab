@@ -397,6 +397,30 @@ class HandstandSpinMathTests(unittest.TestCase):
         self.assertAlmostEqual(float(pen[1]), 0.0, places=6)
         self.assertAlmostEqual(float(pen[2]), 18.0, places=4)
 
+    def test_action_clip_excess_is_zero_inside_bounds_and_monotonic_when_saturated(self):
+        from thunder_lab3.tasks.handstand.mdp.actions import compute_clip_excess_raw
+        from thunder_lab3.tasks.handstand.mdp.rewards import action_clip_excess_penalty
+
+        # 3 envs: [0] unsaturated inside [-0.41, 0.41], [1] saturated at +9.0, [2] deeper saturation at +18.0
+        scale = torch.tensor([0.25, 0.25])
+        offset = torch.tensor([0.12, -0.12])
+        raw_leg = torch.tensor([[0.0, 0.0], [9.0, -5.0], [18.0, -5.0]], dtype=torch.float32)
+        proc_leg = (raw_leg * scale + offset).clamp(-0.41, 0.41)
+        leg_ex = compute_clip_excess_raw(raw_leg, proc_leg, scale, offset)
+        torch.testing.assert_close(leg_ex[0], torch.zeros(2), atol=1e-6, rtol=0.0)
+        self.assertAlmostEqual(float(leg_ex[1, 0]), 9.0 - (0.41 - 0.12) / 0.25, places=4)
+        self.assertGreater(float(leg_ex[2, 0]), float(leg_ex[1, 0]) + 8.0)
+
+        raw_w = torch.tensor([[2.0, -2.0], [8.0, -2.0], [8.0, -2.0]], dtype=torch.float32)
+        proc_w = (raw_w * 8.0).clamp(-37.7, 37.7)
+        wheel_ex = compute_clip_excess_raw(raw_w, proc_w, 8.0, 0.0)
+        terms = {"joint_pos": NS(clip_excess_raw=leg_ex), "joint_vel": NS(clip_excess_raw=wheel_ex)}
+        env = NS(action_manager=NS(get_term=lambda name: terms[name]))
+        pen = action_clip_excess_penalty(env)
+        self.assertAlmostEqual(float(pen[0]), 0.0, places=6)
+        self.assertGreater(float(pen[1]), 10.0)
+        self.assertGreater(float(pen[2]), float(pen[1]) + 15.0)
+
     def test_handstand_symmetry_is_exact_involution(self):
         try:
             from tensordict import TensorDict

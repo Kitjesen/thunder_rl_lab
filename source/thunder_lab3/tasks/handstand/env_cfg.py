@@ -432,6 +432,11 @@ class HandstandRewardsCfg:
         weight=-0.012,
         params={"max_penalty": 50.0},
     )
+    action_clip_excess = RewardTermCfg(
+        func=hs_mdp.action_clip_excess_penalty,
+        weight=-1.0,
+        params={"quad_coef": 0.05, "wheel_weight": 0.15},
+    )
 
 
 @configclass

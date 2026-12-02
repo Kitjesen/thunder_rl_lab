@@ -406,6 +406,23 @@ def leg_torque_excess_l2(env, asset_cfg, threshold: float = 80.0) -> torch.Tenso
     return excess.square().sum(dim=-1)
 
 
+def action_clip_excess_penalty(
+    env,
+    quad_coef: float = 0.05,
+    wheel_weight: float = 0.15,
+) -> torch.Tensor:
+    """Penalize raw policy actions that overshoot action-term clip bounds (exact 0.0 when unsaturated).
+
+    Eliminates dead zero-gradient saturation walls (e.g. hip raw |act| = 10-18 trapped 50+ stds past
+    the +-0.41 rad clip boundary) so PPO always gets a smooth gradient back into the active control range.
+    """
+    leg_ex = env.action_manager.get_term("joint_pos").clip_excess_raw
+    wheel_ex = env.action_manager.get_term("joint_vel").clip_excess_raw
+    leg_cost = (leg_ex + quad_coef * leg_ex.square()).sum(dim=-1)
+    wheel_cost = (wheel_ex + quad_coef * wheel_ex.square()).sum(dim=-1)
+    return leg_cost + wheel_weight * wheel_cost
+
+
 def base_collapsed_or_flipped(env, min_base_z: float = 0.21, max_gz_flipped: float = 0.55) -> torch.Tensor:
     """Terminate if chassis collapses to the floor (<0.21 m above local ground) or flips on its back."""
     robot = env.scene["robot"]

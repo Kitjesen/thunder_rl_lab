@@ -95,6 +95,18 @@ class ActionDelayBuffer:
         return self.history[self._env_idx, eff_delay], eff_delay
 
 
+def compute_clip_excess_raw(
+    raw_actions: torch.Tensor,
+    processed_actions: torch.Tensor,
+    scale: float | torch.Tensor,
+    offset: float | torch.Tensor,
+) -> torch.Tensor:
+    """Measure raw-action overshoot past action-term clip bounds (exact 0.0 when unsaturated)."""
+    unclipped = raw_actions * scale + offset
+    scale_t = torch.as_tensor(scale, device=unclipped.device, dtype=unclipped.dtype).abs().clamp_min(1.0e-6)
+    return (unclipped - processed_actions).abs() / scale_t
+
+
 try:
     from isaaclab.envs import mdp as lab_mdp
     from isaaclab.utils import configclass
@@ -122,16 +134,28 @@ if lab_mdp is not None and configclass is not None:
                 jitter_prob=cfg.jitter_prob,
             )
             self._delayed_actions = self._processed_actions.clone()
+            self._clip_excess_raw = torch.zeros_like(self._raw_actions)
             env._handstand_action_delay_steps = self._delay_buf.delay_steps
             env._handstand_step_eff_delay = self._delay_buf.delay_steps.clone()
+
+        @property
+        def clip_excess_raw(self) -> torch.Tensor:
+            return self._clip_excess_raw
 
         def reset(self, env_ids: Sequence[int] | None = None) -> None:
             super().reset(env_ids)
             self._delay_buf.reset(env_ids)
+            if env_ids is None:
+                self._clip_excess_raw.zero_()
+            else:
+                self._clip_excess_raw[env_ids] = 0.0
             self._env._handstand_action_delay_steps = self._delay_buf.delay_steps
 
         def process_actions(self, actions: torch.Tensor):
             super().process_actions(actions)
+            self._clip_excess_raw = compute_clip_excess_raw(
+                self._raw_actions, self._processed_actions, self._scale, self._offset
+            )
             self._delayed_actions, eff_delay = self._delay_buf.push_and_select(self._processed_actions)
             self._env._handstand_step_eff_delay = eff_delay
 
@@ -165,14 +189,26 @@ if lab_mdp is not None and configclass is not None:
             if shared is not None:
                 self._delay_buf.reset(None, shared_delay_steps=shared)
             self._delayed_actions = self._processed_actions.clone()
+            self._clip_excess_raw = torch.zeros_like(self._raw_actions)
+
+        @property
+        def clip_excess_raw(self) -> torch.Tensor:
+            return self._clip_excess_raw
 
         def reset(self, env_ids: Sequence[int] | None = None) -> None:
             super().reset(env_ids)
             shared = getattr(self._env, "_handstand_action_delay_steps", None)
             self._delay_buf.reset(env_ids, shared_delay_steps=shared)
+            if env_ids is None:
+                self._clip_excess_raw.zero_()
+            else:
+                self._clip_excess_raw[env_ids] = 0.0
 
         def process_actions(self, actions: torch.Tensor):
             super().process_actions(actions)
+            self._clip_excess_raw = compute_clip_excess_raw(
+                self._raw_actions, self._processed_actions, self._scale, self._offset
+            )
             eff_override = getattr(self._env, "_handstand_step_eff_delay", None)
             self._delayed_actions, _ = self._delay_buf.push_and_select(
                 self._processed_actions, step_jitter_override=eff_override
