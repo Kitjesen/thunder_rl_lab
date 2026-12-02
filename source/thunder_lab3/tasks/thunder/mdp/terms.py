@@ -513,14 +513,17 @@ def rough_trot_gait_reward(env, sensor_cfg, command_name='base_velocity',
 
 def wheel_slip_and_overspin_l2(env, wheel_joint_cfg, wheel_body_cfg, sensor_cfg,
                                command_name='base_velocity', wheel_radius_m=0.10,
-                               contact_threshold_n=10.0, gnd_slip_deadband=0.10,
-                               air_margin=0.35, yaw_margin_scale=0.35, max_per_wheel=25.0):
-    """Penalize grounded wheel-ground longitudinal slip and airborne wheel overspin/reverse-spin.
+                               contact_threshold_n=10.0, gnd_slip_deadband=0.25,
+                               air_margin=0.35, yaw_margin_scale=0.35,
+                               reverse_scale=2.0, reverse_cmd_threshold=0.2,
+                               reverse_deadband=0.05, max_per_wheel=25.0):
+    """Penalize grounded wheel skid/reverse-roll and airborne wheel overspin (100% mirror invariant).
 
     Expects canonical [FR, FL, RR, RL] ordering across ``wheel_joint_cfg``, ``wheel_body_cfg``,
     and ``sensor_cfg`` (matching URDF wheel axes +Y, -Y, +Y, -Y). Exact 0 during pure rolling on
-    flat ground, 40-deg ramps, curves, and spot turns; suppresses 2+ m/s airborne wheelspin and
-    reverse-roll skidding that cause step drop-offs.
+    flat ground, 40-deg ramps, curves, and spot turns. Grounded ``reverse_scale`` blocks rolling
+    backward against commanded ``vx`` (eliminating Step-1 back-off freeze and step-lip drop-offs),
+    while the wider ``gnd_slip_deadband`` avoids penalizing brief Step-1 contact deceleration.
     """
     data = env.scene[wheel_joint_cfg.name].data
     w_vel = tensor(data.joint_vel)[:, wheel_joint_cfg.joint_ids]
@@ -540,6 +543,19 @@ def wheel_slip_and_overspin_l2(env, wheel_joint_cfg, wheel_body_cfg, sensor_cfg,
     gnd_cost = c * gnd_err.square()
 
     cmd = env.command_manager.get_command(command_name)
+    if float(reverse_scale) > 0.0:
+        cmd_vx = cmd[:, 0:1]
+        # Only penalize reverse wheel spin when yaw command is modest (spot-turns naturally oppose L/R wheels).
+        non_spot = cmd_vx.abs() > (float(reverse_cmd_threshold) + 0.35 * cmd[:, 2:3].abs())
+        fwd_rev = (cmd_vx > 0.0) & non_spot
+        bwd_rev = (cmd_vx < 0.0) & non_spot
+        rev_err = torch.where(
+            fwd_rev,
+            (-v_rim - float(reverse_deadband)).clamp_min(0.0),
+            torch.where(bwd_rev, (v_rim - float(reverse_deadband)).clamp_min(0.0), 0.0),
+        )
+        gnd_cost = gnd_cost + float(reverse_scale) * c * rev_err.square()
+
     margin = float(air_margin) + float(yaw_margin_scale) * cmd[:, 2:3].abs()
     lo = cmd[:, 0:1].clamp_max(0.0) - margin
     hi = cmd[:, 0:1].clamp_min(0.0) + margin
@@ -549,32 +565,27 @@ def wheel_slip_and_overspin_l2(env, wheel_joint_cfg, wheel_body_cfg, sensor_cfg,
     return (gnd_cost + air_cost).clamp(max=float(max_per_wheel)).sum(dim=1)
 
 
-def rough_wheel_riser_impact(env, sensor_cfg, height_sensor_cfg=None,
-                             smooth_terrains=SMOOTH_ROLLING_TERRAINS,
-                             local_flat_x=(-0.5, 0.6), local_flat_y=(-0.4, 0.4),
-                             local_flat_max_ptp_m=0.03, slope_ratio=0.35,
-                             force_deadband_n=25.0, force_scale_n=100.0, max_per_wheel=5.0):
-    """Penalize horizontal wheel normal forces from slamming vertical stair risers / box walls.
+def uneven_stall_penalty(env, command_name='base_velocity', height_sensor_cfg=None,
+                         smooth_terrains=SMOOTH_ROLLING_TERRAINS,
+                         local_flat_x=(-0.5, 0.52), local_flat_y=(-0.4, 0.4),
+                         local_flat_max_ptp_m=0.03, min_speed_ratio=0.50,
+                         min_cmd_speed=0.25):
+    """Penalize stalling against steps/obstacles on uneven terrain so Step-1 touch triggers instant lift.
 
-    Strictly 0 on flat tiles, stair/slope pit floors (local-flat), 40-deg smooth slopes, and
-    clean landings on horizontal stair treads (where normal force is purely vertical). Fires on
-    horizontal normal-force spikes ``||F_n_xy|| > slope_ratio * F_n_z + force_deadband_n``.
+    Strictly 0 on flat tiles, pit floors (local-flat), 40-deg smooth slopes, standing/low commands,
+    and whenever planar velocity along the commanded direction stays >= ``min_speed_ratio * ||cmd_xy||``.
+    100% L/R mirror invariant.
     """
-    sensor = env.scene.sensors[sensor_cfg.name]
-    raw = getattr(sensor.data, 'net_normal_forces_w', None)
-    if raw is None:
-        raw = sensor.data.net_forces_w
-    nn = tensor(raw)[:, sensor_cfg.body_ids]
-    if nn.ndim != 3 or nn.shape[1] != 4:
-        raise ValueError(f'Expected 4 wheel contacts in [FR, FL, RR, RL] order, got {tuple(nn.shape)}')
-    f_xy = torch.linalg.vector_norm(nn[..., :2], dim=-1)
-    f_z = nn[..., 2].clamp_min(0.0)
-    excess = (f_xy - float(slope_ratio) * f_z - float(force_deadband_n)).clamp_min(0.0)
-    cost = (excess / float(force_scale_n)).clamp(max=float(max_per_wheel)).sum(dim=1)
-    on_smooth = _terrain_type_mask(env, smooth_terrains) | _local_flat_mask(
-        env, height_sensor_cfg, local_flat_x, local_flat_y, local_flat_max_ptp_m
+    cmd_xy = env.command_manager.get_command(command_name)[:, :2]
+    cmd_speed = torch.linalg.vector_norm(cmd_xy, dim=1)
+    v_xy = tensor(env.scene['robot'].data.root_lin_vel_b)[:, :2]
+    v_proj = (v_xy * cmd_xy).sum(dim=1) / cmd_speed.clamp_min(1.0e-6)
+    deficit = (float(min_speed_ratio) * cmd_speed - v_proj).clamp_min(0.0) / cmd_speed.clamp_min(1.0e-6)
+    active = _uneven_moving_mask(
+        env, command_name, height_sensor_cfg, smooth_terrains,
+        local_flat_x, local_flat_y, local_flat_max_ptp_m, min_cmd_speed,
     )
-    return torch.where(~on_smooth, cost, 0.0)
+    return torch.where(active, deficit.clamp(max=1.5), 0.0)
 
 
 def nonwheel_contact_cost(env,threshold,sensor_cfg):

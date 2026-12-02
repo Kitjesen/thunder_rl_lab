@@ -44,18 +44,19 @@ from .config import (
     FRESH_MAX_ROLL_DEG,
     FRESH_MAX_WHEEL_BEHIND_HIP_M,
     FRESH_MIN_CALF_FWD_DEG,
-    FRESH_RISER_FORCE_DEADBAND_N,
-    FRESH_RISER_SLOPE_RATIO,
     FRESH_ROUGH_DOUBLE_FLIGHT_WEIGHT,
     FRESH_ROUGH_TROT_GAIT_WEIGHT,
     FRESH_SMOOTH_LEG_VEL_SCALE,
     FRESH_STAND_STILL_POSTURE_SCALE,
     FRESH_TRACK_YAW_STD,
+    FRESH_UNEVEN_STALL_MIN_CMD,
+    FRESH_UNEVEN_STALL_MIN_RATIO,
+    FRESH_UNEVEN_STALL_WEIGHT,
     FRESH_WHEEL_AIR_SPEED_MARGIN,
     FRESH_WHEEL_GND_SLIP_DEADBAND,
     FRESH_WHEEL_RADIUS_M,
     FRESH_WHEEL_RETREAT_WEIGHT,
-    FRESH_WHEEL_RISER_IMPACT_WEIGHT,
+    FRESH_WHEEL_REVERSE_SCALE,
     FRESH_WHEEL_SLIP_WEIGHT,
     FRESH_WHEEL_TORQUES_L2_WEIGHT,
     FRESH_WHEEL_YAW_MARGIN_SCALE,
@@ -231,19 +232,20 @@ class FreshRewardsCfg(RewardsCfg):
         params={'sensor_cfg':WHEEL_CONTACTS,'command_name':'base_velocity',
                 'height_sensor_cfg':HEIGHT_SCANNER,'local_flat_x':FRESH_LOCAL_FLAT_X,'local_flat_max_ptp_m':FRESH_LOCAL_FLAT_MAX_PTP_M,
                 'contact_threshold_n':FRESH_GAIT_CONTACT_THRESHOLD_N,'min_cmd_speed':FRESH_GAIT_MIN_CMD_SPEED})
-    # Wheel traction & stair-riser anti-thrashing guards: suppress airborne wheelspin, skidding & heavy riser slams.
+    # Wheel traction & Step-1 anti-stall guards: suppress airborne wheelspin, reverse-roll & riser stalling.
     wheel_slip_and_overspin_l2=RewardTermCfg(func=mdp.wheel_slip_and_overspin_l2,
         weight=FRESH_WHEEL_SLIP_WEIGHT,
         params={'wheel_joint_cfg':WHEELS,'wheel_body_cfg':WHEEL_LINKS,'sensor_cfg':WHEEL_CONTACTS,
                 'command_name':'base_velocity','wheel_radius_m':FRESH_WHEEL_RADIUS_M,
                 'contact_threshold_n':FRESH_GAIT_CONTACT_THRESHOLD_N,
                 'gnd_slip_deadband':FRESH_WHEEL_GND_SLIP_DEADBAND,
-                'air_margin':FRESH_WHEEL_AIR_SPEED_MARGIN,'yaw_margin_scale':FRESH_WHEEL_YAW_MARGIN_SCALE})
-    rough_wheel_riser_impact=RewardTermCfg(func=mdp.rough_wheel_riser_impact,
-        weight=FRESH_WHEEL_RISER_IMPACT_WEIGHT,
-        params={'sensor_cfg':WHEEL_CONTACTS,'height_sensor_cfg':HEIGHT_SCANNER,
+                'air_margin':FRESH_WHEEL_AIR_SPEED_MARGIN,'yaw_margin_scale':FRESH_WHEEL_YAW_MARGIN_SCALE,
+                'reverse_scale':FRESH_WHEEL_REVERSE_SCALE})
+    uneven_stall_penalty=RewardTermCfg(func=mdp.uneven_stall_penalty,
+        weight=FRESH_UNEVEN_STALL_WEIGHT,
+        params={'command_name':'base_velocity','height_sensor_cfg':HEIGHT_SCANNER,
                 'local_flat_x':FRESH_LOCAL_FLAT_X,'local_flat_max_ptp_m':FRESH_LOCAL_FLAT_MAX_PTP_M,
-                'slope_ratio':FRESH_RISER_SLOPE_RATIO,'force_deadband_n':FRESH_RISER_FORCE_DEADBAND_N})
+                'min_speed_ratio':FRESH_UNEVEN_STALL_MIN_RATIO,'min_cmd_speed':FRESH_UNEVEN_STALL_MIN_CMD})
 
 
 @configclass
