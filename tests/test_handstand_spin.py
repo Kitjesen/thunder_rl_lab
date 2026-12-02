@@ -332,15 +332,23 @@ class HandstandSpinMathTests(unittest.TestCase):
 
     def test_four_wheel_leg_symmetry_is_zero_on_symmetric_poses_and_penalizes_crab_twist(self):
         from thunder_lab3.tasks.handstand.config import FOUR_WHEEL_NORMAL_LEGS, FOUR_WHEEL_TUCK_LEGS, LEG_ORDER_12
-        from thunder_lab3.tasks.handstand.mdp.rewards import four_wheel_leg_symmetry_l2
+        from thunder_lab3.tasks.handstand.mdp.rewards import (
+            four_wheel_hip_deviation_l2,
+            four_wheel_leg_symmetry_l2,
+            four_wheel_posture_exp,
+        )
 
-        # 3 envs: [0] POSE, [1] SPIN4_TUCK_POSE, [2] crooked asymmetric crab
+        # 4 envs: [0] POSE, [1] SPIN4_TUCK_POSE, [2] FL hip popped to +0.41 hard stop, [3] airborne landing (g=[1,0,0])
         crab = list(FOUR_WHEEL_TUCK_LEGS)
-        crab[0] += 0.30  # FR hip asymmetric vs FL hip
-        crab[10] += 0.40  # RL thigh asymmetric vs RR thigh
-        q = torch.tensor([FOUR_WHEEL_NORMAL_LEGS, FOUR_WHEEL_TUCK_LEGS, crab], dtype=torch.float32)
-        g = torch.tensor([[0.0, 0.0, -1.0]] * 3, dtype=torch.float32)
-        cmd = torch.tensor([[0.0, 0.0, 0.0, 0.0], [0.0, 0.0, 6.5, 0.0], [0.0, 0.0, 6.5, 0.0]], dtype=torch.float32)
+        crab[3] = 0.41  # FL hip hard-stop pop (+0.35 rad error vs +0.06 T2 target)
+        crab[4] = -0.12  # FL thigh flipped sign
+        crab[11] = 1.28  # RL calf drift
+        q = torch.tensor([FOUR_WHEEL_NORMAL_LEGS, FOUR_WHEEL_TUCK_LEGS, crab, crab], dtype=torch.float32)
+        g = torch.tensor([[0.0, 0.0, -1.0], [0.0, 0.0, -1.0], [0.0, 0.0, -1.0], [1.0, 0.0, 0.0]], dtype=torch.float32)
+        cmd = torch.tensor(
+            [[0.0, 0.0, 0.0, 0.0], [0.0, 0.0, 6.5, 0.0], [0.0, 0.0, 6.5, 0.0], [0.0, 0.0, 0.0, 0.0]],
+            dtype=torch.float32,
+        )
         robot = NS(
             joint_names=list(LEG_ORDER_12),
             data=NS(joint_pos=NS(torch=q), projected_gravity_b=NS(torch=g)),
@@ -349,7 +357,20 @@ class HandstandSpinMathTests(unittest.TestCase):
         pen = four_wheel_leg_symmetry_l2(env)
         self.assertAlmostEqual(float(pen[0]), 0.0, places=6)
         self.assertAlmostEqual(float(pen[1]), 0.0, places=6)
-        self.assertGreater(float(pen[2]), 0.25)
+        self.assertGreater(float(pen[2]), 0.80)
+        self.assertAlmostEqual(float(pen[3]), 0.0, places=6)
+
+        hip_dev = four_wheel_hip_deviation_l2(env)
+        self.assertAlmostEqual(float(hip_dev[0]), 0.0, places=6)
+        self.assertAlmostEqual(float(hip_dev[1]), 0.0, places=6)
+        self.assertGreater(float(hip_dev[2]), 0.24)
+        self.assertAlmostEqual(float(hip_dev[3]), 0.0, places=6)
+
+        post = four_wheel_posture_exp(env)
+        self.assertAlmostEqual(float(post[0]), 1.0, places=6)
+        self.assertAlmostEqual(float(post[1]), 1.0, places=6)
+        self.assertLess(float(post[2]), 0.65)
+        self.assertAlmostEqual(float(post[3]), 0.0, places=6)
 
     def test_rear_wheel_idle_brakes_airborne_wheels_only_not_ground_kickup(self):
         from thunder_lab3.tasks.handstand.mdp.rewards import rear_wheel_idle_vel_l2

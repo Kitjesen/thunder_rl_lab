@@ -8,6 +8,7 @@ from ..config import (
     HS_HIGH_SPIN_START_RAD_S,
     LEG_ORDER_12,
     SPIN4_TUCK_START_RAD_S,
+    four_wheel_tuck_alpha,
     handstand_alignment_gate,
     handstand_high_spin_alpha,
     horizontal_heading_frame,
@@ -208,8 +209,16 @@ def handstand_rear_posture_exp(env, broad_sigma: float = 14.0, fine_sigma: float
     return torch.where(is_hs, gate * kernel, torch.zeros_like(err_sq))
 
 
-def four_wheel_posture_exp(env, sigma: float = 1.8) -> torch.Tensor:
-    """Track smooth 12-leg target in 4-wheel mode: normal POSE -> upright-hip symmetric SPIN4_TUCK_POSE on fast spin."""
+def four_wheel_posture_exp(
+    env,
+    broad_sigma: float = 1.5,
+    fine_sigma: float = 0.35,
+) -> torch.Tensor:
+    """Multi-scale 12-leg tracker in 4-wheel mode: POSE -> symmetric upright-hip T2 on fast spin.
+
+    Broad kernel guides fast POSE <-> T2 transitions; fine kernel (sigma=0.35) eliminates 10-20 deg
+    asymmetric thigh/calf drift once crouched into T2 spin.
+    """
     cmd = _cmd(env)
     robot = env.scene["robot"]
     is_four = cmd[:, 3] <= 0.5
@@ -220,29 +229,55 @@ def four_wheel_posture_exp(env, sigma: float = 1.8) -> torch.Tensor:
     g = robot.data.projected_gravity_b.torch
     g_star = target_gravity_b(cmd[:, 3], cmd[:, 2])
     gate = handstand_alignment_gate(g, g_star)
-    return torch.where(is_four, gate * torch.exp(-err_sq / sigma), torch.zeros_like(err_sq))
+    kernel = 0.45 * torch.exp(-err_sq / broad_sigma) + 0.55 * torch.exp(-err_sq / fine_sigma)
+    return torch.where(is_four, gate * kernel, torch.zeros_like(err_sq))
 
 
-def four_wheel_leg_symmetry_l2(env, front_rear_weight: float = 0.6) -> torch.Tensor:
+def four_wheel_hip_deviation_l2(env, spin_boost: float = 1.0) -> torch.Tensor:
+    """Keep all 4 hips upright near their 4-wheel target (POSE +-0.12 -> T2 +-0.06), preventing hard-stop pop-out.
+
+    Gated to flat 4-wheel mode (cmd[3] <= 0.5) * flat alignment so handstand kick-up and landing descent
+    remain completely unconstrained; boosts 2x during 4-wheel spin where lateral scrub tempts FL/FR hip camber.
+    """
+    cmd = _cmd(env)
+    robot = env.scene["robot"]
+    is_four = cmd[:, 3] <= 0.5
+    q_legs = robot.data.joint_pos.torch[:, _leg12_joint_ids(env)]
+    q_target = target_four_wheel_legs(cmd[:, 2])
+    hip_err_sq = (q_legs[:, [0, 3, 6, 9]] - q_target[:, [0, 3, 6, 9]]).square().sum(dim=-1)
+
+    g = robot.data.projected_gravity_b.torch
+    g_star = target_gravity_b(cmd[:, 3], cmd[:, 2])
+    flat_gate = handstand_alignment_gate(g, g_star)
+    boost = 1.0 + spin_boost * four_wheel_tuck_alpha(cmd[:, 2])
+    return torch.where(is_four, flat_gate * boost * hip_err_sq, torch.zeros_like(hip_err_sq))
+
+
+def four_wheel_leg_symmetry_l2(
+    env,
+    front_rear_weight: float = 0.8,
+    hip_weight: float = 3.0,
+) -> torch.Tensor:
     """Enforce crisp left-right mirror symmetry in 4-wheel mode and 4-way mirror symmetry during in-place spin.
 
-    Eliminates asymmetrical crab-twisting (one hip popped out, one rear thigh kicked back) during high-speed
-    4-wheel spin while still letting all 4 legs flex symmetrically together on high-friction surfaces.
+    Weights hip asymmetry 3x higher than thigh/calf to eliminate chiral FL/FR hip pop-outs during +/- spin
+    while staying gated by flat_gate so handstand landing descent stays unconstrained.
     """
     cmd = _cmd(env)
     robot = env.scene["robot"]
     is_four = cmd[:, 3] <= 0.5
     q = robot.data.joint_pos.torch[:, _leg12_joint_ids(env)]
     q_fr, q_fl, q_rr, q_rl = q[:, 0:3], q[:, 3:6], q[:, 6:9], q[:, 9:12]
+    joint_w = q.new_tensor([hip_weight, 1.0, 1.0])
     # Thunder V5 exact sagittal & front-rear mirror sign identities: q_FL = -q_FR, q_RL = -q_RR, q_RR = -q_FR
-    lr_err = (q_fr + q_fl).square().sum(dim=-1) + (q_rr + q_rl).square().sum(dim=-1)
+    lr_err = ((q_fr + q_fl).square() * joint_w).sum(dim=-1) + ((q_rr + q_rl).square() * joint_w).sum(dim=-1)
 
     g = robot.data.projected_gravity_b.torch
     g_star = target_gravity_b(cmd[:, 3], cmd[:, 2])
     flat_gate = handstand_alignment_gate(g, g_star)
     in_place_spin = is_four & (cmd[:, 0].abs() < 0.35) & (cmd[:, 2].abs() >= SPIN4_TUCK_START_RAD_S)
-    fr_err = (q_fr + q_rr).square().sum(dim=-1) + (q_fl + q_rl).square().sum(dim=-1)
-    total = lr_err + torch.where(in_place_spin, front_rear_weight * flat_gate * fr_err, torch.zeros_like(fr_err))
+    fr_err = ((q_fr + q_rr).square() * joint_w).sum(dim=-1) + ((q_fl + q_rl).square() * joint_w).sum(dim=-1)
+    total = flat_gate * (lr_err + torch.where(in_place_spin, front_rear_weight * fr_err, torch.zeros_like(fr_err)))
     return torch.where(is_four, total, torch.zeros_like(total))
 
 

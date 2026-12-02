@@ -343,11 +343,20 @@ class HandstandRewardsCfg:
         weight=2.8,
         params={"broad_sigma": 14.0, "fine_sigma": 1.2},
     )
-    four_wheel_posture = RewardTermCfg(func=hs_mdp.four_wheel_posture_exp, weight=2.0, params={"sigma": 1.5})
+    four_wheel_posture = RewardTermCfg(
+        func=hs_mdp.four_wheel_posture_exp,
+        weight=3.0,
+        params={"broad_sigma": 1.5, "fine_sigma": 0.35},
+    )
+    four_wheel_hip_deviation = RewardTermCfg(
+        func=hs_mdp.four_wheel_hip_deviation_l2,
+        weight=-10.0,
+        params={"spin_boost": 1.0},
+    )
     four_wheel_leg_symmetry = RewardTermCfg(
         func=hs_mdp.four_wheel_leg_symmetry_l2,
-        weight=-1.5,
-        params={"front_rear_weight": 0.6},
+        weight=-3.5,
+        params={"front_rear_weight": 0.8, "hip_weight": 3.0},
     )
     front_hip_splay = RewardTermCfg(func=hs_mdp.front_hip_splay_l1, weight=-0.50)
     rear_hip_splay = RewardTermCfg(func=hs_mdp.rear_hip_splay_l1, weight=-0.50)
