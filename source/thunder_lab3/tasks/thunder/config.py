@@ -59,6 +59,8 @@ FRESH_CALF_SPLAY_WEIGHT = -2.0               # Penalizes calves kicking backward
 FRESH_MIN_CALF_FWD_DEG = 15.0                # Wheel must stay >= 15 deg forward of knee in body frame (POSE +46 deg, L9 slope +19..29 deg)
 FRESH_WHEEL_RETREAT_WEIGHT = -10.0           # Penalizes wheels retreating > 13 cm behind their hip (blocks belly tuck & rear drag)
 FRESH_MAX_WHEEL_BEHIND_HIP_M = 0.13          # Clears flat (+0.056 m), L9 slope (-0.08..-0.128 m), and clean L7 stairs (-0.10..0.00 m)
+FRESH_KNEE_ABOVE_CHASSIS_WEIGHT = -50.0      # Penalizes lifting knees/thighs above chassis roof (hip z=+0.081m, roof=+0.158m, knee R~0.073m)
+FRESH_MAX_KNEE_ABOVE_HIP_M = -0.01           # Knee center <= hip - 1 cm (z <= +0.071m -> shell top <= +0.144m < +0.158m roof; >=24cm lift)
 FRESH_LEG_JOINT_VEL_L2_WEIGHT = -1.0e-3      # 1x light global damping on stairs/boxes/rough/wave (~-0.05/s on L9 stairs)
 FRESH_SMOOTH_LEG_VEL_SCALE = 20.0            # -0.02 on flat, local-flat pit floors & smooth slopes (kills startup kick & pumping)
 

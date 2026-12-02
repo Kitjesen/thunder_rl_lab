@@ -32,10 +32,12 @@ from .config import (
     FRESH_HIP_STRAIGHT_SCALE,
     FRESH_JOINT_POS_PENALTY_WEIGHT,
     FRESH_JOINT_TORQUES_L2_WEIGHT,
+    FRESH_KNEE_ABOVE_CHASSIS_WEIGHT,
     FRESH_LEG_JOINT_VEL_L2_WEIGHT,
     FRESH_LOCAL_FLAT_LEG_LOCK_L2_WEIGHT,
     FRESH_LOCAL_FLAT_MAX_PTP_M,
     FRESH_LOCAL_FLAT_SYM_SCALE,
+    FRESH_MAX_KNEE_ABOVE_HIP_M,
     FRESH_MAX_PITCH_DEG,
     FRESH_MAX_ROLL_DEG,
     FRESH_MAX_WHEEL_BEHIND_HIP_M,
@@ -202,6 +204,8 @@ class FreshRewardsCfg(RewardsCfg):
         params={'calf_cfg':CALF_LINKS,'wheel_cfg':WHEEL_LINKS,'min_calf_fwd_deg':FRESH_MIN_CALF_FWD_DEG})
     wheel_backward_retreat_l2=RewardTermCfg(func=mdp.wheel_backward_retreat_l2,weight=FRESH_WHEEL_RETREAT_WEIGHT,
         params={'thigh_cfg':THIGH_LINKS,'wheel_cfg':WHEEL_LINKS,'max_behind_hip_m':FRESH_MAX_WHEEL_BEHIND_HIP_M})
+    knee_above_chassis_l2=RewardTermCfg(func=mdp.knee_above_chassis_l2,weight=FRESH_KNEE_ABOVE_CHASSIS_WEIGHT,
+        params={'thigh_cfg':THIGH_LINKS,'calf_cfg':CALF_LINKS,'max_knee_above_hip_m':FRESH_MAX_KNEE_ABOVE_HIP_M})
     leg_joint_vel_l2=RewardTermCfg(func=mdp.smooth_terrain_leg_vel_l2,weight=FRESH_LEG_JOINT_VEL_L2_WEIGHT,
         params={'asset_cfg':LEGS,'smooth_scale':FRESH_SMOOTH_LEG_VEL_SCALE,
                 'sensor_cfg':HEIGHT_SCANNER,'local_flat_max_ptp_m':FRESH_LOCAL_FLAT_MAX_PTP_M})

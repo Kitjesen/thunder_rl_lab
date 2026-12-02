@@ -15,9 +15,10 @@ from thunder_lab3.tasks.thunder.config import (
     FRESH_FLAT_POSTURE_SCALE,FRESH_GAIT_CONTACT_THRESHOLD_N,FRESH_GAIT_MIN_CMD_SPEED,
     FRESH_HIP_LATERAL_L2_SCALE,FRESH_HIP_POS_PENALTY_WEIGHT,
     FRESH_HIP_SPLAY_L2_WEIGHT,FRESH_HIP_STRAIGHT_SCALE,
-    FRESH_JOINT_POS_PENALTY_WEIGHT,FRESH_JOINT_TORQUES_L2_WEIGHT,FRESH_LEG_JOINT_VEL_L2_WEIGHT,
+    FRESH_JOINT_POS_PENALTY_WEIGHT,FRESH_JOINT_TORQUES_L2_WEIGHT,
+    FRESH_KNEE_ABOVE_CHASSIS_WEIGHT,FRESH_LEG_JOINT_VEL_L2_WEIGHT,
     FRESH_LOCAL_FLAT_LEG_LOCK_L2_WEIGHT,FRESH_LOCAL_FLAT_MAX_PTP_M,FRESH_LOCAL_FLAT_SYM_SCALE,
-    FRESH_MAX_PITCH_DEG,FRESH_MAX_ROLL_DEG,FRESH_MAX_WHEEL_BEHIND_HIP_M,FRESH_MIN_CALF_FWD_DEG,
+    FRESH_MAX_KNEE_ABOVE_HIP_M,FRESH_MAX_PITCH_DEG,FRESH_MAX_ROLL_DEG,FRESH_MAX_WHEEL_BEHIND_HIP_M,FRESH_MIN_CALF_FWD_DEG,
     FRESH_ROUGH_DOUBLE_FLIGHT_WEIGHT,FRESH_ROUGH_TROT_GAIT_WEIGHT,
     FRESH_SMOOTH_LEG_VEL_SCALE,FRESH_STAND_STILL_POSTURE_SCALE,FRESH_TRACK_YAW_STD,
     FRESH_WHEEL_RETREAT_WEIGHT,FRESH_WHEEL_TORQUES_L2_WEIGHT,
@@ -294,6 +295,10 @@ class FullContractTest(unittest.TestCase):
         self.assertEqual(fresh.wheel_backward_retreat_l2.weight,FRESH_WHEEL_RETREAT_WEIGHT)
         self.assertEqual(fresh.wheel_backward_retreat_l2.params['max_behind_hip_m'],FRESH_MAX_WHEEL_BEHIND_HIP_M)
         self.assertFalse(hasattr(old,'wheel_backward_retreat_l2'))
+        self.assertIs(fresh.knee_above_chassis_l2.func,mdp.knee_above_chassis_l2)
+        self.assertEqual(fresh.knee_above_chassis_l2.weight,FRESH_KNEE_ABOVE_CHASSIS_WEIGHT)
+        self.assertEqual(fresh.knee_above_chassis_l2.params['max_knee_above_hip_m'],FRESH_MAX_KNEE_ABOVE_HIP_M)
+        self.assertFalse(hasattr(old,'knee_above_chassis_l2'))
         self.assertIs(fresh.leg_joint_vel_l2.func,mdp.smooth_terrain_leg_vel_l2)
         self.assertEqual(fresh.leg_joint_vel_l2.weight,FRESH_LEG_JOINT_VEL_L2_WEIGHT)
         self.assertEqual(fresh.leg_joint_vel_l2.params['smooth_scale'],FRESH_SMOOTH_LEG_VEL_SCALE)
@@ -411,6 +416,40 @@ class FullContractTest(unittest.TestCase):
         self.assertAlmostEqual(float(retreat[2]), expected_retreat, places=5)
         self.assertAlmostEqual(float(retreat[2]), float(retreat[3]), places=6)
         self.assertAlmostEqual(float(retreat[2]), float(retreat[4]), places=5)
+
+    def test_knee_above_chassis_l2_deadband_mirror_and_rotation_invariance(self):
+        # 8 bodies per env: 0..3 thighs (FR,FL,RR,RL at z=0.081), 4..7 calves
+        # Env 0: POSE knees 0.195m below hip -> 0
+        # Env 1: knees right at max_knee_above_hip_m=-0.01 -> 0
+        # Env 2: FR knee 0.14m above hip (0.15m above -0.01 limit) -> 0.15^2
+        # Env 3: exact sagittal mirror of Env 2 (FL knee 0.14m above hip) -> identical cost
+        # Env 4: Env 2 pitched nose-up 35 deg & yawed 90 deg -> identical body-frame cost
+        thigh = torch.tensor([[0.327,-0.25,0.081],[0.327,0.25,0.081],[-0.328,-0.25,0.081],[-0.328,0.25,0.081]])
+        def make_b(dzs):
+            calf = thigh.clone()
+            for i, dz in enumerate(dzs):
+                calf[i, 0] -= 0.20
+                calf[i, 2] += dz
+            return torch.cat([thigh, calf], dim=0)
+        b0 = make_b([-0.195, -0.195, -0.195, -0.195])
+        b1 = make_b([-0.01, -0.01, -0.05, -0.05])
+        b2 = make_b([+0.14, -0.05, -0.05, -0.05])
+        b3 = make_b([-0.05, +0.14, -0.05, -0.05])
+        q_rot = mdp.quat_from_euler_xyz(torch.tensor([0.0]), torch.tensor([math.radians(-35.0)]), torch.tensor([math.radians(90.0)]))
+        from isaaclab.utils.math import quat_apply
+        b4 = quat_apply(q_rot.expand(8, 4), b2) + torch.tensor([3.0, -2.0, 1.5])
+        body_pos_w = torch.stack([b0, b1, b2, b3, b4], dim=0)
+        q_id = mdp.quat_from_euler_xyz(torch.tensor([0.0]), torch.tensor([0.0]), torch.tensor([0.0]))
+        root_quat_w = torch.cat([q_id, q_id, q_id, q_id, q_rot], dim=0)
+        env = NS(scene={'robot': NS(data=NS(body_pos_w=NS(torch=body_pos_w), root_quat_w=NS(torch=root_quat_w)))})
+        thigh_cfg = NS(name='robot', body_ids=[0, 1, 2, 3])
+        calf_cfg = NS(name='robot', body_ids=[4, 5, 6, 7])
+        cost = mdp.knee_above_chassis_l2(env, thigh_cfg, calf_cfg, max_knee_above_hip_m=-0.01)
+        self.assertAlmostEqual(float(cost[0]), 0.0, places=7)
+        self.assertAlmostEqual(float(cost[1]), 0.0, places=7)
+        self.assertAlmostEqual(float(cost[2]), 0.15 ** 2, places=6)
+        self.assertAlmostEqual(float(cost[2]), float(cost[3]), places=6)
+        self.assertAlmostEqual(float(cost[2]), float(cost[4]), places=5)
 
     def test_flat_rolling_posture_and_smooth_leg_vel_terrain_gating_and_clamp(self):
         n=4

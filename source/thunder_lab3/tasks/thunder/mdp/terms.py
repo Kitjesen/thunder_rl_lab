@@ -421,6 +421,20 @@ def wheel_backward_retreat_l2(env, thigh_cfg, wheel_cfg, max_behind_hip_m=0.13):
     return retreat.square().sum(dim=1)
 
 
+def knee_above_chassis_l2(env, thigh_cfg, calf_cfg, max_knee_above_hip_m=-0.01):
+    """One-sided quadratic guard preventing thighs/knees from rising above the chassis roof.
+
+    Measures each knee's body-frame Z coordinate relative to its own thigh/hip pivot
+    (hip pivot at z=+0.081 m, chassis top deck at z=+0.158 m, knee housing radius ~0.073 m).
+    Zero whenever ``knee_z - hip_z <= max_knee_above_hip_m`` (clearing POSE -0.195 m, 40-deg
+    ramps <= -0.12 m, and 22 cm L9 stair climbs with >= 24 cm wheel lift); quadratically
+    penalizes over-lifting the thigh/elbow above the chassis deck in any direction.
+    """
+    rel_b = _body_frame_link_vectors(env, thigh_cfg, calf_cfg)
+    excess = (rel_b[..., 2] - float(max_knee_above_hip_m)).clamp_min(0.0)
+    return excess.square().sum(dim=1)
+
+
 def _wheel_contact_mask(env, sensor_cfg, contact_threshold_n=10.0):
     """Return float (N, 4) wheel ground-contact indicator in canonical [FR, FL, RR, RL] order."""
     sensor = env.scene.sensors[sensor_cfg.name]

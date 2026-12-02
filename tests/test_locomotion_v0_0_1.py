@@ -38,10 +38,12 @@ from thunder_lab3.tasks.thunder.config import (
     FRESH_HIP_STRAIGHT_SCALE,
     FRESH_JOINT_POS_PENALTY_WEIGHT,
     FRESH_JOINT_TORQUES_L2_WEIGHT,
+    FRESH_KNEE_ABOVE_CHASSIS_WEIGHT,
     FRESH_LEG_JOINT_VEL_L2_WEIGHT,
     FRESH_LOCAL_FLAT_LEG_LOCK_L2_WEIGHT,
     FRESH_LOCAL_FLAT_MAX_PTP_M,
     FRESH_LOCAL_FLAT_SYM_SCALE,
+    FRESH_MAX_KNEE_ABOVE_HIP_M,
     FRESH_MAX_PITCH_DEG,
     FRESH_MAX_ROLL_DEG,
     FRESH_MAX_WHEEL_BEHIND_HIP_M,
@@ -123,6 +125,8 @@ class LocomotionV001OfflineTests(unittest.TestCase):
         self.assertEqual(FRESH_MIN_CALF_FWD_DEG, 15.0)
         self.assertEqual(FRESH_WHEEL_RETREAT_WEIGHT, -10.0)
         self.assertEqual(FRESH_MAX_WHEEL_BEHIND_HIP_M, 0.13)
+        self.assertEqual(FRESH_KNEE_ABOVE_CHASSIS_WEIGHT, -50.0)
+        self.assertEqual(FRESH_MAX_KNEE_ABOVE_HIP_M, -0.01)
         self.assertEqual(FRESH_LEG_JOINT_VEL_L2_WEIGHT, -1.0e-3)
         self.assertEqual(FRESH_SMOOTH_LEG_VEL_SCALE, 20.0)
         self.assertEqual(FRESH_ROUGH_DOUBLE_FLIGHT_WEIGHT, -0.5)
