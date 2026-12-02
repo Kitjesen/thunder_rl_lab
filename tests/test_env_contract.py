@@ -12,8 +12,10 @@ from thunder_lab3.tasks.thunder.env_cfg import (RewardsCfg,FreshRewardsCfg,Comma
     ThunderNewposeEnvCfg,ThunderNewposePlayEnvCfg,ThunderFreshEnvCfg,ThunderFreshPlayEnvCfg)
 from thunder_lab3.tasks.thunder.config import (
     CONTACT_FORCE_THRESHOLD_N,EVAL_TERRAIN_MAP,FRESH_CALF_SPLAY_WEIGHT,FRESH_EXCESS_TILT_WEIGHT,
-    FRESH_FLAT_POSTURE_SCALE,FRESH_HIP_POS_PENALTY_WEIGHT,FRESH_HIP_STRAIGHT_SCALE,
+    FRESH_FLAT_POSTURE_SCALE,FRESH_HIP_LATERAL_L2_SCALE,FRESH_HIP_POS_PENALTY_WEIGHT,
+    FRESH_HIP_SPLAY_L2_WEIGHT,FRESH_HIP_STRAIGHT_SCALE,
     FRESH_JOINT_POS_PENALTY_WEIGHT,FRESH_JOINT_TORQUES_L2_WEIGHT,FRESH_LEG_JOINT_VEL_L2_WEIGHT,
+    FRESH_LOCAL_FLAT_LEG_LOCK_L2_WEIGHT,FRESH_LOCAL_FLAT_MAX_PTP_M,FRESH_LOCAL_FLAT_SYM_SCALE,
     FRESH_MAX_PITCH_DEG,FRESH_MAX_ROLL_DEG,FRESH_MAX_WHEEL_BEHIND_HIP_M,FRESH_MIN_CALF_FWD_DEG,
     FRESH_SMOOTH_LEG_VEL_SCALE,FRESH_STAND_STILL_POSTURE_SCALE,FRESH_TRACK_YAW_STD,
     FRESH_WHEEL_RETREAT_WEIGHT,FRESH_WHEEL_TORQUES_L2_WEIGHT,
@@ -264,6 +266,10 @@ class FullContractTest(unittest.TestCase):
         self.assertIs(fresh.hip_pos_penalty_l1.func,mdp.hip_deviation_l1)
         self.assertEqual(fresh.hip_pos_penalty_l1.weight,FRESH_HIP_POS_PENALTY_WEIGHT)
         self.assertEqual(fresh.hip_pos_penalty_l1.params['straight_scale'],FRESH_HIP_STRAIGHT_SCALE)
+        self.assertIs(fresh.hip_splay_l2.func,mdp.hip_deviation_l2)
+        self.assertEqual(fresh.hip_splay_l2.weight,FRESH_HIP_SPLAY_L2_WEIGHT)
+        self.assertEqual(fresh.hip_splay_l2.params['lateral_scale'],FRESH_HIP_LATERAL_L2_SCALE)
+        self.assertFalse(hasattr(old,'hip_splay_l2'))
         self.assertIs(fresh.excess_tilt_l2.func,mdp.excess_tilt_l2)
         self.assertEqual(fresh.excess_tilt_l2.weight,FRESH_EXCESS_TILT_WEIGHT)
         self.assertEqual(fresh.excess_tilt_l2.params,{'max_pitch_deg':FRESH_MAX_PITCH_DEG,'max_roll_deg':FRESH_MAX_ROLL_DEG})
@@ -272,6 +278,12 @@ class FullContractTest(unittest.TestCase):
         self.assertEqual(fresh.joint_pos_penalty_l1.weight,FRESH_JOINT_POS_PENALTY_WEIGHT)
         self.assertEqual(fresh.joint_pos_penalty_l1.params['flat_moving_scale'],FRESH_FLAT_POSTURE_SCALE)
         self.assertEqual(fresh.joint_pos_penalty_l1.params['stand_still_scale'],FRESH_STAND_STILL_POSTURE_SCALE)
+        self.assertEqual(fresh.joint_pos_penalty_l1.params['local_flat_max_ptp_m'],FRESH_LOCAL_FLAT_MAX_PTP_M)
+        self.assertIs(fresh.local_flat_leg_lock_l2.func,mdp.local_flat_leg_lock_l2)
+        self.assertEqual(fresh.local_flat_leg_lock_l2.weight,FRESH_LOCAL_FLAT_LEG_LOCK_L2_WEIGHT)
+        self.assertEqual(fresh.local_flat_leg_lock_l2.params['local_flat_max_ptp_m'],FRESH_LOCAL_FLAT_MAX_PTP_M)
+        self.assertEqual(fresh.local_flat_leg_lock_l2.params['sym_scale'],FRESH_LOCAL_FLAT_SYM_SCALE)
+        self.assertFalse(hasattr(old,'local_flat_leg_lock_l2'))
         self.assertIs(fresh.calf_backward_splay_l2.func,mdp.calf_backward_splay_l2)
         self.assertEqual(fresh.calf_backward_splay_l2.weight,FRESH_CALF_SPLAY_WEIGHT)
         self.assertEqual(fresh.calf_backward_splay_l2.params['min_calf_fwd_deg'],FRESH_MIN_CALF_FWD_DEG)
@@ -317,6 +329,8 @@ class FullContractTest(unittest.TestCase):
         # Straight forward & standing both receive 4x anti-splay on any terrain; lateral relaxes to 1x.
         vals=mdp.hip_deviation_l1(env,cfg,straight_scale=4.)
         torch.testing.assert_close(vals,torch.tensor([3.2,3.2,.8]))
+        vals_l2=mdp.hip_deviation_l2(env,cfg,lateral_scale=.25)
+        torch.testing.assert_close(vals_l2,torch.tensor([.16,.16,.04]))
 
         # Excess tilt: 0 inside 38 deg pitch / 8 deg roll deadband, quadratic above, L/R mirror invariant.
         def grav(p_deg,r_deg):
@@ -415,6 +429,52 @@ class FullContractTest(unittest.TestCase):
         terrain.cfg.terrain_type='plane'
         plane_vel=mdp.smooth_terrain_leg_vel_l2(env,cfg_pos,smooth_scale=20.,max_penalty=500.)
         torch.testing.assert_close(plane_vel,torch.tensor([20.0,20.0,20.0,10000.0]))
+
+    def test_local_flat_scanner_activates_on_stair_pit_floor_and_disables_at_step(self):
+        # 4 envs all on pyramid_stairs_inv tile:
+        #   env 0: flat pit floor (ptp=0.00m), symmetric deflection -> local_flat=True, sym_err=0
+        #   env 1: flat pit floor (ptp=0.01m), asymmetric RR kick -> local_flat=True, extra sym penalty
+        #   env 2: flat pit floor (ptp=0.01m), exact mirror of env 1 -> identical cost
+        #   env 3: front lookahead ray hits 18cm step (ptp=0.18m) -> local_flat=False -> 0 lock, 1x vel/posture
+        rays=torch.tensor([[[-0.4,0.,0.],[0.0,0.,0.],[0.55,0.,0.],[0.8,0.,0.]]])  # 4th ray outside (-0.5, 0.6)
+        hits=torch.zeros(4,4,3)
+        hits[0,:,2]=torch.tensor([-0.7,-0.7,-0.7,-0.52])  # step only outside crop -> local_flat=True
+        hits[1,:,2]=torch.tensor([-0.7,-0.7,-0.69,-0.52])
+        hits[2,:,2]=torch.tensor([-0.7,-0.7,-0.69,-0.52])
+        hits[3,:,2]=torch.tensor([-0.7,-0.7,-0.52,-0.34])  # step inside crop -> ptp=0.18 -> local_flat=False
+        sensor=NS(ray_starts=rays,cfg=NS(pattern_cfg=NS(resolution=.1)),data=NS(ray_hits_w=hits))
+        default=torch.zeros(4,8)
+        # 8 joints: fr_t, fr_c, fl_t, fl_c, rr_t, rr_c, rl_t, rl_c (mirrored pairs have opposite sign)
+        pos=torch.tensor([
+            [ 0.1,  0.0, -0.1,  0.0,  0.1,  0.0, -0.1,  0.0],  # symmetric
+            [ 0.0,  0.0,  0.0,  0.0,  0.3,  0.0, -0.1,  0.0],  # asymmetric RR
+            [ 0.0,  0.0,  0.0,  0.0,  0.1,  0.0, -0.3,  0.0],  # mirror of env 1
+            [ 0.0,  0.0,  0.0,  0.0,  0.3,  0.0, -0.1,  0.0],  # on step -> off
+        ])
+        vel=torch.ones(4,8)
+        cmds=torch.tensor([[0.8,0.,0.]]*4)
+        masks={'flat':torch.zeros(4,dtype=torch.bool),'pyramid_stairs_inv':torch.ones(4,dtype=torch.bool)}
+        terrain=NS(cfg=NS(terrain_type='generator',terrain_generator=NS(sub_terrains={'pyramid_stairs_inv':None})),
+            terrain_types=torch.zeros(4,dtype=torch.long))
+        class Scene(dict):pass
+        scene=Scene(robot=NS(data=NS(joint_pos=NS(torch=pos),default_joint_pos=NS(torch=default),
+            joint_vel=NS(torch=vel))))
+        scene.terrain=terrain;scene.sensors={'height_scanner':sensor}
+        env=NS(scene=scene,num_envs=4,device='cpu',command_manager=NS(get_command=lambda _:cmds))
+        cfg8=NS(name='robot',joint_ids=list(range(8)))
+        scfg=NS(name='height_scanner')
+        with patch.object(mdp,'get_terrain_masks',return_value=masks):
+            lock=mdp.local_flat_leg_lock_l2(env,cfg8,sensor_cfg=scfg,local_flat_max_ptp_m=.03,sym_scale=.5)
+            p_l1=mdp.flat_rolling_posture_l1(env,cfg8,flat_moving_scale=3.2,stand_still_scale=4.,sensor_cfg=scfg)
+            v_l2=mdp.smooth_terrain_leg_vel_l2(env,cfg8,smooth_scale=20.,sensor_cfg=scfg)
+        self.assertAlmostEqual(float(lock[0]),0.04,places=6)  # 4*0.01 + 0 asym
+        self.assertAlmostEqual(float(lock[1]),0.10+0.5*0.04,places=6)  # (0.09+0.01) + 0.5*(0.3-0.1)^2
+        self.assertAlmostEqual(float(lock[1]),float(lock[2]),places=6)  # exact mirror invariance
+        self.assertAlmostEqual(float(lock[3]),0.0,places=7)  # disabled on steps
+        self.assertAlmostEqual(float(p_l1[0]),3.2*0.4,places=5)  # pit floor gets flat scale
+        self.assertAlmostEqual(float(p_l1[3]),1.0*0.4,places=5)  # step gets 1x scale
+        self.assertAlmostEqual(float(v_l2[0]),20.0*8.0,places=5)  # pit floor gets 20x damping
+        self.assertAlmostEqual(float(v_l2[3]),1.0*8.0,places=5)  # step gets 1x damping
 
     def test_tile_exit_and_promotion_use_the_same_boundary(self):
         n=3;called=[]

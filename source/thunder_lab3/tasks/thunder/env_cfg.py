@@ -24,11 +24,16 @@ from .config import (
     FRESH_CALF_SPLAY_WEIGHT,
     FRESH_EXCESS_TILT_WEIGHT,
     FRESH_FLAT_POSTURE_SCALE,
+    FRESH_HIP_LATERAL_L2_SCALE,
     FRESH_HIP_POS_PENALTY_WEIGHT,
+    FRESH_HIP_SPLAY_L2_WEIGHT,
     FRESH_HIP_STRAIGHT_SCALE,
     FRESH_JOINT_POS_PENALTY_WEIGHT,
     FRESH_JOINT_TORQUES_L2_WEIGHT,
     FRESH_LEG_JOINT_VEL_L2_WEIGHT,
+    FRESH_LOCAL_FLAT_LEG_LOCK_L2_WEIGHT,
+    FRESH_LOCAL_FLAT_MAX_PTP_M,
+    FRESH_LOCAL_FLAT_SYM_SCALE,
     FRESH_MAX_PITCH_DEG,
     FRESH_MAX_ROLL_DEG,
     FRESH_MAX_WHEEL_BEHIND_HIP_M,
@@ -58,10 +63,12 @@ from .mdp import terms as mdp
 
 
 LEGS=SceneEntityCfg('robot',joint_names=list(LEG_JOINTS),preserve_order=True)
+THIGH_CALF_JOINTS=SceneEntityCfg('robot',joint_names=[n for n in LEG_JOINTS if not n.endswith('_hip_joint')],preserve_order=True)
 WHEELS=SceneEntityCfg('robot',joint_names=list(JOINTS[12:]),preserve_order=True)
 THIGH_LINKS=SceneEntityCfg('robot',body_names=list(THIGH_BODIES),preserve_order=True)
 CALF_LINKS=SceneEntityCfg('robot',body_names=list(CALF_BODIES),preserve_order=True)
 WHEEL_LINKS=SceneEntityCfg('robot',body_names=list(WHEEL_BODIES),preserve_order=True)
+HEIGHT_SCANNER=SceneEntityCfg('height_scanner')
 WHEEL_CONTACTS=SceneEntityCfg('contact_forces',body_names=list(WHEEL_BODIES),preserve_order=True)
 LEG_CONTACTS=SceneEntityCfg('contact_forces',body_names=['.*_(thigh|calf)_Link'])
 NONWHEEL_CONTACTS=SceneEntityCfg('contact_forces',body_names=['^(?!.*_foot_Link).*'])
@@ -168,23 +175,32 @@ class FreshRewardsCfg(RewardsCfg):
     # Replace the old whole-leg posture costs instead of stacking both objectives.
     stand_still=None
     joint_pos_penalty=None
-    # All-terrain hip anti-splay (4x when straight/standing on stairs, slopes, boxes, and flat; 1x during lateral/yaw).
+    # All-terrain hip anti-splay (hardened L1 + quadratic L2 when straight/standing; relaxed during lateral/yaw).
     hip_pos_penalty_l1=RewardTermCfg(func=mdp.hip_deviation_l1,weight=FRESH_HIP_POS_PENALTY_WEIGHT,
         params={'command_name':'base_velocity','asset_cfg':SceneEntityCfg('robot',joint_names=['.*_hip_joint']),
                 'straight_scale':FRESH_HIP_STRAIGHT_SCALE})
-    # Deadbanded anti-rearing & roll guard: free up to 42 deg pitch / 10 deg roll, quadratic above.
+    hip_splay_l2=RewardTermCfg(func=mdp.hip_deviation_l2,weight=FRESH_HIP_SPLAY_L2_WEIGHT,
+        params={'command_name':'base_velocity','asset_cfg':SceneEntityCfg('robot',joint_names=['.*_hip_joint']),
+                'lateral_scale':FRESH_HIP_LATERAL_L2_SCALE})
+    # Deadbanded anti-rearing & roll guard: free up to 42 deg pitch / 5 deg roll, quadratic above.
     excess_tilt_l2=RewardTermCfg(func=mdp.excess_tilt_l2,weight=FRESH_EXCESS_TILT_WEIGHT,
         params={'max_pitch_deg':FRESH_MAX_PITCH_DEG,'max_roll_deg':FRESH_MAX_ROLL_DEG})
     joint_pos_penalty_l1=RewardTermCfg(func=mdp.flat_rolling_posture_l1,weight=FRESH_JOINT_POS_PENALTY_WEIGHT,
-        params={'command_name':'base_velocity','asset_cfg':SceneEntityCfg('robot',joint_names=['.*_(thigh|calf)_joint']),
-                'flat_moving_scale':FRESH_FLAT_POSTURE_SCALE,'stand_still_scale':FRESH_STAND_STILL_POSTURE_SCALE})
+        params={'command_name':'base_velocity','asset_cfg':THIGH_CALF_JOINTS,
+                'flat_moving_scale':FRESH_FLAT_POSTURE_SCALE,'stand_still_scale':FRESH_STAND_STILL_POSTURE_SCALE,
+                'sensor_cfg':HEIGHT_SCANNER,'local_flat_max_ptp_m':FRESH_LOCAL_FLAT_MAX_PTP_M})
+    # Local-flat (flat tiles + stair/slope pit floors) quadratic thigh/calf POSE lock + L/R symmetry.
+    local_flat_leg_lock_l2=RewardTermCfg(func=mdp.local_flat_leg_lock_l2,weight=FRESH_LOCAL_FLAT_LEG_LOCK_L2_WEIGHT,
+        params={'command_name':'base_velocity','asset_cfg':THIGH_CALF_JOINTS,'sensor_cfg':HEIGHT_SCANNER,
+                'local_flat_max_ptp_m':FRESH_LOCAL_FLAT_MAX_PTP_M,'sym_scale':FRESH_LOCAL_FLAT_SYM_SCALE})
     # Direct parallel-elbow (>>) stair-posture guards: prevent backward calf splay and wheel belly-tuck/tail-drag.
     calf_backward_splay_l2=RewardTermCfg(func=mdp.calf_backward_splay_l2,weight=FRESH_CALF_SPLAY_WEIGHT,
         params={'calf_cfg':CALF_LINKS,'wheel_cfg':WHEEL_LINKS,'min_calf_fwd_deg':FRESH_MIN_CALF_FWD_DEG})
     wheel_backward_retreat_l2=RewardTermCfg(func=mdp.wheel_backward_retreat_l2,weight=FRESH_WHEEL_RETREAT_WEIGHT,
         params={'thigh_cfg':THIGH_LINKS,'wheel_cfg':WHEEL_LINKS,'max_behind_hip_m':FRESH_MAX_WHEEL_BEHIND_HIP_M})
     leg_joint_vel_l2=RewardTermCfg(func=mdp.smooth_terrain_leg_vel_l2,weight=FRESH_LEG_JOINT_VEL_L2_WEIGHT,
-        params={'asset_cfg':LEGS,'smooth_scale':FRESH_SMOOTH_LEG_VEL_SCALE})
+        params={'asset_cfg':LEGS,'smooth_scale':FRESH_SMOOTH_LEG_VEL_SCALE,
+                'sensor_cfg':HEIGHT_SCANNER,'local_flat_max_ptp_m':FRESH_LOCAL_FLAT_MAX_PTP_M})
 
 
 @configclass

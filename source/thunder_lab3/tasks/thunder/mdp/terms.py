@@ -239,26 +239,96 @@ def _terrain_type_mask(env, terrain_names):
     return result
 
 
+def _local_flat_mask(env, sensor_cfg=None, x_range=(-0.5, 0.6), y_range=(-0.4, 0.4), max_ptp_m=0.03):
+    """Return True where the yaw-aligned height scan over the wheel footprint + lookahead is locally flat."""
+    if sensor_cfg is None:
+        return torch.zeros(env.num_envs, dtype=torch.bool, device=env.device)
+    sensors = getattr(env.scene, 'sensors', None)
+    if sensors is None or sensor_cfg.name not in sensors:
+        return torch.zeros(env.num_envs, dtype=torch.bool, device=env.device)
+    sensor = sensors[sensor_cfg.name]
+    cache_key = (sensor_cfg.name, tuple(x_range), tuple(y_range))
+    cache = getattr(env, '_local_flat_crop_cache', None)
+    if cache is None:
+        cache = {}
+        env._local_flat_crop_cache = cache
+    crop = cache.get(cache_key)
+    if crop is None:
+        local = tensor(sensor.ray_starts)
+        if local.ndim == 3:
+            local = local[0]
+        local_xy = local[:, :2]
+        res = float(getattr(getattr(sensor.cfg, 'pattern_cfg', None), 'resolution', 0.0) or 0.0)
+        tol = max(1e-6, res * 1e-5)
+        crop = ((local_xy[:, 0] >= x_range[0] - tol) & (local_xy[:, 0] <= x_range[1] + tol)
+                & (local_xy[:, 1] >= y_range[0] - tol) & (local_xy[:, 1] <= y_range[1] + tol))
+        if not bool(crop.any()):
+            raise ValueError('local flatness crop contains no height-scanner rays')
+        cache[cache_key] = crop
+    hits_z = tensor(sensor.data.ray_hits_w)[:, crop, 2]
+    finite = torch.isfinite(hits_z)
+    all_finite = finite.all(dim=1)
+    safe_z = torch.where(finite, hits_z, 0.0)
+    ptp = safe_z.amax(dim=1) - safe_z.amin(dim=1)
+    return all_finite & (ptp < float(max_ptp_m))
+
+
 def flat_rolling_posture_l1(env, asset_cfg, command_name='base_velocity', flat_moving_scale=8.0,
-                            stand_still_scale=10.0, stand_cmd_idxs=(0, 1, 2)):
-    """Keep flat rolling posture close to POSE at all speeds while preserving rough/stair leg compliance."""
+                            stand_still_scale=10.0, stand_cmd_idxs=(0, 1, 2),
+                            sensor_cfg=None, local_flat_x=(-0.5, 0.6), local_flat_y=(-0.4, 0.4),
+                            local_flat_max_ptp_m=0.03):
+    """Keep flat and local-flat (e.g. stair/slope pit floor) rolling posture close to POSE."""
     data = env.scene[asset_cfg.name].data
     ids = asset_cfg.joint_ids
     dev = (data.joint_pos.torch[:, ids] - data.default_joint_pos.torch[:, ids]).abs().sum(dim=1)
     cmd = env.command_manager.get_command(command_name)[:, list(stand_cmd_idxs)]
     standing = torch.linalg.vector_norm(cmd, dim=1) < 1.0e-3
-    on_flat = _terrain_type_mask(env, ('flat',))
+    on_flat = _terrain_type_mask(env, ('flat',)) | _local_flat_mask(
+        env, sensor_cfg, local_flat_x, local_flat_y, local_flat_max_ptp_m
+    )
     scale = torch.where(on_flat & standing, float(stand_still_scale),
                         torch.where(on_flat, float(flat_moving_scale), 1.0))
     return scale * dev
 
 
+def local_flat_leg_lock_l2(env, asset_cfg, command_name='base_velocity', sensor_cfg=None,
+                           local_flat_x=(-0.5, 0.6), local_flat_y=(-0.4, 0.4),
+                           local_flat_max_ptp_m=0.03, sym_scale=0.5,
+                           lateral_cmd_idxs=(1, 2), lateral_threshold=0.05):
+    """Quadratic thigh/calf POSE lock and L/R mirror symmetry strictly on flat / local-flat ground.
+
+    Active only where the footprint height scan is flat (flat tiles and stair/slope starting
+    platforms), shutting off immediately to 0 as soon as steps/slopes enter the lookahead zone.
+    Expects ``asset_cfg`` in canonical 8-joint order:
+    (fr_thigh, fr_calf, fl_thigh, fl_calf, rr_thigh, rr_calf, rl_thigh, rl_calf).
+    """
+    data = env.scene[asset_cfg.name].data
+    ids = asset_cfg.joint_ids
+    dq = data.joint_pos.torch[:, ids] - data.default_joint_pos.torch[:, ids]
+    on_flat = _terrain_type_mask(env, ('flat',)) | _local_flat_mask(
+        env, sensor_cfg, local_flat_x, local_flat_y, local_flat_max_ptp_m
+    )
+    cost = dq.square().sum(dim=1)
+    if sym_scale > 0.0 and dq.shape[1] == 8:
+        # Opposite signed URDF axes: mirrored left/right deflections satisfy dq_R + dq_L == 0.
+        cmd_lat = env.command_manager.get_command(command_name)[:, list(lateral_cmd_idxs)]
+        straight = torch.linalg.vector_norm(cmd_lat, dim=1) < float(lateral_threshold)
+        front_asym = (dq[:, 0:2] + dq[:, 2:4]).square().sum(dim=1)
+        rear_asym = (dq[:, 4:6] + dq[:, 6:8]).square().sum(dim=1)
+        cost = cost + torch.where(straight, float(sym_scale) * (front_asym + rear_asym), 0.0)
+    return torch.where(on_flat, cost, 0.0)
+
+
 def smooth_terrain_leg_vel_l2(env, asset_cfg, smooth_scale=20.0,
-                              smooth_terrains=SMOOTH_ROLLING_TERRAINS, max_penalty=500.0):
-    """Damp oscillatory leg pumping strongly on flat/slopes while staying light on stairs/boxes."""
+                              smooth_terrains=SMOOTH_ROLLING_TERRAINS, max_penalty=500.0,
+                              sensor_cfg=None, local_flat_x=(-0.5, 0.6), local_flat_y=(-0.4, 0.4),
+                              local_flat_max_ptp_m=0.03):
+    """Damp oscillatory leg pumping strongly on flat, local-flat pit floors & slopes; light on stairs/boxes."""
     data = env.scene[asset_cfg.name].data
     vel_sq = data.joint_vel.torch[:, asset_cfg.joint_ids].square().sum(dim=1).clamp(max=float(max_penalty))
-    on_smooth = _terrain_type_mask(env, smooth_terrains)
+    on_smooth = _terrain_type_mask(env, smooth_terrains) | _local_flat_mask(
+        env, sensor_cfg, local_flat_x, local_flat_y, local_flat_max_ptp_m
+    )
     return torch.where(on_smooth, float(smooth_scale), 1.0) * vel_sq
 
 
@@ -276,6 +346,17 @@ def hip_deviation_l1(env, asset_cfg, command_name='base_velocity', lateral_cmd_i
     cmd = env.command_manager.get_command(command_name)[:, list(lateral_cmd_idxs)]
     straight = torch.linalg.vector_norm(cmd, dim=1) < lateral_threshold
     return torch.where(straight, straight_scale * dev, dev)
+
+
+def hip_deviation_l2(env, asset_cfg, command_name='base_velocity', lateral_cmd_idxs=(1, 2),
+                     lateral_scale=0.25, lateral_threshold=0.05):
+    """Quadratic hip anti-splay guard: full strength straight/standing, relaxed during lateral/yaw."""
+    data = env.scene[asset_cfg.name].data
+    ids = asset_cfg.joint_ids
+    dev_sq = (data.joint_pos.torch[:, ids] - data.default_joint_pos.torch[:, ids]).square().sum(dim=1)
+    cmd = env.command_manager.get_command(command_name)[:, list(lateral_cmd_idxs)]
+    straight = torch.linalg.vector_norm(cmd, dim=1) < float(lateral_threshold)
+    return torch.where(straight, dev_sq, float(lateral_scale) * dev_sq)
 
 
 def excess_tilt_l2(env, max_pitch_deg=42.0, max_roll_deg=10.0):

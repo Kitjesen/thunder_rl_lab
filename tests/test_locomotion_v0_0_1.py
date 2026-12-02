@@ -30,11 +30,16 @@ from thunder_lab3.tasks.thunder.config import (
     FRESH_CALF_SPLAY_WEIGHT,
     FRESH_EXCESS_TILT_WEIGHT,
     FRESH_FLAT_POSTURE_SCALE,
+    FRESH_HIP_LATERAL_L2_SCALE,
     FRESH_HIP_POS_PENALTY_WEIGHT,
+    FRESH_HIP_SPLAY_L2_WEIGHT,
     FRESH_HIP_STRAIGHT_SCALE,
     FRESH_JOINT_POS_PENALTY_WEIGHT,
     FRESH_JOINT_TORQUES_L2_WEIGHT,
     FRESH_LEG_JOINT_VEL_L2_WEIGHT,
+    FRESH_LOCAL_FLAT_LEG_LOCK_L2_WEIGHT,
+    FRESH_LOCAL_FLAT_MAX_PTP_M,
+    FRESH_LOCAL_FLAT_SYM_SCALE,
     FRESH_MAX_PITCH_DEG,
     FRESH_MAX_ROLL_DEG,
     FRESH_MAX_WHEEL_BEHIND_HIP_M,
@@ -93,9 +98,11 @@ class LocomotionV001OfflineTests(unittest.TestCase):
         self.assertEqual(UNDESIRED_CONTACT_FINAL_WEIGHT, -2.0)
         self.assertEqual(UNDESIRED_CONTACT_FINAL_UPDATE, 5000)
         self.assertEqual(FRESH_JOINT_TORQUES_L2_WEIGHT, -2.0e-5)
-        self.assertEqual(FRESH_WHEEL_TORQUES_L2_WEIGHT, -1.5e-4)
-        self.assertEqual(FRESH_HIP_POS_PENALTY_WEIGHT, -0.10)
+        self.assertEqual(FRESH_WHEEL_TORQUES_L2_WEIGHT, -5.0e-5)
+        self.assertEqual(FRESH_HIP_POS_PENALTY_WEIGHT, -0.25)
         self.assertEqual(FRESH_HIP_STRAIGHT_SCALE, 4.0)
+        self.assertEqual(FRESH_HIP_SPLAY_L2_WEIGHT, -4.0)
+        self.assertEqual(FRESH_HIP_LATERAL_L2_SCALE, 0.25)
         self.assertEqual(FRESH_EXCESS_TILT_WEIGHT, -8.0)
         self.assertEqual(FRESH_MAX_PITCH_DEG, 42.0)
         self.assertEqual(FRESH_MAX_ROLL_DEG, 5.0)
@@ -105,6 +112,9 @@ class LocomotionV001OfflineTests(unittest.TestCase):
         self.assertEqual(FRESH_STAND_STILL_POSTURE_SCALE, 4.0)
         self.assertAlmostEqual(FRESH_JOINT_POS_PENALTY_WEIGHT * FRESH_FLAT_POSTURE_SCALE, -0.08, places=12)
         self.assertAlmostEqual(FRESH_JOINT_POS_PENALTY_WEIGHT * FRESH_STAND_STILL_POSTURE_SCALE, -0.10, places=12)
+        self.assertEqual(FRESH_LOCAL_FLAT_MAX_PTP_M, 0.03)
+        self.assertEqual(FRESH_LOCAL_FLAT_LEG_LOCK_L2_WEIGHT, -1.5)
+        self.assertEqual(FRESH_LOCAL_FLAT_SYM_SCALE, 0.5)
         self.assertEqual(FRESH_CALF_SPLAY_WEIGHT, -2.0)
         self.assertEqual(FRESH_MIN_CALF_FWD_DEG, 15.0)
         self.assertEqual(FRESH_WHEEL_RETREAT_WEIGHT, -10.0)
