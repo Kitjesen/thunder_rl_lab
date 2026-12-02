@@ -37,6 +37,8 @@ from .config import (
     FRESH_LOCAL_FLAT_LEG_LOCK_L2_WEIGHT,
     FRESH_LOCAL_FLAT_MAX_PTP_M,
     FRESH_LOCAL_FLAT_SYM_SCALE,
+    FRESH_LOCAL_FLAT_X,
+    FRESH_MAX_CALF_FWD_DEG,
     FRESH_MAX_KNEE_ABOVE_HIP_M,
     FRESH_MAX_PITCH_DEG,
     FRESH_MAX_ROLL_DEG,
@@ -202,33 +204,34 @@ class FreshRewardsCfg(RewardsCfg):
     joint_pos_penalty_l1=RewardTermCfg(func=mdp.flat_rolling_posture_l1,weight=FRESH_JOINT_POS_PENALTY_WEIGHT,
         params={'command_name':'base_velocity','asset_cfg':THIGH_CALF_JOINTS,
                 'flat_moving_scale':FRESH_FLAT_POSTURE_SCALE,'stand_still_scale':FRESH_STAND_STILL_POSTURE_SCALE,
-                'sensor_cfg':HEIGHT_SCANNER,'local_flat_max_ptp_m':FRESH_LOCAL_FLAT_MAX_PTP_M})
+                'sensor_cfg':HEIGHT_SCANNER,'local_flat_x':FRESH_LOCAL_FLAT_X,'local_flat_max_ptp_m':FRESH_LOCAL_FLAT_MAX_PTP_M})
     # Local-flat (flat tiles + stair/slope pit floors) quadratic thigh/calf POSE lock + L/R symmetry.
     local_flat_leg_lock_l2=RewardTermCfg(func=mdp.local_flat_leg_lock_l2,weight=FRESH_LOCAL_FLAT_LEG_LOCK_L2_WEIGHT,
         params={'command_name':'base_velocity','asset_cfg':THIGH_CALF_JOINTS,'sensor_cfg':HEIGHT_SCANNER,
-                'local_flat_max_ptp_m':FRESH_LOCAL_FLAT_MAX_PTP_M,'sym_scale':FRESH_LOCAL_FLAT_SYM_SCALE})
-    # Direct parallel-elbow (>>) stair-posture guards: prevent backward calf splay and wheel belly-tuck/tail-drag.
+                'local_flat_x':FRESH_LOCAL_FLAT_X,'local_flat_max_ptp_m':FRESH_LOCAL_FLAT_MAX_PTP_M,'sym_scale':FRESH_LOCAL_FLAT_SYM_SCALE})
+    # Direct parallel-elbow (>>) stair-posture guards: calf [+15,+55] deg window, wheel retreat, and knee-below-chassis cap.
     calf_backward_splay_l2=RewardTermCfg(func=mdp.calf_backward_splay_l2,weight=FRESH_CALF_SPLAY_WEIGHT,
-        params={'calf_cfg':CALF_LINKS,'wheel_cfg':WHEEL_LINKS,'min_calf_fwd_deg':FRESH_MIN_CALF_FWD_DEG})
+        params={'calf_cfg':CALF_LINKS,'wheel_cfg':WHEEL_LINKS,'min_calf_fwd_deg':FRESH_MIN_CALF_FWD_DEG,
+                'max_calf_fwd_deg':FRESH_MAX_CALF_FWD_DEG})
     wheel_backward_retreat_l2=RewardTermCfg(func=mdp.wheel_backward_retreat_l2,weight=FRESH_WHEEL_RETREAT_WEIGHT,
         params={'thigh_cfg':THIGH_LINKS,'wheel_cfg':WHEEL_LINKS,'max_behind_hip_m':FRESH_MAX_WHEEL_BEHIND_HIP_M})
     knee_above_chassis_l2=RewardTermCfg(func=mdp.knee_above_chassis_l2,weight=FRESH_KNEE_ABOVE_CHASSIS_WEIGHT,
         params={'thigh_cfg':THIGH_LINKS,'calf_cfg':CALF_LINKS,'max_knee_above_hip_m':FRESH_MAX_KNEE_ABOVE_HIP_M})
     leg_joint_vel_l2=RewardTermCfg(func=mdp.smooth_terrain_leg_vel_l2,weight=FRESH_LEG_JOINT_VEL_L2_WEIGHT,
         params={'asset_cfg':LEGS,'smooth_scale':FRESH_SMOOTH_LEG_VEL_SCALE,
-                'sensor_cfg':HEIGHT_SCANNER,'local_flat_max_ptp_m':FRESH_LOCAL_FLAT_MAX_PTP_M})
+                'sensor_cfg':HEIGHT_SCANNER,'local_flat_x':FRESH_LOCAL_FLAT_X,'local_flat_max_ptp_m':FRESH_LOCAL_FLAT_MAX_PTP_M})
     # Gentle uneven-terrain-only gait-rhythm shaping: 0 on flat, pit floors, smooth slopes & standing.
     rough_double_flight_penalty=RewardTermCfg(func=mdp.rough_double_flight_penalty,
         weight=FRESH_ROUGH_DOUBLE_FLIGHT_WEIGHT,
         params={'sensor_cfg':WHEEL_CONTACTS,'command_name':'base_velocity',
-                'height_sensor_cfg':HEIGHT_SCANNER,'local_flat_max_ptp_m':FRESH_LOCAL_FLAT_MAX_PTP_M,
+                'height_sensor_cfg':HEIGHT_SCANNER,'local_flat_x':FRESH_LOCAL_FLAT_X,'local_flat_max_ptp_m':FRESH_LOCAL_FLAT_MAX_PTP_M,
                 'contact_threshold_n':FRESH_GAIT_CONTACT_THRESHOLD_N,'min_cmd_speed':FRESH_GAIT_MIN_CMD_SPEED})
     rough_trot_gait_reward=RewardTermCfg(func=mdp.rough_trot_gait_reward,
         weight=FRESH_ROUGH_TROT_GAIT_WEIGHT,
         params={'sensor_cfg':WHEEL_CONTACTS,'command_name':'base_velocity',
-                'height_sensor_cfg':HEIGHT_SCANNER,'local_flat_max_ptp_m':FRESH_LOCAL_FLAT_MAX_PTP_M,
+                'height_sensor_cfg':HEIGHT_SCANNER,'local_flat_x':FRESH_LOCAL_FLAT_X,'local_flat_max_ptp_m':FRESH_LOCAL_FLAT_MAX_PTP_M,
                 'contact_threshold_n':FRESH_GAIT_CONTACT_THRESHOLD_N,'min_cmd_speed':FRESH_GAIT_MIN_CMD_SPEED})
-    # Wheel traction & stair-riser anti-thrashing guards: suppress airborne wheelspin, skidding & riser slams.
+    # Wheel traction & stair-riser anti-thrashing guards: suppress airborne wheelspin, skidding & heavy riser slams.
     wheel_slip_and_overspin_l2=RewardTermCfg(func=mdp.wheel_slip_and_overspin_l2,
         weight=FRESH_WHEEL_SLIP_WEIGHT,
         params={'wheel_joint_cfg':WHEELS,'wheel_body_cfg':WHEEL_LINKS,'sensor_cfg':WHEEL_CONTACTS,
@@ -239,7 +242,7 @@ class FreshRewardsCfg(RewardsCfg):
     rough_wheel_riser_impact=RewardTermCfg(func=mdp.rough_wheel_riser_impact,
         weight=FRESH_WHEEL_RISER_IMPACT_WEIGHT,
         params={'sensor_cfg':WHEEL_CONTACTS,'height_sensor_cfg':HEIGHT_SCANNER,
-                'local_flat_max_ptp_m':FRESH_LOCAL_FLAT_MAX_PTP_M,
+                'local_flat_x':FRESH_LOCAL_FLAT_X,'local_flat_max_ptp_m':FRESH_LOCAL_FLAT_MAX_PTP_M,
                 'slope_ratio':FRESH_RISER_SLOPE_RATIO,'force_deadband_n':FRESH_RISER_FORCE_DEADBAND_N})
 
 

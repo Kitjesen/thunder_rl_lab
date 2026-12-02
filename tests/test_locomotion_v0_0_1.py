@@ -43,6 +43,8 @@ from thunder_lab3.tasks.thunder.config import (
     FRESH_LOCAL_FLAT_LEG_LOCK_L2_WEIGHT,
     FRESH_LOCAL_FLAT_MAX_PTP_M,
     FRESH_LOCAL_FLAT_SYM_SCALE,
+    FRESH_LOCAL_FLAT_X,
+    FRESH_MAX_CALF_FWD_DEG,
     FRESH_MAX_KNEE_ABOVE_HIP_M,
     FRESH_MAX_PITCH_DEG,
     FRESH_MAX_ROLL_DEG,
@@ -127,13 +129,15 @@ class LocomotionV001OfflineTests(unittest.TestCase):
         self.assertAlmostEqual(FRESH_JOINT_POS_PENALTY_WEIGHT * FRESH_FLAT_POSTURE_SCALE, -0.08, places=12)
         self.assertAlmostEqual(FRESH_JOINT_POS_PENALTY_WEIGHT * FRESH_STAND_STILL_POSTURE_SCALE, -0.10, places=12)
         self.assertEqual(FRESH_LOCAL_FLAT_MAX_PTP_M, 0.03)
+        self.assertEqual(FRESH_LOCAL_FLAT_X, (-0.5, 0.52))
         self.assertEqual(FRESH_LOCAL_FLAT_LEG_LOCK_L2_WEIGHT, -1.5)
         self.assertEqual(FRESH_LOCAL_FLAT_SYM_SCALE, 0.5)
         self.assertEqual(FRESH_CALF_SPLAY_WEIGHT, -2.0)
         self.assertEqual(FRESH_MIN_CALF_FWD_DEG, 15.0)
+        self.assertEqual(FRESH_MAX_CALF_FWD_DEG, 55.0)
         self.assertEqual(FRESH_WHEEL_RETREAT_WEIGHT, -10.0)
         self.assertEqual(FRESH_MAX_WHEEL_BEHIND_HIP_M, 0.13)
-        self.assertEqual(FRESH_KNEE_ABOVE_CHASSIS_WEIGHT, -50.0)
+        self.assertEqual(FRESH_KNEE_ABOVE_CHASSIS_WEIGHT, -35.0)
         self.assertEqual(FRESH_MAX_KNEE_ABOVE_HIP_M, -0.01)
         self.assertEqual(FRESH_LEG_JOINT_VEL_L2_WEIGHT, -1.0e-3)
         self.assertEqual(FRESH_SMOOTH_LEG_VEL_SCALE, 20.0)
@@ -142,13 +146,13 @@ class LocomotionV001OfflineTests(unittest.TestCase):
         self.assertEqual(FRESH_GAIT_CONTACT_THRESHOLD_N, 10.0)
         self.assertEqual(FRESH_GAIT_MIN_CMD_SPEED, 0.1)
         self.assertEqual(FRESH_WHEEL_RADIUS_M, 0.10)
-        self.assertEqual(FRESH_WHEEL_SLIP_WEIGHT, -0.25)
-        self.assertEqual(FRESH_WHEEL_GND_SLIP_DEADBAND, 0.10)
+        self.assertEqual(FRESH_WHEEL_SLIP_WEIGHT, -0.15)
+        self.assertEqual(FRESH_WHEEL_GND_SLIP_DEADBAND, 0.15)
         self.assertEqual(FRESH_WHEEL_AIR_SPEED_MARGIN, 0.35)
         self.assertEqual(FRESH_WHEEL_YAW_MARGIN_SCALE, 0.35)
-        self.assertEqual(FRESH_WHEEL_RISER_IMPACT_WEIGHT, -0.30)
+        self.assertEqual(FRESH_WHEEL_RISER_IMPACT_WEIGHT, -0.15)
         self.assertEqual(FRESH_RISER_SLOPE_RATIO, 0.35)
-        self.assertEqual(FRESH_RISER_FORCE_DEADBAND_N, 25.0)
+        self.assertEqual(FRESH_RISER_FORCE_DEADBAND_N, 60.0)
 
         launch_path = Path(__file__).resolve().parents[1] / "scripts" / "rsl_rl" / "launch.py"
         spec = importlib.util.spec_from_file_location("thunder_launch_cli", launch_path)

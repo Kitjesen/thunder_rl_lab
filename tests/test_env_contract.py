@@ -18,6 +18,7 @@ from thunder_lab3.tasks.thunder.config import (
     FRESH_JOINT_POS_PENALTY_WEIGHT,FRESH_JOINT_TORQUES_L2_WEIGHT,
     FRESH_KNEE_ABOVE_CHASSIS_WEIGHT,FRESH_LEG_JOINT_VEL_L2_WEIGHT,
     FRESH_LOCAL_FLAT_LEG_LOCK_L2_WEIGHT,FRESH_LOCAL_FLAT_MAX_PTP_M,FRESH_LOCAL_FLAT_SYM_SCALE,
+    FRESH_LOCAL_FLAT_X,FRESH_MAX_CALF_FWD_DEG,
     FRESH_MAX_KNEE_ABOVE_HIP_M,FRESH_MAX_PITCH_DEG,FRESH_MAX_ROLL_DEG,FRESH_MAX_WHEEL_BEHIND_HIP_M,FRESH_MIN_CALF_FWD_DEG,
     FRESH_RISER_FORCE_DEADBAND_N,FRESH_RISER_SLOPE_RATIO,
     FRESH_ROUGH_DOUBLE_FLIGHT_WEIGHT,FRESH_ROUGH_TROT_GAIT_WEIGHT,
@@ -284,15 +285,18 @@ class FullContractTest(unittest.TestCase):
         self.assertEqual(fresh.joint_pos_penalty_l1.weight,FRESH_JOINT_POS_PENALTY_WEIGHT)
         self.assertEqual(fresh.joint_pos_penalty_l1.params['flat_moving_scale'],FRESH_FLAT_POSTURE_SCALE)
         self.assertEqual(fresh.joint_pos_penalty_l1.params['stand_still_scale'],FRESH_STAND_STILL_POSTURE_SCALE)
+        self.assertEqual(fresh.joint_pos_penalty_l1.params['local_flat_x'],FRESH_LOCAL_FLAT_X)
         self.assertEqual(fresh.joint_pos_penalty_l1.params['local_flat_max_ptp_m'],FRESH_LOCAL_FLAT_MAX_PTP_M)
         self.assertIs(fresh.local_flat_leg_lock_l2.func,mdp.local_flat_leg_lock_l2)
         self.assertEqual(fresh.local_flat_leg_lock_l2.weight,FRESH_LOCAL_FLAT_LEG_LOCK_L2_WEIGHT)
+        self.assertEqual(fresh.local_flat_leg_lock_l2.params['local_flat_x'],FRESH_LOCAL_FLAT_X)
         self.assertEqual(fresh.local_flat_leg_lock_l2.params['local_flat_max_ptp_m'],FRESH_LOCAL_FLAT_MAX_PTP_M)
         self.assertEqual(fresh.local_flat_leg_lock_l2.params['sym_scale'],FRESH_LOCAL_FLAT_SYM_SCALE)
         self.assertFalse(hasattr(old,'local_flat_leg_lock_l2'))
         self.assertIs(fresh.calf_backward_splay_l2.func,mdp.calf_backward_splay_l2)
         self.assertEqual(fresh.calf_backward_splay_l2.weight,FRESH_CALF_SPLAY_WEIGHT)
         self.assertEqual(fresh.calf_backward_splay_l2.params['min_calf_fwd_deg'],FRESH_MIN_CALF_FWD_DEG)
+        self.assertEqual(fresh.calf_backward_splay_l2.params['max_calf_fwd_deg'],FRESH_MAX_CALF_FWD_DEG)
         self.assertFalse(hasattr(old,'calf_backward_splay_l2'))
         self.assertIs(fresh.wheel_backward_retreat_l2.func,mdp.wheel_backward_retreat_l2)
         self.assertEqual(fresh.wheel_backward_retreat_l2.weight,FRESH_WHEEL_RETREAT_WEIGHT)
@@ -424,6 +428,15 @@ class FullContractTest(unittest.TestCase):
         self.assertAlmostEqual(float(splay[2]), expected_splay, places=5)
         self.assertAlmostEqual(float(splay[2]), float(splay[3]), places=6)
         self.assertAlmostEqual(float(splay[2]), float(splay[4]), places=5)
+
+        # Upper-bound stiff-crutch guard: +46 deg & +55 deg -> 0; +70 deg -> (sin70 - sin55)^2, mirror invariant
+        b_crutch = torch.stack([make_bodies(46.0, 55.0, 0.056, 0.056), make_bodies(70.0, 30.0, 0.056, 0.056), make_bodies(30.0, 70.0, 0.056, 0.056)], dim=0)
+        env_c = NS(scene={'robot': NS(data=NS(body_pos_w=NS(torch=b_crutch), root_quat_w=NS(torch=q_id.repeat(3, 1))))})
+        crutch = mdp.calf_backward_splay_l2(env_c, calf_cfg, wheel_cfg, min_calf_fwd_deg=15.0, max_calf_fwd_deg=55.0)
+        self.assertAlmostEqual(float(crutch[0]), 0.0, places=7)
+        expected_crutch = (math.sin(math.radians(70.0)) - math.sin(math.radians(55.0))) ** 2
+        self.assertAlmostEqual(float(crutch[1]), expected_crutch, places=5)
+        self.assertAlmostEqual(float(crutch[1]), float(crutch[2]), places=6)
 
         self.assertAlmostEqual(float(retreat[0]), 0.0, places=7)
         self.assertAlmostEqual(float(retreat[1]), 0.0, places=7)

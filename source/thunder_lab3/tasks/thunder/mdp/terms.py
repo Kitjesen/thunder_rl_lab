@@ -392,20 +392,25 @@ def _body_frame_link_vectors(env, from_cfg, to_cfg):
     return quat_apply_inverse(quat_flat, diff_w.reshape(-1, 3)).reshape(n, k, 3)
 
 
-def calf_backward_splay_l2(env, calf_cfg, wheel_cfg, min_calf_fwd_deg=15.0):
-    """One-sided quadratic guard preventing calves from kicking backward behind the knees.
+def calf_backward_splay_l2(env, calf_cfg, wheel_cfg, min_calf_fwd_deg=15.0, max_calf_fwd_deg=None):
+    """Deadbanded quadratic guard keeping calves inside the parallel-elbow forward-down window.
 
     Measures each leg's body-frame calf vector (knee -> wheel) forward sine ``dx / ||v||``.
-    Zero whenever the wheel leads the knee by at least ``min_calf_fwd_deg`` (clearing flat
-    POSE +46 deg, 40-deg ramps +19..29 deg, and active knee-flex stair lifts +48..60 deg);
-    quadratically penalizes vertical or backward-splayed calves.
+    Zero whenever ``min_calf_fwd_deg <= angle <= max_calf_fwd_deg`` (clearing flat POSE +46 deg,
+    40-deg ramps +19..50 deg, and clean stair climbs +20..48 deg); quadratically penalizes
+    backward calf splay (< min) and horizontal stiff-crutch over-extension (> max).
     """
     calf_vec_b = _body_frame_link_vectors(env, calf_cfg, wheel_cfg)
     calf_len = torch.linalg.vector_norm(calf_vec_b, dim=-1).clamp_min(1.0e-6)
     fwd_sin = calf_vec_b[..., 0] / calf_len
     min_sin = math.sin(math.radians(float(min_calf_fwd_deg)))
     deficit = (min_sin - fwd_sin).clamp_min(0.0)
-    return deficit.square().sum(dim=1)
+    cost = deficit.square()
+    if max_calf_fwd_deg is not None:
+        max_sin = math.sin(math.radians(float(max_calf_fwd_deg)))
+        excess = (fwd_sin - max_sin).clamp_min(0.0)
+        cost = cost + excess.square()
+    return cost.sum(dim=1)
 
 
 def wheel_backward_retreat_l2(env, thigh_cfg, wheel_cfg, max_behind_hip_m=0.13):
