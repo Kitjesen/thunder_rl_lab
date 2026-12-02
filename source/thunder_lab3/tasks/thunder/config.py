@@ -33,15 +33,20 @@ SOLVER_NJMAX = 512            # Headroom for multi-link sharp-stair Newton conta
 MAX_INIT_TERRAIN_LEVEL = 1    # Start on L0-L1 (5-7 cm) so POSE stabilizes before climbing to L9
 CONTACT_FORCE_THRESHOLD_N = 1000.0  # ~2.07x static weight (482 N): clears L7/L9 p99.5 (828-889 N), guards >100 kgf/wheel impacts
 UNDESIRED_CONTACT_THRESHOLD_N = 50.0  # Standard binary count (no 4x+F/100 amplification); filters light Newton edge rubs (< Go2's 110 N)
+UNDESIRED_CONTACT_SMOOTH_THRESHOLD_N = 10.0  # Catch gentle thigh/knee slope drags on flat and 40-deg ramps
+UNDESIRED_CONTACT_SMOOTH_SCALE = 2.0
 UNDESIRED_CONTACT_WEIGHT = -1.0
 UNDESIRED_CONTACT_FINAL_WEIGHT = -2.0
 UNDESIRED_CONTACT_FINAL_UPDATE = 5000
 FRESH_JOINT_TORQUES_L2_WEIGHT = -2.0e-5  # Scaled for 49.15 kg / 120 Nm legs (was -6e-5 copied from 15 kg Go2)
 FRESH_WHEEL_TORQUES_L2_WEIGHT = -1.5e-4  # Lowered 5x from -7.5e-4 so 40-deg slope traction isn't penalized 4x more than legs
 
-# All-terrain hip anti-splay, deadbanded anti-rearing, flat levelness, and sharper yaw-drift tracking
-FRESH_HIP_POS_PENALTY_WEIGHT = -0.15     # Active on all terrains; 4x (-0.60) when straight/standing to hold splay tight
-FRESH_HIP_STRAIGHT_SCALE = 4.0
+# All-terrain hip anti-splay/anti-pinch (vertical 0.0 rad target), deadbanded anti-rearing, flat levelness, and yaw tracking
+FRESH_HIP_POS_PENALTY_WEIGHT = -0.25     # Active on all terrains; eliminates flat inward pinching past vertical
+FRESH_HIP_TARGET_POS = 0.0               # Vertical leg reference (0.0 rad removes POSE's built-in -6.9 deg inward bias)
+FRESH_HIP_STRAIGHT_SCALE = 2.5           # Tightens straight walking & smooth slopes while relaxing smoothly on turns
+FRESH_HIP_LATERAL_STD = 0.35             # Smooth Gaussian relaxation over sqrt(vy^2 + (0.5*wz)^2)
+FRESH_HIP_INWARD_SCALE = 1.5             # 1.5x penalty when adducted inward past vertical 0.0 rad
 FRESH_EXCESS_TILT_WEIGHT = -8.0          # Quadratic penalty only beyond pitch > 42 deg or roll > 10 deg
 FRESH_MAX_PITCH_DEG = 42.0               # Clears 40-deg ramps & parallel L9 stairs straight-on (38 deg caused ramp crabbing)
 FRESH_MAX_ROLL_DEG = 10.0                # Headroom for lateral stairs & 20 cm boxes while guarding against roll
@@ -52,15 +57,20 @@ FRESH_TRACK_YAW_STD = 0.35               # 2x sharper restoring gradient vs slow
 FRESH_JOINT_POS_PENALTY_WEIGHT = -0.01       # 1x moving baseline on stairs_up/boxes/rough/wave
 FRESH_FLAT_POSTURE_SCALE = 20.0              # -0.20 on flat while moving (holds symmetrical POSE even at 2+ m/s)
 FRESH_STAND_STILL_POSTURE_SCALE = 25.0       # -0.25 on flat while standing
-FRESH_SLOPE_POSTURE_SCALE = 8.0              # -0.08 on slopes (stops Superman leg sprawl on 40-deg ramps)
+FRESH_SLOPE_POSTURE_SCALE = 15.0             # -0.15 on slopes (holds symmetric knee clearance on 40-deg ramps)
 FRESH_STAIRS_DOWN_POSTURE_SCALE = 4.0        # -0.04 on stairs_down (replaces leg flailing with compliant wheel step-downs)
 FRESH_LEG_JOINT_VEL_L2_WEIGHT = -1.0e-3      # 1x light global damping on stairs/boxes/rough/wave (~-0.05/s on L9 stairs)
 FRESH_SMOOTH_LEG_VEL_SCALE = 20.0            # -0.02 on flat & smooth slopes (allows static slope lean, kills 1.75 Hz pumping)
 
-# Smooth-terrain 4-wheel traction, stair-descent grounding, and obstacle stepping cadence (climbing/rough only)
-FRESH_SMOOTH_WHEEL_AIR_WEIGHT = -0.80        # Per airborne wheel (<10 N) on flat/slopes (pins all 4 wheels at high speed & 40-deg)
-FRESH_STAIRS_DOWN_WHEEL_AIR_SCALE = 0.25     # -0.20 per airborne wheel on stairs_down (kills 0-wheel jumps down steps)
+# Smooth-terrain 4-wheel traction, stair-descent grounding, surface-normal height ref, and obstacle stepping cadence
+FRESH_SMOOTH_WHEEL_AIR_WEIGHT = -1.00        # Per airborne wheel (<10 N) on flat/slopes (pins all 4 wheels at high speed & 40-deg)
+FRESH_STAIRS_DOWN_WHEEL_AIR_SCALE = 0.20     # -0.20 per airborne wheel on stairs_down (kills 0-wheel jumps down steps)
 FRESH_WHEEL_CONTACT_THRESHOLD_N = 10.0       # Normal force threshold (N) distinguishing grounded vs airborne wheel
+FRESH_TARGET_HEIGHT = 0.445                  # Normal clearance (m) bridging vertical-hip POSE (0.432 m) and 0.461 m
+FRESH_HEIGHT_TOLERANCE = 0.025               # Deadband [0.420, 0.470] m
+FRESH_HEIGHT_MAX_REF_SPEED = 1.2             # Clears 0.964 m/s vertical terrain rate at 1.5 m/s on 40-deg slopes
+FRESH_HEIGHT_MAX_REF_LAG = 0.15
+FRESH_HEIGHT_MIN_NORMAL_COS = math.cos(math.radians(45.0))
 FRESH_OBSTACLE_TROT_WEIGHT = 0.25            # +0.25 for crisp 2-beat diagonal trot on climbing obstacles (excludes stairs_down)
 FRESH_OBSTACLE_STRIDE_WEIGHT = 4.0           # Touchdown bonus (scaled for 50 Hz step_dt=0.02s -> ~+0.08..+0.15/s) for clean strides
 FRESH_OBSTACLE_STRIDE_MIN_S = 0.12           # Filters <120 ms riser-scuffing micro-hops
@@ -70,7 +80,7 @@ FRESH_OBSTACLE_STRIDE_MAX_S = 0.32           # Caps bonus at 0.20 s above min to
 STAIR_STEP_WIDTH_DEFAULT = 0.30
 STAIR_STEP_WIDTH_RANGE = (0.26, 0.30)
 
-# Stair command bounds, hold time, and fresh-task stairs_up curriculum share
+# Stair command bounds, hold time, and sub-terrain proportions
 # Prevents 1.41 m/s 45-deg corner slams and 5 s mid-climb reversals on 90-deg box-ring stairs
 STAIR_COMMAND_RANGES = {
     "lin_vel_x": (-0.6, 1.0),
@@ -78,6 +88,8 @@ STAIR_COMMAND_RANGES = {
     "ang_vel_yaw": (-1.0, 1.0),
 }
 STAIR_COMMAND_RESAMPLING_TIME_S = 10.0
+FLAT_PROPORTION = 0.15
+BOXES_PROPORTION = 0.10
 STAIRS_UP_PROPORTION = 0.20
 RANDOM_ROUGH_PROPORTION = 0.10
 

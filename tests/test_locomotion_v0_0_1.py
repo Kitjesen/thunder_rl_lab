@@ -23,15 +23,24 @@ from thunder_lab3.assets.contract import (
 )
 from thunder_lab3.tasks.thunder import FRESH_TASK_ID, LEGACY_TASK_ID, LOCOMOTION_TASK_ID
 from thunder_lab3.tasks.thunder.config import (
+    BOXES_PROPORTION,
     CONTACT_FORCE_THRESHOLD_N,
     ENTROPY_COEF,
     EVAL_TERRAIN_MAP,
     EXPERIMENT_NAME,
+    FLAT_PROPORTION,
     FRESH_EXCESS_TILT_WEIGHT,
     FRESH_FLAT_ORIENTATION_L2_WEIGHT,
     FRESH_FLAT_POSTURE_SCALE,
+    FRESH_HEIGHT_MAX_REF_LAG,
+    FRESH_HEIGHT_MAX_REF_SPEED,
+    FRESH_HEIGHT_MIN_NORMAL_COS,
+    FRESH_HEIGHT_TOLERANCE,
+    FRESH_HIP_INWARD_SCALE,
+    FRESH_HIP_LATERAL_STD,
     FRESH_HIP_POS_PENALTY_WEIGHT,
     FRESH_HIP_STRAIGHT_SCALE,
+    FRESH_HIP_TARGET_POS,
     FRESH_JOINT_POS_PENALTY_WEIGHT,
     FRESH_JOINT_TORQUES_L2_WEIGHT,
     FRESH_LEG_JOINT_VEL_L2_WEIGHT,
@@ -47,6 +56,7 @@ from thunder_lab3.tasks.thunder.config import (
     FRESH_STAIRS_DOWN_POSTURE_SCALE,
     FRESH_STAIRS_DOWN_WHEEL_AIR_SCALE,
     FRESH_STAND_STILL_POSTURE_SCALE,
+    FRESH_TARGET_HEIGHT,
     FRESH_TRACK_YAW_STD,
     FRESH_WHEEL_CONTACT_THRESHOLD_N,
     FRESH_WHEEL_TORQUES_L2_WEIGHT,
@@ -63,6 +73,8 @@ from thunder_lab3.tasks.thunder.config import (
     TERRAIN_SCHEMA,
     UNDESIRED_CONTACT_FINAL_UPDATE,
     UNDESIRED_CONTACT_FINAL_WEIGHT,
+    UNDESIRED_CONTACT_SMOOTH_SCALE,
+    UNDESIRED_CONTACT_SMOOTH_THRESHOLD_N,
     UNDESIRED_CONTACT_THRESHOLD_N,
     UNDESIRED_CONTACT_WEIGHT,
     VERSION,
@@ -93,17 +105,24 @@ class LocomotionV001OfflineTests(unittest.TestCase):
         self.assertEqual(STAIR_STEP_WIDTH_RANGE, (0.26, 0.30))
         self.assertEqual(STAIR_COMMAND_RANGES, {"lin_vel_x": (-0.6, 1.0), "lin_vel_y": (-0.5, 0.5), "ang_vel_yaw": (-1.0, 1.0)})
         self.assertEqual(STAIR_COMMAND_RESAMPLING_TIME_S, 10.0)
+        self.assertEqual(FLAT_PROPORTION, 0.15)
+        self.assertEqual(BOXES_PROPORTION, 0.10)
         self.assertEqual(STAIRS_UP_PROPORTION, 0.20)
         self.assertEqual(RANDOM_ROUGH_PROPORTION, 0.10)
         self.assertEqual(CONTACT_FORCE_THRESHOLD_N, 1000.0)
         self.assertEqual(UNDESIRED_CONTACT_THRESHOLD_N, 50.0)
+        self.assertEqual(UNDESIRED_CONTACT_SMOOTH_THRESHOLD_N, 10.0)
+        self.assertEqual(UNDESIRED_CONTACT_SMOOTH_SCALE, 2.0)
         self.assertEqual(UNDESIRED_CONTACT_WEIGHT, -1.0)
         self.assertEqual(UNDESIRED_CONTACT_FINAL_WEIGHT, -2.0)
         self.assertEqual(UNDESIRED_CONTACT_FINAL_UPDATE, 5000)
         self.assertEqual(FRESH_JOINT_TORQUES_L2_WEIGHT, -2.0e-5)
         self.assertEqual(FRESH_WHEEL_TORQUES_L2_WEIGHT, -1.5e-4)
-        self.assertEqual(FRESH_HIP_POS_PENALTY_WEIGHT, -0.15)
-        self.assertEqual(FRESH_HIP_STRAIGHT_SCALE, 4.0)
+        self.assertEqual(FRESH_HIP_POS_PENALTY_WEIGHT, -0.25)
+        self.assertEqual(FRESH_HIP_TARGET_POS, 0.0)
+        self.assertEqual(FRESH_HIP_STRAIGHT_SCALE, 2.5)
+        self.assertEqual(FRESH_HIP_LATERAL_STD, 0.35)
+        self.assertEqual(FRESH_HIP_INWARD_SCALE, 1.5)
         self.assertEqual(FRESH_EXCESS_TILT_WEIGHT, -8.0)
         self.assertEqual(FRESH_MAX_PITCH_DEG, 42.0)
         self.assertEqual(FRESH_MAX_ROLL_DEG, 10.0)
@@ -112,13 +131,18 @@ class LocomotionV001OfflineTests(unittest.TestCase):
         self.assertEqual(FRESH_JOINT_POS_PENALTY_WEIGHT, -0.01)
         self.assertEqual(FRESH_FLAT_POSTURE_SCALE, 20.0)
         self.assertEqual(FRESH_STAND_STILL_POSTURE_SCALE, 25.0)
-        self.assertEqual(FRESH_SLOPE_POSTURE_SCALE, 8.0)
+        self.assertEqual(FRESH_SLOPE_POSTURE_SCALE, 15.0)
         self.assertEqual(FRESH_STAIRS_DOWN_POSTURE_SCALE, 4.0)
         self.assertEqual(FRESH_LEG_JOINT_VEL_L2_WEIGHT, -1.0e-3)
         self.assertEqual(FRESH_SMOOTH_LEG_VEL_SCALE, 20.0)
-        self.assertEqual(FRESH_SMOOTH_WHEEL_AIR_WEIGHT, -0.80)
-        self.assertEqual(FRESH_STAIRS_DOWN_WHEEL_AIR_SCALE, 0.25)
+        self.assertEqual(FRESH_SMOOTH_WHEEL_AIR_WEIGHT, -1.00)
+        self.assertEqual(FRESH_STAIRS_DOWN_WHEEL_AIR_SCALE, 0.20)
         self.assertEqual(FRESH_WHEEL_CONTACT_THRESHOLD_N, 10.0)
+        self.assertEqual(FRESH_TARGET_HEIGHT, 0.445)
+        self.assertEqual(FRESH_HEIGHT_TOLERANCE, 0.025)
+        self.assertEqual(FRESH_HEIGHT_MAX_REF_SPEED, 1.2)
+        self.assertEqual(FRESH_HEIGHT_MAX_REF_LAG, 0.15)
+        self.assertAlmostEqual(FRESH_HEIGHT_MIN_NORMAL_COS, np.cos(np.radians(45.0)), places=12)
         self.assertEqual(FRESH_OBSTACLE_TROT_WEIGHT, 0.25)
         self.assertEqual(FRESH_OBSTACLE_STRIDE_WEIGHT, 4.0)
         self.assertEqual(FRESH_OBSTACLE_STRIDE_MIN_S, 0.12)

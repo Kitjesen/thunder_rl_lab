@@ -23,10 +23,14 @@ class HeightOptions:
     max_reference_speed: float
     max_reference_lag: float
     min_valid_fraction: float = 1.0
+    use_surface_normal: bool = False
+    min_normal_cos: float = math.cos(math.radians(45.0))
 
     def __post_init__(self):
+        if not isinstance(self.use_surface_normal, bool):
+            raise ValueError("use_surface_normal must be a boolean")
         values = (self.target_height, self.tolerance, self.max_reference_speed,
-                  self.max_reference_lag, self.min_valid_fraction)
+                  self.max_reference_lag, self.min_valid_fraction, self.min_normal_cos)
         if not all(math.isfinite(x) for x in values):
             raise ValueError("height settings must be finite")
         if self.target_height <= 0 or not 0 <= self.tolerance < self.target_height:
@@ -35,13 +39,37 @@ class HeightOptions:
             raise ValueError("reference speed and lag must be positive")
         if not 0 < self.min_valid_fraction <= 1:
             raise ValueError("min_valid_fraction must be in (0, 1]")
+        if not 0 < self.min_normal_cos <= 1:
+            raise ValueError("min_normal_cos must be in (0, 1]")
+
+
+def _surface_normal_cos(hits_w: torch.Tensor, min_cos: float) -> torch.Tensor:
+    """Estimate terrain cos(slope_angle) by fitting z = a*x + b*y + c over finite crop rays."""
+    finite = torch.isfinite(hits_w).all(dim=-1)
+    fin_cnt = finite.sum(dim=1)
+    pts = torch.where(finite.unsqueeze(-1), hits_w, 0.0)
+    mean = pts.sum(dim=1, keepdim=True) / fin_cnt.clamp_min(1).view(-1, 1, 1)
+    centered = torch.where(finite.unsqueeze(-1), pts - mean, 0.0)
+    dx, dy, dz = centered[:, :, 0], centered[:, :, 1], centered[:, :, 2]
+    sxx = (dx * dx).sum(dim=1)
+    syy = (dy * dy).sum(dim=1)
+    sxy = (dx * dy).sum(dim=1)
+    sxz = (dx * dz).sum(dim=1)
+    syz = (dy * dz).sum(dim=1)
+    det = sxx * syy - sxy * sxy
+    well_cond = (fin_cnt >= 3) & (det > 1.0e-6)
+    safe_det = torch.where(well_cond, det, 1.0)
+    a = torch.where(well_cond, (sxz * syy - syz * sxy) / safe_det, 0.0)
+    b = torch.where(well_cond, (sxx * syz - sxy * sxz) / safe_det, 0.0)
+    return torch.rsqrt(1.0 + a * a + b * b).clamp(min=float(min_cos), max=1.0)
 
 
 class HeightReference:
     """Track a cropped ground estimate; return an unweighted squared height cost.
 
-    During a scan discontinuity the reference is rate-limited and the cost is
-    suppressed while it lags too far. This does not estimate a support plane.
+    When ``normal_cos`` is supplied (via ``use_surface_normal=True``), multiplies vertical
+    ground clearance by the terrain plane normal cosine so 40-deg slopes measure true
+    surface-normal clearance rather than squashing the chassis vertically.
     """
     def __init__(self, count, device, dtype, dt, options):
         if count <= 0 or not math.isfinite(dt) or dt <= 0:
@@ -62,13 +90,24 @@ class HeightReference:
         self.lag[ids] = 0
         self.relative_height[ids] = 0
 
-    def step(self, base_z, hits_z):
+    def step(self, base_z, hits_z, normal_cos=None):
         if base_z.shape != self.ground_z.shape or hits_z.ndim != 2:
             raise ValueError("expected base_z [N], hits_z [N, rays]")
         if hits_z.shape[0] != len(base_z) or hits_z.shape[1] == 0:
             raise ValueError("height scan requires at least one ray per environment")
         if base_z.device != self.ground_z.device or hits_z.device != base_z.device:
             raise ValueError("state, base, and rays must use the same device")
+        cos_val = 1.0
+        if normal_cos is not None:
+            if normal_cos.shape != self.ground_z.shape:
+                raise ValueError("expected normal_cos [N]")
+            if normal_cos.device != self.ground_z.device:
+                raise ValueError("state, base, rays, and normal_cos must use the same device")
+            cos_val = torch.where(
+                torch.isfinite(normal_cos),
+                normal_cos.clamp(min=self.options.min_normal_cos, max=1.0),
+                1.0,
+            )
         finite = torch.isfinite(hits_z)
         count = finite.sum(dim=1)
         enough = count >= math.ceil(hits_z.shape[1] * self.options.min_valid_fraction)
@@ -82,7 +121,7 @@ class HeightReference:
         self.lag = torch.where(valid, torch.abs(raw - self.ground_z), 0)
         self.active = valid & (self.lag <= self.options.max_reference_lag)
         # Missing data never produces a fabricated height penalty.
-        self.relative_height = torch.where(valid, base_z - self.ground_z, 0)
+        self.relative_height = torch.where(valid, (base_z - self.ground_z) * cos_val, 0)
         error = (torch.abs(self.relative_height - self.options.target_height)
                  - self.options.tolerance).clamp_min(0)
         return torch.where(self.active, error.square(), 0)
@@ -114,8 +153,14 @@ class CroppedGroundHeight(ManagerTermBase):
 
     def __call__(self, env, options, asset_cfg, sensor_cfg, x_range, y_range):
         base_z = tensor(env.scene[asset_cfg.name].data.root_pos_w)[:, 2]
-        hits_z = tensor(env.scene.sensors[sensor_cfg.name].data.ray_hits_w)[:, self.crop, 2]
-        return self.reference.step(base_z, hits_z)
+        hits_w = tensor(env.scene.sensors[sensor_cfg.name].data.ray_hits_w)[:, self.crop, :]
+        hits_z = hits_w[:, :, 2]
+        normal_cos = (
+            _surface_normal_cos(hits_w, self.reference.options.min_normal_cos)
+            if self.reference.options.use_surface_normal
+            else None
+        )
+        return self.reference.step(base_z, hits_z, normal_cos=normal_cos)
 
 
 def follow_play_camera(env, env_ids, eye_offset=(2.,-2.,1.2)):
@@ -321,19 +366,52 @@ def obstacle_stride_clearance(env, sensor_cfg, command_name='base_velocity', min
 
 
 def hip_deviation_l1(env, asset_cfg, command_name='base_velocity', lateral_cmd_idxs=(1, 2),
-                     straight_scale=4.0, lateral_threshold=0.05):
-    """Penalize hip abduction deviation from default pose across all terrains.
+                     straight_scale=4.0, lateral_threshold=0.05, target_pos=None,
+                     lateral_std=None, inward_scale=1.0, inward_signs=(-1.0, 1.0, 1.0, -1.0)):
+    """Penalize hip abduction deviation across all terrains, with stronger inward anti-pinch.
 
-    Unlike Go2's flat-only stand_still gate, applies straight_scale whenever lateral/yaw
-    commands are near zero on stairs, slopes, boxes, and flat alike, while relaxing to 1x
-    during active lateral/yaw motion so sidestepping and turning remain natural.
+    Defaults preserve historical behavior; setting ``target_pos=0.0``, ``inward_scale=1.5``,
+    and ``lateral_std=0.35`` holds legs near vertical on straight runs & slopes while relaxing
+    smoothly during lateral/yaw maneuvering.
     """
     data = env.scene[asset_cfg.name].data
     ids = asset_cfg.joint_ids
-    dev = (data.joint_pos.torch[:, ids] - data.default_joint_pos.torch[:, ids]).abs().sum(dim=1)
+    q = data.joint_pos.torch[:, ids]
+    ref = data.default_joint_pos.torch[:, ids] if target_pos is None else float(target_pos)
+    mag = (q - ref).abs()
+    if float(inward_scale) != 1.0:
+        robot = env.scene[asset_cfg.name]
+        joint_names = getattr(robot, 'joint_names', None)
+        if joint_names is not None and all(joint_names[idx].startswith(('fr_', 'fl_', 'rr_', 'rl_')) for idx in ids):
+            sign_list = [(-1.0 if joint_names[idx].startswith(('fr_', 'rl_')) else 1.0) for idx in ids]
+        else:
+            sign_list = list(inward_signs[:len(ids)])
+        signs = torch.as_tensor(sign_list, device=mag.device, dtype=mag.dtype)
+        inward = (q * signs) > 0.0
+        mag = torch.where(inward, float(inward_scale) * mag, mag)
+    dev = mag.sum(dim=1)
     cmd = env.command_manager.get_command(command_name)[:, list(lateral_cmd_idxs)]
+    if lateral_std is not None:
+        lat_sq = (
+            cmd[:, 0].square() + (0.5 * cmd[:, 1]).square()
+            if cmd.shape[1] == 2
+            else cmd.square().sum(dim=1)
+        )
+        scale = 1.0 + (float(straight_scale) - 1.0) * torch.exp(-lat_sq / (float(lateral_std) ** 2))
+        return scale * dev
     straight = torch.linalg.vector_norm(cmd, dim=1) < lateral_threshold
     return torch.where(straight, straight_scale * dev, dev)
+
+
+def terrain_aware_undesired_contacts(env, threshold, sensor_cfg, smooth_threshold=10.0,
+                                     smooth_scale=2.0, smooth_terrains=SMOOTH_ROLLING_TERRAINS):
+    """Penalize non-wheel contacts with tighter threshold and higher weight on flat/slopes."""
+    forces = tensor(env.scene.sensors[sensor_cfg.name].data.net_normal_forces_w_history)
+    peak = torch.linalg.norm(forces[:, :, sensor_cfg.body_ids], dim=-1).amax(dim=1)
+    on_smooth = _terrain_type_mask(env, smooth_terrains)
+    eff_thresh = torch.where(on_smooth, float(smooth_threshold), float(threshold)).unsqueeze(1)
+    scale = torch.where(on_smooth, float(smooth_scale), 1.0)
+    return (peak > eff_thresh).float().sum(dim=1) * scale
 
 
 def excess_tilt_l2(env, max_pitch_deg=42.0, max_roll_deg=10.0):
