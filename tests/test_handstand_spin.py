@@ -336,8 +336,8 @@ class HandstandSpinMathTests(unittest.TestCase):
 
         # 3 envs: [0] POSE, [1] SPIN4_TUCK_POSE, [2] crooked asymmetric crab
         crab = list(FOUR_WHEEL_TUCK_LEGS)
-        crab[0] = 0.07  # FR hip popped out vs FL hip +0.15
-        crab[10] = -0.51  # RL thigh kicked back vs RR thigh +0.15
+        crab[0] += 0.30  # FR hip asymmetric vs FL hip
+        crab[10] += 0.40  # RL thigh asymmetric vs RR thigh
         q = torch.tensor([FOUR_WHEEL_NORMAL_LEGS, FOUR_WHEEL_TUCK_LEGS, crab], dtype=torch.float32)
         g = torch.tensor([[0.0, 0.0, -1.0]] * 3, dtype=torch.float32)
         cmd = torch.tensor([[0.0, 0.0, 0.0, 0.0], [0.0, 0.0, 6.5, 0.0], [0.0, 0.0, 6.5, 0.0]], dtype=torch.float32)
@@ -350,6 +350,31 @@ class HandstandSpinMathTests(unittest.TestCase):
         self.assertAlmostEqual(float(pen[0]), 0.0, places=6)
         self.assertAlmostEqual(float(pen[1]), 0.0, places=6)
         self.assertGreater(float(pen[2]), 0.25)
+
+    def test_rear_wheel_idle_brakes_airborne_wheels_only_not_ground_kickup(self):
+        from thunder_lab3.tasks.handstand.mdp.rewards import rear_wheel_idle_vel_l2
+
+        # 3 envs: [0] 4-wheel mode (0 cost), [1] handstand kick-up rear wheels on floor (0 cost),
+        #         [2] airborne handstand rear wheels spinning at 3 rad/s (strong brake cost)
+        pos = torch.tensor(
+            [
+                [[0.3, -0.2, 0.1], [0.3, 0.2, 0.1], [-0.3, -0.2, 0.1], [-0.3, 0.2, 0.1]],
+                [[0.3, -0.2, 0.1], [0.3, 0.2, 0.1], [-0.3, -0.2, 0.12], [-0.3, 0.2, 0.12]],
+                [[0.0, -0.2, 0.1], [0.0, 0.2, 0.1], [0.0, -0.2, 1.0], [0.0, 0.2, 1.0]],
+            ],
+            dtype=torch.float32,
+        )
+        jvel = torch.tensor([[5.0, -5.0], [10.0, -10.0], [3.0, -3.0]], dtype=torch.float32)
+        cmd = torch.tensor([[0.0, 0.0, 0.0, 0.0], [0.0, 0.0, 0.0, 1.0], [0.0, 0.0, 9.0, 1.0]], dtype=torch.float32)
+        robot = NS(
+            body_names=["fr_foot_Link", "fl_foot_Link", "rr_foot_Link", "rl_foot_Link"],
+            data=NS(body_pos_w=NS(torch=pos), joint_vel=NS(torch=jvel)),
+        )
+        env = NS(scene={"robot": robot}, command_manager=NS(get_command=lambda name: cmd))
+        pen = rear_wheel_idle_vel_l2(env, NS(name="robot", joint_ids=[0, 1]))
+        self.assertAlmostEqual(float(pen[0]), 0.0, places=6)
+        self.assertAlmostEqual(float(pen[1]), 0.0, places=6)
+        self.assertAlmostEqual(float(pen[2]), 18.0, places=4)
 
     def test_handstand_symmetry_is_exact_involution(self):
         try:

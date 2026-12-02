@@ -273,12 +273,16 @@ def world_lin_vel_z_l2(env) -> torch.Tensor:
     return vz_sq * _mode_transition_scale(env)
 
 
-def rear_wheel_idle_vel_l2(env, asset_cfg) -> torch.Tensor:
-    """Discourage wasteful free-spinning of airborne rear wheels in handstand mode."""
+def rear_wheel_idle_vel_l2(env, asset_cfg, min_air_clearance: float = 0.15) -> torch.Tensor:
+    """Brake airborne rear wheels cleanly to ~0 rad/s in handstand mode without restricting ground kick-up push."""
     cmd = _cmd(env)
-    data = env.scene[asset_cfg.name].data
+    robot = env.scene[asset_cfg.name]
+    data = robot.data
     ids = asset_cfg.joint_ids
-    vel_sq = data.joint_vel.torch[:, ids].square().sum(dim=-1)
+    z_ground = _ground_z_estimate(env).unsqueeze(-1)
+    rear_clear = data.body_pos_w.torch[:, _rear_wheel_body_ids(env), 2] - z_ground - HANDSTAND_WHEEL_RADIUS_M
+    airborne = (rear_clear > min_air_clearance).float()
+    vel_sq = (data.joint_vel.torch[:, ids].square() * airborne).sum(dim=-1)
     return torch.where(cmd[:, 3] > 0.5, vel_sq, torch.zeros_like(vel_sq))
 
 

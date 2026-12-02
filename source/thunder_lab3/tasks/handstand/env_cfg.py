@@ -408,7 +408,11 @@ class HandstandRewardsCfg:
         params={"asset_cfg": LEGS, "max_penalty": 1.0e8},
     )
     joint_power = RewardTermCfg(func=go2_rewards.joint_power, weight=-1.0e-5, params={"asset_cfg": LEGS})
-    rear_wheel_idle = RewardTermCfg(func=hs_mdp.rear_wheel_idle_vel_l2, weight=-0.002, params={"asset_cfg": REAR_WHEELS})
+    rear_wheel_idle = RewardTermCfg(
+        func=hs_mdp.rear_wheel_idle_vel_l2,
+        weight=-0.05,
+        params={"asset_cfg": REAR_WHEELS, "min_air_clearance": 0.15},
+    )
     action_rate_l2 = RewardTermCfg(
         func=go2_rewards.clipped_action_rate_l2,
         weight=-0.015,
