@@ -166,7 +166,13 @@ def track_lin_vel_horiz_exp(env, std: float = 0.5) -> torch.Tensor:
     return gate * torch.exp(-err_sq / (std * std))
 
 
-def track_spin_vel_exp(env, fine_std: float = 0.5, high_spin_boost: float = 1.35) -> torch.Tensor:
+def track_spin_vel_exp(
+    env,
+    fine_std: float = 0.5,
+    high_spin_boost: float = 1.35,
+    four_spin_boost: float = 1.65,
+    broad_ratio: float = 0.45,
+) -> torch.Tensor:
     """Multi-scale vertical-axis spin velocity tracking up to +-8 rad/s (4-wheel) and +-10.5 rad/s (handstand)."""
     cmd = _cmd(env)
     robot = env.scene["robot"]
@@ -174,17 +180,18 @@ def track_spin_vel_exp(env, fine_std: float = 0.5, high_spin_boost: float = 1.35
     w_cmd = cmd[:, 2]
     err_sq = (w_spin - w_cmd).square()
 
-    broad_sigma = (0.60 * w_cmd.abs()).clamp_min(1.0)
+    broad_sigma = (broad_ratio * w_cmd.abs()).clamp_min(1.0)
     kernel = 0.60 * torch.exp(-err_sq / (broad_sigma * broad_sigma)) + 0.40 * torch.exp(-err_sq / (fine_std * fine_std))
 
     g = robot.data.projected_gravity_b.torch
     g_star = target_gravity_b(cmd[:, 3], cmd[:, 2])
     gate = handstand_alignment_gate(g, g_star)
 
-    is_fast_spin = ((cmd[:, 3] > 0.5) & (w_cmd.abs() >= HS_HIGH_SPIN_START_RAD_S)) | (
-        (cmd[:, 3] <= 0.5) & (w_cmd.abs() >= SPIN4_TUCK_START_RAD_S)
-    )
-    boost = torch.where(is_fast_spin, torch.full_like(kernel, high_spin_boost), torch.ones_like(kernel))
+    is_hs_fast = (cmd[:, 3] > 0.5) & (w_cmd.abs() >= HS_HIGH_SPIN_START_RAD_S)
+    is_four_fast = (cmd[:, 3] <= 0.5) & (w_cmd.abs() >= SPIN4_TUCK_START_RAD_S)
+    boost = torch.ones_like(kernel)
+    boost = torch.where(is_hs_fast, torch.full_like(kernel, high_spin_boost), boost)
+    boost = torch.where(is_four_fast, torch.full_like(kernel, four_spin_boost), boost)
     return boost * gate * kernel
 
 
@@ -233,18 +240,23 @@ def four_wheel_posture_exp(
     return torch.where(is_four, gate * kernel, torch.zeros_like(err_sq))
 
 
-def four_wheel_hip_deviation_l2(env, spin_boost: float = 1.0) -> torch.Tensor:
-    """Keep all 4 hips upright near their 4-wheel target (POSE +-0.12 -> T2 +-0.06), preventing hard-stop pop-out.
+def four_wheel_hip_deviation_l2(
+    env,
+    spin_boost: float = 0.5,
+    deadband_rad: float = 0.08,
+) -> torch.Tensor:
+    """Keep all 4 hips upright near their 4-wheel target (POSE +-0.12 -> T2 +-0.06) while allowing +-4.6 deg compliance.
 
-    Gated to flat 4-wheel mode (cmd[3] <= 0.5) * flat alignment so handstand kick-up and landing descent
-    remain completely unconstrained; boosts 2x during 4-wheel spin where lateral scrub tempts FL/FR hip camber.
+    The +-0.08 rad deadband lets hips absorb ~40-50 Nm of lateral tire scrub during full +-8 rad/s 4-wheel
+    spin without triggering a slow-spin local minimum, while still penalizing knock-knee collapse sharply.
     """
     cmd = _cmd(env)
     robot = env.scene["robot"]
     is_four = cmd[:, 3] <= 0.5
     q_legs = robot.data.joint_pos.torch[:, _leg12_joint_ids(env)]
     q_target = target_four_wheel_legs(cmd[:, 2])
-    hip_err_sq = (q_legs[:, [0, 3, 6, 9]] - q_target[:, [0, 3, 6, 9]]).square().sum(dim=-1)
+    hip_excess = ((q_legs[:, [0, 3, 6, 9]] - q_target[:, [0, 3, 6, 9]]).abs() - deadband_rad).clamp_min(0.0)
+    hip_err_sq = hip_excess.square().sum(dim=-1)
 
     g = robot.data.projected_gravity_b.torch
     g_star = target_gravity_b(cmd[:, 3], cmd[:, 2])

@@ -334,7 +334,7 @@ class HandstandRewardsCfg:
     track_spin_vel = RewardTermCfg(
         func=hs_mdp.track_spin_vel_exp,
         weight=3.8,
-        params={"fine_std": 0.5, "high_spin_boost": 1.35},
+        params={"fine_std": 0.5, "high_spin_boost": 1.35, "four_spin_boost": 1.65, "broad_ratio": 0.45},
     )
 
     # Mode-specific clean postures: Pose B (84 deg) -> zero-splay Pose D' (89 deg), and 4-wheel POSE -> low tuck spin
@@ -345,18 +345,18 @@ class HandstandRewardsCfg:
     )
     four_wheel_posture = RewardTermCfg(
         func=hs_mdp.four_wheel_posture_exp,
-        weight=3.0,
-        params={"broad_sigma": 1.5, "fine_sigma": 0.35},
+        weight=2.2,
+        params={"broad_sigma": 1.5, "fine_sigma": 0.50},
     )
     four_wheel_hip_deviation = RewardTermCfg(
         func=hs_mdp.four_wheel_hip_deviation_l2,
-        weight=-10.0,
-        params={"spin_boost": 1.0},
+        weight=-6.0,
+        params={"spin_boost": 0.5, "deadband_rad": 0.08},
     )
     four_wheel_leg_symmetry = RewardTermCfg(
         func=hs_mdp.four_wheel_leg_symmetry_l2,
-        weight=-3.5,
-        params={"front_rear_weight": 0.8, "hip_weight": 3.0},
+        weight=-2.0,
+        params={"front_rear_weight": 0.6, "hip_weight": 2.0},
     )
     front_hip_splay = RewardTermCfg(func=hs_mdp.front_hip_splay_l1, weight=-0.50)
     rear_hip_splay = RewardTermCfg(func=hs_mdp.rear_hip_splay_l1, weight=-0.50)
@@ -434,8 +434,8 @@ class HandstandRewardsCfg:
     )
     action_clip_excess = RewardTermCfg(
         func=hs_mdp.action_clip_excess_penalty,
-        weight=-1.0,
-        params={"quad_coef": 0.05, "wheel_weight": 0.15},
+        weight=-0.5,
+        params={"quad_coef": 0.05, "wheel_weight": 0.0},
     )
 
 

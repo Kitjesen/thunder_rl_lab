@@ -363,8 +363,18 @@ class HandstandSpinMathTests(unittest.TestCase):
         hip_dev = four_wheel_hip_deviation_l2(env)
         self.assertAlmostEqual(float(hip_dev[0]), 0.0, places=6)
         self.assertAlmostEqual(float(hip_dev[1]), 0.0, places=6)
-        self.assertGreater(float(hip_dev[2]), 0.24)
+        self.assertGreater(float(hip_dev[2]), 0.10)
         self.assertAlmostEqual(float(hip_dev[3]), 0.0, places=6)
+        # Small +-0.07 rad elastic hip compliance stays inside the +-0.08 rad deadband (0.0 cost)
+        compliant = list(FOUR_WHEEL_TUCK_LEGS)
+        compliant[0] += 0.07
+        compliant[3] -= 0.07
+        q_comp = torch.tensor([compliant], dtype=torch.float32)
+        env_comp = NS(
+            scene={"robot": NS(joint_names=list(LEG_ORDER_12), data=NS(joint_pos=NS(torch=q_comp), projected_gravity_b=NS(torch=g[:1])))},
+            command_manager=NS(get_command=lambda name: cmd[1:2]),
+        )
+        self.assertAlmostEqual(float(four_wheel_hip_deviation_l2(env_comp)[0]), 0.0, places=6)
 
         post = four_wheel_posture_exp(env)
         self.assertAlmostEqual(float(post[0]), 1.0, places=6)
