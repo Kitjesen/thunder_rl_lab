@@ -203,8 +203,9 @@ class TerminationsCfg:
 class FreshTerminationsCfg(TerminationsCfg):
     # Box-ring 90-deg stairs amplify single-step calf impulses under Newton; use soft
     # undesired_contacts (-1 -> -2, 10 N) instead of instant calf-spike kill, matching lope_rl_lab.
+    # Inherit full-map terrain_out_of_bounds and 25 s time_out (matching go2_rl_lab) so high-speed
+    # flat cruising/braking/reversals and cross-tile transitions train over the full 25 s horizon.
     leg_contact=None
-    terrain_tile_exit=TerminationTermCfg(func=mdp.terrain_tile_exit,time_out=True)
     body_inverted=TerminationTermCfg(func=mdp.body_inverted)
 
 

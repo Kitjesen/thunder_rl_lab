@@ -166,8 +166,10 @@ class FullContractTest(unittest.TestCase):
         self.assertEqual(fresh.curriculum.undesired_contacts.params,dict(
             term_name='undesired_contacts',initial_weight=UNDESIRED_CONTACT_WEIGHT,
             final_weight=UNDESIRED_CONTACT_FINAL_WEIGHT,start_it=0,end_it=UNDESIRED_CONTACT_FINAL_UPDATE))
-        self.assertIs(fresh.terminations.terrain_tile_exit.func,mdp.terrain_tile_exit)
-        self.assertTrue(fresh.terminations.terrain_tile_exit.time_out)
+        self.assertFalse(hasattr(fresh.terminations,'terrain_tile_exit'))
+        self.assertIs(fresh.terminations.terrain_out_of_bounds.func,mdp.terrain_out_of_bounds)
+        self.assertTrue(fresh.terminations.terrain_out_of_bounds.time_out)
+        self.assertTrue(fresh.terminations.time_out.time_out)
         self.assertFalse(fresh.terminations.body_inverted.time_out)
         self.assertIsNone(fresh.terminations.leg_contact)
         self.assertIs(legacy.terminations.leg_contact.func,mdp.leg_contact_failure)
