@@ -77,9 +77,9 @@ def training_contract(env):
     if getattr(cfg, "newpose_physics_schema", None) == "newton_mjwarp_plane_handstand_v1":
         source_files = source_files + (
             "tasks/handstand/config.py", "tasks/handstand/commands.py", "tasks/handstand/env_cfg.py",
-            "tasks/handstand/rsl_rl_cfg.py", "tasks/handstand/mdp/observations.py",
-            "tasks/handstand/mdp/rewards.py", "tasks/handstand/mdp/resets.py",
-            "tasks/handstand/mdp/symmetry.py",
+            "tasks/handstand/rsl_rl_cfg.py", "tasks/handstand/mdp/actions.py",
+            "tasks/handstand/mdp/observations.py", "tasks/handstand/mdp/rewards.py",
+            "tasks/handstand/mdp/resets.py", "tasks/handstand/mdp/symmetry.py",
         )
     selected["task_source_sha256"] = {name: hashlib.sha256((project / name).read_bytes()).hexdigest()
         for name in source_files}

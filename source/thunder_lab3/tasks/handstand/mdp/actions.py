@@ -1,0 +1,165 @@
+"""Control-loop latency-randomized action terms for Thunder-Handstand-Spin-v0 (Sim2Real)."""
+from __future__ import annotations
+
+from collections.abc import Sequence
+from dataclasses import MISSING
+
+import torch
+
+
+class ActionDelayBuffer:
+    """Per-environment ring buffer simulating 0..max_delay control-step bus/driver latency."""
+
+    def __init__(
+        self,
+        num_envs: int,
+        action_dim: int,
+        min_delay: int,
+        max_delay: int,
+        device: torch.device | str,
+        dtype: torch.dtype = torch.float32,
+    ):
+        if min_delay < 0 or max_delay < min_delay:
+            raise ValueError(f"Invalid delay range: min_delay={min_delay}, max_delay={max_delay}")
+        self.num_envs = int(num_envs)
+        self.action_dim = int(action_dim)
+        self.min_delay = int(min_delay)
+        self.max_delay = int(max_delay)
+        self.device = torch.device(device)
+        self.dtype = dtype
+        self.history = torch.zeros((self.num_envs, self.max_delay + 1, self.action_dim), device=self.device, dtype=self.dtype)
+        self.delay_steps = torch.zeros(self.num_envs, device=self.device, dtype=torch.long)
+        self.initialized = torch.zeros(self.num_envs, device=self.device, dtype=torch.bool)
+        self._env_idx = torch.arange(self.num_envs, device=self.device, dtype=torch.long)
+        self.reset(None)
+
+    def _resolve_ids(self, env_ids: Sequence[int] | torch.Tensor | slice | None) -> torch.Tensor:
+        if env_ids is None or isinstance(env_ids, slice):
+            return self._env_idx[env_ids or slice(None)]
+        if isinstance(env_ids, torch.Tensor):
+            return env_ids.to(device=self.device, dtype=torch.long)
+        return torch.as_tensor(env_ids, device=self.device, dtype=torch.long)
+
+    def reset(
+        self,
+        env_ids: Sequence[int] | torch.Tensor | slice | None = None,
+        shared_delay_steps: torch.Tensor | None = None,
+    ) -> torch.Tensor:
+        ids = self._resolve_ids(env_ids)
+        if len(ids) == 0:
+            return self.delay_steps
+        self.history[ids] = 0.0
+        self.initialized[ids] = False
+        if shared_delay_steps is not None:
+            self.delay_steps[ids] = shared_delay_steps[ids].clamp(self.min_delay, self.max_delay)
+        elif self.max_delay == self.min_delay:
+            self.delay_steps[ids] = self.min_delay
+        else:
+            self.delay_steps[ids] = torch.randint(
+                self.min_delay,
+                self.max_delay + 1,
+                (len(ids),),
+                device=self.device,
+                dtype=torch.long,
+            )
+        return self.delay_steps
+
+    def push_and_select(self, actions: torch.Tensor) -> torch.Tensor:
+        if self.max_delay == 0:
+            return actions
+        if actions.dtype != self.history.dtype:
+            self.history = self.history.to(dtype=actions.dtype)
+        # Shift history back by 1 step and write newest processed action at slot 0
+        self.history[:, 1:, :] = self.history[:, :-1, :].clone()
+        self.history[:, 0, :] = actions
+        # Fill full buffer on the very first step after reset to avoid zero-target transients
+        if not bool(self.initialized.all()):
+            uninit = ~self.initialized
+            self.history[uninit] = actions[uninit].unsqueeze(1)
+            self.initialized[uninit] = True
+        return self.history[self._env_idx, self.delay_steps]
+
+
+try:
+    from isaaclab.envs import mdp as lab_mdp
+    from isaaclab.utils import configclass
+except ModuleNotFoundError:  # pragma: no cover - local CPU tests without Isaac Lab
+    lab_mdp = None
+    configclass = None
+
+
+if lab_mdp is not None and configclass is not None:
+
+    class DelayedJointPositionAction(lab_mdp.JointPositionAction):
+        """JointPositionAction with per-episode control-step latency randomization."""
+
+        cfg: DelayedJointPositionActionCfg
+
+        def __init__(self, cfg: DelayedJointPositionActionCfg, env):
+            super().__init__(cfg, env)
+            self._delay_buf = ActionDelayBuffer(
+                num_envs=self.num_envs,
+                action_dim=self.action_dim,
+                min_delay=cfg.min_delay,
+                max_delay=cfg.max_delay,
+                device=self.device,
+                dtype=self._processed_actions.dtype,
+            )
+            self._delayed_actions = self._processed_actions.clone()
+            env._handstand_action_delay_steps = self._delay_buf.delay_steps
+
+        def reset(self, env_ids: Sequence[int] | None = None) -> None:
+            super().reset(env_ids)
+            self._delay_buf.reset(env_ids)
+            self._env._handstand_action_delay_steps = self._delay_buf.delay_steps
+
+        def process_actions(self, actions: torch.Tensor):
+            super().process_actions(actions)
+            self._delayed_actions = self._delay_buf.push_and_select(self._processed_actions)
+
+        def apply_actions(self):
+            self._asset.set_joint_position_target_index(target=self._delayed_actions, joint_ids=self._joint_ids)
+
+    @configclass
+    class DelayedJointPositionActionCfg(lab_mdp.JointPositionActionCfg):
+        class_type: type = DelayedJointPositionAction
+        min_delay: int = 0
+        max_delay: int = 0
+
+    class DelayedJointVelocityAction(lab_mdp.JointVelocityAction):
+        """JointVelocityAction sharing per-episode bus latency with DelayedJointPositionAction."""
+
+        cfg: DelayedJointVelocityActionCfg
+
+        def __init__(self, cfg: DelayedJointVelocityActionCfg, env):
+            super().__init__(cfg, env)
+            self._delay_buf = ActionDelayBuffer(
+                num_envs=self.num_envs,
+                action_dim=self.action_dim,
+                min_delay=cfg.min_delay,
+                max_delay=cfg.max_delay,
+                device=self.device,
+                dtype=self._processed_actions.dtype,
+            )
+            shared = getattr(env, "_handstand_action_delay_steps", None)
+            if shared is not None:
+                self._delay_buf.reset(None, shared_delay_steps=shared)
+            self._delayed_actions = self._processed_actions.clone()
+
+        def reset(self, env_ids: Sequence[int] | None = None) -> None:
+            super().reset(env_ids)
+            shared = getattr(self._env, "_handstand_action_delay_steps", None)
+            self._delay_buf.reset(env_ids, shared_delay_steps=shared)
+
+        def process_actions(self, actions: torch.Tensor):
+            super().process_actions(actions)
+            self._delayed_actions = self._delay_buf.push_and_select(self._processed_actions)
+
+        def apply_actions(self):
+            self._asset.set_joint_velocity_target_index(target=self._delayed_actions, joint_ids=self._joint_ids)
+
+    @configclass
+    class DelayedJointVelocityActionCfg(lab_mdp.JointVelocityActionCfg):
+        class_type: type = DelayedJointVelocityAction
+        min_delay: int = 0
+        max_delay: int = 0

@@ -157,13 +157,33 @@ class HandstandSpinMathTests(unittest.TestCase):
         c0 = handstand_curriculum_state(0)
         cmid = handstand_curriculum_state(750)
         cmax = handstand_curriculum_state(10000)
-        self.assertAlmostEqual(c0["rsi_prob"], 0.22)
-        self.assertAlmostEqual(cmax["rsi_prob"], 0.15)
+        self.assertAlmostEqual(c0["rsi_prob"], 0.18)
+        self.assertAlmostEqual(cmax["rsi_prob"], 0.12)
         self.assertLess(c0["spin4_max"], cmid["spin4_max"])
         self.assertAlmostEqual(cmax["spin4_max"], 8.0)
         self.assertLess(c0["high_spin_max"], cmid["high_spin_max"])
         self.assertAlmostEqual(cmax["high_spin_max"], 10.5)
         self.assertAlmostEqual(cmax["handstand_lin_vel_max"], 1.5)
+
+    def test_action_delay_buffer_handles_zero_one_step_lag_and_shared_reset(self):
+        from thunder_lab3.tasks.handstand.mdp.actions import ActionDelayBuffer
+
+        buf = ActionDelayBuffer(num_envs=4, action_dim=3, min_delay=0, max_delay=1, device="cpu")
+        buf.delay_steps[:] = torch.tensor([0, 1, 0, 1])
+        a0 = torch.tensor([[1.0, 2.0, 3.0]] * 4)
+        a1 = torch.tensor([[10.0, 20.0, 30.0]] * 4)
+        # First step after reset fills full history so delayed envs do not jump to zero
+        torch.testing.assert_close(buf.push_and_select(a0), a0)
+        # Second step: delay=0 gets a1, delay=1 gets a0
+        out1 = buf.push_and_select(a1)
+        torch.testing.assert_close(out1[0], a1[0])
+        torch.testing.assert_close(out1[1], a0[1])
+        # Selective reset on env 1 clears history without affecting env 3
+        buf.reset(torch.tensor([1]), shared_delay_steps=torch.tensor([0, 1, 0, 1]))
+        a2 = torch.tensor([[5.0, 6.0, 7.0]] * 4)
+        out2 = buf.push_and_select(a2)
+        torch.testing.assert_close(out2[1], a2[1])
+        torch.testing.assert_close(out2[3], a1[3])
 
     def test_target_gravity_and_alignment_gate(self):
         g_flat = target_gravity_b(torch.tensor([0.0]), torch.tensor([0.0]))

@@ -33,11 +33,13 @@ from thunder_lab3.tasks.thunder.mdp.privileged import JOINTS, LEG_JOINTS, WHEEL_
 
 from .commands import HandstandSpinCommandCfg
 from .config import (
+    HANDSTAND_ACTION_DELAY_MAX_STEPS,
     HANDSTAND_DEFAULT_NUM_ENVS,
     HANDSTAND_FRICTION_RANGE,
     HANDSTAND_HIP_ACTION_SCALE,
     HANDSTAND_HISTORY_LEN,
     HANDSTAND_LEG_ACTION_SCALE,
+    HANDSTAND_MASS_SCALE_RANGE,
     HANDSTAND_PHYSICS_SCHEMA,
     HANDSTAND_SOLVER_NJMAX,
     HANDSTAND_TERRAIN_SCHEMA,
@@ -45,6 +47,7 @@ from .config import (
     PLAY_MODES,
 )
 from .mdp import rewards as hs_mdp
+from .mdp.actions import DelayedJointPositionActionCfg, DelayedJointVelocityActionCfg
 from .mdp.observations import NoisyHandstandFrame, handstand_critic_frame
 from .mdp.resets import reset_handstand_hybrid
 
@@ -90,7 +93,7 @@ class HandstandSceneCfg(InteractiveSceneCfg):
         collision_group=-1,
         visual_material=None,
         physics_material=sim_utils.RigidBodyMaterialCfg(
-            friction_combine_mode="average",
+            friction_combine_mode="multiply",
             restitution_combine_mode="average",
             static_friction=1.0,
             dynamic_friction=1.0,
@@ -103,21 +106,25 @@ class HandstandSceneCfg(InteractiveSceneCfg):
 
 @configclass
 class HandstandActionsCfg:
-    joint_pos = lab_mdp.JointPositionActionCfg(
+    joint_pos = DelayedJointPositionActionCfg(
         asset_name="robot",
         joint_names=list(LEG_JOINTS),
         preserve_order=True,
         scale={".*_hip_joint": HANDSTAND_HIP_ACTION_SCALE, "^(?!.*_hip_joint).*": HANDSTAND_LEG_ACTION_SCALE},
         use_default_offset=True,
         clip={".*": (-100.0, 100.0)},
+        min_delay=0,
+        max_delay=HANDSTAND_ACTION_DELAY_MAX_STEPS,
     )
-    joint_vel = lab_mdp.JointVelocityActionCfg(
+    joint_vel = DelayedJointVelocityActionCfg(
         asset_name="robot",
         joint_names=list(JOINTS[12:]),
         preserve_order=True,
         scale=HANDSTAND_WHEEL_ACTION_SCALE,
         use_default_offset=True,
         clip={".*": (-37.7, 37.7)},
+        min_delay=0,
+        max_delay=HANDSTAND_ACTION_DELAY_MAX_STEPS,
     )
 
 
@@ -168,7 +175,7 @@ class HandstandEventsCfg:
         mode="startup",
         params={
             "asset_cfg": SceneEntityCfg("robot", body_names="base_link"),
-            "mass_distribution_params": (0.9, 1.1),
+            "mass_distribution_params": HANDSTAND_MASS_SCALE_RANGE,
             "operation": "scale",
             "recompute_inertia": True,
         },
@@ -178,7 +185,7 @@ class HandstandEventsCfg:
         mode="startup",
         params={
             "asset_cfg": SceneEntityCfg("robot", body_names="^(?!base_link$).*"),
-            "mass_distribution_params": (0.9, 1.1),
+            "mass_distribution_params": HANDSTAND_MASS_SCALE_RANGE,
             "operation": "scale",
             "recompute_inertia": True,
         },
@@ -270,9 +277,9 @@ class HandstandRewardsCfg:
         weight=2.8,
         params={"broad_sigma": 14.0, "fine_sigma": 1.2},
     )
-    four_wheel_posture = RewardTermCfg(func=hs_mdp.four_wheel_posture_exp, weight=1.6, params={"sigma": 1.8})
-    front_hip_splay = RewardTermCfg(func=hs_mdp.front_hip_splay_l1, weight=-0.35)
-    rear_hip_splay = RewardTermCfg(func=hs_mdp.rear_hip_splay_l1, weight=-0.40)
+    four_wheel_posture = RewardTermCfg(func=hs_mdp.four_wheel_posture_exp, weight=2.4, params={"sigma": 1.8})
+    front_hip_splay = RewardTermCfg(func=hs_mdp.front_hip_splay_l1, weight=-0.90)
+    rear_hip_splay = RewardTermCfg(func=hs_mdp.rear_hip_splay_l1, weight=-2.20)
 
     # Stability, smoothness & hardware protection (zero penalty on pure vertical spin!)
     non_spin_ang_vel = RewardTermCfg(func=hs_mdp.non_spin_ang_vel_l2, weight=-0.08)
@@ -389,6 +396,8 @@ class ThunderHandstandPlayEnvCfg(ThunderHandstandEnvCfg):
             if name.startswith("randomize_"):
                 setattr(self.events, name, None)
         self.sim.physics.solver_cfg.body_com_buckets = None
+        self.actions.joint_pos.max_delay = 0
+        self.actions.joint_vel.max_delay = 0
         # Always start flat on 4 wheels during playback so demos prove true kick-up -> spin -> land!
         self.events.reset_handstand.params["fixed_rsi_prob"] = 0.0
         self.events.reset_handstand.params["landing_rsi_prob"] = 0.0

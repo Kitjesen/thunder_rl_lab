@@ -41,7 +41,10 @@ HANDSTAND_LEG_ACTION_SCALE = 0.50
 HANDSTAND_WHEEL_ACTION_SCALE = 8.0
 
 # Sim2Real domain randomization for flat-ground high-dynamic stunts
-HANDSTAND_FRICTION_RANGE = (0.40, 1.80)
+# Used with terrain friction_combine_mode="multiply" (ground=1.0) so contact mu spans true [0.35, 1.80].
+HANDSTAND_FRICTION_RANGE = (0.35, 1.80)
+HANDSTAND_MASS_SCALE_RANGE = (0.85, 1.15)
+HANDSTAND_ACTION_DELAY_MAX_STEPS = 1  # 0..1 control steps (0..20 ms) bus/driver latency
 HANDSTAND_IMU_TILT_BIAS_RAD = 0.03
 HANDSTAND_SOLVER_NJMAX = 512
 
@@ -118,8 +121,8 @@ HS_HIGH_SPIN_START_RAD_S = 3.0
 HS_HIGH_SPIN_FULL_RAD_S = 5.0
 
 # Curriculum schedules: (iteration, value) piecewise-linear knots
-# Tuned for v2.2 polish warmstart from full-curriculum model_3501.pt: hold full speed & focus on kick-up/smoothness
-RSI_PROB_SCHEDULE = ((0.0, 0.22), (2000.0, 0.15))
+# Tuned for v2.3 Sim2Real hardening warmstart from v2.2 model_3001.pt: full speed + high real kick-up ratio
+RSI_PROB_SCHEDULE = ((0.0, 0.18), (2000.0, 0.12))
 SPIN4_MIN_SCHEDULE = ((0.0, 4.00), (1500.0, 4.50))
 SPIN4_MAX_SCHEDULE = ((0.0, 7.50), (1500.0, 8.00))
 HANDSTAND_LIN_VEL_SCHEDULE = ((0.0, 1.30), (1500.0, 1.50))
