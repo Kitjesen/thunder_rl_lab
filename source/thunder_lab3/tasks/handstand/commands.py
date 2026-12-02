@@ -267,7 +267,7 @@ class HandstandSpinCommand(CommandTerm):
 class HandstandSpinCommandCfg(CommandTermCfg):
     class_type: type = HandstandSpinCommand
     asset_name: str = "robot"
-    resampling_time_range: tuple[float, float] = (8.0, 12.0)
+    resampling_time_range: tuple[float, float] = (4.5, 7.5)
     num_steps_per_iter: int = 24
     rel_four_loco: float = 0.15
     rel_four_spin: float = 0.20

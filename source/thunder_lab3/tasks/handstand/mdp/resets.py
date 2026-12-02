@@ -101,10 +101,10 @@ def reset_handstand_hybrid(
     spawn_pose_d = use_hs_rsi & is_hs_high_spin
     spawn_pose_b = use_hs_rsi & (~spawn_pose_d)
 
-    # Within flat 4-wheel starts, spawn tucked low crouch on 50% of 4-wheel spin envs and 25% of kick-up envs
+    # Within flat 4-wheel starts, spawn tucked low crouch on 50% of 4-wheel spin envs and 45% of kick-up envs
     u2 = torch.rand(n, device=device)
     spawn_tuck4 = (~use_hs_rsi) & (
-        (is_four_spin & (u2 < 0.50)) | (is_hs_cmd & (u2 < 0.25))
+        (is_four_spin & (u2 < 0.50)) | (is_hs_cmd & (u2 < 0.45))
     ) & (torch.zeros(n, dtype=torch.bool, device=device) if play_mode else torch.ones(n, dtype=torch.bool, device=device))
 
     env._handstand_started_rsi[ids] = use_hs_rsi
@@ -142,8 +142,8 @@ def reset_handstand_hybrid(
         seed_mask = spawn_pose_d | (spawn_tuck4 & is_four_spin) | (spawn_tuck4 & is_hs_cmd)
         if bool(seed_mask.any()):
             seed_frac = torch.rand(n, device=device, dtype=dtype) * 0.55
-            # For spinning kick-ups where w_spin_cmd may be small, use random +-5 rad/s angular momentum
-            kick_spin = torch.where(torch.rand(n, device=device) < 0.5, -5.0, 5.0).to(dtype)
+            # For spinning kick-ups where w_spin_cmd may be small, use random +-7 rad/s angular momentum
+            kick_spin = torch.where(torch.rand(n, device=device) < 0.5, -7.0, 7.0).to(dtype)
             target_seed_w = torch.where(
                 spawn_tuck4 & is_hs_cmd & (w_spin_cmd.abs() < 2.0),
                 kick_spin,
