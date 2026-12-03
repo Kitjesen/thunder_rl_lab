@@ -599,6 +599,13 @@ class HandstandSpinMathTests(unittest.TestCase):
             self.assertAlmostEqual(float(p_sym[idx]), 0.0, places=5)
         self.assertAlmostEqual(float(p_tau[3]), (114.3 - 70.0) ** 2, places=2)
         self.assertGreater(float(p_sym[3]), 2.0)
+        # v2.19: 78 Nm threshold gives zero cost to healthy 78 Nm slippery kick-up while penalizing 114.3 Nm spike
+        tau_78 = tau.clone()
+        tau_78[2, 1], tau_78[2, 4] = -78.0, 78.0
+        robot.data.applied_torque = NS(torch=tau_78)
+        p_tau_78 = kickup_leg_torque_excess_l2(env, leg_cfg, threshold=78.0)
+        self.assertAlmostEqual(float(p_tau_78[2]), 0.0, places=5)
+        self.assertAlmostEqual(float(p_tau_78[3]), (114.3 - 78.0) ** 2, places=2)
 
     def test_action_clip_excess_is_zero_inside_bounds_and_monotonic_when_saturated(self):
         from thunder_lab3.tasks.handstand.mdp.actions import compute_clip_excess_raw
