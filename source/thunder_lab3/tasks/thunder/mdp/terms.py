@@ -477,7 +477,7 @@ def _uneven_moving_mask(env, command_name='base_velocity', height_sensor_cfg=Non
 
 def smooth_wheel_airborne_penalty(env, sensor_cfg, height_sensor_cfg=None,
                                   smooth_terrains=SMOOTH_ROLLING_TERRAINS,
-                                  local_flat_x=(-0.5, 0.52), local_flat_y=(-0.4, 0.4),
+                                  local_flat_x=(-0.5, 0.6), local_flat_y=(-0.4, 0.4),
                                   local_flat_max_ptp_m=0.03, contact_threshold_n=10.0):
     """Penalize airborne wheels strictly on flat ground, smooth slopes, and local-flat platforms.
 
@@ -536,7 +536,7 @@ def rough_trot_gait_reward(env, sensor_cfg, command_name='base_velocity',
 
 def rough_stride_rhythm_reward(env, sensor_cfg, command_name='base_velocity',
                                height_sensor_cfg=None, smooth_terrains=SMOOTH_ROLLING_TERRAINS,
-                               local_flat_x=(-0.5, 0.52), local_flat_y=(-0.4, 0.4),
+                               local_flat_x=(-0.5, 0.6), local_flat_y=(-0.4, 0.4),
                                local_flat_max_ptp_m=0.03, min_cmd_speed=0.1,
                                min_air_s=0.12, max_air_s=0.30, rear_scale=2.0):
     """Reward clean, non-choppy swing strides on touchdown while moving on uneven terrain.
