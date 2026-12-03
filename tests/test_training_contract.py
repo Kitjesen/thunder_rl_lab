@@ -64,7 +64,7 @@ class ConfigurationEncodingTests(unittest.TestCase):
         import gymnasium as gym
         from go2_rl_lab.tasks.mixed.rsl_rl_cfg import Go2MoECTSRunnerCfg
         from thunder_lab3.tasks.thunder import FRESH_TASK_ID,LOCOMOTION_TASK_ID,TASK_ID
-        from thunder_lab3.tasks.thunder.config import ENTROPY_COEF,EXPERIMENT_NAME,TEACHER_ENV_RATIO
+        from thunder_lab3.tasks.thunder.config import ENTROPY_COEF,EXPERIMENT_NAME,MIRROR_LOSS_COEF,TEACHER_ENV_RATIO
         from thunder_lab3.tasks.thunder.rsl_rl_cfg import ThunderFreshMoeCtsRunnerCfg,ThunderMoeCtsRunnerCfg
 
         fresh=ThunderFreshMoeCtsRunnerCfg();official=Go2MoECTSRunnerCfg();legacy=ThunderMoeCtsRunnerCfg()
@@ -85,6 +85,8 @@ class ConfigurationEncodingTests(unittest.TestCase):
             self.assertEqual(getattr(fresh.algorithm,field),getattr(official.algorithm,field),field)
         self.assertEqual(fresh.algorithm.entropy_coef,ENTROPY_COEF)
         self.assertEqual(fresh.algorithm.teacher_env_ratio,TEACHER_ENV_RATIO)
+        self.assertEqual(fresh.algorithm.mirror_loss_coef,MIRROR_LOSS_COEF)
+        self.assertEqual(legacy.algorithm.mirror_loss_coef,0.0)
         self.assertTrue(fresh.algorithm.symmetry_cfg.use_symmetric_augmentation)
         self.assertEqual(fresh.algorithm.symmetry_cfg.symmetry_class,
             'thunder_lab3.tasks.thunder.mdp.symmetry:ThunderSymmetry')

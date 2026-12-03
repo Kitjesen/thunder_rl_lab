@@ -19,9 +19,10 @@ EXPERIMENT_NAME = "thunder_locomotion"
 TERRAIN_SCHEMA = "thunder_locomotion_v0_0_1"
 PHYSICS_SCHEMA = "newton_mjwarp_triangle_v1"
 
-# PPO / MoE-CTS anti-divergence & blind-student balance (learned from lope_rl_lab)
+# PPO / MoE-CTS anti-divergence, blind-student balance, and active symmetry lock
 ENTROPY_COEF = 0.005          # Prevents scalar action noise std divergence (was 0.01 -> std 40.55)
 TEACHER_ENV_RATIO = 0.5       # 50/50 split gives blind Student 2x rollout samples (was 0.75)
+MIRROR_LOSS_COEF = 4.0        # Explicit actor/std mirror equivariance loss (prevents PPO mirrored ratio death)
 
 # Sim2Real domain randomization & solver headroom (learned from lope_rl_lab)
 FRICTION_RANGE = (0.25, 2.0)  # Drops unsolvable zero-friction ice-stairs (was 0.0..2.0)
@@ -44,9 +45,9 @@ FRESH_HIP_STRAIGHT_SCALE = 4.0
 FRESH_HIP_SPLAY_L2_WEIGHT = -4.0         # Quadratic hip lock (-4.0 straight/standing, -1.0 lateral/yaw) against outward splay
 FRESH_HIP_LATERAL_L2_SCALE = 0.25
 FRESH_HIP_SYM_L2_SCALE = 1.0             # Extra straight-motion L/R hip centering (blocks same-sign RR/RL pelvis shift)
-FRESH_HIP_VEL_L2_WEIGHT = -0.025         # Damps straight-motion hip abduction wobble on stairs/slopes (relaxed 0.15x on turns/strafe)
+FRESH_HIP_VEL_L2_WEIGHT = -0.015         # Gentle straight-motion hip damping on stairs/slopes without stiffening balance recovery
 FRESH_HIP_VEL_LATERAL_SCALE = 0.15
-FRESH_STRAIGHT_VY_L2_WEIGHT = -0.60      # Suppresses unintended sideways pelvis sway (vy) during straight climbing (0 on turns/strafe)
+FRESH_STRAIGHT_VY_L2_WEIGHT = -0.40      # Gentle sideways sway damping during straight climbing (0 on turns/strafe)
 FRESH_EXCESS_TILT_WEIGHT = -12.0         # Quadratic penalty only beyond pitch > 42 deg or roll > 1.5 deg
 FRESH_MAX_PITCH_DEG = 42.0               # Clears 40-deg ramps & parallel L9 stairs straight-on (38 deg caused ramp crabbing)
 FRESH_MAX_ROLL_DEG = 1.5                 # Tightened from 3 deg to eliminate one-sided stair limping and 40-deg slope lean
@@ -65,7 +66,7 @@ FRESH_LOCAL_FLAT_TURN_SCALE = 0.25           # Relaxes flat thigh/calf POSE lock
 FRESH_CALF_SPLAY_WEIGHT = -2.5               # Keeps calves inside clean [+10, +52] deg window without over-stiffening 40-deg slopes/stairs
 FRESH_MIN_CALF_FWD_DEG = 10.0                # Allows aft rear-wheel balance on 40-deg slopes (13 deg) while strictly blocking backward splay (<0 deg)
 FRESH_MAX_CALF_FWD_DEG = 52.0                # Blocks horizontal stiff-crutch extension (+70 deg); clears POSE +46 deg & 40-deg ramps (+25..50 deg)
-FRESH_CALF_OVEREXT_SCALE = 2.5               # 2.5x (-6.25) specifically on >52 deg front crutch over-extension on 40-deg ramps (leaves <10 deg unchanged)
+FRESH_CALF_OVEREXT_SCALE = 3.0               # 3.0x (-7.5) specifically on >52 deg front crutch over-extension on uphill/downhill 40-deg ramps
 FRESH_WHEEL_RETREAT_WEIGHT = -10.0           # Penalizes wheels retreating > 16 cm behind their hip (blocks belly tuck & rear drag)
 FRESH_MAX_WHEEL_BEHIND_HIP_M = 0.16          # Clears flat (+0.056 m), 4-wheel-planted 40-deg slopes, and clean L7/L9 stairs
 FRESH_KNEE_ABOVE_CHASSIS_WEIGHT = -60.0      # Keeps knees/thighs strictly below chassis roof (hip z=+0.081m, roof=+0.158m, knee R~0.073m)
@@ -74,19 +75,23 @@ FRESH_LEG_JOINT_VEL_L2_WEIGHT = -1.0e-3      # 1x light global damping on stairs
 FRESH_SMOOTH_LEG_VEL_SCALE = 20.0            # -0.02 on flat straight, local-flat pit floors & smooth slopes (kills startup kick & pumping)
 FRESH_FLAT_TURN_LEG_VEL_SCALE = 4.0          # -0.004 strictly on non-slope flat active turns (allows crisp single-wheel step-pivot)
 
-# Smooth-terrain 4-wheel ground contact + uneven-terrain diagonal trot rhythm & anti-stall shaping
-FRESH_SMOOTH_WHEEL_AIRBORNE_WEIGHT = -1.50   # Keeps all 4 wheels firmly planted on flat, pit floors & 40-deg slopes (0 on stairs/boxes/rough)
-FRESH_SMOOTH_WHEEL_AIRBORNE_FLAT_TURN_SCALE = 0.15        # On flat active turns, 1-wheel unload (3-wheel support) is 0.15x (-0.225) to clear mu=1.0 scrub
-FRESH_SMOOTH_WHEEL_AIRBORNE_FLAT_TURN_MULTI_SCALE = 1.5   # On flat active turns, >=2 airborne wheels (2-wheel trot) stays strictly banned at 1.5x (-4.50)
-FRESH_SMOOTH_WHEEL_AIRBORNE_FLAT_LATERAL_SCALE = 0.0      # On flat deliberate lateral strafing (|vy|>=0.25), allow stepping since wheels cannot roll sideways
-FRESH_SMOOTH_WHEEL_AIRBORNE_SLOPE_SCALE = 1.5             # 1.5x (-2.25/wheel) on smooth slopes to eliminate 40-deg slope-foot trotting/slipping
-FRESH_SMOOTH_WHEEL_AIRBORNE_TURN_CMD = 0.25  # ||(vy, wz)|| threshold activating flat-only 3-wheel turn pivot relaxation
-FRESH_ROUGH_DOUBLE_FLIGHT_WEIGHT = -0.5      # Penalizes simultaneous front-pair or rear-pair flight (stops front double-hop pouncing)
-FRESH_ROUGH_TROT_GAIT_WEIGHT = 0.85          # Pure 2-wheel diagonal trot reward (0 for 3-wheel rear-drag crawl) for crisp 1-2 stair cadence
-FRESH_ROUGH_STRIDE_RHYTHM_WEIGHT = 2.5       # Touchdown stride-duration reward on uneven terrain (2x rear weight kills 60ms rear micro-hops)
-FRESH_ROUGH_STRIDE_MIN_AIR_S = 0.12          # Minimum swing duration (s) before stride reward activates (ignores choppy <120 ms stutters)
+# Smooth-terrain 4-wheel ground contact + unified diagonal trot rhythm, anti-stutter & anti-stumble shaping
+FRESH_SMOOTH_WHEEL_AIRBORNE_WEIGHT = -1.50   # Keeps all 4 wheels firmly planted on straight flat, pit floors & 40-deg slopes (0 on stairs/boxes/rough)
+FRESH_SMOOTH_WHEEL_AIRBORNE_FLAT_TURN_SCALE = 0.0         # Release flat active turns (||(vy,wz)||>=0.25) to clean rhythmic diagonal stepping (no 1w micro-tap cliff)
+FRESH_SMOOTH_WHEEL_AIRBORNE_FLAT_TURN_MULTI_SCALE = 0.0   # Unified with flat_turn_scale (double-flight penalty + trot rhythm enforce clean 1-2 stepping)
+FRESH_SMOOTH_WHEEL_AIRBORNE_FLAT_LATERAL_SCALE = 0.0      # On flat deliberate lateral strafing (|vy|>=0.25), allow clean diagonal stepping
+FRESH_SMOOTH_WHEEL_AIRBORNE_SLOPE_SCALE = 1.5             # 1.5x (-2.25/wheel) on smooth slopes (any cmd) to keep 40-deg ramps strictly 4-wheel planted
+FRESH_SMOOTH_WHEEL_AIRBORNE_TURN_CMD = 0.25  # ||(vy, wz)|| threshold switching non-slope flat from 4-wheel rolling to clean diagonal stepping
+FRESH_ROUGH_DOUBLE_FLIGHT_WEIGHT = -0.8      # Penalizes simultaneous front-pair or rear-pair flight on uneven terrain & flat turns (bans hopping)
+FRESH_ROUGH_TROT_GAIT_WEIGHT = 0.90          # Pure 2-wheel diagonal trot reward (FR+RL <-> FL+RR) on uneven terrain & flat turns (0 on flat straight/slopes)
+FRESH_ROUGH_STRIDE_RHYTHM_WEIGHT = 2.5       # Touchdown stride-duration reward + short-air stutter penalty (kills 20-60ms micro-bounces)
+FRESH_ROUGH_STRIDE_MIN_AIR_S = 0.12          # Minimum swing duration (s) before stride reward turns positive (below this triggers stutter_scale penalty)
 FRESH_ROUGH_STRIDE_MAX_AIR_S = 0.30          # Upper cap (s) on rewarded swing duration (keeps brisk 1-2 cadence without hanging legs)
 FRESH_ROUGH_STRIDE_REAR_SCALE = 2.0          # 2x rear-leg stride weight (L/R symmetric) so RR/RL lift in diagonal lockstep with FR/FL
+FRESH_ROUGH_STRIDE_STUTTER_SCALE = 0.5       # Negative penalty scale for choppy < min_air_s micro-taps on uneven terrain & flat turns
+FRESH_UNEVEN_STUMBLE_WEIGHT = -0.5           # Penalizes wheels colliding horizontally into vertical stair risers (0 on flat & smooth slopes)
+FRESH_UNEVEN_STUMBLE_FORCE_RATIO = 3.0       # Horizontal normal force > 3x vertical normal force identifies vertical riser strike
+FRESH_UNEVEN_STUMBLE_MIN_XY_N = 30.0         # Ignore light < 30 N contact noise when detecting stair riser stumbles
 FRESH_GAIT_CONTACT_THRESHOLD_N = 10.0        # Wheel normal-contact threshold (~8% of 120 N static per-wheel load)
 FRESH_GAIT_MIN_CMD_SPEED = 0.1               # Planar XY command speed threshold (m/s) enabling uneven gait shaping
 FRESH_UNEVEN_STALL_WEIGHT = -0.80            # Penalizes stalling/dragging (<65% cmd speed) on stairs, slopes & uneven terrain

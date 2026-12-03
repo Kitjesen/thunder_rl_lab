@@ -513,14 +513,19 @@ def _wheel_contact_mask(env, sensor_cfg, contact_threshold_n=10.0):
 def _uneven_moving_mask(env, command_name='base_velocity', height_sensor_cfg=None,
                         smooth_terrains=SMOOTH_ROLLING_TERRAINS,
                         local_flat_x=(-0.5, 0.6), local_flat_y=(-0.4, 0.4),
-                        local_flat_max_ptp_m=0.03, min_cmd_speed=0.1):
-    """Return True only when actively translating on non-smooth, non-locally-flat terrain."""
+                        local_flat_max_ptp_m=0.03, min_cmd_speed=0.1,
+                        flat_turn_cmd_threshold=None):
+    """Return True when gait stepping is active (uneven motion, plus optional non-slope flat turns/strafe)."""
     on_smooth = _terrain_type_mask(env, smooth_terrains) | _local_flat_mask(
         env, height_sensor_cfg, local_flat_x, local_flat_y, local_flat_max_ptp_m
     )
-    cmd_xy = env.command_manager.get_command(command_name)[:, :2]
-    moving = torch.linalg.vector_norm(cmd_xy, dim=1) > float(min_cmd_speed)
-    return (~on_smooth) & moving
+    cmd = env.command_manager.get_command(command_name)
+    moving_xy = torch.linalg.vector_norm(cmd[:, :2], dim=1) > float(min_cmd_speed)
+    if flat_turn_cmd_threshold is None:
+        return (~on_smooth) & moving_xy
+    turning = torch.hypot(cmd[:, 1], cmd[:, 2]) >= float(flat_turn_cmd_threshold)
+    on_slope = _terrain_type_mask(env, ('hf_pyramid_slope', 'hf_pyramid_slope_inv'))
+    return ((~on_smooth) & (moving_xy | turning)) | (on_smooth & (~on_slope) & turning)
 
 
 def smooth_wheel_airborne_penalty(env, sensor_cfg, height_sensor_cfg=None,
@@ -572,12 +577,11 @@ def rough_double_flight_penalty(env, sensor_cfg, command_name='base_velocity',
                                 height_sensor_cfg=None, smooth_terrains=SMOOTH_ROLLING_TERRAINS,
                                 local_flat_x=(-0.5, 0.6), local_flat_y=(-0.4, 0.4),
                                 local_flat_max_ptp_m=0.03, contact_threshold_n=10.0,
-                                min_cmd_speed=0.1):
-    """Penalize simultaneous front-pair or rear-pair flight while moving on uneven terrain.
+                                min_cmd_speed=0.1, flat_turn_cmd_threshold=None):
+    """Penalize simultaneous front-pair or rear-pair flight while stepping on uneven terrain or flat turns.
 
-    Strictly 0 on flat tiles, stair/slope pit starting platforms (local-flat), smooth slopes,
-    and standing commands. Eliminates front-wheel double-hop pouncing onto stairs while keeping
-    single-wheel stepping and diagonal trot completely unpenalized.
+    Strictly 0 on straight flat tiles, straight pit floors (local-flat), smooth slopes, and standing.
+    Eliminates front-wheel double-hop pouncing while keeping diagonal trot completely unpenalized.
     """
     c = _wheel_contact_mask(env, sensor_cfg, contact_threshold_n)
     front_double_air = (1.0 - c[:, 0]) * (1.0 - c[:, 1])
@@ -585,6 +589,7 @@ def rough_double_flight_penalty(env, sensor_cfg, command_name='base_velocity',
     active = _uneven_moving_mask(
         env, command_name, height_sensor_cfg, smooth_terrains,
         local_flat_x, local_flat_y, local_flat_max_ptp_m, min_cmd_speed,
+        flat_turn_cmd_threshold=flat_turn_cmd_threshold,
     )
     return torch.where(active, front_double_air + rear_double_air, 0.0)
 
@@ -593,12 +598,12 @@ def rough_trot_gait_reward(env, sensor_cfg, command_name='base_velocity',
                            height_sensor_cfg=None, smooth_terrains=SMOOTH_ROLLING_TERRAINS,
                            local_flat_x=(-0.5, 0.6), local_flat_y=(-0.4, 0.4),
                            local_flat_max_ptp_m=0.03, contact_threshold_n=10.0,
-                           min_cmd_speed=0.1):
-    """Pure diagonal trot-phase reward on uneven moving terrain (100% L/R mirror invariant).
+                           min_cmd_speed=0.1, flat_turn_cmd_threshold=None):
+    """Pure diagonal trot-phase reward on uneven terrain & optional flat turns/strafe (100% L/R mirror invariant).
 
     Scores 1.0 strictly for clean 2-wheel diagonal trot (FR+RL or FL+RR grounded while the
-    opposite diagonal swings), and 0.0 for 3-wheel rear-drag crawl, 4-wheel drag, 1-wheel
-    balance, front/rear double-hop, same-side pace, or any flat/smooth/standing state.
+    opposite diagonal swings), and 0.0 for 3-wheel limping, 4-wheel drag, 1-wheel balance,
+    front/rear double-hop, same-side pace, straight flat, smooth slopes, or standing.
     """
     c = _wheel_contact_mask(env, sensor_cfg, contact_threshold_n)
     diag_a = c[:, 0] * c[:, 3] * (1.0 - c[:, 1]) * (1.0 - c[:, 2])
@@ -606,6 +611,7 @@ def rough_trot_gait_reward(env, sensor_cfg, command_name='base_velocity',
     active = _uneven_moving_mask(
         env, command_name, height_sensor_cfg, smooth_terrains,
         local_flat_x, local_flat_y, local_flat_max_ptp_m, min_cmd_speed,
+        flat_turn_cmd_threshold=flat_turn_cmd_threshold,
     )
     return torch.where(active, diag_a + diag_b, 0.0)
 
@@ -614,13 +620,15 @@ def rough_stride_rhythm_reward(env, sensor_cfg, command_name='base_velocity',
                                height_sensor_cfg=None, smooth_terrains=SMOOTH_ROLLING_TERRAINS,
                                local_flat_x=(-0.5, 0.6), local_flat_y=(-0.4, 0.4),
                                local_flat_max_ptp_m=0.03, min_cmd_speed=0.1,
-                               min_air_s=0.12, max_air_s=0.30, rear_scale=2.0):
-    """Reward clean, non-choppy swing strides on touchdown while moving on uneven terrain.
+                               min_air_s=0.12, max_air_s=0.30, rear_scale=2.0,
+                               stutter_scale=0.0, flat_turn_cmd_threshold=None):
+    """Reward clean swing strides on touchdown and optionally penalize choppy < min_air_s micro-taps.
 
     Uses ``compute_first_contact`` and ``last_air_time`` in canonical [FR, FL, RR, RL] order
     with ``rear_scale`` extra emphasis on rear wheels so RR/RL lift in crisp 120-300 ms diagonal
-    strides instead of dragging or 60 ms micro-hopping. Exact 0.0 on flat, pit floors, smooth
-    slopes, standing, and < min_air_s stutters. 100% L/R mirror invariant.
+    strides instead of dragging or 20-60 ms micro-hopping. When ``stutter_scale > 0``, touchdowns
+    after ``< min_air_s`` receive a negative penalty ``-stutter_scale * (min_air_s - last_air)``.
+    Exact 0.0 on straight flat, smooth slopes, and standing. 100% L/R mirror invariant.
     """
     sensor = env.scene.sensors[sensor_cfg.name]
     first = sensor.compute_first_contact(env.step_dt)
@@ -630,13 +638,55 @@ def rough_stride_rhythm_reward(env, sensor_cfg, command_name='base_velocity',
     last_air = tensor(sensor.data.last_air_time)[:, sensor_cfg.body_ids]
     if first_w.shape[1] != 4 or last_air.shape[1] != 4:
         raise ValueError(f'Expected 4 wheels in [FR, FL, RR, RL] order, got {tuple(first_w.shape)}')
-    stride_gain = (last_air.clamp(max=float(max_air_s)) - float(min_air_s)).clamp_min(0.0)
+    clean_gain = (last_air.clamp(max=float(max_air_s)) - float(min_air_s)).clamp_min(0.0)
+    if float(stutter_scale) > 0.0:
+        stutter_pen = (float(min_air_s) - last_air).clamp_min(0.0)
+        stride_gain = torch.where(
+            last_air >= float(min_air_s),
+            clean_gain,
+            -float(stutter_scale) * stutter_pen,
+        )
+    else:
+        stride_gain = clean_gain
     leg_w = first_w.new_tensor([1.0, 1.0, float(rear_scale), float(rear_scale)])
     active = _uneven_moving_mask(
         env, command_name, height_sensor_cfg, smooth_terrains,
         local_flat_x, local_flat_y, local_flat_max_ptp_m, min_cmd_speed,
+        flat_turn_cmd_threshold=flat_turn_cmd_threshold,
     )
     return torch.where(active, (first_w * stride_gain * leg_w).sum(dim=1), 0.0)
+
+
+def uneven_wheel_stumble_penalty(env, sensor_cfg, command_name='base_velocity',
+                                 height_sensor_cfg=None, smooth_terrains=SMOOTH_ROLLING_TERRAINS,
+                                 local_flat_x=(-0.5, 0.52), local_flat_y=(-0.4, 0.4),
+                                 local_flat_max_ptp_m=0.03, force_ratio=3.0,
+                                 min_xy_force=30.0, min_cmd_speed=0.1,
+                                 turn_cmd_threshold=0.25):
+    """Penalize wheels striking vertical risers on uneven terrain (|F_xy| > ratio * |F_z| and > min_xy_force).
+
+    Uses net normal contact force history (isolating geometric wall strikes from tire friction) and
+    gates strictly to non-smooth moving/turning terrain: exact 0.0 on flat tiles, pit floors, and
+    40-deg smooth slopes. 100% L/R mirror invariant.
+    """
+    sensor = env.scene.sensors[sensor_cfg.name]
+    raw = getattr(sensor.data, 'net_normal_forces_w_history', None)
+    if raw is None:
+        raw = sensor.data.net_forces_w_history
+    forces = tensor(raw)[:, :, sensor_cfg.body_ids, :]
+    if forces.ndim != 4 or forces.shape[2] != 4:
+        raise ValueError(f'Expected 4-wheel force history (N,H,4,3), got {tuple(forces.shape)}')
+    f_xy = torch.linalg.vector_norm(forces[..., :2], dim=-1).amax(dim=1)
+    f_z = forces[..., 2].abs().amax(dim=1)
+    stumble = ((f_xy > float(force_ratio) * f_z) & (f_xy > float(min_xy_force))).float().sum(dim=1)
+    on_smooth = _terrain_type_mask(env, smooth_terrains) | _local_flat_mask(
+        env, height_sensor_cfg, local_flat_x, local_flat_y, local_flat_max_ptp_m
+    )
+    cmd = env.command_manager.get_command(command_name)
+    moving = (torch.linalg.vector_norm(cmd[:, :2], dim=1) > float(min_cmd_speed)) | (
+        torch.hypot(cmd[:, 1], cmd[:, 2]) >= float(turn_cmd_threshold)
+    )
+    return torch.where((~on_smooth) & moving, stumble, 0.0)
 
 
 def wheel_slip_and_overspin_l2(env, wheel_joint_cfg, wheel_body_cfg, sensor_cfg,

@@ -39,6 +39,7 @@ class MoECTS(BaseAlgorithm):
         value_loss_coef: float = 1.0,
         entropy_coef: float = 0.01,
         load_balance_coef: float = 0.01,
+        mirror_loss_coef: float = 0.0,
         learning_rate: float = 0.001,
         student_encoder_learning_rate: float = 0.001,
         max_grad_norm: float = 1.0,
@@ -104,6 +105,9 @@ class MoECTS(BaseAlgorithm):
         self.value_loss_coef = value_loss_coef
         self.entropy_coef = entropy_coef
         self.load_balance_coef = load_balance_coef
+        if mirror_loss_coef < 0.0:
+            raise ValueError(f"mirror_loss_coef must be non-negative, got {mirror_loss_coef}.")
+        self.mirror_loss_coef = float(mirror_loss_coef)
         self.gamma = gamma
         self.lam = lam
         self.max_grad_norm = max_grad_norm
@@ -241,7 +245,12 @@ class MoECTS(BaseAlgorithm):
         student_samples: int,
         original_mask: torch.Tensor,
     ) -> tuple[dict[str, float], int]:
+        use_mirror_loss = self.symmetry is not None and self.mirror_loss_coef > 0.0
         totals = {"value": 0.0, "surrogate": 0.0, "entropy": 0.0}
+        if use_mirror_loss:
+            if int(self.symmetry.num_aug) != 2 or teacher_samples % 2 != 0 or student_samples % 2 != 0:
+                raise ValueError("MoE-CTS mirror_loss requires num_aug == 2 with paired original/mirrored segments.")
+            totals["mirror"] = 0.0
         num_updates = 0
         for batch in generator:
             (
@@ -305,6 +314,26 @@ class MoECTS(BaseAlgorithm):
                 + self.value_loss_coef * value_loss
                 - self.entropy_coef * entropy_batch[original_mask].mean()
             )
+            if use_mirror_loss:
+                t_orig = teacher_samples // 2
+                s_orig = student_samples // 2
+                mu_orig = torch.cat([mu_batch[:t_orig], mu_batch[teacher_samples : teacher_samples + s_orig]], dim=0)
+                mu_mir = torch.cat(
+                    [mu_batch[t_orig:teacher_samples], mu_batch[teacher_samples + s_orig : student_stop]], dim=0
+                )
+                sigma_orig = torch.cat(
+                    [sigma_batch[:t_orig], sigma_batch[teacher_samples : teacher_samples + s_orig]], dim=0
+                )
+                sigma_mir = torch.cat(
+                    [sigma_batch[t_orig:teacher_samples], sigma_batch[teacher_samples + s_orig : student_stop]], dim=0
+                )
+                mirror_loss = (
+                    (mu_mir - self.symmetry.mapper.reverse_joints(mu_orig)).pow(2).mean()
+                    + (sigma_mir - self.symmetry.mapper.permute_joints(sigma_orig)).pow(2).mean()
+                )
+                loss = loss + self.mirror_loss_coef * mirror_loss
+                totals["mirror"] += mirror_loss.item()
+
             self.optimizer.zero_grad()
             loss.backward()
             if self.is_multi_gpu:

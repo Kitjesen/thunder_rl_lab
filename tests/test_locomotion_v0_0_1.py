@@ -61,6 +61,7 @@ from thunder_lab3.tasks.thunder.config import (
     FRESH_ROUGH_STRIDE_MIN_AIR_S,
     FRESH_ROUGH_STRIDE_REAR_SCALE,
     FRESH_ROUGH_STRIDE_RHYTHM_WEIGHT,
+    FRESH_ROUGH_STRIDE_STUTTER_SCALE,
     FRESH_ROUGH_TROT_GAIT_WEIGHT,
     FRESH_SMOOTH_LEG_VEL_SCALE,
     FRESH_SMOOTH_WHEEL_AIRBORNE_FLAT_LATERAL_SCALE,
@@ -76,6 +77,9 @@ from thunder_lab3.tasks.thunder.config import (
     FRESH_UNEVEN_STALL_MIN_CMD,
     FRESH_UNEVEN_STALL_MIN_RATIO,
     FRESH_UNEVEN_STALL_WEIGHT,
+    FRESH_UNEVEN_STUMBLE_FORCE_RATIO,
+    FRESH_UNEVEN_STUMBLE_MIN_XY_N,
+    FRESH_UNEVEN_STUMBLE_WEIGHT,
     FRESH_WHEEL_AIR_SPEED_MARGIN,
     FRESH_WHEEL_GND_SLIP_DEADBAND,
     FRESH_WHEEL_GND_YAW_DEADBAND_SCALE,
@@ -89,6 +93,7 @@ from thunder_lab3.tasks.thunder.config import (
     FRICTION_RANGE,
     IMU_TILT_BIAS_RAD,
     MAX_INIT_TERRAIN_LEVEL,
+    MIRROR_LOSS_COEF,
     RANDOM_ROUGH_PROPORTION,
     SOLVER_NJMAX,
     STAIR_COMMAND_RANGES,
@@ -120,6 +125,7 @@ class LocomotionV001OfflineTests(unittest.TestCase):
         self.assertEqual(TERRAIN_SCHEMA, "thunder_locomotion_v0_0_1")
         self.assertEqual(ENTROPY_COEF, 0.005)
         self.assertEqual(TEACHER_ENV_RATIO, 0.5)
+        self.assertEqual(MIRROR_LOSS_COEF, 4.0)
         self.assertEqual(FRICTION_RANGE, (0.25, 2.0))
         self.assertEqual(IMU_TILT_BIAS_RAD, 0.04)
         self.assertEqual(SOLVER_NJMAX, 512)
@@ -141,9 +147,9 @@ class LocomotionV001OfflineTests(unittest.TestCase):
         self.assertEqual(FRESH_HIP_SPLAY_L2_WEIGHT, -4.0)
         self.assertEqual(FRESH_HIP_LATERAL_L2_SCALE, 0.25)
         self.assertEqual(FRESH_HIP_SYM_L2_SCALE, 1.0)
-        self.assertEqual(FRESH_HIP_VEL_L2_WEIGHT, -0.025)
+        self.assertEqual(FRESH_HIP_VEL_L2_WEIGHT, -0.015)
         self.assertEqual(FRESH_HIP_VEL_LATERAL_SCALE, 0.15)
-        self.assertEqual(FRESH_STRAIGHT_VY_L2_WEIGHT, -0.60)
+        self.assertEqual(FRESH_STRAIGHT_VY_L2_WEIGHT, -0.40)
         self.assertEqual(FRESH_EXCESS_TILT_WEIGHT, -12.0)
         self.assertEqual(FRESH_MAX_PITCH_DEG, 42.0)
         self.assertEqual(FRESH_MAX_ROLL_DEG, 1.5)
@@ -162,7 +168,7 @@ class LocomotionV001OfflineTests(unittest.TestCase):
         self.assertEqual(FRESH_CALF_SPLAY_WEIGHT, -2.5)
         self.assertEqual(FRESH_MIN_CALF_FWD_DEG, 10.0)
         self.assertEqual(FRESH_MAX_CALF_FWD_DEG, 52.0)
-        self.assertEqual(FRESH_CALF_OVEREXT_SCALE, 2.5)
+        self.assertEqual(FRESH_CALF_OVEREXT_SCALE, 3.0)
         self.assertEqual(FRESH_WHEEL_RETREAT_WEIGHT, -10.0)
         self.assertEqual(FRESH_MAX_WHEEL_BEHIND_HIP_M, 0.16)
         self.assertEqual(FRESH_KNEE_ABOVE_CHASSIS_WEIGHT, -60.0)
@@ -171,17 +177,21 @@ class LocomotionV001OfflineTests(unittest.TestCase):
         self.assertEqual(FRESH_SMOOTH_LEG_VEL_SCALE, 20.0)
         self.assertEqual(FRESH_FLAT_TURN_LEG_VEL_SCALE, 4.0)
         self.assertEqual(FRESH_SMOOTH_WHEEL_AIRBORNE_WEIGHT, -1.50)
-        self.assertEqual(FRESH_SMOOTH_WHEEL_AIRBORNE_FLAT_TURN_SCALE, 0.15)
-        self.assertEqual(FRESH_SMOOTH_WHEEL_AIRBORNE_FLAT_TURN_MULTI_SCALE, 1.5)
+        self.assertEqual(FRESH_SMOOTH_WHEEL_AIRBORNE_FLAT_TURN_SCALE, 0.0)
+        self.assertEqual(FRESH_SMOOTH_WHEEL_AIRBORNE_FLAT_TURN_MULTI_SCALE, 0.0)
         self.assertEqual(FRESH_SMOOTH_WHEEL_AIRBORNE_FLAT_LATERAL_SCALE, 0.0)
         self.assertEqual(FRESH_SMOOTH_WHEEL_AIRBORNE_SLOPE_SCALE, 1.5)
         self.assertEqual(FRESH_SMOOTH_WHEEL_AIRBORNE_TURN_CMD, 0.25)
-        self.assertEqual(FRESH_ROUGH_DOUBLE_FLIGHT_WEIGHT, -0.5)
-        self.assertEqual(FRESH_ROUGH_TROT_GAIT_WEIGHT, 0.85)
+        self.assertEqual(FRESH_ROUGH_DOUBLE_FLIGHT_WEIGHT, -0.8)
+        self.assertEqual(FRESH_ROUGH_TROT_GAIT_WEIGHT, 0.90)
         self.assertEqual(FRESH_ROUGH_STRIDE_RHYTHM_WEIGHT, 2.5)
         self.assertEqual(FRESH_ROUGH_STRIDE_MIN_AIR_S, 0.12)
         self.assertEqual(FRESH_ROUGH_STRIDE_MAX_AIR_S, 0.30)
         self.assertEqual(FRESH_ROUGH_STRIDE_REAR_SCALE, 2.0)
+        self.assertEqual(FRESH_ROUGH_STRIDE_STUTTER_SCALE, 0.5)
+        self.assertEqual(FRESH_UNEVEN_STUMBLE_WEIGHT, -0.5)
+        self.assertEqual(FRESH_UNEVEN_STUMBLE_FORCE_RATIO, 3.0)
+        self.assertEqual(FRESH_UNEVEN_STUMBLE_MIN_XY_N, 30.0)
         self.assertEqual(FRESH_GAIT_CONTACT_THRESHOLD_N, 10.0)
         self.assertEqual(FRESH_GAIT_MIN_CMD_SPEED, 0.1)
         self.assertEqual(FRESH_UNEVEN_STALL_WEIGHT, -0.80)

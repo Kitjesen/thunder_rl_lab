@@ -81,11 +81,34 @@ class FreshRunnerTests(unittest.TestCase):
         cfg['algorithm']['symmetry_cfg']={
             'use_symmetric_augmentation':True,
             'symmetry_class':'thunder_lab3.tasks.thunder.mdp.symmetry:ThunderSymmetry'}
+        cfg['algorithm']['mirror_loss_coef']=4.0
         with tempfile.TemporaryDirectory(prefix='thunder_mirror_cpu_') as directory:
             runner=ThunderMoeCtsRunner(env,cfg,directory,'cpu')
+            # Deliberately break actor & std symmetry before update to prove mirror_loss drives it down
+            # even when mirrored PPO importance ratios would otherwise vanish.
+            with torch.no_grad():
+                runner.alg.policy.actor.network[-1].bias.copy_(torch.linspace(-1.5, 1.5, 16))
+                runner.alg.policy.std.copy_(torch.linspace(0.3, 0.8, 16))
+            obs0 = env.get_observations()
+            obs0_m = runner.alg.symmetry.mapper.reverse_obs(obs0)
+            def sym_err():
+                with torch.no_grad():
+                    a = runner.alg.policy.act_inference(obs0)
+                    am = runner.alg.policy.act_inference(obs0_m)
+                    return float((am - runner.alg.symmetry.mapper.reverse_joints(a)).pow(2).mean())
+            err_before = sym_err()
             before={key:value.clone() for key,value in runner.alg.policy.state_dict().items()}
-            runner.learn(1)
-            self.assertEqual(runner.completed_updates,1)
+            losses = []
+            orig_log = runner.logger.log
+            def rec(**kwargs):
+                losses.append(dict(kwargs['loss_dict']))
+                return orig_log(**kwargs)
+            runner.logger.log = rec
+            runner.learn(3)
+            self.assertEqual(runner.completed_updates,3)
+            self.assertIn('mirror', losses[-1])
+            self.assertTrue(math.isfinite(losses[-1]['mirror']))
+            self.assertLess(sym_err(), err_before * 0.5)
             after=runner.alg.policy.state_dict()
             self.assertTrue(all(torch.isfinite(value).all() for value in after.values()))
             for prefix in ('teacher_encoder.','student_moe_encoder.','actor.','critic.'):

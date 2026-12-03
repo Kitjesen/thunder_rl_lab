@@ -22,7 +22,8 @@ from thunder_lab3.tasks.thunder.config import (
     FRESH_LOCAL_FLAT_TURN_SCALE,FRESH_LOCAL_FLAT_X,FRESH_MAX_CALF_FWD_DEG,
     FRESH_MAX_KNEE_ABOVE_HIP_M,FRESH_MAX_PITCH_DEG,FRESH_MAX_ROLL_DEG,FRESH_MAX_WHEEL_BEHIND_HIP_M,FRESH_MIN_CALF_FWD_DEG,
     FRESH_ROUGH_DOUBLE_FLIGHT_WEIGHT,FRESH_ROUGH_STRIDE_MAX_AIR_S,FRESH_ROUGH_STRIDE_MIN_AIR_S,
-    FRESH_ROUGH_STRIDE_REAR_SCALE,FRESH_ROUGH_STRIDE_RHYTHM_WEIGHT,FRESH_ROUGH_TROT_GAIT_WEIGHT,
+    FRESH_ROUGH_STRIDE_REAR_SCALE,FRESH_ROUGH_STRIDE_RHYTHM_WEIGHT,FRESH_ROUGH_STRIDE_STUTTER_SCALE,
+    FRESH_ROUGH_TROT_GAIT_WEIGHT,
     FRESH_SMOOTH_LEG_VEL_SCALE,FRESH_SMOOTH_WHEEL_AIRBORNE_FLAT_LATERAL_SCALE,
     FRESH_SMOOTH_WHEEL_AIRBORNE_FLAT_TURN_MULTI_SCALE,
     FRESH_SMOOTH_WHEEL_AIRBORNE_FLAT_TURN_SCALE,
@@ -30,6 +31,7 @@ from thunder_lab3.tasks.thunder.config import (
     FRESH_SMOOTH_WHEEL_AIRBORNE_TURN_CMD,FRESH_SMOOTH_WHEEL_AIRBORNE_WEIGHT,
     FRESH_STAND_STILL_POSTURE_SCALE,FRESH_STRAIGHT_VY_L2_WEIGHT,FRESH_TRACK_YAW_STD,FRESH_TRACK_YAW_WEIGHT,
     FRESH_UNEVEN_STALL_MIN_CMD,FRESH_UNEVEN_STALL_MIN_RATIO,FRESH_UNEVEN_STALL_WEIGHT,
+    FRESH_UNEVEN_STUMBLE_FORCE_RATIO,FRESH_UNEVEN_STUMBLE_MIN_XY_N,FRESH_UNEVEN_STUMBLE_WEIGHT,
     FRESH_WHEEL_AIR_SPEED_MARGIN,FRESH_WHEEL_GND_SLIP_DEADBAND,FRESH_WHEEL_GND_YAW_DEADBAND_SCALE,
     FRESH_WHEEL_RADIUS_M,
     FRESH_WHEEL_RETREAT_WEIGHT,FRESH_WHEEL_REVERSE_SCALE,FRESH_WHEEL_REVERSE_YAW_SCALE,
@@ -344,18 +346,27 @@ class FullContractTest(unittest.TestCase):
         self.assertEqual(fresh.rough_double_flight_penalty.weight,FRESH_ROUGH_DOUBLE_FLIGHT_WEIGHT)
         self.assertEqual(fresh.rough_double_flight_penalty.params['contact_threshold_n'],FRESH_GAIT_CONTACT_THRESHOLD_N)
         self.assertEqual(fresh.rough_double_flight_penalty.params['min_cmd_speed'],FRESH_GAIT_MIN_CMD_SPEED)
+        self.assertEqual(fresh.rough_double_flight_penalty.params['flat_turn_cmd_threshold'],FRESH_SMOOTH_WHEEL_AIRBORNE_TURN_CMD)
         self.assertFalse(hasattr(old,'rough_double_flight_penalty'))
         self.assertIs(fresh.rough_trot_gait_reward.func,mdp.rough_trot_gait_reward)
         self.assertEqual(fresh.rough_trot_gait_reward.weight,FRESH_ROUGH_TROT_GAIT_WEIGHT)
         self.assertEqual(fresh.rough_trot_gait_reward.params['contact_threshold_n'],FRESH_GAIT_CONTACT_THRESHOLD_N)
         self.assertEqual(fresh.rough_trot_gait_reward.params['min_cmd_speed'],FRESH_GAIT_MIN_CMD_SPEED)
+        self.assertEqual(fresh.rough_trot_gait_reward.params['flat_turn_cmd_threshold'],FRESH_SMOOTH_WHEEL_AIRBORNE_TURN_CMD)
         self.assertFalse(hasattr(old,'rough_trot_gait_reward'))
         self.assertIs(fresh.rough_stride_rhythm_reward.func,mdp.rough_stride_rhythm_reward)
         self.assertEqual(fresh.rough_stride_rhythm_reward.weight,FRESH_ROUGH_STRIDE_RHYTHM_WEIGHT)
         self.assertEqual(fresh.rough_stride_rhythm_reward.params['min_air_s'],FRESH_ROUGH_STRIDE_MIN_AIR_S)
         self.assertEqual(fresh.rough_stride_rhythm_reward.params['max_air_s'],FRESH_ROUGH_STRIDE_MAX_AIR_S)
         self.assertEqual(fresh.rough_stride_rhythm_reward.params['rear_scale'],FRESH_ROUGH_STRIDE_REAR_SCALE)
+        self.assertEqual(fresh.rough_stride_rhythm_reward.params['stutter_scale'],FRESH_ROUGH_STRIDE_STUTTER_SCALE)
+        self.assertEqual(fresh.rough_stride_rhythm_reward.params['flat_turn_cmd_threshold'],FRESH_SMOOTH_WHEEL_AIRBORNE_TURN_CMD)
         self.assertFalse(hasattr(old,'rough_stride_rhythm_reward'))
+        self.assertIs(fresh.uneven_wheel_stumble_penalty.func,mdp.uneven_wheel_stumble_penalty)
+        self.assertEqual(fresh.uneven_wheel_stumble_penalty.weight,FRESH_UNEVEN_STUMBLE_WEIGHT)
+        self.assertEqual(fresh.uneven_wheel_stumble_penalty.params['force_ratio'],FRESH_UNEVEN_STUMBLE_FORCE_RATIO)
+        self.assertEqual(fresh.uneven_wheel_stumble_penalty.params['min_xy_force'],FRESH_UNEVEN_STUMBLE_MIN_XY_N)
+        self.assertFalse(hasattr(old,'uneven_wheel_stumble_penalty'))
         self.assertIs(fresh.wheel_slip_and_overspin_l2.func,mdp.wheel_slip_and_overspin_l2)
         self.assertEqual(fresh.wheel_slip_and_overspin_l2.weight,FRESH_WHEEL_SLIP_WEIGHT)
         self.assertEqual(fresh.wheel_slip_and_overspin_l2.params['wheel_radius_m'],FRESH_WHEEL_RADIUS_M)
@@ -862,10 +873,9 @@ class FullContractTest(unittest.TestCase):
                 turn_cmd_threshold=FRESH_SMOOTH_WHEEL_AIRBORNE_TURN_CMD,
                 slope_scale=FRESH_SMOOTH_WHEEL_AIRBORNE_SLOPE_SCALE,
             )
-        # v12: >=2 airborne wheels (trot) is strictly banned on flat turns (1.5x -> 3.0) and slopes (1.5x -> 3.0); stairs 0.0
-        torch.testing.assert_close(air_2, torch.tensor([2.0, 3.0, 3.0, 3.0, 0.0]), atol=1e-6, rtol=0.0)
-        # v12: 1 airborne wheel (3-wheel pivot) is 0.15x on flat turns (exact L/R mirror!), 1.0x straight flat, 1.5x slopes, 0.0 stairs
-        torch.testing.assert_close(air_1, torch.tensor([1.0, 0.15, 0.15, 1.5, 0.0]), atol=1e-6, rtol=0.0)
+        # v14: flat turns unified at 0.0 (diagonal stepping via trot/stride/double-flight); slopes strictly 1.5x; stairs 0.0
+        torch.testing.assert_close(air_2, torch.tensor([2.0, 0.0, 0.0, 3.0, 0.0]), atol=1e-6, rtol=0.0)
+        torch.testing.assert_close(air_1, torch.tensor([1.0, 0.0, 0.0, 1.5, 0.0]), atol=1e-6, rtol=0.0)
 
         # Verify v12 flat-turn leg lock and smooth leg velocity relaxation stay 1.0x on straight flat & 40-deg slopes
         dq8=torch.ones(n, 8)
@@ -968,8 +978,44 @@ class FullContractTest(unittest.TestCase):
                 turn_cmd_threshold=FRESH_SMOOTH_WHEEL_AIRBORNE_TURN_CMD,
                 slope_scale=FRESH_SMOOTH_WHEEL_AIRBORNE_SLOPE_SCALE,
             )
-        # env0 straight flat(2.0), env1 flat turn 2-air banned(3.0), env2/3 flat lateral freed(0.0), env4 slope stays 1.5x(3.0)
-        torch.testing.assert_close(air, torch.tensor([2.0, 3.0, 0.0, 0.0, 3.0]), atol=1e-6, rtol=0.0)
+        # env0 straight flat(2.0), env1 flat turn freed(0.0), env2/3 flat lateral freed(0.0), env4 slope stays 1.5x(3.0)
+        torch.testing.assert_close(air, torch.tensor([2.0, 0.0, 0.0, 0.0, 3.0]), atol=1e-6, rtol=0.0)
+
+        # v14 unified gait activation on flat turns/strafe + stutter penalty + uneven riser stumble guard
+        trot_f=torch.zeros(n, 4, 3); trot_f[:, [0, 3], 2]=150.0  # FR+RL grounded diagonal trot
+        first=torch.zeros(n, 4, dtype=torch.bool); first[:, 2]=True  # RR touchdown
+        air_t=torch.full((n, 4), 0.04)  # choppy 40 ms micro-tap (< 0.12 s)
+        hist=torch.zeros(n, 4, 4, 3)
+        hist[:, 2, 0, 0]=120.0; hist[:, 2, 0, 2]=10.0  # FR hits vertical riser (F_xy=120 > 3*10)
+        masks_v14={
+            'flat': torch.tensor([True, True, True, False, False]),
+            'hf_pyramid_slope_inv': torch.tensor([False, False, False, True, False]),
+            'pyramid_stairs_inv': torch.tensor([False, False, False, False, True]),
+        }
+        cmds_v14=torch.tensor([
+            [0.8, 0.0, 0.0],   # 0: straight flat -> gait 0, stumble 0
+            [0.0, 0.0, 0.8],   # 1: flat spot turn -> trot=1, stutter=-0.5*(0.08)*2=-0.08, stumble 0
+            [0.0, 0.5, 0.0],   # 2: flat lateral -> trot=1, stutter=-0.08, stumble 0
+            [0.6, 0.0, 0.8],   # 3: slope turn -> gait 0, stumble 0
+            [0.8, 0.0, 0.0],   # 4: stairs -> trot=1, stutter=-0.08, stumble=1.0
+        ], dtype=torch.float32)
+        sc_g=Scene()
+        sc_g.terrain=NS(cfg=NS(terrain_type='generator',terrain_generator=NS(sub_terrains={'flat':None,'hf_pyramid_slope_inv':None,'pyramid_stairs_inv':None})),
+            terrain_types=torch.zeros(n,dtype=torch.long))
+        sc_g.sensors={'contact_forces':NS(
+            compute_first_contact=lambda dt:first,
+            data=NS(net_normal_forces_w=NS(torch=trot_f),last_air_time=NS(torch=air_t),
+                    net_normal_forces_w_history=NS(torch=hist)))}
+        env_g=NS(scene=sc_g,num_envs=n,device='cpu',step_dt=0.02,command_manager=NS(get_command=lambda _:cmds_v14))
+        with patch.object(mdp,'get_terrain_masks',return_value=masks_v14):
+            trot_v14=mdp.rough_trot_gait_reward(env_g, wcfg, flat_turn_cmd_threshold=FRESH_SMOOTH_WHEEL_AIRBORNE_TURN_CMD)
+            rhythm_v14=mdp.rough_stride_rhythm_reward(env_g, wcfg, min_air_s=0.12, max_air_s=0.30, rear_scale=2.0,
+                stutter_scale=FRESH_ROUGH_STRIDE_STUTTER_SCALE, flat_turn_cmd_threshold=FRESH_SMOOTH_WHEEL_AIRBORNE_TURN_CMD)
+            stumble_v14=mdp.uneven_wheel_stumble_penalty(env_g, wcfg, force_ratio=FRESH_UNEVEN_STUMBLE_FORCE_RATIO,
+                min_xy_force=FRESH_UNEVEN_STUMBLE_MIN_XY_N)
+        torch.testing.assert_close(trot_v14, torch.tensor([0.0, 1.0, 1.0, 0.0, 1.0]), atol=1e-6, rtol=0.0)
+        torch.testing.assert_close(rhythm_v14, torch.tensor([0.0, -0.08, -0.08, 0.0, -0.08]), atol=1e-6, rtol=0.0)
+        torch.testing.assert_close(stumble_v14, torch.tensor([0.0, 0.0, 0.0, 0.0, 1.0]), atol=1e-6, rtol=0.0)
 
         # calf_backward_splay_l2 upper_scale=2.5 amplifies >52 deg crutch over-extension without affecting <10 deg
         q_id=mdp.quat_from_euler_xyz(torch.tensor([0.0]), torch.tensor([0.0]), torch.tensor([0.0])).repeat(2, 1)
