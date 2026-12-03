@@ -150,7 +150,7 @@ from thunder_lab3.tasks.thunder.env_cfg import (
 from thunder_lab3.tasks.thunder.mdp import terms as thunder_mdp
 from thunder_lab3.tasks.thunder.mdp.observations import NoisyPolicyFrame
 from thunder_lab3.tasks.thunder.mdp.randomization import configure_randomization
-from thunder_lab3.tasks.thunder.scene_cfg import SceneCfg, fresh_actions_cfg
+from thunder_lab3.tasks.thunder.scene_cfg import ActionsCfg, SceneCfg, fresh_actions_cfg
 
 ROBOT = SceneEntityCfg("robot")
 BASE_CONTACT = SceneEntityCfg("contact_forces", body_names="base_link")
@@ -448,7 +448,7 @@ class ThunderClimbHighPlatformEnvCfg(ManagerBasedRLEnvCfg):
 
     scene = SceneCfg(num_envs=16384, env_spacing=2.5, lazy_sensor_update=False)
     observations = ObservationsCfg()
-    actions = fresh_actions_cfg()
+    actions = ActionsCfg()
     commands = ClimbCommandsCfg()
     events = ClimbEventsCfg()
     rewards = ClimbRewardsCfg()
@@ -495,6 +495,7 @@ class ThunderClimbHighPlatformEnvCfg(ManagerBasedRLEnvCfg):
         self.sim.physics.solver_cfg.integrator = "implicitfast"
         self.sim.physics.solver_cfg.nconmax = 128
         self.sim.physics.default_shape_cfg = NewtonShapeCfg(margin=0.01)
+        self.actions = fresh_actions_cfg()
         self.observations.policy.frame.func = NoisyPolicyFrame
         self.observations.single_obs.frame.func = NoisyPolicyFrame
         self.observations.critic.frame.func = climb_critic_frame

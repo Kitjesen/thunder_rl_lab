@@ -422,24 +422,32 @@ class PureBlindPpoTests(unittest.TestCase):
 class ClimbEnvConfigTests(unittest.TestCase):
     def test_task_registered_and_configs_instantiate(self):
         import gymnasium as gym
+        from isaacsim.asset.importer.urdf import URDFImporter  # noqa: F401
+        from thunder_lab3.assets.contract import packaged_urdf
         import thunder_lab3.tasks.thunder  # noqa: F401
         from thunder_lab3.tasks.climb.env_cfg import (
             ThunderClimbHighPlatformEnvCfg,
             ThunderClimbHighPlatformPlayEnvCfg,
         )
         from thunder_lab3.tasks.climb.rsl_rl_cfg import ThunderClimbMoeCtsRunnerCfg
+        from thunder_lab3.training.fresh_state import training_contract
 
         self.assertIn(CLIMB_TASK_ID, gym.registry)
-        env_cfg = ThunderClimbHighPlatformEnvCfg()
-        self.assertEqual(env_cfg.episode_length_s, 20.0)
-        self.assertEqual(env_cfg.scene.terrain.max_init_terrain_level, CLIMB_MAX_INIT_TERRAIN_LEVEL)
-        self.assertIsNone(getattr(env_cfg.terminations, "stair_base_contact", None))
-        play_cfg = ThunderClimbHighPlatformPlayEnvCfg()
-        self.assertEqual(play_cfg.scene.num_envs, 64)
-        self.assertFalse(play_cfg.observations.policy.enable_corruption)
-        agent_cfg = ThunderClimbMoeCtsRunnerCfg()
-        self.assertEqual(agent_cfg.algorithm.teacher_env_ratio, 0.0)
-        self.assertEqual(agent_cfg.algorithm.entropy_coef, CLIMB_ENTROPY_COEF)
+        asset = packaged_urdf()
+        with tempfile.TemporaryDirectory(prefix="thunder_climb_cfg_") as cache, patch.dict(
+            os.environ, {"NEWPOSE_URDF": str(asset), "NEWPOSE_USD_CACHE": cache}
+        ):
+            env_cfg = ThunderClimbHighPlatformEnvCfg()
+            self.assertEqual(env_cfg.episode_length_s, 20.0)
+            self.assertEqual(env_cfg.scene.terrain.max_init_terrain_level, CLIMB_MAX_INIT_TERRAIN_LEVEL)
+            self.assertIsNone(getattr(env_cfg.terminations, "stair_base_contact", None))
+            self.assertIsNotNone(training_contract(SimpleNamespace(cfg=env_cfg)).get("sha256"))
+            play_cfg = ThunderClimbHighPlatformPlayEnvCfg()
+            self.assertEqual(play_cfg.scene.num_envs, 64)
+            self.assertFalse(play_cfg.observations.policy.enable_corruption)
+            agent_cfg = ThunderClimbMoeCtsRunnerCfg()
+            self.assertEqual(agent_cfg.algorithm.teacher_env_ratio, 0.0)
+            self.assertEqual(agent_cfg.algorithm.entropy_coef, CLIMB_ENTROPY_COEF)
 
 
 if __name__ == "__main__":
