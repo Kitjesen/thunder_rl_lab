@@ -24,6 +24,7 @@ from .config import (
     FRESH_CALF_SPLAY_WEIGHT,
     FRESH_EXCESS_TILT_WEIGHT,
     FRESH_FLAT_POSTURE_SCALE,
+    FRESH_FLAT_TURN_LEG_VEL_SCALE,
     FRESH_GAIT_CONTACT_THRESHOLD_N,
     FRESH_GAIT_MIN_CMD_SPEED,
     FRESH_HIP_LATERAL_L2_SCALE,
@@ -38,6 +39,7 @@ from .config import (
     FRESH_LOCAL_FLAT_LEG_LOCK_L2_WEIGHT,
     FRESH_LOCAL_FLAT_MAX_PTP_M,
     FRESH_LOCAL_FLAT_SYM_SCALE,
+    FRESH_LOCAL_FLAT_TURN_SCALE,
     FRESH_LOCAL_FLAT_X,
     FRESH_MAX_CALF_FWD_DEG,
     FRESH_MAX_KNEE_ABOVE_HIP_M,
@@ -52,6 +54,7 @@ from .config import (
     FRESH_ROUGH_STRIDE_RHYTHM_WEIGHT,
     FRESH_ROUGH_TROT_GAIT_WEIGHT,
     FRESH_SMOOTH_LEG_VEL_SCALE,
+    FRESH_SMOOTH_WHEEL_AIRBORNE_FLAT_TURN_MULTI_SCALE,
     FRESH_SMOOTH_WHEEL_AIRBORNE_FLAT_TURN_SCALE,
     FRESH_SMOOTH_WHEEL_AIRBORNE_SLOPE_SCALE,
     FRESH_SMOOTH_WHEEL_AIRBORNE_TURN_CMD,
@@ -219,10 +222,13 @@ class FreshRewardsCfg(RewardsCfg):
         params={'command_name':'base_velocity','asset_cfg':THIGH_CALF_JOINTS,
                 'flat_moving_scale':FRESH_FLAT_POSTURE_SCALE,'stand_still_scale':FRESH_STAND_STILL_POSTURE_SCALE,
                 'sensor_cfg':HEIGHT_SCANNER,'local_flat_x':FRESH_LOCAL_FLAT_X,'local_flat_max_ptp_m':FRESH_LOCAL_FLAT_MAX_PTP_M})
-    # Local-flat (flat tiles + stair/slope pit floors) quadratic thigh/calf POSE lock + L/R symmetry.
+    # Local-flat (flat tiles + stair/slope pit floors) quadratic thigh/calf POSE lock + L/R symmetry (relaxed on flat turns).
     local_flat_leg_lock_l2=RewardTermCfg(func=mdp.local_flat_leg_lock_l2,weight=FRESH_LOCAL_FLAT_LEG_LOCK_L2_WEIGHT,
         params={'command_name':'base_velocity','asset_cfg':THIGH_CALF_JOINTS,'sensor_cfg':HEIGHT_SCANNER,
-                'local_flat_x':FRESH_LOCAL_FLAT_X,'local_flat_max_ptp_m':FRESH_LOCAL_FLAT_MAX_PTP_M,'sym_scale':FRESH_LOCAL_FLAT_SYM_SCALE})
+                'local_flat_x':FRESH_LOCAL_FLAT_X,'local_flat_max_ptp_m':FRESH_LOCAL_FLAT_MAX_PTP_M,
+                'sym_scale':FRESH_LOCAL_FLAT_SYM_SCALE,
+                'turn_scale':FRESH_LOCAL_FLAT_TURN_SCALE,
+                'turn_cmd_threshold':FRESH_SMOOTH_WHEEL_AIRBORNE_TURN_CMD})
     # Direct parallel-elbow (>>) stair-posture guards: calf [+15,+55] deg window, wheel retreat, and knee-below-chassis cap.
     calf_backward_splay_l2=RewardTermCfg(func=mdp.calf_backward_splay_l2,weight=FRESH_CALF_SPLAY_WEIGHT,
         params={'calf_cfg':CALF_LINKS,'wheel_cfg':WHEEL_LINKS,'min_calf_fwd_deg':FRESH_MIN_CALF_FWD_DEG,
@@ -233,8 +239,10 @@ class FreshRewardsCfg(RewardsCfg):
         params={'thigh_cfg':THIGH_LINKS,'calf_cfg':CALF_LINKS,'max_knee_above_hip_m':FRESH_MAX_KNEE_ABOVE_HIP_M})
     leg_joint_vel_l2=RewardTermCfg(func=mdp.smooth_terrain_leg_vel_l2,weight=FRESH_LEG_JOINT_VEL_L2_WEIGHT,
         params={'asset_cfg':LEGS,'smooth_scale':FRESH_SMOOTH_LEG_VEL_SCALE,
-                'sensor_cfg':HEIGHT_SCANNER,'local_flat_x':FRESH_LOCAL_FLAT_X,'local_flat_max_ptp_m':FRESH_LOCAL_FLAT_MAX_PTP_M})
-    # Smooth-terrain 4-wheel ground contact (1.0x on flat/turns for pure 4-wheel skid-steer; 1.5x on 40-deg slopes; 0 on stairs/boxes/rough).
+                'sensor_cfg':HEIGHT_SCANNER,'local_flat_x':FRESH_LOCAL_FLAT_X,'local_flat_max_ptp_m':FRESH_LOCAL_FLAT_MAX_PTP_M,
+                'command_name':'base_velocity','flat_turn_smooth_scale':FRESH_FLAT_TURN_LEG_VEL_SCALE,
+                'turn_cmd_threshold':FRESH_SMOOTH_WHEEL_AIRBORNE_TURN_CMD})
+    # Smooth-terrain 4-wheel contact (1.5x on slopes, 1.0x straight flat; on flat turns 1-wheel pivot=0.15x while >=2-wheel trot=1.5x banned).
     smooth_wheel_airborne_penalty=RewardTermCfg(func=mdp.smooth_wheel_airborne_penalty,
         weight=FRESH_SMOOTH_WHEEL_AIRBORNE_WEIGHT,
         params={'sensor_cfg':WHEEL_CONTACTS,'height_sensor_cfg':HEIGHT_SCANNER,
@@ -242,6 +250,7 @@ class FreshRewardsCfg(RewardsCfg):
                 'contact_threshold_n':FRESH_GAIT_CONTACT_THRESHOLD_N,
                 'command_name':'base_velocity',
                 'flat_turn_scale':FRESH_SMOOTH_WHEEL_AIRBORNE_FLAT_TURN_SCALE,
+                'flat_turn_multi_scale':FRESH_SMOOTH_WHEEL_AIRBORNE_FLAT_TURN_MULTI_SCALE,
                 'turn_cmd_threshold':FRESH_SMOOTH_WHEEL_AIRBORNE_TURN_CMD,
                 'slope_scale':FRESH_SMOOTH_WHEEL_AIRBORNE_SLOPE_SCALE})
     # Uneven-terrain-only gait-rhythm shaping: pure diagonal trot + rear-emphasized stride cadence (0 on flat/slopes).

@@ -12,17 +12,18 @@ from thunder_lab3.tasks.thunder.env_cfg import (RewardsCfg,FreshRewardsCfg,Comma
     ThunderNewposeEnvCfg,ThunderNewposePlayEnvCfg,ThunderFreshEnvCfg,ThunderFreshPlayEnvCfg)
 from thunder_lab3.tasks.thunder.config import (
     CONTACT_FORCE_THRESHOLD_N,EVAL_TERRAIN_MAP,FRESH_CALF_SPLAY_WEIGHT,FRESH_EXCESS_TILT_WEIGHT,
-    FRESH_FLAT_POSTURE_SCALE,FRESH_GAIT_CONTACT_THRESHOLD_N,FRESH_GAIT_MIN_CMD_SPEED,
+    FRESH_FLAT_POSTURE_SCALE,FRESH_FLAT_TURN_LEG_VEL_SCALE,FRESH_GAIT_CONTACT_THRESHOLD_N,FRESH_GAIT_MIN_CMD_SPEED,
     FRESH_HIP_LATERAL_L2_SCALE,FRESH_HIP_POS_PENALTY_WEIGHT,
     FRESH_HIP_SPLAY_L2_WEIGHT,FRESH_HIP_STRAIGHT_SCALE,FRESH_HIP_SYM_L2_SCALE,
     FRESH_JOINT_POS_PENALTY_WEIGHT,FRESH_JOINT_TORQUES_L2_WEIGHT,
     FRESH_KNEE_ABOVE_CHASSIS_WEIGHT,FRESH_LEG_JOINT_VEL_L2_WEIGHT,
     FRESH_LOCAL_FLAT_LEG_LOCK_L2_WEIGHT,FRESH_LOCAL_FLAT_MAX_PTP_M,FRESH_LOCAL_FLAT_SYM_SCALE,
-    FRESH_LOCAL_FLAT_X,FRESH_MAX_CALF_FWD_DEG,
+    FRESH_LOCAL_FLAT_TURN_SCALE,FRESH_LOCAL_FLAT_X,FRESH_MAX_CALF_FWD_DEG,
     FRESH_MAX_KNEE_ABOVE_HIP_M,FRESH_MAX_PITCH_DEG,FRESH_MAX_ROLL_DEG,FRESH_MAX_WHEEL_BEHIND_HIP_M,FRESH_MIN_CALF_FWD_DEG,
     FRESH_ROUGH_DOUBLE_FLIGHT_WEIGHT,FRESH_ROUGH_STRIDE_MAX_AIR_S,FRESH_ROUGH_STRIDE_MIN_AIR_S,
     FRESH_ROUGH_STRIDE_REAR_SCALE,FRESH_ROUGH_STRIDE_RHYTHM_WEIGHT,FRESH_ROUGH_TROT_GAIT_WEIGHT,
-    FRESH_SMOOTH_LEG_VEL_SCALE,FRESH_SMOOTH_WHEEL_AIRBORNE_FLAT_TURN_SCALE,
+    FRESH_SMOOTH_LEG_VEL_SCALE,FRESH_SMOOTH_WHEEL_AIRBORNE_FLAT_TURN_MULTI_SCALE,
+    FRESH_SMOOTH_WHEEL_AIRBORNE_FLAT_TURN_SCALE,
     FRESH_SMOOTH_WHEEL_AIRBORNE_SLOPE_SCALE,
     FRESH_SMOOTH_WHEEL_AIRBORNE_TURN_CMD,FRESH_SMOOTH_WHEEL_AIRBORNE_WEIGHT,
     FRESH_STAND_STILL_POSTURE_SCALE,FRESH_TRACK_YAW_STD,FRESH_TRACK_YAW_WEIGHT,
@@ -300,6 +301,7 @@ class FullContractTest(unittest.TestCase):
         self.assertEqual(fresh.local_flat_leg_lock_l2.params['local_flat_x'],FRESH_LOCAL_FLAT_X)
         self.assertEqual(fresh.local_flat_leg_lock_l2.params['local_flat_max_ptp_m'],FRESH_LOCAL_FLAT_MAX_PTP_M)
         self.assertEqual(fresh.local_flat_leg_lock_l2.params['sym_scale'],FRESH_LOCAL_FLAT_SYM_SCALE)
+        self.assertEqual(fresh.local_flat_leg_lock_l2.params['turn_scale'],FRESH_LOCAL_FLAT_TURN_SCALE)
         self.assertFalse(hasattr(old,'local_flat_leg_lock_l2'))
         self.assertIs(fresh.calf_backward_splay_l2.func,mdp.calf_backward_splay_l2)
         self.assertEqual(fresh.calf_backward_splay_l2.weight,FRESH_CALF_SPLAY_WEIGHT)
@@ -317,11 +319,13 @@ class FullContractTest(unittest.TestCase):
         self.assertIs(fresh.leg_joint_vel_l2.func,mdp.smooth_terrain_leg_vel_l2)
         self.assertEqual(fresh.leg_joint_vel_l2.weight,FRESH_LEG_JOINT_VEL_L2_WEIGHT)
         self.assertEqual(fresh.leg_joint_vel_l2.params['smooth_scale'],FRESH_SMOOTH_LEG_VEL_SCALE)
+        self.assertEqual(fresh.leg_joint_vel_l2.params['flat_turn_smooth_scale'],FRESH_FLAT_TURN_LEG_VEL_SCALE)
         self.assertFalse(hasattr(old,'leg_joint_vel_l2'))
         self.assertIs(fresh.smooth_wheel_airborne_penalty.func,mdp.smooth_wheel_airborne_penalty)
         self.assertEqual(fresh.smooth_wheel_airborne_penalty.weight,FRESH_SMOOTH_WHEEL_AIRBORNE_WEIGHT)
         self.assertEqual(fresh.smooth_wheel_airborne_penalty.params['contact_threshold_n'],FRESH_GAIT_CONTACT_THRESHOLD_N)
         self.assertEqual(fresh.smooth_wheel_airborne_penalty.params['flat_turn_scale'],FRESH_SMOOTH_WHEEL_AIRBORNE_FLAT_TURN_SCALE)
+        self.assertEqual(fresh.smooth_wheel_airborne_penalty.params['flat_turn_multi_scale'],FRESH_SMOOTH_WHEEL_AIRBORNE_FLAT_TURN_MULTI_SCALE)
         self.assertEqual(fresh.smooth_wheel_airborne_penalty.params['turn_cmd_threshold'],FRESH_SMOOTH_WHEEL_AIRBORNE_TURN_CMD)
         self.assertEqual(fresh.smooth_wheel_airborne_penalty.params['slope_scale'],FRESH_SMOOTH_WHEEL_AIRBORNE_SLOPE_SCALE)
         self.assertFalse(hasattr(old,'smooth_wheel_airborne_penalty'))
@@ -832,20 +836,41 @@ class FullContractTest(unittest.TestCase):
         env=NS(scene=scene,num_envs=n,device='cpu',command_manager=NS(get_command=lambda _:cmds))
         wcfg=NS(name='contact_forces',body_ids=[0,1,2,3])
         with patch.object(mdp,'get_terrain_masks',return_value=masks):
-            air=mdp.smooth_wheel_airborne_penalty(
+            air_2=mdp.smooth_wheel_airborne_penalty(
                 env, wcfg, flat_turn_scale=FRESH_SMOOTH_WHEEL_AIRBORNE_FLAT_TURN_SCALE,
+                flat_turn_multi_scale=FRESH_SMOOTH_WHEEL_AIRBORNE_FLAT_TURN_MULTI_SCALE,
                 turn_cmd_threshold=FRESH_SMOOTH_WHEEL_AIRBORNE_TURN_CMD,
                 slope_scale=FRESH_SMOOTH_WHEEL_AIRBORNE_SLOPE_SCALE,
             )
-            air_relaxed=mdp.smooth_wheel_airborne_penalty(
-                env, wcfg, flat_turn_scale=0.25,
+            # Test 1-wheel unload (3 wheels grounded) across the same 5 terrain/cmd regimes
+            nn_1air=nn.clone(); nn_1air[:, 2, 2]=150.0  # 3 grounded, 1 airborne
+            scene.sensors['contact_forces'].data.net_normal_forces_w.torch=nn_1air
+            air_1=mdp.smooth_wheel_airborne_penalty(
+                env, wcfg, flat_turn_scale=FRESH_SMOOTH_WHEEL_AIRBORNE_FLAT_TURN_SCALE,
+                flat_turn_multi_scale=FRESH_SMOOTH_WHEEL_AIRBORNE_FLAT_TURN_MULTI_SCALE,
                 turn_cmd_threshold=FRESH_SMOOTH_WHEEL_AIRBORNE_TURN_CMD,
                 slope_scale=FRESH_SMOOTH_WHEEL_AIRBORNE_SLOPE_SCALE,
             )
-        # v11 production: flat straight/turns stay full 1.0x (2.0), 40-deg slopes amplified 1.5x (3.0), stairs 0.0
-        torch.testing.assert_close(air, torch.tensor([2.0, 2.0, 2.0, 3.0, 0.0]), atol=1e-6, rtol=0.0)
-        # Optional flat_turn_scale<1 still only affects non-slope flat turns, never slopes
-        torch.testing.assert_close(air_relaxed, torch.tensor([2.0, 0.5, 0.5, 3.0, 0.0]), atol=1e-6, rtol=0.0)
+        # v12: >=2 airborne wheels (trot) is strictly banned on flat turns (1.5x -> 3.0) and slopes (1.5x -> 3.0); stairs 0.0
+        torch.testing.assert_close(air_2, torch.tensor([2.0, 3.0, 3.0, 3.0, 0.0]), atol=1e-6, rtol=0.0)
+        # v12: 1 airborne wheel (3-wheel pivot) is 0.15x on flat turns (exact L/R mirror!), 1.0x straight flat, 1.5x slopes, 0.0 stairs
+        torch.testing.assert_close(air_1, torch.tensor([1.0, 0.15, 0.15, 1.5, 0.0]), atol=1e-6, rtol=0.0)
+
+        # Verify v12 flat-turn leg lock and smooth leg velocity relaxation stay 1.0x on straight flat & 40-deg slopes
+        dq8=torch.ones(n, 8)
+        jv12=torch.ones(n, 12)
+        scene['robot']=NS(data=NS(joint_pos=NS(torch=dq8),default_joint_pos=NS(torch=torch.zeros_like(dq8)),
+            joint_vel=NS(torch=jv12)))
+        tc_cfg=NS(name='robot',joint_ids=list(range(8)))
+        leg_cfg=NS(name='robot',joint_ids=list(range(12)))
+        with patch.object(mdp,'get_terrain_masks',return_value=masks):
+            fl_lock=mdp.local_flat_leg_lock_l2(env, tc_cfg, sym_scale=0.0, turn_scale=FRESH_LOCAL_FLAT_TURN_SCALE,
+                turn_cmd_threshold=FRESH_SMOOTH_WHEEL_AIRBORNE_TURN_CMD)
+            vel_cost=mdp.smooth_terrain_leg_vel_l2(env, leg_cfg, smooth_scale=FRESH_SMOOTH_LEG_VEL_SCALE,
+                flat_turn_smooth_scale=FRESH_FLAT_TURN_LEG_VEL_SCALE,
+                turn_cmd_threshold=FRESH_SMOOTH_WHEEL_AIRBORNE_TURN_CMD)
+        torch.testing.assert_close(fl_lock, torch.tensor([8.0, 2.0, 2.0, 0.0, 0.0]), atol=1e-6, rtol=0.0)
+        torch.testing.assert_close(vel_cost, torch.tensor([240.0, 48.0, 48.0, 240.0, 12.0]), atol=1e-6, rtol=0.0)
 
         # 4 envs for wheel_slip_and_overspin_l2 with v10 skid-steer parameters:
         #   0: flat left arc (vx=0.6, wz=+0.8), inner RL counter-braking (-0.4 vs hub +0.2 -> slip=0.6 < 0.25+0.44=0.69) -> 0.0

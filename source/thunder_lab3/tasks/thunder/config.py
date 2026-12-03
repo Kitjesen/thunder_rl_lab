@@ -58,6 +58,7 @@ FRESH_LOCAL_FLAT_MAX_PTP_M = 0.03            # Height-scanner footprint ptp < 3 
 FRESH_LOCAL_FLAT_X = (-0.5, 0.52)            # Frontmost 0.1m ray (+0.50m) sits 1.7 cm ahead of tire front edge (+0.483m) for instant Step-1 sync
 FRESH_LOCAL_FLAT_LEG_LOCK_L2_WEIGHT = -1.5   # Quadratic thigh/calf POSE lock + L/R symmetry on local flat (beats rear-weight torque shortcut)
 FRESH_LOCAL_FLAT_SYM_SCALE = 0.5             # Extra L/R mirror-symmetry weight on local flat when driving straight/standing
+FRESH_LOCAL_FLAT_TURN_SCALE = 0.25           # Relaxes flat thigh/calf POSE lock during active turning/sidestepping (3-wheel pivot)
 FRESH_CALF_SPLAY_WEIGHT = -2.5               # Keeps calves inside clean [+10, +52] deg window without over-stiffening 40-deg slopes/stairs
 FRESH_MIN_CALF_FWD_DEG = 10.0                # Allows aft rear-wheel balance on 40-deg slopes (13 deg) while strictly blocking backward splay (<0 deg)
 FRESH_MAX_CALF_FWD_DEG = 52.0                # Blocks horizontal stiff-crutch extension (+70 deg); clears POSE +46 deg & 40-deg ramps (+25..50 deg)
@@ -66,13 +67,15 @@ FRESH_MAX_WHEEL_BEHIND_HIP_M = 0.16          # Clears flat (+0.056 m), 4-wheel-p
 FRESH_KNEE_ABOVE_CHASSIS_WEIGHT = -60.0      # Keeps knees/thighs strictly below chassis roof (hip z=+0.081m, roof=+0.158m, knee R~0.073m)
 FRESH_MAX_KNEE_ABOVE_HIP_M = -0.01           # Knee center <= hip - 1 cm (z <= +0.071m -> shell top <= +0.144m < +0.158m roof; >=24cm lift)
 FRESH_LEG_JOINT_VEL_L2_WEIGHT = -1.0e-3      # 1x light global damping on stairs/boxes/rough/wave (~-0.05/s on L9 stairs)
-FRESH_SMOOTH_LEG_VEL_SCALE = 20.0            # -0.02 on flat, local-flat pit floors & smooth slopes (kills startup kick & pumping)
+FRESH_SMOOTH_LEG_VEL_SCALE = 20.0            # -0.02 on flat straight, local-flat pit floors & smooth slopes (kills startup kick & pumping)
+FRESH_FLAT_TURN_LEG_VEL_SCALE = 4.0          # -0.004 strictly on non-slope flat active turns (allows crisp single-wheel step-pivot)
 
 # Smooth-terrain 4-wheel ground contact + uneven-terrain diagonal trot rhythm & anti-stall shaping
 FRESH_SMOOTH_WHEEL_AIRBORNE_WEIGHT = -1.50   # Keeps all 4 wheels firmly planted on flat, pit floors & 40-deg slopes (0 on stairs/boxes/rough)
-FRESH_SMOOTH_WHEEL_AIRBORNE_FLAT_TURN_SCALE = 1.0  # Keep full 1.0x 4-wheel contact on flat turns (pure wheel skid-steer, no flat-turn trotting)
-FRESH_SMOOTH_WHEEL_AIRBORNE_SLOPE_SCALE = 1.5      # 1.5x (-2.25/wheel) on smooth slopes to eliminate 40-deg slope-foot trotting/slipping
-FRESH_SMOOTH_WHEEL_AIRBORNE_TURN_CMD = 0.25  # ||(vy, wz)|| threshold for optional flat-turn scaling
+FRESH_SMOOTH_WHEEL_AIRBORNE_FLAT_TURN_SCALE = 0.15        # On flat active turns, 1-wheel unload (3-wheel support) is 0.15x (-0.225) to clear mu=1.0 scrub
+FRESH_SMOOTH_WHEEL_AIRBORNE_FLAT_TURN_MULTI_SCALE = 1.5   # On flat active turns, >=2 airborne wheels (2-wheel trot) stays strictly banned at 1.5x (-4.50)
+FRESH_SMOOTH_WHEEL_AIRBORNE_SLOPE_SCALE = 1.5             # 1.5x (-2.25/wheel) on smooth slopes to eliminate 40-deg slope-foot trotting/slipping
+FRESH_SMOOTH_WHEEL_AIRBORNE_TURN_CMD = 0.25  # ||(vy, wz)|| threshold activating flat-only 3-wheel turn pivot relaxation
 FRESH_ROUGH_DOUBLE_FLIGHT_WEIGHT = -0.5      # Penalizes simultaneous front-pair or rear-pair flight (stops front double-hop pouncing)
 FRESH_ROUGH_TROT_GAIT_WEIGHT = 0.85          # Pure 2-wheel diagonal trot reward (0 for 3-wheel rear-drag crawl) for crisp 1-2 stair cadence
 FRESH_ROUGH_STRIDE_RHYTHM_WEIGHT = 2.5       # Touchdown stride-duration reward on uneven terrain (2x rear weight kills 60ms rear micro-hops)

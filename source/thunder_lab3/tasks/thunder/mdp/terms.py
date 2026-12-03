@@ -294,11 +294,14 @@ def flat_rolling_posture_l1(env, asset_cfg, command_name='base_velocity', flat_m
 def local_flat_leg_lock_l2(env, asset_cfg, command_name='base_velocity', sensor_cfg=None,
                            local_flat_x=(-0.5, 0.6), local_flat_y=(-0.4, 0.4),
                            local_flat_max_ptp_m=0.03, sym_scale=0.5,
-                           lateral_cmd_idxs=(1, 2), lateral_threshold=0.05):
+                           lateral_cmd_idxs=(1, 2), lateral_threshold=0.05,
+                           turn_scale=1.0, turn_cmd_threshold=0.25):
     """Quadratic thigh/calf POSE lock and L/R mirror symmetry strictly on flat / local-flat ground.
 
     Active only where the footprint height scan is flat (flat tiles and stair/slope starting
     platforms), shutting off immediately to 0 as soon as steps/slopes enter the lookahead zone.
+    When ``turn_scale < 1.0``, relaxes leg POSE lock during active flat turning/sidestepping
+    (``||(vy, wz)|| >= turn_cmd_threshold``) while keeping full straight-rolling POSE lock.
     Expects ``asset_cfg`` in canonical 8-joint order:
     (fr_thigh, fr_calf, fl_thigh, fl_calf, rr_thigh, rr_calf, rl_thigh, rl_calf).
     """
@@ -309,6 +312,7 @@ def local_flat_leg_lock_l2(env, asset_cfg, command_name='base_velocity', sensor_
         env, sensor_cfg, local_flat_x, local_flat_y, local_flat_max_ptp_m
     )
     cost = dq.square().sum(dim=1)
+    cmd_lat = None
     if sym_scale > 0.0 and dq.shape[1] == 8:
         # Opposite signed URDF axes: mirrored left/right deflections satisfy dq_R + dq_L == 0.
         cmd_lat = env.command_manager.get_command(command_name)[:, list(lateral_cmd_idxs)]
@@ -316,19 +320,33 @@ def local_flat_leg_lock_l2(env, asset_cfg, command_name='base_velocity', sensor_
         front_asym = (dq[:, 0:2] + dq[:, 2:4]).square().sum(dim=1)
         rear_asym = (dq[:, 4:6] + dq[:, 6:8]).square().sum(dim=1)
         cost = cost + torch.where(straight, float(sym_scale) * (front_asym + rear_asym), 0.0)
+    if float(turn_scale) != 1.0:
+        if cmd_lat is None:
+            cmd_lat = env.command_manager.get_command(command_name)[:, list(lateral_cmd_idxs)]
+        turning = torch.linalg.vector_norm(cmd_lat, dim=1) >= float(turn_cmd_threshold)
+        cost = torch.where(turning, float(turn_scale) * cost, cost)
     return torch.where(on_flat, cost, 0.0)
 
 
 def smooth_terrain_leg_vel_l2(env, asset_cfg, smooth_scale=20.0,
                               smooth_terrains=SMOOTH_ROLLING_TERRAINS, max_penalty=500.0,
                               sensor_cfg=None, local_flat_x=(-0.5, 0.6), local_flat_y=(-0.4, 0.4),
-                              local_flat_max_ptp_m=0.03):
-    """Damp oscillatory leg pumping strongly on flat, local-flat pit floors & slopes; light on stairs/boxes."""
+                              local_flat_max_ptp_m=0.03, command_name='base_velocity',
+                              flat_turn_smooth_scale=None, turn_cmd_threshold=0.25):
+    """Damp oscillatory leg pumping strongly on flat straight, pit floors & slopes; light on stairs/boxes."""
     data = env.scene[asset_cfg.name].data
     vel_sq = data.joint_vel.torch[:, asset_cfg.joint_ids].square().sum(dim=1).clamp(max=float(max_penalty))
     on_smooth = _terrain_type_mask(env, smooth_terrains) | _local_flat_mask(
         env, sensor_cfg, local_flat_x, local_flat_y, local_flat_max_ptp_m
     )
+    if flat_turn_smooth_scale is not None:
+        on_slope = _terrain_type_mask(env, ('hf_pyramid_slope', 'hf_pyramid_slope_inv'))
+        cmd = env.command_manager.get_command(command_name)
+        turning = torch.hypot(cmd[:, 1], cmd[:, 2]) >= float(turn_cmd_threshold)
+        eff_smooth = torch.where(
+            on_smooth & (~on_slope) & turning, float(flat_turn_smooth_scale), float(smooth_scale)
+        )
+        return torch.where(on_smooth, eff_smooth, 1.0) * vel_sq
     return torch.where(on_smooth, float(smooth_scale), 1.0) * vel_sq
 
 
@@ -480,27 +498,32 @@ def smooth_wheel_airborne_penalty(env, sensor_cfg, height_sensor_cfg=None,
                                   local_flat_x=(-0.5, 0.6), local_flat_y=(-0.4, 0.4),
                                   local_flat_max_ptp_m=0.03, contact_threshold_n=10.0,
                                   command_name='base_velocity', flat_turn_scale=1.0,
-                                  turn_cmd_threshold=0.25, slope_scale=1.0):
+                                  turn_cmd_threshold=0.25, slope_scale=1.0,
+                                  flat_turn_multi_scale=None):
     """Penalize airborne wheels strictly on flat ground, smooth slopes, and local-flat platforms.
 
     Returns the weighted count of lifted wheels (0..4) on smooth/local-flat terrain and exact 0.0
     on stairs, boxes, random rough, and wave terrains. ``slope_scale`` amplifies contact
-    enforcement on smooth slopes (blocking 40-deg ramp-foot trotting/wheelies), while keeping
-    flat ground and turns locked to pure 4-wheel rolling when ``flat_turn_scale == 1.0``.
-    100% L/R mirror invariant.
+    enforcement on smooth slopes (blocking 40-deg ramp-foot trotting/wheelies). On non-slope
+    flat turns (``hypot(vy, wz) >= turn_cmd_threshold``), ``flat_turn_scale`` applies to
+    single-wheel unloading (3-wheel pivot support, clearing mu=1.0 tire scrub), while
+    ``flat_turn_multi_scale`` keeps >=2 airborne wheels (2-wheel diagonal trotting) strictly
+    penalized so flat-turn trotting cannot leak onto 40-deg slopes. 100% L/R mirror invariant.
     """
     c = _wheel_contact_mask(env, sensor_cfg, contact_threshold_n)
     on_smooth = _terrain_type_mask(env, smooth_terrains) | _local_flat_mask(
         env, height_sensor_cfg, local_flat_x, local_flat_y, local_flat_max_ptp_m
     )
     air_count = (1.0 - c).sum(dim=1)
-    if float(flat_turn_scale) != 1.0 or float(slope_scale) != 1.0:
+    if float(flat_turn_scale) != 1.0 or float(slope_scale) != 1.0 or flat_turn_multi_scale is not None:
         on_slope = _terrain_type_mask(env, ('hf_pyramid_slope', 'hf_pyramid_slope_inv'))
         scale = torch.where(on_slope, float(slope_scale), 1.0)
-        if float(flat_turn_scale) != 1.0:
+        if float(flat_turn_scale) != 1.0 or flat_turn_multi_scale is not None:
             cmd = env.command_manager.get_command(command_name)
             turning = torch.hypot(cmd[:, 1], cmd[:, 2]) >= float(turn_cmd_threshold)
-            scale = torch.where(on_smooth & (~on_slope) & turning, float(flat_turn_scale), scale)
+            multi_scale = float(flat_turn_scale) if flat_turn_multi_scale is None else float(flat_turn_multi_scale)
+            turn_scale = torch.where(air_count <= 1.0, float(flat_turn_scale), multi_scale)
+            scale = torch.where(on_smooth & (~on_slope) & turning, turn_scale, scale)
         air_count = scale * air_count
     return torch.where(on_smooth, air_count, 0.0)
 

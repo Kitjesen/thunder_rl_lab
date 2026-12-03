@@ -30,6 +30,7 @@ from thunder_lab3.tasks.thunder.config import (
     FRESH_CALF_SPLAY_WEIGHT,
     FRESH_EXCESS_TILT_WEIGHT,
     FRESH_FLAT_POSTURE_SCALE,
+    FRESH_FLAT_TURN_LEG_VEL_SCALE,
     FRESH_GAIT_CONTACT_THRESHOLD_N,
     FRESH_GAIT_MIN_CMD_SPEED,
     FRESH_HIP_LATERAL_L2_SCALE,
@@ -44,6 +45,7 @@ from thunder_lab3.tasks.thunder.config import (
     FRESH_LOCAL_FLAT_LEG_LOCK_L2_WEIGHT,
     FRESH_LOCAL_FLAT_MAX_PTP_M,
     FRESH_LOCAL_FLAT_SYM_SCALE,
+    FRESH_LOCAL_FLAT_TURN_SCALE,
     FRESH_LOCAL_FLAT_X,
     FRESH_MAX_CALF_FWD_DEG,
     FRESH_MAX_KNEE_ABOVE_HIP_M,
@@ -58,6 +60,7 @@ from thunder_lab3.tasks.thunder.config import (
     FRESH_ROUGH_STRIDE_RHYTHM_WEIGHT,
     FRESH_ROUGH_TROT_GAIT_WEIGHT,
     FRESH_SMOOTH_LEG_VEL_SCALE,
+    FRESH_SMOOTH_WHEEL_AIRBORNE_FLAT_TURN_MULTI_SCALE,
     FRESH_SMOOTH_WHEEL_AIRBORNE_FLAT_TURN_SCALE,
     FRESH_SMOOTH_WHEEL_AIRBORNE_SLOPE_SCALE,
     FRESH_SMOOTH_WHEEL_AIRBORNE_TURN_CMD,
@@ -147,6 +150,7 @@ class LocomotionV001OfflineTests(unittest.TestCase):
         self.assertEqual(FRESH_LOCAL_FLAT_X, (-0.5, 0.52))
         self.assertEqual(FRESH_LOCAL_FLAT_LEG_LOCK_L2_WEIGHT, -1.5)
         self.assertEqual(FRESH_LOCAL_FLAT_SYM_SCALE, 0.5)
+        self.assertEqual(FRESH_LOCAL_FLAT_TURN_SCALE, 0.25)
         self.assertEqual(FRESH_CALF_SPLAY_WEIGHT, -2.5)
         self.assertEqual(FRESH_MIN_CALF_FWD_DEG, 10.0)
         self.assertEqual(FRESH_MAX_CALF_FWD_DEG, 52.0)
@@ -156,8 +160,10 @@ class LocomotionV001OfflineTests(unittest.TestCase):
         self.assertEqual(FRESH_MAX_KNEE_ABOVE_HIP_M, -0.01)
         self.assertEqual(FRESH_LEG_JOINT_VEL_L2_WEIGHT, -1.0e-3)
         self.assertEqual(FRESH_SMOOTH_LEG_VEL_SCALE, 20.0)
+        self.assertEqual(FRESH_FLAT_TURN_LEG_VEL_SCALE, 4.0)
         self.assertEqual(FRESH_SMOOTH_WHEEL_AIRBORNE_WEIGHT, -1.50)
-        self.assertEqual(FRESH_SMOOTH_WHEEL_AIRBORNE_FLAT_TURN_SCALE, 1.0)
+        self.assertEqual(FRESH_SMOOTH_WHEEL_AIRBORNE_FLAT_TURN_SCALE, 0.15)
+        self.assertEqual(FRESH_SMOOTH_WHEEL_AIRBORNE_FLAT_TURN_MULTI_SCALE, 1.5)
         self.assertEqual(FRESH_SMOOTH_WHEEL_AIRBORNE_SLOPE_SCALE, 1.5)
         self.assertEqual(FRESH_SMOOTH_WHEEL_AIRBORNE_TURN_CMD, 0.25)
         self.assertEqual(FRESH_ROUGH_DOUBLE_FLIGHT_WEIGHT, -0.5)
