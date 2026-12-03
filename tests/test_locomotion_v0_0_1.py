@@ -36,6 +36,7 @@ from thunder_lab3.tasks.thunder.config import (
     FRESH_HIP_POS_PENALTY_WEIGHT,
     FRESH_HIP_SPLAY_L2_WEIGHT,
     FRESH_HIP_STRAIGHT_SCALE,
+    FRESH_HIP_SYM_L2_SCALE,
     FRESH_JOINT_POS_PENALTY_WEIGHT,
     FRESH_JOINT_TORQUES_L2_WEIGHT,
     FRESH_KNEE_ABOVE_CHASSIS_WEIGHT,
@@ -51,8 +52,13 @@ from thunder_lab3.tasks.thunder.config import (
     FRESH_MAX_WHEEL_BEHIND_HIP_M,
     FRESH_MIN_CALF_FWD_DEG,
     FRESH_ROUGH_DOUBLE_FLIGHT_WEIGHT,
+    FRESH_ROUGH_STRIDE_MAX_AIR_S,
+    FRESH_ROUGH_STRIDE_MIN_AIR_S,
+    FRESH_ROUGH_STRIDE_REAR_SCALE,
+    FRESH_ROUGH_STRIDE_RHYTHM_WEIGHT,
     FRESH_ROUGH_TROT_GAIT_WEIGHT,
     FRESH_SMOOTH_LEG_VEL_SCALE,
+    FRESH_SMOOTH_WHEEL_AIRBORNE_WEIGHT,
     FRESH_STAND_STILL_POSTURE_SCALE,
     FRESH_TRACK_YAW_STD,
     FRESH_UNEVEN_STALL_MIN_CMD,
@@ -120,9 +126,10 @@ class LocomotionV001OfflineTests(unittest.TestCase):
         self.assertEqual(FRESH_HIP_STRAIGHT_SCALE, 4.0)
         self.assertEqual(FRESH_HIP_SPLAY_L2_WEIGHT, -4.0)
         self.assertEqual(FRESH_HIP_LATERAL_L2_SCALE, 0.25)
+        self.assertEqual(FRESH_HIP_SYM_L2_SCALE, 1.0)
         self.assertEqual(FRESH_EXCESS_TILT_WEIGHT, -12.0)
         self.assertEqual(FRESH_MAX_PITCH_DEG, 42.0)
-        self.assertEqual(FRESH_MAX_ROLL_DEG, 3.0)
+        self.assertEqual(FRESH_MAX_ROLL_DEG, 1.5)
         self.assertEqual(FRESH_TRACK_YAW_STD, 0.35)
         self.assertEqual(FRESH_JOINT_POS_PENALTY_WEIGHT, -0.025)
         self.assertEqual(FRESH_FLAT_POSTURE_SCALE, 3.2)
@@ -142,8 +149,13 @@ class LocomotionV001OfflineTests(unittest.TestCase):
         self.assertEqual(FRESH_MAX_KNEE_ABOVE_HIP_M, -0.01)
         self.assertEqual(FRESH_LEG_JOINT_VEL_L2_WEIGHT, -1.0e-3)
         self.assertEqual(FRESH_SMOOTH_LEG_VEL_SCALE, 20.0)
+        self.assertEqual(FRESH_SMOOTH_WHEEL_AIRBORNE_WEIGHT, -1.50)
         self.assertEqual(FRESH_ROUGH_DOUBLE_FLIGHT_WEIGHT, -0.5)
-        self.assertEqual(FRESH_ROUGH_TROT_GAIT_WEIGHT, 0.30)
+        self.assertEqual(FRESH_ROUGH_TROT_GAIT_WEIGHT, 0.85)
+        self.assertEqual(FRESH_ROUGH_STRIDE_RHYTHM_WEIGHT, 2.5)
+        self.assertEqual(FRESH_ROUGH_STRIDE_MIN_AIR_S, 0.12)
+        self.assertEqual(FRESH_ROUGH_STRIDE_MAX_AIR_S, 0.30)
+        self.assertEqual(FRESH_ROUGH_STRIDE_REAR_SCALE, 2.0)
         self.assertEqual(FRESH_GAIT_CONTACT_THRESHOLD_N, 10.0)
         self.assertEqual(FRESH_GAIT_MIN_CMD_SPEED, 0.1)
         self.assertEqual(FRESH_UNEVEN_STALL_WEIGHT, -0.50)

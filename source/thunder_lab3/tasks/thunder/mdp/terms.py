@@ -349,14 +349,24 @@ def hip_deviation_l1(env, asset_cfg, command_name='base_velocity', lateral_cmd_i
 
 
 def hip_deviation_l2(env, asset_cfg, command_name='base_velocity', lateral_cmd_idxs=(1, 2),
-                     lateral_scale=0.25, lateral_threshold=0.05):
-    """Quadratic hip anti-splay guard: full strength straight/standing, relaxed during lateral/yaw."""
+                     lateral_scale=0.25, lateral_threshold=0.05, sym_scale=0.0):
+    """Quadratic hip anti-splay and straight-motion L/R centering guard.
+
+    When ``sym_scale > 0`` and ``asset_cfg`` provides the 4 hips in canonical [FR, FL, RR, RL]
+    order, adds ``sym_scale * ((dq_FR + dq_FL)^2 + (dq_RR + dq_RL)^2)`` during straight/standing
+    commands (mirrored stance has ``dq_R + dq_L == 0``), eliminating same-sign pelvis shift.
+    """
     data = env.scene[asset_cfg.name].data
     ids = asset_cfg.joint_ids
-    dev_sq = (data.joint_pos.torch[:, ids] - data.default_joint_pos.torch[:, ids]).square().sum(dim=1)
+    dq = data.joint_pos.torch[:, ids] - data.default_joint_pos.torch[:, ids]
+    dev_sq = dq.square().sum(dim=1)
     cmd = env.command_manager.get_command(command_name)[:, list(lateral_cmd_idxs)]
     straight = torch.linalg.vector_norm(cmd, dim=1) < float(lateral_threshold)
-    return torch.where(straight, dev_sq, float(lateral_scale) * dev_sq)
+    cost = torch.where(straight, dev_sq, float(lateral_scale) * dev_sq)
+    if float(sym_scale) > 0.0 and dq.shape[1] == 4:
+        asym = (dq[:, 0] + dq[:, 1]).square() + (dq[:, 2] + dq[:, 3]).square()
+        cost = cost + torch.where(straight, float(sym_scale) * asym, 0.0)
+    return cost
 
 
 def excess_tilt_l2(env, max_pitch_deg=42.0, max_roll_deg=10.0):
@@ -465,6 +475,23 @@ def _uneven_moving_mask(env, command_name='base_velocity', height_sensor_cfg=Non
     return (~on_smooth) & moving
 
 
+def smooth_wheel_airborne_penalty(env, sensor_cfg, height_sensor_cfg=None,
+                                  smooth_terrains=SMOOTH_ROLLING_TERRAINS,
+                                  local_flat_x=(-0.5, 0.52), local_flat_y=(-0.4, 0.4),
+                                  local_flat_max_ptp_m=0.03, contact_threshold_n=10.0):
+    """Penalize airborne wheels strictly on flat ground, smooth slopes, and local-flat platforms.
+
+    Returns the count of lifted wheels (0..4) on smooth/local-flat terrain and exact 0.0 on
+    stairs, boxes, random rough, and wave terrains. Eliminates 40-deg slope wheelies and hovering
+    front wheels while preserving unrestricted stair lifting. 100% L/R mirror invariant.
+    """
+    c = _wheel_contact_mask(env, sensor_cfg, contact_threshold_n)
+    on_smooth = _terrain_type_mask(env, smooth_terrains) | _local_flat_mask(
+        env, height_sensor_cfg, local_flat_x, local_flat_y, local_flat_max_ptp_m
+    )
+    return torch.where(on_smooth, (1.0 - c).sum(dim=1), 0.0)
+
+
 def rough_double_flight_penalty(env, sensor_cfg, command_name='base_velocity',
                                 height_sensor_cfg=None, smooth_terrains=SMOOTH_ROLLING_TERRAINS,
                                 local_flat_x=(-0.5, 0.6), local_flat_y=(-0.4, 0.4),
@@ -491,24 +518,49 @@ def rough_trot_gait_reward(env, sensor_cfg, command_name='base_velocity',
                            local_flat_x=(-0.5, 0.6), local_flat_y=(-0.4, 0.4),
                            local_flat_max_ptp_m=0.03, contact_threshold_n=10.0,
                            min_cmd_speed=0.1):
-    """Gentle diagonal trot-phase reward on uneven moving terrain (100% L/R mirror invariant).
+    """Pure diagonal trot-phase reward on uneven moving terrain (100% L/R mirror invariant).
 
-    Scores 1.0 for clean diagonal trot (FR+RL or FL+RR grounded with opposite diagonal swinging),
-    0.25 for 3-wheel alternating transition, and 0.0 for all-4 grounded, all-4 air, 1-wheel
+    Scores 1.0 strictly for clean 2-wheel diagonal trot (FR+RL or FL+RR grounded while the
+    opposite diagonal swings), and 0.0 for 3-wheel rear-drag crawl, 4-wheel drag, 1-wheel
     balance, front/rear double-hop, same-side pace, or any flat/smooth/standing state.
     """
     c = _wheel_contact_mask(env, sensor_cfg, contact_threshold_n)
-    diag_sync = 0.5 * (
-        (c[:, 0] * c[:, 3] + (1.0 - c[:, 0]) * (1.0 - c[:, 3]))
-        + (c[:, 1] * c[:, 2] + (1.0 - c[:, 1]) * (1.0 - c[:, 2]))
-    )
-    anti_phase = 0.5 * ((c[:, 0] - c[:, 1]).abs() + (c[:, 2] - c[:, 3]).abs())
-    two_plus_grounded = (c.sum(dim=1) >= 2.0).float()
+    diag_a = c[:, 0] * c[:, 3] * (1.0 - c[:, 1]) * (1.0 - c[:, 2])
+    diag_b = c[:, 1] * c[:, 2] * (1.0 - c[:, 0]) * (1.0 - c[:, 3])
     active = _uneven_moving_mask(
         env, command_name, height_sensor_cfg, smooth_terrains,
         local_flat_x, local_flat_y, local_flat_max_ptp_m, min_cmd_speed,
     )
-    return torch.where(active, diag_sync * anti_phase * two_plus_grounded, 0.0)
+    return torch.where(active, diag_a + diag_b, 0.0)
+
+
+def rough_stride_rhythm_reward(env, sensor_cfg, command_name='base_velocity',
+                               height_sensor_cfg=None, smooth_terrains=SMOOTH_ROLLING_TERRAINS,
+                               local_flat_x=(-0.5, 0.52), local_flat_y=(-0.4, 0.4),
+                               local_flat_max_ptp_m=0.03, min_cmd_speed=0.1,
+                               min_air_s=0.12, max_air_s=0.30, rear_scale=2.0):
+    """Reward clean, non-choppy swing strides on touchdown while moving on uneven terrain.
+
+    Uses ``compute_first_contact`` and ``last_air_time`` in canonical [FR, FL, RR, RL] order
+    with ``rear_scale`` extra emphasis on rear wheels so RR/RL lift in crisp 120-300 ms diagonal
+    strides instead of dragging or 60 ms micro-hopping. Exact 0.0 on flat, pit floors, smooth
+    slopes, standing, and < min_air_s stutters. 100% L/R mirror invariant.
+    """
+    sensor = env.scene.sensors[sensor_cfg.name]
+    first = sensor.compute_first_contact(env.step_dt)
+    if not isinstance(first, torch.Tensor):
+        first = first.torch
+    first_w = first[:, sensor_cfg.body_ids].float()
+    last_air = tensor(sensor.data.last_air_time)[:, sensor_cfg.body_ids]
+    if first_w.shape[1] != 4 or last_air.shape[1] != 4:
+        raise ValueError(f'Expected 4 wheels in [FR, FL, RR, RL] order, got {tuple(first_w.shape)}')
+    stride_gain = (last_air.clamp(max=float(max_air_s)) - float(min_air_s)).clamp_min(0.0)
+    leg_w = first_w.new_tensor([1.0, 1.0, float(rear_scale), float(rear_scale)])
+    active = _uneven_moving_mask(
+        env, command_name, height_sensor_cfg, smooth_terrains,
+        local_flat_x, local_flat_y, local_flat_max_ptp_m, min_cmd_speed,
+    )
+    return torch.where(active, (first_w * stride_gain * leg_w).sum(dim=1), 0.0)
 
 
 def wheel_slip_and_overspin_l2(env, wheel_joint_cfg, wheel_body_cfg, sensor_cfg,

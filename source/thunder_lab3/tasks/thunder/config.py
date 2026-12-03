@@ -43,9 +43,10 @@ FRESH_HIP_POS_PENALTY_WEIGHT = -0.25     # Hardened from -0.10 (4x = -1.0/rad wh
 FRESH_HIP_STRAIGHT_SCALE = 4.0
 FRESH_HIP_SPLAY_L2_WEIGHT = -4.0         # Quadratic hip lock (-4.0 straight/standing, -1.0 lateral/yaw) against outward splay
 FRESH_HIP_LATERAL_L2_SCALE = 0.25
-FRESH_EXCESS_TILT_WEIGHT = -12.0         # Quadratic penalty only beyond pitch > 42 deg or roll > 3 deg (tightens 40-deg slope & stair roll)
+FRESH_HIP_SYM_L2_SCALE = 1.0             # Extra straight-motion L/R hip centering (blocks same-sign RR/RL pelvis shift)
+FRESH_EXCESS_TILT_WEIGHT = -12.0         # Quadratic penalty only beyond pitch > 42 deg or roll > 1.5 deg
 FRESH_MAX_PITCH_DEG = 42.0               # Clears 40-deg ramps & parallel L9 stairs straight-on (38 deg caused ramp crabbing)
-FRESH_MAX_ROLL_DEG = 3.0                 # Tightened from 5 deg to keep torso level during diagonal stair climbing (0 on straight ramps)
+FRESH_MAX_ROLL_DEG = 1.5                 # Tightened from 3 deg to eliminate one-sided stair limping and 40-deg slope lean
 FRESH_TRACK_YAW_STD = 0.35               # 2x sharper restoring gradient vs slow yaw drift on L9 stairs/slopes (was 0.5)
 
 # Wheeled-legged rolling suspension discipline + parallel elbow (>>) stair-posture guards
@@ -66,9 +67,14 @@ FRESH_MAX_KNEE_ABOVE_HIP_M = -0.01           # Knee center <= hip - 1 cm (z <= +
 FRESH_LEG_JOINT_VEL_L2_WEIGHT = -1.0e-3      # 1x light global damping on stairs/boxes/rough/wave (~-0.05/s on L9 stairs)
 FRESH_SMOOTH_LEG_VEL_SCALE = 20.0            # -0.02 on flat, local-flat pit floors & smooth slopes (kills startup kick & pumping)
 
-# Gentle uneven-terrain-only gait-rhythm & Step-1 anti-stall shaping (0 on flat, pit floors, smooth slopes & standing)
+# Smooth-terrain 4-wheel ground contact + uneven-terrain diagonal trot rhythm & anti-stall shaping
+FRESH_SMOOTH_WHEEL_AIRBORNE_WEIGHT = -1.50   # Keeps all 4 wheels firmly planted on flat, pit floors & 40-deg slopes (0 on stairs/boxes/rough)
 FRESH_ROUGH_DOUBLE_FLIGHT_WEIGHT = -0.5      # Penalizes simultaneous front-pair or rear-pair flight (stops front double-hop pouncing)
-FRESH_ROUGH_TROT_GAIT_WEIGHT = 0.30          # Gentle diagonal trot sync + L/R anti-phase reward for crisp 1-2 stair cadence
+FRESH_ROUGH_TROT_GAIT_WEIGHT = 0.85          # Pure 2-wheel diagonal trot reward (0 for 3-wheel rear-drag crawl) for crisp 1-2 stair cadence
+FRESH_ROUGH_STRIDE_RHYTHM_WEIGHT = 2.5       # Touchdown stride-duration reward on uneven terrain (2x rear weight kills 60ms rear micro-hops)
+FRESH_ROUGH_STRIDE_MIN_AIR_S = 0.12          # Minimum swing duration (s) before stride reward activates (ignores choppy <120 ms stutters)
+FRESH_ROUGH_STRIDE_MAX_AIR_S = 0.30          # Upper cap (s) on rewarded swing duration (keeps brisk 1-2 cadence without hanging legs)
+FRESH_ROUGH_STRIDE_REAR_SCALE = 2.0          # 2x rear-leg stride weight (L/R symmetric) so RR/RL lift in diagonal lockstep with FR/FL
 FRESH_GAIT_CONTACT_THRESHOLD_N = 10.0        # Wheel normal-contact threshold (~8% of 120 N static per-wheel load)
 FRESH_GAIT_MIN_CMD_SPEED = 0.1               # Planar XY command speed threshold (m/s) enabling uneven gait shaping
 FRESH_UNEVEN_STALL_WEIGHT = -0.50            # Penalizes stalling (<50% cmd speed) on uneven terrain -> crisp instant Step-1 lift reflex

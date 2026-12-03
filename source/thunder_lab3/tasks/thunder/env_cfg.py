@@ -30,6 +30,7 @@ from .config import (
     FRESH_HIP_POS_PENALTY_WEIGHT,
     FRESH_HIP_SPLAY_L2_WEIGHT,
     FRESH_HIP_STRAIGHT_SCALE,
+    FRESH_HIP_SYM_L2_SCALE,
     FRESH_JOINT_POS_PENALTY_WEIGHT,
     FRESH_JOINT_TORQUES_L2_WEIGHT,
     FRESH_KNEE_ABOVE_CHASSIS_WEIGHT,
@@ -45,8 +46,13 @@ from .config import (
     FRESH_MAX_WHEEL_BEHIND_HIP_M,
     FRESH_MIN_CALF_FWD_DEG,
     FRESH_ROUGH_DOUBLE_FLIGHT_WEIGHT,
+    FRESH_ROUGH_STRIDE_MAX_AIR_S,
+    FRESH_ROUGH_STRIDE_MIN_AIR_S,
+    FRESH_ROUGH_STRIDE_REAR_SCALE,
+    FRESH_ROUGH_STRIDE_RHYTHM_WEIGHT,
     FRESH_ROUGH_TROT_GAIT_WEIGHT,
     FRESH_SMOOTH_LEG_VEL_SCALE,
+    FRESH_SMOOTH_WHEEL_AIRBORNE_WEIGHT,
     FRESH_STAND_STILL_POSTURE_SCALE,
     FRESH_TRACK_YAW_STD,
     FRESH_UNEVEN_STALL_MIN_CMD,
@@ -80,6 +86,7 @@ from .mdp import terms as mdp
 
 
 LEGS=SceneEntityCfg('robot',joint_names=list(LEG_JOINTS),preserve_order=True)
+HIP_JOINTS=SceneEntityCfg('robot',joint_names=[f'{leg}_hip_joint' for leg in ('fr','fl','rr','rl')],preserve_order=True)
 THIGH_CALF_JOINTS=SceneEntityCfg('robot',joint_names=[n for n in LEG_JOINTS if not n.endswith('_hip_joint')],preserve_order=True)
 WHEELS=SceneEntityCfg('robot',joint_names=list(JOINTS[12:]),preserve_order=True)
 THIGH_LINKS=SceneEntityCfg('robot',body_names=list(THIGH_BODIES),preserve_order=True)
@@ -192,13 +199,13 @@ class FreshRewardsCfg(RewardsCfg):
     # Replace the old whole-leg posture costs instead of stacking both objectives.
     stand_still=None
     joint_pos_penalty=None
-    # All-terrain hip anti-splay (hardened L1 + quadratic L2 when straight/standing; relaxed during lateral/yaw).
+    # All-terrain hip anti-splay + straight-motion L/R centering (canonical [FR, FL, RR, RL] hip order).
     hip_pos_penalty_l1=RewardTermCfg(func=mdp.hip_deviation_l1,weight=FRESH_HIP_POS_PENALTY_WEIGHT,
-        params={'command_name':'base_velocity','asset_cfg':SceneEntityCfg('robot',joint_names=['.*_hip_joint']),
+        params={'command_name':'base_velocity','asset_cfg':HIP_JOINTS,
                 'straight_scale':FRESH_HIP_STRAIGHT_SCALE})
     hip_splay_l2=RewardTermCfg(func=mdp.hip_deviation_l2,weight=FRESH_HIP_SPLAY_L2_WEIGHT,
-        params={'command_name':'base_velocity','asset_cfg':SceneEntityCfg('robot',joint_names=['.*_hip_joint']),
-                'lateral_scale':FRESH_HIP_LATERAL_L2_SCALE})
+        params={'command_name':'base_velocity','asset_cfg':HIP_JOINTS,
+                'lateral_scale':FRESH_HIP_LATERAL_L2_SCALE,'sym_scale':FRESH_HIP_SYM_L2_SCALE})
     # Deadbanded anti-rearing & roll guard: free up to 42 deg pitch / 5 deg roll, quadratic above.
     excess_tilt_l2=RewardTermCfg(func=mdp.excess_tilt_l2,weight=FRESH_EXCESS_TILT_WEIGHT,
         params={'max_pitch_deg':FRESH_MAX_PITCH_DEG,'max_roll_deg':FRESH_MAX_ROLL_DEG})
@@ -221,7 +228,13 @@ class FreshRewardsCfg(RewardsCfg):
     leg_joint_vel_l2=RewardTermCfg(func=mdp.smooth_terrain_leg_vel_l2,weight=FRESH_LEG_JOINT_VEL_L2_WEIGHT,
         params={'asset_cfg':LEGS,'smooth_scale':FRESH_SMOOTH_LEG_VEL_SCALE,
                 'sensor_cfg':HEIGHT_SCANNER,'local_flat_x':FRESH_LOCAL_FLAT_X,'local_flat_max_ptp_m':FRESH_LOCAL_FLAT_MAX_PTP_M})
-    # Gentle uneven-terrain-only gait-rhythm shaping: 0 on flat, pit floors, smooth slopes & standing.
+    # Smooth-terrain 4-wheel ground contact (kills 40-deg slope wheelies/hovering wheels; exact 0 on stairs/boxes/rough).
+    smooth_wheel_airborne_penalty=RewardTermCfg(func=mdp.smooth_wheel_airborne_penalty,
+        weight=FRESH_SMOOTH_WHEEL_AIRBORNE_WEIGHT,
+        params={'sensor_cfg':WHEEL_CONTACTS,'height_sensor_cfg':HEIGHT_SCANNER,
+                'local_flat_x':FRESH_LOCAL_FLAT_X,'local_flat_max_ptp_m':FRESH_LOCAL_FLAT_MAX_PTP_M,
+                'contact_threshold_n':FRESH_GAIT_CONTACT_THRESHOLD_N})
+    # Uneven-terrain-only gait-rhythm shaping: pure diagonal trot + rear-emphasized stride cadence (0 on flat/slopes).
     rough_double_flight_penalty=RewardTermCfg(func=mdp.rough_double_flight_penalty,
         weight=FRESH_ROUGH_DOUBLE_FLIGHT_WEIGHT,
         params={'sensor_cfg':WHEEL_CONTACTS,'command_name':'base_velocity',
@@ -232,6 +245,12 @@ class FreshRewardsCfg(RewardsCfg):
         params={'sensor_cfg':WHEEL_CONTACTS,'command_name':'base_velocity',
                 'height_sensor_cfg':HEIGHT_SCANNER,'local_flat_x':FRESH_LOCAL_FLAT_X,'local_flat_max_ptp_m':FRESH_LOCAL_FLAT_MAX_PTP_M,
                 'contact_threshold_n':FRESH_GAIT_CONTACT_THRESHOLD_N,'min_cmd_speed':FRESH_GAIT_MIN_CMD_SPEED})
+    rough_stride_rhythm_reward=RewardTermCfg(func=mdp.rough_stride_rhythm_reward,
+        weight=FRESH_ROUGH_STRIDE_RHYTHM_WEIGHT,
+        params={'sensor_cfg':WHEEL_CONTACTS,'command_name':'base_velocity',
+                'height_sensor_cfg':HEIGHT_SCANNER,'local_flat_x':FRESH_LOCAL_FLAT_X,'local_flat_max_ptp_m':FRESH_LOCAL_FLAT_MAX_PTP_M,
+                'min_cmd_speed':FRESH_GAIT_MIN_CMD_SPEED,'min_air_s':FRESH_ROUGH_STRIDE_MIN_AIR_S,
+                'max_air_s':FRESH_ROUGH_STRIDE_MAX_AIR_S,'rear_scale':FRESH_ROUGH_STRIDE_REAR_SCALE})
     # Wheel traction & Step-1 anti-stall guards: suppress airborne wheelspin, reverse-roll & riser stalling.
     wheel_slip_and_overspin_l2=RewardTermCfg(func=mdp.wheel_slip_and_overspin_l2,
         weight=FRESH_WHEEL_SLIP_WEIGHT,

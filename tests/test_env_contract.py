@@ -14,14 +14,15 @@ from thunder_lab3.tasks.thunder.config import (
     CONTACT_FORCE_THRESHOLD_N,EVAL_TERRAIN_MAP,FRESH_CALF_SPLAY_WEIGHT,FRESH_EXCESS_TILT_WEIGHT,
     FRESH_FLAT_POSTURE_SCALE,FRESH_GAIT_CONTACT_THRESHOLD_N,FRESH_GAIT_MIN_CMD_SPEED,
     FRESH_HIP_LATERAL_L2_SCALE,FRESH_HIP_POS_PENALTY_WEIGHT,
-    FRESH_HIP_SPLAY_L2_WEIGHT,FRESH_HIP_STRAIGHT_SCALE,
+    FRESH_HIP_SPLAY_L2_WEIGHT,FRESH_HIP_STRAIGHT_SCALE,FRESH_HIP_SYM_L2_SCALE,
     FRESH_JOINT_POS_PENALTY_WEIGHT,FRESH_JOINT_TORQUES_L2_WEIGHT,
     FRESH_KNEE_ABOVE_CHASSIS_WEIGHT,FRESH_LEG_JOINT_VEL_L2_WEIGHT,
     FRESH_LOCAL_FLAT_LEG_LOCK_L2_WEIGHT,FRESH_LOCAL_FLAT_MAX_PTP_M,FRESH_LOCAL_FLAT_SYM_SCALE,
     FRESH_LOCAL_FLAT_X,FRESH_MAX_CALF_FWD_DEG,
     FRESH_MAX_KNEE_ABOVE_HIP_M,FRESH_MAX_PITCH_DEG,FRESH_MAX_ROLL_DEG,FRESH_MAX_WHEEL_BEHIND_HIP_M,FRESH_MIN_CALF_FWD_DEG,
-    FRESH_ROUGH_DOUBLE_FLIGHT_WEIGHT,FRESH_ROUGH_TROT_GAIT_WEIGHT,
-    FRESH_SMOOTH_LEG_VEL_SCALE,FRESH_STAND_STILL_POSTURE_SCALE,FRESH_TRACK_YAW_STD,
+    FRESH_ROUGH_DOUBLE_FLIGHT_WEIGHT,FRESH_ROUGH_STRIDE_MAX_AIR_S,FRESH_ROUGH_STRIDE_MIN_AIR_S,
+    FRESH_ROUGH_STRIDE_REAR_SCALE,FRESH_ROUGH_STRIDE_RHYTHM_WEIGHT,FRESH_ROUGH_TROT_GAIT_WEIGHT,
+    FRESH_SMOOTH_LEG_VEL_SCALE,FRESH_SMOOTH_WHEEL_AIRBORNE_WEIGHT,FRESH_STAND_STILL_POSTURE_SCALE,FRESH_TRACK_YAW_STD,
     FRESH_UNEVEN_STALL_MIN_CMD,FRESH_UNEVEN_STALL_MIN_RATIO,FRESH_UNEVEN_STALL_WEIGHT,
     FRESH_WHEEL_AIR_SPEED_MARGIN,FRESH_WHEEL_GND_SLIP_DEADBAND,FRESH_WHEEL_RADIUS_M,
     FRESH_WHEEL_RETREAT_WEIGHT,FRESH_WHEEL_REVERSE_SCALE,FRESH_WHEEL_SLIP_WEIGHT,
@@ -276,6 +277,7 @@ class FullContractTest(unittest.TestCase):
         self.assertIs(fresh.hip_splay_l2.func,mdp.hip_deviation_l2)
         self.assertEqual(fresh.hip_splay_l2.weight,FRESH_HIP_SPLAY_L2_WEIGHT)
         self.assertEqual(fresh.hip_splay_l2.params['lateral_scale'],FRESH_HIP_LATERAL_L2_SCALE)
+        self.assertEqual(fresh.hip_splay_l2.params['sym_scale'],FRESH_HIP_SYM_L2_SCALE)
         self.assertFalse(hasattr(old,'hip_splay_l2'))
         self.assertIs(fresh.excess_tilt_l2.func,mdp.excess_tilt_l2)
         self.assertEqual(fresh.excess_tilt_l2.weight,FRESH_EXCESS_TILT_WEIGHT)
@@ -310,6 +312,10 @@ class FullContractTest(unittest.TestCase):
         self.assertEqual(fresh.leg_joint_vel_l2.weight,FRESH_LEG_JOINT_VEL_L2_WEIGHT)
         self.assertEqual(fresh.leg_joint_vel_l2.params['smooth_scale'],FRESH_SMOOTH_LEG_VEL_SCALE)
         self.assertFalse(hasattr(old,'leg_joint_vel_l2'))
+        self.assertIs(fresh.smooth_wheel_airborne_penalty.func,mdp.smooth_wheel_airborne_penalty)
+        self.assertEqual(fresh.smooth_wheel_airborne_penalty.weight,FRESH_SMOOTH_WHEEL_AIRBORNE_WEIGHT)
+        self.assertEqual(fresh.smooth_wheel_airborne_penalty.params['contact_threshold_n'],FRESH_GAIT_CONTACT_THRESHOLD_N)
+        self.assertFalse(hasattr(old,'smooth_wheel_airborne_penalty'))
         self.assertIs(fresh.rough_double_flight_penalty.func,mdp.rough_double_flight_penalty)
         self.assertEqual(fresh.rough_double_flight_penalty.weight,FRESH_ROUGH_DOUBLE_FLIGHT_WEIGHT)
         self.assertEqual(fresh.rough_double_flight_penalty.params['contact_threshold_n'],FRESH_GAIT_CONTACT_THRESHOLD_N)
@@ -320,6 +326,12 @@ class FullContractTest(unittest.TestCase):
         self.assertEqual(fresh.rough_trot_gait_reward.params['contact_threshold_n'],FRESH_GAIT_CONTACT_THRESHOLD_N)
         self.assertEqual(fresh.rough_trot_gait_reward.params['min_cmd_speed'],FRESH_GAIT_MIN_CMD_SPEED)
         self.assertFalse(hasattr(old,'rough_trot_gait_reward'))
+        self.assertIs(fresh.rough_stride_rhythm_reward.func,mdp.rough_stride_rhythm_reward)
+        self.assertEqual(fresh.rough_stride_rhythm_reward.weight,FRESH_ROUGH_STRIDE_RHYTHM_WEIGHT)
+        self.assertEqual(fresh.rough_stride_rhythm_reward.params['min_air_s'],FRESH_ROUGH_STRIDE_MIN_AIR_S)
+        self.assertEqual(fresh.rough_stride_rhythm_reward.params['max_air_s'],FRESH_ROUGH_STRIDE_MAX_AIR_S)
+        self.assertEqual(fresh.rough_stride_rhythm_reward.params['rear_scale'],FRESH_ROUGH_STRIDE_REAR_SCALE)
+        self.assertFalse(hasattr(old,'rough_stride_rhythm_reward'))
         self.assertIs(fresh.wheel_slip_and_overspin_l2.func,mdp.wheel_slip_and_overspin_l2)
         self.assertEqual(fresh.wheel_slip_and_overspin_l2.weight,FRESH_WHEEL_SLIP_WEIGHT)
         self.assertEqual(fresh.wheel_slip_and_overspin_l2.params['wheel_radius_m'],FRESH_WHEEL_RADIUS_M)
@@ -613,14 +625,84 @@ class FullContractTest(unittest.TestCase):
         with patch.object(mdp,'get_terrain_masks',return_value=masks):
             df=mdp.rough_double_flight_penalty(env,wcfg,height_sensor_cfg=hcfg)
             trot=mdp.rough_trot_gait_reward(env,wcfg,height_sensor_cfg=hcfg)
+            smooth_air=mdp.smooth_wheel_airborne_penalty(env,wcfg,height_sensor_cfg=hcfg)
         torch.testing.assert_close(df,torch.tensor([
             0.,0.,0.,0.,0.,
             0.,0.,1.,1.,2.,0.,0.,0.,0.,1.,
         ]))
         torch.testing.assert_close(trot,torch.tensor([
             0.,0.,0.,0.,0.,
-            1.,1.,0.,0.,0.,0.,0.,.25,.25,0.,
+            1.,1.,0.,0.,0.,0.,0.,0.,0.,0.,
         ]))
+        # smooth_wheel_airborne_penalty: env 0 flat(2 air), env 1 slope(2 air), env 2 pit floor(2 air), envs 3..14 stairs(0)
+        torch.testing.assert_close(smooth_air,torch.tensor([
+            2.,2.,2.,0.,0.,
+            0.,0.,0.,0.,0.,0.,0.,0.,0.,0.,
+        ]))
+
+    def test_v9_stride_rhythm_and_hip_centering_gating_and_mirror(self):
+        # 8 envs for rough_stride_rhythm_reward:
+        #   0: flat moving (rear 0.22s touchdown) -> 0
+        #   1: slope moving (rear 0.22s touchdown) -> 0
+        #   2: stairs pit local_flat moving (rear 0.22s touchdown) -> 0
+        #   3: stairs step standing (rear 0.22s touchdown) -> 0
+        #   4: stairs step moving, choppy 0.08s rear micro-hop -> 0
+        #   5: stairs step moving, FR 0.22s + RL 0.22s touchdown -> (0.10*1 + 0.10*2) = 0.30
+        #   6: stairs step moving, exact mirror FL 0.22s + RR 0.22s -> 0.30
+        #   7: stairs step moving, RR 0.50s (clamped to 0.30s) -> (0.18*2) = 0.36
+        n=8
+        first=torch.zeros(n,4,dtype=torch.bool)
+        air=torch.zeros(n,4)
+        for i in (0,1,2,3):
+            first[i,2]=True; air[i,2]=0.22
+        first[4,2]=True; air[4,2]=0.08
+        first[5,0]=True; air[5,0]=0.22; first[5,3]=True; air[5,3]=0.22
+        first[6,1]=True; air[6,1]=0.22; first[6,2]=True; air[6,2]=0.22
+        first[7,2]=True; air[7,2]=0.50
+        rays=torch.tensor([[[-0.4,0.,0.],[0.0,0.,0.],[0.50,0.,0.]]])
+        hits=torch.zeros(n,3,3)
+        hits[2,:,2]=torch.tensor([-0.7,-0.7,-0.69])
+        for i in range(3,n):
+            hits[i,:,2]=torch.tensor([-0.7,-0.7,-0.52])
+        cmds=torch.tensor([[0.8,0.,0.]]*n)
+        cmds[3]=torch.tensor([0.,0.,0.])
+        masks={
+            'flat':torch.tensor([i==0 for i in range(n)],dtype=torch.bool),
+            'hf_pyramid_slope_inv':torch.tensor([i==1 for i in range(n)],dtype=torch.bool),
+            'pyramid_stairs_inv':torch.tensor([i>=2 for i in range(n)],dtype=torch.bool),
+        }
+        terrain=NS(cfg=NS(terrain_type='generator',terrain_generator=NS(sub_terrains={'pyramid_stairs_inv':None})),
+            terrain_types=torch.zeros(n,dtype=torch.long))
+        class Scene(dict):pass
+        scene=Scene()
+        scene.terrain=terrain
+        scene.sensors={
+            'contact_forces':NS(compute_first_contact=lambda dt:first,data=NS(last_air_time=NS(torch=air))),
+            'height_scanner':NS(ray_starts=rays,cfg=NS(pattern_cfg=NS(resolution=.1)),data=NS(ray_hits_w=hits)),
+        }
+        env=NS(scene=scene,num_envs=n,device='cpu',step_dt=0.02,command_manager=NS(get_command=lambda _:cmds))
+        wcfg=NS(name='contact_forces',body_ids=[0,1,2,3])
+        hcfg=NS(name='height_scanner')
+        with patch.object(mdp,'get_terrain_masks',return_value=masks):
+            rhythm=mdp.rough_stride_rhythm_reward(env,wcfg,height_sensor_cfg=hcfg,min_air_s=0.12,max_air_s=0.30,rear_scale=2.0)
+        torch.testing.assert_close(rhythm,torch.tensor([0.,0.,0.,0.,0.,0.30,0.30,0.36]),atol=1e-6,rtol=0.)
+
+        # hip_deviation_l2 with sym_scale=1.0: symmetric opposite signs -> 0 extra; same-sign limp -> penalized; mirror invariant
+        dq=torch.tensor([
+            [ 0.1, -0.1,  0.1, -0.1],  # mirrored stance -> asym=0
+            [ 0.0,  0.0, -0.02, -0.10],  # left-rear limp -> asym=0.12^2
+            [ 0.0,  0.0,  0.10,  0.02],  # exact mirror of env 1 -> identical cost
+            [ 0.0,  0.0, -0.02, -0.10],  # lateral turn -> relaxed, asym=0
+        ])
+        hcmds=torch.tensor([[0.8,0.,0.],[0.8,0.,0.],[0.8,0.,0.],[0.5,0.4,0.]])
+        hscene=Scene(robot=NS(data=NS(joint_pos=NS(torch=dq),default_joint_pos=NS(torch=torch.zeros_like(dq)))))
+        henv=NS(scene=hscene,num_envs=4,device='cpu',command_manager=NS(get_command=lambda _:hcmds))
+        hcfg4=NS(name='robot',joint_ids=[0,1,2,3])
+        hcost=mdp.hip_deviation_l2(henv,hcfg4,lateral_scale=0.25,sym_scale=1.0)
+        self.assertAlmostEqual(float(hcost[0]),0.04,places=6)
+        self.assertAlmostEqual(float(hcost[1]),0.02**2+0.10**2+0.12**2,places=6)
+        self.assertAlmostEqual(float(hcost[1]),float(hcost[2]),places=6)
+        self.assertAlmostEqual(float(hcost[3]),0.25*(0.02**2+0.10**2),places=6)
 
     def test_wheel_slip_reverse_roll_and_uneven_stall_semantics_gating_and_mirror(self):
         # 7 envs:
