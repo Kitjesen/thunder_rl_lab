@@ -43,6 +43,8 @@ def main():
     parser.add_argument("--resume", action="store_true", help="Resume a native fresh-run checkpoint")
     parser.add_argument("--warmstart", action="store_true",
                         help="Load neural weights only from --checkpoint and reset optimizers/curriculum to iter 0")
+    parser.add_argument("--allow-urdf-change", action="store_true",
+                        help="With --warmstart only: allow loading weights across compatible URDF edits while keeping network locked")
     parser.add_argument("--legacy", action="store_true", help="Playback only: use the frozen 19538 environment")
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--run-name", default="")
@@ -74,6 +76,8 @@ def main():
         parser.error("--resume requires training and an explicit --checkpoint")
     if args.warmstart and (args.mode != "train" or args.checkpoint is None):
         parser.error("--warmstart requires training and an explicit --checkpoint")
+    if args.allow_urdf_change and not args.warmstart:
+        parser.error("--allow-urdf-change requires --warmstart")
     if args.mode == "train" and args.checkpoint is not None and not (args.resume or args.warmstart):
         parser.error("Fresh training loads no checkpoint; use --resume or --warmstart explicitly")
     if args.legacy and args.mode != "play":
@@ -128,7 +132,10 @@ def main():
             "training_state": ("playback" if args.mode == "play" else
                                "warmstart_weights_only_from_0" if args.warmstart else
                                "native_resume_with_episode_reset" if args.resume else "fresh_random_initialization_from_0"),
-            "checkpoint_validation": "native format/task/course checked for resume; warmstart locks URDF/network; legacy continuation remains blocked",
+            "checkpoint_validation": ("native format/task/course checked for resume; warmstart locks network (URDF override enabled); legacy continuation remains blocked"
+                                      if args.allow_urdf_change else
+                                      "native format/task/course checked for resume; warmstart locks URDF/network; legacy continuation remains blocked"),
+            "allow_urdf_change": bool(args.allow_urdf_change),
             "recording": "Go2 video_utils / env.video_recorders / Newton GL" if args.video else "disabled"}
     print(json.dumps(plan, indent=2), flush=True)
     if not args.execute:
@@ -168,6 +175,10 @@ def main():
         os.environ["NEWPOSE_WARMSTART_WEIGHTS_ONLY"] = "1"
     else:
         os.environ.pop("NEWPOSE_WARMSTART_WEIGHTS_ONLY", None)
+    if args.allow_urdf_change:
+        os.environ["NEWPOSE_WARMSTART_ALLOW_URDF_CHANGE"] = "1"
+    else:
+        os.environ.pop("NEWPOSE_WARMSTART_ALLOW_URDF_CHANGE", None)
     if args.mode == "play":
         os.environ["NEWPOSE_EVAL_TERRAIN"] = args.terrain or "mixed"
         if args.level is not None:

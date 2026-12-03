@@ -37,6 +37,7 @@ class RobotAssetTests(unittest.TestCase):
         self.assertEqual(limits["rl_calf_joint"], (0., 6.28))
         for leg in ("fr", "fl", "rr", "rl"):
             self.assertEqual(limits[f"{leg}_hip_joint"], (-.41, .41))
+            self.assertEqual(limits[f"{leg}_thigh_joint"], (-3.14, 3.14))
 
     def test_axes_and_positive_inertias(self):
         root = ET.parse(URDF).getroot()
@@ -101,7 +102,7 @@ class RobotAssetTests(unittest.TestCase):
         alternative = dict(POSE, fr_thigh_joint=-.7)
         validate_urdf(URDF, pose=alternative)
         self.assertEqual(POSE, before)
-        self.assertEqual(POSE["fr_thigh_joint"], -.93)
+        self.assertEqual(POSE["fr_thigh_joint"], -.89)
 
 
 if __name__ == "__main__":

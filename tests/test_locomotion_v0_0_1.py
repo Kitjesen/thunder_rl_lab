@@ -23,14 +23,69 @@ from thunder_lab3.assets.contract import (
 )
 from thunder_lab3.tasks.thunder import FRESH_TASK_ID, LEGACY_TASK_ID, LOCOMOTION_TASK_ID
 from thunder_lab3.tasks.thunder.config import (
+    CONTACT_FORCE_THRESHOLD_N,
     ENTROPY_COEF,
     EVAL_TERRAIN_MAP,
     EXPERIMENT_NAME,
+    FRESH_CALF_SPLAY_WEIGHT,
+    FRESH_EXCESS_TILT_WEIGHT,
+    FRESH_FLAT_POSTURE_SCALE,
+    FRESH_GAIT_CONTACT_THRESHOLD_N,
+    FRESH_GAIT_MIN_CMD_SPEED,
+    FRESH_HIP_LATERAL_L2_SCALE,
+    FRESH_HIP_POS_PENALTY_WEIGHT,
+    FRESH_HIP_SPLAY_L2_WEIGHT,
+    FRESH_HIP_STRAIGHT_SCALE,
+    FRESH_HIP_SYM_L2_SCALE,
+    FRESH_JOINT_POS_PENALTY_WEIGHT,
+    FRESH_JOINT_TORQUES_L2_WEIGHT,
+    FRESH_KNEE_ABOVE_CHASSIS_WEIGHT,
+    FRESH_LEG_JOINT_VEL_L2_WEIGHT,
+    FRESH_LOCAL_FLAT_LEG_LOCK_L2_WEIGHT,
+    FRESH_LOCAL_FLAT_MAX_PTP_M,
+    FRESH_LOCAL_FLAT_SYM_SCALE,
+    FRESH_LOCAL_FLAT_X,
+    FRESH_MAX_CALF_FWD_DEG,
+    FRESH_MAX_KNEE_ABOVE_HIP_M,
+    FRESH_MAX_PITCH_DEG,
+    FRESH_MAX_ROLL_DEG,
+    FRESH_MAX_WHEEL_BEHIND_HIP_M,
+    FRESH_MIN_CALF_FWD_DEG,
+    FRESH_ROUGH_DOUBLE_FLIGHT_WEIGHT,
+    FRESH_ROUGH_STRIDE_MAX_AIR_S,
+    FRESH_ROUGH_STRIDE_MIN_AIR_S,
+    FRESH_ROUGH_STRIDE_REAR_SCALE,
+    FRESH_ROUGH_STRIDE_RHYTHM_WEIGHT,
+    FRESH_ROUGH_TROT_GAIT_WEIGHT,
+    FRESH_SMOOTH_LEG_VEL_SCALE,
+    FRESH_SMOOTH_WHEEL_AIRBORNE_FLAT_TURN_SCALE,
+    FRESH_SMOOTH_WHEEL_AIRBORNE_TURN_CMD,
+    FRESH_SMOOTH_WHEEL_AIRBORNE_WEIGHT,
+    FRESH_STAND_STILL_POSTURE_SCALE,
+    FRESH_TRACK_YAW_STD,
+    FRESH_TRACK_YAW_WEIGHT,
+    FRESH_UNEVEN_STALL_MIN_CMD,
+    FRESH_UNEVEN_STALL_MIN_RATIO,
+    FRESH_UNEVEN_STALL_WEIGHT,
+    FRESH_WHEEL_AIR_SPEED_MARGIN,
+    FRESH_WHEEL_GND_SLIP_DEADBAND,
+    FRESH_WHEEL_GND_YAW_DEADBAND_SCALE,
+    FRESH_WHEEL_RADIUS_M,
+    FRESH_WHEEL_RETREAT_WEIGHT,
+    FRESH_WHEEL_REVERSE_SCALE,
+    FRESH_WHEEL_REVERSE_YAW_SCALE,
+    FRESH_WHEEL_SLIP_WEIGHT,
+    FRESH_WHEEL_TORQUES_L2_WEIGHT,
+    FRESH_WHEEL_YAW_MARGIN_SCALE,
     FRICTION_RANGE,
     IMU_TILT_BIAS_RAD,
     MAX_INIT_TERRAIN_LEVEL,
+    RANDOM_ROUGH_PROPORTION,
     SOLVER_NJMAX,
+    STAIR_COMMAND_RANGES,
+    STAIR_COMMAND_RESAMPLING_TIME_S,
     STAIR_STEP_WIDTH_RANGE,
+    STAIRS_UP_PROPORTION,
     TEACHER_ENV_RATIO,
     TERRAIN_SCHEMA,
     UNDESIRED_CONTACT_FINAL_UPDATE,
@@ -61,10 +116,67 @@ class LocomotionV001OfflineTests(unittest.TestCase):
         self.assertEqual(SOLVER_NJMAX, 512)
         self.assertEqual(MAX_INIT_TERRAIN_LEVEL, 1)
         self.assertEqual(STAIR_STEP_WIDTH_RANGE, (0.26, 0.30))
-        self.assertEqual(UNDESIRED_CONTACT_THRESHOLD_N, 10.0)
+        self.assertEqual(STAIR_COMMAND_RANGES, {"lin_vel_x": (-0.6, 1.0), "lin_vel_y": (-0.5, 0.5), "ang_vel_yaw": (-1.0, 1.0)})
+        self.assertEqual(STAIR_COMMAND_RESAMPLING_TIME_S, 10.0)
+        self.assertEqual(STAIRS_UP_PROPORTION, 0.20)
+        self.assertEqual(RANDOM_ROUGH_PROPORTION, 0.10)
+        self.assertEqual(CONTACT_FORCE_THRESHOLD_N, 1000.0)
+        self.assertEqual(UNDESIRED_CONTACT_THRESHOLD_N, 50.0)
         self.assertEqual(UNDESIRED_CONTACT_WEIGHT, -1.0)
         self.assertEqual(UNDESIRED_CONTACT_FINAL_WEIGHT, -2.0)
         self.assertEqual(UNDESIRED_CONTACT_FINAL_UPDATE, 5000)
+        self.assertEqual(FRESH_JOINT_TORQUES_L2_WEIGHT, -2.0e-5)
+        self.assertEqual(FRESH_WHEEL_TORQUES_L2_WEIGHT, -5.0e-5)
+        self.assertEqual(FRESH_HIP_POS_PENALTY_WEIGHT, -0.25)
+        self.assertEqual(FRESH_HIP_STRAIGHT_SCALE, 4.0)
+        self.assertEqual(FRESH_HIP_SPLAY_L2_WEIGHT, -4.0)
+        self.assertEqual(FRESH_HIP_LATERAL_L2_SCALE, 0.25)
+        self.assertEqual(FRESH_HIP_SYM_L2_SCALE, 1.0)
+        self.assertEqual(FRESH_EXCESS_TILT_WEIGHT, -12.0)
+        self.assertEqual(FRESH_MAX_PITCH_DEG, 42.0)
+        self.assertEqual(FRESH_MAX_ROLL_DEG, 1.5)
+        self.assertEqual(FRESH_TRACK_YAW_WEIGHT, 1.5)
+        self.assertEqual(FRESH_TRACK_YAW_STD, 0.35)
+        self.assertEqual(FRESH_JOINT_POS_PENALTY_WEIGHT, -0.025)
+        self.assertEqual(FRESH_FLAT_POSTURE_SCALE, 3.2)
+        self.assertEqual(FRESH_STAND_STILL_POSTURE_SCALE, 4.0)
+        self.assertAlmostEqual(FRESH_JOINT_POS_PENALTY_WEIGHT * FRESH_FLAT_POSTURE_SCALE, -0.08, places=12)
+        self.assertAlmostEqual(FRESH_JOINT_POS_PENALTY_WEIGHT * FRESH_STAND_STILL_POSTURE_SCALE, -0.10, places=12)
+        self.assertEqual(FRESH_LOCAL_FLAT_MAX_PTP_M, 0.03)
+        self.assertEqual(FRESH_LOCAL_FLAT_X, (-0.5, 0.52))
+        self.assertEqual(FRESH_LOCAL_FLAT_LEG_LOCK_L2_WEIGHT, -1.5)
+        self.assertEqual(FRESH_LOCAL_FLAT_SYM_SCALE, 0.5)
+        self.assertEqual(FRESH_CALF_SPLAY_WEIGHT, -2.5)
+        self.assertEqual(FRESH_MIN_CALF_FWD_DEG, 10.0)
+        self.assertEqual(FRESH_MAX_CALF_FWD_DEG, 52.0)
+        self.assertEqual(FRESH_WHEEL_RETREAT_WEIGHT, -10.0)
+        self.assertEqual(FRESH_MAX_WHEEL_BEHIND_HIP_M, 0.16)
+        self.assertEqual(FRESH_KNEE_ABOVE_CHASSIS_WEIGHT, -60.0)
+        self.assertEqual(FRESH_MAX_KNEE_ABOVE_HIP_M, -0.01)
+        self.assertEqual(FRESH_LEG_JOINT_VEL_L2_WEIGHT, -1.0e-3)
+        self.assertEqual(FRESH_SMOOTH_LEG_VEL_SCALE, 20.0)
+        self.assertEqual(FRESH_SMOOTH_WHEEL_AIRBORNE_WEIGHT, -1.50)
+        self.assertEqual(FRESH_SMOOTH_WHEEL_AIRBORNE_FLAT_TURN_SCALE, 0.25)
+        self.assertEqual(FRESH_SMOOTH_WHEEL_AIRBORNE_TURN_CMD, 0.25)
+        self.assertEqual(FRESH_ROUGH_DOUBLE_FLIGHT_WEIGHT, -0.5)
+        self.assertEqual(FRESH_ROUGH_TROT_GAIT_WEIGHT, 0.85)
+        self.assertEqual(FRESH_ROUGH_STRIDE_RHYTHM_WEIGHT, 2.5)
+        self.assertEqual(FRESH_ROUGH_STRIDE_MIN_AIR_S, 0.12)
+        self.assertEqual(FRESH_ROUGH_STRIDE_MAX_AIR_S, 0.30)
+        self.assertEqual(FRESH_ROUGH_STRIDE_REAR_SCALE, 2.0)
+        self.assertEqual(FRESH_GAIT_CONTACT_THRESHOLD_N, 10.0)
+        self.assertEqual(FRESH_GAIT_MIN_CMD_SPEED, 0.1)
+        self.assertEqual(FRESH_UNEVEN_STALL_WEIGHT, -0.80)
+        self.assertEqual(FRESH_UNEVEN_STALL_MIN_RATIO, 0.65)
+        self.assertEqual(FRESH_UNEVEN_STALL_MIN_CMD, 0.25)
+        self.assertEqual(FRESH_WHEEL_RADIUS_M, 0.10)
+        self.assertEqual(FRESH_WHEEL_SLIP_WEIGHT, -0.28)
+        self.assertEqual(FRESH_WHEEL_GND_SLIP_DEADBAND, 0.25)
+        self.assertEqual(FRESH_WHEEL_GND_YAW_DEADBAND_SCALE, 0.55)
+        self.assertEqual(FRESH_WHEEL_AIR_SPEED_MARGIN, 0.35)
+        self.assertEqual(FRESH_WHEEL_YAW_MARGIN_SCALE, 0.35)
+        self.assertEqual(FRESH_WHEEL_REVERSE_SCALE, 3.0)
+        self.assertEqual(FRESH_WHEEL_REVERSE_YAW_SCALE, 1.0)
 
         launch_path = Path(__file__).resolve().parents[1] / "scripts" / "rsl_rl" / "launch.py"
         spec = importlib.util.spec_from_file_location("thunder_launch_cli", launch_path)

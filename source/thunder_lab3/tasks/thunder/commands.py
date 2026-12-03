@@ -13,8 +13,13 @@ from go2_rl_lab.cmd_utils.rl_gym_cmd import RLGymVelCommand, RLGymVelCommandCfg
 from go2_rl_lab.tasks.mixed.env_cfg import CommandsCfg as Go2CommandsCfg
 from go2_rl_lab.tasks.mixed.mdp.curriculums import TerrainLevelsVelGym
 
-from .config import compute_terrain_level_updates, interpolate_command_ranges
-from .mdp.terms import TerrainProgress, env_indices
+from .config import (
+    STAIR_COMMAND_RANGES,
+    STAIR_COMMAND_RESAMPLING_TIME_S,
+    compute_terrain_level_updates,
+    interpolate_command_ranges,
+)
+from .mdp.terms import TerrainProgress, env_indices, stairs
 
 _AXES = ("lin_vel_x", "lin_vel_y", "ang_vel_yaw")
 
@@ -33,9 +38,12 @@ TERRAIN_COMMAND_SOURCE = {
 
 
 def terrain_command_ranges():
-    """Translate Thunder names without changing the corresponding Go2 limits."""
+    """Translate Thunder names and apply safe omnidirectional bounds on 90-deg stairs."""
     source = RLGymVelCommandCfg().terrain_max_command_ranges
-    return {name: deepcopy(source[upstream_name]) for name, upstream_name in TERRAIN_COMMAND_SOURCE.items()}
+    ranges = {name: deepcopy(source[upstream_name]) for name, upstream_name in TERRAIN_COMMAND_SOURCE.items()}
+    for stair_name in ("pyramid_stairs", "pyramid_stairs_inv"):
+        ranges[stair_name] = deepcopy(STAIR_COMMAND_RANGES)
+    return ranges
 
 
 class ThunderRLGymVelocityCommand(TerrainProgress, RLGymVelCommand):
@@ -91,6 +99,18 @@ class ThunderRLGymVelocityCommand(TerrainProgress, RLGymVelCommand):
             # Parent adds a prospective five-second command. Integrate actual
             # control intervals instead, including short stops and tile changes.
             self.commands_xy_accumulation[ids] = elapsed_budget
+        # Hold moving stair commands long enough to climb out of the 8 m pit
+        # without reversing mid-flight; standing/zero commands keep their budget reservation.
+        stair_hold = float(getattr(self.cfg, "stair_resampling_time", 0.0) or 0.0)
+        if stair_hold > float(self.cfg.resampling_time):
+            stair_mask = stairs(self._env)[ids]
+            moving_mask = torch.linalg.vector_norm(self.velocity_command_b[ids, :2], dim=1) > 0.1
+            hold_ids = ids[stair_mask & moving_mask]
+            if len(hold_ids) > 0:
+                self.time_left[hold_ids] = torch.maximum(
+                    self.time_left[hold_ids],
+                    torch.full((len(hold_ids),), stair_hold, device=self.device, dtype=self.time_left.dtype),
+                )
 
     def accumulate(self, env_ids):
         ids = env_indices(env_ids, self.num_envs, self.device)
@@ -247,3 +267,4 @@ class ThunderRLGymVelocityCommandCfg(RLGymVelCommandCfg):
     class_type: type = ThunderRLGymVelocityCommand
     limit_vel_curriculum: list[dict] = deepcopy(Go2CommandsCfg().base_velocity.limit_vel_curriculum)
     terrain_max_command_ranges: dict = terrain_command_ranges()
+    stair_resampling_time: float = STAIR_COMMAND_RESAMPLING_TIME_S

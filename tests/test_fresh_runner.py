@@ -262,6 +262,22 @@ class FreshRunnerTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "urdf_sha256"):
                     bad.load(ckpt)
 
+            # Explicit opt-in allows compatible URDF edits while keeping network locked and recording provenance.
+            with patch.dict(os.environ, {"NEWPOSE_WARMSTART_WEIGHTS_ONLY": "1",
+                                         "NEWPOSE_WARMSTART_ALLOW_URDF_CHANGE": "1"}):
+                bad.load(ckpt)
+            self.assertEqual(bad.completed_updates, 0)
+            self.assertTrue(equal_nested(bad.alg.policy.state_dict(), source_weights))
+            self.assertTrue(bad._compat_provenance["warmstart_allow_urdf_change"])
+            self.assertEqual(bad._compat_provenance["warmstart_source_urdf_sha256"], "abc123")
+
+            wrong_net = ThunderMoeCtsRunner(bad_env, runner_config(), device="cpu")
+            wrong_net._training_contract["network"]["expert_num"] = 4
+            with patch.dict(os.environ, {"NEWPOSE_WARMSTART_WEIGHTS_ONLY": "1",
+                                         "NEWPOSE_WARMSTART_ALLOW_URDF_CHANGE": "1"}):
+                with self.assertRaisesRegex(ValueError, "network"):
+                    wrong_net.load(ckpt)
+
 
 if __name__ == "__main__":
     unittest.main()

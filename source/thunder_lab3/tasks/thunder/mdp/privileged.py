@@ -6,6 +6,8 @@ import torch
 LEGS = ('fr', 'fl', 'rr', 'rl')
 LEG_JOINTS = tuple(f'{leg}_{joint}_joint' for leg in LEGS for joint in ('hip', 'thigh', 'calf'))
 JOINTS = LEG_JOINTS + tuple(f'{leg}_foot_joint' for leg in LEGS)
+THIGH_BODIES = tuple(f'{leg}_thigh_Link' for leg in LEGS)
+CALF_BODIES = tuple(f'{leg}_calf_Link' for leg in LEGS)
 WHEEL_BODIES = tuple(f'{leg}_foot_Link' for leg in LEGS)
 FEATURE_NAMES = ('joint_acc_16', 'joint_applied_torque_or_proxy_16', 'wheel_normal_contact_force_magnitude_4')
 
