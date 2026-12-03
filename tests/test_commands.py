@@ -15,8 +15,14 @@ from isaaclab.managers import CurriculumTermCfg
 from go2_rl_lab.cmd_utils import rl_gym_cmd as upstream
 from go2_rl_lab.tasks.mixed.env_cfg import CommandsCfg as Go2CommandsCfg
 from thunder_lab3.tasks.thunder.commands import (
-    TERRAIN_COMMAND_SOURCE, ThunderRLGymVelocityCommand, ThunderRLGymVelocityCommandCfg, ThunderTerrainLevels,
+    TERRAIN_COMMAND_SOURCE,
+    ThunderRLGymVelocityCommand,
+    ThunderRLGymVelocityCommandCfg,
+    ThunderTerrainLevels,
+    curriculum_progress,
+    thunder_gradual_reward_weight_modification,
 )
+from thunder_lab3.tasks.thunder.config import STAIR_COMMAND_RANGES, STAIR_COMMAND_RESAMPLING_TIME_S
 
 
 class Scene(dict):
@@ -77,8 +83,10 @@ class CommandTests(unittest.TestCase):
         self.assertFalse(hasattr(cfg, "rel_pure_yaw_envs"))
         self.assertIs(ThunderRLGymVelocityCommand._apply_terrain_command_limits,
                       upstream.RLGymVelCommand._apply_terrain_command_limits)
+        self.assertEqual(cfg.stair_resampling_time, STAIR_COMMAND_RESAMPLING_TIME_S)
         for terrain, original in TERRAIN_COMMAND_SOURCE.items():
-            self.assertEqual(cfg.terrain_max_command_ranges[terrain], official.terrain_max_command_ranges[original])
+            expected = STAIR_COMMAND_RANGES if terrain.startswith("pyramid_stairs") else official.terrain_max_command_ranges[original]
+            self.assertEqual(cfg.terrain_max_command_ranges[terrain], expected)
 
     def test_exact_iteration_boundary_and_resume_do_not_mutate_declarative_cfg(self):
         cfg = ThunderRLGymVelocityCommandCfg(debug_vis=False)
@@ -166,10 +174,12 @@ class CommandTests(unittest.TestCase):
         term._requested_velocity_command_b[:8] = 100.
         term._requested_velocity_command_b[8:] = -100.
         term._update_command()
-        upper = torch.tensor([[4.2, .5, 1.], [1., 1., 1.5], [1., 1., 1.5], [1., 1., 1.5],
+        upper = torch.tensor([[4.2, .5, 1.], [1., .5, 1.], [1., .5, 1.], [1., 1., 1.5],
                               [1.5, 1., 1.5], [1.5, 1., 1.5], [1.5, 1., 1.5], [1.5, 1., 1.5]])
         lower = -upper.clone()
         lower[0, 0] = -4.5
+        lower[1, 0] = -0.6
+        lower[2, 0] = -0.6
         torch.testing.assert_close(term.command, torch.cat((upper, lower)))
         flat, _, _ = fixture(("flat",) * 4, counter=45000 * 24)
         flat.reset()
@@ -301,6 +311,72 @@ class CommandTests(unittest.TestCase):
         course(env, torch.arange(3))
         self.assertEqual(decisions[-1][0].tolist(), [False, False, False])
         self.assertEqual(decisions[-1][1].tolist(), [True, False, True])
+
+    def test_stair_moving_commands_hold_longer_without_changing_flat_or_standing(self):
+        term, env, _ = fixture(("flat", "pyramid_stairs", "pyramid_stairs_inv"), counter=5000 * 24)
+        # .95 bypasses limit_vel (.20) and zero_command (.10), producing normal moving commands.
+        with patch.object(upstream.torch, "rand", side_effect=lambda n, device=None: torch.full((n,), .95, device=device)):
+            term._resample([0, 1, 2])
+        self.assertAlmostEqual(float(term.time_left[0]), 5.0, places=6)
+        self.assertAlmostEqual(float(term.time_left[1]), STAIR_COMMAND_RESAMPLING_TIME_S, places=6)
+        self.assertAlmostEqual(float(term.time_left[2]), STAIR_COMMAND_RESAMPLING_TIME_S, places=6)
+        # Standing / zero command must keep upstream budget reservation (<= 5.0 s).
+        env.episode_length_buf[:] = 700
+        term.commands_xy_accumulation[:] = torch.tensor([.6, 0.])
+        with patch.object(upstream.torch, "rand", side_effect=lambda n, device=None: torch.full((n,), .25, device=device)):
+            term._resample([0, 1, 2])
+        torch.testing.assert_close(term.command, torch.zeros(3, 3))
+        self.assertLessEqual(float(term.time_left.max()), 5.0)
+
+    def test_warmstart_curriculum_schedule_catchup_and_mature_rewards(self):
+        cfg = ThunderRLGymVelocityCommandCfg(debug_vis=False)
+        term, env, _ = fixture(("flat",), counter=0, cfg=cfg)
+        self.assertEqual(curriculum_progress(env, 24), (0.0, 0.0))
+
+        # Mature warmstart schedule: 20507 prior updates, speed starting at 3502 with 5x catch-up
+        env._thunder_curriculum_schedule = {
+            "prior_updates": 20507,
+            "speed_start_iter": 3502.0,
+            "speed_catchup_rate": 5.0,
+        }
+        term.reset()
+        self.assertAlmostEqual(term.command_ranges["lin_vel_x"][1], 0.8502, places=4)
+        self.assertEqual(term.limit_vel["lin_vel_y"], [-1, 1])
+        self.assertAlmostEqual(term.zero_command_prob, 0.1, places=6)
+
+        # Reward schedules read cumulative iteration -> immediately reach final weights at iter 0
+        weights = {
+            "lin_vel_z_l2": NS(weight=-2.0),
+            "cropped_ground_height": NS(weight=-1.0),
+            "undesired_contacts": NS(weight=-1.0),
+        }
+        env.reward_manager = NS(
+            get_term_cfg=lambda name: weights[name],
+            set_term_cfg=lambda name, c: weights.update({name: c}),
+        )
+        self.assertEqual(thunder_gradual_reward_weight_modification(env, None, "lin_vel_z_l2", -2.0, 0.0, 0, 1500), 0.0)
+        self.assertEqual(thunder_gradual_reward_weight_modification(env, None, "cropped_ground_height", -1.0, -10.0, 0, 5000), -10.0)
+        self.assertEqual(thunder_gradual_reward_weight_modification(env, None, "undesired_contacts", -1.0, -2.0, 0, 5000), -2.0)
+
+        # Smooth catch-up progression and limit_vel switch at effective iter 25000 (local 4493)
+        for local_iter, want_eff, want_vx, want_vy_lim in (
+            (250, 5002.0, 1.0002, [-1, 1]),
+            (3401, 23908.0, 2.8908, [-1, 1]),
+            (4493, 25000.0, 3.0, [0]),
+        ):
+            env.common_step_counter = local_iter * 24
+            term.reset()
+            cum, spd = curriculum_progress(env, 24)
+            self.assertAlmostEqual(cum, 20507.0 + local_iter, places=6)
+            self.assertAlmostEqual(spd, want_eff, places=6)
+            self.assertAlmostEqual(term.command_ranges["lin_vel_x"][1], want_vx, places=4)
+            self.assertEqual(term.limit_vel["lin_vel_y"], want_vy_lim)
+
+        env.episode_length_buf[:] = 1
+        env.common_step_counter += 1
+        term.compute(env.step_dt)
+        self.assertAlmostEqual(float(term.metrics["speed_curriculum_iter"][0]), 25000.0 + 1.0 / 24.0, places=2)
+        self.assertAlmostEqual(float(term.metrics["cumulative_updates"][0]), 25000.0 + 1.0 / 24.0, places=2)
 
 
 if __name__ == "__main__":

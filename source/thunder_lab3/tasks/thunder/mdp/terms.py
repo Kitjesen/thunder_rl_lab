@@ -23,10 +23,14 @@ class HeightOptions:
     max_reference_speed: float
     max_reference_lag: float
     min_valid_fraction: float = 1.0
+    use_surface_normal: bool = False
+    min_normal_cos: float = math.cos(math.radians(45.0))
 
     def __post_init__(self):
+        if not isinstance(self.use_surface_normal, bool):
+            raise ValueError("use_surface_normal must be a boolean")
         values = (self.target_height, self.tolerance, self.max_reference_speed,
-                  self.max_reference_lag, self.min_valid_fraction)
+                  self.max_reference_lag, self.min_valid_fraction, self.min_normal_cos)
         if not all(math.isfinite(x) for x in values):
             raise ValueError("height settings must be finite")
         if self.target_height <= 0 or not 0 <= self.tolerance < self.target_height:
@@ -35,13 +39,37 @@ class HeightOptions:
             raise ValueError("reference speed and lag must be positive")
         if not 0 < self.min_valid_fraction <= 1:
             raise ValueError("min_valid_fraction must be in (0, 1]")
+        if not 0 < self.min_normal_cos <= 1:
+            raise ValueError("min_normal_cos must be in (0, 1]")
+
+
+def _surface_normal_cos(hits_w: torch.Tensor, min_cos: float) -> torch.Tensor:
+    """Estimate terrain cos(slope_angle) by fitting z = a*x + b*y + c over finite crop rays."""
+    finite = torch.isfinite(hits_w).all(dim=-1)
+    fin_cnt = finite.sum(dim=1)
+    pts = torch.where(finite.unsqueeze(-1), hits_w, 0.0)
+    mean = pts.sum(dim=1, keepdim=True) / fin_cnt.clamp_min(1).view(-1, 1, 1)
+    centered = torch.where(finite.unsqueeze(-1), pts - mean, 0.0)
+    dx, dy, dz = centered[:, :, 0], centered[:, :, 1], centered[:, :, 2]
+    sxx = (dx * dx).sum(dim=1)
+    syy = (dy * dy).sum(dim=1)
+    sxy = (dx * dy).sum(dim=1)
+    sxz = (dx * dz).sum(dim=1)
+    syz = (dy * dz).sum(dim=1)
+    det = sxx * syy - sxy * sxy
+    well_cond = (fin_cnt >= 3) & (det > 1.0e-6)
+    safe_det = torch.where(well_cond, det, 1.0)
+    a = torch.where(well_cond, (sxz * syy - syz * sxy) / safe_det, 0.0)
+    b = torch.where(well_cond, (sxx * syz - sxy * sxz) / safe_det, 0.0)
+    return torch.rsqrt(1.0 + a * a + b * b).clamp(min=float(min_cos), max=1.0)
 
 
 class HeightReference:
     """Track a cropped ground estimate; return an unweighted squared height cost.
 
-    During a scan discontinuity the reference is rate-limited and the cost is
-    suppressed while it lags too far. This does not estimate a support plane.
+    When ``normal_cos`` is supplied (via ``use_surface_normal=True``), multiplies vertical
+    ground clearance by the terrain plane normal cosine so 40-deg slopes measure true
+    surface-normal clearance rather than squashing the chassis vertically.
     """
     def __init__(self, count, device, dtype, dt, options):
         if count <= 0 or not math.isfinite(dt) or dt <= 0:
@@ -62,13 +90,24 @@ class HeightReference:
         self.lag[ids] = 0
         self.relative_height[ids] = 0
 
-    def step(self, base_z, hits_z):
+    def step(self, base_z, hits_z, normal_cos=None):
         if base_z.shape != self.ground_z.shape or hits_z.ndim != 2:
             raise ValueError("expected base_z [N], hits_z [N, rays]")
         if hits_z.shape[0] != len(base_z) or hits_z.shape[1] == 0:
             raise ValueError("height scan requires at least one ray per environment")
         if base_z.device != self.ground_z.device or hits_z.device != base_z.device:
             raise ValueError("state, base, and rays must use the same device")
+        cos_val = 1.0
+        if normal_cos is not None:
+            if normal_cos.shape != self.ground_z.shape:
+                raise ValueError("expected normal_cos [N]")
+            if normal_cos.device != self.ground_z.device:
+                raise ValueError("state, base, rays, and normal_cos must use the same device")
+            cos_val = torch.where(
+                torch.isfinite(normal_cos),
+                normal_cos.clamp(min=self.options.min_normal_cos, max=1.0),
+                1.0,
+            )
         finite = torch.isfinite(hits_z)
         count = finite.sum(dim=1)
         enough = count >= math.ceil(hits_z.shape[1] * self.options.min_valid_fraction)
@@ -82,7 +121,7 @@ class HeightReference:
         self.lag = torch.where(valid, torch.abs(raw - self.ground_z), 0)
         self.active = valid & (self.lag <= self.options.max_reference_lag)
         # Missing data never produces a fabricated height penalty.
-        self.relative_height = torch.where(valid, base_z - self.ground_z, 0)
+        self.relative_height = torch.where(valid, (base_z - self.ground_z) * cos_val, 0)
         error = (torch.abs(self.relative_height - self.options.target_height)
                  - self.options.tolerance).clamp_min(0)
         return torch.where(self.active, error.square(), 0)
@@ -114,8 +153,14 @@ class CroppedGroundHeight(ManagerTermBase):
 
     def __call__(self, env, options, asset_cfg, sensor_cfg, x_range, y_range):
         base_z = tensor(env.scene[asset_cfg.name].data.root_pos_w)[:, 2]
-        hits_z = tensor(env.scene.sensors[sensor_cfg.name].data.ray_hits_w)[:, self.crop, 2]
-        return self.reference.step(base_z, hits_z)
+        hits_w = tensor(env.scene.sensors[sensor_cfg.name].data.ray_hits_w)[:, self.crop, :]
+        hits_z = hits_w[:, :, 2]
+        normal_cos = (
+            _surface_normal_cos(hits_w, self.reference.options.min_normal_cos)
+            if self.reference.options.use_surface_normal
+            else None
+        )
+        return self.reference.step(base_z, hits_z, normal_cos=normal_cos)
 
 
 def follow_play_camera(env, env_ids, eye_offset=(2.,-2.,1.2)):
@@ -213,6 +258,263 @@ def diagonal_mirror(env):
         bi=[robot.joint_names.index(f'{b}_{kind}_joint') for kind in ('hip','thigh','calf')]
         costs.append((q[:,ai]-q[:,bi]).square().sum(1))
     return .5*(costs[0]+costs[1])*upright_scale(env)
+
+
+SMOOTH_ROLLING_TERRAINS = ('flat', 'hf_pyramid_slope', 'hf_pyramid_slope_inv')
+SLOPE_TERRAINS = ('hf_pyramid_slope', 'hf_pyramid_slope_inv')
+STAIRS_DOWN_TERRAINS = ('pyramid_stairs',)
+CLIMBING_OBSTACLE_TERRAINS = ('pyramid_stairs_inv', 'boxes', 'random_rough', 'wave')
+
+
+def _terrain_type_mask(env, terrain_names):
+    """Return a boolean mask for environments currently positioned on any named sub-terrain."""
+    terrain = getattr(env.scene, 'terrain', None)
+    if terrain is None or not hasattr(terrain, 'terrain_types'):
+        fill = 'flat' in terrain_names
+        return torch.full((env.num_envs,), fill, dtype=torch.bool, device=env.device)
+    generator = terrain.cfg.terrain_generator
+    if terrain.cfg.terrain_type != 'generator' or generator is None:
+        fill = 'flat' in terrain_names
+        return torch.full((env.num_envs,), fill, dtype=torch.bool, device=env.device)
+    if generator.sub_terrains is None:
+        return torch.zeros(env.num_envs, dtype=torch.bool, device=env.device)
+    masks = get_terrain_masks(env)
+    result = torch.zeros(env.num_envs, dtype=torch.bool, device=env.device)
+    for name in terrain_names:
+        mask = masks.get(name)
+        if mask is not None:
+            result = result | mask
+    return result
+
+
+def flat_rolling_posture_l1(env, asset_cfg, command_name='base_velocity', flat_moving_scale=8.0,
+                            stand_still_scale=10.0, slope_scale=1.0, stairs_down_scale=1.0,
+                            stand_cmd_idxs=(0, 1, 2), l2_scale=0.0):
+    """Hold tight POSE on flat, prevent slope/stairs_down leg sprawl, and leave climbing obstacles compliant."""
+    data = env.scene[asset_cfg.name].data
+    ids = asset_cfg.joint_ids
+    diff = data.joint_pos.torch[:, ids] - data.default_joint_pos.torch[:, ids]
+    dev = diff.abs().sum(dim=1)
+    if float(l2_scale) != 0.0:
+        dev = dev + float(l2_scale) * diff.square().sum(dim=1)
+    cmd = env.command_manager.get_command(command_name)[:, list(stand_cmd_idxs)]
+    standing = torch.linalg.vector_norm(cmd, dim=1) < 1.0e-3
+    on_flat = _terrain_type_mask(env, ('flat',))
+    on_slope = _terrain_type_mask(env, SLOPE_TERRAINS)
+    on_stairs_down = _terrain_type_mask(env, STAIRS_DOWN_TERRAINS)
+    scale = torch.where(
+        on_flat & standing, float(stand_still_scale),
+        torch.where(
+            on_flat, float(flat_moving_scale),
+            torch.where(
+                on_slope, float(slope_scale),
+                torch.where(on_stairs_down, float(stairs_down_scale), 1.0),
+            ),
+        ),
+    )
+    return scale * dev
+
+
+def flat_orientation_l2(env):
+    """Penalize chassis pitch/roll (gx^2 + gy^2) strictly on flat terrain; zero on slopes/stairs/obstacles."""
+    g = env.scene['robot'].data.projected_gravity_b.torch
+    tilt_sq = g[:, 0].square() + g[:, 1].square()
+    return torch.where(_terrain_type_mask(env, ('flat',)), tilt_sq, 0.0)
+
+
+def smooth_terrain_leg_vel_l2(env, asset_cfg, smooth_scale=20.0,
+                              smooth_terrains=SMOOTH_ROLLING_TERRAINS, max_penalty=500.0):
+    """Damp oscillatory leg pumping strongly on flat/slopes while staying light on stairs/boxes."""
+    data = env.scene[asset_cfg.name].data
+    vel_sq = data.joint_vel.torch[:, asset_cfg.joint_ids].square().sum(dim=1).clamp(max=float(max_penalty))
+    on_smooth = _terrain_type_mask(env, smooth_terrains)
+    return torch.where(on_smooth, float(smooth_scale), 1.0) * vel_sq
+
+
+def smooth_leg_symmetry_l2(env, asset_cfg, command_name='base_velocity', lateral_cmd_idxs=(1, 2),
+                           lateral_std=0.35, smooth_terrains=SMOOTH_ROLLING_TERRAINS,
+                           slope_scale=1.0, max_penalty=4.0):
+    """Penalize L/R sagittal asymmetry ((q_R + q_L)^2) on flat and smooth slopes, gated down on turns."""
+    robot = env.scene[asset_cfg.name]
+    data = robot.data
+    ids = list(asset_cfg.joint_ids)
+    q = data.joint_pos.torch
+    joint_names = getattr(robot, 'joint_names', None)
+    right_ids, left_ids = [], []
+    if joint_names is not None:
+        by_name = {joint_names[idx]: idx for idx in ids}
+        for idx in ids:
+            name = joint_names[idx]
+            if name.startswith('fr_'):
+                mate = by_name.get('fl_' + name[3:])
+            elif name.startswith('rr_'):
+                mate = by_name.get('rl_' + name[3:])
+            else:
+                mate = None
+            if mate is not None:
+                right_ids.append(idx)
+                left_ids.append(mate)
+    if not right_ids:
+        if len(ids) == 12:
+            right_ids = ids[0:3] + ids[6:9]
+            left_ids = ids[3:6] + ids[9:12]
+        elif len(ids) % 2 == 0:
+            right_ids = ids[0::2]
+            left_ids = ids[1::2]
+    asym_sq = (q[:, right_ids] + q[:, left_ids]).square().sum(dim=1).clamp(max=float(max_penalty))
+    cmd = env.command_manager.get_command(command_name)[:, list(lateral_cmd_idxs)]
+    lat_sq = (
+        cmd[:, 0].square() + (0.5 * cmd[:, 1]).square()
+        if cmd.shape[1] == 2
+        else cmd.square().sum(dim=1)
+    )
+    lat_gate = torch.exp(-lat_sq / (float(lateral_std) ** 2))
+    on_smooth = _terrain_type_mask(env, smooth_terrains)
+    if float(slope_scale) != 1.0:
+        on_slope = on_smooth & _terrain_type_mask(env, SLOPE_TERRAINS)
+        terrain_scale = torch.where(on_slope, float(slope_scale), torch.where(on_smooth, 1.0, 0.0))
+    else:
+        terrain_scale = on_smooth.float()
+    return terrain_scale * lat_gate * asym_sq
+
+
+def smooth_terrain_wheel_airborne(env, sensor_cfg, force_threshold=10.0,
+                                  smooth_terrains=SMOOTH_ROLLING_TERRAINS, slope_scale=1.0,
+                                  stairs_down_scale=0.0):
+    """Count airborne wheels (< force_threshold) on flat (1x), slopes (slope_scale), and stairs_down."""
+    forces = tensor(env.scene.sensors[sensor_cfg.name].data.net_normal_forces_w)[:, sensor_cfg.body_ids].norm(dim=-1)
+    airborne = (forces < float(force_threshold)).float().sum(dim=1)
+    on_smooth = _terrain_type_mask(env, smooth_terrains)
+    on_slope = on_smooth & _terrain_type_mask(env, SLOPE_TERRAINS)
+    on_stairs_down = _terrain_type_mask(env, STAIRS_DOWN_TERRAINS)
+    scale = torch.where(
+        on_slope,
+        float(slope_scale),
+        torch.where(on_smooth, 1.0, torch.where(on_stairs_down, float(stairs_down_scale), 0.0)),
+    )
+    return scale * airborne
+
+
+def obstacle_trot_cadence(env, sensor_cfg, command_name='base_velocity', force_threshold=10.0,
+                          cmd_threshold=0.1, obstacle_terrains=CLIMBING_OBSTACLE_TERRAINS):
+    """Reward crisp 2-beat diagonal trot contact (FR+RL vs FL+RR) on climbing obstacles (excludes stairs_down)."""
+    forces = tensor(env.scene.sensors[sensor_cfg.name].data.net_normal_forces_w)[:, sensor_cfg.body_ids].norm(dim=-1)
+    grounded = forces > float(force_threshold)
+    # Canonical WHEEL_CONTACTS order (preserve_order=True): [0:FR, 1:FL, 2:RR, 3:RL].
+    trot = (grounded[:, 0] == grounded[:, 3]) & (grounded[:, 1] == grounded[:, 2]) & (grounded[:, 0] != grounded[:, 1])
+    moving = torch.linalg.vector_norm(env.command_manager.get_command(command_name)[:, :2], dim=1) > float(cmd_threshold)
+    on_obstacle = _terrain_type_mask(env, obstacle_terrains)
+    return (trot & moving & on_obstacle).float()
+
+
+def obstacle_stride_clearance(env, sensor_cfg, command_name='base_velocity', min_air_time=0.12,
+                              max_air_time=0.32, cmd_threshold=0.1,
+                              obstacle_terrains=CLIMBING_OBSTACLE_TERRAINS):
+    """Reward deliberate stair/obstacle foot swing clearance (0.12-0.32 s) on climbing obstacles (excludes stairs_down)."""
+    sensor = env.scene.sensors[sensor_cfg.name]
+    first_contact = tensor(sensor.compute_first_contact(env.step_dt))[:, sensor_cfg.body_ids].float()
+    last_air = tensor(sensor.data.last_air_time)[:, sensor_cfg.body_ids]
+    max_span = max(float(max_air_time) - float(min_air_time), 0.0)
+    bonus = (last_air - float(min_air_time)).clamp(min=0.0, max=max_span)
+    moving = torch.linalg.vector_norm(env.command_manager.get_command(command_name)[:, :2], dim=1) > float(cmd_threshold)
+    on_obstacle = _terrain_type_mask(env, obstacle_terrains)
+    return (bonus * first_contact).sum(dim=1) * (moving & on_obstacle).float()
+
+
+def hip_deviation_l1(env, asset_cfg, command_name='base_velocity', lateral_cmd_idxs=(1, 2),
+                     straight_scale=4.0, lateral_threshold=0.05, target_pos=None,
+                     lateral_std=None, inward_scale=1.0, inward_signs=(-1.0, 1.0, 1.0, -1.0),
+                     tuck_target_rad=None, l2_scale=0.0, outward_l1_scale=1.0,
+                     outward_l2_scale=0.0, over_inward_rad=None, over_inward_l2_scale=0.0):
+    """Penalize hip abduction deviation across all terrains, with stronger inward anti-pinch.
+
+    Defaults preserve historical behavior; setting ``target_pos=0.0``, ``inward_scale=1.5``,
+    and ``lateral_std=0.35`` holds legs near vertical on straight runs & slopes while relaxing
+    smoothly during lateral/yaw maneuvering.
+    """
+    data = env.scene[asset_cfg.name].data
+    ids = asset_cfg.joint_ids
+    q = data.joint_pos.torch[:, ids]
+    need_signs = (
+        tuck_target_rad is not None
+        or float(inward_scale) != 1.0
+        or float(outward_l1_scale) != 1.0
+        or float(outward_l2_scale) != 0.0
+        or (over_inward_rad is not None and float(over_inward_l2_scale) != 0.0)
+    )
+    signs = None
+    if need_signs:
+        robot = env.scene[asset_cfg.name]
+        joint_names = getattr(robot, 'joint_names', None)
+        if joint_names is not None and all(joint_names[idx].startswith(('fr_', 'fl_', 'rr_', 'rl_')) for idx in ids):
+            sign_list = [(-1.0 if joint_names[idx].startswith(('fr_', 'rl_')) else 1.0) for idx in ids]
+        else:
+            sign_list = list(inward_signs[:len(ids)])
+        signs = torch.as_tensor(sign_list, device=q.device, dtype=q.dtype)
+    if tuck_target_rad is not None:
+        ref = float(tuck_target_rad) * signs
+    elif target_pos is None:
+        ref = data.default_joint_pos.torch[:, ids]
+    else:
+        ref = float(target_pos)
+    err = q - ref
+    mag = err.abs()
+    if float(inward_scale) != 1.0:
+        inward = (q * signs) > 0.0
+        mag = torch.where(inward, float(inward_scale) * mag, mag)
+    per_joint = mag
+    if float(l2_scale) != 0.0:
+        per_joint = per_joint + float(l2_scale) * err.square()
+    if signs is not None:
+        q_in = q * signs
+        if float(outward_l1_scale) != 1.0 or float(outward_l2_scale) != 0.0:
+            out = (-q_in).clamp(min=0.0)
+            if float(outward_l1_scale) != 1.0:
+                per_joint = per_joint + (float(outward_l1_scale) - 1.0) * out
+            if float(outward_l2_scale) != 0.0:
+                per_joint = per_joint + float(outward_l2_scale) * out.square()
+        if over_inward_rad is not None and float(over_inward_l2_scale) != 0.0:
+            over_in = (q_in - float(over_inward_rad)).clamp(min=0.0)
+            per_joint = per_joint + float(over_inward_l2_scale) * over_in.square()
+    dev = per_joint.sum(dim=1)
+    cmd = env.command_manager.get_command(command_name)[:, list(lateral_cmd_idxs)]
+    if lateral_std is not None:
+        lat_sq = (
+            cmd[:, 0].square() + (0.5 * cmd[:, 1]).square()
+            if cmd.shape[1] == 2
+            else cmd.square().sum(dim=1)
+        )
+        scale = 1.0 + (float(straight_scale) - 1.0) * torch.exp(-lat_sq / (float(lateral_std) ** 2))
+        return scale * dev
+    straight = torch.linalg.vector_norm(cmd, dim=1) < lateral_threshold
+    return torch.where(straight, straight_scale * dev, dev)
+
+
+def terrain_aware_undesired_contacts(env, threshold, sensor_cfg, smooth_threshold=10.0,
+                                     smooth_scale=2.0, smooth_terrains=SMOOTH_ROLLING_TERRAINS):
+    """Penalize non-wheel contacts with tighter threshold and higher weight on flat/slopes."""
+    forces = tensor(env.scene.sensors[sensor_cfg.name].data.net_normal_forces_w_history)
+    peak = torch.linalg.norm(forces[:, :, sensor_cfg.body_ids], dim=-1).amax(dim=1)
+    on_smooth = _terrain_type_mask(env, smooth_terrains)
+    eff_thresh = torch.where(on_smooth, float(smooth_threshold), float(threshold)).unsqueeze(1)
+    scale = torch.where(on_smooth, float(smooth_scale), 1.0)
+    return (peak > eff_thresh).float().sum(dim=1) * scale
+
+
+def excess_tilt_l2(env, max_pitch_deg=42.0, max_roll_deg=10.0):
+    """Quadratic penalty for pitch/roll exceeding comfortable stair/slope deadbands.
+
+    Uses decoupled pitch/roll elevation angles from projected gravity so a 40-deg pitch
+    slope never inflates lateral roll, leaves pitch <= max_pitch_deg and roll <= max_roll_deg
+    unpenalized, and strongly penalizes 50-69 deg rearing.
+    """
+    g = env.scene['robot'].data.projected_gravity_b.torch
+    down = (-g[:, 2]).clamp_min(1.0e-6)
+    pitch = torch.atan2(g[:, 0].abs(), torch.hypot(g[:, 1], down))
+    roll = torch.atan2(g[:, 1].abs(), torch.hypot(g[:, 0], down))
+    pitch_excess = (pitch - math.radians(max_pitch_deg)).clamp_min(0.0)
+    roll_excess = (roll - math.radians(max_roll_deg)).clamp_min(0.0)
+    return pitch_excess.square() + roll_excess.square()
 
 
 def nonwheel_contact_cost(env,threshold,sensor_cfg):

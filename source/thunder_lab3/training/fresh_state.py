@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import math
 import random
 from enum import Enum
 from pathlib import Path
@@ -82,16 +83,32 @@ def training_contract(env):
 
 def capture_course(env, completed_updates):
     terrain = env.scene.terrain
-    return {"format": "thunder_newton_course_v1", "num_envs": env.num_envs,
-            "completed_updates": completed_updates,
-            "terrain_levels": terrain.terrain_levels.detach().cpu().clone(),
-            "terrain_types": terrain.terrain_types.detach().cpu().clone(),
-            "terrain_origins": terrain.terrain_origins.detach().cpu().clone(),
-            "common_step_counter": int(env.common_step_counter),
-            "sim_step_counter": int(getattr(env, "_sim_step_counter", 0)),
-            "python_rng": random.getstate(), "numpy_rng": np.random.get_state(),
-            "torch_rng": torch.get_rng_state(),
-            "cuda_rng": torch.cuda.get_rng_state_all() if torch.cuda.is_initialized() else []}
+    state = {"format": "thunder_newton_course_v1", "num_envs": env.num_envs,
+             "completed_updates": completed_updates,
+             "terrain_levels": terrain.terrain_levels.detach().cpu().clone(),
+             "terrain_types": terrain.terrain_types.detach().cpu().clone(),
+             "terrain_origins": terrain.terrain_origins.detach().cpu().clone(),
+             "common_step_counter": int(env.common_step_counter),
+             "sim_step_counter": int(getattr(env, "_sim_step_counter", 0)),
+             "python_rng": random.getstate(), "numpy_rng": np.random.get_state(),
+             "torch_rng": torch.get_rng_state(),
+             "cuda_rng": torch.cuda.get_rng_state_all() if torch.cuda.is_initialized() else []}
+    schedule = getattr(env, "_thunder_curriculum_schedule", None)
+    if schedule is not None:
+        state["curriculum_schedule"] = dict(schedule)
+    return state
+
+
+def _validate_schedule(schedule):
+    if not isinstance(schedule, dict):
+        raise ValueError("Invalid saved curriculum_schedule")
+    prior = schedule.get("prior_updates")
+    if isinstance(prior, bool) or not isinstance(prior, int) or prior < 0:
+        raise ValueError("Invalid curriculum_schedule prior_updates")
+    for key in ("speed_start_iter", "speed_catchup_rate"):
+        val = schedule.get(key)
+        if isinstance(val, bool) or not isinstance(val, (int, float)) or not math.isfinite(float(val)) or float(val) < 0.0:
+            raise ValueError(f"Invalid curriculum_schedule {key}")
 
 
 def validate_course(env, state, completed_updates):
@@ -111,12 +128,18 @@ def validate_course(env, state, completed_updates):
             raise ValueError("Saved course index is out of bounds")
     if int(state["common_step_counter"]) < 0 or int(state["sim_step_counter"]) < 0:
         raise ValueError("Invalid saved simulation counters")
+    if "curriculum_schedule" in state and state["curriculum_schedule"] is not None:
+        _validate_schedule(state["curriculum_schedule"])
     if len(state["cuda_rng"]) != (torch.cuda.device_count() if torch.cuda.is_initialized() else 0):
         raise ValueError("Resume requires the saved CUDA device count")
 
 
 def restore_course(env, state, completed_updates):
     validate_course(env, state, completed_updates)
+    if "curriculum_schedule" in state and state["curriculum_schedule"] is not None:
+        env._thunder_curriculum_schedule = dict(state["curriculum_schedule"])
+    elif hasattr(env, "_thunder_curriculum_schedule"):
+        delattr(env, "_thunder_curriculum_schedule")
     terrain = env.scene.terrain
     terrain.terrain_levels.copy_(state["terrain_levels"].to(terrain.terrain_levels.device))
     terrain.terrain_types.copy_(state["terrain_types"].to(terrain.terrain_types.device))

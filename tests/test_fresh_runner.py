@@ -262,6 +262,152 @@ class FreshRunnerTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "urdf_sha256"):
                     bad.load(ckpt)
 
+            # Explicit opt-in allows compatible URDF edits while keeping network locked and recording provenance.
+            with patch.dict(os.environ, {"NEWPOSE_WARMSTART_WEIGHTS_ONLY": "1",
+                                         "NEWPOSE_WARMSTART_ALLOW_URDF_CHANGE": "1"}):
+                bad.load(ckpt)
+            self.assertEqual(bad.completed_updates, 0)
+            self.assertTrue(equal_nested(bad.alg.policy.state_dict(), source_weights))
+            self.assertTrue(bad._compat_provenance["warmstart_allow_urdf_change"])
+            self.assertEqual(bad._compat_provenance["warmstart_source_urdf_sha256"], "abc123")
+
+            wrong_net = ThunderMoeCtsRunner(bad_env, runner_config(), device="cpu")
+            wrong_net._training_contract["network"]["expert_num"] = 4
+            with patch.dict(os.environ, {"NEWPOSE_WARMSTART_WEIGHTS_ONLY": "1",
+                                         "NEWPOSE_WARMSTART_ALLOW_URDF_CHANGE": "1"}):
+                with self.assertRaisesRegex(ValueError, "network"):
+                    wrong_net.load(ckpt)
+
+    def test_warmstart_cumulative_updates_and_curriculum_schedule_roundtrip(self):
+        with tempfile.TemporaryDirectory(prefix="thunder_cumul_cpu_") as directory:
+            s1_env = NativeSyntheticEnv()
+            s1 = ThunderMoeCtsRunner(s1_env, runner_config(), str(Path(directory) / "s1"), "cpu")
+            s1.learn(2)
+            ckpt1 = Path(directory) / "s1" / "model_2.pt"
+            saved1 = load_checkpoint(ckpt1)
+            self.assertEqual(saved1["compat_provenance"]["prior_cumulative_updates"], 0)
+            self.assertEqual(saved1["compat_provenance"]["cumulative_updates"], 2)
+            self.assertAlmostEqual(saved1["compat_provenance"]["speed_curriculum_iter"], 2.0, places=6)
+
+            # Stage 2 warmstart automatically inherits cumulative_updates=2 and speed_curriculum_iter=2.0
+            s2_env = NativeSyntheticEnv()
+            weights = {"cropped_ground_height": SimpleNamespace(weight=-1.0)}
+            s2_env.reward_manager = SimpleNamespace(
+                get_term_cfg=lambda name: weights[name],
+                set_term_cfg=lambda name, c: weights.update({name: c}),
+            )
+            s2_env.cfg.curriculum = SimpleNamespace(
+                base_height=SimpleNamespace(
+                    func=lambda env, env_ids=None, **kw: weights["cropped_ground_height"].__setattr__(
+                        "weight",
+                        -1.0 - 9.0 * min(1.0, (env._thunder_curriculum_schedule["prior_updates"] + env.common_step_counter // 4) / 4.0),
+                    ) or weights["cropped_ground_height"].weight,
+                    params={},
+                )
+            )
+            s2 = ThunderMoeCtsRunner(s2_env, runner_config(), str(Path(directory) / "s2"), "cpu")
+            with patch.dict(os.environ, {"NEWPOSE_WARMSTART_WEIGHTS_ONLY": "1"}):
+                s2.load(ckpt1)
+            self.assertEqual(s2._compat_provenance["prior_cumulative_updates"], 2)
+            self.assertEqual(s2._compat_provenance["cumulative_updates"], 2)
+            # Simulate train.py overwriting common_step_counter=(0+1)*4 before learn()
+            s2_env.common_step_counter = 24
+            s2.learn(2)
+            self.assertEqual(s2_env.common_step_counter, 8)  # reset to 0 before learn(), then 2 * 4 steps
+            ckpt2 = Path(directory) / "s2" / "model_2.pt"
+            saved2 = load_checkpoint(ckpt2)
+            self.assertEqual(saved2["compat_provenance"]["prior_cumulative_updates"], 2)
+            self.assertEqual(saved2["compat_provenance"]["cumulative_updates"], 4)
+            self.assertAlmostEqual(saved2["compat_provenance"]["speed_curriculum_iter"], 4.0, places=6)
+            self.assertEqual(saved2["environment_state"]["curriculum_schedule"]["prior_updates"], 2)
+
+            # Native resume mid-Stage-2 preserves curriculum_schedule and prior_cumulative_updates
+            s2_resumed = ThunderMoeCtsRunner(NativeSyntheticEnv(), runner_config(), str(Path(directory) / "s2_res"), "cpu")
+            s2_resumed.load(ckpt2)
+            s2_resumed.learn(1)
+            ckpt2b = Path(directory) / "s2_res" / "model_3.pt"
+            saved2b = load_checkpoint(ckpt2b)
+            self.assertEqual(saved2b["compat_provenance"]["prior_cumulative_updates"], 2)
+            self.assertEqual(saved2b["compat_provenance"]["cumulative_updates"], 5)
+            self.assertEqual(s2_resumed.env._thunder_curriculum_schedule["prior_updates"], 2)
+
+            # Stage 3 warmstart inherits cumulative_updates=5 automatically with no CLI flags
+            s3 = ThunderMoeCtsRunner(NativeSyntheticEnv(), runner_config(), str(Path(directory) / "s3"), "cpu")
+            with patch.dict(os.environ, {"NEWPOSE_WARMSTART_WEIGHTS_ONLY": "1"}):
+                s3.load(ckpt2b)
+            s3.learn(1)
+            saved3 = load_checkpoint(Path(directory) / "s3" / "model_1.pt")
+            self.assertEqual(saved3["compat_provenance"]["prior_cumulative_updates"], 5)
+            self.assertEqual(saved3["compat_provenance"]["cumulative_updates"], 6)
+
+            # Explicit backfill override with bounded catch-up & invalid prior check
+            s_backfill = ThunderMoeCtsRunner(NativeSyntheticEnv(), runner_config(), str(Path(directory) / "sb"), "cpu")
+            with patch.dict(os.environ, {
+                "NEWPOSE_WARMSTART_WEIGHTS_ONLY": "1",
+                "NEWPOSE_WARMSTART_PRIOR_UPDATES": "20",
+                "NEWPOSE_WARMSTART_SPEED_START_ITER": "4",
+                "NEWPOSE_WARMSTART_SPEED_CATCHUP_RATE": "5",
+            }):
+                s_backfill.load(ckpt1)
+            s_backfill.learn(1)
+            saved_bf = load_checkpoint(Path(directory) / "sb" / "model_1.pt")
+            self.assertEqual(saved_bf["compat_provenance"]["cumulative_updates"], 21)
+            self.assertAlmostEqual(saved_bf["compat_provenance"]["speed_curriculum_iter"], 10.0, places=6)
+
+            s_bad = ThunderMoeCtsRunner(NativeSyntheticEnv(), runner_config(), device="cpu")
+            with patch.dict(os.environ, {"NEWPOSE_WARMSTART_WEIGHTS_ONLY": "1", "NEWPOSE_WARMSTART_PRIOR_UPDATES": "1"}):
+                with self.assertRaisesRegex(ValueError, "NEWPOSE_WARMSTART_PRIOR_UPDATES"):
+                    s_bad.load(ckpt1)
+            with patch.dict(os.environ, {"NEWPOSE_WARMSTART_WEIGHTS_ONLY": "1", "NEWPOSE_WARMSTART_MIN_STD": "0"}):
+                with self.assertRaisesRegex(ValueError, "NEWPOSE_WARMSTART_MIN_STD"):
+                    s_bad.load(ckpt1)
+
+            # Warmstart min-std floor lifts shrunk scalar/log exploration noise while keeping larger dims intact
+            s_src = ThunderMoeCtsRunner(NativeSyntheticEnv(), runner_config(), str(Path(directory) / "s_src"), "cpu")
+            s_src.learn(1)
+            with torch.no_grad():
+                init_std = torch.full_like(s_src.alg.policy.std, 0.35)
+                init_std[-1] = 1.2
+                s_src.alg.policy.std.copy_(init_std)
+            ckpt_min = Path(directory) / "s_src" / "model_1.pt"
+            s_src.save(ckpt_min)
+
+            s_min = ThunderMoeCtsRunner(NativeSyntheticEnv(), runner_config(), str(Path(directory) / "s_min"), "cpu")
+            with patch.dict(os.environ, {
+                "NEWPOSE_WARMSTART_WEIGHTS_ONLY": "1",
+                "NEWPOSE_WARMSTART_MIN_STD": "0.75",
+            }):
+                s_min.load(ckpt_min)
+            expected_std = torch.full_like(s_min.alg.policy.std, 0.75)
+            expected_std[-1] = 1.2
+            self.assertTrue(torch.allclose(s_min.alg.policy.std.detach(), expected_std, atol=1e-6))
+            self.assertAlmostEqual(s_min.environment_resume_status["warmstart_min_std"], 0.75)
+            self.assertAlmostEqual(s_min._compat_provenance["warmstart_min_std"], 0.75)
+            s_min.learn(1)
+            saved_min = load_checkpoint(Path(directory) / "s_min" / "model_1.pt")
+            self.assertAlmostEqual(saved_min["compat_provenance"]["warmstart_min_std"], 0.75)
+
+            cfg_log = runner_config()
+            cfg_log["policy"]["noise_std_type"] = "log"
+            s_log_src = ThunderMoeCtsRunner(NativeSyntheticEnv(), cfg_log, str(Path(directory) / "s_log_src"), "cpu")
+            s_log_src.learn(1)
+            with torch.no_grad():
+                init_log = torch.full_like(s_log_src.alg.policy.log_std, math.log(0.4))
+                init_log[-1] = math.log(1.1)
+                s_log_src.alg.policy.log_std.copy_(init_log)
+            ckpt_log = Path(directory) / "s_log_src" / "model_1.pt"
+            s_log_src.save(ckpt_log)
+
+            s_log_min = ThunderMoeCtsRunner(NativeSyntheticEnv(), cfg_log, str(Path(directory) / "s_log_min"), "cpu")
+            with patch.dict(os.environ, {
+                "NEWPOSE_WARMSTART_WEIGHTS_ONLY": "1",
+                "NEWPOSE_WARMSTART_MIN_STD": "0.75",
+            }):
+                s_log_min.load(ckpt_log)
+            expected_log_std = torch.full_like(s_log_min.alg.policy.log_std, 0.75)
+            expected_log_std[-1] = 1.1
+            self.assertTrue(torch.allclose(s_log_min.alg.policy.log_std.detach().exp(), expected_log_std, atol=1e-6))
+
 
 if __name__ == "__main__":
     unittest.main()

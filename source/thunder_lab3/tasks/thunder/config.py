@@ -7,6 +7,7 @@ unit-tested offline on any machine.
 from __future__ import annotations
 
 from collections.abc import Sequence
+import math
 
 import numpy as np
 import torch
@@ -24,20 +25,82 @@ ENTROPY_COEF = 0.005          # Prevents scalar action noise std divergence (was
 TEACHER_ENV_RATIO = 0.5       # 50/50 split gives blind Student 2x rollout samples (was 0.75)
 
 # Sim2Real domain randomization & solver headroom (learned from lope_rl_lab)
-FRICTION_RANGE = (0.25, 2.0)  # Drops unsolvable zero-friction ice-stairs (was 0.0..2.0)
+FRICTION_RANGE = (0.35, 2.0)  # Raises minimum friction off steep 40-deg downslope sliding threshold (was 0.25..2.0)
 IMU_TILT_BIAS_RAD = 0.04      # Per-episode +-2.3 deg IMU mounting bias on projected_gravity_b
 SOLVER_NJMAX = 512            # Headroom for multi-link sharp-stair Newton contacts (was 300)
 
-# Initial curriculum & anti-knock leg-clearance ramp (learned from lope_rl_lab)
+# Initial curriculum & 49.15 kg Thunder V5 contact/torque scaling (measured across 7 Newton terrains)
 MAX_INIT_TERRAIN_LEVEL = 1    # Start on L0-L1 (5-7 cm) so POSE stabilizes before climbing to L9
-UNDESIRED_CONTACT_THRESHOLD_N = 10.0
+CONTACT_FORCE_THRESHOLD_N = 1000.0  # ~2.07x static weight (482 N): clears L7/L9 p99.5 (828-889 N), guards >100 kgf/wheel impacts
+UNDESIRED_CONTACT_THRESHOLD_N = 50.0  # Standard binary count (no 4x+F/100 amplification); filters light Newton edge rubs (< Go2's 110 N)
+UNDESIRED_CONTACT_SMOOTH_THRESHOLD_N = 10.0  # Catch gentle thigh/knee slope drags on flat and 40-deg ramps
+UNDESIRED_CONTACT_SMOOTH_SCALE = 2.0
 UNDESIRED_CONTACT_WEIGHT = -1.0
 UNDESIRED_CONTACT_FINAL_WEIGHT = -2.0
 UNDESIRED_CONTACT_FINAL_UPDATE = 5000
+FRESH_JOINT_TORQUES_L2_WEIGHT = -2.0e-5  # Scaled for 49.15 kg / 120 Nm legs (was -6e-5 copied from 15 kg Go2)
+FRESH_WHEEL_TORQUES_L2_WEIGHT = -1.5e-4  # Lowered 5x from -7.5e-4 so 40-deg slope traction isn't penalized 4x more than legs
+
+# All-terrain slight inward hip tuck (0.08 rad) + outward/over-inward barriers, deadbanded anti-rearing, flat levelness, and yaw tracking
+FRESH_HIP_POS_PENALTY_WEIGHT = -0.25     # Active on all terrains; centers hips on a subtle 4.6 deg inward stance
+FRESH_HIP_TUCK_TARGET_RAD = 0.08         # Subtle inward adduction target (+0.08 rad ~ 4.6 deg; matches 0.4500 m static FK)
+FRESH_HIP_STRAIGHT_SCALE = 2.5           # Tightens straight walking & smooth slopes while relaxing smoothly on turns
+FRESH_HIP_LATERAL_STD = 0.35             # Smooth Gaussian relaxation over sqrt(vy^2 + (0.5*wz)^2)
+FRESH_HIP_L2_SCALE = 2.0                 # Quadratic gradient around 0.08 rad tuck target
+FRESH_HIP_OUTWARD_L1_SCALE = 1.5         # Extra L1 slope whenever splayed outward past vertical 0.0 rad
+FRESH_HIP_OUTWARD_L2_SCALE = 6.0         # Steep quadratic wall past vertical 0.0 rad (suppresses outward leg splay on stairs)
+FRESH_HIP_OVER_INWARD_RAD = 0.14         # Guard threshold (8.0 deg) above which further inward pinching is quadratic-penalized
+FRESH_HIP_OVER_INWARD_L2_SCALE = 4.0     # Quadratic wall past 0.14 rad inward adduction to prevent knee-knocking/over-pinching
+FRESH_EXCESS_TILT_WEIGHT = -8.0          # Quadratic penalty only beyond pitch > 42 deg or roll > 10 deg
+FRESH_MAX_PITCH_DEG = 42.0               # Clears 40-deg ramps & parallel L9 stairs straight-on (38 deg caused ramp crabbing)
+FRESH_MAX_ROLL_DEG = 10.0                # Headroom for lateral stairs & 20 cm boxes while guarding against roll
+FRESH_FLAT_ORIENTATION_L2_WEIGHT = -5.0  # Keeps chassis flat/level at high speed on flat without resisting 40-deg slopes
+FRESH_TRACK_YAW_STD = 0.35               # 2x sharper restoring gradient vs slow yaw drift on L9 stairs/slopes (was 0.5)
+
+# Wheeled-legged rolling suspension discipline (hold tight posture on flat/slopes/stairs_down without restricting climb)
+FRESH_JOINT_POS_PENALTY_WEIGHT = -0.01       # 1x moving baseline on stairs_up/boxes/rough/wave
+FRESH_FLAT_POSTURE_SCALE = 20.0              # -0.20 on flat while moving (holds symmetrical POSE even at 2+ m/s)
+FRESH_STAND_STILL_POSTURE_SCALE = 25.0       # -0.25 on flat while standing
+FRESH_SLOPE_POSTURE_SCALE = 15.0             # -0.15 on slopes (holds symmetric knee clearance on 40-deg ramps)
+FRESH_STAIRS_DOWN_POSTURE_SCALE = 4.0        # -0.04 on stairs_down (replaces leg flailing with compliant wheel step-downs)
+FRESH_POSTURE_L2_SCALE = 3.0                 # Quadratic thigh/calf posture term breaking asymmetric multi-frame lock-in
+FRESH_SMOOTH_SYMMETRY_WEIGHT = -0.80         # Explicit L/R sagittal mirror symmetry on flat & smooth slopes (gated down on turns)
+FRESH_SMOOTH_SYMMETRY_LAT_STD = 0.35         # Smooth Gaussian relaxation over sqrt(vy^2 + (0.5*wz)^2)
+FRESH_LEG_JOINT_VEL_L2_WEIGHT = -1.0e-3      # 1x light global damping on stairs/boxes/rough/wave (~-0.05/s on L9 stairs)
+FRESH_SMOOTH_LEG_VEL_SCALE = 20.0            # -0.02 on flat & smooth slopes (allows static slope lean, kills 1.75 Hz pumping)
+
+# Smooth-terrain 4-wheel traction, stair-descent grounding, surface-normal height ref, and obstacle stepping cadence
+FRESH_SMOOTH_WHEEL_AIR_WEIGHT = -1.00        # Per airborne wheel (<10 N) on flat (-1.00/wheel pins all 4 wheels at high speed)
+FRESH_SLOPE_WHEEL_AIR_SCALE = 0.15           # -0.15 per airborne wheel on 40-deg slopes (avoids forcing uphill lunge to keep load)
+FRESH_STAIRS_DOWN_WHEEL_AIR_SCALE = 0.20     # -0.20 per airborne wheel on stairs_down (kills 0-wheel jumps down steps)
+FRESH_WHEEL_CONTACT_THRESHOLD_N = 10.0       # Normal force threshold (N) distinguishing grounded vs airborne wheel
+FRESH_TARGET_HEIGHT = 0.450                  # Normal clearance (m) matching exact 0.08 rad inward-tuck static FK height (0.4500 m)
+FRESH_HEIGHT_TOLERANCE = 0.020               # Deadband [0.430, 0.470] m preventing crouch-collapse on 40-deg downslopes
+FRESH_HEIGHT_FINAL_SCALE = 15.0              # Base-height curriculum ramps from 1x (-1.0) to 15x (-15.0)
+FRESH_HEIGHT_MAX_REF_SPEED = 1.2             # Clears 0.964 m/s vertical terrain rate at 1.5 m/s on 40-deg slopes
+FRESH_HEIGHT_MAX_REF_LAG = 0.15
+FRESH_HEIGHT_MIN_NORMAL_COS = math.cos(math.radians(45.0))
+FRESH_OBSTACLE_TROT_WEIGHT = 0.25            # +0.25 for crisp 2-beat diagonal trot on climbing obstacles (excludes stairs_down)
+FRESH_OBSTACLE_STRIDE_WEIGHT = 4.0           # Touchdown bonus (scaled for 50 Hz step_dt=0.02s -> ~+0.08..+0.15/s) for clean strides
+FRESH_OBSTACLE_STRIDE_MIN_S = 0.12           # Filters <120 ms riser-scuffing micro-hops
+FRESH_OBSTACLE_STRIDE_MAX_S = 0.32           # Caps bonus at 0.20 s above min to prevent exaggerated leaping
 
 # Exact GB building-code randomized stair treads (m), avoiding fixed 30 cm overfitting
 STAIR_STEP_WIDTH_DEFAULT = 0.30
 STAIR_STEP_WIDTH_RANGE = (0.26, 0.30)
+
+# Stair command bounds, hold time, and sub-terrain proportions
+# Prevents 1.41 m/s 45-deg corner slams and 5 s mid-climb reversals on 90-deg box-ring stairs
+STAIR_COMMAND_RANGES = {
+    "lin_vel_x": (-0.6, 1.0),
+    "lin_vel_y": (-0.5, 0.5),
+    "ang_vel_yaw": (-1.0, 1.0),
+}
+STAIR_COMMAND_RESAMPLING_TIME_S = 10.0
+FLAT_PROPORTION = 0.15
+BOXES_PROPORTION = 0.10
+STAIRS_UP_PROPORTION = 0.20
+RANDOM_ROUGH_PROPORTION = 0.10
 
 # Evaluation terrain aliases accepted by CLI & playback env
 EVAL_TERRAIN_MAP = {
@@ -51,7 +114,33 @@ EVAL_TERRAIN_MAP = {
     "wave": "wave",
 }
 
+# Warmstart speed curriculum catch-up slope: total advance <= (1 + 5) = 6x eff iters per update (<= +0.60 m/s per 1k iters)
+WARMSTART_SPEED_CATCHUP_RATE = 5.0
+
 _CMD_AXES = ("lin_vel_x", "lin_vel_y", "ang_vel_yaw")
+
+
+def effective_speed_curriculum_iter(
+    local_iteration: float,
+    prior_updates: int = 0,
+    speed_start_iter: float = 0.0,
+    catchup_rate: float = WARMSTART_SPEED_CATCHUP_RATE,
+) -> float:
+    """Compute effective speed-curriculum iteration with bounded catch-up after warmstarts."""
+    if isinstance(prior_updates, bool) or not isinstance(prior_updates, int) or prior_updates < 0:
+        raise ValueError(f"prior_updates must be a non-negative integer, got {prior_updates!r}")
+    local_val = float(local_iteration)
+    start_val = float(speed_start_iter)
+    rate_val = float(catchup_rate)
+    if not math.isfinite(local_val) or not math.isfinite(start_val) or not math.isfinite(rate_val):
+        raise ValueError("curriculum iteration parameters must be finite")
+    if start_val < 0.0 or rate_val < 0.0:
+        raise ValueError("speed_start_iter and catchup_rate must be non-negative")
+    t = max(0.0, local_val)
+    prior_val = float(prior_updates)
+    if prior_val <= start_val:
+        return start_val + t
+    return min(prior_val + t, start_val + (1.0 + rate_val) * t)
 
 
 def interpolate_command_ranges(

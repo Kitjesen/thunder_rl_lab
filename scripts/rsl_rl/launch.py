@@ -7,6 +7,7 @@ import argparse
 from datetime import datetime, timezone
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import runpy
@@ -43,6 +44,16 @@ def main():
     parser.add_argument("--resume", action="store_true", help="Resume a native fresh-run checkpoint")
     parser.add_argument("--warmstart", action="store_true",
                         help="Load neural weights only from --checkpoint and reset optimizers/curriculum to iter 0")
+    parser.add_argument("--allow-urdf-change", action="store_true",
+                        help="With --warmstart only: allow loading weights across compatible URDF edits while keeping network locked")
+    parser.add_argument("--prior-updates", type=int, default=None,
+                        help="With --warmstart only: cumulative lineage updates completed before this run")
+    parser.add_argument("--speed-start-iter", type=float, default=None,
+                        help="With --warmstart only: starting speed-curriculum iteration (defaults to checkpoint value)")
+    parser.add_argument("--speed-catchup-rate", type=float, default=None,
+                        help="With --warmstart only: extra speed-curriculum iterations caught up per update")
+    parser.add_argument("--warmstart-min-std", type=float, default=None,
+                        help="With --warmstart only: minimum policy action noise std floor applied on load")
     parser.add_argument("--legacy", action="store_true", help="Playback only: use the frozen 19538 environment")
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--run-name", default="")
@@ -74,6 +85,23 @@ def main():
         parser.error("--resume requires training and an explicit --checkpoint")
     if args.warmstart and (args.mode != "train" or args.checkpoint is None):
         parser.error("--warmstart requires training and an explicit --checkpoint")
+    if args.allow_urdf_change and not args.warmstart:
+        parser.error("--allow-urdf-change requires --warmstart")
+    for flag_name, value in (
+        ("--prior-updates", args.prior_updates),
+        ("--speed-start-iter", args.speed_start_iter),
+        ("--speed-catchup-rate", args.speed_catchup_rate),
+    ):
+        if value is not None:
+            if not args.warmstart:
+                parser.error(f"{flag_name} requires --warmstart")
+            if not math.isfinite(float(value)) or float(value) < 0.0:
+                parser.error(f"{flag_name} must be finite and non-negative")
+    if args.warmstart_min_std is not None:
+        if not args.warmstart:
+            parser.error("--warmstart-min-std requires --warmstart")
+        if not math.isfinite(float(args.warmstart_min_std)) or float(args.warmstart_min_std) <= 0.0:
+            parser.error("--warmstart-min-std must be finite and positive")
     if args.mode == "train" and args.checkpoint is not None and not (args.resume or args.warmstart):
         parser.error("Fresh training loads no checkpoint; use --resume or --warmstart explicitly")
     if args.legacy and args.mode != "play":
@@ -128,7 +156,14 @@ def main():
             "training_state": ("playback" if args.mode == "play" else
                                "warmstart_weights_only_from_0" if args.warmstart else
                                "native_resume_with_episode_reset" if args.resume else "fresh_random_initialization_from_0"),
-            "checkpoint_validation": "native format/task/course checked for resume; warmstart locks URDF/network; legacy continuation remains blocked",
+            "checkpoint_validation": ("native format/task/course checked for resume; warmstart locks network (URDF override enabled); legacy continuation remains blocked"
+                                      if args.allow_urdf_change else
+                                      "native format/task/course checked for resume; warmstart locks URDF/network; legacy continuation remains blocked"),
+            "allow_urdf_change": bool(args.allow_urdf_change),
+            "prior_updates": args.prior_updates,
+            "speed_start_iter": args.speed_start_iter,
+            "speed_catchup_rate": args.speed_catchup_rate,
+            "warmstart_min_std": args.warmstart_min_std,
             "recording": "Go2 video_utils / env.video_recorders / Newton GL" if args.video else "disabled"}
     print(json.dumps(plan, indent=2), flush=True)
     if not args.execute:
@@ -168,6 +203,20 @@ def main():
         os.environ["NEWPOSE_WARMSTART_WEIGHTS_ONLY"] = "1"
     else:
         os.environ.pop("NEWPOSE_WARMSTART_WEIGHTS_ONLY", None)
+    if args.allow_urdf_change:
+        os.environ["NEWPOSE_WARMSTART_ALLOW_URDF_CHANGE"] = "1"
+    else:
+        os.environ.pop("NEWPOSE_WARMSTART_ALLOW_URDF_CHANGE", None)
+    for env_key, arg_val in (
+        ("NEWPOSE_WARMSTART_PRIOR_UPDATES", args.prior_updates),
+        ("NEWPOSE_WARMSTART_SPEED_START_ITER", args.speed_start_iter),
+        ("NEWPOSE_WARMSTART_SPEED_CATCHUP_RATE", args.speed_catchup_rate),
+        ("NEWPOSE_WARMSTART_MIN_STD", args.warmstart_min_std),
+    ):
+        if arg_val is not None:
+            os.environ[env_key] = str(arg_val)
+        else:
+            os.environ.pop(env_key, None)
     if args.mode == "play":
         os.environ["NEWPOSE_EVAL_TERRAIN"] = args.terrain or "mixed"
         if args.level is not None:
