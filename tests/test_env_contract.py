@@ -11,10 +11,11 @@ import yaml
 from thunder_lab3.tasks.thunder.env_cfg import (RewardsCfg,FreshRewardsCfg,CommandsCfg,ObservationsCfg,
     ThunderNewposeEnvCfg,ThunderNewposePlayEnvCfg,ThunderFreshEnvCfg,ThunderFreshPlayEnvCfg)
 from thunder_lab3.tasks.thunder.config import (
-    CONTACT_FORCE_THRESHOLD_N,EVAL_TERRAIN_MAP,FRESH_CALF_SPLAY_WEIGHT,FRESH_EXCESS_TILT_WEIGHT,
+    CONTACT_FORCE_THRESHOLD_N,EVAL_TERRAIN_MAP,FRESH_CALF_OVEREXT_SCALE,FRESH_CALF_SPLAY_WEIGHT,FRESH_EXCESS_TILT_WEIGHT,
     FRESH_FLAT_POSTURE_SCALE,FRESH_FLAT_TURN_LEG_VEL_SCALE,FRESH_GAIT_CONTACT_THRESHOLD_N,FRESH_GAIT_MIN_CMD_SPEED,
     FRESH_HIP_LATERAL_L2_SCALE,FRESH_HIP_POS_PENALTY_WEIGHT,
     FRESH_HIP_SPLAY_L2_WEIGHT,FRESH_HIP_STRAIGHT_SCALE,FRESH_HIP_SYM_L2_SCALE,
+    FRESH_HIP_VEL_L2_WEIGHT,FRESH_HIP_VEL_LATERAL_SCALE,
     FRESH_JOINT_POS_PENALTY_WEIGHT,FRESH_JOINT_TORQUES_L2_WEIGHT,
     FRESH_KNEE_ABOVE_CHASSIS_WEIGHT,FRESH_LEG_JOINT_VEL_L2_WEIGHT,
     FRESH_LOCAL_FLAT_LEG_LOCK_L2_WEIGHT,FRESH_LOCAL_FLAT_MAX_PTP_M,FRESH_LOCAL_FLAT_SYM_SCALE,
@@ -22,11 +23,12 @@ from thunder_lab3.tasks.thunder.config import (
     FRESH_MAX_KNEE_ABOVE_HIP_M,FRESH_MAX_PITCH_DEG,FRESH_MAX_ROLL_DEG,FRESH_MAX_WHEEL_BEHIND_HIP_M,FRESH_MIN_CALF_FWD_DEG,
     FRESH_ROUGH_DOUBLE_FLIGHT_WEIGHT,FRESH_ROUGH_STRIDE_MAX_AIR_S,FRESH_ROUGH_STRIDE_MIN_AIR_S,
     FRESH_ROUGH_STRIDE_REAR_SCALE,FRESH_ROUGH_STRIDE_RHYTHM_WEIGHT,FRESH_ROUGH_TROT_GAIT_WEIGHT,
-    FRESH_SMOOTH_LEG_VEL_SCALE,FRESH_SMOOTH_WHEEL_AIRBORNE_FLAT_TURN_MULTI_SCALE,
+    FRESH_SMOOTH_LEG_VEL_SCALE,FRESH_SMOOTH_WHEEL_AIRBORNE_FLAT_LATERAL_SCALE,
+    FRESH_SMOOTH_WHEEL_AIRBORNE_FLAT_TURN_MULTI_SCALE,
     FRESH_SMOOTH_WHEEL_AIRBORNE_FLAT_TURN_SCALE,
     FRESH_SMOOTH_WHEEL_AIRBORNE_SLOPE_SCALE,
     FRESH_SMOOTH_WHEEL_AIRBORNE_TURN_CMD,FRESH_SMOOTH_WHEEL_AIRBORNE_WEIGHT,
-    FRESH_STAND_STILL_POSTURE_SCALE,FRESH_TRACK_YAW_STD,FRESH_TRACK_YAW_WEIGHT,
+    FRESH_STAND_STILL_POSTURE_SCALE,FRESH_STRAIGHT_VY_L2_WEIGHT,FRESH_TRACK_YAW_STD,FRESH_TRACK_YAW_WEIGHT,
     FRESH_UNEVEN_STALL_MIN_CMD,FRESH_UNEVEN_STALL_MIN_RATIO,FRESH_UNEVEN_STALL_WEIGHT,
     FRESH_WHEEL_AIR_SPEED_MARGIN,FRESH_WHEEL_GND_SLIP_DEADBAND,FRESH_WHEEL_GND_YAW_DEADBAND_SCALE,
     FRESH_WHEEL_RADIUS_M,
@@ -286,6 +288,13 @@ class FullContractTest(unittest.TestCase):
         self.assertEqual(fresh.hip_splay_l2.params['lateral_scale'],FRESH_HIP_LATERAL_L2_SCALE)
         self.assertEqual(fresh.hip_splay_l2.params['sym_scale'],FRESH_HIP_SYM_L2_SCALE)
         self.assertFalse(hasattr(old,'hip_splay_l2'))
+        self.assertIs(fresh.straight_hip_vel_l2.func,mdp.straight_hip_vel_l2)
+        self.assertEqual(fresh.straight_hip_vel_l2.weight,FRESH_HIP_VEL_L2_WEIGHT)
+        self.assertEqual(fresh.straight_hip_vel_l2.params['lateral_scale'],FRESH_HIP_VEL_LATERAL_SCALE)
+        self.assertFalse(hasattr(old,'straight_hip_vel_l2'))
+        self.assertIs(fresh.straight_lateral_vel_l2.func,mdp.straight_lateral_vel_l2)
+        self.assertEqual(fresh.straight_lateral_vel_l2.weight,FRESH_STRAIGHT_VY_L2_WEIGHT)
+        self.assertFalse(hasattr(old,'straight_lateral_vel_l2'))
         self.assertIs(fresh.excess_tilt_l2.func,mdp.excess_tilt_l2)
         self.assertEqual(fresh.excess_tilt_l2.weight,FRESH_EXCESS_TILT_WEIGHT)
         self.assertEqual(fresh.excess_tilt_l2.params,{'max_pitch_deg':FRESH_MAX_PITCH_DEG,'max_roll_deg':FRESH_MAX_ROLL_DEG})
@@ -307,6 +316,7 @@ class FullContractTest(unittest.TestCase):
         self.assertEqual(fresh.calf_backward_splay_l2.weight,FRESH_CALF_SPLAY_WEIGHT)
         self.assertEqual(fresh.calf_backward_splay_l2.params['min_calf_fwd_deg'],FRESH_MIN_CALF_FWD_DEG)
         self.assertEqual(fresh.calf_backward_splay_l2.params['max_calf_fwd_deg'],FRESH_MAX_CALF_FWD_DEG)
+        self.assertEqual(fresh.calf_backward_splay_l2.params['upper_scale'],FRESH_CALF_OVEREXT_SCALE)
         self.assertFalse(hasattr(old,'calf_backward_splay_l2'))
         self.assertIs(fresh.wheel_backward_retreat_l2.func,mdp.wheel_backward_retreat_l2)
         self.assertEqual(fresh.wheel_backward_retreat_l2.weight,FRESH_WHEEL_RETREAT_WEIGHT)
@@ -326,6 +336,7 @@ class FullContractTest(unittest.TestCase):
         self.assertEqual(fresh.smooth_wheel_airborne_penalty.params['contact_threshold_n'],FRESH_GAIT_CONTACT_THRESHOLD_N)
         self.assertEqual(fresh.smooth_wheel_airborne_penalty.params['flat_turn_scale'],FRESH_SMOOTH_WHEEL_AIRBORNE_FLAT_TURN_SCALE)
         self.assertEqual(fresh.smooth_wheel_airborne_penalty.params['flat_turn_multi_scale'],FRESH_SMOOTH_WHEEL_AIRBORNE_FLAT_TURN_MULTI_SCALE)
+        self.assertEqual(fresh.smooth_wheel_airborne_penalty.params['flat_lateral_scale'],FRESH_SMOOTH_WHEEL_AIRBORNE_FLAT_LATERAL_SCALE)
         self.assertEqual(fresh.smooth_wheel_airborne_penalty.params['turn_cmd_threshold'],FRESH_SMOOTH_WHEEL_AIRBORNE_TURN_CMD)
         self.assertEqual(fresh.smooth_wheel_airborne_penalty.params['slope_scale'],FRESH_SMOOTH_WHEEL_AIRBORNE_SLOPE_SCALE)
         self.assertFalse(hasattr(old,'smooth_wheel_airborne_penalty'))
@@ -913,8 +924,67 @@ class FullContractTest(unittest.TestCase):
             reverse_yaw_scale=FRESH_WHEEL_REVERSE_YAW_SCALE,
         )
         torch.testing.assert_close(slip4[:2], torch.zeros(2), atol=1e-6, rtol=0.0)
-        self.assertAlmostEqual(float(slip4[2]), 3.0 * (0.20**2), places=5)
+        self.assertAlmostEqual(float(slip4[2]), FRESH_WHEEL_REVERSE_SCALE * (0.20**2), places=5)
         self.assertAlmostEqual(float(slip4[3]), (0.80 - (0.25 + 0.55 * 0.8))**2, places=5)
+
+    def test_v13_butt_wobble_dampers_flat_lateral_stepping_and_calf_overext_scale(self):
+        # 5 envs: straight, flat turn, flat lateral strafe, flat mirror strafe, slope lateral strafe
+        n=5
+        cmds=torch.tensor([
+            [0.8, 0.0, 0.0],
+            [0.6, 0.0, 0.8],
+            [0.0, 0.5, 0.0],
+            [0.0, -0.5, 0.0],
+            [0.0, 0.5, 0.0],
+        ], dtype=torch.float32)
+        hvel=torch.tensor([[1.0, -1.0, 0.5, -0.5]]*n, dtype=torch.float32)  # sum_sq = 2.5
+        lin_vel_b=torch.tensor([[0.8, 0.3, 0.0],[0.6, 0.3, 0.0],[0.0, 0.5, 0.0],[0.0, -0.5, 0.0],[0.0, 0.5, 0.0]], dtype=torch.float32)
+        nn=torch.zeros(n, 4, 3); nn[:, :2, 2]=150.0  # 2 grounded, 2 airborne
+        masks={
+            'flat': torch.tensor([True, True, True, True, False]),
+            'hf_pyramid_slope_inv': torch.tensor([False, False, False, False, True]),
+        }
+        terrain=NS(cfg=NS(terrain_type='generator',terrain_generator=NS(sub_terrains={'flat':None,'hf_pyramid_slope_inv':None})),
+            terrain_types=torch.zeros(n,dtype=torch.long))
+        class Scene(dict):pass
+        scene=Scene(robot=NS(data=NS(joint_vel=NS(torch=hvel),root_lin_vel_b=NS(torch=lin_vel_b))))
+        scene.terrain=terrain
+        scene.sensors={'contact_forces':NS(data=NS(net_normal_forces_w=NS(torch=nn)))}
+        env=NS(scene=scene,num_envs=n,device='cpu',command_manager=NS(get_command=lambda _:cmds))
+        hcfg=NS(name='robot',joint_ids=[0,1,2,3])
+        wcfg=NS(name='contact_forces',body_ids=[0,1,2,3])
+
+        hv_cost=mdp.straight_hip_vel_l2(env, hcfg, lateral_scale=FRESH_HIP_VEL_LATERAL_SCALE)
+        torch.testing.assert_close(hv_cost, torch.tensor([2.5, 0.375, 0.375, 0.375, 0.375]), atol=1e-6, rtol=0.0)
+        vy_cost=mdp.straight_lateral_vel_l2(env)
+        torch.testing.assert_close(vy_cost, torch.tensor([0.09, 0.0, 0.0, 0.0, 0.0]), atol=1e-6, rtol=0.0)
+
+        with patch.object(mdp,'get_terrain_masks',return_value=masks):
+            air=mdp.smooth_wheel_airborne_penalty(
+                env, wcfg,
+                flat_turn_scale=FRESH_SMOOTH_WHEEL_AIRBORNE_FLAT_TURN_SCALE,
+                flat_turn_multi_scale=FRESH_SMOOTH_WHEEL_AIRBORNE_FLAT_TURN_MULTI_SCALE,
+                flat_lateral_scale=FRESH_SMOOTH_WHEEL_AIRBORNE_FLAT_LATERAL_SCALE,
+                turn_cmd_threshold=FRESH_SMOOTH_WHEEL_AIRBORNE_TURN_CMD,
+                slope_scale=FRESH_SMOOTH_WHEEL_AIRBORNE_SLOPE_SCALE,
+            )
+        # env0 straight flat(2.0), env1 flat turn 2-air banned(3.0), env2/3 flat lateral freed(0.0), env4 slope stays 1.5x(3.0)
+        torch.testing.assert_close(air, torch.tensor([2.0, 3.0, 0.0, 0.0, 3.0]), atol=1e-6, rtol=0.0)
+
+        # calf_backward_splay_l2 upper_scale=2.5 amplifies >52 deg crutch over-extension without affecting <10 deg
+        q_id=mdp.quat_from_euler_xyz(torch.tensor([0.0]), torch.tensor([0.0]), torch.tensor([0.0])).repeat(2, 1)
+        bpos=torch.zeros(2, 8, 3)
+        # env 0: 70 deg forward (over-extended), env 1: 0 deg vertical (<10 deg)
+        bpos[0, 4:8, 0]=math.sin(math.radians(70.0)); bpos[0, 4:8, 2]=-math.cos(math.radians(70.0))
+        bpos[1, 4:8, 0]=0.0; bpos[1, 4:8, 2]=-1.0
+        sc_c=Scene(robot=NS(data=NS(body_pos_w=NS(torch=bpos),root_quat_w=NS(torch=q_id))))
+        env_c=NS(scene=sc_c,num_envs=2,device='cpu')
+        ccfg=NS(name='robot',body_ids=[0,1,2,3]); wfcfg=NS(name='robot',body_ids=[4,5,6,7])
+        c_cost=mdp.calf_backward_splay_l2(env_c, ccfg, wfcfg, min_calf_fwd_deg=10.0, max_calf_fwd_deg=52.0, upper_scale=2.5)
+        exp0=4.0 * 2.5 * (math.sin(math.radians(70.0)) - math.sin(math.radians(52.0)))**2
+        exp1=4.0 * (math.sin(math.radians(10.0)) - 0.0)**2
+        self.assertAlmostEqual(float(c_cost[0]), exp0, places=5)
+        self.assertAlmostEqual(float(c_cost[1]), exp1, places=5)
 
     def test_tile_exit_and_promotion_use_the_same_boundary(self):
         n=3;called=[]

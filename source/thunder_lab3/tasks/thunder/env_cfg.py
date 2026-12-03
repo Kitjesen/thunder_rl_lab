@@ -21,6 +21,7 @@ from .commands import ThunderRLGymVelocityCommandCfg,ThunderTerrainLevels
 from .config import (
     CONTACT_FORCE_THRESHOLD_N,
     EVAL_TERRAIN_MAP,
+    FRESH_CALF_OVEREXT_SCALE,
     FRESH_CALF_SPLAY_WEIGHT,
     FRESH_EXCESS_TILT_WEIGHT,
     FRESH_FLAT_POSTURE_SCALE,
@@ -32,6 +33,8 @@ from .config import (
     FRESH_HIP_SPLAY_L2_WEIGHT,
     FRESH_HIP_STRAIGHT_SCALE,
     FRESH_HIP_SYM_L2_SCALE,
+    FRESH_HIP_VEL_L2_WEIGHT,
+    FRESH_HIP_VEL_LATERAL_SCALE,
     FRESH_JOINT_POS_PENALTY_WEIGHT,
     FRESH_JOINT_TORQUES_L2_WEIGHT,
     FRESH_KNEE_ABOVE_CHASSIS_WEIGHT,
@@ -54,12 +57,14 @@ from .config import (
     FRESH_ROUGH_STRIDE_RHYTHM_WEIGHT,
     FRESH_ROUGH_TROT_GAIT_WEIGHT,
     FRESH_SMOOTH_LEG_VEL_SCALE,
+    FRESH_SMOOTH_WHEEL_AIRBORNE_FLAT_LATERAL_SCALE,
     FRESH_SMOOTH_WHEEL_AIRBORNE_FLAT_TURN_MULTI_SCALE,
     FRESH_SMOOTH_WHEEL_AIRBORNE_FLAT_TURN_SCALE,
     FRESH_SMOOTH_WHEEL_AIRBORNE_SLOPE_SCALE,
     FRESH_SMOOTH_WHEEL_AIRBORNE_TURN_CMD,
     FRESH_SMOOTH_WHEEL_AIRBORNE_WEIGHT,
     FRESH_STAND_STILL_POSTURE_SCALE,
+    FRESH_STRAIGHT_VY_L2_WEIGHT,
     FRESH_TRACK_YAW_STD,
     FRESH_TRACK_YAW_WEIGHT,
     FRESH_UNEVEN_STALL_MIN_CMD,
@@ -215,6 +220,11 @@ class FreshRewardsCfg(RewardsCfg):
     hip_splay_l2=RewardTermCfg(func=mdp.hip_deviation_l2,weight=FRESH_HIP_SPLAY_L2_WEIGHT,
         params={'command_name':'base_velocity','asset_cfg':HIP_JOINTS,
                 'lateral_scale':FRESH_HIP_LATERAL_L2_SCALE,'sym_scale':FRESH_HIP_SYM_L2_SCALE})
+    straight_hip_vel_l2=RewardTermCfg(func=mdp.straight_hip_vel_l2,weight=FRESH_HIP_VEL_L2_WEIGHT,
+        params={'command_name':'base_velocity','asset_cfg':HIP_JOINTS,
+                'lateral_scale':FRESH_HIP_VEL_LATERAL_SCALE})
+    straight_lateral_vel_l2=RewardTermCfg(func=mdp.straight_lateral_vel_l2,weight=FRESH_STRAIGHT_VY_L2_WEIGHT,
+        params={'command_name':'base_velocity'})
     # Deadbanded anti-rearing & roll guard: free up to 42 deg pitch / 5 deg roll, quadratic above.
     excess_tilt_l2=RewardTermCfg(func=mdp.excess_tilt_l2,weight=FRESH_EXCESS_TILT_WEIGHT,
         params={'max_pitch_deg':FRESH_MAX_PITCH_DEG,'max_roll_deg':FRESH_MAX_ROLL_DEG})
@@ -229,10 +239,10 @@ class FreshRewardsCfg(RewardsCfg):
                 'sym_scale':FRESH_LOCAL_FLAT_SYM_SCALE,
                 'turn_scale':FRESH_LOCAL_FLAT_TURN_SCALE,
                 'turn_cmd_threshold':FRESH_SMOOTH_WHEEL_AIRBORNE_TURN_CMD})
-    # Direct parallel-elbow (>>) stair-posture guards: calf [+15,+55] deg window, wheel retreat, and knee-below-chassis cap.
+    # Direct parallel-elbow (>>) stair-posture guards: calf [+10,+52] deg window (2.5x on >52 deg over-extension), wheel retreat, and knee cap.
     calf_backward_splay_l2=RewardTermCfg(func=mdp.calf_backward_splay_l2,weight=FRESH_CALF_SPLAY_WEIGHT,
         params={'calf_cfg':CALF_LINKS,'wheel_cfg':WHEEL_LINKS,'min_calf_fwd_deg':FRESH_MIN_CALF_FWD_DEG,
-                'max_calf_fwd_deg':FRESH_MAX_CALF_FWD_DEG})
+                'max_calf_fwd_deg':FRESH_MAX_CALF_FWD_DEG,'upper_scale':FRESH_CALF_OVEREXT_SCALE})
     wheel_backward_retreat_l2=RewardTermCfg(func=mdp.wheel_backward_retreat_l2,weight=FRESH_WHEEL_RETREAT_WEIGHT,
         params={'thigh_cfg':THIGH_LINKS,'wheel_cfg':WHEEL_LINKS,'max_behind_hip_m':FRESH_MAX_WHEEL_BEHIND_HIP_M})
     knee_above_chassis_l2=RewardTermCfg(func=mdp.knee_above_chassis_l2,weight=FRESH_KNEE_ABOVE_CHASSIS_WEIGHT,
@@ -242,7 +252,7 @@ class FreshRewardsCfg(RewardsCfg):
                 'sensor_cfg':HEIGHT_SCANNER,'local_flat_x':FRESH_LOCAL_FLAT_X,'local_flat_max_ptp_m':FRESH_LOCAL_FLAT_MAX_PTP_M,
                 'command_name':'base_velocity','flat_turn_smooth_scale':FRESH_FLAT_TURN_LEG_VEL_SCALE,
                 'turn_cmd_threshold':FRESH_SMOOTH_WHEEL_AIRBORNE_TURN_CMD})
-    # Smooth-terrain 4-wheel contact (1.5x on slopes, 1.0x straight flat; on flat turns 1-wheel pivot=0.15x while >=2-wheel trot=1.5x banned).
+    # Smooth-terrain 4-wheel contact (1.5x slopes, 1.0x straight flat; flat turns 1w=0.15x / >=2w=1.5x banned; flat lateral strafe=0.0).
     smooth_wheel_airborne_penalty=RewardTermCfg(func=mdp.smooth_wheel_airborne_penalty,
         weight=FRESH_SMOOTH_WHEEL_AIRBORNE_WEIGHT,
         params={'sensor_cfg':WHEEL_CONTACTS,'height_sensor_cfg':HEIGHT_SCANNER,
@@ -251,6 +261,7 @@ class FreshRewardsCfg(RewardsCfg):
                 'command_name':'base_velocity',
                 'flat_turn_scale':FRESH_SMOOTH_WHEEL_AIRBORNE_FLAT_TURN_SCALE,
                 'flat_turn_multi_scale':FRESH_SMOOTH_WHEEL_AIRBORNE_FLAT_TURN_MULTI_SCALE,
+                'flat_lateral_scale':FRESH_SMOOTH_WHEEL_AIRBORNE_FLAT_LATERAL_SCALE,
                 'turn_cmd_threshold':FRESH_SMOOTH_WHEEL_AIRBORNE_TURN_CMD,
                 'slope_scale':FRESH_SMOOTH_WHEEL_AIRBORNE_SLOPE_SCALE})
     # Uneven-terrain-only gait-rhythm shaping: pure diagonal trot + rear-emphasized stride cadence (0 on flat/slopes).

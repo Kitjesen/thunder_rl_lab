@@ -387,6 +387,34 @@ def hip_deviation_l2(env, asset_cfg, command_name='base_velocity', lateral_cmd_i
     return cost
 
 
+def straight_hip_vel_l2(env, asset_cfg, command_name='base_velocity', lateral_cmd_idxs=(1, 2),
+                        lateral_scale=0.15, lateral_threshold=0.15, max_penalty=200.0):
+    """Damp hip abduction angular velocity during straight/standing motion (eliminates stair/slope butt wobble).
+
+    Applies full 1.0x damping on hip velocities whenever commanded lateral/yaw speed is below
+    ``lateral_threshold`` across all terrains (stairs, slopes, flat, boxes, rough), relaxing to
+    ``lateral_scale`` during active turns/strafing. 100% L/R mirror invariant.
+    """
+    data = env.scene[asset_cfg.name].data
+    vel_sq = data.joint_vel.torch[:, asset_cfg.joint_ids].square().sum(dim=1).clamp(max=float(max_penalty))
+    cmd = env.command_manager.get_command(command_name)[:, list(lateral_cmd_idxs)]
+    straight = torch.linalg.vector_norm(cmd, dim=1) < float(lateral_threshold)
+    return torch.where(straight, vel_sq, float(lateral_scale) * vel_sq)
+
+
+def straight_lateral_vel_l2(env, command_name='base_velocity', vy_cmd_threshold=0.05,
+                            yaw_cmd_threshold=0.15, max_penalty=10.0):
+    """Penalize unintended body-frame lateral sway (vy) during straight climbing and rolling.
+
+    Strictly 0.0 whenever deliberate lateral strafing (``|cmd_vy| >= vy_cmd_threshold``) or
+    active yaw turning (``|cmd_wz| >= yaw_cmd_threshold``) is commanded. 100% L/R mirror invariant.
+    """
+    cmd = env.command_manager.get_command(command_name)
+    straight = (cmd[:, 1].abs() < float(vy_cmd_threshold)) & (cmd[:, 2].abs() < float(yaw_cmd_threshold))
+    vy_sq = tensor(env.scene['robot'].data.root_lin_vel_b)[:, 1].square().clamp(max=float(max_penalty))
+    return torch.where(straight, vy_sq, 0.0)
+
+
 def excess_tilt_l2(env, max_pitch_deg=42.0, max_roll_deg=10.0):
     """Quadratic penalty for pitch/roll exceeding comfortable stair/slope deadbands.
 
@@ -420,13 +448,15 @@ def _body_frame_link_vectors(env, from_cfg, to_cfg):
     return quat_apply_inverse(quat_flat, diff_w.reshape(-1, 3)).reshape(n, k, 3)
 
 
-def calf_backward_splay_l2(env, calf_cfg, wheel_cfg, min_calf_fwd_deg=15.0, max_calf_fwd_deg=None):
+def calf_backward_splay_l2(env, calf_cfg, wheel_cfg, min_calf_fwd_deg=15.0, max_calf_fwd_deg=None,
+                           upper_scale=1.0):
     """Deadbanded quadratic guard keeping calves inside the parallel-elbow forward-down window.
 
     Measures each leg's body-frame calf vector (knee -> wheel) forward sine ``dx / ||v||``.
     Zero whenever ``min_calf_fwd_deg <= angle <= max_calf_fwd_deg`` (clearing flat POSE +46 deg,
     40-deg ramps +19..50 deg, and clean stair climbs +20..48 deg); quadratically penalizes
-    backward calf splay (< min) and horizontal stiff-crutch over-extension (> max).
+    backward calf splay (< min) and horizontal stiff-crutch over-extension (> max, weighted by
+    ``upper_scale``).
     """
     calf_vec_b = _body_frame_link_vectors(env, calf_cfg, wheel_cfg)
     calf_len = torch.linalg.vector_norm(calf_vec_b, dim=-1).clamp_min(1.0e-6)
@@ -437,7 +467,7 @@ def calf_backward_splay_l2(env, calf_cfg, wheel_cfg, min_calf_fwd_deg=15.0, max_
     if max_calf_fwd_deg is not None:
         max_sin = math.sin(math.radians(float(max_calf_fwd_deg)))
         excess = (fwd_sin - max_sin).clamp_min(0.0)
-        cost = cost + excess.square()
+        cost = cost + float(upper_scale) * excess.square()
     return cost.sum(dim=1)
 
 
@@ -499,31 +529,41 @@ def smooth_wheel_airborne_penalty(env, sensor_cfg, height_sensor_cfg=None,
                                   local_flat_max_ptp_m=0.03, contact_threshold_n=10.0,
                                   command_name='base_velocity', flat_turn_scale=1.0,
                                   turn_cmd_threshold=0.25, slope_scale=1.0,
-                                  flat_turn_multi_scale=None):
+                                  flat_turn_multi_scale=None, flat_lateral_scale=None):
     """Penalize airborne wheels strictly on flat ground, smooth slopes, and local-flat platforms.
 
     Returns the weighted count of lifted wheels (0..4) on smooth/local-flat terrain and exact 0.0
     on stairs, boxes, random rough, and wave terrains. ``slope_scale`` amplifies contact
     enforcement on smooth slopes (blocking 40-deg ramp-foot trotting/wheelies). On non-slope
-    flat turns (``hypot(vy, wz) >= turn_cmd_threshold``), ``flat_turn_scale`` applies to
-    single-wheel unloading (3-wheel pivot support, clearing mu=1.0 tire scrub), while
-    ``flat_turn_multi_scale`` keeps >=2 airborne wheels (2-wheel diagonal trotting) strictly
-    penalized so flat-turn trotting cannot leak onto 40-deg slopes. 100% L/R mirror invariant.
+    flat ground: deliberate lateral strafing (``|vy| >= turn_cmd_threshold``) uses
+    ``flat_lateral_scale`` (allowing crab-stepping since wheels cannot roll sideways); pure yaw
+    turns use ``flat_turn_scale`` for single-wheel unloading (3-wheel pivot support) and
+    ``flat_turn_multi_scale`` for >=2 airborne wheels (strictly banning flat 2-wheel trotting).
+    100% L/R mirror invariant.
     """
     c = _wheel_contact_mask(env, sensor_cfg, contact_threshold_n)
     on_smooth = _terrain_type_mask(env, smooth_terrains) | _local_flat_mask(
         env, height_sensor_cfg, local_flat_x, local_flat_y, local_flat_max_ptp_m
     )
     air_count = (1.0 - c).sum(dim=1)
-    if float(flat_turn_scale) != 1.0 or float(slope_scale) != 1.0 or flat_turn_multi_scale is not None:
+    if (
+        float(flat_turn_scale) != 1.0
+        or float(slope_scale) != 1.0
+        or flat_turn_multi_scale is not None
+        or flat_lateral_scale is not None
+    ):
         on_slope = _terrain_type_mask(env, ('hf_pyramid_slope', 'hf_pyramid_slope_inv'))
         scale = torch.where(on_slope, float(slope_scale), 1.0)
-        if float(flat_turn_scale) != 1.0 or flat_turn_multi_scale is not None:
+        if float(flat_turn_scale) != 1.0 or flat_turn_multi_scale is not None or flat_lateral_scale is not None:
             cmd = env.command_manager.get_command(command_name)
+            on_flat_only = on_smooth & (~on_slope)
             turning = torch.hypot(cmd[:, 1], cmd[:, 2]) >= float(turn_cmd_threshold)
             multi_scale = float(flat_turn_scale) if flat_turn_multi_scale is None else float(flat_turn_multi_scale)
             turn_scale = torch.where(air_count <= 1.0, float(flat_turn_scale), multi_scale)
-            scale = torch.where(on_smooth & (~on_slope) & turning, turn_scale, scale)
+            scale = torch.where(on_flat_only & turning, turn_scale, scale)
+            if flat_lateral_scale is not None:
+                lateral = cmd[:, 1].abs() >= float(turn_cmd_threshold)
+                scale = torch.where(on_flat_only & lateral, float(flat_lateral_scale), scale)
         air_count = scale * air_count
     return torch.where(on_smooth, air_count, 0.0)
 

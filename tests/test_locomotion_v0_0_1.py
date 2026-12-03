@@ -27,6 +27,7 @@ from thunder_lab3.tasks.thunder.config import (
     ENTROPY_COEF,
     EVAL_TERRAIN_MAP,
     EXPERIMENT_NAME,
+    FRESH_CALF_OVEREXT_SCALE,
     FRESH_CALF_SPLAY_WEIGHT,
     FRESH_EXCESS_TILT_WEIGHT,
     FRESH_FLAT_POSTURE_SCALE,
@@ -38,6 +39,8 @@ from thunder_lab3.tasks.thunder.config import (
     FRESH_HIP_SPLAY_L2_WEIGHT,
     FRESH_HIP_STRAIGHT_SCALE,
     FRESH_HIP_SYM_L2_SCALE,
+    FRESH_HIP_VEL_L2_WEIGHT,
+    FRESH_HIP_VEL_LATERAL_SCALE,
     FRESH_JOINT_POS_PENALTY_WEIGHT,
     FRESH_JOINT_TORQUES_L2_WEIGHT,
     FRESH_KNEE_ABOVE_CHASSIS_WEIGHT,
@@ -60,12 +63,14 @@ from thunder_lab3.tasks.thunder.config import (
     FRESH_ROUGH_STRIDE_RHYTHM_WEIGHT,
     FRESH_ROUGH_TROT_GAIT_WEIGHT,
     FRESH_SMOOTH_LEG_VEL_SCALE,
+    FRESH_SMOOTH_WHEEL_AIRBORNE_FLAT_LATERAL_SCALE,
     FRESH_SMOOTH_WHEEL_AIRBORNE_FLAT_TURN_MULTI_SCALE,
     FRESH_SMOOTH_WHEEL_AIRBORNE_FLAT_TURN_SCALE,
     FRESH_SMOOTH_WHEEL_AIRBORNE_SLOPE_SCALE,
     FRESH_SMOOTH_WHEEL_AIRBORNE_TURN_CMD,
     FRESH_SMOOTH_WHEEL_AIRBORNE_WEIGHT,
     FRESH_STAND_STILL_POSTURE_SCALE,
+    FRESH_STRAIGHT_VY_L2_WEIGHT,
     FRESH_TRACK_YAW_STD,
     FRESH_TRACK_YAW_WEIGHT,
     FRESH_UNEVEN_STALL_MIN_CMD,
@@ -136,6 +141,9 @@ class LocomotionV001OfflineTests(unittest.TestCase):
         self.assertEqual(FRESH_HIP_SPLAY_L2_WEIGHT, -4.0)
         self.assertEqual(FRESH_HIP_LATERAL_L2_SCALE, 0.25)
         self.assertEqual(FRESH_HIP_SYM_L2_SCALE, 1.0)
+        self.assertEqual(FRESH_HIP_VEL_L2_WEIGHT, -0.025)
+        self.assertEqual(FRESH_HIP_VEL_LATERAL_SCALE, 0.15)
+        self.assertEqual(FRESH_STRAIGHT_VY_L2_WEIGHT, -0.60)
         self.assertEqual(FRESH_EXCESS_TILT_WEIGHT, -12.0)
         self.assertEqual(FRESH_MAX_PITCH_DEG, 42.0)
         self.assertEqual(FRESH_MAX_ROLL_DEG, 1.5)
@@ -154,6 +162,7 @@ class LocomotionV001OfflineTests(unittest.TestCase):
         self.assertEqual(FRESH_CALF_SPLAY_WEIGHT, -2.5)
         self.assertEqual(FRESH_MIN_CALF_FWD_DEG, 10.0)
         self.assertEqual(FRESH_MAX_CALF_FWD_DEG, 52.0)
+        self.assertEqual(FRESH_CALF_OVEREXT_SCALE, 2.5)
         self.assertEqual(FRESH_WHEEL_RETREAT_WEIGHT, -10.0)
         self.assertEqual(FRESH_MAX_WHEEL_BEHIND_HIP_M, 0.16)
         self.assertEqual(FRESH_KNEE_ABOVE_CHASSIS_WEIGHT, -60.0)
@@ -164,6 +173,7 @@ class LocomotionV001OfflineTests(unittest.TestCase):
         self.assertEqual(FRESH_SMOOTH_WHEEL_AIRBORNE_WEIGHT, -1.50)
         self.assertEqual(FRESH_SMOOTH_WHEEL_AIRBORNE_FLAT_TURN_SCALE, 0.15)
         self.assertEqual(FRESH_SMOOTH_WHEEL_AIRBORNE_FLAT_TURN_MULTI_SCALE, 1.5)
+        self.assertEqual(FRESH_SMOOTH_WHEEL_AIRBORNE_FLAT_LATERAL_SCALE, 0.0)
         self.assertEqual(FRESH_SMOOTH_WHEEL_AIRBORNE_SLOPE_SCALE, 1.5)
         self.assertEqual(FRESH_SMOOTH_WHEEL_AIRBORNE_TURN_CMD, 0.25)
         self.assertEqual(FRESH_ROUGH_DOUBLE_FLIGHT_WEIGHT, -0.5)
@@ -178,12 +188,12 @@ class LocomotionV001OfflineTests(unittest.TestCase):
         self.assertEqual(FRESH_UNEVEN_STALL_MIN_RATIO, 0.65)
         self.assertEqual(FRESH_UNEVEN_STALL_MIN_CMD, 0.25)
         self.assertEqual(FRESH_WHEEL_RADIUS_M, 0.10)
-        self.assertEqual(FRESH_WHEEL_SLIP_WEIGHT, -0.28)
+        self.assertEqual(FRESH_WHEEL_SLIP_WEIGHT, -0.34)
         self.assertEqual(FRESH_WHEEL_GND_SLIP_DEADBAND, 0.25)
         self.assertEqual(FRESH_WHEEL_GND_YAW_DEADBAND_SCALE, 0.55)
         self.assertEqual(FRESH_WHEEL_AIR_SPEED_MARGIN, 0.35)
         self.assertEqual(FRESH_WHEEL_YAW_MARGIN_SCALE, 0.35)
-        self.assertEqual(FRESH_WHEEL_REVERSE_SCALE, 3.0)
+        self.assertEqual(FRESH_WHEEL_REVERSE_SCALE, 5.0)
         self.assertEqual(FRESH_WHEEL_REVERSE_YAW_SCALE, 1.0)
 
         launch_path = Path(__file__).resolve().parents[1] / "scripts" / "rsl_rl" / "launch.py"

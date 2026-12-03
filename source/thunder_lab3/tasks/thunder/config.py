@@ -44,6 +44,9 @@ FRESH_HIP_STRAIGHT_SCALE = 4.0
 FRESH_HIP_SPLAY_L2_WEIGHT = -4.0         # Quadratic hip lock (-4.0 straight/standing, -1.0 lateral/yaw) against outward splay
 FRESH_HIP_LATERAL_L2_SCALE = 0.25
 FRESH_HIP_SYM_L2_SCALE = 1.0             # Extra straight-motion L/R hip centering (blocks same-sign RR/RL pelvis shift)
+FRESH_HIP_VEL_L2_WEIGHT = -0.025         # Damps straight-motion hip abduction wobble on stairs/slopes (relaxed 0.15x on turns/strafe)
+FRESH_HIP_VEL_LATERAL_SCALE = 0.15
+FRESH_STRAIGHT_VY_L2_WEIGHT = -0.60      # Suppresses unintended sideways pelvis sway (vy) during straight climbing (0 on turns/strafe)
 FRESH_EXCESS_TILT_WEIGHT = -12.0         # Quadratic penalty only beyond pitch > 42 deg or roll > 1.5 deg
 FRESH_MAX_PITCH_DEG = 42.0               # Clears 40-deg ramps & parallel L9 stairs straight-on (38 deg caused ramp crabbing)
 FRESH_MAX_ROLL_DEG = 1.5                 # Tightened from 3 deg to eliminate one-sided stair limping and 40-deg slope lean
@@ -62,6 +65,7 @@ FRESH_LOCAL_FLAT_TURN_SCALE = 0.25           # Relaxes flat thigh/calf POSE lock
 FRESH_CALF_SPLAY_WEIGHT = -2.5               # Keeps calves inside clean [+10, +52] deg window without over-stiffening 40-deg slopes/stairs
 FRESH_MIN_CALF_FWD_DEG = 10.0                # Allows aft rear-wheel balance on 40-deg slopes (13 deg) while strictly blocking backward splay (<0 deg)
 FRESH_MAX_CALF_FWD_DEG = 52.0                # Blocks horizontal stiff-crutch extension (+70 deg); clears POSE +46 deg & 40-deg ramps (+25..50 deg)
+FRESH_CALF_OVEREXT_SCALE = 2.5               # 2.5x (-6.25) specifically on >52 deg front crutch over-extension on 40-deg ramps (leaves <10 deg unchanged)
 FRESH_WHEEL_RETREAT_WEIGHT = -10.0           # Penalizes wheels retreating > 16 cm behind their hip (blocks belly tuck & rear drag)
 FRESH_MAX_WHEEL_BEHIND_HIP_M = 0.16          # Clears flat (+0.056 m), 4-wheel-planted 40-deg slopes, and clean L7/L9 stairs
 FRESH_KNEE_ABOVE_CHASSIS_WEIGHT = -60.0      # Keeps knees/thighs strictly below chassis roof (hip z=+0.081m, roof=+0.158m, knee R~0.073m)
@@ -74,6 +78,7 @@ FRESH_FLAT_TURN_LEG_VEL_SCALE = 4.0          # -0.004 strictly on non-slope flat
 FRESH_SMOOTH_WHEEL_AIRBORNE_WEIGHT = -1.50   # Keeps all 4 wheels firmly planted on flat, pit floors & 40-deg slopes (0 on stairs/boxes/rough)
 FRESH_SMOOTH_WHEEL_AIRBORNE_FLAT_TURN_SCALE = 0.15        # On flat active turns, 1-wheel unload (3-wheel support) is 0.15x (-0.225) to clear mu=1.0 scrub
 FRESH_SMOOTH_WHEEL_AIRBORNE_FLAT_TURN_MULTI_SCALE = 1.5   # On flat active turns, >=2 airborne wheels (2-wheel trot) stays strictly banned at 1.5x (-4.50)
+FRESH_SMOOTH_WHEEL_AIRBORNE_FLAT_LATERAL_SCALE = 0.0      # On flat deliberate lateral strafing (|vy|>=0.25), allow stepping since wheels cannot roll sideways
 FRESH_SMOOTH_WHEEL_AIRBORNE_SLOPE_SCALE = 1.5             # 1.5x (-2.25/wheel) on smooth slopes to eliminate 40-deg slope-foot trotting/slipping
 FRESH_SMOOTH_WHEEL_AIRBORNE_TURN_CMD = 0.25  # ||(vy, wz)|| threshold activating flat-only 3-wheel turn pivot relaxation
 FRESH_ROUGH_DOUBLE_FLIGHT_WEIGHT = -0.5      # Penalizes simultaneous front-pair or rear-pair flight (stops front double-hop pouncing)
@@ -90,12 +95,12 @@ FRESH_UNEVEN_STALL_MIN_CMD = 0.25            # Only active for deliberate transl
 
 # Wheel traction discipline: kill airborne overspin & grounded reverse-roll without choking 40-deg slope drive
 FRESH_WHEEL_RADIUS_M = 0.10                  # Exact thunder_v5.urdf wheel collision cylinder radius (m)
-FRESH_WHEEL_SLIP_WEIGHT = -0.28              # Balanced slip/overspin guard: keeps air spin <15% without starving 40-deg slope torque
+FRESH_WHEEL_SLIP_WEIGHT = -0.34              # Tightened from -0.28 to cut stair airborne overspin & back-roll while keeping 40-deg slope torque free
 FRESH_WHEEL_GND_SLIP_DEADBAND = 0.25         # 25 cm/s straight-rolling deadband (ignores brief Step-1 contact deceleration & steep-slope tire slip)
 FRESH_WHEEL_GND_YAW_DEADBAND_SCALE = 0.55    # Extra grounded skid-steer slip deadband per rad/s yaw command (clears mu=1.0 lateral scrub)
 FRESH_WHEEL_AIR_SPEED_MARGIN = 0.35          # Airborne wheel rim speed margin around [min(0,vx), max(0,vx)] before touchdown
 FRESH_WHEEL_YAW_MARGIN_SCALE = 0.35          # Extra airborne rim speed margin per rad/s yaw command (covers y_wheel=0.25 m)
-FRESH_WHEEL_REVERSE_SCALE = 3.0              # 3x weight on grounded reverse-roll against commanded vx (blocks step-lip back-roll & drops)
+FRESH_WHEEL_REVERSE_SCALE = 5.0              # 5x (-1.70) on grounded reverse-roll against straight vx (kills stair rear-wheel back-roll, 0 on slopes/turns)
 FRESH_WHEEL_REVERSE_YAW_SCALE = 1.0          # Releases inner-wheel counter-braking on turning arcs (|vx| <= 0.2 + 1.0*|wz|); straight stairs stay locked
 
 # Exact GB building-code randomized stair treads (m), avoiding fixed 30 cm overfitting
