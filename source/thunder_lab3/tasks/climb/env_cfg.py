@@ -1,4 +1,4 @@
-"""Pure-blind high-platform climbing task (10 cm -> 100 cm) on 49.15 kg Thunder V5."""
+"""Pure-blind high-platform climbing task (10 cm -> 140 cm) on 49.15 kg Thunder V5."""
 from __future__ import annotations
 
 import os
@@ -48,6 +48,7 @@ from thunder_lab3.tasks.climb.config import (
     CLIMB_FLAT_OR_SUMMIT_WHEEL_AIR_WEIGHT,
     CLIMB_FLAT_SUMMIT_LEG_VEL_SCALE,
     CLIMB_FLAT_SUMMIT_POSTURE_SCALE,
+    CLIMB_FRONT_FWD_POSTURE_DEADBAND_RAD,
     CLIMB_FRONT_SYNC_DEADBAND_RAD,
     CLIMB_FRONT_SYNC_MIN_DZ_M,
     CLIMB_FRONT_SYNC_WEIGHT,
@@ -80,17 +81,29 @@ from thunder_lab3.tasks.climb.config import (
     CLIMB_NOSE_TIP_X_M,
     CLIMB_NUM_ROWS,
     CLIMB_ON_SUMMIT_CLEAN_WEIGHT,
+    CLIMB_ON_SUMMIT_REAR_DEADBAND_RAD,
+    CLIMB_ON_SUMMIT_REAR_STD,
     CLIMB_ON_SUMMIT_YAW_STD,
     CLIMB_PHYSICS_SCHEMA,
     CLIMB_POSTURE_L2_SCALE,
     CLIMB_POSTURE_WEIGHT,
     CLIMB_REAR_SYNC_SCALE,
+    CLIMB_REAR_TRAILING_ASCENT_SCALE,
+    CLIMB_REAR_TRAILING_DEADBAND_RAD,
+    CLIMB_REAR_TRAILING_L1_SCALE,
+    CLIMB_REAR_TRAILING_WEIGHT,
     CLIMB_REBOUND_DEADBAND_MPS,
     CLIMB_REBOUND_L1_WEIGHT,
     CLIMB_REBOUND_L2_WEIGHT,
     CLIMB_REBOUND_WEIGHT,
     CLIMB_STAND_STILL_POSTURE_SCALE,
+    CLIMB_SUMMIT_BASE_IMPACT_DEADBAND_N,
+    CLIMB_SUMMIT_BASE_IMPACT_DECAY_N,
+    CLIMB_SUMMIT_BASE_IMPACT_MIN_SCALE,
     CLIMB_SUMMIT_HEIGHT_BONUS_SLOPE,
+    CLIMB_SUMMIT_LEG_IMPACT_DEADBAND_N,
+    CLIMB_SUMMIT_LEG_IMPACT_DECAY_N,
+    CLIMB_SUMMIT_LEG_IMPACT_MIN_SCALE,
     CLIMB_SUMMIT_PAUSE_DECAY_S,
     CLIMB_SUMMIT_PAUSE_GRACE_S,
     CLIMB_SUMMIT_PAUSE_MAX_DZ_M,
@@ -123,6 +136,7 @@ from thunder_lab3.tasks.climb.config import (
     CLIMB_WHEEL_HEIGHT_SYNC_DEADBAND_M,
     CLIMB_WHEEL_HEIGHT_SYNC_REAR_SCALE,
     CLIMB_WHEEL_HEIGHT_SYNC_WEIGHT,
+    CLIMB_WHEEL_LEAD_L1_SCALE,
     CLIMB_WHEEL_LEAD_MARGIN_M,
     CLIMB_WHEEL_LEAD_MAX_DZ_M,
     CLIMB_WHEEL_LEAD_MIN_CMD_VX_MPS,
@@ -144,6 +158,7 @@ from thunder_lab3.tasks.climb.mdp.rewards import (
     climb_height_progress,
     climb_joint_vel_excess_l2,
     climb_lateral_dodge_penalty,
+    climb_rear_leg_trailing_l2,
     climb_rebound_penalty,
     climb_summit_success,
     climb_wall_stall_penalty,
@@ -207,6 +222,7 @@ THIGH_CALF_PAIRS = SceneEntityCfg(
     ],
     preserve_order=True,
 )
+REAR_THIGHS = SceneEntityCfg("robot", joint_names=["rr_thigh_joint", "rl_thigh_joint"], preserve_order=True)
 
 
 @configclass
@@ -234,6 +250,8 @@ class ClimbRewardsCfg:
         params={
             "command_name": "base_velocity",
             "asset_cfg": ROBOT,
+            "base_sensor_cfg": BASE_CONTACT,
+            "leg_sensor_cfg": LEG_CONTACTS,
             "height_bonus_slope": CLIMB_SUMMIT_HEIGHT_BONUS_SLOPE,
             "tall_wall_threshold_m": CLIMB_TALL_WALL_THRESHOLD_M,
             "tall_recoil_decay_m": CLIMB_TALL_WALL_RECOIL_DECAY_M,
@@ -247,6 +265,12 @@ class ClimbRewardsCfg:
             "yaw_deadband_rad": CLIMB_SUMMIT_YAW_DEADBAND_RAD,
             "yaw_decay_rad": CLIMB_SUMMIT_YAW_DECAY_RAD,
             "yaw_min_scale": CLIMB_SUMMIT_YAW_MIN_SCALE,
+            "base_impact_deadband_n": CLIMB_SUMMIT_BASE_IMPACT_DEADBAND_N,
+            "base_impact_decay_n": CLIMB_SUMMIT_BASE_IMPACT_DECAY_N,
+            "base_impact_min_scale": CLIMB_SUMMIT_BASE_IMPACT_MIN_SCALE,
+            "leg_impact_deadband_n": CLIMB_SUMMIT_LEG_IMPACT_DEADBAND_N,
+            "leg_impact_decay_n": CLIMB_SUMMIT_LEG_IMPACT_DECAY_N,
+            "leg_impact_min_scale": CLIMB_SUMMIT_LEG_IMPACT_MIN_SCALE,
         },
     )
     on_summit_clean = RewardTermCfg(
@@ -254,9 +278,12 @@ class ClimbRewardsCfg:
         weight=CLIMB_ON_SUMMIT_CLEAN_WEIGHT,
         params={
             "asset_cfg": ROBOT,
+            "rear_thigh_cfg": REAR_THIGHS,
             "target_height": CLIMB_TARGET_HEIGHT_M,
             "command_name": "base_velocity",
             "yaw_std": CLIMB_ON_SUMMIT_YAW_STD,
+            "rear_drag_deadband_rad": CLIMB_ON_SUMMIT_REAR_DEADBAND_RAD,
+            "rear_drag_std": CLIMB_ON_SUMMIT_REAR_STD,
         },
     )
     body_roll_l2 = RewardTermCfg(
@@ -291,6 +318,7 @@ class ClimbRewardsCfg:
             "nose_tip_x_m": CLIMB_NOSE_TIP_X_M,
             "wheel_radius_m": CLIMB_WHEEL_RADIUS_M,
             "lead_margin_m": CLIMB_WHEEL_LEAD_MARGIN_M,
+            "l1_scale": CLIMB_WHEEL_LEAD_L1_SCALE,
             "max_dz_m": CLIMB_WHEEL_LEAD_MAX_DZ_M,
             "min_cmd_vx_mps": CLIMB_WHEEL_LEAD_MIN_CMD_VX_MPS,
         },
@@ -417,6 +445,18 @@ class ClimbRewardsCfg:
             "flat_summit_scale": CLIMB_FLAT_SUMMIT_POSTURE_SCALE,
             "stand_still_scale": CLIMB_STAND_STILL_POSTURE_SCALE,
             "l2_scale": CLIMB_POSTURE_L2_SCALE,
+            "front_fwd_deadband_rad": CLIMB_FRONT_FWD_POSTURE_DEADBAND_RAD,
+            "min_cmd_vx_mps": CLIMB_WHEEL_LEAD_MIN_CMD_VX_MPS,
+        },
+    )
+    rear_leg_trailing_l2 = RewardTermCfg(
+        func=climb_rear_leg_trailing_l2,
+        weight=CLIMB_REAR_TRAILING_WEIGHT,
+        params={
+            "asset_cfg": REAR_THIGHS,
+            "deadband_rad": CLIMB_REAR_TRAILING_DEADBAND_RAD,
+            "l1_scale": CLIMB_REAR_TRAILING_L1_SCALE,
+            "ascent_scale": CLIMB_REAR_TRAILING_ASCENT_SCALE,
         },
     )
     flat_or_summit_leg_vel_l2 = RewardTermCfg(
@@ -626,7 +666,7 @@ class ThunderClimbHighPlatformEnvCfg(ManagerBasedRLEnvCfg):
 
 
 def configure_climb_playback(cfg) -> None:
-    """Configure 64-env evaluation playback over the 37 climb levels (L0..L36)."""
+    """Configure 64-env evaluation playback over the 53 climb levels (L0..L52)."""
     cfg.scene.num_envs = 64
     cfg.curriculum = None
     cfg.events.play_camera_reset = EventTermCfg(func=thunder_mdp.follow_play_camera, mode="reset")

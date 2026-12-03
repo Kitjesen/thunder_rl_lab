@@ -47,6 +47,7 @@ from thunder_lab3.tasks.climb.config import (
     compute_front_wheel_lead_l2,
     compute_on_summit_clean,
     compute_phased_contact_force_excess_l1,
+    compute_rear_leg_trailing_l2,
     compute_summit_success_pulse,
     difficulty_to_row_index,
     select_anchor_columns,
@@ -68,10 +69,10 @@ HAS_ISAAC_CLIMB = HAS_GO2 and _has_module("isaaclab") and _has_module("isaaclab_
 
 class OfflineClimbConfigTests(unittest.TestCase):
     def test_row_heights_and_difficulty_mapping(self):
-        self.assertEqual(CLIMB_NUM_ROWS, 37)
+        self.assertEqual(CLIMB_NUM_ROWS, 53)
         self.assertAlmostEqual(climb_level_height_m(0), CLIMB_HEIGHT_RANGE_M[0], places=6)
-        self.assertAlmostEqual(climb_level_height_m(10), 0.35, places=6)
-        self.assertAlmostEqual(climb_level_height_m(36), CLIMB_HEIGHT_RANGE_M[1], places=6)
+        self.assertAlmostEqual(climb_level_height_m(20), 0.60, places=6)
+        self.assertAlmostEqual(climb_level_height_m(52), CLIMB_HEIGHT_RANGE_M[1], places=6)
         heights = [climb_level_height_m(r) for r in range(CLIMB_NUM_ROWS)]
         self.assertEqual(heights, sorted(heights))
         for a, b in zip(heights, heights[1:]):
@@ -81,7 +82,7 @@ class OfflineClimbConfigTests(unittest.TestCase):
 
     def test_box_ring_and_stepped_meshes_are_watertight(self):
         size = CLIMB_TERRAIN["size"]
-        for height_m in (0.10, 0.35, 0.70, 1.00):
+        for height_m in (0.10, 0.35, 0.70, 1.00, 1.40):
             with self.subTest(mesh="box_ring_up", height_m=height_m):
                 mesh, origin = build_box_ring_up_mesh(size=size, platform_width=4.0, wall_height=height_m)
                 self.assertTrue(mesh.is_watertight)
@@ -268,11 +269,11 @@ class OfflineClimbConfigTests(unittest.TestCase):
         self.assertAlmostEqual(float(yaw_rate_err[1]), 0.40 ** 2, places=5)
         self.assertEqual(float(yaw_rate_err[2]), 0.0)
 
-        # 4. Front-wheel lead under rotated heading: standing (+0.463 m) pays 0.0, tucked (+0.360 m) penalized
+        # 4. Front-wheel lead under rotated heading: extended (+0.508 m) pays 0.0, standing/tucked penalized
         wheel_rel_xy = torch.tensor(
             [
-                [[0.0, 0.363], [0.0, 0.363]],  # standing tip = 0.463 >= 0.456 -> 0 penalty
-                [[0.0, 0.260], [0.0, 0.260]],  # tucked tip = 0.360 -> deficit 0.096 -> penalized
+                [[0.0, 0.408], [0.0, 0.408]],  # extended tip = 0.508 >= 0.506 -> 0 penalty
+                [[0.0, 0.260], [0.0, 0.260]],  # tucked tip = 0.360 -> deficit 0.146 -> penalized
                 [[0.0, 0.260], [0.0, 0.260]],  # inactive approach -> 0
             ]
         )
@@ -282,7 +283,7 @@ class OfflineClimbConfigTests(unittest.TestCase):
             active_approach=torch.tensor([True, True, False]),
         )
         self.assertEqual(float(lead_pen[0]), 0.0)
-        self.assertAlmostEqual(float(lead_pen[1]), 2.0 * (0.456 - 0.360) ** 2, places=5)
+        self.assertAlmostEqual(float(lead_pen[1]), 2.0 * (0.506 - 0.360) ** 2, places=5)
         self.assertEqual(float(lead_pen[2]), 0.0)
 
         # 5. L/R wheel height sync inside the active climb zone
@@ -346,6 +347,51 @@ class OfflineClimbConfigTests(unittest.TestCase):
         )
         self.assertGreater(float(clean_yaw[0]), 0.99)
         self.assertGreater(float(clean_yaw[1]), 0.55)
+
+        # 8. Rear-leg trailing penalty respects X-stance mirror signs and ignores forward reach / small swing
+        rear_default = torch.tensor([[0.93, -0.93]] * 4)
+        rear_pos = torch.tensor(
+            [
+                [0.93, -0.93],
+                [0.80, -0.80],
+                [1.31, -1.29],
+                [1.31, -1.29],
+            ]
+        )
+        trailing = compute_rear_leg_trailing_l2(
+            rear_thigh_pos=rear_pos,
+            rear_thigh_default=rear_default,
+            apply_scale=torch.tensor([1.0, 1.0, 1.0, 0.25]),
+        )
+        self.assertEqual(float(trailing[0]), 0.0)
+        self.assertEqual(float(trailing[1]), 0.0)
+        self.assertGreater(float(trailing[2]), 0.20)
+        self.assertAlmostEqual(float(trailing[3]), 0.25 * float(trailing[2]), places=5)
+
+        # 9. Summit pulse discounts severe chassis/leg wall impacts, and on_summit_clean gates rear drag
+        impact_pulse, _ = compute_summit_success_pulse(
+            root_z=torch.tensor([1.0, 1.0, 1.0]),
+            origin_z=torch.zeros(3),
+            target_h=torch.tensor([0.70, 0.70, 0.70]),
+            is_climb=torch.ones(3, dtype=torch.bool),
+            gravity_b=torch.tensor([[0.0, 0.0, -1.0]] * 3),
+            already_reached=torch.zeros(3, dtype=torch.bool),
+            peak_base_impact_n=torch.tensor([120.0, 3500.0, 120.0]),
+            peak_leg_impact_n=torch.tensor([100.0, 100.0, 2000.0]),
+        )
+        self.assertGreater(float(impact_pulse[0]), float(impact_pulse[2]))
+        self.assertGreater(float(impact_pulse[2]), float(impact_pulse[1]))
+
+        clean_rear = compute_on_summit_clean(
+            root_z=torch.tensor([1.15, 1.15]),
+            origin_z=torch.zeros(2),
+            target_h=torch.tensor([0.70, 0.70]),
+            is_climb=torch.ones(2, dtype=torch.bool),
+            gravity_b=torch.tensor([[0.0, 0.0, -1.0]] * 2),
+            rear_drag_rad=torch.tensor([0.05, 0.35]),
+        )
+        self.assertGreater(float(clean_rear[0]), 0.99)
+        self.assertLess(float(clean_rear[1]), 0.15)
 
     def test_curriculum_promotion_demotion_and_anchor_columns(self):
         up, down = compute_climb_level_updates(
@@ -420,14 +466,14 @@ class OfflineClimbConfigTests(unittest.TestCase):
             "--terrain",
             "box_ring_up",
             "--level",
-            "36",
+            "52",
         )
         assert play_max is not None
         self.assertEqual(play_max["play_terrain"], "box_ring_up")
-        self.assertEqual(play_max["play_fixed_level"], 36)
+        self.assertEqual(play_max["play_fixed_level"], 52)
 
         run_plan("play", "--task", CLIMB_TASK_ID, "--checkpoint", "m.pt", "--terrain", "stepped_high_platform", "--level", "20")
-        run_plan("play", "--task", CLIMB_TASK_ID, "--checkpoint", "m.pt", "--terrain", "box_ring_up", "--level", "37", ok=False)
+        run_plan("play", "--task", CLIMB_TASK_ID, "--checkpoint", "m.pt", "--terrain", "box_ring_up", "--level", "53", ok=False)
         run_plan("play", "--task", CLIMB_TASK_ID, "--checkpoint", "m.pt", "--terrain", "stairs_up", ok=False)
         run_plan("play", "--checkpoint", "m.pt", "--terrain", "stairs_up", "--level", "10", ok=False)
         run_plan("play", "--checkpoint", "m.pt", "--terrain", "box_ring_up", ok=False)
@@ -559,11 +605,22 @@ class ClimbEnvConfigTests(unittest.TestCase):
                 "climb_heading_error_l2",
                 "climb_yaw_rate_error_l2",
                 "front_wheel_lead_penalty",
+                "rear_leg_trailing_l2",
                 "climb_wheel_height_sync_l2",
                 "leg_contact_force_excess",
                 "base_contact_force_excess",
             ):
                 self.assertIsNotNone(getattr(env_cfg.rewards, term_name, None))
+            self.assertEqual(
+                list(env_cfg.rewards.rear_leg_trailing_l2.params["asset_cfg"].joint_names),
+                ["rr_thigh_joint", "rl_thigh_joint"],
+            )
+            self.assertEqual(
+                list(env_cfg.rewards.on_summit_clean.params["rear_thigh_cfg"].joint_names),
+                ["rr_thigh_joint", "rl_thigh_joint"],
+            )
+            self.assertIsNotNone(env_cfg.rewards.climb_summit_success.params.get("base_sensor_cfg"))
+            self.assertIsNotNone(env_cfg.rewards.climb_summit_success.params.get("leg_sensor_cfg"))
             self.assertIsNone(getattr(env_cfg.rewards, "climb_wheel_vel_sync_l2", None))
             self.assertEqual(
                 list(env_cfg.rewards.front_wheel_lead_penalty.params["asset_cfg"].body_names),

@@ -27,7 +27,7 @@ if TYPE_CHECKING:
 
 
 class ThunderClimbCurriculum(TerrainLevelsVelGym):
-    """37-row elevation curriculum with 65% anti-jam demotion and uniform 10-80 cm anchor columns."""
+    """53-row elevation curriculum with 65% anti-jam demotion and uniform 10-100 cm anchor columns."""
 
     def __init__(self, cfg, env: ManagerBasedRLEnv) -> None:
         super().__init__(cfg, env)
@@ -180,12 +180,16 @@ class ThunderClimbCurriculum(TerrainLevelsVelGym):
                 h70_plus_ratio = torch.mean((t_heights_cm >= 69.5).float())
                 h80_plus_ratio = torch.mean((t_heights_cm >= 79.5).float())
                 h90_plus_ratio = torch.mean((t_heights_cm >= 89.5).float())
+                h100_plus_ratio = torch.mean((t_heights_cm >= 99.5).float())
+                h120_plus_ratio = torch.mean((t_heights_cm >= 119.5).float())
                 frontier_mask = terrain_mask & (~self._anchor_env_mask)
                 if terrain_name == "box_ring_up" and bool(frontier_mask.any()):
                     f_heights_cm = heights_cm[frontier_mask]
                     statistics[f"{terrain_name}/frontier_mean_height_cm"] = torch.mean(f_heights_cm)
                     statistics[f"{terrain_name}/frontier_h80_plus_ratio"] = torch.mean((f_heights_cm >= 79.5).float())
                     statistics[f"{terrain_name}/frontier_h90_plus_ratio"] = torch.mean((f_heights_cm >= 89.5).float())
+                    statistics[f"{terrain_name}/frontier_h100_plus_ratio"] = torch.mean((f_heights_cm >= 99.5).float())
+                    statistics[f"{terrain_name}/frontier_h120_plus_ratio"] = torch.mean((f_heights_cm >= 119.5).float())
                     reset_mask = frontier_mask[ids] & active_episode
                 else:
                     reset_mask = terrain_mask[ids] & active_episode
@@ -208,6 +212,8 @@ class ThunderClimbCurriculum(TerrainLevelsVelGym):
                 h70_plus_ratio = torch.tensor(0.0, device=env.device)
                 h80_plus_ratio = torch.tensor(0.0, device=env.device)
                 h90_plus_ratio = torch.tensor(0.0, device=env.device)
+                h100_plus_ratio = torch.tensor(0.0, device=env.device)
+                h120_plus_ratio = torch.tensor(0.0, device=env.device)
 
             statistics[f"{terrain_name}/mean_level"] = mean_level
             statistics[f"{terrain_name}/mean_height_cm"] = mean_h_cm
@@ -218,6 +224,8 @@ class ThunderClimbCurriculum(TerrainLevelsVelGym):
             statistics[f"{terrain_name}/h70_plus_ratio"] = h70_plus_ratio
             statistics[f"{terrain_name}/h80_plus_ratio"] = h80_plus_ratio
             statistics[f"{terrain_name}/h90_plus_ratio"] = h90_plus_ratio
+            statistics[f"{terrain_name}/h100_plus_ratio"] = h100_plus_ratio
+            statistics[f"{terrain_name}/h120_plus_ratio"] = h120_plus_ratio
             statistics[f"{terrain_name}/up_rate"] = self._up_rate[terrain_index]
             statistics[f"{terrain_name}/down_rate"] = self._down_rate[terrain_index]
         return statistics
