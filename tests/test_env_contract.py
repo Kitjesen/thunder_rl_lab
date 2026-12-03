@@ -342,6 +342,7 @@ class FullContractTest(unittest.TestCase):
         self.assertFalse(hasattr(old,'wheel_slip_and_overspin_l2'))
         self.assertIs(fresh.uneven_stall_penalty.func,mdp.uneven_stall_penalty)
         self.assertEqual(fresh.uneven_stall_penalty.weight,FRESH_UNEVEN_STALL_WEIGHT)
+        self.assertEqual(fresh.uneven_stall_penalty.params['smooth_terrains'],('flat',))
         self.assertEqual(fresh.uneven_stall_penalty.params['min_speed_ratio'],FRESH_UNEVEN_STALL_MIN_RATIO)
         self.assertEqual(fresh.uneven_stall_penalty.params['min_cmd_speed'],FRESH_UNEVEN_STALL_MIN_CMD)
         self.assertFalse(hasattr(old,'uneven_stall_penalty'))

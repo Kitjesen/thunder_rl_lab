@@ -263,6 +263,7 @@ class FreshRewardsCfg(RewardsCfg):
     uneven_stall_penalty=RewardTermCfg(func=mdp.uneven_stall_penalty,
         weight=FRESH_UNEVEN_STALL_WEIGHT,
         params={'command_name':'base_velocity','height_sensor_cfg':HEIGHT_SCANNER,
+                'smooth_terrains':('flat',),
                 'local_flat_x':FRESH_LOCAL_FLAT_X,'local_flat_max_ptp_m':FRESH_LOCAL_FLAT_MAX_PTP_M,
                 'min_speed_ratio':FRESH_UNEVEN_STALL_MIN_RATIO,'min_cmd_speed':FRESH_UNEVEN_STALL_MIN_CMD})
 

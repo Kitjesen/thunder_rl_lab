@@ -57,12 +57,12 @@ FRESH_LOCAL_FLAT_MAX_PTP_M = 0.03            # Height-scanner footprint ptp < 3 
 FRESH_LOCAL_FLAT_X = (-0.5, 0.52)            # Frontmost 0.1m ray (+0.50m) sits 1.7 cm ahead of tire front edge (+0.483m) for instant Step-1 sync
 FRESH_LOCAL_FLAT_LEG_LOCK_L2_WEIGHT = -1.5   # Quadratic thigh/calf POSE lock + L/R symmetry on local flat (beats rear-weight torque shortcut)
 FRESH_LOCAL_FLAT_SYM_SCALE = 0.5             # Extra L/R mirror-symmetry weight on local flat when driving straight/standing
-FRESH_CALF_SPLAY_WEIGHT = -4.0               # Keeps calves inside clean [+15, +52] deg window (blocks backward splay & floating +70 deg crutch)
-FRESH_MIN_CALF_FWD_DEG = 15.0                # Wheel must stay >= 15 deg forward of knee in body frame (POSE +46 deg, L9 slope +19..29 deg)
+FRESH_CALF_SPLAY_WEIGHT = -2.5               # Keeps calves inside clean [+10, +52] deg window without over-stiffening 40-deg slopes/stairs
+FRESH_MIN_CALF_FWD_DEG = 10.0                # Allows aft rear-wheel balance on 40-deg slopes (13 deg) while strictly blocking backward splay (<0 deg)
 FRESH_MAX_CALF_FWD_DEG = 52.0                # Blocks horizontal stiff-crutch extension (+70 deg); clears POSE +46 deg & 40-deg ramps (+25..50 deg)
-FRESH_WHEEL_RETREAT_WEIGHT = -10.0           # Penalizes wheels retreating > 13 cm behind their hip (blocks belly tuck & rear drag)
-FRESH_MAX_WHEEL_BEHIND_HIP_M = 0.13          # Clears flat (+0.056 m), L9 slope (-0.08..-0.128 m), and clean L7 stairs (-0.10..0.00 m)
-FRESH_KNEE_ABOVE_CHASSIS_WEIGHT = -65.0      # Keeps knees/thighs strictly below chassis roof (hip z=+0.081m, roof=+0.158m, knee R~0.073m)
+FRESH_WHEEL_RETREAT_WEIGHT = -10.0           # Penalizes wheels retreating > 16 cm behind their hip (blocks belly tuck & rear drag)
+FRESH_MAX_WHEEL_BEHIND_HIP_M = 0.16          # Clears flat (+0.056 m), 4-wheel-planted 40-deg slopes, and clean L7/L9 stairs
+FRESH_KNEE_ABOVE_CHASSIS_WEIGHT = -60.0      # Keeps knees/thighs strictly below chassis roof (hip z=+0.081m, roof=+0.158m, knee R~0.073m)
 FRESH_MAX_KNEE_ABOVE_HIP_M = -0.01           # Knee center <= hip - 1 cm (z <= +0.071m -> shell top <= +0.144m < +0.158m roof; >=24cm lift)
 FRESH_LEG_JOINT_VEL_L2_WEIGHT = -1.0e-3      # 1x light global damping on stairs/boxes/rough/wave (~-0.05/s on L9 stairs)
 FRESH_SMOOTH_LEG_VEL_SCALE = 20.0            # -0.02 on flat, local-flat pit floors & smooth slopes (kills startup kick & pumping)
@@ -77,17 +77,17 @@ FRESH_ROUGH_STRIDE_MAX_AIR_S = 0.30          # Upper cap (s) on rewarded swing d
 FRESH_ROUGH_STRIDE_REAR_SCALE = 2.0          # 2x rear-leg stride weight (L/R symmetric) so RR/RL lift in diagonal lockstep with FR/FL
 FRESH_GAIT_CONTACT_THRESHOLD_N = 10.0        # Wheel normal-contact threshold (~8% of 120 N static per-wheel load)
 FRESH_GAIT_MIN_CMD_SPEED = 0.1               # Planar XY command speed threshold (m/s) enabling uneven gait shaping
-FRESH_UNEVEN_STALL_WEIGHT = -0.50            # Penalizes stalling (<50% cmd speed) on uneven terrain -> crisp instant Step-1 lift reflex
-FRESH_UNEVEN_STALL_MIN_RATIO = 0.50          # Zero penalty whenever forward climb progress >= 50% of commanded XY speed
+FRESH_UNEVEN_STALL_WEIGHT = -0.80            # Penalizes stalling/dragging (<65% cmd speed) on stairs, slopes & uneven terrain
+FRESH_UNEVEN_STALL_MIN_RATIO = 0.65          # Drives brisk 0.52+ m/s stair climbing & 0.65+ m/s 40-deg slope progress without creeping
 FRESH_UNEVEN_STALL_MIN_CMD = 0.25            # Only active for deliberate translation commands (>= 0.25 m/s)
 
-# Wheel traction discipline: kill airborne overspin & grounded reverse-roll without freezing Step-1 feeler touch
+# Wheel traction discipline: kill airborne overspin & grounded reverse-roll without choking 40-deg slope drive
 FRESH_WHEEL_RADIUS_M = 0.10                  # Exact thunder_v5.urdf wheel collision cylinder radius (m)
-FRESH_WHEEL_SLIP_WEIGHT = -0.45              # Suppresses airborne 2.4 m/s wheelspin, grounded reverse-roll, and severe skidding
-FRESH_WHEEL_GND_SLIP_DEADBAND = 0.25         # 25 cm/s deadband ignores brief Step-1 contact deceleration while catching heavy skids
+FRESH_WHEEL_SLIP_WEIGHT = -0.28              # Balanced slip/overspin guard: keeps air spin <15% without starving 40-deg slope torque
+FRESH_WHEEL_GND_SLIP_DEADBAND = 0.25         # 25 cm/s deadband ignores brief Step-1 contact deceleration & steep-slope tire slip
 FRESH_WHEEL_AIR_SPEED_MARGIN = 0.35          # Airborne wheel rim speed margin around [min(0,vx), max(0,vx)] before touchdown
 FRESH_WHEEL_YAW_MARGIN_SCALE = 0.35          # Extra airborne rim speed margin per rad/s yaw command (covers y_wheel=0.25 m)
-FRESH_WHEEL_REVERSE_SCALE = 4.0              # 4x weight on grounded reverse-roll against commanded vx (kills FL step-lip back-roll & drops)
+FRESH_WHEEL_REVERSE_SCALE = 3.0              # 3x weight on grounded reverse-roll against commanded vx (blocks step-lip back-roll & drops)
 
 # Exact GB building-code randomized stair treads (m), avoiding fixed 30 cm overfitting
 STAIR_STEP_WIDTH_DEFAULT = 0.30
