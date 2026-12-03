@@ -612,10 +612,29 @@ def flat_or_summit_hip_pos_l1(
     asset_cfg,
     command_name: str = "base_velocity",
     ascent_scale: float = CLIMB_HIP_ASCENT_SCALE,
-    **kwargs,
+    straight_scale: float = 2.5,
+    tuck_target_rad: float = 0.08,
+    lateral_std: float = 0.35,
+    l2_scale: float = 2.0,
+    outward_l1_scale: float = 1.5,
+    outward_l2_scale: float = 6.0,
+    over_inward_rad: float = 0.14,
+    over_inward_l2_scale: float = 4.0,
 ) -> torch.Tensor:
     """Keep Thunder hip tuck (+0.08 rad) on flat/approach/summit and relax in active climb zone."""
-    raw = hip_deviation_l1(env, asset_cfg=asset_cfg, command_name=command_name, **kwargs)
+    raw = hip_deviation_l1(
+        env,
+        asset_cfg=asset_cfg,
+        command_name=command_name,
+        straight_scale=straight_scale,
+        tuck_target_rad=tuck_target_rad,
+        lateral_std=lateral_std,
+        l2_scale=l2_scale,
+        outward_l1_scale=outward_l1_scale,
+        outward_l2_scale=outward_l2_scale,
+        over_inward_rad=over_inward_rad,
+        over_inward_l2_scale=over_inward_l2_scale,
+    )
     in_climb_zone = _active_climb_zone_mask(env, asset_cfg=asset_cfg)
     return torch.where(in_climb_zone, float(ascent_scale) * raw, raw)
 
