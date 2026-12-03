@@ -15,7 +15,7 @@ import trimesh
 # Task & schema identifiers
 CLIMB_TASK_ID = "Thunder-Climb-High-Platform-v0"
 CLIMB_EXPERIMENT_NAME = "thunder_climb_high_platform"
-CLIMB_TERRAIN_SCHEMA = "thunder_climb_v1_pure_blind_10_100cm"
+CLIMB_TERRAIN_SCHEMA = "thunder_climb_v2_wheel_first_bilateral_10_100cm"
 CLIMB_PHYSICS_SCHEMA = "newton_mjwarp_triangle_v1"
 
 # Episode & command horizons
@@ -105,9 +105,14 @@ CLIMB_SUMMIT_PAUSE_GRACE_S = 0.12
 CLIMB_SUMMIT_PAUSE_DECAY_S = 0.30
 CLIMB_SUMMIT_PAUSE_MIN_SCALE = 0.35
 
+CLIMB_SUMMIT_YAW_DEADBAND_RAD = 0.10
+CLIMB_SUMMIT_YAW_DECAY_RAD = 0.20
+CLIMB_SUMMIT_YAW_MIN_SCALE = 0.35
+
 CLIMB_ON_SUMMIT_CLEAN_WEIGHT = 1.8
 CLIMB_ON_SUMMIT_TILT_STD = 0.35
 CLIMB_ON_SUMMIT_HEIGHT_STD = 0.14
+CLIMB_ON_SUMMIT_YAW_STD = 0.25
 CLIMB_TARGET_HEIGHT_M = 0.450
 CLIMB_HEIGHT_TOLERANCE_M = 0.020
 
@@ -118,7 +123,17 @@ CLIMB_ACTIVE_ZONE_SCAN_Y_M = 0.40
 CLIMB_ACTIVE_ZONE_SPAN_M = 0.08
 CLIMB_ACTIVE_ZONE_DZ_M = 0.08
 
-CLIMB_BODY_ROLL_WEIGHT = -2.5
+CLIMB_HEADING_DEADBAND_RAD = 0.05
+CLIMB_HEADING_ERROR_WEIGHT = -5.0
+
+CLIMB_NOSE_TIP_X_M = 0.441
+CLIMB_WHEEL_RADIUS_M = 0.100
+CLIMB_WHEEL_LEAD_MARGIN_M = 0.055
+CLIMB_WHEEL_LEAD_MAX_DZ_M = 0.08
+CLIMB_WHEEL_LEAD_MIN_CMD_VX_MPS = 0.15
+CLIMB_WHEEL_LEAD_WEIGHT = -40.0
+
+CLIMB_BODY_ROLL_WEIGHT = -5.0
 CLIMB_REBOUND_DEADBAND_MPS = 0.08
 CLIMB_TALL_WALL_REBOUND_DEADBAND_MPS = 0.14
 CLIMB_REBOUND_L1_WEIGHT = 1.0
@@ -136,10 +151,14 @@ CLIMB_WALL_STALL_MIN_VX_MPS = 0.30
 CLIMB_WALL_STALL_VZ_SCALE = 0.8
 CLIMB_WALL_STALL_WEIGHT = -1.8
 
-CLIMB_FRONT_SYNC_MIN_DZ_M = 0.05
-CLIMB_FRONT_SYNC_DEADBAND_RAD = 0.40
-CLIMB_REAR_SYNC_SCALE = 0.50
-CLIMB_FRONT_SYNC_WEIGHT = -0.80
+CLIMB_FRONT_SYNC_MIN_DZ_M = 0.0
+CLIMB_FRONT_SYNC_DEADBAND_RAD = 0.10
+CLIMB_REAR_SYNC_SCALE = 0.85
+CLIMB_FRONT_SYNC_WEIGHT = -3.5
+
+CLIMB_WHEEL_VEL_SYNC_DEADBAND_RAD_S = 1.5
+CLIMB_WHEEL_VEL_SYNC_REAR_SCALE = 0.85
+CLIMB_WHEEL_VEL_SYNC_WEIGHT = -0.02
 
 CLIMB_JOINT_VEL_DEADBAND_RAD_S = 12.0
 CLIMB_JOINT_VEL_EXCESS_WEIGHT = -0.03
@@ -154,7 +173,7 @@ CLIMB_FLAT_OR_SUMMIT_SYMMETRY_WEIGHT = -0.80
 CLIMB_FLAT_OR_SUMMIT_SYMMETRY_LAT_STD = 0.35
 
 CLIMB_HIP_POS_WEIGHT = -0.25
-CLIMB_HIP_ASCENT_SCALE = 0.25
+CLIMB_HIP_ASCENT_SCALE = 0.60
 CLIMB_POSTURE_WEIGHT = -0.01
 CLIMB_FLAT_SUMMIT_POSTURE_SCALE = 20.0
 CLIMB_STAND_STILL_POSTURE_SCALE = 25.0
@@ -175,14 +194,18 @@ CLIMB_WHEEL_CONTACT_FORCE_THRESHOLD_N = 1200.0
 CLIMB_WHEEL_CONTACT_FORCE_WEIGHT = -0.005
 
 CLIMB_LEG_UNDESIRED_CONTACT_THRESHOLD_N = 20.0
-CLIMB_LEG_ASCENT_CONTACT_THRESHOLD_N = 150.0
-CLIMB_LEG_ASCENT_CONTACT_SCALE = 0.15
-CLIMB_LEG_UNDESIRED_CONTACT_WEIGHT = -0.50
+CLIMB_LEG_ASCENT_CONTACT_THRESHOLD_N = 50.0
+CLIMB_LEG_ASCENT_CONTACT_SCALE = 0.60
+CLIMB_LEG_UNDESIRED_CONTACT_WEIGHT = -1.5
+CLIMB_LEG_FORCE_EXCESS_THRESHOLD_N = 80.0
+CLIMB_LEG_FORCE_EXCESS_WEIGHT = -0.002
 
-CLIMB_BASE_UNDESIRED_CONTACT_THRESHOLD_N = 50.0
-CLIMB_BASE_ASCENT_CONTACT_THRESHOLD_N = 200.0
-CLIMB_BASE_ASCENT_CONTACT_SCALE = 0.15
-CLIMB_BASE_UNDESIRED_CONTACT_WEIGHT = -1.0
+CLIMB_BASE_UNDESIRED_CONTACT_THRESHOLD_N = 25.0
+CLIMB_BASE_ASCENT_CONTACT_THRESHOLD_N = 25.0
+CLIMB_BASE_ASCENT_CONTACT_SCALE = 1.0
+CLIMB_BASE_UNDESIRED_CONTACT_WEIGHT = -4.0
+CLIMB_BASE_FORCE_EXCESS_THRESHOLD_N = 40.0
+CLIMB_BASE_FORCE_EXCESS_WEIGHT = -0.006
 
 # Curriculum gating & anti-forgetting anchors
 CLIMB_PROMOTE_HEIGHT_RATIO = 0.85
@@ -400,6 +423,11 @@ def compute_absolute_height_progress(
     return torch.where(is_climb & upright, score, torch.zeros_like(score))
 
 
+def wrap_angle_pi(angle: torch.Tensor) -> torch.Tensor:
+    """Wrap angles in radians into [-pi, pi]."""
+    return torch.atan2(torch.sin(angle), torch.cos(angle))
+
+
 def compute_summit_success_pulse(
     root_z: torch.Tensor,
     origin_z: torch.Tensor,
@@ -418,8 +446,12 @@ def compute_summit_success_pulse(
     pause_grace_s: float = CLIMB_SUMMIT_PAUSE_GRACE_S,
     pause_decay_s: float = CLIMB_SUMMIT_PAUSE_DECAY_S,
     pause_min_scale: float = CLIMB_SUMMIT_PAUSE_MIN_SCALE,
+    yaw_err_rad: torch.Tensor | None = None,
+    yaw_deadband_rad: float = CLIMB_SUMMIT_YAW_DEADBAND_RAD,
+    yaw_decay_rad: float = CLIMB_SUMMIT_YAW_DECAY_RAD,
+    yaw_min_scale: float = CLIMB_SUMMIT_YAW_MIN_SCALE,
 ) -> tuple[torch.Tensor, torch.Tensor]:
-    """One-time milestone pulse on upright summit completion, discounted by recoil & wall-base pause."""
+    """One-time milestone pulse on upright summit completion, discounted by recoil, wall pause, and yaw skew."""
     upright = (-gravity_b[:, 2]) >= float(min_upright)
     on_summit_now = is_climb & upright & (root_z >= origin_z + target_h + float(clearance_m))
     if belly_on_summit is not None:
@@ -444,6 +476,13 @@ def compute_summit_success_pulse(
             min=float(pause_min_scale),
         )
         pulse = pulse * pause_scale
+    if yaw_err_rad is not None and float(yaw_decay_rad) > 0.0:
+        excess_yaw = torch.clamp(torch.abs(wrap_angle_pi(yaw_err_rad)) - float(yaw_deadband_rad), min=0.0)
+        yaw_scale = torch.clamp(
+            torch.exp(-excess_yaw / float(yaw_decay_rad)),
+            min=float(yaw_min_scale),
+        )
+        pulse = pulse * yaw_scale
     return pulse, updated_reached
 
 
@@ -459,8 +498,10 @@ def compute_on_summit_clean(
     height_std: float = CLIMB_ON_SUMMIT_HEIGHT_STD,
     belly_on_summit: torch.Tensor | None = None,
     vel_gate: torch.Tensor | None = None,
+    yaw_err_rad: torch.Tensor | None = None,
+    yaw_std: float = CLIMB_ON_SUMMIT_YAW_STD,
 ) -> torch.Tensor:
-    """Posture- and velocity-gated summit reward encouraging clean rolling after climb."""
+    """Posture-, velocity-, and heading-gated summit reward encouraging straight clean rolling after climb."""
     on_summit = is_climb & (root_z >= origin_z + target_h + float(clearance_m)) & ((-gravity_b[:, 2]) > 0.5)
     if belly_on_summit is not None:
         on_summit = on_summit & belly_on_summit
@@ -472,6 +513,9 @@ def compute_on_summit_clean(
     )
     if vel_gate is not None:
         posture_gate = posture_gate * vel_gate
+    if yaw_err_rad is not None and float(yaw_std) > 0.0:
+        wrapped_yaw = wrap_angle_pi(yaw_err_rad)
+        posture_gate = posture_gate * torch.exp(-torch.square(wrapped_yaw) / (float(yaw_std) ** 2))
     return torch.where(on_summit, posture_gate, torch.zeros_like(posture_gate))
 
 
@@ -600,6 +644,68 @@ def compute_climb_joint_vel_excess_l2(
     excess = torch.clamp(torch.abs(joint_vel) - float(deadband_rad_s), min=0.0)
     pen = torch.sum(torch.square(excess), dim=1)
     return torch.where(in_climb_zone, pen, torch.zeros_like(pen))
+
+
+def compute_climb_heading_error_l2(
+    heading_w: torch.Tensor,
+    desired_yaw: torch.Tensor,
+    is_heading_locked: torch.Tensor,
+    deadband_rad: float = CLIMB_HEADING_DEADBAND_RAD,
+) -> torch.Tensor:
+    """Penalize squared yaw drift past ``deadband_rad`` on heading-locked climb tiles."""
+    err = torch.abs(wrap_angle_pi(heading_w - desired_yaw))
+    excess = torch.clamp(err - float(deadband_rad), min=0.0)
+    pen = torch.square(excess)
+    return torch.where(is_heading_locked, pen, torch.zeros_like(pen))
+
+
+def compute_front_wheel_lead_l2(
+    wheel_rel_xy: torch.Tensor,
+    heading_w: torch.Tensor,
+    active_approach: torch.Tensor,
+    nose_tip_x_m: float = CLIMB_NOSE_TIP_X_M,
+    wheel_radius_m: float = CLIMB_WHEEL_RADIUS_M,
+    lead_margin_m: float = CLIMB_WHEEL_LEAD_MARGIN_M,
+) -> torch.Tensor:
+    """Penalize front wheel tips trailing ``nose_tip_x_m + lead_margin_m`` during wall approach."""
+    ch = torch.cos(heading_w).unsqueeze(1)
+    sh = torch.sin(heading_w).unsqueeze(1)
+    wheel_fwd_x = wheel_rel_xy[..., 0] * ch + wheel_rel_xy[..., 1] * sh
+    wheel_tip_x = wheel_fwd_x + float(wheel_radius_m)
+    required_tip_x = float(nose_tip_x_m) + float(lead_margin_m)
+    deficit = torch.clamp(required_tip_x - wheel_tip_x, min=0.0)
+    pen = torch.sum(torch.square(deficit), dim=1)
+    return torch.where(active_approach, pen, torch.zeros_like(pen))
+
+
+def compute_climb_wheel_vel_sync_l2(
+    wheel_vel: torch.Tensor,
+    in_climb_zone: torch.Tensor,
+    deadband_rad_s: float = CLIMB_WHEEL_VEL_SYNC_DEADBAND_RAD_S,
+    rear_scale: float = CLIMB_WHEEL_VEL_SYNC_REAR_SCALE,
+) -> torch.Tensor:
+    """Symmetric L/R wheel drive sync (|dq_R + dq_L|) inside the active climb zone.
+
+    Columns in ``wheel_vel`` follow ``[fr_foot, fl_foot, rr_foot, rl_foot]``.
+    Under Thunder's mirrored URDF wheel axes, equal forward drive satisfies ``dq_R + dq_L == 0``.
+    """
+    ex_f = torch.clamp(torch.abs(wheel_vel[:, 0] + wheel_vel[:, 1]) - float(deadband_rad_s), min=0.0)
+    ex_r = torch.clamp(torch.abs(wheel_vel[:, 2] + wheel_vel[:, 3]) - float(deadband_rad_s), min=0.0)
+    pen = torch.square(ex_f) + float(rear_scale) * torch.square(ex_r)
+    return torch.where(in_climb_zone, pen, torch.zeros_like(pen))
+
+
+def compute_contact_force_excess_l1(
+    forces_w_history: torch.Tensor,
+    threshold_n: float,
+    active_mask: torch.Tensor | None = None,
+) -> torch.Tensor:
+    """Linear (L1) peak impact force excess in Newtons above ``threshold_n`` across history."""
+    peak = torch.linalg.norm(forces_w_history, dim=-1).amax(dim=1)
+    excess = torch.clamp(peak - float(threshold_n), min=0.0).sum(dim=1)
+    if active_mask is not None:
+        return torch.where(active_mask, excess, torch.zeros_like(excess))
+    return excess
 
 
 def compute_climb_level_updates(

@@ -28,6 +28,8 @@ from thunder_lab3.tasks.climb.config import (
     CLIMB_BAD_ORIENTATION_LIMIT_RAD,
     CLIMB_BASE_ASCENT_CONTACT_SCALE,
     CLIMB_BASE_ASCENT_CONTACT_THRESHOLD_N,
+    CLIMB_BASE_FORCE_EXCESS_THRESHOLD_N,
+    CLIMB_BASE_FORCE_EXCESS_WEIGHT,
     CLIMB_BASE_UNDESIRED_CONTACT_THRESHOLD_N,
     CLIMB_BASE_UNDESIRED_CONTACT_WEIGHT,
     CLIMB_BODY_ROLL_WEIGHT,
@@ -44,6 +46,8 @@ from thunder_lab3.tasks.climb.config import (
     CLIMB_FRONT_SYNC_DEADBAND_RAD,
     CLIMB_FRONT_SYNC_MIN_DZ_M,
     CLIMB_FRONT_SYNC_WEIGHT,
+    CLIMB_HEADING_DEADBAND_RAD,
+    CLIMB_HEADING_ERROR_WEIGHT,
     CLIMB_HEIGHT_PROGRESS_WEIGHT,
     CLIMB_HEIGHT_TOLERANCE_M,
     CLIMB_HIP_ASCENT_SCALE,
@@ -58,12 +62,16 @@ from thunder_lab3.tasks.climb.config import (
     CLIMB_LATERAL_DODGE_WEIGHT,
     CLIMB_LEG_ASCENT_CONTACT_SCALE,
     CLIMB_LEG_ASCENT_CONTACT_THRESHOLD_N,
+    CLIMB_LEG_FORCE_EXCESS_THRESHOLD_N,
+    CLIMB_LEG_FORCE_EXCESS_WEIGHT,
     CLIMB_LEG_UNDESIRED_CONTACT_THRESHOLD_N,
     CLIMB_LEG_UNDESIRED_CONTACT_WEIGHT,
     CLIMB_LEG_VEL_WEIGHT,
     CLIMB_MAX_INIT_TERRAIN_LEVEL,
+    CLIMB_NOSE_TIP_X_M,
     CLIMB_NUM_ROWS,
     CLIMB_ON_SUMMIT_CLEAN_WEIGHT,
+    CLIMB_ON_SUMMIT_YAW_STD,
     CLIMB_PHYSICS_SCHEMA,
     CLIMB_POSTURE_L2_SCALE,
     CLIMB_POSTURE_WEIGHT,
@@ -81,6 +89,9 @@ from thunder_lab3.tasks.climb.config import (
     CLIMB_SUMMIT_PAUSE_MAX_VZ_MPS,
     CLIMB_SUMMIT_PAUSE_MIN_SCALE,
     CLIMB_SUMMIT_SUCCESS_WEIGHT,
+    CLIMB_SUMMIT_YAW_DEADBAND_RAD,
+    CLIMB_SUMMIT_YAW_DECAY_RAD,
+    CLIMB_SUMMIT_YAW_MIN_SCALE,
     CLIMB_TALL_WALL_REBOUND_DEADBAND_MPS,
     CLIMB_TALL_WALL_REBOUND_SCALE,
     CLIMB_TALL_WALL_RECOIL_DECAY_M,
@@ -100,7 +111,15 @@ from thunder_lab3.tasks.climb.config import (
     CLIMB_WHEEL_CONTACT_FORCE_THRESHOLD_N,
     CLIMB_WHEEL_CONTACT_FORCE_WEIGHT,
     CLIMB_WHEEL_CONTACT_THRESHOLD_N,
+    CLIMB_WHEEL_LEAD_MARGIN_M,
+    CLIMB_WHEEL_LEAD_MAX_DZ_M,
+    CLIMB_WHEEL_LEAD_MIN_CMD_VX_MPS,
+    CLIMB_WHEEL_LEAD_WEIGHT,
+    CLIMB_WHEEL_RADIUS_M,
     CLIMB_WHEEL_TORQUE_WEIGHT,
+    CLIMB_WHEEL_VEL_SYNC_DEADBAND_RAD_S,
+    CLIMB_WHEEL_VEL_SYNC_REAR_SCALE,
+    CLIMB_WHEEL_VEL_SYNC_WEIGHT,
 )
 from thunder_lab3.tasks.climb.mdp.curriculums import ThunderClimbCurriculum
 from thunder_lab3.tasks.climb.mdp.observations import climb_critic_frame
@@ -109,12 +128,15 @@ from thunder_lab3.tasks.climb.mdp.rewards import (
     climb_aware_undesired_contacts,
     climb_bad_orientation,
     climb_bilateral_leg_sync_l2,
+    climb_contact_force_excess_l1,
+    climb_heading_error_l2,
     climb_height_progress,
     climb_joint_vel_excess_l2,
     climb_lateral_dodge_penalty,
     climb_rebound_penalty,
     climb_summit_success,
     climb_wall_stall_penalty,
+    climb_wheel_vel_sync_l2,
     flat_or_summit_base_height_l2,
     flat_or_summit_hip_pos_l1,
     flat_or_summit_leg_vel_l2,
@@ -123,6 +145,7 @@ from thunder_lab3.tasks.climb.mdp.rewards import (
     flat_or_summit_rolling_posture_l1,
     flat_or_summit_symmetry_l2,
     flat_or_summit_wheel_airborne,
+    front_wheel_lead_penalty,
     on_summit_clean,
     track_lin_vel_xy_anti_dodge,
 )
@@ -155,6 +178,7 @@ from thunder_lab3.tasks.thunder.scene_cfg import ActionsCfg, SceneCfg, fresh_act
 ROBOT = SceneEntityCfg("robot")
 BASE_CONTACT = SceneEntityCfg("contact_forces", body_names="base_link")
 HEIGHT_SENSOR = SceneEntityCfg("height_scanner")
+FRONT_WHEELS = SceneEntityCfg("robot", body_names=["fr_foot_Link", "fl_foot_Link"], preserve_order=True)
 THIGH_CALF_PAIRS = SceneEntityCfg(
     "robot",
     joint_names=[
@@ -206,17 +230,47 @@ class ClimbRewardsCfg:
             "pause_grace_s": CLIMB_SUMMIT_PAUSE_GRACE_S,
             "pause_decay_s": CLIMB_SUMMIT_PAUSE_DECAY_S,
             "pause_min_scale": CLIMB_SUMMIT_PAUSE_MIN_SCALE,
+            "yaw_deadband_rad": CLIMB_SUMMIT_YAW_DEADBAND_RAD,
+            "yaw_decay_rad": CLIMB_SUMMIT_YAW_DECAY_RAD,
+            "yaw_min_scale": CLIMB_SUMMIT_YAW_MIN_SCALE,
         },
     )
     on_summit_clean = RewardTermCfg(
         func=on_summit_clean,
         weight=CLIMB_ON_SUMMIT_CLEAN_WEIGHT,
-        params={"asset_cfg": ROBOT, "target_height": CLIMB_TARGET_HEIGHT_M, "command_name": "base_velocity"},
+        params={
+            "asset_cfg": ROBOT,
+            "target_height": CLIMB_TARGET_HEIGHT_M,
+            "command_name": "base_velocity",
+            "yaw_std": CLIMB_ON_SUMMIT_YAW_STD,
+        },
     )
     body_roll_l2 = RewardTermCfg(
         func=body_roll_l2,
         weight=CLIMB_BODY_ROLL_WEIGHT,
         params={"asset_cfg": ROBOT},
+    )
+    climb_heading_error_l2 = RewardTermCfg(
+        func=climb_heading_error_l2,
+        weight=CLIMB_HEADING_ERROR_WEIGHT,
+        params={
+            "command_name": "base_velocity",
+            "asset_cfg": ROBOT,
+            "deadband_rad": CLIMB_HEADING_DEADBAND_RAD,
+        },
+    )
+    front_wheel_lead_penalty = RewardTermCfg(
+        func=front_wheel_lead_penalty,
+        weight=CLIMB_WHEEL_LEAD_WEIGHT,
+        params={
+            "asset_cfg": FRONT_WHEELS,
+            "command_name": "base_velocity",
+            "nose_tip_x_m": CLIMB_NOSE_TIP_X_M,
+            "wheel_radius_m": CLIMB_WHEEL_RADIUS_M,
+            "lead_margin_m": CLIMB_WHEEL_LEAD_MARGIN_M,
+            "max_dz_m": CLIMB_WHEEL_LEAD_MAX_DZ_M,
+            "min_cmd_vx_mps": CLIMB_WHEEL_LEAD_MIN_CMD_VX_MPS,
+        },
     )
     climb_rebound_penalty = RewardTermCfg(
         func=climb_rebound_penalty,
@@ -262,6 +316,15 @@ class ClimbRewardsCfg:
             "deadband_rad": CLIMB_FRONT_SYNC_DEADBAND_RAD,
             "min_dz_m": CLIMB_FRONT_SYNC_MIN_DZ_M,
             "rear_scale": CLIMB_REAR_SYNC_SCALE,
+        },
+    )
+    climb_wheel_vel_sync_l2 = RewardTermCfg(
+        func=climb_wheel_vel_sync_l2,
+        weight=CLIMB_WHEEL_VEL_SYNC_WEIGHT,
+        params={
+            "asset_cfg": WHEELS,
+            "deadband_rad_s": CLIMB_WHEEL_VEL_SYNC_DEADBAND_RAD_S,
+            "rear_scale": CLIMB_WHEEL_VEL_SYNC_REAR_SCALE,
         },
     )
     climb_joint_vel_excess_l2 = RewardTermCfg(
@@ -348,6 +411,14 @@ class ClimbRewardsCfg:
             "climb_scale": CLIMB_LEG_ASCENT_CONTACT_SCALE,
         },
     )
+    leg_contact_force_excess = RewardTermCfg(
+        func=climb_contact_force_excess_l1,
+        weight=CLIMB_LEG_FORCE_EXCESS_WEIGHT,
+        params={
+            "sensor_cfg": LEG_CONTACTS,
+            "threshold_n": CLIMB_LEG_FORCE_EXCESS_THRESHOLD_N,
+        },
+    )
     base_undesired_contacts = RewardTermCfg(
         func=climb_aware_undesired_contacts,
         weight=CLIMB_BASE_UNDESIRED_CONTACT_WEIGHT,
@@ -356,6 +427,14 @@ class ClimbRewardsCfg:
             "normal_threshold": CLIMB_BASE_UNDESIRED_CONTACT_THRESHOLD_N,
             "climb_threshold": CLIMB_BASE_ASCENT_CONTACT_THRESHOLD_N,
             "climb_scale": CLIMB_BASE_ASCENT_CONTACT_SCALE,
+        },
+    )
+    base_contact_force_excess = RewardTermCfg(
+        func=climb_contact_force_excess_l1,
+        weight=CLIMB_BASE_FORCE_EXCESS_WEIGHT,
+        params={
+            "sensor_cfg": BASE_CONTACT,
+            "threshold_n": CLIMB_BASE_FORCE_EXCESS_THRESHOLD_N,
         },
     )
     ang_vel_xy_l2 = RewardTermCfg(

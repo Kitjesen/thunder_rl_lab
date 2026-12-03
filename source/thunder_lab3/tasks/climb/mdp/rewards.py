@@ -18,14 +18,17 @@ from thunder_lab3.tasks.climb.config import (
     CLIMB_FLAT_SUMMIT_POSTURE_SCALE,
     CLIMB_FRONT_SYNC_DEADBAND_RAD,
     CLIMB_FRONT_SYNC_MIN_DZ_M,
+    CLIMB_HEADING_DEADBAND_RAD,
     CLIMB_HEIGHT_PROGRESS_REF_M,
     CLIMB_HEIGHT_RANGE_M,
     CLIMB_HEIGHT_TOLERANCE_M,
     CLIMB_HIP_ASCENT_SCALE,
     CLIMB_JOINT_VEL_DEADBAND_RAD_S,
     CLIMB_LATERAL_DODGE_DEADBAND_MPS,
+    CLIMB_NOSE_TIP_X_M,
     CLIMB_ON_SUMMIT_HEIGHT_STD,
     CLIMB_ON_SUMMIT_TILT_STD,
+    CLIMB_ON_SUMMIT_YAW_STD,
     CLIMB_POSTURE_L2_SCALE,
     CLIMB_REAR_SYNC_SCALE,
     CLIMB_REBOUND_DEADBAND_MPS,
@@ -45,6 +48,9 @@ from thunder_lab3.tasks.climb.config import (
     CLIMB_SUMMIT_RECOIL_MIN_SCALE,
     CLIMB_SUMMIT_RECOIL_VEL_DEADBAND_MPS,
     CLIMB_SUMMIT_SUCCESS_MIN_UPRIGHT,
+    CLIMB_SUMMIT_YAW_DEADBAND_RAD,
+    CLIMB_SUMMIT_YAW_DECAY_RAD,
+    CLIMB_SUMMIT_YAW_MIN_SCALE,
     CLIMB_TALL_WALL_REBOUND_DEADBAND_MPS,
     CLIMB_TALL_WALL_REBOUND_SCALE,
     CLIMB_TALL_WALL_RECOIL_DECAY_M,
@@ -57,18 +63,29 @@ from thunder_lab3.tasks.climb.config import (
     CLIMB_WALL_STALL_TOP_MARGIN_M,
     CLIMB_WALL_STALL_VZ_SCALE,
     CLIMB_WHEEL_CONTACT_THRESHOLD_N,
+    CLIMB_WHEEL_LEAD_MARGIN_M,
+    CLIMB_WHEEL_LEAD_MAX_DZ_M,
+    CLIMB_WHEEL_LEAD_MIN_CMD_VX_MPS,
+    CLIMB_WHEEL_RADIUS_M,
+    CLIMB_WHEEL_VEL_SYNC_DEADBAND_RAD_S,
+    CLIMB_WHEEL_VEL_SYNC_REAR_SCALE,
     climb_level_height_m,
     commanded_frame_speeds_w,
     compute_absolute_height_progress,
     compute_active_climb_zone,
     compute_anti_dodge_lin_vel_exp,
     compute_climb_bilateral_leg_sync_l2,
+    compute_climb_heading_error_l2,
     compute_climb_joint_vel_excess_l2,
     compute_climb_lateral_dodge_l2,
     compute_climb_rebound_l2,
     compute_climb_wall_stall,
+    compute_climb_wheel_vel_sync_l2,
+    compute_contact_force_excess_l1,
+    compute_front_wheel_lead_l2,
     compute_on_summit_clean,
     compute_summit_success_pulse,
+    wrap_angle_pi,
 )
 from thunder_lab3.tasks.thunder.mdp.privileged import tensor
 from thunder_lab3.tasks.thunder.mdp.terms import hip_deviation_l1
@@ -280,8 +297,11 @@ def climb_summit_success(
     pause_grace_s: float = CLIMB_SUMMIT_PAUSE_GRACE_S,
     pause_decay_s: float = CLIMB_SUMMIT_PAUSE_DECAY_S,
     pause_min_scale: float = CLIMB_SUMMIT_PAUSE_MIN_SCALE,
+    yaw_deadband_rad: float = CLIMB_SUMMIT_YAW_DEADBAND_RAD,
+    yaw_decay_rad: float = CLIMB_SUMMIT_YAW_DECAY_RAD,
+    yaw_min_scale: float = CLIMB_SUMMIT_YAW_MIN_SCALE,
 ) -> torch.Tensor:
-    """One-time upright summit milestone discounted by backward recoil and motionless base pauses."""
+    """One-time upright summit milestone discounted by recoil, motionless base pauses, and yaw skew."""
     target_h, is_climb, dz, _, belly_on_summit = _root_dz_and_summit(env, asset_cfg=asset_cfg)
     tall_wall = target_h > float(tall_wall_threshold_m)
     robot_name = asset_cfg.name if asset_cfg is not None else "robot"
@@ -317,6 +337,7 @@ def climb_summit_success(
         torch.full_like(target_h, float(tall_recoil_min_scale)),
         torch.full_like(target_h, float(CLIMB_SUMMIT_RECOIL_MIN_SCALE)),
     )
+    yaw_err = wrap_angle_pi(tensor(robot.data.heading_w) - cmd.desired_yaw)
     pulse, updated = compute_summit_success_pulse(
         root_z=root_z,
         origin_z=origin_z,
@@ -335,6 +356,10 @@ def climb_summit_success(
         pause_grace_s=pause_grace_s,
         pause_decay_s=pause_decay_s,
         pause_min_scale=pause_min_scale,
+        yaw_err_rad=yaw_err,
+        yaw_deadband_rad=yaw_deadband_rad,
+        yaw_decay_rad=yaw_decay_rad,
+        yaw_min_scale=yaw_min_scale,
     )
     cmd.summit_reached.copy_(updated)
     return pulse
@@ -347,12 +372,15 @@ def on_summit_clean(
     command_name: str = "base_velocity",
     tilt_std: float = CLIMB_ON_SUMMIT_TILT_STD,
     height_std: float = CLIMB_ON_SUMMIT_HEIGHT_STD,
+    yaw_std: float = CLIMB_ON_SUMMIT_YAW_STD,
 ) -> torch.Tensor:
-    """Reward clean upright rolling at target stance height once on top of the climbed platform."""
+    """Reward straight, upright rolling at target stance height once on top of the climbed platform."""
     target_h = env_target_climb_height(env)
     is_climb = target_h > 0.05
     belly_on_summit = _belly_on_summit(env, target_h)
     robot = env.scene[asset_cfg.name]
+    cmd = env.command_manager.get_term(command_name)
+    yaw_err = wrap_angle_pi(tensor(robot.data.heading_w) - cmd.desired_yaw)
     vel_gate = _summit_velocity_gate(env, command_name=command_name, asset_cfg=asset_cfg)
     return compute_on_summit_clean(
         root_z=tensor(robot.data.root_pos_w)[:, 2],
@@ -366,6 +394,8 @@ def on_summit_clean(
         height_std=height_std,
         belly_on_summit=belly_on_summit,
         vel_gate=vel_gate,
+        yaw_err_rad=yaw_err,
+        yaw_std=yaw_std,
     )
 
 
@@ -476,9 +506,9 @@ def climb_bilateral_leg_sync_l2(
     min_dz_m: float = CLIMB_FRONT_SYNC_MIN_DZ_M,
     rear_scale: float = CLIMB_REAR_SYNC_SCALE,
 ) -> torch.Tensor:
-    """Encourage symmetric front and rear L/R flexion strictly during upward wall lift."""
-    _, is_climb, dz, on_summit, _ = _root_dz_and_summit(env, asset_cfg=asset_cfg)
-    actively_lifting = is_climb & (~on_summit) & (dz >= float(min_dz_m))
+    """Encourage symmetric front and rear L/R flexion across the full active climb zone."""
+    _ = min_dz_m
+    actively_lifting = _active_climb_zone_mask(env, asset_cfg=asset_cfg)
     tc_q = tensor(env.scene[asset_cfg.name].data.joint_pos)[:, asset_cfg.joint_ids]
     return compute_climb_bilateral_leg_sync_l2(
         tc_pos=tc_q,
@@ -689,17 +719,99 @@ def climb_bad_orientation(
     return angle > float(limit_angle)
 
 
+def climb_heading_error_l2(
+    env,
+    command_name: str = "base_velocity",
+    asset_cfg=None,
+    deadband_rad: float = CLIMB_HEADING_DEADBAND_RAD,
+) -> torch.Tensor:
+    """Penalize yaw deviation from locked desired_yaw across climb platform tiles."""
+    robot_name = asset_cfg.name if asset_cfg is not None else "robot"
+    heading_w = tensor(env.scene[robot_name].data.heading_w)
+    cmd = env.command_manager.get_term(command_name)
+    return compute_climb_heading_error_l2(
+        heading_w=heading_w,
+        desired_yaw=cmd.desired_yaw,
+        is_heading_locked=env_is_heading_locked(env),
+        deadband_rad=deadband_rad,
+    )
+
+
+def front_wheel_lead_penalty(
+    env,
+    asset_cfg,
+    command_name: str = "base_velocity",
+    nose_tip_x_m: float = CLIMB_NOSE_TIP_X_M,
+    wheel_radius_m: float = CLIMB_WHEEL_RADIUS_M,
+    lead_margin_m: float = CLIMB_WHEEL_LEAD_MARGIN_M,
+    max_dz_m: float = CLIMB_WHEEL_LEAD_MAX_DZ_M,
+    min_cmd_vx_mps: float = CLIMB_WHEEL_LEAD_MIN_CMD_VX_MPS,
+) -> torch.Tensor:
+    """Require front wheel tips to reach ahead of the chassis nose before hitting a wall."""
+    _, _, dz, on_summit, _ = _root_dz_and_summit(env, asset_cfg=asset_cfg)
+    in_climb_zone = _active_climb_zone_mask(env, asset_cfg=asset_cfg)
+    cmd_vx = tensor(env.command_manager.get_command(command_name))[:, 0]
+    active_approach = (
+        in_climb_zone
+        & (~on_summit)
+        & (dz < float(max_dz_m))
+        & (cmd_vx > float(min_cmd_vx_mps))
+    )
+    robot = env.scene[asset_cfg.name]
+    wheel_xy = tensor(robot.data.body_pos_w)[:, asset_cfg.body_ids, :2]
+    root_xy = tensor(robot.data.root_pos_w)[:, :2].unsqueeze(1)
+    heading_w = tensor(robot.data.heading_w)
+    return compute_front_wheel_lead_l2(
+        wheel_rel_xy=wheel_xy - root_xy,
+        heading_w=heading_w,
+        active_approach=active_approach,
+        nose_tip_x_m=nose_tip_x_m,
+        wheel_radius_m=wheel_radius_m,
+        lead_margin_m=lead_margin_m,
+    )
+
+
+def climb_wheel_vel_sync_l2(
+    env,
+    asset_cfg,
+    deadband_rad_s: float = CLIMB_WHEEL_VEL_SYNC_DEADBAND_RAD_S,
+    rear_scale: float = CLIMB_WHEEL_VEL_SYNC_REAR_SCALE,
+) -> torch.Tensor:
+    """Keep left and right wheels spinning symmetrically inside the active climb zone."""
+    in_climb_zone = _active_climb_zone_mask(env, asset_cfg=asset_cfg)
+    wheel_vel = tensor(env.scene[asset_cfg.name].data.joint_vel)[:, asset_cfg.joint_ids]
+    return compute_climb_wheel_vel_sync_l2(
+        wheel_vel=wheel_vel,
+        in_climb_zone=in_climb_zone,
+        deadband_rad_s=deadband_rad_s,
+        rear_scale=rear_scale,
+    )
+
+
+def climb_contact_force_excess_l1(
+    env,
+    sensor_cfg,
+    threshold_n: float,
+) -> torch.Tensor:
+    """Linearly penalize heavy non-wheel impact Newtons above ``threshold_n``."""
+    forces = tensor(env.scene[sensor_cfg.name].data.net_normal_forces_w_history)[:, :, sensor_cfg.body_ids]
+    return compute_contact_force_excess_l1(forces_w_history=forces, threshold_n=threshold_n)
+
+
 __all__ = [
     "body_roll_l2",
     "climb_aware_undesired_contacts",
     "climb_bad_orientation",
     "climb_bilateral_leg_sync_l2",
+    "climb_contact_force_excess_l1",
+    "climb_heading_error_l2",
     "climb_height_progress",
     "climb_joint_vel_excess_l2",
     "climb_lateral_dodge_penalty",
     "climb_rebound_penalty",
     "climb_summit_success",
     "climb_wall_stall_penalty",
+    "climb_wheel_vel_sync_l2",
     "env_is_heading_locked",
     "env_target_climb_height",
     "flat_or_summit_base_height_l2",
@@ -710,6 +822,7 @@ __all__ = [
     "flat_or_summit_rolling_posture_l1",
     "flat_or_summit_symmetry_l2",
     "flat_or_summit_wheel_airborne",
+    "front_wheel_lead_penalty",
     "on_summit_clean",
     "track_lin_vel_xy_anti_dodge",
 ]
