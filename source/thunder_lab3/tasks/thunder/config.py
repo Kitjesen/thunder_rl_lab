@@ -1,8 +1,8 @@
-"""Pure-Python / NumPy / Torch constants and math helpers for Thunder Locomotion v0.0.1.
+"""Pure-Python / NumPy / Torch constants and math helpers for Thunder Locomotion v0.0.3.
 
 Kept free of Isaac Lab / Newton imports so every formula, curriculum rule,
-IMU tilt-bias transform, and exact watertight stair mesh builder can be
-unit-tested offline on any machine.
+IMU tilt-bias transform, action delay ring buffer, aggressive maneuver sampler,
+and exact watertight stair mesh builder can be unit-tested offline on any machine.
 """
 from __future__ import annotations
 
@@ -13,21 +13,50 @@ import numpy as np
 import torch
 
 # Release version, task & schema identifiers
-VERSION = "0.0.1"
+VERSION = "0.0.3"
 LOCOMOTION_TASK_ID = "Thunder-Locomotion-v0"
 LEGACY_TASK_ID = "Thunder-Newpose-Newton3-v0"
 EXPERIMENT_NAME = "thunder_locomotion"
-TERRAIN_SCHEMA = "thunder_locomotion_v0_0_1"
+TERRAIN_SCHEMA = "thunder_locomotion_v0_0_3"
 PHYSICS_SCHEMA = "newton_mjwarp_triangle_v1"
 
 # PPO / MoE-CTS anti-divergence & blind-student balance (learned from lope_rl_lab)
 ENTROPY_COEF = 0.005          # Prevents scalar action noise std divergence (was 0.01 -> std 40.55)
 TEACHER_ENV_RATIO = 0.5       # 50/50 split gives blind Student 2x rollout samples (was 0.75)
 
-# Sim2Real domain randomization & solver headroom (learned from lope_rl_lab)
-FRICTION_RANGE = (0.35, 2.0)  # Raises minimum friction off steep 40-deg downslope sliding threshold (was 0.25..2.0)
-IMU_TILT_BIAS_RAD = 0.04      # Per-episode +-2.3 deg IMU mounting bias on projected_gravity_b
-SOLVER_NJMAX = 512            # Headroom for multi-link sharp-stair Newton contacts (was 300)
+# Sim2Real domain randomization, hardware latency, & solver headroom (v0.0.3 anti-flip braking release)
+FRICTION_RANGE = (0.25, 1.80)              # Covers wet/dusty floor slip transitions during emergency braking & cornering
+BASE_MASS_ADD_RANGE_KG = (-3.0, 12.0)      # Payload/battery pack variation around 16.87 kg chassis
+OTHER_MASS_SCALE_RANGE = (0.85, 1.15)      # Link mass uncertainty
+INERTIA_SCALE_RANGE = (0.80, 1.20)         # Diagonal inertia uncertainty affecting pitch/roll angular inertia
+BODY_COM_X_RANGE_M = (-0.08, 0.08)         # Aggressive forward/aft CoM shift (battery/payload mount tolerances)
+BODY_COM_Y_RANGE_M = (-0.05, 0.05)
+BODY_COM_Z_RANGE_M = (-0.04, 0.04)
+LEG_STIFFNESS_SCALE_RANGE = (0.80, 1.20)   # Wider Sim2Real actuator PD variation
+LEG_DAMPING_SCALE_RANGE = (0.75, 1.25)
+WHEEL_DAMPING_SCALE_RANGE = (0.80, 1.20)
+MOTOR_STRENGTH_EFFORT_SCALE_RANGE = (0.75, 1.10)  # Models ~46V battery sag & motor heating derating
+PUSH_VEL_RANGE_MPS = 0.8                   # Stronger linear push recovery (+-0.8 m/s)
+PUSH_ANG_RANGE_RAD_S = 0.9                 # Stronger angular impulse recovery (+-0.9 rad/s)
+ACTION_DELAY_MAX_STEPS = 2                 # 0..40 ms motor CAN TX / execution latency @ 50 Hz
+OBS_DELAY_MAX_STEPS = 1                    # 0..20 ms proprioception / IMU feedback delay @ 50 Hz
+IMU_TILT_BIAS_RAD = 0.04                   # Per-episode +-2.3 deg IMU mounting bias on projected_gravity_b
+SOLVER_NJMAX = 512                         # Headroom for multi-link sharp-stair Newton contacts (was 300)
+
+# Aggressive braking / reversal / fast-launch command sampling (v0.0.3)
+AGGRESSIVE_BURST_PROB = 0.35               # Fraction of non-stair transitions using hard braking/reversal/launch bursts
+AGGRESSIVE_BURST_MIN_S = 1.2               # Fast hold window (s) so policy experiences frequent transient jerks
+AGGRESSIVE_BURST_MAX_S = 2.5
+AGGRESSIVE_BURST_MIN_SPEED_ITER = 15000.0  # Enabled after initial high-speed curriculum matures (active on m5000+ warmstart)
+PURE_YAW_SPIN_PROB = 0.10                  # Stationary fast-yaw spin training share (|wz| in [0.8, 2.5] rad/s)
+
+# Braking & anti-flip stability rewards (v0.0.3)
+BRAKING_PITCH_ROLL_RATE_L2_WEIGHT = -0.15  # Suppresses sudden pitch-down/rearing angular velocity spikes on hard stops
+WHEEL_SLIP_L2_WEIGHT = -0.04               # Wheel rim speed (r * w) vs projected chassis ground speed excess penalty
+WHEEL_SLIP_DEADBAND_MPS = 0.25             # Allows modest wheel spin during rapid acceleration without fighting traction
+WHEEL_ACTION_RATE_L2_WEIGHT = -0.005       # Smooths wheel velocity command reversals during hard braking
+THUNDER_WHEEL_RADIUS_M = 0.10              # Thunder V5 rubber wheel radius (m) from thunder_v5.urdf
+URDF_WHEEL_AXIS_SIGNS = (1.0, -1.0, 1.0, -1.0)  # FR(+Y), FL(-Y), RR(+Y), RL(-Y) -> forward +X spin signs
 
 # Initial curriculum & 49.15 kg Thunder V5 contact/torque scaling (measured across 7 Newton terrains)
 MAX_INIT_TERRAIN_LEVEL = 1    # Start on L0-L1 (5-7 cm) so POSE stabilizes before climbing to L9
@@ -301,3 +330,154 @@ def build_exact_stairs_mesh(
     mesh = trimesh.util.concatenate(boxes)
     origin = np.array((0.5 * size_x, 0.5 * size_y, center_z), dtype=np.float64)
     return mesh, origin
+
+
+class ActionDelayBuffer:
+    """Fixed per-episode integer-step action delay buffer simulating CAN latency."""
+
+    def __init__(
+        self,
+        num_envs: int,
+        action_dim: int,
+        max_delay_steps: int,
+        device: torch.device | str,
+        dtype: torch.dtype = torch.float32,
+    ):
+        if num_envs <= 0 or action_dim <= 0:
+            raise ValueError("num_envs and action_dim must be positive")
+        if max_delay_steps < 0:
+            raise ValueError("max_delay_steps must be non-negative")
+        self.num_envs = int(num_envs)
+        self.action_dim = int(action_dim)
+        self.max_delay_steps = int(max_delay_steps)
+        self.device = torch.device(device)
+        self.dtype = dtype
+        if self.max_delay_steps > 0:
+            self._history = torch.zeros(
+                self.num_envs, self.max_delay_steps + 1, self.action_dim, device=self.device, dtype=self.dtype
+            )
+            self._lags = torch.randint(
+                0, self.max_delay_steps + 1, (self.num_envs,), device=self.device, dtype=torch.long
+            )
+            self._step_count = torch.zeros(self.num_envs, device=self.device, dtype=torch.long)
+            self._env_aranges = torch.arange(self.num_envs, device=self.device, dtype=torch.long)
+        else:
+            self._history = None
+            self._lags = torch.zeros(self.num_envs, device=self.device, dtype=torch.long)
+            self._step_count = torch.zeros(self.num_envs, device=self.device, dtype=torch.long)
+            self._env_aranges = None
+
+    @property
+    def lags(self) -> torch.Tensor:
+        return self._lags
+
+    def set_lags(self, lags: torch.Tensor) -> None:
+        if lags.shape != (self.num_envs,):
+            raise ValueError(f"Expected lags shape ({self.num_envs},), got {tuple(lags.shape)}")
+        self._lags = lags.to(device=self.device, dtype=torch.long).clamp(0, self.max_delay_steps)
+
+    def reset(self, env_ids=None, *, resample_lag: bool = True) -> None:
+        if self.max_delay_steps == 0:
+            return
+        ids = slice(None) if env_ids is None else env_ids
+        self._history[ids] = 0.0
+        self._step_count[ids] = 0
+        if resample_lag:
+            count = self.num_envs if env_ids is None else len(env_ids)
+            if count > 0:
+                self._lags[ids] = torch.randint(
+                    0, self.max_delay_steps + 1, (count,), device=self.device, dtype=torch.long
+                )
+
+    def compute(self, raw_action: torch.Tensor) -> torch.Tensor:
+        if self.max_delay_steps == 0:
+            return raw_action
+        if raw_action.shape != (self.num_envs, self.action_dim):
+            raise ValueError(
+                f"Expected raw_action shape ({self.num_envs}, {self.action_dim}), got {tuple(raw_action.shape)}"
+            )
+        self._history[:, :-1] = self._history[:, 1:].clone()
+        self._history[:, -1] = raw_action
+        eff_lag = torch.minimum(self._lags, self._step_count)
+        slot = self.max_delay_steps - eff_lag
+        out = self._history[self._env_aranges, slot]
+        self._step_count.add_(1)
+        return out
+
+
+def sample_aggressive_maneuver_commands(
+    prev_cmd: torch.Tensor,
+    ranges: torch.Tensor,
+    *,
+    pure_yaw_spin_prob: float = PURE_YAW_SPIN_PROB,
+) -> torch.Tensor:
+    """Sample hard braking, sign-reversal, step-launch, or stationary fast-spin commands.
+
+    Args:
+        prev_cmd: Tensor `[N, 3]` with `(vx, vy, wz)` prior to resampling.
+        ranges: Tensor `[N, 3, 2]` with `(min, max)` bounds for `(vx, vy, wz)`.
+        pure_yaw_spin_prob: Probability allocated to stationary yaw spin in `[0, 0.5]`.
+    """
+    n = prev_cmd.shape[0]
+    if n == 0:
+        return prev_cmd.clone()
+    device, dtype = prev_cmd.device, prev_cmd.dtype
+    spin_p = float(max(0.0, min(0.5, pure_yaw_spin_prob)))
+    u = torch.rand(n, device=device, dtype=dtype)
+    out = torch.zeros_like(prev_cmd)
+
+    vx_lo, vx_hi = ranges[:, 0, 0], ranges[:, 0, 1]
+    vy_lo, vy_hi = ranges[:, 1, 0], ranges[:, 1, 1]
+    wz_lo, wz_hi = ranges[:, 2, 0], ranges[:, 2, 1]
+
+    # Regime fractions: spin_p stationary spin; remaining split 40% stop, 35% flip-reversal, 25% step-sprint.
+    rem = 1.0 - spin_p
+    t_stop = 0.40 * rem
+    t_rev = t_stop + 0.35 * rem
+    t_launch = t_rev + 0.25 * rem
+
+    stop_mask = u < t_stop
+    rev_mask = (u >= t_stop) & (u < t_rev)
+    launch_mask = (u >= t_rev) & (u < t_launch)
+    spin_mask = ~stop_mask & ~rev_mask & ~launch_mask
+
+    # 1. Hard stop: zeros out all axes cleanly.
+    out[stop_mask] = 0.0
+
+    # 2. Hard reversal: drive strong velocity in the direction opposite prev_cmd[:, 0].
+    if rev_mask.any():
+        prev_sign = torch.sign(prev_cmd[rev_mask, 0])
+        rand_sign = torch.where(torch.rand_like(prev_sign) < 0.5, -1.0, 1.0)
+        opp_sign = torch.where(prev_cmd[rev_mask, 0].abs() > 0.25, -prev_sign, rand_sign)
+        mag_frac = 0.65 + 0.35 * torch.rand_like(opp_sign)
+        target_hi = torch.where(opp_sign >= 0.0, vx_hi[rev_mask], -vx_lo[rev_mask]).clamp(min=0.0)
+        out[rev_mask, 0] = (opp_sign * mag_frac * target_hi).clamp(vx_lo[rev_mask], vx_hi[rev_mask])
+        out[rev_mask, 1] = 0.5 * (
+            vy_lo[rev_mask] + torch.rand_like(opp_sign) * (vy_hi[rev_mask] - vy_lo[rev_mask])
+        )
+        out[rev_mask, 2] = 0.5 * (
+            wz_lo[rev_mask] + torch.rand_like(opp_sign) * (wz_hi[rev_mask] - wz_lo[rev_mask])
+        )
+
+    # 3. Standstill-to-sprint step launch: 75..100% max forward/backward speed with mild yaw perturbation.
+    if launch_mask.any():
+        dir_sign = torch.where(torch.rand(int(launch_mask.sum()), device=device) < 0.7, 1.0, -1.0)
+        mag_frac = 0.75 + 0.25 * torch.rand_like(dir_sign)
+        cap = torch.where(dir_sign >= 0.0, vx_hi[launch_mask], -vx_lo[launch_mask]).clamp(min=0.0)
+        out[launch_mask, 0] = (dir_sign * mag_frac * cap).clamp(vx_lo[launch_mask], vx_hi[launch_mask])
+        out[launch_mask, 1] = 0.3 * (
+            vy_lo[launch_mask] + torch.rand_like(dir_sign) * (vy_hi[launch_mask] - vy_lo[launch_mask])
+        )
+        out[launch_mask, 2] = 0.3 * (
+            wz_lo[launch_mask] + torch.rand_like(dir_sign) * (wz_hi[launch_mask] - wz_lo[launch_mask])
+        )
+
+    # 4. Stationary fast yaw spin: vx=vy=0, |wz| in [0.8, 2.5] rad/s within terrain caps.
+    if spin_mask.any():
+        spin_dir = torch.where(torch.rand(int(spin_mask.sum()), device=device) < 0.5, -1.0, 1.0)
+        spin_mag = 0.8 + (2.5 - 0.8) * torch.rand_like(spin_dir)
+        out[spin_mask, 0] = 0.0
+        out[spin_mask, 1] = 0.0
+        out[spin_mask, 2] = (spin_dir * spin_mag).clamp(wz_lo[spin_mask], wz_hi[spin_mask])
+
+    return out

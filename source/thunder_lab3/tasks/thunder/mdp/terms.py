@@ -9,9 +9,10 @@ import torch
 from isaaclab.envs import mdp as lab_mdp
 from isaaclab.managers import SceneEntityCfg,ManagerTermBase
 from isaaclab.utils import configclass
-from isaaclab.utils.math import euler_xyz_from_quat,quat_from_euler_xyz,wrap_to_pi
+from isaaclab.utils.math import euler_xyz_from_quat,quat_apply_inverse,quat_from_euler_xyz,wrap_to_pi
 from go2_rl_lab.utils.terrains import get_terrain_masks,get_assigned_terrain_masks
 from go2_rl_lab.tasks.mixed.mdp.events import reset_root_state_uniform as go2_reset_root_state_uniform
+from ..config import THUNDER_WHEEL_RADIUS_M, URDF_WHEEL_AXIS_SIGNS, WHEEL_SLIP_DEADBAND_MPS
 from .privileged import tensor
 
 
@@ -773,3 +774,65 @@ def terrain_tile_exit(env):
 def body_inverted(env):
     """A body tilted past vertical is a failure; a normal 40-degree climb is not."""
     return env.scene['robot'].data.projected_gravity_b.torch[:,2]>=0
+
+
+def braking_pitch_roll_rate_l2(env, command_name: str = "base_velocity", transient_boost: float = 1.0) -> torch.Tensor:
+    """Penalize roll/pitch angular rate spikes, boosted during sharp command transients."""
+    robot = env.scene["robot"]
+    ang_xy_sq = torch.sum(torch.square(tensor(robot.data.root_ang_vel_b)[:, :2]), dim=1)
+    boost = float(max(0.0, transient_boost))
+    if boost <= 0.0:
+        return ang_xy_sq
+    cmd_manager = getattr(env, "command_manager", None)
+    if cmd_manager is None:
+        return ang_xy_sq
+    try:
+        cmd_term = cmd_manager.get_term(command_name)
+    except Exception:
+        cmd_term = None
+    timer = getattr(cmd_term, "transient_timer", None)
+    if timer is None:
+        return ang_xy_sq
+    scale = 1.0 + boost * (timer > 0.0).to(dtype=ang_xy_sq.dtype)
+    return ang_xy_sq * scale
+
+
+def wheel_slip_l2(
+    env,
+    asset_cfg,
+    sensor_cfg,
+    wheel_radius: float = THUNDER_WHEEL_RADIUS_M,
+    axis_signs: tuple[float, ...] = URDF_WHEEL_AXIS_SIGNS,
+    deadband: float = WHEEL_SLIP_DEADBAND_MPS,
+    force_threshold: float = 10.0,
+) -> torch.Tensor:
+    """Penalize grounded wheel rim speed vs hub ground speed excess beyond deadband."""
+    robot = env.scene[asset_cfg.name]
+    wheel_vel = tensor(robot.data.joint_vel)[:, asset_cfg.joint_ids]
+    signs = wheel_vel.new_tensor(axis_signs)
+    rim_vel_x = wheel_vel * signs * float(wheel_radius)
+    body_ids = getattr(asset_cfg, "body_ids", None)
+    has_body_ids = body_ids is not None and not isinstance(body_ids, slice) and len(body_ids) == wheel_vel.shape[1]
+    if has_body_ids and hasattr(robot.data, "body_lin_vel_w") and hasattr(robot.data, "root_quat_w"):
+        wheel_vel_w = tensor(robot.data.body_lin_vel_w)[:, body_ids, :]
+        root_q = tensor(robot.data.root_quat_w)[:, None, :].expand(-1, wheel_vel_w.shape[1], -1)
+        hub_vel_x = quat_apply_inverse(root_q.reshape(-1, 4), wheel_vel_w.reshape(-1, 3)).reshape(
+            wheel_vel_w.shape
+        )[:, :, 0]
+    else:
+        hub_vel_x = tensor(robot.data.root_lin_vel_b)[:, 0:1].expand_as(rim_vel_x)
+    slip = (rim_vel_x - hub_vel_x).abs() - float(deadband)
+    excess_slip_sq = slip.clamp_min(0.0).square()
+    sensor_data = env.scene.sensors[sensor_cfg.name].data
+    raw_forces = getattr(sensor_data, "net_normal_forces_w", None)
+    if raw_forces is None:
+        raw_forces = sensor_data.net_forces_w
+    forces = tensor(raw_forces)[:, sensor_cfg.body_ids, :].norm(dim=-1)
+    in_contact = (forces > float(force_threshold)).to(excess_slip_sq.dtype)
+    return torch.sum(excess_slip_sq * in_contact, dim=1)
+
+
+def wheel_action_rate_l2(env) -> torch.Tensor:
+    """Penalize L2 rate of change of the 4 wheel velocity commands (`action[:, 12:]`)."""
+    diff = env.action_manager.action[:, 12:] - env.action_manager.prev_action[:, 12:]
+    return torch.sum(torch.square(diff), dim=1)
