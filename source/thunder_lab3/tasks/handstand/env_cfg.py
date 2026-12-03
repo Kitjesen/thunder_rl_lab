@@ -347,7 +347,7 @@ class HandstandRewardsCfg:
     )
     handstand_standstill_brake = RewardTermCfg(
         func=hs_mdp.handstand_standstill_brake_l2,
-        weight=-0.8,
+        weight=-1.4,
         params={"asset_cfg": FRONT_WHEELS, "wheel_weight": 0.025, "vel_weight": 1.0},
     )
     track_spin_vel = RewardTermCfg(
@@ -378,7 +378,7 @@ class HandstandRewardsCfg:
         params={"front_rear_weight": 0.6, "hip_weight": 2.0},
     )
     front_hip_splay = RewardTermCfg(func=hs_mdp.front_hip_splay_l1, weight=-0.50)
-    rear_hip_splay = RewardTermCfg(func=hs_mdp.rear_hip_splay_l1, weight=-0.50)
+    rear_hip_splay = RewardTermCfg(func=hs_mdp.rear_hip_splay_l1, weight=-0.80)
 
     # Hard two-zone geometric wheel anti-collision barrier matched to T2 (+9 cm static: soft <+7cm, 10x wall <+4cm)
     wheel_self_clearance = RewardTermCfg(
@@ -437,10 +437,30 @@ class HandstandRewardsCfg:
         weight=-1.5,
         params={"window_s": 1.5, "pos_weight": 1.5, "tau_scale_nm": 40.0, "tau_weight": 1.0, "max_penalty": 20.0},
     )
+    landing_leg_torque_excess = RewardTermCfg(
+        func=hs_mdp.landing_leg_torque_excess_l2,
+        weight=-0.025,
+        params={"asset_cfg": LEGS, "threshold": 78.0, "window_s": 1.5, "max_penalty": 2500.0},
+    )
+    landing_front_leg_symmetry = RewardTermCfg(
+        func=hs_mdp.landing_front_leg_symmetry_l2,
+        weight=-1.5,
+        params={"window_s": 1.5, "pos_weight": 1.5, "tau_scale_nm": 40.0, "tau_weight": 1.0, "max_penalty": 20.0},
+    )
     leg_torque_excess = RewardTermCfg(
         func=hs_mdp.leg_torque_excess_l2,
         weight=-1.5e-2,
         params={"asset_cfg": LEGS, "threshold": 80.0},
+    )
+    leg_torque_redline = RewardTermCfg(
+        func=hs_mdp.leg_torque_excess_l2,
+        weight=-0.08,
+        params={"asset_cfg": LEGS, "threshold": 95.0},
+    )
+    leg_target_rate_excess = RewardTermCfg(
+        func=hs_mdp.leg_target_rate_excess_l2,
+        weight=-1.5,
+        params={"max_rate_rad_s": 11.0, "scale_rad_s": 10.0, "max_penalty": 60.0},
     )
     joint_pos_limits = RewardTermCfg(func=lab_mdp.joint_pos_limits, weight=-3.0, params={"asset_cfg": LEGS})
     joint_torques_l2 = RewardTermCfg(func=lab_mdp.joint_torques_l2, weight=-1.5e-5, params={"asset_cfg": LEGS})
@@ -562,6 +582,7 @@ class ThunderHandstandPlayEnvCfg(ThunderHandstandEnvCfg):
         # Always start flat on 4 wheels during playback so demos prove true kick-up -> spin -> land!
         self.events.reset_handstand.params["fixed_rsi_prob"] = 0.0
         self.events.reset_handstand.params["landing_rsi_prob"] = 0.0
+        self.events.reset_handstand.params["spin_landing_rsi_prob"] = 0.0
         mode = os.environ.get("THUNDER_HANDSTAND_PLAY_MODE", "showcase")
         if mode not in PLAY_MODES:
             raise ValueError(f"Unknown THUNDER_HANDSTAND_PLAY_MODE={mode!r}; expected one of {PLAY_MODES}")

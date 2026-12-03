@@ -72,6 +72,7 @@ def reset_handstand_hybrid(
     num_steps_per_iter: int = 24,
     fixed_rsi_prob: float | None = None,
     landing_rsi_prob: float = 0.55,
+    spin_landing_rsi_prob: float = 0.45,
 ):
     """Spawn a curriculum-scheduled mix across all 4 actions with zero command/pose race:
     - Handstand Pose B & D': RSI in Pose B (84 deg) or Pose D' (89 deg + spin seed) vs flat/spinning 4-wheel kick-up.
@@ -127,18 +128,21 @@ def reset_handstand_hybrid(
     is_four_loco = (~is_hs_cmd) & (~is_four_spin)
 
     u = torch.rand(n, device=device)
-    # RSI handstand spawn for handstand tasks (p_rsi) and 4-wheel landing practice (landing_rsi_prob)
+    eff_spin_land_rsi = 0.0 if play_mode else float(spin_landing_rsi_prob)
+    # RSI handstand spawn for handstand tasks (p_rsi), 4-wheel landing (landing_rsi_prob), & spinning 4W landing (v2.20)
     use_hs_rsi = torch.where(
         is_hs_cmd,
         u < p_rsi,
-        torch.where(is_four_loco, u < float(landing_rsi_prob), torch.zeros(n, dtype=torch.bool, device=device)),
+        torch.where(is_four_loco, u < float(landing_rsi_prob), u < eff_spin_land_rsi),
     )
     # Within RSI handstand:
     # - High-spin handstand commands spawn in Pose D'
     # - Emergency 4-wheel landing RSI spawns 50% in Pose B (0 spin) and 50% in spinning Pose D' (mid-spin drop!)
+    # - Spinning 4-wheel landing RSI (v2.20) spawns 100% in Pose D' matching target spin (HS +-7.5 -> 4W +-7.5)
     u_land_d = torch.rand(n, device=device)
     spawn_emergency_spin_land = use_hs_rsi & is_four_loco & (u_land_d < 0.50)
-    spawn_pose_d = use_hs_rsi & (is_hs_high_spin | spawn_emergency_spin_land)
+    spawn_spin_land_d = use_hs_rsi & is_four_spin
+    spawn_pose_d = use_hs_rsi & (is_hs_high_spin | spawn_emergency_spin_land | spawn_spin_land_d)
     spawn_pose_b = use_hs_rsi & (~spawn_pose_d)
 
     # Within flat 4-wheel starts, spawn tucked low crouch on 50% of 4-wheel spin envs and 55% of kick-up envs
@@ -184,6 +188,8 @@ def reset_handstand_hybrid(
             seed_frac = torch.rand(n, device=device, dtype=dtype) * 0.55
             # Full-speed 4W-spin -> handstand practice: seed 35%..105% of target spin (up to +-8.5 rad/s)
             spin_kick_frac = 0.35 + torch.rand(n, device=device, dtype=dtype) * 0.70
+            # Full-speed Pose D' -> 4W-spin landing practice (v2.20): seed 50%..105% of target spin (up to +-8.5 rad/s)
+            spin_land_frac = 0.50 + torch.rand(n, device=device, dtype=dtype) * 0.55
             # For spinning kick-ups or emergency mid-spin drops where w_spin_cmd is small, seed +-5..8.5 rad/s spin
             kick_spin = torch.where(torch.rand(n, device=device) < 0.5, -1.0, 1.0).to(dtype) * (
                 5.0 + 3.5 * torch.rand(n, device=device, dtype=dtype)
@@ -200,7 +206,11 @@ def reset_handstand_hybrid(
             eff_frac = torch.where(
                 spawn_emergency_spin_land,
                 torch.ones_like(seed_frac),
-                torch.where(is_spin_kick, spin_kick_frac, seed_frac),
+                torch.where(
+                    spawn_spin_land_d,
+                    spin_land_frac,
+                    torch.where(is_spin_kick, spin_kick_frac, seed_frac),
+                ),
             )
             seeded_w = (eff_frac * target_seed_w).clamp(-8.5, 8.5)
             root_vel[:, 5] = torch.where(seed_mask, seeded_w, torch.zeros_like(w_spin_cmd))

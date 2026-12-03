@@ -607,6 +607,79 @@ class HandstandSpinMathTests(unittest.TestCase):
         self.assertAlmostEqual(float(p_tau_78[2]), 0.0, places=5)
         self.assertAlmostEqual(float(p_tau_78[3]), (114.3 - 78.0) ** 2, places=2)
 
+    def test_v220_landing_symmetry_torque_cap_and_target_rate_excess(self):
+        from thunder_lab3.tasks.handstand.mdp.actions import compute_target_rate_rad_s
+        from thunder_lab3.tasks.handstand.mdp.rewards import (
+            landing_front_leg_symmetry_l2,
+            landing_leg_torque_excess_l2,
+            leg_target_rate_excess_l2,
+        )
+
+        # 4 envs:
+        # [0] handstand kick-up (cmd3=1) with 120 Nm -> landing mask 0
+        # [1] settled 4W spin (elapsed=10.0) with 120 Nm -> landing mask 0
+        # [2] landing with balanced 78 Nm mirror front legs -> 0 on both!
+        # [3] mid-spin landing with 120 Nm solo FR catch -> strong cost on both!
+        cmd = torch.tensor(
+            [
+                [0.0, 0.0, -7.5, 1.0],
+                [0.0, 0.0, -7.5, 0.0],
+                [0.0, 0.0, -7.5, 0.0],
+                [0.0, 0.0, -7.5, 0.0],
+            ],
+            dtype=torch.float32,
+        )
+        elapsed = torch.tensor([0.5, 10.0, 0.5, 0.5], dtype=torch.float32)
+        q = torch.zeros((4, 16), dtype=torch.float32)
+        tau = torch.zeros((4, 16), dtype=torch.float32)
+        q[2, 1], q[2, 2], q[2, 4], q[2, 5] = -0.80, 1.80, 0.80, -1.80
+        tau[2, 1], tau[2, 4] = -78.0, 78.0
+        for idx in (0, 1, 3):
+            q[idx, 1], q[idx, 2], q[idx, 4], q[idx, 5] = -1.05, 1.90, 0.45, -1.35
+            tau[idx, 1], tau[idx, 4] = -120.0, 35.0
+
+        # Target slew rates: [0]=0 (reset), [1]=11.0 rad/s (free), [2]=15.0 rad/s (gentle), [3]=70.3 rad/s (teleport)
+        dt = 0.02
+        delta = torch.zeros((4, 12), dtype=torch.float32)
+        delta[1, 11] = 11.0 * dt
+        delta[2, 11] = 15.0 * dt
+        delta[3, 11] = 70.3 * dt
+        torch.testing.assert_close(
+            compute_target_rate_rad_s(delta, torch.zeros_like(delta), dt)[:, 11],
+            torch.tensor([0.0, 11.0, 15.0, 70.3]),
+            atol=1e-4,
+            rtol=0.0,
+        )
+
+        robot = NS(
+            joint_names=list(JOINTS),
+            data=NS(joint_pos=NS(torch=q), applied_torque=NS(torch=tau)),
+        )
+        term = NS(time_since_mode_switch=elapsed)
+        act_term = NS(target_step_delta=delta)
+        env = NS(
+            num_envs=4,
+            device=cmd.device,
+            step_dt=dt,
+            scene={"robot": robot},
+            command_manager=NS(get_command=lambda name: cmd, get_term=lambda name: term),
+            action_manager=NS(get_term=lambda name: act_term),
+        )
+        leg_cfg = NS(name="robot", joint_ids=list(range(12)))
+        p_tau = landing_leg_torque_excess_l2(env, leg_cfg)
+        p_sym = landing_front_leg_symmetry_l2(env)
+        for idx in (0, 1, 2):
+            self.assertAlmostEqual(float(p_tau[idx]), 0.0, places=5)
+            self.assertAlmostEqual(float(p_sym[idx]), 0.0, places=5)
+        self.assertAlmostEqual(float(p_tau[3]), (120.0 - 78.0) ** 2, places=2)
+        self.assertGreater(float(p_sym[3]), 4.0)
+
+        p_rate = leg_target_rate_excess_l2(env)
+        self.assertAlmostEqual(float(p_rate[0]), 0.0, places=6)
+        self.assertAlmostEqual(float(p_rate[1]), 0.0, places=5)
+        self.assertAlmostEqual(float(p_rate[2]), ((15.0 - 11.0) / 10.0) ** 2, places=4)
+        self.assertAlmostEqual(float(p_rate[3]), ((70.3 - 11.0) / 10.0) ** 2, places=3)
+
     def test_action_clip_excess_is_zero_inside_bounds_and_monotonic_when_saturated(self):
         from thunder_lab3.tasks.handstand.mdp.actions import compute_clip_excess_raw
         from thunder_lab3.tasks.handstand.mdp.rewards import action_clip_excess_penalty

@@ -107,6 +107,15 @@ def compute_clip_excess_raw(
     return (unclipped - processed_actions).abs() / scale_t
 
 
+def compute_target_rate_rad_s(
+    curr_target: torch.Tensor,
+    prev_target: torch.Tensor,
+    dt: float,
+) -> torch.Tensor:
+    """Per-joint command slew rate |q_des(t) - q_des(t-1)| / dt in rad/s."""
+    return (curr_target - prev_target).abs() / max(float(dt), 1.0e-6)
+
+
 try:
     from isaaclab.envs import mdp as lab_mdp
     from isaaclab.utils import configclass
@@ -135,6 +144,9 @@ if lab_mdp is not None and configclass is not None:
             )
             self._delayed_actions = self._processed_actions.clone()
             self._clip_excess_raw = torch.zeros_like(self._raw_actions)
+            self._prev_processed_actions = torch.zeros_like(self._processed_actions)
+            self._target_rate_initialized = torch.zeros(self.num_envs, dtype=torch.bool, device=self.device)
+            self._target_step_delta = torch.zeros_like(self._processed_actions)
             env._handstand_action_delay_steps = self._delay_buf.delay_steps
             env._handstand_step_eff_delay = self._delay_buf.delay_steps.clone()
 
@@ -142,17 +154,32 @@ if lab_mdp is not None and configclass is not None:
         def clip_excess_raw(self) -> torch.Tensor:
             return self._clip_excess_raw
 
+        @property
+        def target_step_delta(self) -> torch.Tensor:
+            return self._target_step_delta
+
         def reset(self, env_ids: Sequence[int] | None = None) -> None:
             super().reset(env_ids)
             self._delay_buf.reset(env_ids)
             if env_ids is None:
                 self._clip_excess_raw.zero_()
+                self._target_step_delta.zero_()
+                self._target_rate_initialized.fill_(False)
             else:
                 self._clip_excess_raw[env_ids] = 0.0
+                self._target_step_delta[env_ids] = 0.0
+                self._target_rate_initialized[env_ids] = False
             self._env._handstand_action_delay_steps = self._delay_buf.delay_steps
 
         def process_actions(self, actions: torch.Tensor):
             super().process_actions(actions)
+            curr = self._processed_actions
+            uninit = ~self._target_rate_initialized
+            if bool(uninit.any()):
+                self._prev_processed_actions[uninit] = curr[uninit]
+                self._target_rate_initialized[uninit] = True
+            self._target_step_delta = (curr - self._prev_processed_actions).abs()
+            self._prev_processed_actions = curr.clone()
             self._clip_excess_raw = compute_clip_excess_raw(
                 self._raw_actions, self._processed_actions, self._scale, self._offset
             )

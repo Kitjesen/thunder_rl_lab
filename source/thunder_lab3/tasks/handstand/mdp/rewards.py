@@ -490,6 +490,68 @@ def kickup_front_leg_symmetry_l2(
     return mask * cost
 
 
+def _handstand_landing_window_mask(env, window_s: float = 1.5) -> torch.Tensor:
+    """Mask active ONLY during genuine handstand -> 4-wheel landing transitions (0 for flat spawns)."""
+    cmd = _cmd(env)
+    term = env.command_manager.get_term("handstand_spin")
+    elapsed = getattr(term, "time_since_mode_switch", None)
+    if elapsed is None:
+        return torch.zeros(env.num_envs, device=env.device, dtype=cmd.dtype)
+    return ((cmd[:, 3] <= 0.5) & (elapsed < window_s)).to(dtype=cmd.dtype)
+
+
+def landing_leg_torque_excess_l2(
+    env,
+    asset_cfg,
+    threshold: float = 78.0,
+    window_s: float = 1.5,
+    max_penalty: float = 2500.0,
+) -> torch.Tensor:
+    """Local 78 Nm leg torque cap active ONLY during 2W -> 4W landing to suppress mid-spin landing crushes."""
+    mask = _handstand_landing_window_mask(env, window_s=window_s)
+    tau = env.scene[asset_cfg.name].data.applied_torque.torch[:, asset_cfg.joint_ids]
+    excess = (tau.abs() - threshold).clamp_min(0.0)
+    return mask * excess.square().sum(dim=-1).clamp_max(max_penalty)
+
+
+def landing_front_leg_symmetry_l2(
+    env,
+    window_s: float = 1.5,
+    pos_weight: float = 1.5,
+    tau_scale_nm: float = 40.0,
+    tau_weight: float = 1.0,
+    max_penalty: float = 20.0,
+) -> torch.Tensor:
+    """Enforce 50/50 front-leg load sharing during 2W -> 4W landing (eliminates 120 Nm solo-leg catches)."""
+    mask = _handstand_landing_window_mask(env, window_s=window_s)
+    robot = env.scene["robot"]
+    leg_ids = _leg12_joint_ids(env)
+    q = robot.data.joint_pos.torch[:, leg_ids]
+    tau = robot.data.applied_torque.torch[:, leg_ids]
+    pos_asym = (q[:, 1:3] + q[:, 4:6]).square().sum(dim=-1)
+    tau_asym = ((tau[:, 1:3] + tau[:, 4:6]) / tau_scale_nm).square().sum(dim=-1)
+    cost = (pos_weight * pos_asym + tau_weight * tau_asym).clamp_max(max_penalty)
+    return mask * cost
+
+
+def leg_target_rate_excess_l2(
+    env,
+    max_rate_rad_s: float = 11.0,
+    scale_rad_s: float = 10.0,
+    max_penalty: float = 60.0,
+) -> torch.Tensor:
+    """Deadbanded quadratic penalty on single-step leg target slews exceeding max_rate_rad_s.
+
+    Zero cost for agile tracking <= 11 rad/s (matching hardware comfort envelope); eliminates
+    50-75 rad/s single-frame mode-switch teleports so even raw policies have zero 120 Nm snap spikes.
+    """
+    term = env.action_manager.get_term("joint_pos")
+    dt = float(getattr(env, "step_dt", 0.02))
+    rate = term.target_step_delta / max(dt, 1.0e-6)
+    excess = ((rate - max_rate_rad_s).clamp_min(0.0) / max(scale_rad_s, 1.0e-3)).square().sum(dim=-1)
+    return excess.clamp_max(max_penalty)
+
+
 def kickup_actuation_excess_l2(
     env,
     leg_asset_cfg,
