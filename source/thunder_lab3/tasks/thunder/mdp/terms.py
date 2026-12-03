@@ -480,25 +480,27 @@ def smooth_wheel_airborne_penalty(env, sensor_cfg, height_sensor_cfg=None,
                                   local_flat_x=(-0.5, 0.6), local_flat_y=(-0.4, 0.4),
                                   local_flat_max_ptp_m=0.03, contact_threshold_n=10.0,
                                   command_name='base_velocity', flat_turn_scale=1.0,
-                                  turn_cmd_threshold=0.25):
+                                  turn_cmd_threshold=0.25, slope_scale=1.0):
     """Penalize airborne wheels strictly on flat ground, smooth slopes, and local-flat platforms.
 
-    Returns the count of lifted wheels (0..4) on smooth/local-flat terrain and exact 0.0 on
-    stairs, boxes, random rough, and wave terrains. When ``flat_turn_scale < 1.0``, relaxes the
-    penalty exclusively on non-slope flat ground during active turning/sidestepping
-    (``hypot(vy, wz) >= turn_cmd_threshold``) while keeping 1.0x full contact enforcement on
-    40-deg slopes and straight flat rolling. 100% L/R mirror invariant.
+    Returns the weighted count of lifted wheels (0..4) on smooth/local-flat terrain and exact 0.0
+    on stairs, boxes, random rough, and wave terrains. ``slope_scale`` amplifies contact
+    enforcement on smooth slopes (blocking 40-deg ramp-foot trotting/wheelies), while keeping
+    flat ground and turns locked to pure 4-wheel rolling when ``flat_turn_scale == 1.0``.
+    100% L/R mirror invariant.
     """
     c = _wheel_contact_mask(env, sensor_cfg, contact_threshold_n)
     on_smooth = _terrain_type_mask(env, smooth_terrains) | _local_flat_mask(
         env, height_sensor_cfg, local_flat_x, local_flat_y, local_flat_max_ptp_m
     )
     air_count = (1.0 - c).sum(dim=1)
-    if float(flat_turn_scale) != 1.0:
+    if float(flat_turn_scale) != 1.0 or float(slope_scale) != 1.0:
         on_slope = _terrain_type_mask(env, ('hf_pyramid_slope', 'hf_pyramid_slope_inv'))
-        cmd = env.command_manager.get_command(command_name)
-        turning = torch.hypot(cmd[:, 1], cmd[:, 2]) >= float(turn_cmd_threshold)
-        scale = torch.where(on_smooth & (~on_slope) & turning, float(flat_turn_scale), 1.0)
+        scale = torch.where(on_slope, float(slope_scale), 1.0)
+        if float(flat_turn_scale) != 1.0:
+            cmd = env.command_manager.get_command(command_name)
+            turning = torch.hypot(cmd[:, 1], cmd[:, 2]) >= float(turn_cmd_threshold)
+            scale = torch.where(on_smooth & (~on_slope) & turning, float(flat_turn_scale), scale)
         air_count = scale * air_count
     return torch.where(on_smooth, air_count, 0.0)
 

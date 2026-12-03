@@ -53,6 +53,7 @@ from .config import (
     FRESH_ROUGH_TROT_GAIT_WEIGHT,
     FRESH_SMOOTH_LEG_VEL_SCALE,
     FRESH_SMOOTH_WHEEL_AIRBORNE_FLAT_TURN_SCALE,
+    FRESH_SMOOTH_WHEEL_AIRBORNE_SLOPE_SCALE,
     FRESH_SMOOTH_WHEEL_AIRBORNE_TURN_CMD,
     FRESH_SMOOTH_WHEEL_AIRBORNE_WEIGHT,
     FRESH_STAND_STILL_POSTURE_SCALE,
@@ -233,7 +234,7 @@ class FreshRewardsCfg(RewardsCfg):
     leg_joint_vel_l2=RewardTermCfg(func=mdp.smooth_terrain_leg_vel_l2,weight=FRESH_LEG_JOINT_VEL_L2_WEIGHT,
         params={'asset_cfg':LEGS,'smooth_scale':FRESH_SMOOTH_LEG_VEL_SCALE,
                 'sensor_cfg':HEIGHT_SCANNER,'local_flat_x':FRESH_LOCAL_FLAT_X,'local_flat_max_ptp_m':FRESH_LOCAL_FLAT_MAX_PTP_M})
-    # Smooth-terrain 4-wheel ground contact (kills 40-deg slope wheelies/hovering wheels; relaxed on flat turns, 0 on stairs/boxes/rough).
+    # Smooth-terrain 4-wheel ground contact (1.0x on flat/turns for pure 4-wheel skid-steer; 1.5x on 40-deg slopes; 0 on stairs/boxes/rough).
     smooth_wheel_airborne_penalty=RewardTermCfg(func=mdp.smooth_wheel_airborne_penalty,
         weight=FRESH_SMOOTH_WHEEL_AIRBORNE_WEIGHT,
         params={'sensor_cfg':WHEEL_CONTACTS,'height_sensor_cfg':HEIGHT_SCANNER,
@@ -241,7 +242,8 @@ class FreshRewardsCfg(RewardsCfg):
                 'contact_threshold_n':FRESH_GAIT_CONTACT_THRESHOLD_N,
                 'command_name':'base_velocity',
                 'flat_turn_scale':FRESH_SMOOTH_WHEEL_AIRBORNE_FLAT_TURN_SCALE,
-                'turn_cmd_threshold':FRESH_SMOOTH_WHEEL_AIRBORNE_TURN_CMD})
+                'turn_cmd_threshold':FRESH_SMOOTH_WHEEL_AIRBORNE_TURN_CMD,
+                'slope_scale':FRESH_SMOOTH_WHEEL_AIRBORNE_SLOPE_SCALE})
     # Uneven-terrain-only gait-rhythm shaping: pure diagonal trot + rear-emphasized stride cadence (0 on flat/slopes).
     rough_double_flight_penalty=RewardTermCfg(func=mdp.rough_double_flight_penalty,
         weight=FRESH_ROUGH_DOUBLE_FLIGHT_WEIGHT,

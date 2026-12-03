@@ -23,6 +23,7 @@ from thunder_lab3.tasks.thunder.config import (
     FRESH_ROUGH_DOUBLE_FLIGHT_WEIGHT,FRESH_ROUGH_STRIDE_MAX_AIR_S,FRESH_ROUGH_STRIDE_MIN_AIR_S,
     FRESH_ROUGH_STRIDE_REAR_SCALE,FRESH_ROUGH_STRIDE_RHYTHM_WEIGHT,FRESH_ROUGH_TROT_GAIT_WEIGHT,
     FRESH_SMOOTH_LEG_VEL_SCALE,FRESH_SMOOTH_WHEEL_AIRBORNE_FLAT_TURN_SCALE,
+    FRESH_SMOOTH_WHEEL_AIRBORNE_SLOPE_SCALE,
     FRESH_SMOOTH_WHEEL_AIRBORNE_TURN_CMD,FRESH_SMOOTH_WHEEL_AIRBORNE_WEIGHT,
     FRESH_STAND_STILL_POSTURE_SCALE,FRESH_TRACK_YAW_STD,FRESH_TRACK_YAW_WEIGHT,
     FRESH_UNEVEN_STALL_MIN_CMD,FRESH_UNEVEN_STALL_MIN_RATIO,FRESH_UNEVEN_STALL_WEIGHT,
@@ -322,6 +323,7 @@ class FullContractTest(unittest.TestCase):
         self.assertEqual(fresh.smooth_wheel_airborne_penalty.params['contact_threshold_n'],FRESH_GAIT_CONTACT_THRESHOLD_N)
         self.assertEqual(fresh.smooth_wheel_airborne_penalty.params['flat_turn_scale'],FRESH_SMOOTH_WHEEL_AIRBORNE_FLAT_TURN_SCALE)
         self.assertEqual(fresh.smooth_wheel_airborne_penalty.params['turn_cmd_threshold'],FRESH_SMOOTH_WHEEL_AIRBORNE_TURN_CMD)
+        self.assertEqual(fresh.smooth_wheel_airborne_penalty.params['slope_scale'],FRESH_SMOOTH_WHEEL_AIRBORNE_SLOPE_SCALE)
         self.assertFalse(hasattr(old,'smooth_wheel_airborne_penalty'))
         self.assertIs(fresh.rough_double_flight_penalty.func,mdp.rough_double_flight_penalty)
         self.assertEqual(fresh.rough_double_flight_penalty.weight,FRESH_ROUGH_DOUBLE_FLIGHT_WEIGHT)
@@ -833,8 +835,17 @@ class FullContractTest(unittest.TestCase):
             air=mdp.smooth_wheel_airborne_penalty(
                 env, wcfg, flat_turn_scale=FRESH_SMOOTH_WHEEL_AIRBORNE_FLAT_TURN_SCALE,
                 turn_cmd_threshold=FRESH_SMOOTH_WHEEL_AIRBORNE_TURN_CMD,
+                slope_scale=FRESH_SMOOTH_WHEEL_AIRBORNE_SLOPE_SCALE,
             )
-        torch.testing.assert_close(air, torch.tensor([2.0, 0.5, 0.5, 2.0, 0.0]), atol=1e-6, rtol=0.0)
+            air_relaxed=mdp.smooth_wheel_airborne_penalty(
+                env, wcfg, flat_turn_scale=0.25,
+                turn_cmd_threshold=FRESH_SMOOTH_WHEEL_AIRBORNE_TURN_CMD,
+                slope_scale=FRESH_SMOOTH_WHEEL_AIRBORNE_SLOPE_SCALE,
+            )
+        # v11 production: flat straight/turns stay full 1.0x (2.0), 40-deg slopes amplified 1.5x (3.0), stairs 0.0
+        torch.testing.assert_close(air, torch.tensor([2.0, 2.0, 2.0, 3.0, 0.0]), atol=1e-6, rtol=0.0)
+        # Optional flat_turn_scale<1 still only affects non-slope flat turns, never slopes
+        torch.testing.assert_close(air_relaxed, torch.tensor([2.0, 0.5, 0.5, 3.0, 0.0]), atol=1e-6, rtol=0.0)
 
         # 4 envs for wheel_slip_and_overspin_l2 with v10 skid-steer parameters:
         #   0: flat left arc (vx=0.6, wz=+0.8), inner RL counter-braking (-0.4 vs hub +0.2 -> slip=0.6 < 0.25+0.44=0.69) -> 0.0

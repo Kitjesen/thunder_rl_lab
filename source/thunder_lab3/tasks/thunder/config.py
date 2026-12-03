@@ -70,8 +70,9 @@ FRESH_SMOOTH_LEG_VEL_SCALE = 20.0            # -0.02 on flat, local-flat pit flo
 
 # Smooth-terrain 4-wheel ground contact + uneven-terrain diagonal trot rhythm & anti-stall shaping
 FRESH_SMOOTH_WHEEL_AIRBORNE_WEIGHT = -1.50   # Keeps all 4 wheels firmly planted on flat, pit floors & 40-deg slopes (0 on stairs/boxes/rough)
-FRESH_SMOOTH_WHEEL_AIRBORNE_FLAT_TURN_SCALE = 0.25  # Relaxes flat airborne lock during active turning/sidestepping (slopes stay 1.0x)
-FRESH_SMOOTH_WHEEL_AIRBORNE_TURN_CMD = 0.25  # ||(vy, wz)|| threshold activating flat-only turn relaxation
+FRESH_SMOOTH_WHEEL_AIRBORNE_FLAT_TURN_SCALE = 1.0  # Keep full 1.0x 4-wheel contact on flat turns (pure wheel skid-steer, no flat-turn trotting)
+FRESH_SMOOTH_WHEEL_AIRBORNE_SLOPE_SCALE = 1.5      # 1.5x (-2.25/wheel) on smooth slopes to eliminate 40-deg slope-foot trotting/slipping
+FRESH_SMOOTH_WHEEL_AIRBORNE_TURN_CMD = 0.25  # ||(vy, wz)|| threshold for optional flat-turn scaling
 FRESH_ROUGH_DOUBLE_FLIGHT_WEIGHT = -0.5      # Penalizes simultaneous front-pair or rear-pair flight (stops front double-hop pouncing)
 FRESH_ROUGH_TROT_GAIT_WEIGHT = 0.85          # Pure 2-wheel diagonal trot reward (0 for 3-wheel rear-drag crawl) for crisp 1-2 stair cadence
 FRESH_ROUGH_STRIDE_RHYTHM_WEIGHT = 2.5       # Touchdown stride-duration reward on uneven terrain (2x rear weight kills 60ms rear micro-hops)
