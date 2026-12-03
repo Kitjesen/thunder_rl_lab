@@ -15,6 +15,7 @@ from .exporter import export_jit, export_onnx
 from .history import validate_observations
 from .timeout import terminal_timeout_reward
 from thunder_lab3.legacy.environment_state import describe_state, require_formal_continuation
+from thunder_lab3.tasks.thunder.config import WARMSTART_MAX_LEARNING_RATE
 from .fresh_state import capture_course, restore_course, training_contract, validate_course
 
 
@@ -85,6 +86,12 @@ class ThunderMoeCtsRunner(MoeCtsRunner):
                 if self._training_contract.get(key) != saved["training_contract"].get(key):
                     raise ValueError(f"Thunder warmstart mismatch on locked field: {key}")
             infos = super()._load_checkpoint_state(saved, load_optimizer=False)
+            warm_lr = min(float(self.alg.learning_rate), float(WARMSTART_MAX_LEARNING_RATE))
+            self.alg.learning_rate = warm_lr
+            for group in self.alg.optimizer.param_groups:
+                group["lr"] = warm_lr
+            for group in self.alg.optimizer_stu_enc.param_groups:
+                group["lr"] = min(float(group["lr"]), warm_lr)
             self.completed_updates = 0
             self.current_learning_iteration = 0
             self._checkpoint_loaded = True
@@ -100,12 +107,14 @@ class ThunderMoeCtsRunner(MoeCtsRunner):
                 warmstart_source_urdf_sha256=saved["training_contract"].get("urdf_sha256"),
                 warmstart_allow_urdf_change=allow_urdf_change,
                 warmstart_source_run_id=saved.get("compat_provenance", {}).get("run_id"),
+                warmstart_initial_lr=warm_lr,
             )
             self.environment_resume_status = {
                 "mode": "warmstart_weights_only",
                 "start_update": 0,
                 "source_updates": int(saved["completed_updates"]),
                 "allow_urdf_change": allow_urdf_change,
+                "warmstart_initial_lr": warm_lr,
                 "course_restored": False,
                 "physics_state_restored": False,
             }

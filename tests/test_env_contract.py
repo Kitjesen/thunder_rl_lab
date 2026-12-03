@@ -362,10 +362,8 @@ class FullContractTest(unittest.TestCase):
         self.assertEqual(fresh.rough_stride_rhythm_reward.params['stutter_scale'],FRESH_ROUGH_STRIDE_STUTTER_SCALE)
         self.assertEqual(fresh.rough_stride_rhythm_reward.params['flat_turn_cmd_threshold'],FRESH_SMOOTH_WHEEL_AIRBORNE_TURN_CMD)
         self.assertFalse(hasattr(old,'rough_stride_rhythm_reward'))
-        self.assertIs(fresh.uneven_wheel_stumble_penalty.func,mdp.uneven_wheel_stumble_penalty)
-        self.assertEqual(fresh.uneven_wheel_stumble_penalty.weight,FRESH_UNEVEN_STUMBLE_WEIGHT)
-        self.assertEqual(fresh.uneven_wheel_stumble_penalty.params['force_ratio'],FRESH_UNEVEN_STUMBLE_FORCE_RATIO)
-        self.assertEqual(fresh.uneven_wheel_stumble_penalty.params['min_xy_force'],FRESH_UNEVEN_STUMBLE_MIN_XY_N)
+        self.assertIsNone(fresh.uneven_wheel_stumble_penalty)
+        self.assertEqual(FRESH_UNEVEN_STUMBLE_WEIGHT, 0.0)
         self.assertFalse(hasattr(old,'uneven_wheel_stumble_penalty'))
         self.assertIs(fresh.wheel_slip_and_overspin_l2.func,mdp.wheel_slip_and_overspin_l2)
         self.assertEqual(fresh.wheel_slip_and_overspin_l2.weight,FRESH_WHEEL_SLIP_WEIGHT)
@@ -890,8 +888,8 @@ class FullContractTest(unittest.TestCase):
             vel_cost=mdp.smooth_terrain_leg_vel_l2(env, leg_cfg, smooth_scale=FRESH_SMOOTH_LEG_VEL_SCALE,
                 flat_turn_smooth_scale=FRESH_FLAT_TURN_LEG_VEL_SCALE,
                 turn_cmd_threshold=FRESH_SMOOTH_WHEEL_AIRBORNE_TURN_CMD)
-        torch.testing.assert_close(fl_lock, torch.tensor([8.0, 2.0, 2.0, 0.0, 0.0]), atol=1e-6, rtol=0.0)
-        torch.testing.assert_close(vel_cost, torch.tensor([240.0, 48.0, 48.0, 240.0, 12.0]), atol=1e-6, rtol=0.0)
+        torch.testing.assert_close(fl_lock, torch.tensor([8.0, 0.0, 0.0, 0.0, 0.0]), atol=1e-6, rtol=0.0)
+        torch.testing.assert_close(vel_cost, torch.tensor([240.0, 24.0, 24.0, 240.0, 12.0]), atol=1e-6, rtol=0.0)
 
         # 4 envs for wheel_slip_and_overspin_l2 with v10 skid-steer parameters:
         #   0: flat left arc (vx=0.6, wz=+0.8), inner RL counter-braking (-0.4 vs hub +0.2 -> slip=0.6 < 0.25+0.44=0.69) -> 0.0
@@ -1011,10 +1009,13 @@ class FullContractTest(unittest.TestCase):
             trot_v14=mdp.rough_trot_gait_reward(env_g, wcfg, flat_turn_cmd_threshold=FRESH_SMOOTH_WHEEL_AIRBORNE_TURN_CMD)
             rhythm_v14=mdp.rough_stride_rhythm_reward(env_g, wcfg, min_air_s=0.12, max_air_s=0.30, rear_scale=2.0,
                 stutter_scale=FRESH_ROUGH_STRIDE_STUTTER_SCALE, flat_turn_cmd_threshold=FRESH_SMOOTH_WHEEL_AIRBORNE_TURN_CMD)
+            rhythm_stutter=mdp.rough_stride_rhythm_reward(env_g, wcfg, min_air_s=0.12, max_air_s=0.30, rear_scale=2.0,
+                stutter_scale=0.5, flat_turn_cmd_threshold=FRESH_SMOOTH_WHEEL_AIRBORNE_TURN_CMD)
             stumble_v14=mdp.uneven_wheel_stumble_penalty(env_g, wcfg, force_ratio=FRESH_UNEVEN_STUMBLE_FORCE_RATIO,
                 min_xy_force=FRESH_UNEVEN_STUMBLE_MIN_XY_N)
         torch.testing.assert_close(trot_v14, torch.tensor([0.0, 1.0, 1.0, 0.0, 1.0]), atol=1e-6, rtol=0.0)
-        torch.testing.assert_close(rhythm_v14, torch.tensor([0.0, -0.08, -0.08, 0.0, -0.08]), atol=1e-6, rtol=0.0)
+        torch.testing.assert_close(rhythm_v14, torch.zeros(5), atol=1e-6, rtol=0.0)
+        torch.testing.assert_close(rhythm_stutter, torch.tensor([0.0, -0.08, -0.08, 0.0, -0.08]), atol=1e-6, rtol=0.0)
         torch.testing.assert_close(stumble_v14, torch.tensor([0.0, 0.0, 0.0, 0.0, 1.0]), atol=1e-6, rtol=0.0)
 
         # calf_backward_splay_l2 upper_scale=2.5 amplifies >52 deg crutch over-extension without affecting <10 deg

@@ -71,9 +71,6 @@ from .config import (
     FRESH_UNEVEN_STALL_MIN_CMD,
     FRESH_UNEVEN_STALL_MIN_RATIO,
     FRESH_UNEVEN_STALL_WEIGHT,
-    FRESH_UNEVEN_STUMBLE_FORCE_RATIO,
-    FRESH_UNEVEN_STUMBLE_MIN_XY_N,
-    FRESH_UNEVEN_STUMBLE_WEIGHT,
     FRESH_WHEEL_AIR_SPEED_MARGIN,
     FRESH_WHEEL_GND_SLIP_DEADBAND,
     FRESH_WHEEL_GND_YAW_DEADBAND_SCALE,
@@ -289,12 +286,7 @@ class FreshRewardsCfg(RewardsCfg):
                 'max_air_s':FRESH_ROUGH_STRIDE_MAX_AIR_S,'rear_scale':FRESH_ROUGH_STRIDE_REAR_SCALE,
                 'stutter_scale':FRESH_ROUGH_STRIDE_STUTTER_SCALE,
                 'flat_turn_cmd_threshold':FRESH_SMOOTH_WHEEL_AIRBORNE_TURN_CMD})
-    uneven_wheel_stumble_penalty=RewardTermCfg(func=mdp.uneven_wheel_stumble_penalty,
-        weight=FRESH_UNEVEN_STUMBLE_WEIGHT,
-        params={'sensor_cfg':WHEEL_CONTACTS,'command_name':'base_velocity',
-                'height_sensor_cfg':HEIGHT_SCANNER,'local_flat_x':FRESH_LOCAL_FLAT_X,'local_flat_max_ptp_m':FRESH_LOCAL_FLAT_MAX_PTP_M,
-                'force_ratio':FRESH_UNEVEN_STUMBLE_FORCE_RATIO,'min_xy_force':FRESH_UNEVEN_STUMBLE_MIN_XY_N,
-                'min_cmd_speed':FRESH_GAIT_MIN_CMD_SPEED,'turn_cmd_threshold':FRESH_SMOOTH_WHEEL_AIRBORNE_TURN_CMD})
+    uneven_wheel_stumble_penalty=None
     # Wheel traction & Step-1 anti-stall guards: suppress airborne wheelspin, reverse-roll & riser stalling while allowing skid-steer turns.
     wheel_slip_and_overspin_l2=RewardTermCfg(func=mdp.wheel_slip_and_overspin_l2,
         weight=FRESH_WHEEL_SLIP_WEIGHT,
