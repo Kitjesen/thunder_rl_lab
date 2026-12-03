@@ -44,6 +44,15 @@ HANDSTAND_WHEEL_ACTION_SCALE = 8.0
 # Used with terrain friction_combine_mode="multiply" (ground=1.0) so contact mu spans true [0.35, 1.80].
 HANDSTAND_FRICTION_RANGE = (0.35, 1.80)
 HANDSTAND_MASS_SCALE_RANGE = (0.85, 1.15)
+HANDSTAND_BASE_COM_RANGE = {
+    "x": (-0.05, 0.05),  # +-5 cm fore/aft payload & battery CoM shift (symmetric for 2-wheel balance)
+    "y": (-0.03, 0.03),  # +-3 cm lateral CoM shift
+    "z": (-0.03, 0.04),  # -3/+4 cm vertical CoM shift
+}
+HANDSTAND_BASE_COM_BUCKETS = 12  # 12^3 = 1,728 stratified 3D CoM buckets across 16,384 envs
+HANDSTAND_PUSH_INTERVAL_RANGE_S = (4.0, 6.0)
+HANDSTAND_PUSH_LIN_VEL_RANGE = (-0.55, 0.55)
+HANDSTAND_PUSH_ANG_VEL_RANGE = (-0.55, 0.55)
 HANDSTAND_EFFORT_SCALE_LEG_RANGE = (0.78, 1.05)     # Battery voltage sag & thermal derating
 HANDSTAND_EFFORT_SCALE_WHEEL_RANGE = (0.85, 1.05)
 HANDSTAND_JOINT_FRICTION_LEG_RANGE = (0.0, 2.5)     # Gearbox Coulomb/viscous friction (Nm)

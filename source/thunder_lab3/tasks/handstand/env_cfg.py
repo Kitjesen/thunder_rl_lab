@@ -36,6 +36,8 @@ from .commands import HandstandSpinCommandCfg
 from .config import (
     HANDSTAND_ACTION_DELAY_JITTER_PROB,
     HANDSTAND_ACTION_DELAY_MAX_STEPS,
+    HANDSTAND_BASE_COM_BUCKETS,
+    HANDSTAND_BASE_COM_RANGE,
     HANDSTAND_DEFAULT_NUM_ENVS,
     HANDSTAND_EFFORT_SCALE_LEG_RANGE,
     HANDSTAND_EFFORT_SCALE_WHEEL_RANGE,
@@ -51,6 +53,9 @@ from .config import (
     HANDSTAND_LEG_ACTION_SCALE,
     HANDSTAND_MASS_SCALE_RANGE,
     HANDSTAND_PHYSICS_SCHEMA,
+    HANDSTAND_PUSH_ANG_VEL_RANGE,
+    HANDSTAND_PUSH_INTERVAL_RANGE_S,
+    HANDSTAND_PUSH_LIN_VEL_RANGE,
     HANDSTAND_SOLVER_NJMAX,
     HANDSTAND_TERRAIN_SCHEMA,
     HANDSTAND_WHEEL_ACTION_SCALE,
@@ -299,11 +304,14 @@ class HandstandEventsCfg:
     randomize_push_robot = EventTermCfg(
         func=lab_mdp.push_by_setting_velocity,
         mode="interval",
-        interval_range_s=(6.0, 6.0),
+        interval_range_s=HANDSTAND_PUSH_INTERVAL_RANGE_S,
         params={
             "velocity_range": {
-                "x": (-0.3, 0.3), "y": (-0.3, 0.3),
-                "roll": (-0.4, 0.4), "pitch": (-0.4, 0.4), "yaw": (-0.4, 0.4),
+                "x": HANDSTAND_PUSH_LIN_VEL_RANGE,
+                "y": HANDSTAND_PUSH_LIN_VEL_RANGE,
+                "roll": HANDSTAND_PUSH_ANG_VEL_RANGE,
+                "pitch": HANDSTAND_PUSH_ANG_VEL_RANGE,
+                "yaw": HANDSTAND_PUSH_ANG_VEL_RANGE,
             }
         },
     )
@@ -414,6 +422,24 @@ class HandstandRewardsCfg:
         weight=-20.0,
         params={"velocity_threshold": 0.20, "sensor_cfg": WHEEL_CONTACTS, "asset_cfg": WHEEL_BODIES_CFG},
     )
+    kickup_pitch_rate_excess = RewardTermCfg(
+        func=hs_mdp.kickup_pitch_rate_excess_l2,
+        weight=-0.35,
+        params={"max_pitch_rate": 3.2, "window_s": 1.5},
+    )
+    kickup_actuation_excess = RewardTermCfg(
+        func=hs_mdp.kickup_actuation_excess_l2,
+        weight=-1.0,
+        params={
+            "leg_asset_cfg": LEGS,
+            "wheel_asset_cfg": FRONT_WHEELS,
+            "max_leg_vel": 10.0,
+            "max_wheel_vel": 18.0,
+            "window_s": 1.5,
+            "leg_weight": 0.05,
+            "wheel_weight": 0.01,
+        },
+    )
     leg_torque_excess = RewardTermCfg(
         func=hs_mdp.leg_torque_excess_l2,
         weight=-1.5e-2,
@@ -506,10 +532,10 @@ class ThunderHandstandEnvCfg(ManagerBasedRLEnvCfg):
             sensor_bvh_shape_flags=int(ShapeFlags.COLLIDE_SHAPES),
             body_com_buckets=BodyComBucketRandomizationCfg(
                 body_name_pattern=r"(?:^|/)Robot/Geometry/base_link$",
-                x_offset_range=(-0.03, 0.05),
-                y_offset_range=(-0.03, 0.03),
-                z_offset_range=(-0.02, 0.04),
-                num_buckets=10,
+                x_offset_range=HANDSTAND_BASE_COM_RANGE["x"],
+                y_offset_range=HANDSTAND_BASE_COM_RANGE["y"],
+                z_offset_range=HANDSTAND_BASE_COM_RANGE["z"],
+                num_buckets=HANDSTAND_BASE_COM_BUCKETS,
                 seed=42,
             ),
         )

@@ -456,6 +456,60 @@ class HandstandSpinMathTests(unittest.TestCase):
         self.assertGreater(float(brake[4]), 2.0)
         self.assertLess(float(prec[4]), 0.05)
 
+    def test_soft_kickup_penalties_target_excess_during_transition_only(self):
+        from thunder_lab3.tasks.handstand.mdp.rewards import (
+            kickup_actuation_excess_l2,
+            kickup_pitch_rate_excess_l2,
+        )
+
+        # 4 envs:
+        # [0] 4-wheel mode (violent velocities) -> masked 0
+        # [1] RSI handstand spawn (elapsed=10.0 >= 1.5s) -> masked 0
+        # [2] smooth kick-up within caps (|wy|=2.8<=3.2, |dq_leg|=9<=10, |dq_w|=16<=18) -> 0
+        # [3] violent kick-up (|wy|=6.5, |dq_leg|=17, |dq_w|=35) -> large penalties
+        cmd = torch.tensor(
+            [
+                [0.0, 0.0, 0.0, 0.0],
+                [0.0, 0.0, 0.0, 1.0],
+                [0.0, 0.0, 0.0, 1.0],
+                [0.0, 0.0, 0.0, 1.0],
+            ],
+            dtype=torch.float32,
+        )
+        elapsed = torch.tensor([0.3, 10.0, 0.5, 0.3], dtype=torch.float32)
+        ang_vel = torch.tensor(
+            [[0.0, 6.5, 0.0], [0.0, 6.5, 0.0], [0.0, -2.8, 0.0], [0.0, 6.5, 0.0]],
+            dtype=torch.float32,
+        )
+        jvel = torch.zeros((4, 16), dtype=torch.float32)
+        jvel[0, 1] = 17.0
+        jvel[0, 12] = -35.0
+        jvel[1, 1] = 17.0
+        jvel[1, 12] = -35.0
+        jvel[2, 1] = 9.0
+        jvel[2, 12] = -16.0
+        jvel[3, 1] = 17.0
+        jvel[3, 4] = -17.0
+        jvel[3, 12] = -35.0
+        jvel[3, 13] = 35.0
+        robot = NS(data=NS(root_ang_vel_b=NS(torch=ang_vel), joint_vel=NS(torch=jvel)))
+        term = NS(time_since_mode_switch=elapsed)
+        env = NS(
+            num_envs=4,
+            device=cmd.device,
+            scene={"robot": robot},
+            command_manager=NS(get_command=lambda name: cmd, get_term=lambda name: term),
+        )
+        leg_cfg = NS(name="robot", joint_ids=list(range(12)))
+        whl_cfg = NS(name="robot", joint_ids=[12, 13])
+        p_pitch = kickup_pitch_rate_excess_l2(env)
+        p_act = kickup_actuation_excess_l2(env, leg_cfg, whl_cfg)
+        for idx in (0, 1, 2):
+            self.assertAlmostEqual(float(p_pitch[idx]), 0.0, places=6)
+            self.assertAlmostEqual(float(p_act[idx]), 0.0, places=6)
+        self.assertAlmostEqual(float(p_pitch[3]), (6.5 - 3.2) ** 2, places=4)
+        self.assertGreater(float(p_act[3]), 8.0)
+
     def test_action_clip_excess_is_zero_inside_bounds_and_monotonic_when_saturated(self):
         from thunder_lab3.tasks.handstand.mdp.actions import compute_clip_excess_raw
         from thunder_lab3.tasks.handstand.mdp.rewards import action_clip_excess_penalty

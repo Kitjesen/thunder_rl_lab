@@ -396,6 +396,50 @@ def handstand_standstill_precision_exp(
     return gate * kernel
 
 
+def _handstand_kickup_window_mask(env, window_s: float = 1.5) -> torch.Tensor:
+    """Mask active ONLY during genuine 4-wheel -> handstand kick-up transitions (0 for RSI handstand spawns)."""
+    cmd = _cmd(env)
+    term = env.command_manager.get_term("handstand_spin")
+    elapsed = getattr(term, "time_since_mode_switch", None)
+    if elapsed is None:
+        return torch.zeros(env.num_envs, device=env.device, dtype=cmd.dtype)
+    return ((cmd[:, 3] > 0.5) & (elapsed < window_s)).to(dtype=cmd.dtype)
+
+
+def kickup_pitch_rate_excess_l2(
+    env,
+    max_pitch_rate: float = 3.2,
+    window_s: float = 1.5,
+    max_penalty: float = 25.0,
+) -> torch.Tensor:
+    """Soften 4-wheel -> 2-wheel kick-up by penalizing excessive body pitch snap (free up to 3.2 rad/s ~ 0.9s rise)."""
+    mask = _handstand_kickup_window_mask(env, window_s=window_s)
+    pitch_rate = env.scene["robot"].data.root_ang_vel_b.torch[:, 1].abs()
+    excess = (pitch_rate - max_pitch_rate).clamp_min(0.0)
+    return mask * excess.square().clamp_max(max_penalty)
+
+
+def kickup_actuation_excess_l2(
+    env,
+    leg_asset_cfg,
+    wheel_asset_cfg,
+    max_leg_vel: float = 10.0,
+    max_wheel_vel: float = 18.0,
+    window_s: float = 1.5,
+    leg_weight: float = 0.05,
+    wheel_weight: float = 0.01,
+    max_penalty: float = 20.0,
+) -> torch.Tensor:
+    """Prevent violent kick-up wheel burnout (>18 rad/s) & leg velocity snap (>10 rad/s, matching deployed rate limit)."""
+    mask = _handstand_kickup_window_mask(env, window_s=window_s)
+    robot = env.scene[leg_asset_cfg.name]
+    dq = robot.data.joint_vel.torch
+    leg_excess = (dq[:, leg_asset_cfg.joint_ids].abs() - max_leg_vel).clamp_min(0.0).square().sum(dim=-1)
+    wheel_excess = (dq[:, wheel_asset_cfg.joint_ids].abs() - max_wheel_vel).clamp_min(0.0).square().sum(dim=-1)
+    cost = (leg_weight * leg_excess + wheel_weight * wheel_excess).clamp_max(max_penalty)
+    return mask * cost
+
+
 def wheel_self_clearance_l2(
     env,
     min_same_side_dist: float = 0.27,
