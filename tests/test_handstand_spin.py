@@ -549,6 +549,57 @@ class HandstandSpinMathTests(unittest.TestCase):
         self.assertLess(float(rew[3]), 0.25)
         self.assertAlmostEqual(float(rew[4]), 1.0, places=5)
 
+    def test_kickup_torque_cap_and_front_leg_symmetry_target_imbalance_during_kickup_only(self):
+        from thunder_lab3.tasks.handstand.mdp.rewards import (
+            kickup_front_leg_symmetry_l2,
+            kickup_leg_torque_excess_l2,
+        )
+
+        # 4 envs:
+        # [0] 4-wheel with asymmetric 114 Nm -> masked 0
+        # [1] RSI handstand (elapsed=10.0s) with asymmetric 114 Nm -> masked 0
+        # [2] kick-up with balanced 50/50 front legs (FR=-70 Nm, FL=+70 Nm, mirror q) -> 0 on both!
+        # [3] kick-up with Trial-3 asymmetric load (FR=-59 Nm, FL=+114 Nm, 0.43 rad lag) -> high cost on both!
+        cmd = torch.tensor(
+            [
+                [0.0, 0.0, 7.5, 0.0],
+                [0.0, 0.0, 7.5, 1.0],
+                [0.0, 0.0, 7.5, 1.0],
+                [0.0, 0.0, 7.5, 1.0],
+            ],
+            dtype=torch.float32,
+        )
+        elapsed = torch.tensor([0.26, 10.0, 0.26, 0.26], dtype=torch.float32)
+        q = torch.zeros((4, 16), dtype=torch.float32)
+        tau = torch.zeros((4, 16), dtype=torch.float32)
+        # Env 2: exact mirror q & 70 Nm balanced torque
+        q[2, 1], q[2, 2], q[2, 4], q[2, 5] = -0.50, 1.50, 0.50, -1.50
+        tau[2, 1], tau[2, 4] = -70.0, 70.0
+        # Envs 0, 1, 3: asymmetric load matching Trial 3 L0886 (-59.3 vs +114.3 Nm)
+        for idx in (0, 1, 3):
+            q[idx, 1], q[idx, 2], q[idx, 4], q[idx, 5] = -0.71, 1.74, 0.28, -1.27
+            tau[idx, 1], tau[idx, 4] = -59.3, 114.3
+
+        robot = NS(
+            joint_names=list(JOINTS),
+            data=NS(joint_pos=NS(torch=q), applied_torque=NS(torch=tau)),
+        )
+        term = NS(time_since_mode_switch=elapsed)
+        env = NS(
+            num_envs=4,
+            device=cmd.device,
+            scene={"robot": robot},
+            command_manager=NS(get_command=lambda name: cmd, get_term=lambda name: term),
+        )
+        leg_cfg = NS(name="robot", joint_ids=list(range(12)))
+        p_tau = kickup_leg_torque_excess_l2(env, leg_cfg)
+        p_sym = kickup_front_leg_symmetry_l2(env)
+        for idx in (0, 1, 2):
+            self.assertAlmostEqual(float(p_tau[idx]), 0.0, places=5)
+            self.assertAlmostEqual(float(p_sym[idx]), 0.0, places=5)
+        self.assertAlmostEqual(float(p_tau[3]), (114.3 - 70.0) ** 2, places=2)
+        self.assertGreater(float(p_sym[3]), 2.0)
+
     def test_action_clip_excess_is_zero_inside_bounds_and_monotonic_when_saturated(self):
         from thunder_lab3.tasks.handstand.mdp.actions import compute_clip_excess_raw
         from thunder_lab3.tasks.handstand.mdp.rewards import action_clip_excess_penalty

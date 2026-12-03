@@ -141,10 +141,10 @@ def reset_handstand_hybrid(
     spawn_pose_d = use_hs_rsi & (is_hs_high_spin | spawn_emergency_spin_land)
     spawn_pose_b = use_hs_rsi & (~spawn_pose_d)
 
-    # Within flat 4-wheel starts, spawn tucked low crouch on 50% of 4-wheel spin envs and 45% of kick-up envs
+    # Within flat 4-wheel starts, spawn tucked low crouch on 50% of 4-wheel spin envs and 55% of kick-up envs
     u2 = torch.rand(n, device=device)
     spawn_tuck4 = (~use_hs_rsi) & (
-        (is_four_spin & (u2 < 0.50)) | (is_hs_cmd & (u2 < 0.45))
+        (is_four_spin & (u2 < 0.50)) | (is_hs_cmd & (u2 < 0.55))
     ) & (torch.zeros(n, dtype=torch.bool, device=device) if play_mode else torch.ones(n, dtype=torch.bool, device=device))
 
     env._handstand_started_rsi[ids] = use_hs_rsi
@@ -182,18 +182,28 @@ def reset_handstand_hybrid(
         seed_mask = spawn_pose_d | (spawn_tuck4 & is_four_spin) | (spawn_tuck4 & is_hs_cmd)
         if bool(seed_mask.any()):
             seed_frac = torch.rand(n, device=device, dtype=dtype) * 0.55
-            # For spinning kick-ups or emergency mid-spin drops where w_spin_cmd is small, seed +-5..9 rad/s spin
-            kick_spin = torch.where(torch.rand(n, device=device) < 0.5, -7.0, 7.0).to(dtype)
+            # Full-speed 4W-spin -> handstand practice: seed 35%..105% of target spin (up to +-8.5 rad/s)
+            spin_kick_frac = 0.35 + torch.rand(n, device=device, dtype=dtype) * 0.70
+            # For spinning kick-ups or emergency mid-spin drops where w_spin_cmd is small, seed +-5..8.5 rad/s spin
+            kick_spin = torch.where(torch.rand(n, device=device) < 0.5, -1.0, 1.0).to(dtype) * (
+                5.0 + 3.5 * torch.rand(n, device=device, dtype=dtype)
+            )
             emerg_spin = torch.where(torch.rand(n, device=device) < 0.5, -1.0, 1.0).to(dtype) * (
                 5.0 + 4.0 * torch.rand(n, device=device, dtype=dtype)
             )
+            is_spin_kick = spawn_tuck4 & is_hs_cmd
             target_seed_w = torch.where(
                 spawn_emergency_spin_land,
                 emerg_spin,
-                torch.where(spawn_tuck4 & is_hs_cmd & (w_spin_cmd.abs() < 2.0), kick_spin, w_spin_cmd),
+                torch.where(is_spin_kick & (w_spin_cmd.abs() < 2.0), kick_spin, w_spin_cmd),
             )
-            eff_frac = torch.where(spawn_emergency_spin_land, torch.ones_like(seed_frac), seed_frac)
-            root_vel[:, 5] = torch.where(seed_mask, eff_frac * target_seed_w, torch.zeros_like(w_spin_cmd))
+            eff_frac = torch.where(
+                spawn_emergency_spin_land,
+                torch.ones_like(seed_frac),
+                torch.where(is_spin_kick, spin_kick_frac, seed_frac),
+            )
+            seeded_w = (eff_frac * target_seed_w).clamp(-8.5, 8.5)
+            root_vel[:, 5] = torch.where(seed_mask, seeded_w, torch.zeros_like(w_spin_cmd))
 
     # Joint positions & velocities
     q_flat = _pose_tensor(robot, POSE, device, dtype).unsqueeze(0).expand(n, -1)

@@ -455,6 +455,41 @@ def kickup_pitch_rate_excess_l2(
     return mask * excess.square().clamp_max(max_penalty)
 
 
+def kickup_leg_torque_excess_l2(
+    env,
+    asset_cfg,
+    threshold: float = 70.0,
+    window_s: float = 1.5,
+    max_penalty: float = 2500.0,
+) -> torch.Tensor:
+    """Local 70 Nm leg torque cap active ONLY during 4W -> 2W kick-up to cut 100-115 Nm mid-spin spikes to ~80-85 Nm."""
+    mask = _handstand_kickup_window_mask(env, window_s=window_s)
+    tau = env.scene[asset_cfg.name].data.applied_torque.torch[:, asset_cfg.joint_ids]
+    excess = (tau.abs() - threshold).clamp_min(0.0)
+    return mask * excess.square().sum(dim=-1).clamp_max(max_penalty)
+
+
+def kickup_front_leg_symmetry_l2(
+    env,
+    window_s: float = 1.5,
+    pos_weight: float = 1.5,
+    tau_scale_nm: float = 40.0,
+    tau_weight: float = 1.0,
+    max_penalty: float = 20.0,
+) -> torch.Tensor:
+    """Enforce 50/50 front-leg phase alignment and torque load-sharing during 4W -> 2W kick-up (esp. mid-spin)."""
+    mask = _handstand_kickup_window_mask(env, window_s=window_s)
+    robot = env.scene["robot"]
+    leg_ids = _leg12_joint_ids(env)
+    q = robot.data.joint_pos.torch[:, leg_ids]
+    tau = robot.data.applied_torque.torch[:, leg_ids]
+    # Thunder V5 exact sagittal mirror: FL_thigh = -FR_thigh, FL_calf = -FR_calf (identical sign mirror for torque)
+    pos_asym = (q[:, 1:3] + q[:, 4:6]).square().sum(dim=-1)
+    tau_asym = ((tau[:, 1:3] + tau[:, 4:6]) / tau_scale_nm).square().sum(dim=-1)
+    cost = (pos_weight * pos_asym + tau_weight * tau_asym).clamp_max(max_penalty)
+    return mask * cost
+
+
 def kickup_actuation_excess_l2(
     env,
     leg_asset_cfg,
