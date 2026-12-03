@@ -13,6 +13,7 @@ from thunder_lab3.tasks.climb.config import (
     CLIMB_ACTIVE_ZONE_SCAN_Y_M,
     CLIMB_ACTIVE_ZONE_SPAN_M,
     CLIMB_BAD_ORIENTATION_LIMIT_RAD,
+    CLIMB_CONTACT_PHASE_DZ_M,
     CLIMB_FLAT_OR_SUMMIT_SYMMETRY_LAT_STD,
     CLIMB_FLAT_SUMMIT_LEG_VEL_SCALE,
     CLIMB_FLAT_SUMMIT_POSTURE_SCALE,
@@ -63,12 +64,13 @@ from thunder_lab3.tasks.climb.config import (
     CLIMB_WALL_STALL_TOP_MARGIN_M,
     CLIMB_WALL_STALL_VZ_SCALE,
     CLIMB_WHEEL_CONTACT_THRESHOLD_N,
+    CLIMB_WHEEL_HEIGHT_SYNC_DEADBAND_M,
+    CLIMB_WHEEL_HEIGHT_SYNC_REAR_SCALE,
     CLIMB_WHEEL_LEAD_MARGIN_M,
     CLIMB_WHEEL_LEAD_MAX_DZ_M,
     CLIMB_WHEEL_LEAD_MIN_CMD_VX_MPS,
     CLIMB_WHEEL_RADIUS_M,
-    CLIMB_WHEEL_VEL_SYNC_DEADBAND_RAD_S,
-    CLIMB_WHEEL_VEL_SYNC_REAR_SCALE,
+    CLIMB_YAW_RATE_DEADBAND_RAD_S,
     climb_level_height_m,
     commanded_frame_speeds_w,
     compute_absolute_height_progress,
@@ -80,10 +82,11 @@ from thunder_lab3.tasks.climb.config import (
     compute_climb_lateral_dodge_l2,
     compute_climb_rebound_l2,
     compute_climb_wall_stall,
-    compute_climb_wheel_vel_sync_l2,
-    compute_contact_force_excess_l1,
+    compute_climb_wheel_height_sync_l2,
+    compute_climb_yaw_rate_error_l2,
     compute_front_wheel_lead_l2,
     compute_on_summit_clean,
+    compute_phased_contact_force_excess_l1,
     compute_summit_success_pulse,
     wrap_angle_pi,
 )
@@ -535,13 +538,17 @@ def climb_aware_undesired_contacts(
     normal_threshold: float,
     climb_threshold: float,
     climb_scale: float = 0.15,
+    climb_min_dz_m: float = 0.0,
 ) -> torch.Tensor:
-    """Count non-wheel impacts strictly on flat/approach/summit and relax in active climb zone."""
+    """Count non-wheel impacts strictly on flat/summit/low-approach and relax past ``climb_min_dz_m``."""
     forces = tensor(env.scene[sensor_cfg.name].data.net_normal_forces_w_history)
     peak = torch.linalg.norm(forces[:, :, sensor_cfg.body_ids], dim=-1).amax(dim=1)
     normal_pen = (peak > float(normal_threshold)).float().sum(dim=1)
     climb_pen = (peak > float(climb_threshold)).float().sum(dim=1) * float(climb_scale)
     in_climb_zone = _active_climb_zone_mask(env)
+    if float(climb_min_dz_m) > 0.0:
+        _, _, dz, _, _ = _root_dz_and_summit(env)
+        in_climb_zone = in_climb_zone & (dz >= float(climb_min_dz_m))
     return torch.where(in_climb_zone, climb_pen, normal_pen)
 
 
@@ -771,19 +778,37 @@ def front_wheel_lead_penalty(
     )
 
 
-def climb_wheel_vel_sync_l2(
+def climb_yaw_rate_error_l2(
+    env,
+    command_name: str = "base_velocity",
+    asset_cfg=None,
+    deadband_rad_s: float = CLIMB_YAW_RATE_DEADBAND_RAD_S,
+) -> torch.Tensor:
+    """Penalize IMU yaw-rate deviation from cmd wz on heading-locked climb tiles."""
+    robot_name = asset_cfg.name if asset_cfg is not None else "robot"
+    ang_vel_z = tensor(env.scene[robot_name].data.root_ang_vel_b)[:, 2]
+    cmd_wz = tensor(env.command_manager.get_command(command_name))[:, 2]
+    return compute_climb_yaw_rate_error_l2(
+        ang_vel_z=ang_vel_z,
+        cmd_wz=cmd_wz,
+        is_heading_locked=env_is_heading_locked(env),
+        deadband_rad_s=deadband_rad_s,
+    )
+
+
+def climb_wheel_height_sync_l2(
     env,
     asset_cfg,
-    deadband_rad_s: float = CLIMB_WHEEL_VEL_SYNC_DEADBAND_RAD_S,
-    rear_scale: float = CLIMB_WHEEL_VEL_SYNC_REAR_SCALE,
+    deadband_m: float = CLIMB_WHEEL_HEIGHT_SYNC_DEADBAND_M,
+    rear_scale: float = CLIMB_WHEEL_HEIGHT_SYNC_REAR_SCALE,
 ) -> torch.Tensor:
-    """Keep left and right wheels spinning symmetrically inside the active climb zone."""
+    """Penalize L/R wheel height split inside the active climb zone."""
     in_climb_zone = _active_climb_zone_mask(env, asset_cfg=asset_cfg)
-    wheel_vel = tensor(env.scene[asset_cfg.name].data.joint_vel)[:, asset_cfg.joint_ids]
-    return compute_climb_wheel_vel_sync_l2(
-        wheel_vel=wheel_vel,
+    wheel_z = tensor(env.scene[asset_cfg.name].data.body_pos_w)[:, asset_cfg.body_ids, 2]
+    return compute_climb_wheel_height_sync_l2(
+        wheel_z=wheel_z,
         in_climb_zone=in_climb_zone,
-        deadband_rad_s=deadband_rad_s,
+        deadband_m=deadband_m,
         rear_scale=rear_scale,
     )
 
@@ -792,10 +817,26 @@ def climb_contact_force_excess_l1(
     env,
     sensor_cfg,
     threshold_n: float,
+    ascent_threshold_n: float,
+    low_max_excess_n: float,
+    ascent_max_excess_n: float,
+    ascent_scale: float = 1.0,
+    climb_min_dz_m: float = CLIMB_CONTACT_PHASE_DZ_M,
 ) -> torch.Tensor:
-    """Linearly penalize heavy non-wheel impact Newtons above ``threshold_n``."""
+    """Phased, capped L1 impact force excess in Newtons across history."""
     forces = tensor(env.scene[sensor_cfg.name].data.net_normal_forces_w_history)[:, :, sensor_cfg.body_ids]
-    return compute_contact_force_excess_l1(forces_w_history=forces, threshold_n=threshold_n)
+    in_climb_zone = _active_climb_zone_mask(env)
+    _, _, dz, _, _ = _root_dz_and_summit(env)
+    is_mid_climb = in_climb_zone & (dz >= float(climb_min_dz_m))
+    return compute_phased_contact_force_excess_l1(
+        forces_w_history=forces,
+        low_threshold_n=threshold_n,
+        ascent_threshold_n=ascent_threshold_n,
+        is_mid_climb=is_mid_climb,
+        low_max_excess_n=low_max_excess_n,
+        ascent_max_excess_n=ascent_max_excess_n,
+        ascent_scale=ascent_scale,
+    )
 
 
 __all__ = [
@@ -811,7 +852,8 @@ __all__ = [
     "climb_rebound_penalty",
     "climb_summit_success",
     "climb_wall_stall_penalty",
-    "climb_wheel_vel_sync_l2",
+    "climb_wheel_height_sync_l2",
+    "climb_yaw_rate_error_l2",
     "env_is_heading_locked",
     "env_target_climb_height",
     "flat_or_summit_base_height_l2",

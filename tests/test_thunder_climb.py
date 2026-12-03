@@ -42,10 +42,11 @@ from thunder_lab3.tasks.climb.config import (
     compute_climb_level_updates,
     compute_climb_rebound_l2,
     compute_climb_wall_stall,
-    compute_climb_wheel_vel_sync_l2,
-    compute_contact_force_excess_l1,
+    compute_climb_wheel_height_sync_l2,
+    compute_climb_yaw_rate_error_l2,
     compute_front_wheel_lead_l2,
     compute_on_summit_clean,
+    compute_phased_contact_force_excess_l1,
     compute_summit_success_pulse,
     difficulty_to_row_index,
     select_anchor_columns,
@@ -238,7 +239,7 @@ class OfflineClimbConfigTests(unittest.TestCase):
         excess = compute_climb_joint_vel_excess_l2(torch.tensor([[15.0, -4.0]]), torch.tensor([True]))
         self.assertAlmostEqual(float(excess[0]), 9.0, places=5)
 
-    def test_climb_v2_wheel_first_heading_wheel_sync_and_force_guards(self):
+    def test_climb_v2_1_wheel_first_phased_contacts_and_sync_guards(self):
         # 1. Angle wrapping across +-pi boundary
         wrapped = wrap_angle_pi(torch.tensor([0.0, torch.pi + 0.25, -torch.pi - 0.25]))
         self.assertAlmostEqual(float(wrapped[0]), 0.0, places=6)
@@ -250,19 +251,29 @@ class OfflineClimbConfigTests(unittest.TestCase):
             heading_w=torch.tensor([0.02, 0.35, 0.50]),
             desired_yaw=torch.zeros(3),
             is_heading_locked=torch.tensor([True, True, False]),
-            deadband_rad=0.05,
+            deadband_rad=0.06,
         )
         self.assertEqual(float(heading_err[0]), 0.0)
-        self.assertAlmostEqual(float(heading_err[1]), 0.30 ** 2, places=5)
+        self.assertAlmostEqual(float(heading_err[1]), 0.29 ** 2, places=5)
         self.assertEqual(float(heading_err[2]), 0.0)
 
-        # 3. Front-wheel lead relative to nose (+0.441 + 0.055 = +0.496 m tip) under rotated heading
-        # heading = pi/2 (+Y world forward): world Y displacement is robot forward X.
+        # 3. Observable IMU yaw-rate error penalty on locked climb tiles
+        yaw_rate_err = compute_climb_yaw_rate_error_l2(
+            ang_vel_z=torch.tensor([0.05, 0.48, 0.60]),
+            cmd_wz=torch.zeros(3),
+            is_heading_locked=torch.tensor([True, True, False]),
+            deadband_rad_s=0.08,
+        )
+        self.assertEqual(float(yaw_rate_err[0]), 0.0)
+        self.assertAlmostEqual(float(yaw_rate_err[1]), 0.40 ** 2, places=5)
+        self.assertEqual(float(yaw_rate_err[2]), 0.0)
+
+        # 4. Front-wheel lead under rotated heading: standing (+0.463 m) pays 0.0, tucked (+0.360 m) penalized
         wheel_rel_xy = torch.tensor(
             [
-                [[0.0, 0.40], [0.0, 0.40]],  # wheel tip = 0.40 + 0.10 = 0.50 >= 0.496 -> 0
-                [[0.0, 0.26], [0.0, 0.26]],  # tucked wheel tip = 0.36 -> deficit 0.136 -> penalized
-                [[0.0, 0.26], [0.0, 0.26]],  # inactive approach -> 0
+                [[0.0, 0.363], [0.0, 0.363]],  # standing tip = 0.463 >= 0.456 -> 0 penalty
+                [[0.0, 0.260], [0.0, 0.260]],  # tucked tip = 0.360 -> deficit 0.096 -> penalized
+                [[0.0, 0.260], [0.0, 0.260]],  # inactive approach -> 0
             ]
         )
         lead_pen = compute_front_wheel_lead_l2(
@@ -271,40 +282,50 @@ class OfflineClimbConfigTests(unittest.TestCase):
             active_approach=torch.tensor([True, True, False]),
         )
         self.assertEqual(float(lead_pen[0]), 0.0)
-        self.assertAlmostEqual(float(lead_pen[1]), 2.0 * (0.496 - 0.360) ** 2, places=5)
+        self.assertAlmostEqual(float(lead_pen[1]), 2.0 * (0.456 - 0.360) ** 2, places=5)
         self.assertEqual(float(lead_pen[2]), 0.0)
 
-        # 4. Mirrored L/R wheel velocity sync (dq_R + dq_L == 0 for straight forward drive)
-        wheel_vel = torch.tensor(
+        # 5. L/R wheel height sync inside the active climb zone
+        wheel_z = torch.tensor(
             [
-                [10.0, -10.0, 10.0, -10.0],  # symmetric straight drive -> 0
-                [12.0, -2.0, 10.0, -10.0],   # front differential 10 rad/s -> penalized
-                [12.0, -2.0, 10.0, -10.0],   # flat outside climb zone -> 0
+                [0.45, 0.43, 0.10, 0.10],  # 2 cm split <= 3 cm deadband -> 0
+                [0.50, 0.27, 0.10, 0.10],  # 23 cm front split -> (0.23 - 0.03)^2 = 0.04
+                [0.50, 0.27, 0.10, 0.10],  # flat outside climb zone -> 0
             ]
         )
-        wheel_sync = compute_climb_wheel_vel_sync_l2(
-            wheel_vel=wheel_vel,
+        height_sync = compute_climb_wheel_height_sync_l2(
+            wheel_z=wheel_z,
             in_climb_zone=torch.tensor([True, True, False]),
-            deadband_rad_s=1.5,
+            deadband_m=0.03,
             rear_scale=0.85,
         )
-        self.assertEqual(float(wheel_sync[0]), 0.0)
-        self.assertAlmostEqual(float(wheel_sync[1]), (10.0 - 1.5) ** 2, places=5)
-        self.assertEqual(float(wheel_sync[2]), 0.0)
+        self.assertEqual(float(height_sync[0]), 0.0)
+        self.assertAlmostEqual(float(height_sync[1]), 0.04, places=5)
+        self.assertEqual(float(height_sync[2]), 0.0)
 
-        # 5. Linear contact force excess over threshold
+        # 6. Phased, capped contact force excess: strict low approach vs relaxed mid-climb
         forces = torch.tensor(
             [
-                [[[30.0, 0.0, 0.0]], [[10.0, 0.0, 0.0]]],
-                [[[140.0, 0.0, 0.0]], [[90.0, 0.0, 0.0]]],
+                [[[50.0, 0.0, 0.0]]],    # below low 60 N threshold -> 0
+                [[[1500.0, 0.0, 0.0]]],  # low approach 1500 N -> capped at 500 N
+                [[[1500.0, 0.0, 0.0]]],  # mid-climb 1500 N -> capped at 500 N * (1/3)
             ]
         )
-        force_excess = compute_contact_force_excess_l1(forces, threshold_n=40.0)
+        force_excess = compute_phased_contact_force_excess_l1(
+            forces,
+            low_threshold_n=60.0,
+            ascent_threshold_n=200.0,
+            is_mid_climb=torch.tensor([False, False, True]),
+            low_max_excess_n=500.0,
+            ascent_max_excess_n=500.0,
+            ascent_scale=1.0 / 3.0,
+        )
         self.assertEqual(float(force_excess[0]), 0.0)
-        self.assertAlmostEqual(float(force_excess[1]), 100.0, places=5)
+        self.assertAlmostEqual(float(force_excess[1]), 500.0, places=5)
+        self.assertAlmostEqual(float(force_excess[2]), 500.0 / 3.0, places=4)
 
-        # 6. Summit pulse and summit clean reward discount skewed headings
-        skew_pulse, _ = compute_summit_success_pulse(
+        # 7. Default summit pulse does not discount world yaw, while relaxed on_summit_clean allows moderate yaw
+        default_pulse, _ = compute_summit_success_pulse(
             root_z=torch.tensor([1.0, 1.0]),
             origin_z=torch.zeros(2),
             target_h=torch.tensor([0.70, 0.70]),
@@ -313,8 +334,7 @@ class OfflineClimbConfigTests(unittest.TestCase):
             already_reached=torch.zeros(2, dtype=torch.bool),
             yaw_err_rad=torch.tensor([0.0, 0.60]),
         )
-        self.assertGreater(float(skew_pulse[0]), float(skew_pulse[1]))
-        self.assertAlmostEqual(float(skew_pulse[1]) / float(skew_pulse[0]), 0.35, places=5)
+        self.assertAlmostEqual(float(default_pulse[0]), float(default_pulse[1]), places=5)
 
         clean_yaw = compute_on_summit_clean(
             root_z=torch.tensor([1.15, 1.15]),
@@ -322,10 +342,10 @@ class OfflineClimbConfigTests(unittest.TestCase):
             target_h=torch.tensor([0.70, 0.70]),
             is_climb=torch.ones(2, dtype=torch.bool),
             gravity_b=torch.tensor([[0.0, 0.0, -1.0]] * 2),
-            yaw_err_rad=torch.tensor([0.0, 0.50]),
+            yaw_err_rad=torch.tensor([0.0, 0.35]),
         )
         self.assertGreater(float(clean_yaw[0]), 0.99)
-        self.assertLess(float(clean_yaw[1]), 0.05)
+        self.assertGreater(float(clean_yaw[1]), 0.55)
 
     def test_curriculum_promotion_demotion_and_anchor_columns(self):
         up, down = compute_climb_level_updates(
@@ -537,15 +557,21 @@ class ClimbEnvConfigTests(unittest.TestCase):
             self.assertIsNone(getattr(env_cfg.terminations, "stair_base_contact", None))
             for term_name in (
                 "climb_heading_error_l2",
+                "climb_yaw_rate_error_l2",
                 "front_wheel_lead_penalty",
-                "climb_wheel_vel_sync_l2",
+                "climb_wheel_height_sync_l2",
                 "leg_contact_force_excess",
                 "base_contact_force_excess",
             ):
                 self.assertIsNotNone(getattr(env_cfg.rewards, term_name, None))
+            self.assertIsNone(getattr(env_cfg.rewards, "climb_wheel_vel_sync_l2", None))
             self.assertEqual(
                 list(env_cfg.rewards.front_wheel_lead_penalty.params["asset_cfg"].body_names),
                 ["fr_foot_Link", "fl_foot_Link"],
+            )
+            self.assertEqual(
+                list(env_cfg.rewards.climb_wheel_height_sync_l2.params["asset_cfg"].body_names),
+                ["fr_foot_Link", "fl_foot_Link", "rr_foot_Link", "rl_foot_Link"],
             )
             self.assertIsNotNone(training_contract(SimpleNamespace(cfg=env_cfg)).get("sha256"))
             play_cfg = ThunderClimbHighPlatformPlayEnvCfg()
