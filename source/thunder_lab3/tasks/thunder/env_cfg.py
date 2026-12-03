@@ -52,17 +52,22 @@ from .config import (
     FRESH_ROUGH_STRIDE_RHYTHM_WEIGHT,
     FRESH_ROUGH_TROT_GAIT_WEIGHT,
     FRESH_SMOOTH_LEG_VEL_SCALE,
+    FRESH_SMOOTH_WHEEL_AIRBORNE_FLAT_TURN_SCALE,
+    FRESH_SMOOTH_WHEEL_AIRBORNE_TURN_CMD,
     FRESH_SMOOTH_WHEEL_AIRBORNE_WEIGHT,
     FRESH_STAND_STILL_POSTURE_SCALE,
     FRESH_TRACK_YAW_STD,
+    FRESH_TRACK_YAW_WEIGHT,
     FRESH_UNEVEN_STALL_MIN_CMD,
     FRESH_UNEVEN_STALL_MIN_RATIO,
     FRESH_UNEVEN_STALL_WEIGHT,
     FRESH_WHEEL_AIR_SPEED_MARGIN,
     FRESH_WHEEL_GND_SLIP_DEADBAND,
+    FRESH_WHEEL_GND_YAW_DEADBAND_SCALE,
     FRESH_WHEEL_RADIUS_M,
     FRESH_WHEEL_RETREAT_WEIGHT,
     FRESH_WHEEL_REVERSE_SCALE,
+    FRESH_WHEEL_REVERSE_YAW_SCALE,
     FRESH_WHEEL_SLIP_WEIGHT,
     FRESH_WHEEL_TORQUES_L2_WEIGHT,
     FRESH_WHEEL_YAW_MARGIN_SCALE,
@@ -176,7 +181,7 @@ class FreshRewardsCfg(RewardsCfg):
     upward=None
     track_lin_vel_xy_exp=RewardTermCfg(func=go2_rewards.track_lin_vel_xy_exp,weight=2.,
         params={'command_name':'base_velocity','std':.5})
-    track_ang_vel_z_exp=RewardTermCfg(func=go2_rewards.track_ang_vel_z_exp,weight=1.,
+    track_ang_vel_z_exp=RewardTermCfg(func=go2_rewards.track_ang_vel_z_exp,weight=FRESH_TRACK_YAW_WEIGHT,
         params={'command_name':'base_velocity','std':FRESH_TRACK_YAW_STD})
     lin_vel_z_l2=RewardTermCfg(func=go2_rewards.lin_vel_z_l2,weight=-2.)
     # Scaled for 49.15 kg Thunder V5 (120 Nm legs, 17 Nm wheels) instead of 15 kg Go2 (-6e-5).
@@ -228,12 +233,15 @@ class FreshRewardsCfg(RewardsCfg):
     leg_joint_vel_l2=RewardTermCfg(func=mdp.smooth_terrain_leg_vel_l2,weight=FRESH_LEG_JOINT_VEL_L2_WEIGHT,
         params={'asset_cfg':LEGS,'smooth_scale':FRESH_SMOOTH_LEG_VEL_SCALE,
                 'sensor_cfg':HEIGHT_SCANNER,'local_flat_x':FRESH_LOCAL_FLAT_X,'local_flat_max_ptp_m':FRESH_LOCAL_FLAT_MAX_PTP_M})
-    # Smooth-terrain 4-wheel ground contact (kills 40-deg slope wheelies/hovering wheels; exact 0 on stairs/boxes/rough).
+    # Smooth-terrain 4-wheel ground contact (kills 40-deg slope wheelies/hovering wheels; relaxed on flat turns, 0 on stairs/boxes/rough).
     smooth_wheel_airborne_penalty=RewardTermCfg(func=mdp.smooth_wheel_airborne_penalty,
         weight=FRESH_SMOOTH_WHEEL_AIRBORNE_WEIGHT,
         params={'sensor_cfg':WHEEL_CONTACTS,'height_sensor_cfg':HEIGHT_SCANNER,
                 'local_flat_x':FRESH_LOCAL_FLAT_X,'local_flat_max_ptp_m':FRESH_LOCAL_FLAT_MAX_PTP_M,
-                'contact_threshold_n':FRESH_GAIT_CONTACT_THRESHOLD_N})
+                'contact_threshold_n':FRESH_GAIT_CONTACT_THRESHOLD_N,
+                'command_name':'base_velocity',
+                'flat_turn_scale':FRESH_SMOOTH_WHEEL_AIRBORNE_FLAT_TURN_SCALE,
+                'turn_cmd_threshold':FRESH_SMOOTH_WHEEL_AIRBORNE_TURN_CMD})
     # Uneven-terrain-only gait-rhythm shaping: pure diagonal trot + rear-emphasized stride cadence (0 on flat/slopes).
     rough_double_flight_penalty=RewardTermCfg(func=mdp.rough_double_flight_penalty,
         weight=FRESH_ROUGH_DOUBLE_FLIGHT_WEIGHT,
@@ -251,15 +259,17 @@ class FreshRewardsCfg(RewardsCfg):
                 'height_sensor_cfg':HEIGHT_SCANNER,'local_flat_x':FRESH_LOCAL_FLAT_X,'local_flat_max_ptp_m':FRESH_LOCAL_FLAT_MAX_PTP_M,
                 'min_cmd_speed':FRESH_GAIT_MIN_CMD_SPEED,'min_air_s':FRESH_ROUGH_STRIDE_MIN_AIR_S,
                 'max_air_s':FRESH_ROUGH_STRIDE_MAX_AIR_S,'rear_scale':FRESH_ROUGH_STRIDE_REAR_SCALE})
-    # Wheel traction & Step-1 anti-stall guards: suppress airborne wheelspin, reverse-roll & riser stalling.
+    # Wheel traction & Step-1 anti-stall guards: suppress airborne wheelspin, reverse-roll & riser stalling while allowing skid-steer turns.
     wheel_slip_and_overspin_l2=RewardTermCfg(func=mdp.wheel_slip_and_overspin_l2,
         weight=FRESH_WHEEL_SLIP_WEIGHT,
         params={'wheel_joint_cfg':WHEELS,'wheel_body_cfg':WHEEL_LINKS,'sensor_cfg':WHEEL_CONTACTS,
                 'command_name':'base_velocity','wheel_radius_m':FRESH_WHEEL_RADIUS_M,
                 'contact_threshold_n':FRESH_GAIT_CONTACT_THRESHOLD_N,
                 'gnd_slip_deadband':FRESH_WHEEL_GND_SLIP_DEADBAND,
+                'gnd_yaw_deadband_scale':FRESH_WHEEL_GND_YAW_DEADBAND_SCALE,
                 'air_margin':FRESH_WHEEL_AIR_SPEED_MARGIN,'yaw_margin_scale':FRESH_WHEEL_YAW_MARGIN_SCALE,
-                'reverse_scale':FRESH_WHEEL_REVERSE_SCALE})
+                'reverse_scale':FRESH_WHEEL_REVERSE_SCALE,
+                'reverse_yaw_scale':FRESH_WHEEL_REVERSE_YAW_SCALE})
     uneven_stall_penalty=RewardTermCfg(func=mdp.uneven_stall_penalty,
         weight=FRESH_UNEVEN_STALL_WEIGHT,
         params={'command_name':'base_velocity','height_sensor_cfg':HEIGHT_SCANNER,

@@ -47,6 +47,7 @@ FRESH_HIP_SYM_L2_SCALE = 1.0             # Extra straight-motion L/R hip centeri
 FRESH_EXCESS_TILT_WEIGHT = -12.0         # Quadratic penalty only beyond pitch > 42 deg or roll > 1.5 deg
 FRESH_MAX_PITCH_DEG = 42.0               # Clears 40-deg ramps & parallel L9 stairs straight-on (38 deg caused ramp crabbing)
 FRESH_MAX_ROLL_DEG = 1.5                 # Tightened from 3 deg to eliminate one-sided stair limping and 40-deg slope lean
+FRESH_TRACK_YAW_WEIGHT = 1.5             # Stronger yaw tracking authority (was 1.0) for crisp flat skid-steer & straight stair heading
 FRESH_TRACK_YAW_STD = 0.35               # 2x sharper restoring gradient vs slow yaw drift on L9 stairs/slopes (was 0.5)
 
 # Wheeled-legged rolling suspension discipline + parallel elbow (>>) stair-posture guards
@@ -69,6 +70,8 @@ FRESH_SMOOTH_LEG_VEL_SCALE = 20.0            # -0.02 on flat, local-flat pit flo
 
 # Smooth-terrain 4-wheel ground contact + uneven-terrain diagonal trot rhythm & anti-stall shaping
 FRESH_SMOOTH_WHEEL_AIRBORNE_WEIGHT = -1.50   # Keeps all 4 wheels firmly planted on flat, pit floors & 40-deg slopes (0 on stairs/boxes/rough)
+FRESH_SMOOTH_WHEEL_AIRBORNE_FLAT_TURN_SCALE = 0.25  # Relaxes flat airborne lock during active turning/sidestepping (slopes stay 1.0x)
+FRESH_SMOOTH_WHEEL_AIRBORNE_TURN_CMD = 0.25  # ||(vy, wz)|| threshold activating flat-only turn relaxation
 FRESH_ROUGH_DOUBLE_FLIGHT_WEIGHT = -0.5      # Penalizes simultaneous front-pair or rear-pair flight (stops front double-hop pouncing)
 FRESH_ROUGH_TROT_GAIT_WEIGHT = 0.85          # Pure 2-wheel diagonal trot reward (0 for 3-wheel rear-drag crawl) for crisp 1-2 stair cadence
 FRESH_ROUGH_STRIDE_RHYTHM_WEIGHT = 2.5       # Touchdown stride-duration reward on uneven terrain (2x rear weight kills 60ms rear micro-hops)
@@ -84,10 +87,12 @@ FRESH_UNEVEN_STALL_MIN_CMD = 0.25            # Only active for deliberate transl
 # Wheel traction discipline: kill airborne overspin & grounded reverse-roll without choking 40-deg slope drive
 FRESH_WHEEL_RADIUS_M = 0.10                  # Exact thunder_v5.urdf wheel collision cylinder radius (m)
 FRESH_WHEEL_SLIP_WEIGHT = -0.28              # Balanced slip/overspin guard: keeps air spin <15% without starving 40-deg slope torque
-FRESH_WHEEL_GND_SLIP_DEADBAND = 0.25         # 25 cm/s deadband ignores brief Step-1 contact deceleration & steep-slope tire slip
+FRESH_WHEEL_GND_SLIP_DEADBAND = 0.25         # 25 cm/s straight-rolling deadband (ignores brief Step-1 contact deceleration & steep-slope tire slip)
+FRESH_WHEEL_GND_YAW_DEADBAND_SCALE = 0.55    # Extra grounded skid-steer slip deadband per rad/s yaw command (clears mu=1.0 lateral scrub)
 FRESH_WHEEL_AIR_SPEED_MARGIN = 0.35          # Airborne wheel rim speed margin around [min(0,vx), max(0,vx)] before touchdown
 FRESH_WHEEL_YAW_MARGIN_SCALE = 0.35          # Extra airborne rim speed margin per rad/s yaw command (covers y_wheel=0.25 m)
 FRESH_WHEEL_REVERSE_SCALE = 3.0              # 3x weight on grounded reverse-roll against commanded vx (blocks step-lip back-roll & drops)
+FRESH_WHEEL_REVERSE_YAW_SCALE = 1.0          # Releases inner-wheel counter-braking on turning arcs (|vx| <= 0.2 + 1.0*|wz|); straight stairs stay locked
 
 # Exact GB building-code randomized stair treads (m), avoiding fixed 30 cm overfitting
 STAIR_STEP_WIDTH_DEFAULT = 0.30

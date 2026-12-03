@@ -478,18 +478,29 @@ def _uneven_moving_mask(env, command_name='base_velocity', height_sensor_cfg=Non
 def smooth_wheel_airborne_penalty(env, sensor_cfg, height_sensor_cfg=None,
                                   smooth_terrains=SMOOTH_ROLLING_TERRAINS,
                                   local_flat_x=(-0.5, 0.6), local_flat_y=(-0.4, 0.4),
-                                  local_flat_max_ptp_m=0.03, contact_threshold_n=10.0):
+                                  local_flat_max_ptp_m=0.03, contact_threshold_n=10.0,
+                                  command_name='base_velocity', flat_turn_scale=1.0,
+                                  turn_cmd_threshold=0.25):
     """Penalize airborne wheels strictly on flat ground, smooth slopes, and local-flat platforms.
 
     Returns the count of lifted wheels (0..4) on smooth/local-flat terrain and exact 0.0 on
-    stairs, boxes, random rough, and wave terrains. Eliminates 40-deg slope wheelies and hovering
-    front wheels while preserving unrestricted stair lifting. 100% L/R mirror invariant.
+    stairs, boxes, random rough, and wave terrains. When ``flat_turn_scale < 1.0``, relaxes the
+    penalty exclusively on non-slope flat ground during active turning/sidestepping
+    (``hypot(vy, wz) >= turn_cmd_threshold``) while keeping 1.0x full contact enforcement on
+    40-deg slopes and straight flat rolling. 100% L/R mirror invariant.
     """
     c = _wheel_contact_mask(env, sensor_cfg, contact_threshold_n)
     on_smooth = _terrain_type_mask(env, smooth_terrains) | _local_flat_mask(
         env, height_sensor_cfg, local_flat_x, local_flat_y, local_flat_max_ptp_m
     )
-    return torch.where(on_smooth, (1.0 - c).sum(dim=1), 0.0)
+    air_count = (1.0 - c).sum(dim=1)
+    if float(flat_turn_scale) != 1.0:
+        on_slope = _terrain_type_mask(env, ('hf_pyramid_slope', 'hf_pyramid_slope_inv'))
+        cmd = env.command_manager.get_command(command_name)
+        turning = torch.hypot(cmd[:, 1], cmd[:, 2]) >= float(turn_cmd_threshold)
+        scale = torch.where(on_smooth & (~on_slope) & turning, float(flat_turn_scale), 1.0)
+        air_count = scale * air_count
+    return torch.where(on_smooth, air_count, 0.0)
 
 
 def rough_double_flight_penalty(env, sensor_cfg, command_name='base_velocity',
@@ -566,16 +577,19 @@ def rough_stride_rhythm_reward(env, sensor_cfg, command_name='base_velocity',
 def wheel_slip_and_overspin_l2(env, wheel_joint_cfg, wheel_body_cfg, sensor_cfg,
                                command_name='base_velocity', wheel_radius_m=0.10,
                                contact_threshold_n=10.0, gnd_slip_deadband=0.25,
+                               gnd_yaw_deadband_scale=0.0,
                                air_margin=0.35, yaw_margin_scale=0.35,
                                reverse_scale=2.0, reverse_cmd_threshold=0.2,
+                               reverse_yaw_scale=0.35,
                                reverse_deadband=0.05, max_per_wheel=25.0):
     """Penalize grounded wheel skid/reverse-roll and airborne wheel overspin (100% mirror invariant).
 
     Expects canonical [FR, FL, RR, RL] ordering across ``wheel_joint_cfg``, ``wheel_body_cfg``,
     and ``sensor_cfg`` (matching URDF wheel axes +Y, -Y, +Y, -Y). Exact 0 during pure rolling on
     flat ground, 40-deg ramps, curves, and spot turns. Grounded ``reverse_scale`` blocks rolling
-    backward against commanded ``vx`` (eliminating Step-1 back-off freeze and step-lip drop-offs),
-    while the wider ``gnd_slip_deadband`` avoids penalizing brief Step-1 contact deceleration.
+    backward against commanded ``vx`` during near-straight motion (eliminating Step-1 back-off
+    freeze and step-lip drop-offs), while ``gnd_yaw_deadband_scale`` and ``reverse_yaw_scale``
+    allow natural skid-steer longitudinal slip and inner-wheel counter-braking during active turns.
     """
     data = env.scene[wheel_joint_cfg.name].data
     w_vel = tensor(data.joint_vel)[:, wheel_joint_cfg.joint_ids]
@@ -590,15 +604,16 @@ def wheel_slip_and_overspin_l2(env, wheel_joint_cfg, wheel_body_cfg, sensor_cfg,
     quat_flat = root_quat_w[:, None, :].expand(n, 4, 4).reshape(-1, 4)
     v_foot_b_x = quat_apply_inverse(quat_flat, v_foot_w.reshape(-1, 3)).reshape(n, 4, 3)[..., 0]
 
+    cmd = env.command_manager.get_command(command_name)
     c = _wheel_contact_mask(env, sensor_cfg, contact_threshold_n)
-    gnd_err = ((v_rim - v_foot_b_x).abs() - float(gnd_slip_deadband)).clamp_min(0.0)
+    gnd_db = float(gnd_slip_deadband) + float(gnd_yaw_deadband_scale) * cmd[:, 2:3].abs()
+    gnd_err = ((v_rim - v_foot_b_x).abs() - gnd_db).clamp_min(0.0)
     gnd_cost = c * gnd_err.square()
 
-    cmd = env.command_manager.get_command(command_name)
     if float(reverse_scale) > 0.0:
         cmd_vx = cmd[:, 0:1]
-        # Only penalize reverse wheel spin when yaw command is modest (spot-turns naturally oppose L/R wheels).
-        non_spot = cmd_vx.abs() > (float(reverse_cmd_threshold) + 0.35 * cmd[:, 2:3].abs())
+        # Only penalize reverse wheel spin when yaw command is modest (skid-steer turns oppose inner/outer wheels).
+        non_spot = cmd_vx.abs() > (float(reverse_cmd_threshold) + float(reverse_yaw_scale) * cmd[:, 2:3].abs())
         fwd_rev = (cmd_vx > 0.0) & non_spot
         bwd_rev = (cmd_vx < 0.0) & non_spot
         rev_err = torch.where(
