@@ -162,7 +162,7 @@ class HandstandSpinMathTests(unittest.TestCase):
         self.assertLess(c0["spin4_max"], cmid["spin4_max"])
         self.assertAlmostEqual(cmax["spin4_max"], 8.0)
         self.assertLess(c0["high_spin_max"], cmid["high_spin_max"])
-        self.assertAlmostEqual(cmax["high_spin_max"], 10.5)
+        self.assertAlmostEqual(cmax["high_spin_max"], 11.2)
         self.assertAlmostEqual(cmax["handstand_lin_vel_max"], 1.5)
 
     def test_action_delay_buffer_handles_zero_one_step_lag_and_shared_reset(self):
@@ -679,6 +679,55 @@ class HandstandSpinMathTests(unittest.TestCase):
         self.assertAlmostEqual(float(p_rate[1]), 0.0, places=5)
         self.assertAlmostEqual(float(p_rate[2]), ((15.0 - 11.0) / 10.0) ** 2, places=4)
         self.assertAlmostEqual(float(p_rate[3]), ((70.3 - 11.0) / 10.0) ** 2, places=3)
+
+    def test_v221_handstand_inplace_anchor_pins_creep_and_spin_orbit_while_snapping_on_move_and_reset(self):
+        from thunder_lab3.tasks.handstand.mdp.rewards import handstand_inplace_anchor_l2
+
+        # 4 envs:
+        # [0] moving handstand (vx=1.0) -> anchor snaps, cost == 0
+        # [1] dead-still handstand jittering within +-1.5 cm -> cost == 0
+        # [2] slow creep handstand drifting at 0.15 m/s -> high anchor penalty
+        # [3] Pose D' spin orbiting a 10 cm circle at 10 rad/s -> high anchor penalty
+        g_b = torch.tensor([[math.sin(math.radians(84.0)), 0.0, -math.cos(math.radians(84.0))]], dtype=torch.float32)
+        g_d = torch.tensor([[math.sin(math.radians(89.0)), 0.0, -math.cos(math.radians(89.0))]], dtype=torch.float32)
+        g = torch.cat([g_b, g_b, g_b, g_d], dim=0)
+        cmd = torch.tensor(
+            [
+                [1.0, 0.0, 0.0, 1.0],
+                [0.0, 0.0, 0.0, 1.0],
+                [0.0, 0.0, 0.0, 1.0],
+                [0.0, 0.0, 10.5, 1.0],
+            ],
+            dtype=torch.float32,
+        )
+        pos = torch.zeros((4, 3), dtype=torch.float32)
+        robot = NS(data=NS(root_pos_w=NS(torch=pos), projected_gravity_b=NS(torch=g)))
+        term = NS(time_since_mode_switch=torch.full((4,), 5.0))
+        ep_len = torch.full((4,), 100, dtype=torch.long)
+        env = NS(
+            num_envs=4,
+            device=cmd.device,
+            step_dt=0.02,
+            episode_length_buf=ep_len,
+            scene={"robot": robot},
+            command_manager=NS(get_command=lambda name: cmd, get_term=lambda name: term),
+        )
+        for step in range(150):  # 3.0 s
+            t = step * 0.02
+            pos[0, 0] = 1.0 * t
+            pos[1, 0] = 0.015 * math.sin(4.0 * t)
+            pos[2, 0] = 0.15 * t
+            pos[3, 0] = 0.10 * math.cos(10.0 * t)
+            pos[3, 1] = 0.10 * math.sin(10.0 * t)
+            cost = handstand_inplace_anchor_l2(env)
+        self.assertAlmostEqual(float(cost[0]), 0.0, places=6)
+        self.assertAlmostEqual(float(cost[1]), 0.0, places=6)
+        self.assertGreater(float(cost[2]), 4.0)
+        self.assertGreater(float(cost[3]), 0.5)
+        # Episode reset snaps anchor immediately to zero cost
+        ep_len[:] = 0
+        cost_rst = handstand_inplace_anchor_l2(env)
+        torch.testing.assert_close(cost_rst, torch.zeros(4), atol=1e-6, rtol=0.0)
 
     def test_action_clip_excess_is_zero_inside_bounds_and_monotonic_when_saturated(self):
         from thunder_lab3.tasks.handstand.mdp.actions import compute_clip_excess_raw

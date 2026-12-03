@@ -91,15 +91,15 @@ def sample_handstand_commands(
         vf = (2.0 * torch.rand(k, device=device, dtype=dtype) - 1.0) * v_max
         ws = (2.0 * torch.rand(k, device=device, dtype=dtype) - 1.0) * w_max
         vy_drift = (2.0 * torch.rand(k, device=device, dtype=dtype) - 1.0) * 0.15
-        still = sub < 0.20
-        straight = (sub >= 0.20) & (sub < 0.55)
-        turn = (sub >= 0.55) & (sub < 0.75)
+        still = sub < 0.40
+        straight = (sub >= 0.40) & (sub < 0.65)
+        turn = (sub >= 0.65) & (sub < 0.82)
         cmd[is_hs_loco, 0] = torch.where(still | turn, torch.zeros_like(vf), vf)
-        cmd[is_hs_loco, 1] = torch.where(torch.rand(k, device=device) < 0.20, vy_drift, torch.zeros_like(vy_drift))
+        cmd[is_hs_loco, 1] = torch.where((~still) & (torch.rand(k, device=device) < 0.20), vy_drift, torch.zeros_like(vy_drift))
         cmd[is_hs_loco, 2] = torch.where(still | straight, torch.zeros_like(ws), ws)
         cmd[is_hs_loco, 3] = 1.0
 
-    # Action 4: Pose D' (89 deg zero-splay) full-speed vertical handstand spin (up to +-10.5 rad/s)
+    # Action 4: Pose D' (89 deg zero-splay) full-speed vertical handstand spin (up to +-11.2 rad/s)
     if bool(is_hs_spin.any()):
         k = int(is_hs_spin.sum().item())
         sub = torch.rand(k, device=device)
@@ -109,8 +109,9 @@ def sample_handstand_commands(
         sign = torch.where(torch.rand(k, device=device) < 0.5, -1.0, 1.0).to(dtype)
         vf = (2.0 * torch.rand(k, device=device, dtype=dtype) - 1.0) * 0.25
         vy_drift = (2.0 * torch.rand(k, device=device, dtype=dtype) - 1.0) * 0.15
-        cmd[is_hs_spin, 0] = torch.where(sub < 0.75, torch.zeros_like(vf), vf)
-        cmd[is_hs_spin, 1] = torch.where(torch.rand(k, device=device) < 0.20, vy_drift, torch.zeros_like(vy_drift))
+        inplace_spin = sub < 0.75
+        cmd[is_hs_spin, 0] = torch.where(inplace_spin, torch.zeros_like(vf), vf)
+        cmd[is_hs_spin, 1] = torch.where((~inplace_spin) & (torch.rand(k, device=device) < 0.50), vy_drift, torch.zeros_like(vy_drift))
         cmd[is_hs_spin, 2] = sign * mag
         cmd[is_hs_spin, 3] = 1.0
 

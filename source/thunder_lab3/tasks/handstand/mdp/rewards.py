@@ -432,6 +432,60 @@ def handstand_standstill_precision_exp(
     return gate * kernel
 
 
+def handstand_inplace_anchor_l2(
+    env,
+    lin_deadband: float = 0.05,
+    grace_s: float = 1.2,
+    ema_tau_s: float = 3.0,
+    deadband_m: float = 0.02,
+    scale_m: float = 0.10,
+    max_penalty: float = 16.0,
+) -> torch.Tensor:
+    """Pin XY position during settled zero-lin-vel handstand standstill and in-place high-speed spin.
+
+    Uses a slow 3-second sliding EMA anchor so:
+    - Slow creep v during pure standstill builds ||p_xy - p_ema|| -> v * tau (crushing 0.15 m/s creep).
+    - Orbiting a circle of radius R during high-speed spin puts p_ema at circle center -> ||p_xy - p_ema|| = R.
+    - External pushes or mode switches re-center smoothly without permanent unobservable ghost penalties.
+    """
+    cmd = _cmd(env)
+    robot = env.scene["robot"]
+    p_xy = robot.data.root_pos_w.torch[:, :2]
+    is_inplace_hs = (
+        (cmd[:, 3] > 0.5)
+        & (cmd[:, 0].abs() < lin_deadband)
+        & (cmd[:, 1].abs() < lin_deadband)
+    )
+    term = env.command_manager.get_term("handstand_spin")
+    elapsed = getattr(term, "time_since_mode_switch", None)
+    if elapsed is not None:
+        is_inplace_hs = is_inplace_hs & (elapsed >= grace_s)
+    g = robot.data.projected_gravity_b.torch
+    g_star = target_gravity_b(cmd[:, 3], cmd[:, 2])
+    gate = handstand_alignment_gate(g, g_star)
+    active = is_inplace_hs & (gate > 0.5)
+
+    anchor = getattr(env, "_hs_xy_anchor", None)
+    ep_len = getattr(env, "episode_length_buf", None)
+    just_reset = (
+        (ep_len <= 1) if ep_len is not None else torch.zeros(env.num_envs, dtype=torch.bool, device=p_xy.device)
+    )
+    if anchor is None or anchor.shape != p_xy.shape or anchor.device != p_xy.device:
+        anchor = p_xy.clone()
+        env._hs_xy_anchor = anchor
+    else:
+        snap = (~active) | just_reset
+        dt = float(getattr(env, "step_dt", 0.02))
+        alpha = min(max(dt / max(ema_tau_s, 1.0e-3), 0.0), 1.0)
+        updated = anchor + alpha * (p_xy - anchor)
+        anchor = torch.where(snap.unsqueeze(-1), p_xy, updated)
+        env._hs_xy_anchor = anchor
+
+    dist = torch.linalg.vector_norm(p_xy - anchor, dim=-1)
+    excess = ((dist - deadband_m).clamp_min(0.0) / max(scale_m, 1.0e-3)).square().clamp_max(max_penalty)
+    return torch.where(is_inplace_hs, gate * excess, torch.zeros_like(excess))
+
+
 def _handstand_kickup_window_mask(env, window_s: float = 1.5) -> torch.Tensor:
     """Mask active ONLY during genuine 4-wheel -> handstand kick-up transitions (0 for RSI handstand spawns)."""
     cmd = _cmd(env)

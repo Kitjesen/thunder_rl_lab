@@ -342,13 +342,25 @@ class HandstandRewardsCfg:
     track_lin_vel_horiz = RewardTermCfg(func=hs_mdp.track_lin_vel_horiz_exp, weight=3.0, params={"std": 0.5})
     handstand_standstill_precision = RewardTermCfg(
         func=hs_mdp.handstand_standstill_precision_exp,
-        weight=1.5,
-        params={"asset_cfg": FRONT_WHEELS, "vel_std": 0.10, "wheel_std": 1.2},
+        weight=4.0,
+        params={"asset_cfg": FRONT_WHEELS, "vel_std": 0.05, "wheel_std": 0.45},
     )
     handstand_standstill_brake = RewardTermCfg(
         func=hs_mdp.handstand_standstill_brake_l2,
-        weight=-1.4,
-        params={"asset_cfg": FRONT_WHEELS, "wheel_weight": 0.025, "vel_weight": 1.0},
+        weight=-3.0,
+        params={"asset_cfg": FRONT_WHEELS, "wheel_weight": 0.08, "vel_weight": 4.0},
+    )
+    handstand_inplace_anchor = RewardTermCfg(
+        func=hs_mdp.handstand_inplace_anchor_l2,
+        weight=-4.0,
+        params={
+            "lin_deadband": 0.05,
+            "grace_s": 1.2,
+            "ema_tau_s": 3.0,
+            "deadband_m": 0.02,
+            "scale_m": 0.10,
+            "max_penalty": 16.0,
+        },
     )
     track_spin_vel = RewardTermCfg(
         func=hs_mdp.track_spin_vel_exp,
