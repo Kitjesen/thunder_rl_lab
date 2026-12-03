@@ -96,6 +96,9 @@ from thunder_lab3.tasks.climb.config import (
     CLIMB_REBOUND_L1_WEIGHT,
     CLIMB_REBOUND_L2_WEIGHT,
     CLIMB_REBOUND_WEIGHT,
+    CLIMB_SPAWN_OBLIQUE_YAW_RANGE_DEG,
+    CLIMB_SPAWN_STRAIGHT_PROB,
+    CLIMB_SPAWN_STRAIGHT_YAW_DEG,
     CLIMB_STAND_STILL_POSTURE_SCALE,
     CLIMB_SUMMIT_BASE_IMPACT_DEADBAND_N,
     CLIMB_SUMMIT_BASE_IMPACT_DECAY_N,
@@ -147,6 +150,7 @@ from thunder_lab3.tasks.climb.config import (
     CLIMB_YAW_RATE_ERROR_WEIGHT,
 )
 from thunder_lab3.tasks.climb.mdp.curriculums import ThunderClimbCurriculum
+from thunder_lab3.tasks.climb.mdp.events import reset_climb_root_yaw
 from thunder_lab3.tasks.climb.mdp.observations import climb_critic_frame
 from thunder_lab3.tasks.climb.mdp.rewards import (
     body_roll_l2,
@@ -577,28 +581,31 @@ class ClimbCurriculumCfg:
 
 @configclass
 class ClimbEventsCfg(EventsCfg):
-    """Spawn cleanly inside the central arena with <=1 cm drop so z_gain starts settled."""
+    """Spawn cleanly inside the central arena with 40% straight (+-3 deg) and 60% oblique (+-10..35 deg) climb yaws."""
 
     reset_root = EventTermCfg(
-        func=thunder_mdp.reset_stair_aligned,
+        func=reset_climb_root_yaw,
         mode="reset",
         params={
             "pose_range": {
-                "x": (-0.5, 0.5),
-                "y": (-0.5, 0.5),
+                "x": (-0.35, 0.35),
+                "y": (-0.35, 0.35),
                 "z": (0.0, 0.01),
                 "roll": (-0.05, 0.05),
                 "pitch": (-0.05, 0.05),
                 "yaw": (-3.14, 3.14),
             },
             "velocity_range": {key: (0.0, 0.0) for key in ("x", "y", "z", "roll", "pitch", "yaw")},
+            "straight_prob": CLIMB_SPAWN_STRAIGHT_PROB,
+            "straight_yaw_deg": CLIMB_SPAWN_STRAIGHT_YAW_DEG,
+            "oblique_yaw_range_deg": CLIMB_SPAWN_OBLIQUE_YAW_RANGE_DEG,
         },
     )
 
 
 @configclass
 class ThunderClimbHighPlatformEnvCfg(ManagerBasedRLEnvCfg):
-    """16-DoF wheeled-legged pure-blind high-platform climbing task (10 cm -> 100 cm)."""
+    """16-DoF wheeled-legged pure-blind high-platform climbing task (10 cm -> 140 cm)."""
 
     scene = SceneCfg(num_envs=16384, env_spacing=2.5, lazy_sensor_update=False)
     observations = ObservationsCfg()

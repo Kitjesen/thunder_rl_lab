@@ -15,13 +15,16 @@ import trimesh
 # Task & schema identifiers
 CLIMB_TASK_ID = "Thunder-Climb-High-Platform-v0"
 CLIMB_EXPERIMENT_NAME = "thunder_climb_high_platform"
-CLIMB_TERRAIN_SCHEMA = "thunder_climb_v2_2_soft_impact_posture_10_140cm"
+CLIMB_TERRAIN_SCHEMA = "thunder_climb_v2_2b_yaw_focus_10_140cm"
 CLIMB_PHYSICS_SCHEMA = "newton_mjwarp_triangle_v1"
 
 # Episode & command horizons
 CLIMB_EPISODE_LENGTH_S = 20.0
 CLIMB_RESAMPLING_TIME_S = 10.0
 CLIMB_STRAIGHT_COMMAND_PROB = 0.40
+CLIMB_SPAWN_STRAIGHT_PROB = 0.40
+CLIMB_SPAWN_STRAIGHT_YAW_DEG = 3.0
+CLIMB_SPAWN_OBLIQUE_YAW_RANGE_DEG = (10.0, 35.0)
 
 # 53-row fine height curriculum: 10 cm -> 140 cm (2.5 cm per row)
 CLIMB_NUM_ROWS = 53
@@ -456,6 +459,35 @@ def compute_absolute_height_progress(
 def wrap_angle_pi(angle: torch.Tensor) -> torch.Tensor:
     """Wrap angles in radians into [-pi, pi]."""
     return torch.atan2(torch.sin(angle), torch.cos(angle))
+
+
+def sample_climb_spawn_yaw(
+    num_envs: int,
+    *,
+    device: torch.device | str = "cpu",
+    straight_prob: float = CLIMB_SPAWN_STRAIGHT_PROB,
+    straight_yaw_deg: float = CLIMB_SPAWN_STRAIGHT_YAW_DEG,
+    oblique_yaw_range_deg: tuple[float, float] = CLIMB_SPAWN_OBLIQUE_YAW_RANGE_DEG,
+) -> torch.Tensor:
+    """Sample world spawn yaw on climb tiles: ``straight_prob`` near-perpendicular, else oblique."""
+    if num_envs <= 0:
+        return torch.empty((0,), dtype=torch.float32, device=device)
+    cardinals = torch.tensor([0.0, 0.5 * math.pi, math.pi, 1.5 * math.pi], dtype=torch.float32, device=device)
+    wall_idx = torch.randint(0, 4, (num_envs,), device=device)
+    base_yaw = cardinals[wall_idx]
+
+    straight_lim = math.radians(float(straight_yaw_deg))
+    straight_off = (torch.rand(num_envs, device=device) * 2.0 - 1.0) * straight_lim
+
+    lo_rad = math.radians(float(oblique_yaw_range_deg[0]))
+    hi_rad = math.radians(float(oblique_yaw_range_deg[1]))
+    mag = lo_rad + torch.rand(num_envs, device=device) * (hi_rad - lo_rad)
+    sign = torch.where(torch.rand(num_envs, device=device) < 0.5, -1.0, 1.0)
+    oblique_off = sign * mag
+
+    is_straight = torch.rand(num_envs, device=device) < float(straight_prob)
+    offset = torch.where(is_straight, straight_off, oblique_off)
+    return wrap_angle_pi(base_yaw + offset)
 
 
 def compute_summit_success_pulse(

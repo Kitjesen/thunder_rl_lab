@@ -23,6 +23,9 @@ from thunder_lab3.tasks.climb.config import (
     CLIMB_MAX_INIT_TERRAIN_LEVEL,
     CLIMB_NUM_COLS,
     CLIMB_NUM_ROWS,
+    CLIMB_SPAWN_OBLIQUE_YAW_RANGE_DEG,
+    CLIMB_SPAWN_STRAIGHT_PROB,
+    CLIMB_SPAWN_STRAIGHT_YAW_DEG,
     CLIMB_TASK_ID,
     CLIMB_TEACHER_ENV_RATIO,
     CLIMB_TERRAIN,
@@ -50,6 +53,7 @@ from thunder_lab3.tasks.climb.config import (
     compute_rear_leg_trailing_l2,
     compute_summit_success_pulse,
     difficulty_to_row_index,
+    sample_climb_spawn_yaw,
     select_anchor_columns,
     wrap_angle_pi,
 )
@@ -131,6 +135,36 @@ class OfflineClimbConfigTests(unittest.TestCase):
         track = compute_anti_dodge_lin_vel_exp(lin_vel_b, lin_vel_w, cmd_xy, desired_yaw, locked, std=0.5)
         self.assertAlmostEqual(float(track[1]), 1.0, places=5)
         self.assertLess(float(track[0]), 0.1)
+
+    def test_climb_spawn_yaw_distribution_straight_and_oblique(self):
+        torch.manual_seed(0)
+        yaws = sample_climb_spawn_yaw(
+            20000,
+            straight_prob=CLIMB_SPAWN_STRAIGHT_PROB,
+            straight_yaw_deg=CLIMB_SPAWN_STRAIGHT_YAW_DEG,
+            oblique_yaw_range_deg=CLIMB_SPAWN_OBLIQUE_YAW_RANGE_DEG,
+        )
+        self.assertEqual(yaws.shape, (20000,))
+        self.assertTrue(bool(((yaws >= -torch.pi - 1e-5) & (yaws <= torch.pi + 1e-5)).all()))
+
+        cardinal = torch.round(yaws / (0.5 * torch.pi)) * (0.5 * torch.pi)
+        rel = wrap_angle_pi(yaws - cardinal)
+        abs_deg = rel.abs() * (180.0 / torch.pi)
+
+        straight_frac = float((abs_deg <= 3.01).float().mean())
+        oblique_frac = float(((abs_deg >= 9.99) & (abs_deg <= 35.01)).float().mean())
+        self.assertAlmostEqual(straight_frac, 0.40, delta=0.03)
+        self.assertAlmostEqual(oblique_frac, 0.60, delta=0.03)
+        self.assertEqual(int(((abs_deg > 3.01) & (abs_deg < 9.99)).sum()), 0)
+        self.assertEqual(int((abs_deg > 35.01).sum()), 0)
+
+        oblique_rel = rel[abs_deg >= 9.99]
+        self.assertAlmostEqual(float((oblique_rel > 0.0).float().mean()), 0.50, delta=0.04)
+
+        quad = torch.remainder(torch.round(cardinal / (0.5 * torch.pi)).long(), 4)
+        counts = torch.bincount(quad, minlength=4).float() / 20000.0
+        for p in counts.tolist():
+            self.assertAlmostEqual(p, 0.25, delta=0.03)
 
     def test_convex_height_progress_blocks_wall_leaning(self):
         dz = torch.tensor([0.30, 0.90])
@@ -600,6 +634,9 @@ class ClimbEnvConfigTests(unittest.TestCase):
             env_cfg = ThunderClimbHighPlatformEnvCfg()
             self.assertEqual(env_cfg.episode_length_s, 20.0)
             self.assertEqual(env_cfg.scene.terrain.max_init_terrain_level, CLIMB_MAX_INIT_TERRAIN_LEVEL)
+            self.assertEqual(env_cfg.events.reset_root.func.__name__, "reset_climb_root_yaw")
+            self.assertAlmostEqual(env_cfg.events.reset_root.params["straight_prob"], 0.40, places=6)
+            self.assertEqual(env_cfg.events.reset_root.params["oblique_yaw_range_deg"], (10.0, 35.0))
             self.assertIsNone(getattr(env_cfg.terminations, "stair_base_contact", None))
             for term_name in (
                 "climb_heading_error_l2",
