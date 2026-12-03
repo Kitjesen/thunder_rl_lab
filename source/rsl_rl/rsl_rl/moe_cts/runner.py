@@ -38,10 +38,11 @@ class MoeCtsRunner(BaseRunner):
         return ["critic"]
 
     def _get_logger_env_groups(self) -> dict[str, Any]:
-        return {
-            "teacher": self.alg.teacher_env_idxs,
-            "student": self.alg.student_env_idxs,
-        }
+        groups: dict[str, Any] = {}
+        if self.alg.teacher_num_envs > 0:
+            groups["teacher"] = self.alg.teacher_env_idxs
+        groups["student"] = self.alg.student_env_idxs
+        return groups
 
     def export_policy_as_jit(
         self,
@@ -112,7 +113,7 @@ class MoeCtsRunner(BaseRunner):
         ).to(self.device)
 
         teacher_env_ratio = float(self.alg_cfg["teacher_env_ratio"])
-        teacher_num_envs = max(int(self.env.num_envs * teacher_env_ratio), 1)
+        teacher_num_envs = 0 if teacher_env_ratio == 0.0 else max(int(self.env.num_envs * teacher_env_ratio), 1)
         storage = MoeCtsRolloutStorage(
             self.env.num_envs,
             teacher_num_envs,

@@ -1,0 +1,561 @@
+"""Pure-blind high-platform climbing task (10 cm -> 100 cm) on 49.15 kg Thunder V5."""
+from __future__ import annotations
+
+import os
+
+import isaaclab.sim as sim_utils
+from go2_rl_lab.tasks.mixed.mdp import rewards as go2_rewards
+from isaaclab.envs import ManagerBasedRLEnvCfg
+from isaaclab.envs import mdp as lab_mdp
+from isaaclab.managers import (
+    CurriculumTermCfg,
+    EventTermCfg,
+    RewardTermCfg,
+    SceneEntityCfg,
+    TerminationTermCfg,
+)
+from isaaclab.utils import configclass
+from isaaclab_newton.physics import MJWarpSolverCfg, NewtonCfg, NewtonCollisionPipelineCfg, NewtonShapeCfg
+
+from thunder_lab3.assets.contract import POSE, POSE_SPAWN_HEIGHT
+from thunder_lab3.assets.robot import robot_cfg
+from thunder_lab3.tasks.climb.commands_cfg import ClimbCommandsCfg
+from thunder_lab3.tasks.climb.config import (
+    CLIMB_ACTION_RATE_WEIGHT,
+    CLIMB_ACTION_SMOOTHNESS_WEIGHT,
+    CLIMB_ACTIVE_ZONE_REBOUND_SCALE,
+    CLIMB_ANG_VEL_XY_WEIGHT,
+    CLIMB_BAD_ORIENTATION_LIMIT_RAD,
+    CLIMB_BASE_ASCENT_CONTACT_SCALE,
+    CLIMB_BASE_ASCENT_CONTACT_THRESHOLD_N,
+    CLIMB_BASE_UNDESIRED_CONTACT_THRESHOLD_N,
+    CLIMB_BASE_UNDESIRED_CONTACT_WEIGHT,
+    CLIMB_BODY_ROLL_WEIGHT,
+    CLIMB_EPISODE_LENGTH_S,
+    CLIMB_EVAL_TERRAIN_MAP,
+    CLIMB_FLAT_OR_SUMMIT_HEIGHT_WEIGHT,
+    CLIMB_FLAT_OR_SUMMIT_LIN_VEL_Z_WEIGHT,
+    CLIMB_FLAT_OR_SUMMIT_ORIENT_WEIGHT,
+    CLIMB_FLAT_OR_SUMMIT_SYMMETRY_LAT_STD,
+    CLIMB_FLAT_OR_SUMMIT_SYMMETRY_WEIGHT,
+    CLIMB_FLAT_OR_SUMMIT_WHEEL_AIR_WEIGHT,
+    CLIMB_FLAT_SUMMIT_LEG_VEL_SCALE,
+    CLIMB_FLAT_SUMMIT_POSTURE_SCALE,
+    CLIMB_FRONT_SYNC_DEADBAND_RAD,
+    CLIMB_FRONT_SYNC_MIN_DZ_M,
+    CLIMB_FRONT_SYNC_WEIGHT,
+    CLIMB_HEIGHT_PROGRESS_WEIGHT,
+    CLIMB_HEIGHT_TOLERANCE_M,
+    CLIMB_HIP_ASCENT_SCALE,
+    CLIMB_HIP_POS_WEIGHT,
+    CLIMB_JOINT_ACC_WEIGHT,
+    CLIMB_JOINT_POS_LIMITS_WEIGHT,
+    CLIMB_JOINT_POWER_WEIGHT,
+    CLIMB_JOINT_TORQUE_WEIGHT,
+    CLIMB_JOINT_VEL_DEADBAND_RAD_S,
+    CLIMB_JOINT_VEL_EXCESS_WEIGHT,
+    CLIMB_LATERAL_DODGE_DEADBAND_MPS,
+    CLIMB_LATERAL_DODGE_WEIGHT,
+    CLIMB_LEG_ASCENT_CONTACT_SCALE,
+    CLIMB_LEG_ASCENT_CONTACT_THRESHOLD_N,
+    CLIMB_LEG_UNDESIRED_CONTACT_THRESHOLD_N,
+    CLIMB_LEG_UNDESIRED_CONTACT_WEIGHT,
+    CLIMB_LEG_VEL_WEIGHT,
+    CLIMB_MAX_INIT_TERRAIN_LEVEL,
+    CLIMB_NUM_ROWS,
+    CLIMB_ON_SUMMIT_CLEAN_WEIGHT,
+    CLIMB_PHYSICS_SCHEMA,
+    CLIMB_POSTURE_L2_SCALE,
+    CLIMB_POSTURE_WEIGHT,
+    CLIMB_REAR_SYNC_SCALE,
+    CLIMB_REBOUND_DEADBAND_MPS,
+    CLIMB_REBOUND_L1_WEIGHT,
+    CLIMB_REBOUND_L2_WEIGHT,
+    CLIMB_REBOUND_WEIGHT,
+    CLIMB_STAND_STILL_POSTURE_SCALE,
+    CLIMB_SUMMIT_HEIGHT_BONUS_SLOPE,
+    CLIMB_SUMMIT_PAUSE_DECAY_S,
+    CLIMB_SUMMIT_PAUSE_GRACE_S,
+    CLIMB_SUMMIT_PAUSE_MAX_DZ_M,
+    CLIMB_SUMMIT_PAUSE_MAX_VX_MPS,
+    CLIMB_SUMMIT_PAUSE_MAX_VZ_MPS,
+    CLIMB_SUMMIT_PAUSE_MIN_SCALE,
+    CLIMB_SUMMIT_SUCCESS_WEIGHT,
+    CLIMB_TALL_WALL_REBOUND_DEADBAND_MPS,
+    CLIMB_TALL_WALL_REBOUND_SCALE,
+    CLIMB_TALL_WALL_RECOIL_DECAY_M,
+    CLIMB_TALL_WALL_RECOIL_MIN_SCALE,
+    CLIMB_TALL_WALL_THRESHOLD_M,
+    CLIMB_TARGET_HEIGHT_M,
+    CLIMB_TERRAIN_SCHEMA,
+    CLIMB_TRACK_LIN_STD,
+    CLIMB_TRACK_LIN_WEIGHT,
+    CLIMB_TRACK_YAW_STD,
+    CLIMB_TRACK_YAW_WEIGHT,
+    CLIMB_WALL_STALL_MIN_DZ_M,
+    CLIMB_WALL_STALL_MIN_VX_MPS,
+    CLIMB_WALL_STALL_TOP_MARGIN_M,
+    CLIMB_WALL_STALL_VZ_SCALE,
+    CLIMB_WALL_STALL_WEIGHT,
+    CLIMB_WHEEL_CONTACT_FORCE_THRESHOLD_N,
+    CLIMB_WHEEL_CONTACT_FORCE_WEIGHT,
+    CLIMB_WHEEL_CONTACT_THRESHOLD_N,
+    CLIMB_WHEEL_TORQUE_WEIGHT,
+)
+from thunder_lab3.tasks.climb.mdp.curriculums import ThunderClimbCurriculum
+from thunder_lab3.tasks.climb.mdp.observations import climb_critic_frame
+from thunder_lab3.tasks.climb.mdp.rewards import (
+    body_roll_l2,
+    climb_aware_undesired_contacts,
+    climb_bad_orientation,
+    climb_bilateral_leg_sync_l2,
+    climb_height_progress,
+    climb_joint_vel_excess_l2,
+    climb_lateral_dodge_penalty,
+    climb_rebound_penalty,
+    climb_summit_success,
+    climb_wall_stall_penalty,
+    flat_or_summit_base_height_l2,
+    flat_or_summit_hip_pos_l1,
+    flat_or_summit_leg_vel_l2,
+    flat_or_summit_lin_vel_z_l2,
+    flat_or_summit_orientation_l2,
+    flat_or_summit_rolling_posture_l1,
+    flat_or_summit_symmetry_l2,
+    flat_or_summit_wheel_airborne,
+    on_summit_clean,
+    track_lin_vel_xy_anti_dodge,
+)
+from thunder_lab3.tasks.climb.terrain_cfg import ThunderTerrainImporterCfg, climb_terrain_cfg
+from thunder_lab3.tasks.thunder.config import (
+    FRESH_HIP_L2_SCALE,
+    FRESH_HIP_LATERAL_STD,
+    FRESH_HIP_OUTWARD_L1_SCALE,
+    FRESH_HIP_OUTWARD_L2_SCALE,
+    FRESH_HIP_OVER_INWARD_L2_SCALE,
+    FRESH_HIP_OVER_INWARD_RAD,
+    FRESH_HIP_STRAIGHT_SCALE,
+    FRESH_HIP_TUCK_TARGET_RAD,
+)
+from thunder_lab3.tasks.thunder.env_cfg import (
+    HIPS,
+    LEG_CONTACTS,
+    LEGS,
+    THIGH_CALF,
+    WHEEL_CONTACTS,
+    WHEELS,
+    EventsCfg,
+    ObservationsCfg,
+)
+from thunder_lab3.tasks.thunder.mdp import terms as thunder_mdp
+from thunder_lab3.tasks.thunder.mdp.observations import NoisyPolicyFrame
+from thunder_lab3.tasks.thunder.mdp.randomization import configure_randomization
+from thunder_lab3.tasks.thunder.scene_cfg import SceneCfg, fresh_actions_cfg
+
+ROBOT = SceneEntityCfg("robot")
+BASE_CONTACT = SceneEntityCfg("contact_forces", body_names="base_link")
+HEIGHT_SENSOR = SceneEntityCfg("height_scanner")
+THIGH_CALF_PAIRS = SceneEntityCfg(
+    "robot",
+    joint_names=[
+        "fr_thigh_joint",
+        "fl_thigh_joint",
+        "rr_thigh_joint",
+        "rl_thigh_joint",
+        "fr_calf_joint",
+        "fl_calf_joint",
+        "rr_calf_joint",
+        "rl_calf_joint",
+    ],
+    preserve_order=True,
+)
+
+
+@configclass
+class ClimbRewardsCfg:
+    """Anti-dodge climbing guidance, convex height progress, summit pulse, and flat/summit wheel rolling."""
+
+    track_lin_vel_xy_exp = RewardTermCfg(
+        func=track_lin_vel_xy_anti_dodge,
+        weight=CLIMB_TRACK_LIN_WEIGHT,
+        params={"command_name": "base_velocity", "std": CLIMB_TRACK_LIN_STD, "asset_cfg": ROBOT},
+    )
+    track_ang_vel_z_exp = RewardTermCfg(
+        func=go2_rewards.track_ang_vel_z_exp,
+        weight=CLIMB_TRACK_YAW_WEIGHT,
+        params={"command_name": "base_velocity", "std": CLIMB_TRACK_YAW_STD},
+    )
+    climb_height_progress = RewardTermCfg(
+        func=climb_height_progress,
+        weight=CLIMB_HEIGHT_PROGRESS_WEIGHT,
+        params={"command_name": "base_velocity", "asset_cfg": ROBOT},
+    )
+    climb_summit_success = RewardTermCfg(
+        func=climb_summit_success,
+        weight=CLIMB_SUMMIT_SUCCESS_WEIGHT,
+        params={
+            "command_name": "base_velocity",
+            "asset_cfg": ROBOT,
+            "height_bonus_slope": CLIMB_SUMMIT_HEIGHT_BONUS_SLOPE,
+            "tall_wall_threshold_m": CLIMB_TALL_WALL_THRESHOLD_M,
+            "tall_recoil_decay_m": CLIMB_TALL_WALL_RECOIL_DECAY_M,
+            "tall_recoil_min_scale": CLIMB_TALL_WALL_RECOIL_MIN_SCALE,
+            "pause_max_dz_m": CLIMB_SUMMIT_PAUSE_MAX_DZ_M,
+            "pause_max_vx_mps": CLIMB_SUMMIT_PAUSE_MAX_VX_MPS,
+            "pause_max_vz_mps": CLIMB_SUMMIT_PAUSE_MAX_VZ_MPS,
+            "pause_grace_s": CLIMB_SUMMIT_PAUSE_GRACE_S,
+            "pause_decay_s": CLIMB_SUMMIT_PAUSE_DECAY_S,
+            "pause_min_scale": CLIMB_SUMMIT_PAUSE_MIN_SCALE,
+        },
+    )
+    on_summit_clean = RewardTermCfg(
+        func=on_summit_clean,
+        weight=CLIMB_ON_SUMMIT_CLEAN_WEIGHT,
+        params={"asset_cfg": ROBOT, "target_height": CLIMB_TARGET_HEIGHT_M, "command_name": "base_velocity"},
+    )
+    body_roll_l2 = RewardTermCfg(
+        func=body_roll_l2,
+        weight=CLIMB_BODY_ROLL_WEIGHT,
+        params={"asset_cfg": ROBOT},
+    )
+    climb_rebound_penalty = RewardTermCfg(
+        func=climb_rebound_penalty,
+        weight=CLIMB_REBOUND_WEIGHT,
+        params={
+            "command_name": "base_velocity",
+            "asset_cfg": ROBOT,
+            "deadband_mps": CLIMB_REBOUND_DEADBAND_MPS,
+            "tall_deadband_mps": CLIMB_TALL_WALL_REBOUND_DEADBAND_MPS,
+            "tall_wall_threshold_m": CLIMB_TALL_WALL_THRESHOLD_M,
+            "wall_base_scale": CLIMB_ACTIVE_ZONE_REBOUND_SCALE,
+            "tall_wall_scale": CLIMB_TALL_WALL_REBOUND_SCALE,
+            "l1_weight": CLIMB_REBOUND_L1_WEIGHT,
+            "l2_weight": CLIMB_REBOUND_L2_WEIGHT,
+        },
+    )
+    climb_lateral_dodge_penalty = RewardTermCfg(
+        func=climb_lateral_dodge_penalty,
+        weight=CLIMB_LATERAL_DODGE_WEIGHT,
+        params={
+            "command_name": "base_velocity",
+            "asset_cfg": ROBOT,
+            "deadband_mps": CLIMB_LATERAL_DODGE_DEADBAND_MPS,
+        },
+    )
+    climb_wall_stall_penalty = RewardTermCfg(
+        func=climb_wall_stall_penalty,
+        weight=CLIMB_WALL_STALL_WEIGHT,
+        params={
+            "command_name": "base_velocity",
+            "asset_cfg": ROBOT,
+            "min_dz_m": CLIMB_WALL_STALL_MIN_DZ_M,
+            "min_vx_mps": CLIMB_WALL_STALL_MIN_VX_MPS,
+            "top_margin_m": CLIMB_WALL_STALL_TOP_MARGIN_M,
+            "vz_scale": CLIMB_WALL_STALL_VZ_SCALE,
+        },
+    )
+    climb_bilateral_leg_sync_l2 = RewardTermCfg(
+        func=climb_bilateral_leg_sync_l2,
+        weight=CLIMB_FRONT_SYNC_WEIGHT,
+        params={
+            "asset_cfg": THIGH_CALF_PAIRS,
+            "deadband_rad": CLIMB_FRONT_SYNC_DEADBAND_RAD,
+            "min_dz_m": CLIMB_FRONT_SYNC_MIN_DZ_M,
+            "rear_scale": CLIMB_REAR_SYNC_SCALE,
+        },
+    )
+    climb_joint_vel_excess_l2 = RewardTermCfg(
+        func=climb_joint_vel_excess_l2,
+        weight=CLIMB_JOINT_VEL_EXCESS_WEIGHT,
+        params={"asset_cfg": LEGS, "deadband_rad_s": CLIMB_JOINT_VEL_DEADBAND_RAD_S},
+    )
+    flat_or_summit_orientation_l2 = RewardTermCfg(
+        func=flat_or_summit_orientation_l2,
+        weight=CLIMB_FLAT_OR_SUMMIT_ORIENT_WEIGHT,
+        params={"asset_cfg": ROBOT},
+    )
+    flat_or_summit_base_height_l2 = RewardTermCfg(
+        func=flat_or_summit_base_height_l2,
+        weight=CLIMB_FLAT_OR_SUMMIT_HEIGHT_WEIGHT,
+        params={
+            "asset_cfg": ROBOT,
+            "sensor_cfg": HEIGHT_SENSOR,
+            "target_height": CLIMB_TARGET_HEIGHT_M,
+            "tolerance_m": CLIMB_HEIGHT_TOLERANCE_M,
+            "x_range": (-0.20, 0.20),
+            "y_range": (-0.15, 0.15),
+        },
+    )
+    flat_or_summit_lin_vel_z_l2 = RewardTermCfg(
+        func=flat_or_summit_lin_vel_z_l2,
+        weight=CLIMB_FLAT_OR_SUMMIT_LIN_VEL_Z_WEIGHT,
+        params={"asset_cfg": ROBOT},
+    )
+    flat_or_summit_wheel_airborne = RewardTermCfg(
+        func=flat_or_summit_wheel_airborne,
+        weight=CLIMB_FLAT_OR_SUMMIT_WHEEL_AIR_WEIGHT,
+        params={"sensor_cfg": WHEEL_CONTACTS, "force_threshold": CLIMB_WHEEL_CONTACT_THRESHOLD_N},
+    )
+    flat_or_summit_symmetry_l2 = RewardTermCfg(
+        func=flat_or_summit_symmetry_l2,
+        weight=CLIMB_FLAT_OR_SUMMIT_SYMMETRY_WEIGHT,
+        params={
+            "asset_cfg": LEGS,
+            "command_name": "base_velocity",
+            "lateral_std": CLIMB_FLAT_OR_SUMMIT_SYMMETRY_LAT_STD,
+        },
+    )
+    flat_or_summit_hip_pos_l1 = RewardTermCfg(
+        func=flat_or_summit_hip_pos_l1,
+        weight=CLIMB_HIP_POS_WEIGHT,
+        params={
+            "command_name": "base_velocity",
+            "asset_cfg": HIPS,
+            "ascent_scale": CLIMB_HIP_ASCENT_SCALE,
+            "straight_scale": FRESH_HIP_STRAIGHT_SCALE,
+            "tuck_target_rad": FRESH_HIP_TUCK_TARGET_RAD,
+            "lateral_std": FRESH_HIP_LATERAL_STD,
+            "l2_scale": FRESH_HIP_L2_SCALE,
+            "outward_l1_scale": FRESH_HIP_OUTWARD_L1_SCALE,
+            "outward_l2_scale": FRESH_HIP_OUTWARD_L2_SCALE,
+            "over_inward_rad": FRESH_HIP_OVER_INWARD_RAD,
+            "over_inward_l2_scale": FRESH_HIP_OVER_INWARD_L2_SCALE,
+        },
+    )
+    flat_or_summit_rolling_posture_l1 = RewardTermCfg(
+        func=flat_or_summit_rolling_posture_l1,
+        weight=CLIMB_POSTURE_WEIGHT,
+        params={
+            "command_name": "base_velocity",
+            "asset_cfg": THIGH_CALF,
+            "flat_summit_scale": CLIMB_FLAT_SUMMIT_POSTURE_SCALE,
+            "stand_still_scale": CLIMB_STAND_STILL_POSTURE_SCALE,
+            "l2_scale": CLIMB_POSTURE_L2_SCALE,
+        },
+    )
+    flat_or_summit_leg_vel_l2 = RewardTermCfg(
+        func=flat_or_summit_leg_vel_l2,
+        weight=CLIMB_LEG_VEL_WEIGHT,
+        params={"asset_cfg": LEGS, "flat_summit_scale": CLIMB_FLAT_SUMMIT_LEG_VEL_SCALE},
+    )
+    leg_undesired_contacts = RewardTermCfg(
+        func=climb_aware_undesired_contacts,
+        weight=CLIMB_LEG_UNDESIRED_CONTACT_WEIGHT,
+        params={
+            "sensor_cfg": LEG_CONTACTS,
+            "normal_threshold": CLIMB_LEG_UNDESIRED_CONTACT_THRESHOLD_N,
+            "climb_threshold": CLIMB_LEG_ASCENT_CONTACT_THRESHOLD_N,
+            "climb_scale": CLIMB_LEG_ASCENT_CONTACT_SCALE,
+        },
+    )
+    base_undesired_contacts = RewardTermCfg(
+        func=climb_aware_undesired_contacts,
+        weight=CLIMB_BASE_UNDESIRED_CONTACT_WEIGHT,
+        params={
+            "sensor_cfg": BASE_CONTACT,
+            "normal_threshold": CLIMB_BASE_UNDESIRED_CONTACT_THRESHOLD_N,
+            "climb_threshold": CLIMB_BASE_ASCENT_CONTACT_THRESHOLD_N,
+            "climb_scale": CLIMB_BASE_ASCENT_CONTACT_SCALE,
+        },
+    )
+    ang_vel_xy_l2 = RewardTermCfg(
+        func=go2_rewards.ang_vel_xy_l2,
+        weight=CLIMB_ANG_VEL_XY_WEIGHT,
+    )
+    joint_torques_l2 = RewardTermCfg(
+        func=lab_mdp.joint_torques_l2,
+        weight=CLIMB_JOINT_TORQUE_WEIGHT,
+        params={"asset_cfg": THIGH_CALF},
+    )
+    wheel_torques_l2 = RewardTermCfg(
+        func=lab_mdp.joint_torques_l2,
+        weight=CLIMB_WHEEL_TORQUE_WEIGHT,
+        params={"asset_cfg": WHEELS},
+    )
+    joint_acc_l2 = RewardTermCfg(
+        func=go2_rewards.clipped_joint_acc_l2,
+        weight=CLIMB_JOINT_ACC_WEIGHT,
+        params={"asset_cfg": LEGS, "max_penalty": 1.0e8},
+    )
+    joint_power = RewardTermCfg(
+        func=go2_rewards.joint_power,
+        weight=CLIMB_JOINT_POWER_WEIGHT,
+        params={"asset_cfg": LEGS},
+    )
+    joint_pos_limits = RewardTermCfg(
+        func=lab_mdp.joint_pos_limits,
+        weight=CLIMB_JOINT_POS_LIMITS_WEIGHT,
+        params={"asset_cfg": LEGS},
+    )
+    action_rate_l2 = RewardTermCfg(
+        func=go2_rewards.clipped_action_rate_l2,
+        weight=CLIMB_ACTION_RATE_WEIGHT,
+        params={"max_penalty": 20.0},
+    )
+    action_smoothness_l2 = RewardTermCfg(
+        func=go2_rewards.clipped_action_smoothness_l2,
+        weight=CLIMB_ACTION_SMOOTHNESS_WEIGHT,
+        params={"max_penalty": 50.0},
+    )
+    contact_forces = RewardTermCfg(
+        func=lab_mdp.contact_forces,
+        weight=CLIMB_WHEEL_CONTACT_FORCE_WEIGHT,
+        params={"threshold": CLIMB_WHEEL_CONTACT_FORCE_THRESHOLD_N, "sensor_cfg": WHEEL_CONTACTS},
+    )
+
+
+@configclass
+class ClimbTerminationsCfg:
+    """Allow aggressive sagittal rearing (<=117 deg) while terminating on timeout, bounds, or flips."""
+
+    time_out = TerminationTermCfg(func=lab_mdp.time_out, time_out=True)
+    terrain_out_of_bounds = TerminationTermCfg(func=thunder_mdp.terrain_out_of_bounds, time_out=True)
+    bad_orientation = TerminationTermCfg(
+        func=climb_bad_orientation,
+        params={"asset_cfg": ROBOT, "limit_angle": CLIMB_BAD_ORIENTATION_LIMIT_RAD},
+    )
+
+
+@configclass
+class ClimbCurriculumCfg:
+    terrain_levels = CurriculumTermCfg(func=ThunderClimbCurriculum)
+
+
+@configclass
+class ClimbEventsCfg(EventsCfg):
+    """Spawn cleanly inside the central arena with <=1 cm drop so z_gain starts settled."""
+
+    reset_root = EventTermCfg(
+        func=thunder_mdp.reset_stair_aligned,
+        mode="reset",
+        params={
+            "pose_range": {
+                "x": (-0.5, 0.5),
+                "y": (-0.5, 0.5),
+                "z": (0.0, 0.01),
+                "roll": (-0.05, 0.05),
+                "pitch": (-0.05, 0.05),
+                "yaw": (-3.14, 3.14),
+            },
+            "velocity_range": {key: (0.0, 0.0) for key in ("x", "y", "z", "roll", "pitch", "yaw")},
+        },
+    )
+
+
+@configclass
+class ThunderClimbHighPlatformEnvCfg(ManagerBasedRLEnvCfg):
+    """16-DoF wheeled-legged pure-blind high-platform climbing task (10 cm -> 100 cm)."""
+
+    scene = SceneCfg(num_envs=16384, env_spacing=2.5, lazy_sensor_update=False)
+    observations = ObservationsCfg()
+    actions = fresh_actions_cfg()
+    commands = ClimbCommandsCfg()
+    events = ClimbEventsCfg()
+    rewards = ClimbRewardsCfg()
+    terminations = ClimbTerminationsCfg()
+    curriculum = ClimbCurriculumCfg()
+    newpose_history_layout: str = "frame_major_current_last"
+    newpose_timeout_bootstrap: str = "terminal_observation"
+    compute_final_obs: bool = True
+    gradual_boxes: bool = False
+    height_weight: float = 0.0
+    height_options: object = None
+    hip_extra_weight: float = 0.0
+    newpose_terrain_schema: str = CLIMB_TERRAIN_SCHEMA
+    newpose_physics_schema: str = CLIMB_PHYSICS_SCHEMA
+
+    def __post_init__(self):
+        self.scene.robot = robot_cfg(pose=POSE, spawn_height=POSE_SPAWN_HEIGHT)
+        self.scene.terrain = ThunderTerrainImporterCfg(
+            prim_path="/World/ground",
+            terrain_type="generator",
+            terrain_generator=climb_terrain_cfg(),
+            max_init_terrain_level=CLIMB_MAX_INIT_TERRAIN_LEVEL,
+            collision_group=-1,
+            visual_material=None,
+            physics_material=sim_utils.RigidBodyMaterialCfg(
+                friction_combine_mode="average",
+                restitution_combine_mode="average",
+                static_friction=1.0,
+                dynamic_friction=1.0,
+                restitution=0.0,
+            ),
+        )
+        self.scene.height_scanner.mesh_prim_paths = ["/World/ground/terrain/mesh"]
+        self.decimation = 4
+        self.episode_length_s = CLIMB_EPISODE_LENGTH_S
+        self.sim = sim_utils.SimulationCfg(
+            dt=0.005,
+            render_interval=4,
+            use_newton_actuators=False,
+            physics=NewtonCfg(solver_cfg=MJWarpSolverCfg(use_mujoco_contacts=False), num_substeps=1),
+        )
+        self.sim.physics_material = self.scene.terrain.physics_material
+        self.sim.physics.collision_cfg = NewtonCollisionPipelineCfg(max_triangle_pairs=2_500_000)
+        self.sim.physics.solver_cfg.integrator = "implicitfast"
+        self.sim.physics.solver_cfg.nconmax = 128
+        self.sim.physics.default_shape_cfg = NewtonShapeCfg(margin=0.01)
+        self.observations.policy.frame.func = NoisyPolicyFrame
+        self.observations.single_obs.frame.func = NoisyPolicyFrame
+        self.observations.critic.frame.func = climb_critic_frame
+        self.observations.policy.enable_corruption = True
+        self.observations.single_obs.enable_corruption = True
+        self.scene.contact_forces.track_air_time = True
+        self.scene.contact_forces.update_period = self.sim.dt
+        self.scene.contact_forces.history_length = self.decimation
+        self.scene.height_scanner.update_period = self.decimation * self.sim.dt
+        configure_randomization(self)
+
+    def apply_candidate_features(self):
+        return self
+
+
+def configure_climb_playback(cfg) -> None:
+    """Configure 64-env evaluation playback over the 37 climb levels (L0..L36)."""
+    cfg.scene.num_envs = 64
+    cfg.curriculum = None
+    cfg.events.play_camera_reset = EventTermCfg(func=thunder_mdp.follow_play_camera, mode="reset")
+    cfg.events.play_camera_interval = EventTermCfg(
+        func=thunder_mdp.follow_play_camera,
+        mode="interval",
+        interval_range_s=(0.02, 0.02),
+        is_global_time=True,
+        resample_interval_on_reset=False,
+    )
+    choice = os.environ.get("NEWPOSE_EVAL_TERRAIN", "mixed")
+    if choice not in CLIMB_EVAL_TERRAIN_MAP:
+        raise ValueError(f"Unknown climb playback terrain {choice!r}")
+    if choice != "mixed":
+        key = CLIMB_EVAL_TERRAIN_MAP[choice]
+        selected = cfg.scene.terrain.terrain_generator.sub_terrains[key]
+        selected.proportion = 1.0
+        cfg.scene.terrain.terrain_generator.sub_terrains = {key: selected}
+    level = os.environ.get("NEWPOSE_EVAL_LEVEL")
+    if level is not None:
+        level_idx = int(level)
+        if not 0 <= level_idx <= CLIMB_NUM_ROWS - 1:
+            raise ValueError(f"NEWPOSE_EVAL_LEVEL must be in 0..{CLIMB_NUM_ROWS - 1}, got {level_idx}")
+        cfg.scene.terrain.fixed_level = level_idx
+
+
+@configclass
+class ThunderClimbHighPlatformPlayEnvCfg(ThunderClimbHighPlatformEnvCfg):
+    def __post_init__(self):
+        super().__post_init__()
+        configure_climb_playback(self)
+        self.observations.policy.enable_corruption = False
+        self.observations.single_obs.enable_corruption = False
+        for name in vars(self.events):
+            if name.startswith("randomize_"):
+                setattr(self.events, name, None)
+        self.sim.physics.solver_cfg.body_com_buckets = None
+
+
+__all__ = [
+    "ClimbCurriculumCfg",
+    "ClimbRewardsCfg",
+    "ClimbTerminationsCfg",
+    "ThunderClimbHighPlatformEnvCfg",
+    "ThunderClimbHighPlatformPlayEnvCfg",
+    "configure_climb_playback",
+]

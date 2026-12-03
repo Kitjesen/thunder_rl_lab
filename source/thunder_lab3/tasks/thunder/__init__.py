@@ -7,6 +7,8 @@ try:
 except ModuleNotFoundError:
     gym = None
 
+from thunder_lab3.tasks.climb.config import CLIMB_TASK_ID
+
 TASK_ID = "Thunder-Newpose-Newton3-v0"
 LEGACY_TASK_ID = TASK_ID
 LOCOMOTION_TASK_ID = "Thunder-Locomotion-v0"
@@ -54,6 +56,16 @@ def register_tasks():
             "env_cfg_entry_point": "thunder_lab3.tasks.thunder.env_cfg:ThunderFreshEnvCfg",
             "play_env_cfg_entry_point": "thunder_lab3.tasks.thunder.env_cfg:ThunderFreshPlayEnvCfg",
             "rsl_rl_cfg_entry_point": "thunder_lab3.tasks.thunder.rsl_rl_cfg:ThunderFreshMoeCtsRunnerCfg",
+        },
+    )
+    gym.register(
+        id=CLIMB_TASK_ID,
+        entry_point="thunder_lab3.tasks.thunder:make_env",
+        disable_env_checker=True,
+        kwargs={
+            "env_cfg_entry_point": "thunder_lab3.tasks.climb.env_cfg:ThunderClimbHighPlatformEnvCfg",
+            "play_env_cfg_entry_point": "thunder_lab3.tasks.climb.env_cfg:ThunderClimbHighPlatformPlayEnvCfg",
+            "rsl_rl_cfg_entry_point": "thunder_lab3.tasks.climb.rsl_rl_cfg:ThunderClimbMoeCtsRunnerCfg",
         },
     )
 

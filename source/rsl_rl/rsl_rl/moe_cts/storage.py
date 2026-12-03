@@ -33,9 +33,9 @@ class MoeCtsRolloutStorage(RolloutStorage):
         actions_shape: tuple[int, ...] | list[int],
         device: str = "cpu",
     ) -> None:
-        if not 0 < teacher_num_envs < num_envs:
+        if not 0 <= teacher_num_envs < num_envs:
             raise ValueError(
-                f"teacher_num_envs must be in (0, num_envs), got {teacher_num_envs} for {num_envs} environments."
+                f"teacher_num_envs must be in [0, num_envs), got {teacher_num_envs} for {num_envs} environments."
             )
         super().__init__(num_envs, num_transitions_per_env, obs, actions_shape, device)
         self.teacher_num_envs = int(teacher_num_envs)
@@ -119,6 +119,8 @@ class MoeCtsRolloutStorage(RolloutStorage):
 
         def select_segmented_batch(data: TensorDict | torch.Tensor, slices: tuple[tuple[int, int], tuple[int, int]]):
             (teacher_start, teacher_stop), (student_start, student_stop) = slices
+            if teacher_stop == teacher_start:
+                return data[student_indices[student_start:student_stop]].detach()
             return torch.cat(
                 [
                     data[teacher_indices[teacher_start:teacher_stop]],

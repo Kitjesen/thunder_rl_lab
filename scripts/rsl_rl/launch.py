@@ -21,6 +21,10 @@ if str(_SOURCE) not in sys.path:
 
 from thunder_lab3.assets.contract import packaged_urdf
 
+LOCOMOTION_TASK_ID = "Thunder-Locomotion-v0"
+CLIMB_TASK_ID = "Thunder-Climb-High-Platform-v0"
+CLIMB_NUM_ROWS = 37
+
 EVAL_TERRAINS = (
     "mixed",
     "flat",
@@ -32,12 +36,21 @@ EVAL_TERRAINS = (
     "slope_up",
     "wave",
 )
+CLIMB_EVAL_TERRAINS = (
+    "mixed",
+    "box_ring_up",
+    "stepped_high_platform",
+    "flat",
+)
+ALL_EVAL_TERRAINS = EVAL_TERRAINS + tuple(t for t in CLIMB_EVAL_TERRAINS if t not in EVAL_TERRAINS)
 
 
 def main():
     project = Path(__file__).resolve().parents[2]
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("mode", choices=("train", "play"))
+    parser.add_argument("--task", choices=(LOCOMOTION_TASK_ID, CLIMB_TASK_ID), default=LOCOMOTION_TASK_ID,
+                        help="Registered Gym task to train or evaluate")
     parser.add_argument("--go2-root", type=Path, default=project / "upstream" / "go2_rl_lab")
     parser.add_argument("--urdf", type=Path, default=packaged_urdf())
     parser.add_argument("--checkpoint", type=Path)
@@ -64,9 +77,9 @@ def main():
     parser.add_argument("--updates", type=int, help="Additional updates; adapter enforces completed + updates <= 100000")
     parser.add_argument("--video", action="store_true")
     parser.add_argument("--video-length", type=int, default=600)
-    parser.add_argument("--terrain", choices=EVAL_TERRAINS,
+    parser.add_argument("--terrain", choices=ALL_EVAL_TERRAINS,
                         help="Playback scene selection; does not change the training curriculum")
-    parser.add_argument("--level", type=int, choices=range(10), help="Fixed playback terrain row L0..L9")
+    parser.add_argument("--level", type=int, help="Fixed playback terrain row (0..9 locomotion, 0..36 climb)")
     parser.add_argument("--env-override", action="append", default=[], metavar="FIELD=JSON",
                         help="Candidate override: gradual_boxes, height_weight, height_options, hip_extra_weight")
     parser.add_argument("--execute", action="store_true", help="Run the printed plan; omitted means no simulation or learning")
@@ -106,10 +119,21 @@ def main():
         parser.error("Fresh training loads no checkpoint; use --resume or --warmstart explicitly")
     if args.legacy and args.mode != "play":
         parser.error("Legacy checkpoints are playback-only; fresh training uses the new task")
+    if args.legacy and args.task != LOCOMOTION_TASK_ID:
+        parser.error("--legacy cannot be combined with non-locomotion tasks")
     if args.mode != "play" and (args.terrain is not None or args.level is not None):
         parser.error("--terrain and --level are playback-only")
+    task = "Thunder-Newpose-Newton3-v0" if args.legacy else args.task
+    allowed_terrains = CLIMB_EVAL_TERRAINS if task == CLIMB_TASK_ID else EVAL_TERRAINS
+    if args.terrain is not None and args.terrain not in allowed_terrains:
+        parser.error(f"--terrain {args.terrain!r} is not supported by task {task}")
+    max_level = (CLIMB_NUM_ROWS - 1) if task == CLIMB_TASK_ID else 9
+    if args.level is not None and not 0 <= args.level <= max_level:
+        parser.error(f"--level must be in 0..{max_level} for task {task}")
     if args.terrain == "flat" and args.level not in (None, 0):
-        parser.error("Flat playback has no L1..L9 difficulty; omit --level or use 0")
+        parser.error("Flat playback has no L1+ difficulty; omit --level or use 0")
+    if task == CLIMB_TASK_ID and args.env_override:
+        parser.error("--env-override applies only to locomotion tasks")
     if args.video_length < 1:
         parser.error("--video-length must be positive")
     candidate_overrides = {}
@@ -127,7 +151,6 @@ def main():
     play_output = (project / "results" / ("play_" + datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
                    + "_" + uuid.uuid4().hex[:8])) if args.mode == "play" else None
     checkpoint = (play_output / args.checkpoint.name if play_output else args.checkpoint.resolve()) if args.checkpoint else None
-    task = "Thunder-Newpose-Newton3-v0" if args.legacy else "Thunder-Locomotion-v0"
     upstream_args = [str(entry), "--task", task, "--device", args.device]
     if args.num_envs is not None:
         upstream_args += ["--num_envs", str(args.num_envs)]
@@ -144,7 +167,7 @@ def main():
         upstream_args += ["--video", "--video_length", str(args.video_length)]
     else:
         upstream_args += ["--visualizer", "none"]
-    plan = {"execute": args.execute, "upstream_entry": str(entry), "argv": upstream_args[1:],
+    plan = {"execute": args.execute, "task": task, "upstream_entry": str(entry), "argv": upstream_args[1:],
             "working_directory": str(project), "urdf": str(args.urdf.resolve()),
             "usd_cache": str(args.usd_cache.resolve()), "cumulative_target": 20000 if args.legacy else 100000,
             "play_terrain": args.terrain or "mixed" if args.mode == "play" else None,

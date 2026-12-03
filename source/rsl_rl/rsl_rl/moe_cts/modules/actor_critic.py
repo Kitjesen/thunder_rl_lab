@@ -132,6 +132,8 @@ class ActorCriticMoECTS(nn.Module):
             raise ValueError(f"Unsupported standard-deviation type {noise_std_type!r}.")
 
         self.distribution: Normal | None = None
+        self._last_student_latent: torch.Tensor | None = None
+        self._last_student_gating_weights: torch.Tensor | None = None
         Normal.set_default_validate_args(False)
 
     def reset(self, dones: torch.Tensor | None = None) -> None:
@@ -173,15 +175,31 @@ class ActorCriticMoECTS(nn.Module):
                 std = torch.exp(self.log_std).expand_as(mean)
         self.distribution = Normal(mean, std)
 
-    def act(self, obs: TensorDict, is_teacher: bool, **kwargs: Any) -> torch.Tensor:
+    def act(
+        self,
+        obs: TensorDict,
+        is_teacher: bool,
+        *,
+        student_grad: bool = False,
+        **kwargs: Any,
+    ) -> torch.Tensor:
         single_obs = self.single_obs_normalizer(obs["single_obs"])
         if is_teacher:
             critic_obs = self.critic_obs_normalizer(self.get_critic_obs(obs))
             latent = self.teacher_encoder(critic_obs)
+            self._last_student_latent = None
+            self._last_student_gating_weights = None
+        elif student_grad:
+            actor_obs = self.actor_obs_normalizer(self.get_actor_obs(obs))
+            latent, gating_weights = self.student_moe_encoder(actor_obs)
+            self._last_student_latent = latent
+            self._last_student_gating_weights = gating_weights
         else:
             with torch.no_grad():
                 actor_obs = self.actor_obs_normalizer(self.get_actor_obs(obs))
-                latent, _ = self.student_moe_encoder(actor_obs)
+                latent, gating_weights = self.student_moe_encoder(actor_obs)
+                self._last_student_latent = latent
+                self._last_student_gating_weights = gating_weights
         self._update_distribution(torch.cat([latent, single_obs], dim=-1))
         return self._distribution().sample()
 
@@ -197,8 +215,9 @@ class ActorCriticMoECTS(nn.Module):
         if is_teacher:
             latent = self.teacher_encoder(critic_obs)
         else:
-            actor_obs = self.actor_obs_normalizer(self.get_actor_obs(obs))
-            latent, _ = self.student_moe_encoder(actor_obs)
+            with torch.no_grad():
+                actor_obs = self.actor_obs_normalizer(self.get_actor_obs(obs))
+                latent, _ = self.student_moe_encoder(actor_obs)
         return self.critic(torch.cat([latent.detach(), critic_obs], dim=-1))
 
     def get_actor_obs(self, obs: TensorDict) -> torch.Tensor:

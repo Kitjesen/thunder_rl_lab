@@ -65,14 +65,23 @@ def training_contract(env):
     asset = Path(scene["robot"]["spawn"]["asset_path"])
     selected["urdf_sha256"] = hashlib.sha256(asset.read_bytes()).hexdigest()
     project = Path(__file__).resolve().parents[1]
+    source_paths = (
+        "tasks/thunder/env_cfg.py", "tasks/thunder/config.py", "tasks/thunder/commands.py",
+        "tasks/thunder/mdp/terms.py", "tasks/thunder/terrain.py",
+        "tasks/thunder/scene_cfg.py", "tasks/thunder/mdp/observations.py", "tasks/thunder/mdp/privileged.py",
+        "assets/contract.py", "assets/robot.py",
+        "tasks/thunder/mdp/randomization.py", "tasks/thunder/mdp/symmetry.py",
+        "training/runner.py", "training/checkpoint.py", "training/fresh_state.py",
+        "training/history.py", "training/timeout.py",
+    )
+    if str(getattr(cfg, "newpose_terrain_schema", "")).startswith("thunder_climb_"):
+        source_paths = source_paths + (
+            "tasks/climb/config.py", "tasks/climb/terrain_cfg.py", "tasks/climb/commands_cfg.py",
+            "tasks/climb/env_cfg.py", "tasks/climb/mdp/observations.py",
+            "tasks/climb/mdp/rewards.py", "tasks/climb/mdp/curriculums.py",
+        )
     selected["task_source_sha256"] = {name: hashlib.sha256((project / name).read_bytes()).hexdigest()
-        for name in ("tasks/thunder/env_cfg.py", "tasks/thunder/config.py", "tasks/thunder/commands.py",
-                     "tasks/thunder/mdp/terms.py", "tasks/thunder/terrain.py",
-                     "tasks/thunder/scene_cfg.py", "tasks/thunder/mdp/observations.py", "tasks/thunder/mdp/privileged.py",
-                     "assets/contract.py", "assets/robot.py",
-                     "tasks/thunder/mdp/randomization.py", "tasks/thunder/mdp/symmetry.py",
-                     "training/runner.py", "training/checkpoint.py", "training/fresh_state.py",
-                     "training/history.py", "training/timeout.py")}
+        for name in source_paths}
 
     canonical = json.dumps(canonical_configuration(selected), sort_keys=True, allow_nan=False)
     return {"sha256": hashlib.sha256(canonical.encode()).hexdigest(),

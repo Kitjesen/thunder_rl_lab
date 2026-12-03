@@ -85,7 +85,7 @@ class ThunderMoeCtsRunner(MoeCtsRunner):
         if os.environ.get("NEWPOSE_RUN_MODE") == "play" or warmstart:
             load_optimizer = False
         saved = load_checkpoint(path, self.critic_dim, map_location or self.device)
-        validate_for_algorithm(saved, self.alg)
+        validate_for_algorithm(saved, self.alg, validate_optimizer=load_optimizer)
         native = saved["compat_format"] == FRESH_FORMAT
         if native != self._native_run:
             raise ValueError("Checkpoint lineage and task differ: select the fresh task, or --legacy for 19538 playback")

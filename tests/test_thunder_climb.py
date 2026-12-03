@@ -1,0 +1,446 @@
+"""Unit tests for Thunder V5 pure-blind high-platform climbing (offline + guarded Isaac/RSL)."""
+from __future__ import annotations
+
+import copy
+import importlib.util
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+from types import SimpleNamespace
+import unittest
+from unittest.mock import patch
+
+import numpy as np
+import torch
+
+from thunder_lab3.tasks.climb.config import (
+    CLIMB_ANCHOR_COL_COUNT,
+    CLIMB_ENTROPY_COEF,
+    CLIMB_HEIGHT_RANGE_M,
+    CLIMB_MAX_INIT_TERRAIN_LEVEL,
+    CLIMB_NUM_COLS,
+    CLIMB_NUM_ROWS,
+    CLIMB_TASK_ID,
+    CLIMB_TEACHER_ENV_RATIO,
+    CLIMB_TERRAIN,
+    apply_straight_command_snap,
+    build_box_ring_up_mesh,
+    build_stepped_high_platform_mesh,
+    clamp_climb_height_scan,
+    climb_level_height_m,
+    compute_absolute_height_progress,
+    compute_active_climb_zone,
+    compute_anchor_level_override,
+    compute_anti_dodge_lin_vel_exp,
+    compute_climb_bilateral_leg_sync_l2,
+    compute_climb_joint_vel_excess_l2,
+    compute_climb_lateral_dodge_l2,
+    compute_climb_level_updates,
+    compute_climb_rebound_l2,
+    compute_climb_wall_stall,
+    compute_on_summit_clean,
+    compute_summit_success_pulse,
+    difficulty_to_row_index,
+    select_anchor_columns,
+)
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+LAUNCH_SCRIPT = REPO_ROOT / "scripts" / "rsl_rl" / "launch.py"
+
+
+def _has_module(name: str) -> bool:
+    return importlib.util.find_spec(name) is not None
+
+
+HAS_RSL_CTS = _has_module("rsl_rl") and _has_module("tensordict")
+HAS_GO2 = _has_module("go2_rl_lab")
+HAS_ISAAC_CLIMB = HAS_GO2 and _has_module("isaaclab") and _has_module("isaaclab_newton")
+
+
+class OfflineClimbConfigTests(unittest.TestCase):
+    def test_row_heights_and_difficulty_mapping(self):
+        self.assertEqual(CLIMB_NUM_ROWS, 37)
+        self.assertAlmostEqual(climb_level_height_m(0), CLIMB_HEIGHT_RANGE_M[0], places=6)
+        self.assertAlmostEqual(climb_level_height_m(10), 0.35, places=6)
+        self.assertAlmostEqual(climb_level_height_m(36), CLIMB_HEIGHT_RANGE_M[1], places=6)
+        heights = [climb_level_height_m(r) for r in range(CLIMB_NUM_ROWS)]
+        self.assertEqual(heights, sorted(heights))
+        for a, b in zip(heights, heights[1:]):
+            self.assertAlmostEqual(b - a, 0.025, places=6)
+        self.assertEqual(difficulty_to_row_index(0.0), 0)
+        self.assertEqual(difficulty_to_row_index(0.999999), CLIMB_NUM_ROWS - 1)
+
+    def test_box_ring_and_stepped_meshes_are_watertight(self):
+        size = CLIMB_TERRAIN["size"]
+        for height_m in (0.10, 0.35, 0.70, 1.00):
+            with self.subTest(mesh="box_ring_up", height_m=height_m):
+                mesh, origin = build_box_ring_up_mesh(size=size, platform_width=4.0, wall_height=height_m)
+                self.assertTrue(mesh.is_watertight)
+                self.assertGreater(float(mesh.volume), 10.0)
+                self.assertAlmostEqual(float(mesh.bounds[0, 2]), -0.5, places=6)
+                self.assertAlmostEqual(float(mesh.bounds[1, 2]), height_m, places=6)
+                np.testing.assert_allclose(origin, [0.5 * size[0], 0.5 * size[1], 0.0], atol=1e-9)
+
+            with self.subTest(mesh="stepped_high_platform", height_m=height_m):
+                mesh, origin = build_stepped_high_platform_mesh(size=size, platform_width=4.0, total_height=height_m)
+                self.assertTrue(mesh.is_watertight)
+                self.assertGreater(float(mesh.volume), 10.0)
+                self.assertAlmostEqual(float(mesh.bounds[0, 2]), -0.5, places=6)
+                self.assertAlmostEqual(float(mesh.bounds[1, 2]), height_m, places=6)
+                z_vals = np.unique(np.round(mesh.vertices[:, 2], 4))
+                self.assertIn(round(0.5 * height_m, 4), z_vals)
+                np.testing.assert_allclose(origin, [0.5 * size[0], 0.5 * size[1], 0.0], atol=1e-9)
+
+    def test_critic_height_clamp_bitexact_up_to_96cm_and_resolves_156cm(self):
+        # Sensor height delta formula: (pos_z ~ 0.46) - ray_hit_z - 0.50
+        raw_low = torch.tensor([[-0.96, -0.50, -0.04, 0.25, 1.40]])
+        torch.testing.assert_close(clamp_climb_height_scan(raw_low), raw_low.clamp(-1.0, 1.0))
+
+        # Above 96 cm up to 156 cm, standard (-1, 1) saturates while (-1.6, 1.0) stays strictly ordered
+        raw_tall = torch.tensor([[-1.04, -1.24, -1.54]])  # ~100 cm, ~120 cm, ~150 cm walls
+        clamped = clamp_climb_height_scan(raw_tall)
+        torch.testing.assert_close(clamped, raw_tall)
+        self.assertGreater(float(clamped[0, 0]), float(clamped[0, 1]))
+        self.assertGreater(float(clamped[0, 1]), float(clamped[0, 2]))
+
+    def test_straight_command_snap_and_anti_dodge_tracking(self):
+        cmds = torch.tensor([[0.8, 0.2, 0.4], [0.05, 0.2, 0.4], [0.8, -0.2, -0.4]])
+        rand_u = torch.tensor([0.1, 0.1, 0.9])
+        snapped = apply_straight_command_snap(cmds, straight_prob=0.40, rand_u=rand_u)
+        torch.testing.assert_close(snapped[0], torch.tensor([0.8, 0.0, 0.0]))
+        torch.testing.assert_close(snapped[1], cmds[1])
+        torch.testing.assert_close(snapped[2], cmds[2])
+
+        # Facing desired_yaw=0, moving pure sideways (vy_w = 0.8) while body turned 90 deg:
+        # body-frame looks fine on flat, world-frame exposes dodge on heading-locked climb tile.
+        lin_vel_b = torch.tensor([[0.8, 0.0, 0.0], [0.8, 0.0, 0.0]])
+        lin_vel_w = torch.tensor([[0.0, 0.8, 0.0], [0.0, 0.8, 0.0]])
+        cmd_xy = torch.tensor([[0.8, 0.0], [0.8, 0.0]])
+        desired_yaw = torch.tensor([0.0, 0.0])
+        locked = torch.tensor([True, False])
+        track = compute_anti_dodge_lin_vel_exp(lin_vel_b, lin_vel_w, cmd_xy, desired_yaw, locked, std=0.5)
+        self.assertAlmostEqual(float(track[1]), 1.0, places=5)
+        self.assertLess(float(track[0]), 0.1)
+
+    def test_convex_height_progress_blocks_wall_leaning(self):
+        dz = torch.tensor([0.30, 0.90])
+        target_h = torch.tensor([0.90, 0.90])
+        is_climb = torch.tensor([True, True])
+        upright = torch.tensor([True, True])
+        score = compute_absolute_height_progress(dz, target_h, is_climb, upright)
+        # At dz=0.30 on 0.90 wall, convex factor (1/3) reduces score 3x: (0.3/0.5)*(1/3) = 0.20 vs full 1.80
+        self.assertAlmostEqual(float(score[0]), 0.20, places=5)
+        self.assertAlmostEqual(float(score[1]), 1.80, places=5)
+
+    def test_summit_success_pulse_guards_10cm_pit_and_discounts_recoil_pause(self):
+        # Critical Thunder regression: at 10 cm box in z=0 pit, root_z=0.4606 >= 0.10 + 0.22.
+        # belly_on_summit=False MUST suppress false step-0 summit pulse; True allows trigger once.
+        root_z = torch.tensor([0.4606, 0.5606, 1.4606, 1.4606, 1.4606])
+        origin_z = torch.zeros(5)
+        target_h = torch.tensor([0.10, 0.10, 0.80, 0.90, 0.90])
+        is_climb = torch.ones(5, dtype=torch.bool)
+        gravity_b = torch.tensor([[0.0, 0.0, -1.0]] * 5)
+        already = torch.tensor([False, False, True, False, False])
+        belly = torch.tensor([False, True, True, True, True])
+        recoil = torch.tensor([0.0, 0.0, 0.0, 0.0, 0.25])
+        pause = torch.tensor([0.0, 0.0, 0.0, 0.05, 0.50])
+
+        pulse, updated = compute_summit_success_pulse(
+            root_z=root_z,
+            origin_z=origin_z,
+            target_h=target_h,
+            is_climb=is_climb,
+            gravity_b=gravity_b,
+            already_reached=already,
+            belly_on_summit=belly,
+            wall_recoil_m=recoil,
+            recoil_decay_m=torch.tensor([0.05, 0.05, 0.05, 0.12, 0.12]),
+            recoil_min_scale=torch.tensor([0.25, 0.25, 0.25, 0.45, 0.45]),
+            height_bonus_slope=0.60,
+            wall_pause_s=pause,
+        )
+        self.assertEqual(float(pulse[0]), 0.0)
+        self.assertFalse(bool(updated[0]))
+        self.assertAlmostEqual(float(pulse[1]), 1.0, places=5)
+        self.assertTrue(bool(updated[1]))
+        self.assertEqual(float(pulse[2]), 0.0)  # already reached -> one-time only
+        self.assertGreater(float(pulse[3]), float(pulse[4]))  # recoil + long base pause discounted
+        self.assertAlmostEqual(float(pulse[3]), 1.0 + 0.60 * (0.90 - 0.50) / 0.50, places=5)
+
+    def test_on_summit_clean_and_active_climb_zone(self):
+        root_z = torch.tensor([0.4606, 0.55])
+        origin_z = torch.zeros(2)
+        target_h = torch.tensor([0.10, 0.10])
+        is_climb = torch.ones(2, dtype=torch.bool)
+        gravity_b = torch.tensor([[0.0, 0.0, -1.0]] * 2)
+        clean = compute_on_summit_clean(
+            root_z,
+            origin_z,
+            target_h,
+            is_climb,
+            gravity_b,
+            belly_on_summit=torch.tensor([False, True]),
+        )
+        self.assertEqual(float(clean[0]), 0.0)
+        self.assertGreater(float(clean[1]), 0.9)
+
+        zone = compute_active_climb_zone(
+            is_climb=torch.tensor([True, True, True, False]),
+            on_summit=torch.tensor([False, True, False, False]),
+            dz=torch.tensor([0.0, 0.5, 0.2, 0.0]),
+            local_terrain_span=torch.tensor([0.0, 0.2, 0.0, 0.2]),
+        )
+        self.assertEqual(zone.tolist(), [False, False, True, False])
+
+    def test_anti_exploit_penalties_and_thunder_mirrored_bilateral_sync(self):
+        lin_vel_w = torch.tensor([[-0.30, 0.0, 0.0], [0.8, 0.0, 0.0]])
+        cmd_xy = torch.tensor([[0.8, 0.0], [0.8, 0.0]])
+        desired_yaw = torch.zeros(2)
+        rebound = compute_climb_rebound_l2(lin_vel_w, cmd_xy, desired_yaw, torch.tensor([True, True]))
+        self.assertGreater(float(rebound[0]), 0.0)
+        self.assertEqual(float(rebound[1]), 0.0)
+
+        dodge = compute_climb_lateral_dodge_l2(
+            torch.tensor([[0.2, 0.55, 0.0]]), cmd_xy[:1], desired_yaw[:1], torch.tensor([True])
+        )
+        self.assertGreater(float(dodge[0]), 0.0)
+
+        stall = compute_climb_wall_stall(
+            torch.tensor([[0.0, 0.0, 0.0], [0.6, 0.0, 0.0]]),
+            cmd_xy,
+            desired_yaw,
+            dz=torch.tensor([0.02, 0.02]),
+            in_climb_zone=torch.tensor([True, True]),
+        )
+        self.assertAlmostEqual(float(stall[0]), 1.0, places=5)
+        self.assertEqual(float(stall[1]), 0.0)
+
+        # Thunder URDF mirrors L/R flexion with opposite signs (q_R + q_L == 0):
+        # Columns: [fr_t, fl_t, rr_t, rl_t, fr_c, fl_c, rr_c, rl_c]
+        tc_pos = torch.tensor(
+            [
+                [-0.80, 0.80, -0.75, 0.75, 1.55, -1.55, 1.50, -1.50],  # symmetric -> 0
+                [-1.20, 0.20, -0.75, 0.75, 1.55, -1.55, 1.50, -1.50],  # scissoring front thighs -> penalized
+            ]
+        )
+        sync = compute_climb_bilateral_leg_sync_l2(tc_pos, torch.tensor([True, True]))
+        self.assertEqual(float(sync[0]), 0.0)
+        self.assertGreater(float(sync[1]), 0.3)
+
+        excess = compute_climb_joint_vel_excess_l2(torch.tensor([[15.0, -4.0]]), torch.tensor([True]))
+        self.assertAlmostEqual(float(excess[0]), 9.0, places=5)
+
+    def test_curriculum_promotion_demotion_and_anchor_columns(self):
+        up, down = compute_climb_level_updates(
+            max_z_gain=torch.tensor([0.86, 0.70, 0.50, 0.90]),
+            target_height=torch.tensor([1.00, 1.00, 1.00, 1.00]),
+            is_climb_tile=torch.tensor([True, True, True, True]),
+            terminated=torch.tensor([False, False, False, True]),
+            maximum_distance=torch.zeros(4),
+            terrain_length=12.0,
+            projected_move_distance=torch.full((4,), 2.0),
+            commanded_move_distance=torch.full((4,), 2.0),
+        )
+        self.assertEqual(up.tolist(), [True, False, False, False])
+        self.assertEqual(down.tolist(), [False, False, True, True])
+
+        anchors = select_anchor_columns(
+            ("box_ring_up", "stepped_high_platform", "flat"),
+            (CLIMB_TERRAIN["box_ring_up_proportion"], CLIMB_TERRAIN["stepped_high_platform_proportion"], CLIMB_TERRAIN["flat_proportion"]),
+            num_cols=CLIMB_NUM_COLS,
+            anchor_count=CLIMB_ANCHOR_COL_COUNT,
+        )
+        self.assertEqual(anchors, [0, 1, 2])
+        overridden = compute_anchor_level_override(
+            torch.tensor([34, 34, 34]),
+            torch.tensor([True, False, True]),
+            torch.tensor([5, 5, 40]),
+            max_anchor_row=28,
+        )
+        self.assertEqual(overridden.tolist(), [5, 34, 28])
+
+    def test_launch_cli_climb_task_and_guards(self):
+        def run_plan(*args: str, ok: bool = True) -> dict | None:
+            proc = subprocess.run(
+                [sys.executable, str(LAUNCH_SCRIPT), *args, "--urdf", "robot.urdf"],
+                capture_output=True,
+                text=True,
+            )
+            if ok:
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+                return json.loads(proc.stdout)
+            self.assertNotEqual(proc.returncode, 0)
+            return None
+
+        warm = run_plan(
+            "train",
+            "--task",
+            CLIMB_TASK_ID,
+            "--updates",
+            "5000",
+            "--warmstart",
+            "--checkpoint",
+            "model_5000.pt",
+            "--prior-updates",
+            "32011",
+            "--warmstart-min-std",
+            "0.55",
+            "--run-name",
+            "thunder-v5-climb-v1",
+        )
+        assert warm is not None
+        self.assertEqual(warm["task"], CLIMB_TASK_ID)
+        self.assertIn(CLIMB_TASK_ID, warm["argv"])
+        self.assertEqual(warm["prior_updates"], 32011)
+        self.assertEqual(warm["warmstart_min_std"], 0.55)
+
+        play_max = run_plan(
+            "play",
+            "--task",
+            CLIMB_TASK_ID,
+            "--checkpoint",
+            "model_500.pt",
+            "--terrain",
+            "box_ring_up",
+            "--level",
+            "36",
+        )
+        assert play_max is not None
+        self.assertEqual(play_max["play_terrain"], "box_ring_up")
+        self.assertEqual(play_max["play_fixed_level"], 36)
+
+        run_plan("play", "--task", CLIMB_TASK_ID, "--checkpoint", "m.pt", "--terrain", "stepped_high_platform", "--level", "20")
+        run_plan("play", "--task", CLIMB_TASK_ID, "--checkpoint", "m.pt", "--terrain", "box_ring_up", "--level", "37", ok=False)
+        run_plan("play", "--task", CLIMB_TASK_ID, "--checkpoint", "m.pt", "--terrain", "stairs_up", ok=False)
+        run_plan("play", "--checkpoint", "m.pt", "--terrain", "stairs_up", "--level", "10", ok=False)
+        run_plan("play", "--checkpoint", "m.pt", "--terrain", "box_ring_up", ok=False)
+        run_plan("play", "--task", CLIMB_TASK_ID, "--checkpoint", "m.pt", "--legacy", ok=False)
+        run_plan("train", "--task", CLIMB_TASK_ID, "--updates", "2", "--env-override", "gradual_boxes=true", ok=False)
+
+
+@unittest.skipUnless(HAS_RSL_CTS and HAS_GO2, "Requires rsl_rl, tensordict, and go2_rl_lab")
+class PureBlindPpoTests(unittest.TestCase):
+    def setUp(self):
+        torch.set_num_threads(2)
+        torch.manual_seed(42)
+        self.mode = patch.dict(os.environ, {"NEWPOSE_RUN_MODE": "train"})
+        self.mode.start()
+
+    def tearDown(self):
+        self.mode.stop()
+
+    def _climb_env(self):
+        from tests.test_fresh_runner import NativeSyntheticEnv
+        from tests.test_symmetry import make_env
+
+        class Scene(SimpleNamespace):
+            def __getitem__(self, name):
+                return getattr(self, name)
+
+        env = NativeSyntheticEnv()
+        env.cfg.newpose_terrain_schema = "thunder_climb_v1_pure_blind_10_100cm"
+        mirror_env, _ = make_env()
+        env.scene = Scene(terrain=env.scene.terrain, **mirror_env.scene)
+        return env
+
+    def test_pure_blind_ppo_rollout_update_warmstart_and_native_resume(self):
+        from tests.test_fresh_runner import runner_config
+        from thunder_lab3.training.checkpoint import load_checkpoint, validate_for_algorithm
+        from thunder_lab3.training.runner import ThunderMoeCtsRunner
+
+        cts_cfg = runner_config()
+        cts_cfg["newpose_compat"]["cumulative_target"] = 100000
+        cts_cfg["algorithm"]["symmetry_cfg"] = {
+            "use_symmetric_augmentation": True,
+            "symmetry_class": "thunder_lab3.tasks.thunder.mdp.symmetry:ThunderSymmetry",
+        }
+        blind_cfg = copy.deepcopy(cts_cfg)
+        blind_cfg["algorithm"]["teacher_env_ratio"] = CLIMB_TEACHER_ENV_RATIO
+        blind_cfg["algorithm"]["student_ppo_grad"] = False
+        blind_cfg["algorithm"]["student_latent_loss_coef"] = 0.0
+        blind_cfg["algorithm"]["entropy_coef"] = CLIMB_ENTROPY_COEF
+
+        with tempfile.TemporaryDirectory(prefix="thunder_pure_blind_") as directory:
+            # 1. Create a 50/50 CTS source checkpoint (simulating Thunder Locomotion v0.0.2 m5000)
+            src_env = self._climb_env()
+            src_env.cfg.newpose_terrain_schema = "thunder_locomotion_v0_0_1"
+            src_runner = ThunderMoeCtsRunner(src_env, cts_cfg, str(Path(directory) / "src"), "cpu")
+            src_runner.learn(1)
+            src_ckpt = Path(directory) / "src" / "model_1.pt"
+
+            # 2. Warmstart 50/50 CTS -> 0.0 pure-blind PPO climb runner
+            dst_env = self._climb_env()
+            dst_runner = ThunderMoeCtsRunner(dst_env, blind_cfg, str(Path(directory) / "climb"), "cpu")
+            self.assertTrue(dst_runner.alg.pure_blind_ppo)
+            self.assertEqual(dst_runner.alg.teacher_num_envs, 0)
+
+            with patch.dict(
+                os.environ,
+                {
+                    "NEWPOSE_WARMSTART_WEIGHTS_ONLY": "1",
+                    "NEWPOSE_WARMSTART_PRIOR_UPDATES": "32011",
+                    "NEWPOSE_WARMSTART_MIN_STD": "0.55",
+                },
+            ):
+                dst_runner.load(src_ckpt)
+
+            teacher_before = {k: v.clone() for k, v in dst_runner.alg.policy.teacher_encoder.state_dict().items()}
+            student_before = {k: v.clone() for k, v in dst_runner.alg.policy.student_moe_encoder.state_dict().items()}
+
+            dst_runner.learn(1)
+            self.assertEqual(dst_runner.completed_updates, 1)
+            self.assertTrue(all(torch.isfinite(p).all() for p in dst_runner.alg.policy.parameters()))
+            # Pure-blind PPO optimizes student_moe_encoder & leaves frozen teacher_encoder untouched
+            self.assertTrue(
+                all(torch.equal(teacher_before[k], v) for k, v in dst_runner.alg.policy.teacher_encoder.state_dict().items())
+            )
+            self.assertTrue(
+                any(
+                    not torch.equal(student_before[k], v)
+                    for k, v in dst_runner.alg.policy.student_moe_encoder.state_dict().items()
+                )
+            )
+            self.assertEqual(len(dst_runner.alg.optimizer_stu_enc.state_dict()["state"]), 0)
+
+            climb_ckpt = Path(directory) / "climb" / "model_1.pt"
+            saved = load_checkpoint(climb_ckpt)
+            self.assertEqual(saved["completed_updates"], 1)
+            validate_for_algorithm(saved, dst_runner.alg, validate_optimizer=True)
+
+            # 3. Native --resume of pure-blind checkpoint past iter 0 succeeds
+            resumed_env = self._climb_env()
+            resumed = ThunderMoeCtsRunner(resumed_env, blind_cfg, str(Path(directory) / "climb_resumed"), "cpu")
+            resumed.load(climb_ckpt)
+            resumed.learn(1)
+            self.assertEqual(resumed.completed_updates, 2)
+
+
+@unittest.skipUnless(HAS_ISAAC_CLIMB, "Requires Isaac Lab 3 and Newton extensions")
+class ClimbEnvConfigTests(unittest.TestCase):
+    def test_task_registered_and_configs_instantiate(self):
+        import gymnasium as gym
+        import thunder_lab3.tasks.thunder  # noqa: F401
+        from thunder_lab3.tasks.climb.env_cfg import (
+            ThunderClimbHighPlatformEnvCfg,
+            ThunderClimbHighPlatformPlayEnvCfg,
+        )
+        from thunder_lab3.tasks.climb.rsl_rl_cfg import ThunderClimbMoeCtsRunnerCfg
+
+        self.assertIn(CLIMB_TASK_ID, gym.registry)
+        env_cfg = ThunderClimbHighPlatformEnvCfg()
+        self.assertEqual(env_cfg.episode_length_s, 20.0)
+        self.assertEqual(env_cfg.scene.terrain.max_init_terrain_level, CLIMB_MAX_INIT_TERRAIN_LEVEL)
+        self.assertIsNone(getattr(env_cfg.terminations, "stair_base_contact", None))
+        play_cfg = ThunderClimbHighPlatformPlayEnvCfg()
+        self.assertEqual(play_cfg.scene.num_envs, 64)
+        self.assertFalse(play_cfg.observations.policy.enable_corruption)
+        agent_cfg = ThunderClimbMoeCtsRunnerCfg()
+        self.assertEqual(agent_cfg.algorithm.teacher_env_ratio, 0.0)
+        self.assertEqual(agent_cfg.algorithm.entropy_coef, CLIMB_ENTROPY_COEF)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,673 @@
+"""Pure-Python / NumPy / Torch constants, meshes, and pure tensor math for Thunder high-platform climbing.
+
+Kept free of Isaac Lab / Newton imports so every formula, watertight platform mesh
+builder, reward helper, and curriculum update can be unit-tested offline on any machine.
+"""
+from __future__ import annotations
+
+from collections.abc import Sequence
+import math
+
+import numpy as np
+import torch
+import trimesh
+
+# Task & schema identifiers
+CLIMB_TASK_ID = "Thunder-Climb-High-Platform-v0"
+CLIMB_EXPERIMENT_NAME = "thunder_climb_high_platform"
+CLIMB_TERRAIN_SCHEMA = "thunder_climb_v1_pure_blind_10_100cm"
+CLIMB_PHYSICS_SCHEMA = "newton_mjwarp_triangle_v1"
+
+# Episode & command horizons
+CLIMB_EPISODE_LENGTH_S = 20.0
+CLIMB_RESAMPLING_TIME_S = 10.0
+CLIMB_STRAIGHT_COMMAND_PROB = 0.40
+
+# 37-row fine height curriculum: 10 cm -> 100 cm (2.5 cm per row)
+CLIMB_NUM_ROWS = 37
+CLIMB_NUM_COLS = 16
+CLIMB_HEIGHT_RANGE_M = (0.10, 1.00)
+CLIMB_MAX_INIT_TERRAIN_LEVEL = 10  # Warmstart init [10 cm, 35 cm] from v0.0.2 m5000
+
+CLIMB_TERRAIN = {
+    "size": (12.0, 12.0),
+    "border_width": 25.0,
+    "num_rows": CLIMB_NUM_ROWS,
+    "num_cols": CLIMB_NUM_COLS,
+    "max_init_terrain_level": CLIMB_MAX_INIT_TERRAIN_LEVEL,
+    "height_range": CLIMB_HEIGHT_RANGE_M,
+    "platform_width_range": (3.4, 5.2),
+    "mid_tread_width": 1.05,
+    "box_ring_up_proportion": 0.5625,
+    "stepped_high_platform_proportion": 0.25,
+    "flat_proportion": 0.1875,
+}
+
+# Pure-blind asymmetric PPO: 100% blind Student actor + 156 cm Critic height scan
+CLIMB_TEACHER_ENV_RATIO = 0.0
+CLIMB_STUDENT_PPO_GRAD = False
+CLIMB_STUDENT_LATENT_LOSS_COEF = 0.0
+CLIMB_ENTROPY_COEF = 0.002
+CLIMB_SAVE_INTERVAL = 250
+
+# Critic height-scan clamp: bit-exact with locomotion (-1.0, 1.0) <= 96 cm, resolves up to 156 cm walls
+CLIMB_CRITIC_HEIGHT_CLAMP = (-1.6, 1.0)
+CLIMB_BAD_ORIENTATION_LIMIT_RAD = 2.05
+
+# Velocity command bounds & curriculum
+CLIMB_INITIAL_RANGES = {
+    "lin_vel_x": (-1.0, 1.2),
+    "lin_vel_y": (-0.30, 0.30),
+    "ang_vel_yaw": (-0.6, 0.6),
+}
+CLIMB_COMMAND_RANGE_CURRICULUM = (
+    {"iter": 3000, "lin_vel_x": (-1.5, 2.0), "lin_vel_y": (-0.6, 0.6), "ang_vel_yaw": (-1.0, 1.0)},
+    {"iter": 8000, "lin_vel_x": (-1.5, 2.5), "lin_vel_y": (-0.8, 0.8), "ang_vel_yaw": (-1.2, 1.2)},
+)
+CLIMB_TERRAIN_MAX_COMMANDS = {
+    "box_ring_up": {"lin_vel_x": (0.0, 1.2), "lin_vel_y": (-0.30, 0.30), "ang_vel_yaw": (-0.6, 0.6)},
+    "stepped_high_platform": {"lin_vel_x": (0.0, 1.2), "lin_vel_y": (-0.30, 0.30), "ang_vel_yaw": (-0.6, 0.6)},
+    "flat": {"lin_vel_x": (-1.5, 2.5), "lin_vel_y": (-0.8, 0.8), "ang_vel_yaw": (-1.2, 1.2)},
+}
+CLIMB_ZERO_COMMAND_CURRICULUM = {
+    "start_iter": 0,
+    "end_iter": 2000,
+    "start_value": 0.0,
+    "end_value": 0.10,
+}
+
+# Climb guidance & anti-loophole rewards (ported from lope v5.16, adapted to 49.15 kg Thunder V5)
+CLIMB_TRACK_LIN_WEIGHT = 2.0
+CLIMB_TRACK_LIN_STD = 0.5
+CLIMB_TRACK_YAW_WEIGHT = 1.0
+CLIMB_TRACK_YAW_STD = 0.35
+
+CLIMB_HEIGHT_PROGRESS_WEIGHT = 1.5
+CLIMB_HEIGHT_PROGRESS_REF_M = 0.50
+CLIMB_SUMMIT_HEIGHT_VEL_FLOOR = 0.20
+
+CLIMB_SUMMIT_SUCCESS_WEIGHT = 250.0
+CLIMB_SUMMIT_SUCCESS_MIN_UPRIGHT = 0.80
+CLIMB_SUMMIT_HEIGHT_BONUS_SLOPE = 0.60
+CLIMB_SUMMIT_CLEARANCE_M = 0.22
+
+CLIMB_TALL_WALL_THRESHOLD_M = 0.825
+CLIMB_SUMMIT_RECOIL_VEL_DEADBAND_MPS = 0.12
+CLIMB_SUMMIT_RECOIL_DECAY_M = 0.05
+CLIMB_SUMMIT_RECOIL_MIN_SCALE = 0.25
+CLIMB_TALL_WALL_RECOIL_DECAY_M = 0.12
+CLIMB_TALL_WALL_RECOIL_MIN_SCALE = 0.45
+
+CLIMB_SUMMIT_PAUSE_MAX_DZ_M = 0.15
+CLIMB_SUMMIT_PAUSE_MAX_VX_MPS = 0.25
+CLIMB_SUMMIT_PAUSE_MAX_VZ_MPS = 0.25
+CLIMB_SUMMIT_PAUSE_GRACE_S = 0.12
+CLIMB_SUMMIT_PAUSE_DECAY_S = 0.30
+CLIMB_SUMMIT_PAUSE_MIN_SCALE = 0.35
+
+CLIMB_ON_SUMMIT_CLEAN_WEIGHT = 1.8
+CLIMB_ON_SUMMIT_TILT_STD = 0.35
+CLIMB_ON_SUMMIT_HEIGHT_STD = 0.14
+CLIMB_TARGET_HEIGHT_M = 0.450
+CLIMB_HEIGHT_TOLERANCE_M = 0.020
+
+# Active climb zone scanner window (contained inside 1.6 m x 1.0 m RayCaster grid)
+CLIMB_ACTIVE_ZONE_SCAN_X_M = 0.80
+CLIMB_ACTIVE_ZONE_SCAN_REAR_X_M = 0.40
+CLIMB_ACTIVE_ZONE_SCAN_Y_M = 0.40
+CLIMB_ACTIVE_ZONE_SPAN_M = 0.08
+CLIMB_ACTIVE_ZONE_DZ_M = 0.08
+
+CLIMB_BODY_ROLL_WEIGHT = -2.5
+CLIMB_REBOUND_DEADBAND_MPS = 0.08
+CLIMB_TALL_WALL_REBOUND_DEADBAND_MPS = 0.14
+CLIMB_REBOUND_L1_WEIGHT = 1.0
+CLIMB_REBOUND_L2_WEIGHT = 2.0
+CLIMB_REBOUND_WEIGHT = -1.8
+CLIMB_ACTIVE_ZONE_REBOUND_SCALE = 8.0
+CLIMB_TALL_WALL_REBOUND_SCALE = 4.0
+
+CLIMB_LATERAL_DODGE_DEADBAND_MPS = 0.15
+CLIMB_LATERAL_DODGE_WEIGHT = -1.2
+
+CLIMB_WALL_STALL_MIN_DZ_M = 0.12
+CLIMB_WALL_STALL_TOP_MARGIN_M = 0.08
+CLIMB_WALL_STALL_MIN_VX_MPS = 0.30
+CLIMB_WALL_STALL_VZ_SCALE = 0.8
+CLIMB_WALL_STALL_WEIGHT = -1.8
+
+CLIMB_FRONT_SYNC_MIN_DZ_M = 0.05
+CLIMB_FRONT_SYNC_DEADBAND_RAD = 0.40
+CLIMB_REAR_SYNC_SCALE = 0.50
+CLIMB_FRONT_SYNC_WEIGHT = -0.80
+
+CLIMB_JOINT_VEL_DEADBAND_RAD_S = 12.0
+CLIMB_JOINT_VEL_EXCESS_WEIGHT = -0.03
+
+# Flat / approach / summit wheeled rolling posture discipline (exempts active climb zone)
+CLIMB_FLAT_OR_SUMMIT_ORIENT_WEIGHT = -5.0
+CLIMB_FLAT_OR_SUMMIT_HEIGHT_WEIGHT = -12.0
+CLIMB_FLAT_OR_SUMMIT_LIN_VEL_Z_WEIGHT = -0.80
+CLIMB_FLAT_OR_SUMMIT_WHEEL_AIR_WEIGHT = -0.80
+CLIMB_WHEEL_CONTACT_THRESHOLD_N = 10.0
+CLIMB_FLAT_OR_SUMMIT_SYMMETRY_WEIGHT = -0.80
+CLIMB_FLAT_OR_SUMMIT_SYMMETRY_LAT_STD = 0.35
+
+CLIMB_HIP_POS_WEIGHT = -0.25
+CLIMB_HIP_ASCENT_SCALE = 0.25
+CLIMB_POSTURE_WEIGHT = -0.01
+CLIMB_FLAT_SUMMIT_POSTURE_SCALE = 20.0
+CLIMB_STAND_STILL_POSTURE_SCALE = 25.0
+CLIMB_POSTURE_L2_SCALE = 3.0
+CLIMB_LEG_VEL_WEIGHT = -1.0e-3
+CLIMB_FLAT_SUMMIT_LEG_VEL_SCALE = 20.0
+
+# 49.15 kg Thunder V5 torque & climb-aware contact penalties
+CLIMB_ANG_VEL_XY_WEIGHT = -0.04
+CLIMB_JOINT_TORQUE_WEIGHT = -2.0e-5
+CLIMB_WHEEL_TORQUE_WEIGHT = -1.0e-4
+CLIMB_JOINT_ACC_WEIGHT = -3.0e-7
+CLIMB_JOINT_POWER_WEIGHT = -1.5e-5
+CLIMB_JOINT_POS_LIMITS_WEIGHT = -2.0
+CLIMB_ACTION_RATE_WEIGHT = -0.01
+CLIMB_ACTION_SMOOTHNESS_WEIGHT = -0.01
+CLIMB_WHEEL_CONTACT_FORCE_THRESHOLD_N = 1200.0
+CLIMB_WHEEL_CONTACT_FORCE_WEIGHT = -0.005
+
+CLIMB_LEG_UNDESIRED_CONTACT_THRESHOLD_N = 20.0
+CLIMB_LEG_ASCENT_CONTACT_THRESHOLD_N = 150.0
+CLIMB_LEG_ASCENT_CONTACT_SCALE = 0.15
+CLIMB_LEG_UNDESIRED_CONTACT_WEIGHT = -0.50
+
+CLIMB_BASE_UNDESIRED_CONTACT_THRESHOLD_N = 50.0
+CLIMB_BASE_ASCENT_CONTACT_THRESHOLD_N = 200.0
+CLIMB_BASE_ASCENT_CONTACT_SCALE = 0.15
+CLIMB_BASE_UNDESIRED_CONTACT_WEIGHT = -1.0
+
+# Curriculum gating & anti-forgetting anchors
+CLIMB_PROMOTE_HEIGHT_RATIO = 0.85
+CLIMB_DEMOTE_HEIGHT_RATIO = 0.65
+CLIMB_ANCHOR_COL_COUNT = 3
+CLIMB_ANCHOR_MAX_HEIGHT_M = 0.80
+CLIMB_ANCHOR_MIN_UPPER_M = 0.35
+
+CLIMB_EVAL_TERRAIN_MAP = {
+    "mixed": "mixed",
+    "box_ring_up": "box_ring_up",
+    "stepped_high_platform": "stepped_high_platform",
+    "flat": "flat",
+}
+
+
+def climb_level_height_m(
+    level_idx: int,
+    num_rows: int = CLIMB_NUM_ROWS,
+    height_range: tuple[float, float] = CLIMB_HEIGHT_RANGE_M,
+) -> float:
+    """Return exact wall height (m) for curriculum row ``level_idx`` in ``0..num_rows-1``."""
+    clamped = min(max(int(level_idx), 0), max(1, int(num_rows)) - 1)
+    frac = clamped / float(max(1, int(num_rows) - 1))
+    return float(height_range[0]) + frac * (float(height_range[1]) - float(height_range[0]))
+
+
+def difficulty_to_row_index(difficulty: float, num_rows: int = CLIMB_NUM_ROWS) -> int:
+    """Map Isaac Lab's row difficulty in [0, 1] deterministically onto row index ``0..num_rows-1``."""
+    return min(max(int(float(difficulty) * int(num_rows) + 1.0e-9), 0), max(1, int(num_rows)) - 1)
+
+
+def _add_box_to_list(
+    boxes: list[trimesh.Trimesh],
+    x0: float,
+    x1: float,
+    y0: float,
+    y1: float,
+    top_z: float,
+    bottom_z: float,
+    tol: float = 1.0e-9,
+) -> None:
+    if x1 - x0 <= tol or y1 - y0 <= tol:
+        return
+    extents = (x1 - x0, y1 - y0, top_z - bottom_z)
+    center = (0.5 * (x0 + x1), 0.5 * (y0 + y1), 0.5 * (top_z + bottom_z))
+    boxes.append(
+        trimesh.creation.box(
+            extents=extents,
+            transform=trimesh.transformations.translation_matrix(center),
+        )
+    )
+
+
+def build_box_ring_up_mesh(
+    size: tuple[float, float],
+    platform_width: float,
+    wall_height: float,
+    *,
+    base_thickness: float = 0.5,
+) -> tuple[trimesh.Trimesh, np.ndarray]:
+    """Build a watertight 4-sided raised platform ring of exact height ``wall_height`` around a z=0 pit."""
+    sx, sy = float(size[0]), float(size[1])
+    pw = float(platform_width)
+    h = float(wall_height)
+    if h <= 0.0:
+        raise ValueError(f"wall_height must be positive, got {h}")
+    if pw <= 0.5 or pw >= min(sx, sy) - 1.5:
+        raise ValueError(f"platform_width={pw} leaves insufficient landing deck on {sx}x{sy} tile")
+
+    bottom_z = -float(base_thickness)
+    boxes: list[trimesh.Trimesh] = []
+    cx0, cx1 = 0.5 * (sx - pw), 0.5 * (sx + pw)
+    cy0, cy1 = 0.5 * (sy - pw), 0.5 * (sy + pw)
+
+    _add_box_to_list(boxes, cx0, cx1, cy0, cy1, 0.0, bottom_z)
+    _add_box_to_list(boxes, 0.0, sx, 0.0, cy0, h, bottom_z)
+    _add_box_to_list(boxes, 0.0, sx, cy1, sy, h, bottom_z)
+    _add_box_to_list(boxes, 0.0, cx0, cy0, cy1, h, bottom_z)
+    _add_box_to_list(boxes, cx1, sx, cy0, cy1, h, bottom_z)
+
+    mesh = trimesh.util.concatenate(boxes)
+    origin = np.array((0.5 * sx, 0.5 * sy, 0.0), dtype=np.float64)
+    return mesh, origin
+
+
+def build_stepped_high_platform_mesh(
+    size: tuple[float, float],
+    platform_width: float,
+    total_height: float,
+    mid_tread_width: float = CLIMB_TERRAIN["mid_tread_width"],
+    *,
+    base_thickness: float = 0.5,
+) -> tuple[trimesh.Trimesh, np.ndarray]:
+    """Build a watertight 2-stage concentric high platform (0 -> 0.5*H -> H) for multi-push climbing."""
+    sx, sy = float(size[0]), float(size[1])
+    pw = float(platform_width)
+    h = float(total_height)
+    mw = float(mid_tread_width)
+    if h <= 0.0 or mw <= 0.2:
+        raise ValueError(f"Invalid stepped platform dimensions: total_height={h}, mid_tread_width={mw}")
+    if pw + 2.0 * mw >= min(sx, sy) - 1.2:
+        raise ValueError(f"platform_width={pw} + 2*mid_tread_width={2 * mw} too wide for {sx}x{sy} tile")
+
+    bottom_z = -float(base_thickness)
+    boxes: list[trimesh.Trimesh] = []
+
+    def add_ring(ox0: float, ox1: float, oy0: float, oy1: float, ix0: float, ix1: float, iy0: float, iy1: float, top_z: float) -> None:
+        _add_box_to_list(boxes, ox0, ox1, oy0, iy0, top_z, bottom_z)
+        _add_box_to_list(boxes, ox0, ox1, iy1, oy1, top_z, bottom_z)
+        _add_box_to_list(boxes, ox0, ix0, iy0, iy1, top_z, bottom_z)
+        _add_box_to_list(boxes, ix1, ox1, iy0, iy1, top_z, bottom_z)
+
+    cx0, cx1 = 0.5 * (sx - pw), 0.5 * (sx + pw)
+    cy0, cy1 = 0.5 * (sy - pw), 0.5 * (sy + pw)
+    mx0, mx1 = cx0 - mw, cx1 + mw
+    my0, my1 = cy0 - mw, cy1 + mw
+
+    _add_box_to_list(boxes, cx0, cx1, cy0, cy1, 0.0, bottom_z)
+    add_ring(mx0, mx1, my0, my1, cx0, cx1, cy0, cy1, 0.5 * h)
+    add_ring(0.0, sx, 0.0, sy, mx0, mx1, my0, my1, h)
+
+    mesh = trimesh.util.concatenate(boxes)
+    origin = np.array((0.5 * sx, 0.5 * sy, 0.0), dtype=np.float64)
+    return mesh, origin
+
+
+def apply_straight_command_snap(
+    commands: torch.Tensor,
+    straight_prob: float = CLIMB_STRAIGHT_COMMAND_PROB,
+    min_vx_mps: float = 0.20,
+    rand_u: torch.Tensor | None = None,
+) -> torch.Tensor:
+    """Zero lateral & yaw axes on a symmetric random subset of moving commands."""
+    if straight_prob <= 0.0 or commands.shape[0] == 0:
+        return commands
+    if rand_u is None:
+        rand_u = torch.rand(commands.shape[0], device=commands.device)
+    snap = (commands[:, 0].abs() > float(min_vx_mps)) & (rand_u < float(straight_prob))
+    if bool(snap.any()):
+        out = commands.clone()
+        out[snap, 1] = 0.0
+        out[snap, 2] = 0.0
+        return out
+    return commands
+
+
+def clamp_climb_height_scan(
+    raw_scan: torch.Tensor,
+    clamp_range: tuple[float, float] = CLIMB_CRITIC_HEIGHT_CLAMP,
+) -> torch.Tensor:
+    """Clamp raw Critic height deltas without saturating on 96-156 cm walls."""
+    lo, hi = float(clamp_range[0]), float(clamp_range[1])
+    return raw_scan.clamp(lo, hi)
+
+
+def compute_anti_dodge_lin_vel_exp(
+    lin_vel_b: torch.Tensor,
+    lin_vel_w: torch.Tensor,
+    cmd_xy: torch.Tensor,
+    desired_yaw: torch.Tensor,
+    is_heading_locked: torch.Tensor,
+    std: float,
+) -> torch.Tensor:
+    """World-heading-aligned velocity tracking on climb tiles, body-frame on flat."""
+    err_body = torch.sum(torch.square(cmd_xy - lin_vel_b[:, :2]), dim=1)
+    cy = torch.cos(desired_yaw)
+    sy = torch.sin(desired_yaw)
+    des_vx_w = cy * cmd_xy[:, 0] - sy * cmd_xy[:, 1]
+    des_vy_w = sy * cmd_xy[:, 0] + cy * cmd_xy[:, 1]
+    err_world = torch.square(des_vx_w - lin_vel_w[:, 0]) + torch.square(des_vy_w - lin_vel_w[:, 1])
+    error = torch.where(is_heading_locked, err_world, err_body)
+    return torch.exp(-error / (float(std) ** 2))
+
+
+def compute_active_climb_zone(
+    is_climb: torch.Tensor,
+    on_summit: torch.Tensor,
+    dz: torch.Tensor,
+    local_terrain_span: torch.Tensor,
+    span_threshold: float = CLIMB_ACTIVE_ZONE_SPAN_M,
+    dz_threshold: float = CLIMB_ACTIVE_ZONE_DZ_M,
+) -> torch.Tensor:
+    """True only when actively near/climbing a vertical wall, False on flat/approach/summit."""
+    near_wall_or_lifting = (local_terrain_span >= float(span_threshold)) | (dz >= float(dz_threshold))
+    return is_climb & (~on_summit) & near_wall_or_lifting
+
+
+def compute_absolute_height_progress(
+    dz: torch.Tensor,
+    target_h: torch.Tensor,
+    is_climb: torch.Tensor,
+    upright: torch.Tensor,
+    ref_m: float = CLIMB_HEIGHT_PROGRESS_REF_M,
+    on_summit: torch.Tensor | None = None,
+    vel_gate: torch.Tensor | None = None,
+    summit_vel_floor: float = CLIMB_SUMMIT_HEIGHT_VEL_FLOOR,
+) -> torch.Tensor:
+    """Convex pre-summit elevation progress (blocks wall-leaning farming) + velocity-gated summit reward."""
+    pos_h = torch.clamp(target_h, min=0.0)
+    clamped = torch.minimum(torch.clamp(dz, min=0.0), pos_h)
+    linear_score = clamped / float(ref_m)
+    ascent_frac = torch.clamp(clamped / torch.clamp(pos_h, min=0.05), min=0.0, max=1.0)
+    ascent_score = linear_score * ascent_frac
+    if on_summit is not None:
+        if vel_gate is not None:
+            floor = float(summit_vel_floor)
+            summit_scale = floor + (1.0 - floor) * vel_gate
+            summit_score = linear_score * summit_scale
+        else:
+            summit_score = linear_score
+        score = torch.where(on_summit, summit_score, ascent_score)
+    else:
+        score = ascent_score
+    return torch.where(is_climb & upright, score, torch.zeros_like(score))
+
+
+def compute_summit_success_pulse(
+    root_z: torch.Tensor,
+    origin_z: torch.Tensor,
+    target_h: torch.Tensor,
+    is_climb: torch.Tensor,
+    gravity_b: torch.Tensor,
+    already_reached: torch.Tensor,
+    clearance_m: float = CLIMB_SUMMIT_CLEARANCE_M,
+    min_upright: float = CLIMB_SUMMIT_SUCCESS_MIN_UPRIGHT,
+    belly_on_summit: torch.Tensor | None = None,
+    wall_recoil_m: torch.Tensor | None = None,
+    recoil_decay_m: float | torch.Tensor = CLIMB_SUMMIT_RECOIL_DECAY_M,
+    recoil_min_scale: float | torch.Tensor = CLIMB_SUMMIT_RECOIL_MIN_SCALE,
+    height_bonus_slope: float = 0.0,
+    wall_pause_s: torch.Tensor | None = None,
+    pause_grace_s: float = CLIMB_SUMMIT_PAUSE_GRACE_S,
+    pause_decay_s: float = CLIMB_SUMMIT_PAUSE_DECAY_S,
+    pause_min_scale: float = CLIMB_SUMMIT_PAUSE_MIN_SCALE,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """One-time milestone pulse on upright summit completion, discounted by recoil & wall-base pause."""
+    upright = (-gravity_b[:, 2]) >= float(min_upright)
+    on_summit_now = is_climb & upright & (root_z >= origin_z + target_h + float(clearance_m))
+    if belly_on_summit is not None:
+        on_summit_now = on_summit_now & belly_on_summit
+    just_reached = on_summit_now & (~already_reached)
+    updated_reached = already_reached | on_summit_now
+    pulse = just_reached.float()
+    if float(height_bonus_slope) > 0.0:
+        height_scale = 1.0 + float(height_bonus_slope) * torch.clamp((target_h - 0.50) / 0.50, min=0.0)
+        pulse = pulse * height_scale
+    if wall_recoil_m is not None:
+        decay = recoil_decay_m if isinstance(recoil_decay_m, torch.Tensor) else torch.full_like(pulse, float(recoil_decay_m))
+        min_sc = recoil_min_scale if isinstance(recoil_min_scale, torch.Tensor) else torch.full_like(pulse, float(recoil_min_scale))
+        safe_decay = torch.clamp(decay, min=1.0e-6)
+        raw_scale = torch.exp(-torch.clamp(wall_recoil_m, min=0.0) / safe_decay)
+        clean_scale = torch.where(decay > 0.0, torch.maximum(raw_scale, min_sc), torch.ones_like(pulse))
+        pulse = pulse * clean_scale
+    if wall_pause_s is not None and float(pause_decay_s) > 0.0:
+        excess_pause = torch.clamp(wall_pause_s - float(pause_grace_s), min=0.0)
+        pause_scale = torch.clamp(
+            torch.exp(-excess_pause / float(pause_decay_s)),
+            min=float(pause_min_scale),
+        )
+        pulse = pulse * pause_scale
+    return pulse, updated_reached
+
+
+def compute_on_summit_clean(
+    root_z: torch.Tensor,
+    origin_z: torch.Tensor,
+    target_h: torch.Tensor,
+    is_climb: torch.Tensor,
+    gravity_b: torch.Tensor,
+    target_height: float = CLIMB_TARGET_HEIGHT_M,
+    clearance_m: float = CLIMB_SUMMIT_CLEARANCE_M,
+    tilt_std: float = CLIMB_ON_SUMMIT_TILT_STD,
+    height_std: float = CLIMB_ON_SUMMIT_HEIGHT_STD,
+    belly_on_summit: torch.Tensor | None = None,
+    vel_gate: torch.Tensor | None = None,
+) -> torch.Tensor:
+    """Posture- and velocity-gated summit reward encouraging clean rolling after climb."""
+    on_summit = is_climb & (root_z >= origin_z + target_h + float(clearance_m)) & ((-gravity_b[:, 2]) > 0.5)
+    if belly_on_summit is not None:
+        on_summit = on_summit & belly_on_summit
+    tilt_sq = torch.sum(torch.square(gravity_b[:, :2]), dim=1)
+    rel_height = root_z - (origin_z + target_h)
+    height_err_sq = torch.square(rel_height - float(target_height))
+    posture_gate = torch.exp(-tilt_sq / (float(tilt_std) ** 2)) * torch.exp(
+        -height_err_sq / (float(height_std) ** 2)
+    )
+    if vel_gate is not None:
+        posture_gate = posture_gate * vel_gate
+    return torch.where(on_summit, posture_gate, torch.zeros_like(posture_gate))
+
+
+def commanded_frame_speeds_w(
+    lin_vel_w: torch.Tensor,
+    cmd_xy: torch.Tensor,
+    desired_yaw: torch.Tensor,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Project world XY velocity onto commanded motion unit direction and its perpendicular."""
+    cmd_speed = torch.linalg.vector_norm(cmd_xy, dim=1)
+    safe_speed = torch.clamp(cmd_speed, min=1.0e-6)
+    ux_b = cmd_xy[:, 0] / safe_speed
+    uy_b = cmd_xy[:, 1] / safe_speed
+    cy = torch.cos(desired_yaw)
+    sy = torch.sin(desired_yaw)
+    ux_w = cy * ux_b - sy * uy_b
+    uy_w = sy * ux_b + cy * uy_b
+    v_along = lin_vel_w[:, 0] * ux_w + lin_vel_w[:, 1] * uy_w
+    v_perp = -lin_vel_w[:, 0] * uy_w + lin_vel_w[:, 1] * ux_w
+    return v_along, v_perp, cmd_speed
+
+
+def compute_climb_rebound_l2(
+    lin_vel_w: torch.Tensor,
+    cmd_xy: torch.Tensor,
+    desired_yaw: torch.Tensor,
+    in_climb_zone: torch.Tensor,
+    deadband_mps: float | torch.Tensor = CLIMB_REBOUND_DEADBAND_MPS,
+    min_cmd_mps: float = 0.20,
+    wall_base_mask: torch.Tensor | None = None,
+    wall_base_scale: float | torch.Tensor = 1.0,
+    l1_weight: float = CLIMB_REBOUND_L1_WEIGHT,
+    l2_weight: float = CLIMB_REBOUND_L2_WEIGHT,
+) -> torch.Tensor:
+    """L1+L2 backward recoil penalty against commanded direction with height-aware deadband/scale."""
+    v_along, _, cmd_speed = commanded_frame_speeds_w(lin_vel_w, cmd_xy, desired_yaw)
+    db = deadband_mps if isinstance(deadband_mps, torch.Tensor) else float(deadband_mps)
+    rebound = torch.clamp(-v_along - db, min=0.0)
+    raw = float(l1_weight) * rebound + float(l2_weight) * torch.square(rebound)
+    active = in_climb_zone & (cmd_speed > float(min_cmd_mps))
+    pen = torch.where(active, raw, torch.zeros_like(rebound))
+    if wall_base_mask is not None:
+        if isinstance(wall_base_scale, torch.Tensor):
+            pen = torch.where(wall_base_mask, pen * wall_base_scale, pen)
+        elif float(wall_base_scale) != 1.0:
+            pen = torch.where(wall_base_mask, pen * float(wall_base_scale), pen)
+    return pen
+
+
+def compute_climb_lateral_dodge_l2(
+    lin_vel_w: torch.Tensor,
+    cmd_xy: torch.Tensor,
+    desired_yaw: torch.Tensor,
+    is_heading_locked: torch.Tensor,
+    deadband_mps: float = CLIMB_LATERAL_DODGE_DEADBAND_MPS,
+    min_cmd_mps: float = 0.20,
+) -> torch.Tensor:
+    """Squared uncommanded perpendicular strafing speed on climb tiles."""
+    _, v_perp, cmd_speed = commanded_frame_speeds_w(lin_vel_w, cmd_xy, desired_yaw)
+    excess = torch.clamp(torch.abs(v_perp) - float(deadband_mps), min=0.0)
+    active = is_heading_locked & (cmd_speed > float(min_cmd_mps))
+    return torch.where(active, torch.square(excess), torch.zeros_like(excess))
+
+
+def compute_climb_wall_stall(
+    lin_vel_w: torch.Tensor,
+    cmd_xy: torch.Tensor,
+    desired_yaw: torch.Tensor,
+    dz: torch.Tensor,
+    in_climb_zone: torch.Tensor,
+    min_dz_m: float = CLIMB_WALL_STALL_MIN_DZ_M,
+    min_vx_mps: float = CLIMB_WALL_STALL_MIN_VX_MPS,
+    min_cmd_mps: float = 0.20,
+    lin_vel_z: torch.Tensor | None = None,
+    target_h: torch.Tensor | None = None,
+    top_margin_m: float = CLIMB_WALL_STALL_TOP_MARGIN_M,
+    vz_scale: float = CLIMB_WALL_STALL_VZ_SCALE,
+) -> torch.Tensor:
+    """Smooth [0, 1] penalty for stalling at wall base or hanging motionless mid-wall."""
+    v_along, _, cmd_speed = commanded_frame_speeds_w(lin_vel_w, cmd_xy, desired_yaw)
+    v_eff = torch.clamp(v_along, min=0.0)
+    if lin_vel_z is not None:
+        v_eff = v_eff + float(vz_scale) * torch.clamp(lin_vel_z, min=0.0)
+    elif lin_vel_w.shape[1] >= 3:
+        v_eff = v_eff + float(vz_scale) * torch.clamp(lin_vel_w[:, 2], min=0.0)
+    eff_min_v = torch.clamp(0.5 * cmd_speed, max=float(min_vx_mps)).clamp(min=1.0e-6)
+    if target_h is not None:
+        max_stall_dz = torch.clamp(target_h - float(top_margin_m), min=float(min_dz_m))
+        not_at_top = dz < max_stall_dz
+    else:
+        not_at_top = dz < float(min_dz_m)
+    stalled = in_climb_zone & (cmd_speed > float(min_cmd_mps)) & not_at_top
+    deficit = torch.clamp((eff_min_v - v_eff) / eff_min_v, min=0.0, max=1.0)
+    return torch.where(stalled, deficit, torch.zeros_like(deficit))
+
+
+def compute_climb_bilateral_leg_sync_l2(
+    tc_pos: torch.Tensor,
+    actively_lifting: torch.Tensor,
+    deadband_rad: float = CLIMB_FRONT_SYNC_DEADBAND_RAD,
+    rear_scale: float = CLIMB_REAR_SYNC_SCALE,
+) -> torch.Tensor:
+    """Bilateral front & rear L/R thigh/calf mirror sync (|q_R + q_L|) strictly during upward wall lift.
+
+    Columns in ``tc_pos`` follow ``[fr_t, fl_t, rr_t, rl_t, fr_c, fl_c, rr_c, rl_c]``.
+    Under Thunder's mirrored URDF axes, symmetric left/right flexion satisfies ``q_R + q_L == 0``.
+    """
+    ex_ft = torch.clamp(torch.abs(tc_pos[:, 0] + tc_pos[:, 1]) - float(deadband_rad), min=0.0)
+    ex_rt = torch.clamp(torch.abs(tc_pos[:, 2] + tc_pos[:, 3]) - float(deadband_rad), min=0.0)
+    ex_fc = torch.clamp(torch.abs(tc_pos[:, 4] + tc_pos[:, 5]) - float(deadband_rad), min=0.0)
+    ex_rc = torch.clamp(torch.abs(tc_pos[:, 6] + tc_pos[:, 7]) - float(deadband_rad), min=0.0)
+    pen = (
+        torch.square(ex_ft)
+        + torch.square(ex_fc)
+        + float(rear_scale) * (torch.square(ex_rt) + torch.square(ex_rc))
+    )
+    return torch.where(actively_lifting, pen, torch.zeros_like(pen))
+
+
+def compute_climb_joint_vel_excess_l2(
+    joint_vel: torch.Tensor,
+    in_climb_zone: torch.Tensor,
+    deadband_rad_s: float = CLIMB_JOINT_VEL_DEADBAND_RAD_S,
+) -> torch.Tensor:
+    """Deadbanded squared leg joint velocity penalty in active climb zone."""
+    excess = torch.clamp(torch.abs(joint_vel) - float(deadband_rad_s), min=0.0)
+    pen = torch.sum(torch.square(excess), dim=1)
+    return torch.where(in_climb_zone, pen, torch.zeros_like(pen))
+
+
+def compute_climb_level_updates(
+    max_z_gain: torch.Tensor,
+    target_height: torch.Tensor,
+    is_climb_tile: torch.Tensor,
+    terminated: torch.Tensor,
+    maximum_distance: torch.Tensor,
+    terrain_length: float,
+    projected_move_distance: torch.Tensor,
+    commanded_move_distance: torch.Tensor,
+    promote_ratio: float = CLIMB_PROMOTE_HEIGHT_RATIO,
+    demote_ratio: float = CLIMB_DEMOTE_HEIGHT_RATIO,
+    min_commanded_distance: float = 1.0,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Promote climb tiles on >=85% H ascent, demote below 65% H or fall, flat on >half-tile."""
+    move_up_flat = (maximum_distance > (float(terrain_length) / 2.0)) & (~terminated)
+    stalled_flat = (commanded_move_distance >= float(min_commanded_distance)) & (
+        projected_move_distance < commanded_move_distance * 0.5
+    )
+    move_down_flat = (terminated | stalled_flat) & (~move_up_flat)
+
+    climb_up = (max_z_gain >= target_height * float(promote_ratio)) & (~terminated)
+    stalled_low = (commanded_move_distance >= float(min_commanded_distance)) & (
+        max_z_gain < target_height * float(demote_ratio)
+    )
+    climb_down = (terminated | stalled_low) & (~climb_up)
+
+    move_up = (is_climb_tile & climb_up) | ((~is_climb_tile) & move_up_flat)
+    move_down = (is_climb_tile & climb_down) | ((~is_climb_tile) & move_down_flat)
+    return move_up, move_down
+
+
+def select_anchor_columns(
+    sub_terrain_names: Sequence[str],
+    proportions: Sequence[float],
+    num_cols: int,
+    target_name: str = "box_ring_up",
+    anchor_count: int = CLIMB_ANCHOR_COL_COUNT,
+) -> list[int]:
+    """Pick the first ``anchor_count`` columns belonging to ``target_name`` as anti-forgetting anchors."""
+    if int(anchor_count) <= 0 or int(num_cols) <= 0 or not sub_terrain_names:
+        return []
+    total = max(1.0e-9, sum(float(p) for p in proportions))
+    cum = []
+    running = 0.0
+    for p in proportions:
+        running += float(p) / total
+        cum.append(running)
+    matched: list[int] = []
+    for col in range(int(num_cols)):
+        edge = (col + 0.5) / float(num_cols)
+        sub_idx = 0
+        while sub_idx < len(cum) - 1 and edge > cum[sub_idx]:
+            sub_idx += 1
+        if sub_terrain_names[sub_idx] == target_name:
+            matched.append(col)
+    if len(matched) <= 1:
+        return []
+    return matched[: min(int(anchor_count), len(matched) - 1)]
+
+
+def compute_anchor_level_override(
+    current_levels: torch.Tensor,
+    is_anchor: torch.Tensor,
+    rand_levels: torch.Tensor,
+    max_anchor_row: int,
+) -> torch.Tensor:
+    """Replace anchor-env terrain levels with uniform [0, max_anchor_row] samples leaving frontier untouched."""
+    clamped = torch.clamp(rand_levels.to(dtype=current_levels.dtype, device=current_levels.device), 0, int(max_anchor_row))
+    return torch.where(is_anchor, clamped, current_levels)
