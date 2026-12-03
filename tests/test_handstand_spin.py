@@ -510,6 +510,45 @@ class HandstandSpinMathTests(unittest.TestCase):
         self.assertAlmostEqual(float(p_pitch[3]), (6.5 - 3.2) ** 2, places=4)
         self.assertGreater(float(p_act[3]), 8.0)
 
+    def test_kickup_scurve_ramps_reference_pitch_smoothly_and_spares_rsi(self):
+        from thunder_lab3.tasks.handstand.mdp.rewards import orientation_shaping
+
+        # 5 envs:
+        # [0] 4-wheel flat -> target 0 deg (exact match = 1.0)
+        # [1] RSI handstand (elapsed=10.0s) at 84 deg -> target 84 deg (exact match = 1.0)
+        # [2] kick-up midpoint (elapsed=0.45s / 0.90s) at 42 deg -> target 42 deg (exact match = 1.0)
+        # [3] kick-up midpoint (elapsed=0.45s / 0.90s) snapped early to 84 deg -> penalized (< 0.25)
+        # [4] kick-up finished (elapsed=0.90s) at 84 deg -> target 84 deg (exact match = 1.0)
+        cmd = torch.tensor(
+            [
+                [0.0, 0.0, 0.0, 0.0],
+                [0.0, 0.0, 0.0, 1.0],
+                [0.0, 0.0, 0.0, 1.0],
+                [0.0, 0.0, 0.0, 1.0],
+                [0.0, 0.0, 0.0, 1.0],
+            ],
+            dtype=torch.float32,
+        )
+        elapsed = torch.tensor([0.2, 10.0, 0.45, 0.45, 0.90], dtype=torch.float32)
+        g_flat = target_gravity_b(torch.tensor([0.0]), torch.tensor([0.0]))[0]
+        g_mid = target_gravity_b(torch.tensor([0.5]), torch.tensor([0.0]))[0]
+        g_hs = target_gravity_b(torch.tensor([1.0]), torch.tensor([0.0]))[0]
+        grav = torch.stack([g_flat, g_hs, g_mid, g_hs, g_hs], dim=0)
+        robot = NS(data=NS(projected_gravity_b=NS(torch=grav)))
+        term = NS(time_since_mode_switch=elapsed)
+        env = NS(
+            num_envs=5,
+            device=cmd.device,
+            scene={"robot": robot},
+            command_manager=NS(get_command=lambda name: cmd, get_term=lambda name: term),
+        )
+        rew = orientation_shaping(env, sigma=0.25, kickup_ramp_s=0.90)
+        self.assertAlmostEqual(float(rew[0]), 1.0, places=5)
+        self.assertAlmostEqual(float(rew[1]), 1.0, places=5)
+        self.assertAlmostEqual(float(rew[2]), 1.0, places=5)
+        self.assertLess(float(rew[3]), 0.25)
+        self.assertAlmostEqual(float(rew[4]), 1.0, places=5)
+
     def test_action_clip_excess_is_zero_inside_bounds_and_monotonic_when_saturated(self):
         from thunder_lab3.tasks.handstand.mdp.actions import compute_clip_excess_raw
         from thunder_lab3.tasks.handstand.mdp.rewards import action_clip_excess_penalty

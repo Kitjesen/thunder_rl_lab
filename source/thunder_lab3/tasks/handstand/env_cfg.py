@@ -424,21 +424,8 @@ class HandstandRewardsCfg:
     )
     kickup_pitch_rate_excess = RewardTermCfg(
         func=hs_mdp.kickup_pitch_rate_excess_l2,
-        weight=-0.35,
-        params={"max_pitch_rate": 3.2, "window_s": 1.5},
-    )
-    kickup_actuation_excess = RewardTermCfg(
-        func=hs_mdp.kickup_actuation_excess_l2,
-        weight=-1.0,
-        params={
-            "leg_asset_cfg": LEGS,
-            "wheel_asset_cfg": FRONT_WHEELS,
-            "max_leg_vel": 10.0,
-            "max_wheel_vel": 18.0,
-            "window_s": 1.5,
-            "leg_weight": 0.05,
-            "wheel_weight": 0.01,
-        },
+        weight=-0.50,
+        params={"max_pitch_rate": 3.5, "window_s": 1.5},
     )
     leg_torque_excess = RewardTermCfg(
         func=hs_mdp.leg_torque_excess_l2,

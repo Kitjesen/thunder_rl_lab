@@ -1,9 +1,12 @@
 """Reward and termination terms for Thunder-Handstand-Spin-v0 (v2: 4 unified actions)."""
 from __future__ import annotations
 
+import math
 import torch
 
+from thunder_lab3.assets.contract import POSE_CONTACT_HEIGHT
 from ..config import (
+    HANDSTAND_KICKUP_RAMP_S,
     HANDSTAND_WHEEL_RADIUS_M,
     HS_HIGH_SPIN_START_RAD_S,
     LEG_ORDER_12,
@@ -100,22 +103,41 @@ def _mode_transition_scale(env, grace_s: float = 1.5, min_scale: float = 0.2) ->
     return min_scale + (1.0 - min_scale) * alpha
 
 
-def orientation_shaping(env, sigma: float = 0.25) -> torch.Tensor:
-    """Broad exponential alignment of projected_gravity_b to target pitch (0 deg, 84 deg B -> 89 deg D')."""
+def _kickup_ramp_alpha(env, ramp_s: float = HANDSTAND_KICKUP_RAMP_S) -> torch.Tensor:
+    """Smooth 0 -> 1 cosine S-curve during genuine 4W -> 2W kick-up; 1.0 elsewhere (incl. RSI handstand)."""
+    cmd = _cmd(env)
+    get_term = getattr(env.command_manager, "get_term", None)
+    term = get_term("handstand_spin") if callable(get_term) else None
+    elapsed = getattr(term, "time_since_mode_switch", None)
+    if elapsed is None or ramp_s <= 0.0:
+        return torch.ones(len(cmd), device=cmd.device, dtype=cmd.dtype)
+    u = (elapsed / ramp_s).clamp(0.0, 1.0)
+    smooth = 0.5 - 0.5 * torch.cos(math.pi * u)
+    return torch.where(cmd[:, 3] > 0.5, smooth, torch.ones_like(smooth))
+
+
+def orientation_shaping(env, sigma: float = 0.25, kickup_ramp_s: float = HANDSTAND_KICKUP_RAMP_S) -> torch.Tensor:
+    """Broad exponential alignment of projected_gravity_b to smooth S-curve kick-up -> 84 deg B / 89 deg D'."""
     cmd = _cmd(env)
     g = env.scene["robot"].data.projected_gravity_b.torch
-    g_star = target_gravity_b(cmd[:, 3], cmd[:, 2])
+    hs_eff = cmd[:, 3].clamp(0.0, 1.0) * _kickup_ramp_alpha(env, ramp_s=kickup_ramp_s)
+    g_star = target_gravity_b(hs_eff, cmd[:, 2])
     err_sq = (g - g_star).square().sum(dim=-1)
     return torch.exp(-err_sq / sigma)
 
 
-def orientation_precision(env, sigma: float = 0.03) -> torch.Tensor:
-    """Tight exponential lock on target handstand or flat 4-wheel attitude."""
-    return orientation_shaping(env, sigma=sigma)
+def orientation_precision(env, sigma: float = 0.03, kickup_ramp_s: float = HANDSTAND_KICKUP_RAMP_S) -> torch.Tensor:
+    """Tight exponential lock on smooth kick-up reference or steady handstand / flat 4-wheel attitude."""
+    return orientation_shaping(env, sigma=sigma, kickup_ramp_s=kickup_ramp_s)
 
 
-def mode_wheel_contacts(env, sensor_cfg, force_threshold: float = 15.0) -> torch.Tensor:
-    """Reward front-2-down + rear-2-up in handstand mode, and all-4-down in 4-wheel mode."""
+def mode_wheel_contacts(
+    env,
+    sensor_cfg,
+    force_threshold: float = 15.0,
+    kickup_ramp_s: float = HANDSTAND_KICKUP_RAMP_S,
+) -> torch.Tensor:
+    """Reward front-2-down + rear-2-up in handstand mode (ramped on kick-up), and all-4-down in 4-wheel mode."""
     cmd = _cmd(env)
     sensor = env.scene.sensors[sensor_cfg.name]
     w_ids = _wheel_sensor_ids(env, sensor_cfg.name)
@@ -123,12 +145,18 @@ def mode_wheel_contacts(env, sensor_cfg, force_threshold: float = 15.0) -> torch
     in_contact = (forces > force_threshold).float()
     front_down = 0.5 * (in_contact[:, 0] + in_contact[:, 1])
     rear_up = 0.5 * ((1.0 - in_contact[:, 2]) + (1.0 - in_contact[:, 3]))
-    hs_reward = front_down * rear_up
+    hs_reward = front_down * rear_up * _kickup_ramp_alpha(env, ramp_s=kickup_ramp_s)
     four_wheel_reward = 0.25 * in_contact.sum(dim=-1)
     return torch.where(cmd[:, 3] > 0.5, hs_reward, four_wheel_reward)
 
 
-def rear_wheels_height(env, min_h: float = 0.15, span_b: float = 0.80, span_d: float = 1.55) -> torch.Tensor:
+def rear_wheels_height(
+    env,
+    min_h: float = 0.15,
+    span_b: float = 0.80,
+    span_d: float = 1.55,
+    kickup_ramp_s: float = HANDSTAND_KICKUP_RAMP_S,
+) -> torch.Tensor:
     """Adaptive monotonic wheel-lift progress above local ground: saturates at 0.95 m (B) and 1.70 m (D')."""
     cmd = _cmd(env)
     robot = env.scene["robot"]
@@ -136,16 +164,24 @@ def rear_wheels_height(env, min_h: float = 0.15, span_b: float = 0.80, span_d: f
     rear_z = robot.data.body_pos_w.torch[:, _rear_wheel_body_ids(env), 2] - z_ground
     alpha_d = handstand_high_spin_alpha(cmd[:, 2]).unsqueeze(-1)
     span = span_b + alpha_d * (span_d - span_b)
-    progress = ((rear_z - min_h) / span).clamp(0.0, 1.0).mean(dim=-1)
+    progress = ((rear_z - min_h) / span).clamp(0.0, 1.0).mean(dim=-1) * _kickup_ramp_alpha(env, ramp_s=kickup_ramp_s)
     return torch.where(cmd[:, 3] > 0.5, progress, torch.zeros_like(progress))
 
 
-def mode_base_height_exp(env, hs_std: float = 0.12, flat_std: float = 0.07) -> torch.Tensor:
-    """Track slope-invariant base height above local ground: 0.461 -> 0.312 m (4-wheel tuck), 0.841 -> 0.888 m (B->D')."""
+def mode_base_height_exp(
+    env,
+    hs_std: float = 0.12,
+    flat_std: float = 0.07,
+    kickup_ramp_s: float = HANDSTAND_KICKUP_RAMP_S,
+) -> torch.Tensor:
+    """Track slope-invariant base height above local ground with smooth S-curve rise on 4W -> 2W kick-up."""
     cmd = _cmd(env)
     base_z = env.scene["robot"].data.root_pos_w.torch[:, 2] - _ground_z_estimate(env)
     is_hs = cmd[:, 3] > 0.5
-    target = target_base_height(cmd[:, 3], cmd[:, 2])
+    target_final = target_base_height(cmd[:, 3], cmd[:, 2])
+    alpha = _kickup_ramp_alpha(env, ramp_s=kickup_ramp_s)
+    target_hs = POSE_CONTACT_HEIGHT + alpha * (target_final - POSE_CONTACT_HEIGHT)
+    target = torch.where(is_hs, target_hs, target_final)
     std = torch.where(is_hs, torch.full_like(base_z, hs_std), torch.full_like(base_z, flat_std))
     return torch.exp(-((base_z - target) / std).square())
 

@@ -50,9 +50,10 @@ HANDSTAND_BASE_COM_RANGE = {
     "z": (-0.03, 0.04),  # -3/+4 cm vertical CoM shift
 }
 HANDSTAND_BASE_COM_BUCKETS = 12  # 12^3 = 1,728 stratified 3D CoM buckets across 16,384 envs
-HANDSTAND_PUSH_INTERVAL_RANGE_S = (4.0, 6.0)
-HANDSTAND_PUSH_LIN_VEL_RANGE = (-0.55, 0.55)
-HANDSTAND_PUSH_ANG_VEL_RANGE = (-0.55, 0.55)
+HANDSTAND_PUSH_INTERVAL_RANGE_S = (4.5, 6.5)
+HANDSTAND_PUSH_LIN_VEL_RANGE = (-0.45, 0.45)
+HANDSTAND_PUSH_ANG_VEL_RANGE = (-0.45, 0.45)
+HANDSTAND_KICKUP_RAMP_S = 0.90  # Smooth cosine S-curve 0 -> 84 deg pitch rise (peak ~2.56 rad/s)
 HANDSTAND_EFFORT_SCALE_LEG_RANGE = (0.78, 1.05)     # Battery voltage sag & thermal derating
 HANDSTAND_EFFORT_SCALE_WHEEL_RANGE = (0.85, 1.05)
 HANDSTAND_JOINT_FRICTION_LEG_RANGE = (0.0, 2.5)     # Gearbox Coulomb/viscous friction (Nm)
