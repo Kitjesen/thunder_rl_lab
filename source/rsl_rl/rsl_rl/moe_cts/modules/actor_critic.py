@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+from contextlib import nullcontext
 import torch
 import torch.nn as nn
 from tensordict import TensorDict
@@ -177,7 +178,7 @@ class ActorCriticMoECTS(nn.Module):
                 std = self.std.expand_as(mean)
             else:
                 std = torch.exp(self.log_std).expand_as(mean)
-        self.distribution = Normal(mean, std)
+        self.distribution = Normal(mean.float(), std.float())
 
     def set_teacher_obs_mask(self, mask: torch.Tensor | None) -> None:
         """Optionally mask privileged dimensions (e.g. forward lookahead rays) fed to teacher_encoder only."""
@@ -200,6 +201,41 @@ class ActorCriticMoECTS(nn.Module):
                 self._teacher_obs_mask = self._teacher_obs_mask.to(device=critic_obs.device, dtype=critic_obs.dtype)
             critic_obs = critic_obs * self._teacher_obs_mask
         return self.teacher_encoder(critic_obs)
+
+    def act_and_evaluate(
+        self,
+        obs: TensorDict,
+        actions: torch.Tensor | None = None,
+        *,
+        is_teacher: bool,
+        detach_student_encoder: bool = True,
+        use_bf16: bool = False,
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+        """Compute actor distribution and critic value in a single encoder pass."""
+        amp_ctx = (
+            torch.amp.autocast("cuda", dtype=torch.bfloat16)
+            if use_bf16 and obs["single_obs"].is_cuda
+            else nullcontext()
+        )
+        with amp_ctx:
+            single_obs = self.single_obs_normalizer(obs["single_obs"])
+            critic_obs = self.critic_obs_normalizer(self.get_critic_obs(obs))
+            if is_teacher:
+                latent = self.encode_teacher(critic_obs)
+            elif detach_student_encoder:
+                with torch.no_grad():
+                    actor_obs = self.actor_obs_normalizer(self.get_actor_obs(obs))
+                    latent, _ = self.student_moe_encoder(actor_obs)
+            else:
+                actor_obs = self.actor_obs_normalizer(self.get_actor_obs(obs))
+                latent, _ = self.student_moe_encoder(actor_obs)
+            self._update_distribution(torch.cat([latent, single_obs], dim=-1))
+            values = self.critic(torch.cat([latent.detach(), critic_obs], dim=-1)).float()
+        dist = self._distribution()
+        selected_actions = dist.sample() if actions is None else actions
+        log_prob = dist.log_prob(selected_actions).sum(dim=-1)
+        entropy = dist.entropy().sum(dim=-1)
+        return selected_actions, values, log_prob, dist.mean, dist.stddev, entropy
 
     def act(
         self,
@@ -240,10 +276,16 @@ class ActorCriticMoECTS(nn.Module):
         return self.critic(torch.cat([latent.detach(), critic_obs], dim=-1))
 
     def get_actor_obs(self, obs: TensorDict) -> torch.Tensor:
-        return torch.cat([obs[group] for group in self.obs_groups["policy"]], dim=-1)
+        groups = self.obs_groups["policy"]
+        if len(groups) == 1:
+            return obs[groups[0]]
+        return torch.cat([obs[group] for group in groups], dim=-1)
 
     def get_critic_obs(self, obs: TensorDict) -> torch.Tensor:
-        return torch.cat([obs[group] for group in self.obs_groups["critic"]], dim=-1)
+        groups = self.obs_groups["critic"]
+        if len(groups) == 1:
+            return obs[groups[0]]
+        return torch.cat([obs[group] for group in groups], dim=-1)
 
     def get_actions_log_prob(self, actions: torch.Tensor) -> torch.Tensor:
         return self._distribution().log_prob(actions).sum(dim=-1)

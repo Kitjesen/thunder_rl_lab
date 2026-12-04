@@ -316,6 +316,28 @@ class FreshRunnerTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "network"):
                     wrong_net.load(ckpt)
 
+    def test_act_and_evaluate_matches_separate_act_and_evaluate(self):
+        env = NativeSyntheticEnv()
+        runner = ThunderMoeCtsRunner(env, runner_config(), device="cpu")
+        policy = runner.alg.policy
+        obs = env.get_observations()
+        actions = torch.randn(obs.batch_size[0], 16)
+        for is_teacher, detach_stu in ((True, True), (False, True), (False, False)):
+            policy.act(obs, is_teacher, detach_student_encoder=detach_stu)
+            ref_lp = policy.get_actions_log_prob(actions)
+            ref_val = policy.evaluate(obs, is_teacher)
+            ref_mu = policy.action_mean
+            ref_std = policy.action_std
+            ref_ent = policy.entropy
+            _, val, lp, mu, std, ent = policy.act_and_evaluate(
+                obs, actions, is_teacher=is_teacher, detach_student_encoder=detach_stu, use_bf16=False
+            )
+            torch.testing.assert_close(val, ref_val, atol=1e-6, rtol=1e-6)
+            torch.testing.assert_close(lp, ref_lp, atol=1e-6, rtol=1e-6)
+            torch.testing.assert_close(mu, ref_mu, atol=1e-6, rtol=1e-6)
+            torch.testing.assert_close(std, ref_std, atol=1e-6, rtol=1e-6)
+            torch.testing.assert_close(ent, ref_ent, atol=1e-6, rtol=1e-6)
+
 
 if __name__ == "__main__":
     unittest.main()

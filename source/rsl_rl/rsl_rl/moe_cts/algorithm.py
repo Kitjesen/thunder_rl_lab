@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 from collections.abc import Generator
+from contextlib import nullcontext
 from typing import Any
 
 import torch
@@ -87,17 +88,23 @@ class MoECTS(BaseAlgorithm):
             optimizer_groups.append({"params": [self.policy.std]})
         elif hasattr(self.policy, "log_std"):
             optimizer_groups.append({"params": [self.policy.log_std]})
+        dev = torch.device(device)
+        self._use_bf16 = dev.type == "cuda" and torch.cuda.is_bf16_supported()
+        self._use_fused_adam = dev.type == "cuda"
+        adam_kwargs: dict[str, Any] = {"fused": True} if self._use_fused_adam else {}
         self.optimizer = optim.Adam(
             optimizer_groups,
             lr=learning_rate,
             betas=betas,
             weight_decay=weight_decay,
+            **adam_kwargs,
         )
         self.optimizer_stu_enc = optim.Adam(
             self.policy.student_moe_encoder.parameters(),
             lr=student_encoder_learning_rate,
             betas=betas,
             weight_decay=weight_decay,
+            **adam_kwargs,
         )
 
         self.clip_param = clip_param
@@ -121,32 +128,36 @@ class MoECTS(BaseAlgorithm):
         self.normalize_advantage_per_mini_batch = normalize_advantage_per_mini_batch
 
     def act(self, obs: TensorDict) -> torch.Tensor:
-        teacher_results = self._policy_results(obs[self.teacher_env_idxs], is_teacher=True)
-        student_results = self._policy_results(obs[self.student_env_idxs], is_teacher=False)
+        teacher_obs = obs[self.teacher_env_idxs]
+        student_obs = obs[self.student_env_idxs]
+        teacher_results = self._policy_results(teacher_obs, is_teacher=True)
+        student_results = self._policy_results(student_obs, is_teacher=False)
         results = [torch.cat([teacher, student], dim=0) for teacher, student in zip(teacher_results, student_results)]
         self.transition.actions = results[0]
         self.transition.values = results[1]
         self.transition.actions_log_prob = results[2]
         self.transition.action_mean = results[3]
         self.transition.action_sigma = results[4]
-        self.transition.observations = torch.cat(
-            [obs[self.teacher_env_idxs], obs[self.student_env_idxs]],
-            dim=0,
-        )
+        self.transition.observations = torch.cat([teacher_obs, student_obs], dim=0)
 
-        reordered_actions = torch.zeros_like(self.transition.actions)
+        reordered_actions = torch.empty_like(self.transition.actions)
         reordered_actions[self.teacher_env_idxs] = self.transition.actions[: self.teacher_num_envs]
         reordered_actions[self.student_env_idxs] = self.transition.actions[self.teacher_num_envs :]
         return reordered_actions
 
     def _policy_results(self, obs: TensorDict, is_teacher: bool) -> tuple[torch.Tensor, ...]:
-        actions = self.policy.act(obs, is_teacher)
+        with torch.no_grad():
+            actions, values, log_prob, mean, std, _ = self.policy.act_and_evaluate(
+                obs,
+                is_teacher=is_teacher,
+                use_bf16=self._use_bf16,
+            )
         return (
             actions.detach(),
-            self.policy.evaluate(obs, is_teacher).detach(),
-            self.policy.get_actions_log_prob(actions).detach(),
-            self.policy.action_mean.detach(),
-            self.policy.action_std.detach(),
+            values.detach(),
+            log_prob.detach(),
+            mean.detach(),
+            std.detach(),
         )
 
     def process_env_step(
@@ -213,11 +224,15 @@ class MoECTS(BaseAlgorithm):
             num_aug = int(self.symmetry.num_aug)
             original_mask = self.symmetry.get_original_mask(teacher_samples, student_samples, self.device)
 
-        generator = self._mini_batch_generator(teacher_samples, batch_indices)
+        # Materialize the num_mini_batches augmented slices once and reuse them across all
+        # PPO and student epochs (10x fewer gathers and symmetry reflections, bit-identical order).
+        prepared_batches = list(
+            self._mini_batch_generator(teacher_samples, batch_indices, num_epochs=1)
+        )
         augmented_teacher_samples = teacher_samples * num_aug
         augmented_student_samples = student_samples * num_aug
         totals, num_updates = self._update_ppo_batches(
-            generator,
+            prepared_batches,
             augmented_teacher_samples,
             augmented_student_samples,
             original_mask,
@@ -232,7 +247,7 @@ class MoECTS(BaseAlgorithm):
         if self.student_ppo_grad_coef > 0.0:
             self.optimizer_stu_enc.zero_grad(set_to_none=True)
         student_totals, student_updates = self._update_student_batches(
-            self._mini_batch_generator(teacher_samples, batch_indices),
+            prepared_batches,
             augmented_teacher_samples,
         )
         if student_updates != num_updates:
@@ -242,173 +257,196 @@ class MoECTS(BaseAlgorithm):
 
         totals.update(student_totals)
         self.storage.clear()
-        return {name: value / num_updates for name, value in totals.items()}
+        return {name: float(value.item()) / num_updates for name, value in totals.items()}
 
     def _update_ppo_batches(
         self,
-        generator: Generator,
+        prepared_batches: list[tuple[Any, ...]],
         teacher_samples: int,
         student_samples: int,
         original_mask: torch.Tensor,
-    ) -> tuple[dict[str, float], int]:
+    ) -> tuple[dict[str, torch.Tensor], int]:
         use_mirror_loss = self.symmetry is not None and self.mirror_loss_coef > 0.0
         use_student_ppo_grad = self.student_ppo_grad_coef > 0.0
-        totals = {"value": 0.0, "surrogate": 0.0, "entropy": 0.0}
+        zero = torch.zeros((), device=self.device, dtype=torch.float32)
+        totals: dict[str, torch.Tensor] = {"value": zero.clone(), "surrogate": zero.clone(), "entropy": zero.clone()}
         if use_mirror_loss:
             if int(self.symmetry.num_aug) != 2 or teacher_samples % 2 != 0 or student_samples % 2 != 0:
                 raise ValueError("MoE-CTS mirror_loss requires num_aug == 2 with paired original/mirrored segments.")
-            totals["mirror"] = 0.0
+            totals["mirror"] = zero.clone()
+        ppo_params = [parameter for group in self.optimizer.param_groups for parameter in group["params"]]
+        stu_params = list(self.policy.student_moe_encoder.parameters()) if use_student_ppo_grad else []
         num_updates = 0
-        for batch in generator:
-            (
-                obs_batch,
-                actions_batch,
-                target_values_batch,
-                advantages_batch,
-                returns_batch,
-                old_actions_log_prob_batch,
-                old_mu_batch,
-                old_sigma_batch,
-            ) = batch
-            if self.normalize_advantage_per_mini_batch:
-                with torch.no_grad():
-                    advantages_batch = (advantages_batch - advantages_batch.mean()) / (
-                        advantages_batch.std() + 1e-8
+        for _ in range(self.num_learning_epochs):
+            for batch in prepared_batches:
+                (
+                    obs_batch,
+                    actions_batch,
+                    target_values_batch,
+                    advantages_batch,
+                    returns_batch,
+                    old_actions_log_prob_batch,
+                    old_mu_batch,
+                    old_sigma_batch,
+                ) = batch
+                if self.normalize_advantage_per_mini_batch:
+                    with torch.no_grad():
+                        advantages_batch = (advantages_batch - advantages_batch.mean()) / (
+                            advantages_batch.std() + 1e-8
+                        )
+
+                teacher_results = self._batch_policy_results(
+                    obs_batch[:teacher_samples], actions_batch[:teacher_samples], True
+                )
+                student_stop = teacher_samples + student_samples
+                student_results = self._batch_policy_results(
+                    obs_batch[teacher_samples:student_stop],
+                    actions_batch[teacher_samples:student_stop],
+                    False,
+                    detach_student_encoder=not use_student_ppo_grad,
+                )
+                actions_log_prob_batch, value_batch, mu_batch, sigma_batch, entropy_batch = [
+                    torch.cat([teacher, student], dim=0)
+                    for teacher, student in zip(teacher_results, student_results)
+                ]
+
+                self._adapt_learning_rate(mu_batch, sigma_batch, old_mu_batch, old_sigma_batch, original_mask)
+
+                ratio = torch.exp(actions_log_prob_batch - torch.squeeze(old_actions_log_prob_batch))
+                surrogate = -torch.squeeze(advantages_batch) * ratio
+                surrogate_clipped = -torch.squeeze(advantages_batch) * torch.clamp(
+                    ratio,
+                    1.0 - self.clip_param,
+                    1.0 + self.clip_param,
+                )
+                surrogate_losses = torch.max(surrogate, surrogate_clipped)
+                surrogate_loss = (
+                    surrogate_losses[:teacher_samples].mean() + surrogate_losses[teacher_samples:student_stop].mean()
+                )
+
+                if self.use_clipped_value_loss:
+                    value_clipped = target_values_batch + (value_batch - target_values_batch).clamp(
+                        -self.clip_param,
+                        self.clip_param,
                     )
+                    value_loss = torch.max(
+                        (value_batch - returns_batch).pow(2),
+                        (value_clipped - returns_batch).pow(2),
+                    ).mean()
+                else:
+                    value_loss = (returns_batch - value_batch).pow(2).mean()
 
-            teacher_results = self._batch_policy_results(
-                obs_batch[:teacher_samples], actions_batch[:teacher_samples], True
-            )
-            student_stop = teacher_samples + student_samples
-            student_results = self._batch_policy_results(
-                obs_batch[teacher_samples:student_stop],
-                actions_batch[teacher_samples:student_stop],
-                False,
-                detach_student_encoder=not use_student_ppo_grad,
-            )
-            actions_log_prob_batch, value_batch, mu_batch, sigma_batch, entropy_batch = [
-                torch.cat([teacher, student], dim=0)
-                for teacher, student in zip(teacher_results, student_results)
-            ]
-
-            self._adapt_learning_rate(mu_batch, sigma_batch, old_mu_batch, old_sigma_batch, original_mask)
-
-            ratio = torch.exp(actions_log_prob_batch - torch.squeeze(old_actions_log_prob_batch))
-            surrogate = -torch.squeeze(advantages_batch) * ratio
-            surrogate_clipped = -torch.squeeze(advantages_batch) * torch.clamp(
-                ratio,
-                1.0 - self.clip_param,
-                1.0 + self.clip_param,
-            )
-            surrogate_losses = torch.max(surrogate, surrogate_clipped)
-            surrogate_loss = (
-                surrogate_losses[:teacher_samples].mean() + surrogate_losses[teacher_samples:student_stop].mean()
-            )
-
-            if self.use_clipped_value_loss:
-                value_clipped = target_values_batch + (value_batch - target_values_batch).clamp(
-                    -self.clip_param,
-                    self.clip_param,
+                loss = (
+                    surrogate_loss
+                    + self.value_loss_coef * value_loss
+                    - self.entropy_coef * entropy_batch[original_mask].mean()
                 )
-                value_loss = torch.max(
-                    (value_batch - returns_batch).pow(2),
-                    (value_clipped - returns_batch).pow(2),
-                ).mean()
-            else:
-                value_loss = (returns_batch - value_batch).pow(2).mean()
+                if use_mirror_loss:
+                    t_orig = teacher_samples // 2
+                    s_orig = student_samples // 2
+                    mu_orig = torch.cat([mu_batch[:t_orig], mu_batch[teacher_samples : teacher_samples + s_orig]], dim=0)
+                    mu_mir = torch.cat(
+                        [mu_batch[t_orig:teacher_samples], mu_batch[teacher_samples + s_orig : student_stop]], dim=0
+                    )
+                    sigma_orig = torch.cat(
+                        [sigma_batch[:t_orig], sigma_batch[teacher_samples : teacher_samples + s_orig]], dim=0
+                    )
+                    sigma_mir = torch.cat(
+                        [sigma_batch[t_orig:teacher_samples], sigma_batch[teacher_samples + s_orig : student_stop]], dim=0
+                    )
+                    mirror_loss = (
+                        (mu_mir - self.symmetry.mapper.reverse_joints(mu_orig)).pow(2).mean()
+                        + (sigma_mir - self.symmetry.mapper.permute_joints(sigma_orig)).pow(2).mean()
+                    )
+                    loss = loss + self.mirror_loss_coef * mirror_loss
+                    totals["mirror"] += mirror_loss.detach()
 
-            loss = (
-                surrogate_loss
-                + self.value_loss_coef * value_loss
-                - self.entropy_coef * entropy_batch[original_mask].mean()
-            )
-            if use_mirror_loss:
-                t_orig = teacher_samples // 2
-                s_orig = student_samples // 2
-                mu_orig = torch.cat([mu_batch[:t_orig], mu_batch[teacher_samples : teacher_samples + s_orig]], dim=0)
-                mu_mir = torch.cat(
-                    [mu_batch[t_orig:teacher_samples], mu_batch[teacher_samples + s_orig : student_stop]], dim=0
-                )
-                sigma_orig = torch.cat(
-                    [sigma_batch[:t_orig], sigma_batch[teacher_samples : teacher_samples + s_orig]], dim=0
-                )
-                sigma_mir = torch.cat(
-                    [sigma_batch[t_orig:teacher_samples], sigma_batch[teacher_samples + s_orig : student_stop]], dim=0
-                )
-                mirror_loss = (
-                    (mu_mir - self.symmetry.mapper.reverse_joints(mu_orig)).pow(2).mean()
-                    + (sigma_mir - self.symmetry.mapper.permute_joints(sigma_orig)).pow(2).mean()
-                )
-                loss = loss + self.mirror_loss_coef * mirror_loss
-                totals["mirror"] += mirror_loss.item()
+                self.optimizer.zero_grad(set_to_none=True)
+                if use_student_ppo_grad:
+                    self.optimizer_stu_enc.zero_grad(set_to_none=True)
+                loss.backward()
+                if self.is_multi_gpu:
+                    self.reduce_parameters()
+                nn.utils.clip_grad_norm_(ppo_params, self.max_grad_norm)
+                self.optimizer.step()
+                if use_student_ppo_grad:
+                    nn.utils.clip_grad_norm_(stu_params, self.max_grad_norm)
+                    base_lrs = [group["lr"] for group in self.optimizer_stu_enc.param_groups]
+                    ppo_lr = self.student_ppo_grad_coef * float(self.learning_rate)
+                    try:
+                        for group, base_lr in zip(self.optimizer_stu_enc.param_groups, base_lrs):
+                            group["lr"] = min(float(base_lr), ppo_lr)
+                        self.optimizer_stu_enc.step()
+                    finally:
+                        for group, base_lr in zip(self.optimizer_stu_enc.param_groups, base_lrs):
+                            group["lr"] = base_lr
 
-            self.optimizer.zero_grad()
-            if use_student_ppo_grad:
-                self.optimizer_stu_enc.zero_grad()
-            loss.backward()
-            if self.is_multi_gpu:
-                self.reduce_parameters()
-            parameters = (parameter for group in self.optimizer.param_groups for parameter in group["params"])
-            nn.utils.clip_grad_norm_(parameters, self.max_grad_norm)
-            self.optimizer.step()
-            if use_student_ppo_grad:
-                stu_params = list(self.policy.student_moe_encoder.parameters())
-                nn.utils.clip_grad_norm_(stu_params, self.max_grad_norm)
-                base_lrs = [group["lr"] for group in self.optimizer_stu_enc.param_groups]
-                ppo_lr = self.student_ppo_grad_coef * float(self.learning_rate)
-                try:
-                    for group, base_lr in zip(self.optimizer_stu_enc.param_groups, base_lrs):
-                        group["lr"] = min(float(base_lr), ppo_lr)
-                    self.optimizer_stu_enc.step()
-                finally:
-                    for group, base_lr in zip(self.optimizer_stu_enc.param_groups, base_lrs):
-                        group["lr"] = base_lr
-
-            totals["value"] += value_loss.item()
-            totals["surrogate"] += surrogate_loss.item()
-            totals["entropy"] += entropy_batch.mean().item()
-            num_updates += 1
+                totals["value"] += value_loss.detach()
+                totals["surrogate"] += surrogate_loss.detach()
+                totals["entropy"] += entropy_batch.mean().detach()
+                num_updates += 1
         return totals, num_updates
 
     def _update_student_batches(
         self,
-        generator: Generator,
+        prepared_batches: list[tuple[Any, ...]],
         teacher_samples: int,
-    ) -> tuple[dict[str, float], int]:
-        totals = {"mean_latent_loss": 0.0, "mean_load_balance_loss": 0.0}
-        student_updates = 0
-        for batch in generator:
-            obs_batch = batch[0]
-            actor_obs = self.policy.actor_obs_normalizer(self.policy.get_actor_obs(obs_batch))
-            student_latent, gating_weights = self.policy.student_moe_encoder(actor_obs[teacher_samples:])
-            with torch.no_grad():
-                critic_obs = self.policy.critic_obs_normalizer(self.policy.get_critic_obs(obs_batch))
-                teacher_latent = self.policy.encode_teacher(critic_obs[teacher_samples:])
-            latent_loss = (teacher_latent - student_latent).pow(2).mean()
-            mean_usage = gating_weights.mean(dim=0)
-            target_usage = torch.full_like(mean_usage, 1.0 / gating_weights.shape[1])
-            load_balance_loss = (mean_usage - target_usage).pow(2).mean()
-            student_loss = latent_loss + self.load_balance_coef * load_balance_loss
+    ) -> tuple[dict[str, torch.Tensor], int]:
+        zero = torch.zeros((), device=self.device, dtype=torch.float32)
+        totals: dict[str, torch.Tensor] = {"mean_latent_loss": zero.clone(), "mean_load_balance_loss": zero.clone()}
+        amp_ctx = (
+            torch.amp.autocast("cuda", dtype=torch.bfloat16)
+            if self._use_bf16
+            else nullcontext()
+        )
+        # Teacher encoder is frozen during student distillation: precompute its targets once per mini-batch.
+        cached_pairs: list[tuple[torch.Tensor, torch.Tensor]] = []
+        with torch.no_grad(), amp_ctx:
+            for batch in prepared_batches:
+                obs_batch = batch[0]
+                actor_obs_s = self.policy.actor_obs_normalizer(
+                    self.policy.get_actor_obs(obs_batch)[teacher_samples:]
+                )
+                critic_obs_s = self.policy.critic_obs_normalizer(
+                    self.policy.get_critic_obs(obs_batch)[teacher_samples:]
+                )
+                teacher_latent = self.policy.encode_teacher(critic_obs_s).float()
+                cached_pairs.append((actor_obs_s, teacher_latent))
 
-            self.optimizer_stu_enc.zero_grad()
-            student_loss.backward()
-            if self.is_multi_gpu:
-                self.reduce_parameters()
-            nn.utils.clip_grad_norm_(self.policy.student_moe_encoder.parameters(), self.max_grad_norm)
-            self.optimizer_stu_enc.step()
-            totals["mean_latent_loss"] += latent_loss.item()
-            totals["mean_load_balance_loss"] += load_balance_loss.item()
-            student_updates += 1
+        stu_params = list(self.policy.student_moe_encoder.parameters())
+        student_updates = 0
+        for _ in range(self.num_learning_epochs):
+            for actor_obs_s, teacher_latent in cached_pairs:
+                with amp_ctx:
+                    student_latent, gating_weights = self.policy.student_moe_encoder(actor_obs_s)
+                student_latent_f = student_latent.float()
+                gating_weights_f = gating_weights.float()
+                latent_loss = (teacher_latent - student_latent_f).pow(2).mean()
+                mean_usage = gating_weights_f.mean(dim=0)
+                target_usage = torch.full_like(mean_usage, 1.0 / gating_weights_f.shape[1])
+                load_balance_loss = (mean_usage - target_usage).pow(2).mean()
+                student_loss = latent_loss + self.load_balance_coef * load_balance_loss
+
+                self.optimizer_stu_enc.zero_grad(set_to_none=True)
+                student_loss.backward()
+                if self.is_multi_gpu:
+                    self.reduce_parameters()
+                nn.utils.clip_grad_norm_(stu_params, self.max_grad_norm)
+                self.optimizer_stu_enc.step()
+                totals["mean_latent_loss"] += latent_loss.detach()
+                totals["mean_load_balance_loss"] += load_balance_loss.detach()
+                student_updates += 1
         return totals, student_updates
 
     def _mini_batch_generator(
         self,
         teacher_samples: int,
         batch_indices: tuple[torch.Tensor, torch.Tensor],
+        num_epochs: int | None = None,
     ) -> Generator:
         generator = self.storage.mini_batch_generator(
             self.num_mini_batches,
-            self.num_learning_epochs,
+            self.num_learning_epochs if num_epochs is None else num_epochs,
             batch_indices=batch_indices,
         )
         if self.symmetry is not None:
@@ -422,14 +460,14 @@ class MoECTS(BaseAlgorithm):
         is_teacher: bool,
         detach_student_encoder: bool = True,
     ) -> tuple[torch.Tensor, ...]:
-        self.policy.act(obs, is_teacher, detach_student_encoder=detach_student_encoder)
-        return (
-            self.policy.get_actions_log_prob(actions),
-            self.policy.evaluate(obs, is_teacher),
-            self.policy.action_mean,
-            self.policy.action_std,
-            self.policy.entropy,
+        _, values, log_prob, mean, std, entropy = self.policy.act_and_evaluate(
+            obs,
+            actions,
+            is_teacher=is_teacher,
+            detach_student_encoder=detach_student_encoder,
+            use_bf16=self._use_bf16,
         )
+        return (log_prob, values, mean, std, entropy)
 
     def _adapt_learning_rate(
         self,
