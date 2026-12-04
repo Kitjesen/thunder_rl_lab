@@ -553,15 +553,31 @@ def hip_deviation_l1(env, asset_cfg, command_name='base_velocity', lateral_cmd_i
     return torch.where(straight, straight_scale * dev, dev)
 
 
-def terrain_aware_undesired_contacts(env, threshold, sensor_cfg, smooth_threshold=10.0,
-                                     smooth_scale=2.0, smooth_terrains=SMOOTH_ROLLING_TERRAINS):
-    """Penalize non-wheel contacts with tighter threshold and higher weight on flat/slopes."""
+def terrain_aware_undesired_contacts(
+    env,
+    threshold,
+    sensor_cfg,
+    smooth_threshold=10.0,
+    smooth_scale=2.0,
+    smooth_terrains=SMOOTH_ROLLING_TERRAINS,
+    force_scale=0.0,
+    max_force_penalty=4.0,
+    max_total_penalty=None,
+):
+    """Penalize non-wheel contacts with tighter smooth thresholds and optional bounded impulse weighting."""
     forces = tensor(env.scene.sensors[sensor_cfg.name].data.net_normal_forces_w_history)
     peak = torch.linalg.norm(forces[:, :, sensor_cfg.body_ids], dim=-1).amax(dim=1)
     on_smooth = _terrain_type_mask(env, smooth_terrains)
     eff_thresh = torch.where(on_smooth, float(smooth_threshold), float(threshold)).unsqueeze(1)
     scale = torch.where(on_smooth, float(smooth_scale), 1.0)
-    return (peak > eff_thresh).float().sum(dim=1) * scale
+    per_body = (peak > eff_thresh).float()
+    if float(force_scale) > 0.0:
+        excess = ((peak - eff_thresh).clamp_min(0.0) / float(force_scale)).clamp(max=float(max_force_penalty))
+        per_body = per_body + excess
+    total = per_body.sum(dim=1) * scale
+    if max_total_penalty is not None:
+        total = total.clamp(max=float(max_total_penalty))
+    return total
 
 
 def excess_tilt_l2(env, max_pitch_deg=42.0, max_roll_deg=10.0):

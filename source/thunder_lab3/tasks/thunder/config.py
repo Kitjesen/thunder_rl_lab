@@ -13,11 +13,11 @@ import numpy as np
 import torch
 
 # Release version, task & schema identifiers
-VERSION = "0.0.3"
+VERSION = "0.0.4"
 LOCOMOTION_TASK_ID = "Thunder-Locomotion-v0"
 LEGACY_TASK_ID = "Thunder-Newpose-Newton3-v0"
 EXPERIMENT_NAME = "thunder_locomotion"
-TERRAIN_SCHEMA = "thunder_locomotion_v0_0_3"
+TERRAIN_SCHEMA = "thunder_locomotion_v0_0_4"
 PHYSICS_SCHEMA = "newton_mjwarp_triangle_v1"
 
 # PPO / MoE-CTS anti-divergence & blind-student balance (learned from lope_rl_lab)
@@ -26,7 +26,7 @@ TEACHER_ENV_RATIO = 0.5       # 50/50 split gives blind Student 2x rollout sampl
 
 # Sim2Real domain randomization, hardware latency, & solver headroom (v0.0.3 anti-flip braking release)
 FRICTION_RANGE = (0.25, 1.80)              # Covers wet/dusty floor slip transitions during emergency braking & cornering
-BASE_MASS_ADD_RANGE_KG = (-3.0, 12.0)      # Payload/battery pack variation around 16.87 kg chassis
+BASE_MASS_ADD_RANGE_KG = (-3.0, 18.0)      # Heavy payload/battery pack variation up to +18 kg around 16.87 kg chassis
 OTHER_MASS_SCALE_RANGE = (0.85, 1.15)      # Link mass uncertainty
 INERTIA_SCALE_RANGE = (0.80, 1.20)         # Diagonal inertia uncertainty affecting pitch/roll angular inertia
 BODY_COM_X_RANGE_M = (-0.08, 0.08)         # Aggressive forward/aft CoM shift (battery/payload mount tolerances)
@@ -54,7 +54,9 @@ AGGRESSIVE_BURST_PROB = 0.35               # Fraction of non-stair transitions u
 AGGRESSIVE_BURST_MIN_S = 1.2               # Fast hold window (s) so policy experiences frequent transient jerks
 AGGRESSIVE_BURST_MAX_S = 2.5
 AGGRESSIVE_BURST_MIN_SPEED_ITER = 15000.0  # Enabled after initial high-speed curriculum matures (active on m5000+ warmstart)
-PURE_YAW_SPIN_PROB = 0.10                  # Stationary fast-yaw spin training share (|wz| in [0.8, 2.5] rad/s)
+PURE_YAW_SPIN_PROB = 0.05                  # Moderate stationary yaw-spin share (|wz| in [0.6, 1.5] rad/s; drops wasted >1.5 spins)
+PURE_YAW_SPIN_MIN_RAD_S = 0.6
+PURE_YAW_SPIN_MAX_RAD_S = 1.5
 
 # Braking, anti-flip & downhill anti-collapse stability rewards (v0.0.3)
 BRAKING_PITCH_ROLL_RATE_L2_WEIGHT = -0.15  # Suppresses sudden pitch-down/rearing angular velocity spikes on hard stops
@@ -70,11 +72,14 @@ URDF_WHEEL_AXIS_SIGNS = (1.0, -1.0, 1.0, -1.0)  # FR(+Y), FL(-Y), RR(+Y), RL(-Y)
 # Initial curriculum & 49.15 kg Thunder V5 contact/torque scaling (measured across 7 Newton terrains)
 MAX_INIT_TERRAIN_LEVEL = 1    # Start on L0-L1 (5-7 cm) so POSE stabilizes before climbing to L9
 CONTACT_FORCE_THRESHOLD_N = 1000.0  # ~2.07x static weight (482 N): clears L7/L9 p99.5 (828-889 N), guards >100 kgf/wheel impacts
-UNDESIRED_CONTACT_THRESHOLD_N = 50.0  # Standard binary count (no 4x+F/100 amplification); filters light Newton edge rubs (< Go2's 110 N)
+UNDESIRED_CONTACT_THRESHOLD_N = 25.0  # Tighter stair/rough threshold catching 30-50 N calf rubs while clearing <25 N mesh noise
+UNDESIRED_CONTACT_FORCE_SCALE_N = 250.0  # Linear excess-force ramp above threshold so 1,000 N shin smashes pay ~5x more than light rubs
+UNDESIRED_CONTACT_MAX_FORCE_PENALTY = 4.0  # Per-body excess-force cap preventing fallen-robot value-function spikes
+UNDESIRED_CONTACT_MAX_TOTAL = 12.0    # Hard per-env cap on undesired_contacts return
 UNDESIRED_CONTACT_SMOOTH_THRESHOLD_N = 10.0  # Catch gentle thigh/knee slope drags on flat and 40-deg ramps
 UNDESIRED_CONTACT_SMOOTH_SCALE = 2.0
 UNDESIRED_CONTACT_WEIGHT = -1.0
-UNDESIRED_CONTACT_FINAL_WEIGHT = -2.0
+UNDESIRED_CONTACT_FINAL_WEIGHT = -2.5
 UNDESIRED_CONTACT_FINAL_UPDATE = 5000
 FRESH_JOINT_TORQUES_L2_WEIGHT = -2.0e-5  # Scaled for 49.15 kg / 120 Nm legs (was -6e-5 copied from 15 kg Go2)
 FRESH_WHEEL_TORQUES_L2_WEIGHT = -1.5e-4  # Lowered 5x from -7.5e-4 so 40-deg slope traction isn't penalized 4x more than legs
@@ -118,8 +123,8 @@ FRESH_HEIGHT_FINAL_SCALE = 15.0              # Base-height curriculum ramps from
 FRESH_HEIGHT_MAX_REF_SPEED = 2.0             # Clears 1.29 m/s vertical rate at 2.0 m/s on 40-deg downslopes without lag dropout
 FRESH_HEIGHT_MAX_REF_LAG = 0.15
 FRESH_HEIGHT_MIN_NORMAL_COS = math.cos(math.radians(45.0))
-FRESH_OBSTACLE_TROT_WEIGHT = 0.25            # +0.25 for crisp 2-beat diagonal trot on climbing obstacles (excludes stairs_down)
-FRESH_OBSTACLE_STRIDE_WEIGHT = 4.0           # Touchdown bonus (scaled for 50 Hz step_dt=0.02s -> ~+0.08..+0.15/s) for clean strides
+FRESH_OBSTACLE_TROT_WEIGHT = 0.35            # +0.35 for crisp 2-beat diagonal trot on climbing obstacles (excludes stairs_down)
+FRESH_OBSTACLE_STRIDE_WEIGHT = 5.5           # Touchdown bonus (scaled for 50 Hz step_dt=0.02s) encouraging high rear-leg stair/rough clearance
 FRESH_OBSTACLE_STRIDE_MIN_S = 0.12           # Filters <120 ms riser-scuffing micro-hops
 FRESH_OBSTACLE_STRIDE_MAX_S = 0.32           # Caps bonus at 0.20 s above min to prevent exaggerated leaping
 
@@ -633,10 +638,10 @@ def sample_aggressive_maneuver_commands(
             vy_lo[corner_mask] + torch.rand(k, device=device, dtype=dtype) * (vy_hi[corner_mask] - vy_lo[corner_mask])
         )
 
-    # 5. Stationary fast yaw spin: vx=vy=0, |wz| in [0.8, 2.5] rad/s within terrain caps.
+    # 5. Stationary moderate yaw spin: vx=vy=0, |wz| in [PURE_YAW_SPIN_MIN_RAD_S, PURE_YAW_SPIN_MAX_RAD_S].
     if spin_mask.any():
         spin_dir = torch.where(torch.rand(int(spin_mask.sum()), device=device) < 0.5, -1.0, 1.0)
-        spin_mag = 0.8 + (2.5 - 0.8) * torch.rand_like(spin_dir)
+        spin_mag = PURE_YAW_SPIN_MIN_RAD_S + (PURE_YAW_SPIN_MAX_RAD_S - PURE_YAW_SPIN_MIN_RAD_S) * torch.rand_like(spin_dir)
         out[spin_mask, 0] = 0.0
         out[spin_mask, 1] = 0.0
         out[spin_mask, 2] = (spin_dir * spin_mag).clamp(wz_lo[spin_mask], wz_hi[spin_mask])

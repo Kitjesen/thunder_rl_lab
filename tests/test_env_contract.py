@@ -30,6 +30,7 @@ from thunder_lab3.tasks.thunder.config import (
     MAX_INIT_TERRAIN_LEVEL,RANDOM_ROUGH_PROPORTION,SLOPE_DOWN_PROPORTION,SOLVER_NJMAX,
     STAIR_STEP_WIDTH_RANGE,STAIRS_UP_PROPORTION,TERRAIN_SCHEMA,
     UNDESIRED_CONTACT_FINAL_UPDATE,UNDESIRED_CONTACT_FINAL_WEIGHT,
+    UNDESIRED_CONTACT_FORCE_SCALE_N,UNDESIRED_CONTACT_MAX_FORCE_PENALTY,UNDESIRED_CONTACT_MAX_TOTAL,
     UNDESIRED_CONTACT_SMOOTH_SCALE,UNDESIRED_CONTACT_SMOOTH_THRESHOLD_N,
     UNDESIRED_CONTACT_THRESHOLD_N,UNDESIRED_CONTACT_WEIGHT,WAVE_PROPORTION)
 from thunder_lab3.tasks.thunder.mdp.terms import HeightOptions
@@ -174,6 +175,9 @@ class FullContractTest(unittest.TestCase):
         self.assertEqual(fresh.rewards.undesired_contacts.params['threshold'],UNDESIRED_CONTACT_THRESHOLD_N)
         self.assertEqual(fresh.rewards.undesired_contacts.params['smooth_threshold'],UNDESIRED_CONTACT_SMOOTH_THRESHOLD_N)
         self.assertEqual(fresh.rewards.undesired_contacts.params['smooth_scale'],UNDESIRED_CONTACT_SMOOTH_SCALE)
+        self.assertEqual(fresh.rewards.undesired_contacts.params['force_scale'],UNDESIRED_CONTACT_FORCE_SCALE_N)
+        self.assertEqual(fresh.rewards.undesired_contacts.params['max_force_penalty'],UNDESIRED_CONTACT_MAX_FORCE_PENALTY)
+        self.assertEqual(fresh.rewards.undesired_contacts.params['max_total_penalty'],UNDESIRED_CONTACT_MAX_TOTAL)
         self.assertEqual(fresh.curriculum.undesired_contacts.params,dict(
             term_name='undesired_contacts',initial_weight=UNDESIRED_CONTACT_WEIGHT,
             final_weight=UNDESIRED_CONTACT_FINAL_WEIGHT,start_it=0,end_it=UNDESIRED_CONTACT_FINAL_UPDATE))
@@ -443,7 +447,17 @@ class FullContractTest(unittest.TestCase):
         scfg=NS(name='contact_forces',body_ids=[0,1])
         with patch.object(mdp,'get_terrain_masks',return_value=masks):
             vals=mdp.terrain_aware_undesired_contacts(env,50.,scfg,smooth_threshold=10.,smooth_scale=2.)
-        torch.testing.assert_close(vals,torch.tensor([2.,2.,2.,0.,1.]))
+            torch.testing.assert_close(vals,torch.tensor([2.,2.,2.,0.,1.]))
+            history[4,:,1,2]=1025.  # 1025 N violent stair calf smash vs 25 N threshold -> 1 + min(4, 1000/250) = 5.0
+            vals_imp=mdp.terrain_aware_undesired_contacts(
+                env,25.,scfg,smooth_threshold=10.,smooth_scale=2.,force_scale=250.,max_force_penalty=4.,max_total_penalty=12.
+            )
+            self.assertAlmostEqual(float(vals_imp[4]),5.0,places=5)
+            history[0,:,:,2]=5000.  # fallen-robot saturation must clamp strictly to max_total_penalty
+            vals_cap=mdp.terrain_aware_undesired_contacts(
+                env,25.,scfg,smooth_threshold=10.,smooth_scale=2.,force_scale=250.,max_force_penalty=4.,max_total_penalty=12.
+            )
+            self.assertAlmostEqual(float(vals_cap[0]),12.0,places=5)
 
     def test_flat_rolling_posture_and_smooth_leg_vel_terrain_gating_and_clamp(self):
         n=5
