@@ -688,16 +688,27 @@ def rough_trot_gait_reward(env, sensor_cfg, command_name='base_velocity',
                            height_sensor_cfg=None, smooth_terrains=SMOOTH_ROLLING_TERRAINS,
                            local_flat_x=(-0.5, 0.6), local_flat_y=(-0.4, 0.4),
                            local_flat_max_ptp_m=0.03, contact_threshold_n=10.0,
-                           min_cmd_speed=0.1, flat_turn_cmd_threshold=None):
+                           min_cmd_speed=0.1, flat_turn_cmd_threshold=None,
+                           max_air_s=None):
     """Pure diagonal trot-phase reward on uneven terrain & optional flat turns/strafe (100% L/R mirror invariant).
 
     Scores 1.0 strictly for clean 2-wheel diagonal trot (FR+RL or FL+RR grounded while the
     opposite diagonal swings), and 0.0 for 3-wheel limping, 4-wheel drag, 1-wheel balance,
     front/rear double-hop, same-side pace, straight flat, smooth slopes, or standing.
+    When ``max_air_s`` is provided, cuts off reward to 0.0 as soon as either swinging leg
+    exceeds ``max_air_s`` continuous air duration so hanging legs cannot farm trot reward.
     """
     c = _wheel_contact_mask(env, sensor_cfg, contact_threshold_n)
     diag_a = c[:, 0] * c[:, 3] * (1.0 - c[:, 1]) * (1.0 - c[:, 2])
     diag_b = c[:, 1] * c[:, 2] * (1.0 - c[:, 0]) * (1.0 - c[:, 3])
+    if max_air_s is not None:
+        sensor = env.scene.sensors[sensor_cfg.name]
+        cur_air_raw = getattr(sensor.data, 'current_air_time', None)
+        if cur_air_raw is not None:
+            cur_air = tensor(cur_air_raw)[:, sensor_cfg.body_ids]
+            lim = float(max_air_s)
+            diag_a = diag_a * ((cur_air[:, 1] <= lim) & (cur_air[:, 2] <= lim)).float()
+            diag_b = diag_b * ((cur_air[:, 0] <= lim) & (cur_air[:, 3] <= lim)).float()
     active = _uneven_moving_mask(
         env, command_name, height_sensor_cfg, smooth_terrains,
         local_flat_x, local_flat_y, local_flat_max_ptp_m, min_cmd_speed,
@@ -710,48 +721,90 @@ def rough_swing_clearance_reward(env, sensor_cfg, thigh_cfg, wheel_cfg, command_
                                  height_sensor_cfg=None, smooth_terrains=SMOOTH_ROLLING_TERRAINS,
                                  local_flat_x=(-0.5, 0.55), local_flat_y=(-0.4, 0.4),
                                  local_flat_max_ptp_m=0.03, contact_threshold_n=10.0,
-                                 min_cmd_speed=0.1, target_clearance_m=0.20,
-                                 entry_pitch_deg=None, entry_scale=0.0):
-    """Reward crisp high-arc diagonal swing clearance over stair risers on uneven terrain.
+                                 min_cmd_speed=0.1, target_clearance_m=0.12,
+                                 entry_pitch_deg=None, entry_scale=0.0,
+                                 max_air_s=None, max_down_pitch_deg=None,
+                                 exclude_terrains=(), tent_decay=False):
+    """Reward crisp, bounded diagonal swing clearance over stair risers on non-downhill uneven terrain.
 
     Strictly gated to clean 2-wheel diagonal trot (``FR+RL`` or ``FL+RR`` grounded) on
     non-smooth moving terrain (exact 0 on flat tiles, flat turns, pit floors, smooth slopes,
-    3-wheel limping, double-hopping, or standing). Measures each swinging wheel's body-frame Z
-    elevation relative to its contralateral grounded partner (``FL - FR`` / ``RR - RL``),
-    cancelling chassis pitch and whole-body squat identically while rewarding proactive 15-20 cm
-    step-clearing swing arcs. When ``entry_pitch_deg`` is provided with ``entry_scale > 0``,
-    additionally rewards symmetric front-pair Step-1 clearance (``[^^GG]``, rear planted,
-    driving forward into a rising step with ``|pitch| < entry_pitch_deg``, never on downhill
-    drop-off ledges) at ``entry_scale`` so mirror-symmetric policies snap front wheels onto
-    Step 1 immediately (<80 ms) before transitioning into diagonal trot on Steps 2..N.
+    excluded terrains such as ``pyramid_stairs``, descending pitch ``> max_down_pitch_deg``,
+    3-wheel limping, double-hopping, hanging legs ``> max_air_s``, or standing). When
+    ``tent_decay=True``, peaks at ``target_clearance_m`` and decays linearly to 0 at
+    ``2 * target_clearance_m`` so sky-high knees earn less than clean step-clearing lifts.
     100% L/R mirror invariant.
     """
     c = _wheel_contact_mask(env, sensor_cfg, contact_threshold_n)
     diag_a = c[:, 0] * c[:, 3] * (1.0 - c[:, 1]) * (1.0 - c[:, 2])
     diag_b = c[:, 1] * c[:, 2] * (1.0 - c[:, 0]) * (1.0 - c[:, 3])
+    if max_air_s is not None:
+        sensor = env.scene.sensors[sensor_cfg.name]
+        cur_air_raw = getattr(sensor.data, 'current_air_time', None)
+        if cur_air_raw is not None:
+            cur_air = tensor(cur_air_raw)[:, sensor_cfg.body_ids]
+            lim = float(max_air_s)
+            diag_a = diag_a * ((cur_air[:, 1] <= lim) & (cur_air[:, 2] <= lim)).float()
+            diag_b = diag_b * ((cur_air[:, 0] <= lim) & (cur_air[:, 3] <= lim)).float()
     rel_z = _body_frame_link_vectors(env, thigh_cfg, wheel_cfg)[..., 2]
     cap = float(target_clearance_m)
-    lift_a = (rel_z[:, 1] - rel_z[:, 0]).clamp(0.0, cap) + (rel_z[:, 2] - rel_z[:, 3]).clamp(0.0, cap)
-    lift_b = (rel_z[:, 0] - rel_z[:, 1]).clamp(0.0, cap) + (rel_z[:, 3] - rel_z[:, 2]).clamp(0.0, cap)
+    def _lift_shape(dz):
+        h = dz.clamp_min(0.0)
+        if tent_decay:
+            return (cap - (h - cap).abs()).clamp_min(0.0)
+        return h.clamp(max=cap)
+    lift_a = _lift_shape(rel_z[:, 1] - rel_z[:, 0]) + _lift_shape(rel_z[:, 2] - rel_z[:, 3])
+    lift_b = _lift_shape(rel_z[:, 0] - rel_z[:, 1]) + _lift_shape(rel_z[:, 3] - rel_z[:, 2])
     score = diag_a * lift_a + diag_b * lift_b
-    if entry_pitch_deg is not None and float(entry_scale) > 0.0:
+    pitch_signed = None
+    if (entry_pitch_deg is not None and float(entry_scale) > 0.0) or max_down_pitch_deg is not None:
         g = env.scene['robot'].data.projected_gravity_b.torch
         down = (-g[:, 2]).clamp_min(1.0e-6)
         pitch_signed = torch.atan2(g[:, 0], torch.hypot(g[:, 1], down))
+    if entry_pitch_deg is not None and float(entry_scale) > 0.0:
         level_rising_entry = _rising_entry_mask(
             env, command_name, height_sensor_cfg, smooth_terrains,
             local_flat_x, local_flat_y, local_flat_max_ptp_m,
             min_cmd_speed, entry_pitch_deg, pitch_signed,
         )
         front_mount = (1.0 - c[:, 0]) * (1.0 - c[:, 1]) * c[:, 2] * c[:, 3]
-        entry_lift = (rel_z[:, 0] - rel_z[:, 2]).clamp(0.0, cap) + (rel_z[:, 1] - rel_z[:, 3]).clamp(0.0, cap)
+        entry_lift = _lift_shape(rel_z[:, 0] - rel_z[:, 2]) + _lift_shape(rel_z[:, 1] - rel_z[:, 3])
         score = score + torch.where(level_rising_entry, float(entry_scale) * front_mount * entry_lift, 0.0)
     active = _uneven_moving_mask(
         env, command_name, height_sensor_cfg, smooth_terrains,
         local_flat_x, local_flat_y, local_flat_max_ptp_m, min_cmd_speed,
         flat_turn_cmd_threshold=None,
     )
+    if exclude_terrains:
+        active = active & (~_terrain_type_mask(env, exclude_terrains))
+    if max_down_pitch_deg is not None:
+        active = active & (pitch_signed <= math.radians(float(max_down_pitch_deg)))
     return torch.where(active, score, 0.0)
+
+
+def rough_leg_overhang_penalty(env, sensor_cfg, command_name='base_velocity',
+                               height_sensor_cfg=None, smooth_terrains=SMOOTH_ROLLING_TERRAINS,
+                               local_flat_x=(-0.5, 0.55), local_flat_y=(-0.4, 0.4),
+                               local_flat_max_ptp_m=0.03, min_cmd_speed=0.1,
+                               max_air_s=0.28, flat_turn_cmd_threshold=None):
+    """Penalize any wheel staying continuously airborne longer than ``max_air_s`` while stepping.
+
+    Uses ``ContactSensorData.current_air_time`` in canonical [FR, FL, RR, RL] order. Exact 0.0
+    for crisp swings (``<= max_air_s``), straight flat, smooth slopes, and standing; rises
+    linearly per second of excess airborne duration on stairs, boxes, rough, wave, and flat
+    turns/strafe so hanging legs (500-1000 ms) are decisively eliminated. 100% L/R mirror invariant.
+    """
+    sensor = env.scene.sensors[sensor_cfg.name]
+    cur_air = tensor(sensor.data.current_air_time)[:, sensor_cfg.body_ids]
+    if cur_air.ndim != 2 or cur_air.shape[1] != 4:
+        raise ValueError(f'Expected 4-wheel current_air_time (N,4), got {tuple(cur_air.shape)}')
+    overhang = (cur_air - float(max_air_s)).clamp_min(0.0).sum(dim=1)
+    active = _uneven_moving_mask(
+        env, command_name, height_sensor_cfg, smooth_terrains,
+        local_flat_x, local_flat_y, local_flat_max_ptp_m, min_cmd_speed,
+        flat_turn_cmd_threshold=flat_turn_cmd_threshold,
+    )
+    return torch.where(active, overhang, 0.0)
 
 
 def rough_stride_rhythm_reward(env, sensor_cfg, command_name='base_velocity',

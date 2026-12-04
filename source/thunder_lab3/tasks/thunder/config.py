@@ -72,8 +72,8 @@ FRESH_MAX_CALF_FWD_DEG = 52.0                # Blocks horizontal stiff-crutch ex
 FRESH_CALF_OVEREXT_SCALE = 2.5               # 2.5x (-7.5) on >52 deg front crutch over-extension during downhill & ramp braking
 FRESH_WHEEL_RETREAT_WEIGHT = -4.0            # Penalizes wheels retreating > 16 cm behind their hip (blocks belly tuck without choking L9 stairs)
 FRESH_MAX_WHEEL_BEHIND_HIP_M = 0.16          # Clears flat (+0.056 m), 4-wheel-planted 40-deg slopes, and clean L7/L9 stairs
-FRESH_KNEE_ABOVE_CHASSIS_WEIGHT = -60.0      # Keeps knees/thighs strictly below chassis roof (hip z=+0.081m, roof=+0.158m, knee R~0.073m)
-FRESH_MAX_KNEE_ABOVE_HIP_M = -0.01           # Knee center <= hip - 1 cm (z <= +0.071m -> shell top <= +0.144m < +0.158m roof; >=24cm lift)
+FRESH_KNEE_ABOVE_CHASSIS_WEIGHT = -100.0     # Strongly keeps knees/thighs strictly below chassis roof (hip z=+0.081m, roof=+0.158m, knee R~0.073m)
+FRESH_MAX_KNEE_ABOVE_HIP_M = -0.03           # Knee center <= hip - 3 cm (z <= +0.051m -> shell top <= +0.124m < +0.158m roof; clears 22 cm steps cleanly)
 FRESH_LEG_JOINT_VEL_L2_WEIGHT = -1.0e-3      # 1x light global damping on stairs/boxes/rough/wave (~-0.05/s on L9 stairs)
 FRESH_SMOOTH_LEG_VEL_SCALE = 20.0            # -0.02 on flat straight, local-flat pit floors & smooth slopes (kills startup kick & pumping)
 FRESH_FLAT_TURN_LEG_VEL_SCALE = 2.0          # -0.002 strictly on non-slope flat active turns/strafe (allows brisk diagonal stepping)
@@ -88,15 +88,18 @@ FRESH_SMOOTH_WHEEL_AIRBORNE_TURN_CMD = 0.25  # ||(vy, wz)|| threshold switching 
 FRESH_ROUGH_DOUBLE_FLIGHT_WEIGHT = -0.5      # Penalizes simultaneous front-pair or rear-pair flight on uneven terrain & flat turns (bans hopping)
 FRESH_ROUGH_DOUBLE_FLIGHT_DOWN_PITCH_DEG = 10.0  # Nose-down pitch threshold amplifying downstairs double-flight (kills [^^GG] ledge-diving & [GG^^] endos)
 FRESH_ROUGH_DOUBLE_FLIGHT_DOWN_SCALE = 2.5   # 2.5x (-1.25) on downstairs simultaneous pair-drops while preserving clean Step-1 ascent
-FRESH_ROUGH_DOUBLE_FLIGHT_ENTRY_PITCH_DEG = 8.0   # Level-approach window (|pitch|<8 deg on uneven terrain) releasing symmetric front-pair Step-1 mount
-FRESH_ROUGH_DOUBLE_FLIGHT_ENTRY_FRONT_SCALE = 0.0 # 0.0 on front double-air during level uneven entry (breaks Step-1 mirror saddle point; rear stays 1.0x)
-FRESH_ROUGH_TROT_GAIT_WEIGHT = 0.90          # Pure 2-wheel diagonal trot reward (FR+RL <-> FL+RR) on uneven terrain & flat turns (0 on flat straight/slopes)
-FRESH_ROUGH_SWING_CLEARANCE_WEIGHT = 2.5     # Rewards crisp diagonal swing wheel lift (up to 20 cm above grounded partner) on uneven terrain to clear risers without impact
-FRESH_ROUGH_SWING_CLEARANCE_TARGET_M = 0.20  # Target body-frame swing clearance above contralateral grounded wheel (clears 18-22 cm stair risers)
-FRESH_ROUGH_SWING_CLEARANCE_ENTRY_SCALE = 0.5 # 0.5x symmetric front-pair lift bonus strictly on level uneven entry (|pitch|<8 deg, rear planted) for <80 ms Step-1 snap-lift
-FRESH_ROUGH_STRIDE_RHYTHM_WEIGHT = 2.5       # Positive touchdown stride-duration reward (100-300 ms, 2x rear) with gentle anti-rebound stutter guard
+FRESH_ROUGH_DOUBLE_FLIGHT_ENTRY_PITCH_DEG = None   # Disabled in v1.5: natural adaptive diagonal stepping instead of forced dual-front Step-1 lift
+FRESH_ROUGH_DOUBLE_FLIGHT_ENTRY_FRONT_SCALE = 1.0  # Keeps front double-hop penalized everywhere; adaptive single-leg diagonal step handles Step 1
+FRESH_ROUGH_TROT_GAIT_WEIGHT = 0.90          # Pure 2-wheel diagonal trot reward (FR+RL <-> FL+RR) capped at max_air_s (no mid-air reward farming)
+FRESH_ROUGH_SWING_CLEARANCE_WEIGHT = 1.2     # Modest tent-shaped swing clearance bonus on uphill/uneven only (0 on stairs_down & >max_air_s)
+FRESH_ROUGH_SWING_CLEARANCE_TARGET_M = 0.12  # Peak body-frame swing lift (12 cm above grounded partner; decays above 12 cm to block sky-high knees)
+FRESH_ROUGH_SWING_CLEARANCE_MAX_DOWN_PITCH_DEG = 5.0  # Disables swing-lift bonus whenever descending (pitch > +5 deg) or on pyramid_stairs
+FRESH_ROUGH_SWING_CLEARANCE_ENTRY_SCALE = 0.0 # Disabled in v1.5: no dual-front Step-1 lift bonus; natural diagonal adaptation
+FRESH_ROUGH_OVERHANG_PENALTY_WEIGHT = -4.0   # Continuous penalty for any leg staying airborne > max_air_s (kills 500-1000 ms hanging legs)
+FRESH_ROUGH_OVERHANG_MAX_AIR_S = 0.28        # Maximum single-leg continuous air duration (s) before trot/clearance cut off and overhang penalty fires
+FRESH_ROUGH_STRIDE_RHYTHM_WEIGHT = 2.5       # Positive touchdown stride-duration reward (100-280 ms, 2x rear) with gentle anti-rebound stutter guard
 FRESH_ROUGH_STRIDE_MIN_AIR_S = 0.10          # Minimum swing duration (s) before stride reward turns positive
-FRESH_ROUGH_STRIDE_MAX_AIR_S = 0.30          # Upper cap (s) on rewarded swing duration (keeps brisk 1-2 cadence without hanging legs)
+FRESH_ROUGH_STRIDE_MAX_AIR_S = 0.28          # Upper cap (s) on rewarded swing duration (aligned with overhang cutoff for crisp 120-260 ms cadence)
 FRESH_ROUGH_STRIDE_REAR_SCALE = 2.0          # 2x rear-leg stride weight (L/R symmetric) so RR/RL lift in diagonal lockstep with FR/FL
 FRESH_ROUGH_STRIDE_STUTTER_SCALE = 0.35      # Gentle anti-chatter guard on warmstart: curbs 20-60 ms riser rebound taps without choking climbing
 FRESH_UNEVEN_STUMBLE_WEIGHT = -0.65          # Stronger riser-bashing penalty on warmstart (offset by swing clearance): drives <80 ms post-touch lift instead of wall-jamming

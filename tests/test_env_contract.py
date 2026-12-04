@@ -24,10 +24,11 @@ from thunder_lab3.tasks.thunder.config import (
     FRESH_MAX_WHEEL_BEHIND_HIP_M,FRESH_MIN_CALF_FWD_DEG,FRESH_PITCH_DOWN_SCALE,
     FRESH_ROUGH_DOUBLE_FLIGHT_DOWN_PITCH_DEG,FRESH_ROUGH_DOUBLE_FLIGHT_DOWN_SCALE,
     FRESH_ROUGH_DOUBLE_FLIGHT_ENTRY_FRONT_SCALE,FRESH_ROUGH_DOUBLE_FLIGHT_ENTRY_PITCH_DEG,
-    FRESH_ROUGH_DOUBLE_FLIGHT_WEIGHT,FRESH_ROUGH_STRIDE_MAX_AIR_S,FRESH_ROUGH_STRIDE_MIN_AIR_S,
+    FRESH_ROUGH_DOUBLE_FLIGHT_WEIGHT,FRESH_ROUGH_OVERHANG_MAX_AIR_S,FRESH_ROUGH_OVERHANG_PENALTY_WEIGHT,
+    FRESH_ROUGH_STRIDE_MAX_AIR_S,FRESH_ROUGH_STRIDE_MIN_AIR_S,
     FRESH_ROUGH_STRIDE_REAR_SCALE,FRESH_ROUGH_STRIDE_RHYTHM_WEIGHT,FRESH_ROUGH_STRIDE_STUTTER_SCALE,
-    FRESH_ROUGH_SWING_CLEARANCE_ENTRY_SCALE,FRESH_ROUGH_SWING_CLEARANCE_TARGET_M,
-    FRESH_ROUGH_SWING_CLEARANCE_WEIGHT,
+    FRESH_ROUGH_SWING_CLEARANCE_ENTRY_SCALE,FRESH_ROUGH_SWING_CLEARANCE_MAX_DOWN_PITCH_DEG,
+    FRESH_ROUGH_SWING_CLEARANCE_TARGET_M,FRESH_ROUGH_SWING_CLEARANCE_WEIGHT,
     FRESH_ROUGH_TROT_GAIT_WEIGHT,
     FRESH_SMOOTH_LEG_VEL_SCALE,FRESH_SMOOTH_WHEEL_AIRBORNE_FLAT_LATERAL_SCALE,
     FRESH_SMOOTH_WHEEL_AIRBORNE_FLAT_TURN_MULTI_SCALE,
@@ -364,13 +365,23 @@ class FullContractTest(unittest.TestCase):
         self.assertEqual(fresh.rough_trot_gait_reward.params['contact_threshold_n'],FRESH_GAIT_CONTACT_THRESHOLD_N)
         self.assertEqual(fresh.rough_trot_gait_reward.params['min_cmd_speed'],FRESH_GAIT_MIN_CMD_SPEED)
         self.assertEqual(fresh.rough_trot_gait_reward.params['flat_turn_cmd_threshold'],FRESH_SMOOTH_WHEEL_AIRBORNE_TURN_CMD)
+        self.assertEqual(fresh.rough_trot_gait_reward.params['max_air_s'],FRESH_ROUGH_OVERHANG_MAX_AIR_S)
         self.assertFalse(hasattr(old,'rough_trot_gait_reward'))
         self.assertIs(fresh.rough_swing_clearance_reward.func,mdp.rough_swing_clearance_reward)
         self.assertEqual(fresh.rough_swing_clearance_reward.weight,FRESH_ROUGH_SWING_CLEARANCE_WEIGHT)
         self.assertEqual(fresh.rough_swing_clearance_reward.params['target_clearance_m'],FRESH_ROUGH_SWING_CLEARANCE_TARGET_M)
         self.assertEqual(fresh.rough_swing_clearance_reward.params['entry_pitch_deg'],FRESH_ROUGH_DOUBLE_FLIGHT_ENTRY_PITCH_DEG)
         self.assertEqual(fresh.rough_swing_clearance_reward.params['entry_scale'],FRESH_ROUGH_SWING_CLEARANCE_ENTRY_SCALE)
+        self.assertEqual(fresh.rough_swing_clearance_reward.params['max_air_s'],FRESH_ROUGH_OVERHANG_MAX_AIR_S)
+        self.assertEqual(fresh.rough_swing_clearance_reward.params['max_down_pitch_deg'],FRESH_ROUGH_SWING_CLEARANCE_MAX_DOWN_PITCH_DEG)
+        self.assertEqual(fresh.rough_swing_clearance_reward.params['exclude_terrains'],('pyramid_stairs',))
+        self.assertTrue(fresh.rough_swing_clearance_reward.params['tent_decay'])
         self.assertFalse(hasattr(old,'rough_swing_clearance_reward'))
+        self.assertIs(fresh.rough_leg_overhang_penalty.func,mdp.rough_leg_overhang_penalty)
+        self.assertEqual(fresh.rough_leg_overhang_penalty.weight,FRESH_ROUGH_OVERHANG_PENALTY_WEIGHT)
+        self.assertEqual(fresh.rough_leg_overhang_penalty.params['max_air_s'],FRESH_ROUGH_OVERHANG_MAX_AIR_S)
+        self.assertEqual(fresh.rough_leg_overhang_penalty.params['flat_turn_cmd_threshold'],FRESH_SMOOTH_WHEEL_AIRBORNE_TURN_CMD)
+        self.assertFalse(hasattr(old,'rough_leg_overhang_penalty'))
         self.assertIs(fresh.rough_stride_rhythm_reward.func,mdp.rough_stride_rhythm_reward)
         self.assertEqual(fresh.rough_stride_rhythm_reward.weight,FRESH_ROUGH_STRIDE_RHYTHM_WEIGHT)
         self.assertEqual(fresh.rough_stride_rhythm_reward.params['min_air_s'],FRESH_ROUGH_STRIDE_MIN_AIR_S)
@@ -1151,17 +1162,63 @@ class FullContractTest(unittest.TestCase):
                 flat_turn_cmd_threshold=FRESH_SMOOTH_WHEEL_AIRBORNE_TURN_CMD,
                 down_pitch_deg=FRESH_ROUGH_DOUBLE_FLIGHT_DOWN_PITCH_DEG,
                 down_scale=FRESH_ROUGH_DOUBLE_FLIGHT_DOWN_SCALE,
-                entry_pitch_deg=FRESH_ROUGH_DOUBLE_FLIGHT_ENTRY_PITCH_DEG,
-                entry_front_scale=FRESH_ROUGH_DOUBLE_FLIGHT_ENTRY_FRONT_SCALE,
+                entry_pitch_deg=8.0,
+                entry_front_scale=0.0,
             )
             cl6 = mdp.rough_swing_clearance_reward(
                 env6, wcfg, tcfg5, wlink5, height_sensor_cfg=hcfg6, local_flat_x=FRESH_LOCAL_FLAT_X,
-                target_clearance_m=FRESH_ROUGH_SWING_CLEARANCE_TARGET_M,
-                entry_pitch_deg=FRESH_ROUGH_DOUBLE_FLIGHT_ENTRY_PITCH_DEG,
-                entry_scale=FRESH_ROUGH_SWING_CLEARANCE_ENTRY_SCALE,
+                target_clearance_m=0.20,
+                entry_pitch_deg=8.0,
+                entry_scale=0.5,
             )
         torch.testing.assert_close(df6, torch.tensor([0.0, 1.0, 1.0, 1.0, 2.5, 1.0]), atol=1e-6, rtol=0.0)
         torch.testing.assert_close(cl6, torch.tensor([0.18, 0.0, 0.0, 0.0, 0.0, 0.0]), atol=1e-5, rtol=0.0)
+
+        # v1.5 air-time overhang cutoff, downhill swing-clearance shutoff, and tent-decay peak at 0.12 m:
+        # 5 envs all in diagonal trot A (FR+RL grounded, FL+RR swinging):
+        #   0: stairs_up, pitch=-15 deg, cur_air=[0,0.20,0.20,0], FL+0.12 RR+0.12 -> trot=1, cl=0.24, overhang=0.0
+        #   1: stairs_up, pitch=-15 deg, cur_air=[0,0.60,0.20,0] (FL hung!) -> trot=0, cl=0.0, overhang=0.32
+        #   2: stairs_up, pitch=-15 deg, cur_air=[0,0.20,0.20,0], FL+0.20 RR+0.25 (sky-high!) -> trot=1, cl=0.04+0.0=0.04, overhang=0.0
+        #   3: stairs_down (pyramid_stairs), pitch=+15 deg, cur_air=[0,0.50,0.50,0] -> trot=0, cl=0.0, overhang=0.44
+        #   4: flat straight, pitch=0, cur_air=[0,0.50,0.50,0] -> trot=0, cl=0.0, overhang=0.0
+        n5 = 5
+        cf_v15 = torch.zeros(n5, 4, 3); cf_v15[:, [0, 3], 2] = 150.0
+        cur_air5 = torch.tensor([
+            [0.0, 0.20, 0.20, 0.0],
+            [0.0, 0.60, 0.20, 0.0],
+            [0.0, 0.20, 0.20, 0.0],
+            [0.0, 0.50, 0.50, 0.0],
+            [0.0, 0.50, 0.50, 0.0],
+        ], dtype=torch.float32)
+        g_v15 = torch.tensor([
+            grav_signed(-15.0), grav_signed(-15.0), grav_signed(-15.0),
+            grav_signed(+15.0), grav_signed(0.0),
+        ], dtype=torch.float32)
+        wh_v15 = th5.clone(); wh_v15[:, :, 2] -= 0.41
+        wh_v15[[0, 1, 3, 4], 1, 2] += 0.12; wh_v15[[0, 1, 3, 4], 2, 2] += 0.12
+        wh_v15[2, 1, 2] += 0.20; wh_v15[2, 2, 2] += 0.25  # over-lifted
+        bpos_v15 = torch.cat([th5, wh_v15], dim=1)
+        masks_v15 = {
+            'flat': torch.tensor([False, False, False, False, True]),
+            'pyramid_stairs_inv': torch.tensor([True, True, True, False, False]),
+            'pyramid_stairs': torch.tensor([False, False, False, True, False]),
+        }
+        sc_v15 = Scene(robot=NS(data=NS(projected_gravity_b=NS(torch=g_v15), body_pos_w=NS(torch=bpos_v15), root_quat_w=NS(torch=q5))))
+        sc_v15.terrain = NS(cfg=NS(terrain_type='generator', terrain_generator=NS(sub_terrains={
+            'flat': None, 'pyramid_stairs_inv': None, 'pyramid_stairs': None})),
+            terrain_types=torch.zeros(n5, dtype=torch.long))
+        sc_v15.sensors = {'contact_forces': NS(data=NS(net_normal_forces_w=NS(torch=cf_v15), current_air_time=NS(torch=cur_air5)))}
+        env_v15 = NS(scene=sc_v15, num_envs=n5, device='cpu', command_manager=NS(get_command=lambda _: torch.tensor([[0.8, 0.0, 0.0]]*n5)))
+        with patch.object(mdp, 'get_terrain_masks', return_value=masks_v15):
+            trot_v15 = mdp.rough_trot_gait_reward(env_v15, wcfg, max_air_s=0.28)
+            cl_v15 = mdp.rough_swing_clearance_reward(
+                env_v15, wcfg, tcfg5, wlink5, target_clearance_m=0.12,
+                max_air_s=0.28, max_down_pitch_deg=5.0, exclude_terrains=('pyramid_stairs',), tent_decay=True,
+            )
+            ov_v15 = mdp.rough_leg_overhang_penalty(env_v15, wcfg, max_air_s=0.28)
+        torch.testing.assert_close(trot_v15, torch.tensor([1.0, 0.0, 1.0, 0.0, 0.0]), atol=1e-6, rtol=0.0)
+        torch.testing.assert_close(cl_v15, torch.tensor([0.24, 0.0, 0.04, 0.0, 0.0]), atol=1e-5, rtol=0.0)
+        torch.testing.assert_close(ov_v15, torch.tensor([0.0, 0.32, 0.0, 0.44, 0.0]), atol=1e-5, rtol=0.0)
 
         # calf_backward_splay_l2 upper_scale=2.5 amplifies >52 deg crutch over-extension without affecting <10 deg
         q_id=mdp.quat_from_euler_xyz(torch.tensor([0.0]), torch.tensor([0.0]), torch.tensor([0.0])).repeat(2, 1)
