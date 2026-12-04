@@ -1082,17 +1082,19 @@ def uneven_wheel_stumble_penalty(env, sensor_cfg, command_name='base_velocity',
                                  min_xy_force=30.0, min_cmd_speed=0.1,
                                  turn_cmd_threshold=0.25, ortho_terrains=(),
                                  ortho_min_xy_force=25.0, ortho_force_scale_n=100.0,
-                                 ortho_max_force_bonus=1.0, wheel_joint_cfg=None,
-                                 wall_scrub_scale=1.0, wheel_radius_m=0.10):
+                                 ortho_max_force_bonus=1.0, ortho_grace_steps=0,
+                                 wheel_joint_cfg=None, wall_scrub_scale=1.0,
+                                 wheel_radius_m=0.10):
     """Penalize wheels striking or squeezing against vertical risers on uneven terrain.
 
     Uses net normal contact force history (pure geometric surface normals, zero friction).
     On pure 90-deg ``ortho_terrains`` (stairs/boxes), horizontal tread normals have exact ``F_xy=0``
-    so ANY ``F_xy > ortho_min_xy_force`` directly catches Step-1 wall-squeezing from the very first
-    5 ms substep even while the wheel still carries 200 N of floor ``F_z`` (closing the ratio blind
-    spot), and amplifies by ``wall_scrub_scale`` if the wheel is spinning into the riser instead of
-    unloading and lifting. On sloped uneven terrains (rough/wave), retains the slope-safe ratio
-    ``F_xy > force_ratio * F_z``. Exact 0.0 on flat tiles and 40-deg smooth slopes. 100% L/R mirror invariant.
+    so ANY ``F_xy > ortho_min_xy_force`` detects riser contact even while carrying 200 N of floor
+    ``F_z``. When ``ortho_grace_steps > 0`` (e.g. 3 steps = 60 ms), brief blind tactile touches that
+    immediately lift within the grace window pay exact 0.0 while sustained wall-squeezing beyond
+    ``ortho_grace_steps`` pays full horizontal-force + ``wall_scrub_scale`` penalty. On sloped
+    uneven terrains (rough/wave), retains the slope-safe ratio ``F_xy > force_ratio * F_z``.
+    Exact 0.0 on flat tiles and 40-deg smooth slopes. 100% L/R mirror invariant.
     """
     sensor = env.scene.sensors[sensor_cfg.name]
     raw = getattr(sensor.data, 'net_normal_forces_w_history', None)
@@ -1114,22 +1116,43 @@ def uneven_wheel_stumble_penalty(env, sensor_cfg, command_name='base_velocity',
     if ortho_terrains:
         on_ortho = _terrain_type_mask(env, ortho_terrains)
         hit = f_xy > float(ortho_min_xy_force)
+        grace = int(ortho_grace_steps)
+        if grace > 0:
+            active_hit = hit & on_ortho[:, None] & moving[:, None]
+            step_id = int(getattr(env, 'common_step_counter', -1))
+            buf = getattr(env, '_thunder_ortho_hit_steps', None)
+            prev_step = getattr(env, '_thunder_ortho_hit_step_id', None)
+            if buf is None or buf.shape != hit.shape or buf.device != hit.device:
+                buf = torch.zeros(hit.shape, dtype=torch.int32, device=hit.device)
+                prev_step = None
+            if prev_step != step_id or step_id < 0:
+                ep_len = getattr(env, 'episode_length_buf', None)
+                if ep_len is not None:
+                    ep_t = tensor(ep_len)
+                    if ep_t.shape[0] == hit.shape[0]:
+                        buf = torch.where((ep_t == 0)[:, None], torch.zeros_like(buf), buf)
+                buf = torch.where(active_hit, buf + 1, torch.zeros_like(buf))
+                env._thunder_ortho_hit_steps = buf
+                env._thunder_ortho_hit_step_id = step_id
+            hit_pen = active_hit & (buf > grace)
+        else:
+            hit_pen = hit
         mag = ((f_xy - float(ortho_min_xy_force)).clamp_min(0.0) / max(float(ortho_force_scale_n), 1.0e-6)).clamp(
             max=float(ortho_max_force_bonus)
         )
-        per_wheel = hit.float() + mag
+        per_wheel = torch.where(hit_pen, 1.0 + mag, torch.zeros_like(mag))
         if wheel_joint_cfg is not None and float(wall_scrub_scale) > 1.0:
             w_vel = tensor(env.scene[wheel_joint_cfg.name].data.joint_vel)[:, wheel_joint_cfg.joint_ids]
             w_sign = w_vel.new_tensor([1.0, -1.0, 1.0, -1.0])
             v_rim = w_vel * w_sign * float(wheel_radius_m)
             cmd_vx = cmd[:, 0:1]
-            scrubbing = hit & (
+            scrubbing = hit_pen & (
                 ((cmd_vx > 0.1) & (v_rim > 0.05)) | ((cmd_vx < -0.1) & (v_rim < -0.05))
             )
             per_wheel = torch.where(scrubbing, float(wall_scrub_scale) * per_wheel, per_wheel)
         ortho_stumble = per_wheel.sum(dim=1)
         # On 90-deg stair/box terrains, flat pit floors have F_xy==0 naturally, so no local_flat gate is needed:
-        # Step-1 riser impact triggers immediately on the first contact substep from any approach angle.
+        # sustained riser squeezing triggers immediately after the tactile grace window from any approach angle.
         non_ortho_cost = torch.where((~on_smooth) & (~on_ortho), ratio_stumble, 0.0)
         ortho_cost = torch.where(on_ortho, ortho_stumble, 0.0)
         return torch.where(moving, ortho_cost + non_ortho_cost, 0.0)

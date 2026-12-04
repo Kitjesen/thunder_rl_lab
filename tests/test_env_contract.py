@@ -38,7 +38,8 @@ from thunder_lab3.tasks.thunder.config import (
     FRESH_SMOOTH_WHEEL_AIRBORNE_FLAT_TURN_SCALE,
     FRESH_SMOOTH_WHEEL_AIRBORNE_SLOPE_SCALE,
     FRESH_SMOOTH_WHEEL_AIRBORNE_TURN_CMD,FRESH_SMOOTH_WHEEL_AIRBORNE_WEIGHT,
-    FRESH_STAIR_DROP_EDGE_WEIGHT,
+    FRESH_STAIR_DROP_EDGE_FINAL_UPDATE,FRESH_STAIR_DROP_EDGE_FINAL_WEIGHT,
+    FRESH_STAIR_DROP_EDGE_START_UPDATE,FRESH_STAIR_DROP_EDGE_WEIGHT,
     FRESH_STAIR_EDGE_SLIP_MIN_CONTACT_S,FRESH_STAIR_EDGE_SLIP_WEIGHT,
     FRESH_STAIR_WHEEL_LOCK_AIR_DEADBAND_MPS,FRESH_STAIR_WHEEL_LOCK_AIR_SCALE,
     FRESH_STAIR_WHEEL_LOCK_DEADBAND_MPS,FRESH_STAIR_WHEEL_LOCK_GND_SCALE,
@@ -48,7 +49,8 @@ from thunder_lab3.tasks.thunder.config import (
     FRESH_UNEVEN_STALL_MIN_CMD,FRESH_UNEVEN_STALL_MIN_RATIO,FRESH_UNEVEN_STALL_WEIGHT,
     FRESH_UNEVEN_STUMBLE_FINAL_UPDATE,FRESH_UNEVEN_STUMBLE_FINAL_WEIGHT,
     FRESH_UNEVEN_STUMBLE_FORCE_RATIO,FRESH_UNEVEN_STUMBLE_MIN_XY_N,
-    FRESH_UNEVEN_STUMBLE_ORTHO_FORCE_SCALE_N,FRESH_UNEVEN_STUMBLE_ORTHO_MIN_XY_N,
+    FRESH_UNEVEN_STUMBLE_ORTHO_FORCE_SCALE_N,FRESH_UNEVEN_STUMBLE_ORTHO_GRACE_STEPS,
+    FRESH_UNEVEN_STUMBLE_ORTHO_MIN_XY_N,
     FRESH_UNEVEN_STUMBLE_WALL_SCRUB_SCALE,FRESH_UNEVEN_STUMBLE_WEIGHT,
     FRESH_WHEEL_AIR_SPEED_MARGIN,FRESH_WHEEL_DAMPING,FRESH_WHEEL_GND_SLIP_DEADBAND,FRESH_WHEEL_GND_YAW_DEADBAND_SCALE,
     FRESH_WHEEL_RADIUS_M,
@@ -254,6 +256,10 @@ class FullContractTest(unittest.TestCase):
         self.assertEqual(fresh.curriculum.uneven_stumble.params,
             dict(term_name='uneven_wheel_stumble_penalty',initial_weight=FRESH_UNEVEN_STUMBLE_WEIGHT,
                  final_weight=FRESH_UNEVEN_STUMBLE_FINAL_WEIGHT,start_it=0,end_it=FRESH_UNEVEN_STUMBLE_FINAL_UPDATE))
+        self.assertEqual(fresh.curriculum.stair_drop_edge.params,
+            dict(term_name='stair_drop_edge_penalty',initial_weight=FRESH_STAIR_DROP_EDGE_WEIGHT,
+                 final_weight=FRESH_STAIR_DROP_EDGE_FINAL_WEIGHT,start_it=FRESH_STAIR_DROP_EDGE_START_UPDATE,
+                 end_it=FRESH_STAIR_DROP_EDGE_FINAL_UPDATE))
         self.assertFalse(hasattr(legacy.curriculum,'base_height'))
         fresh.scene.robot.init_state.joint_pos['fr_thigh_joint']=0.
         fresh.height_options.target_height=.5
@@ -433,6 +439,7 @@ class FullContractTest(unittest.TestCase):
         self.assertEqual(fresh.uneven_wheel_stumble_penalty.params['ortho_terrains'],('pyramid_stairs','pyramid_stairs_inv','boxes'))
         self.assertEqual(fresh.uneven_wheel_stumble_penalty.params['ortho_min_xy_force'],FRESH_UNEVEN_STUMBLE_ORTHO_MIN_XY_N)
         self.assertEqual(fresh.uneven_wheel_stumble_penalty.params['ortho_force_scale_n'],FRESH_UNEVEN_STUMBLE_ORTHO_FORCE_SCALE_N)
+        self.assertEqual(fresh.uneven_wheel_stumble_penalty.params['ortho_grace_steps'],FRESH_UNEVEN_STUMBLE_ORTHO_GRACE_STEPS)
         self.assertEqual(fresh.uneven_wheel_stumble_penalty.params['wall_scrub_scale'],FRESH_UNEVEN_STUMBLE_WALL_SCRUB_SCALE)
         self.assertFalse(hasattr(old,'uneven_wheel_stumble_penalty'))
         self.assertIs(fresh.wheel_slip_and_overspin_l2.func,mdp.wheel_slip_and_overspin_l2)
@@ -1412,6 +1419,35 @@ class FullContractTest(unittest.TestCase):
         torch.testing.assert_close(st_v2, torch.tensor([4.0, 0.0, 0.0, 0.0]), atol=1e-5, rtol=0.0)
         torch.testing.assert_close(de_v2, torch.tensor([1.0, 0.0, 0.0, 0.0]), atol=1e-5, rtol=0.0)
         torch.testing.assert_close(cl_v2, torch.tensor([0.0, 0.27, 0.0, 0.0]), atol=1e-4, rtol=0.0)
+        # v2.2 60 ms tactile-touch grace window (ortho_grace_steps=3): steps 1..3 pay 0.0, step 4+ pays full 4.0,
+        # idempotent within same step counter, and resets immediately on liftoff or episode reset!
+        env_v2.common_step_counter = 10
+        env_v2.episode_length_buf = torch.tensor([5, 5, 5, 5])
+        with patch.object(mdp, 'get_terrain_masks', return_value=masks_v2):
+            for step_i in (10, 10, 11, 12):  # repeated step 10 must not double-count
+                env_v2.common_step_counter = step_i
+                st_g = mdp.uneven_wheel_stumble_penalty(
+                    env_v2, wcfg, ortho_terrains=('pyramid_stairs', 'pyramid_stairs_inv', 'boxes'),
+                    ortho_min_xy_force=25.0, ortho_force_scale_n=100.0, ortho_grace_steps=3,
+                    wheel_joint_cfg=wj_v16, wall_scrub_scale=2.0,
+                )
+                torch.testing.assert_close(st_g, torch.zeros(4), atol=1e-5, rtol=0.0)
+            env_v2.common_step_counter = 13  # 4th consecutive contact step -> full sustained-squeeze penalty!
+            st_g4 = mdp.uneven_wheel_stumble_penalty(
+                env_v2, wcfg, ortho_terrains=('pyramid_stairs', 'pyramid_stairs_inv', 'boxes'),
+                ortho_min_xy_force=25.0, ortho_force_scale_n=100.0, ortho_grace_steps=3,
+                wheel_joint_cfg=wj_v16, wall_scrub_scale=2.0,
+            )
+            torch.testing.assert_close(st_g4, torch.tensor([4.0, 0.0, 0.0, 0.0]), atol=1e-5, rtol=0.0)
+            # Episode reset clears consecutive-contact counter immediately
+            env_v2.common_step_counter = 14
+            env_v2.episode_length_buf = torch.tensor([0, 5, 5, 5])
+            st_gr = mdp.uneven_wheel_stumble_penalty(
+                env_v2, wcfg, ortho_terrains=('pyramid_stairs', 'pyramid_stairs_inv', 'boxes'),
+                ortho_min_xy_force=25.0, ortho_force_scale_n=100.0, ortho_grace_steps=3,
+                wheel_joint_cfg=wj_v16, wall_scrub_scale=2.0,
+            )
+            torch.testing.assert_close(st_gr, torch.zeros(4), atol=1e-5, rtol=0.0)
         # Verify flat-tread floor: on a flat tread (z_ahead == z_under), lifting 12 cm earns full 0.12 (not clamped to 0 by 0.05 margin!)
         wh_v2_flat = wh_v2.clone()
         wh_v2_flat[1, :, 0] = -1.74  # center of Step 1 tread (local_x=2.26, z_under=z_ahead=-1.10)

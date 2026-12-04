@@ -80,6 +80,9 @@ from .config import (
     FRESH_SMOOTH_WHEEL_AIRBORNE_SLOPE_SCALE,
     FRESH_SMOOTH_WHEEL_AIRBORNE_TURN_CMD,
     FRESH_SMOOTH_WHEEL_AIRBORNE_WEIGHT,
+    FRESH_STAIR_DROP_EDGE_FINAL_UPDATE,
+    FRESH_STAIR_DROP_EDGE_FINAL_WEIGHT,
+    FRESH_STAIR_DROP_EDGE_START_UPDATE,
     FRESH_STAIR_DROP_EDGE_WEIGHT,
     FRESH_STAIR_EDGE_SLIP_MIN_CONTACT_S,
     FRESH_STAIR_EDGE_SLIP_WEIGHT,
@@ -102,6 +105,7 @@ from .config import (
     FRESH_UNEVEN_STUMBLE_FORCE_RATIO,
     FRESH_UNEVEN_STUMBLE_MIN_XY_N,
     FRESH_UNEVEN_STUMBLE_ORTHO_FORCE_SCALE_N,
+    FRESH_UNEVEN_STUMBLE_ORTHO_GRACE_STEPS,
     FRESH_UNEVEN_STUMBLE_ORTHO_MIN_XY_N,
     FRESH_UNEVEN_STUMBLE_WALL_SCRUB_SCALE,
     FRESH_UNEVEN_STUMBLE_WEIGHT,
@@ -382,6 +386,7 @@ class FreshRewardsCfg(RewardsCfg):
                 'ortho_terrains':('pyramid_stairs','pyramid_stairs_inv','boxes'),
                 'ortho_min_xy_force':FRESH_UNEVEN_STUMBLE_ORTHO_MIN_XY_N,
                 'ortho_force_scale_n':FRESH_UNEVEN_STUMBLE_ORTHO_FORCE_SCALE_N,
+                'ortho_grace_steps':FRESH_UNEVEN_STUMBLE_ORTHO_GRACE_STEPS,
                 'wheel_joint_cfg':WHEELS,
                 'wall_scrub_scale':FRESH_UNEVEN_STUMBLE_WALL_SCRUB_SCALE,
                 'wheel_radius_m':FRESH_WHEEL_RADIUS_M})
@@ -443,6 +448,10 @@ class FreshCurriculumCfg(CurriculumCfg):
         params={'term_name':'uneven_wheel_stumble_penalty','initial_weight':FRESH_UNEVEN_STUMBLE_WEIGHT,
                 'final_weight':FRESH_UNEVEN_STUMBLE_FINAL_WEIGHT,'start_it':0,
                 'end_it':FRESH_UNEVEN_STUMBLE_FINAL_UPDATE})
+    stair_drop_edge=CurriculumTermCfg(func=gradual_reward_weight_modification,
+        params={'term_name':'stair_drop_edge_penalty','initial_weight':FRESH_STAIR_DROP_EDGE_WEIGHT,
+                'final_weight':FRESH_STAIR_DROP_EDGE_FINAL_WEIGHT,'start_it':FRESH_STAIR_DROP_EDGE_START_UPDATE,
+                'end_it':FRESH_STAIR_DROP_EDGE_FINAL_UPDATE})
 
 
 @configclass

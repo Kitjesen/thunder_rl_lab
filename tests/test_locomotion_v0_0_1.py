@@ -86,6 +86,9 @@ from thunder_lab3.tasks.thunder.config import (
     FRESH_SMOOTH_WHEEL_AIRBORNE_SLOPE_SCALE,
     FRESH_SMOOTH_WHEEL_AIRBORNE_TURN_CMD,
     FRESH_SMOOTH_WHEEL_AIRBORNE_WEIGHT,
+    FRESH_STAIR_DROP_EDGE_FINAL_UPDATE,
+    FRESH_STAIR_DROP_EDGE_FINAL_WEIGHT,
+    FRESH_STAIR_DROP_EDGE_START_UPDATE,
     FRESH_STAIR_DROP_EDGE_WEIGHT,
     FRESH_STAIR_EDGE_SLIP_MIN_CONTACT_S,
     FRESH_STAIR_EDGE_SLIP_WEIGHT,
@@ -108,6 +111,7 @@ from thunder_lab3.tasks.thunder.config import (
     FRESH_UNEVEN_STUMBLE_FORCE_RATIO,
     FRESH_UNEVEN_STUMBLE_MIN_XY_N,
     FRESH_UNEVEN_STUMBLE_ORTHO_FORCE_SCALE_N,
+    FRESH_UNEVEN_STUMBLE_ORTHO_GRACE_STEPS,
     FRESH_UNEVEN_STUMBLE_ORTHO_MIN_XY_N,
     FRESH_UNEVEN_STUMBLE_WALL_SCRUB_SCALE,
     FRESH_UNEVEN_STUMBLE_WEIGHT,
@@ -163,8 +167,8 @@ class LocomotionV001OfflineTests(unittest.TestCase):
         self.assertEqual(EXPERIMENT_NAME, "thunder_locomotion")
         self.assertEqual(TERRAIN_SCHEMA, "thunder_locomotion_v0_0_1")
         self.assertEqual(ENTROPY_COEF, 0.005)
-        self.assertEqual(TEACHER_ENV_RATIO, 0.25)
-        self.assertEqual(TEACHER_HEIGHT_SCAN_MAX_ABS_X, 0.30)
+        self.assertEqual(TEACHER_ENV_RATIO, 0.40)
+        self.assertEqual(TEACHER_HEIGHT_SCAN_MAX_ABS_X, 0.45)
         self.assertEqual(STUDENT_PPO_GRAD_COEF, 0.30)
         self.assertEqual(MIRROR_LOSS_COEF, 4.0)
         self.assertEqual(WARMSTART_MAX_LEARNING_RATE, 3.0e-4)
@@ -255,10 +259,13 @@ class LocomotionV001OfflineTests(unittest.TestCase):
         self.assertEqual(FRESH_STAIR_WHEEL_LOCK_AIR_SCALE, 1.0)
         self.assertEqual(FRESH_STAIR_WHEEL_LOCK_REVERSE_SCALE, 5.0)
         self.assertEqual(FRESH_STAIR_WHEEL_LOCK_REVERSE_DEADBAND_MPS, 0.02)
-        self.assertEqual(FRESH_STAIR_DROP_EDGE_WEIGHT, -1.5)
+        self.assertEqual(FRESH_STAIR_DROP_EDGE_WEIGHT, 0.0)
+        self.assertEqual(FRESH_STAIR_DROP_EDGE_FINAL_WEIGHT, -1.2)
+        self.assertEqual(FRESH_STAIR_DROP_EDGE_START_UPDATE, 500)
+        self.assertEqual(FRESH_STAIR_DROP_EDGE_FINAL_UPDATE, 2500)
         self.assertEqual(STAIR_EXACT_GRID_RES_M, 0.025)
         self.assertEqual(STAIR_DROP_EDGE_MARGIN_M, 0.055)
-        self.assertEqual(STAIR_DROP_EDGE_MIN_DROP_M, 0.04)
+        self.assertEqual(STAIR_DROP_EDGE_MIN_DROP_M, 0.08)
         self.assertEqual(FRESH_STAIR_EDGE_SLIP_WEIGHT, -3.0)
         self.assertEqual(FRESH_STAIR_EDGE_SLIP_MIN_CONTACT_S, 0.08)
         self.assertEqual(FRESH_UNEVEN_STUMBLE_WEIGHT, -0.25)
@@ -268,6 +275,7 @@ class LocomotionV001OfflineTests(unittest.TestCase):
         self.assertEqual(FRESH_UNEVEN_STUMBLE_MIN_XY_N, 45.0)
         self.assertEqual(FRESH_UNEVEN_STUMBLE_ORTHO_MIN_XY_N, 25.0)
         self.assertEqual(FRESH_UNEVEN_STUMBLE_ORTHO_FORCE_SCALE_N, 100.0)
+        self.assertEqual(FRESH_UNEVEN_STUMBLE_ORTHO_GRACE_STEPS, 3)
         self.assertEqual(FRESH_UNEVEN_STUMBLE_WALL_SCRUB_SCALE, 2.0)
         self.assertEqual(FRESH_GAIT_CONTACT_THRESHOLD_N, 10.0)
         self.assertEqual(FRESH_GAIT_MIN_CMD_SPEED, 0.1)
@@ -416,6 +424,12 @@ class LocomotionV001OfflineTests(unittest.TestCase):
                 ix_lip = int(2.42 / 0.025)
                 self.assertTrue(bool(drop_mask[ix_lip, 160]))
                 self.assertFalse(bool(drop_mask[160, 160]))
+        # Gentle 5 cm L0 entry steps (< 8 cm drop threshold) must have ZERO drop-edge cliff penalties!
+        _, drop_l0 = build_exact_stairs_height_and_edge_grids(
+            size=(8.0, 8.0), border_width=1.0, platform_width=3.0,
+            step_width=0.28, step_height=0.05, inverted=True,
+        )
+        self.assertFalse(bool(drop_l0.any()))
 
 
 if __name__ == "__main__":
