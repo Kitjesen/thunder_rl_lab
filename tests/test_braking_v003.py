@@ -64,6 +64,14 @@ class BrakingV003OfflineTests(unittest.TestCase):
         torch.testing.assert_close(out3[1], a2[1])
         torch.testing.assert_close(out3[2], a3[2])
 
+        # Slice resets (Isaac Lab passes slice(None) on full env.reset()) must resample cleanly.
+        buf.reset(slice(None), resample_lag=True)
+        torch.testing.assert_close(buf.compute(a0), a0)
+        buf.reset(slice(0, 2), resample_lag=True)
+        self.assertEqual(int(buf._step_count[0]), 0)
+        self.assertEqual(int(buf._step_count[1]), 0)
+        self.assertEqual(int(buf._step_count[2]), 1)
+
     def test_zero_delay_buffer_returns_identity(self):
         buf = ActionDelayBuffer(num_envs=2, action_dim=4, max_delay_steps=0, device="cpu")
         act = torch.randn(2, 4)

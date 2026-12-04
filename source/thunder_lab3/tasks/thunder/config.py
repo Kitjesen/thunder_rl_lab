@@ -384,15 +384,18 @@ class ActionDelayBuffer:
     def reset(self, env_ids=None, *, resample_lag: bool = True) -> None:
         if self.max_delay_steps == 0:
             return
-        ids = slice(None) if env_ids is None else env_ids
+        if env_ids is None or isinstance(env_ids, slice):
+            ids = slice(None) if env_ids is None else env_ids
+            count = len(range(*ids.indices(self.num_envs)))
+        else:
+            ids = env_ids
+            count = len(ids)
         self._history[ids] = 0.0
         self._step_count[ids] = 0
-        if resample_lag:
-            count = self.num_envs if env_ids is None else len(env_ids)
-            if count > 0:
-                self._lags[ids] = torch.randint(
-                    0, self.max_delay_steps + 1, (count,), device=self.device, dtype=torch.long
-                )
+        if resample_lag and count > 0:
+            self._lags[ids] = torch.randint(
+                0, self.max_delay_steps + 1, (count,), device=self.device, dtype=torch.long
+            )
 
     def compute(self, raw_action: torch.Tensor) -> torch.Tensor:
         if self.max_delay_steps == 0:

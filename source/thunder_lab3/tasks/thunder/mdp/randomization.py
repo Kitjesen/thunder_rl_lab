@@ -152,17 +152,15 @@ def apply_wheel_radius_margin_compensation(
         compensated_radius_range_m=(min(comp_radii), max(comp_radii)),
     )
     setattr(builder, _BUILDER_WHEEL_MARKER, {"signature": signature, "report": report})
-    logger.info(
+    msg = (
         "Applied Newton wheel collision-radius margin compensation before finalize: "
-        "worlds=%d, shapes=%d, radius=[%.4f, %.4f] -> [%.4f, %.4f] m (offset=%.4f m)",
-        report.num_worlds,
-        report.compensated_shapes,
-        report.original_radius_range_m[0],
-        report.original_radius_range_m[1],
-        report.compensated_radius_range_m[0],
-        report.compensated_radius_range_m[1],
-        offset,
+        f"worlds={report.num_worlds}, shapes={report.compensated_shapes}, "
+        f"radius=[{report.original_radius_range_m[0]:.4f}, {report.original_radius_range_m[1]:.4f}] -> "
+        f"[{report.compensated_radius_range_m[0]:.4f}, {report.compensated_radius_range_m[1]:.4f}] m "
+        f"(offset={offset:.4f} m)"
     )
+    logger.info(msg)
+    print(f"[INFO] {msg}", flush=True)
     return report
 
 
@@ -233,6 +231,8 @@ class randomize_motor_strength(ManagerTermBase):
         del env, asset_cfg
         if env_ids is None:
             env_ids = torch.arange(self.asset.num_instances, device=self.asset.device, dtype=torch.long)
+        elif isinstance(env_ids, slice):
+            env_ids = torch.arange(self.asset.num_instances, device=self.asset.device, dtype=torch.long)[env_ids]
 
         for actuator_name, actuator in self._effort_actuators.items():
             group_joint_indices = self._group_joint_indices[actuator_name]
