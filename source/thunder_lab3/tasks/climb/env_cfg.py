@@ -24,6 +24,13 @@ from thunder_lab3.tasks.climb.config import (
     CLIMB_ACTION_RATE_WEIGHT,
     CLIMB_ACTION_SMOOTHNESS_WEIGHT,
     CLIMB_ACTIVE_ZONE_REBOUND_SCALE,
+    CLIMB_AIRBORNE_BACK_DEADBAND_MPS,
+    CLIMB_AIRBORNE_BACK_SCALE,
+    CLIMB_AIRBORNE_DOWN_DEADBAND_MPS,
+    CLIMB_AIRBORNE_DOWN_SCALE,
+    CLIMB_AIRBORNE_LEG_VEL_DEADBAND_RAD_S,
+    CLIMB_AIRBORNE_LEG_VEL_SCALE,
+    CLIMB_AIRBORNE_MISBEHAVIOR_WEIGHT,
     CLIMB_ANG_VEL_XY_WEIGHT,
     CLIMB_BAD_ORIENTATION_LIMIT_RAD,
     CLIMB_BASE_ASCENT_CONTACT_SCALE,
@@ -53,7 +60,6 @@ from thunder_lab3.tasks.climb.config import (
     CLIMB_FRONT_SYNC_DEADBAND_RAD,
     CLIMB_FRONT_SYNC_MIN_DZ_M,
     CLIMB_FRONT_SYNC_WEIGHT,
-    CLIMB_FULL_AIRBORNE_WEIGHT,
     CLIMB_HEADING_DEADBAND_RAD,
     CLIMB_HEADING_ERROR_WEIGHT,
     CLIMB_HEIGHT_PROGRESS_WEIGHT,
@@ -88,7 +94,6 @@ from thunder_lab3.tasks.climb.config import (
     CLIMB_ON_SUMMIT_REAR_DEADBAND_RAD,
     CLIMB_ON_SUMMIT_REAR_STD,
     CLIMB_ON_SUMMIT_YAW_STD,
-    CLIMB_ONE_WHEEL_CONTACT_PENALTY,
     CLIMB_PHYSICS_SCHEMA,
     CLIMB_POSTURE_L2_SCALE,
     CLIMB_POSTURE_WEIGHT,
@@ -157,18 +162,17 @@ from thunder_lab3.tasks.climb.config import (
     CLIMB_WHEEL_TORQUE_WEIGHT,
     CLIMB_YAW_RATE_DEADBAND_RAD_S,
     CLIMB_YAW_RATE_ERROR_WEIGHT,
-    CLIMB_ZERO_WHEEL_CONTACT_PENALTY,
 )
 from thunder_lab3.tasks.climb.mdp.curriculums import ThunderClimbCurriculum
 from thunder_lab3.tasks.climb.mdp.events import reset_climb_root_yaw
 from thunder_lab3.tasks.climb.mdp.observations import climb_critic_frame
 from thunder_lab3.tasks.climb.mdp.rewards import (
     body_roll_l2,
+    climb_airborne_misbehavior_penalty,
     climb_aware_undesired_contacts,
     climb_bad_orientation,
     climb_bilateral_leg_sync_l2,
     climb_contact_force_excess_l1,
-    climb_full_airborne_penalty,
     climb_heading_error_l2,
     climb_height_progress,
     climb_joint_vel_excess_l2,
@@ -404,14 +408,20 @@ class ClimbRewardsCfg:
         weight=CLIMB_JOINT_VEL_EXCESS_WEIGHT,
         params={"asset_cfg": LEGS, "deadband_rad_s": CLIMB_JOINT_VEL_DEADBAND_RAD_S},
     )
-    climb_full_airborne_penalty = RewardTermCfg(
-        func=climb_full_airborne_penalty,
-        weight=CLIMB_FULL_AIRBORNE_WEIGHT,
+    climb_airborne_misbehavior_penalty = RewardTermCfg(
+        func=climb_airborne_misbehavior_penalty,
+        weight=CLIMB_AIRBORNE_MISBEHAVIOR_WEIGHT,
         params={
             "sensor_cfg": WHEEL_CONTACTS,
+            "asset_cfg": LEGS,
+            "command_name": "base_velocity",
             "force_threshold_n": CLIMB_WHEEL_CONTACT_THRESHOLD_N,
-            "zero_wheel_pen": CLIMB_ZERO_WHEEL_CONTACT_PENALTY,
-            "one_wheel_pen": CLIMB_ONE_WHEEL_CONTACT_PENALTY,
+            "down_deadband_mps": CLIMB_AIRBORNE_DOWN_DEADBAND_MPS,
+            "back_deadband_mps": CLIMB_AIRBORNE_BACK_DEADBAND_MPS,
+            "leg_vel_deadband_rad_s": CLIMB_AIRBORNE_LEG_VEL_DEADBAND_RAD_S,
+            "down_scale": CLIMB_AIRBORNE_DOWN_SCALE,
+            "back_scale": CLIMB_AIRBORNE_BACK_SCALE,
+            "leg_vel_scale": CLIMB_AIRBORNE_LEG_VEL_SCALE,
         },
     )
     climb_vertical_vel_excess_l2 = RewardTermCfg(

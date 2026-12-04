@@ -12,6 +12,12 @@ from thunder_lab3.tasks.climb.config import (
     CLIMB_ACTIVE_ZONE_SCAN_X_M,
     CLIMB_ACTIVE_ZONE_SCAN_Y_M,
     CLIMB_ACTIVE_ZONE_SPAN_M,
+    CLIMB_AIRBORNE_BACK_DEADBAND_MPS,
+    CLIMB_AIRBORNE_BACK_SCALE,
+    CLIMB_AIRBORNE_DOWN_DEADBAND_MPS,
+    CLIMB_AIRBORNE_DOWN_SCALE,
+    CLIMB_AIRBORNE_LEG_VEL_DEADBAND_RAD_S,
+    CLIMB_AIRBORNE_LEG_VEL_SCALE,
     CLIMB_BAD_ORIENTATION_LIMIT_RAD,
     CLIMB_CONTACT_PHASE_DZ_M,
     CLIMB_DESCENT_VZ_SCALE,
@@ -36,7 +42,6 @@ from thunder_lab3.tasks.climb.config import (
     CLIMB_ON_SUMMIT_REAR_STD,
     CLIMB_ON_SUMMIT_TILT_STD,
     CLIMB_ON_SUMMIT_YAW_STD,
-    CLIMB_ONE_WHEEL_CONTACT_PENALTY,
     CLIMB_POSTURE_L2_SCALE,
     CLIMB_REAR_SYNC_SCALE,
     CLIMB_REAR_TRAILING_ASCENT_SCALE,
@@ -91,13 +96,12 @@ from thunder_lab3.tasks.climb.config import (
     CLIMB_WHEEL_LEAD_MIN_CMD_VX_MPS,
     CLIMB_WHEEL_RADIUS_M,
     CLIMB_YAW_RATE_DEADBAND_RAD_S,
-    CLIMB_ZERO_WHEEL_CONTACT_PENALTY,
     climb_level_height_m,
     commanded_frame_speeds_w,
     compute_absolute_height_progress,
     compute_active_climb_zone,
     compute_anti_dodge_lin_vel_exp,
-    compute_climb_airborne_penalty,
+    compute_climb_airborne_misbehavior,
     compute_climb_bilateral_leg_sync_l2,
     compute_climb_heading_error_l2,
     compute_climb_joint_vel_excess_l2,
@@ -918,23 +922,42 @@ def climb_rear_leg_trailing_l2(
     )
 
 
-def climb_full_airborne_penalty(
+def climb_airborne_misbehavior_penalty(
     env,
     sensor_cfg,
+    asset_cfg,
+    command_name: str = "base_velocity",
     force_threshold_n: float = CLIMB_WHEEL_CONTACT_THRESHOLD_N,
-    zero_wheel_pen: float = CLIMB_ZERO_WHEEL_CONTACT_PENALTY,
-    one_wheel_pen: float = CLIMB_ONE_WHEEL_CONTACT_PENALTY,
+    down_deadband_mps: float = CLIMB_AIRBORNE_DOWN_DEADBAND_MPS,
+    back_deadband_mps: float = CLIMB_AIRBORNE_BACK_DEADBAND_MPS,
+    leg_vel_deadband_rad_s: float = CLIMB_AIRBORNE_LEG_VEL_DEADBAND_RAD_S,
+    down_scale: float = CLIMB_AIRBORNE_DOWN_SCALE,
+    back_scale: float = CLIMB_AIRBORNE_BACK_SCALE,
+    leg_vel_scale: float = CLIMB_AIRBORNE_LEG_VEL_SCALE,
 ) -> torch.Tensor:
-    """Penalize 0-wheel airborne flight and 1-wheel hopping using peak substep wheel normal forces."""
+    """Allow clean upward/forward jump flight while penalizing mid-air drop, backward drift, and leg flailing."""
     forces = tensor(env.scene[sensor_cfg.name].data.net_normal_forces_w_history)[:, :, sensor_cfg.body_ids]
     wheel_peak = torch.linalg.norm(forces, dim=-1).amax(dim=1)
-    in_climb_zone = _active_climb_zone_mask(env)
-    return compute_climb_airborne_penalty(
+    robot = env.scene[asset_cfg.name]
+    lin_vel_w = tensor(robot.data.root_lin_vel_w)
+    leg_joint_vel = tensor(robot.data.joint_vel)[:, asset_cfg.joint_ids]
+    cmd = env.command_manager.get_term(command_name)
+    cmd_xy = tensor(env.command_manager.get_command(command_name))[:, :2]
+    in_climb_zone = _active_climb_zone_mask(env, asset_cfg=asset_cfg)
+    return compute_climb_airborne_misbehavior(
         wheel_forces_n=wheel_peak,
+        lin_vel_w=lin_vel_w,
+        cmd_xy=cmd_xy,
+        desired_yaw=cmd.desired_yaw,
+        leg_joint_vel=leg_joint_vel,
         in_climb_zone=in_climb_zone,
         force_threshold_n=force_threshold_n,
-        zero_wheel_pen=zero_wheel_pen,
-        one_wheel_pen=one_wheel_pen,
+        down_deadband_mps=down_deadband_mps,
+        back_deadband_mps=back_deadband_mps,
+        leg_vel_deadband_rad_s=leg_vel_deadband_rad_s,
+        down_scale=down_scale,
+        back_scale=back_scale,
+        leg_vel_scale=leg_vel_scale,
     )
 
 
@@ -1020,11 +1043,11 @@ def climb_contact_force_excess_l1(
 
 __all__ = [
     "body_roll_l2",
+    "climb_airborne_misbehavior_penalty",
     "climb_aware_undesired_contacts",
     "climb_bad_orientation",
     "climb_bilateral_leg_sync_l2",
     "climb_contact_force_excess_l1",
-    "climb_full_airborne_penalty",
     "climb_heading_error_l2",
     "climb_height_progress",
     "climb_joint_vel_excess_l2",

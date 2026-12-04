@@ -38,6 +38,7 @@ from thunder_lab3.tasks.climb.config import (
     compute_active_climb_zone,
     compute_anchor_level_override,
     compute_anti_dodge_lin_vel_exp,
+    compute_climb_airborne_misbehavior,
     compute_climb_bilateral_leg_sync_l2,
     compute_climb_heading_error_l2,
     compute_climb_joint_vel_excess_l2,
@@ -48,7 +49,6 @@ from thunder_lab3.tasks.climb.config import (
     compute_climb_wall_stall,
     compute_climb_wheel_height_sync_l2,
     compute_climb_yaw_rate_error_l2,
-    compute_climb_airborne_penalty,
     compute_front_wheel_lead_l2,
     compute_on_summit_clean,
     compute_phased_contact_force_excess_l1,
@@ -274,7 +274,7 @@ class OfflineClimbConfigTests(unittest.TestCase):
         self.assertGreater(float(sync[1]), 0.3)
 
         excess = compute_climb_joint_vel_excess_l2(torch.tensor([[15.0, -4.0]]), torch.tensor([True]))
-        self.assertAlmostEqual(float(excess[0]), 56.25, places=5)
+        self.assertAlmostEqual(float(excess[0]), 25.0, places=5)
 
     def test_climb_v2_1_wheel_first_phased_contacts_and_sync_guards(self):
         # 1. Angle wrapping across +-pi boundary
@@ -429,41 +429,73 @@ class OfflineClimbConfigTests(unittest.TestCase):
         self.assertGreater(float(clean_rear[0]), 0.99)
         self.assertLess(float(clean_rear[1]), 0.15)
 
-        # 10. Grounded climb airborne & vertical velocity excess penalties, plus summit airborne discount
+        # 10. Jump-friendly airborne misbehavior & vertical velocity penalties, plus single-jump summit grace
         wheel_f = torch.tensor(
             [
-                [120.0, 110.0, 5.0, 4.0],  # 2 wheels grounded -> 0
-                [40.0, 2.0, 1.0, 0.0],     # 1 wheel grounded -> 0.60
-                [2.0, 1.0, 0.0, 0.0],      # 0 wheels grounded -> 2.00
-                [0.0, 0.0, 0.0, 0.0],      # outside climb zone -> 0
+                [2.0, 1.0, 0.0, 0.0],    # 0 wheels, clean tucked upward/forward jump -> 0
+                [40.0, 2.0, 1.0, 0.0],   # 1 wheel grounded push-off with high leg vel -> 0
+                [2.0, 1.0, 0.0, 0.0],    # 0 wheels, mid-air drop (vz=-0.65) -> penalized
+                [2.0, 1.0, 0.0, 0.0],    # 0 wheels, mid-air backward drift (vx=-0.55) -> penalized
+                [2.0, 1.0, 0.0, 0.0],    # 0 wheels, mid-air leg flailing (|dq|=13) -> penalized
+                [0.0, 0.0, 0.0, 0.0],    # outside climb zone -> 0
             ]
         )
-        air_pen = compute_climb_airborne_penalty(wheel_f, torch.tensor([True, True, True, False]))
+        lin_vel_w = torch.tensor(
+            [
+                [0.50, 0.0, 1.80],
+                [0.50, 0.0, 1.20],
+                [0.20, 0.0, -0.65],
+                [-0.55, 0.0, 0.10],
+                [0.30, 0.0, 0.50],
+                [-0.55, 0.0, -0.65],
+            ]
+        )
+        leg_dq = torch.tensor(
+            [
+                [4.0] * 12,
+                [14.0] * 12,
+                [2.0] * 12,
+                [2.0] * 12,
+                [13.0, -13.0, 13.0, -13.0] + [0.0] * 8,
+                [13.0] * 12,
+            ]
+        )
+        air_pen = compute_climb_airborne_misbehavior(
+            wheel_forces_n=wheel_f,
+            lin_vel_w=lin_vel_w,
+            cmd_xy=torch.tensor([[0.85, 0.0]] * 6),
+            desired_yaw=torch.zeros(6),
+            leg_joint_vel=leg_dq,
+            in_climb_zone=torch.tensor([True, True, True, True, True, False]),
+        )
         self.assertEqual(float(air_pen[0]), 0.0)
-        self.assertAlmostEqual(float(air_pen[1]), 0.60, places=5)
-        self.assertAlmostEqual(float(air_pen[2]), 2.00, places=5)
-        self.assertEqual(float(air_pen[3]), 0.0)
+        self.assertEqual(float(air_pen[1]), 0.0)
+        self.assertGreater(float(air_pen[2]), 4.0)
+        self.assertGreater(float(air_pen[3]), 3.0)
+        self.assertGreater(float(air_pen[4]), 5.0)
+        self.assertEqual(float(air_pen[5]), 0.0)
 
         vz_pen = compute_climb_vertical_vel_excess_l2(
-            torch.tensor([0.85, 1.95, -0.85, 1.95]),
+            torch.tensor([2.05, 2.75, -0.85, 2.75]),
             torch.tensor([True, True, True, False]),
         )
         self.assertEqual(float(vz_pen[0]), 0.0)
-        self.assertAlmostEqual(float(vz_pen[1]), (1.95 - 1.05) ** 2, places=5)
-        self.assertAlmostEqual(float(vz_pen[2]), 2.0 * (0.85 - 0.25) ** 2, places=5)
+        self.assertAlmostEqual(float(vz_pen[1]), (2.75 - 2.25) ** 2, places=5)
+        self.assertAlmostEqual(float(vz_pen[2]), 4.0 * (0.85 - 0.15) ** 2, places=5)
         self.assertEqual(float(vz_pen[3]), 0.0)
 
         air_pulse, _ = compute_summit_success_pulse(
-            root_z=torch.tensor([1.0, 1.0]),
-            origin_z=torch.zeros(2),
-            target_h=torch.tensor([0.70, 0.70]),
-            is_climb=torch.ones(2, dtype=torch.bool),
-            gravity_b=torch.tensor([[0.0, 0.0, -1.0]] * 2),
-            already_reached=torch.zeros(2, dtype=torch.bool),
-            climb_airborne_s=torch.tensor([0.01, 0.20]),
+            root_z=torch.tensor([1.0, 1.0, 1.0]),
+            origin_z=torch.zeros(3),
+            target_h=torch.tensor([0.70, 0.70, 0.70]),
+            is_climb=torch.ones(3, dtype=torch.bool),
+            gravity_b=torch.tensor([[0.0, 0.0, -1.0]] * 3),
+            already_reached=torch.zeros(3, dtype=torch.bool),
+            climb_airborne_s=torch.tensor([0.00, 0.20, 0.70]),
         )
-        self.assertGreater(float(air_pulse[0]), float(air_pulse[1]))
-        self.assertAlmostEqual(float(air_pulse[1]) / float(air_pulse[0]), 0.20, places=3)
+        self.assertAlmostEqual(float(air_pulse[1]) / float(air_pulse[0]), 1.0, places=5)
+        self.assertGreater(float(air_pulse[0]), float(air_pulse[2]))
+        self.assertAlmostEqual(float(air_pulse[2]) / float(air_pulse[0]), 0.45, places=3)
 
     def test_curriculum_promotion_demotion_and_anchor_columns(self):
         up, down = compute_climb_level_updates(
@@ -681,7 +713,7 @@ class ClimbEnvConfigTests(unittest.TestCase):
                 "climb_yaw_rate_error_l2",
                 "front_wheel_lead_penalty",
                 "rear_leg_trailing_l2",
-                "climb_full_airborne_penalty",
+                "climb_airborne_misbehavior_penalty",
                 "climb_vertical_vel_excess_l2",
                 "climb_wheel_height_sync_l2",
                 "leg_contact_force_excess",

@@ -15,7 +15,7 @@ import trimesh
 # Task & schema identifiers
 CLIMB_TASK_ID = "Thunder-Climb-High-Platform-v0"
 CLIMB_EXPERIMENT_NAME = "thunder_climb_high_platform"
-CLIMB_TERRAIN_SCHEMA = "thunder_climb_v2_3_grounded_140cm"
+CLIMB_TERRAIN_SCHEMA = "thunder_climb_v2_3b_clean_jump_140cm"
 CLIMB_PHYSICS_SCHEMA = "newton_mjwarp_triangle_v1"
 
 # Episode & command horizons
@@ -119,9 +119,9 @@ CLIMB_SUMMIT_LEG_IMPACT_DEADBAND_N = 250.0
 CLIMB_SUMMIT_LEG_IMPACT_DECAY_N = 600.0
 CLIMB_SUMMIT_LEG_IMPACT_MIN_SCALE = 0.50
 
-CLIMB_SUMMIT_AIRBORNE_GRACE_S = 0.02
-CLIMB_SUMMIT_AIRBORNE_DECAY_S = 0.08
-CLIMB_SUMMIT_AIRBORNE_MIN_SCALE = 0.20
+CLIMB_SUMMIT_AIRBORNE_GRACE_S = 0.25
+CLIMB_SUMMIT_AIRBORNE_DECAY_S = 0.20
+CLIMB_SUMMIT_AIRBORNE_MIN_SCALE = 0.45
 
 CLIMB_ON_SUMMIT_CLEAN_WEIGHT = 1.8
 CLIMB_ON_SUMMIT_TILT_STD = 0.35
@@ -155,12 +155,12 @@ CLIMB_WHEEL_LEAD_WEIGHT = -35.0
 
 CLIMB_BODY_ROLL_WEIGHT = -3.5
 CLIMB_REBOUND_DEADBAND_MPS = 0.08
-CLIMB_TALL_WALL_REBOUND_DEADBAND_MPS = 0.14
+CLIMB_TALL_WALL_REBOUND_DEADBAND_MPS = 0.10
 CLIMB_REBOUND_L1_WEIGHT = 1.0
 CLIMB_REBOUND_L2_WEIGHT = 2.0
 CLIMB_REBOUND_WEIGHT = -1.8
 CLIMB_ACTIVE_ZONE_REBOUND_SCALE = 8.0
-CLIMB_TALL_WALL_REBOUND_SCALE = 4.0
+CLIMB_TALL_WALL_REBOUND_SCALE = 6.0
 
 CLIMB_LATERAL_DODGE_DEADBAND_MPS = 0.15
 CLIMB_LATERAL_DODGE_WEIGHT = -1.2
@@ -180,17 +180,21 @@ CLIMB_WHEEL_HEIGHT_SYNC_DEADBAND_M = 0.03
 CLIMB_WHEEL_HEIGHT_SYNC_REAR_SCALE = 0.85
 CLIMB_WHEEL_HEIGHT_SYNC_WEIGHT = -12.0
 
-CLIMB_JOINT_VEL_DEADBAND_RAD_S = 7.5
-CLIMB_JOINT_VEL_EXCESS_WEIGHT = -0.12
+CLIMB_JOINT_VEL_DEADBAND_RAD_S = 10.0
+CLIMB_JOINT_VEL_EXCESS_WEIGHT = -0.10
 
-# Grounded wall-climb constraints (no 0-wheel ballistic flights or overshoot thrashing)
+# Jump-friendly airborne discipline: allow clean upward/forward jump flight, penalize drop/back-drift/flail
 CLIMB_WHEEL_CONTACT_THRESHOLD_N = 10.0
-CLIMB_FULL_AIRBORNE_WEIGHT = -8.0
-CLIMB_ZERO_WHEEL_CONTACT_PENALTY = 2.0
-CLIMB_ONE_WHEEL_CONTACT_PENALTY = 0.60
-CLIMB_MAX_ASCENT_VZ_MPS = 1.05
-CLIMB_MAX_DESCENT_VZ_MPS = 0.25
-CLIMB_DESCENT_VZ_SCALE = 2.0
+CLIMB_AIRBORNE_MISBEHAVIOR_WEIGHT = -1.0
+CLIMB_AIRBORNE_DOWN_DEADBAND_MPS = 0.05
+CLIMB_AIRBORNE_BACK_DEADBAND_MPS = 0.05
+CLIMB_AIRBORNE_LEG_VEL_DEADBAND_RAD_S = 5.0
+CLIMB_AIRBORNE_DOWN_SCALE = 8.0
+CLIMB_AIRBORNE_BACK_SCALE = 8.0
+CLIMB_AIRBORNE_LEG_VEL_SCALE = 0.06
+CLIMB_MAX_ASCENT_VZ_MPS = 2.25
+CLIMB_MAX_DESCENT_VZ_MPS = 0.15
+CLIMB_DESCENT_VZ_SCALE = 4.0
 CLIMB_VZ_EXCESS_WEIGHT = -6.0
 
 # Flat / approach / summit wheeled rolling posture discipline (exempts active climb zone)
@@ -807,25 +811,38 @@ def compute_rear_leg_trailing_l2(
     return pen * apply_scale
 
 
-def compute_climb_airborne_penalty(
+def compute_climb_airborne_misbehavior(
     wheel_forces_n: torch.Tensor,
+    lin_vel_w: torch.Tensor,
+    cmd_xy: torch.Tensor,
+    desired_yaw: torch.Tensor,
+    leg_joint_vel: torch.Tensor,
     in_climb_zone: torch.Tensor,
     force_threshold_n: float = CLIMB_WHEEL_CONTACT_THRESHOLD_N,
-    zero_wheel_pen: float = CLIMB_ZERO_WHEEL_CONTACT_PENALTY,
-    one_wheel_pen: float = CLIMB_ONE_WHEEL_CONTACT_PENALTY,
+    down_deadband_mps: float = CLIMB_AIRBORNE_DOWN_DEADBAND_MPS,
+    back_deadband_mps: float = CLIMB_AIRBORNE_BACK_DEADBAND_MPS,
+    leg_vel_deadband_rad_s: float = CLIMB_AIRBORNE_LEG_VEL_DEADBAND_RAD_S,
+    down_scale: float = CLIMB_AIRBORNE_DOWN_SCALE,
+    back_scale: float = CLIMB_AIRBORNE_BACK_SCALE,
+    leg_vel_scale: float = CLIMB_AIRBORNE_LEG_VEL_SCALE,
+    min_cmd_mps: float = 0.20,
 ) -> torch.Tensor:
-    """Heavily penalize full-body airborne flights (0 wheels grounded) and 1-wheel hopping on walls."""
+    """Allow clean upward/forward jump flight while penalizing mid-air drop, backward drift, and leg flailing."""
     grounded = (wheel_forces_n >= float(force_threshold_n)).sum(dim=1)
-    raw = torch.where(
-        grounded == 0,
-        torch.full_like(grounded, float(zero_wheel_pen), dtype=wheel_forces_n.dtype),
-        torch.where(
-            grounded == 1,
-            torch.full_like(grounded, float(one_wheel_pen), dtype=wheel_forces_n.dtype),
-            torch.zeros_like(grounded, dtype=wheel_forces_n.dtype),
-        ),
+    airborne = in_climb_zone & (grounded == 0)
+    down_ex = torch.clamp(-lin_vel_w[:, 2] - float(down_deadband_mps), min=0.0)
+    down_pen = float(down_scale) * (0.5 * down_ex + torch.square(down_ex))
+    v_along, _, cmd_speed = commanded_frame_speeds_w(lin_vel_w, cmd_xy, desired_yaw)
+    back_ex = torch.clamp(-v_along - float(back_deadband_mps), min=0.0)
+    back_pen = torch.where(
+        cmd_speed > float(min_cmd_mps),
+        float(back_scale) * (0.5 * back_ex + torch.square(back_ex)),
+        torch.zeros_like(back_ex),
     )
-    return torch.where(in_climb_zone, raw, torch.zeros_like(raw))
+    flail_ex = torch.clamp(torch.abs(leg_joint_vel) - float(leg_vel_deadband_rad_s), min=0.0)
+    flail_pen = float(leg_vel_scale) * torch.sum(torch.square(flail_ex), dim=1).clamp(max=150.0)
+    raw = down_pen + back_pen + flail_pen
+    return torch.where(airborne, raw, torch.zeros_like(raw))
 
 
 def compute_climb_vertical_vel_excess_l2(
