@@ -751,6 +751,32 @@ class HandstandSpinMathTests(unittest.TestCase):
         self.assertGreater(float(rew[0]), 0.85)
         self.assertLess(float(rew[1]), float(rew[0]) - 0.25)
 
+    def test_v223_wheel_vel_noise_is_cleaner_than_leg_vel_noise_and_dr_covers_deployed_regime(self):
+        from thunder_lab3.tasks.handstand.config import (
+            HANDSTAND_FRICTION_RANGE,
+            HANDSTAND_JOINT_FRICTION_WHEEL_RANGE,
+            HANDSTAND_KD_SCALE_WHEEL_RANGE,
+        )
+
+        # Deployed real-hardware parameters (wkd=1.6, fric~0.8, low-fric mu=0.45) must lie cleanly inside training DR
+        self.assertLessEqual(HANDSTAND_FRICTION_RANGE[0], 0.35)
+        self.assertLessEqual(HANDSTAND_FRICTION_RANGE[1], 1.55)
+        self.assertGreaterEqual(HANDSTAND_KD_SCALE_WHEEL_RANGE[1], 1.80)
+        self.assertGreaterEqual(HANDSTAND_JOINT_FRICTION_WHEEL_RANGE[1], 0.85)
+
+        try:
+            from thunder_lab3.tasks.handstand.mdp.observations import _SharedHandstandNoise
+        except ModuleNotFoundError:
+            self.skipTest("isaaclab not on PYTHONPATH")
+        noise = _SharedHandstandNoise(imu_tilt_bias_rad=0.0, gyro_bias_rad_s=0.0, encoder_zero_bias_rad=0.0)
+        raw = torch.zeros((2048, HANDSTAND_FRAME_DIM), dtype=torch.float32)
+        out = noise.apply(raw, step=1)
+        # Joint velocities occupy [22:38] (legs 22:34, wheels 34:38) scaled by 0.05
+        leg_dq_max = float(out[:, 22:34].abs().max())
+        wheel_dq_max = float(out[:, 34:38].abs().max())
+        self.assertGreater(leg_dq_max, 0.06)     # ~1.5 * 0.05 = 0.075
+        self.assertLessEqual(wheel_dq_max, 0.0155)  # 0.30 * 0.05 = 0.015
+
     def test_action_clip_excess_is_zero_inside_bounds_and_monotonic_when_saturated(self):
         from thunder_lab3.tasks.handstand.mdp.actions import compute_clip_excess_raw
         from thunder_lab3.tasks.handstand.mdp.rewards import action_clip_excess_penalty

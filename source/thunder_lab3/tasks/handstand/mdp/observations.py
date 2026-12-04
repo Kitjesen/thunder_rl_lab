@@ -155,8 +155,11 @@ class _SharedHandstandNoise:
             self.valid.zero_()
             self.step = step
         refresh = ~self.valid
-        # Noise on gyro(3), gravity(3), leg_q(12), joint_dq(16); commands(4) and prev_actions(16) exact.
-        amplitude = raw.new_tensor([0.2] * 3 + [0.05] * 3 + [0.0] * 4 + [0.03] * 12 + [1.5] * 16 + [0.0] * 16)
+        # Noise on gyro(3), gravity(3), leg_q(12), leg_dq(12)=1.5, wheel_dq(4)=0.30 (realistic encoder noise so the
+        # blind student resolves 0.2-0.5 rad/s standstill creep and front-wheel spin-axis drift); cmd & prev_act exact.
+        amplitude = raw.new_tensor(
+            [0.2] * 3 + [0.05] * 3 + [0.0] * 4 + [0.03] * 12 + [1.5] * 12 + [0.30] * 4 + [0.0] * 16
+        )
         self.sample[refresh] = (2.0 * torch.rand_like(raw[refresh]) - 1.0) * amplitude
         self.valid[refresh] = True
         biased = raw.clone()

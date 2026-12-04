@@ -329,7 +329,7 @@ class HandstandRewardsCfg:
     )
     rear_wheels_height = RewardTermCfg(
         func=hs_mdp.rear_wheels_height,
-        weight=2.0,
+        weight=2.4,
         params={"min_h": 0.15, "span_b": 0.80, "span_d": 1.55},
     )
     mode_base_height = RewardTermCfg(
@@ -342,28 +342,28 @@ class HandstandRewardsCfg:
     track_lin_vel_horiz = RewardTermCfg(
         func=hs_mdp.track_lin_vel_horiz_exp,
         weight=3.0,
-        params={"std": 0.5, "inplace_fine_std": 0.12, "inplace_fine_weight": 0.35},
+        params={"std": 0.5, "inplace_fine_std": 0.10, "inplace_fine_weight": 0.50},
     )
     handstand_standstill_precision = RewardTermCfg(
         func=hs_mdp.handstand_standstill_precision_exp,
-        weight=3.5,
-        params={"asset_cfg": FRONT_WHEELS, "vel_std": 0.05, "wheel_std": 0.45},
+        weight=4.2,
+        params={"asset_cfg": FRONT_WHEELS, "vel_std": 0.04, "wheel_std": 0.35},
     )
     handstand_standstill_brake = RewardTermCfg(
         func=hs_mdp.handstand_standstill_brake_l2,
-        weight=-2.0,
-        params={"asset_cfg": FRONT_WHEELS, "wheel_weight": 0.06, "vel_weight": 3.0},
+        weight=-2.5,
+        params={"asset_cfg": FRONT_WHEELS, "wheel_weight": 0.08, "vel_weight": 4.0},
     )
     handstand_inplace_anchor = RewardTermCfg(
         func=hs_mdp.handstand_inplace_anchor_l2,
-        weight=-0.60,
+        weight=-1.50,
         params={
             "lin_deadband": 0.05,
             "grace_s": 1.2,
-            "ema_tau_s": 1.2,
-            "deadband_m": 0.025,
-            "scale_m": 0.10,
-            "max_penalty": 3.0,
+            "ema_tau_s": 1.8,
+            "deadband_m": 0.015,
+            "scale_m": 0.06,
+            "max_penalty": 2.5,
         },
     )
     track_spin_vel = RewardTermCfg(
@@ -375,8 +375,8 @@ class HandstandRewardsCfg:
     # Mode-specific clean postures: Pose B (84 deg) -> zero-splay Pose D' (89 deg), and 4-wheel POSE -> low tuck spin
     handstand_rear_posture = RewardTermCfg(
         func=hs_mdp.handstand_rear_posture_exp,
-        weight=2.8,
-        params={"broad_sigma": 14.0, "fine_sigma": 1.2},
+        weight=3.4,
+        params={"broad_sigma": 14.0, "fine_sigma": 0.50},
     )
     four_wheel_posture = RewardTermCfg(
         func=hs_mdp.four_wheel_posture_exp,
