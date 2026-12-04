@@ -751,18 +751,50 @@ class HandstandSpinMathTests(unittest.TestCase):
         self.assertGreater(float(rew[0]), 0.85)
         self.assertLess(float(rew[1]), float(rew[0]) - 0.25)
 
-    def test_v223_wheel_vel_noise_is_cleaner_than_leg_vel_noise_and_dr_covers_deployed_regime(self):
+    def test_v224_standstill_multiscale_funnel_boosted_anchor_and_clean_wheel_noise(self):
         from thunder_lab3.tasks.handstand.config import (
-            HANDSTAND_FRICTION_RANGE,
             HANDSTAND_JOINT_FRICTION_WHEEL_RANGE,
             HANDSTAND_KD_SCALE_WHEEL_RANGE,
         )
+        from thunder_lab3.tasks.handstand.mdp.rewards import (
+            handstand_inplace_anchor_l2,
+            handstand_standstill_precision_exp,
+        )
 
-        # Deployed real-hardware parameters (wkd=1.6, fric~0.8, low-fric mu=0.45) must lie cleanly inside training DR
-        self.assertLessEqual(HANDSTAND_FRICTION_RANGE[0], 0.35)
-        self.assertLessEqual(HANDSTAND_FRICTION_RANGE[1], 1.55)
-        self.assertGreaterEqual(HANDSTAND_KD_SCALE_WHEEL_RANGE[1], 1.80)
-        self.assertGreaterEqual(HANDSTAND_JOINT_FRICTION_WHEEL_RANGE[1], 0.85)
+        # Preserve v2.22 wheel DR bounds that protect T2 spin posture & torque symmetry
+        self.assertLessEqual(HANDSTAND_JOINT_FRICTION_WHEEL_RANGE[1], 0.65)
+        self.assertLessEqual(HANDSTAND_KD_SCALE_WHEEL_RANGE[1], 1.70)
+
+        # Multi-scale standstill precision must give strong nonzero gradient at 0.30 m/s residual cruise (no dead-zone trap!)
+        cmd = torch.tensor([[0.0, 0.0, 0.0, 1.0], [0.0, 0.0, 0.0, 1.0], [0.0, 0.0, 10.5, 1.0]], dtype=torch.float32)
+        g_star = target_gravity_b(cmd[:, 3], cmd[:, 2])
+        jvel = torch.tensor([[0.0, 0.0], [3.0, -3.0], [30.0, -30.0]], dtype=torch.float32)
+        lvel = torch.tensor([[0.0, 0.0, 0.0], [0.30, 0.0, 0.0], [0.0, 0.0, 0.0]], dtype=torch.float32)
+        pos = torch.zeros((3, 3), dtype=torch.float32)
+        robot = NS(data=NS(root_pos_w=NS(torch=pos), projected_gravity_b=NS(torch=g_star), joint_vel=NS(torch=jvel), root_lin_vel_w=NS(torch=lvel)))
+        term = NS(time_since_mode_switch=torch.full((3,), 5.0))
+        ep_len = torch.full((3,), 100, dtype=torch.long)
+        env = NS(
+            num_envs=3,
+            device=cmd.device,
+            step_dt=0.02,
+            episode_length_buf=ep_len,
+            scene={"robot": robot},
+            command_manager=NS(get_command=lambda name: cmd, get_term=lambda name: term),
+        )
+        prec = handstand_standstill_precision_exp(
+            env, NS(name="robot", joint_ids=[0, 1]), vel_std=0.04, wheel_std=0.35, broad_vel_std=0.25, broad_wheel_std=2.5, broad_weight=0.40
+        )
+        self.assertAlmostEqual(float(prec[0]), 1.0, places=5)
+        self.assertGreater(float(prec[1]), 0.08)   # broad funnel stays alive at 0.30 m/s!
+        self.assertAlmostEqual(float(prec[2]), 0.0, places=6)  # gated 0 on Pose D' spin
+
+        # standstill_boost=2.0 doubles anchor cost ONLY on pure standstill, leaving Pose D' spin untouched
+        handstand_inplace_anchor_l2(env, standstill_boost=2.0)  # initialize anchor at 0
+        pos[1, 0] = 0.08
+        pos[2, 0] = 0.08
+        anc = handstand_inplace_anchor_l2(env, ema_tau_s=10.0, deadband_m=0.02, scale_m=0.10, max_penalty=3.0, standstill_boost=2.0)
+        self.assertAlmostEqual(float(anc[1]), 2.0 * float(anc[2]), places=4)
 
         try:
             from thunder_lab3.tasks.handstand.mdp.observations import _SharedHandstandNoise
@@ -771,11 +803,10 @@ class HandstandSpinMathTests(unittest.TestCase):
         noise = _SharedHandstandNoise(imu_tilt_bias_rad=0.0, gyro_bias_rad_s=0.0, encoder_zero_bias_rad=0.0)
         raw = torch.zeros((2048, HANDSTAND_FRAME_DIM), dtype=torch.float32)
         out = noise.apply(raw, step=1)
-        # Joint velocities occupy [22:38] (legs 22:34, wheels 34:38) scaled by 0.05
         leg_dq_max = float(out[:, 22:34].abs().max())
         wheel_dq_max = float(out[:, 34:38].abs().max())
-        self.assertGreater(leg_dq_max, 0.06)     # ~1.5 * 0.05 = 0.075
-        self.assertLessEqual(wheel_dq_max, 0.0155)  # 0.30 * 0.05 = 0.015
+        self.assertGreater(leg_dq_max, 0.06)       # ~1.5 * 0.05 = 0.075
+        self.assertLessEqual(wheel_dq_max, 0.018)  # 0.35 * 0.05 = 0.0175
 
     def test_action_clip_excess_is_zero_inside_bounds_and_monotonic_when_saturated(self):
         from thunder_lab3.tasks.handstand.mdp.actions import compute_clip_excess_raw

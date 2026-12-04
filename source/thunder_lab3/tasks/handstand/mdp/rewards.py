@@ -445,31 +445,44 @@ def handstand_standstill_precision_exp(
     grace_s: float = 1.2,
     vel_std: float = 0.10,
     wheel_std: float = 1.2,
+    broad_vel_std: float = 0.25,
+    broad_wheel_std: float = 2.5,
+    broad_weight: float = 0.40,
 ) -> torch.Tensor:
-    """Sharp positive attractor at v=0, front_wheel_vel=0 during settled handstand standstill."""
+    """Multi-scale positive attractor at v=0, front_wheel_vel=0 during settled handstand standstill.
+
+    Combines a broad braking funnel (0.25 m/s, 2.5 rad/s) so post-kickup residual drift never falls
+    into a zero-gradient dead zone, with a razor-sharp fine lock (0.04 m/s, 0.35 rad/s) at zero.
+    """
     gate = _handstand_standstill_gate(env, lin_deadband=lin_deadband, spin_deadband=spin_deadband, grace_s=grace_s)
     robot = env.scene[asset_cfg.name]
     dq_front = robot.data.joint_vel.torch[:, asset_cfg.joint_ids]
     wheel_mean_sq = dq_front.square().mean(dim=-1)
     vel_sq = robot.data.root_lin_vel_w.torch[:, :2].square().sum(dim=-1)
-    kernel = 0.5 * torch.exp(-vel_sq / (vel_std * vel_std)) + 0.5 * torch.exp(-wheel_mean_sq / (wheel_std * wheel_std))
+    fine = 0.5 * torch.exp(-vel_sq / (vel_std * vel_std)) + 0.5 * torch.exp(-wheel_mean_sq / (wheel_std * wheel_std))
+    broad = 0.5 * torch.exp(-vel_sq / (broad_vel_std * broad_vel_std)) + 0.5 * torch.exp(
+        -wheel_mean_sq / (broad_wheel_std * broad_wheel_std)
+    )
+    kernel = (1.0 - broad_weight) * fine + broad_weight * broad
     return gate * kernel
 
 
 def handstand_inplace_anchor_l2(
     env,
     lin_deadband: float = 0.05,
+    spin_deadband: float = 0.15,
     grace_s: float = 1.2,
     ema_tau_s: float = 3.0,
     deadband_m: float = 0.02,
     scale_m: float = 0.10,
     max_penalty: float = 16.0,
+    standstill_boost: float = 1.0,
 ) -> torch.Tensor:
     """Pin XY position during settled zero-lin-vel handstand standstill and in-place high-speed spin.
 
-    Uses a slow 3-second sliding EMA anchor so:
-    - Slow creep v during pure standstill builds ||p_xy - p_ema|| -> v * tau (crushing 0.15 m/s creep).
-    - Orbiting a circle of radius R during high-speed spin puts p_ema at circle center -> ||p_xy - p_ema|| = R.
+    Uses a sliding EMA anchor so:
+    - Slow creep v during pure standstill builds ||p_xy - p_ema|| -> v * tau (boosted by standstill_boost).
+    - Orbiting a circle of radius R during high-speed spin keeps a gentle unboosted pull without hurting Pose D'.
     - External pushes or mode switches re-center smoothly without permanent unobservable ghost penalties.
     """
     cmd = _cmd(env)
@@ -507,6 +520,10 @@ def handstand_inplace_anchor_l2(
 
     dist = torch.linalg.vector_norm(p_xy - anchor, dim=-1)
     excess = ((dist - deadband_m).clamp_min(0.0) / max(scale_m, 1.0e-3)).square().clamp_max(max_penalty)
+    if standstill_boost != 1.0:
+        is_still = cmd[:, 2].abs() < spin_deadband
+        boost = torch.where(is_still, torch.full_like(excess, standstill_boost), torch.ones_like(excess))
+        excess = excess * boost
     return torch.where(is_inplace_hs, gate * excess, torch.zeros_like(excess))
 
 

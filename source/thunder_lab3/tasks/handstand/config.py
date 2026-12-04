@@ -41,9 +41,8 @@ HANDSTAND_LEG_ACTION_SCALE = 0.50
 HANDSTAND_WHEEL_ACTION_SCALE = 8.0
 
 # Sim2Real domain randomization for real-hardware deployment generalization (v2.5)
-# Used with terrain friction_combine_mode="multiply" (ground=1.0) so contact mu spans true [0.32, 1.50],
-# doubling low-friction [0.32, 0.55] kick-up exposure while still covering sticky rubber mats.
-HANDSTAND_FRICTION_RANGE = (0.32, 1.50)
+# Used with terrain friction_combine_mode="multiply" (ground=1.0) so contact mu spans true [0.35, 1.80].
+HANDSTAND_FRICTION_RANGE = (0.35, 1.80)
 HANDSTAND_MASS_SCALE_RANGE = (0.85, 1.15)
 HANDSTAND_BASE_COM_RANGE = {
     "x": (-0.05, 0.05),  # +-5 cm fore/aft payload & battery CoM shift (symmetric for 2-wheel balance)
@@ -59,10 +58,10 @@ HANDSTAND_EFFORT_SCALE_LEG_RANGE = (0.78, 1.05)     # Battery voltage sag & ther
 HANDSTAND_EFFORT_SCALE_WHEEL_RANGE = (0.85, 1.05)
 HANDSTAND_JOINT_FRICTION_LEG_RANGE = (0.0, 2.5)     # Gearbox Coulomb/viscous friction (Nm)
 HANDSTAND_JOINT_ARMATURE_LEG_RANGE = (0.0, 0.08)    # Reflected rotor inertia (kg*m^2)
-HANDSTAND_JOINT_FRICTION_WHEEL_RANGE = (0.0, 0.90)  # Covers real RS00/RS03 wheel cogging + tire rolling drag (Nm)
+HANDSTAND_JOINT_FRICTION_WHEEL_RANGE = (0.0, 0.60)  # Realistic RS00/RS03 wheel cogging + tire rolling drag (Nm)
 HANDSTAND_KP_SCALE_RANGE = (0.80, 1.20)
 HANDSTAND_KD_SCALE_LEG_RANGE = (0.80, 1.20)
-HANDSTAND_KD_SCALE_WHEEL_RANGE = (0.85, 1.85)       # Places deployed wkd=1.6 cleanly inside training DR interior
+HANDSTAND_KD_SCALE_WHEEL_RANGE = (0.85, 1.65)       # Covers real-hardware wheel KD spread without T2 spin regression
 HANDSTAND_ACTION_DELAY_MAX_STEPS = 2                # 0..2 control steps (0..40 ms) bus/RTOS latency
 HANDSTAND_ACTION_DELAY_JITTER_PROB = 0.15           # Per-step +1 frame bus jitter probability
 HANDSTAND_IMU_TILT_BIAS_RAD = 0.04                  # 3D (Rx, Ry, Rz) +-2.3 deg IMU mounting bias
