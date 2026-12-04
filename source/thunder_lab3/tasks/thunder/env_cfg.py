@@ -47,15 +47,21 @@ from .config import (
     FRESH_MAX_CALF_FWD_DEG,
     FRESH_MAX_KNEE_ABOVE_HIP_M,
     FRESH_MAX_PITCH_DEG,
+    FRESH_MAX_PITCH_DOWN_DEG,
     FRESH_MAX_ROLL_DEG,
     FRESH_MAX_WHEEL_BEHIND_HIP_M,
     FRESH_MIN_CALF_FWD_DEG,
+    FRESH_PITCH_DOWN_SCALE,
+    FRESH_ROUGH_DOUBLE_FLIGHT_DOWN_PITCH_DEG,
+    FRESH_ROUGH_DOUBLE_FLIGHT_DOWN_SCALE,
     FRESH_ROUGH_DOUBLE_FLIGHT_WEIGHT,
     FRESH_ROUGH_STRIDE_MAX_AIR_S,
     FRESH_ROUGH_STRIDE_MIN_AIR_S,
     FRESH_ROUGH_STRIDE_REAR_SCALE,
     FRESH_ROUGH_STRIDE_RHYTHM_WEIGHT,
     FRESH_ROUGH_STRIDE_STUTTER_SCALE,
+    FRESH_ROUGH_SWING_CLEARANCE_TARGET_M,
+    FRESH_ROUGH_SWING_CLEARANCE_WEIGHT,
     FRESH_ROUGH_TROT_GAIT_WEIGHT,
     FRESH_SMOOTH_LEG_VEL_SCALE,
     FRESH_SMOOTH_WHEEL_AIRBORNE_FLAT_LATERAL_SCALE,
@@ -71,6 +77,9 @@ from .config import (
     FRESH_UNEVEN_STALL_MIN_CMD,
     FRESH_UNEVEN_STALL_MIN_RATIO,
     FRESH_UNEVEN_STALL_WEIGHT,
+    FRESH_UNEVEN_STUMBLE_FORCE_RATIO,
+    FRESH_UNEVEN_STUMBLE_MIN_XY_N,
+    FRESH_UNEVEN_STUMBLE_WEIGHT,
     FRESH_WHEEL_AIR_SPEED_MARGIN,
     FRESH_WHEEL_GND_SLIP_DEADBAND,
     FRESH_WHEEL_GND_YAW_DEADBAND_SCALE,
@@ -226,9 +235,10 @@ class FreshRewardsCfg(RewardsCfg):
                 'lateral_scale':FRESH_HIP_VEL_LATERAL_SCALE})
     straight_lateral_vel_l2=RewardTermCfg(func=mdp.straight_lateral_vel_l2,weight=FRESH_STRAIGHT_VY_L2_WEIGHT,
         params={'command_name':'base_velocity'})
-    # Deadbanded anti-rearing & roll guard: free up to 42 deg pitch / 5 deg roll, quadratic above.
+    # Deadbanded anti-rearing, anti-nosedive & roll guard: free up to 42 deg pitch-up / 32 deg pitch-down (3.5x) / 3 deg roll.
     excess_tilt_l2=RewardTermCfg(func=mdp.excess_tilt_l2,weight=FRESH_EXCESS_TILT_WEIGHT,
-        params={'max_pitch_deg':FRESH_MAX_PITCH_DEG,'max_roll_deg':FRESH_MAX_ROLL_DEG})
+        params={'max_pitch_deg':FRESH_MAX_PITCH_DEG,'max_roll_deg':FRESH_MAX_ROLL_DEG,
+                'max_pitch_down_deg':FRESH_MAX_PITCH_DOWN_DEG,'pitch_down_scale':FRESH_PITCH_DOWN_SCALE})
     joint_pos_penalty_l1=RewardTermCfg(func=mdp.flat_rolling_posture_l1,weight=FRESH_JOINT_POS_PENALTY_WEIGHT,
         params={'command_name':'base_velocity','asset_cfg':THIGH_CALF_JOINTS,
                 'flat_moving_scale':FRESH_FLAT_POSTURE_SCALE,'stand_still_scale':FRESH_STAND_STILL_POSTURE_SCALE,
@@ -265,19 +275,28 @@ class FreshRewardsCfg(RewardsCfg):
                 'flat_lateral_scale':FRESH_SMOOTH_WHEEL_AIRBORNE_FLAT_LATERAL_SCALE,
                 'turn_cmd_threshold':FRESH_SMOOTH_WHEEL_AIRBORNE_TURN_CMD,
                 'slope_scale':FRESH_SMOOTH_WHEEL_AIRBORNE_SLOPE_SCALE})
-    # Unified diagonal trot rhythm & anti-stutter shaping on uneven terrain + flat turns/strafe (0 on straight flat & slopes).
+    # Unified diagonal trot rhythm, proactive swing clearance & anti-rebound shaping on uneven terrain + flat turns/strafe.
     rough_double_flight_penalty=RewardTermCfg(func=mdp.rough_double_flight_penalty,
         weight=FRESH_ROUGH_DOUBLE_FLIGHT_WEIGHT,
         params={'sensor_cfg':WHEEL_CONTACTS,'command_name':'base_velocity',
                 'height_sensor_cfg':HEIGHT_SCANNER,'local_flat_x':FRESH_LOCAL_FLAT_X,'local_flat_max_ptp_m':FRESH_LOCAL_FLAT_MAX_PTP_M,
                 'contact_threshold_n':FRESH_GAIT_CONTACT_THRESHOLD_N,'min_cmd_speed':FRESH_GAIT_MIN_CMD_SPEED,
-                'flat_turn_cmd_threshold':FRESH_SMOOTH_WHEEL_AIRBORNE_TURN_CMD})
+                'flat_turn_cmd_threshold':FRESH_SMOOTH_WHEEL_AIRBORNE_TURN_CMD,
+                'down_pitch_deg':FRESH_ROUGH_DOUBLE_FLIGHT_DOWN_PITCH_DEG,
+                'down_scale':FRESH_ROUGH_DOUBLE_FLIGHT_DOWN_SCALE})
     rough_trot_gait_reward=RewardTermCfg(func=mdp.rough_trot_gait_reward,
         weight=FRESH_ROUGH_TROT_GAIT_WEIGHT,
         params={'sensor_cfg':WHEEL_CONTACTS,'command_name':'base_velocity',
                 'height_sensor_cfg':HEIGHT_SCANNER,'local_flat_x':FRESH_LOCAL_FLAT_X,'local_flat_max_ptp_m':FRESH_LOCAL_FLAT_MAX_PTP_M,
                 'contact_threshold_n':FRESH_GAIT_CONTACT_THRESHOLD_N,'min_cmd_speed':FRESH_GAIT_MIN_CMD_SPEED,
                 'flat_turn_cmd_threshold':FRESH_SMOOTH_WHEEL_AIRBORNE_TURN_CMD})
+    rough_swing_clearance_reward=RewardTermCfg(func=mdp.rough_swing_clearance_reward,
+        weight=FRESH_ROUGH_SWING_CLEARANCE_WEIGHT,
+        params={'sensor_cfg':WHEEL_CONTACTS,'thigh_cfg':THIGH_LINKS,'wheel_cfg':WHEEL_LINKS,
+                'command_name':'base_velocity','height_sensor_cfg':HEIGHT_SCANNER,
+                'local_flat_x':FRESH_LOCAL_FLAT_X,'local_flat_max_ptp_m':FRESH_LOCAL_FLAT_MAX_PTP_M,
+                'contact_threshold_n':FRESH_GAIT_CONTACT_THRESHOLD_N,'min_cmd_speed':FRESH_GAIT_MIN_CMD_SPEED,
+                'target_clearance_m':FRESH_ROUGH_SWING_CLEARANCE_TARGET_M})
     rough_stride_rhythm_reward=RewardTermCfg(func=mdp.rough_stride_rhythm_reward,
         weight=FRESH_ROUGH_STRIDE_RHYTHM_WEIGHT,
         params={'sensor_cfg':WHEEL_CONTACTS,'command_name':'base_velocity',
@@ -286,7 +305,13 @@ class FreshRewardsCfg(RewardsCfg):
                 'max_air_s':FRESH_ROUGH_STRIDE_MAX_AIR_S,'rear_scale':FRESH_ROUGH_STRIDE_REAR_SCALE,
                 'stutter_scale':FRESH_ROUGH_STRIDE_STUTTER_SCALE,
                 'flat_turn_cmd_threshold':FRESH_SMOOTH_WHEEL_AIRBORNE_TURN_CMD})
-    uneven_wheel_stumble_penalty=None
+    uneven_wheel_stumble_penalty=RewardTermCfg(func=mdp.uneven_wheel_stumble_penalty,
+        weight=FRESH_UNEVEN_STUMBLE_WEIGHT,
+        params={'sensor_cfg':WHEEL_CONTACTS,'command_name':'base_velocity',
+                'height_sensor_cfg':HEIGHT_SCANNER,'local_flat_x':FRESH_LOCAL_FLAT_X,'local_flat_max_ptp_m':FRESH_LOCAL_FLAT_MAX_PTP_M,
+                'force_ratio':FRESH_UNEVEN_STUMBLE_FORCE_RATIO,'min_xy_force':FRESH_UNEVEN_STUMBLE_MIN_XY_N,
+                'min_cmd_speed':FRESH_GAIT_MIN_CMD_SPEED,
+                'turn_cmd_threshold':FRESH_SMOOTH_WHEEL_AIRBORNE_TURN_CMD})
     # Wheel traction & Step-1 anti-stall guards: suppress airborne wheelspin, reverse-roll & riser stalling while allowing skid-steer turns.
     wheel_slip_and_overspin_l2=RewardTermCfg(func=mdp.wheel_slip_and_overspin_l2,
         weight=FRESH_WHEEL_SLIP_WEIGHT,

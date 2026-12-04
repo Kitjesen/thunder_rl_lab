@@ -415,20 +415,29 @@ def straight_lateral_vel_l2(env, command_name='base_velocity', vy_cmd_threshold=
     return torch.where(straight, vy_sq, 0.0)
 
 
-def excess_tilt_l2(env, max_pitch_deg=42.0, max_roll_deg=10.0):
+def excess_tilt_l2(env, max_pitch_deg=42.0, max_roll_deg=10.0, max_pitch_down_deg=None, pitch_down_scale=1.0):
     """Quadratic penalty for pitch/roll exceeding comfortable stair/slope deadbands.
 
     Uses decoupled pitch/roll elevation angles from projected gravity so a 40-deg pitch
     slope never inflates lateral roll, leaves pitch <= max_pitch_deg and roll <= max_roll_deg
-    unpenalized, and strongly penalizes 50-69 deg rearing.
+    unpenalized, and strongly penalizes 50-69 deg rearing. When ``max_pitch_down_deg`` is
+    provided, applies a separate tighter nose-down deadband (``g_x > 0``) weighted by
+    ``pitch_down_scale`` so L9 downstairs never nose-dives past +32 deg while 40-deg uphill
+    ramps and L9 upstairs remain unpenalized. 100% L/R mirror invariant.
     """
     g = env.scene['robot'].data.projected_gravity_b.torch
     down = (-g[:, 2]).clamp_min(1.0e-6)
-    pitch = torch.atan2(g[:, 0].abs(), torch.hypot(g[:, 1], down))
     roll = torch.atan2(g[:, 1].abs(), torch.hypot(g[:, 0], down))
-    pitch_excess = (pitch - math.radians(max_pitch_deg)).clamp_min(0.0)
     roll_excess = (roll - math.radians(max_roll_deg)).clamp_min(0.0)
-    return pitch_excess.square() + roll_excess.square()
+    if max_pitch_down_deg is None:
+        pitch = torch.atan2(g[:, 0].abs(), torch.hypot(g[:, 1], down))
+        pitch_excess = (pitch - math.radians(max_pitch_deg)).clamp_min(0.0)
+        return pitch_excess.square() + roll_excess.square()
+    # In FLU body frame, g_x = +sin(pitch): positive is nose-down, negative is nose-up.
+    pitch_signed = torch.atan2(g[:, 0], torch.hypot(g[:, 1], down))
+    pitch_up_excess = (-pitch_signed - math.radians(max_pitch_deg)).clamp_min(0.0)
+    pitch_down_excess = (pitch_signed - math.radians(max_pitch_down_deg)).clamp_min(0.0)
+    return pitch_up_excess.square() + float(pitch_down_scale) * pitch_down_excess.square() + roll_excess.square()
 
 
 def _body_frame_link_vectors(env, from_cfg, to_cfg):
@@ -577,11 +586,15 @@ def rough_double_flight_penalty(env, sensor_cfg, command_name='base_velocity',
                                 height_sensor_cfg=None, smooth_terrains=SMOOTH_ROLLING_TERRAINS,
                                 local_flat_x=(-0.5, 0.6), local_flat_y=(-0.4, 0.4),
                                 local_flat_max_ptp_m=0.03, contact_threshold_n=10.0,
-                                min_cmd_speed=0.1, flat_turn_cmd_threshold=None):
+                                min_cmd_speed=0.1, flat_turn_cmd_threshold=None,
+                                down_pitch_deg=None, down_scale=1.0):
     """Penalize simultaneous front-pair or rear-pair flight while stepping on uneven terrain or flat turns.
 
     Strictly 0 on straight flat tiles, straight pit floors (local-flat), smooth slopes, and standing.
     Eliminates front-wheel double-hop pouncing while keeping diagonal trot completely unpenalized.
+    When ``down_pitch_deg`` is provided, amplifies pair-flight penalties by ``down_scale`` during
+    nose-down descent (``pitch > down_pitch_deg``) to prevent downstairs ``[^^GG]`` ledge-diving
+    and ``[GG^^]`` endos. 100% L/R mirror invariant.
     """
     c = _wheel_contact_mask(env, sensor_cfg, contact_threshold_n)
     front_double_air = (1.0 - c[:, 0]) * (1.0 - c[:, 1])
@@ -591,7 +604,14 @@ def rough_double_flight_penalty(env, sensor_cfg, command_name='base_velocity',
         local_flat_x, local_flat_y, local_flat_max_ptp_m, min_cmd_speed,
         flat_turn_cmd_threshold=flat_turn_cmd_threshold,
     )
-    return torch.where(active, front_double_air + rear_double_air, 0.0)
+    cost = front_double_air + rear_double_air
+    if down_pitch_deg is not None and float(down_scale) != 1.0:
+        g = env.scene['robot'].data.projected_gravity_b.torch
+        down = (-g[:, 2]).clamp_min(1.0e-6)
+        pitch_signed = torch.atan2(g[:, 0], torch.hypot(g[:, 1], down))
+        descending = pitch_signed > math.radians(float(down_pitch_deg))
+        cost = torch.where(descending, float(down_scale) * cost, cost)
+    return torch.where(active, cost, 0.0)
 
 
 def rough_trot_gait_reward(env, sensor_cfg, command_name='base_velocity',
@@ -614,6 +634,35 @@ def rough_trot_gait_reward(env, sensor_cfg, command_name='base_velocity',
         flat_turn_cmd_threshold=flat_turn_cmd_threshold,
     )
     return torch.where(active, diag_a + diag_b, 0.0)
+
+
+def rough_swing_clearance_reward(env, sensor_cfg, thigh_cfg, wheel_cfg, command_name='base_velocity',
+                                 height_sensor_cfg=None, smooth_terrains=SMOOTH_ROLLING_TERRAINS,
+                                 local_flat_x=(-0.5, 0.72), local_flat_y=(-0.4, 0.4),
+                                 local_flat_max_ptp_m=0.03, contact_threshold_n=10.0,
+                                 min_cmd_speed=0.1, target_clearance_m=0.20):
+    """Reward crisp high-arc diagonal swing clearance over stair risers on uneven terrain.
+
+    Strictly gated to clean 2-wheel diagonal trot (``FR+RL`` or ``FL+RR`` grounded) on
+    non-smooth moving terrain (exact 0 on flat tiles, flat turns, pit floors, smooth slopes,
+    3-wheel limping, double-hopping, or standing). Measures each swinging wheel's body-frame Z
+    elevation relative to its contralateral grounded partner (``FL - FR`` / ``RR - RL``),
+    cancelling chassis pitch and whole-body squat identically while rewarding proactive 15-20 cm
+    step-clearing swing arcs. 100% L/R mirror invariant.
+    """
+    c = _wheel_contact_mask(env, sensor_cfg, contact_threshold_n)
+    diag_a = c[:, 0] * c[:, 3] * (1.0 - c[:, 1]) * (1.0 - c[:, 2])
+    diag_b = c[:, 1] * c[:, 2] * (1.0 - c[:, 0]) * (1.0 - c[:, 3])
+    rel_z = _body_frame_link_vectors(env, thigh_cfg, wheel_cfg)[..., 2]
+    cap = float(target_clearance_m)
+    lift_a = (rel_z[:, 1] - rel_z[:, 0]).clamp(0.0, cap) + (rel_z[:, 2] - rel_z[:, 3]).clamp(0.0, cap)
+    lift_b = (rel_z[:, 0] - rel_z[:, 1]).clamp(0.0, cap) + (rel_z[:, 3] - rel_z[:, 2]).clamp(0.0, cap)
+    active = _uneven_moving_mask(
+        env, command_name, height_sensor_cfg, smooth_terrains,
+        local_flat_x, local_flat_y, local_flat_max_ptp_m, min_cmd_speed,
+        flat_turn_cmd_threshold=None,
+    )
+    return torch.where(active, diag_a * lift_a + diag_b * lift_b, 0.0)
 
 
 def rough_stride_rhythm_reward(env, sensor_cfg, command_name='base_velocity',
