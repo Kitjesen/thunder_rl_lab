@@ -64,6 +64,7 @@ class ActorCriticMoECTS(nn.Module):
         state_dependent_std: bool = False,
         latent_dim: int = 32,
         norm_type: str = "l2norm",
+        teacher_height_scan_max_abs_x: float | None = None,
         **kwargs: Any,
     ) -> None:
         super().__init__()
@@ -81,6 +82,11 @@ class ActorCriticMoECTS(nn.Module):
         self.num_actor_obs = _observation_dimension(obs, obs_groups["policy"], "policy")
         num_critic_obs = _observation_dimension(obs, obs_groups["critic"], "critic")
         self.num_single_obs = int(obs["single_obs"].shape[-1])
+        self.teacher_height_scan_max_abs_x = (
+            None if teacher_height_scan_max_abs_x is None else float(teacher_height_scan_max_abs_x)
+        )
+        # Stored as a plain attribute (never a state_dict buffer) so checkpoint tensor schemas stay identical.
+        self._teacher_obs_mask: torch.Tensor | None = None
 
         self.teacher_encoder = nn.Sequential(
             MLP(num_critic_obs, latent_dim, teacher_encoder_hidden_dims, activation=activation),
@@ -173,15 +179,46 @@ class ActorCriticMoECTS(nn.Module):
                 std = torch.exp(self.log_std).expand_as(mean)
         self.distribution = Normal(mean, std)
 
-    def act(self, obs: TensorDict, is_teacher: bool, **kwargs: Any) -> torch.Tensor:
+    def set_teacher_obs_mask(self, mask: torch.Tensor | None) -> None:
+        """Optionally mask privileged dimensions (e.g. forward lookahead rays) fed to teacher_encoder only."""
+        if mask is None:
+            self._teacher_obs_mask = None
+            return
+        mask_t = torch.as_tensor(mask, dtype=torch.float32)
+        if mask_t.ndim != 1 or not torch.isfinite(mask_t).all():
+            raise ValueError(f"Expected finite 1D teacher observation mask, got shape {tuple(mask_t.shape)}.")
+        self._teacher_obs_mask = mask_t
+
+    def encode_teacher(self, critic_obs: torch.Tensor) -> torch.Tensor:
+        if self._teacher_obs_mask is not None:
+            if self._teacher_obs_mask.shape[0] != critic_obs.shape[-1]:
+                raise ValueError(
+                    f"Teacher observation mask length {self._teacher_obs_mask.shape[0]} "
+                    f"does not match critic observation dimension {critic_obs.shape[-1]}."
+                )
+            if self._teacher_obs_mask.device != critic_obs.device or self._teacher_obs_mask.dtype != critic_obs.dtype:
+                self._teacher_obs_mask = self._teacher_obs_mask.to(device=critic_obs.device, dtype=critic_obs.dtype)
+            critic_obs = critic_obs * self._teacher_obs_mask
+        return self.teacher_encoder(critic_obs)
+
+    def act(
+        self,
+        obs: TensorDict,
+        is_teacher: bool,
+        detach_student_encoder: bool = True,
+        **kwargs: Any,
+    ) -> torch.Tensor:
         single_obs = self.single_obs_normalizer(obs["single_obs"])
         if is_teacher:
             critic_obs = self.critic_obs_normalizer(self.get_critic_obs(obs))
-            latent = self.teacher_encoder(critic_obs)
-        else:
+            latent = self.encode_teacher(critic_obs)
+        elif detach_student_encoder:
             with torch.no_grad():
                 actor_obs = self.actor_obs_normalizer(self.get_actor_obs(obs))
                 latent, _ = self.student_moe_encoder(actor_obs)
+        else:
+            actor_obs = self.actor_obs_normalizer(self.get_actor_obs(obs))
+            latent, _ = self.student_moe_encoder(actor_obs)
         self._update_distribution(torch.cat([latent, single_obs], dim=-1))
         return self._distribution().sample()
 
@@ -195,10 +232,11 @@ class ActorCriticMoECTS(nn.Module):
     def evaluate(self, obs: TensorDict, is_teacher: bool, **kwargs: Any) -> torch.Tensor:
         critic_obs = self.critic_obs_normalizer(self.get_critic_obs(obs))
         if is_teacher:
-            latent = self.teacher_encoder(critic_obs)
+            latent = self.encode_teacher(critic_obs)
         else:
-            actor_obs = self.actor_obs_normalizer(self.get_actor_obs(obs))
-            latent, _ = self.student_moe_encoder(actor_obs)
+            with torch.no_grad():
+                actor_obs = self.actor_obs_normalizer(self.get_actor_obs(obs))
+                latent, _ = self.student_moe_encoder(actor_obs)
         return self.critic(torch.cat([latent.detach(), critic_obs], dim=-1))
 
     def get_actor_obs(self, obs: TensorDict) -> torch.Tensor:

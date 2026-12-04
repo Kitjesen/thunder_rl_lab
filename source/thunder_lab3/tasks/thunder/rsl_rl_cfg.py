@@ -8,7 +8,14 @@ from rsl_rl.moe_cts.config import (
 )
 from rsl_rl.utils.robogauge_evaluator import RoboGaugeEvaluatorCfg
 
-from .config import ENTROPY_COEF, EXPERIMENT_NAME, MIRROR_LOSS_COEF, TEACHER_ENV_RATIO
+from .config import (
+    ENTROPY_COEF,
+    EXPERIMENT_NAME,
+    MIRROR_LOSS_COEF,
+    STUDENT_PPO_GRAD_COEF,
+    TEACHER_ENV_RATIO,
+    TEACHER_HEIGHT_SCAN_MAX_ABS_X,
+)
 
 
 @configclass
@@ -77,11 +84,13 @@ class ThunderFreshMoeCtsRunnerCfg(ThunderMoeCtsRunnerCfg):
 
     def __post_init__(self):
         self.policy.noise_std_type = "scalar"
-        # Learned from lope_rl_lab: 0.005 keeps scalar action noise std bounded (0.01 diverged to 40+ at 120k),
-        # and 50/50 teacher/student doubles blind student rollout data on stairs and obstacles.
+        self.policy.teacher_height_scan_max_abs_x = TEACHER_HEIGHT_SCAN_MAX_ABS_X
+        # Learned from lope_rl_lab + Thunder tactile-reflex analysis: 0.005 keeps scalar action noise std bounded,
+        # 25/75 teacher/student with blind-ahead teacher (|x|<=0.30m) + student PPO grad drives instant <80ms Step-1 lift.
         self.algorithm.entropy_coef = ENTROPY_COEF
         self.algorithm.teacher_env_ratio = TEACHER_ENV_RATIO
         self.algorithm.mirror_loss_coef = MIRROR_LOSS_COEF
+        self.algorithm.student_ppo_grad_coef = STUDENT_PPO_GRAD_COEF
         self.newpose_compat['cumulative_target'] = 100000
         self.algorithm.symmetry_cfg = MoeCtsSymmetryCfg(
             symmetry_class='thunder_lab3.tasks.thunder.mdp.symmetry:ThunderSymmetry')

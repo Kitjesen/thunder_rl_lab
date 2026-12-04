@@ -65,8 +65,11 @@ from .config import (
     FRESH_ROUGH_STRIDE_REAR_SCALE,
     FRESH_ROUGH_STRIDE_RHYTHM_WEIGHT,
     FRESH_ROUGH_STRIDE_STUTTER_SCALE,
+    FRESH_ROUGH_SWING_CLEARANCE_AHEAD_M,
+    FRESH_ROUGH_SWING_CLEARANCE_ALLOW_SINGLE,
     FRESH_ROUGH_SWING_CLEARANCE_ENTRY_SCALE,
     FRESH_ROUGH_SWING_CLEARANCE_MAX_DOWN_PITCH_DEG,
+    FRESH_ROUGH_SWING_CLEARANCE_OVER_TREAD_M,
     FRESH_ROUGH_SWING_CLEARANCE_TARGET_M,
     FRESH_ROUGH_SWING_CLEARANCE_WEIGHT,
     FRESH_ROUGH_TROT_GAIT_WEIGHT,
@@ -77,6 +80,7 @@ from .config import (
     FRESH_SMOOTH_WHEEL_AIRBORNE_SLOPE_SCALE,
     FRESH_SMOOTH_WHEEL_AIRBORNE_TURN_CMD,
     FRESH_SMOOTH_WHEEL_AIRBORNE_WEIGHT,
+    FRESH_STAIR_DROP_EDGE_WEIGHT,
     FRESH_STAIR_EDGE_SLIP_MIN_CONTACT_S,
     FRESH_STAIR_EDGE_SLIP_WEIGHT,
     FRESH_STAIR_WHEEL_LOCK_AIR_DEADBAND_MPS,
@@ -95,8 +99,12 @@ from .config import (
     FRESH_UNEVEN_STALL_WEIGHT,
     FRESH_UNEVEN_STUMBLE_FORCE_RATIO,
     FRESH_UNEVEN_STUMBLE_MIN_XY_N,
+    FRESH_UNEVEN_STUMBLE_ORTHO_FORCE_SCALE_N,
+    FRESH_UNEVEN_STUMBLE_ORTHO_MIN_XY_N,
+    FRESH_UNEVEN_STUMBLE_WALL_SCRUB_SCALE,
     FRESH_UNEVEN_STUMBLE_WEIGHT,
     FRESH_WHEEL_AIR_SPEED_MARGIN,
+    FRESH_WHEEL_DAMPING,
     FRESH_WHEEL_GND_SLIP_DEADBAND,
     FRESH_WHEEL_GND_YAW_DEADBAND_SCALE,
     FRESH_WHEEL_RADIUS_M,
@@ -323,7 +331,11 @@ class FreshRewardsCfg(RewardsCfg):
                 'max_air_s':FRESH_ROUGH_OVERHANG_MAX_AIR_S,
                 'max_down_pitch_deg':FRESH_ROUGH_SWING_CLEARANCE_MAX_DOWN_PITCH_DEG,
                 'exclude_terrains':('pyramid_stairs',),
-                'tent_decay':True})
+                'tent_decay':True,
+                'wheel_radius_m':FRESH_WHEEL_RADIUS_M,
+                'ahead_look_m':FRESH_ROUGH_SWING_CLEARANCE_AHEAD_M,
+                'over_tread_margin_m':FRESH_ROUGH_SWING_CLEARANCE_OVER_TREAD_M,
+                'allow_single_swing':FRESH_ROUGH_SWING_CLEARANCE_ALLOW_SINGLE})
     rough_leg_overhang_penalty=RewardTermCfg(func=mdp.rough_leg_overhang_penalty,
         weight=FRESH_ROUGH_OVERHANG_PENALTY_WEIGHT,
         params={'sensor_cfg':WHEEL_CONTACTS,'command_name':'base_velocity',
@@ -349,6 +361,10 @@ class FreshRewardsCfg(RewardsCfg):
                 'airborne_scale':FRESH_STAIR_WHEEL_LOCK_AIR_SCALE,
                 'reverse_scale':FRESH_STAIR_WHEEL_LOCK_REVERSE_SCALE,
                 'reverse_deadband_mps':FRESH_STAIR_WHEEL_LOCK_REVERSE_DEADBAND_MPS})
+    stair_drop_edge_penalty=RewardTermCfg(func=mdp.stair_drop_edge_penalty,
+        weight=FRESH_STAIR_DROP_EDGE_WEIGHT,
+        params={'wheel_cfg':WHEEL_LINKS,'sensor_cfg':WHEEL_CONTACTS,'command_name':'base_velocity',
+                'contact_threshold_n':FRESH_GAIT_CONTACT_THRESHOLD_N,'min_cmd_speed':FRESH_GAIT_MIN_CMD_SPEED})
     stair_edge_slip_penalty=RewardTermCfg(func=mdp.stair_edge_slip_penalty,
         weight=FRESH_STAIR_EDGE_SLIP_WEIGHT,
         params={'sensor_cfg':WHEEL_CONTACTS,'command_name':'base_velocity',
@@ -360,7 +376,13 @@ class FreshRewardsCfg(RewardsCfg):
                 'height_sensor_cfg':HEIGHT_SCANNER,'local_flat_x':FRESH_LOCAL_FLAT_X,'local_flat_max_ptp_m':FRESH_LOCAL_FLAT_MAX_PTP_M,
                 'force_ratio':FRESH_UNEVEN_STUMBLE_FORCE_RATIO,'min_xy_force':FRESH_UNEVEN_STUMBLE_MIN_XY_N,
                 'min_cmd_speed':FRESH_GAIT_MIN_CMD_SPEED,
-                'turn_cmd_threshold':FRESH_SMOOTH_WHEEL_AIRBORNE_TURN_CMD})
+                'turn_cmd_threshold':FRESH_SMOOTH_WHEEL_AIRBORNE_TURN_CMD,
+                'ortho_terrains':('pyramid_stairs','pyramid_stairs_inv','boxes'),
+                'ortho_min_xy_force':FRESH_UNEVEN_STUMBLE_ORTHO_MIN_XY_N,
+                'ortho_force_scale_n':FRESH_UNEVEN_STUMBLE_ORTHO_FORCE_SCALE_N,
+                'wheel_joint_cfg':WHEELS,
+                'wall_scrub_scale':FRESH_UNEVEN_STUMBLE_WALL_SCRUB_SCALE,
+                'wheel_radius_m':FRESH_WHEEL_RADIUS_M})
     # Wheel traction & Step-1 anti-stall guards: suppress airborne wheelspin, reverse-roll & riser stalling while allowing skid-steer turns.
     wheel_slip_and_overspin_l2=RewardTermCfg(func=mdp.wheel_slip_and_overspin_l2,
         weight=FRESH_WHEEL_SLIP_WEIGHT,
@@ -533,7 +555,7 @@ class ThunderFreshEnvCfg(ThunderNewposeEnvCfg):
 
     def __post_init__(self):
         super().__post_init__()
-        self.scene.robot=robot_cfg(pose=POSE,spawn_height=POSE_SPAWN_HEIGHT)
+        self.scene.robot=robot_cfg(pose=POSE,spawn_height=POSE_SPAWN_HEIGHT,wheel_damping=FRESH_WHEEL_DAMPING)
         self.scene.terrain.physics_material=sim_utils.RigidBodyMaterialCfg(
             friction_combine_mode='average',restitution_combine_mode='average',
             static_friction=1.,dynamic_friction=1.,restitution=0.)

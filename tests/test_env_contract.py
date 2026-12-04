@@ -28,7 +28,9 @@ from thunder_lab3.tasks.thunder.config import (
     FRESH_ROUGH_DOUBLE_FLIGHT_WEIGHT,FRESH_ROUGH_OVERHANG_MAX_AIR_S,FRESH_ROUGH_OVERHANG_PENALTY_WEIGHT,
     FRESH_ROUGH_STRIDE_MAX_AIR_S,FRESH_ROUGH_STRIDE_MIN_AIR_S,
     FRESH_ROUGH_STRIDE_REAR_SCALE,FRESH_ROUGH_STRIDE_RHYTHM_WEIGHT,FRESH_ROUGH_STRIDE_STUTTER_SCALE,
+    FRESH_ROUGH_SWING_CLEARANCE_AHEAD_M,FRESH_ROUGH_SWING_CLEARANCE_ALLOW_SINGLE,
     FRESH_ROUGH_SWING_CLEARANCE_ENTRY_SCALE,FRESH_ROUGH_SWING_CLEARANCE_MAX_DOWN_PITCH_DEG,
+    FRESH_ROUGH_SWING_CLEARANCE_OVER_TREAD_M,
     FRESH_ROUGH_SWING_CLEARANCE_TARGET_M,FRESH_ROUGH_SWING_CLEARANCE_WEIGHT,
     FRESH_ROUGH_TROT_GAIT_WEIGHT,
     FRESH_SMOOTH_LEG_VEL_SCALE,FRESH_SMOOTH_WHEEL_AIRBORNE_FLAT_LATERAL_SCALE,
@@ -36,6 +38,7 @@ from thunder_lab3.tasks.thunder.config import (
     FRESH_SMOOTH_WHEEL_AIRBORNE_FLAT_TURN_SCALE,
     FRESH_SMOOTH_WHEEL_AIRBORNE_SLOPE_SCALE,
     FRESH_SMOOTH_WHEEL_AIRBORNE_TURN_CMD,FRESH_SMOOTH_WHEEL_AIRBORNE_WEIGHT,
+    FRESH_STAIR_DROP_EDGE_WEIGHT,
     FRESH_STAIR_EDGE_SLIP_MIN_CONTACT_S,FRESH_STAIR_EDGE_SLIP_WEIGHT,
     FRESH_STAIR_WHEEL_LOCK_AIR_DEADBAND_MPS,FRESH_STAIR_WHEEL_LOCK_AIR_SCALE,
     FRESH_STAIR_WHEEL_LOCK_DEADBAND_MPS,FRESH_STAIR_WHEEL_LOCK_GND_SCALE,
@@ -43,8 +46,10 @@ from thunder_lab3.tasks.thunder.config import (
     FRESH_STAIR_WHEEL_LOCK_WEIGHT,
     FRESH_STAND_STILL_POSTURE_SCALE,FRESH_STRAIGHT_VY_L2_WEIGHT,FRESH_TRACK_YAW_STD,FRESH_TRACK_YAW_WEIGHT,
     FRESH_UNEVEN_STALL_MIN_CMD,FRESH_UNEVEN_STALL_MIN_RATIO,FRESH_UNEVEN_STALL_WEIGHT,
-    FRESH_UNEVEN_STUMBLE_FORCE_RATIO,FRESH_UNEVEN_STUMBLE_MIN_XY_N,FRESH_UNEVEN_STUMBLE_WEIGHT,
-    FRESH_WHEEL_AIR_SPEED_MARGIN,FRESH_WHEEL_GND_SLIP_DEADBAND,FRESH_WHEEL_GND_YAW_DEADBAND_SCALE,
+    FRESH_UNEVEN_STUMBLE_FORCE_RATIO,FRESH_UNEVEN_STUMBLE_MIN_XY_N,
+    FRESH_UNEVEN_STUMBLE_ORTHO_FORCE_SCALE_N,FRESH_UNEVEN_STUMBLE_ORTHO_MIN_XY_N,
+    FRESH_UNEVEN_STUMBLE_WALL_SCRUB_SCALE,FRESH_UNEVEN_STUMBLE_WEIGHT,
+    FRESH_WHEEL_AIR_SPEED_MARGIN,FRESH_WHEEL_DAMPING,FRESH_WHEEL_GND_SLIP_DEADBAND,FRESH_WHEEL_GND_YAW_DEADBAND_SCALE,
     FRESH_WHEEL_RADIUS_M,
     FRESH_WHEEL_RETREAT_WEIGHT,FRESH_WHEEL_REVERSE_SCALE,FRESH_WHEEL_REVERSE_YAW_SCALE,
     FRESH_WHEEL_SLIP_WEIGHT,
@@ -384,6 +389,9 @@ class FullContractTest(unittest.TestCase):
         self.assertEqual(fresh.rough_swing_clearance_reward.params['max_down_pitch_deg'],FRESH_ROUGH_SWING_CLEARANCE_MAX_DOWN_PITCH_DEG)
         self.assertEqual(fresh.rough_swing_clearance_reward.params['exclude_terrains'],('pyramid_stairs',))
         self.assertTrue(fresh.rough_swing_clearance_reward.params['tent_decay'])
+        self.assertEqual(fresh.rough_swing_clearance_reward.params['ahead_look_m'],FRESH_ROUGH_SWING_CLEARANCE_AHEAD_M)
+        self.assertEqual(fresh.rough_swing_clearance_reward.params['over_tread_margin_m'],FRESH_ROUGH_SWING_CLEARANCE_OVER_TREAD_M)
+        self.assertEqual(fresh.rough_swing_clearance_reward.params['allow_single_swing'],FRESH_ROUGH_SWING_CLEARANCE_ALLOW_SINGLE)
         self.assertFalse(hasattr(old,'rough_swing_clearance_reward'))
         self.assertIs(fresh.rough_leg_overhang_penalty.func,mdp.rough_leg_overhang_penalty)
         self.assertEqual(fresh.rough_leg_overhang_penalty.weight,FRESH_ROUGH_OVERHANG_PENALTY_WEIGHT)
@@ -407,6 +415,9 @@ class FullContractTest(unittest.TestCase):
         self.assertEqual(fresh.stair_wheel_lock_l2.params['reverse_scale'],FRESH_STAIR_WHEEL_LOCK_REVERSE_SCALE)
         self.assertEqual(fresh.stair_wheel_lock_l2.params['reverse_deadband_mps'],FRESH_STAIR_WHEEL_LOCK_REVERSE_DEADBAND_MPS)
         self.assertFalse(hasattr(old,'stair_wheel_lock_l2'))
+        self.assertIs(fresh.stair_drop_edge_penalty.func,mdp.stair_drop_edge_penalty)
+        self.assertEqual(fresh.stair_drop_edge_penalty.weight,FRESH_STAIR_DROP_EDGE_WEIGHT)
+        self.assertFalse(hasattr(old,'stair_drop_edge_penalty'))
         self.assertIs(fresh.stair_edge_slip_penalty.func,mdp.stair_edge_slip_penalty)
         self.assertEqual(fresh.stair_edge_slip_penalty.weight,FRESH_STAIR_EDGE_SLIP_WEIGHT)
         self.assertEqual(fresh.stair_edge_slip_penalty.params['min_contact_s'],FRESH_STAIR_EDGE_SLIP_MIN_CONTACT_S)
@@ -415,6 +426,10 @@ class FullContractTest(unittest.TestCase):
         self.assertEqual(fresh.uneven_wheel_stumble_penalty.weight,FRESH_UNEVEN_STUMBLE_WEIGHT)
         self.assertEqual(fresh.uneven_wheel_stumble_penalty.params['force_ratio'],FRESH_UNEVEN_STUMBLE_FORCE_RATIO)
         self.assertEqual(fresh.uneven_wheel_stumble_penalty.params['min_xy_force'],FRESH_UNEVEN_STUMBLE_MIN_XY_N)
+        self.assertEqual(fresh.uneven_wheel_stumble_penalty.params['ortho_terrains'],('pyramid_stairs','pyramid_stairs_inv','boxes'))
+        self.assertEqual(fresh.uneven_wheel_stumble_penalty.params['ortho_min_xy_force'],FRESH_UNEVEN_STUMBLE_ORTHO_MIN_XY_N)
+        self.assertEqual(fresh.uneven_wheel_stumble_penalty.params['ortho_force_scale_n'],FRESH_UNEVEN_STUMBLE_ORTHO_FORCE_SCALE_N)
+        self.assertEqual(fresh.uneven_wheel_stumble_penalty.params['wall_scrub_scale'],FRESH_UNEVEN_STUMBLE_WALL_SCRUB_SCALE)
         self.assertFalse(hasattr(old,'uneven_wheel_stumble_penalty'))
         self.assertIs(fresh.wheel_slip_and_overspin_l2.func,mdp.wheel_slip_and_overspin_l2)
         self.assertEqual(fresh.wheel_slip_and_overspin_l2.weight,FRESH_WHEEL_SLIP_WEIGHT)
@@ -1321,9 +1336,78 @@ class FullContractTest(unittest.TestCase):
                 reverse_deadband_mps=FRESH_STAIR_WHEEL_LOCK_REVERSE_DEADBAND_MPS,
             )
         torch.testing.assert_close(lk_v16, torch.tensor([0.0, 2.92, 0.0, 0.0, 0.0]), atol=1e-5, rtol=0.0)
-        torch.testing.assert_close(lk_v17, torch.tensor([0.0, 1.22, 0.0, 0.0, 0.0]), atol=1e-5, rtol=0.0)
+        exp_rev = 2.0 * (float(FRESH_STAIR_WHEEL_LOCK_REVERSE_SCALE) * (0.30 ** 2)) + 2.0 * (0.50 ** 2)
+        torch.testing.assert_close(lk_v17, torch.tensor([0.0, exp_rev, 0.0, 0.0, 0.0]), atol=1e-5, rtol=0.0)
         torch.testing.assert_close(sl_v16, torch.tensor([0.0, 0.60, 0.0, 0.0, 0.0]), atol=1e-5, rtol=0.0)
         torch.testing.assert_close(df_v16, torch.tensor([0.0, 0.0, 16.0, 0.0, 0.0]), atol=1e-5, rtol=0.0)
+
+        # v2.0 ortho-stair 90-deg riser squeeze detector (catches Step-1 wall push even with F_z=250N on floor!),
+        # wall-scrub 2x multiplier, exact 2.5cm drop-edge placement penalty, and single-leg terrain-relative clearance:
+        from thunder_lab3.tasks.thunder.config import build_exact_stairs_height_and_edge_grids
+        zg_up, em_up = build_exact_stairs_height_and_edge_grids((8.0, 8.0), 1.0, 3.0, 0.28, 0.22, inverted=True)
+        h_grids = np.zeros((1, 2, zg_up.shape[0], zg_up.shape[1]), dtype=np.float32)
+        e_masks = np.zeros((1, 2, zg_up.shape[0], zg_up.shape[1]), dtype=np.bool_)
+        v_grids = np.zeros((1, 2), dtype=np.bool_)
+        h_grids[0, 1] = zg_up; e_masks[0, 1] = em_up; v_grids[0, 1] = True
+        fh_v2 = torch.zeros(4, 2, 4, 3)
+        fh_v2[:, :, :, 2] = 150.0
+        fh_v2[0, :, 0, 0] = -125.0; fh_v2[0, :, 0, 2] = 250.0  # Step-1 wall-squeeze on floor!
+        fh_v2[1, :, 1, :] = 0.0                                 # FL airborne single-leg lift!
+        fh_v2[3, :, 0, 0] = -125.0                              # 40-deg smooth slope normal
+        cf_v2 = fh_v2[:, 0, :, :].clone()
+        wvel_v2 = torch.zeros(4, 4)
+        wvel_v2[0, 0] = 5.0  # FR spinning forward +0.50 m/s into wall!
+        q_v2 = mdp.quat_from_euler_xyz(torch.zeros(4), torch.zeros(4), torch.tensor([0.0, math.pi, 0.0, 0.0]))
+        th_v2 = torch.zeros(4, 4, 3)
+        wh_v2 = torch.zeros(4, 4, 3)
+        wh_v2[:, :, 2] = -1.22  # bottom at -1.32 (pit floor)
+        wh_v2[0, 0, 0] = -1.62; wh_v2[0, 0, 2] = -1.00  # Step-1 inner drop lip (local_x=2.38)
+        wh_v2[1, :, 0] = -1.55; wh_v2[1, 1, 2] = -0.95  # facing -X toward Step 1 (local_x=2.40); FL bottom=-1.05 (h=0.27)
+        bpos_v2 = torch.cat([th_v2, wh_v2], dim=1)
+        g_v2 = torch.tensor([grav_signed(0.0)] * 4, dtype=torch.float32)
+        cmds_v2 = torch.tensor([[0.55, 0.0, 0.0]] * 4, dtype=torch.float32)
+        masks_v2 = {
+            'pyramid_stairs_inv': torch.tensor([True, True, True, False]),
+            'hf_pyramid_slope_inv': torch.tensor([False, False, False, True]),
+        }
+        sc_v2 = Scene(robot=NS(data=NS(
+            joint_vel=NS(torch=wvel_v2), projected_gravity_b=NS(torch=g_v2),
+            body_pos_w=NS(torch=bpos_v2), root_quat_w=NS(torch=q_v2),
+        )))
+        sc_v2.env_origins = torch.zeros(4, 3)
+        sc_v2.terrain = NS(
+            cfg=NS(terrain_type='generator', terrain_generator=NS(size=(8.0, 8.0), sub_terrains={
+                'hf_pyramid_slope_inv': None, 'pyramid_stairs_inv': None})),
+            terrain_levels=torch.zeros(4, dtype=torch.long),
+            terrain_types=torch.tensor([1, 1, 1, 0], dtype=torch.long),
+            thunder_tile_height_grids=h_grids,
+            thunder_tile_drop_edge_masks=e_masks,
+            thunder_tile_has_exact_grid=v_grids,
+            thunder_stair_grid_res=0.025,
+        )
+        sc_v2.sensors = {'contact_forces': NS(data=NS(
+            net_normal_forces_w=NS(torch=cf_v2),
+            net_normal_forces_w_history=NS(torch=fh_v2),
+            current_air_time=NS(torch=torch.full((4, 4), 0.10)),
+        ))}
+        env_v2 = NS(scene=sc_v2, num_envs=4, device='cpu', command_manager=NS(get_command=lambda _: cmds_v2))
+        tcfg_v2 = NS(name='robot', body_ids=[0, 1, 2, 3])
+        wlink_v2 = NS(name='robot', body_ids=[4, 5, 6, 7])
+        with patch.object(mdp, 'get_terrain_masks', return_value=masks_v2):
+            st_v2 = mdp.uneven_wheel_stumble_penalty(
+                env_v2, wcfg, ortho_terrains=('pyramid_stairs', 'pyramid_stairs_inv', 'boxes'),
+                ortho_min_xy_force=25.0, ortho_force_scale_n=100.0,
+                wheel_joint_cfg=wj_v16, wall_scrub_scale=2.0,
+            )
+            de_v2 = mdp.stair_drop_edge_penalty(env_v2, wlink_v2, wcfg)
+            cl_v2 = mdp.rough_swing_clearance_reward(
+                env_v2, wcfg, tcfg_v2, wlink_v2, max_air_s=0.28, max_down_pitch_deg=5.0,
+                exclude_terrains=('pyramid_stairs',), tent_decay=True,
+                wheel_radius_m=0.10, ahead_look_m=0.12, over_tread_margin_m=0.05, allow_single_swing=True,
+            )
+        torch.testing.assert_close(st_v2, torch.tensor([4.0, 0.0, 0.0, 0.0]), atol=1e-5, rtol=0.0)
+        torch.testing.assert_close(de_v2, torch.tensor([1.0, 0.0, 0.0, 0.0]), atol=1e-5, rtol=0.0)
+        torch.testing.assert_close(cl_v2, torch.tensor([0.0, 0.27, 0.0, 0.0]), atol=1e-4, rtol=0.0)
 
         # calf_backward_splay_l2 upper_scale=2.5 amplifies >52 deg crutch over-extension without affecting <10 deg
         q_id=mdp.quat_from_euler_xyz(torch.tensor([0.0]), torch.tensor([0.0]), torch.tensor([0.0])).repeat(2, 1)

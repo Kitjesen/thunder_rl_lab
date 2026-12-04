@@ -38,6 +38,7 @@ class RslRlMoeCtsActorCriticCfg:
     latent_dim: int = MISSING
     norm_type: Literal["l2norm", "simnorm"] = "l2norm"
     activation: str = MISSING
+    teacher_height_scan_max_abs_x: float | None = None
 
 
 @configclass
@@ -58,6 +59,7 @@ class RslRlMoeCtsAlgorithmCfg:
     value_loss_coef: float = MISSING
     load_balance_coef: float = MISSING
     mirror_loss_coef: float = 0.0
+    student_ppo_grad_coef: float = 0.0
     use_clipped_value_loss: bool = MISSING
     clip_param: float = MISSING
     teacher_env_ratio: float = MISSING

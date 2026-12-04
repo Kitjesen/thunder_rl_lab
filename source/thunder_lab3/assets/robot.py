@@ -12,11 +12,13 @@ from isaaclab_newton.sim.schemas import NewtonArticulationCfg
 from .contract import POSE, validate_urdf
 
 
-def robot_cfg(*, pose=None, spawn_height=0.46):
+def robot_cfg(*, pose=None, spawn_height=0.46, wheel_damping=1.0):
     """Build a robot; alternate poses and their reset height require explicit opt-in."""
     pose = dict(POSE if pose is None else pose)
     if not math.isfinite(spawn_height) or spawn_height <= 0:
         raise ValueError("Spawn height must be finite and positive")
+    if not math.isfinite(wheel_damping) or wheel_damping <= 0:
+        raise ValueError("Wheel damping must be finite and positive")
     asset = validate_urdf(os.environ["NEWPOSE_URDF"], pose=pose)
     cache = str(Path(os.environ["NEWPOSE_USD_CACHE"]).resolve())
     return ArticulationCfg(prim_path="{ENV_REGEX_NS}/Robot",
@@ -31,4 +33,4 @@ def robot_cfg(*, pose=None, spawn_height=0.46):
             actuator_effort_limit=120., actuator_velocity_limit=17.48, joint_effort_limit=120., joint_velocity_limit=17.48,
             saturation_effort=120., stiffness=90., damping=6.93, friction=0.),
             "wheels": ImplicitActuatorCfg(joint_names_expr=[".*_foot_joint"],joint_effort_limit=17.,
-                joint_velocity_limit=asset["wheel_velocity_limit"],stiffness=0.,damping=1.,friction=0.)})
+                joint_velocity_limit=asset["wheel_velocity_limit"],stiffness=0.,damping=float(wheel_damping),friction=0.)})

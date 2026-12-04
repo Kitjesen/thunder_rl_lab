@@ -169,12 +169,15 @@ class CommandTests(unittest.TestCase):
         term._requested_velocity_command_b[:8] = 100.
         term._requested_velocity_command_b[8:] = -100.
         term._update_command()
-        upper = torch.tensor([[4.2, .5, 1.], [1., .5, 1.], [1., .5, 1.], [1., 1., 1.5],
+        sx_lo, sx_hi = STAIR_COMMAND_RANGES["lin_vel_x"]
+        sy_lo, sy_hi = STAIR_COMMAND_RANGES["lin_vel_y"]
+        sz_lo, sz_hi = STAIR_COMMAND_RANGES["ang_vel_yaw"]
+        upper = torch.tensor([[4.2, .5, 1.], [sx_hi, sy_hi, sz_hi], [sx_hi, sy_hi, sz_hi], [1., 1., 1.5],
                               [1.5, 1., 1.5], [1.5, 1., 1.5], [1.5, 1., 1.5], [1.5, 1., 1.5]])
         lower = -upper.clone()
         lower[0, 0] = -4.5
-        lower[1, 0] = -0.6
-        lower[2, 0] = -0.6
+        lower[1, :] = torch.tensor([sx_lo, sy_lo, sz_lo])
+        lower[2, :] = torch.tensor([sx_lo, sy_lo, sz_lo])
         torch.testing.assert_close(term.command, torch.cat((upper, lower)))
         flat, _, _ = fixture(("flat",) * 4, counter=45000 * 24)
         flat.reset()

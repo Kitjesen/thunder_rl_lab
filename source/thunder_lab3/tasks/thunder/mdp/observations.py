@@ -121,7 +121,7 @@ class NoisyPolicyFrame(ManagerTermBase):
         return self.state.apply(raw, int(env.common_step_counter))
 
 
-def actuator_ratios(robot, canonical):
+def actuator_ratios(robot, canonical, wheel_damping_nominal=1.0):
     # Explicit PD stores gains in its actuator, while implicit gains belong to the articulation.
     kp = torch.zeros_like(robot.data.joint_pos.torch)
     kd = torch.zeros_like(kp)
@@ -131,7 +131,10 @@ def actuator_ratios(robot, canonical):
     # Historical critic slots concatenate hip, thigh, calf groups, unlike the leg-major actor.
     gain_order = [robot.joint_names.index(f"{leg}_{kind}_joint")
                   for kind in ("hip", "thigh", "calf", "foot") for leg in ("fr", "fl", "rr", "rl")]
-    normalizer = torch.tensor([6.93] * 12 + [1.0] * 4, device=kp.device, dtype=kp.dtype)
+    wheel_norm = float(wheel_damping_nominal)
+    if wheel_norm <= 0.0:
+        raise ValueError("Nominal wheel damping must be positive")
+    normalizer = torch.tensor([6.93] * 12 + [wheel_norm] * 4, device=kp.device, dtype=kp.dtype)
     return (kp[:, gain_order[:12]] / 90.).clamp(0,3), (kd[:, gain_order] / normalizer).clamp(0,3)
 
 
@@ -168,7 +171,10 @@ def critic_frame(env):
         env._newpose_wheel_order = [sensor.body_names.index(n) for n in WHEEL_BODIES]
     height = (env.scene["height_scanner"].data.pos_w.torch[:, 2:3]
         - env.scene["height_scanner"].data.ray_hits_w.torch[..., 2] - 0.5).clamp(-1, 1)
-    kp, kd = actuator_ratios(robot, ids)
+    wheel_cfg = getattr(getattr(getattr(env, "cfg", None), "scene", None), "robot", None)
+    wheel_act = wheel_cfg.actuators.get("wheels") if wheel_cfg is not None and getattr(wheel_cfg, "actuators", None) else None
+    wheel_damping_nominal = float(getattr(wheel_act, "damping", 1.0) or 1.0)
+    kp, kd = actuator_ratios(robot, ids, wheel_damping_nominal=wheel_damping_nominal)
     privileged = normalized_features(robot.data.joint_acc.torch[:, ids],
         robot.actuators.applied_effort.torch[:, ids],
         sensor.data.net_normal_forces_w.torch[:, env._newpose_wheel_order], env.episode_length_buf == 0)

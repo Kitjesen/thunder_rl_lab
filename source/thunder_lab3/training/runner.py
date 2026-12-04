@@ -66,6 +66,37 @@ class ThunderMoeCtsRunner(MoeCtsRunner):
             self.environment_resume_status = {"mode": "fresh_random_initialization", "start_update": 0}
         super().__init__(env, train_cfg, log_dir, device)
 
+    def _construct_algorithm(self, obs):
+        alg = super()._construct_algorithm(obs)
+        max_abs_x = getattr(alg.policy, "teacher_height_scan_max_abs_x", None)
+        if max_abs_x is not None:
+            raw_env = getattr(self.env, "unwrapped", self.env)
+            scene = getattr(raw_env, "scene", None)
+            sensor = None
+            if scene is not None:
+                sensors = getattr(scene, "sensors", None)
+                if isinstance(sensors, dict) and "height_scanner" in sensors:
+                    sensor = sensors["height_scanner"]
+                elif hasattr(scene, "__getitem__"):
+                    try:
+                        sensor = scene["height_scanner"]
+                    except (KeyError, TypeError):
+                        sensor = None
+            if sensor is None:
+                raise ValueError("teacher_height_scan_max_abs_x requires scene['height_scanner']")
+            starts = sensor.ray_starts
+            if not isinstance(starts, torch.Tensor):
+                starts = starts.torch
+            if starts.ndim == 3:
+                starts = starts[0]
+            if starts.shape[0] != 187:
+                raise ValueError(f"Expected 187 height_scanner rays for 309-dim critic, got {starts.shape[0]}")
+            mask = torch.ones(self.critic_dim, dtype=torch.float32, device=self.device)
+            keep = starts[:, 0].abs() <= (float(max_abs_x) + 1.0e-5)
+            mask[56:243] = keep.to(device=self.device, dtype=torch.float32)
+            alg.policy.set_teacher_obs_mask(mask)
+        return alg
+
     def load(self, path, load_optimizer=True, map_location=None):
         warmstart = os.environ.get("NEWPOSE_WARMSTART_WEIGHTS_ONLY") == "1"
         # The upstream play entry loads with its default True; playback and warmstart never resume optimizers/course.

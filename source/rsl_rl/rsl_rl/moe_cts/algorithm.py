@@ -40,6 +40,7 @@ class MoECTS(BaseAlgorithm):
         entropy_coef: float = 0.01,
         load_balance_coef: float = 0.01,
         mirror_loss_coef: float = 0.0,
+        student_ppo_grad_coef: float = 0.0,
         learning_rate: float = 0.001,
         student_encoder_learning_rate: float = 0.001,
         max_grad_norm: float = 1.0,
@@ -108,6 +109,9 @@ class MoECTS(BaseAlgorithm):
         if mirror_loss_coef < 0.0:
             raise ValueError(f"mirror_loss_coef must be non-negative, got {mirror_loss_coef}.")
         self.mirror_loss_coef = float(mirror_loss_coef)
+        if student_ppo_grad_coef < 0.0:
+            raise ValueError(f"student_ppo_grad_coef must be non-negative, got {student_ppo_grad_coef}.")
+        self.student_ppo_grad_coef = float(student_ppo_grad_coef)
         self.gamma = gamma
         self.lam = lam
         self.max_grad_norm = max_grad_norm
@@ -225,6 +229,8 @@ class MoECTS(BaseAlgorithm):
         # PPO gradients so the student-only pass cannot reduce stale actor/critic
         # gradients from the final PPO mini-batch.
         self.optimizer.zero_grad(set_to_none=True)
+        if self.student_ppo_grad_coef > 0.0:
+            self.optimizer_stu_enc.zero_grad(set_to_none=True)
         student_totals, student_updates = self._update_student_batches(
             self._mini_batch_generator(teacher_samples, batch_indices),
             augmented_teacher_samples,
@@ -246,6 +252,7 @@ class MoECTS(BaseAlgorithm):
         original_mask: torch.Tensor,
     ) -> tuple[dict[str, float], int]:
         use_mirror_loss = self.symmetry is not None and self.mirror_loss_coef > 0.0
+        use_student_ppo_grad = self.student_ppo_grad_coef > 0.0
         totals = {"value": 0.0, "surrogate": 0.0, "entropy": 0.0}
         if use_mirror_loss:
             if int(self.symmetry.num_aug) != 2 or teacher_samples % 2 != 0 or student_samples % 2 != 0:
@@ -277,6 +284,7 @@ class MoECTS(BaseAlgorithm):
                 obs_batch[teacher_samples:student_stop],
                 actions_batch[teacher_samples:student_stop],
                 False,
+                detach_student_encoder=not use_student_ppo_grad,
             )
             actions_log_prob_batch, value_batch, mu_batch, sigma_batch, entropy_batch = [
                 torch.cat([teacher, student], dim=0)
@@ -335,12 +343,25 @@ class MoECTS(BaseAlgorithm):
                 totals["mirror"] += mirror_loss.item()
 
             self.optimizer.zero_grad()
+            if use_student_ppo_grad:
+                self.optimizer_stu_enc.zero_grad()
             loss.backward()
             if self.is_multi_gpu:
                 self.reduce_parameters()
             parameters = (parameter for group in self.optimizer.param_groups for parameter in group["params"])
             nn.utils.clip_grad_norm_(parameters, self.max_grad_norm)
             self.optimizer.step()
+            if use_student_ppo_grad:
+                stu_lr = max(float(self.optimizer_stu_enc.param_groups[0]["lr"]), 1.0e-8)
+                trust_scale = min(1.0, float(self.learning_rate) / stu_lr)
+                grad_scale = self.student_ppo_grad_coef * trust_scale
+                stu_params = list(self.policy.student_moe_encoder.parameters())
+                if grad_scale != 1.0:
+                    for parameter in stu_params:
+                        if parameter.grad is not None:
+                            parameter.grad.mul_(grad_scale)
+                nn.utils.clip_grad_norm_(stu_params, self.max_grad_norm)
+                self.optimizer_stu_enc.step()
 
             totals["value"] += value_loss.item()
             totals["surrogate"] += surrogate_loss.item()
@@ -361,7 +382,7 @@ class MoECTS(BaseAlgorithm):
             student_latent, gating_weights = self.policy.student_moe_encoder(actor_obs[teacher_samples:])
             with torch.no_grad():
                 critic_obs = self.policy.critic_obs_normalizer(self.policy.get_critic_obs(obs_batch))
-                teacher_latent = self.policy.teacher_encoder(critic_obs[teacher_samples:])
+                teacher_latent = self.policy.encode_teacher(critic_obs[teacher_samples:])
             latent_loss = (teacher_latent - student_latent).pow(2).mean()
             mean_usage = gating_weights.mean(dim=0)
             target_usage = torch.full_like(mean_usage, 1.0 / gating_weights.shape[1])
@@ -398,8 +419,9 @@ class MoECTS(BaseAlgorithm):
         obs: TensorDict,
         actions: torch.Tensor,
         is_teacher: bool,
+        detach_student_encoder: bool = True,
     ) -> tuple[torch.Tensor, ...]:
-        self.policy.act(obs, is_teacher)
+        self.policy.act(obs, is_teacher, detach_student_encoder=detach_student_encoder)
         return (
             self.policy.get_actions_log_prob(actions),
             self.policy.evaluate(obs, is_teacher),

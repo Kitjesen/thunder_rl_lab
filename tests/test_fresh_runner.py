@@ -82,8 +82,19 @@ class FreshRunnerTests(unittest.TestCase):
             'use_symmetric_augmentation':True,
             'symmetry_class':'thunder_lab3.tasks.thunder.mdp.symmetry:ThunderSymmetry'}
         cfg['algorithm']['mirror_loss_coef']=4.0
+        cfg['algorithm']['student_ppo_grad_coef']=0.30
+        cfg['policy']['teacher_height_scan_max_abs_x']=0.30
         with tempfile.TemporaryDirectory(prefix='thunder_mirror_cpu_') as directory:
             runner=ThunderMoeCtsRunner(env,cfg,directory,'cpu')
+            # Verify blind-ahead teacher mask zeroes forward/rear lookahead rays (|x|>0.30m) while keeping belly & state_dict untouched
+            mask = runner.alg.policy._teacher_obs_mask
+            self.assertIsNotNone(mask)
+            self.assertEqual(mask.shape, (309,))
+            self.assertTrue(torch.equal(mask[:56], torch.ones(56)))
+            self.assertTrue(torch.equal(mask[243:], torch.ones(66)))
+            self.assertGreater(int((mask[56:243] == 0.0).sum().item()), 0)
+            self.assertGreater(int((mask[56:243] == 1.0).sum().item()), 0)
+            self.assertNotIn('_teacher_obs_mask', runner.alg.policy.state_dict())
             # Deliberately break actor & std symmetry before update to prove mirror_loss drives it down
             # even when mirrored PPO importance ratios would otherwise vanish.
             with torch.no_grad():
