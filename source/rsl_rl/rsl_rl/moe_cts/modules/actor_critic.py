@@ -218,7 +218,10 @@ class ActorCriticMoECTS(nn.Module):
             else nullcontext()
         )
         with amp_ctx:
-            single_obs = self.single_obs_normalizer(obs["single_obs"])
+            raw_single = obs["single_obs"]
+            if raw_single.is_inference():
+                raw_single = raw_single.clone()
+            single_obs = self.single_obs_normalizer(raw_single)
             critic_obs = self.critic_obs_normalizer(self.get_critic_obs(obs))
             if is_teacher:
                 latent = self.encode_teacher(critic_obs)
@@ -278,13 +281,15 @@ class ActorCriticMoECTS(nn.Module):
     def get_actor_obs(self, obs: TensorDict) -> torch.Tensor:
         groups = self.obs_groups["policy"]
         if len(groups) == 1:
-            return obs[groups[0]]
+            value = obs[groups[0]]
+            return value.clone() if value.is_inference() else value
         return torch.cat([obs[group] for group in groups], dim=-1)
 
     def get_critic_obs(self, obs: TensorDict) -> torch.Tensor:
         groups = self.obs_groups["critic"]
         if len(groups) == 1:
-            return obs[groups[0]]
+            value = obs[groups[0]]
+            return value.clone() if value.is_inference() else value
         return torch.cat([obs[group] for group in groups], dim=-1)
 
     def get_actions_log_prob(self, actions: torch.Tensor) -> torch.Tensor:
