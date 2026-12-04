@@ -409,12 +409,15 @@ def apply_straight_command_snap(
     if rand_u is None:
         rand_u = torch.rand(commands.shape[0], device=commands.device)
     snap = (commands[:, 0].abs() > float(min_vx_mps)) & (rand_u < float(straight_prob))
-    if bool(snap.any()):
-        out = commands.clone()
-        out[snap, 1] = 0.0
-        out[snap, 2] = 0.0
-        return out
-    return commands
+    zero = torch.zeros_like(commands[:, 1])
+    return torch.stack(
+        (
+            commands[:, 0],
+            torch.where(snap, zero, commands[:, 1]),
+            torch.where(snap, zero, commands[:, 2]),
+        ),
+        dim=-1,
+    )
 
 
 def clamp_climb_height_scan(
@@ -492,6 +495,9 @@ def wrap_angle_pi(angle: torch.Tensor) -> torch.Tensor:
     return torch.atan2(torch.sin(angle), torch.cos(angle))
 
 
+_CARDINAL_YAW_CACHE: dict[torch.device, torch.Tensor] = {}
+
+
 def sample_climb_spawn_yaw(
     num_envs: int,
     *,
@@ -503,7 +509,11 @@ def sample_climb_spawn_yaw(
     """Sample world spawn yaw on climb tiles: ``straight_prob`` near-perpendicular, else oblique."""
     if num_envs <= 0:
         return torch.empty((0,), dtype=torch.float32, device=device)
-    cardinals = torch.tensor([0.0, 0.5 * math.pi, math.pi, 1.5 * math.pi], dtype=torch.float32, device=device)
+    dev = torch.device(device)
+    cardinals = _CARDINAL_YAW_CACHE.get(dev)
+    if cardinals is None:
+        cardinals = torch.tensor([0.0, 0.5 * math.pi, math.pi, 1.5 * math.pi], dtype=torch.float32, device=dev)
+        _CARDINAL_YAW_CACHE[dev] = cardinals
     wall_idx = torch.randint(0, 4, (num_envs,), device=device)
     base_yaw = cardinals[wall_idx]
 
@@ -681,9 +691,12 @@ def compute_climb_rebound_l2(
     wall_base_scale: float | torch.Tensor = 1.0,
     l1_weight: float = CLIMB_REBOUND_L1_WEIGHT,
     l2_weight: float = CLIMB_REBOUND_L2_WEIGHT,
+    precomputed_speeds: tuple[torch.Tensor, torch.Tensor, torch.Tensor] | None = None,
 ) -> torch.Tensor:
     """L1+L2 backward recoil penalty against commanded direction with height-aware deadband/scale."""
-    v_along, _, cmd_speed = commanded_frame_speeds_w(lin_vel_w, cmd_xy, desired_yaw)
+    v_along, _, cmd_speed = (
+        precomputed_speeds if precomputed_speeds is not None else commanded_frame_speeds_w(lin_vel_w, cmd_xy, desired_yaw)
+    )
     db = deadband_mps if isinstance(deadband_mps, torch.Tensor) else float(deadband_mps)
     rebound = torch.clamp(-v_along - db, min=0.0)
     raw = float(l1_weight) * rebound + float(l2_weight) * torch.square(rebound)
@@ -704,9 +717,12 @@ def compute_climb_lateral_dodge_l2(
     is_heading_locked: torch.Tensor,
     deadband_mps: float = CLIMB_LATERAL_DODGE_DEADBAND_MPS,
     min_cmd_mps: float = 0.20,
+    precomputed_speeds: tuple[torch.Tensor, torch.Tensor, torch.Tensor] | None = None,
 ) -> torch.Tensor:
     """Squared uncommanded perpendicular strafing speed on climb tiles."""
-    _, v_perp, cmd_speed = commanded_frame_speeds_w(lin_vel_w, cmd_xy, desired_yaw)
+    _, v_perp, cmd_speed = (
+        precomputed_speeds if precomputed_speeds is not None else commanded_frame_speeds_w(lin_vel_w, cmd_xy, desired_yaw)
+    )
     excess = torch.clamp(torch.abs(v_perp) - float(deadband_mps), min=0.0)
     active = is_heading_locked & (cmd_speed > float(min_cmd_mps))
     return torch.where(active, torch.square(excess), torch.zeros_like(excess))
@@ -725,9 +741,12 @@ def compute_climb_wall_stall(
     target_h: torch.Tensor | None = None,
     top_margin_m: float = CLIMB_WALL_STALL_TOP_MARGIN_M,
     vz_scale: float = CLIMB_WALL_STALL_VZ_SCALE,
+    precomputed_speeds: tuple[torch.Tensor, torch.Tensor, torch.Tensor] | None = None,
 ) -> torch.Tensor:
     """Smooth [0, 1] penalty for stalling at wall base or hanging motionless mid-wall."""
-    v_along, _, cmd_speed = commanded_frame_speeds_w(lin_vel_w, cmd_xy, desired_yaw)
+    v_along, _, cmd_speed = (
+        precomputed_speeds if precomputed_speeds is not None else commanded_frame_speeds_w(lin_vel_w, cmd_xy, desired_yaw)
+    )
     v_eff = torch.clamp(v_along, min=0.0)
     if lin_vel_z is not None:
         v_eff = v_eff + float(vz_scale) * torch.clamp(lin_vel_z, min=0.0)
@@ -882,13 +901,43 @@ def detect_front_wheel_wall_touch(
         & (z_4d <= z_hi_4d + float(wheel_radius_m))
         & (other_4d <= r_4d + 0.15)
     )
-    masked_err = torch.where(valid, wall_err, torch.full_like(wall_err, 1.0e4))
+    masked_err = torch.where(valid, wall_err, 1.0e4)
     n_envs = wheel_pos_w.shape[0]
     best_idx = masked_err.reshape(n_envs, 16).argmin(dim=1)
     touched = valid.reshape(n_envs, 16).any(dim=1)
-    stage_idx = torch.where(touched, (best_idx // 4) % 2, torch.zeros_like(best_idx))
-    face_idx = torch.where(touched, best_idx % 4, torch.zeros_like(best_idx))
+    stage_idx = torch.where(touched, (best_idx // 4) % 2, 0)
+    face_idx = torch.where(touched, best_idx % 4, 0)
     return touched, stage_idx, face_idx
+
+
+_NOSE_GEOM_CACHE: dict[
+    tuple[torch.device, torch.dtype, tuple[tuple[tuple[float, float, float], tuple[float, float, float]], ...]],
+    tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor],
+] = {}
+
+
+def _get_nose_geometry_cache(
+    device: torch.device,
+    dtype: torch.dtype,
+    nose_boxes_b: tuple[tuple[tuple[float, float, float], tuple[float, float, float]], ...],
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+    key = (device, dtype, nose_boxes_b)
+    cached = _NOSE_GEOM_CACHE.get(key)
+    if cached is not None:
+        return cached
+    signs = torch.tensor(_UNIT_BOX_SIGNS, dtype=dtype, device=device)  # (8, 3)
+    corners_list = [
+        torch.tensor(center, dtype=dtype, device=device) + signs * torch.tensor(half_ext, dtype=dtype, device=device)
+        for center, half_ext in nose_boxes_b
+    ]
+    # Stack all boxes -> (K*8, 3) for single matmul rotation against base rotation matrix
+    corners_flat = torch.cat(corners_list, dim=0)
+    edge_a = torch.tensor([e[0] for e in _BOX_EDGES], dtype=torch.long, device=device)
+    edge_b = torch.tensor([e[1] for e in _BOX_EDGES], dtype=torch.long, device=device)
+    normals_lut = torch.tensor(_CARDINAL_NORMALS, dtype=dtype, device=device)
+    cached = (corners_flat, edge_a, edge_b, normals_lut)
+    _NOSE_GEOM_CACHE[key] = cached
+    return cached
 
 
 def compute_nose_wall_closing_penalty(
@@ -911,62 +960,76 @@ def compute_nose_wall_closing_penalty(
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
     """Clip both nose collision boxes to active wall height and penalize unsafe wall-normal closing."""
     device, dtype = root_pos_w.device, root_pos_w.dtype
-    signs = torch.tensor(_UNIT_BOX_SIGNS, dtype=dtype, device=device)
-    edge_a = torch.tensor([e[0] for e in _BOX_EDGES], dtype=torch.long, device=device)
-    edge_b = torch.tensor([e[1] for e in _BOX_EDGES], dtype=torch.long, device=device)
-    normals_lut = torch.tensor(_CARDINAL_NORMALS, dtype=dtype, device=device)
+    n_envs = root_pos_w.shape[0]
+    n_boxes = len(nose_boxes_b)
+    corners_flat, edge_a, edge_b, normals_lut = _get_nose_geometry_cache(device, dtype, nose_boxes_b)
+
+    # Rotate all K*8 corners in one bmm using rotation matrix from wxyz unit quaternion.
+    qw, qx, qy, qz = root_quat_w[:, 0], root_quat_w[:, 1], root_quat_w[:, 2], root_quat_w[:, 3]
+    xx, yy, zz = qx * qx, qy * qy, qz * qz
+    xy, xz, yz = qx * qy, qx * qz, qy * qz
+    wx, wy, wz = qw * qx, qw * qy, qw * qz
+    # Columns of R^T (= rows of R): shape (N, 3, 3) -> corners_flat (K*8, 3) @ R^T
+    r_mat_t = torch.stack(
+        (
+            torch.stack((1.0 - 2.0 * (yy + zz), 2.0 * (xy + wz), 2.0 * (xz - wy)), dim=-1),
+            torch.stack((2.0 * (xy - wz), 1.0 - 2.0 * (xx + zz), 2.0 * (yz + wx)), dim=-1),
+            torch.stack((2.0 * (xz + wy), 2.0 * (yz - wx), 1.0 - 2.0 * (xx + yy)), dim=-1),
+        ),
+        dim=1,
+    )
+    # Use einsum (fast batched matmul without expand copy): r_w[n, m, j] = sum_i corners_flat[m, i] * r_mat_t[n, i, j]
+    r_w = torch.einsum("mi,nij->nmj", corners_flat, r_mat_t)
+
+    # Project onto wall-normal scalar directly (w x r) · n = (n x w) · r -> avoids 3D edge interpolation.
+    n_dir = normals_lut[wall_face.long().clamp(0, 3)]  # (N, 3)
+    n_cross_w = torch.linalg.cross(n_dir, root_ang_vel_w, dim=-1)  # (N, 3)
 
     rel_root = root_pos_w - env_origins
-    z_lo = wall_z_lo.unsqueeze(1)
-    z_hi = wall_z_hi.unsqueeze(1)
+    rel_root_z = rel_root[:, 2:3]
+    rel_root_n = (rel_root * n_dir).sum(dim=-1, keepdim=True)
+    lin_vel_n = (root_lin_vel_w * n_dir).sum(dim=-1, keepdim=True)
 
-    pts_list: list[torch.Tensor] = []
-    vel_list: list[torch.Tensor] = []
-    val_list: list[torch.Tensor] = []
-    for center, half_ext in nose_boxes_b:
-        c_t = torch.tensor(center, dtype=dtype, device=device)
-        e_t = torch.tensor(half_ext, dtype=dtype, device=device)
-        corners_b = c_t + signs * e_t
-        r_w = _quat_rotate_wxyz(root_quat_w.unsqueeze(1), corners_b.unsqueeze(0))
-        p_rel = rel_root.unsqueeze(1) + r_w
-        w_exp = root_ang_vel_w.unsqueeze(1).expand_as(r_w)
-        v_w = root_lin_vel_w.unsqueeze(1) + torch.linalg.cross(w_exp, r_w, dim=-1)
+    c_z = (rel_root_z + r_w[..., 2]).view(n_envs, n_boxes, 8)
+    c_pn = (rel_root_n + torch.einsum("nmj,nj->nm", r_w, n_dir)).view(n_envs, n_boxes, 8)
+    c_vn = (lin_vel_n + torch.einsum("nmj,nj->nm", r_w, n_cross_w)).view(n_envs, n_boxes, 8)
 
-        c_valid = (p_rel[..., 2] >= z_lo) & (p_rel[..., 2] <= z_hi)
-        pa, pb = p_rel[:, edge_a, :], p_rel[:, edge_b, :]
-        va, vb = v_w[:, edge_a, :], v_w[:, edge_b, :]
-        za, zb = pa[..., 2], pb[..., 2]
-        dz = zb - za
-        dz_safe = torch.where(dz.abs() > 1.0e-7, dz, torch.ones_like(dz))
+    z_lo = wall_z_lo[:, None, None]
+    z_hi = wall_z_hi[:, None, None]
+    c_valid = (c_z >= z_lo) & (c_z <= z_hi)
 
-        cross_hi = ((za - z_hi) * (zb - z_hi)) < 0.0
-        t_hi = torch.where(cross_hi, (z_hi - za) / dz_safe, torch.zeros_like(dz)).clamp(0.0, 1.0)
-        p_hi = pa + t_hi.unsqueeze(-1) * (pb - pa)
-        v_hi = va + t_hi.unsqueeze(-1) * (vb - va)
+    za, zb = c_z[:, :, edge_a], c_z[:, :, edge_b]
+    pna, pnb = c_pn[:, :, edge_a], c_pn[:, :, edge_b]
+    vna, vnb = c_vn[:, :, edge_a], c_vn[:, :, edge_b]
+    dz = zb - za
+    dz_safe = torch.where(dz.abs() > 1.0e-7, dz, 1.0)
+    dpn = pnb - pna
+    dvn = vnb - vna
 
-        cross_lo = ((za - z_lo) * (zb - z_lo)) < 0.0
-        t_lo = torch.where(cross_lo, (z_lo - za) / dz_safe, torch.zeros_like(dz)).clamp(0.0, 1.0)
-        p_lo = pa + t_lo.unsqueeze(-1) * (pb - pa)
-        v_lo = va + t_lo.unsqueeze(-1) * (vb - va)
+    cross_hi = ((za - z_hi) * (zb - z_hi)) < 0.0
+    t_hi = torch.where(cross_hi, (z_hi - za) / dz_safe, 0.0).clamp(0.0, 1.0)
+    pn_hi = pna + t_hi * dpn
+    vn_hi = vna + t_hi * dvn
 
-        pts_list.extend([p_rel, p_hi, p_lo])
-        vel_list.extend([v_w, v_hi, v_lo])
-        val_list.extend([c_valid, cross_hi, cross_lo])
+    cross_lo = ((za - z_lo) * (zb - z_lo)) < 0.0
+    t_lo = torch.where(cross_lo, (z_lo - za) / dz_safe, 0.0).clamp(0.0, 1.0)
+    pn_lo = pna + t_lo * dpn
+    vn_lo = vna + t_lo * dvn
 
-    pts = torch.cat(pts_list, dim=1)
-    vels = torch.cat(vel_list, dim=1)
-    valid = torch.cat(val_list, dim=1)
+    pts_n = torch.cat((c_pn, pn_hi, pn_lo), dim=2).reshape(n_envs, -1)
+    vels_n = torch.cat((c_vn, vn_hi, vn_lo), dim=2).reshape(n_envs, -1)
+    valid = torch.cat((c_valid, cross_hi, cross_lo), dim=2).reshape(n_envs, -1)
 
-    n_dir = normals_lut[wall_face.long().clamp(0, 3)].unsqueeze(1)
-    d_i = wall_r.unsqueeze(1) - (pts * n_dir).sum(dim=-1)
-    u_i = torch.clamp((vels * n_dir).sum(dim=-1), min=0.0)
-    d_req_i = float(safe_margin_m) + float(response_time_s) * u_i + (u_i * u_i) / (2.0 * float(decel_mps2))
+    d_i = wall_r.unsqueeze(1) - pts_n
+    u_i = torch.clamp(vels_n, min=0.0)
+    inv_2a = 1.0 / (2.0 * float(decel_mps2))
+    d_req_i = float(safe_margin_m) + float(response_time_s) * u_i + (u_i * u_i) * inv_2a
     pen_i = torch.clamp((d_req_i - d_i) / float(scale_m), min=0.0, max=float(max_penalty))
 
     has_clipped = valid.any(dim=1)
-    min_gap_m = torch.where(valid, d_i, torch.full_like(d_i, 1.0e4)).amin(dim=1)
-    raw_pen = torch.where(valid, pen_i, torch.zeros_like(pen_i)).amax(dim=1)
-    penalty = torch.where(active & has_clipped, raw_pen, torch.zeros_like(raw_pen))
+    min_gap_m = torch.where(valid, d_i, 1.0e4).amin(dim=1)
+    raw_pen = torch.where(valid, pen_i, 0.0).amax(dim=1)
+    penalty = torch.where(active & has_clipped, raw_pen, 0.0)
     return penalty, min_gap_m, has_clipped
 
 
@@ -999,13 +1062,16 @@ def compute_climb_airborne_misbehavior(
     back_scale: float = CLIMB_AIRBORNE_BACK_SCALE,
     leg_vel_scale: float = CLIMB_AIRBORNE_LEG_VEL_SCALE,
     min_cmd_mps: float = 0.20,
+    precomputed_speeds: tuple[torch.Tensor, torch.Tensor, torch.Tensor] | None = None,
 ) -> torch.Tensor:
     """Allow clean upward/forward jump flight while penalizing mid-air drop, backward drift, and leg flailing."""
     grounded = (wheel_forces_n >= float(force_threshold_n)).sum(dim=1)
     airborne = in_climb_zone & (grounded == 0)
     down_ex = torch.clamp(-lin_vel_w[:, 2] - float(down_deadband_mps), min=0.0)
     down_pen = float(down_scale) * (0.5 * down_ex + torch.square(down_ex))
-    v_along, _, cmd_speed = commanded_frame_speeds_w(lin_vel_w, cmd_xy, desired_yaw)
+    v_along, _, cmd_speed = (
+        precomputed_speeds if precomputed_speeds is not None else commanded_frame_speeds_w(lin_vel_w, cmd_xy, desired_yaw)
+    )
     back_ex = torch.clamp(-v_along - float(back_deadband_mps), min=0.0)
     back_pen = torch.where(
         cmd_speed > float(min_cmd_mps),
@@ -1061,16 +1127,17 @@ def compute_climb_wheel_height_sync_l2(
 
 
 def compute_phased_contact_force_excess_l1(
-    forces_w_history: torch.Tensor,
+    forces_w_history: torch.Tensor | None,
     low_threshold_n: float,
     ascent_threshold_n: float,
     is_mid_climb: torch.Tensor,
     low_max_excess_n: float,
     ascent_max_excess_n: float,
     ascent_scale: float = 1.0,
+    peak_forces: torch.Tensor | None = None,
 ) -> torch.Tensor:
     """Phased, capped L1 impact force excess in Newtons: strict low/flat vs relaxed mid-wall."""
-    peak = torch.linalg.norm(forces_w_history, dim=-1).amax(dim=1)
+    peak = peak_forces if peak_forces is not None else torch.linalg.norm(forces_w_history, dim=-1).amax(dim=1)
     low_excess = torch.clamp(peak - float(low_threshold_n), min=0.0).sum(dim=1).clamp(max=float(low_max_excess_n))
     ascent_excess = (
         torch.clamp(peak - float(ascent_threshold_n), min=0.0).sum(dim=1).clamp(max=float(ascent_max_excess_n))

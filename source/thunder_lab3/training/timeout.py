@@ -16,10 +16,12 @@ def terminal_timeout_reward(algorithm, rewards, dones, extras, terminated):
         return rewards, extras, 0
     extras = dict(extras)
     timeouts = extras.pop("time_outs").to(device=rewards.device, dtype=torch.bool).reshape(-1)
-    if timeouts.shape != dones.shape or (timeouts & ~dones.bool()).any():
+    if timeouts.shape != dones.shape:
         raise ValueError("Timeout flags must be a subset of the current done mask")
     if not timeouts.any():
         return rewards, extras, 0
+    if (timeouts & ~dones.bool()).any():
+        raise ValueError("Timeout flags must be a subset of the current done mask")
     if terminated is None:
         raise ValueError("Cannot distinguish a true termination from a timeout")
     terminated = terminated.to(device=rewards.device, dtype=torch.bool).reshape(-1)

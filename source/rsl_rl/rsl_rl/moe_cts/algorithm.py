@@ -93,17 +93,20 @@ class MoECTS(BaseAlgorithm):
             optimizer_groups.append({"params": [self.policy.std]})
         elif hasattr(self.policy, "log_std"):
             optimizer_groups.append({"params": [self.policy.log_std]})
+        use_fused = torch.cuda.is_available() and str(device).startswith("cuda")
         self.optimizer = optim.Adam(
             optimizer_groups,
             lr=learning_rate,
             betas=betas,
             weight_decay=weight_decay,
+            fused=use_fused,
         )
         self.optimizer_stu_enc = optim.Adam(
             self.policy.student_moe_encoder.parameters(),
             lr=student_encoder_learning_rate,
             betas=betas,
             weight_decay=weight_decay,
+            fused=use_fused,
         )
 
         self.student_ppo_grad = bool(student_ppo_grad) and (not self.pure_blind_ppo)
@@ -155,9 +158,10 @@ class MoECTS(BaseAlgorithm):
 
     def _policy_results(self, obs: TensorDict, is_teacher: bool) -> tuple[torch.Tensor, ...]:
         actions = self.policy.act(obs, is_teacher)
+        precomputed_latent = None if is_teacher else self.policy._last_student_latent
         return (
             actions.detach(),
-            self.policy.evaluate(obs, is_teacher).detach(),
+            self.policy.evaluate(obs, is_teacher, precomputed_latent=precomputed_latent).detach(),
             self.policy.get_actions_log_prob(actions).detach(),
             self.policy.action_mean.detach(),
             self.policy.action_std.detach(),
@@ -279,12 +283,17 @@ class MoECTS(BaseAlgorithm):
         student_samples: int,
         original_mask: torch.Tensor,
     ) -> tuple[dict[str, float], int]:
-        totals = {"value": 0.0, "surrogate": 0.0, "entropy": 0.0}
+        zero_scalar = torch.zeros((), device=self.device)
+        totals: dict[str, torch.Tensor] = {
+            "value": zero_scalar.clone(),
+            "surrogate": zero_scalar.clone(),
+            "entropy": zero_scalar.clone(),
+        }
         if self.pure_blind_ppo:
-            totals["mean_load_balance_loss"] = 0.0
+            totals["mean_load_balance_loss"] = zero_scalar.clone()
         elif self.student_ppo_grad:
-            totals["mean_latent_loss"] = 0.0
-            totals["mean_load_balance_loss"] = 0.0
+            totals["mean_latent_loss"] = zero_scalar.clone()
+            totals["mean_load_balance_loss"] = zero_scalar.clone()
         num_updates = 0
         for batch in generator:
             (
@@ -375,7 +384,7 @@ class MoECTS(BaseAlgorithm):
                 else:
                     load_balance_loss = torch.zeros((), device=self.device)
                 loss = loss + self.load_balance_coef * load_balance_loss
-                totals["mean_load_balance_loss"] += load_balance_loss.item()
+                totals["mean_load_balance_loss"].add_(load_balance_loss.detach())
             if self.student_ppo_grad:
                 student_latent = self.policy._last_student_latent
                 if student_latent is None:
@@ -388,11 +397,11 @@ class MoECTS(BaseAlgorithm):
                 latent_loss = (teacher_latent_s - student_latent).pow(2).mean()
                 if self.student_latent_loss_coef > 0.0:
                     loss = loss + self.student_latent_loss_coef * latent_loss
-                totals["mean_latent_loss"] += latent_loss.item()
+                totals["mean_latent_loss"].add_(latent_loss.detach())
 
-            self.optimizer.zero_grad()
+            self.optimizer.zero_grad(set_to_none=True)
             if self.student_ppo_grad:
-                self.optimizer_stu_enc.zero_grad()
+                self.optimizer_stu_enc.zero_grad(set_to_none=True)
             loss.backward()
             if self.is_multi_gpu:
                 self.reduce_parameters()
@@ -403,11 +412,11 @@ class MoECTS(BaseAlgorithm):
                 nn.utils.clip_grad_norm_(self.policy.student_moe_encoder.parameters(), self.max_grad_norm)
                 self.optimizer_stu_enc.step()
 
-            totals["value"] += value_loss.item()
-            totals["surrogate"] += surrogate_loss.item()
-            totals["entropy"] += entropy_batch.mean().item()
+            totals["value"].add_(value_loss.detach())
+            totals["surrogate"].add_(surrogate_loss.detach())
+            totals["entropy"].add_(entropy_batch.detach().mean())
             num_updates += 1
-        return totals, num_updates
+        return {k: v.item() for k, v in totals.items()}, num_updates
 
     def _update_student_batches(
         self,
@@ -463,9 +472,10 @@ class MoECTS(BaseAlgorithm):
         student_grad: bool = False,
     ) -> tuple[torch.Tensor, ...]:
         self.policy.act(obs, is_teacher, student_grad=student_grad)
+        precomputed_latent = None if is_teacher else self.policy._last_student_latent
         return (
             self.policy.get_actions_log_prob(actions),
-            self.policy.evaluate(obs, is_teacher),
+            self.policy.evaluate(obs, is_teacher, precomputed_latent=precomputed_latent),
             self.policy.action_mean,
             self.policy.action_std,
             self.policy.entropy,

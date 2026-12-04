@@ -51,59 +51,113 @@ class ThunderSymmetryMapper:
             raise ValueError("Thunder 309-value critic requires its 187-ray height scan")
         self.height_perm = reflected_ray_indices(starts, directions)
 
-    @staticmethod
-    def reverse_joints(value):
+        hp = self.height_perm.tolist()
+        self._joint_perm_cpu = torch.tensor(JOINT_PERM, dtype=torch.long)
+        frame_idx = (
+            [0, 1, 2, 3, 4, 5, 6, 7, 8]
+            + [9 + p for p in JOINT_PERM[:12]]
+            + [21 + p for p in JOINT_PERM]
+            + [37 + p for p in JOINT_PERM]
+        )
+        frame_sgn = [-1., 1., -1., 1., -1., 1., 1., -1., -1.] + [-1.] * 44
+        self._frame_perm_cpu = torch.tensor(frame_idx, dtype=torch.long)
+        self._frame_sgn_cpu = torch.tensor(frame_sgn, dtype=torch.float32)
+
+        policy_idx = []
+        for f in range(10):
+            base_off = f * 53
+            policy_idx.extend([base_off + i for i in frame_idx])
+        self._policy_perm_cpu = torch.tensor(policy_idx, dtype=torch.long)
+        self._policy_sgn_cpu = self._frame_sgn_cpu.repeat(10)
+
+        critic_idx = (
+            list(range(12))
+            + [12 + p for p in JOINT_PERM[:12]]
+            + [24 + p for p in JOINT_PERM]
+            + [40 + p for p in JOINT_PERM]
+            + [56 + p for p in hp]
+            + [243 + p for p in GAIN_PERM[:12]]
+            + [255 + p for p in GAIN_PERM]
+            + [271, 272]
+            + [273 + p for p in JOINT_PERM]
+            + [289 + p for p in JOINT_PERM]
+            + [305 + p for p in FOOT_PERM]
+        )
+        critic_sgn = (
+            [1., -1., 1., -1., 1., -1., 1., -1., 1., 1., -1., -1.]
+            + [-1.] * 44
+            + [1.] * 187
+            + [1.] * 12
+            + [1.] * 16
+            + [1., 1.]
+            + [-1.] * 32
+            + [1.] * 4
+        )
+        self._critic_perm_cpu = torch.tensor(critic_idx, dtype=torch.long)
+        self._critic_sgn_cpu = torch.tensor(critic_sgn, dtype=torch.float32)
+        self._dev_tables: dict[tuple[torch.device, torch.dtype], dict[str, torch.Tensor]] = {}
+
+    def _tables(self, device: torch.device, dtype: torch.dtype) -> dict[str, torch.Tensor]:
+        key = (device, dtype)
+        tbl = self._dev_tables.get(key)
+        if tbl is None:
+            tbl = {
+                "joint_perm": self._joint_perm_cpu.to(device=device),
+                "frame_perm": self._frame_perm_cpu.to(device=device),
+                "frame_sgn": self._frame_sgn_cpu.to(device=device, dtype=dtype),
+                "policy_perm": self._policy_perm_cpu.to(device=device),
+                "policy_sgn": self._policy_sgn_cpu.to(device=device, dtype=dtype),
+                "critic_perm": self._critic_perm_cpu.to(device=device),
+                "critic_sgn": self._critic_sgn_cpu.to(device=device, dtype=dtype),
+            }
+            self._dev_tables[key] = tbl
+        return tbl
+
+    def reverse_joints(self, value):
         if value.shape[-1] != 16:
             raise ValueError("Thunder requires 16 actions/joint vectors")
         # Axial velocity/torque reflection and opposite paired motor conventions
         # require a minus sign for hip, thigh, calf AND wheel joints.
-        return -value[...,list(JOINT_PERM)]
+        return -value.index_select(-1, self._tables(value.device, value.dtype)["joint_perm"])
 
-    @staticmethod
-    def permute_joints(value):
+    def permute_joints(self, value):
         if value.shape[-1] != 16:
             raise ValueError("Thunder requires 16 action standard deviations")
-        return value[...,list(JOINT_PERM)]
+        return value.index_select(-1, self._tables(value.device, value.dtype)["joint_perm"])
 
     def reverse_frame(self, value):
         if value.shape[-1] != 53:
             raise ValueError("Thunder actor frame must contain 53 values")
-        return torch.cat((value[...,:3]*value.new_tensor([-1.,1.,-1.]),
-            value[...,3:6]*value.new_tensor([1.,-1.,1.]),
-            value[...,6:9]*value.new_tensor([1.,-1.,-1.]),
-            -value[...,9:21][...,list(JOINT_PERM[:12])],
-            self.reverse_joints(value[...,21:37]),self.reverse_joints(value[...,37:53])),dim=-1)
+        tbl = self._tables(value.device, value.dtype)
+        return value.index_select(-1, tbl["frame_perm"]) * tbl["frame_sgn"]
 
     def reverse_critic(self, value):
         if value.shape[-1] != 309:
             raise ValueError("Thunder critic must contain 309 values")
-        index = self.height_perm.to(value.device)
-        return torch.cat((value[...,:3]*value.new_tensor([1.,-1.,1.]),
-            value[...,3:6]*value.new_tensor([-1.,1.,-1.]),
-            value[...,6:9]*value.new_tensor([1.,-1.,1.]),
-            value[...,9:12]*value.new_tensor([1.,-1.,-1.]),
-            -value[...,12:24][...,list(JOINT_PERM[:12])],
-            self.reverse_joints(value[...,24:40]),self.reverse_joints(value[...,40:56]),
-            value[...,56:243].index_select(-1,index),
-            value[...,243:255][...,list(GAIN_PERM[:12])],
-            value[...,255:271][...,list(GAIN_PERM)],value[...,271:273],
-            self.reverse_joints(value[...,273:289]),self.reverse_joints(value[...,289:305]),
-            value[...,305:309][...,list(FOOT_PERM)]),dim=-1)
+        tbl = self._tables(value.device, value.dtype)
+        return value.index_select(-1, tbl["critic_perm"]) * tbl["critic_sgn"]
 
     def reverse_obs(self, obs):
-        result = obs.clone()
-        for key,value in obs.items():
+        mapped = {}
+        for key, value in obs.items():
+            tbl = self._tables(value.device, value.dtype)
             if key == "policy":
                 if value.shape[-1] != 530:
                     raise ValueError("Thunder policy history must be 10 frame-major frames")
-                result[key] = self.reverse_frame(value.reshape(*value.shape[:-1],10,53)).reshape_as(value)
+                mapped[key] = value.index_select(-1, tbl["policy_perm"]) * tbl["policy_sgn"]
             elif key == "single_obs":
-                result[key] = self.reverse_frame(value)
+                if value.shape[-1] != 53:
+                    raise ValueError("Thunder actor frame must contain 53 values")
+                mapped[key] = value.index_select(-1, tbl["frame_perm"]) * tbl["frame_sgn"]
             elif key == "critic":
-                result[key] = self.reverse_critic(value)
+                if value.shape[-1] != 309:
+                    raise ValueError("Thunder critic must contain 309 values")
+                mapped[key] = value.index_select(-1, tbl["critic_perm"]) * tbl["critic_sgn"]
             else:
                 raise ValueError("Unknown Thunder observation group: " + key)
-        return result
+        if hasattr(obs, "batch_size"):
+            return type(obs)(mapped, batch_size=obs.batch_size, device=obs.device)
+        return type(obs)(mapped)
 
     def data_augmentation(self, obs, actions):
         return torch.cat([obs,self.reverse_obs(obs)],dim=0),torch.cat([actions,self.reverse_joints(actions)],dim=0)

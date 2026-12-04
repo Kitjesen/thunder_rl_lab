@@ -68,6 +68,17 @@ class ThunderClimbCurriculum(TerrainLevelsVelGym):
                 self._anchor_max_row,
                 max(0, int(round((float(CLIMB_ANCHOR_MIN_UPPER_M) - float(h_min)) / span * max(1, num_rows - 1)))),
             )
+        self._has_anchors = bool(self._anchor_env_mask.any().item())
+        self._zero_t = torch.tensor(0.0, dtype=torch.float32, device=env.device)
+        self._neg_one_t = torch.tensor(-1.0, dtype=torch.float32, device=env.device)
+        self._box_frontier_mask = (
+            self._terrain_masks["box_ring_up"] & (~self._anchor_env_mask)
+            if self._box_terrain_index >= 0 and self._terrain_has_envs.get("box_ring_up", False)
+            else None
+        )
+        self._has_box_frontier = bool(
+            self._box_frontier_mask is not None and self._box_frontier_mask.any().item()
+        )
 
     def __call__(
         self,
@@ -81,7 +92,7 @@ class ThunderClimbCurriculum(TerrainLevelsVelGym):
 
         terrain_generator = terrain.cfg.terrain_generator
         if terrain_generator is None:
-            return {"mean_level": torch.tensor(0.0, device=env.device)}
+            return {"mean_level": self._zero_t}
 
         sub_border = getattr(terrain_generator, "sub_terrain_border_width", 0.0) or 0.0
         terrain_length = max(0.0, float(terrain_generator.size[0]) - 2.0 * float(sub_border))
@@ -100,9 +111,8 @@ class ThunderClimbCurriculum(TerrainLevelsVelGym):
         if hasattr(command, "commands_xy_accumulation"):
             fallback_cmd = torch.norm(command.commands_xy_accumulation[ids], dim=1) * float(command.cfg.resampling_time)
             preseeded = fallback_cmd > commanded + 1.0e-3
-            if bool(preseeded.any()):
-                commanded = torch.where(preseeded, fallback_cmd, commanded)
-                projected = torch.where(preseeded, command.max_move_distance[ids], projected)
+            commanded = torch.where(preseeded, fallback_cmd, commanded)
+            projected = torch.where(preseeded, command.max_move_distance[ids], projected)
 
         target_h = env_target_climb_height(env)[ids]
         is_climb = target_h > 0.05
@@ -123,38 +133,33 @@ class ThunderClimbCurriculum(TerrainLevelsVelGym):
 
         active_episode = env.episode_length_buf[ids] > 0
 
-        if bool(self._anchor_env_mask.any()) and len(ids) > 0:
+        if self._has_anchors and len(ids) > 0:
             is_anchor_reset = self._anchor_env_mask[ids]
-            if bool(is_anchor_reset.any()):
-                box_max = (
-                    int(self._max_levels_reached[self._box_terrain_index].item())
-                    if self._box_terrain_index >= 0
-                    else self._anchor_max_row
-                )
-                upper_row = min(self._anchor_max_row, max(self._anchor_min_upper_row, box_max))
-                rand_lvls = torch.randint(
-                    0,
-                    upper_row + 1,
-                    (len(ids),),
-                    device=env.device,
-                    dtype=terrain.terrain_levels.dtype,
-                )
-                terrain.terrain_levels[ids] = compute_anchor_level_override(
-                    terrain.terrain_levels[ids],
-                    is_anchor_reset,
-                    rand_lvls,
-                    max_anchor_row=upper_row,
-                )
-                anchor_ids = ids[is_anchor_reset]
-                terrain.env_origins[anchor_ids] = terrain.terrain_origins[
-                    terrain.terrain_levels[anchor_ids], terrain.terrain_types[anchor_ids]
-                ]
+            box_max_t = (
+                self._max_levels_reached[self._box_terrain_index].long()
+                if self._box_terrain_index >= 0
+                else torch.tensor(self._anchor_max_row, dtype=torch.long, device=env.device)
+            )
+            upper_row_t = torch.clamp(box_max_t, min=self._anchor_min_upper_row, max=self._anchor_max_row)
+            rand_lvls = torch.floor(
+                torch.rand(len(ids), device=env.device, dtype=torch.float32) * (upper_row_t.float() + 1.0)
+            ).to(dtype=terrain.terrain_levels.dtype).clamp(0, self._anchor_max_row)
+            new_lvl = compute_anchor_level_override(
+                terrain.terrain_levels[ids],
+                is_anchor_reset,
+                rand_lvls,
+                max_anchor_row=self._anchor_max_row,
+            )
+            terrain.terrain_levels[ids] = new_lvl
+            new_origins = terrain.terrain_origins[new_lvl, terrain.terrain_types[ids]]
+            terrain.env_origins[ids] = torch.where(is_anchor_reset.unsqueeze(1), new_origins, terrain.env_origins[ids])
 
         levels = terrain.terrain_levels.float()
         num_rows = int(terrain_generator.num_rows)
         max_level = float(max(1, num_rows - 1))
         h_min, h_max = CLIMB_HEIGHT_RANGE_M
-        heights_cm = (h_min + (levels / max_level) * (h_max - h_min)) * 100.0
+        h_span = float(h_max - h_min)
+        heights_cm = (h_min + (levels / max_level) * h_span) * 100.0
 
         statistics = {
             "mean_level": torch.mean(levels),
@@ -171,10 +176,7 @@ class ThunderClimbCurriculum(TerrainLevelsVelGym):
                 self._max_levels_reached[terrain_index] = torch.maximum(
                     self._max_levels_reached[terrain_index], current_max_level
                 )
-                max_h_cm = torch.tensor(
-                    climb_level_height_m(int(self._max_levels_reached[terrain_index].item()), num_rows) * 100.0,
-                    device=env.device,
-                )
+                max_h_cm = (h_min + (self._max_levels_reached[terrain_index].float() / max_level) * h_span) * 100.0
                 h40_plus_ratio = torch.mean((t_heights_cm >= 39.5).float())
                 h60_plus_ratio = torch.mean((t_heights_cm >= 59.5).float())
                 h70_plus_ratio = torch.mean((t_heights_cm >= 69.5).float())
@@ -182,38 +184,39 @@ class ThunderClimbCurriculum(TerrainLevelsVelGym):
                 h90_plus_ratio = torch.mean((t_heights_cm >= 89.5).float())
                 h100_plus_ratio = torch.mean((t_heights_cm >= 99.5).float())
                 h120_plus_ratio = torch.mean((t_heights_cm >= 119.5).float())
-                frontier_mask = terrain_mask & (~self._anchor_env_mask)
-                if terrain_name == "box_ring_up" and bool(frontier_mask.any()):
-                    f_heights_cm = heights_cm[frontier_mask]
+                if terrain_name == "box_ring_up" and self._has_box_frontier:
+                    f_heights_cm = heights_cm[self._box_frontier_mask]
                     statistics[f"{terrain_name}/frontier_mean_height_cm"] = torch.mean(f_heights_cm)
                     statistics[f"{terrain_name}/frontier_h80_plus_ratio"] = torch.mean((f_heights_cm >= 79.5).float())
                     statistics[f"{terrain_name}/frontier_h90_plus_ratio"] = torch.mean((f_heights_cm >= 89.5).float())
                     statistics[f"{terrain_name}/frontier_h100_plus_ratio"] = torch.mean((f_heights_cm >= 99.5).float())
                     statistics[f"{terrain_name}/frontier_h120_plus_ratio"] = torch.mean((f_heights_cm >= 119.5).float())
-                    reset_mask = frontier_mask[ids] & active_episode
+                    reset_mask = self._box_frontier_mask[ids] & active_episode
                 else:
                     reset_mask = terrain_mask[ids] & active_episode
-                if bool(reset_mask.any()):
-                    batch_up = move_up[reset_mask].float().mean()
-                    batch_down = move_down[reset_mask].float().mean()
-                    if not bool(self._rate_seen[terrain_index]):
-                        self._up_rate[terrain_index] = batch_up
-                        self._down_rate[terrain_index] = batch_down
-                        self._rate_seen[terrain_index] = True
-                    else:
-                        self._up_rate[terrain_index] = 0.9 * self._up_rate[terrain_index] + 0.1 * batch_up
-                        self._down_rate[terrain_index] = 0.9 * self._down_rate[terrain_index] + 0.1 * batch_down
+                reset_f = reset_mask.float()
+                reset_cnt = reset_f.sum()
+                has_resets = reset_cnt > 0.0
+                safe_cnt = reset_cnt.clamp_min(1.0)
+                batch_up = (move_up.float() * reset_f).sum() / safe_cnt
+                batch_down = (move_down.float() * reset_f).sum() / safe_cnt
+                seen = self._rate_seen[terrain_index]
+                ema_up = torch.where(seen, 0.9 * self._up_rate[terrain_index] + 0.1 * batch_up, batch_up)
+                ema_down = torch.where(seen, 0.9 * self._down_rate[terrain_index] + 0.1 * batch_down, batch_down)
+                self._up_rate[terrain_index] = torch.where(has_resets, ema_up, self._up_rate[terrain_index])
+                self._down_rate[terrain_index] = torch.where(has_resets, ema_down, self._down_rate[terrain_index])
+                self._rate_seen[terrain_index] = seen | has_resets
             else:
-                mean_level = torch.tensor(-1.0, device=env.device)
-                mean_h_cm = torch.tensor(0.0, device=env.device)
-                max_h_cm = torch.tensor(0.0, device=env.device)
-                h40_plus_ratio = torch.tensor(0.0, device=env.device)
-                h60_plus_ratio = torch.tensor(0.0, device=env.device)
-                h70_plus_ratio = torch.tensor(0.0, device=env.device)
-                h80_plus_ratio = torch.tensor(0.0, device=env.device)
-                h90_plus_ratio = torch.tensor(0.0, device=env.device)
-                h100_plus_ratio = torch.tensor(0.0, device=env.device)
-                h120_plus_ratio = torch.tensor(0.0, device=env.device)
+                mean_level = self._neg_one_t
+                mean_h_cm = self._zero_t
+                max_h_cm = self._zero_t
+                h40_plus_ratio = self._zero_t
+                h60_plus_ratio = self._zero_t
+                h70_plus_ratio = self._zero_t
+                h80_plus_ratio = self._zero_t
+                h90_plus_ratio = self._zero_t
+                h100_plus_ratio = self._zero_t
+                h120_plus_ratio = self._zero_t
 
             statistics[f"{terrain_name}/mean_level"] = mean_level
             statistics[f"{terrain_name}/mean_height_cm"] = mean_h_cm

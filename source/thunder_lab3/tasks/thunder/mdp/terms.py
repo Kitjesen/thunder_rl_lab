@@ -362,7 +362,8 @@ def smooth_leg_symmetry_l2(env, asset_cfg, command_name='base_velocity', lateral
             right_ids = ids[0::2]
             left_ids = ids[1::2]
     asym_sq = (q[:, right_ids] + q[:, left_ids]).square().sum(dim=1).clamp(max=float(max_penalty))
-    cmd = env.command_manager.get_command(command_name)[:, list(lateral_cmd_idxs)]
+    cmd_all = env.command_manager.get_command(command_name)
+    cmd = cmd_all[:, 1:3] if tuple(lateral_cmd_idxs) == (1, 2) else cmd_all[:, list(lateral_cmd_idxs)]
     lat_sq = (
         cmd[:, 0].square() + (0.5 * cmd[:, 1]).square()
         if cmd.shape[1] == 2
@@ -432,9 +433,24 @@ def hip_deviation_l1(env, asset_cfg, command_name='base_velocity', lateral_cmd_i
     and ``lateral_std=0.35`` holds legs near vertical on straight runs & slopes while relaxing
     smoothly during lateral/yaw maneuvering.
     """
-    data = env.scene[asset_cfg.name].data
+    robot = env.scene[asset_cfg.name]
+    data = robot.data
     ids = asset_cfg.joint_ids
-    q = data.joint_pos.torch[:, ids]
+    q_all = data.joint_pos.torch
+    if isinstance(ids, slice):
+        q = q_all[:, ids]
+        ref_slice = ids
+    else:
+        ids_tuple = tuple(ids)
+        ids_key = (ids_tuple, q_all.device)
+        ids_cache = getattr(robot, "_thunder_hip_ids_t_cache", None)
+        if ids_cache is not None and ids_cache[0] == ids_key:
+            ids_t = ids_cache[1]
+        else:
+            ids_t = torch.as_tensor(ids_tuple, dtype=torch.long, device=q_all.device)
+            robot._thunder_hip_ids_t_cache = (ids_key, ids_t)
+        q = q_all.index_select(1, ids_t)
+        ref_slice = ids_t
     need_signs = (
         tuck_target_rad is not None
         or float(inward_scale) != 1.0
@@ -444,17 +460,24 @@ def hip_deviation_l1(env, asset_cfg, command_name='base_velocity', lateral_cmd_i
     )
     signs = None
     if need_signs:
-        robot = env.scene[asset_cfg.name]
-        joint_names = getattr(robot, 'joint_names', None)
-        if joint_names is not None and all(joint_names[idx].startswith(('fr_', 'fl_', 'rr_', 'rl_')) for idx in ids):
-            sign_list = [(-1.0 if joint_names[idx].startswith(('fr_', 'rl_')) else 1.0) for idx in ids]
+        sign_ids = ids_tuple if not isinstance(ids, slice) else tuple(range(q_all.shape[1])[ids])
+        cache_key = (sign_ids, q.device, q.dtype)
+        sign_cache = getattr(robot, "_thunder_hip_inward_signs_cache", None)
+        if sign_cache is not None and sign_cache[0] == cache_key:
+            signs = sign_cache[1]
         else:
-            sign_list = list(inward_signs[:len(ids)])
-        signs = torch.as_tensor(sign_list, device=q.device, dtype=q.dtype)
+            joint_names = getattr(robot, 'joint_names', None)
+            if joint_names is not None and all(joint_names[idx].startswith(('fr_', 'fl_', 'rr_', 'rl_')) for idx in sign_ids):
+                sign_list = [(-1.0 if joint_names[idx].startswith(('fr_', 'rl_')) else 1.0) for idx in sign_ids]
+            else:
+                sign_list = list(inward_signs[:len(sign_ids)])
+            signs = torch.as_tensor(sign_list, device=q.device, dtype=q.dtype)
+            robot._thunder_hip_inward_signs_cache = (cache_key, signs)
     if tuck_target_rad is not None:
         ref = float(tuck_target_rad) * signs
     elif target_pos is None:
-        ref = data.default_joint_pos.torch[:, ids]
+        def_pos = data.default_joint_pos.torch
+        ref = def_pos[:, ref_slice] if isinstance(ref_slice, slice) else def_pos.index_select(1, ref_slice)
     else:
         ref = float(target_pos)
     err = q - ref
@@ -477,7 +500,8 @@ def hip_deviation_l1(env, asset_cfg, command_name='base_velocity', lateral_cmd_i
             over_in = (q_in - float(over_inward_rad)).clamp(min=0.0)
             per_joint = per_joint + float(over_inward_l2_scale) * over_in.square()
     dev = per_joint.sum(dim=1)
-    cmd = env.command_manager.get_command(command_name)[:, list(lateral_cmd_idxs)]
+    cmd_all = env.command_manager.get_command(command_name)
+    cmd = cmd_all[:, 1:3] if tuple(lateral_cmd_idxs) == (1, 2) else cmd_all[:, list(lateral_cmd_idxs)]
     if lateral_std is not None:
         lat_sq = (
             cmd[:, 0].square() + (0.5 * cmd[:, 1]).square()
@@ -646,7 +670,31 @@ class TerrainProgress:
         yaw=euler_xyz_from_quat(self.robot.data.root_quat_w.torch[ids])[2];self.travel_yaw[ids]=yaw
         yaw=torch.round(yaw/(math.pi/2))*(math.pi/2);self.travel_axis[ids]=torch.stack((yaw.cos(),yaw.sin()),1)
 
+    def _accumulate_mask(self,active,step):
+        """Branchless full-batch travel accumulation avoiding GPU->CPU nonzero syncs."""
+        position=self.robot.data.root_pos_w.torch[:,:2];delta=position-self.travel_previous
+        command=self.command[:,:2];speed=command.norm(dim=1);yaw=self.travel_yaw
+        direction=torch.stack((yaw.cos()*command[:,0]-yaw.sin()*command[:,1],yaw.sin()*command[:,0]+yaw.cos()*command[:,1]),1)/speed.clamp_min(1e-6)[:,None]
+        budget=speed*self._env.step_dt
+        self.travel_expected.copy_(torch.where(active,self.travel_expected+budget,self.travel_expected))
+        self.travel_progress.copy_(torch.where(active,self.travel_progress+torch.minimum((delta*direction).sum(1).clamp_min(0),budget),self.travel_progress))
+        offset=position-self._env.scene.env_origins[:,:2]
+        self.travel_peak.copy_(torch.where(active,torch.maximum(self.travel_peak,(offset*self.travel_axis).sum(1)),self.travel_peak))
+        self.travel_radius.copy_(torch.where(active,torch.maximum(self.travel_radius,offset.abs().amax(1)),self.travel_radius))
+        bad,inverted=tilt_flags(self.robot.data.projected_gravity_b.torch)
+        self.tilt_duration.copy_(torch.where(active,torch.where(bad,self.tilt_duration+self._env.step_dt,0.),self.tilt_duration))
+        self.travel_failed.copy_(torch.where(active,self.travel_failed|inverted|(self.tilt_duration>=.2),self.travel_failed))
+        active_col=active.unsqueeze(1)
+        self.travel_previous.copy_(torch.where(active_col,position,self.travel_previous))
+        self.travel_yaw.copy_(torch.where(active,euler_xyz_from_quat(self.robot.data.root_quat_w.torch)[2],self.travel_yaw))
+        self.travel_step.copy_(torch.where(active,step,self.travel_step))
+
     def accumulate(self,ids):
+        if ids is None:
+            step=self._env.common_step_counter
+            active=(self._env.episode_length_buf>0)&(self.travel_step!=step)
+            self._accumulate_mask(active,step)
+            return
         ids=env_indices(ids,self.num_envs,self.device)
         step=self._env.common_step_counter
         ids=ids[(self._env.episode_length_buf[ids]>0)&(self.travel_step[ids]!=step)]
@@ -758,16 +806,23 @@ def terrain_levels(env,env_ids):
 
 
 def terrain_out_of_bounds(env,distance_buffer=3.):
-    gen=env.scene.terrain.cfg.terrain_generator;xy=env.scene['robot'].data.root_pos_w.torch[:,:2]
-    extent=torch.tensor([gen.num_rows*gen.size[0],gen.num_cols*gen.size[1]],device=env.device)/2+gen.border_width-distance_buffer
+    xy=env.scene['robot'].data.root_pos_w.torch[:,:2]
+    extent = getattr(env, '_thunder_oob_extent', None)
+    if extent is None or extent.device != xy.device or extent.dtype != xy.dtype:
+        gen=env.scene.terrain.cfg.terrain_generator
+        extent=torch.tensor([gen.num_rows*gen.size[0],gen.num_cols*gen.size[1]],device=xy.device,dtype=xy.dtype)/2+gen.border_width-distance_buffer
+        env._thunder_oob_extent = extent
     return (xy.abs()>extent).any(1)
 
 
 def terrain_tile_exit(env):
     """End at the assigned tile boundary before neighbouring terrain affects its grade."""
-    size=torch.tensor(env.scene.terrain.cfg.terrain_generator.size,device=env.device)
     offset=env.scene['robot'].data.root_pos_w.torch[:,:2]-env.scene.env_origins[:,:2]
-    return (offset.abs()>size/2).any(1)
+    size = getattr(env, '_thunder_tile_half_size', None)
+    if size is None or size.device != offset.device or size.dtype != offset.dtype:
+        size=torch.tensor(env.scene.terrain.cfg.terrain_generator.size,device=offset.device,dtype=offset.dtype)/2
+        env._thunder_tile_half_size = size
+    return (offset.abs()>size).any(1)
 
 
 def body_inverted(env):

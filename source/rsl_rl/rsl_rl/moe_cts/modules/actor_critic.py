@@ -210,9 +210,18 @@ class ActorCriticMoECTS(nn.Module):
         actor_output = self.actor(torch.cat([latent, single_obs], dim=-1))
         return actor_output[..., 0, :] if self.state_dependent_std else actor_output
 
-    def evaluate(self, obs: TensorDict, is_teacher: bool, **kwargs: Any) -> torch.Tensor:
+    def evaluate(
+        self,
+        obs: TensorDict,
+        is_teacher: bool,
+        *,
+        precomputed_latent: torch.Tensor | None = None,
+        **kwargs: Any,
+    ) -> torch.Tensor:
         critic_obs = self.critic_obs_normalizer(self.get_critic_obs(obs))
-        if is_teacher:
+        if precomputed_latent is not None:
+            latent = precomputed_latent
+        elif is_teacher:
             latent = self.teacher_encoder(critic_obs)
         else:
             with torch.no_grad():

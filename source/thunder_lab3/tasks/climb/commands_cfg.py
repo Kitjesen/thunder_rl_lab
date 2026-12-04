@@ -91,7 +91,7 @@ class ThunderClimbVelCommand(ThunderRLGymVelocityCommand):
         z_gain = torch.where(
             settled,
             torch.clamp(root_z - (origin_z + float(POSE_CONTACT_HEIGHT)), min=0.0),
-            torch.zeros_like(self.max_z_gain),
+            0.0,
         )
         new_max = torch.maximum(self.max_z_gain, z_gain)
         self.z_ratchet_delta = torch.clamp(new_max - self.max_z_gain, min=0.0)

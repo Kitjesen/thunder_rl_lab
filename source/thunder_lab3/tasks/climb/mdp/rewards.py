@@ -169,33 +169,16 @@ def _build_climb_tile_lookup(env) -> tuple[torch.Tensor, torch.Tensor]:
     return cache
 
 
-def env_target_climb_height(env) -> torch.Tensor:
-    """Return per-env target wall height ``H`` in meters (``0.0`` on flat tiles)."""
-    row_heights, col_is_climb = _build_climb_tile_lookup(env)
-    terrain = env.scene.terrain
-    levels = terrain.terrain_levels.long().clamp(0, len(row_heights) - 1)
-    types = terrain.terrain_types.long().clamp(0, len(col_is_climb) - 1)
-    heights = row_heights[levels]
-    return torch.where(col_is_climb[types], heights, torch.zeros_like(heights))
-
-
-def env_is_heading_locked(env) -> torch.Tensor:
-    """Return True on platform tiles where uncommanded sideways or backward dodging is blocked."""
-    _, col_is_climb = _build_climb_tile_lookup(env)
-    terrain = env.scene.terrain
-    types = terrain.terrain_types.long().clamp(0, len(col_is_climb) - 1)
-    return col_is_climb[types]
-
-
 def _belly_crop_indices(
     env,
     sensor,
     x_range: tuple[float, float] = (-0.20, 0.20),
     y_range: tuple[float, float] = (-0.15, 0.15),
 ) -> torch.Tensor:
-    crop_idx = getattr(env, "_thunder_climb_height_crop_idx", None)
-    if crop_idx is not None:
-        return crop_idx
+    if x_range == (-0.20, 0.20) and y_range == (-0.15, 0.15):
+        crop_idx = getattr(env, "_thunder_climb_height_crop_idx", None)
+        if crop_idx is not None:
+            return crop_idx
     starts = tensor(sensor.ray_starts)
     if starts.ndim == 3:
         starts = starts[0]
@@ -209,41 +192,63 @@ def _belly_crop_indices(
     crop_idx = torch.nonzero(crop_mask, as_tuple=False).reshape(-1)
     if crop_idx.numel() == 0:
         raise ValueError("Climb ground height crop contains no scanner rays")
-    env._thunder_climb_height_crop_idx = crop_idx
+    if x_range == (-0.20, 0.20) and y_range == (-0.15, 0.15):
+        env._thunder_climb_height_crop_idx = crop_idx
     return crop_idx
 
 
-def _belly_on_summit(env, target_h: torch.Tensor, sensor_cfg=None) -> torch.Tensor:
-    """Require belly rays to rest on top of the ``target_h`` deck so 10-22 cm walls never fire in the pit."""
-    scfg = sensor_cfg if sensor_cfg is not None else _HEIGHT_SENSOR_CFG
-    sensor = env.scene[scfg.name]
-    crop_idx = _belly_crop_indices(env, sensor)
-    hits_z = tensor(sensor.data.ray_hits_w)[:, crop_idx, 2]
-    threshold_z = (env.scene.env_origins[:, 2] + target_h - 0.04).unsqueeze(1)
-    hits_on_deck = torch.isfinite(hits_z) & (hits_z >= threshold_z)
-    return hits_on_deck.float().mean(dim=1) >= 0.75
-
-
-def _root_dz_and_summit(
-    env, asset_cfg=None, sensor_cfg=None
-) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
-    target_h = env_target_climb_height(env)
-    is_climb = target_h > 0.05
-    robot_name = asset_cfg.name if asset_cfg is not None else "robot"
+def _compute_climb_step_state(env, robot_name: str = "robot", sensor_name: str = "height_scanner") -> dict:
+    """Compute and cache shared per-step climb masks/heights, auto-invalidating on tensor mutation."""
     robot = env.scene[robot_name]
-    root_z = tensor(robot.data.root_pos_w)[:, 2]
+    sensor = env.scene[sensor_name]
+    terrain = env.scene.terrain
+    root_pos_w = tensor(robot.data.root_pos_w)
+    hits_w = tensor(sensor.data.ray_hits_w)
+    levels = terrain.terrain_levels
+    types = terrain.terrain_types
+    step = getattr(env, "common_step_counter", None)
+    sig = (
+        step,
+        root_pos_w.data_ptr(),
+        root_pos_w._version,
+        root_pos_w.shape,
+        hits_w.data_ptr(),
+        hits_w._version,
+        hits_w.shape,
+        levels.data_ptr(),
+        levels._version,
+        types.data_ptr(),
+        types._version,
+        robot_name,
+        sensor_name,
+    )
+    cache = getattr(env, "_thunder_climb_step_cache", None)
+    if cache is not None and cache.get("sig") == sig:
+        return cache
+
+    row_heights, col_is_climb = _build_climb_tile_lookup(env)
+    lvl_idx = levels.long().clamp(0, len(row_heights) - 1)
+    typ_idx = types.long().clamp(0, len(col_is_climb) - 1)
+    is_heading_locked = col_is_climb[typ_idx]
+    heights = row_heights[lvl_idx]
+    target_h = torch.where(is_heading_locked, heights, torch.zeros_like(heights))
+    is_climb = target_h > 0.05
+
+    crop_idx = _belly_crop_indices(env, sensor)
+    hits_z_all = hits_w[..., 2]
+    crop_hits_z = hits_z_all[:, crop_idx]
     origin_z = env.scene.env_origins[:, 2]
-    belly_on_summit = _belly_on_summit(env, target_h, sensor_cfg=sensor_cfg)
+    threshold_z = (origin_z + target_h - 0.04).unsqueeze(1)
+    crop_finite = torch.isfinite(crop_hits_z)
+    crop_cnt = crop_finite.sum(dim=1)
+    ground_z = torch.where(crop_finite, crop_hits_z, 0.0).sum(dim=1) / crop_cnt.clamp_min(1).to(crop_hits_z.dtype)
+    belly_valid_cnt = crop_cnt >= max(1, (crop_idx.numel() + 1) // 2)
+    belly_on_summit = (crop_finite & (crop_hits_z >= threshold_z)).float().mean(dim=1) >= 0.75
+
+    root_z = root_pos_w[:, 2]
     on_summit = is_climb & belly_on_summit & (root_z >= origin_z + target_h + float(CLIMB_SUMMIT_CLEARANCE_M))
     dz = root_z - (origin_z + float(POSE_CONTACT_HEIGHT))
-    return target_h, is_climb, dz, on_summit, belly_on_summit
 
-
-def _active_climb_zone_mask(env, asset_cfg=None, sensor_cfg=None) -> torch.Tensor:
-    """Detect envs actively near a vertical platform wall or lifting up it."""
-    _, is_climb, dz, on_summit, _ = _root_dz_and_summit(env, asset_cfg=asset_cfg, sensor_cfg=sensor_cfg)
-    scfg = sensor_cfg if sensor_cfg is not None else _HEIGHT_SENSOR_CFG
-    sensor = env.scene[scfg.name]
     near_idx = getattr(env, "_thunder_climb_near_ray_idx", None)
     if near_idx is None:
         starts = tensor(sensor.ray_starts)
@@ -257,14 +262,166 @@ def _active_climb_zone_mask(env, asset_cfg=None, sensor_cfg=None) -> torch.Tenso
         near_idx = torch.nonzero(near_mask, as_tuple=False).reshape(-1)
         env._thunder_climb_near_ray_idx = near_idx
 
-    hits_z = tensor(sensor.data.ray_hits_w)[..., 2]
-    scan_near = hits_z[:, near_idx] if near_idx.numel() > 0 else hits_z
-    finite = torch.isfinite(scan_near)
-    high_vals = torch.where(finite, scan_near, torch.full_like(scan_near, -1.0e4))
-    low_vals = torch.where(finite, scan_near, torch.full_like(scan_near, 1.0e4))
+    scan_near = hits_z_all[:, near_idx] if near_idx.numel() > 0 else hits_z_all
+    finite_near = torch.isfinite(scan_near)
+    high_vals = torch.where(finite_near, scan_near, -1.0e4)
+    low_vals = torch.where(finite_near, scan_near, 1.0e4)
     span = torch.clamp(high_vals.max(dim=1).values - low_vals.min(dim=1).values, min=0.0)
-    span = torch.where(finite.any(dim=1), span, torch.zeros_like(span))
-    return compute_active_climb_zone(is_climb, on_summit, dz, span)
+    span = torch.where(finite_near.any(dim=1), span, torch.zeros_like(span))
+    active_climb_zone = compute_active_climb_zone(is_climb, on_summit, dz, span)
+
+    cache = {
+        "sig": sig,
+        "target_h": target_h,
+        "is_climb": is_climb,
+        "is_heading_locked": is_heading_locked,
+        "root_z": root_z,
+        "origin_z": origin_z,
+        "dz": dz,
+        "belly_on_summit": belly_on_summit,
+        "on_summit": on_summit,
+        "active_climb_zone": active_climb_zone,
+        "belly_ground_z": ground_z,
+        "belly_valid": belly_valid_cnt & torch.isfinite(root_z),
+    }
+    env._thunder_climb_step_cache = cache
+    return cache
+
+
+def _contact_peak_all(env, sensor_name: str) -> torch.Tensor:
+    """Compute per-body peak normal contact force over history once per step and cache across terms."""
+    hist = tensor(env.scene[sensor_name].data.net_normal_forces_w_history)
+    step = getattr(env, "common_step_counter", None)
+    sig = (step, sensor_name, hist.data_ptr(), hist._version, hist.shape)
+    cache = getattr(env, "_thunder_climb_contact_peak_cache", None)
+    if cache is not None and cache[0] == sig:
+        return cache[1]
+    peak_all = torch.linalg.norm(hist, dim=-1).amax(dim=1)
+    env._thunder_climb_contact_peak_cache = (sig, peak_all)
+    return peak_all
+
+
+def _cmd_frame_speeds(env, robot_name: str, command_name: str) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Compute world velocity projections onto commanded heading once per step."""
+    robot = env.scene[robot_name]
+    lin_vel_w = tensor(robot.data.root_lin_vel_w)
+    cmd_xy = tensor(env.command_manager.get_command(command_name))[:, :2]
+    cmd = env.command_manager.get_term(command_name)
+    desired_yaw = cmd.desired_yaw
+    step = getattr(env, "common_step_counter", None)
+    sig = (
+        step,
+        robot_name,
+        command_name,
+        lin_vel_w.data_ptr(),
+        lin_vel_w._version,
+        cmd_xy.data_ptr(),
+        cmd_xy._version,
+        cmd_xy.shape,
+        desired_yaw.data_ptr(),
+        desired_yaw._version,
+    )
+    cache = getattr(env, "_thunder_climb_cmd_speeds_cache", None)
+    if cache is not None and cache[0] == sig:
+        return cache[1]
+    out = commanded_frame_speeds_w(lin_vel_w, cmd_xy, desired_yaw)
+    env._thunder_climb_cmd_speeds_cache = (sig, out)
+    return out
+
+
+def env_target_climb_height(env) -> torch.Tensor:
+    """Return per-env target wall height ``H`` in meters (``0.0`` on flat tiles)."""
+    return _compute_climb_step_state(env)["target_h"]
+
+
+def env_is_heading_locked(env) -> torch.Tensor:
+    """Return True on platform tiles where uncommanded sideways or backward dodging is blocked."""
+    return _compute_climb_step_state(env)["is_heading_locked"]
+
+
+def _belly_on_summit(env, target_h: torch.Tensor, sensor_cfg=None) -> torch.Tensor:
+    """Require belly rays to rest on top of the ``target_h`` deck so 10-22 cm walls never fire in the pit."""
+    if sensor_cfg is None or sensor_cfg.name == _HEIGHT_SENSOR_CFG.name:
+        return _compute_climb_step_state(env)["belly_on_summit"]
+    sensor = env.scene[sensor_cfg.name]
+    crop_idx = _belly_crop_indices(env, sensor)
+    hits_z = tensor(sensor.data.ray_hits_w)[:, crop_idx, 2]
+    threshold_z = (env.scene.env_origins[:, 2] + target_h - 0.04).unsqueeze(1)
+    hits_on_deck = torch.isfinite(hits_z) & (hits_z >= threshold_z)
+    return hits_on_deck.float().mean(dim=1) >= 0.75
+
+
+def _root_dz_and_summit(
+    env, asset_cfg=None, sensor_cfg=None
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+    robot_name = asset_cfg.name if asset_cfg is not None else "robot"
+    sensor_name = sensor_cfg.name if sensor_cfg is not None else _HEIGHT_SENSOR_CFG.name
+    st = _compute_climb_step_state(env, robot_name=robot_name, sensor_name=sensor_name)
+    return st["target_h"], st["is_climb"], st["dz"], st["on_summit"], st["belly_on_summit"]
+
+
+def _active_climb_zone_mask(env, asset_cfg=None, sensor_cfg=None) -> torch.Tensor:
+    """Detect envs actively near a vertical platform wall or lifting up it."""
+    robot_name = asset_cfg.name if asset_cfg is not None else "robot"
+    sensor_name = sensor_cfg.name if sensor_cfg is not None else _HEIGHT_SENSOR_CFG.name
+    return _compute_climb_step_state(env, robot_name=robot_name, sensor_name=sensor_name)["active_climb_zone"]
+
+
+def _idx_t(env, ids, device: torch.device):
+    """Cache Python list/sequence indices as CUDA LongTensors to prevent per-step H2D index copies."""
+    if isinstance(ids, (slice, torch.Tensor)):
+        return ids
+    cache = getattr(env, "_thunder_climb_idx_cache", None)
+    if cache is None:
+        cache = {}
+        env._thunder_climb_idx_cache = cache
+    key = (tuple(ids), device)
+    t = cache.get(key)
+    if t is None:
+        t = torch.tensor(list(ids), dtype=torch.long, device=device)
+        cache[key] = t
+    return t
+
+
+def _anti_dodge_vel_exp(env, command_name: str, std: float, asset_cfg) -> torch.Tensor:
+    """Compute and cache anti-dodge linear velocity tracking exp across terms per step."""
+    robot_name = asset_cfg.name if asset_cfg is not None else "robot"
+    robot = env.scene[robot_name]
+    cmd = env.command_manager.get_term(command_name)
+    cmd_xy = tensor(env.command_manager.get_command(command_name))[:, :2]
+    lin_vel_b = tensor(robot.data.root_lin_vel_b)
+    lin_vel_w = tensor(robot.data.root_lin_vel_w)
+    st = _compute_climb_step_state(env, robot_name=robot_name)
+    step = getattr(env, "common_step_counter", None)
+    sig = (
+        step,
+        robot_name,
+        command_name,
+        float(std),
+        lin_vel_b.data_ptr(),
+        lin_vel_b._version,
+        lin_vel_w.data_ptr(),
+        lin_vel_w._version,
+        cmd_xy.data_ptr(),
+        cmd_xy._version,
+        cmd_xy.shape,
+        cmd.desired_yaw.data_ptr(),
+        cmd.desired_yaw._version,
+        st["sig"],
+    )
+    cache = getattr(env, "_thunder_climb_vel_exp_cache", None)
+    if cache is not None and cache[0] == sig:
+        return cache[1]
+    val = compute_anti_dodge_lin_vel_exp(
+        lin_vel_b=lin_vel_b,
+        lin_vel_w=lin_vel_w,
+        cmd_xy=cmd_xy,
+        desired_yaw=cmd.desired_yaw,
+        is_heading_locked=st["is_heading_locked"],
+        std=std,
+    )
+    env._thunder_climb_vel_exp_cache = (sig, val)
+    return val
 
 
 def _summit_velocity_gate(
@@ -274,31 +431,14 @@ def _summit_velocity_gate(
     asset_cfg=None,
 ) -> torch.Tensor:
     cmd_xy = tensor(env.command_manager.get_command(command_name))[:, :2]
-    cmd_speed = torch.linalg.vector_norm(cmd_xy, dim=1)
-    robot_name = asset_cfg.name if asset_cfg is not None else "robot"
-    robot = env.scene[robot_name]
-    cmd = env.command_manager.get_term(command_name)
-    lin_vel_b = tensor(robot.data.root_lin_vel_b)
-    lin_vel_w = tensor(robot.data.root_lin_vel_w)
-    vel_track = compute_anti_dodge_lin_vel_exp(
-        lin_vel_b, lin_vel_w, cmd_xy, cmd.desired_yaw, env_is_heading_locked(env), std
-    )
-    return torch.where(cmd_speed > 0.10, vel_track, torch.ones_like(vel_track))
+    _, _, cmd_speed = _cmd_frame_speeds(env, asset_cfg.name if asset_cfg is not None else "robot", command_name)
+    vel_track = _anti_dodge_vel_exp(env, command_name, std, asset_cfg)
+    return torch.where(cmd_speed > 0.10, vel_track, 1.0)
 
 
 def track_lin_vel_xy_anti_dodge(env, std: float, command_name: str, asset_cfg) -> torch.Tensor:
     """World-heading-aligned velocity tracking on climb tiles, body-frame on flat."""
-    robot = env.scene[asset_cfg.name]
-    cmd = env.command_manager.get_term(command_name)
-    cmd_xy = tensor(env.command_manager.get_command(command_name))[:, :2]
-    return compute_anti_dodge_lin_vel_exp(
-        lin_vel_b=tensor(robot.data.root_lin_vel_b),
-        lin_vel_w=tensor(robot.data.root_lin_vel_w),
-        cmd_xy=cmd_xy,
-        desired_yaw=cmd.desired_yaw,
-        is_heading_locked=env_is_heading_locked(env),
-        std=std,
-    )
+    return _anti_dodge_vel_exp(env, command_name, std, asset_cfg)
 
 
 def climb_height_progress(
@@ -366,65 +506,45 @@ def climb_summit_success(
     gravity_b = tensor(robot.data.projected_gravity_b)
     cmd = env.command_manager.get_term(command_name)
     in_climb_zone = _active_climb_zone_mask(env, asset_cfg=asset_cfg)
-    cmd_xy = tensor(env.command_manager.get_command(command_name))[:, :2]
-    lin_vel_w = tensor(robot.data.root_lin_vel_w)
-    v_along, _, cmd_speed = commanded_frame_speeds_w(lin_vel_w, cmd_xy, cmd.desired_yaw)
+    v_along, _, cmd_speed = _cmd_frame_speeds(env, robot_name=robot_name, command_name=command_name)
     recoil_vel = torch.clamp(-v_along - float(CLIMB_SUMMIT_RECOIL_VEL_DEADBAND_MPS), min=0.0)
     accum_mask = in_climb_zone & (~cmd.summit_reached) & (cmd_speed > 0.20)
-    cmd.wall_recoil_m.add_(torch.where(accum_mask, recoil_vel * float(env.step_dt), torch.zeros_like(recoil_vel)))
+    cmd.wall_recoil_m.add_(torch.where(accum_mask, recoil_vel * float(env.step_dt), 0.0))
     eff_pause_vx = torch.clamp(0.55 * cmd_speed, max=float(pause_max_vx_mps))
     pausing_at_base = (
         accum_mask
         & (dz < float(pause_max_dz_m))
         & (v_along < eff_pause_vx)
-        & (lin_vel_w[:, 2] < float(pause_max_vz_mps))
+        & (tensor(robot.data.root_lin_vel_w)[:, 2] < float(pause_max_vz_mps))
     )
-    cmd.wall_base_pause_s.add_(
-        torch.where(pausing_at_base, torch.full_like(dz, float(env.step_dt)), torch.zeros_like(dz))
-    )
+    cmd.wall_base_pause_s.add_(torch.where(pausing_at_base, float(env.step_dt), 0.0))
     impact_mask = is_climb & (~cmd.summit_reached) & (env.episode_length_buf >= 5)
     peak_base_impact_n = None
     if base_sensor_cfg is not None:
-        base_forces = tensor(env.scene[base_sensor_cfg.name].data.net_normal_forces_w_history)[
-            :, :, base_sensor_cfg.body_ids
-        ]
-        step_base_peak = torch.linalg.norm(base_forces, dim=-1).amax(dim=1).amax(dim=1)
+        b_idx = _idx_t(env, base_sensor_cfg.body_ids, root_z.device)
+        step_base_peak = _contact_peak_all(env, base_sensor_cfg.name)[:, b_idx].amax(dim=1)
         cmd.peak_base_impact_n.copy_(
             torch.where(impact_mask, torch.maximum(cmd.peak_base_impact_n, step_base_peak), cmd.peak_base_impact_n)
         )
         peak_base_impact_n = cmd.peak_base_impact_n
     peak_leg_impact_n = None
     if leg_sensor_cfg is not None:
-        leg_forces = tensor(env.scene[leg_sensor_cfg.name].data.net_normal_forces_w_history)[
-            :, :, leg_sensor_cfg.body_ids
-        ]
-        step_leg_peak = torch.linalg.norm(leg_forces, dim=-1).amax(dim=1).amax(dim=1)
+        l_idx = _idx_t(env, leg_sensor_cfg.body_ids, root_z.device)
+        step_leg_peak = _contact_peak_all(env, leg_sensor_cfg.name)[:, l_idx].amax(dim=1)
         cmd.peak_leg_impact_n.copy_(
             torch.where(impact_mask, torch.maximum(cmd.peak_leg_impact_n, step_leg_peak), cmd.peak_leg_impact_n)
         )
         peak_leg_impact_n = cmd.peak_leg_impact_n
     climb_airborne_s = None
     if wheel_sensor_cfg is not None:
-        wheel_forces = tensor(env.scene[wheel_sensor_cfg.name].data.net_normal_forces_w_history)[
-            :, :, wheel_sensor_cfg.body_ids
-        ]
-        wheel_peak = torch.linalg.norm(wheel_forces, dim=-1).amax(dim=1)
+        w_idx = _idx_t(env, wheel_sensor_cfg.body_ids, root_z.device)
+        wheel_peak = _contact_peak_all(env, wheel_sensor_cfg.name)[:, w_idx]
         loaded_wheels = (wheel_peak >= float(wheel_contact_threshold_n)).sum(dim=1)
         air_mask = in_climb_zone & (~cmd.summit_reached) & (env.episode_length_buf >= 5) & (loaded_wheels == 0)
-        cmd.climb_airborne_s.add_(
-            torch.where(air_mask, torch.full_like(dz, float(env.step_dt)), torch.zeros_like(dz))
-        )
+        cmd.climb_airborne_s.add_(torch.where(air_mask, float(env.step_dt), 0.0))
         climb_airborne_s = cmd.climb_airborne_s
-    decay_vec = torch.where(
-        tall_wall,
-        torch.full_like(target_h, float(tall_recoil_decay_m)),
-        torch.full_like(target_h, float(CLIMB_SUMMIT_RECOIL_DECAY_M)),
-    )
-    min_sc_vec = torch.where(
-        tall_wall,
-        torch.full_like(target_h, float(tall_recoil_min_scale)),
-        torch.full_like(target_h, float(CLIMB_SUMMIT_RECOIL_MIN_SCALE)),
-    )
+    decay_vec = torch.where(tall_wall, float(tall_recoil_decay_m), float(CLIMB_SUMMIT_RECOIL_DECAY_M))
+    min_sc_vec = torch.where(tall_wall, float(tall_recoil_min_scale), float(CLIMB_SUMMIT_RECOIL_MIN_SCALE))
     yaw_err = wrap_angle_pi(tensor(robot.data.heading_w) - cmd.desired_yaw)
     pulse, updated = compute_summit_success_pulse(
         root_z=root_z,
@@ -487,8 +607,9 @@ def on_summit_clean(
     vel_gate = _summit_velocity_gate(env, command_name=command_name, asset_cfg=asset_cfg)
     rear_drag_rad = None
     if rear_thigh_cfg is not None:
-        ids = rear_thigh_cfg.joint_ids
-        q = tensor(robot.data.joint_pos)[:, ids]
+        q_full = tensor(robot.data.joint_pos)
+        ids = _idx_t(env, rear_thigh_cfg.joint_ids, q_full.device)
+        q = q_full[:, ids]
         q0 = tensor(robot.data.default_joint_pos)[:, ids]
         rear_drag_rad = torch.clamp((q - q0) * torch.sign(q0), min=0.0).amax(dim=1)
     return compute_on_summit_clean(
@@ -547,6 +668,7 @@ def climb_rebound_penalty(
         torch.full_like(target_h, float(wall_base_scale)),
     )
     active_climb_mask = _active_climb_zone_mask(env, asset_cfg=asset_cfg)
+    speeds = _cmd_frame_speeds(env, robot_name=robot_name, command_name=command_name)
     return compute_climb_rebound_l2(
         lin_vel_w=lin_vel_w,
         cmd_xy=cmd_xy,
@@ -557,6 +679,7 @@ def climb_rebound_penalty(
         wall_base_scale=sc_vec,
         l1_weight=l1_weight,
         l2_weight=l2_weight,
+        precomputed_speeds=speeds,
     )
 
 
@@ -571,12 +694,14 @@ def climb_lateral_dodge_penalty(
     cmd = env.command_manager.get_term(command_name)
     cmd_xy = tensor(env.command_manager.get_command(command_name))[:, :2]
     lin_vel_w = tensor(env.scene[robot_name].data.root_lin_vel_w)
+    speeds = _cmd_frame_speeds(env, robot_name=robot_name, command_name=command_name)
     return compute_climb_lateral_dodge_l2(
         lin_vel_w=lin_vel_w,
         cmd_xy=cmd_xy,
         desired_yaw=cmd.desired_yaw,
         is_heading_locked=env_is_heading_locked(env),
         deadband_mps=deadband_mps,
+        precomputed_speeds=speeds,
     )
 
 
@@ -596,6 +721,7 @@ def climb_wall_stall_penalty(
     cmd = env.command_manager.get_term(command_name)
     cmd_xy = tensor(env.command_manager.get_command(command_name))[:, :2]
     in_climb_zone = _active_climb_zone_mask(env, asset_cfg=asset_cfg)
+    speeds = _cmd_frame_speeds(env, robot_name=robot_name, command_name=command_name)
     return compute_climb_wall_stall(
         lin_vel_w=lin_vel_w,
         cmd_xy=cmd_xy,
@@ -608,6 +734,7 @@ def climb_wall_stall_penalty(
         target_h=target_h,
         top_margin_m=top_margin_m,
         vz_scale=vz_scale,
+        precomputed_speeds=speeds,
     )
 
 
@@ -621,7 +748,8 @@ def climb_bilateral_leg_sync_l2(
     """Encourage symmetric front and rear L/R flexion across the full active climb zone."""
     _ = min_dz_m
     actively_lifting = _active_climb_zone_mask(env, asset_cfg=asset_cfg)
-    tc_q = tensor(env.scene[asset_cfg.name].data.joint_pos)[:, asset_cfg.joint_ids]
+    q_all = tensor(env.scene[asset_cfg.name].data.joint_pos)
+    tc_q = q_all[:, _idx_t(env, asset_cfg.joint_ids, q_all.device)]
     return compute_climb_bilateral_leg_sync_l2(
         tc_pos=tc_q,
         actively_lifting=actively_lifting,
@@ -636,7 +764,8 @@ def climb_joint_vel_excess_l2(
     deadband_rad_s: float = CLIMB_JOINT_VEL_DEADBAND_RAD_S,
 ) -> torch.Tensor:
     """Penalize frantic high-velocity leg whipping inside the active climb zone."""
-    dq = tensor(env.scene[asset_cfg.name].data.joint_vel)[:, asset_cfg.joint_ids]
+    dq_all = tensor(env.scene[asset_cfg.name].data.joint_vel)
+    dq = dq_all[:, _idx_t(env, asset_cfg.joint_ids, dq_all.device)]
     in_climb_zone = _active_climb_zone_mask(env, asset_cfg=asset_cfg)
     return compute_climb_joint_vel_excess_l2(dq, in_climb_zone, deadband_rad_s=deadband_rad_s)
 
@@ -650,14 +779,14 @@ def climb_aware_undesired_contacts(
     climb_min_dz_m: float = 0.0,
 ) -> torch.Tensor:
     """Count non-wheel impacts strictly on flat/summit/low-approach and relax past ``climb_min_dz_m``."""
-    forces = tensor(env.scene[sensor_cfg.name].data.net_normal_forces_w_history)
-    peak = torch.linalg.norm(forces[:, :, sensor_cfg.body_ids], dim=-1).amax(dim=1)
+    peak_all = _contact_peak_all(env, sensor_cfg.name)
+    peak = peak_all[:, _idx_t(env, sensor_cfg.body_ids, peak_all.device)]
     normal_pen = (peak > float(normal_threshold)).float().sum(dim=1)
     climb_pen = (peak > float(climb_threshold)).float().sum(dim=1) * float(climb_scale)
-    in_climb_zone = _active_climb_zone_mask(env)
+    st = _compute_climb_step_state(env)
+    in_climb_zone = st["active_climb_zone"]
     if float(climb_min_dz_m) > 0.0:
-        _, _, dz, _, _ = _root_dz_and_summit(env)
-        in_climb_zone = in_climb_zone & (dz >= float(climb_min_dz_m))
+        in_climb_zone = in_climb_zone & (st["dz"] >= float(climb_min_dz_m))
     return torch.where(in_climb_zone, climb_pen, normal_pen)
 
 
@@ -666,7 +795,7 @@ def flat_or_summit_orientation_l2(env, asset_cfg) -> torch.Tensor:
     g_b = tensor(env.scene[asset_cfg.name].data.projected_gravity_b)
     tilt = torch.sum(torch.square(g_b[:, :2]), dim=1)
     in_climb_zone = _active_climb_zone_mask(env, asset_cfg=asset_cfg)
-    return torch.where(in_climb_zone, torch.zeros_like(tilt), tilt)
+    return torch.where(in_climb_zone, 0.0, tilt)
 
 
 def flat_or_summit_base_height_l2(
@@ -679,25 +808,32 @@ def flat_or_summit_base_height_l2(
     y_range: tuple[float, float] = (-0.15, 0.15),
 ) -> torch.Tensor:
     """Hold 0.45 m rolling stance height on flat/approach/summit while exempting active walls."""
-    sensor = env.scene[sensor_cfg.name]
-    crop_idx = _belly_crop_indices(env, sensor, x_range=x_range, y_range=y_range)
-    hits_z = tensor(sensor.data.ray_hits_w)[:, crop_idx, 2]
-    finite = torch.isfinite(hits_z)
-    count = finite.sum(dim=1)
-    ground_z = torch.where(finite, hits_z, torch.zeros_like(hits_z)).sum(dim=1) / count.clamp_min(1).to(hits_z.dtype)
-    root_z = tensor(env.scene[asset_cfg.name].data.root_pos_w)[:, 2]
-    valid = (count >= max(1, (crop_idx.numel() + 1) // 2)) & torch.isfinite(root_z)
+    if x_range == (-0.20, 0.20) and y_range == (-0.15, 0.15) and sensor_cfg.name == _HEIGHT_SENSOR_CFG.name:
+        st = _compute_climb_step_state(env, asset_cfg.name, sensor_cfg.name)
+        ground_z = st["belly_ground_z"]
+        root_z = st["root_z"]
+        valid = st["belly_valid"]
+        in_climb_zone = st["active_climb_zone"]
+    else:
+        sensor = env.scene[sensor_cfg.name]
+        crop_idx = _belly_crop_indices(env, sensor, x_range=x_range, y_range=y_range)
+        hits_z = tensor(sensor.data.ray_hits_w)[:, crop_idx, 2]
+        finite = torch.isfinite(hits_z)
+        count = finite.sum(dim=1)
+        ground_z = torch.where(finite, hits_z, 0.0).sum(dim=1) / count.clamp_min(1).to(hits_z.dtype)
+        root_z = tensor(env.scene[asset_cfg.name].data.root_pos_w)[:, 2]
+        valid = (count >= max(1, (crop_idx.numel() + 1) // 2)) & torch.isfinite(root_z)
+        in_climb_zone = _active_climb_zone_mask(env, asset_cfg=asset_cfg, sensor_cfg=sensor_cfg)
     err = torch.clamp(torch.abs((root_z - ground_z) - float(target_height)) - float(tolerance_m), min=0.0)
-    pen = torch.where(valid, torch.square(err), torch.zeros_like(err))
-    in_climb_zone = _active_climb_zone_mask(env, asset_cfg=asset_cfg, sensor_cfg=sensor_cfg)
-    return torch.where(in_climb_zone, torch.zeros_like(pen), pen)
+    pen = torch.where(valid, torch.square(err), 0.0)
+    return torch.where(in_climb_zone, 0.0, pen)
 
 
 def flat_or_summit_lin_vel_z_l2(env, asset_cfg) -> torch.Tensor:
     """Suppress vertical bounce on flat/approach/summit without resisting wall lift."""
     vz = tensor(env.scene[asset_cfg.name].data.root_lin_vel_w)[:, 2]
     in_climb_zone = _active_climb_zone_mask(env, asset_cfg=asset_cfg)
-    return torch.where(in_climb_zone, torch.zeros_like(vz), torch.square(vz))
+    return torch.where(in_climb_zone, 0.0, torch.square(vz))
 
 
 def flat_or_summit_wheel_airborne(
@@ -706,10 +842,11 @@ def flat_or_summit_wheel_airborne(
     force_threshold: float = CLIMB_WHEEL_CONTACT_THRESHOLD_N,
 ) -> torch.Tensor:
     """Count unloaded wheels on flat/approach/summit to keep 4-wheel pure rolling without hopping."""
-    forces = tensor(env.scene[sensor_cfg.name].data.net_normal_forces_w)[:, sensor_cfg.body_ids].norm(dim=-1)
+    f_all = tensor(env.scene[sensor_cfg.name].data.net_normal_forces_w)
+    forces = f_all[:, _idx_t(env, sensor_cfg.body_ids, f_all.device)].norm(dim=-1)
     airborne = (forces < float(force_threshold)).float().sum(dim=1)
     in_climb_zone = _active_climb_zone_mask(env)
-    return torch.where(in_climb_zone, torch.zeros_like(airborne), airborne)
+    return torch.where(in_climb_zone, 0.0, airborne)
 
 
 def flat_or_summit_symmetry_l2(
@@ -721,8 +858,9 @@ def flat_or_summit_symmetry_l2(
 ) -> torch.Tensor:
     """Penalize L/R leg asymmetry on flat/approach/summit (gated down on turns), 0 in climb zone."""
     robot = env.scene[asset_cfg.name]
-    pair_idx = getattr(env, "_thunder_climb_lr_pairs", None)
-    if pair_idx is None:
+    q = tensor(robot.data.joint_pos)
+    pair_idx = getattr(env, "_thunder_climb_lr_pairs_t", None)
+    if pair_idx is None or pair_idx[0].device != q.device:
         ids = list(asset_cfg.joint_ids)
         names = getattr(robot, "joint_names", None)
         right_ids, left_ids = [], []
@@ -740,17 +878,20 @@ def flat_or_summit_symmetry_l2(
                     left_ids.append(mate)
         if not right_ids:
             right_ids, left_ids = ids[0:3] + ids[6:9], ids[3:6] + ids[9:12]
-        pair_idx = (right_ids, left_ids)
-        env._thunder_climb_lr_pairs = pair_idx
+        pair_idx = (
+            torch.tensor(right_ids, dtype=torch.long, device=q.device),
+            torch.tensor(left_ids, dtype=torch.long, device=q.device),
+        )
+        env._thunder_climb_lr_pairs = (right_ids, left_ids)
+        env._thunder_climb_lr_pairs_t = pair_idx
 
     right_ids, left_ids = pair_idx
-    q = tensor(robot.data.joint_pos)
     asym_sq = (q[:, right_ids] + q[:, left_ids]).square().sum(dim=1).clamp(max=float(max_penalty))
-    cmd = tensor(env.command_manager.get_command(command_name))[:, [1, 2]]
-    lat_sq = cmd[:, 0].square() + (0.5 * cmd[:, 1]).square()
+    cmd = tensor(env.command_manager.get_command(command_name))
+    lat_sq = cmd[:, 1].square() + (0.5 * cmd[:, 2]).square()
     lat_gate = torch.exp(-lat_sq / (float(lateral_std) ** 2))
     in_climb_zone = _active_climb_zone_mask(env, asset_cfg=asset_cfg)
-    return torch.where(in_climb_zone, torch.zeros_like(asym_sq), lat_gate * asym_sq)
+    return torch.where(in_climb_zone, 0.0, lat_gate * asym_sq)
 
 
 def flat_or_summit_hip_pos_l1(
@@ -798,17 +939,19 @@ def flat_or_summit_rolling_posture_l1(
     """Hold tight rolling pose (especially rear legs) while freeing front reach during wall approach."""
     robot = env.scene[asset_cfg.name]
     data = robot.data
-    ids = list(asset_cfg.joint_ids)
-    diff = tensor(data.joint_pos)[:, ids] - tensor(data.default_joint_pos)[:, ids]
+    q_all = tensor(data.joint_pos)
+    ids = _idx_t(env, asset_cfg.joint_ids, q_all.device)
+    diff = q_all[:, ids] - tensor(data.default_joint_pos)[:, ids]
     cmd = tensor(env.command_manager.get_command(command_name))[:, :3]
     standing = torch.linalg.vector_norm(cmd, dim=1) < 1.0e-3
     in_climb_zone = _active_climb_zone_mask(env, asset_cfg=asset_cfg)
     if float(front_fwd_deadband_rad) > 0.0:
+        raw_ids = list(asset_cfg.joint_ids) if not isinstance(asset_cfg.joint_ids, torch.Tensor) else asset_cfg.joint_ids.tolist()
         fwd_sign = getattr(env, "_thunder_climb_front_fwd_sign", None)
-        if fwd_sign is None or fwd_sign.numel() != len(ids) or fwd_sign.device != diff.device:
+        if fwd_sign is None or fwd_sign.numel() != len(raw_ids) or fwd_sign.device != diff.device:
             names = getattr(robot, "joint_names", None)
             signs = []
-            for jid in ids:
+            for jid in raw_ids:
                 jname = names[jid] if names is not None else ""
                 if jname.startswith("fr_"):
                     signs.append(-1.0)
@@ -840,7 +983,8 @@ def flat_or_summit_leg_vel_l2(
     max_penalty: float = 500.0,
 ) -> torch.Tensor:
     """Damp oscillatory leg pumping strongly on flat/approach/summit while freeing wall lift."""
-    dq = tensor(env.scene[asset_cfg.name].data.joint_vel)[:, asset_cfg.joint_ids]
+    dq_all = tensor(env.scene[asset_cfg.name].data.joint_vel)
+    dq = dq_all[:, _idx_t(env, asset_cfg.joint_ids, dq_all.device)]
     vel_sq = dq.square().sum(dim=1).clamp(max=float(max_penalty))
     in_climb_zone = _active_climb_zone_mask(env, asset_cfg=asset_cfg)
     scale = torch.where(in_climb_zone, 1.0, float(flat_summit_scale))
@@ -901,7 +1045,8 @@ def front_wheel_lead_penalty(
         & (cmd_vx > float(min_cmd_vx_mps))
         & (g_b_x >= float(rear_pitch_gx))
     )
-    wheel_xy = tensor(robot.data.body_pos_w)[:, asset_cfg.body_ids, :2]
+    wheel_all = tensor(robot.data.body_pos_w)
+    wheel_xy = wheel_all[:, _idx_t(env, asset_cfg.body_ids, wheel_all.device), :2]
     root_xy = tensor(robot.data.root_pos_w)[:, :2].unsqueeze(1)
     heading_w = tensor(robot.data.heading_w)
     return compute_front_wheel_lead_l2(
@@ -937,15 +1082,22 @@ def nose_wall_closing_penalty(
     if wall_table is None:
         return torch.zeros(root_pos_w.shape[0], dtype=root_pos_w.dtype, device=root_pos_w.device)
 
-    levels = terrain.terrain_levels.long().clamp(0, wall_table.shape[0] - 1)
-    types = terrain.terrain_types.long().clamp(0, wall_table.shape[1] - 1)
-    wall_meta = wall_table[levels, types].to(device=root_pos_w.device, dtype=root_pos_w.dtype)
+    wt_key = (root_pos_w.device, root_pos_w.dtype, wall_table.data_ptr(), wall_table._version)
+    wt_cache = getattr(terrain, "_climb_wall_table_dev_cache", None)
+    if wt_cache is not None and wt_cache[0] == wt_key:
+        wall_table_dev = wt_cache[1]
+    else:
+        wall_table_dev = wall_table.to(device=root_pos_w.device, dtype=root_pos_w.dtype)
+        terrain._climb_wall_table_dev_cache = (wt_key, wall_table_dev)
 
-    forces = tensor(env.scene[front_wheel_contacts_cfg.name].data.net_normal_forces_w_history)[
-        :, :, front_wheel_contacts_cfg.body_ids
-    ]
-    wheel_force_n = torch.linalg.norm(forces, dim=-1).amax(dim=1)
-    wheel_pos_w = tensor(robot.data.body_pos_w)[:, front_wheels_cfg.body_ids, :3]
+    levels = terrain.terrain_levels.long().clamp(0, wall_table_dev.shape[0] - 1)
+    types = terrain.terrain_types.long().clamp(0, wall_table_dev.shape[1] - 1)
+    wall_meta = wall_table_dev[levels, types]
+
+    peak_all = _contact_peak_all(env, front_wheel_contacts_cfg.name)
+    wheel_force_n = peak_all[:, _idx_t(env, front_wheel_contacts_cfg.body_ids, peak_all.device)]
+    body_pos_w = tensor(robot.data.body_pos_w)
+    wheel_pos_w = body_pos_w[:, _idx_t(env, front_wheels_cfg.body_ids, body_pos_w.device), :3]
     touched, touch_stage, touch_face = detect_front_wheel_wall_touch(
         wheel_pos_w=wheel_pos_w,
         wheel_force_n=wheel_force_n,
@@ -955,16 +1107,18 @@ def nose_wall_closing_penalty(
     )
 
     cmd = env.command_manager.get_term(command_name)
-    _, is_climb, _, on_summit, _ = _root_dz_and_summit(env, asset_cfg=asset_cfg)
+    st = _compute_climb_step_state(env, asset_cfg.name)
+    is_climb = st["is_climb"]
+    on_summit = st["on_summit"]
+
     engage = touched & is_climb & (~on_summit) & ((~cmd.nose_wall_active) | (touch_stage > cmd.nose_wall_stage))
-    if bool(engage.any()):
-        cmd.nose_wall_active.copy_(cmd.nose_wall_active | engage)
-        cmd.nose_wall_stage.copy_(torch.where(engage, touch_stage, cmd.nose_wall_stage))
-        cmd.nose_wall_face.copy_(torch.where(engage, touch_face, cmd.nose_wall_face))
+    cmd.nose_wall_active.logical_or_(engage)
+    cmd.nose_wall_stage.copy_(torch.where(engage, touch_stage, cmd.nose_wall_stage))
+    cmd.nose_wall_face.copy_(torch.where(engage, touch_face, cmd.nose_wall_face))
 
     use_stage1 = cmd.nose_wall_stage >= 1
     wall_r = torch.where(use_stage1, wall_meta[:, 3], wall_meta[:, 1])
-    wall_z_lo = torch.where(use_stage1, wall_meta[:, 2], torch.zeros_like(wall_meta[:, 2]))
+    wall_z_lo = torch.where(use_stage1, wall_meta[:, 2], 0.0)
     wall_z_hi = torch.where(use_stage1, wall_meta[:, 4], wall_meta[:, 2])
 
     active = cmd.nose_wall_active & is_climb & (~on_summit)
@@ -988,8 +1142,7 @@ def nose_wall_closing_penalty(
     )
 
     disengage = (~is_climb) | on_summit | (cmd.nose_wall_active & ((~has_clipped) | (min_gap_m > float(disengage_gap_m))))
-    if bool(disengage.any()):
-        cmd.nose_wall_active.copy_(cmd.nose_wall_active & (~disengage))
+    cmd.nose_wall_active.logical_and_(~disengage)
     return penalty
 
 
@@ -1002,8 +1155,9 @@ def climb_rear_leg_trailing_l2(
 ) -> torch.Tensor:
     """Penalize rear thighs dragging backward behind nominal X-stance during rolling/summit cruising."""
     data = env.scene[asset_cfg.name].data
-    ids = asset_cfg.joint_ids
-    q = tensor(data.joint_pos)[:, ids]
+    q_all = tensor(data.joint_pos)
+    ids = _idx_t(env, asset_cfg.joint_ids, q_all.device)
+    q = q_all[:, ids]
     q0 = tensor(data.default_joint_pos)[:, ids]
     in_climb_zone = _active_climb_zone_mask(env, asset_cfg=asset_cfg)
     _, _, _, on_summit, _ = _root_dz_and_summit(env, asset_cfg=asset_cfg)
@@ -1032,14 +1186,16 @@ def climb_airborne_misbehavior_penalty(
     leg_vel_scale: float = CLIMB_AIRBORNE_LEG_VEL_SCALE,
 ) -> torch.Tensor:
     """Allow clean upward/forward jump flight while penalizing mid-air drop, backward drift, and leg flailing."""
-    forces = tensor(env.scene[sensor_cfg.name].data.net_normal_forces_w_history)[:, :, sensor_cfg.body_ids]
-    wheel_peak = torch.linalg.norm(forces, dim=-1).amax(dim=1)
+    peak_all = _contact_peak_all(env, sensor_cfg.name)
+    wheel_peak = peak_all[:, _idx_t(env, sensor_cfg.body_ids, peak_all.device)]
     robot = env.scene[asset_cfg.name]
     lin_vel_w = tensor(robot.data.root_lin_vel_w)
-    leg_joint_vel = tensor(robot.data.joint_vel)[:, asset_cfg.joint_ids]
+    dq_all = tensor(robot.data.joint_vel)
+    leg_joint_vel = dq_all[:, _idx_t(env, asset_cfg.joint_ids, dq_all.device)]
     cmd = env.command_manager.get_term(command_name)
     cmd_xy = tensor(env.command_manager.get_command(command_name))[:, :2]
     in_climb_zone = _active_climb_zone_mask(env, asset_cfg=asset_cfg)
+    speeds = _cmd_frame_speeds(env, robot_name=asset_cfg.name, command_name=command_name)
     return compute_climb_airborne_misbehavior(
         wheel_forces_n=wheel_peak,
         lin_vel_w=lin_vel_w,
@@ -1054,6 +1210,7 @@ def climb_airborne_misbehavior_penalty(
         down_scale=down_scale,
         back_scale=back_scale,
         leg_vel_scale=leg_vel_scale,
+        precomputed_speeds=speeds,
     )
 
 
@@ -1102,7 +1259,8 @@ def climb_wheel_height_sync_l2(
 ) -> torch.Tensor:
     """Penalize L/R wheel height split inside the active climb zone."""
     in_climb_zone = _active_climb_zone_mask(env, asset_cfg=asset_cfg)
-    wheel_z = tensor(env.scene[asset_cfg.name].data.body_pos_w)[:, asset_cfg.body_ids, 2]
+    body_pos_w = tensor(env.scene[asset_cfg.name].data.body_pos_w)
+    wheel_z = body_pos_w[:, _idx_t(env, asset_cfg.body_ids, body_pos_w.device), 2]
     return compute_climb_wheel_height_sync_l2(
         wheel_z=wheel_z,
         in_climb_zone=in_climb_zone,
@@ -1122,18 +1280,19 @@ def climb_contact_force_excess_l1(
     climb_min_dz_m: float = CLIMB_CONTACT_PHASE_DZ_M,
 ) -> torch.Tensor:
     """Phased, capped L1 impact force excess in Newtons across history."""
-    forces = tensor(env.scene[sensor_cfg.name].data.net_normal_forces_w_history)[:, :, sensor_cfg.body_ids]
-    in_climb_zone = _active_climb_zone_mask(env)
-    _, _, dz, _, _ = _root_dz_and_summit(env)
-    is_mid_climb = in_climb_zone & (dz >= float(climb_min_dz_m))
+    peak_all = _contact_peak_all(env, sensor_cfg.name)
+    peak_forces = peak_all[:, _idx_t(env, sensor_cfg.body_ids, peak_all.device)]
+    st = _compute_climb_step_state(env)
+    is_mid_climb = st["active_climb_zone"] & (st["dz"] >= float(climb_min_dz_m))
     return compute_phased_contact_force_excess_l1(
-        forces_w_history=forces,
+        forces_w_history=None,
         low_threshold_n=threshold_n,
         ascent_threshold_n=ascent_threshold_n,
         is_mid_climb=is_mid_climb,
         low_max_excess_n=low_max_excess_n,
         ascent_max_excess_n=ascent_max_excess_n,
         ascent_scale=ascent_scale,
+        peak_forces=peak_forces,
     )
 
 
