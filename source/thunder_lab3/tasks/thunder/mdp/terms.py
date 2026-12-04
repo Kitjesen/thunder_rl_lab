@@ -813,16 +813,8 @@ def rough_swing_clearance_reward(env, sensor_cfg, thigh_cfg, wheel_cfg, command_
     c = _wheel_contact_mask(env, sensor_cfg, contact_threshold_n)
     diag_a = c[:, 0] * c[:, 3] * (1.0 - c[:, 1]) * (1.0 - c[:, 2])
     diag_b = c[:, 1] * c[:, 2] * (1.0 - c[:, 0]) * (1.0 - c[:, 3])
-    single_mask = (1.0 - c).sum(dim=1) == 1.0
-    if allow_single_swing:
-        allowed_swing = torch.stack((
-            diag_b + (single_mask.float() * (1.0 - c[:, 0])),
-            diag_a + (single_mask.float() * (1.0 - c[:, 1])),
-            diag_a + (single_mask.float() * (1.0 - c[:, 2])),
-            diag_b + (single_mask.float() * (1.0 - c[:, 3])),
-        ), dim=1).clamp(max=1.0)
-    else:
-        allowed_swing = torch.stack((diag_b, diag_a, diag_a, diag_b), dim=1)
+    single_mask = ((1.0 - c).sum(dim=1) == 1.0).float()
+    fresh_air = None
     if max_air_s is not None:
         sensor = env.scene.sensors[sensor_cfg.name]
         cur_air_raw = getattr(sensor.data, 'current_air_time', None)
@@ -830,9 +822,20 @@ def rough_swing_clearance_reward(env, sensor_cfg, thigh_cfg, wheel_cfg, command_
             cur_air = tensor(cur_air_raw)[:, sensor_cfg.body_ids]
             lim = float(max_air_s)
             fresh_air = (cur_air <= lim).float()
-            allowed_swing = allowed_swing * fresh_air
             diag_a = diag_a * ((cur_air[:, 1] <= lim) & (cur_air[:, 2] <= lim)).float()
             diag_b = diag_b * ((cur_air[:, 0] <= lim) & (cur_air[:, 3] <= lim)).float()
+    if allow_single_swing:
+        single_swing = single_mask[:, None] * (1.0 - c)
+        if fresh_air is not None:
+            single_swing = single_swing * fresh_air
+        allowed_swing = torch.stack((
+            diag_b + single_swing[:, 0],
+            diag_a + single_swing[:, 1],
+            diag_a + single_swing[:, 2],
+            diag_b + single_swing[:, 3],
+        ), dim=1).clamp(max=1.0)
+    else:
+        allowed_swing = torch.stack((diag_b, diag_a, diag_a, diag_b), dim=1)
     rel_z = _body_frame_link_vectors(env, thigh_cfg, wheel_cfg)[..., 2]
     cap = float(target_clearance_m)
     def _lift_shape(dz):
