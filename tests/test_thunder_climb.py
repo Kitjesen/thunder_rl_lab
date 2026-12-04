@@ -252,14 +252,15 @@ class OfflineClimbConfigTests(unittest.TestCase):
         self.assertGreater(float(dodge[0]), 0.0)
 
         stall = compute_climb_wall_stall(
-            torch.tensor([[0.0, 0.0, 0.0], [0.6, 0.0, 0.0]]),
-            cmd_xy,
-            desired_yaw,
-            dz=torch.tensor([0.02, 0.02]),
-            in_climb_zone=torch.tensor([True, True]),
+            torch.tensor([[0.0, 0.0, 0.0], [0.6, 0.0, 0.0], [0.15, 0.0, 0.15]]),
+            torch.tensor([[0.8, 0.0], [0.8, 0.0], [0.8, 0.0]]),
+            torch.zeros(3),
+            dz=torch.tensor([0.02, 0.02, 0.04]),
+            in_climb_zone=torch.tensor([True, True, True]),
         )
         self.assertAlmostEqual(float(stall[0]), 1.0, places=5)
         self.assertEqual(float(stall[1]), 0.0)
+        self.assertGreater(float(stall[2]), 0.35)
 
         # Thunder URDF mirrors L/R flexion with opposite signs (q_R + q_L == 0):
         # Columns: [fr_t, fl_t, rr_t, rl_t, fr_c, fl_c, rr_c, rl_c]
@@ -305,12 +306,12 @@ class OfflineClimbConfigTests(unittest.TestCase):
         self.assertAlmostEqual(float(yaw_rate_err[1]), 0.40 ** 2, places=5)
         self.assertEqual(float(yaw_rate_err[2]), 0.0)
 
-        # 4. Front-wheel lead under rotated heading: extended (+0.508 m) pays 0.0, standing/tucked penalized
+        # 4. Front-wheel lead under rotated heading: nominal X-stance (+0.4628 m) pays 0.0, tucked penalized
         wheel_rel_xy = torch.tensor(
             [
-                [[0.0, 0.408], [0.0, 0.408]],  # extended tip = 0.508 >= 0.506 -> 0 penalty
-                [[0.0, 0.260], [0.0, 0.260]],  # tucked tip = 0.360 -> deficit 0.146 -> penalized
-                [[0.0, 0.260], [0.0, 0.260]],  # inactive approach -> 0
+                [[0.0, 0.3628], [0.0, 0.3628]],  # nominal X-stance tip = 0.4628 >= 0.461 -> 0 penalty
+                [[0.0, 0.260], [0.0, 0.260]],    # tucked tip = 0.360 -> deficit 0.101 -> penalized
+                [[0.0, 0.260], [0.0, 0.260]],    # inactive approach -> 0
             ]
         )
         lead_pen = compute_front_wheel_lead_l2(
@@ -319,7 +320,7 @@ class OfflineClimbConfigTests(unittest.TestCase):
             active_approach=torch.tensor([True, True, False]),
         )
         self.assertEqual(float(lead_pen[0]), 0.0)
-        self.assertAlmostEqual(float(lead_pen[1]), 2.0 * (0.506 - 0.360) ** 2, places=5)
+        self.assertAlmostEqual(float(lead_pen[1]), 2.0 * (0.461 - 0.360) ** 2, places=5)
         self.assertEqual(float(lead_pen[2]), 0.0)
 
         # 5. L/R wheel height sync inside the active climb zone
@@ -374,7 +375,7 @@ class OfflineClimbConfigTests(unittest.TestCase):
         self.assertAlmostEqual(float(default_pulse[0]), float(default_pulse[1]), places=5)
 
         clean_yaw = compute_on_summit_clean(
-            root_z=torch.tensor([1.15, 1.15]),
+            root_z=torch.tensor([1.16, 1.16]),
             origin_z=torch.zeros(2),
             target_h=torch.tensor([0.70, 0.70]),
             is_climb=torch.ones(2, dtype=torch.bool),
@@ -419,7 +420,7 @@ class OfflineClimbConfigTests(unittest.TestCase):
         self.assertGreater(float(impact_pulse[2]), float(impact_pulse[1]))
 
         clean_rear = compute_on_summit_clean(
-            root_z=torch.tensor([1.15, 1.15]),
+            root_z=torch.tensor([1.16, 1.16]),
             origin_z=torch.zeros(2),
             target_h=torch.tensor([0.70, 0.70]),
             is_climb=torch.ones(2, dtype=torch.bool),

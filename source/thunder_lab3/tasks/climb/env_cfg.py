@@ -157,6 +157,7 @@ from thunder_lab3.tasks.climb.config import (
     CLIMB_WHEEL_LEAD_MARGIN_M,
     CLIMB_WHEEL_LEAD_MAX_DZ_M,
     CLIMB_WHEEL_LEAD_MIN_CMD_VX_MPS,
+    CLIMB_WHEEL_LEAD_REAR_PITCH_GX,
     CLIMB_WHEEL_LEAD_WEIGHT,
     CLIMB_WHEEL_RADIUS_M,
     CLIMB_WHEEL_TORQUE_WEIGHT,
@@ -346,6 +347,7 @@ class ClimbRewardsCfg:
             "l1_scale": CLIMB_WHEEL_LEAD_L1_SCALE,
             "max_dz_m": CLIMB_WHEEL_LEAD_MAX_DZ_M,
             "min_cmd_vx_mps": CLIMB_WHEEL_LEAD_MIN_CMD_VX_MPS,
+            "rear_pitch_gx": CLIMB_WHEEL_LEAD_REAR_PITCH_GX,
         },
     )
     climb_rebound_penalty = RewardTermCfg(

@@ -94,6 +94,7 @@ from thunder_lab3.tasks.climb.config import (
     CLIMB_WHEEL_LEAD_MARGIN_M,
     CLIMB_WHEEL_LEAD_MAX_DZ_M,
     CLIMB_WHEEL_LEAD_MIN_CMD_VX_MPS,
+    CLIMB_WHEEL_LEAD_REAR_PITCH_GX,
     CLIMB_WHEEL_RADIUS_M,
     CLIMB_YAW_RATE_DEADBAND_RAD_S,
     climb_level_height_m,
@@ -361,7 +362,7 @@ def climb_summit_success(
     recoil_vel = torch.clamp(-v_along - float(CLIMB_SUMMIT_RECOIL_VEL_DEADBAND_MPS), min=0.0)
     accum_mask = in_climb_zone & (~cmd.summit_reached) & (cmd_speed > 0.20)
     cmd.wall_recoil_m.add_(torch.where(accum_mask, recoil_vel * float(env.step_dt), torch.zeros_like(recoil_vel)))
-    eff_pause_vx = torch.clamp(0.45 * cmd_speed, max=float(pause_max_vx_mps))
+    eff_pause_vx = torch.clamp(0.55 * cmd_speed, max=float(pause_max_vx_mps))
     pausing_at_base = (
         accum_mask
         & (dz < float(pause_max_dz_m))
@@ -876,13 +877,20 @@ def front_wheel_lead_penalty(
     l1_scale: float = CLIMB_WHEEL_LEAD_L1_SCALE,
     max_dz_m: float = CLIMB_WHEEL_LEAD_MAX_DZ_M,
     min_cmd_vx_mps: float = CLIMB_WHEEL_LEAD_MIN_CMD_VX_MPS,
+    rear_pitch_gx: float = CLIMB_WHEEL_LEAD_REAR_PITCH_GX,
 ) -> torch.Tensor:
-    """Require front wheel tips to reach ahead of the chassis nose whenever rolling forward on approach."""
+    """Require front wheel tips to reach ahead of the chassis nose whenever rolling level on approach."""
     _, _, dz, on_summit, _ = _root_dz_and_summit(env, asset_cfg=asset_cfg)
     cmd_vx = tensor(env.command_manager.get_command(command_name))[:, 0]
-    # Enforce on ground everywhere (no climb-zone height_scanner leak!) so blind student carries cushion posture.
-    active_approach = (~on_summit) & (dz < float(max_dz_m)) & (cmd_vx > float(min_cmd_vx_mps))
     robot = env.scene[asset_cfg.name]
+    g_b_x = tensor(robot.data.projected_gravity_b)[:, 0]
+    # Enforce on ground everywhere (no climb-zone height_scanner leak!), shutting off cleanly as nose rears up.
+    active_approach = (
+        (~on_summit)
+        & (dz < float(max_dz_m))
+        & (cmd_vx > float(min_cmd_vx_mps))
+        & (g_b_x >= float(rear_pitch_gx))
+    )
     wheel_xy = tensor(robot.data.body_pos_w)[:, asset_cfg.body_ids, :2]
     root_xy = tensor(robot.data.root_pos_w)[:, :2].unsqueeze(1)
     heading_w = tensor(robot.data.heading_w)
