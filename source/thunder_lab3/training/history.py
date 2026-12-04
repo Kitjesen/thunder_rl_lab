@@ -30,12 +30,12 @@ class FrameHistory:
                            "critic": critic}, batch_size=[len(critic)])
 
 
-def validate_observations(obs, critic_dim=309):
-    expected = {"policy": 530, "single_obs": 53, "critic": critic_dim}
+def validate_observations(obs, critic_dim=309, frame_dim=53, history_len=10):
+    expected = {"policy": frame_dim * history_len, "single_obs": frame_dim, "critic": critic_dim}
     for key, dimension in expected.items():
         if key not in obs or obs[key].ndim != 2 or obs[key].shape[-1] != dimension:
             raise ValueError(f"Invalid Thunder {key} observation; expected batch x {dimension}")
         if not torch.isfinite(obs[key]).all():
             raise ValueError(f"Nonfinite {key} observation")
-    if not torch.equal(obs["policy"][:, -53:], obs["single_obs"]):
+    if not torch.equal(obs["policy"][:, -frame_dim:], obs["single_obs"]):
         raise ValueError("History must contain the same current frame as single_obs")
