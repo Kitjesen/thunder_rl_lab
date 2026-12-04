@@ -14,6 +14,7 @@ from thunder_lab3.tasks.climb.config import (
     CLIMB_ACTIVE_ZONE_SPAN_M,
     CLIMB_BAD_ORIENTATION_LIMIT_RAD,
     CLIMB_CONTACT_PHASE_DZ_M,
+    CLIMB_DESCENT_VZ_SCALE,
     CLIMB_FLAT_OR_SUMMIT_SYMMETRY_LAT_STD,
     CLIMB_FLAT_SUMMIT_LEG_VEL_SCALE,
     CLIMB_FLAT_SUMMIT_POSTURE_SCALE,
@@ -27,12 +28,15 @@ from thunder_lab3.tasks.climb.config import (
     CLIMB_HIP_ASCENT_SCALE,
     CLIMB_JOINT_VEL_DEADBAND_RAD_S,
     CLIMB_LATERAL_DODGE_DEADBAND_MPS,
+    CLIMB_MAX_ASCENT_VZ_MPS,
+    CLIMB_MAX_DESCENT_VZ_MPS,
     CLIMB_NOSE_TIP_X_M,
     CLIMB_ON_SUMMIT_HEIGHT_STD,
     CLIMB_ON_SUMMIT_REAR_DEADBAND_RAD,
     CLIMB_ON_SUMMIT_REAR_STD,
     CLIMB_ON_SUMMIT_TILT_STD,
     CLIMB_ON_SUMMIT_YAW_STD,
+    CLIMB_ONE_WHEEL_CONTACT_PENALTY,
     CLIMB_POSTURE_L2_SCALE,
     CLIMB_REAR_SYNC_SCALE,
     CLIMB_REAR_TRAILING_ASCENT_SCALE,
@@ -42,6 +46,9 @@ from thunder_lab3.tasks.climb.config import (
     CLIMB_REBOUND_L1_WEIGHT,
     CLIMB_REBOUND_L2_WEIGHT,
     CLIMB_STAND_STILL_POSTURE_SCALE,
+    CLIMB_SUMMIT_AIRBORNE_DECAY_S,
+    CLIMB_SUMMIT_AIRBORNE_GRACE_S,
+    CLIMB_SUMMIT_AIRBORNE_MIN_SCALE,
     CLIMB_SUMMIT_BASE_IMPACT_DEADBAND_N,
     CLIMB_SUMMIT_BASE_IMPACT_DECAY_N,
     CLIMB_SUMMIT_BASE_IMPACT_MIN_SCALE,
@@ -84,16 +91,19 @@ from thunder_lab3.tasks.climb.config import (
     CLIMB_WHEEL_LEAD_MIN_CMD_VX_MPS,
     CLIMB_WHEEL_RADIUS_M,
     CLIMB_YAW_RATE_DEADBAND_RAD_S,
+    CLIMB_ZERO_WHEEL_CONTACT_PENALTY,
     climb_level_height_m,
     commanded_frame_speeds_w,
     compute_absolute_height_progress,
     compute_active_climb_zone,
     compute_anti_dodge_lin_vel_exp,
+    compute_climb_airborne_penalty,
     compute_climb_bilateral_leg_sync_l2,
     compute_climb_heading_error_l2,
     compute_climb_joint_vel_excess_l2,
     compute_climb_lateral_dodge_l2,
     compute_climb_rebound_l2,
+    compute_climb_vertical_vel_excess_l2,
     compute_climb_wall_stall,
     compute_climb_wheel_height_sync_l2,
     compute_climb_yaw_rate_error_l2,
@@ -325,8 +335,13 @@ def climb_summit_success(
     leg_impact_deadband_n: float = CLIMB_SUMMIT_LEG_IMPACT_DEADBAND_N,
     leg_impact_decay_n: float = CLIMB_SUMMIT_LEG_IMPACT_DECAY_N,
     leg_impact_min_scale: float = CLIMB_SUMMIT_LEG_IMPACT_MIN_SCALE,
+    wheel_sensor_cfg=None,
+    wheel_contact_threshold_n: float = CLIMB_WHEEL_CONTACT_THRESHOLD_N,
+    airborne_grace_s: float = CLIMB_SUMMIT_AIRBORNE_GRACE_S,
+    airborne_decay_s: float = CLIMB_SUMMIT_AIRBORNE_DECAY_S,
+    airborne_min_scale: float = CLIMB_SUMMIT_AIRBORNE_MIN_SCALE,
 ) -> torch.Tensor:
-    """One-time upright summit milestone discounted by recoil, pauses, yaw skew, and wall impacts."""
+    """One-time upright summit milestone discounted by recoil, pauses, yaw, impacts, and airborne flight."""
     target_h, is_climb, dz, _, belly_on_summit = _root_dz_and_summit(env, asset_cfg=asset_cfg)
     tall_wall = target_h > float(tall_wall_threshold_m)
     robot_name = asset_cfg.name if asset_cfg is not None else "robot"
@@ -373,6 +388,18 @@ def climb_summit_success(
             torch.where(impact_mask, torch.maximum(cmd.peak_leg_impact_n, step_leg_peak), cmd.peak_leg_impact_n)
         )
         peak_leg_impact_n = cmd.peak_leg_impact_n
+    climb_airborne_s = None
+    if wheel_sensor_cfg is not None:
+        wheel_forces = tensor(env.scene[wheel_sensor_cfg.name].data.net_normal_forces_w_history)[
+            :, :, wheel_sensor_cfg.body_ids
+        ]
+        wheel_peak = torch.linalg.norm(wheel_forces, dim=-1).amax(dim=1)
+        loaded_wheels = (wheel_peak >= float(wheel_contact_threshold_n)).sum(dim=1)
+        air_mask = in_climb_zone & (~cmd.summit_reached) & (env.episode_length_buf >= 5) & (loaded_wheels == 0)
+        cmd.climb_airborne_s.add_(
+            torch.where(air_mask, torch.full_like(dz, float(env.step_dt)), torch.zeros_like(dz))
+        )
+        climb_airborne_s = cmd.climb_airborne_s
     decay_vec = torch.where(
         tall_wall,
         torch.full_like(target_h, float(tall_recoil_decay_m)),
@@ -414,6 +441,10 @@ def climb_summit_success(
         leg_impact_deadband_n=leg_impact_deadband_n,
         leg_impact_decay_n=leg_impact_decay_n,
         leg_impact_min_scale=leg_impact_min_scale,
+        climb_airborne_s=climb_airborne_s,
+        airborne_grace_s=airborne_grace_s,
+        airborne_decay_s=airborne_decay_s,
+        airborne_min_scale=airborne_min_scale,
     )
     cmd.summit_reached.copy_(updated)
     return pulse
@@ -887,6 +918,45 @@ def climb_rear_leg_trailing_l2(
     )
 
 
+def climb_full_airborne_penalty(
+    env,
+    sensor_cfg,
+    force_threshold_n: float = CLIMB_WHEEL_CONTACT_THRESHOLD_N,
+    zero_wheel_pen: float = CLIMB_ZERO_WHEEL_CONTACT_PENALTY,
+    one_wheel_pen: float = CLIMB_ONE_WHEEL_CONTACT_PENALTY,
+) -> torch.Tensor:
+    """Penalize 0-wheel airborne flight and 1-wheel hopping using peak substep wheel normal forces."""
+    forces = tensor(env.scene[sensor_cfg.name].data.net_normal_forces_w_history)[:, :, sensor_cfg.body_ids]
+    wheel_peak = torch.linalg.norm(forces, dim=-1).amax(dim=1)
+    in_climb_zone = _active_climb_zone_mask(env)
+    return compute_climb_airborne_penalty(
+        wheel_forces_n=wheel_peak,
+        in_climb_zone=in_climb_zone,
+        force_threshold_n=force_threshold_n,
+        zero_wheel_pen=zero_wheel_pen,
+        one_wheel_pen=one_wheel_pen,
+    )
+
+
+def climb_vertical_vel_excess_l2(
+    env,
+    asset_cfg,
+    max_ascent_vz: float = CLIMB_MAX_ASCENT_VZ_MPS,
+    max_descent_vz: float = CLIMB_MAX_DESCENT_VZ_MPS,
+    descent_scale: float = CLIMB_DESCENT_VZ_SCALE,
+) -> torch.Tensor:
+    """Suppress ballistic upward pops and post-overshoot downward slams in the climb zone."""
+    lin_vel_z = tensor(env.scene[asset_cfg.name].data.root_lin_vel_w)[:, 2]
+    in_climb_zone = _active_climb_zone_mask(env, asset_cfg=asset_cfg)
+    return compute_climb_vertical_vel_excess_l2(
+        lin_vel_z=lin_vel_z,
+        in_climb_zone=in_climb_zone,
+        max_ascent_vz=max_ascent_vz,
+        max_descent_vz=max_descent_vz,
+        descent_scale=descent_scale,
+    )
+
+
 def climb_yaw_rate_error_l2(
     env,
     command_name: str = "base_velocity",
@@ -954,6 +1024,7 @@ __all__ = [
     "climb_bad_orientation",
     "climb_bilateral_leg_sync_l2",
     "climb_contact_force_excess_l1",
+    "climb_full_airborne_penalty",
     "climb_heading_error_l2",
     "climb_height_progress",
     "climb_joint_vel_excess_l2",
@@ -961,6 +1032,7 @@ __all__ = [
     "climb_rear_leg_trailing_l2",
     "climb_rebound_penalty",
     "climb_summit_success",
+    "climb_vertical_vel_excess_l2",
     "climb_wall_stall_penalty",
     "climb_wheel_height_sync_l2",
     "climb_yaw_rate_error_l2",

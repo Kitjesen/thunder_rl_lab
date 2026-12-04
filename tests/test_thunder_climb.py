@@ -44,9 +44,11 @@ from thunder_lab3.tasks.climb.config import (
     compute_climb_lateral_dodge_l2,
     compute_climb_level_updates,
     compute_climb_rebound_l2,
+    compute_climb_vertical_vel_excess_l2,
     compute_climb_wall_stall,
     compute_climb_wheel_height_sync_l2,
     compute_climb_yaw_rate_error_l2,
+    compute_climb_airborne_penalty,
     compute_front_wheel_lead_l2,
     compute_on_summit_clean,
     compute_phased_contact_force_excess_l1,
@@ -272,7 +274,7 @@ class OfflineClimbConfigTests(unittest.TestCase):
         self.assertGreater(float(sync[1]), 0.3)
 
         excess = compute_climb_joint_vel_excess_l2(torch.tensor([[15.0, -4.0]]), torch.tensor([True]))
-        self.assertAlmostEqual(float(excess[0]), 9.0, places=5)
+        self.assertAlmostEqual(float(excess[0]), 56.25, places=5)
 
     def test_climb_v2_1_wheel_first_phased_contacts_and_sync_guards(self):
         # 1. Angle wrapping across +-pi boundary
@@ -426,6 +428,42 @@ class OfflineClimbConfigTests(unittest.TestCase):
         )
         self.assertGreater(float(clean_rear[0]), 0.99)
         self.assertLess(float(clean_rear[1]), 0.15)
+
+        # 10. Grounded climb airborne & vertical velocity excess penalties, plus summit airborne discount
+        wheel_f = torch.tensor(
+            [
+                [120.0, 110.0, 5.0, 4.0],  # 2 wheels grounded -> 0
+                [40.0, 2.0, 1.0, 0.0],     # 1 wheel grounded -> 0.60
+                [2.0, 1.0, 0.0, 0.0],      # 0 wheels grounded -> 2.00
+                [0.0, 0.0, 0.0, 0.0],      # outside climb zone -> 0
+            ]
+        )
+        air_pen = compute_climb_airborne_penalty(wheel_f, torch.tensor([True, True, True, False]))
+        self.assertEqual(float(air_pen[0]), 0.0)
+        self.assertAlmostEqual(float(air_pen[1]), 0.60, places=5)
+        self.assertAlmostEqual(float(air_pen[2]), 2.00, places=5)
+        self.assertEqual(float(air_pen[3]), 0.0)
+
+        vz_pen = compute_climb_vertical_vel_excess_l2(
+            torch.tensor([0.85, 1.95, -0.85, 1.95]),
+            torch.tensor([True, True, True, False]),
+        )
+        self.assertEqual(float(vz_pen[0]), 0.0)
+        self.assertAlmostEqual(float(vz_pen[1]), (1.95 - 1.05) ** 2, places=5)
+        self.assertAlmostEqual(float(vz_pen[2]), 2.0 * (0.85 - 0.25) ** 2, places=5)
+        self.assertEqual(float(vz_pen[3]), 0.0)
+
+        air_pulse, _ = compute_summit_success_pulse(
+            root_z=torch.tensor([1.0, 1.0]),
+            origin_z=torch.zeros(2),
+            target_h=torch.tensor([0.70, 0.70]),
+            is_climb=torch.ones(2, dtype=torch.bool),
+            gravity_b=torch.tensor([[0.0, 0.0, -1.0]] * 2),
+            already_reached=torch.zeros(2, dtype=torch.bool),
+            climb_airborne_s=torch.tensor([0.01, 0.20]),
+        )
+        self.assertGreater(float(air_pulse[0]), float(air_pulse[1]))
+        self.assertAlmostEqual(float(air_pulse[1]) / float(air_pulse[0]), 0.20, places=3)
 
     def test_curriculum_promotion_demotion_and_anchor_columns(self):
         up, down = compute_climb_level_updates(
@@ -643,6 +681,8 @@ class ClimbEnvConfigTests(unittest.TestCase):
                 "climb_yaw_rate_error_l2",
                 "front_wheel_lead_penalty",
                 "rear_leg_trailing_l2",
+                "climb_full_airborne_penalty",
+                "climb_vertical_vel_excess_l2",
                 "climb_wheel_height_sync_l2",
                 "leg_contact_force_excess",
                 "base_contact_force_excess",
@@ -658,6 +698,7 @@ class ClimbEnvConfigTests(unittest.TestCase):
             )
             self.assertIsNotNone(env_cfg.rewards.climb_summit_success.params.get("base_sensor_cfg"))
             self.assertIsNotNone(env_cfg.rewards.climb_summit_success.params.get("leg_sensor_cfg"))
+            self.assertIsNotNone(env_cfg.rewards.climb_summit_success.params.get("wheel_sensor_cfg"))
             self.assertIsNone(getattr(env_cfg.rewards, "climb_wheel_vel_sync_l2", None))
             self.assertEqual(
                 list(env_cfg.rewards.front_wheel_lead_penalty.params["asset_cfg"].body_names),
