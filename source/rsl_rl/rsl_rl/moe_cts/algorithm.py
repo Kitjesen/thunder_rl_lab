@@ -256,8 +256,24 @@ class MoECTS(BaseAlgorithm):
             )
 
         totals.update(student_totals)
+        del prepared_batches
         self.storage.clear()
         return {name: float(value.item()) / num_updates for name, value in totals.items()}
+
+    def ensure_fused_optimizers(self) -> None:
+        """Re-enable fused CUDA Adam after loading a checkpoint saved with non-fused Adam."""
+        if not self._use_fused_adam:
+            return
+        for opt in (self.optimizer, self.optimizer_stu_enc):
+            for group in opt.param_groups:
+                params = group["params"]
+                if not params or not all(p.is_cuda and p.is_floating_point() for p in params):
+                    continue
+                group["fused"] = True
+                for param in params:
+                    state = opt.state.get(param)
+                    if state and "step" in state and torch.is_tensor(state["step"]):
+                        state["step"] = state["step"].to(device=param.device, dtype=torch.float32)
 
     def _update_ppo_batches(
         self,

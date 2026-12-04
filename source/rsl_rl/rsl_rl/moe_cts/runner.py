@@ -145,6 +145,7 @@ class MoeCtsRunner(BaseRunner):
             if student_optimizer_state is None:
                 raise KeyError("MoE-CTS checkpoint is missing optimizer_stu_enc_state_dict.")
             self.alg.optimizer_stu_enc.load_state_dict(student_optimizer_state)
+            self.alg.ensure_fused_optimizers()
         if resumed_training:
             self.current_learning_iteration = loaded_dict["iter"]
         return loaded_dict.get("infos")
