@@ -23,16 +23,51 @@ from thunder_lab3.assets.contract import (
 )
 from thunder_lab3.tasks.thunder import FRESH_TASK_ID, LEGACY_TASK_ID, LOCOMOTION_TASK_ID
 from thunder_lab3.tasks.thunder.config import (
+    BOXES_PROPORTION,
     CONTACT_FORCE_THRESHOLD_N,
     ENTROPY_COEF,
     EVAL_TERRAIN_MAP,
     EXPERIMENT_NAME,
+    FLAT_PROPORTION,
     FRESH_EXCESS_TILT_WEIGHT,
+    FRESH_FLAT_ORIENTATION_L2_WEIGHT,
+    FRESH_FLAT_POSTURE_SCALE,
+    FRESH_HEIGHT_FINAL_SCALE,
+    FRESH_HEIGHT_MAX_REF_LAG,
+    FRESH_HEIGHT_MAX_REF_SPEED,
+    FRESH_HEIGHT_MIN_NORMAL_COS,
+    FRESH_HEIGHT_TOLERANCE,
+    FRESH_HIP_L2_SCALE,
+    FRESH_HIP_LATERAL_STD,
+    FRESH_HIP_OUTWARD_L1_SCALE,
+    FRESH_HIP_OUTWARD_L2_SCALE,
+    FRESH_HIP_OVER_INWARD_L2_SCALE,
+    FRESH_HIP_OVER_INWARD_RAD,
     FRESH_HIP_POS_PENALTY_WEIGHT,
     FRESH_HIP_STRAIGHT_SCALE,
+    FRESH_HIP_TUCK_TARGET_RAD,
+    FRESH_JOINT_POS_PENALTY_WEIGHT,
     FRESH_JOINT_TORQUES_L2_WEIGHT,
+    FRESH_LEG_JOINT_VEL_L2_WEIGHT,
     FRESH_MAX_PITCH_DEG,
     FRESH_MAX_ROLL_DEG,
+    FRESH_OBSTACLE_STRIDE_MAX_S,
+    FRESH_OBSTACLE_STRIDE_MIN_S,
+    FRESH_OBSTACLE_STRIDE_WEIGHT,
+    FRESH_OBSTACLE_TROT_WEIGHT,
+    FRESH_SLOPE_POSTURE_SCALE,
+    FRESH_SLOPE_WHEEL_AIR_SCALE,
+    FRESH_POSTURE_L2_SCALE,
+    FRESH_SMOOTH_LEG_VEL_SCALE,
+    FRESH_SMOOTH_SYMMETRY_LAT_STD,
+    FRESH_SMOOTH_SYMMETRY_WEIGHT,
+    FRESH_SMOOTH_WHEEL_AIR_WEIGHT,
+    FRESH_STAIRS_DOWN_POSTURE_SCALE,
+    FRESH_STAIRS_DOWN_WHEEL_AIR_SCALE,
+    FRESH_STAND_STILL_POSTURE_SCALE,
+    FRESH_TARGET_HEIGHT,
+    FRESH_TRACK_YAW_STD,
+    FRESH_WHEEL_CONTACT_THRESHOLD_N,
     FRESH_WHEEL_TORQUES_L2_WEIGHT,
     FRICTION_RANGE,
     IMU_TILT_BIAS_RAD,
@@ -47,12 +82,16 @@ from thunder_lab3.tasks.thunder.config import (
     TERRAIN_SCHEMA,
     UNDESIRED_CONTACT_FINAL_UPDATE,
     UNDESIRED_CONTACT_FINAL_WEIGHT,
+    UNDESIRED_CONTACT_SMOOTH_SCALE,
+    UNDESIRED_CONTACT_SMOOTH_THRESHOLD_N,
     UNDESIRED_CONTACT_THRESHOLD_N,
     UNDESIRED_CONTACT_WEIGHT,
     VERSION,
+    WARMSTART_SPEED_CATCHUP_RATE,
     apply_gravity_tilt_bias,
     build_exact_stairs_mesh,
     compute_terrain_level_updates,
+    effective_speed_curriculum_iter,
     interpolate_command_ranges,
 )
 
@@ -68,27 +107,65 @@ class LocomotionV001OfflineTests(unittest.TestCase):
         self.assertEqual(TERRAIN_SCHEMA, "thunder_locomotion_v0_0_1")
         self.assertEqual(ENTROPY_COEF, 0.005)
         self.assertEqual(TEACHER_ENV_RATIO, 0.5)
-        self.assertEqual(FRICTION_RANGE, (0.25, 2.0))
+        self.assertEqual(FRICTION_RANGE, (0.35, 2.0))
         self.assertEqual(IMU_TILT_BIAS_RAD, 0.04)
         self.assertEqual(SOLVER_NJMAX, 512)
         self.assertEqual(MAX_INIT_TERRAIN_LEVEL, 1)
         self.assertEqual(STAIR_STEP_WIDTH_RANGE, (0.26, 0.30))
         self.assertEqual(STAIR_COMMAND_RANGES, {"lin_vel_x": (-0.6, 1.0), "lin_vel_y": (-0.5, 0.5), "ang_vel_yaw": (-1.0, 1.0)})
         self.assertEqual(STAIR_COMMAND_RESAMPLING_TIME_S, 10.0)
+        self.assertEqual(FLAT_PROPORTION, 0.15)
+        self.assertEqual(BOXES_PROPORTION, 0.10)
         self.assertEqual(STAIRS_UP_PROPORTION, 0.20)
         self.assertEqual(RANDOM_ROUGH_PROPORTION, 0.10)
         self.assertEqual(CONTACT_FORCE_THRESHOLD_N, 1000.0)
         self.assertEqual(UNDESIRED_CONTACT_THRESHOLD_N, 50.0)
+        self.assertEqual(UNDESIRED_CONTACT_SMOOTH_THRESHOLD_N, 10.0)
+        self.assertEqual(UNDESIRED_CONTACT_SMOOTH_SCALE, 2.0)
         self.assertEqual(UNDESIRED_CONTACT_WEIGHT, -1.0)
         self.assertEqual(UNDESIRED_CONTACT_FINAL_WEIGHT, -2.0)
         self.assertEqual(UNDESIRED_CONTACT_FINAL_UPDATE, 5000)
         self.assertEqual(FRESH_JOINT_TORQUES_L2_WEIGHT, -2.0e-5)
-        self.assertEqual(FRESH_WHEEL_TORQUES_L2_WEIGHT, -7.5e-4)
-        self.assertEqual(FRESH_HIP_POS_PENALTY_WEIGHT, -0.10)
-        self.assertEqual(FRESH_HIP_STRAIGHT_SCALE, 4.0)
+        self.assertEqual(FRESH_WHEEL_TORQUES_L2_WEIGHT, -1.5e-4)
+        self.assertEqual(FRESH_HIP_POS_PENALTY_WEIGHT, -0.25)
+        self.assertEqual(FRESH_HIP_TUCK_TARGET_RAD, 0.08)
+        self.assertEqual(FRESH_HIP_STRAIGHT_SCALE, 2.5)
+        self.assertEqual(FRESH_HIP_LATERAL_STD, 0.35)
+        self.assertEqual(FRESH_HIP_L2_SCALE, 2.0)
+        self.assertEqual(FRESH_HIP_OUTWARD_L1_SCALE, 1.5)
+        self.assertEqual(FRESH_HIP_OUTWARD_L2_SCALE, 6.0)
+        self.assertEqual(FRESH_HIP_OVER_INWARD_RAD, 0.14)
+        self.assertEqual(FRESH_HIP_OVER_INWARD_L2_SCALE, 4.0)
         self.assertEqual(FRESH_EXCESS_TILT_WEIGHT, -8.0)
-        self.assertEqual(FRESH_MAX_PITCH_DEG, 38.0)
-        self.assertEqual(FRESH_MAX_ROLL_DEG, 8.0)
+        self.assertEqual(FRESH_MAX_PITCH_DEG, 42.0)
+        self.assertEqual(FRESH_MAX_ROLL_DEG, 10.0)
+        self.assertEqual(FRESH_FLAT_ORIENTATION_L2_WEIGHT, -5.0)
+        self.assertEqual(FRESH_TRACK_YAW_STD, 0.35)
+        self.assertEqual(FRESH_JOINT_POS_PENALTY_WEIGHT, -0.01)
+        self.assertEqual(FRESH_FLAT_POSTURE_SCALE, 20.0)
+        self.assertEqual(FRESH_STAND_STILL_POSTURE_SCALE, 25.0)
+        self.assertEqual(FRESH_SLOPE_POSTURE_SCALE, 15.0)
+        self.assertEqual(FRESH_STAIRS_DOWN_POSTURE_SCALE, 4.0)
+        self.assertEqual(FRESH_LEG_JOINT_VEL_L2_WEIGHT, -1.0e-3)
+        self.assertEqual(FRESH_SMOOTH_LEG_VEL_SCALE, 20.0)
+        self.assertEqual(FRESH_POSTURE_L2_SCALE, 3.0)
+        self.assertEqual(FRESH_SMOOTH_SYMMETRY_WEIGHT, -0.80)
+        self.assertEqual(FRESH_SMOOTH_SYMMETRY_LAT_STD, 0.35)
+        self.assertEqual(FRESH_SMOOTH_WHEEL_AIR_WEIGHT, -1.00)
+        self.assertEqual(FRESH_SLOPE_WHEEL_AIR_SCALE, 0.15)
+        self.assertEqual(FRESH_STAIRS_DOWN_WHEEL_AIR_SCALE, 0.20)
+        self.assertEqual(FRESH_WHEEL_CONTACT_THRESHOLD_N, 10.0)
+        self.assertEqual(FRESH_TARGET_HEIGHT, 0.450)
+        self.assertEqual(FRESH_HEIGHT_TOLERANCE, 0.020)
+        self.assertEqual(FRESH_HEIGHT_FINAL_SCALE, 15.0)
+        self.assertEqual(FRESH_HEIGHT_MAX_REF_SPEED, 1.2)
+        self.assertEqual(FRESH_HEIGHT_MAX_REF_LAG, 0.15)
+        self.assertAlmostEqual(FRESH_HEIGHT_MIN_NORMAL_COS, np.cos(np.radians(45.0)), places=12)
+        self.assertEqual(FRESH_OBSTACLE_TROT_WEIGHT, 0.25)
+        self.assertEqual(FRESH_OBSTACLE_STRIDE_WEIGHT, 4.0)
+        self.assertEqual(FRESH_OBSTACLE_STRIDE_MIN_S, 0.12)
+        self.assertEqual(FRESH_OBSTACLE_STRIDE_MAX_S, 0.32)
+        self.assertEqual(WARMSTART_SPEED_CATCHUP_RATE, 5.0)
 
         launch_path = Path(__file__).resolve().parents[1] / "scripts" / "rsl_rl" / "launch.py"
         spec = importlib.util.spec_from_file_location("thunder_launch_cli", launch_path)
@@ -124,6 +201,31 @@ class LocomotionV001OfflineTests(unittest.TestCase):
         self.assertEqual(mid2["ang_vel_yaw"], (-2.5, 2.5))
         after = interpolate_command_ranges(99999.0, initial, stages)
         self.assertEqual(after, {"lin_vel_x": (-2.0, 2.0), "lin_vel_y": (-1.0, 1.0), "ang_vel_yaw": (-3.0, 3.0)})
+
+    def test_effective_speed_curriculum_iter_catchup_and_validation(self):
+        # Fresh run (prior=0, start=0): exact 1:1 identity
+        self.assertEqual(effective_speed_curriculum_iter(0.0), 0.0)
+        self.assertEqual(effective_speed_curriculum_iter(2500.0), 2500.0)
+        # Caught-up warmstart (prior==start): seamless 1:1 continuation
+        self.assertEqual(effective_speed_curriculum_iter(0.0, prior_updates=25000, speed_start_iter=25000.0), 25000.0)
+        self.assertEqual(effective_speed_curriculum_iter(500.0, prior_updates=25000, speed_start_iter=25000.0), 25500.0)
+        # Lagging warmstart (Stage 7 -> 8: prior=20507, start=3502, rate=5.0 => slope 6x until intersection at 3401)
+        self.assertEqual(effective_speed_curriculum_iter(0.0, 20507, 3502.0, 5.0), 3502.0)
+        self.assertEqual(effective_speed_curriculum_iter(250.0, 20507, 3502.0, 5.0), 5002.0)
+        self.assertEqual(effective_speed_curriculum_iter(1083.0, 20507, 3502.0, 5.0), 10000.0)
+        self.assertEqual(effective_speed_curriculum_iter(3401.0, 20507, 3502.0, 5.0), 23908.0)
+        self.assertEqual(effective_speed_curriculum_iter(5000.0, 20507, 3502.0, 5.0), 25507.0)
+        # Disabled catch-up (rate=0.0) advances 1x from start
+        self.assertEqual(effective_speed_curriculum_iter(1000.0, 20507, 3502.0, 0.0), 4502.0)
+        for bad_kwargs in (
+            {"local_iteration": 0.0, "prior_updates": -1},
+            {"local_iteration": 0.0, "prior_updates": True},
+            {"local_iteration": 0.0, "speed_start_iter": -0.1},
+            {"local_iteration": 0.0, "catchup_rate": -1.0},
+            {"local_iteration": float("nan")},
+        ):
+            with self.assertRaises(ValueError):
+                effective_speed_curriculum_iter(**bad_kwargs)
 
     def test_compute_terrain_level_updates_clean_climb_and_yaw_guard(self):
         max_dist = torch.tensor([4.2, 4.5, 1.8, 0.4, 0.05])

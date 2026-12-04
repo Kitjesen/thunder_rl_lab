@@ -2,10 +2,12 @@ import math
 import random
 import types
 import unittest
+from unittest.mock import patch
 
 import torch
 
 from thunder_lab3.tasks.thunder.terrain import amplitude, with_amplitude
+from thunder_lab3.tasks.thunder.mdp import terms as mdp
 from thunder_lab3.tasks.thunder.mdp.terms import HeightOptions, HeightReference
 from thunder_lab3.tasks.thunder.mdp.privileged import tensor
 
@@ -81,6 +83,76 @@ class HeightTest(unittest.TestCase):
         self.assertEqual(state.options.target_height, .46)
         with self.assertRaises(ValueError):
             HeightReference(1, "cpu", torch.float64, .02, options)
+        for bad_opt in (
+            dict(use_surface_normal="yes"),
+            dict(min_normal_cos=0.0),
+            dict(min_normal_cos=1.1),
+            dict(min_normal_cos=float("nan")),
+        ):
+            with self.assertRaises(ValueError):
+                HeightOptions(.42, .02, .5, .04, **bad_opt)
+
+    def test_surface_normal_clearance_on_slope_clamp_and_mirror_invariance(self):
+        # Grid of 3x3 rays under base: env0=40-deg pitch normal clearance (0.445 m perp -> 0 cost),
+        # env1=collapsed 40-deg pitch (0.35 m perp -> (0.07)^2 cost), env2=40-deg roll (L/R mirror same cost),
+        # env3=40-deg roll mirrored y -> -y (identical), env4=extreme 60-deg slope (clamped at cos(45 deg)).
+        xs = torch.tensor([-0.2, 0.0, 0.2], dtype=torch.float64)
+        ys = torch.tensor([-0.15, 0.0, 0.15], dtype=torch.float64)
+        gx, gy = torch.meshgrid(xs, ys, indexing='ij')
+        xy = torch.stack((gx.flatten(), gy.flatten()), dim=-1)  # [9, 2]
+        local = torch.cat((xy, torch.full((9, 1), 20.0, dtype=torch.float64)), dim=-1)[None]
+        slopes = [
+            (math.tan(math.radians(40.0)), 0.0, 0.445 / math.cos(math.radians(40.0)), 0.0, 0.0, 0.0),
+            (math.tan(math.radians(40.0)), 0.0, 0.350 / math.cos(math.radians(40.0)), 0.0, 0.0, 0.0),
+            (0.0, math.tan(math.radians(40.0)), 0.350 / math.cos(math.radians(40.0)), 0.0, 0.0, 0.0),
+            (0.0, -math.tan(math.radians(40.0)), 0.350 / math.cos(math.radians(40.0)) + 37.0, 10.0, -20.0, 37.0),
+            (math.tan(math.radians(60.0)), 0.0, 0.445 / math.cos(math.radians(45.0)), 0.0, 0.0, 0.0),
+        ]
+        n = len(slopes)
+        base_pos = torch.zeros((n, 3), dtype=torch.float64)
+        hits_w = torch.zeros((n, 9, 3), dtype=torch.float64)
+        for i, (ax, ay, bz, dx, dy, dz) in enumerate(slopes):
+            base_pos[i, :] = torch.tensor([dx, dy, bz], dtype=torch.float64)
+            px = xy[:, 0] + dx
+            py = xy[:, 1] + dy
+            pz = dz + ax * xy[:, 0] + ay * xy[:, 1]
+            hits_w[i] = torch.stack((px, py, pz), dim=-1)
+
+        options = HeightOptions(
+            target_height=0.445,
+            tolerance=0.025,
+            max_reference_speed=1.2,
+            max_reference_lag=0.15,
+            min_valid_fraction=0.8,
+            use_surface_normal=True,
+            min_normal_cos=math.cos(math.radians(45.0)),
+        )
+        sensor = types.SimpleNamespace(
+            ray_starts=local,
+            cfg=types.SimpleNamespace(pattern_cfg=types.SimpleNamespace(resolution=0.1),
+                                     ray_alignment='yaw', update_period=0.02),
+            data=types.SimpleNamespace(ray_hits_w=hits_w),
+        )
+        scene = {'robot': types.SimpleNamespace(data=types.SimpleNamespace(root_pos_w=base_pos))}
+        scene = type('Scene', (dict,), {'sensors': {'height_scanner': sensor}})(scene)
+        env = types.SimpleNamespace(scene=scene, num_envs=n, step_dt=0.02)
+        params = {'asset_cfg': types.SimpleNamespace(name='robot'),
+                  'sensor_cfg': types.SimpleNamespace(name='height_scanner'),
+                  'x_range': (-0.2, 0.2), 'y_range': (-0.15, 0.15), 'options': options}
+        with patch.object(mdp.ManagerTermBase, '__init__', return_value=None):
+            term = mdp.CroppedGroundHeight(types.SimpleNamespace(params=params), env)
+        costs = term(env, **params)
+        self.assertAlmostEqual(float(costs[0]), 0.0, places=12)
+        self.assertAlmostEqual(float(costs[1]), 0.07 ** 2, places=12)
+        self.assertAlmostEqual(float(costs[2]), float(costs[1]), places=12)
+        self.assertAlmostEqual(float(costs[3]), float(costs[2]), places=12)
+        # 60-deg slope clamped to cos(45 deg) -> relative_height == 0.445 -> 0 cost
+        self.assertAlmostEqual(float(costs[4]), 0.0, places=12)
+        torch.testing.assert_close(
+            term.reference.relative_height,
+            torch.tensor([0.445, 0.350, 0.350, 0.350, 0.445], dtype=torch.float64),
+            atol=1e-10, rtol=0.0,
+        )
 
 
 class BoxesTest(unittest.TestCase):
