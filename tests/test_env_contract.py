@@ -1187,7 +1187,7 @@ class FullContractTest(unittest.TestCase):
                 entry_pitch_deg=8.0,
                 entry_scale=0.5,
             )
-        torch.testing.assert_close(df6, torch.tensor([0.0, 1.0, 1.0, 1.0, 2.5, 1.0]), atol=1e-6, rtol=0.0)
+        torch.testing.assert_close(df6, torch.tensor([0.0, 1.0, 1.0, 1.0, float(FRESH_ROUGH_DOUBLE_FLIGHT_DOWN_SCALE), 1.0]), atol=1e-6, rtol=0.0)
         torch.testing.assert_close(cl6, torch.tensor([0.18, 0.0, 0.0, 0.0, 0.0, 0.0]), atol=1e-5, rtol=0.0)
 
         # v1.5 air-time overhang cutoff, downhill swing-clearance shutoff, and tent-decay peak at 0.12 m:
