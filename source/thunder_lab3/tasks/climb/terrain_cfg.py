@@ -4,12 +4,13 @@ from __future__ import annotations
 import copy
 
 import numpy as np
+import torch
 import isaaclab.terrains as terrain_gen
 from go2_rl_lab.tasks.mixed.terrain import MeshFlatSlabTerrainCfg, PerSubTerrainSlopeThresholdGenerator
 from isaaclab.terrains import SubTerrainBaseCfg, TerrainGeneratorCfg
 from isaaclab.utils import configclass
 
-from thunder_lab3.tasks.thunder.terrain import ThunderTerrainImporterCfg
+from thunder_lab3.tasks.thunder.terrain import ThunderTerrainImporter, ThunderTerrainImporterCfg
 
 from .config import (
     CLIMB_HEIGHT_RANGE_M,
@@ -49,6 +50,12 @@ class SteppedHighPlatformTerrainCfg(SubTerrainBaseCfg):
 class ThunderClimbTerrainGenerator(PerSubTerrainSlopeThresholdGenerator):
     """Mixed mesh generator for Thunder's 53-row (10 cm -> 140 cm) high-platform curriculum."""
 
+    def __init__(self, cfg, device: str = "cpu"):
+        self._climb_wall_table = np.zeros((int(cfg.num_rows), int(cfg.num_cols), 5), dtype=np.float32)
+        self._last_tile_wall_meta = (0.0, 0.0, 0.0, 0.0, 0.0)
+        super().__init__(cfg, device=device)
+        self.terrain_mesh._thunder_climb_wall_table = self._climb_wall_table
+
     def _get_terrain_mesh(self, difficulty: float, cfg: SubTerrainBaseCfg):
         work_cfg = copy.deepcopy(cfg)
         if isinstance(work_cfg, BoxRingUpTerrainCfg):
@@ -56,6 +63,7 @@ class ThunderClimbTerrainGenerator(PerSubTerrainSlopeThresholdGenerator):
             h = climb_level_height_m(row_idx, work_cfg.num_rows, work_cfg.height_range)
             lo, hi = work_cfg.platform_width_range
             pw = float(self.np_rng.uniform(float(lo), float(hi))) if hi > lo else float(lo)
+            self._last_tile_wall_meta = (1.0, 0.5 * pw, float(h), 0.0, 0.0)
             mesh, origin = build_box_ring_up_mesh(
                 size=tuple(float(v) for v in work_cfg.size),
                 platform_width=pw,
@@ -71,6 +79,13 @@ class ThunderClimbTerrainGenerator(PerSubTerrainSlopeThresholdGenerator):
             h = climb_level_height_m(row_idx, work_cfg.num_rows, work_cfg.height_range)
             lo, hi = work_cfg.platform_width_range
             pw = float(self.np_rng.uniform(float(lo), float(hi))) if hi > lo else float(lo)
+            self._last_tile_wall_meta = (
+                2.0,
+                0.5 * pw,
+                0.5 * float(h),
+                0.5 * pw + float(work_cfg.mid_tread_width),
+                float(h),
+            )
             mesh, origin = build_stepped_high_platform_mesh(
                 size=tuple(float(v) for v in work_cfg.size),
                 platform_width=pw,
@@ -82,7 +97,27 @@ class ThunderClimbTerrainGenerator(PerSubTerrainSlopeThresholdGenerator):
             mesh.apply_transform(transform)
             return mesh, np.asarray(origin, dtype=np.float64) + transform[:3, 3]
 
+        self._last_tile_wall_meta = (0.0, 0.0, 0.0, 0.0, 0.0)
         return super()._get_terrain_mesh(difficulty, work_cfg)
+
+    def _add_sub_terrain(self, mesh, origin, row: int, col: int, sub_terrain_cfg: SubTerrainBaseCfg):
+        super()._add_sub_terrain(mesh, origin, row, col, sub_terrain_cfg)
+        self._climb_wall_table[int(row), int(col)] = self._last_tile_wall_meta
+
+
+class ThunderClimbTerrainImporter(ThunderTerrainImporter):
+    """Terrain importer retaining exact generated per-tile wall coordinates for climb barriers."""
+
+    def import_mesh(self, name: str, mesh) -> None:
+        super().import_mesh(name, mesh)
+        wall_table = getattr(mesh, "_thunder_climb_wall_table", None)
+        if wall_table is not None:
+            self.climb_wall_table = torch.as_tensor(wall_table, dtype=torch.float32, device=self.device)
+
+
+@configclass
+class ThunderClimbTerrainImporterCfg(ThunderTerrainImporterCfg):
+    class_type: type = ThunderClimbTerrainImporter
 
 
 def climb_terrain_cfg() -> TerrainGeneratorCfg:
@@ -126,6 +161,8 @@ __all__ = [
     "BoxRingUpTerrainCfg",
     "SteppedHighPlatformTerrainCfg",
     "ThunderClimbTerrainGenerator",
+    "ThunderClimbTerrainImporter",
+    "ThunderClimbTerrainImporterCfg",
     "ThunderTerrainImporterCfg",
     "build_box_ring_up_mesh",
     "build_stepped_high_platform_mesh",

@@ -4,6 +4,7 @@ from __future__ import annotations
 import copy
 import importlib.util
 import json
+import math
 import os
 from pathlib import Path
 import subprocess
@@ -18,11 +19,6 @@ import torch
 
 from thunder_lab3.tasks.climb.config import (
     CLIMB_ANCHOR_COL_COUNT,
-    CLIMB_BASE_FORCE_EXCESS_ASCENT_MAX_N,
-    CLIMB_BASE_FORCE_EXCESS_ASCENT_SCALE,
-    CLIMB_BASE_FORCE_EXCESS_ASCENT_THRESHOLD_N,
-    CLIMB_BASE_FORCE_EXCESS_LOW_MAX_N,
-    CLIMB_BASE_FORCE_EXCESS_THRESHOLD_N,
     CLIMB_ENTROPY_COEF,
     CLIMB_HEIGHT_RANGE_M,
     CLIMB_MAX_INIT_TERRAIN_LEVEL,
@@ -44,7 +40,6 @@ from thunder_lab3.tasks.climb.config import (
     compute_anchor_level_override,
     compute_anti_dodge_lin_vel_exp,
     compute_climb_airborne_misbehavior,
-    compute_climb_ascent_stall,
     compute_climb_bilateral_leg_sync_l2,
     compute_climb_heading_error_l2,
     compute_climb_joint_vel_excess_l2,
@@ -56,10 +51,12 @@ from thunder_lab3.tasks.climb.config import (
     compute_climb_wheel_height_sync_l2,
     compute_climb_yaw_rate_error_l2,
     compute_front_wheel_lead_l2,
+    compute_nose_wall_closing_penalty,
     compute_on_summit_clean,
     compute_phased_contact_force_excess_l1,
     compute_rear_leg_trailing_l2,
     compute_summit_success_pulse,
+    detect_front_wheel_wall_touch,
     difficulty_to_row_index,
     sample_climb_spawn_yaw,
     select_anchor_columns,
@@ -267,15 +264,6 @@ class OfflineClimbConfigTests(unittest.TestCase):
         self.assertAlmostEqual(float(stall[0]), 1.0, places=5)
         self.assertEqual(float(stall[1]), 0.0)
         self.assertGreater(float(stall[2]), 0.35)
-        ascent_stall = compute_climb_ascent_stall(
-            torch.tensor([0.65, 0.15, -0.10, 0.05]),
-            torch.tensor([[0.8, 0.0], [0.8, 0.0], [0.8, 0.0], [0.8, 0.0]]),
-            torch.tensor([True, True, True, False]),
-        )
-        self.assertEqual(float(ascent_stall[0]), 0.0)
-        self.assertAlmostEqual(float(ascent_stall[1]), 0.70, places=5)
-        self.assertAlmostEqual(float(ascent_stall[2]), 1.20, places=5)
-        self.assertEqual(float(ascent_stall[3]), 0.0)
 
         # Thunder URDF mirrors L/R flexion with opposite signs (q_R + q_L == 0):
         # Columns: [fr_t, fl_t, rr_t, rl_t, fr_c, fl_c, rr_c, rl_c]
@@ -433,31 +421,6 @@ class OfflineClimbConfigTests(unittest.TestCase):
         )
         self.assertGreater(float(impact_pulse[0]), float(impact_pulse[2]))
         self.assertGreater(float(impact_pulse[2]), float(impact_pulse[1]))
-
-        base_mid = compute_phased_contact_force_excess_l1(
-            torch.tensor([[[[500.0, 0.0, 0.0]]], [[[1500.0, 0.0, 0.0]]], [[[3500.0, 0.0, 0.0]]]]),
-            low_threshold_n=CLIMB_BASE_FORCE_EXCESS_THRESHOLD_N,
-            ascent_threshold_n=CLIMB_BASE_FORCE_EXCESS_ASCENT_THRESHOLD_N,
-            is_mid_climb=torch.ones(3, dtype=torch.bool),
-            low_max_excess_n=CLIMB_BASE_FORCE_EXCESS_LOW_MAX_N,
-            ascent_max_excess_n=CLIMB_BASE_FORCE_EXCESS_ASCENT_MAX_N,
-            ascent_scale=CLIMB_BASE_FORCE_EXCESS_ASCENT_SCALE,
-        )
-        self.assertLess(float(base_mid[0]), float(base_mid[1]))
-        self.assertLess(float(base_mid[1]), float(base_mid[2]))
-        self.assertAlmostEqual(float(base_mid[2]), 3500.0 - CLIMB_BASE_FORCE_EXCESS_ASCENT_THRESHOLD_N, places=3)
-
-        grad_pulse, _ = compute_summit_success_pulse(
-            root_z=torch.tensor([1.0, 1.0, 1.0]),
-            origin_z=torch.zeros(3),
-            target_h=torch.tensor([0.70, 0.70, 0.70]),
-            is_climb=torch.ones(3, dtype=torch.bool),
-            gravity_b=torch.tensor([[0.0, 0.0, -1.0]] * 3),
-            already_reached=torch.zeros(3, dtype=torch.bool),
-            peak_base_impact_n=torch.tensor([100.0, 1000.0, 3500.0]),
-        )
-        self.assertGreater(float(grad_pulse[0]), float(grad_pulse[1]))
-        self.assertGreater(float(grad_pulse[1]), float(grad_pulse[2]))
 
         clean_rear = compute_on_summit_clean(
             root_z=torch.tensor([1.16, 1.16]),
@@ -625,6 +588,106 @@ class OfflineClimbConfigTests(unittest.TestCase):
         run_plan("play", "--task", CLIMB_TASK_ID, "--checkpoint", "m.pt", "--legacy", ok=False)
         run_plan("train", "--task", CLIMB_TASK_ID, "--updates", "2", "--env-override", "gradual_boxes=true", ok=False)
 
+    def test_nose_wall_closing_barrier_and_touch_detection(self):
+        def pitch_up_quat(deg: float) -> list[float]:
+            a = math.radians(deg)
+            return [math.cos(-0.5 * a), 0.0, math.sin(-0.5 * a), 0.0]
+
+        root_pos = torch.tensor(
+            [
+                [0.880, 0.0, 0.433],  # t=1.280 s: ~79 mm gap, penalty=0
+                [0.962, 0.0, 0.503],  # t=1.440 s: ~11 mm gap, vx=0.76 -> penalty ~1.63
+                [0.958, 0.0, 0.503],  # vertical climb at 15 mm gap, vx=0 -> penalty=0
+                [1.119, 0.0, 0.709],  # t=1.870 s, 51.3 deg pitch: box_4 leads box_3
+                [1.020, 0.0, 0.720],  # above 60 cm wall -> no z clip, penalty=0
+            ],
+            dtype=torch.float32,
+        )
+        root_quat = torch.tensor(
+            [
+                pitch_up_quat(1.0),
+                pitch_up_quat(14.2),
+                pitch_up_quat(14.2),
+                pitch_up_quat(51.3),
+                pitch_up_quat(20.0),
+            ],
+            dtype=torch.float32,
+        )
+        lin_vel = torch.tensor(
+            [
+                [0.67, 0.0, 0.06],
+                [0.76, 0.0, 0.60],
+                [0.00, 0.0, 0.80],
+                [0.30, 0.0, 0.30],
+                [0.60, 0.0, 0.60],
+            ],
+            dtype=torch.float32,
+        )
+        ang_vel = torch.zeros_like(lin_vel)
+        origins = torch.zeros_like(lin_vel)
+        wall_r = torch.full((5,), 1.40)
+        wall_z_lo = torch.zeros(5)
+        wall_z_hi = torch.tensor([0.80, 0.80, 0.80, 1.40, 0.60])
+        wall_face = torch.zeros(5, dtype=torch.long)
+        active = torch.ones(5, dtype=torch.bool)
+
+        pen, min_gap, clipped = compute_nose_wall_closing_penalty(
+            root_pos, root_quat, lin_vel, ang_vel, origins, wall_r, wall_z_lo, wall_z_hi, wall_face, active
+        )
+        self.assertAlmostEqual(float(min_gap[0]), 0.079, places=2)
+        self.assertEqual(float(pen[0]), 0.0)
+        self.assertAlmostEqual(float(min_gap[1]), 0.011, places=2)
+        self.assertGreater(float(pen[1]), 1.50)
+        self.assertAlmostEqual(float(pen[1]), 1.63, delta=0.10)
+        self.assertEqual(float(pen[2]), 0.0)
+        self.assertAlmostEqual(float(min_gap[3]), 0.0024, places=3)
+        self.assertGreater(float(pen[3]), 0.50)
+        self.assertFalse(bool(clipped[4]))
+        self.assertEqual(float(pen[4]), 0.0)
+
+        # Front-wheel cardinal + oblique + stepped stage touch detection
+        origins_t = torch.zeros(7, 3)
+        wall_meta = torch.tensor(
+            [
+                [1.0, 1.40, 0.80, 0.0, 0.0],   # +X wall
+                [1.0, 1.40, 0.80, 0.0, 0.0],   # -X wall
+                [1.0, 1.40, 0.80, 0.0, 0.0],   # +Y wall
+                [1.0, 1.40, 0.80, 0.0, 0.0],   # -Y wall
+                [1.0, 1.40, 0.80, 0.0, 0.0],   # oblique one-wheel touch (+X)
+                [2.0, 1.40, 0.70, 2.45, 1.40], # stepped mid-tread quiet
+                [2.0, 1.40, 0.70, 2.45, 1.40], # stepped stage 1 re-arm
+            ],
+            dtype=torch.float32,
+        )
+        wheel_pos = torch.tensor(
+            [
+                [[1.30, -0.25, 0.11], [1.30, 0.25, 0.11]],
+                [[-1.30, -0.25, 0.11], [-1.30, 0.25, 0.11]],
+                [[-0.25, 1.30, 0.11], [0.25, 1.30, 0.11]],
+                [[-0.25, -1.30, 0.11], [0.25, -1.30, 0.11]],
+                [[1.15, -0.25, 0.11], [1.30, 0.20, 0.11]],
+                [[1.80, -0.25, 0.807], [1.80, 0.25, 0.807]],
+                [[2.35, -0.25, 0.807], [2.35, 0.25, 0.807]],
+            ],
+            dtype=torch.float32,
+        )
+        wheel_force = torch.tensor(
+            [
+                [50.0, 50.0],
+                [50.0, 50.0],
+                [50.0, 50.0],
+                [50.0, 50.0],
+                [0.0, 40.0],
+                [50.0, 50.0],
+                [50.0, 50.0],
+            ],
+            dtype=torch.float32,
+        )
+        touched, stages, faces = detect_front_wheel_wall_touch(wheel_pos, wheel_force, origins_t, wall_meta)
+        self.assertEqual(touched.tolist(), [True, True, True, True, True, False, True])
+        self.assertEqual(stages[[0, 1, 2, 3, 4, 6]].tolist(), [0, 0, 0, 0, 0, 1])
+        self.assertEqual(faces[[0, 1, 2, 3, 4, 6]].tolist(), [0, 1, 2, 3, 0, 0])
+
 
 @unittest.skipUnless(HAS_RSL_CTS and HAS_GO2, "Requires rsl_rl, tensordict, and go2_rl_lab")
 class PureBlindPpoTests(unittest.TestCase):
@@ -734,6 +797,7 @@ class ClimbEnvConfigTests(unittest.TestCase):
             ThunderClimbHighPlatformEnvCfg,
             ThunderClimbHighPlatformPlayEnvCfg,
         )
+        from thunder_lab3.tasks.climb.terrain_cfg import ThunderClimbTerrainImporterCfg
         from thunder_lab3.tasks.climb.rsl_rl_cfg import ThunderClimbMoeCtsRunnerCfg
         from thunder_lab3.training.fresh_state import training_contract
 
@@ -753,15 +817,19 @@ class ClimbEnvConfigTests(unittest.TestCase):
                 "climb_heading_error_l2",
                 "climb_yaw_rate_error_l2",
                 "front_wheel_lead_penalty",
+                "nose_wall_closing_penalty",
                 "rear_leg_trailing_l2",
                 "climb_airborne_misbehavior_penalty",
-                "climb_ascent_stall_penalty",
                 "climb_vertical_vel_excess_l2",
                 "climb_wheel_height_sync_l2",
                 "leg_contact_force_excess",
                 "base_contact_force_excess",
             ):
                 self.assertIsNotNone(getattr(env_cfg.rewards, term_name, None))
+            self.assertAlmostEqual(env_cfg.rewards.nose_wall_closing_penalty.weight, -8.0, places=6)
+            self.assertIsNone(getattr(env_cfg.rewards, "climb_ascent_stall_penalty", None))
+            self.assertAlmostEqual(env_cfg.rewards.base_contact_force_excess.weight, -0.015, places=6)
+            self.assertIsInstance(env_cfg.scene.terrain, ThunderClimbTerrainImporterCfg)
             self.assertEqual(
                 list(env_cfg.rewards.rear_leg_trailing_l2.params["asset_cfg"].joint_names),
                 ["rr_thigh_joint", "rl_thigh_joint"],

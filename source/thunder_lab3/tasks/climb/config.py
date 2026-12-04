@@ -15,7 +15,7 @@ import trimesh
 # Task & schema identifiers
 CLIMB_TASK_ID = "Thunder-Climb-High-Platform-v0"
 CLIMB_EXPERIMENT_NAME = "thunder_climb_high_platform"
-CLIMB_TERRAIN_SCHEMA = "thunder_climb_v2_4c_no_nose_no_stutter_140cm"
+CLIMB_TERRAIN_SCHEMA = "thunder_climb_v2_5_nose_closing_barrier_140cm"
 CLIMB_PHYSICS_SCHEMA = "newton_mjwarp_triangle_v1"
 
 # Episode & command horizons
@@ -112,12 +112,12 @@ CLIMB_SUMMIT_YAW_DEADBAND_RAD = 0.10
 CLIMB_SUMMIT_YAW_DECAY_RAD = 0.0
 CLIMB_SUMMIT_YAW_MIN_SCALE = 1.0
 
-CLIMB_SUMMIT_BASE_IMPACT_DEADBAND_N = 100.0
-CLIMB_SUMMIT_BASE_IMPACT_DECAY_N = 900.0
-CLIMB_SUMMIT_BASE_IMPACT_MIN_SCALE = 0.10
-CLIMB_SUMMIT_LEG_IMPACT_DEADBAND_N = 200.0
-CLIMB_SUMMIT_LEG_IMPACT_DECAY_N = 800.0
-CLIMB_SUMMIT_LEG_IMPACT_MIN_SCALE = 0.40
+CLIMB_SUMMIT_BASE_IMPACT_DEADBAND_N = 150.0
+CLIMB_SUMMIT_BASE_IMPACT_DECAY_N = 500.0
+CLIMB_SUMMIT_BASE_IMPACT_MIN_SCALE = 0.30
+CLIMB_SUMMIT_LEG_IMPACT_DEADBAND_N = 250.0
+CLIMB_SUMMIT_LEG_IMPACT_DECAY_N = 600.0
+CLIMB_SUMMIT_LEG_IMPACT_MIN_SCALE = 0.50
 
 CLIMB_SUMMIT_AIRBORNE_GRACE_S = 0.25
 CLIMB_SUMMIT_AIRBORNE_DECAY_S = 0.20
@@ -154,6 +154,19 @@ CLIMB_WHEEL_LEAD_L1_SCALE = 0.05
 CLIMB_WHEEL_LEAD_REAR_PITCH_GX = -0.05
 CLIMB_WHEEL_LEAD_WEIGHT = -10.0
 
+CLIMB_NOSE_BOXES_B: tuple[tuple[tuple[float, float, float], tuple[float, float, float]], ...] = (
+    ((0.3705, 0.0, 0.080), (0.0705, 0.068, 0.078)),
+    ((0.3820, 0.0, 0.004), (0.0475, 0.032, 0.017)),
+)
+CLIMB_NOSE_WALL_SAFE_MARGIN_M = 0.010
+CLIMB_NOSE_WALL_RESPONSE_TIME_S = 0.040
+CLIMB_NOSE_WALL_DECEL_MPS2 = 8.0
+CLIMB_NOSE_WALL_SCALE_M = 0.040
+CLIMB_NOSE_WALL_MAX_PENALTY = 2.0
+CLIMB_NOSE_WALL_CLOSING_WEIGHT = -8.0
+CLIMB_NOSE_WALL_WHEEL_TOL_M = 0.045
+CLIMB_NOSE_WALL_DISENGAGE_GAP_M = 0.35
+
 CLIMB_BODY_ROLL_WEIGHT = -3.5
 CLIMB_REBOUND_DEADBAND_MPS = 0.08
 CLIMB_TALL_WALL_REBOUND_DEADBAND_MPS = 0.10
@@ -169,13 +182,8 @@ CLIMB_LATERAL_DODGE_WEIGHT = -1.2
 CLIMB_WALL_STALL_MIN_DZ_M = 0.12
 CLIMB_WALL_STALL_TOP_MARGIN_M = 0.05
 CLIMB_WALL_STALL_MIN_VX_MPS = 0.48
-CLIMB_WALL_STALL_VZ_SCALE = 1.0
-CLIMB_WALL_STALL_WEIGHT = -7.0
-CLIMB_ASCENT_MIN_VZ_MPS = 0.50
-CLIMB_ASCENT_REAR_PITCH_GX = -0.08
-CLIMB_ASCENT_SPAN_M = 0.15
-CLIMB_ASCENT_TOP_MARGIN_M = 0.12
-CLIMB_ASCENT_STALL_WEIGHT = -6.0
+CLIMB_WALL_STALL_VZ_SCALE = 0.8
+CLIMB_WALL_STALL_WEIGHT = -8.0
 
 CLIMB_FRONT_SYNC_MIN_DZ_M = 0.0
 CLIMB_FRONT_SYNC_DEADBAND_RAD = 0.12
@@ -253,15 +261,15 @@ CLIMB_LEG_FORCE_EXCESS_ASCENT_SCALE = 0.65
 CLIMB_LEG_FORCE_EXCESS_WEIGHT = -0.006
 
 CLIMB_BASE_UNDESIRED_CONTACT_THRESHOLD_N = 20.0
-CLIMB_BASE_ASCENT_CONTACT_THRESHOLD_N = 30.0
-CLIMB_BASE_ASCENT_CONTACT_SCALE = 1.0
-CLIMB_BASE_UNDESIRED_CONTACT_WEIGHT = -10.0
-CLIMB_BASE_FORCE_EXCESS_THRESHOLD_N = 30.0
-CLIMB_BASE_FORCE_EXCESS_ASCENT_THRESHOLD_N = 40.0
-CLIMB_BASE_FORCE_EXCESS_LOW_MAX_N = 4000.0
-CLIMB_BASE_FORCE_EXCESS_ASCENT_MAX_N = 4000.0
-CLIMB_BASE_FORCE_EXCESS_ASCENT_SCALE = 1.0
-CLIMB_BASE_FORCE_EXCESS_WEIGHT = -0.040
+CLIMB_BASE_ASCENT_CONTACT_THRESHOLD_N = 90.0
+CLIMB_BASE_ASCENT_CONTACT_SCALE = 0.45
+CLIMB_BASE_UNDESIRED_CONTACT_WEIGHT = -5.0
+CLIMB_BASE_FORCE_EXCESS_THRESHOLD_N = 40.0
+CLIMB_BASE_FORCE_EXCESS_ASCENT_THRESHOLD_N = 100.0
+CLIMB_BASE_FORCE_EXCESS_LOW_MAX_N = 800.0
+CLIMB_BASE_FORCE_EXCESS_ASCENT_MAX_N = 800.0
+CLIMB_BASE_FORCE_EXCESS_ASCENT_SCALE = 0.55
+CLIMB_BASE_FORCE_EXCESS_WEIGHT = -0.015
 
 # Curriculum gating & anti-forgetting anchors
 CLIMB_PROMOTE_HEIGHT_RATIO = 0.85
@@ -736,21 +744,6 @@ def compute_climb_wall_stall(
     return torch.where(stalled, deficit, torch.zeros_like(deficit))
 
 
-def compute_climb_ascent_stall(
-    lin_vel_z: torch.Tensor,
-    cmd_xy: torch.Tensor,
-    rearing_on_wall: torch.Tensor,
-    min_vz_mps: float = CLIMB_ASCENT_MIN_VZ_MPS,
-    min_cmd_mps: float = 0.20,
-) -> torch.Tensor:
-    """Penalize stalled or downward vertical velocity while rearing on a platform wall."""
-    cmd_speed = torch.linalg.norm(cmd_xy, dim=-1)
-    active = rearing_on_wall & (cmd_speed > float(min_cmd_mps))
-    min_vz = max(float(min_vz_mps), 1.0e-6)
-    deficit = torch.clamp((min_vz - lin_vel_z) / min_vz, min=0.0, max=2.0)
-    return torch.where(active, deficit, torch.zeros_like(deficit))
-
-
 def compute_climb_bilateral_leg_sync_l2(
     tc_pos: torch.Tensor,
     actively_lifting: torch.Tensor,
@@ -816,6 +809,165 @@ def compute_front_wheel_lead_l2(
     deficit = torch.clamp(required_tip_x - wheel_tip_x, min=0.0)
     pen = torch.sum(float(l1_scale) * deficit + torch.square(deficit), dim=1)
     return torch.where(active_approach, pen, torch.zeros_like(pen))
+
+
+_UNIT_BOX_SIGNS = (
+    (-1.0, -1.0, -1.0),
+    (-1.0, -1.0, 1.0),
+    (-1.0, 1.0, -1.0),
+    (-1.0, 1.0, 1.0),
+    (1.0, -1.0, -1.0),
+    (1.0, -1.0, 1.0),
+    (1.0, 1.0, -1.0),
+    (1.0, 1.0, 1.0),
+)
+_BOX_EDGES = (
+    (0, 1), (2, 3), (4, 5), (6, 7),
+    (0, 2), (1, 3), (4, 6), (5, 7),
+    (0, 4), (1, 5), (2, 6), (3, 7),
+)
+_CARDINAL_NORMALS = (
+    (1.0, 0.0, 0.0),
+    (-1.0, 0.0, 0.0),
+    (0.0, 1.0, 0.0),
+    (0.0, -1.0, 0.0),
+)
+
+
+def _quat_rotate_wxyz(q: torch.Tensor, v: torch.Tensor) -> torch.Tensor:
+    """Rotate 3D vectors ``v`` by unit quaternions ``q`` in ``wxyz`` order."""
+    q_w = q[..., :1]
+    q_vec, v_b = torch.broadcast_tensors(q[..., 1:4], v)
+    t = 2.0 * torch.linalg.cross(q_vec, v_b, dim=-1)
+    _, t_b = torch.broadcast_tensors(q_vec, t)
+    return v_b + q_w * t_b + torch.linalg.cross(q_vec, t_b, dim=-1)
+
+
+def detect_front_wheel_wall_touch(
+    wheel_pos_w: torch.Tensor,
+    wheel_force_n: torch.Tensor,
+    env_origins: torch.Tensor,
+    wall_meta: torch.Tensor,
+    wheel_radius_m: float = CLIMB_WHEEL_RADIUS_M,
+    force_threshold_n: float = CLIMB_WHEEL_CONTACT_THRESHOLD_N,
+    wall_tol_m: float = CLIMB_NOSE_WALL_WHEEL_TOL_M,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Identify which cardinal platform wall face and stage a loaded front wheel contacted."""
+    rel = wheel_pos_w - env_origins.unsqueeze(1)
+    kind = wall_meta[:, 0]
+    r_stages = torch.stack([wall_meta[:, 1], wall_meta[:, 3]], dim=1)
+    z_lo_stages = torch.stack([torch.zeros_like(kind), wall_meta[:, 2]], dim=1)
+    z_hi_stages = torch.stack([wall_meta[:, 2], wall_meta[:, 4]], dim=1)
+    stage_valid = torch.stack([kind >= 0.5, kind >= 1.5], dim=1)
+
+    rx, ry, rz = rel[..., 0], rel[..., 1], rel[..., 2]
+    coords = torch.stack([rx, -rx, ry, -ry], dim=-1)
+    abs_other = torch.stack([ry.abs(), ry.abs(), rx.abs(), rx.abs()], dim=-1)
+
+    r_4d = r_stages[:, None, :, None]
+    z_lo_4d = z_lo_stages[:, None, :, None]
+    z_hi_4d = z_hi_stages[:, None, :, None]
+    sv_4d = stage_valid[:, None, :, None]
+    wf_4d = wheel_force_n[:, :, None, None] > float(force_threshold_n)
+    c_4d = coords[:, :, None, :]
+    other_4d = abs_other[:, :, None, :]
+    z_4d = rz[:, :, None, None]
+
+    wall_err = torch.abs(r_4d - (c_4d + float(wheel_radius_m)))
+    valid = (
+        sv_4d
+        & wf_4d
+        & (wall_err <= float(wall_tol_m))
+        & (z_4d >= z_lo_4d + 0.02)
+        & (z_4d <= z_hi_4d + float(wheel_radius_m))
+        & (other_4d <= r_4d + 0.15)
+    )
+    masked_err = torch.where(valid, wall_err, torch.full_like(wall_err, 1.0e4))
+    n_envs = wheel_pos_w.shape[0]
+    best_idx = masked_err.reshape(n_envs, 16).argmin(dim=1)
+    touched = valid.reshape(n_envs, 16).any(dim=1)
+    stage_idx = torch.where(touched, (best_idx // 4) % 2, torch.zeros_like(best_idx))
+    face_idx = torch.where(touched, best_idx % 4, torch.zeros_like(best_idx))
+    return touched, stage_idx, face_idx
+
+
+def compute_nose_wall_closing_penalty(
+    root_pos_w: torch.Tensor,
+    root_quat_w: torch.Tensor,
+    root_lin_vel_w: torch.Tensor,
+    root_ang_vel_w: torch.Tensor,
+    env_origins: torch.Tensor,
+    wall_r: torch.Tensor,
+    wall_z_lo: torch.Tensor,
+    wall_z_hi: torch.Tensor,
+    wall_face: torch.Tensor,
+    active: torch.Tensor,
+    nose_boxes_b: tuple[tuple[tuple[float, float, float], tuple[float, float, float]], ...] = CLIMB_NOSE_BOXES_B,
+    safe_margin_m: float = CLIMB_NOSE_WALL_SAFE_MARGIN_M,
+    response_time_s: float = CLIMB_NOSE_WALL_RESPONSE_TIME_S,
+    decel_mps2: float = CLIMB_NOSE_WALL_DECEL_MPS2,
+    scale_m: float = CLIMB_NOSE_WALL_SCALE_M,
+    max_penalty: float = CLIMB_NOSE_WALL_MAX_PENALTY,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Clip both nose collision boxes to active wall height and penalize unsafe wall-normal closing."""
+    device, dtype = root_pos_w.device, root_pos_w.dtype
+    signs = torch.tensor(_UNIT_BOX_SIGNS, dtype=dtype, device=device)
+    edge_a = torch.tensor([e[0] for e in _BOX_EDGES], dtype=torch.long, device=device)
+    edge_b = torch.tensor([e[1] for e in _BOX_EDGES], dtype=torch.long, device=device)
+    normals_lut = torch.tensor(_CARDINAL_NORMALS, dtype=dtype, device=device)
+
+    rel_root = root_pos_w - env_origins
+    z_lo = wall_z_lo.unsqueeze(1)
+    z_hi = wall_z_hi.unsqueeze(1)
+
+    pts_list: list[torch.Tensor] = []
+    vel_list: list[torch.Tensor] = []
+    val_list: list[torch.Tensor] = []
+    for center, half_ext in nose_boxes_b:
+        c_t = torch.tensor(center, dtype=dtype, device=device)
+        e_t = torch.tensor(half_ext, dtype=dtype, device=device)
+        corners_b = c_t + signs * e_t
+        r_w = _quat_rotate_wxyz(root_quat_w.unsqueeze(1), corners_b.unsqueeze(0))
+        p_rel = rel_root.unsqueeze(1) + r_w
+        w_exp = root_ang_vel_w.unsqueeze(1).expand_as(r_w)
+        v_w = root_lin_vel_w.unsqueeze(1) + torch.linalg.cross(w_exp, r_w, dim=-1)
+
+        c_valid = (p_rel[..., 2] >= z_lo) & (p_rel[..., 2] <= z_hi)
+        pa, pb = p_rel[:, edge_a, :], p_rel[:, edge_b, :]
+        va, vb = v_w[:, edge_a, :], v_w[:, edge_b, :]
+        za, zb = pa[..., 2], pb[..., 2]
+        dz = zb - za
+        dz_safe = torch.where(dz.abs() > 1.0e-7, dz, torch.ones_like(dz))
+
+        cross_hi = ((za - z_hi) * (zb - z_hi)) < 0.0
+        t_hi = torch.where(cross_hi, (z_hi - za) / dz_safe, torch.zeros_like(dz)).clamp(0.0, 1.0)
+        p_hi = pa + t_hi.unsqueeze(-1) * (pb - pa)
+        v_hi = va + t_hi.unsqueeze(-1) * (vb - va)
+
+        cross_lo = ((za - z_lo) * (zb - z_lo)) < 0.0
+        t_lo = torch.where(cross_lo, (z_lo - za) / dz_safe, torch.zeros_like(dz)).clamp(0.0, 1.0)
+        p_lo = pa + t_lo.unsqueeze(-1) * (pb - pa)
+        v_lo = va + t_lo.unsqueeze(-1) * (vb - va)
+
+        pts_list.extend([p_rel, p_hi, p_lo])
+        vel_list.extend([v_w, v_hi, v_lo])
+        val_list.extend([c_valid, cross_hi, cross_lo])
+
+    pts = torch.cat(pts_list, dim=1)
+    vels = torch.cat(vel_list, dim=1)
+    valid = torch.cat(val_list, dim=1)
+
+    n_dir = normals_lut[wall_face.long().clamp(0, 3)].unsqueeze(1)
+    d_i = wall_r.unsqueeze(1) - (pts * n_dir).sum(dim=-1)
+    u_i = torch.clamp((vels * n_dir).sum(dim=-1), min=0.0)
+    d_req_i = float(safe_margin_m) + float(response_time_s) * u_i + (u_i * u_i) / (2.0 * float(decel_mps2))
+    pen_i = torch.clamp((d_req_i - d_i) / float(scale_m), min=0.0, max=float(max_penalty))
+
+    has_clipped = valid.any(dim=1)
+    min_gap_m = torch.where(valid, d_i, torch.full_like(d_i, 1.0e4)).amin(dim=1)
+    raw_pen = torch.where(valid, pen_i, torch.zeros_like(pen_i)).amax(dim=1)
+    penalty = torch.where(active & has_clipped, raw_pen, torch.zeros_like(raw_pen))
+    return penalty, min_gap_m, has_clipped
 
 
 def compute_rear_leg_trailing_l2(

@@ -18,10 +18,6 @@ from thunder_lab3.tasks.climb.config import (
     CLIMB_AIRBORNE_DOWN_SCALE,
     CLIMB_AIRBORNE_LEG_VEL_DEADBAND_RAD_S,
     CLIMB_AIRBORNE_LEG_VEL_SCALE,
-    CLIMB_ASCENT_MIN_VZ_MPS,
-    CLIMB_ASCENT_REAR_PITCH_GX,
-    CLIMB_ASCENT_SPAN_M,
-    CLIMB_ASCENT_TOP_MARGIN_M,
     CLIMB_BAD_ORIENTATION_LIMIT_RAD,
     CLIMB_CONTACT_PHASE_DZ_M,
     CLIMB_DESCENT_VZ_SCALE,
@@ -40,7 +36,15 @@ from thunder_lab3.tasks.climb.config import (
     CLIMB_LATERAL_DODGE_DEADBAND_MPS,
     CLIMB_MAX_ASCENT_VZ_MPS,
     CLIMB_MAX_DESCENT_VZ_MPS,
+    CLIMB_NOSE_BOXES_B,
     CLIMB_NOSE_TIP_X_M,
+    CLIMB_NOSE_WALL_DECEL_MPS2,
+    CLIMB_NOSE_WALL_DISENGAGE_GAP_M,
+    CLIMB_NOSE_WALL_MAX_PENALTY,
+    CLIMB_NOSE_WALL_RESPONSE_TIME_S,
+    CLIMB_NOSE_WALL_SAFE_MARGIN_M,
+    CLIMB_NOSE_WALL_SCALE_M,
+    CLIMB_NOSE_WALL_WHEEL_TOL_M,
     CLIMB_ON_SUMMIT_HEIGHT_STD,
     CLIMB_ON_SUMMIT_REAR_DEADBAND_RAD,
     CLIMB_ON_SUMMIT_REAR_STD,
@@ -107,7 +111,6 @@ from thunder_lab3.tasks.climb.config import (
     compute_active_climb_zone,
     compute_anti_dodge_lin_vel_exp,
     compute_climb_airborne_misbehavior,
-    compute_climb_ascent_stall,
     compute_climb_bilateral_leg_sync_l2,
     compute_climb_heading_error_l2,
     compute_climb_joint_vel_excess_l2,
@@ -118,10 +121,12 @@ from thunder_lab3.tasks.climb.config import (
     compute_climb_wheel_height_sync_l2,
     compute_climb_yaw_rate_error_l2,
     compute_front_wheel_lead_l2,
+    compute_nose_wall_closing_penalty,
     compute_on_summit_clean,
     compute_phased_contact_force_excess_l1,
     compute_rear_leg_trailing_l2,
     compute_summit_success_pulse,
+    detect_front_wheel_wall_touch,
     wrap_angle_pi,
 )
 from thunder_lab3.tasks.thunder.mdp.privileged import tensor
@@ -234,8 +239,9 @@ def _root_dz_and_summit(
     return target_h, is_climb, dz, on_summit, belly_on_summit
 
 
-def _local_terrain_span(env, sensor_cfg=None) -> torch.Tensor:
-    """Measure peak-to-valley terrain height span inside the local climb-zone ray window."""
+def _active_climb_zone_mask(env, asset_cfg=None, sensor_cfg=None) -> torch.Tensor:
+    """Detect envs actively near a vertical platform wall or lifting up it."""
+    _, is_climb, dz, on_summit, _ = _root_dz_and_summit(env, asset_cfg=asset_cfg, sensor_cfg=sensor_cfg)
     scfg = sensor_cfg if sensor_cfg is not None else _HEIGHT_SENSOR_CFG
     sensor = env.scene[scfg.name]
     near_idx = getattr(env, "_thunder_climb_near_ray_idx", None)
@@ -257,13 +263,7 @@ def _local_terrain_span(env, sensor_cfg=None) -> torch.Tensor:
     high_vals = torch.where(finite, scan_near, torch.full_like(scan_near, -1.0e4))
     low_vals = torch.where(finite, scan_near, torch.full_like(scan_near, 1.0e4))
     span = torch.clamp(high_vals.max(dim=1).values - low_vals.min(dim=1).values, min=0.0)
-    return torch.where(finite.any(dim=1), span, torch.zeros_like(span))
-
-
-def _active_climb_zone_mask(env, asset_cfg=None, sensor_cfg=None) -> torch.Tensor:
-    """Detect envs actively near a vertical platform wall or lifting up it."""
-    _, is_climb, dz, on_summit, _ = _root_dz_and_summit(env, asset_cfg=asset_cfg, sensor_cfg=sensor_cfg)
-    span = _local_terrain_span(env, sensor_cfg=sensor_cfg)
+    span = torch.where(finite.any(dim=1), span, torch.zeros_like(span))
     return compute_active_climb_zone(is_climb, on_summit, dz, span)
 
 
@@ -611,41 +611,6 @@ def climb_wall_stall_penalty(
     )
 
 
-def climb_ascent_stall_penalty(
-    env,
-    command_name: str = "base_velocity",
-    asset_cfg=None,
-    sensor_cfg=None,
-    min_vz_mps: float = CLIMB_ASCENT_MIN_VZ_MPS,
-    rear_pitch_gx: float = CLIMB_ASCENT_REAR_PITCH_GX,
-    span_threshold: float = CLIMB_ASCENT_SPAN_M,
-    top_margin_m: float = CLIMB_ASCENT_TOP_MARGIN_M,
-) -> torch.Tensor:
-    """Penalize stalling vertically after rearing onto a platform wall until near the top."""
-    target_h, is_climb, dz, on_summit, _ = _root_dz_and_summit(
-        env, asset_cfg=asset_cfg, sensor_cfg=sensor_cfg
-    )
-    span = _local_terrain_span(env, sensor_cfg=sensor_cfg)
-    robot_name = asset_cfg.name if asset_cfg is not None else "robot"
-    asset = env.scene[robot_name]
-    g_b_x = tensor(asset.data.projected_gravity_b)[:, 0]
-    lin_vel_w = tensor(asset.data.root_lin_vel_w)
-    cmd_xy = tensor(env.command_manager.get_command(command_name))[:, :2]
-    rearing_on_wall = (
-        is_climb
-        & (~on_summit)
-        & (span >= float(span_threshold))
-        & (g_b_x <= float(rear_pitch_gx))
-        & (dz < target_h - float(top_margin_m))
-    )
-    return compute_climb_ascent_stall(
-        lin_vel_z=lin_vel_w[:, 2],
-        cmd_xy=cmd_xy,
-        rearing_on_wall=rearing_on_wall,
-        min_vz_mps=min_vz_mps,
-    )
-
-
 def climb_bilateral_leg_sync_l2(
     env,
     asset_cfg,
@@ -950,6 +915,84 @@ def front_wheel_lead_penalty(
     )
 
 
+def nose_wall_closing_penalty(
+    env,
+    asset_cfg,
+    front_wheels_cfg,
+    front_wheel_contacts_cfg,
+    command_name: str = "base_velocity",
+    safe_margin_m: float = CLIMB_NOSE_WALL_SAFE_MARGIN_M,
+    response_time_s: float = CLIMB_NOSE_WALL_RESPONSE_TIME_S,
+    decel_mps2: float = CLIMB_NOSE_WALL_DECEL_MPS2,
+    scale_m: float = CLIMB_NOSE_WALL_SCALE_M,
+    max_penalty: float = CLIMB_NOSE_WALL_MAX_PENALTY,
+    wheel_tol_m: float = CLIMB_NOSE_WALL_WHEEL_TOL_M,
+    disengage_gap_m: float = CLIMB_NOSE_WALL_DISENGAGE_GAP_M,
+) -> torch.Tensor:
+    """Latched geometric pre-impact barrier keeping box_3/box_4 from closing fast onto the touched wall."""
+    robot = env.scene[asset_cfg.name]
+    root_pos_w = tensor(robot.data.root_pos_w)
+    terrain = env.scene.terrain
+    wall_table = getattr(terrain, "climb_wall_table", None)
+    if wall_table is None:
+        return torch.zeros(root_pos_w.shape[0], dtype=root_pos_w.dtype, device=root_pos_w.device)
+
+    levels = terrain.terrain_levels.long().clamp(0, wall_table.shape[0] - 1)
+    types = terrain.terrain_types.long().clamp(0, wall_table.shape[1] - 1)
+    wall_meta = wall_table[levels, types].to(device=root_pos_w.device, dtype=root_pos_w.dtype)
+
+    forces = tensor(env.scene[front_wheel_contacts_cfg.name].data.net_normal_forces_w_history)[
+        :, :, front_wheel_contacts_cfg.body_ids
+    ]
+    wheel_force_n = torch.linalg.norm(forces, dim=-1).amax(dim=1)
+    wheel_pos_w = tensor(robot.data.body_pos_w)[:, front_wheels_cfg.body_ids, :3]
+    touched, touch_stage, touch_face = detect_front_wheel_wall_touch(
+        wheel_pos_w=wheel_pos_w,
+        wheel_force_n=wheel_force_n,
+        env_origins=env.scene.env_origins,
+        wall_meta=wall_meta,
+        wall_tol_m=wheel_tol_m,
+    )
+
+    cmd = env.command_manager.get_term(command_name)
+    _, is_climb, _, on_summit, _ = _root_dz_and_summit(env, asset_cfg=asset_cfg)
+    engage = touched & is_climb & (~on_summit) & ((~cmd.nose_wall_active) | (touch_stage > cmd.nose_wall_stage))
+    if bool(engage.any()):
+        cmd.nose_wall_active.copy_(cmd.nose_wall_active | engage)
+        cmd.nose_wall_stage.copy_(torch.where(engage, touch_stage, cmd.nose_wall_stage))
+        cmd.nose_wall_face.copy_(torch.where(engage, touch_face, cmd.nose_wall_face))
+
+    use_stage1 = cmd.nose_wall_stage >= 1
+    wall_r = torch.where(use_stage1, wall_meta[:, 3], wall_meta[:, 1])
+    wall_z_lo = torch.where(use_stage1, wall_meta[:, 2], torch.zeros_like(wall_meta[:, 2]))
+    wall_z_hi = torch.where(use_stage1, wall_meta[:, 4], wall_meta[:, 2])
+
+    active = cmd.nose_wall_active & is_climb & (~on_summit)
+    penalty, min_gap_m, has_clipped = compute_nose_wall_closing_penalty(
+        root_pos_w=root_pos_w,
+        root_quat_w=tensor(robot.data.root_quat_w),
+        root_lin_vel_w=tensor(robot.data.root_lin_vel_w),
+        root_ang_vel_w=tensor(robot.data.root_ang_vel_w),
+        env_origins=env.scene.env_origins,
+        wall_r=wall_r,
+        wall_z_lo=wall_z_lo,
+        wall_z_hi=wall_z_hi,
+        wall_face=cmd.nose_wall_face,
+        active=active,
+        nose_boxes_b=CLIMB_NOSE_BOXES_B,
+        safe_margin_m=safe_margin_m,
+        response_time_s=response_time_s,
+        decel_mps2=decel_mps2,
+        scale_m=scale_m,
+        max_penalty=max_penalty,
+    )
+
+    disengage = (~is_climb) | on_summit | (cmd.nose_wall_active & ((~has_clipped) | (min_gap_m > float(disengage_gap_m))))
+    if bool(disengage.any()):
+        cmd.nose_wall_active.copy_(cmd.nose_wall_active & (~disengage))
+    return penalty
+
+
 def climb_rear_leg_trailing_l2(
     env,
     asset_cfg,
@@ -1097,7 +1140,6 @@ def climb_contact_force_excess_l1(
 __all__ = [
     "body_roll_l2",
     "climb_airborne_misbehavior_penalty",
-    "climb_ascent_stall_penalty",
     "climb_aware_undesired_contacts",
     "climb_bad_orientation",
     "climb_bilateral_leg_sync_l2",
@@ -1124,6 +1166,7 @@ __all__ = [
     "flat_or_summit_symmetry_l2",
     "flat_or_summit_wheel_airborne",
     "front_wheel_lead_penalty",
+    "nose_wall_closing_penalty",
     "on_summit_clean",
     "track_lin_vel_xy_anti_dodge",
 ]

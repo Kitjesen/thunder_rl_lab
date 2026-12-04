@@ -32,11 +32,6 @@ from thunder_lab3.tasks.climb.config import (
     CLIMB_AIRBORNE_LEG_VEL_SCALE,
     CLIMB_AIRBORNE_MISBEHAVIOR_WEIGHT,
     CLIMB_ANG_VEL_XY_WEIGHT,
-    CLIMB_ASCENT_MIN_VZ_MPS,
-    CLIMB_ASCENT_REAR_PITCH_GX,
-    CLIMB_ASCENT_SPAN_M,
-    CLIMB_ASCENT_STALL_WEIGHT,
-    CLIMB_ASCENT_TOP_MARGIN_M,
     CLIMB_BAD_ORIENTATION_LIMIT_RAD,
     CLIMB_BASE_ASCENT_CONTACT_SCALE,
     CLIMB_BASE_ASCENT_CONTACT_THRESHOLD_N,
@@ -94,6 +89,14 @@ from thunder_lab3.tasks.climb.config import (
     CLIMB_MAX_DESCENT_VZ_MPS,
     CLIMB_MAX_INIT_TERRAIN_LEVEL,
     CLIMB_NOSE_TIP_X_M,
+    CLIMB_NOSE_WALL_CLOSING_WEIGHT,
+    CLIMB_NOSE_WALL_DECEL_MPS2,
+    CLIMB_NOSE_WALL_DISENGAGE_GAP_M,
+    CLIMB_NOSE_WALL_MAX_PENALTY,
+    CLIMB_NOSE_WALL_RESPONSE_TIME_S,
+    CLIMB_NOSE_WALL_SAFE_MARGIN_M,
+    CLIMB_NOSE_WALL_SCALE_M,
+    CLIMB_NOSE_WALL_WHEEL_TOL_M,
     CLIMB_NUM_ROWS,
     CLIMB_ON_SUMMIT_CLEAN_WEIGHT,
     CLIMB_ON_SUMMIT_REAR_DEADBAND_RAD,
@@ -175,7 +178,6 @@ from thunder_lab3.tasks.climb.mdp.observations import climb_critic_frame
 from thunder_lab3.tasks.climb.mdp.rewards import (
     body_roll_l2,
     climb_airborne_misbehavior_penalty,
-    climb_ascent_stall_penalty,
     climb_aware_undesired_contacts,
     climb_bad_orientation,
     climb_bilateral_leg_sync_l2,
@@ -200,10 +202,11 @@ from thunder_lab3.tasks.climb.mdp.rewards import (
     flat_or_summit_symmetry_l2,
     flat_or_summit_wheel_airborne,
     front_wheel_lead_penalty,
+    nose_wall_closing_penalty,
     on_summit_clean,
     track_lin_vel_xy_anti_dodge,
 )
-from thunder_lab3.tasks.climb.terrain_cfg import ThunderTerrainImporterCfg, climb_terrain_cfg
+from thunder_lab3.tasks.climb.terrain_cfg import ThunderClimbTerrainImporterCfg, climb_terrain_cfg
 from thunder_lab3.tasks.thunder.config import (
     FRESH_HIP_L2_SCALE,
     FRESH_HIP_LATERAL_STD,
@@ -234,6 +237,7 @@ ROBOT = SceneEntityCfg("robot")
 BASE_CONTACT = SceneEntityCfg("contact_forces", body_names="base_link")
 HEIGHT_SENSOR = SceneEntityCfg("height_scanner")
 FRONT_WHEELS = SceneEntityCfg("robot", body_names=["fr_foot_Link", "fl_foot_Link"], preserve_order=True)
+FRONT_WHEEL_CONTACTS = SceneEntityCfg("contact_forces", body_names=["fr_foot_Link", "fl_foot_Link"], preserve_order=True)
 ALL_WHEEL_BODIES = SceneEntityCfg("robot", body_names=list(WHEEL_BODIES), preserve_order=True)
 THIGH_CALF_PAIRS = SceneEntityCfg(
     "robot",
@@ -356,6 +360,23 @@ class ClimbRewardsCfg:
             "rear_pitch_gx": CLIMB_WHEEL_LEAD_REAR_PITCH_GX,
         },
     )
+    nose_wall_closing_penalty = RewardTermCfg(
+        func=nose_wall_closing_penalty,
+        weight=CLIMB_NOSE_WALL_CLOSING_WEIGHT,
+        params={
+            "asset_cfg": ROBOT,
+            "front_wheels_cfg": FRONT_WHEELS,
+            "front_wheel_contacts_cfg": FRONT_WHEEL_CONTACTS,
+            "command_name": "base_velocity",
+            "safe_margin_m": CLIMB_NOSE_WALL_SAFE_MARGIN_M,
+            "response_time_s": CLIMB_NOSE_WALL_RESPONSE_TIME_S,
+            "decel_mps2": CLIMB_NOSE_WALL_DECEL_MPS2,
+            "scale_m": CLIMB_NOSE_WALL_SCALE_M,
+            "max_penalty": CLIMB_NOSE_WALL_MAX_PENALTY,
+            "wheel_tol_m": CLIMB_NOSE_WALL_WHEEL_TOL_M,
+            "disengage_gap_m": CLIMB_NOSE_WALL_DISENGAGE_GAP_M,
+        },
+    )
     climb_rebound_penalty = RewardTermCfg(
         func=climb_rebound_penalty,
         weight=CLIMB_REBOUND_WEIGHT,
@@ -390,18 +411,6 @@ class ClimbRewardsCfg:
             "min_vx_mps": CLIMB_WALL_STALL_MIN_VX_MPS,
             "top_margin_m": CLIMB_WALL_STALL_TOP_MARGIN_M,
             "vz_scale": CLIMB_WALL_STALL_VZ_SCALE,
-        },
-    )
-    climb_ascent_stall_penalty = RewardTermCfg(
-        func=climb_ascent_stall_penalty,
-        weight=CLIMB_ASCENT_STALL_WEIGHT,
-        params={
-            "command_name": "base_velocity",
-            "asset_cfg": ROBOT,
-            "min_vz_mps": CLIMB_ASCENT_MIN_VZ_MPS,
-            "rear_pitch_gx": CLIMB_ASCENT_REAR_PITCH_GX,
-            "span_threshold": CLIMB_ASCENT_SPAN_M,
-            "top_margin_m": CLIMB_ASCENT_TOP_MARGIN_M,
         },
     )
     climb_bilateral_leg_sync_l2 = RewardTermCfg(
@@ -694,7 +703,7 @@ class ThunderClimbHighPlatformEnvCfg(ManagerBasedRLEnvCfg):
 
     def __post_init__(self):
         self.scene.robot = robot_cfg(pose=POSE, spawn_height=POSE_SPAWN_HEIGHT)
-        self.scene.terrain = ThunderTerrainImporterCfg(
+        self.scene.terrain = ThunderClimbTerrainImporterCfg(
             prim_path="/World/ground",
             terrain_type="generator",
             terrain_generator=climb_terrain_cfg(),
