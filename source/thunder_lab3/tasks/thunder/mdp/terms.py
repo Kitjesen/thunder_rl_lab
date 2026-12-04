@@ -855,29 +855,50 @@ def rough_stride_rhythm_reward(env, sensor_cfg, command_name='base_velocity',
 
 
 def stair_wheel_lock_l2(env, wheel_joint_cfg, sensor_cfg,
+                        command_name='base_velocity',
                         height_sensor_cfg=None,
                         stair_terrains=('pyramid_stairs', 'pyramid_stairs_inv', 'boxes'),
                         local_flat_x=(-0.5, 0.55), local_flat_y=(-0.4, 0.4),
                         local_flat_max_ptp_m=0.03, wheel_radius_m=0.10,
-                        contact_threshold_n=10.0, deadband_mps=0.05,
-                        grounded_scale=1.5, airborne_scale=0.5, max_per_wheel=2.0):
-    """Brake wheel rotation strictly on sharp step/box terrains so round tires plant like point feet.
+                        contact_threshold_n=10.0, deadband_mps=0.35,
+                        airborne_deadband_mps=None,
+                        grounded_scale=1.0, airborne_scale=1.0,
+                        reverse_scale=0.0, reverse_deadband_mps=0.02,
+                        reverse_cmd_threshold=0.15, max_per_wheel=2.0):
+    """Directional wheel speed & anti-backroll brake strictly on sharp step/box terrains.
 
     Active only on ``stair_terrains`` when the local footprint is non-flat (exact 0.0 on flat
-    tiles, flat stair platforms/pit floors, smooth slopes, random rough, and wave so wheeled
-    rolling on smooth/continuous ground is completely preserved). Eliminates grounded backward
-    roll-off on upstairs treads, fast spinning-tire edge skids, and rolling straight off
-    downstairs ledges. 100% L/R mirror invariant.
+    tiles, flat stair platforms/pit floors, smooth slopes, random rough, and wave). Caps grounded
+    rolling speed beyond ``deadband_mps``, stops airborne tire overspin beyond
+    ``airborne_deadband_mps`` before landing, and when ``reverse_scale > 0`` strongly locks
+    grounded backward roll against commanded ``vx`` beyond ``reverse_deadband_mps`` so wheels
+    never roll backwards off stair edges while retaining smooth forward climb/descent traction.
+    100% L/R mirror invariant.
     """
     data = env.scene[wheel_joint_cfg.name].data
     w_vel = tensor(data.joint_vel)[:, wheel_joint_cfg.joint_ids]
     if w_vel.ndim != 2 or w_vel.shape[1] != 4:
         raise ValueError(f'Expected 4 wheel joints in [FR, FL, RR, RL] order, got {tuple(w_vel.shape)}')
-    v_rim_abs = w_vel.abs() * float(wheel_radius_m)
-    err_sq = (v_rim_abs - float(deadband_mps)).clamp_min(0.0).square()
+    w_sign = w_vel.new_tensor([1.0, -1.0, 1.0, -1.0])
+    v_rim = w_vel * w_sign * float(wheel_radius_m)
+    v_rim_abs = v_rim.abs()
+    air_db = float(deadband_mps) if airborne_deadband_mps is None else float(airborne_deadband_mps)
+    gnd_err_sq = (v_rim_abs - float(deadband_mps)).clamp_min(0.0).square()
+    air_err_sq = (v_rim_abs - air_db).clamp_min(0.0).square()
+    gnd_cost = float(grounded_scale) * gnd_err_sq
+    if float(reverse_scale) > 0.0:
+        cmd_vx = env.command_manager.get_command(command_name)[:, 0:1]
+        fwd = cmd_vx > float(reverse_cmd_threshold)
+        bwd = cmd_vx < -float(reverse_cmd_threshold)
+        rev_err = torch.where(
+            fwd,
+            (-v_rim - float(reverse_deadband_mps)).clamp_min(0.0),
+            torch.where(bwd, (v_rim - float(reverse_deadband_mps)).clamp_min(0.0), 0.0),
+        )
+        gnd_cost = gnd_cost + float(reverse_scale) * rev_err.square()
     c = _wheel_contact_mask(env, sensor_cfg, contact_threshold_n)
-    w_scale = torch.where(c > 0.5, float(grounded_scale), float(airborne_scale))
-    cost = (w_scale * err_sq).clamp(max=float(max_per_wheel)).sum(dim=1)
+    per_wheel = torch.where(c > 0.5, gnd_cost, float(airborne_scale) * air_err_sq)
+    cost = per_wheel.clamp(max=float(max_per_wheel)).sum(dim=1)
     on_steps = _terrain_type_mask(env, stair_terrains) & (
         ~_local_flat_mask(env, height_sensor_cfg, local_flat_x, local_flat_y, local_flat_max_ptp_m)
     )

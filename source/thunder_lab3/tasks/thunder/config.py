@@ -103,12 +103,15 @@ FRESH_ROUGH_STRIDE_MIN_AIR_S = 0.10          # Minimum swing duration (s) before
 FRESH_ROUGH_STRIDE_MAX_AIR_S = 0.28          # Upper cap (s) on rewarded swing duration (aligned with overhang cutoff for crisp 120-260 ms cadence)
 FRESH_ROUGH_STRIDE_REAR_SCALE = 2.0          # 2x rear-leg stride weight (L/R symmetric) so RR/RL lift in diagonal lockstep with FR/FL
 FRESH_ROUGH_STRIDE_STUTTER_SCALE = 0.60      # Stronger anti-chatter guard: curbs 20-60 ms edge-graze bounce taps
-FRESH_STAIR_WHEEL_LOCK_WEIGHT = -1.5         # Brakes wheel spin strictly on stairs & boxes (0 on flat/pit/slopes/rough/wave): ends back-roll & cliff-rolling
-FRESH_STAIR_WHEEL_LOCK_DEADBAND_MPS = 0.05   # Tiny 5 cm/s compliance deadband on braked stair wheels
-FRESH_STAIR_WHEEL_LOCK_GND_SCALE = 1.5       # 1.5x braking authority on grounded stair wheels (locks rubber tire onto tread; kills -0.8 m/s roll-off)
-FRESH_STAIR_WHEEL_LOCK_AIR_SCALE = 0.5       # 0.5x braking on airborne stair wheels (prevents +1.7 m/s spinning tire landing & skidding off edge)
-FRESH_STAIR_EDGE_SLIP_WEIGHT = -12.0         # Direct penalty on brief <= 100 ms touches that immediately slip off into air (kills step-nosing missteps)
-FRESH_STAIR_EDGE_SLIP_MIN_CONTACT_S = 0.10   # Minimum solid stance duration (s) on uneven terrain before liftoff counts as intentional step not slip-off
+FRESH_STAIR_WHEEL_LOCK_WEIGHT = -0.8         # Directional stair wheel discipline (0 on flat/pit/slopes/rough/wave): locks back-roll 4x & airborne spin, allows 0.35 m/s smooth climb/descent
+FRESH_STAIR_WHEEL_LOCK_DEADBAND_MPS = 0.35   # Grounded forward speed cap (0.35 m/s) on stairs: prevents 1.1 m/s cliff-rolling without choking climb speed or causing front-brake endo
+FRESH_STAIR_WHEEL_LOCK_AIR_DEADBAND_MPS = 0.15  # Airborne stair tire brake deadband (m/s): stops fast tire spin before touchdown so wheels plant cleanly
+FRESH_STAIR_WHEEL_LOCK_GND_SCALE = 1.0       # 1.0x braking on grounded stair wheel speed > 0.35 m/s
+FRESH_STAIR_WHEEL_LOCK_AIR_SCALE = 1.0       # 1.0x braking on airborne stair wheel speed > 0.15 m/s
+FRESH_STAIR_WHEEL_LOCK_REVERSE_SCALE = 4.0   # 4.0x (-3.2) lock on grounded stair backward roll-off against commanded vx (kills step-edge roll-back)
+FRESH_STAIR_WHEEL_LOCK_REVERSE_DEADBAND_MPS = 0.02  # Tight 2 cm/s reverse-roll deadband on grounded stair wheels
+FRESH_STAIR_EDGE_SLIP_WEIGHT = -5.0          # Surgical penalty on true 20-60 ms edge-graze slip-offs without causing slow hesitant footsteps
+FRESH_STAIR_EDGE_SLIP_MIN_CONTACT_S = 0.08   # Brief touches < 80 ms followed by liftoff count as step-edge slip-offs; brisk >=80 ms steps stay free
 FRESH_UNEVEN_STUMBLE_WEIGHT = -0.65          # Stronger riser-bashing penalty on warmstart (offset by swing clearance): drives <80 ms post-touch lift instead of wall-jamming
 FRESH_UNEVEN_STUMBLE_FORCE_RATIO = 2.0       # Horizontal normal force > 2x vertical normal force catches riser impacts (0.000 false positives on slopes/downstairs)
 FRESH_UNEVEN_STUMBLE_MIN_XY_N = 45.0         # Ignores light tactile brushes (< 45 N) while penalizing hard wall-bashing rebounds
@@ -120,8 +123,8 @@ FRESH_UNEVEN_STALL_MIN_CMD = 0.25            # Only active for deliberate transl
 
 # Wheel traction discipline: kill airborne overspin & grounded reverse-roll without choking L3-L9 stairs or 40-deg slopes
 FRESH_WHEEL_RADIUS_M = 0.10                  # Exact thunder_v5.urdf wheel collision cylinder radius (m)
-FRESH_WHEEL_SLIP_WEIGHT = -0.35              # Curbs 2.5 m/s vertical-wall tire spin & 35-55% airborne overspin without choking L7/L9 climbing
-FRESH_WHEEL_GND_SLIP_DEADBAND = 0.25         # 25 cm/s straight-rolling deadband (ignores brief Step-1 contact deceleration & steep-slope tire slip)
+FRESH_WHEEL_SLIP_WEIGHT = -0.60              # Tighter wheel-to-ground slip guard (curbs step-edge tire skid & airborne overspin without choking turns)
+FRESH_WHEEL_GND_SLIP_DEADBAND = 0.15         # 15 cm/s straight-rolling slip deadband (tighter grip on stair treads; turns still widened by yaw scale)
 FRESH_WHEEL_GND_YAW_DEADBAND_SCALE = 0.55    # Extra grounded skid-steer slip deadband per rad/s yaw command (clears mu=1.0 lateral scrub)
 FRESH_WHEEL_AIR_SPEED_MARGIN = 0.35          # Airborne wheel rim speed margin around [min(0,vx), max(0,vx)] before touchdown
 FRESH_WHEEL_YAW_MARGIN_SCALE = 0.35          # Extra airborne rim speed margin per rad/s yaw command (covers y_wheel=0.25 m)

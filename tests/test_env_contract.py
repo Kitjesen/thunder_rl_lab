@@ -37,8 +37,10 @@ from thunder_lab3.tasks.thunder.config import (
     FRESH_SMOOTH_WHEEL_AIRBORNE_SLOPE_SCALE,
     FRESH_SMOOTH_WHEEL_AIRBORNE_TURN_CMD,FRESH_SMOOTH_WHEEL_AIRBORNE_WEIGHT,
     FRESH_STAIR_EDGE_SLIP_MIN_CONTACT_S,FRESH_STAIR_EDGE_SLIP_WEIGHT,
-    FRESH_STAIR_WHEEL_LOCK_AIR_SCALE,FRESH_STAIR_WHEEL_LOCK_DEADBAND_MPS,
-    FRESH_STAIR_WHEEL_LOCK_GND_SCALE,FRESH_STAIR_WHEEL_LOCK_WEIGHT,
+    FRESH_STAIR_WHEEL_LOCK_AIR_DEADBAND_MPS,FRESH_STAIR_WHEEL_LOCK_AIR_SCALE,
+    FRESH_STAIR_WHEEL_LOCK_DEADBAND_MPS,FRESH_STAIR_WHEEL_LOCK_GND_SCALE,
+    FRESH_STAIR_WHEEL_LOCK_REVERSE_DEADBAND_MPS,FRESH_STAIR_WHEEL_LOCK_REVERSE_SCALE,
+    FRESH_STAIR_WHEEL_LOCK_WEIGHT,
     FRESH_STAND_STILL_POSTURE_SCALE,FRESH_STRAIGHT_VY_L2_WEIGHT,FRESH_TRACK_YAW_STD,FRESH_TRACK_YAW_WEIGHT,
     FRESH_UNEVEN_STALL_MIN_CMD,FRESH_UNEVEN_STALL_MIN_RATIO,FRESH_UNEVEN_STALL_WEIGHT,
     FRESH_UNEVEN_STUMBLE_FORCE_RATIO,FRESH_UNEVEN_STUMBLE_MIN_XY_N,FRESH_UNEVEN_STUMBLE_WEIGHT,
@@ -399,8 +401,11 @@ class FullContractTest(unittest.TestCase):
         self.assertIs(fresh.stair_wheel_lock_l2.func,mdp.stair_wheel_lock_l2)
         self.assertEqual(fresh.stair_wheel_lock_l2.weight,FRESH_STAIR_WHEEL_LOCK_WEIGHT)
         self.assertEqual(fresh.stair_wheel_lock_l2.params['deadband_mps'],FRESH_STAIR_WHEEL_LOCK_DEADBAND_MPS)
+        self.assertEqual(fresh.stair_wheel_lock_l2.params['airborne_deadband_mps'],FRESH_STAIR_WHEEL_LOCK_AIR_DEADBAND_MPS)
         self.assertEqual(fresh.stair_wheel_lock_l2.params['grounded_scale'],FRESH_STAIR_WHEEL_LOCK_GND_SCALE)
         self.assertEqual(fresh.stair_wheel_lock_l2.params['airborne_scale'],FRESH_STAIR_WHEEL_LOCK_AIR_SCALE)
+        self.assertEqual(fresh.stair_wheel_lock_l2.params['reverse_scale'],FRESH_STAIR_WHEEL_LOCK_REVERSE_SCALE)
+        self.assertEqual(fresh.stair_wheel_lock_l2.params['reverse_deadband_mps'],FRESH_STAIR_WHEEL_LOCK_REVERSE_DEADBAND_MPS)
         self.assertFalse(hasattr(old,'stair_wheel_lock_l2'))
         self.assertIs(fresh.stair_edge_slip_penalty.func,mdp.stair_edge_slip_penalty)
         self.assertEqual(fresh.stair_edge_slip_penalty.weight,FRESH_STAIR_EDGE_SLIP_WEIGHT)
@@ -970,7 +975,7 @@ class FullContractTest(unittest.TestCase):
         wb=NS(name='robot',body_ids=[0,1,2,3])
         slip4=mdp.wheel_slip_and_overspin_l2(
             env4, wj, wb, wcfg,
-            gnd_slip_deadband=FRESH_WHEEL_GND_SLIP_DEADBAND,
+            gnd_slip_deadband=0.25,
             gnd_yaw_deadband_scale=FRESH_WHEEL_GND_YAW_DEADBAND_SCALE,
             air_margin=FRESH_WHEEL_AIR_SPEED_MARGIN,
             yaw_margin_scale=FRESH_WHEEL_YAW_MARGIN_SCALE,
@@ -1295,7 +1300,28 @@ class FullContractTest(unittest.TestCase):
                 env_v16, wcfg, down_pitch_deg=8.0, down_scale=4.0,
                 down_terrains=('pyramid_stairs',), multi_air_scale=3.0,
             )
+            # v1.7 directional stair wheel lock: +0.30 m/s grounded forward is free (0.0);
+            # -0.32 m/s grounded backward roll pays 4.0 * 0.30^2 = 0.36 per wheel;
+            # +0.65 m/s airborne spin pays (0.65 - 0.15)^2 = 0.25 per wheel.
+            wvel_v17 = torch.tensor([
+                [3.0, -3.0, 3.0, -3.0],       # 0: +0.30 m/s grounded forward -> 0.0
+                [-3.2, -6.5, 6.5, 3.2],       # 1: FR&RL grounded -0.32 m/s back-roll (2*0.36=0.72), FL&RR airborne +0.65 (2*0.25=0.50) -> 1.22
+                [0.0, 0.0, 0.0, 0.0],
+                [-5.0, 5.0, -5.0, 5.0],       # 3: flat -> 0.0
+                [-5.0, 5.0, -5.0, 5.0],       # 4: slope -> 0.0
+            ], dtype=torch.float32)
+            sc_v16['robot'].data.joint_vel.torch = wvel_v17
+            lk_v17 = mdp.stair_wheel_lock_l2(
+                env_v16, wj_v16, wcfg,
+                deadband_mps=FRESH_STAIR_WHEEL_LOCK_DEADBAND_MPS,
+                airborne_deadband_mps=FRESH_STAIR_WHEEL_LOCK_AIR_DEADBAND_MPS,
+                grounded_scale=FRESH_STAIR_WHEEL_LOCK_GND_SCALE,
+                airborne_scale=FRESH_STAIR_WHEEL_LOCK_AIR_SCALE,
+                reverse_scale=FRESH_STAIR_WHEEL_LOCK_REVERSE_SCALE,
+                reverse_deadband_mps=FRESH_STAIR_WHEEL_LOCK_REVERSE_DEADBAND_MPS,
+            )
         torch.testing.assert_close(lk_v16, torch.tensor([0.0, 2.92, 0.0, 0.0, 0.0]), atol=1e-5, rtol=0.0)
+        torch.testing.assert_close(lk_v17, torch.tensor([0.0, 1.22, 0.0, 0.0, 0.0]), atol=1e-5, rtol=0.0)
         torch.testing.assert_close(sl_v16, torch.tensor([0.0, 0.60, 0.0, 0.0, 0.0]), atol=1e-5, rtol=0.0)
         torch.testing.assert_close(df_v16, torch.tensor([0.0, 0.0, 16.0, 0.0, 0.0]), atol=1e-5, rtol=0.0)
 

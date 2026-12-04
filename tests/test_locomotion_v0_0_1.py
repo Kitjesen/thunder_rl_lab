@@ -85,9 +85,12 @@ from thunder_lab3.tasks.thunder.config import (
     FRESH_SMOOTH_WHEEL_AIRBORNE_WEIGHT,
     FRESH_STAIR_EDGE_SLIP_MIN_CONTACT_S,
     FRESH_STAIR_EDGE_SLIP_WEIGHT,
+    FRESH_STAIR_WHEEL_LOCK_AIR_DEADBAND_MPS,
     FRESH_STAIR_WHEEL_LOCK_AIR_SCALE,
     FRESH_STAIR_WHEEL_LOCK_DEADBAND_MPS,
     FRESH_STAIR_WHEEL_LOCK_GND_SCALE,
+    FRESH_STAIR_WHEEL_LOCK_REVERSE_DEADBAND_MPS,
+    FRESH_STAIR_WHEEL_LOCK_REVERSE_SCALE,
     FRESH_STAIR_WHEEL_LOCK_WEIGHT,
     FRESH_STAND_STILL_POSTURE_SCALE,
     FRESH_STRAIGHT_VY_L2_WEIGHT,
@@ -223,12 +226,15 @@ class LocomotionV001OfflineTests(unittest.TestCase):
         self.assertEqual(FRESH_ROUGH_STRIDE_MAX_AIR_S, 0.28)
         self.assertEqual(FRESH_ROUGH_STRIDE_REAR_SCALE, 2.0)
         self.assertEqual(FRESH_ROUGH_STRIDE_STUTTER_SCALE, 0.60)
-        self.assertEqual(FRESH_STAIR_WHEEL_LOCK_WEIGHT, -1.5)
-        self.assertEqual(FRESH_STAIR_WHEEL_LOCK_DEADBAND_MPS, 0.05)
-        self.assertEqual(FRESH_STAIR_WHEEL_LOCK_GND_SCALE, 1.5)
-        self.assertEqual(FRESH_STAIR_WHEEL_LOCK_AIR_SCALE, 0.5)
-        self.assertEqual(FRESH_STAIR_EDGE_SLIP_WEIGHT, -12.0)
-        self.assertEqual(FRESH_STAIR_EDGE_SLIP_MIN_CONTACT_S, 0.10)
+        self.assertEqual(FRESH_STAIR_WHEEL_LOCK_WEIGHT, -0.8)
+        self.assertEqual(FRESH_STAIR_WHEEL_LOCK_DEADBAND_MPS, 0.35)
+        self.assertEqual(FRESH_STAIR_WHEEL_LOCK_AIR_DEADBAND_MPS, 0.15)
+        self.assertEqual(FRESH_STAIR_WHEEL_LOCK_GND_SCALE, 1.0)
+        self.assertEqual(FRESH_STAIR_WHEEL_LOCK_AIR_SCALE, 1.0)
+        self.assertEqual(FRESH_STAIR_WHEEL_LOCK_REVERSE_SCALE, 4.0)
+        self.assertEqual(FRESH_STAIR_WHEEL_LOCK_REVERSE_DEADBAND_MPS, 0.02)
+        self.assertEqual(FRESH_STAIR_EDGE_SLIP_WEIGHT, -5.0)
+        self.assertEqual(FRESH_STAIR_EDGE_SLIP_MIN_CONTACT_S, 0.08)
         self.assertEqual(FRESH_UNEVEN_STUMBLE_WEIGHT, -0.65)
         self.assertEqual(FRESH_UNEVEN_STUMBLE_FORCE_RATIO, 2.0)
         self.assertEqual(FRESH_UNEVEN_STUMBLE_MIN_XY_N, 45.0)
@@ -238,8 +244,8 @@ class LocomotionV001OfflineTests(unittest.TestCase):
         self.assertEqual(FRESH_UNEVEN_STALL_MIN_RATIO, 0.65)
         self.assertEqual(FRESH_UNEVEN_STALL_MIN_CMD, 0.25)
         self.assertEqual(FRESH_WHEEL_RADIUS_M, 0.10)
-        self.assertEqual(FRESH_WHEEL_SLIP_WEIGHT, -0.35)
-        self.assertEqual(FRESH_WHEEL_GND_SLIP_DEADBAND, 0.25)
+        self.assertEqual(FRESH_WHEEL_SLIP_WEIGHT, -0.60)
+        self.assertEqual(FRESH_WHEEL_GND_SLIP_DEADBAND, 0.15)
         self.assertEqual(FRESH_WHEEL_GND_YAW_DEADBAND_SCALE, 0.55)
         self.assertEqual(FRESH_WHEEL_AIR_SPEED_MARGIN, 0.35)
         self.assertEqual(FRESH_WHEEL_YAW_MARGIN_SCALE, 0.35)
