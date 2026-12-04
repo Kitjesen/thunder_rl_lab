@@ -12,7 +12,12 @@ from isaaclab.utils import configclass
 from isaaclab.utils.math import euler_xyz_from_quat,quat_apply_inverse,quat_from_euler_xyz,wrap_to_pi
 from go2_rl_lab.utils.terrains import get_terrain_masks,get_assigned_terrain_masks
 from go2_rl_lab.tasks.mixed.mdp.events import reset_root_state_uniform as go2_reset_root_state_uniform
-from ..config import THUNDER_WHEEL_RADIUS_M, URDF_WHEEL_AXIS_SIGNS, WHEEL_SLIP_DEADBAND_MPS
+from ..config import (
+    KNEE_COLLAPSE_MIN_CALF_RAD,
+    THUNDER_WHEEL_RADIUS_M,
+    URDF_WHEEL_AXIS_SIGNS,
+    WHEEL_SLIP_DEADBAND_MPS,
+)
 from .privileged import tensor
 
 
@@ -836,3 +841,33 @@ def wheel_action_rate_l2(env) -> torch.Tensor:
     """Penalize L2 rate of change of the 4 wheel velocity commands (`action[:, 12:]`)."""
     diff = env.action_manager.action[:, 12:] - env.action_manager.prev_action[:, 12:]
     return torch.sum(torch.square(diff), dim=1)
+
+
+def knee_collapse_guard_l2(
+    env,
+    asset_cfg,
+    min_calf_rad: float = KNEE_COLLAPSE_MIN_CALF_RAD,
+    smooth_terrains=SMOOTH_ROLLING_TERRAINS,
+    calf_signs: tuple[float, ...] = (1.0, -1.0, -1.0, 1.0),
+) -> torch.Tensor:
+    """Unilateral quadratic penalty when any knee collapses below ``min_calf_rad`` on flat/slopes.
+
+    Signed knee angle follows Thunder V5 URDF POSE (FR:+1.96, FL:-1.96, RR:-1.96, RL:+1.96),
+    where smaller magnitude means collapsing/buckling toward the chassis. Zero on stairs/boxes
+    so climbing retains full leg-tuck clearance, and exactly L/R sagittal mirror invariant.
+    """
+    robot = env.scene[asset_cfg.name]
+    data = robot.data
+    ids = list(asset_cfg.joint_ids)
+    q = tensor(data.joint_pos)[:, ids]
+    joint_names = getattr(robot, 'joint_names', None)
+    if joint_names is not None and all(joint_names[idx].startswith(('fr_', 'fl_', 'rr_', 'rl_')) for idx in ids):
+        sign_list = [(1.0 if joint_names[idx].startswith(('fr_', 'rl_')) else -1.0) for idx in ids]
+    else:
+        sign_list = list(calf_signs[:len(ids)])
+    signs = q.new_tensor(sign_list)
+    signed_calf = q * signs
+    deficit = (float(min_calf_rad) - signed_calf).clamp_min(0.0)
+    cost = deficit.square().sum(dim=1)
+    on_smooth = _terrain_type_mask(env, smooth_terrains)
+    return torch.where(on_smooth, cost, 0.0)

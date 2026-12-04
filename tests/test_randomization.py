@@ -27,8 +27,14 @@ from thunder_lab3.tasks.thunder.config import (
     PUSH_VEL_RANGE_MPS,
     SOLVER_NJMAX,
     WHEEL_DAMPING_SCALE_RANGE,
+    WHEEL_RADIUS_MARGIN_COMPENSATION_M,
 )
-from thunder_lab3.tasks.thunder.mdp.randomization import configure_randomization, randomize_motor_strength
+from thunder_lab3.tasks.thunder.mdp.randomization import (
+    NewtonThunderMJWarpManager,
+    apply_wheel_radius_margin_compensation,
+    configure_randomization,
+    randomize_motor_strength,
+)
 from thunder_lab3.tasks.thunder.mdp.privileged import LEG_JOINTS, JOINTS
 
 
@@ -49,13 +55,21 @@ class RandomizationTest(unittest.TestCase):
         self.assertIs(proxy._resolved_callable, Counter)
 
     def test_parent_manager_dispatch_tracks_custom_solver_and_preserves_physics(self):
+        from go2_rl_lab.physics import NewtonMJWarpResettableManager
+
         physics = configured().sim.physics
-        expected = 'go2_rl_lab.physics.resettable_mjwarp_manager:NewtonMJWarpResettableManager'
+        expected = 'thunder_lab3.tasks.thunder.mdp.randomization:NewtonThunderMJWarpManager'
         self.assertEqual(physics.solver_cfg.class_type, expected)
         self.assertEqual(physics.class_type, expected)
+        self.assertTrue(NewtonThunderMJWarpManager.__name__.startswith('Newton'))
+        self.assertTrue(issubclass(NewtonThunderMJWarpManager, NewtonMJWarpResettableManager))
         self.assertEqual(physics.collision_cfg.max_triangle_pairs, 2_500_000)
         self.assertEqual(physics.default_shape_cfg.margin, .01)
         self.assertEqual(physics.num_substeps, 1)
+        self.assertEqual(
+            physics.solver_cfg.wheel_radius_compensation.radius_offset_m,
+            WHEEL_RADIUS_MARGIN_COMPENSATION_M,
+        )
 
     def test_preserves_reset_events_and_scales_mass_with_inertia(self):
         cfg = configured()
@@ -168,6 +182,88 @@ class RandomizationTest(unittest.TestCase):
         builder = NS(world_count=1, body_world=[0], body_label=["/Robot/base"], body_com=[(0., 0., 0.)])
         with self.assertRaisesRegex(ValueError, "exactly one body"):
             apply_body_com_buckets(builder, cfg)
+
+    def test_wheel_radius_margin_compensation_is_exact_idempotent_and_scoped(self):
+        from newton import GeoType, ShapeFlags
+
+        cfg = configured().sim.physics.solver_cfg.wheel_radius_compensation
+        # 2 worlds x (base + 4 foot links), each foot has visual mesh + cylinder collider, plus 1 base box + 1 terrain mesh.
+        body_world, body_label = [], []
+        shape_body, shape_type, shape_flags, shape_scale, shape_col_r = [], [], [], [], []
+        for w in range(2):
+            base_bid = len(body_world)
+            body_world.append(w)
+            body_label.append(f"/World/envs/env_{w}/Robot/Geometry/base_link")
+            shape_body.append(base_bid)
+            shape_type.append(GeoType.BOX)
+            shape_flags.append(int(ShapeFlags.COLLIDE_SHAPES))
+            shape_scale.append((0.21, 0.13, 0.08))
+            shape_col_r.append(0.30)
+            for leg in ("fr", "fl", "rr", "rl"):
+                bid = len(body_world)
+                body_world.append(w)
+                body_label.append(f"/World/envs/env_{w}/Robot/Geometry/base_link/{leg}_foot_Link")
+                # Visual mesh (must not be touched)
+                shape_body.append(bid)
+                shape_type.append(GeoType.MESH)
+                shape_flags.append(int(ShapeFlags.VISIBLE))
+                shape_scale.append((1.0, 1.0, 1.0))
+                shape_col_r.append(0.136)
+                # Wheel cylinder collider (must be reduced 0.100 -> 0.090)
+                shape_body.append(bid)
+                shape_type.append(GeoType.CYLINDER)
+                shape_flags.append(int(ShapeFlags.COLLIDE_SHAPES))
+                shape_scale.append((0.100, 0.025585, 0.0))
+                shape_col_r.append(0.125585)
+        # Global static terrain shape
+        shape_body.append(-1)
+        shape_type.append(GeoType.MESH)
+        shape_flags.append(int(ShapeFlags.COLLIDE_SHAPES))
+        shape_scale.append((1.0, 1.0, 1.0))
+        shape_col_r.append(10.0)
+
+        builder = NS(
+            world_count=2,
+            body_world=body_world,
+            body_label=body_label,
+            shape_body=shape_body,
+            shape_type=shape_type,
+            shape_flags=shape_flags,
+            shape_scale=shape_scale,
+            shape_collision_radius=shape_col_r,
+        )
+        report = apply_wheel_radius_margin_compensation(builder, cfg)
+        self.assertEqual(report.num_worlds, 2)
+        self.assertEqual(report.compensated_shapes, 8)
+        self.assertFalse(report.already_applied)
+        self.assertAlmostEqual(report.original_radius_range_m[0], 0.100, places=6)
+        self.assertAlmostEqual(report.compensated_radius_range_m[0], 0.090, places=6)
+        # Idempotent second call must not double-subtract.
+        second = apply_wheel_radius_margin_compensation(builder, cfg)
+        self.assertTrue(second.already_applied)
+        for st, sf, sc, cr in zip(builder.shape_type, builder.shape_flags, builder.shape_scale, builder.shape_collision_radius):
+            if st == GeoType.CYLINDER and (sf & int(ShapeFlags.COLLIDE_SHAPES)):
+                self.assertAlmostEqual(sc[0], 0.090, places=6)
+                self.assertAlmostEqual(sc[1], 0.025585, places=6)
+                self.assertAlmostEqual(cr, 0.115585, places=6)
+            elif st == GeoType.BOX:
+                self.assertEqual(sc, (0.21, 0.13, 0.08))
+            else:
+                self.assertEqual(sc, (1.0, 1.0, 1.0))
+
+        # Missing wheel cylinder must fail loudly.
+        bad_builder = NS(
+            world_count=1,
+            body_world=[0],
+            body_label=["/World/envs/env_0/Robot/Geometry/base_link"],
+            shape_body=[0],
+            shape_type=[GeoType.BOX],
+            shape_flags=[int(ShapeFlags.COLLIDE_SHAPES)],
+            shape_scale=[(0.2, 0.1, 0.1)],
+            shape_collision_radius=[0.3],
+        )
+        with self.assertRaisesRegex(ValueError, "exactly 4 cylinder colliders"):
+            apply_wheel_radius_margin_compensation(bad_builder, cfg)
 
 
 if __name__ == "__main__":

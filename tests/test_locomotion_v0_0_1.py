@@ -71,8 +71,11 @@ from thunder_lab3.tasks.thunder.config import (
     FRESH_WHEEL_TORQUES_L2_WEIGHT,
     FRICTION_RANGE,
     IMU_TILT_BIAS_RAD,
+    KNEE_COLLAPSE_GUARD_L2_WEIGHT,
+    KNEE_COLLAPSE_MIN_CALF_RAD,
     MAX_INIT_TERRAIN_LEVEL,
     RANDOM_ROUGH_PROPORTION,
+    SLOPE_DOWN_PROPORTION,
     SOLVER_NJMAX,
     STAIR_COMMAND_RANGES,
     STAIR_COMMAND_RESAMPLING_TIME_S,
@@ -88,6 +91,8 @@ from thunder_lab3.tasks.thunder.config import (
     UNDESIRED_CONTACT_WEIGHT,
     VERSION,
     WARMSTART_SPEED_CATCHUP_RATE,
+    WAVE_PROPORTION,
+    WHEEL_RADIUS_MARGIN_COMPENSATION_M,
     apply_gravity_tilt_bias,
     build_exact_stairs_mesh,
     compute_terrain_level_updates,
@@ -118,6 +123,11 @@ class LocomotionV001OfflineTests(unittest.TestCase):
         self.assertEqual(BOXES_PROPORTION, 0.10)
         self.assertEqual(STAIRS_UP_PROPORTION, 0.20)
         self.assertEqual(RANDOM_ROUGH_PROPORTION, 0.10)
+        self.assertEqual(SLOPE_DOWN_PROPORTION, 0.15)
+        self.assertEqual(WAVE_PROPORTION, 0.05)
+        self.assertEqual(KNEE_COLLAPSE_MIN_CALF_RAD, 1.65)
+        self.assertEqual(KNEE_COLLAPSE_GUARD_L2_WEIGHT, -15.0)
+        self.assertEqual(WHEEL_RADIUS_MARGIN_COMPENSATION_M, 0.01)
         self.assertEqual(CONTACT_FORCE_THRESHOLD_N, 1000.0)
         self.assertEqual(UNDESIRED_CONTACT_THRESHOLD_N, 50.0)
         self.assertEqual(UNDESIRED_CONTACT_SMOOTH_THRESHOLD_N, 10.0)
@@ -158,7 +168,7 @@ class LocomotionV001OfflineTests(unittest.TestCase):
         self.assertEqual(FRESH_TARGET_HEIGHT, 0.450)
         self.assertEqual(FRESH_HEIGHT_TOLERANCE, 0.020)
         self.assertEqual(FRESH_HEIGHT_FINAL_SCALE, 15.0)
-        self.assertEqual(FRESH_HEIGHT_MAX_REF_SPEED, 1.2)
+        self.assertEqual(FRESH_HEIGHT_MAX_REF_SPEED, 2.0)
         self.assertEqual(FRESH_HEIGHT_MAX_REF_LAG, 0.15)
         self.assertAlmostEqual(FRESH_HEIGHT_MIN_NORMAL_COS, np.cos(np.radians(45.0)), places=12)
         self.assertEqual(FRESH_OBSTACLE_TROT_WEIGHT, 0.25)

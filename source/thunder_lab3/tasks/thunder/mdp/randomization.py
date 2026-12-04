@@ -1,14 +1,24 @@
 """Fresh-run Go2 randomization, adapted to Thunder's mixed actuator ownership."""
 
-from dataclasses import replace
+from dataclasses import dataclass, replace
+import logging
+import math
+import re
 
 import torch
-from newton import ShapeFlags
+import warp as wp
+from newton import GeoType, ModelBuilder, ShapeFlags
 
 from isaaclab.envs import mdp
 from isaaclab.envs.mdp.events import _randomize_prop_by_op, _validate_randomization_params
 from isaaclab.managers import EventTermCfg, ManagerTermBase, SceneEntityCfg
-from go2_rl_lab.physics import BodyComBucketRandomizationCfg, RandomizedMJWarpSolverCfg
+from isaaclab.physics import PhysicsManager
+from isaaclab.utils.configclass import configclass
+from go2_rl_lab.physics import (
+    BodyComBucketRandomizationCfg,
+    NewtonMJWarpResettableManager,
+    RandomizedMJWarpSolverCfg,
+)
 from go2_rl_lab.tasks.mixed.mdp.events import randomize_action_joint_pos_offset
 
 from ..config import (
@@ -26,8 +36,156 @@ from ..config import (
     PUSH_VEL_RANGE_MPS,
     SOLVER_NJMAX,
     WHEEL_DAMPING_SCALE_RANGE,
+    WHEEL_RADIUS_MARGIN_COMPENSATION_M,
 )
 from .privileged import LEG_JOINTS, JOINTS
+
+logger = logging.getLogger(__name__)
+_BUILDER_WHEEL_MARKER = "_thunder_wheel_radius_margin_compensation"
+
+
+@configclass
+class WheelRadiusMarginCompensationCfg:
+    """Subtract Newton contact margin from wheel cylinder colliders before finalize.
+
+    Keeps the shipped real-robot URDF (R = 0.100 m) and global triangle-mesh margin
+    (0.010 m) unchanged while setting effective rolling radius R_eff = R_col + margin
+    to exact 0.100 m (1:1 speed parity with MuJoCo and real hardware).
+    """
+
+    body_name_pattern: str = r"(?:^|/)(?:fr|fl|rr|rl)_foot_Link$"
+    radius_offset_m: float = WHEEL_RADIUS_MARGIN_COMPENSATION_M
+    expected_wheels_per_world: int = 4
+    min_radius_m: float = 0.02
+
+
+@dataclass(frozen=True)
+class WheelRadiusCompensationReport:
+    num_worlds: int
+    compensated_shapes: int
+    original_radius_range_m: tuple[float, float]
+    compensated_radius_range_m: tuple[float, float]
+    already_applied: bool = False
+
+
+def apply_wheel_radius_margin_compensation(
+    builder: ModelBuilder,
+    cfg: WheelRadiusMarginCompensationCfg,
+) -> WheelRadiusCompensationReport:
+    """Reduce wheel collision-cylinder radii in ``builder`` by ``cfg.radius_offset_m``."""
+    offset = float(cfg.radius_offset_m)
+    min_radius = float(cfg.min_radius_m)
+    expected = int(cfg.expected_wheels_per_world)
+    if not math.isfinite(offset) or offset < 0.0:
+        raise ValueError(f"Wheel radius offset must be finite and non-negative, got {offset!r}")
+    if not math.isfinite(min_radius) or min_radius <= 0.0:
+        raise ValueError(f"Minimum compensated wheel radius must be positive, got {min_radius!r}")
+    if expected < 1:
+        raise ValueError(f"expected_wheels_per_world must be positive, got {expected!r}")
+    if builder.world_count < 1:
+        raise ValueError("Cannot apply wheel radius compensation to a builder without Newton worlds.")
+
+    signature = (cfg.body_name_pattern, offset, expected, min_radius)
+    previous = getattr(builder, _BUILDER_WHEEL_MARKER, None)
+    if previous is not None:
+        if previous["signature"] != signature:
+            raise RuntimeError("Wheel radius compensation was already applied with a different configuration.")
+        return replace(previous["report"], already_applied=True)
+
+    matcher = re.compile(cfg.body_name_pattern)
+    matched_by_world: list[list[int]] = [[] for _ in range(builder.world_count)]
+    body_world = builder.body_world
+    body_label = builder.body_label
+    for shape_idx, (body_id, shape_type, flags) in enumerate(
+        zip(builder.shape_body, builder.shape_type, builder.shape_flags)
+    ):
+        if int(shape_type) != int(GeoType.CYLINDER):
+            continue
+        if not (int(flags) & int(ShapeFlags.COLLIDE_SHAPES)):
+            continue
+        b_idx = int(body_id)
+        if b_idx < 0 or b_idx >= len(body_world):
+            continue
+        w_idx = int(body_world[b_idx])
+        if not (0 <= w_idx < builder.world_count):
+            continue
+        label = body_label[b_idx]
+        if label is not None and matcher.search(label):
+            matched_by_world[w_idx].append(shape_idx)
+
+    invalid = {w: len(idxs) for w, idxs in enumerate(matched_by_world) if len(idxs) != expected}
+    if invalid:
+        sample = ", ".join(f"world {w}: {c} matches" for w, c in list(invalid.items())[:6])
+        raise ValueError(
+            f"Wheel pattern {cfg.body_name_pattern!r} must match exactly {expected} cylinder colliders "
+            f"per Newton world; {sample}."
+        )
+
+    orig_radii: list[float] = []
+    comp_radii: list[float] = []
+    has_col_radius = hasattr(builder, "shape_collision_radius") and builder.shape_collision_radius is not None
+    for shape_idxs in matched_by_world:
+        for shape_idx in shape_idxs:
+            scale = builder.shape_scale[shape_idx]
+            orig_r = float(scale[0])
+            half_h = float(scale[1])
+            z_val = float(scale[2])
+            new_r = orig_r - offset
+            if not math.isfinite(new_r) or new_r < min_radius:
+                raise ValueError(
+                    f"Compensated wheel radius {new_r:.5f} m (from {orig_r:.5f} - {offset:.5f}) "
+                    f"below minimum {min_radius:.5f} m at shape {shape_idx}."
+                )
+            if isinstance(scale, tuple):
+                builder.shape_scale[shape_idx] = (new_r, half_h, z_val)
+            else:
+                builder.shape_scale[shape_idx] = wp.vec3(new_r, half_h, z_val)
+            if has_col_radius and shape_idx < len(builder.shape_collision_radius):
+                builder.shape_collision_radius[shape_idx] = new_r + half_h
+            orig_radii.append(orig_r)
+            comp_radii.append(new_r)
+
+    report = WheelRadiusCompensationReport(
+        num_worlds=builder.world_count,
+        compensated_shapes=len(comp_radii),
+        original_radius_range_m=(min(orig_radii), max(orig_radii)),
+        compensated_radius_range_m=(min(comp_radii), max(comp_radii)),
+    )
+    setattr(builder, _BUILDER_WHEEL_MARKER, {"signature": signature, "report": report})
+    logger.info(
+        "Applied Newton wheel collision-radius margin compensation before finalize: "
+        "worlds=%d, shapes=%d, radius=[%.4f, %.4f] -> [%.4f, %.4f] m (offset=%.4f m)",
+        report.num_worlds,
+        report.compensated_shapes,
+        report.original_radius_range_m[0],
+        report.original_radius_range_m[1],
+        report.compensated_radius_range_m[0],
+        report.compensated_radius_range_m[1],
+        offset,
+    )
+    return report
+
+
+@configclass
+class ThunderMJWarpSolverCfg(RandomizedMJWarpSolverCfg):
+    """MuJoCo Warp solver cfg with CoM buckets and 1:1 wheel margin compensation."""
+
+    wheel_radius_compensation: WheelRadiusMarginCompensationCfg | None = None
+
+
+class NewtonThunderMJWarpManager(NewtonMJWarpResettableManager):
+    """Newton/MJWarp manager applying CoM buckets and wheel radius margin compensation.
+
+    Class name intentionally starts with ``Newton`` for Isaac Lab backend dispatch.
+    """
+
+    @classmethod
+    def _prepare_builder_for_finalize(cls, builder: ModelBuilder) -> None:
+        super()._prepare_builder_for_finalize(builder)
+        solver_cfg = PhysicsManager._cfg.solver_cfg
+        wheel_cfg = getattr(solver_cfg, "wheel_radius_compensation", None)
+        if wheel_cfg is not None:
+            apply_wheel_radius_margin_compensation(builder, wheel_cfg)
 
 
 class randomize_motor_strength(ManagerTermBase):
@@ -252,9 +410,9 @@ def configure_randomization(cfg):
             "yaw": (-PUSH_ANG_RANGE_RAD_S, PUSH_ANG_RANGE_RAD_S),
         }},
     )
-    # CoM changes must precede model finalization so MJWarp builds the correct mass matrix.
-    solver = RandomizedMJWarpSolverCfg(
-        class_type="go2_rl_lab.physics.resettable_mjwarp_manager:NewtonMJWarpResettableManager",
+    # CoM & wheel margin compensation must precede model finalization so MJWarp builds exact geometry & mass matrices.
+    solver = ThunderMJWarpSolverCfg(
+        class_type="thunder_lab3.tasks.thunder.mdp.randomization:NewtonThunderMJWarpManager",
         njmax=SOLVER_NJMAX,
         nconmax=128,
         cone="pyramidal",
@@ -270,6 +428,9 @@ def configure_randomization(cfg):
             z_offset_range=BODY_COM_Z_RANGE_M,
             num_buckets=16,
             seed=42,
+        ),
+        wheel_radius_compensation=WheelRadiusMarginCompensationCfg(
+            radius_offset_m=WHEEL_RADIUS_MARGIN_COMPENSATION_M,
         ),
     )
     # NewtonCfg derives manager dispatch only in __post_init__; replacing solver_cfg alone skips CoM hooks.

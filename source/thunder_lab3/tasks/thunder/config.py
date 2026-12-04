@@ -50,12 +50,15 @@ AGGRESSIVE_BURST_MAX_S = 2.5
 AGGRESSIVE_BURST_MIN_SPEED_ITER = 15000.0  # Enabled after initial high-speed curriculum matures (active on m5000+ warmstart)
 PURE_YAW_SPIN_PROB = 0.10                  # Stationary fast-yaw spin training share (|wz| in [0.8, 2.5] rad/s)
 
-# Braking & anti-flip stability rewards (v0.0.3)
+# Braking, anti-flip & downhill anti-collapse stability rewards (v0.0.3)
 BRAKING_PITCH_ROLL_RATE_L2_WEIGHT = -0.15  # Suppresses sudden pitch-down/rearing angular velocity spikes on hard stops
 WHEEL_SLIP_L2_WEIGHT = -0.04               # Wheel rim speed (r * w) vs projected chassis ground speed excess penalty
 WHEEL_SLIP_DEADBAND_MPS = 0.25             # Allows modest wheel spin during rapid acceleration without fighting traction
 WHEEL_ACTION_RATE_L2_WEIGHT = -0.005       # Smooths wheel velocity command reversals during hard braking
+KNEE_COLLAPSE_MIN_CALF_RAD = 1.65          # Safe downhill/braking knee floor (~0.40 m stance; POSE is 1.96 rad / 0.456 m)
+KNEE_COLLAPSE_GUARD_L2_WEIGHT = -15.0      # Steep unilateral wall below 1.65 rad on flat/slopes (leaves stairs/boxes free)
 THUNDER_WHEEL_RADIUS_M = 0.10              # Thunder V5 rubber wheel radius (m) from thunder_v5.urdf
+WHEEL_RADIUS_MARGIN_COMPENSATION_M = 0.01  # Offsets Newton 0.01 m shape margin so R_eff == 0.100 m (1:1 speed vs real/MuJoCo)
 URDF_WHEEL_AXIS_SIGNS = (1.0, -1.0, 1.0, -1.0)  # FR(+Y), FL(-Y), RR(+Y), RL(-Y) -> forward +X spin signs
 
 # Initial curriculum & 49.15 kg Thunder V5 contact/torque scaling (measured across 7 Newton terrains)
@@ -106,7 +109,7 @@ FRESH_WHEEL_CONTACT_THRESHOLD_N = 10.0       # Normal force threshold (N) distin
 FRESH_TARGET_HEIGHT = 0.450                  # Normal clearance (m) matching exact 0.08 rad inward-tuck static FK height (0.4500 m)
 FRESH_HEIGHT_TOLERANCE = 0.020               # Deadband [0.430, 0.470] m preventing crouch-collapse on 40-deg downslopes
 FRESH_HEIGHT_FINAL_SCALE = 15.0              # Base-height curriculum ramps from 1x (-1.0) to 15x (-15.0)
-FRESH_HEIGHT_MAX_REF_SPEED = 1.2             # Clears 0.964 m/s vertical terrain rate at 1.5 m/s on 40-deg slopes
+FRESH_HEIGHT_MAX_REF_SPEED = 2.0             # Clears 1.29 m/s vertical rate at 2.0 m/s on 40-deg downslopes without lag dropout
 FRESH_HEIGHT_MAX_REF_LAG = 0.15
 FRESH_HEIGHT_MIN_NORMAL_COS = math.cos(math.radians(45.0))
 FRESH_OBSTACLE_TROT_WEIGHT = 0.25            # +0.25 for crisp 2-beat diagonal trot on climbing obstacles (excludes stairs_down)
@@ -130,6 +133,8 @@ FLAT_PROPORTION = 0.15
 BOXES_PROPORTION = 0.10
 STAIRS_UP_PROPORTION = 0.20
 RANDOM_ROUGH_PROPORTION = 0.10
+SLOPE_DOWN_PROPORTION = 0.15
+WAVE_PROPORTION = 0.05
 
 # Evaluation terrain aliases accepted by CLI & playback env
 EVAL_TERRAIN_MAP = {

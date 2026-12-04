@@ -12,9 +12,12 @@ from thunder_lab3.tasks.thunder.config import (
     ACTION_DELAY_MAX_STEPS,
     AGGRESSIVE_BURST_MAX_S,
     AGGRESSIVE_BURST_MIN_S,
+    KNEE_COLLAPSE_GUARD_L2_WEIGHT,
+    KNEE_COLLAPSE_MIN_CALF_RAD,
     OBS_DELAY_MAX_STEPS,
     THUNDER_WHEEL_RADIUS_M,
     URDF_WHEEL_AXIS_SIGNS,
+    WHEEL_RADIUS_MARGIN_COMPENSATION_M,
     ActionDelayBuffer,
     sample_aggressive_maneuver_commands,
 )
@@ -285,6 +288,53 @@ class BrakingV003IsaacLabTests(unittest.TestCase):
         self.assertEqual(play.actions.joint_pos.max_delay_steps, 0)
         self.assertEqual(play.actions.joint_vel.max_delay_steps, 0)
         self.assertFalse(play.commands.base_velocity.enable_aggressive_bursts)
+        self.assertEqual(train.rewards.knee_collapse_guard_l2.weight, KNEE_COLLAPSE_GUARD_L2_WEIGHT)
+        self.assertEqual(train.rewards.knee_collapse_guard_l2.params["min_calf_rad"], KNEE_COLLAPSE_MIN_CALF_RAD)
+        # 1:1 wheel margin compensation stays active in both train and play (both use Newton margin=0.01).
+        self.assertEqual(
+            train.sim.physics.solver_cfg.wheel_radius_compensation.radius_offset_m,
+            WHEEL_RADIUS_MARGIN_COMPENSATION_M,
+        )
+        self.assertEqual(
+            play.sim.physics.solver_cfg.wheel_radius_compensation.radius_offset_m,
+            WHEEL_RADIUS_MARGIN_COMPENSATION_M,
+        )
+
+    def test_knee_collapse_guard_l2_unilateral_terrain_gating_and_mirror_invariance(self):
+        from unittest.mock import patch
+        from thunder_lab3.tasks.thunder.mdp import terms as mdp
+
+        calf_names = ["fr_calf_joint", "fl_calf_joint", "rr_calf_joint", "rl_calf_joint"]
+        q = torch.tensor([
+            [1.96, -1.96, -1.96, 1.96],  # env 0: nominal POSE on flat -> 0
+            [1.70, -2.35, -1.65, 2.50],  # env 1: safe crouch & over-extension on slope_down -> 0
+            [1.96, -1.15, -1.96, 1.96],  # env 2: FL knee collapses by 0.50 rad on slope_down -> 0.25
+            [1.15, -1.96, -1.96, 1.96],  # env 3: exact L/R mirror (FR collapses 0.50 rad) on slope_down -> 0.25
+            [1.25, -1.25, -1.96, 1.96],  # env 4: both front knees collapse 0.40 rad on slope_up -> 2 * 0.16 = 0.32
+            [0.50, -0.50, -0.50, 0.50],  # env 5: deep tuck on stairs_up -> 0 (gated off)
+            [0.50, -0.50, -0.50, 0.50],  # env 6: deep tuck on stairs_down -> 0 (gated off)
+            [1.96, -1.96, -1.15, 1.96],  # env 7: RR knee collapses 0.50 rad on flat -> 0.25
+        ])
+        terrains = [
+            "flat",
+            "hf_pyramid_slope",
+            "hf_pyramid_slope",
+            "hf_pyramid_slope",
+            "hf_pyramid_slope_inv",
+            "pyramid_stairs_inv",
+            "pyramid_stairs",
+            "flat",
+        ]
+        env = NS(scene={"robot": NS(joint_names=calf_names, data=NS(joint_pos=NS(torch=q)))})
+        cfg = NS(name="robot", joint_ids=[0, 1, 2, 3])
+        with patch.object(
+            mdp,
+            "_terrain_type_mask",
+            side_effect=lambda _e, ts: torch.tensor([t in ts for t in terrains]),
+        ):
+            vals = mdp.knee_collapse_guard_l2(env, cfg, min_calf_rad=1.65)
+        expected = torch.tensor([0.0, 0.0, 0.25, 0.25, 0.32, 0.0, 0.0, 0.25])
+        torch.testing.assert_close(vals, expected, atol=1e-6, rtol=0.0)
 
 
 if __name__ == "__main__":

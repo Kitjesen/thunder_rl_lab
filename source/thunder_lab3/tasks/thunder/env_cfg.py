@@ -68,10 +68,13 @@ from .config import (
     FRESH_TRACK_YAW_STD,
     FRESH_WHEEL_CONTACT_THRESHOLD_N,
     FRESH_WHEEL_TORQUES_L2_WEIGHT,
+    KNEE_COLLAPSE_GUARD_L2_WEIGHT,
+    KNEE_COLLAPSE_MIN_CALF_RAD,
     MAX_INIT_TERRAIN_LEVEL,
     OBS_DELAY_MAX_STEPS,
     PHYSICS_SCHEMA,
     RANDOM_ROUGH_PROPORTION,
+    SLOPE_DOWN_PROPORTION,
     STAIR_STEP_WIDTH_RANGE,
     STAIRS_UP_PROPORTION,
     TERRAIN_SCHEMA,
@@ -83,6 +86,7 @@ from .config import (
     UNDESIRED_CONTACT_THRESHOLD_N,
     UNDESIRED_CONTACT_WEIGHT,
     URDF_WHEEL_AXIS_SIGNS,
+    WAVE_PROPORTION,
     WHEEL_ACTION_RATE_L2_WEIGHT,
     WHEEL_SLIP_DEADBAND_MPS,
     WHEEL_SLIP_L2_WEIGHT,
@@ -97,6 +101,7 @@ from .mdp import terms as mdp
 
 LEGS=SceneEntityCfg('robot',joint_names=list(LEG_JOINTS),preserve_order=True)
 HIPS=SceneEntityCfg('robot',joint_names=['fr_hip_joint','fl_hip_joint','rr_hip_joint','rl_hip_joint'],preserve_order=True)
+CALVES=SceneEntityCfg('robot',joint_names=['fr_calf_joint','fl_calf_joint','rr_calf_joint','rl_calf_joint'],preserve_order=True)
 THIGH_CALF=SceneEntityCfg('robot',joint_names=[j for j in LEG_JOINTS if not j.endswith('_hip_joint')],preserve_order=True)
 WHEELS=SceneEntityCfg('robot',joint_names=list(JOINTS[12:]),preserve_order=True)
 WHEEL_SLIP_ROBOT=SceneEntityCfg('robot',joint_names=list(JOINTS[12:]),body_names=list(WHEEL_BODIES),preserve_order=True)
@@ -244,6 +249,8 @@ class FreshRewardsCfg(RewardsCfg):
                 'wheel_radius':THUNDER_WHEEL_RADIUS_M,'axis_signs':URDF_WHEEL_AXIS_SIGNS,
                 'deadband':WHEEL_SLIP_DEADBAND_MPS,'force_threshold':FRESH_WHEEL_CONTACT_THRESHOLD_N})
     wheel_action_rate_l2=RewardTermCfg(func=mdp.wheel_action_rate_l2,weight=WHEEL_ACTION_RATE_L2_WEIGHT)
+    knee_collapse_guard_l2=RewardTermCfg(func=mdp.knee_collapse_guard_l2,weight=KNEE_COLLAPSE_GUARD_L2_WEIGHT,
+        params={'asset_cfg':CALVES,'min_calf_rad':KNEE_COLLAPSE_MIN_CALF_RAD})
 
 
 @configclass
@@ -437,6 +444,9 @@ class ThunderFreshEnvCfg(ThunderNewposeEnvCfg):
         if 'flat' in generator.sub_terrains and 'boxes' in generator.sub_terrains:
             generator.sub_terrains['flat'].proportion=FLAT_PROPORTION
             generator.sub_terrains['boxes'].proportion=BOXES_PROPORTION
+        if 'hf_pyramid_slope' in generator.sub_terrains and 'wave' in generator.sub_terrains:
+            generator.sub_terrains['hf_pyramid_slope'].proportion=SLOPE_DOWN_PROPORTION
+            generator.sub_terrains['wave'].proportion=WAVE_PROPORTION
         generator.sub_terrains['boxes'].grid_height_range=(.01,.20)
         self.scene.contact_forces.update_period=self.sim.dt
         self.scene.contact_forces.history_length=self.decimation
