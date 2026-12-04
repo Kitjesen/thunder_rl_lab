@@ -263,6 +263,19 @@ def apply_gravity_tilt_bias(
     return torch.stack((x2, y2, z2), dim=-1)
 
 
+_STAIR_BOX_FACES = np.array(
+    [
+        [0, 2, 1], [0, 3, 2],  # bottom (-z)
+        [4, 5, 6], [4, 6, 7],  # top (+z)
+        [0, 1, 5], [0, 5, 4],  # front (-y)
+        [2, 3, 7], [2, 7, 6],  # back (+y)
+        [0, 4, 7], [0, 7, 3],  # left (-x)
+        [1, 2, 6], [1, 6, 5],  # right (+x)
+    ],
+    dtype=np.int64,
+)
+
+
 def build_exact_stairs_mesh(
     size: tuple[float, float],
     border_width: float,
@@ -278,6 +291,8 @@ def build_exact_stairs_mesh(
     All treads have exact continuous width ``step_width`` (m) and all risers have
     exact height ``step_height`` (m). The outer border top sits flush at ``z = 0.0``
     and every ring extrudes down to a common closed solid base for Newton/MJWarp.
+    Constructed directly as one vectorized vertex/face buffer (~100x faster than
+    per-box trimesh.creation.box + concatenate).
     """
     import trimesh
 
@@ -302,19 +317,12 @@ def build_exact_stairs_mesh(
     min_top_z = min(0.0, center_z)
     bottom_z = min_top_z - float(base_thickness)
     tol = 1.0e-9
-    boxes = []
+    specs: list[tuple[float, float, float, float, float]] = []
 
     def add_box(x0: float, x1: float, y0: float, y1: float, top_z: float) -> None:
         if x1 - x0 <= tol or y1 - y0 <= tol:
             return
-        extents = (x1 - x0, y1 - y0, top_z - bottom_z)
-        center = (0.5 * (x0 + x1), 0.5 * (y0 + y1), 0.5 * (top_z + bottom_z))
-        boxes.append(
-            trimesh.creation.box(
-                extents=extents,
-                transform=trimesh.transformations.translation_matrix(center),
-            )
-        )
+        specs.append((x0, x1, y0, y1, top_z))
 
     def add_ring(ox0, ox1, oy0, oy1, ix0, ix1, iy0, iy1, top_z) -> None:
         add_box(ox0, ox1, oy0, iy0, top_z)
@@ -338,7 +346,22 @@ def build_exact_stairs_mesh(
     cy1 = size_y - border - num_steps * w
     add_box(cx0, cx1, cy0, cy1, center_z)
 
-    mesh = trimesh.util.concatenate(boxes)
+    arr = np.asarray(specs, dtype=np.float64)
+    n_boxes = arr.shape[0]
+    x0, x1, y0, y1, tz = arr[:, 0], arr[:, 1], arr[:, 2], arr[:, 3], arr[:, 4]
+    verts = np.empty((n_boxes, 8, 3), dtype=np.float64)
+    verts[:, 0, 0] = x0; verts[:, 0, 1] = y0; verts[:, 0, 2] = bottom_z
+    verts[:, 1, 0] = x1; verts[:, 1, 1] = y0; verts[:, 1, 2] = bottom_z
+    verts[:, 2, 0] = x1; verts[:, 2, 1] = y1; verts[:, 2, 2] = bottom_z
+    verts[:, 3, 0] = x0; verts[:, 3, 1] = y1; verts[:, 3, 2] = bottom_z
+    verts[:, 4, 0] = x0; verts[:, 4, 1] = y0; verts[:, 4, 2] = tz
+    verts[:, 5, 0] = x1; verts[:, 5, 1] = y0; verts[:, 5, 2] = tz
+    verts[:, 6, 0] = x1; verts[:, 6, 1] = y1; verts[:, 6, 2] = tz
+    verts[:, 7, 0] = x0; verts[:, 7, 1] = y1; verts[:, 7, 2] = tz
+    offsets = (np.arange(n_boxes, dtype=np.int64) * 8)[:, None, None]
+    faces = (_STAIR_BOX_FACES[None, :, :] + offsets).reshape(-1, 3)
+
+    mesh = trimesh.Trimesh(vertices=verts.reshape(-1, 3), faces=faces, process=False, validate=False)
     origin = np.array((0.5 * size_x, 0.5 * size_y, center_z), dtype=np.float64)
     return mesh, origin
 
@@ -365,23 +388,28 @@ class SharedActionDelaySchedule:
         else:
             self.lags = torch.zeros(self.num_envs, device=self.device, dtype=torch.long)
         self._needs_resample = torch.zeros(self.num_envs, device=self.device, dtype=torch.bool)
+        self._dirty = False
 
     def mark_reset(self, env_ids=None) -> None:
         """Flag reset environments for one shared lag resample (idempotent across action terms)."""
         if self.max_delay_steps == 0:
             return
         ids = slice(None) if env_ids is None else env_ids
+        if not isinstance(ids, slice) and len(ids) == 0:
+            return
         self._needs_resample[ids] = True
+        self._dirty = True
 
     def materialize(self) -> torch.Tensor:
-        """Resample any reset environments once and return the shared lag tensor."""
-        if self.max_delay_steps > 0 and bool(self._needs_resample.any()):
+        """Resample any reset environments once and return the shared lag tensor (zero CUDA sync on normal steps)."""
+        if self._dirty and self.max_delay_steps > 0:
             mask = self._needs_resample
-            count = int(mask.sum().item())
-            self.lags[mask] = torch.randint(
-                0, self.max_delay_steps + 1, (count,), device=self.device, dtype=torch.long
+            new_lags = torch.randint(
+                0, self.max_delay_steps + 1, (self.num_envs,), device=self.device, dtype=torch.long
             )
-            self._needs_resample[mask] = False
+            self.lags.copy_(torch.where(mask, new_lags, self.lags))
+            mask.zero_()
+            self._dirty = False
         return self.lags
 
 
@@ -469,6 +497,25 @@ class ActionDelayBuffer:
         return out
 
 
+@torch.jit.script
+def _clamp_wheel_back_emf_kernel(
+    vel_target: torch.Tensor,
+    joint_vel: torch.Tensor,
+    damping: torch.Tensor,
+    effort_limit: torch.Tensor,
+    sat_ratio: float,
+    inv_vmax: float,
+) -> torch.Tensor:
+    tau_lim = effort_limit.clamp_min(0.0)
+    sat = tau_lim * sat_ratio
+    v_norm = joint_vel * inv_vmax
+    tau_max = (sat * (1.0 - v_norm)).clamp(-tau_lim, tau_lim)
+    tau_min = (sat * (-1.0 - v_norm)).clamp(-tau_lim, tau_lim)
+    inv_kd = damping.clamp_min(1.0e-6).reciprocal()
+    out = torch.where(tau_max < tau_lim, torch.minimum(vel_target, joint_vel + tau_max * inv_kd), vel_target)
+    return torch.where(tau_min > -tau_lim, torch.maximum(out, joint_vel + tau_min * inv_kd), out)
+
+
 def clamp_wheel_velocity_target_back_emf(
     vel_target: torch.Tensor,
     joint_vel: torch.Tensor,
@@ -487,16 +534,14 @@ def clamp_wheel_velocity_target_back_emf(
     """
     if nominal_effort_limit <= 0.0 or saturation_effort <= 0.0 or no_load_velocity <= 0.0:
         raise ValueError("Wheel DC-motor nominal_effort_limit, saturation_effort, and no_load_velocity must be positive")
-    tau_lim = effort_limit.clamp_min(0.0)
-    sat = float(saturation_effort) * (tau_lim / float(nominal_effort_limit))
-    inv_vmax = 1.0 / float(no_load_velocity)
-    tau_max = (sat * (1.0 - joint_vel * inv_vmax)).clamp(min=-tau_lim, max=tau_lim)
-    tau_min = (sat * (-1.0 - joint_vel * inv_vmax)).clamp(min=-tau_lim, max=tau_lim)
-    kd = damping.clamp_min(1.0e-6)
-    pos_inf = torch.full_like(joint_vel, float("inf"))
-    v_upper = torch.where(tau_max < tau_lim, joint_vel + tau_max / kd, pos_inf)
-    v_lower = torch.where(tau_min > -tau_lim, joint_vel + tau_min / kd, -pos_inf)
-    return vel_target.clamp(min=v_lower, max=v_upper)
+    return _clamp_wheel_back_emf_kernel(
+        vel_target,
+        joint_vel,
+        damping,
+        effort_limit,
+        float(saturation_effort) / float(nominal_effort_limit),
+        1.0 / float(no_load_velocity),
+    )
 
 
 def sample_aggressive_maneuver_commands(

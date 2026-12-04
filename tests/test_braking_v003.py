@@ -449,6 +449,15 @@ class BrakingV003IsaacLabTests(unittest.TestCase):
         expected = torch.tensor([0.0, 0.0, 0.25, 0.25, 0.32, 0.0, 0.0, 0.25])
         torch.testing.assert_close(vals, expected, atol=1e-6, rtol=0.0)
 
+        # Clamped at max_penalty=4.0 and gated to 0 when inverted (prevents fallen-robot vloss spikes).
+        q_ext = torch.tensor([[0.0, 0.0, 0.0, 0.0], [0.0, 0.0, 0.0, 0.0]])  # 4 * 1.65^2 = 10.89 -> clamp 4.0
+        g_ext = torch.tensor([[0.0, 0.0, -1.0], [0.0, 0.0, 0.2]])  # env 0 upright (1.0), env 1 inverted (0.0)
+        env_ext = NS(scene={"robot": NS(joint_names=calf_names, data=NS(
+            joint_pos=NS(torch=q_ext), projected_gravity_b=NS(torch=g_ext)))})
+        with patch.object(mdp, "_terrain_type_mask", return_value=torch.tensor([True, True])):
+            ext_vals = mdp.knee_collapse_guard_l2(env_ext, cfg, min_calf_rad=1.65, max_penalty=4.0)
+        torch.testing.assert_close(ext_vals, torch.tensor([4.0, 0.0]), atol=1e-6, rtol=0.0)
+
 
 if __name__ == "__main__":
     unittest.main()

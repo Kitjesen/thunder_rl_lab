@@ -41,6 +41,7 @@ class _SharedFrameNoise:
 
     Guarantees ``single_obs`` and the newest frame of ``policy`` history are bit-identical
     every step, while keeping host-side ``cmd_vel`` [6:9] and ``last_action`` [37:53] undelayed.
+    Uses cached GPU constant tensors and branchless/dirty-flagged updates (zero CUDA syncs on normal steps).
     """
     def __init__(self, imu_tilt_bias_rad=IMU_TILT_BIAS_RAD, max_delay_steps: int = 0):
         if int(max_delay_steps) < 0:
@@ -52,13 +53,20 @@ class _SharedFrameNoise:
         self.imu_roll_bias = None
         self.imu_pitch_bias = None
         self.bias_valid = None
+        self._bias_dirty = True
+        self._all_refresh = True
         self.max_delay_steps = int(max_delay_steps)
         self.sensor_lags = None
         self.sensor_history = None
         self.sensor_step_count = None
         self.delay_valid = None
+        self._delay_dirty = True
         self.current_delayed_sensor = None
         self._sensor_idx = None
+        self._env_aranges = None
+        self._amplitude = None
+        self._scale = None
+        self._work_buf = None
 
     def set_sensor_lags(self, lags: torch.Tensor) -> None:
         if self.max_delay_steps == 0:
@@ -69,90 +77,115 @@ class _SharedFrameNoise:
             raise ValueError(f"Expected lags shape {tuple(self.sensor_lags.shape)}, got {tuple(lags.shape)}")
         self.sensor_lags.copy_(lags.to(device=self.sensor_lags.device, dtype=torch.long).clamp(0, self.max_delay_steps))
         self.delay_valid.fill_(True)
+        self._delay_dirty = False
 
     def reset(self, env_ids=None):
         idx = slice(None) if env_ids is None else env_ids
+        if not isinstance(idx, slice) and len(idx) == 0:
+            return
         if self.valid is not None:
             self.valid[idx] = False
         if self.bias_valid is not None:
             self.bias_valid[idx] = False
+            self._bias_dirty = True
         if self.delay_valid is not None:
             self.delay_valid[idx] = False
             self.sensor_step_count[idx] = 0
             self.sensor_history[idx] = 0.0
+            self._delay_dirty = True
+        if isinstance(idx, slice) and idx == slice(None):
+            self._all_refresh = True
 
     def apply(self, raw, step):
         if raw.ndim != 2 or raw.shape[1] != 53:
             raise ValueError("Expected one unscaled 53-value Thunder frame per environment")
+        n = len(raw)
         if self.sample is None:
             self.sample = torch.zeros_like(raw)
-            self.valid = torch.zeros(len(raw), dtype=torch.bool, device=raw.device)
-            self.imu_roll_bias = torch.zeros(len(raw), dtype=raw.dtype, device=raw.device)
-            self.imu_pitch_bias = torch.zeros(len(raw), dtype=raw.dtype, device=raw.device)
-            self.bias_valid = torch.zeros(len(raw), dtype=torch.bool, device=raw.device)
+            self.valid = torch.zeros(n, dtype=torch.bool, device=raw.device)
+            self.imu_roll_bias = torch.zeros(n, dtype=raw.dtype, device=raw.device)
+            self.imu_pitch_bias = torch.zeros(n, dtype=raw.dtype, device=raw.device)
+            self.bias_valid = torch.zeros(n, dtype=torch.bool, device=raw.device)
+            self._amplitude = raw.new_tensor([.2]*3 + [.05]*3 + [0.]*3 + [.03]*12 + [2.]*16 + [0.]*16)
+            self._scale = raw.new_tensor([.25]*3 + [1.]*18 + [.05]*16 + [1.]*16)
+            self._work_buf = torch.empty_like(raw)
+            self._bias_dirty = True
+            self._all_refresh = True
             if self.max_delay_steps > 0:
                 self._sensor_idx = torch.tensor(_SENSOR_FRAME_INDICES, dtype=torch.long, device=raw.device)
+                self._env_aranges = torch.arange(n, dtype=torch.long, device=raw.device)
                 n_sens = len(_SENSOR_FRAME_INDICES)
                 self.sensor_history = torch.zeros(
-                    len(raw), self.max_delay_steps + 1, n_sens, dtype=raw.dtype, device=raw.device
+                    n, self.max_delay_steps + 1, n_sens, dtype=raw.dtype, device=raw.device
                 )
-                self.sensor_lags = torch.zeros(len(raw), dtype=torch.long, device=raw.device)
-                self.sensor_step_count = torch.zeros(len(raw), dtype=torch.long, device=raw.device)
-                self.delay_valid = torch.zeros(len(raw), dtype=torch.bool, device=raw.device)
-                self.current_delayed_sensor = torch.zeros(len(raw), n_sens, dtype=raw.dtype, device=raw.device)
+                self.sensor_lags = torch.zeros(n, dtype=torch.long, device=raw.device)
+                self.sensor_step_count = torch.zeros(n, dtype=torch.long, device=raw.device)
+                self.delay_valid = torch.zeros(n, dtype=torch.bool, device=raw.device)
+                self.current_delayed_sensor = torch.zeros(n, n_sens, dtype=raw.dtype, device=raw.device)
+                self._delay_dirty = True
         elif self.sample.shape != raw.shape or self.sample.device != raw.device or self.sample.dtype != raw.dtype:
             raise ValueError("Observation noise cache shape/device/dtype changed")
-        refresh_bias = ~self.bias_valid
-        if refresh_bias.any():
+
+        if self._bias_dirty:
+            refresh_bias = ~self.bias_valid
             if self.imu_tilt_bias_rad > 0.0:
-                count = int(refresh_bias.sum().item())
-                self.imu_roll_bias[refresh_bias] = (
-                    2.0 * torch.rand(count, dtype=raw.dtype, device=raw.device) - 1.0
-                ) * self.imu_tilt_bias_rad
-                self.imu_pitch_bias[refresh_bias] = (
-                    2.0 * torch.rand(count, dtype=raw.dtype, device=raw.device) - 1.0
-                ) * self.imu_tilt_bias_rad
+                new_r = (2.0 * torch.rand(n, dtype=raw.dtype, device=raw.device) - 1.0) * self.imu_tilt_bias_rad
+                new_p = (2.0 * torch.rand(n, dtype=raw.dtype, device=raw.device) - 1.0) * self.imu_tilt_bias_rad
+                self.imu_roll_bias.copy_(torch.where(refresh_bias, new_r, self.imu_roll_bias))
+                self.imu_pitch_bias.copy_(torch.where(refresh_bias, new_p, self.imu_pitch_bias))
             else:
-                self.imu_roll_bias[refresh_bias] = 0.0
-                self.imu_pitch_bias[refresh_bias] = 0.0
-            self.bias_valid[refresh_bias] = True
-        if self.step != step:
+                self.imu_roll_bias.masked_fill_(refresh_bias, 0.0)
+                self.imu_pitch_bias.masked_fill_(refresh_bias, 0.0)
+            self.bias_valid.fill_(True)
+            self._bias_dirty = False
+
+        new_step = self.step != step
+        if new_step:
             self.valid.zero_()
             self.step = step
-        refresh = ~self.valid
-        if self.max_delay_steps > 0:
+            self._all_refresh = True
+
+        if self.max_delay_steps > 0 and self._delay_dirty:
             refresh_delay = ~self.delay_valid
-            if refresh_delay.any():
-                dcount = int(refresh_delay.sum().item())
-                self.sensor_lags[refresh_delay] = torch.randint(
-                    0, self.max_delay_steps + 1, (dcount,), dtype=torch.long, device=raw.device
-                )
-                self.sensor_step_count[refresh_delay] = 0
-                self.delay_valid[refresh_delay] = True
-            if refresh.any():
-                r_ids = refresh.nonzero(as_tuple=False).flatten()
-                self.sensor_history[r_ids, :-1] = self.sensor_history[r_ids, 1:].clone()
-                self.sensor_history[r_ids, -1] = raw[r_ids][:, self._sensor_idx]
-                eff_lag = torch.minimum(self.sensor_lags[r_ids], self.sensor_step_count[r_ids])
+            new_lags = torch.randint(0, self.max_delay_steps + 1, (n,), dtype=torch.long, device=raw.device)
+            self.sensor_lags.copy_(torch.where(refresh_delay, new_lags, self.sensor_lags))
+            self.sensor_step_count.masked_fill_(refresh_delay, 0)
+            self.delay_valid.fill_(True)
+            self._delay_dirty = False
+
+        if self._all_refresh:
+            if self.max_delay_steps > 0:
+                self.sensor_history[:, :-1] = self.sensor_history[:, 1:].clone()
+                self.sensor_history[:, -1] = raw.index_select(1, self._sensor_idx)
+                eff_lag = torch.minimum(self.sensor_lags, self.sensor_step_count)
                 slot = self.max_delay_steps - eff_lag
-                self.current_delayed_sensor[r_ids] = self.sensor_history[r_ids, slot]
-                self.sensor_step_count[r_ids] += 1
-        # Go2 raw sensor amplitudes; commands and previous actions stay exact.
-        amplitude = raw.new_tensor([.2]*3 + [.05]*3 + [0.]*3 + [.03]*12 + [2.]*16 + [0.]*16)
-        self.sample[refresh] = (2*torch.rand_like(raw[refresh])-1)*amplitude
-        self.valid[refresh] = True
+                self.current_delayed_sensor.copy_(self.sensor_history[self._env_aranges, slot])
+                self.sensor_step_count.add_(1)
+            self.sample.uniform_(-1.0, 1.0).mul_(self._amplitude)
+            self.valid.fill_(True)
+            self._all_refresh = False
+        else:
+            refresh = ~self.valid
+            if bool(refresh.any()):
+                r_ids = refresh.nonzero(as_tuple=False).flatten()
+                if self.max_delay_steps > 0:
+                    self.sensor_history[r_ids, :-1] = self.sensor_history[r_ids, 1:].clone()
+                    self.sensor_history[r_ids, -1] = raw.index_select(0, r_ids).index_select(1, self._sensor_idx)
+                    eff_lag = torch.minimum(self.sensor_lags[r_ids], self.sensor_step_count[r_ids])
+                    slot = self.max_delay_steps - eff_lag
+                    self.current_delayed_sensor[r_ids] = self.sensor_history[r_ids, slot]
+                    self.sensor_step_count[r_ids] += 1
+                self.sample[r_ids] = (2.0 * torch.rand((len(r_ids), 53), dtype=raw.dtype, device=raw.device) - 1.0) * self._amplitude
+                self.valid[r_ids] = True
+
+        self._work_buf.copy_(raw)
         if self.max_delay_steps > 0:
-            source = raw.clone()
-            source[:, self._sensor_idx] = self.current_delayed_sensor
-        else:
-            source = raw
+            self._work_buf[:, self._sensor_idx] = self.current_delayed_sensor
         if self.imu_tilt_bias_rad > 0.0:
-            biased = source.clone() if source is raw else source
-            biased[:, 3:6] = apply_gravity_tilt_bias(biased[:, 3:6], self.imu_roll_bias, self.imu_pitch_bias)
-        else:
-            biased = source
-        scale = raw.new_tensor([.25]*3 + [1.]*18 + [.05]*16 + [1.]*16)
-        return (biased+self.sample).clamp(-100,100)*scale
+            self._work_buf[:, 3:6] = apply_gravity_tilt_bias(
+                self._work_buf[:, 3:6], self.imu_roll_bias, self.imu_pitch_bias
+            )
+        return (self._work_buf + self.sample).clamp(-100.0, 100.0) * self._scale
 
 
 class NoisyPolicyFrame(ManagerTermBase):
@@ -198,16 +231,24 @@ class NoisyPolicyFrame(ManagerTermBase):
 
 def actuator_ratios(robot, canonical):
     # Explicit PD stores gains in its actuator, while implicit gains belong to the articulation.
-    kp = torch.zeros_like(robot.data.joint_pos.torch)
-    kd = torch.zeros_like(kp)
+    q_ref = robot.data.joint_pos.torch
+    kp = torch.zeros_like(q_ref)
+    kd = torch.zeros_like(q_ref)
     for actuator in robot.actuators.values():
         kp[:, actuator.joint_indices] = actuator.stiffness
         kd[:, actuator.joint_indices] = actuator.damping
-    # Historical critic slots concatenate hip, thigh, calf groups, unlike the leg-major actor.
-    gain_order = [robot.joint_names.index(f"{leg}_{kind}_joint")
-                  for kind in ("hip", "thigh", "calf", "foot") for leg in ("fr", "fl", "rr", "rl")]
-    normalizer = torch.tensor([6.93] * 12 + [1.0] * 4, device=kp.device, dtype=kp.dtype)
-    return (kp[:, gain_order[:12]] / 90.).clamp(0,3), (kd[:, gain_order] / normalizer).clamp(0,3)
+    # Cache canonical gain_order & normalizer per (device, dtype) to eliminate per-step string lookups & H2D copies.
+    cache = getattr(robot, "_thunder_actuator_ratio_cache", None)
+    key = (q_ref.device, q_ref.dtype)
+    if cache is None or cache[0] != key:
+        gain_order = [robot.joint_names.index(f"{leg}_{kind}_joint")
+                      for kind in ("hip", "thigh", "calf", "foot") for leg in ("fr", "fl", "rr", "rl")]
+        gain_order_t = torch.tensor(gain_order, device=q_ref.device, dtype=torch.long)
+        inv_norm = torch.tensor([1.0 / 6.93] * 12 + [1.0] * 4, device=q_ref.device, dtype=q_ref.dtype)
+        cache = (key, gain_order_t[:12], gain_order_t, inv_norm)
+        robot._thunder_actuator_ratio_cache = cache
+    _, leg_order_t, gain_order_t, inv_norm = cache
+    return (kp.index_select(1, leg_order_t) * (1.0 / 90.0)).clamp(0.0, 3.0), (kd.index_select(1, gain_order_t) * inv_norm).clamp(0.0, 3.0)
 
 
 class NewtonWheelMaterial:

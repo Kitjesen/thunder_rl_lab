@@ -272,6 +272,40 @@ STAIRS_DOWN_TERRAINS = ('pyramid_stairs',)
 CLIMBING_OBSTACLE_TERRAINS = ('pyramid_stairs_inv', 'boxes', 'random_rough', 'wave')
 
 
+def _robot_cache(robot) -> dict:
+    cache = getattr(robot, "_thunder_term_cache", None)
+    if cache is None:
+        cache = {}
+        try:
+            robot._thunder_term_cache = cache
+        except Exception:
+            pass
+    return cache
+
+
+def _terrain_masks_cached(env):
+    """Cache get_terrain_masks(env) per (step, root_pos_w version) so 10+ rewards reuse one pass."""
+    step = getattr(env, "common_step_counter", None)
+    if step is None:
+        return get_terrain_masks(env), None
+    robot = env.scene["robot"] if isinstance(env.scene, dict) else env.scene["robot"]
+    pos_attr = getattr(getattr(robot, "data", None), "root_pos_w", None)
+    if pos_attr is None:
+        return get_terrain_masks(env), None
+    pos_t = tensor(pos_attr)
+    key = (int(step), id(pos_t), getattr(pos_t, "_version", -1))
+    cache = getattr(env, "_thunder_terrain_mask_step_cache", None)
+    if cache is not None and cache[0] == key:
+        return cache[1], cache[2]
+    masks = get_terrain_masks(env)
+    derived: dict[tuple[str, ...], torch.Tensor] = {}
+    try:
+        env._thunder_terrain_mask_step_cache = (key, masks, derived)
+    except Exception:
+        pass
+    return masks, derived
+
+
 def _terrain_type_mask(env, terrain_names):
     """Return a boolean mask for environments currently positioned on any named sub-terrain."""
     terrain = getattr(env.scene, 'terrain', None)
@@ -284,12 +318,19 @@ def _terrain_type_mask(env, terrain_names):
         return torch.full((env.num_envs,), fill, dtype=torch.bool, device=env.device)
     if generator.sub_terrains is None:
         return torch.zeros(env.num_envs, dtype=torch.bool, device=env.device)
-    masks = get_terrain_masks(env)
-    result = torch.zeros(env.num_envs, dtype=torch.bool, device=env.device)
-    for name in terrain_names:
+    names_key = tuple(terrain_names)
+    masks, derived = _terrain_masks_cached(env)
+    if derived is not None and names_key in derived:
+        return derived[names_key]
+    result = None
+    for name in names_key:
         mask = masks.get(name)
         if mask is not None:
-            result = result | mask
+            result = mask if result is None else (result | mask)
+    if result is None:
+        result = torch.zeros(env.num_envs, dtype=torch.bool, device=env.device)
+    if derived is not None:
+        derived[names_key] = result
     return result
 
 
@@ -343,31 +384,41 @@ def smooth_leg_symmetry_l2(env, asset_cfg, command_name='base_velocity', lateral
     """Penalize L/R sagittal asymmetry ((q_R + q_L)^2) on flat and smooth slopes, gated down on turns."""
     robot = env.scene[asset_cfg.name]
     data = robot.data
-    ids = list(asset_cfg.joint_ids)
+    ids = tuple(asset_cfg.joint_ids)
     q = data.joint_pos.torch
     joint_names = getattr(robot, 'joint_names', None)
-    right_ids, left_ids = [], []
-    if joint_names is not None:
-        by_name = {joint_names[idx]: idx for idx in ids}
-        for idx in ids:
-            name = joint_names[idx]
-            if name.startswith('fr_'):
-                mate = by_name.get('fl_' + name[3:])
-            elif name.startswith('rr_'):
-                mate = by_name.get('rl_' + name[3:])
-            else:
-                mate = None
-            if mate is not None:
-                right_ids.append(idx)
-                left_ids.append(mate)
-    if not right_ids:
-        if len(ids) == 12:
-            right_ids = ids[0:3] + ids[6:9]
-            left_ids = ids[3:6] + ids[9:12]
-        elif len(ids) % 2 == 0:
-            right_ids = ids[0::2]
-            left_ids = ids[1::2]
-    asym_sq = (q[:, right_ids] + q[:, left_ids]).square().sum(dim=1).clamp(max=float(max_penalty))
+    cache = _robot_cache(robot)
+    ckey = ('sym_pairs', ids, tuple(joint_names) if joint_names is not None else None, q.device)
+    pair = cache.get(ckey)
+    if pair is None:
+        right_ids, left_ids = [], []
+        if joint_names is not None:
+            by_name = {joint_names[idx]: idx for idx in ids}
+            for idx in ids:
+                name = joint_names[idx]
+                if name.startswith('fr_'):
+                    mate = by_name.get('fl_' + name[3:])
+                elif name.startswith('rr_'):
+                    mate = by_name.get('rl_' + name[3:])
+                else:
+                    mate = None
+                if mate is not None:
+                    right_ids.append(idx)
+                    left_ids.append(mate)
+        if not right_ids:
+            if len(ids) == 12:
+                right_ids = list(ids[0:3]) + list(ids[6:9])
+                left_ids = list(ids[3:6]) + list(ids[9:12])
+            elif len(ids) % 2 == 0:
+                right_ids = list(ids[0::2])
+                left_ids = list(ids[1::2])
+        pair = (
+            torch.tensor(right_ids, device=q.device, dtype=torch.long),
+            torch.tensor(left_ids, device=q.device, dtype=torch.long),
+        )
+        cache[ckey] = pair
+    right_t, left_t = pair
+    asym_sq = (q.index_select(1, right_t) + q.index_select(1, left_t)).square().sum(dim=1).clamp(max=float(max_penalty))
     cmd = env.command_manager.get_command(command_name)[:, list(lateral_cmd_idxs)]
     lat_sq = (
         cmd[:, 0].square() + (0.5 * cmd[:, 1]).square()
@@ -452,11 +503,17 @@ def hip_deviation_l1(env, asset_cfg, command_name='base_velocity', lateral_cmd_i
     if need_signs:
         robot = env.scene[asset_cfg.name]
         joint_names = getattr(robot, 'joint_names', None)
-        if joint_names is not None and all(joint_names[idx].startswith(('fr_', 'fl_', 'rr_', 'rl_')) for idx in ids):
-            sign_list = [(-1.0 if joint_names[idx].startswith(('fr_', 'rl_')) else 1.0) for idx in ids]
-        else:
-            sign_list = list(inward_signs[:len(ids)])
-        signs = torch.as_tensor(sign_list, device=q.device, dtype=q.dtype)
+        cache = _robot_cache(robot)
+        skey = ('hip_signs', tuple(ids), tuple(joint_names) if joint_names is not None else None,
+                tuple(inward_signs), q.device, q.dtype)
+        signs = cache.get(skey)
+        if signs is None:
+            if joint_names is not None and all(joint_names[idx].startswith(('fr_', 'fl_', 'rr_', 'rl_')) for idx in ids):
+                sign_list = [(-1.0 if joint_names[idx].startswith(('fr_', 'rl_')) else 1.0) for idx in ids]
+            else:
+                sign_list = list(inward_signs[:len(ids)])
+            signs = torch.tensor(sign_list, device=q.device, dtype=q.dtype)
+            cache[skey] = signs
     if tuck_target_rad is not None:
         ref = float(tuck_target_rad) * signs
     elif target_pos is None:
@@ -765,15 +822,31 @@ def terrain_levels(env,env_ids):
 
 def terrain_out_of_bounds(env,distance_buffer=3.):
     gen=env.scene.terrain.cfg.terrain_generator;xy=env.scene['robot'].data.root_pos_w.torch[:,:2]
-    extent=torch.tensor([gen.num_rows*gen.size[0],gen.num_cols*gen.size[1]],device=env.device)/2+gen.border_width-distance_buffer
+    key=(gen.num_rows,gen.num_cols,tuple(gen.size),float(gen.border_width),float(distance_buffer),xy.device,xy.dtype)
+    cache=getattr(env,'_thunder_oob_cache',None)
+    if cache is None or cache[0]!=key:
+        extent=torch.tensor([gen.num_rows*gen.size[0],gen.num_cols*gen.size[1]],device=xy.device,dtype=xy.dtype)/2+gen.border_width-distance_buffer
+        try: env._thunder_oob_cache=(key,extent)
+        except Exception: pass
+    else:
+        extent=cache[1]
     return (xy.abs()>extent).any(1)
 
 
 def terrain_tile_exit(env):
     """End at the assigned tile boundary before neighbouring terrain affects its grade."""
-    size=torch.tensor(env.scene.terrain.cfg.terrain_generator.size,device=env.device)
-    offset=env.scene['robot'].data.root_pos_w.torch[:,:2]-env.scene.env_origins[:,:2]
-    return (offset.abs()>size/2).any(1)
+    xy=env.scene['robot'].data.root_pos_w.torch[:,:2]
+    sz_cfg=tuple(env.scene.terrain.cfg.terrain_generator.size)
+    key=(sz_cfg,xy.device,xy.dtype)
+    cache=getattr(env,'_thunder_tile_exit_cache',None)
+    if cache is None or cache[0]!=key:
+        half_size=torch.tensor(sz_cfg,device=xy.device,dtype=xy.dtype)/2
+        try: env._thunder_tile_exit_cache=(key,half_size)
+        except Exception: pass
+    else:
+        half_size=cache[1]
+    offset=xy-env.scene.env_origins[:,:2]
+    return (offset.abs()>half_size).any(1)
 
 
 def body_inverted(env):
@@ -814,7 +887,12 @@ def wheel_slip_l2(
     """Penalize grounded wheel rim speed vs hub ground speed excess beyond deadband."""
     robot = env.scene[asset_cfg.name]
     wheel_vel = tensor(robot.data.joint_vel)[:, asset_cfg.joint_ids]
-    signs = wheel_vel.new_tensor(axis_signs)
+    cache = _robot_cache(robot)
+    skey = ('wheel_slip_signs', tuple(axis_signs), wheel_vel.device, wheel_vel.dtype)
+    signs = cache.get(skey)
+    if signs is None:
+        signs = wheel_vel.new_tensor(axis_signs)
+        cache[skey] = signs
     rim_vel_x = wheel_vel * signs * float(wheel_radius)
     body_ids = getattr(asset_cfg, "body_ids", None)
     has_body_ids = body_ids is not None and not isinstance(body_ids, slice) and len(body_ids) == wheel_vel.shape[1]
@@ -849,25 +927,35 @@ def knee_collapse_guard_l2(
     min_calf_rad: float = KNEE_COLLAPSE_MIN_CALF_RAD,
     smooth_terrains=SMOOTH_ROLLING_TERRAINS,
     calf_signs: tuple[float, ...] = (1.0, -1.0, -1.0, 1.0),
+    max_penalty: float = 4.0,
 ) -> torch.Tensor:
     """Unilateral quadratic penalty when any knee collapses below ``min_calf_rad`` on flat/slopes.
 
     Signed knee angle follows Thunder V5 URDF POSE (FR:+1.96, FL:-1.96, RR:-1.96, RL:+1.96),
     where smaller magnitude means collapsing/buckling toward the chassis. Zero on stairs/boxes
-    so climbing retains full leg-tuck clearance, and exactly L/R sagittal mirror invariant.
+    so climbing retains full leg-tuck clearance, clamped & upright-gated to prevent fallen-robot
+    value-function spikes, and exactly L/R sagittal mirror invariant.
     """
     robot = env.scene[asset_cfg.name]
     data = robot.data
-    ids = list(asset_cfg.joint_ids)
+    ids = tuple(asset_cfg.joint_ids)
     q = tensor(data.joint_pos)[:, ids]
     joint_names = getattr(robot, 'joint_names', None)
-    if joint_names is not None and all(joint_names[idx].startswith(('fr_', 'fl_', 'rr_', 'rl_')) for idx in ids):
-        sign_list = [(1.0 if joint_names[idx].startswith(('fr_', 'rl_')) else -1.0) for idx in ids]
-    else:
-        sign_list = list(calf_signs[:len(ids)])
-    signs = q.new_tensor(sign_list)
+    cache = _robot_cache(robot)
+    ckey = ('calf_signs', ids, tuple(joint_names) if joint_names is not None else None,
+            tuple(calf_signs), q.device, q.dtype)
+    signs = cache.get(ckey)
+    if signs is None:
+        if joint_names is not None and all(joint_names[idx].startswith(('fr_', 'fl_', 'rr_', 'rl_')) for idx in ids):
+            sign_list = [(1.0 if joint_names[idx].startswith(('fr_', 'rl_')) else -1.0) for idx in ids]
+        else:
+            sign_list = list(calf_signs[:len(ids)])
+        signs = q.new_tensor(sign_list)
+        cache[ckey] = signs
     signed_calf = q * signs
     deficit = (float(min_calf_rad) - signed_calf).clamp_min(0.0)
-    cost = deficit.square().sum(dim=1)
+    cost = deficit.square().sum(dim=1).clamp(max=float(max_penalty))
+    if getattr(data, 'projected_gravity_b', None) is not None:
+        cost = cost * (-tensor(data.projected_gravity_b)[:, 2]).clamp(0.0, 0.7) / 0.7
     on_smooth = _terrain_type_mask(env, smooth_terrains)
     return torch.where(on_smooth, cost, 0.0)
