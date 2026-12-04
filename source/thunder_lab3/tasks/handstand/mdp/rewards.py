@@ -186,8 +186,19 @@ def mode_base_height_exp(
     return torch.exp(-((base_z - target) / std).square())
 
 
-def track_lin_vel_horiz_exp(env, std: float = 0.5) -> torch.Tensor:
-    """Singularity-free horizontal velocity tracking along (f_h, y_h) across flat & handstand."""
+def track_lin_vel_horiz_exp(
+    env,
+    std: float = 0.5,
+    inplace_fine_std: float = 0.12,
+    inplace_fine_weight: float = 0.35,
+    inplace_lin_deadband: float = 0.05,
+) -> torch.Tensor:
+    """Singularity-free horizontal velocity tracking along (f_h, y_h) across flat & handstand.
+
+    During zero-linear-velocity handstand commands (pure standstill or in-place high-speed spin),
+    adds a 100% observable narrow exponential kernel (std=0.12 m/s) so creeping & spin orbiting
+    lose positive reward without triggering value shock or Pose D' crouch reward-hacking.
+    """
     cmd = _cmd(env)
     robot = env.scene["robot"]
     vel_xy = robot.data.root_lin_vel_w.torch[:, :2]
@@ -196,10 +207,23 @@ def track_lin_vel_horiz_exp(env, std: float = 0.5) -> torch.Tensor:
     v_lat = (vel_xy * yh).sum(dim=-1)
     err_sq = (v_fwd - cmd[:, 0]).square() + (v_lat - cmd[:, 1]).square()
 
+    broad = torch.exp(-err_sq / (std * std))
+    if inplace_fine_weight > 0.0:
+        is_inplace_hs = (
+            (cmd[:, 3] > 0.5)
+            & (cmd[:, 0].abs() < inplace_lin_deadband)
+            & (cmd[:, 1].abs() < inplace_lin_deadband)
+        )
+        fine = torch.exp(-err_sq / (inplace_fine_std * inplace_fine_std))
+        blended = (1.0 - inplace_fine_weight) * broad + inplace_fine_weight * fine
+        kernel = torch.where(is_inplace_hs, blended, broad)
+    else:
+        kernel = broad
+
     g = robot.data.projected_gravity_b.torch
     g_star = target_gravity_b(cmd[:, 3], cmd[:, 2])
     gate = handstand_alignment_gate(g, g_star)
-    return gate * torch.exp(-err_sq / (std * std))
+    return gate * kernel
 
 
 def track_spin_vel_exp(

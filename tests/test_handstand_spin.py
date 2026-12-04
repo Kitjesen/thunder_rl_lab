@@ -729,6 +729,28 @@ class HandstandSpinMathTests(unittest.TestCase):
         cost_rst = handstand_inplace_anchor_l2(env)
         torch.testing.assert_close(cost_rst, torch.zeros(4), atol=1e-6, rtol=0.0)
 
+    def test_v222_track_lin_vel_fine_kernel_penalizes_inplace_creep_without_hurting_moving_loco(self):
+        from thunder_lab3.tasks.handstand.mdp.rewards import track_lin_vel_horiz_exp
+
+        # 3 envs all aligned in Pose D' / Pose B with 0.18 m/s horizontal velocity error:
+        # [0] moving handstand (cmd vx=1.0, actual 1.18) -> broad std=0.5 only (~0.878)
+        # [1] in-place Pose D' spin (cmd vx=0, w=10.5, actual drift 0.18) -> fine std=0.12 drops reward sharply!
+        # [2] dead-still handstand (cmd vx=0, actual 0.0) -> exact 1.0
+        q_b = _quat_from_euler_xyzw(0.0, math.radians(84.0), 0.0)
+        q_d = _quat_from_euler_xyzw(0.0, math.radians(89.0), 0.0)
+        quat = torch.stack([q_b, q_d, q_b], dim=0)
+        g_b = torch.tensor([math.sin(math.radians(84.0)), 0.0, -math.cos(math.radians(84.0))], dtype=torch.float32)
+        g_d = torch.tensor([math.sin(math.radians(89.0)), 0.0, -math.cos(math.radians(89.0))], dtype=torch.float32)
+        g = torch.stack([g_b, g_d, g_b], dim=0)
+        cmd = torch.tensor([[1.0, 0.0, 0.0, 1.0], [0.0, 0.0, 10.5, 1.0], [0.0, 0.0, 0.0, 1.0]], dtype=torch.float32)
+        vel = torch.tensor([[1.18, 0.0, 0.0], [0.18, 0.0, 0.0], [0.0, 0.0, 0.0]], dtype=torch.float32)
+        robot = NS(data=NS(root_lin_vel_w=NS(torch=vel), root_quat_w=NS(torch=quat), projected_gravity_b=NS(torch=g)))
+        env = NS(scene={"robot": robot}, command_manager=NS(get_command=lambda name: cmd))
+        rew = track_lin_vel_horiz_exp(env)
+        self.assertAlmostEqual(float(rew[2]), 1.0, places=5)
+        self.assertGreater(float(rew[0]), 0.85)
+        self.assertLess(float(rew[1]), float(rew[0]) - 0.25)
+
     def test_action_clip_excess_is_zero_inside_bounds_and_monotonic_when_saturated(self):
         from thunder_lab3.tasks.handstand.mdp.actions import compute_clip_excess_raw
         from thunder_lab3.tasks.handstand.mdp.rewards import action_clip_excess_penalty
