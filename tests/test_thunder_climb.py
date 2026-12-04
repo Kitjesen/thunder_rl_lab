@@ -18,6 +18,11 @@ import torch
 
 from thunder_lab3.tasks.climb.config import (
     CLIMB_ANCHOR_COL_COUNT,
+    CLIMB_BASE_FORCE_EXCESS_ASCENT_MAX_N,
+    CLIMB_BASE_FORCE_EXCESS_ASCENT_SCALE,
+    CLIMB_BASE_FORCE_EXCESS_ASCENT_THRESHOLD_N,
+    CLIMB_BASE_FORCE_EXCESS_LOW_MAX_N,
+    CLIMB_BASE_FORCE_EXCESS_THRESHOLD_N,
     CLIMB_ENTROPY_COEF,
     CLIMB_HEIGHT_RANGE_M,
     CLIMB_MAX_INIT_TERRAIN_LEVEL,
@@ -418,6 +423,31 @@ class OfflineClimbConfigTests(unittest.TestCase):
         )
         self.assertGreater(float(impact_pulse[0]), float(impact_pulse[2]))
         self.assertGreater(float(impact_pulse[2]), float(impact_pulse[1]))
+
+        base_mid = compute_phased_contact_force_excess_l1(
+            torch.tensor([[[[500.0, 0.0, 0.0]]], [[[1500.0, 0.0, 0.0]]], [[[3500.0, 0.0, 0.0]]]]),
+            low_threshold_n=CLIMB_BASE_FORCE_EXCESS_THRESHOLD_N,
+            ascent_threshold_n=CLIMB_BASE_FORCE_EXCESS_ASCENT_THRESHOLD_N,
+            is_mid_climb=torch.ones(3, dtype=torch.bool),
+            low_max_excess_n=CLIMB_BASE_FORCE_EXCESS_LOW_MAX_N,
+            ascent_max_excess_n=CLIMB_BASE_FORCE_EXCESS_ASCENT_MAX_N,
+            ascent_scale=CLIMB_BASE_FORCE_EXCESS_ASCENT_SCALE,
+        )
+        self.assertLess(float(base_mid[0]), float(base_mid[1]))
+        self.assertLess(float(base_mid[1]), float(base_mid[2]))
+        self.assertAlmostEqual(float(base_mid[2]), 3500.0 - CLIMB_BASE_FORCE_EXCESS_ASCENT_THRESHOLD_N, places=3)
+
+        grad_pulse, _ = compute_summit_success_pulse(
+            root_z=torch.tensor([1.0, 1.0, 1.0]),
+            origin_z=torch.zeros(3),
+            target_h=torch.tensor([0.70, 0.70, 0.70]),
+            is_climb=torch.ones(3, dtype=torch.bool),
+            gravity_b=torch.tensor([[0.0, 0.0, -1.0]] * 3),
+            already_reached=torch.zeros(3, dtype=torch.bool),
+            peak_base_impact_n=torch.tensor([100.0, 1000.0, 3500.0]),
+        )
+        self.assertGreater(float(grad_pulse[0]), float(grad_pulse[1]))
+        self.assertGreater(float(grad_pulse[1]), float(grad_pulse[2]))
 
         clean_rear = compute_on_summit_clean(
             root_z=torch.tensor([1.16, 1.16]),
