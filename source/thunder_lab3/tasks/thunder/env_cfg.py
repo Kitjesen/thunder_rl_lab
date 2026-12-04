@@ -54,12 +54,15 @@ from .config import (
     FRESH_PITCH_DOWN_SCALE,
     FRESH_ROUGH_DOUBLE_FLIGHT_DOWN_PITCH_DEG,
     FRESH_ROUGH_DOUBLE_FLIGHT_DOWN_SCALE,
+    FRESH_ROUGH_DOUBLE_FLIGHT_ENTRY_FRONT_SCALE,
+    FRESH_ROUGH_DOUBLE_FLIGHT_ENTRY_PITCH_DEG,
     FRESH_ROUGH_DOUBLE_FLIGHT_WEIGHT,
     FRESH_ROUGH_STRIDE_MAX_AIR_S,
     FRESH_ROUGH_STRIDE_MIN_AIR_S,
     FRESH_ROUGH_STRIDE_REAR_SCALE,
     FRESH_ROUGH_STRIDE_RHYTHM_WEIGHT,
     FRESH_ROUGH_STRIDE_STUTTER_SCALE,
+    FRESH_ROUGH_SWING_CLEARANCE_ENTRY_SCALE,
     FRESH_ROUGH_SWING_CLEARANCE_TARGET_M,
     FRESH_ROUGH_SWING_CLEARANCE_WEIGHT,
     FRESH_ROUGH_TROT_GAIT_WEIGHT,
@@ -283,7 +286,9 @@ class FreshRewardsCfg(RewardsCfg):
                 'contact_threshold_n':FRESH_GAIT_CONTACT_THRESHOLD_N,'min_cmd_speed':FRESH_GAIT_MIN_CMD_SPEED,
                 'flat_turn_cmd_threshold':FRESH_SMOOTH_WHEEL_AIRBORNE_TURN_CMD,
                 'down_pitch_deg':FRESH_ROUGH_DOUBLE_FLIGHT_DOWN_PITCH_DEG,
-                'down_scale':FRESH_ROUGH_DOUBLE_FLIGHT_DOWN_SCALE})
+                'down_scale':FRESH_ROUGH_DOUBLE_FLIGHT_DOWN_SCALE,
+                'entry_pitch_deg':FRESH_ROUGH_DOUBLE_FLIGHT_ENTRY_PITCH_DEG,
+                'entry_front_scale':FRESH_ROUGH_DOUBLE_FLIGHT_ENTRY_FRONT_SCALE})
     rough_trot_gait_reward=RewardTermCfg(func=mdp.rough_trot_gait_reward,
         weight=FRESH_ROUGH_TROT_GAIT_WEIGHT,
         params={'sensor_cfg':WHEEL_CONTACTS,'command_name':'base_velocity',
@@ -296,7 +301,9 @@ class FreshRewardsCfg(RewardsCfg):
                 'command_name':'base_velocity','height_sensor_cfg':HEIGHT_SCANNER,
                 'local_flat_x':FRESH_LOCAL_FLAT_X,'local_flat_max_ptp_m':FRESH_LOCAL_FLAT_MAX_PTP_M,
                 'contact_threshold_n':FRESH_GAIT_CONTACT_THRESHOLD_N,'min_cmd_speed':FRESH_GAIT_MIN_CMD_SPEED,
-                'target_clearance_m':FRESH_ROUGH_SWING_CLEARANCE_TARGET_M})
+                'target_clearance_m':FRESH_ROUGH_SWING_CLEARANCE_TARGET_M,
+                'entry_pitch_deg':FRESH_ROUGH_DOUBLE_FLIGHT_ENTRY_PITCH_DEG,
+                'entry_scale':FRESH_ROUGH_SWING_CLEARANCE_ENTRY_SCALE})
     rough_stride_rhythm_reward=RewardTermCfg(func=mdp.rough_stride_rhythm_reward,
         weight=FRESH_ROUGH_STRIDE_RHYTHM_WEIGHT,
         params={'sensor_cfg':WHEEL_CONTACTS,'command_name':'base_velocity',

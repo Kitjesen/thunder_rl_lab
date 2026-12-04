@@ -49,10 +49,10 @@ FRESH_HIP_SYM_L2_SCALE = 1.0             # Extra straight-motion L/R hip centeri
 FRESH_HIP_VEL_L2_WEIGHT = -0.015         # Gentle straight-motion hip damping on stairs/slopes without stiffening balance recovery
 FRESH_HIP_VEL_LATERAL_SCALE = 0.15
 FRESH_STRAIGHT_VY_L2_WEIGHT = -0.30      # Gentle sideways sway damping during straight climbing (0 on turns/strafe)
-FRESH_EXCESS_TILT_WEIGHT = -10.0         # Quadratic penalty only beyond pitch_up > 42 deg, pitch_down > 32 deg (3.5x), or roll > 3.0 deg
+FRESH_EXCESS_TILT_WEIGHT = -10.0         # Quadratic penalty only beyond pitch_up > 42 deg, pitch_down > 26 deg (5.0x), or roll > 3.0 deg
 FRESH_MAX_PITCH_DEG = 42.0               # Clears 40-deg uphill ramps & parallel L9 stairs straight-on
-FRESH_MAX_PITCH_DOWN_DEG = 32.0          # Clears 40-deg downhill ramps (max +32.2 deg) while curbing +51 deg downstairs nose-dive
-FRESH_PITCH_DOWN_SCALE = 3.5             # 3.5x (-35.0) on nose-down pitch > 32 deg so L9 stairs_down stays composed (+26..33 deg)
+FRESH_MAX_PITCH_DOWN_DEG = 26.0          # Curbs L9 downstairs pitch peaks (<=36 deg) while keeping 40-deg downhill ramps composed (~28-30 deg)
+FRESH_PITCH_DOWN_SCALE = 5.0             # 5.0x (-50.0) on nose-down pitch > 26 deg so L9 stairs_down stays level and cushioned
 FRESH_MAX_ROLL_DEG = 3.0                 # Headroom for diagonal stair weight-shift while blocking one-sided limping & ramp lean
 FRESH_TRACK_YAW_WEIGHT = 1.5             # Stronger yaw tracking authority (was 1.0) for crisp flat skid-steer & straight stair heading
 FRESH_TRACK_YAW_STD = 0.35               # 2x sharper restoring gradient vs slow yaw drift on L9 stairs/slopes (was 0.5)
@@ -62,7 +62,7 @@ FRESH_JOINT_POS_PENALTY_WEIGHT = -0.016      # Balanced non-flat baseline (keeps
 FRESH_FLAT_POSTURE_SCALE = 5.0               # Keeps flat / local-flat moving effective weight at -0.08 (= -0.016 * 5.0)
 FRESH_STAND_STILL_POSTURE_SCALE = 6.25       # Keeps flat / local-flat standing effective weight at -0.10 (= -0.016 * 6.25)
 FRESH_LOCAL_FLAT_MAX_PTP_M = 0.03            # Height-scanner footprint ptp < 3 cm activates flat lock (covers stair/slope pit floors)
-FRESH_LOCAL_FLAT_X = (-0.5, 0.72)            # Frontmost 0.1m ray (+0.70m) sits 22 cm ahead of tire front edge (+0.483m) for early Step-1 unlock
+FRESH_LOCAL_FLAT_X = (-0.5, 0.55)            # Frontmost 0.1m ray (+0.50m) aligns Teacher & blind Student Step-1 touch reflex (eliminates 22cm vision gap)
 FRESH_LOCAL_FLAT_LEG_LOCK_L2_WEIGHT = -1.5   # Quadratic thigh/calf POSE lock + L/R symmetry on local flat (beats rear-weight torque shortcut)
 FRESH_LOCAL_FLAT_SYM_SCALE = 0.5             # Extra L/R mirror-symmetry weight on local flat when driving straight/standing
 FRESH_LOCAL_FLAT_TURN_SCALE = 0.0            # Fully releases flat thigh/calf POSE lock during active turning/sidestepping for crisp diagonal stepping
@@ -88,20 +88,23 @@ FRESH_SMOOTH_WHEEL_AIRBORNE_TURN_CMD = 0.25  # ||(vy, wz)|| threshold switching 
 FRESH_ROUGH_DOUBLE_FLIGHT_WEIGHT = -0.5      # Penalizes simultaneous front-pair or rear-pair flight on uneven terrain & flat turns (bans hopping)
 FRESH_ROUGH_DOUBLE_FLIGHT_DOWN_PITCH_DEG = 10.0  # Nose-down pitch threshold amplifying downstairs double-flight (kills [^^GG] ledge-diving & [GG^^] endos)
 FRESH_ROUGH_DOUBLE_FLIGHT_DOWN_SCALE = 2.5   # 2.5x (-1.25) on downstairs simultaneous pair-drops while preserving clean Step-1 ascent
+FRESH_ROUGH_DOUBLE_FLIGHT_ENTRY_PITCH_DEG = 8.0   # Level-approach window (|pitch|<8 deg on uneven terrain) releasing symmetric front-pair Step-1 mount
+FRESH_ROUGH_DOUBLE_FLIGHT_ENTRY_FRONT_SCALE = 0.0 # 0.0 on front double-air during level uneven entry (breaks Step-1 mirror saddle point; rear stays 1.0x)
 FRESH_ROUGH_TROT_GAIT_WEIGHT = 0.90          # Pure 2-wheel diagonal trot reward (FR+RL <-> FL+RR) on uneven terrain & flat turns (0 on flat straight/slopes)
 FRESH_ROUGH_SWING_CLEARANCE_WEIGHT = 2.5     # Rewards crisp diagonal swing wheel lift (up to 20 cm above grounded partner) on uneven terrain to clear risers without impact
 FRESH_ROUGH_SWING_CLEARANCE_TARGET_M = 0.20  # Target body-frame swing clearance above contralateral grounded wheel (clears 18-22 cm stair risers)
+FRESH_ROUGH_SWING_CLEARANCE_ENTRY_SCALE = 0.5 # 0.5x symmetric front-pair lift bonus strictly on level uneven entry (|pitch|<8 deg, rear planted) for <80 ms Step-1 snap-lift
 FRESH_ROUGH_STRIDE_RHYTHM_WEIGHT = 2.5       # Positive touchdown stride-duration reward (100-300 ms, 2x rear) with gentle anti-rebound stutter guard
 FRESH_ROUGH_STRIDE_MIN_AIR_S = 0.10          # Minimum swing duration (s) before stride reward turns positive
 FRESH_ROUGH_STRIDE_MAX_AIR_S = 0.30          # Upper cap (s) on rewarded swing duration (keeps brisk 1-2 cadence without hanging legs)
 FRESH_ROUGH_STRIDE_REAR_SCALE = 2.0          # 2x rear-leg stride weight (L/R symmetric) so RR/RL lift in diagonal lockstep with FR/FL
 FRESH_ROUGH_STRIDE_STUTTER_SCALE = 0.35      # Gentle anti-chatter guard on warmstart: curbs 20-60 ms riser rebound taps without choking climbing
-FRESH_UNEVEN_STUMBLE_WEIGHT = -0.45          # Surgical riser-bashing penalty on warmstart (offset by +2.5 swing clearance): kills wall-rebound climbing
+FRESH_UNEVEN_STUMBLE_WEIGHT = -0.65          # Stronger riser-bashing penalty on warmstart (offset by swing clearance): drives <80 ms post-touch lift instead of wall-jamming
 FRESH_UNEVEN_STUMBLE_FORCE_RATIO = 2.0       # Horizontal normal force > 2x vertical normal force catches riser impacts (0.000 false positives on slopes/downstairs)
 FRESH_UNEVEN_STUMBLE_MIN_XY_N = 45.0         # Ignores light tactile brushes (< 45 N) while penalizing hard wall-bashing rebounds
 FRESH_GAIT_CONTACT_THRESHOLD_N = 10.0        # Wheel normal-contact threshold (~8% of 120 N static per-wheel load)
 FRESH_GAIT_MIN_CMD_SPEED = 0.1               # Planar XY command speed threshold (m/s) enabling uneven gait shaping
-FRESH_UNEVEN_STALL_WEIGHT = -0.80            # Penalizes stalling/dragging (<65% cmd speed) on stairs, slopes & uneven terrain
+FRESH_UNEVEN_STALL_WEIGHT = -1.00            # Stronger anti-stall penalty on stairs & uneven terrain so Step-1 touch triggers instant lift instead of 500 ms hesitation
 FRESH_UNEVEN_STALL_MIN_RATIO = 0.65          # Drives brisk 0.52+ m/s stair climbing & 0.65+ m/s 40-deg slope progress without creeping
 FRESH_UNEVEN_STALL_MIN_CMD = 0.25            # Only active for deliberate translation commands (>= 0.25 m/s)
 

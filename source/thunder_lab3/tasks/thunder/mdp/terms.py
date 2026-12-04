@@ -582,19 +582,76 @@ def smooth_wheel_airborne_penalty(env, sensor_cfg, height_sensor_cfg=None,
     return torch.where(on_smooth, air_count, 0.0)
 
 
+def _rising_entry_mask(env, command_name, height_sensor_cfg, smooth_terrains,
+                       local_flat_x, local_flat_y, local_flat_max_ptp_m,
+                       min_cmd_speed, entry_pitch_deg, pitch_signed):
+    """True strictly when driving forward on level non-smooth terrain into a rising step ahead.
+
+    Distinguishes rising Step-1 risers / raised boxes (front rays higher than rear rays by >
+    ``local_flat_max_ptp_m``) from downhill drop-off ledges (``stairs_down`` top edge, where
+    ``front_max_z <= rear_mean_z``). 100% L/R mirror invariant.
+    """
+    on_smooth = _terrain_type_mask(env, smooth_terrains) | _local_flat_mask(
+        env, height_sensor_cfg, local_flat_x, local_flat_y, local_flat_max_ptp_m
+    )
+    cmd = env.command_manager.get_command(command_name)
+    forward = cmd[:, 0] > float(min_cmd_speed)
+    level = pitch_signed.abs() < math.radians(float(entry_pitch_deg))
+    mask = (~on_smooth) & forward & level
+    if height_sensor_cfg is None or height_sensor_cfg.name not in env.scene.sensors:
+        return mask & (~_terrain_type_mask(env, ('pyramid_stairs',)))
+    sensor = env.scene.sensors[height_sensor_cfg.name]
+    cache_key = ('rising_entry', height_sensor_cfg.name, tuple(local_flat_x), tuple(local_flat_y))
+    cache = getattr(env, '_local_flat_crop_cache', None)
+    if cache is None:
+        cache = {}
+        env._local_flat_crop_cache = cache
+    crops = cache.get(cache_key)
+    if crops is None:
+        local = tensor(sensor.ray_starts)
+        if local.ndim == 3:
+            local = local[0]
+        local_xy = local[:, :2]
+        res = float(getattr(getattr(sensor.cfg, 'pattern_cfg', None), 'resolution', 0.0) or 0.0)
+        tol = max(1e-6, res * 1e-5)
+        in_y = (local_xy[:, 1] >= local_flat_y[0] - tol) & (local_xy[:, 1] <= local_flat_y[1] + tol)
+        front = in_y & (local_xy[:, 0] > tol) & (local_xy[:, 0] <= local_flat_x[1] + tol)
+        rear = in_y & (local_xy[:, 0] >= local_flat_x[0] - tol) & (local_xy[:, 0] <= tol)
+        if not bool(front.any()) or not bool(rear.any()):
+            raise ValueError('rising entry crop requires both front and rear height-scanner rays')
+        crops = (front, rear)
+        cache[cache_key] = crops
+    front_crop, rear_crop = crops
+    hits_z = tensor(sensor.data.ray_hits_w)[..., 2]
+    f_z = hits_z[:, front_crop]
+    r_z = hits_z[:, rear_crop]
+    f_fin = torch.isfinite(f_z)
+    r_fin = torch.isfinite(r_z)
+    valid = f_fin.any(dim=1) & r_fin.any(dim=1)
+    f_max = torch.where(f_fin, f_z, -1.0e9).amax(dim=1)
+    r_mean = torch.where(r_fin, r_z, 0.0).sum(dim=1) / r_fin.float().sum(dim=1).clamp_min(1.0)
+    rising_ahead = valid & ((f_max - r_mean) > float(local_flat_max_ptp_m))
+    return mask & rising_ahead
+
+
 def rough_double_flight_penalty(env, sensor_cfg, command_name='base_velocity',
                                 height_sensor_cfg=None, smooth_terrains=SMOOTH_ROLLING_TERRAINS,
                                 local_flat_x=(-0.5, 0.6), local_flat_y=(-0.4, 0.4),
                                 local_flat_max_ptp_m=0.03, contact_threshold_n=10.0,
                                 min_cmd_speed=0.1, flat_turn_cmd_threshold=None,
-                                down_pitch_deg=None, down_scale=1.0):
+                                down_pitch_deg=None, down_scale=1.0,
+                                entry_pitch_deg=None, entry_front_scale=1.0):
     """Penalize simultaneous front-pair or rear-pair flight while stepping on uneven terrain or flat turns.
 
     Strictly 0 on straight flat tiles, straight pit floors (local-flat), smooth slopes, and standing.
     Eliminates front-wheel double-hop pouncing while keeping diagonal trot completely unpenalized.
     When ``down_pitch_deg`` is provided, amplifies pair-flight penalties by ``down_scale`` during
     nose-down descent (``pitch > down_pitch_deg``) to prevent downstairs ``[^^GG]`` ledge-diving
-    and ``[GG^^]`` endos. 100% L/R mirror invariant.
+    and ``[GG^^]`` endos. When ``entry_pitch_deg`` is provided with ``entry_front_scale < 1.0``,
+    relaxes front double-flight strictly when driving forward on level non-smooth terrain into a
+    rising step ahead (``|pitch| < entry_pitch_deg``, never on flat turns or downstairs ledges) so
+    mirror-symmetric policies can clear Step 1 immediately without stalling on the L/R symmetry
+    saddle point while rear double-flight stays fully penalized. 100% L/R mirror invariant.
     """
     c = _wheel_contact_mask(env, sensor_cfg, contact_threshold_n)
     front_double_air = (1.0 - c[:, 0]) * (1.0 - c[:, 1])
@@ -604,11 +661,24 @@ def rough_double_flight_penalty(env, sensor_cfg, command_name='base_velocity',
         local_flat_x, local_flat_y, local_flat_max_ptp_m, min_cmd_speed,
         flat_turn_cmd_threshold=flat_turn_cmd_threshold,
     )
-    cost = front_double_air + rear_double_air
-    if down_pitch_deg is not None and float(down_scale) != 1.0:
+    pitch_signed = None
+    need_pitch = (down_pitch_deg is not None and float(down_scale) != 1.0) or (
+        entry_pitch_deg is not None and float(entry_front_scale) != 1.0
+    )
+    if need_pitch:
         g = env.scene['robot'].data.projected_gravity_b.torch
         down = (-g[:, 2]).clamp_min(1.0e-6)
         pitch_signed = torch.atan2(g[:, 0], torch.hypot(g[:, 1], down))
+    front_cost = front_double_air
+    if entry_pitch_deg is not None and float(entry_front_scale) != 1.0:
+        level_rising_entry = _rising_entry_mask(
+            env, command_name, height_sensor_cfg, smooth_terrains,
+            local_flat_x, local_flat_y, local_flat_max_ptp_m,
+            min_cmd_speed, entry_pitch_deg, pitch_signed,
+        )
+        front_cost = torch.where(level_rising_entry, float(entry_front_scale) * front_cost, front_cost)
+    cost = front_cost + rear_double_air
+    if down_pitch_deg is not None and float(down_scale) != 1.0:
         descending = pitch_signed > math.radians(float(down_pitch_deg))
         cost = torch.where(descending, float(down_scale) * cost, cost)
     return torch.where(active, cost, 0.0)
@@ -638,9 +708,10 @@ def rough_trot_gait_reward(env, sensor_cfg, command_name='base_velocity',
 
 def rough_swing_clearance_reward(env, sensor_cfg, thigh_cfg, wheel_cfg, command_name='base_velocity',
                                  height_sensor_cfg=None, smooth_terrains=SMOOTH_ROLLING_TERRAINS,
-                                 local_flat_x=(-0.5, 0.72), local_flat_y=(-0.4, 0.4),
+                                 local_flat_x=(-0.5, 0.55), local_flat_y=(-0.4, 0.4),
                                  local_flat_max_ptp_m=0.03, contact_threshold_n=10.0,
-                                 min_cmd_speed=0.1, target_clearance_m=0.20):
+                                 min_cmd_speed=0.1, target_clearance_m=0.20,
+                                 entry_pitch_deg=None, entry_scale=0.0):
     """Reward crisp high-arc diagonal swing clearance over stair risers on uneven terrain.
 
     Strictly gated to clean 2-wheel diagonal trot (``FR+RL`` or ``FL+RR`` grounded) on
@@ -648,7 +719,12 @@ def rough_swing_clearance_reward(env, sensor_cfg, thigh_cfg, wheel_cfg, command_
     3-wheel limping, double-hopping, or standing). Measures each swinging wheel's body-frame Z
     elevation relative to its contralateral grounded partner (``FL - FR`` / ``RR - RL``),
     cancelling chassis pitch and whole-body squat identically while rewarding proactive 15-20 cm
-    step-clearing swing arcs. 100% L/R mirror invariant.
+    step-clearing swing arcs. When ``entry_pitch_deg`` is provided with ``entry_scale > 0``,
+    additionally rewards symmetric front-pair Step-1 clearance (``[^^GG]``, rear planted,
+    driving forward into a rising step with ``|pitch| < entry_pitch_deg``, never on downhill
+    drop-off ledges) at ``entry_scale`` so mirror-symmetric policies snap front wheels onto
+    Step 1 immediately (<80 ms) before transitioning into diagonal trot on Steps 2..N.
+    100% L/R mirror invariant.
     """
     c = _wheel_contact_mask(env, sensor_cfg, contact_threshold_n)
     diag_a = c[:, 0] * c[:, 3] * (1.0 - c[:, 1]) * (1.0 - c[:, 2])
@@ -657,12 +733,25 @@ def rough_swing_clearance_reward(env, sensor_cfg, thigh_cfg, wheel_cfg, command_
     cap = float(target_clearance_m)
     lift_a = (rel_z[:, 1] - rel_z[:, 0]).clamp(0.0, cap) + (rel_z[:, 2] - rel_z[:, 3]).clamp(0.0, cap)
     lift_b = (rel_z[:, 0] - rel_z[:, 1]).clamp(0.0, cap) + (rel_z[:, 3] - rel_z[:, 2]).clamp(0.0, cap)
+    score = diag_a * lift_a + diag_b * lift_b
+    if entry_pitch_deg is not None and float(entry_scale) > 0.0:
+        g = env.scene['robot'].data.projected_gravity_b.torch
+        down = (-g[:, 2]).clamp_min(1.0e-6)
+        pitch_signed = torch.atan2(g[:, 0], torch.hypot(g[:, 1], down))
+        level_rising_entry = _rising_entry_mask(
+            env, command_name, height_sensor_cfg, smooth_terrains,
+            local_flat_x, local_flat_y, local_flat_max_ptp_m,
+            min_cmd_speed, entry_pitch_deg, pitch_signed,
+        )
+        front_mount = (1.0 - c[:, 0]) * (1.0 - c[:, 1]) * c[:, 2] * c[:, 3]
+        entry_lift = (rel_z[:, 0] - rel_z[:, 2]).clamp(0.0, cap) + (rel_z[:, 1] - rel_z[:, 3]).clamp(0.0, cap)
+        score = score + torch.where(level_rising_entry, float(entry_scale) * front_mount * entry_lift, 0.0)
     active = _uneven_moving_mask(
         env, command_name, height_sensor_cfg, smooth_terrains,
         local_flat_x, local_flat_y, local_flat_max_ptp_m, min_cmd_speed,
         flat_turn_cmd_threshold=None,
     )
-    return torch.where(active, diag_a * lift_a + diag_b * lift_b, 0.0)
+    return torch.where(active, score, 0.0)
 
 
 def rough_stride_rhythm_reward(env, sensor_cfg, command_name='base_velocity',

@@ -23,9 +23,11 @@ from thunder_lab3.tasks.thunder.config import (
     FRESH_MAX_KNEE_ABOVE_HIP_M,FRESH_MAX_PITCH_DEG,FRESH_MAX_PITCH_DOWN_DEG,FRESH_MAX_ROLL_DEG,
     FRESH_MAX_WHEEL_BEHIND_HIP_M,FRESH_MIN_CALF_FWD_DEG,FRESH_PITCH_DOWN_SCALE,
     FRESH_ROUGH_DOUBLE_FLIGHT_DOWN_PITCH_DEG,FRESH_ROUGH_DOUBLE_FLIGHT_DOWN_SCALE,
+    FRESH_ROUGH_DOUBLE_FLIGHT_ENTRY_FRONT_SCALE,FRESH_ROUGH_DOUBLE_FLIGHT_ENTRY_PITCH_DEG,
     FRESH_ROUGH_DOUBLE_FLIGHT_WEIGHT,FRESH_ROUGH_STRIDE_MAX_AIR_S,FRESH_ROUGH_STRIDE_MIN_AIR_S,
     FRESH_ROUGH_STRIDE_REAR_SCALE,FRESH_ROUGH_STRIDE_RHYTHM_WEIGHT,FRESH_ROUGH_STRIDE_STUTTER_SCALE,
-    FRESH_ROUGH_SWING_CLEARANCE_TARGET_M,FRESH_ROUGH_SWING_CLEARANCE_WEIGHT,
+    FRESH_ROUGH_SWING_CLEARANCE_ENTRY_SCALE,FRESH_ROUGH_SWING_CLEARANCE_TARGET_M,
+    FRESH_ROUGH_SWING_CLEARANCE_WEIGHT,
     FRESH_ROUGH_TROT_GAIT_WEIGHT,
     FRESH_SMOOTH_LEG_VEL_SCALE,FRESH_SMOOTH_WHEEL_AIRBORNE_FLAT_LATERAL_SCALE,
     FRESH_SMOOTH_WHEEL_AIRBORNE_FLAT_TURN_MULTI_SCALE,
@@ -354,6 +356,8 @@ class FullContractTest(unittest.TestCase):
         self.assertEqual(fresh.rough_double_flight_penalty.params['flat_turn_cmd_threshold'],FRESH_SMOOTH_WHEEL_AIRBORNE_TURN_CMD)
         self.assertEqual(fresh.rough_double_flight_penalty.params['down_pitch_deg'],FRESH_ROUGH_DOUBLE_FLIGHT_DOWN_PITCH_DEG)
         self.assertEqual(fresh.rough_double_flight_penalty.params['down_scale'],FRESH_ROUGH_DOUBLE_FLIGHT_DOWN_SCALE)
+        self.assertEqual(fresh.rough_double_flight_penalty.params['entry_pitch_deg'],FRESH_ROUGH_DOUBLE_FLIGHT_ENTRY_PITCH_DEG)
+        self.assertEqual(fresh.rough_double_flight_penalty.params['entry_front_scale'],FRESH_ROUGH_DOUBLE_FLIGHT_ENTRY_FRONT_SCALE)
         self.assertFalse(hasattr(old,'rough_double_flight_penalty'))
         self.assertIs(fresh.rough_trot_gait_reward.func,mdp.rough_trot_gait_reward)
         self.assertEqual(fresh.rough_trot_gait_reward.weight,FRESH_ROUGH_TROT_GAIT_WEIGHT)
@@ -364,6 +368,8 @@ class FullContractTest(unittest.TestCase):
         self.assertIs(fresh.rough_swing_clearance_reward.func,mdp.rough_swing_clearance_reward)
         self.assertEqual(fresh.rough_swing_clearance_reward.weight,FRESH_ROUGH_SWING_CLEARANCE_WEIGHT)
         self.assertEqual(fresh.rough_swing_clearance_reward.params['target_clearance_m'],FRESH_ROUGH_SWING_CLEARANCE_TARGET_M)
+        self.assertEqual(fresh.rough_swing_clearance_reward.params['entry_pitch_deg'],FRESH_ROUGH_DOUBLE_FLIGHT_ENTRY_PITCH_DEG)
+        self.assertEqual(fresh.rough_swing_clearance_reward.params['entry_scale'],FRESH_ROUGH_SWING_CLEARANCE_ENTRY_SCALE)
         self.assertFalse(hasattr(old,'rough_swing_clearance_reward'))
         self.assertIs(fresh.rough_stride_rhythm_reward.func,mdp.rough_stride_rhythm_reward)
         self.assertEqual(fresh.rough_stride_rhythm_reward.weight,FRESH_ROUGH_STRIDE_RHYTHM_WEIGHT)
@@ -1093,6 +1099,69 @@ class FullContractTest(unittest.TestCase):
         with patch.object(mdp, 'get_terrain_masks', return_value=masks5):
             cl_vals = mdp.rough_swing_clearance_reward(env_cl, wcfg, tcfg5, wlink5, target_clearance_m=0.20)
         torch.testing.assert_close(cl_vals, torch.tensor([0.0, 0.38, 0.38, 0.0, 0.0]), atol=1e-5, rtol=0.0)
+
+        # v1.4 Step-1 level rising entry: releases front double-flight & rewards symmetric front mount
+        # strictly on forward level rising steps; keeps stairs_down top ledge, Steps 2..N, flat turns,
+        # and rear double-hop strictly locked.
+        # 6 envs with height_scanner (2 rays: rear x=-0.2, front x=+0.4):
+        #   0: stairs_up Step 1 (pitch=0, front +0.20m rising, [^^GG] front lift +0.18m) -> df=0.0, entry_cl=0.5*0.36=0.18
+        #   1: stairs_up Step 1 rear-hop [GG^^] (pitch=0, front +0.20m rising) -> df=1.0, entry_cl=0.0
+        #   2: stairs_up Steps 2..8 (pitch=-20 deg, front +0.20m rising, [^^GG]) -> df=1.0, entry_cl=0.0
+        #   3: stairs_down top ledge (pitch=0, front -0.20m drop-off, [^^GG]) -> df=1.0, entry_cl=0.0
+        #   4: stairs_down mid (pitch=+25 deg, front -0.20m drop-off, [^^GG]) -> df=2.5, entry_cl=0.0
+        #   5: flat turn (pitch=0, flat rays 0.0, cmd wz=0.8, [^^GG]) -> df=1.0, entry_cl=0.0
+        n6 = 6
+        rays_xy = torch.tensor([[-0.2, 0.0, 0.0], [0.4, 0.0, 0.0]], dtype=torch.float32)
+        hits_w = torch.zeros(n6, 2, 3, dtype=torch.float32)
+        hits_w[[0, 1, 2], 1, 2] = 0.20   # rising step ahead
+        hits_w[[3, 4], 1, 2] = -0.20     # drop-off ledge ahead
+        h_sens = NS(cfg=NS(pattern_cfg=NS(resolution=0.1)), ray_starts=rays_xy,
+                    data=NS(ray_hits_w=NS(torch=hits_w)))
+        g6 = torch.tensor([
+            grav_signed(0.0), grav_signed(0.0), grav_signed(-20.0),
+            grav_signed(0.0), grav_signed(+25.0), grav_signed(0.0),
+        ], dtype=torch.float32)
+        cf6 = torch.zeros(n6, 4, 3)
+        cf6[[0, 2, 3, 4, 5], 2:4, 2] = 150.0  # [^^GG] front double-air, rear planted
+        cf6[1, 0:2, 2] = 150.0                # [GG^^] rear double-air, front planted
+        q6 = mdp.quat_from_euler_xyz(torch.tensor([0.0]), torch.tensor([0.0]), torch.tensor([0.0])).repeat(n6, 1)
+        th6 = th5[0:1].repeat(n6, 1, 1)
+        wh6 = th6.clone(); wh6[:, :, 2] -= 0.41
+        wh6[:, 0:2, 2] += 0.18  # front wheels lifted +18 cm above rear wheels
+        bpos6 = torch.cat([th6, wh6], dim=1)
+        cmds6 = torch.tensor([
+            [0.8, 0.0, 0.0], [0.8, 0.0, 0.0], [0.8, 0.0, 0.0],
+            [0.8, 0.0, 0.0], [0.8, 0.0, 0.0], [0.0, 0.0, 0.8],
+        ], dtype=torch.float32)
+        masks6 = {
+            'flat': torch.tensor([False, False, False, False, False, True]),
+            'pyramid_stairs_inv': torch.tensor([True, True, True, False, False, False]),
+            'pyramid_stairs': torch.tensor([False, False, False, True, True, False]),
+        }
+        sc6 = Scene(robot=NS(data=NS(projected_gravity_b=NS(torch=g6), body_pos_w=NS(torch=bpos6), root_quat_w=NS(torch=q6))))
+        sc6.terrain = NS(cfg=NS(terrain_type='generator', terrain_generator=NS(sub_terrains={
+            'flat': None, 'pyramid_stairs_inv': None, 'pyramid_stairs': None})),
+            terrain_types=torch.zeros(n6, dtype=torch.long))
+        sc6.sensors = {'contact_forces': NS(data=NS(net_normal_forces_w=NS(torch=cf6))), 'height_scanner': h_sens}
+        env6 = NS(scene=sc6, num_envs=n6, device='cpu', command_manager=NS(get_command=lambda _: cmds6))
+        hcfg6 = NS(name='height_scanner')
+        with patch.object(mdp, 'get_terrain_masks', return_value=masks6):
+            df6 = mdp.rough_double_flight_penalty(
+                env6, wcfg, height_sensor_cfg=hcfg6, local_flat_x=FRESH_LOCAL_FLAT_X,
+                flat_turn_cmd_threshold=FRESH_SMOOTH_WHEEL_AIRBORNE_TURN_CMD,
+                down_pitch_deg=FRESH_ROUGH_DOUBLE_FLIGHT_DOWN_PITCH_DEG,
+                down_scale=FRESH_ROUGH_DOUBLE_FLIGHT_DOWN_SCALE,
+                entry_pitch_deg=FRESH_ROUGH_DOUBLE_FLIGHT_ENTRY_PITCH_DEG,
+                entry_front_scale=FRESH_ROUGH_DOUBLE_FLIGHT_ENTRY_FRONT_SCALE,
+            )
+            cl6 = mdp.rough_swing_clearance_reward(
+                env6, wcfg, tcfg5, wlink5, height_sensor_cfg=hcfg6, local_flat_x=FRESH_LOCAL_FLAT_X,
+                target_clearance_m=FRESH_ROUGH_SWING_CLEARANCE_TARGET_M,
+                entry_pitch_deg=FRESH_ROUGH_DOUBLE_FLIGHT_ENTRY_PITCH_DEG,
+                entry_scale=FRESH_ROUGH_SWING_CLEARANCE_ENTRY_SCALE,
+            )
+        torch.testing.assert_close(df6, torch.tensor([0.0, 1.0, 1.0, 1.0, 2.5, 1.0]), atol=1e-6, rtol=0.0)
+        torch.testing.assert_close(cl6, torch.tensor([0.18, 0.0, 0.0, 0.0, 0.0, 0.0]), atol=1e-5, rtol=0.0)
 
         # calf_backward_splay_l2 upper_scale=2.5 amplifies >52 deg crutch over-extension without affecting <10 deg
         q_id=mdp.quat_from_euler_xyz(torch.tensor([0.0]), torch.tensor([0.0]), torch.tensor([0.0])).repeat(2, 1)
