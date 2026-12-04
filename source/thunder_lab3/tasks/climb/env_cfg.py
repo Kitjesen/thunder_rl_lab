@@ -749,7 +749,7 @@ class ThunderClimbHighPlatformEnvCfg(ManagerBasedRLEnvCfg):
 
 
 def configure_climb_playback(cfg) -> None:
-    """Configure 64-env evaluation playback over the 53 climb levels (L0..L52)."""
+    """Configure 64-env evaluation playback over the 14 climb levels (L0..L13)."""
     cfg.scene.num_envs = 64
     cfg.curriculum = None
     cfg.events.play_camera_reset = EventTermCfg(func=thunder_mdp.follow_play_camera, mode="reset")

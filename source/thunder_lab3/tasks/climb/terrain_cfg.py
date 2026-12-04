@@ -48,7 +48,7 @@ class SteppedHighPlatformTerrainCfg(SubTerrainBaseCfg):
 
 
 class ThunderClimbTerrainGenerator(PerSubTerrainSlopeThresholdGenerator):
-    """Mixed mesh generator for Thunder's 53-row (10 cm -> 140 cm) high-platform curriculum."""
+    """Mixed mesh generator for Thunder's 14-row (10 cm -> 140 cm, 10 cm/row) high-platform curriculum."""
 
     def __init__(self, cfg, device: str = "cpu"):
         self._climb_wall_table = np.zeros((int(cfg.num_rows), int(cfg.num_cols), 5), dtype=np.float32)
@@ -121,7 +121,7 @@ class ThunderClimbTerrainImporterCfg(ThunderTerrainImporterCfg):
 
 
 def climb_terrain_cfg() -> TerrainGeneratorCfg:
-    """Build the 53-row (10 cm -> 140 cm, 2.5 cm/row) high-platform curriculum generator."""
+    """Build the 14-row (10 cm -> 140 cm, 10 cm/row) high-platform curriculum generator."""
     sub_terrains: dict[str, SubTerrainBaseCfg] = {
         "box_ring_up": BoxRingUpTerrainCfg(
             proportion=CLIMB_TERRAIN["box_ring_up_proportion"],

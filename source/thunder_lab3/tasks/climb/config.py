@@ -15,7 +15,7 @@ import trimesh
 # Task & schema identifiers
 CLIMB_TASK_ID = "Thunder-Climb-High-Platform-v0"
 CLIMB_EXPERIMENT_NAME = "thunder_climb_high_platform"
-CLIMB_TERRAIN_SCHEMA = "thunder_climb_v2_5_nose_closing_barrier_140cm"
+CLIMB_TERRAIN_SCHEMA = "thunder_climb_v2_5_nose_closing_14row_140cm"
 CLIMB_PHYSICS_SCHEMA = "newton_mjwarp_triangle_v1"
 
 # Episode & command horizons
@@ -26,11 +26,11 @@ CLIMB_SPAWN_STRAIGHT_PROB = 0.40
 CLIMB_SPAWN_STRAIGHT_YAW_DEG = 3.0
 CLIMB_SPAWN_OBLIQUE_YAW_RANGE_DEG = (10.0, 35.0)
 
-# 53-row fine height curriculum: 10 cm -> 140 cm (2.5 cm per row)
-CLIMB_NUM_ROWS = 53
+# 14-row height curriculum: 10 cm -> 140 cm (10 cm per row)
+CLIMB_NUM_ROWS = 14
 CLIMB_NUM_COLS = 16
 CLIMB_HEIGHT_RANGE_M = (0.10, 1.40)
-CLIMB_MAX_INIT_TERRAIN_LEVEL = 20  # Warmstart init [10 cm, 60 cm] from climb-v2.1 m2751
+CLIMB_MAX_INIT_TERRAIN_LEVEL = 7  # Warmstart init [10 cm, 80 cm]
 
 CLIMB_TERRAIN = {
     "size": (12.0, 12.0),

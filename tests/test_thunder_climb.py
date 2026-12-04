@@ -78,14 +78,14 @@ HAS_ISAAC_CLIMB = HAS_GO2 and _has_module("isaaclab") and _has_module("isaaclab_
 
 class OfflineClimbConfigTests(unittest.TestCase):
     def test_row_heights_and_difficulty_mapping(self):
-        self.assertEqual(CLIMB_NUM_ROWS, 53)
+        self.assertEqual(CLIMB_NUM_ROWS, 14)
         self.assertAlmostEqual(climb_level_height_m(0), CLIMB_HEIGHT_RANGE_M[0], places=6)
-        self.assertAlmostEqual(climb_level_height_m(20), 0.60, places=6)
-        self.assertAlmostEqual(climb_level_height_m(52), CLIMB_HEIGHT_RANGE_M[1], places=6)
+        self.assertAlmostEqual(climb_level_height_m(7), 0.80, places=6)
+        self.assertAlmostEqual(climb_level_height_m(13), CLIMB_HEIGHT_RANGE_M[1], places=6)
         heights = [climb_level_height_m(r) for r in range(CLIMB_NUM_ROWS)]
         self.assertEqual(heights, sorted(heights))
         for a, b in zip(heights, heights[1:]):
-            self.assertAlmostEqual(b - a, 0.025, places=6)
+            self.assertAlmostEqual(b - a, 0.10, places=6)
         self.assertEqual(difficulty_to_row_index(0.0), 0)
         self.assertEqual(difficulty_to_row_index(0.999999), CLIMB_NUM_ROWS - 1)
 
@@ -574,14 +574,14 @@ class OfflineClimbConfigTests(unittest.TestCase):
             "--terrain",
             "box_ring_up",
             "--level",
-            "52",
+            "13",
         )
         assert play_max is not None
         self.assertEqual(play_max["play_terrain"], "box_ring_up")
-        self.assertEqual(play_max["play_fixed_level"], 52)
+        self.assertEqual(play_max["play_fixed_level"], 13)
 
-        run_plan("play", "--task", CLIMB_TASK_ID, "--checkpoint", "m.pt", "--terrain", "stepped_high_platform", "--level", "20")
-        run_plan("play", "--task", CLIMB_TASK_ID, "--checkpoint", "m.pt", "--terrain", "box_ring_up", "--level", "53", ok=False)
+        run_plan("play", "--task", CLIMB_TASK_ID, "--checkpoint", "m.pt", "--terrain", "stepped_high_platform", "--level", "7")
+        run_plan("play", "--task", CLIMB_TASK_ID, "--checkpoint", "m.pt", "--terrain", "box_ring_up", "--level", "14", ok=False)
         run_plan("play", "--task", CLIMB_TASK_ID, "--checkpoint", "m.pt", "--terrain", "stairs_up", ok=False)
         run_plan("play", "--checkpoint", "m.pt", "--terrain", "stairs_up", "--level", "10", ok=False)
         run_plan("play", "--checkpoint", "m.pt", "--terrain", "box_ring_up", ok=False)

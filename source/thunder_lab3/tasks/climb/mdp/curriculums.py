@@ -27,7 +27,7 @@ if TYPE_CHECKING:
 
 
 class ThunderClimbCurriculum(TerrainLevelsVelGym):
-    """53-row elevation curriculum with 65% anti-jam demotion and uniform 10-100 cm anchor columns."""
+    """14-row elevation curriculum with 65% anti-jam demotion and uniform 10-100 cm anchor columns."""
 
     def __init__(self, cfg, env: ManagerBasedRLEnv) -> None:
         super().__init__(cfg, env)

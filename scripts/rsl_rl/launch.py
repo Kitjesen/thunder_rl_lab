@@ -23,7 +23,7 @@ from thunder_lab3.assets.contract import packaged_urdf
 
 LOCOMOTION_TASK_ID = "Thunder-Locomotion-v0"
 CLIMB_TASK_ID = "Thunder-Climb-High-Platform-v0"
-CLIMB_NUM_ROWS = 53
+CLIMB_NUM_ROWS = 14
 
 EVAL_TERRAINS = (
     "mixed",
@@ -79,7 +79,7 @@ def main():
     parser.add_argument("--video-length", type=int, default=600)
     parser.add_argument("--terrain", choices=ALL_EVAL_TERRAINS,
                         help="Playback scene selection; does not change the training curriculum")
-    parser.add_argument("--level", type=int, help="Fixed playback terrain row (0..9 locomotion, 0..52 climb)")
+    parser.add_argument("--level", type=int, help="Fixed playback terrain row (0..9 locomotion, 0..13 climb)")
     parser.add_argument("--env-override", action="append", default=[], metavar="FIELD=JSON",
                         help="Candidate override: gradual_boxes, height_weight, height_options, hip_extra_weight")
     parser.add_argument("--execute", action="store_true", help="Run the printed plan; omitted means no simulation or learning")
