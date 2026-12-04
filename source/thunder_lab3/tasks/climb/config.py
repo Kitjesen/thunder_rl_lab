@@ -15,7 +15,7 @@ import trimesh
 # Task & schema identifiers
 CLIMB_TASK_ID = "Thunder-Climb-High-Platform-v0"
 CLIMB_EXPERIMENT_NAME = "thunder_climb_high_platform"
-CLIMB_TERRAIN_SCHEMA = "thunder_climb_v2_4b_no_nose_hit_140cm"
+CLIMB_TERRAIN_SCHEMA = "thunder_climb_v2_4c_no_nose_no_stutter_140cm"
 CLIMB_PHYSICS_SCHEMA = "newton_mjwarp_triangle_v1"
 
 # Episode & command horizons
@@ -171,6 +171,11 @@ CLIMB_WALL_STALL_TOP_MARGIN_M = 0.05
 CLIMB_WALL_STALL_MIN_VX_MPS = 0.48
 CLIMB_WALL_STALL_VZ_SCALE = 1.0
 CLIMB_WALL_STALL_WEIGHT = -7.0
+CLIMB_ASCENT_MIN_VZ_MPS = 0.50
+CLIMB_ASCENT_REAR_PITCH_GX = -0.08
+CLIMB_ASCENT_SPAN_M = 0.15
+CLIMB_ASCENT_TOP_MARGIN_M = 0.12
+CLIMB_ASCENT_STALL_WEIGHT = -6.0
 
 CLIMB_FRONT_SYNC_MIN_DZ_M = 0.0
 CLIMB_FRONT_SYNC_DEADBAND_RAD = 0.12
@@ -729,6 +734,21 @@ def compute_climb_wall_stall(
     stalled = in_climb_zone & (cmd_speed > float(min_cmd_mps)) & not_at_top
     deficit = torch.clamp((eff_min_v - v_eff) / eff_min_v, min=0.0, max=1.0)
     return torch.where(stalled, deficit, torch.zeros_like(deficit))
+
+
+def compute_climb_ascent_stall(
+    lin_vel_z: torch.Tensor,
+    cmd_xy: torch.Tensor,
+    rearing_on_wall: torch.Tensor,
+    min_vz_mps: float = CLIMB_ASCENT_MIN_VZ_MPS,
+    min_cmd_mps: float = 0.20,
+) -> torch.Tensor:
+    """Penalize stalled or downward vertical velocity while rearing on a platform wall."""
+    cmd_speed = torch.linalg.norm(cmd_xy, dim=-1)
+    active = rearing_on_wall & (cmd_speed > float(min_cmd_mps))
+    min_vz = max(float(min_vz_mps), 1.0e-6)
+    deficit = torch.clamp((min_vz - lin_vel_z) / min_vz, min=0.0, max=2.0)
+    return torch.where(active, deficit, torch.zeros_like(deficit))
 
 
 def compute_climb_bilateral_leg_sync_l2(

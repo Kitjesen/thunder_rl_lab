@@ -18,6 +18,10 @@ from thunder_lab3.tasks.climb.config import (
     CLIMB_AIRBORNE_DOWN_SCALE,
     CLIMB_AIRBORNE_LEG_VEL_DEADBAND_RAD_S,
     CLIMB_AIRBORNE_LEG_VEL_SCALE,
+    CLIMB_ASCENT_MIN_VZ_MPS,
+    CLIMB_ASCENT_REAR_PITCH_GX,
+    CLIMB_ASCENT_SPAN_M,
+    CLIMB_ASCENT_TOP_MARGIN_M,
     CLIMB_BAD_ORIENTATION_LIMIT_RAD,
     CLIMB_CONTACT_PHASE_DZ_M,
     CLIMB_DESCENT_VZ_SCALE,
@@ -103,6 +107,7 @@ from thunder_lab3.tasks.climb.config import (
     compute_active_climb_zone,
     compute_anti_dodge_lin_vel_exp,
     compute_climb_airborne_misbehavior,
+    compute_climb_ascent_stall,
     compute_climb_bilateral_leg_sync_l2,
     compute_climb_heading_error_l2,
     compute_climb_joint_vel_excess_l2,
@@ -229,9 +234,8 @@ def _root_dz_and_summit(
     return target_h, is_climb, dz, on_summit, belly_on_summit
 
 
-def _active_climb_zone_mask(env, asset_cfg=None, sensor_cfg=None) -> torch.Tensor:
-    """Detect envs actively near a vertical platform wall or lifting up it."""
-    _, is_climb, dz, on_summit, _ = _root_dz_and_summit(env, asset_cfg=asset_cfg, sensor_cfg=sensor_cfg)
+def _local_terrain_span(env, sensor_cfg=None) -> torch.Tensor:
+    """Measure peak-to-valley terrain height span inside the local climb-zone ray window."""
     scfg = sensor_cfg if sensor_cfg is not None else _HEIGHT_SENSOR_CFG
     sensor = env.scene[scfg.name]
     near_idx = getattr(env, "_thunder_climb_near_ray_idx", None)
@@ -253,7 +257,13 @@ def _active_climb_zone_mask(env, asset_cfg=None, sensor_cfg=None) -> torch.Tenso
     high_vals = torch.where(finite, scan_near, torch.full_like(scan_near, -1.0e4))
     low_vals = torch.where(finite, scan_near, torch.full_like(scan_near, 1.0e4))
     span = torch.clamp(high_vals.max(dim=1).values - low_vals.min(dim=1).values, min=0.0)
-    span = torch.where(finite.any(dim=1), span, torch.zeros_like(span))
+    return torch.where(finite.any(dim=1), span, torch.zeros_like(span))
+
+
+def _active_climb_zone_mask(env, asset_cfg=None, sensor_cfg=None) -> torch.Tensor:
+    """Detect envs actively near a vertical platform wall or lifting up it."""
+    _, is_climb, dz, on_summit, _ = _root_dz_and_summit(env, asset_cfg=asset_cfg, sensor_cfg=sensor_cfg)
+    span = _local_terrain_span(env, sensor_cfg=sensor_cfg)
     return compute_active_climb_zone(is_climb, on_summit, dz, span)
 
 
@@ -598,6 +608,41 @@ def climb_wall_stall_penalty(
         target_h=target_h,
         top_margin_m=top_margin_m,
         vz_scale=vz_scale,
+    )
+
+
+def climb_ascent_stall_penalty(
+    env,
+    command_name: str = "base_velocity",
+    asset_cfg=None,
+    sensor_cfg=None,
+    min_vz_mps: float = CLIMB_ASCENT_MIN_VZ_MPS,
+    rear_pitch_gx: float = CLIMB_ASCENT_REAR_PITCH_GX,
+    span_threshold: float = CLIMB_ASCENT_SPAN_M,
+    top_margin_m: float = CLIMB_ASCENT_TOP_MARGIN_M,
+) -> torch.Tensor:
+    """Penalize stalling vertically after rearing onto a platform wall until near the top."""
+    target_h, is_climb, dz, on_summit, _ = _root_dz_and_summit(
+        env, asset_cfg=asset_cfg, sensor_cfg=sensor_cfg
+    )
+    span = _local_terrain_span(env, sensor_cfg=sensor_cfg)
+    robot_name = asset_cfg.name if asset_cfg is not None else "robot"
+    asset = env.scene[robot_name]
+    g_b_x = tensor(asset.data.projected_gravity_b)[:, 0]
+    lin_vel_w = tensor(asset.data.root_lin_vel_w)
+    cmd_xy = tensor(env.command_manager.get_command(command_name))[:, :2]
+    rearing_on_wall = (
+        is_climb
+        & (~on_summit)
+        & (span >= float(span_threshold))
+        & (g_b_x <= float(rear_pitch_gx))
+        & (dz < target_h - float(top_margin_m))
+    )
+    return compute_climb_ascent_stall(
+        lin_vel_z=lin_vel_w[:, 2],
+        cmd_xy=cmd_xy,
+        rearing_on_wall=rearing_on_wall,
+        min_vz_mps=min_vz_mps,
     )
 
 
@@ -1052,6 +1097,7 @@ def climb_contact_force_excess_l1(
 __all__ = [
     "body_roll_l2",
     "climb_airborne_misbehavior_penalty",
+    "climb_ascent_stall_penalty",
     "climb_aware_undesired_contacts",
     "climb_bad_orientation",
     "climb_bilateral_leg_sync_l2",

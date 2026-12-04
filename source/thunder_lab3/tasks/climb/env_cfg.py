@@ -32,6 +32,11 @@ from thunder_lab3.tasks.climb.config import (
     CLIMB_AIRBORNE_LEG_VEL_SCALE,
     CLIMB_AIRBORNE_MISBEHAVIOR_WEIGHT,
     CLIMB_ANG_VEL_XY_WEIGHT,
+    CLIMB_ASCENT_MIN_VZ_MPS,
+    CLIMB_ASCENT_REAR_PITCH_GX,
+    CLIMB_ASCENT_SPAN_M,
+    CLIMB_ASCENT_STALL_WEIGHT,
+    CLIMB_ASCENT_TOP_MARGIN_M,
     CLIMB_BAD_ORIENTATION_LIMIT_RAD,
     CLIMB_BASE_ASCENT_CONTACT_SCALE,
     CLIMB_BASE_ASCENT_CONTACT_THRESHOLD_N,
@@ -170,6 +175,7 @@ from thunder_lab3.tasks.climb.mdp.observations import climb_critic_frame
 from thunder_lab3.tasks.climb.mdp.rewards import (
     body_roll_l2,
     climb_airborne_misbehavior_penalty,
+    climb_ascent_stall_penalty,
     climb_aware_undesired_contacts,
     climb_bad_orientation,
     climb_bilateral_leg_sync_l2,
@@ -384,6 +390,18 @@ class ClimbRewardsCfg:
             "min_vx_mps": CLIMB_WALL_STALL_MIN_VX_MPS,
             "top_margin_m": CLIMB_WALL_STALL_TOP_MARGIN_M,
             "vz_scale": CLIMB_WALL_STALL_VZ_SCALE,
+        },
+    )
+    climb_ascent_stall_penalty = RewardTermCfg(
+        func=climb_ascent_stall_penalty,
+        weight=CLIMB_ASCENT_STALL_WEIGHT,
+        params={
+            "command_name": "base_velocity",
+            "asset_cfg": ROBOT,
+            "min_vz_mps": CLIMB_ASCENT_MIN_VZ_MPS,
+            "rear_pitch_gx": CLIMB_ASCENT_REAR_PITCH_GX,
+            "span_threshold": CLIMB_ASCENT_SPAN_M,
+            "top_margin_m": CLIMB_ASCENT_TOP_MARGIN_M,
         },
     )
     climb_bilateral_leg_sync_l2 = RewardTermCfg(

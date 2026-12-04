@@ -44,6 +44,7 @@ from thunder_lab3.tasks.climb.config import (
     compute_anchor_level_override,
     compute_anti_dodge_lin_vel_exp,
     compute_climb_airborne_misbehavior,
+    compute_climb_ascent_stall,
     compute_climb_bilateral_leg_sync_l2,
     compute_climb_heading_error_l2,
     compute_climb_joint_vel_excess_l2,
@@ -266,6 +267,15 @@ class OfflineClimbConfigTests(unittest.TestCase):
         self.assertAlmostEqual(float(stall[0]), 1.0, places=5)
         self.assertEqual(float(stall[1]), 0.0)
         self.assertGreater(float(stall[2]), 0.35)
+        ascent_stall = compute_climb_ascent_stall(
+            torch.tensor([0.65, 0.15, -0.10, 0.05]),
+            torch.tensor([[0.8, 0.0], [0.8, 0.0], [0.8, 0.0], [0.8, 0.0]]),
+            torch.tensor([True, True, True, False]),
+        )
+        self.assertEqual(float(ascent_stall[0]), 0.0)
+        self.assertAlmostEqual(float(ascent_stall[1]), 0.70, places=5)
+        self.assertAlmostEqual(float(ascent_stall[2]), 1.20, places=5)
+        self.assertEqual(float(ascent_stall[3]), 0.0)
 
         # Thunder URDF mirrors L/R flexion with opposite signs (q_R + q_L == 0):
         # Columns: [fr_t, fl_t, rr_t, rl_t, fr_c, fl_c, rr_c, rl_c]
@@ -745,6 +755,7 @@ class ClimbEnvConfigTests(unittest.TestCase):
                 "front_wheel_lead_penalty",
                 "rear_leg_trailing_l2",
                 "climb_airborne_misbehavior_penalty",
+                "climb_ascent_stall_penalty",
                 "climb_vertical_vel_excess_l2",
                 "climb_wheel_height_sync_l2",
                 "leg_contact_force_excess",
