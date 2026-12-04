@@ -33,9 +33,18 @@ def policy_tensor_frame(angular_velocity, gravity, commands, relative_legs, rela
         (relative_velocities,.05),(actions,1.))), dim=-1)
 
 
+_SENSOR_FRAME_INDICES = (0, 1, 2, 3, 4, 5, *range(9, 37))
+
+
 class _SharedFrameNoise:
-    """One sensor-noise sample + per-episode IMU tilt bias per physics observation, shared by both actor groups."""
-    def __init__(self, imu_tilt_bias_rad=IMU_TILT_BIAS_RAD):
+    """Shared sensor-only delay, sensor noise, and per-episode IMU tilt bias across actor groups.
+
+    Guarantees ``single_obs`` and the newest frame of ``policy`` history are bit-identical
+    every step, while keeping host-side ``cmd_vel`` [6:9] and ``last_action`` [37:53] undelayed.
+    """
+    def __init__(self, imu_tilt_bias_rad=IMU_TILT_BIAS_RAD, max_delay_steps: int = 0):
+        if int(max_delay_steps) < 0:
+            raise ValueError(f"max_delay_steps must be non-negative, got {max_delay_steps!r}")
         self.sample = None
         self.valid = None
         self.step = None
@@ -43,6 +52,23 @@ class _SharedFrameNoise:
         self.imu_roll_bias = None
         self.imu_pitch_bias = None
         self.bias_valid = None
+        self.max_delay_steps = int(max_delay_steps)
+        self.sensor_lags = None
+        self.sensor_history = None
+        self.sensor_step_count = None
+        self.delay_valid = None
+        self.current_delayed_sensor = None
+        self._sensor_idx = None
+
+    def set_sensor_lags(self, lags: torch.Tensor) -> None:
+        if self.max_delay_steps == 0:
+            return
+        if self.sensor_lags is None:
+            raise RuntimeError("Call apply() once before setting deterministic sensor lags")
+        if lags.shape != self.sensor_lags.shape:
+            raise ValueError(f"Expected lags shape {tuple(self.sensor_lags.shape)}, got {tuple(lags.shape)}")
+        self.sensor_lags.copy_(lags.to(device=self.sensor_lags.device, dtype=torch.long).clamp(0, self.max_delay_steps))
+        self.delay_valid.fill_(True)
 
     def reset(self, env_ids=None):
         idx = slice(None) if env_ids is None else env_ids
@@ -50,6 +76,10 @@ class _SharedFrameNoise:
             self.valid[idx] = False
         if self.bias_valid is not None:
             self.bias_valid[idx] = False
+        if self.delay_valid is not None:
+            self.delay_valid[idx] = False
+            self.sensor_step_count[idx] = 0
+            self.sensor_history[idx] = 0.0
 
     def apply(self, raw, step):
         if raw.ndim != 2 or raw.shape[1] != 53:
@@ -60,6 +90,16 @@ class _SharedFrameNoise:
             self.imu_roll_bias = torch.zeros(len(raw), dtype=raw.dtype, device=raw.device)
             self.imu_pitch_bias = torch.zeros(len(raw), dtype=raw.dtype, device=raw.device)
             self.bias_valid = torch.zeros(len(raw), dtype=torch.bool, device=raw.device)
+            if self.max_delay_steps > 0:
+                self._sensor_idx = torch.tensor(_SENSOR_FRAME_INDICES, dtype=torch.long, device=raw.device)
+                n_sens = len(_SENSOR_FRAME_INDICES)
+                self.sensor_history = torch.zeros(
+                    len(raw), self.max_delay_steps + 1, n_sens, dtype=raw.dtype, device=raw.device
+                )
+                self.sensor_lags = torch.zeros(len(raw), dtype=torch.long, device=raw.device)
+                self.sensor_step_count = torch.zeros(len(raw), dtype=torch.long, device=raw.device)
+                self.delay_valid = torch.zeros(len(raw), dtype=torch.bool, device=raw.device)
+                self.current_delayed_sensor = torch.zeros(len(raw), n_sens, dtype=raw.dtype, device=raw.device)
         elif self.sample.shape != raw.shape or self.sample.device != raw.device or self.sample.dtype != raw.dtype:
             raise ValueError("Observation noise cache shape/device/dtype changed")
         refresh_bias = ~self.bias_valid
@@ -80,41 +120,76 @@ class _SharedFrameNoise:
             self.valid.zero_()
             self.step = step
         refresh = ~self.valid
+        if self.max_delay_steps > 0:
+            refresh_delay = ~self.delay_valid
+            if refresh_delay.any():
+                dcount = int(refresh_delay.sum().item())
+                self.sensor_lags[refresh_delay] = torch.randint(
+                    0, self.max_delay_steps + 1, (dcount,), dtype=torch.long, device=raw.device
+                )
+                self.sensor_step_count[refresh_delay] = 0
+                self.delay_valid[refresh_delay] = True
+            if refresh.any():
+                r_ids = refresh.nonzero(as_tuple=False).flatten()
+                self.sensor_history[r_ids, :-1] = self.sensor_history[r_ids, 1:].clone()
+                self.sensor_history[r_ids, -1] = raw[r_ids][:, self._sensor_idx]
+                eff_lag = torch.minimum(self.sensor_lags[r_ids], self.sensor_step_count[r_ids])
+                slot = self.max_delay_steps - eff_lag
+                self.current_delayed_sensor[r_ids] = self.sensor_history[r_ids, slot]
+                self.sensor_step_count[r_ids] += 1
         # Go2 raw sensor amplitudes; commands and previous actions stay exact.
         amplitude = raw.new_tensor([.2]*3 + [.05]*3 + [0.]*3 + [.03]*12 + [2.]*16 + [0.]*16)
         self.sample[refresh] = (2*torch.rand_like(raw[refresh])-1)*amplitude
         self.valid[refresh] = True
-        if self.imu_tilt_bias_rad > 0.0:
-            biased = raw.clone()
-            biased[:, 3:6] = apply_gravity_tilt_bias(raw[:, 3:6], self.imu_roll_bias, self.imu_pitch_bias)
+        if self.max_delay_steps > 0:
+            source = raw.clone()
+            source[:, self._sensor_idx] = self.current_delayed_sensor
         else:
-            biased = raw
+            source = raw
+        if self.imu_tilt_bias_rad > 0.0:
+            biased = source.clone() if source is raw else source
+            biased[:, 3:6] = apply_gravity_tilt_bias(biased[:, 3:6], self.imu_roll_bias, self.imu_pitch_bias)
+        else:
+            biased = source
         scale = raw.new_tensor([.25]*3 + [1.]*18 + [.05]*16 + [1.]*16)
         return (biased+self.sample).clamp(-100,100)*scale
 
 
 class NoisyPolicyFrame(ManagerTermBase):
-    """Fresh actor term with consistent current/history noise and partial reset.
+    """Fresh actor term with consistent current/history delay, noise, and partial reset.
 
     Use this class for both policy.frame and single_obs.frame. Their corruption
-    flags must agree; disabling both also disables this term's noise. Sampling
-    precedes clipping/scaling and ObservationManager owns the history afterward.
+    and max_delay_steps flags must agree; disabling corruption also disables this
+    term's noise and delay. Delaying sensors here (instead of separate ObservationTermCfg
+    delay buffers) preserves ``single_obs == policy[:, -53:]`` while leaving host-known
+    ``cmd_vel`` and ``last_action`` undelayed.
     The critic continues to call critic_frame directly and remains clean.
     """
     def __init__(self, cfg, env):
         super().__init__(cfg, env)
+        raw_delay = (getattr(cfg, "params", None) or {}).get("max_delay_steps", 0)
+        max_delay_steps = 0 if raw_delay is None else int(raw_delay)
         if not hasattr(env, "_thunder_policy_frame_noise"):
-            env._thunder_policy_frame_noise = _SharedFrameNoise()
+            env._thunder_policy_frame_noise = _SharedFrameNoise(max_delay_steps=max_delay_steps)
+        elif env._thunder_policy_frame_noise.max_delay_steps != max_delay_steps:
+            raise ValueError(
+                "Thunder policy and single_obs must use identical max_delay_steps "
+                f"({env._thunder_policy_frame_noise.max_delay_steps} != {max_delay_steps})"
+            )
         self.state = env._thunder_policy_frame_noise
 
     def reset(self, env_ids=None):
         self.state.reset(env_ids)
 
-    def __call__(self, env):
+    def __call__(self, env, max_delay_steps: int | None = None):
         observations = env.cfg.observations
         enabled = observations.policy.enable_corruption
         if enabled != observations.single_obs.enable_corruption:
             raise ValueError("Thunder policy and single_obs must use identical corruption settings")
+        if max_delay_steps is not None and int(max_delay_steps) != self.state.max_delay_steps:
+            raise ValueError(
+                f"Observation max_delay_steps changed dynamically ({self.state.max_delay_steps} -> {max_delay_steps})"
+            )
         if not enabled:
             return policy_frame(env)
         raw = torch.cat(_policy_inputs(env), dim=-1)

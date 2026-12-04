@@ -29,6 +29,7 @@ from ..config import (
     FRICTION_RANGE,
     INERTIA_SCALE_RANGE,
     LEG_DAMPING_SCALE_RANGE,
+    LEG_JOINT_FRICTION_RANGE_NM,
     LEG_STIFFNESS_SCALE_RANGE,
     MOTOR_STRENGTH_EFFORT_SCALE_RANGE,
     OTHER_MASS_SCALE_RANGE,
@@ -36,6 +37,7 @@ from ..config import (
     PUSH_VEL_RANGE_MPS,
     SOLVER_NJMAX,
     WHEEL_DAMPING_SCALE_RANGE,
+    WHEEL_JOINT_FRICTION_RANGE_NM,
     WHEEL_RADIUS_MARGIN_COMPENSATION_M,
 )
 from .privileged import LEG_JOINTS, JOINTS
@@ -305,6 +307,50 @@ class randomize_motor_strength(ManagerTermBase):
                         )
 
 
+class randomize_joint_friction(ManagerTermBase):
+    """Randomize Newton Coulomb dry joint friction (dof_frictionloss, Nm) without altering PD damping."""
+
+    def __init__(self, cfg: EventTermCfg, env):
+        super().__init__(cfg, env)
+        self.asset_cfg: SceneEntityCfg = cfg.params["asset_cfg"]
+        self.asset = env.scene[self.asset_cfg.name]
+        self.default_joint_friction_coeff = self.asset.data.joint_friction_coeff.torch.clone()
+        _validate_randomization_params(cfg, "friction_distribution_params")
+
+    def __call__(
+        self,
+        env,
+        env_ids: torch.Tensor | slice | None,
+        asset_cfg: SceneEntityCfg,
+        friction_distribution_params: tuple[float, float],
+        operation: str = "abs",
+        distribution: str = "uniform",
+    ):
+        del env, asset_cfg
+        if env_ids is None:
+            env_ids = slice(None)
+        joint_ids = self.asset_cfg.joint_ids
+        if not isinstance(env_ids, slice) and not isinstance(joint_ids, slice):
+            row_slice = env_ids[:, None]
+        else:
+            row_slice = env_ids
+        friction_coeff = _randomize_prop_by_op(
+            self.default_joint_friction_coeff.clone(),
+            friction_distribution_params,
+            env_ids,
+            joint_ids,
+            operation=operation,
+            distribution=distribution,
+        ).clamp(min=0.0)
+        self.asset.write_joint_friction_coefficient_to_sim_index(
+            joint_friction_coeff=friction_coeff[row_slice, joint_ids],
+            joint_dynamic_friction_coeff=None,
+            joint_viscous_friction_coeff=None,
+            joint_ids=joint_ids,
+            env_ids=env_ids,
+        )
+
+
 def configure_randomization(cfg):
     """Add startup/reset/interval Sim2Real domain randomization for braking and rapid velocity changes."""
     cfg.events.randomize_rigid_body_mass_base = EventTermCfg(
@@ -390,6 +436,26 @@ def configure_randomization(cfg):
             "asset_cfg": SceneEntityCfg("robot", joint_names=list(JOINTS[12:]), preserve_order=True),
             "effort_distribution_params": MOTOR_STRENGTH_EFFORT_SCALE_RANGE,
             "operation": "scale",
+            "distribution": "uniform",
+        },
+    )
+    cfg.events.randomize_leg_joint_friction = EventTermCfg(
+        func=randomize_joint_friction,
+        mode="startup",
+        params={
+            "asset_cfg": SceneEntityCfg("robot", joint_names=list(LEG_JOINTS), preserve_order=True),
+            "friction_distribution_params": LEG_JOINT_FRICTION_RANGE_NM,
+            "operation": "abs",
+            "distribution": "uniform",
+        },
+    )
+    cfg.events.randomize_wheel_joint_friction = EventTermCfg(
+        func=randomize_joint_friction,
+        mode="startup",
+        params={
+            "asset_cfg": SceneEntityCfg("robot", joint_names=list(JOINTS[12:]), preserve_order=True),
+            "friction_distribution_params": WHEEL_JOINT_FRICTION_RANGE_NM,
+            "operation": "abs",
             "distribution": "uniform",
         },
     )

@@ -73,6 +73,8 @@ from thunder_lab3.tasks.thunder.config import (
     IMU_TILT_BIAS_RAD,
     KNEE_COLLAPSE_GUARD_L2_WEIGHT,
     KNEE_COLLAPSE_MIN_CALF_RAD,
+    LEG_ACTUATOR_VELOCITY_LIMIT_RAD_S,
+    LEG_JOINT_FRICTION_RANGE_NM,
     MAX_INIT_TERRAIN_LEVEL,
     RANDOM_ROUGH_PROPORTION,
     SLOPE_DOWN_PROPORTION,
@@ -92,7 +94,12 @@ from thunder_lab3.tasks.thunder.config import (
     VERSION,
     WARMSTART_SPEED_CATCHUP_RATE,
     WAVE_PROPORTION,
+    WHEEL_JOINT_FRICTION_RANGE_NM,
+    WHEEL_NO_LOAD_VELOCITY_RAD_S,
+    WHEEL_NOMINAL_EFFORT_LIMIT_NM,
     WHEEL_RADIUS_MARGIN_COMPENSATION_M,
+    WHEEL_SATURATION_EFFORT_NM,
+    WHEEL_SLIP_L2_WEIGHT,
     apply_gravity_tilt_bias,
     build_exact_stairs_mesh,
     compute_terrain_level_updates,
@@ -128,6 +135,13 @@ class LocomotionV001OfflineTests(unittest.TestCase):
         self.assertEqual(KNEE_COLLAPSE_MIN_CALF_RAD, 1.65)
         self.assertEqual(KNEE_COLLAPSE_GUARD_L2_WEIGHT, -15.0)
         self.assertEqual(WHEEL_RADIUS_MARGIN_COMPENSATION_M, 0.01)
+        self.assertEqual(WHEEL_SLIP_L2_WEIGHT, -0.12)
+        self.assertEqual(LEG_ACTUATOR_VELOCITY_LIMIT_RAD_S, 15.0)
+        self.assertEqual(WHEEL_NOMINAL_EFFORT_LIMIT_NM, 17.0)
+        self.assertEqual(WHEEL_SATURATION_EFFORT_NM, 24.0)
+        self.assertEqual(WHEEL_NO_LOAD_VELOCITY_RAD_S, 42.0)
+        self.assertEqual(LEG_JOINT_FRICTION_RANGE_NM, (0.0, 1.5))
+        self.assertEqual(WHEEL_JOINT_FRICTION_RANGE_NM, (0.0, 0.30))
         self.assertEqual(CONTACT_FORCE_THRESHOLD_N, 1000.0)
         self.assertEqual(UNDESIRED_CONTACT_THRESHOLD_N, 50.0)
         self.assertEqual(UNDESIRED_CONTACT_SMOOTH_THRESHOLD_N, 10.0)

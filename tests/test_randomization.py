@@ -20,6 +20,7 @@ from thunder_lab3.tasks.thunder.config import (
     FRICTION_RANGE,
     INERTIA_SCALE_RANGE,
     LEG_DAMPING_SCALE_RANGE,
+    LEG_JOINT_FRICTION_RANGE_NM,
     LEG_STIFFNESS_SCALE_RANGE,
     MOTOR_STRENGTH_EFFORT_SCALE_RANGE,
     OTHER_MASS_SCALE_RANGE,
@@ -27,12 +28,14 @@ from thunder_lab3.tasks.thunder.config import (
     PUSH_VEL_RANGE_MPS,
     SOLVER_NJMAX,
     WHEEL_DAMPING_SCALE_RANGE,
+    WHEEL_JOINT_FRICTION_RANGE_NM,
     WHEEL_RADIUS_MARGIN_COMPENSATION_M,
 )
 from thunder_lab3.tasks.thunder.mdp.randomization import (
     NewtonThunderMJWarpManager,
     apply_wheel_radius_margin_compensation,
     configure_randomization,
+    randomize_joint_friction,
     randomize_motor_strength,
 )
 from thunder_lab3.tasks.thunder.mdp.privileged import LEG_JOINTS, JOINTS
@@ -120,6 +123,15 @@ class RandomizationTest(unittest.TestCase):
         offset = cfg.events.randomize_motor_zero_offset
         self.assertIs(offset.func, randomize_action_joint_pos_offset)
         self.assertEqual(offset.params["action_term_name"], "joint_pos")
+        leg_fric = cfg.events.randomize_leg_joint_friction
+        whl_fric = cfg.events.randomize_wheel_joint_friction
+        self.assertEqual((leg_fric.mode, whl_fric.mode), ("startup", "startup"))
+        self.assertIs(leg_fric.func, randomize_joint_friction)
+        self.assertIs(whl_fric.func, randomize_joint_friction)
+        self.assertEqual(leg_fric.params["asset_cfg"].joint_names, list(LEG_JOINTS))
+        self.assertEqual(whl_fric.params["asset_cfg"].joint_names, list(JOINTS[12:]))
+        self.assertEqual(leg_fric.params["friction_distribution_params"], LEG_JOINT_FRICTION_RANGE_NM)
+        self.assertEqual(whl_fric.params["friction_distribution_params"], WHEEL_JOINT_FRICTION_RANGE_NM)
 
     def test_upstream_motor_zero_offset_is_partial_and_does_not_accumulate(self):
         torch.manual_seed(42)
@@ -264,6 +276,39 @@ class RandomizationTest(unittest.TestCase):
         )
         with self.assertRaisesRegex(ValueError, "exactly 4 cylinder colliders"):
             apply_wheel_radius_margin_compensation(bad_builder, cfg)
+
+    def test_randomize_joint_friction_writes_dry_friction_only_without_viscous_override(self):
+        from isaaclab.managers import EventTermCfg, SceneEntityCfg
+
+        torch.manual_seed(5)
+        written = {}
+        asset = NS(
+            num_instances=4,
+            num_joints=6,
+            device="cpu",
+            data=NS(joint_friction_coeff=NS(torch=torch.zeros(4, 6))),
+            write_joint_friction_coefficient_to_sim_index=lambda **kw: written.update(kw),
+        )
+        env = NS(scene={"robot": asset})
+        asset_cfg = SceneEntityCfg("robot")
+        asset_cfg.joint_ids = [0, 1, 2, 3]
+        cfg = EventTermCfg(
+            func=randomize_joint_friction,
+            mode="startup",
+            params={"asset_cfg": asset_cfg, "friction_distribution_params": LEG_JOINT_FRICTION_RANGE_NM},
+        )
+        term = randomize_joint_friction(cfg, env)
+        term(env, None, asset_cfg, LEG_JOINT_FRICTION_RANGE_NM)
+        vals = written["joint_friction_coeff"]
+        self.assertEqual(vals.shape, (4, 4))
+        self.assertIsNone(written["joint_dynamic_friction_coeff"])
+        self.assertIsNone(written["joint_viscous_friction_coeff"])
+        self.assertTrue(bool(((vals >= 0.0) & (vals <= 1.5)).all()))
+        self.assertGreater(float(vals.max()), 0.2)
+        # Tensor env_ids indexing also works cleanly.
+        term(env, torch.tensor([1, 3]), asset_cfg, WHEEL_JOINT_FRICTION_RANGE_NM)
+        self.assertEqual(written["joint_friction_coeff"].shape, (2, 4))
+        self.assertTrue(bool((written["joint_friction_coeff"] <= 0.30001).all()))
 
 
 if __name__ == "__main__":

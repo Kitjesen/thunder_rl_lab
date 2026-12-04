@@ -70,6 +70,7 @@ from .config import (
     FRESH_WHEEL_TORQUES_L2_WEIGHT,
     KNEE_COLLAPSE_GUARD_L2_WEIGHT,
     KNEE_COLLAPSE_MIN_CALF_RAD,
+    LEG_ACTUATOR_VELOCITY_LIMIT_RAD_S,
     MAX_INIT_TERRAIN_LEVEL,
     OBS_DELAY_MAX_STEPS,
     PHYSICS_SCHEMA,
@@ -409,7 +410,8 @@ class ThunderFreshEnvCfg(ThunderNewposeEnvCfg):
 
     def __post_init__(self):
         super().__post_init__()
-        self.scene.robot=robot_cfg(pose=POSE,spawn_height=POSE_SPAWN_HEIGHT)
+        self.scene.robot=robot_cfg(pose=POSE,spawn_height=POSE_SPAWN_HEIGHT,
+            leg_velocity_limit=LEG_ACTUATOR_VELOCITY_LIMIT_RAD_S)
         self.scene.terrain.physics_material=sim_utils.RigidBodyMaterialCfg(
             friction_combine_mode='average',restitution_combine_mode='average',
             static_friction=1.,dynamic_friction=1.,restitution=0.)
@@ -420,10 +422,14 @@ class ThunderFreshEnvCfg(ThunderNewposeEnvCfg):
         self.sim.physics_material=self.scene.terrain.physics_material
         self.observations.policy.frame.func=NoisyPolicyFrame
         self.observations.single_obs.frame.func=NoisyPolicyFrame
+        # Shared sensor-only delay lives inside NoisyPolicyFrame/_SharedFrameNoise so
+        # single_obs == policy[:, -53:] holds 100% while host cmd/last_action stay undelayed.
+        self.observations.policy.frame.params={'max_delay_steps':OBS_DELAY_MAX_STEPS}
+        self.observations.single_obs.frame.params={'max_delay_steps':OBS_DELAY_MAX_STEPS}
         self.observations.policy.frame.delay_min_lag=0
-        self.observations.policy.frame.delay_max_lag=OBS_DELAY_MAX_STEPS
+        self.observations.policy.frame.delay_max_lag=0
         self.observations.single_obs.frame.delay_min_lag=0
-        self.observations.single_obs.frame.delay_max_lag=OBS_DELAY_MAX_STEPS
+        self.observations.single_obs.frame.delay_max_lag=0
         self.observations.policy.enable_corruption=True
         self.observations.single_obs.enable_corruption=True
         # Match Go2's allocation: the 1M default overflows contact hashing at 16384 environments.
@@ -460,6 +466,8 @@ class ThunderFreshPlayEnvCfg(ThunderFreshEnvCfg):
         configure_playback(self)
         self.observations.policy.enable_corruption=False
         self.observations.single_obs.enable_corruption=False
+        self.observations.policy.frame.params={'max_delay_steps':0}
+        self.observations.single_obs.frame.params={'max_delay_steps':0}
         self.observations.policy.frame.delay_min_lag=0
         self.observations.policy.frame.delay_max_lag=0
         self.observations.single_obs.frame.delay_min_lag=0

@@ -229,7 +229,8 @@ class ThunderRLGymVelocityCommand(TerrainProgress, RLGymVelCommand):
                 )
 
         cmd_delta_xy = torch.linalg.vector_norm(self.velocity_command_b[ids, :2] - prev_cmd[:, :2], dim=1)
-        transient_mask = (cmd_delta_xy > 0.5) | burst_mask
+        cmd_delta_yaw = (self.velocity_command_b[ids, 2] - prev_cmd[:, 2]).abs()
+        transient_mask = (cmd_delta_xy > 0.5) | (cmd_delta_yaw > 0.8) | burst_mask
         if bool(transient_mask.any()):
             self.transient_timer[ids] = torch.where(
                 transient_mask,
