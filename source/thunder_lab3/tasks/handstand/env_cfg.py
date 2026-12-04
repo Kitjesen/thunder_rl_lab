@@ -169,7 +169,6 @@ class HandstandActionsCfg:
         min_delay=0,
         max_delay=HANDSTAND_ACTION_DELAY_MAX_STEPS,
         jitter_prob=HANDSTAND_ACTION_DELAY_JITTER_PROB,
-        max_target_rate_rad_s=HANDSTAND_LEG_TARGET_RATE_LIMIT,
     )
 
 
