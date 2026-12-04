@@ -96,7 +96,7 @@ FRESH_ROUGH_DOUBLE_FLIGHT_ENTRY_PITCH_DEG = None   # Disabled in v1.5+: natural 
 FRESH_ROUGH_DOUBLE_FLIGHT_ENTRY_FRONT_SCALE = 1.0  # Keeps front double-hop penalized everywhere; adaptive single-leg diagonal step handles Step 1
 FRESH_ROUGH_TROT_GAIT_WEIGHT = 0.90          # Pure 2-wheel diagonal trot reward (FR+RL <-> FL+RR) capped at max_air_s (no mid-air reward farming)
 FRESH_ROUGH_SWING_CLEARANCE_WEIGHT = 2.0     # Exact terrain-relative swing clearance above approaching riser (0 on stairs_down & >max_air_s; supports single-leg Step-1 lift + diagonal trot)
-FRESH_ROUGH_SWING_CLEARANCE_TARGET_M = 0.15  # Fallback body-frame swing lift on non-stair uneven terrain (boxes/rough/wave)
+FRESH_ROUGH_SWING_CLEARANCE_TARGET_M = 0.12  # Floor target swing clearance (12 cm on L0-L1/tread/boxes/rough/wave; rises automatically to 23-27 cm on L7/L9 risers)
 FRESH_ROUGH_SWING_CLEARANCE_AHEAD_M = 0.12   # Forward lookahead distance from wheel center on exact stair height grid to detect approaching riser
 FRESH_ROUGH_SWING_CLEARANCE_OVER_TREAD_M = 0.05  # Target tire-bottom clearance above next stair tread (clears 5-22 cm risers cleanly without sky-high knees)
 FRESH_ROUGH_SWING_CLEARANCE_ALLOW_SINGLE = True  # Rewards adaptive single-leg Step-1 lift ([^GGG]/[G^GG]) as well as clean diagonal trot (still bans hops/pace)
@@ -122,7 +122,9 @@ STAIR_DROP_EDGE_MARGIN_M = 0.055             # 5.5 cm cliff-edge lip zone around
 STAIR_DROP_EDGE_MIN_DROP_M = 0.04            # Minimum vertical drop (m) defining a stair cliff edge
 FRESH_STAIR_EDGE_SLIP_WEIGHT = -3.0          # Complementary penalty on brief <80 ms edge-graze slip-offs alongside direct cliff-edge placement guard
 FRESH_STAIR_EDGE_SLIP_MIN_CONTACT_S = 0.08   # Brief touches < 80 ms followed by liftoff count as step-edge slip-offs; brisk >=80 ms steps stay free
-FRESH_UNEVEN_STUMBLE_WEIGHT = -1.20          # Direct 90-deg riser normal-force collision + wall-scrub penalty (catches Step-1 wall-squeezing from first 5 ms substep!)
+FRESH_UNEVEN_STUMBLE_WEIGHT = -0.25          # Initial 90-deg riser normal-force collision + wall-scrub penalty (ramps to -1.00 over 2500 updates so early L0-L1 exploration isn't choked)
+FRESH_UNEVEN_STUMBLE_FINAL_WEIGHT = -1.00    # Full riser-squeeze penalty at mature L7-L9 climbing (with 2x wall_scrub = up to -4.0/wheel)
+FRESH_UNEVEN_STUMBLE_FINAL_UPDATE = 2500     # Linearly ramps uneven_wheel_stumble_penalty from -0.25 -> -1.00 over 0..2500 updates
 FRESH_UNEVEN_STUMBLE_FORCE_RATIO = 1.8       # Ratio guard on sloped non-orthogonal uneven terrains (random_rough, wave)
 FRESH_UNEVEN_STUMBLE_MIN_XY_N = 45.0         # Min XY force on sloped uneven terrains (random_rough, wave)
 FRESH_UNEVEN_STUMBLE_ORTHO_MIN_XY_N = 25.0   # Pure horizontal normal force threshold on 90-deg stairs/boxes (no F_xy/F_z blind spot while wheel sits on floor!)

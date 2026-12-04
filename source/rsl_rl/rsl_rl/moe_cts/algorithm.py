@@ -352,16 +352,17 @@ class MoECTS(BaseAlgorithm):
             nn.utils.clip_grad_norm_(parameters, self.max_grad_norm)
             self.optimizer.step()
             if use_student_ppo_grad:
-                stu_lr = max(float(self.optimizer_stu_enc.param_groups[0]["lr"]), 1.0e-8)
-                trust_scale = min(1.0, float(self.learning_rate) / stu_lr)
-                grad_scale = self.student_ppo_grad_coef * trust_scale
                 stu_params = list(self.policy.student_moe_encoder.parameters())
-                if grad_scale != 1.0:
-                    for parameter in stu_params:
-                        if parameter.grad is not None:
-                            parameter.grad.mul_(grad_scale)
                 nn.utils.clip_grad_norm_(stu_params, self.max_grad_norm)
-                self.optimizer_stu_enc.step()
+                base_lrs = [group["lr"] for group in self.optimizer_stu_enc.param_groups]
+                ppo_lr = self.student_ppo_grad_coef * float(self.learning_rate)
+                try:
+                    for group, base_lr in zip(self.optimizer_stu_enc.param_groups, base_lrs):
+                        group["lr"] = min(float(base_lr), ppo_lr)
+                    self.optimizer_stu_enc.step()
+                finally:
+                    for group, base_lr in zip(self.optimizer_stu_enc.param_groups, base_lrs):
+                        group["lr"] = base_lr
 
             totals["value"] += value_loss.item()
             totals["surrogate"] += surrogate_loss.item()

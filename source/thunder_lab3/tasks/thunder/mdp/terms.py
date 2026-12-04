@@ -864,7 +864,11 @@ def rough_swing_clearance_reward(env, sensor_cfg, thigh_cfg, wheel_cfg, command_
         _, z_mid, _ = _sample_exact_stair_grid(env, wheel_pos_w[..., :2] + dir_w[:, None, :] * (0.5 * float(ahead_look_m)))
         _, z_ahead, _ = _sample_exact_stair_grid(env, wheel_pos_w[..., :2] + dir_w[:, None, :] * float(ahead_look_m))
         z_ref = torch.maximum(z_under, torch.maximum(z_mid, z_ahead))
-        target_h = (z_ref - z_under).clamp(min=0.0, max=0.26) + float(over_tread_margin_m)
+        min_target = max(float(target_clearance_m), float(over_tread_margin_m))
+        target_h = torch.maximum(
+            (z_ref - z_under).clamp(min=0.0, max=0.26) + float(over_tread_margin_m),
+            torch.full_like(z_under, min_target),
+        )
         wheel_bottom_z = wheel_pos_w[..., 2] - float(wheel_radius_m)
         h_above = (wheel_bottom_z - z_under).clamp_min(0.0)
         lift_exact = (target_h - (h_above - target_h).abs()).clamp_min(0.0)
@@ -1078,7 +1082,7 @@ def uneven_wheel_stumble_penalty(env, sensor_cfg, command_name='base_velocity',
                                  min_xy_force=30.0, min_cmd_speed=0.1,
                                  turn_cmd_threshold=0.25, ortho_terrains=(),
                                  ortho_min_xy_force=25.0, ortho_force_scale_n=100.0,
-                                 ortho_max_force_bonus=2.0, wheel_joint_cfg=None,
+                                 ortho_max_force_bonus=1.0, wheel_joint_cfg=None,
                                  wall_scrub_scale=1.0, wheel_radius_m=0.10):
     """Penalize wheels striking or squeezing against vertical risers on uneven terrain.
 

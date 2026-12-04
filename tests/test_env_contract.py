@@ -46,6 +46,7 @@ from thunder_lab3.tasks.thunder.config import (
     FRESH_STAIR_WHEEL_LOCK_WEIGHT,
     FRESH_STAND_STILL_POSTURE_SCALE,FRESH_STRAIGHT_VY_L2_WEIGHT,FRESH_TRACK_YAW_STD,FRESH_TRACK_YAW_WEIGHT,
     FRESH_UNEVEN_STALL_MIN_CMD,FRESH_UNEVEN_STALL_MIN_RATIO,FRESH_UNEVEN_STALL_WEIGHT,
+    FRESH_UNEVEN_STUMBLE_FINAL_UPDATE,FRESH_UNEVEN_STUMBLE_FINAL_WEIGHT,
     FRESH_UNEVEN_STUMBLE_FORCE_RATIO,FRESH_UNEVEN_STUMBLE_MIN_XY_N,
     FRESH_UNEVEN_STUMBLE_ORTHO_FORCE_SCALE_N,FRESH_UNEVEN_STUMBLE_ORTHO_MIN_XY_N,
     FRESH_UNEVEN_STUMBLE_WALL_SCRUB_SCALE,FRESH_UNEVEN_STUMBLE_WEIGHT,
@@ -250,6 +251,9 @@ class FullContractTest(unittest.TestCase):
             dict(term_name='lin_vel_z_l2',initial_weight=-2.,final_weight=0.,start_it=0,end_it=1500))
         self.assertEqual(fresh.curriculum.base_height.params,
             dict(term_name='cropped_ground_height',initial_weight=-1.,final_weight=-10.,start_it=0,end_it=5000))
+        self.assertEqual(fresh.curriculum.uneven_stumble.params,
+            dict(term_name='uneven_wheel_stumble_penalty',initial_weight=FRESH_UNEVEN_STUMBLE_WEIGHT,
+                 final_weight=FRESH_UNEVEN_STUMBLE_FINAL_WEIGHT,start_it=0,end_it=FRESH_UNEVEN_STUMBLE_FINAL_UPDATE))
         self.assertFalse(hasattr(legacy.curriculum,'base_height'))
         fresh.scene.robot.init_state.joint_pos['fr_thigh_joint']=0.
         fresh.height_options.target_height=.5
@@ -1408,6 +1412,19 @@ class FullContractTest(unittest.TestCase):
         torch.testing.assert_close(st_v2, torch.tensor([4.0, 0.0, 0.0, 0.0]), atol=1e-5, rtol=0.0)
         torch.testing.assert_close(de_v2, torch.tensor([1.0, 0.0, 0.0, 0.0]), atol=1e-5, rtol=0.0)
         torch.testing.assert_close(cl_v2, torch.tensor([0.0, 0.27, 0.0, 0.0]), atol=1e-4, rtol=0.0)
+        # Verify flat-tread floor: on a flat tread (z_ahead == z_under), lifting 12 cm earns full 0.12 (not clamped to 0 by 0.05 margin!)
+        wh_v2_flat = wh_v2.clone()
+        wh_v2_flat[1, :, 0] = -1.74  # center of Step 1 tread (local_x=2.26, z_under=z_ahead=-1.10)
+        wh_v2_flat[1, :, 2] = -1.00  # grounded bottom=-1.10
+        wh_v2_flat[1, 1, 2] = -0.88  # FL lifted 12 cm above tread (bottom=-0.98)
+        sc_v2['robot'].data.body_pos_w.torch = torch.cat([th_v2, wh_v2_flat], dim=1)
+        with patch.object(mdp, 'get_terrain_masks', return_value=masks_v2):
+            cl_v2_tread = mdp.rough_swing_clearance_reward(
+                env_v2, wcfg, tcfg_v2, wlink_v2, target_clearance_m=0.12, max_air_s=0.28, max_down_pitch_deg=5.0,
+                exclude_terrains=('pyramid_stairs',), tent_decay=True,
+                wheel_radius_m=0.10, ahead_look_m=0.12, over_tread_margin_m=0.05, allow_single_swing=True,
+            )
+        torch.testing.assert_close(cl_v2_tread, torch.tensor([0.0, 0.12, 0.0, 0.0]), atol=1e-4, rtol=0.0)
 
         # calf_backward_splay_l2 upper_scale=2.5 amplifies >52 deg crutch over-extension without affecting <10 deg
         q_id=mdp.quat_from_euler_xyz(torch.tensor([0.0]), torch.tensor([0.0]), torch.tensor([0.0])).repeat(2, 1)

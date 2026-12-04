@@ -97,6 +97,8 @@ from .config import (
     FRESH_UNEVEN_STALL_MIN_CMD,
     FRESH_UNEVEN_STALL_MIN_RATIO,
     FRESH_UNEVEN_STALL_WEIGHT,
+    FRESH_UNEVEN_STUMBLE_FINAL_UPDATE,
+    FRESH_UNEVEN_STUMBLE_FINAL_WEIGHT,
     FRESH_UNEVEN_STUMBLE_FORCE_RATIO,
     FRESH_UNEVEN_STUMBLE_MIN_XY_N,
     FRESH_UNEVEN_STUMBLE_ORTHO_FORCE_SCALE_N,
@@ -437,6 +439,10 @@ class FreshCurriculumCfg(CurriculumCfg):
         params={'term_name':'undesired_contacts','initial_weight':UNDESIRED_CONTACT_WEIGHT,
                 'final_weight':UNDESIRED_CONTACT_FINAL_WEIGHT,'start_it':0,
                 'end_it':UNDESIRED_CONTACT_FINAL_UPDATE})
+    uneven_stumble=CurriculumTermCfg(func=gradual_reward_weight_modification,
+        params={'term_name':'uneven_wheel_stumble_penalty','initial_weight':FRESH_UNEVEN_STUMBLE_WEIGHT,
+                'final_weight':FRESH_UNEVEN_STUMBLE_FINAL_WEIGHT,'start_it':0,
+                'end_it':FRESH_UNEVEN_STUMBLE_FINAL_UPDATE})
 
 
 @configclass

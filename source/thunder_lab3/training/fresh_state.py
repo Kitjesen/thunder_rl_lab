@@ -139,7 +139,7 @@ def restore_course(env, state, completed_updates):
     # manager still has the initial weights. Restore just the two timed schedules
     # before collecting the first resumed transition.
     curriculum_cfg = getattr(getattr(env, "cfg", None), "curriculum", None)
-    for name in ("base_linear_velocity_z", "base_height", "undesired_contacts"):
+    for name in ("base_linear_velocity_z", "base_height", "undesired_contacts", "uneven_stumble"):
         term = getattr(curriculum_cfg, name, None)
         if term is not None:
             term.func(env, env_ids=None, **term.params)

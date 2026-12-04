@@ -117,6 +117,7 @@ class FreshRunnerTests(unittest.TestCase):
             runner.logger.log = rec
             runner.learn(3)
             self.assertEqual(runner.completed_updates,3)
+            self.assertAlmostEqual(float(runner.alg.optimizer_stu_enc.param_groups[0]['lr']), float(cfg['algorithm']['student_encoder_learning_rate']), places=9)
             self.assertIn('mirror', losses[-1])
             self.assertTrue(math.isfinite(losses[-1]['mirror']))
             self.assertLess(sym_err(), err_before * 0.5)

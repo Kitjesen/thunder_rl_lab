@@ -103,6 +103,8 @@ from thunder_lab3.tasks.thunder.config import (
     FRESH_UNEVEN_STALL_MIN_CMD,
     FRESH_UNEVEN_STALL_MIN_RATIO,
     FRESH_UNEVEN_STALL_WEIGHT,
+    FRESH_UNEVEN_STUMBLE_FINAL_UPDATE,
+    FRESH_UNEVEN_STUMBLE_FINAL_WEIGHT,
     FRESH_UNEVEN_STUMBLE_FORCE_RATIO,
     FRESH_UNEVEN_STUMBLE_MIN_XY_N,
     FRESH_UNEVEN_STUMBLE_ORTHO_FORCE_SCALE_N,
@@ -233,7 +235,7 @@ class LocomotionV001OfflineTests(unittest.TestCase):
         self.assertEqual(FRESH_ROUGH_DOUBLE_FLIGHT_ENTRY_FRONT_SCALE, 1.0)
         self.assertEqual(FRESH_ROUGH_TROT_GAIT_WEIGHT, 0.90)
         self.assertEqual(FRESH_ROUGH_SWING_CLEARANCE_WEIGHT, 2.0)
-        self.assertEqual(FRESH_ROUGH_SWING_CLEARANCE_TARGET_M, 0.15)
+        self.assertEqual(FRESH_ROUGH_SWING_CLEARANCE_TARGET_M, 0.12)
         self.assertEqual(FRESH_ROUGH_SWING_CLEARANCE_AHEAD_M, 0.12)
         self.assertEqual(FRESH_ROUGH_SWING_CLEARANCE_OVER_TREAD_M, 0.05)
         self.assertTrue(FRESH_ROUGH_SWING_CLEARANCE_ALLOW_SINGLE)
@@ -259,7 +261,9 @@ class LocomotionV001OfflineTests(unittest.TestCase):
         self.assertEqual(STAIR_DROP_EDGE_MIN_DROP_M, 0.04)
         self.assertEqual(FRESH_STAIR_EDGE_SLIP_WEIGHT, -3.0)
         self.assertEqual(FRESH_STAIR_EDGE_SLIP_MIN_CONTACT_S, 0.08)
-        self.assertEqual(FRESH_UNEVEN_STUMBLE_WEIGHT, -1.20)
+        self.assertEqual(FRESH_UNEVEN_STUMBLE_WEIGHT, -0.25)
+        self.assertEqual(FRESH_UNEVEN_STUMBLE_FINAL_WEIGHT, -1.00)
+        self.assertEqual(FRESH_UNEVEN_STUMBLE_FINAL_UPDATE, 2500)
         self.assertEqual(FRESH_UNEVEN_STUMBLE_FORCE_RATIO, 1.8)
         self.assertEqual(FRESH_UNEVEN_STUMBLE_MIN_XY_N, 45.0)
         self.assertEqual(FRESH_UNEVEN_STUMBLE_ORTHO_MIN_XY_N, 25.0)
