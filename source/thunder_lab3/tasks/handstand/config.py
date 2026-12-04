@@ -40,9 +40,9 @@ HANDSTAND_HIP_ACTION_SCALE = 0.25
 HANDSTAND_LEG_ACTION_SCALE = 0.50
 HANDSTAND_WHEEL_ACTION_SCALE = 8.0
 
-# Sim2Real domain randomization for real-hardware deployment generalization (v2.5)
-# Used with terrain friction_combine_mode="multiply" (ground=1.0) so contact mu spans true [0.35, 1.80].
-HANDSTAND_FRICTION_RANGE = (0.35, 1.80)
+# Sim2Real domain randomization for real-hardware deployment generalization (v3.0 deployment-isomorphic)
+# Used with terrain friction_combine_mode="multiply" (ground=1.0) so contact mu spans true [0.33, 1.60].
+HANDSTAND_FRICTION_RANGE = (0.33, 1.60)
 HANDSTAND_MASS_SCALE_RANGE = (0.85, 1.15)
 HANDSTAND_BASE_COM_RANGE = {
     "x": (-0.05, 0.05),  # +-5 cm fore/aft payload & battery CoM shift (symmetric for 2-wheel balance)
@@ -54,14 +54,15 @@ HANDSTAND_PUSH_INTERVAL_RANGE_S = (4.5, 6.5)
 HANDSTAND_PUSH_LIN_VEL_RANGE = (-0.45, 0.45)
 HANDSTAND_PUSH_ANG_VEL_RANGE = (-0.45, 0.45)
 HANDSTAND_KICKUP_RAMP_S = 0.90  # Smooth cosine S-curve 0 -> 84 deg pitch rise (peak ~2.56 rad/s)
+HANDSTAND_LEG_TARGET_RATE_LIMIT = 12.0  # Exact match to BrainStem deployed LEG_RATE_LIMIT (rad/s)
 HANDSTAND_EFFORT_SCALE_LEG_RANGE = (0.78, 1.05)     # Battery voltage sag & thermal derating
 HANDSTAND_EFFORT_SCALE_WHEEL_RANGE = (0.85, 1.05)
 HANDSTAND_JOINT_FRICTION_LEG_RANGE = (0.0, 2.5)     # Gearbox Coulomb/viscous friction (Nm)
 HANDSTAND_JOINT_ARMATURE_LEG_RANGE = (0.0, 0.08)    # Reflected rotor inertia (kg*m^2)
-HANDSTAND_JOINT_FRICTION_WHEEL_RANGE = (0.0, 0.60)  # Realistic RS00/RS03 wheel cogging + tire rolling drag (Nm)
+HANDSTAND_JOINT_FRICTION_WHEEL_RANGE = (0.0, 0.55)  # Realistic RS00/RS03 wheel drag without hurting T2 spin
 HANDSTAND_KP_SCALE_RANGE = (0.80, 1.20)
 HANDSTAND_KD_SCALE_LEG_RANGE = (0.80, 1.20)
-HANDSTAND_KD_SCALE_WHEEL_RANGE = (0.85, 1.65)       # Covers real-hardware wheel KD spread without T2 spin regression
+HANDSTAND_KD_SCALE_WHEEL_RANGE = (1.15, 1.85)       # Centered around deployed wkd=1.60 (+-23% spread)
 HANDSTAND_ACTION_DELAY_MAX_STEPS = 2                # 0..2 control steps (0..40 ms) bus/RTOS latency
 HANDSTAND_ACTION_DELAY_JITTER_PROB = 0.15           # Per-step +1 frame bus jitter probability
 HANDSTAND_IMU_TILT_BIAS_RAD = 0.04                  # 3D (Rx, Ry, Rz) +-2.3 deg IMU mounting bias
@@ -144,14 +145,14 @@ HS_HIGH_SPIN_START_RAD_S = 3.0
 HS_HIGH_SPIN_FULL_RAD_S = 5.0
 
 # Curriculum schedules: (iteration, value) piecewise-linear knots
-# Tuned for v2.3 Sim2Real hardening warmstart from v2.2 model_3001.pt: full speed + high real kick-up ratio
+# v3.0: Unlock Thunder V5's full zero-scrub physical envelope (T2 -> 10.5 rad/s, Pose D' -> 12.4 rad/s ~ 2.0 rev/s)
 RSI_PROB_SCHEDULE = ((0.0, 0.18), (2000.0, 0.12))
-SPIN4_MIN_SCHEDULE = ((0.0, 4.00), (1500.0, 4.50))
-SPIN4_MAX_SCHEDULE = ((0.0, 7.50), (1500.0, 8.00))
+SPIN4_MIN_SCHEDULE = ((0.0, 4.50), (2000.0, 5.50))
+SPIN4_MAX_SCHEDULE = ((0.0, 8.00), (2000.0, 10.50))
 HANDSTAND_LIN_VEL_SCHEDULE = ((0.0, 1.30), (1500.0, 1.50))
 HANDSTAND_LOCO_SPIN_SCHEDULE = ((0.0, 3.00), (1500.0, 3.50))
-HS_HIGH_SPIN_MIN_SCHEDULE = ((0.0, 5.20), (1500.0, 6.00))
-HS_HIGH_SPIN_MAX_SCHEDULE = ((0.0, 10.50), (1500.0, 11.20))
+HS_HIGH_SPIN_MIN_SCHEDULE = ((0.0, 5.50), (2000.0, 6.50))
+HS_HIGH_SPIN_MAX_SCHEDULE = ((0.0, 11.00), (2000.0, 12.40))
 
 PLAY_MODES = ("showcase", "handstand", "spin", "auto")
 

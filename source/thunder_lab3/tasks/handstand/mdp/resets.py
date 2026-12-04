@@ -190,12 +190,12 @@ def reset_handstand_hybrid(
             spin_kick_frac = 0.35 + torch.rand(n, device=device, dtype=dtype) * 0.70
             # Full-speed Pose D' -> 4W-spin landing practice (v2.20): seed 50%..105% of target spin (up to +-8.5 rad/s)
             spin_land_frac = 0.50 + torch.rand(n, device=device, dtype=dtype) * 0.55
-            # For spinning kick-ups or emergency mid-spin drops where w_spin_cmd is small, seed +-5..8.5 rad/s spin
+            # For spinning kick-ups or emergency mid-spin drops where w_spin_cmd is small, seed +-5..10 rad/s spin
             kick_spin = torch.where(torch.rand(n, device=device) < 0.5, -1.0, 1.0).to(dtype) * (
-                5.0 + 3.5 * torch.rand(n, device=device, dtype=dtype)
+                5.0 + 5.0 * torch.rand(n, device=device, dtype=dtype)
             )
             emerg_spin = torch.where(torch.rand(n, device=device) < 0.5, -1.0, 1.0).to(dtype) * (
-                5.0 + 4.0 * torch.rand(n, device=device, dtype=dtype)
+                5.0 + 5.5 * torch.rand(n, device=device, dtype=dtype)
             )
             is_spin_kick = spawn_tuck4 & is_hs_cmd
             target_seed_w = torch.where(
@@ -212,7 +212,7 @@ def reset_handstand_hybrid(
                     torch.where(is_spin_kick, spin_kick_frac, seed_frac),
                 ),
             )
-            seeded_w = (eff_frac * target_seed_w).clamp(-8.5, 8.5)
+            seeded_w = (eff_frac * target_seed_w).clamp(-10.5, 10.5)
             root_vel[:, 5] = torch.where(seed_mask, seeded_w, torch.zeros_like(w_spin_cmd))
 
     # Joint positions & velocities

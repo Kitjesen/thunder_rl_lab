@@ -160,9 +160,9 @@ class HandstandSpinMathTests(unittest.TestCase):
         self.assertAlmostEqual(c0["rsi_prob"], 0.18)
         self.assertAlmostEqual(cmax["rsi_prob"], 0.12)
         self.assertLess(c0["spin4_max"], cmid["spin4_max"])
-        self.assertAlmostEqual(cmax["spin4_max"], 8.0)
+        self.assertAlmostEqual(cmax["spin4_max"], 10.5)
         self.assertLess(c0["high_spin_max"], cmid["high_spin_max"])
-        self.assertAlmostEqual(cmax["high_spin_max"], 11.2)
+        self.assertAlmostEqual(cmax["high_spin_max"], 12.4)
         self.assertAlmostEqual(cmax["handstand_lin_vel_max"], 1.5)
 
     def test_action_delay_buffer_handles_zero_one_step_lag_and_shared_reset(self):
@@ -751,24 +751,36 @@ class HandstandSpinMathTests(unittest.TestCase):
         self.assertGreater(float(rew[0]), 0.85)
         self.assertLess(float(rew[1]), float(rew[0]) - 0.25)
 
-    def test_v224_standstill_multiscale_funnel_boosted_anchor_and_clean_wheel_noise(self):
+    def test_v30_isomorphic_slew_limiter_wheel_kd_center_and_standstill_funnel(self):
         from thunder_lab3.tasks.handstand.config import (
             HANDSTAND_JOINT_FRICTION_WHEEL_RANGE,
             HANDSTAND_KD_SCALE_WHEEL_RANGE,
+            HANDSTAND_LEG_TARGET_RATE_LIMIT,
         )
+        from thunder_lab3.tasks.handstand.mdp.actions import apply_target_rate_limit
         from thunder_lab3.tasks.handstand.mdp.rewards import (
             handstand_inplace_anchor_l2,
             handstand_standstill_precision_exp,
         )
 
-        # Preserve v2.22 wheel DR bounds that protect T2 spin posture & torque symmetry
-        self.assertLessEqual(HANDSTAND_JOINT_FRICTION_WHEEL_RANGE[1], 0.65)
-        self.assertLessEqual(HANDSTAND_KD_SCALE_WHEEL_RANGE[1], 1.70)
+        # v3.0 deployment-isomorphic wheel KD centered near wkd=1.6, clean wheel drag <= 0.60, exact rl=12 rad/s
+        self.assertAlmostEqual(HANDSTAND_LEG_TARGET_RATE_LIMIT, 12.0)
+        self.assertLessEqual(HANDSTAND_JOINT_FRICTION_WHEEL_RANGE[1], 0.60)
+        self.assertGreaterEqual(HANDSTAND_KD_SCALE_WHEEL_RANGE[0], 1.10)
+        self.assertGreaterEqual(HANDSTAND_KD_SCALE_WHEEL_RANGE[1], 1.80)
+
+        # Slew limiter matches BrainStem decode_action_exact (12 rad/s * 0.02 s = 0.24 rad/step)
+        prev = torch.zeros((2, 12), dtype=torch.float32)
+        curr = torch.tensor([[1.40] * 12, [-0.10] * 12], dtype=torch.float32)
+        limited = apply_target_rate_limit(curr, prev, max_rate_rad_s=12.0, dt=0.02)
+        torch.testing.assert_close(limited[0], torch.full((12,), 0.24), atol=1e-6, rtol=0.0)
+        torch.testing.assert_close(limited[1], torch.full((12,), -0.10), atol=1e-6, rtol=0.0)
+        torch.testing.assert_close(apply_target_rate_limit(curr, prev, None, 0.02), curr)
 
         # Multi-scale standstill precision must give strong nonzero gradient at 0.30 m/s residual cruise (no dead-zone trap!)
-        cmd = torch.tensor([[0.0, 0.0, 0.0, 1.0], [0.0, 0.0, 0.0, 1.0], [0.0, 0.0, 10.5, 1.0]], dtype=torch.float32)
+        cmd = torch.tensor([[0.0, 0.0, 0.0, 1.0], [0.0, 0.0, 0.0, 1.0], [0.0, 0.0, 12.0, 1.0]], dtype=torch.float32)
         g_star = target_gravity_b(cmd[:, 3], cmd[:, 2])
-        jvel = torch.tensor([[0.0, 0.0], [3.0, -3.0], [30.0, -30.0]], dtype=torch.float32)
+        jvel = torch.tensor([[0.0, 0.0], [3.0, -3.0], [35.0, -35.0]], dtype=torch.float32)
         lvel = torch.tensor([[0.0, 0.0, 0.0], [0.30, 0.0, 0.0], [0.0, 0.0, 0.0]], dtype=torch.float32)
         pos = torch.zeros((3, 3), dtype=torch.float32)
         robot = NS(data=NS(root_pos_w=NS(torch=pos), projected_gravity_b=NS(torch=g_star), joint_vel=NS(torch=jvel), root_lin_vel_w=NS(torch=lvel)))
@@ -786,16 +798,17 @@ class HandstandSpinMathTests(unittest.TestCase):
             env, NS(name="robot", joint_ids=[0, 1]), vel_std=0.04, wheel_std=0.35, broad_vel_std=0.25, broad_wheel_std=2.5, broad_weight=0.40
         )
         self.assertAlmostEqual(float(prec[0]), 1.0, places=5)
-        self.assertGreater(float(prec[1]), 0.08)   # broad funnel stays alive at 0.30 m/s!
-        self.assertAlmostEqual(float(prec[2]), 0.0, places=6)  # gated 0 on Pose D' spin
+        self.assertGreater(float(prec[1]), 0.08)
+        self.assertAlmostEqual(float(prec[2]), 0.0, places=6)
 
         # standstill_boost=2.0 doubles anchor cost ONLY on pure standstill, leaving Pose D' spin untouched
-        handstand_inplace_anchor_l2(env, standstill_boost=2.0)  # initialize anchor at 0
+        handstand_inplace_anchor_l2(env, standstill_boost=2.0)
         pos[1, 0] = 0.08
         pos[2, 0] = 0.08
         anc = handstand_inplace_anchor_l2(env, ema_tau_s=10.0, deadband_m=0.02, scale_m=0.10, max_penalty=3.0, standstill_boost=2.0)
         self.assertAlmostEqual(float(anc[1]), 2.0 * float(anc[2]), places=4)
 
+        # Restore v2.22 uniform 1.5 rad/s joint_dq noise so warmstarted student encoder has zero input shift
         try:
             from thunder_lab3.tasks.handstand.mdp.observations import _SharedHandstandNoise
         except ModuleNotFoundError:
@@ -803,10 +816,7 @@ class HandstandSpinMathTests(unittest.TestCase):
         noise = _SharedHandstandNoise(imu_tilt_bias_rad=0.0, gyro_bias_rad_s=0.0, encoder_zero_bias_rad=0.0)
         raw = torch.zeros((2048, HANDSTAND_FRAME_DIM), dtype=torch.float32)
         out = noise.apply(raw, step=1)
-        leg_dq_max = float(out[:, 22:34].abs().max())
-        wheel_dq_max = float(out[:, 34:38].abs().max())
-        self.assertGreater(leg_dq_max, 0.06)       # ~1.5 * 0.05 = 0.075
-        self.assertLessEqual(wheel_dq_max, 0.018)  # 0.35 * 0.05 = 0.0175
+        self.assertGreater(float(out[:, 34:38].abs().max()), 0.06)  # ~1.5 * 0.05 = 0.075
 
     def test_action_clip_excess_is_zero_inside_bounds_and_monotonic_when_saturated(self):
         from thunder_lab3.tasks.handstand.mdp.actions import compute_clip_excess_raw

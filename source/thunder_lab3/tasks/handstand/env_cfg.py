@@ -51,6 +51,7 @@ from .config import (
     HANDSTAND_KD_SCALE_WHEEL_RANGE,
     HANDSTAND_KP_SCALE_RANGE,
     HANDSTAND_LEG_ACTION_SCALE,
+    HANDSTAND_LEG_TARGET_RATE_LIMIT,
     HANDSTAND_MASS_SCALE_RANGE,
     HANDSTAND_PHYSICS_SCHEMA,
     HANDSTAND_PUSH_ANG_VEL_RANGE,
@@ -156,6 +157,7 @@ class HandstandActionsCfg:
         min_delay=0,
         max_delay=HANDSTAND_ACTION_DELAY_MAX_STEPS,
         jitter_prob=HANDSTAND_ACTION_DELAY_JITTER_PROB,
+        max_target_rate_rad_s=HANDSTAND_LEG_TARGET_RATE_LIMIT,
     )
     joint_vel = DelayedJointVelocityActionCfg(
         asset_name="robot",
@@ -167,6 +169,7 @@ class HandstandActionsCfg:
         min_delay=0,
         max_delay=HANDSTAND_ACTION_DELAY_MAX_STEPS,
         jitter_prob=HANDSTAND_ACTION_DELAY_JITTER_PROB,
+        max_target_rate_rad_s=HANDSTAND_LEG_TARGET_RATE_LIMIT,
     )
 
 
@@ -329,7 +332,7 @@ class HandstandRewardsCfg:
     )
     rear_wheels_height = RewardTermCfg(
         func=hs_mdp.rear_wheels_height,
-        weight=2.0,
+        weight=2.2,
         params={"min_h": 0.15, "span_b": 0.80, "span_d": 1.55},
     )
     mode_base_height = RewardTermCfg(
@@ -383,8 +386,8 @@ class HandstandRewardsCfg:
     # Mode-specific clean postures: Pose B (84 deg) -> zero-splay Pose D' (89 deg), and 4-wheel POSE -> low tuck spin
     handstand_rear_posture = RewardTermCfg(
         func=hs_mdp.handstand_rear_posture_exp,
-        weight=2.8,
-        params={"broad_sigma": 14.0, "fine_sigma": 1.2},
+        weight=3.0,
+        params={"broad_sigma": 14.0, "fine_sigma": 0.85},
     )
     four_wheel_posture = RewardTermCfg(
         func=hs_mdp.four_wheel_posture_exp,
