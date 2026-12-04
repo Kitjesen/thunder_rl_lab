@@ -640,18 +640,17 @@ def rough_double_flight_penalty(env, sensor_cfg, command_name='base_velocity',
                                 local_flat_max_ptp_m=0.03, contact_threshold_n=10.0,
                                 min_cmd_speed=0.1, flat_turn_cmd_threshold=None,
                                 down_pitch_deg=None, down_scale=1.0,
-                                entry_pitch_deg=None, entry_front_scale=1.0):
-    """Penalize simultaneous front-pair or rear-pair flight while stepping on uneven terrain or flat turns.
+                                entry_pitch_deg=None, entry_front_scale=1.0,
+                                down_terrains=(), multi_air_scale=0.0):
+    """Penalize simultaneous front-pair, rear-pair, or >=3-wheel flight on uneven terrain / flat turns.
 
     Strictly 0 on straight flat tiles, straight pit floors (local-flat), smooth slopes, and standing.
-    Eliminates front-wheel double-hop pouncing while keeping diagonal trot completely unpenalized.
-    When ``down_pitch_deg`` is provided, amplifies pair-flight penalties by ``down_scale`` during
-    nose-down descent (``pitch > down_pitch_deg``) to prevent downstairs ``[^^GG]`` ledge-diving
-    and ``[GG^^]`` endos. When ``entry_pitch_deg`` is provided with ``entry_front_scale < 1.0``,
-    relaxes front double-flight strictly when driving forward on level non-smooth terrain into a
-    rising step ahead (``|pitch| < entry_pitch_deg``, never on flat turns or downstairs ledges) so
-    mirror-symmetric policies can clear Step 1 immediately without stalling on the L/R symmetry
-    saddle point while rear double-flight stays fully penalized. 100% L/R mirror invariant.
+    Eliminates front-wheel double-hop pouncing and thin-air stair drop-offs while keeping diagonal
+    trot completely unpenalized. When ``down_pitch_deg`` or ``down_terrains`` is provided, amplifies
+    pair/multi-flight penalties by ``down_scale`` during descent (including the very first top ledge
+    of ``pyramid_stairs`` before pitch builds) to eliminate ``[^^GG]`` / ``[^^G^]`` ledge free-falls.
+    When ``multi_air_scale > 0``, adds ``multi_air_scale * (air_count - 2)+`` whenever >=3 wheels
+    lose ground contact simultaneously. 100% L/R mirror invariant.
     """
     c = _wheel_contact_mask(env, sensor_cfg, contact_threshold_n)
     front_double_air = (1.0 - c[:, 0]) * (1.0 - c[:, 1])
@@ -678,8 +677,15 @@ def rough_double_flight_penalty(env, sensor_cfg, command_name='base_velocity',
         )
         front_cost = torch.where(level_rising_entry, float(entry_front_scale) * front_cost, front_cost)
     cost = front_cost + rear_double_air
-    if down_pitch_deg is not None and float(down_scale) != 1.0:
-        descending = pitch_signed > math.radians(float(down_pitch_deg))
+    if float(multi_air_scale) > 0.0:
+        air_count = (1.0 - c).sum(dim=1)
+        cost = cost + float(multi_air_scale) * (air_count - 2.0).clamp_min(0.0)
+    if float(down_scale) != 1.0 and (down_pitch_deg is not None or down_terrains):
+        descending = torch.zeros(c.shape[0], dtype=torch.bool, device=c.device)
+        if down_pitch_deg is not None:
+            descending = descending | (pitch_signed > math.radians(float(down_pitch_deg)))
+        if down_terrains:
+            descending = descending | _terrain_type_mask(env, down_terrains)
         cost = torch.where(descending, float(down_scale) * cost, cost)
     return torch.where(active, cost, 0.0)
 
@@ -846,6 +852,69 @@ def rough_stride_rhythm_reward(env, sensor_cfg, command_name='base_velocity',
         flat_turn_cmd_threshold=flat_turn_cmd_threshold,
     )
     return torch.where(active, (first_w * stride_gain * leg_w).sum(dim=1), 0.0)
+
+
+def stair_wheel_lock_l2(env, wheel_joint_cfg, sensor_cfg,
+                        height_sensor_cfg=None,
+                        stair_terrains=('pyramid_stairs', 'pyramid_stairs_inv', 'boxes'),
+                        local_flat_x=(-0.5, 0.55), local_flat_y=(-0.4, 0.4),
+                        local_flat_max_ptp_m=0.03, wheel_radius_m=0.10,
+                        contact_threshold_n=10.0, deadband_mps=0.05,
+                        grounded_scale=1.5, airborne_scale=0.5, max_per_wheel=2.0):
+    """Brake wheel rotation strictly on sharp step/box terrains so round tires plant like point feet.
+
+    Active only on ``stair_terrains`` when the local footprint is non-flat (exact 0.0 on flat
+    tiles, flat stair platforms/pit floors, smooth slopes, random rough, and wave so wheeled
+    rolling on smooth/continuous ground is completely preserved). Eliminates grounded backward
+    roll-off on upstairs treads, fast spinning-tire edge skids, and rolling straight off
+    downstairs ledges. 100% L/R mirror invariant.
+    """
+    data = env.scene[wheel_joint_cfg.name].data
+    w_vel = tensor(data.joint_vel)[:, wheel_joint_cfg.joint_ids]
+    if w_vel.ndim != 2 or w_vel.shape[1] != 4:
+        raise ValueError(f'Expected 4 wheel joints in [FR, FL, RR, RL] order, got {tuple(w_vel.shape)}')
+    v_rim_abs = w_vel.abs() * float(wheel_radius_m)
+    err_sq = (v_rim_abs - float(deadband_mps)).clamp_min(0.0).square()
+    c = _wheel_contact_mask(env, sensor_cfg, contact_threshold_n)
+    w_scale = torch.where(c > 0.5, float(grounded_scale), float(airborne_scale))
+    cost = (w_scale * err_sq).clamp(max=float(max_per_wheel)).sum(dim=1)
+    on_steps = _terrain_type_mask(env, stair_terrains) & (
+        ~_local_flat_mask(env, height_sensor_cfg, local_flat_x, local_flat_y, local_flat_max_ptp_m)
+    )
+    return torch.where(on_steps, cost, 0.0)
+
+
+def stair_edge_slip_penalty(env, sensor_cfg, command_name='base_velocity',
+                            height_sensor_cfg=None, smooth_terrains=SMOOTH_ROLLING_TERRAINS,
+                            local_flat_x=(-0.5, 0.55), local_flat_y=(-0.4, 0.4),
+                            local_flat_max_ptp_m=0.03, min_cmd_speed=0.1,
+                            min_contact_s=0.10):
+    """Penalize brief step-edge touches (< ``min_contact_s``) that immediately slip back into air.
+
+    Uses ``ContactSensor.compute_first_air`` and ``last_contact_time`` in canonical [FR, FL, RR, RL]
+    order. Fires once on the exact liftoff frame when a wheel only held ground contact for
+    ``0 < last_contact_time < min_contact_s`` (the signature of grazing a stair nosing or slipping
+    off a step edge). Exact 0.0 for solid stances (``>= min_contact_s``), episode spawn
+    (``last_contact_time == 0``), flat ground, pit floors, slopes, and standing.
+    100% L/R mirror invariant.
+    """
+    sensor = env.scene.sensors[sensor_cfg.name]
+    first_air = sensor.compute_first_air(env.step_dt)
+    if not isinstance(first_air, torch.Tensor):
+        first_air = first_air.torch
+    first_air_w = first_air[:, sensor_cfg.body_ids].float()
+    last_contact = tensor(sensor.data.last_contact_time)[:, sensor_cfg.body_ids]
+    if first_air_w.shape[1] != 4 or last_contact.shape[1] != 4:
+        raise ValueError(f'Expected 4 wheels in [FR, FL, RR, RL] order, got {tuple(first_air_w.shape)}')
+    min_c = float(min_contact_s)
+    brief_touch = (last_contact > 1.0e-4) & (last_contact < min_c)
+    slip_sev = torch.where(brief_touch, (min_c - last_contact) / max(min_c, 1.0e-6), 0.0)
+    active = _uneven_moving_mask(
+        env, command_name, height_sensor_cfg, smooth_terrains,
+        local_flat_x, local_flat_y, local_flat_max_ptp_m, min_cmd_speed,
+        flat_turn_cmd_threshold=None,
+    )
+    return torch.where(active, (first_air_w * slip_sev).sum(dim=1), 0.0)
 
 
 def uneven_wheel_stumble_penalty(env, sensor_cfg, command_name='base_velocity',

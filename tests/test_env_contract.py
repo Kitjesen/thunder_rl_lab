@@ -24,6 +24,7 @@ from thunder_lab3.tasks.thunder.config import (
     FRESH_MAX_WHEEL_BEHIND_HIP_M,FRESH_MIN_CALF_FWD_DEG,FRESH_PITCH_DOWN_SCALE,
     FRESH_ROUGH_DOUBLE_FLIGHT_DOWN_PITCH_DEG,FRESH_ROUGH_DOUBLE_FLIGHT_DOWN_SCALE,
     FRESH_ROUGH_DOUBLE_FLIGHT_ENTRY_FRONT_SCALE,FRESH_ROUGH_DOUBLE_FLIGHT_ENTRY_PITCH_DEG,
+    FRESH_ROUGH_DOUBLE_FLIGHT_MULTI_AIR_SCALE,
     FRESH_ROUGH_DOUBLE_FLIGHT_WEIGHT,FRESH_ROUGH_OVERHANG_MAX_AIR_S,FRESH_ROUGH_OVERHANG_PENALTY_WEIGHT,
     FRESH_ROUGH_STRIDE_MAX_AIR_S,FRESH_ROUGH_STRIDE_MIN_AIR_S,
     FRESH_ROUGH_STRIDE_REAR_SCALE,FRESH_ROUGH_STRIDE_RHYTHM_WEIGHT,FRESH_ROUGH_STRIDE_STUTTER_SCALE,
@@ -35,6 +36,9 @@ from thunder_lab3.tasks.thunder.config import (
     FRESH_SMOOTH_WHEEL_AIRBORNE_FLAT_TURN_SCALE,
     FRESH_SMOOTH_WHEEL_AIRBORNE_SLOPE_SCALE,
     FRESH_SMOOTH_WHEEL_AIRBORNE_TURN_CMD,FRESH_SMOOTH_WHEEL_AIRBORNE_WEIGHT,
+    FRESH_STAIR_EDGE_SLIP_MIN_CONTACT_S,FRESH_STAIR_EDGE_SLIP_WEIGHT,
+    FRESH_STAIR_WHEEL_LOCK_AIR_SCALE,FRESH_STAIR_WHEEL_LOCK_DEADBAND_MPS,
+    FRESH_STAIR_WHEEL_LOCK_GND_SCALE,FRESH_STAIR_WHEEL_LOCK_WEIGHT,
     FRESH_STAND_STILL_POSTURE_SCALE,FRESH_STRAIGHT_VY_L2_WEIGHT,FRESH_TRACK_YAW_STD,FRESH_TRACK_YAW_WEIGHT,
     FRESH_UNEVEN_STALL_MIN_CMD,FRESH_UNEVEN_STALL_MIN_RATIO,FRESH_UNEVEN_STALL_WEIGHT,
     FRESH_UNEVEN_STUMBLE_FORCE_RATIO,FRESH_UNEVEN_STUMBLE_MIN_XY_N,FRESH_UNEVEN_STUMBLE_WEIGHT,
@@ -357,6 +361,8 @@ class FullContractTest(unittest.TestCase):
         self.assertEqual(fresh.rough_double_flight_penalty.params['flat_turn_cmd_threshold'],FRESH_SMOOTH_WHEEL_AIRBORNE_TURN_CMD)
         self.assertEqual(fresh.rough_double_flight_penalty.params['down_pitch_deg'],FRESH_ROUGH_DOUBLE_FLIGHT_DOWN_PITCH_DEG)
         self.assertEqual(fresh.rough_double_flight_penalty.params['down_scale'],FRESH_ROUGH_DOUBLE_FLIGHT_DOWN_SCALE)
+        self.assertEqual(fresh.rough_double_flight_penalty.params['down_terrains'],('pyramid_stairs',))
+        self.assertEqual(fresh.rough_double_flight_penalty.params['multi_air_scale'],FRESH_ROUGH_DOUBLE_FLIGHT_MULTI_AIR_SCALE)
         self.assertEqual(fresh.rough_double_flight_penalty.params['entry_pitch_deg'],FRESH_ROUGH_DOUBLE_FLIGHT_ENTRY_PITCH_DEG)
         self.assertEqual(fresh.rough_double_flight_penalty.params['entry_front_scale'],FRESH_ROUGH_DOUBLE_FLIGHT_ENTRY_FRONT_SCALE)
         self.assertFalse(hasattr(old,'rough_double_flight_penalty'))
@@ -390,6 +396,16 @@ class FullContractTest(unittest.TestCase):
         self.assertEqual(fresh.rough_stride_rhythm_reward.params['stutter_scale'],FRESH_ROUGH_STRIDE_STUTTER_SCALE)
         self.assertEqual(fresh.rough_stride_rhythm_reward.params['flat_turn_cmd_threshold'],FRESH_SMOOTH_WHEEL_AIRBORNE_TURN_CMD)
         self.assertFalse(hasattr(old,'rough_stride_rhythm_reward'))
+        self.assertIs(fresh.stair_wheel_lock_l2.func,mdp.stair_wheel_lock_l2)
+        self.assertEqual(fresh.stair_wheel_lock_l2.weight,FRESH_STAIR_WHEEL_LOCK_WEIGHT)
+        self.assertEqual(fresh.stair_wheel_lock_l2.params['deadband_mps'],FRESH_STAIR_WHEEL_LOCK_DEADBAND_MPS)
+        self.assertEqual(fresh.stair_wheel_lock_l2.params['grounded_scale'],FRESH_STAIR_WHEEL_LOCK_GND_SCALE)
+        self.assertEqual(fresh.stair_wheel_lock_l2.params['airborne_scale'],FRESH_STAIR_WHEEL_LOCK_AIR_SCALE)
+        self.assertFalse(hasattr(old,'stair_wheel_lock_l2'))
+        self.assertIs(fresh.stair_edge_slip_penalty.func,mdp.stair_edge_slip_penalty)
+        self.assertEqual(fresh.stair_edge_slip_penalty.weight,FRESH_STAIR_EDGE_SLIP_WEIGHT)
+        self.assertEqual(fresh.stair_edge_slip_penalty.params['min_contact_s'],FRESH_STAIR_EDGE_SLIP_MIN_CONTACT_S)
+        self.assertFalse(hasattr(old,'stair_edge_slip_penalty'))
         self.assertIs(fresh.uneven_wheel_stumble_penalty.func,mdp.uneven_wheel_stumble_penalty)
         self.assertEqual(fresh.uneven_wheel_stumble_penalty.weight,FRESH_UNEVEN_STUMBLE_WEIGHT)
         self.assertEqual(fresh.uneven_wheel_stumble_penalty.params['force_ratio'],FRESH_UNEVEN_STUMBLE_FORCE_RATIO)
@@ -1219,6 +1235,69 @@ class FullContractTest(unittest.TestCase):
         torch.testing.assert_close(trot_v15, torch.tensor([1.0, 0.0, 1.0, 0.0, 0.0]), atol=1e-6, rtol=0.0)
         torch.testing.assert_close(cl_v15, torch.tensor([0.24, 0.0, 0.04, 0.0, 0.0]), atol=1e-5, rtol=0.0)
         torch.testing.assert_close(ov_v15, torch.tensor([0.0, 0.32, 0.0, 0.44, 0.0]), atol=1e-5, rtol=0.0)
+
+        # v1.6 stair wheel-lock, brief edge-slip penalty, and full-pyramid_stairs + >=3-air amplification:
+        # 5 envs:
+        #   0: stairs_up, wheels locked (w_vel=0), solid 200ms stance liftoff -> lock=0, slip=0
+        #   1: stairs_up, FR+RL grounded rolling 0.85 m/s (err=0.80) & FL+RR airborne 1.05 m/s (err=1.0),
+        #      FL 40ms edge-slip liftoff -> lock=2*(1.5*0.64 + 0.5*1.0)=2.92, slip=(0.10-0.04)/0.10=0.60
+        #   2: stairs_down top ledge (pitch=+3 deg < 8 deg!), [^^G^] 3-wheel thin air, RL 0.0ms spawn ->
+        #      df = 4.0 * (1.0 front_df + 3.0 * 1.0 three_air) = 16.0, slip=0.0
+        #   3: flat tile rolling 1.0 m/s -> lock=0, slip=0
+        #   4: slope_up rolling 1.0 m/s -> lock=0, slip=0
+        wvel_v16 = torch.tensor([
+            [0.0, 0.0, 0.0, 0.0],
+            [8.5, -10.5, 10.5, -8.5],
+            [0.0, 0.0, 0.0, 0.0],
+            [10.0, -10.0, 10.0, -10.0],
+            [10.0, -10.0, 10.0, -10.0],
+        ], dtype=torch.float32)
+        cf_v16 = torch.zeros(5, 4, 3)
+        cf_v16[0, :, 2] = 150.0
+        cf_v16[1, [0, 3], 2] = 150.0   # FR+RL grounded, FL+RR airborne
+        cf_v16[2, 2, 2] = 150.0        # [^^G^] 3 wheels airborne on stairs_down top ledge!
+        cf_v16[3:, :, 2] = 150.0
+        first_air_v16 = torch.zeros(5, 4, dtype=torch.bool)
+        first_air_v16[0, 1] = True     # solid 200ms liftoff -> 0
+        first_air_v16[1, 1] = True     # 40ms edge-slip -> 0.60
+        first_air_v16[2, 3] = True     # 0ms reset spawn -> 0
+        first_air_v16[3, 1] = True     # flat -> 0
+        first_air_v16[4, 1] = True     # slope -> 0
+        last_c_v16 = torch.tensor([
+            [0.20, 0.20, 0.20, 0.20],
+            [0.20, 0.04, 0.20, 0.20],
+            [0.0,  0.0,  0.20, 0.0],
+            [0.04, 0.04, 0.04, 0.04],
+            [0.04, 0.04, 0.04, 0.04],
+        ], dtype=torch.float32)
+        g_v16 = torch.tensor([grav_signed(-15.0), grav_signed(-15.0), grav_signed(+3.0), grav_signed(0.0), grav_signed(-30.0)], dtype=torch.float32)
+        masks_v16 = {
+            'flat': torch.tensor([False, False, False, True, False]),
+            'hf_pyramid_slope_inv': torch.tensor([False, False, False, False, True]),
+            'pyramid_stairs_inv': torch.tensor([True, True, False, False, False]),
+            'pyramid_stairs': torch.tensor([False, False, True, False, False]),
+        }
+        sc_v16 = Scene(robot=NS(data=NS(joint_vel=NS(torch=wvel_v16), projected_gravity_b=NS(torch=g_v16))))
+        sc_v16.terrain = NS(cfg=NS(terrain_type='generator', terrain_generator=NS(sub_terrains={
+            'flat': None, 'hf_pyramid_slope_inv': None, 'pyramid_stairs_inv': None, 'pyramid_stairs': None})),
+            terrain_types=torch.zeros(5, dtype=torch.long))
+        sc_v16.sensors = {'contact_forces': NS(
+            compute_first_air=lambda dt: first_air_v16,
+            data=NS(net_normal_forces_w=NS(torch=cf_v16), last_contact_time=NS(torch=last_c_v16)),
+        )}
+        env_v16 = NS(scene=sc_v16, num_envs=5, device='cpu', step_dt=0.02,
+                     command_manager=NS(get_command=lambda _: torch.tensor([[0.8, 0.0, 0.0]]*5)))
+        wj_v16 = NS(name='robot', joint_ids=[0, 1, 2, 3])
+        with patch.object(mdp, 'get_terrain_masks', return_value=masks_v16):
+            lk_v16 = mdp.stair_wheel_lock_l2(env_v16, wj_v16, wcfg, deadband_mps=0.05, grounded_scale=1.5, airborne_scale=0.5)
+            sl_v16 = mdp.stair_edge_slip_penalty(env_v16, wcfg, min_contact_s=0.10)
+            df_v16 = mdp.rough_double_flight_penalty(
+                env_v16, wcfg, down_pitch_deg=8.0, down_scale=4.0,
+                down_terrains=('pyramid_stairs',), multi_air_scale=3.0,
+            )
+        torch.testing.assert_close(lk_v16, torch.tensor([0.0, 2.92, 0.0, 0.0, 0.0]), atol=1e-5, rtol=0.0)
+        torch.testing.assert_close(sl_v16, torch.tensor([0.0, 0.60, 0.0, 0.0, 0.0]), atol=1e-5, rtol=0.0)
+        torch.testing.assert_close(df_v16, torch.tensor([0.0, 0.0, 16.0, 0.0, 0.0]), atol=1e-5, rtol=0.0)
 
         # calf_backward_splay_l2 upper_scale=2.5 amplifies >52 deg crutch over-extension without affecting <10 deg
         q_id=mdp.quat_from_euler_xyz(torch.tensor([0.0]), torch.tensor([0.0]), torch.tensor([0.0])).repeat(2, 1)
