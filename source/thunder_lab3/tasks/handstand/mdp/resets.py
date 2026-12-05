@@ -61,8 +61,16 @@ def randomize_actuator_effort_limits(
                 robot.write_joint_effort_limit_to_sim(lim[ids], joint_ids=act.joint_indices, env_ids=ids)
 
 
+_POSE_TENSOR_CACHE: dict[tuple, torch.Tensor] = {}
+
+
 def _pose_tensor(robot, pose_dict, device, dtype):
-    return torch.tensor([pose_dict[name] for name in robot.joint_names], device=device, dtype=dtype)
+    key = (id(pose_dict), tuple(robot.joint_names), device, dtype)
+    cached = _POSE_TENSOR_CACHE.get(key)
+    if cached is None:
+        cached = torch.tensor([pose_dict[name] for name in robot.joint_names], device=device, dtype=dtype)
+        _POSE_TENSOR_CACHE[key] = cached
+    return cached
 
 
 def reset_handstand_hybrid(

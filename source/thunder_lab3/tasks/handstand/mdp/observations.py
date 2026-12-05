@@ -32,9 +32,12 @@ def _joint_ids(env):
 def _wheel_body_ids(env):
     if not hasattr(env, "_handstand_wheel_body_ids"):
         robot = env.scene["robot"]
+        front = [robot.body_names.index(n) for n in FRONT_WHEEL_BODIES]
+        rear = [robot.body_names.index(n) for n in REAR_WHEEL_BODIES]
         env._handstand_wheel_body_ids = {
-            "front": [robot.body_names.index(n) for n in FRONT_WHEEL_BODIES],
-            "rear": [robot.body_names.index(n) for n in REAR_WHEEL_BODIES],
+            "front": front,
+            "rear": rear,
+            "all": front + rear,
         }
     return env._handstand_wheel_body_ids
 
@@ -101,6 +104,10 @@ class _SharedHandstandNoise:
         self.gyro_bias = None
         self.encoder_bias = None
         self.bias_valid = None
+        self._bias_dirty = True
+        self._sample_dirty = True
+        self._amplitude = None
+        self._scale = None
 
     def reset(self, env_ids=None):
         idx = slice(None) if env_ids is None else env_ids
@@ -108,6 +115,8 @@ class _SharedHandstandNoise:
             self.valid[idx] = False
         if self.bias_valid is not None:
             self.bias_valid[idx] = False
+        self._bias_dirty = True
+        self._sample_dirty = True
 
     def apply(self, raw: torch.Tensor, step: int) -> torch.Tensor:
         if raw.ndim != 2 or raw.shape[1] != HANDSTAND_FRAME_DIM:
@@ -121,45 +130,62 @@ class _SharedHandstandNoise:
             self.gyro_bias = torch.zeros((len(raw), 3), dtype=raw.dtype, device=raw.device)
             self.encoder_bias = torch.zeros((len(raw), 12), dtype=raw.dtype, device=raw.device)
             self.bias_valid = torch.zeros(len(raw), dtype=torch.bool, device=raw.device)
-        refresh_bias = ~self.bias_valid
-        if refresh_bias.any():
-            count = int(refresh_bias.sum().item())
-            if self.imu_tilt_bias_rad > 0.0:
-                self.imu_roll_bias[refresh_bias] = (
-                    2.0 * torch.rand(count, dtype=raw.dtype, device=raw.device) - 1.0
-                ) * self.imu_tilt_bias_rad
-                self.imu_pitch_bias[refresh_bias] = (
-                    2.0 * torch.rand(count, dtype=raw.dtype, device=raw.device) - 1.0
-                ) * self.imu_tilt_bias_rad
-                self.imu_yaw_bias[refresh_bias] = (
-                    2.0 * torch.rand(count, dtype=raw.dtype, device=raw.device) - 1.0
-                ) * self.imu_tilt_bias_rad
-            else:
-                self.imu_roll_bias[refresh_bias] = 0.0
-                self.imu_pitch_bias[refresh_bias] = 0.0
-                self.imu_yaw_bias[refresh_bias] = 0.0
-            if self.gyro_bias_rad_s > 0.0:
-                self.gyro_bias[refresh_bias] = (
-                    2.0 * torch.rand((count, 3), dtype=raw.dtype, device=raw.device) - 1.0
-                ) * self.gyro_bias_rad_s
-            else:
-                self.gyro_bias[refresh_bias] = 0.0
-            if self.encoder_zero_bias_rad > 0.0:
-                self.encoder_bias[refresh_bias] = (
-                    2.0 * torch.rand((count, 12), dtype=raw.dtype, device=raw.device) - 1.0
-                ) * self.encoder_zero_bias_rad
-            else:
-                self.encoder_bias[refresh_bias] = 0.0
-            self.bias_valid[refresh_bias] = True
+            # Noise on gyro(3), gravity(3), leg_q(12), joint_dq(16)=1.5 (exact v2.22 distribution; prevents dq_wheel
+            # overfitting and zero-pitch cruise traps under real wheel friction/KD); commands(4) and prev_actions(16) exact.
+            self._amplitude = raw.new_tensor([0.2] * 3 + [0.05] * 3 + [0.0] * 4 + [0.03] * 12 + [1.5] * 16 + [0.0] * 16)
+            self._scale = raw.new_tensor(
+                [0.25] * 3
+                + [1.0] * 3
+                + [1.0, 1.0, HANDSTAND_W_SPIN_OBS_SCALE, 1.0]
+                + [1.0] * 12
+                + [0.05] * 16
+                + [1.0] * 16
+            )
+            self._bias_dirty = True
+            self._sample_dirty = True
+        if self._bias_dirty:
+            refresh_bias = ~self.bias_valid
+            if refresh_bias.any():
+                count = int(refresh_bias.sum().item())
+                if self.imu_tilt_bias_rad > 0.0:
+                    self.imu_roll_bias[refresh_bias] = (
+                        2.0 * torch.rand(count, dtype=raw.dtype, device=raw.device) - 1.0
+                    ) * self.imu_tilt_bias_rad
+                    self.imu_pitch_bias[refresh_bias] = (
+                        2.0 * torch.rand(count, dtype=raw.dtype, device=raw.device) - 1.0
+                    ) * self.imu_tilt_bias_rad
+                    self.imu_yaw_bias[refresh_bias] = (
+                        2.0 * torch.rand(count, dtype=raw.dtype, device=raw.device) - 1.0
+                    ) * self.imu_tilt_bias_rad
+                else:
+                    self.imu_roll_bias[refresh_bias] = 0.0
+                    self.imu_pitch_bias[refresh_bias] = 0.0
+                    self.imu_yaw_bias[refresh_bias] = 0.0
+                if self.gyro_bias_rad_s > 0.0:
+                    self.gyro_bias[refresh_bias] = (
+                        2.0 * torch.rand((count, 3), dtype=raw.dtype, device=raw.device) - 1.0
+                    ) * self.gyro_bias_rad_s
+                else:
+                    self.gyro_bias[refresh_bias] = 0.0
+                if self.encoder_zero_bias_rad > 0.0:
+                    self.encoder_bias[refresh_bias] = (
+                        2.0 * torch.rand((count, 12), dtype=raw.dtype, device=raw.device) - 1.0
+                    ) * self.encoder_zero_bias_rad
+                else:
+                    self.encoder_bias[refresh_bias] = 0.0
+                self.bias_valid[refresh_bias] = True
+            self._bias_dirty = False
         if self.step != step:
-            self.valid.zero_()
+            # In-place uniform sample for all envs avoids boolean-mask CUDA sync and temp allocations.
+            self.sample.uniform_(-1.0, 1.0).mul_(self._amplitude)
+            self.valid.fill_(True)
             self.step = step
-        refresh = ~self.valid
-        # Noise on gyro(3), gravity(3), leg_q(12), joint_dq(16)=1.5 (exact v2.22 distribution; prevents dq_wheel
-        # overfitting and zero-pitch cruise traps under real wheel friction/KD); commands(4) and prev_actions(16) exact.
-        amplitude = raw.new_tensor([0.2] * 3 + [0.05] * 3 + [0.0] * 4 + [0.03] * 12 + [1.5] * 16 + [0.0] * 16)
-        self.sample[refresh] = (2.0 * torch.rand_like(raw[refresh]) - 1.0) * amplitude
-        self.valid[refresh] = True
+            self._sample_dirty = False
+        elif self._sample_dirty:
+            refresh = ~self.valid
+            self.sample[refresh] = (2.0 * torch.rand_like(raw[refresh]) - 1.0) * self._amplitude
+            self.valid[refresh] = True
+            self._sample_dirty = False
         biased = raw.clone()
         if self.gyro_bias_rad_s > 0.0:
             biased[:, 0:3] = biased[:, 0:3] + self.gyro_bias
@@ -169,15 +195,7 @@ class _SharedHandstandNoise:
             )
         if self.encoder_zero_bias_rad > 0.0:
             biased[:, 10:22] = biased[:, 10:22] + self.encoder_bias
-        scale = raw.new_tensor(
-            [0.25] * 3
-            + [1.0] * 3
-            + [1.0, 1.0, HANDSTAND_W_SPIN_OBS_SCALE, 1.0]
-            + [1.0] * 12
-            + [0.05] * 16
-            + [1.0] * 16
-        )
-        return (biased + self.sample).clamp(-100.0, 100.0) * scale
+        return (biased + self.sample).clamp(-100.0, 100.0) * self._scale
 
 
 class NoisyHandstandFrame(ManagerTermBase):
@@ -249,7 +267,7 @@ def handstand_critic_frame(env) -> torch.Tensor:
 
     root_pos_w = robot.data.root_pos_w.torch
     body_pos_w = robot.data.body_pos_w.torch
-    all_w_ids = w_ids["front"] + w_ids["rear"]
+    all_w_ids = w_ids["all"]
     z_ground = body_pos_w[:, all_w_ids, 2].amin(dim=-1, keepdim=True) - HANDSTAND_WHEEL_RADIUS_M
     base_h = (root_pos_w[:, 2:3] - z_ground).clamp(-2.0, 3.0)
 

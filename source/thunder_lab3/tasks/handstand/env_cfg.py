@@ -348,14 +348,14 @@ class HandstandRewardsCfg:
     )
     handstand_standstill_precision = RewardTermCfg(
         func=hs_mdp.handstand_standstill_precision_exp,
-        weight=5.0,
+        weight=6.0,
         params={
             "asset_cfg": FRONT_WHEELS,
             "vel_std": 0.04,
             "wheel_std": 0.35,
             "broad_vel_std": 0.25,
             "broad_wheel_std": 2.5,
-            "broad_weight": 0.40,
+            "broad_weight": 0.30,
         },
     )
     handstand_standstill_brake = RewardTermCfg(
@@ -363,17 +363,28 @@ class HandstandRewardsCfg:
         weight=-3.5,
         params={"asset_cfg": FRONT_WHEELS, "wheel_weight": 0.08, "vel_weight": 5.0},
     )
+    handstand_standstill_zero_wheel_torque = RewardTermCfg(
+        func=hs_mdp.handstand_standstill_zero_wheel_torque_l2,
+        weight=-1.5,
+        params={
+            "asset_cfg": FRONT_WHEELS,
+            "torque_scale_nm": 2.0,
+            "cmd_vel_scale_rad_s": 2.0,
+            "cmd_weight": 1.0,
+            "max_penalty": 16.0,
+        },
+    )
     handstand_inplace_anchor = RewardTermCfg(
         func=hs_mdp.handstand_inplace_anchor_l2,
         weight=-0.60,
         params={
             "lin_deadband": 0.05,
             "grace_s": 1.2,
-            "ema_tau_s": 1.2,
+            "ema_tau_s": 3.0,
             "deadband_m": 0.02,
             "scale_m": 0.10,
-            "max_penalty": 3.0,
-            "standstill_boost": 2.0,
+            "max_penalty": 4.0,
+            "standstill_boost": 2.5,
         },
     )
     track_spin_vel = RewardTermCfg(
@@ -403,15 +414,15 @@ class HandstandRewardsCfg:
         weight=-2.0,
         params={"front_rear_weight": 0.6, "hip_weight": 2.0},
     )
-    front_hip_splay = RewardTermCfg(func=hs_mdp.front_hip_splay_l1, weight=-0.50)
+    front_hip_splay = RewardTermCfg(func=hs_mdp.front_hip_splay_l1, weight=-0.80)
     rear_hip_splay = RewardTermCfg(func=hs_mdp.rear_hip_splay_l1, weight=-0.80)
 
-    # Hard two-zone geometric wheel anti-collision barrier matched to T2 (+9 cm static: soft <+7cm, 10x wall <+4cm)
+    # Hard two-zone geometric wheel anti-collision barrier matched to T2 (+9 cm static: soft <+7.5cm, 10x wall <+4cm)
     wheel_self_clearance = RewardTermCfg(
         func=hs_mdp.wheel_self_clearance_l2,
         weight=-25.0,
         params={
-            "min_same_side_dist": 0.27,
+            "min_same_side_dist": 0.275,
             "min_lr_dist": 0.24,
             "scale": 0.06,
             "hard_same_side_dist": 0.24,
@@ -465,8 +476,8 @@ class HandstandRewardsCfg:
     )
     landing_leg_torque_excess = RewardTermCfg(
         func=hs_mdp.landing_leg_torque_excess_l2,
-        weight=-0.025,
-        params={"asset_cfg": LEGS, "threshold": 78.0, "window_s": 1.5, "max_penalty": 2500.0},
+        weight=-0.045,
+        params={"asset_cfg": LEGS, "threshold": 75.0, "window_s": 1.5, "max_penalty": 2500.0},
     )
     landing_front_leg_symmetry = RewardTermCfg(
         func=hs_mdp.landing_front_leg_symmetry_l2,
@@ -480,8 +491,8 @@ class HandstandRewardsCfg:
     )
     leg_torque_redline = RewardTermCfg(
         func=hs_mdp.leg_torque_excess_l2,
-        weight=-0.08,
-        params={"asset_cfg": LEGS, "threshold": 95.0},
+        weight=-0.12,
+        params={"asset_cfg": LEGS, "threshold": 92.0},
     )
     leg_target_rate_excess = RewardTermCfg(
         func=hs_mdp.leg_target_rate_excess_l2,
