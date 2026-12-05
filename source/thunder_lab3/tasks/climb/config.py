@@ -58,6 +58,8 @@ CLIMB_CRITIC_HEIGHT_CLAMP = (-1.6, 1.0)
 CLIMB_BAD_ORIENTATION_LIMIT_RAD = 2.05
 CLIMB_TERRAIN_FRICTION = 0.01  # Newton MJWarp max-combine passthrough so robot DR < 1.0 takes effect
 CLIMB_FRICTION_RANGE = (0.25, 2.0)  # Covers smooth indoor tiles (0.25..0.50) through concrete grip (2.0)
+CLIMB_FRICTION_SHAPE_JITTER_RANGE = (0.95, 1.05)  # Subtle per-tire tolerance without artificial left/right tearing
+CLIMB_EFFORT_LIMIT_SCALE_RANGE = (0.85, 1.00)  # Pure battery-sag / thermal derating (never exceeds URDF peak)
 
 # Velocity command bounds & curriculum (capped at 1.0 m/s for focused high-platform climb)
 CLIMB_INITIAL_RANGES = {
@@ -1285,3 +1287,31 @@ def compute_anchor_level_override(
     """Replace anchor-env terrain levels with uniform [0, max_anchor_row] samples leaving frontier untouched."""
     clamped = torch.clamp(rand_levels.to(dtype=current_levels.dtype, device=current_levels.device), 0, int(max_anchor_row))
     return torch.where(is_anchor, clamped, current_levels)
+
+
+def sample_shared_floor_friction(
+    num_envs: int,
+    num_shapes: int,
+    *,
+    friction_range: tuple[float, float] = CLIMB_FRICTION_RANGE,
+    shape_jitter_range: tuple[float, float] = CLIMB_FRICTION_SHAPE_JITTER_RANGE,
+    device: str | torch.device = "cpu",
+    dtype: torch.dtype = torch.float32,
+) -> torch.Tensor:
+    """Sample log-uniform per-env floor friction with small per-shape jitter across regimes."""
+    n_env = int(num_envs)
+    n_shp = int(num_shapes)
+    if n_env < 0 or n_shp < 0:
+        raise ValueError(f"num_envs and num_shapes must be non-negative, got {(n_env, n_shp)}")
+    lo, hi = float(friction_range[0]), float(friction_range[1])
+    jit_lo, jit_hi = float(shape_jitter_range[0]), float(shape_jitter_range[1])
+    if not (math.isfinite(lo) and math.isfinite(hi) and math.isfinite(jit_lo) and math.isfinite(jit_hi)):
+        raise ValueError(f"Expected finite friction and jitter bounds, got {(friction_range, shape_jitter_range)}")
+    if lo <= 0.0 or hi < lo or jit_lo <= 0.0 or jit_hi < jit_lo:
+        raise ValueError(f"Expected 0 < lo <= hi and 0 < jit_lo <= jit_hi, got {(friction_range, shape_jitter_range)}")
+    if n_env == 0 or n_shp == 0:
+        return torch.empty((n_env, n_shp), device=device, dtype=dtype)
+    log_lo, log_hi = math.log(lo), math.log(hi)
+    base_mu = torch.exp(log_lo + (log_hi - log_lo) * torch.rand((n_env, 1), device=device, dtype=dtype))
+    jitter = jit_lo + (jit_hi - jit_lo) * torch.rand((n_env, n_shp), device=device, dtype=dtype)
+    return (base_mu * jitter).clamp(min=lo, max=hi)

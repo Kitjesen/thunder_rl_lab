@@ -46,6 +46,7 @@ from thunder_lab3.tasks.climb.config import (
     CLIMB_BODY_ROLL_WEIGHT,
     CLIMB_CONTACT_PHASE_DZ_M,
     CLIMB_DESCENT_VZ_SCALE,
+    CLIMB_EFFORT_LIMIT_SCALE_RANGE,
     CLIMB_EPISODE_LENGTH_S,
     CLIMB_EVAL_TERRAIN_MAP,
     CLIMB_FLAT_OR_SUMMIT_HEIGHT_WEIGHT,
@@ -57,6 +58,7 @@ from thunder_lab3.tasks.climb.config import (
     CLIMB_FLAT_SUMMIT_LEG_VEL_SCALE,
     CLIMB_FLAT_SUMMIT_POSTURE_SCALE,
     CLIMB_FRICTION_RANGE,
+    CLIMB_FRICTION_SHAPE_JITTER_RANGE,
     CLIMB_FRONT_FWD_POSTURE_DEADBAND_RAD,
     CLIMB_FRONT_SYNC_DEADBAND_RAD,
     CLIMB_FRONT_SYNC_MIN_DZ_M,
@@ -190,7 +192,11 @@ from thunder_lab3.tasks.climb.config import (
 )
 from thunder_lab3.tasks.climb.mdp.actions import climb_actions_cfg
 from thunder_lab3.tasks.climb.mdp.curriculums import ThunderClimbCurriculum
-from thunder_lab3.tasks.climb.mdp.events import randomize_climb_effort_limits, reset_climb_root_yaw
+from thunder_lab3.tasks.climb.mdp.events import (
+    randomize_climb_effort_limits,
+    randomize_climb_floor_material,
+    reset_climb_root_yaw,
+)
 from thunder_lab3.tasks.climb.mdp.observations import climb_critic_frame
 from thunder_lab3.tasks.climb.mdp.rewards import (
     body_roll_l2,
@@ -748,7 +754,7 @@ class ClimbEventsCfg(EventsCfg):
         mode="startup",
         params={
             "asset_cfg": ROBOT,
-            "limit_scale_range": (0.88, 1.12),
+            "limit_scale_range": CLIMB_EFFORT_LIMIT_SCALE_RANGE,
         },
     )
 
@@ -817,8 +823,16 @@ class ThunderClimbHighPlatformEnvCfg(ManagerBasedRLEnvCfg):
         self.scene.contact_forces.history_length = self.decimation
         self.scene.height_scanner.update_period = self.decimation * self.sim.dt
         configure_randomization(self)
-        self.events.randomize_rigid_body_material.params["static_friction_range"] = CLIMB_FRICTION_RANGE
-        self.events.randomize_rigid_body_material.params["dynamic_friction_range"] = CLIMB_FRICTION_RANGE
+        self.events.randomize_rigid_body_material = EventTermCfg(
+            func=randomize_climb_floor_material,
+            mode="reset",
+            params={
+                "asset_cfg": SceneEntityCfg("robot", body_names=".*"),
+                "friction_range": CLIMB_FRICTION_RANGE,
+                "shape_jitter_range": CLIMB_FRICTION_SHAPE_JITTER_RANGE,
+                "restitution_range": (0.0, 0.5),
+            },
+        )
 
     def apply_candidate_features(self):
         return self

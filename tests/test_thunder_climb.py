@@ -20,8 +20,10 @@ import torch
 from thunder_lab3.tasks.climb.config import (
     CLIMB_ANCHOR_COL_COUNT,
     CLIMB_COMMAND_RANGE_CURRICULUM,
+    CLIMB_EFFORT_LIMIT_SCALE_RANGE,
     CLIMB_ENTROPY_COEF,
     CLIMB_FRICTION_RANGE,
+    CLIMB_FRICTION_SHAPE_JITTER_RANGE,
     CLIMB_HEIGHT_RANGE_M,
     CLIMB_INITIAL_RANGES,
     CLIMB_MAX_INIT_TERRAIN_LEVEL,
@@ -70,6 +72,7 @@ from thunder_lab3.tasks.climb.config import (
     detect_front_wheel_wall_touch,
     difficulty_to_row_index,
     sample_climb_spawn_yaw,
+    sample_shared_floor_friction,
     select_anchor_columns,
     wrap_angle_pi,
 )
@@ -832,6 +835,26 @@ class OfflineClimbConfigTests(unittest.TestCase):
         self.assertAlmostEqual(float(raw_pen[1]), 49.0, places=5)
         self.assertAlmostEqual(float(raw_pen[2]), 400.0, places=5)
 
+    def test_v2_7b_shared_floor_friction_and_pure_derating_effort_limits(self):
+        self.assertEqual(CLIMB_EFFORT_LIMIT_SCALE_RANGE, (0.85, 1.00))
+        torch.manual_seed(2026)
+        samples = sample_shared_floor_friction(num_envs=4096, num_shapes=43)
+        self.assertEqual(tuple(samples.shape), (4096, 43))
+        self.assertGreaterEqual(float(samples.min().item()), CLIMB_FRICTION_RANGE[0])
+        self.assertLessEqual(float(samples.max().item()), CLIMB_FRICTION_RANGE[1])
+        # All 43 shapes in the same env stay within +-5% jitter (~1.1053 max ratio).
+        ratio = samples.max(dim=1).values / samples.min(dim=1).values
+        self.assertLessEqual(float(ratio.max().item()), 1.11)
+        # Log-uniform over [0.25, 2.0] yields ~1/3 each in [0.25, 0.50], [0.50, 1.0], and [1.0, 2.0].
+        tile_frac = float((samples.max(dim=1).values <= 0.525).float().mean().item())
+        high_frac = float((samples.min(dim=1).values >= 0.95).float().mean().item())
+        self.assertGreater(tile_frac, 0.28)
+        self.assertLess(tile_frac, 0.39)
+        self.assertGreater(high_frac, 0.28)
+        self.assertLess(high_frac, 0.39)
+        empty = sample_shared_floor_friction(num_envs=0, num_shapes=43)
+        self.assertEqual(tuple(empty.shape), (0, 43))
+
 
 @unittest.skipUnless(HAS_RSL_CTS and HAS_GO2, "Requires rsl_rl, tensordict, and go2_rl_lab")
 class PureBlindPpoTests(unittest.TestCase):
@@ -1001,12 +1024,21 @@ class ClimbEnvConfigTests(unittest.TestCase):
             self.assertAlmostEqual(env_cfg.scene.terrain.physics_material.dynamic_friction, CLIMB_TERRAIN_FRICTION, places=6)
             self.assertAlmostEqual(env_cfg.sim.physics.default_shape_cfg.mu, 1.0, places=6)
             self.assertEqual(
-                env_cfg.events.randomize_rigid_body_material.params["static_friction_range"],
+                env_cfg.events.randomize_rigid_body_material.func.__name__,
+                "randomize_climb_floor_material",
+            )
+            self.assertEqual(env_cfg.events.randomize_rigid_body_material.mode, "reset")
+            self.assertEqual(
+                env_cfg.events.randomize_rigid_body_material.params["friction_range"],
                 CLIMB_FRICTION_RANGE,
             )
             self.assertEqual(
-                env_cfg.events.randomize_rigid_body_material.params["dynamic_friction_range"],
-                CLIMB_FRICTION_RANGE,
+                env_cfg.events.randomize_rigid_body_material.params["shape_jitter_range"],
+                CLIMB_FRICTION_SHAPE_JITTER_RANGE,
+            )
+            self.assertEqual(
+                env_cfg.events.randomize_effort_limits.params["limit_scale_range"],
+                CLIMB_EFFORT_LIMIT_SCALE_RANGE,
             )
             self.assertIsNotNone(getattr(env_cfg.events, "randomize_joint_friction", None))
             self.assertIsNotNone(getattr(env_cfg.events, "randomize_effort_limits", None))
