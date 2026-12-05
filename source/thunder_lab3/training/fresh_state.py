@@ -58,14 +58,15 @@ def training_contract(env):
         "newpose_physics_schema")}
     scene = values["scene"]
     selected["terrain"] = scene["terrain"]
-    selected["height_scanner"] = scene["height_scanner"]
+    if "height_scanner" in scene:
+        selected["height_scanner"] = scene["height_scanner"]
     selected["contact_forces"] = scene["contact_forces"]
     selected["robot"] = {key: scene["robot"][key] for key in ("init_state", "actuators", "soft_joint_pos_limit_factor")}
     selected["sim"] = {key: values["sim"][key] for key in ("dt", "physics", "use_newton_actuators")}
     asset = Path(scene["robot"]["spawn"]["asset_path"])
     selected["urdf_sha256"] = hashlib.sha256(asset.read_bytes()).hexdigest()
     project = Path(__file__).resolve().parents[1]
-    source_paths = (
+    source_files = (
         "tasks/thunder/env_cfg.py", "tasks/thunder/config.py", "tasks/thunder/commands.py",
         "tasks/thunder/mdp/terms.py", "tasks/thunder/terrain.py",
         "tasks/thunder/scene_cfg.py", "tasks/thunder/mdp/observations.py", "tasks/thunder/mdp/privileged.py",
@@ -75,13 +76,20 @@ def training_contract(env):
         "training/history.py", "training/timeout.py",
     )
     if str(getattr(cfg, "newpose_terrain_schema", "")).startswith("thunder_climb_"):
-        source_paths = source_paths + (
+        source_files = source_files + (
             "tasks/climb/config.py", "tasks/climb/terrain_cfg.py", "tasks/climb/commands_cfg.py",
             "tasks/climb/env_cfg.py", "tasks/climb/mdp/observations.py",
             "tasks/climb/mdp/rewards.py", "tasks/climb/mdp/curriculums.py",
         )
+    if getattr(cfg, "newpose_physics_schema", None) == "newton_mjwarp_plane_handstand_v1":
+        source_files = source_files + (
+            "tasks/handstand/config.py", "tasks/handstand/commands.py", "tasks/handstand/env_cfg.py",
+            "tasks/handstand/rsl_rl_cfg.py", "tasks/handstand/mdp/actions.py",
+            "tasks/handstand/mdp/observations.py", "tasks/handstand/mdp/rewards.py",
+            "tasks/handstand/mdp/resets.py", "tasks/handstand/mdp/symmetry.py",
+        )
     selected["task_source_sha256"] = {name: hashlib.sha256((project / name).read_bytes()).hexdigest()
-        for name in source_paths}
+        for name in source_files}
 
     canonical = json.dumps(canonical_configuration(selected), sort_keys=True, allow_nan=False)
     return {"sha256": hashlib.sha256(canonical.encode()).hexdigest(),
@@ -92,16 +100,23 @@ def training_contract(env):
 
 def capture_course(env, completed_updates):
     terrain = env.scene.terrain
+    has_grid = (
+        getattr(terrain, "terrain_origins", None) is not None
+        and getattr(terrain, "terrain_levels", None) is not None
+        and getattr(terrain, "terrain_types", None) is not None
+    )
     state = {"format": "thunder_newton_course_v1", "num_envs": env.num_envs,
              "completed_updates": completed_updates,
-             "terrain_levels": terrain.terrain_levels.detach().cpu().clone(),
-             "terrain_types": terrain.terrain_types.detach().cpu().clone(),
-             "terrain_origins": terrain.terrain_origins.detach().cpu().clone(),
+             "terrain_mode": "generator" if has_grid else "plane",
              "common_step_counter": int(env.common_step_counter),
              "sim_step_counter": int(getattr(env, "_sim_step_counter", 0)),
              "python_rng": random.getstate(), "numpy_rng": np.random.get_state(),
              "torch_rng": torch.get_rng_state(),
              "cuda_rng": torch.cuda.get_rng_state_all() if torch.cuda.is_initialized() else []}
+    if has_grid:
+        state["terrain_levels"] = terrain.terrain_levels.detach().cpu().clone()
+        state["terrain_types"] = terrain.terrain_types.detach().cpu().clone()
+        state["terrain_origins"] = terrain.terrain_origins.detach().cpu().clone()
     schedule = getattr(env, "_thunder_curriculum_schedule", None)
     if schedule is not None:
         state["curriculum_schedule"] = dict(schedule)
@@ -126,15 +141,27 @@ def validate_course(env, state, completed_updates):
     if state["num_envs"] != env.num_envs or state["completed_updates"] != completed_updates:
         raise ValueError("Resume requires the saved environment count and update count")
     terrain = env.scene.terrain
-    origins = terrain.terrain_origins.detach().cpu()
-    if not torch.equal(origins, state["terrain_origins"].cpu()):
-        raise ValueError("Generated terrain geometry layout differs; use the saved task/seed")
-    for key, maximum in (("terrain_levels", origins.shape[0]), ("terrain_types", origins.shape[1])):
-        value = state[key]
-        if value.shape != (env.num_envs,) or value.dtype not in (torch.int32, torch.int64):
-            raise ValueError("Invalid saved " + key)
-        if (value < 0).any() or (value >= maximum).any():
-            raise ValueError("Saved course index is out of bounds")
+    has_grid = (
+        getattr(terrain, "terrain_origins", None) is not None
+        and getattr(terrain, "terrain_levels", None) is not None
+        and getattr(terrain, "terrain_types", None) is not None
+    )
+    saved_mode = state.get("terrain_mode", "generator")
+    if saved_mode == "plane":
+        if has_grid:
+            raise ValueError("Saved plane course cannot be resumed on a curriculum terrain grid")
+    else:
+        if not has_grid:
+            raise ValueError("Saved terrain grid course cannot be resumed on a flat arena")
+        origins_cpu = terrain.terrain_origins.detach().cpu()
+        if not torch.equal(origins_cpu, state["terrain_origins"].cpu()):
+            raise ValueError("Generated terrain geometry layout differs; use the saved task/seed")
+        for key, maximum in (("terrain_levels", origins_cpu.shape[0]), ("terrain_types", origins_cpu.shape[1])):
+            value = state[key]
+            if value.shape != (env.num_envs,) or value.dtype not in (torch.int32, torch.int64):
+                raise ValueError("Invalid saved " + key)
+            if (value < 0).any() or (value >= maximum).any():
+                raise ValueError("Saved course index is out of bounds")
     if int(state["common_step_counter"]) < 0 or int(state["sim_step_counter"]) < 0:
         raise ValueError("Invalid saved simulation counters")
     if "curriculum_schedule" in state and state["curriculum_schedule"] is not None:
@@ -150,9 +177,10 @@ def restore_course(env, state, completed_updates):
     elif hasattr(env, "_thunder_curriculum_schedule"):
         delattr(env, "_thunder_curriculum_schedule")
     terrain = env.scene.terrain
-    terrain.terrain_levels.copy_(state["terrain_levels"].to(terrain.terrain_levels.device))
-    terrain.terrain_types.copy_(state["terrain_types"].to(terrain.terrain_types.device))
-    terrain.env_origins[:] = terrain.terrain_origins[terrain.terrain_levels, terrain.terrain_types]
+    if state.get("terrain_mode", "generator") != "plane":
+        terrain.terrain_levels.copy_(state["terrain_levels"].to(terrain.terrain_levels.device))
+        terrain.terrain_types.copy_(state["terrain_types"].to(terrain.terrain_types.device))
+        terrain.env_origins[:] = terrain.terrain_origins[terrain.terrain_levels, terrain.terrain_types]
     env.common_step_counter = state["common_step_counter"]
     env._sim_step_counter = state["sim_step_counter"]
     random.setstate(state["python_rng"])

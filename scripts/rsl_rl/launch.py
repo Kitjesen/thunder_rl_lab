@@ -22,8 +22,16 @@ if str(_SOURCE) not in sys.path:
 from thunder_lab3.assets.contract import packaged_urdf
 
 LOCOMOTION_TASK_ID = "Thunder-Locomotion-v0"
+HANDSTAND_TASK_ID = "Thunder-Handstand-Spin-v0"
 CLIMB_TASK_ID = "Thunder-Climb-High-Platform-v0"
+PLAY_MODES = ("showcase", "handstand", "spin", "auto")
 CLIMB_NUM_ROWS = 14
+
+SUPPORTED_TASKS = (
+    LOCOMOTION_TASK_ID,
+    HANDSTAND_TASK_ID,
+    CLIMB_TASK_ID,
+)
 
 EVAL_TERRAINS = (
     "mixed",
@@ -49,8 +57,10 @@ def main():
     project = Path(__file__).resolve().parents[2]
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("mode", choices=("train", "play"))
-    parser.add_argument("--task", choices=(LOCOMOTION_TASK_ID, CLIMB_TASK_ID), default=LOCOMOTION_TASK_ID,
+    parser.add_argument("--task", choices=SUPPORTED_TASKS, default=LOCOMOTION_TASK_ID,
                         help="Registered Gym task to train or evaluate")
+    parser.add_argument("--play-mode", choices=PLAY_MODES, default=None,
+                        help="Playback choreography mode for Thunder-Handstand-Spin-v0")
     parser.add_argument("--go2-root", type=Path, default=project / "upstream" / "go2_rl_lab")
     parser.add_argument("--urdf", type=Path, default=packaged_urdf())
     parser.add_argument("--checkpoint", type=Path)
@@ -121,6 +131,8 @@ def main():
         parser.error("Legacy checkpoints are playback-only; fresh training uses the new task")
     if args.legacy and args.task != LOCOMOTION_TASK_ID:
         parser.error("--legacy cannot be combined with non-locomotion tasks")
+    if args.play_mode is not None and (args.mode != "play" or args.task != HANDSTAND_TASK_ID):
+        parser.error("--play-mode is only valid when playing Thunder-Handstand-Spin-v0")
     if args.mode != "play" and (args.terrain is not None or args.level is not None):
         parser.error("--terrain and --level are playback-only")
     task = "Thunder-Newpose-Newton3-v0" if args.legacy else args.task
@@ -242,6 +254,10 @@ def main():
             os.environ.pop(env_key, None)
     if args.mode == "play":
         os.environ["NEWPOSE_EVAL_TERRAIN"] = args.terrain or "mixed"
+        if args.play_mode is not None:
+            os.environ["THUNDER_HANDSTAND_PLAY_MODE"] = args.play_mode
+        else:
+            os.environ.pop("THUNDER_HANDSTAND_PLAY_MODE", None)
         if args.level is not None:
             os.environ["NEWPOSE_EVAL_LEVEL"] = str(args.level)
         else:
@@ -250,6 +266,7 @@ def main():
     # Register the official isolated importer's USD schemas before any Lab schema lookup.
     from isaacsim.asset.importer.urdf import URDFImporter  # noqa: F401
     import thunder_lab3.tasks.thunder  # noqa: F401
+    import thunder_lab3.tasks.handstand  # noqa: F401
     if args.mode == "play":
         from rsl_rl import utils as rsl_utils
         import yaml
@@ -264,8 +281,10 @@ def main():
             metadata["training_progress"]["estimated_environment_steps"] = None
             metadata["training_progress"]["count_semantics"] = "completed_updates; environment count may change across migration"
             metadata["checkpoint"]["completed_updates"] = completed
+            num_single = int(kwargs.get("num_single_obs", 53))
+            num_actor = int(kwargs.get("num_actor_obs", num_single * 10))
             metadata["deployment_model"].update({
-                "policy_input": "530 values: ten frame-major 53-value observations, oldest first",
+                "policy_input": f"{num_actor} values: ten frame-major {num_single}-value observations, oldest first",
                 "policy_output": "16 actions: leg-major FR/FL/RR/RL hip/thigh/calf, then FR/FL/RR/RL wheels",
                 "history_layout": "frame_major_current_last", "history_owned_by_caller": True,
                 "checkpoint_transfer_equivalence_validated": False,

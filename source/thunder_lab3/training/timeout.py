@@ -4,7 +4,7 @@ import torch
 from tensordict import TensorDict
 
 
-def terminal_timeout_reward(algorithm, rewards, dones, extras, terminated):
+def terminal_timeout_reward(algorithm, rewards, dones, extras, terminated, frame_dim=53, history_len=10):
     """Add gamma*V(s_T) for time-limit-only resets; remove upstream V(s_t) path.
 
     Lab3 final_obs is computed before reset with update_history=False. Its
@@ -35,12 +35,12 @@ def terminal_timeout_reward(algorithm, rewards, dones, extras, terminated):
         raise ValueError("Enable compute_final_obs: terminal teacher/student frames are required")
     final_frame = final["single_obs"].to(rewards.device)
     final_critic = final["critic"].to(rewards.device)
-    if final_frame.shape != (len(rewards), 53) or final_critic.shape[0] != len(rewards):
+    if final_frame.shape != (len(rewards), frame_dim) or final_critic.shape[0] != len(rewards):
         raise ValueError("Final observations have incompatible shapes")
     if not torch.isfinite(final_frame[selected]).all() or not torch.isfinite(final_critic[selected]).all():
         raise ValueError("Nonfinite terminal observations")
     previous = algorithm.transition.observations["policy"]
-    if previous.shape != (len(rewards), 530):
+    if previous.shape != (len(rewards), frame_dim * history_len):
         raise ValueError("Missing original pre-step frame-major history")
     corrected = rewards.clone()
     teacher_count = algorithm.teacher_num_envs
@@ -53,7 +53,7 @@ def terminal_timeout_reward(algorithm, rewards, dones, extras, terminated):
         if not len(chosen):
             continue
         frame = final_frame[chosen]
-        terminal = TensorDict({"policy": torch.cat((histories[mask, 53:], frame), dim=-1),
+        terminal = TensorDict({"policy": torch.cat((histories[mask, frame_dim:], frame), dim=-1),
                                "single_obs": frame, "critic": final_critic[chosen]},
                               batch_size=[len(chosen)])
         with torch.no_grad():
