@@ -42,7 +42,7 @@ class ThunderVisionTeacherRunnerCfg(Ame2RunnerCfg):
         min_noise_std=0.05,
     )
     algorithm = Ame2AlgorithmCfg(
-        num_learning_epochs=5,
+        num_learning_epochs=2,  # 2x exact L/R symmetry -> 4 effective passes/rollout (~2x faster wall-clock)
         num_mini_batches=4,
         clip_param=0.2,
         gamma=0.99,
@@ -51,13 +51,14 @@ class ThunderVisionTeacherRunnerCfg(Ame2RunnerCfg):
         use_clipped_value_loss=True,
         entropy_coef=0.005,
         entropy_coef_final=0.0015,
-        entropy_anneal_start=4000,
-        entropy_anneal_end=14000,
+        entropy_anneal_start=3000,
+        entropy_anneal_end=9500,
         learning_rate=1.0e-3,
         max_grad_norm=1.0,
         schedule="adaptive",
         desired_kl=0.01,
         use_bf16=True,
+        max_micro_batch_size=12288,
         teacher_path=None,
         symmetry_class="thunder_lab3.tasks.vision.mdp.symmetry:ThunderVisionSymmetry",
         use_symmetric_augmentation=True,
@@ -94,7 +95,7 @@ class ThunderVisionStudentRunnerCfg(Ame2RunnerCfg):
         recent_steps=3,
     )
     algorithm = Ame2AlgorithmCfg(
-        num_learning_epochs=5,
+        num_learning_epochs=2,  # 2x exact L/R symmetry -> 4 effective passes/rollout
         num_mini_batches=4,
         clip_param=0.2,
         gamma=0.99,
@@ -110,6 +111,7 @@ class ThunderVisionStudentRunnerCfg(Ame2RunnerCfg):
         schedule="adaptive",
         desired_kl=0.008,
         use_bf16=True,
+        max_micro_batch_size=12288,
         teacher_path=None,  # Pass via THUNDER_VISION_TEACHER_JIT or agent.algorithm.teacher_path=...
         imitation_coef=0.02,
         repr_coef=0.20,
