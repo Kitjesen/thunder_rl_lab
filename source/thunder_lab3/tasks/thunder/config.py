@@ -13,11 +13,11 @@ import numpy as np
 import torch
 
 # Release version, task & schema identifiers
-VERSION = "0.3.1"
+VERSION = "0.3.2"
 LOCOMOTION_TASK_ID = "Thunder-Locomotion-v0"
 LEGACY_TASK_ID = "Thunder-Newpose-Newton3-v0"
 EXPERIMENT_NAME = "thunder_locomotion"
-TERRAIN_SCHEMA = "thunder_elbow_locomotion_v0_3_1"
+TERRAIN_SCHEMA = "thunder_elbow_locomotion_v0_3_2"
 PHYSICS_SCHEMA = "newton_mjwarp_triangle_v1"
 
 # PPO / MoE-CTS anti-divergence, annealing, symmetry lock & blind-student balance
@@ -145,13 +145,17 @@ FRESH_STAIRS_DOWN_POSTURE_SCALE = 4.0        # -0.04 on stairs_down (replaces le
 FRESH_POSTURE_L2_SCALE = 3.0                 # Quadratic thigh/calf posture term breaking asymmetric multi-frame lock-in
 FRESH_SMOOTH_SYMMETRY_WEIGHT = -0.80         # Explicit L/R sagittal mirror symmetry on flat & smooth slopes (gated down on turns)
 FRESH_SMOOTH_SYMMETRY_LAT_STD = 0.35         # Smooth Gaussian relaxation over sqrt(vy^2 + (0.5*wz)^2)
-FRESH_FLAT_MANEUVER_LAT_STD = 0.35           # Shared vy/wz Gaussian gate relaxing flat/slope airborne, posture & leg-vel during strafe/turns
+FRESH_FLAT_MANEUVER_LAT_STD = 0.20           # Tight vy/wz Gaussian gate: 1.0 on straight, 0.105 at vy=0.30, 0.002 at vy=0.50
 FRESH_LEG_JOINT_VEL_L2_WEIGHT = -1.0e-3      # 1x light global damping on stairs/boxes/rough/wave (~-0.05/s on L9 stairs)
 FRESH_SMOOTH_LEG_VEL_SCALE = 20.0            # -0.02 on flat & smooth slopes (allows static slope lean, kills 1.75 Hz pumping)
 
-# Smooth-terrain 4-wheel traction, stair-descent grounding, surface-normal height ref, and obstacle stepping cadence
+# Smooth-terrain 4-wheel traction (delayed 2-phase ramp), stair-descent grounding, surface-normal height ref,
+# auto-annealing obstacle stepping bootstrap, and horizontal wheel-to-riser stumble guard (v0.3.2)
 FRESH_ACTION_SMOOTHNESS_L2_WEIGHT = -0.015   # Slightly stronger 2nd-order action smoothing suppressing 4-6 Hz buzz
-FRESH_SMOOTH_WHEEL_AIR_WEIGHT = -1.00        # Per airborne wheel (<10 N) on flat (-1.00/wheel pins all 4 wheels at high speed)
+FRESH_SMOOTH_WHEEL_AIR_INIT_WEIGHT = -0.05   # Minimal early penalty (non-zero so RewardManager keeps term registered) during leg-lift discovery
+FRESH_SMOOTH_WHEEL_AIR_WEIGHT = -1.00        # Final per-airborne-wheel penalty on straight flat after leg-lifting matures
+FRESH_SMOOTH_WHEEL_AIR_START_IT = 1000       # Hold light airborne penalty through iter 1000 so stairs_up & lateral stepping unlock freely
+FRESH_SMOOTH_WHEEL_AIR_END_IT = 2500         # Smoothly ramp to -1.00 across iters [1000, 2500]
 FRESH_SLOPE_WHEEL_AIR_SCALE = 0.15           # -0.15 per airborne wheel on 40-deg slopes (avoids forcing uphill lunge to keep load)
 FRESH_CROSSFALL_WHEEL_AIR_SCALE = 0.15       # -0.15 per airborne wheel on lateral crossfall (allows gentle uphill unloading)
 FRESH_STAIRS_DOWN_WHEEL_AIR_SCALE = 0.20     # -0.20 per airborne wheel on stairs_down (kills 0-wheel jumps down steps)
@@ -162,10 +166,20 @@ FRESH_HEIGHT_FINAL_SCALE = 15.0              # Base-height curriculum ramps from
 FRESH_HEIGHT_MAX_REF_SPEED = 2.0             # Clears 1.29 m/s vertical rate at 2.0 m/s on 40-deg downslopes without lag dropout
 FRESH_HEIGHT_MAX_REF_LAG = 0.15
 FRESH_HEIGHT_MIN_NORMAL_COS = math.cos(math.radians(45.0))
-FRESH_OBSTACLE_TROT_WEIGHT = 0.35            # +0.35 for crisp 2-beat diagonal trot on climbing obstacles (excludes stairs_down)
-FRESH_OBSTACLE_STRIDE_WEIGHT = 5.5           # Touchdown bonus (scaled for 50 Hz step_dt=0.02s) encouraging high rear-leg stair/rough clearance
-FRESH_OBSTACLE_STRIDE_MIN_S = 0.12           # Filters <120 ms riser-scuffing micro-hops
-FRESH_OBSTACLE_STRIDE_MAX_S = 0.32           # Caps bonus at 0.20 s above min to prevent exaggerated leaping
+FRESH_OBSTACLE_TROT_INIT_WEIGHT = 1.00       # Early climbing-only bootstrap breaking the 10 cm wheel-rolling wall on L3+ stairs
+FRESH_OBSTACLE_TROT_WEIGHT = 0.35            # Clean final weight after annealing (prevents late mechanical metronome stepping)
+FRESH_OBSTACLE_STRIDE_INIT_WEIGHT = 7.5      # Early swing-clearance bootstrap on climbing obstacles (excludes stairs_down)
+FRESH_OBSTACLE_STRIDE_WEIGHT = 5.5           # Clean final touchdown clearance weight
+FRESH_OBSTACLE_BOOTSTRAP_START_IT = 500      # Hold early bootstrap through iter 500, then linearly anneal back to v0.0.5 floor
+FRESH_OBSTACLE_BOOTSTRAP_END_IT = 2500
+FRESH_OBSTACLE_STRIDE_MIN_S = 0.08           # Rewards early 90-110 ms exploratory lifts while filtering <80 ms contact chatter
+FRESH_OBSTACLE_STRIDE_MAX_S = 0.30           # Caps bonus at 0.22 s above min to prevent exaggerated leaping
+FRESH_WHEEL_RISER_STUMBLE_WEIGHT = -0.50     # Penalizes horizontal normal-force wheel slams/grinding into vertical stair/curb risers
+FRESH_WHEEL_RISER_STUMBLE_RATIO = 0.80       # F_xy_normal > 0.80 * F_z_normal (>38.7 deg contact normal: 0 on treads/ramps, hits 90 deg risers)
+FRESH_WHEEL_RISER_STUMBLE_THRESHOLD_N = 25.0 # Clears mesh noise while catching moderate riser knocks and grounded wall grinding
+FRESH_WHEEL_RISER_STUMBLE_FORCE_SCALE_N = 150.0
+FRESH_WHEEL_RISER_STUMBLE_MAX_FORCE_PENALTY = 3.0
+FRESH_WHEEL_RISER_STUMBLE_MAX_TOTAL = 8.0
 
 # Exact outdoor/GB randomized stair treads (m), oblique entry, and bounded boxes drop
 STAIR_STEP_WIDTH_DEFAULT = 0.30

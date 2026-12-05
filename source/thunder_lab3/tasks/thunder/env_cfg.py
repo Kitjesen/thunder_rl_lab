@@ -52,9 +52,13 @@ from .config import (
     FRESH_LIN_VEL_Z_END_IT,
     FRESH_MAX_PITCH_DEG,
     FRESH_MAX_ROLL_DEG,
+    FRESH_OBSTACLE_BOOTSTRAP_END_IT,
+    FRESH_OBSTACLE_BOOTSTRAP_START_IT,
+    FRESH_OBSTACLE_STRIDE_INIT_WEIGHT,
     FRESH_OBSTACLE_STRIDE_MAX_S,
     FRESH_OBSTACLE_STRIDE_MIN_S,
     FRESH_OBSTACLE_STRIDE_WEIGHT,
+    FRESH_OBSTACLE_TROT_INIT_WEIGHT,
     FRESH_OBSTACLE_TROT_WEIGHT,
     FRESH_POSTURE_L2_SCALE,
     FRESH_SLOPE_POSTURE_SCALE,
@@ -62,6 +66,9 @@ from .config import (
     FRESH_SMOOTH_LEG_VEL_SCALE,
     FRESH_SMOOTH_SYMMETRY_LAT_STD,
     FRESH_SMOOTH_SYMMETRY_WEIGHT,
+    FRESH_SMOOTH_WHEEL_AIR_END_IT,
+    FRESH_SMOOTH_WHEEL_AIR_INIT_WEIGHT,
+    FRESH_SMOOTH_WHEEL_AIR_START_IT,
     FRESH_SMOOTH_WHEEL_AIR_WEIGHT,
     FRESH_STAIRS_DOWN_POSTURE_SCALE,
     FRESH_STAIRS_DOWN_WHEEL_AIR_SCALE,
@@ -69,6 +76,12 @@ from .config import (
     FRESH_TARGET_HEIGHT,
     FRESH_TRACK_YAW_STD,
     FRESH_WHEEL_CONTACT_THRESHOLD_N,
+    FRESH_WHEEL_RISER_STUMBLE_FORCE_SCALE_N,
+    FRESH_WHEEL_RISER_STUMBLE_MAX_FORCE_PENALTY,
+    FRESH_WHEEL_RISER_STUMBLE_MAX_TOTAL,
+    FRESH_WHEEL_RISER_STUMBLE_RATIO,
+    FRESH_WHEEL_RISER_STUMBLE_THRESHOLD_N,
+    FRESH_WHEEL_RISER_STUMBLE_WEIGHT,
     FRESH_WHEEL_TORQUES_L2_WEIGHT,
     KNEE_COLLAPSE_EXT_SIGNS,
     KNEE_COLLAPSE_GUARD_L2_WEIGHT,
@@ -250,15 +263,21 @@ class FreshRewardsCfg(RewardsCfg):
     leg_joint_vel_l2=RewardTermCfg(func=mdp.smooth_terrain_leg_vel_l2,weight=FRESH_LEG_JOINT_VEL_L2_WEIGHT,
         params={'command_name':'base_velocity','asset_cfg':LEGS,'smooth_scale':FRESH_SMOOTH_LEG_VEL_SCALE,
                 'lateral_std':FRESH_FLAT_MANEUVER_LAT_STD})
-    smooth_wheel_airborne=RewardTermCfg(func=mdp.smooth_terrain_wheel_airborne,weight=FRESH_SMOOTH_WHEEL_AIR_WEIGHT,
+    smooth_wheel_airborne=RewardTermCfg(func=mdp.smooth_terrain_wheel_airborne,weight=FRESH_SMOOTH_WHEEL_AIR_INIT_WEIGHT,
         params={'command_name':'base_velocity','sensor_cfg':WHEEL_CONTACTS,'force_threshold':FRESH_WHEEL_CONTACT_THRESHOLD_N,
                 'slope_scale':FRESH_SLOPE_WHEEL_AIR_SCALE,'stairs_down_scale':FRESH_STAIRS_DOWN_WHEEL_AIR_SCALE,
                 'crossfall_scale':FRESH_CROSSFALL_WHEEL_AIR_SCALE,'lateral_std':FRESH_FLAT_MANEUVER_LAT_STD})
-    obstacle_trot_cadence=RewardTermCfg(func=mdp.obstacle_trot_cadence,weight=FRESH_OBSTACLE_TROT_WEIGHT,
+    obstacle_trot_cadence=RewardTermCfg(func=mdp.obstacle_trot_cadence,weight=FRESH_OBSTACLE_TROT_INIT_WEIGHT,
         params={'command_name':'base_velocity','sensor_cfg':WHEEL_CONTACTS,'force_threshold':FRESH_WHEEL_CONTACT_THRESHOLD_N})
-    obstacle_stride_clearance=RewardTermCfg(func=mdp.obstacle_stride_clearance,weight=FRESH_OBSTACLE_STRIDE_WEIGHT,
+    obstacle_stride_clearance=RewardTermCfg(func=mdp.obstacle_stride_clearance,weight=FRESH_OBSTACLE_STRIDE_INIT_WEIGHT,
         params={'command_name':'base_velocity','sensor_cfg':WHEEL_CONTACTS,
                 'min_air_time':FRESH_OBSTACLE_STRIDE_MIN_S,'max_air_time':FRESH_OBSTACLE_STRIDE_MAX_S})
+    wheel_riser_stumble=RewardTermCfg(func=mdp.wheel_riser_stumble,weight=FRESH_WHEEL_RISER_STUMBLE_WEIGHT,
+        params={'sensor_cfg':WHEEL_CONTACTS,'ratio':FRESH_WHEEL_RISER_STUMBLE_RATIO,
+                'threshold':FRESH_WHEEL_RISER_STUMBLE_THRESHOLD_N,
+                'force_scale':FRESH_WHEEL_RISER_STUMBLE_FORCE_SCALE_N,
+                'max_force_penalty':FRESH_WHEEL_RISER_STUMBLE_MAX_FORCE_PENALTY,
+                'max_total_penalty':FRESH_WHEEL_RISER_STUMBLE_MAX_TOTAL})
     braking_pitch_roll_rate_l2=RewardTermCfg(func=mdp.braking_pitch_roll_rate_l2,weight=BRAKING_PITCH_ROLL_RATE_L2_WEIGHT,
         params={'command_name':'base_velocity','transient_boost':1.0})
     wheel_slip_l2=RewardTermCfg(func=mdp.wheel_slip_l2,weight=WHEEL_SLIP_L2_WEIGHT,
@@ -308,6 +327,18 @@ class FreshCurriculumCfg(CurriculumCfg):
         params={'term_name':'undesired_contacts','initial_weight':UNDESIRED_CONTACT_WEIGHT,
                 'final_weight':UNDESIRED_CONTACT_FINAL_WEIGHT,'start_it':0,
                 'end_it':UNDESIRED_CONTACT_FINAL_UPDATE})
+    smooth_wheel_airborne=CurriculumTermCfg(func=thunder_gradual_reward_weight_modification,
+        params={'term_name':'smooth_wheel_airborne','initial_weight':FRESH_SMOOTH_WHEEL_AIR_INIT_WEIGHT,
+                'final_weight':FRESH_SMOOTH_WHEEL_AIR_WEIGHT,'start_it':FRESH_SMOOTH_WHEEL_AIR_START_IT,
+                'end_it':FRESH_SMOOTH_WHEEL_AIR_END_IT})
+    obstacle_trot_cadence=CurriculumTermCfg(func=thunder_gradual_reward_weight_modification,
+        params={'term_name':'obstacle_trot_cadence','initial_weight':FRESH_OBSTACLE_TROT_INIT_WEIGHT,
+                'final_weight':FRESH_OBSTACLE_TROT_WEIGHT,'start_it':FRESH_OBSTACLE_BOOTSTRAP_START_IT,
+                'end_it':FRESH_OBSTACLE_BOOTSTRAP_END_IT})
+    obstacle_stride_clearance=CurriculumTermCfg(func=thunder_gradual_reward_weight_modification,
+        params={'term_name':'obstacle_stride_clearance','initial_weight':FRESH_OBSTACLE_STRIDE_INIT_WEIGHT,
+                'final_weight':FRESH_OBSTACLE_STRIDE_WEIGHT,'start_it':FRESH_OBSTACLE_BOOTSTRAP_START_IT,
+                'end_it':FRESH_OBSTACLE_BOOTSTRAP_END_IT})
 
 
 @configclass

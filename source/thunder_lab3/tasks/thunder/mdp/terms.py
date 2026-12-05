@@ -543,6 +543,38 @@ def obstacle_stride_clearance(env, sensor_cfg, command_name='base_velocity', min
     return (bonus * first_contact).sum(dim=1) * (moving & on_obstacle).float()
 
 
+def wheel_riser_stumble(
+    env,
+    sensor_cfg,
+    ratio: float = 0.80,
+    threshold: float = 25.0,
+    force_scale: float = 150.0,
+    max_force_penalty: float = 3.0,
+    max_total_penalty: float = 8.0,
+    obstacle_terrains=CLIMBING_OBSTACLE_TERRAINS,
+) -> torch.Tensor:
+    """Penalize horizontal normal-force wheel impacts against vertical stair/curb/box risers.
+
+    Uses ``net_normal_forces_w_history`` (normal forces only, excluding tangential tire friction),
+    so flat ground and horizontal treads return exact 0.0 even under peak wheel drive, while
+    wheels slamming or grinding into 90-deg vertical risers pay a bounded, L/R-symmetric impulse cost.
+    """
+    forces = tensor(env.scene.sensors[sensor_cfg.name].data.net_normal_forces_w_history)[:, :, sensor_cfg.body_ids, :]
+    f_xy = torch.hypot(forces[:, :, :, 0], forces[:, :, :, 1])
+    f_z = forces[:, :, :, 2].clamp_min(0.0)
+    margin = f_xy - float(ratio) * f_z
+    hit = (margin > 0.0) & (f_xy > float(threshold))
+    per_step = hit.float()
+    if float(force_scale) > 0.0:
+        excess = (margin.clamp_min(0.0) / float(force_scale)).clamp(max=float(max_force_penalty))
+        per_step = per_step + hit.float() * excess
+    per_wheel = per_step.amax(dim=1)
+    total = per_wheel.sum(dim=1).clamp(max=float(max_total_penalty))
+    total = total * upright_scale(env)
+    on_obstacle = _terrain_type_mask(env, obstacle_terrains)
+    return torch.where(on_obstacle, total, 0.0)
+
+
 def hip_deviation_l1(env, asset_cfg, command_name='base_velocity', lateral_cmd_idxs=(1, 2),
                      straight_scale=4.0, lateral_threshold=0.05, target_pos=None,
                      lateral_std=None, inward_scale=1.0, inward_signs=(-1.0, 1.0, 1.0, -1.0),

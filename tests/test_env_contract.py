@@ -21,13 +21,19 @@ from thunder_lab3.tasks.thunder.config import (
     FRESH_HIP_POS_PENALTY_WEIGHT,FRESH_HIP_STRAIGHT_SCALE,FRESH_HIP_TUCK_TARGET_RAD,
     FRESH_JOINT_POS_PENALTY_WEIGHT,FRESH_JOINT_TORQUES_L2_WEIGHT,
     FRESH_LEG_JOINT_VEL_L2_WEIGHT,FRESH_LIN_VEL_Z_END_IT,FRESH_MAX_PITCH_DEG,FRESH_MAX_ROLL_DEG,
-    FRESH_OBSTACLE_STRIDE_MAX_S,FRESH_OBSTACLE_STRIDE_MIN_S,FRESH_OBSTACLE_STRIDE_WEIGHT,
-    FRESH_OBSTACLE_TROT_WEIGHT,FRESH_POSTURE_L2_SCALE,
+    FRESH_OBSTACLE_BOOTSTRAP_END_IT,FRESH_OBSTACLE_BOOTSTRAP_START_IT,
+    FRESH_OBSTACLE_STRIDE_INIT_WEIGHT,FRESH_OBSTACLE_STRIDE_MAX_S,FRESH_OBSTACLE_STRIDE_MIN_S,FRESH_OBSTACLE_STRIDE_WEIGHT,
+    FRESH_OBSTACLE_TROT_INIT_WEIGHT,FRESH_OBSTACLE_TROT_WEIGHT,FRESH_POSTURE_L2_SCALE,
     FRESH_SLOPE_POSTURE_SCALE,FRESH_SLOPE_WHEEL_AIR_SCALE,FRESH_SMOOTH_LEG_VEL_SCALE,
     FRESH_SMOOTH_SYMMETRY_LAT_STD,FRESH_SMOOTH_SYMMETRY_WEIGHT,
-    FRESH_SMOOTH_WHEEL_AIR_WEIGHT,FRESH_STAIRS_DOWN_POSTURE_SCALE,
+    FRESH_SMOOTH_WHEEL_AIR_END_IT,FRESH_SMOOTH_WHEEL_AIR_INIT_WEIGHT,FRESH_SMOOTH_WHEEL_AIR_START_IT,FRESH_SMOOTH_WHEEL_AIR_WEIGHT,
+    FRESH_STAIRS_DOWN_POSTURE_SCALE,
     FRESH_STAIRS_DOWN_WHEEL_AIR_SCALE,FRESH_STAND_STILL_POSTURE_SCALE,FRESH_TARGET_HEIGHT,
-    FRESH_TRACK_YAW_STD,FRESH_WHEEL_CONTACT_THRESHOLD_N,FRESH_WHEEL_TORQUES_L2_WEIGHT,
+    FRESH_TRACK_YAW_STD,FRESH_WHEEL_CONTACT_THRESHOLD_N,
+    FRESH_WHEEL_RISER_STUMBLE_FORCE_SCALE_N,FRESH_WHEEL_RISER_STUMBLE_MAX_FORCE_PENALTY,
+    FRESH_WHEEL_RISER_STUMBLE_MAX_TOTAL,FRESH_WHEEL_RISER_STUMBLE_RATIO,
+    FRESH_WHEEL_RISER_STUMBLE_THRESHOLD_N,FRESH_WHEEL_RISER_STUMBLE_WEIGHT,
+    FRESH_WHEEL_TORQUES_L2_WEIGHT,
     MAX_INIT_TERRAIN_LEVEL,RANDOM_ROUGH_PROPORTION,SLOPE_DOWN_PROPORTION,SOLVER_NJMAX,
     STAIR_STEP_WIDTH_RANGE,STAIRS_UP_PROPORTION,TERRAIN_SCHEMA,
     UNDESIRED_CONTACT_FINAL_UPDATE,UNDESIRED_CONTACT_FINAL_WEIGHT,
@@ -328,19 +334,26 @@ class FullContractTest(unittest.TestCase):
         self.assertEqual(fresh.leg_joint_vel_l2.params['lateral_std'],FRESH_FLAT_MANEUVER_LAT_STD)
         self.assertFalse(hasattr(old,'leg_joint_vel_l2'))
         self.assertIs(fresh.smooth_wheel_airborne.func,mdp.smooth_terrain_wheel_airborne)
-        self.assertEqual(fresh.smooth_wheel_airborne.weight,FRESH_SMOOTH_WHEEL_AIR_WEIGHT)
+        self.assertEqual(fresh.smooth_wheel_airborne.weight,FRESH_SMOOTH_WHEEL_AIR_INIT_WEIGHT)
         self.assertEqual(fresh.smooth_wheel_airborne.params['force_threshold'],FRESH_WHEEL_CONTACT_THRESHOLD_N)
         self.assertEqual(fresh.smooth_wheel_airborne.params['slope_scale'],FRESH_SLOPE_WHEEL_AIR_SCALE)
         self.assertEqual(fresh.smooth_wheel_airborne.params['stairs_down_scale'],FRESH_STAIRS_DOWN_WHEEL_AIR_SCALE)
         self.assertEqual(fresh.smooth_wheel_airborne.params['lateral_std'],FRESH_FLAT_MANEUVER_LAT_STD)
         self.assertIs(fresh.obstacle_trot_cadence.func,mdp.obstacle_trot_cadence)
-        self.assertEqual(fresh.obstacle_trot_cadence.weight,FRESH_OBSTACLE_TROT_WEIGHT)
+        self.assertEqual(fresh.obstacle_trot_cadence.weight,FRESH_OBSTACLE_TROT_INIT_WEIGHT)
         self.assertEqual(fresh.obstacle_trot_cadence.params['force_threshold'],FRESH_WHEEL_CONTACT_THRESHOLD_N)
         self.assertIs(fresh.obstacle_stride_clearance.func,mdp.obstacle_stride_clearance)
-        self.assertEqual(fresh.obstacle_stride_clearance.weight,FRESH_OBSTACLE_STRIDE_WEIGHT)
+        self.assertEqual(fresh.obstacle_stride_clearance.weight,FRESH_OBSTACLE_STRIDE_INIT_WEIGHT)
         self.assertEqual(fresh.obstacle_stride_clearance.params['min_air_time'],FRESH_OBSTACLE_STRIDE_MIN_S)
         self.assertEqual(fresh.obstacle_stride_clearance.params['max_air_time'],FRESH_OBSTACLE_STRIDE_MAX_S)
-        for name in ('smooth_wheel_airborne','obstacle_trot_cadence','obstacle_stride_clearance'):
+        self.assertIs(fresh.wheel_riser_stumble.func,mdp.wheel_riser_stumble)
+        self.assertEqual(fresh.wheel_riser_stumble.weight,FRESH_WHEEL_RISER_STUMBLE_WEIGHT)
+        self.assertEqual(fresh.wheel_riser_stumble.params['ratio'],FRESH_WHEEL_RISER_STUMBLE_RATIO)
+        self.assertEqual(fresh.wheel_riser_stumble.params['threshold'],FRESH_WHEEL_RISER_STUMBLE_THRESHOLD_N)
+        self.assertEqual(fresh.wheel_riser_stumble.params['force_scale'],FRESH_WHEEL_RISER_STUMBLE_FORCE_SCALE_N)
+        self.assertEqual(fresh.wheel_riser_stumble.params['max_force_penalty'],FRESH_WHEEL_RISER_STUMBLE_MAX_FORCE_PENALTY)
+        self.assertEqual(fresh.wheel_riser_stumble.params['max_total_penalty'],FRESH_WHEEL_RISER_STUMBLE_MAX_TOTAL)
+        for name in ('smooth_wheel_airborne','obstacle_trot_cadence','obstacle_stride_clearance','wheel_riser_stumble'):
             self.assertFalse(hasattr(old,name))
         for name in ('feet_contact_without_cmd','joint_mirror','upward','stand_still','joint_pos_penalty'):
             self.assertIsNone(getattr(fresh,name))
@@ -700,6 +713,129 @@ class FullContractTest(unittest.TestCase):
         # Non-climbing vertical velocity: active on flat (0.25), strictly 0 on stairs_up & slope_up
         torch.testing.assert_close(vz[:6], torch.full((6,), 0.25), atol=1e-6, rtol=0.)
         torch.testing.assert_close(vz[6:], torch.zeros(2), atol=1e-6, rtol=0.)
+
+    def test_v032_wheel_riser_stumble_and_two_phase_curriculum(self):
+        from thunder_lab3.tasks.thunder.commands import thunder_gradual_reward_weight_modification
+
+        # 8 envs, 4 physics substeps, 4 wheels:
+        # 0: flat horizontal tread (F_xy=0, F_z=200) -> 0
+        # 1: stairs_up horizontal tread (F_xy=0, F_z=200) -> 0
+        # 2: stairs_up 20-deg ramp-like normal (F_xy=70, F_z=200, ratio 0.35 < 0.8) -> 0
+        # 3: stairs_up grounded FR wheel grinding riser on substep 2 (F_xy=160, F_z=120 -> margin=64) -> 1 + 64/150
+        # 4: stairs_up grounded FL wheel mirror of env 3 (F_x=160, F_y=0, F_z=120) -> identical to env 3
+        # 5: stairs_up airborne FR+FL slamming riser (F_xy=120, F_z=0 each) -> 2 * (1 + 120/150) = 3.6
+        # 6: stairs_up huge all-4 slam capped at max_total=8.0, and inverted env 7 -> 0.0
+        # 7: stairs_up inverted robot -> 0.0 (upright gate prevents fallen spikes)
+        n, h, w = 8, 4, 4
+        hist = torch.zeros(n, h, w, 3)
+        hist[:, :, :, 2] = 200.0
+        hist[2, :, 0, 0] = 70.0
+        hist[3, 2, 0, :] = torch.tensor([160.0, 0.0, 120.0])
+        hist[4, 2, 1, :] = torch.tensor([160.0, 0.0, 120.0])
+        hist[5, 1, 0, :] = torch.tensor([0.0, 120.0, 0.0])
+        hist[5, 3, 1, :] = torch.tensor([0.0, -120.0, 0.0])
+        hist[6, :, :, 0] = 2000.0
+        hist[6, :, :, 2] = 0.0
+        hist[7, :, :, 0] = 500.0
+        hist[7, :, :, 2] = 0.0
+
+        grav = torch.tensor([[0.0, 0.0, -1.0]] * n)
+        grav[7] = torch.tensor([0.0, 0.0, 1.0])  # inverted
+        robot = NS(data=NS(projected_gravity_b=NS(torch=grav)))
+        sensor = NS(data=NS(net_normal_forces_w_history=NS(torch=hist)))
+        masks = {
+            'flat': torch.tensor([i == 0 for i in range(n)]),
+            'pyramid_stairs_inv': torch.tensor([i >= 1 for i in range(n)]),
+        }
+        terrain = NS(cfg=NS(terrain_type='generator', terrain_generator=NS(sub_terrains={'flat': None})),
+                     terrain_types=torch.arange(n))
+        class Scene(dict):
+            sensors = {'contact_forces': sensor}
+        scene = Scene(robot=robot)
+        scene.terrain = terrain
+        env = NS(scene=scene, num_envs=n, device='cpu')
+        scfg = NS(name='contact_forces', body_ids=[0, 1, 2, 3])
+        with patch.object(mdp, 'get_terrain_masks', return_value=masks):
+            vals = mdp.wheel_riser_stumble(
+                env, scfg,
+                ratio=FRESH_WHEEL_RISER_STUMBLE_RATIO,
+                threshold=FRESH_WHEEL_RISER_STUMBLE_THRESHOLD_N,
+                force_scale=FRESH_WHEEL_RISER_STUMBLE_FORCE_SCALE_N,
+                max_force_penalty=FRESH_WHEEL_RISER_STUMBLE_MAX_FORCE_PENALTY,
+                max_total_penalty=FRESH_WHEEL_RISER_STUMBLE_MAX_TOTAL,
+            )
+        torch.testing.assert_close(vals[0], torch.tensor(0.0), atol=1e-6, rtol=0.)
+        torch.testing.assert_close(vals[1], torch.tensor(0.0), atol=1e-6, rtol=0.)
+        torch.testing.assert_close(vals[2], torch.tensor(0.0), atol=1e-6, rtol=0.)
+        want_grind = 1.0 + (160.0 - 0.80 * 120.0) / 150.0
+        torch.testing.assert_close(vals[3], torch.tensor(want_grind), atol=1e-5, rtol=0.)
+        torch.testing.assert_close(vals[3], vals[4], atol=1e-7, rtol=0.)
+        torch.testing.assert_close(vals[5], torch.tensor(2.0 * (1.0 + 120.0 / 150.0)), atol=1e-5, rtol=0.)
+        torch.testing.assert_close(vals[6], torch.tensor(FRESH_WHEEL_RISER_STUMBLE_MAX_TOTAL), atol=1e-6, rtol=0.)
+        torch.testing.assert_close(vals[7], torch.tensor(0.0), atol=1e-6, rtol=0.)
+
+        # Verify two-phase automatic curriculum windows (delayed smooth_wheel_airborne + annealed trot/stride)
+        with patch('thunder_lab3.tasks.thunder.env_cfg.robot_cfg', return_value=None), \
+                patch('thunder_lab3.tasks.thunder.env_cfg.fresh_actions_cfg', return_value=None):
+            fresh_cfg = ThunderFreshEnvCfg()
+        self.assertEqual(fresh_cfg.curriculum.smooth_wheel_airborne.params, dict(
+            term_name='smooth_wheel_airborne',
+            initial_weight=FRESH_SMOOTH_WHEEL_AIR_INIT_WEIGHT,
+            final_weight=FRESH_SMOOTH_WHEEL_AIR_WEIGHT,
+            start_it=FRESH_SMOOTH_WHEEL_AIR_START_IT,
+            end_it=FRESH_SMOOTH_WHEEL_AIR_END_IT,
+        ))
+        self.assertEqual(fresh_cfg.curriculum.obstacle_trot_cadence.params, dict(
+            term_name='obstacle_trot_cadence',
+            initial_weight=FRESH_OBSTACLE_TROT_INIT_WEIGHT,
+            final_weight=FRESH_OBSTACLE_TROT_WEIGHT,
+            start_it=FRESH_OBSTACLE_BOOTSTRAP_START_IT,
+            end_it=FRESH_OBSTACLE_BOOTSTRAP_END_IT,
+        ))
+        self.assertEqual(fresh_cfg.curriculum.obstacle_stride_clearance.params, dict(
+            term_name='obstacle_stride_clearance',
+            initial_weight=FRESH_OBSTACLE_STRIDE_INIT_WEIGHT,
+            final_weight=FRESH_OBSTACLE_STRIDE_WEIGHT,
+            start_it=FRESH_OBSTACLE_BOOTSTRAP_START_IT,
+            end_it=FRESH_OBSTACLE_BOOTSTRAP_END_IT,
+        ))
+        weights = {
+            'smooth_wheel_airborne': NS(weight=FRESH_SMOOTH_WHEEL_AIR_INIT_WEIGHT),
+            'obstacle_trot_cadence': NS(weight=FRESH_OBSTACLE_TROT_INIT_WEIGHT),
+        }
+        cenv = NS(
+            common_step_counter=0,
+            reward_manager=NS(
+                get_term_cfg=lambda k: weights[k],
+                set_term_cfg=lambda k, v: weights.update({k: v}),
+            ),
+        )
+        # Iter 500: smooth_wheel_airborne still -0.05; trot still +1.00
+        cenv.common_step_counter = 500 * 24
+        self.assertAlmostEqual(
+            thunder_gradual_reward_weight_modification(cenv, None, **fresh_cfg.curriculum.smooth_wheel_airborne.params),
+            FRESH_SMOOTH_WHEEL_AIR_INIT_WEIGHT, places=6,
+        )
+        self.assertAlmostEqual(
+            thunder_gradual_reward_weight_modification(cenv, None, **fresh_cfg.curriculum.obstacle_trot_cadence.params),
+            FRESH_OBSTACLE_TROT_INIT_WEIGHT, places=6,
+        )
+        # Iter 1750: smooth_wheel_airborne midpoint (-0.525); trot 62.5% annealed
+        cenv.common_step_counter = 1750 * 24
+        self.assertAlmostEqual(
+            thunder_gradual_reward_weight_modification(cenv, None, **fresh_cfg.curriculum.smooth_wheel_airborne.params),
+            0.5 * (FRESH_SMOOTH_WHEEL_AIR_INIT_WEIGHT + FRESH_SMOOTH_WHEEL_AIR_WEIGHT), places=6,
+        )
+        # Iter 2500: both reach exact clean final values (-1.00 and +0.35)
+        cenv.common_step_counter = 2500 * 24
+        self.assertAlmostEqual(
+            thunder_gradual_reward_weight_modification(cenv, None, **fresh_cfg.curriculum.smooth_wheel_airborne.params),
+            FRESH_SMOOTH_WHEEL_AIR_WEIGHT, places=6,
+        )
+        self.assertAlmostEqual(
+            thunder_gradual_reward_weight_modification(cenv, None, **fresh_cfg.curriculum.obstacle_trot_cadence.params),
+            FRESH_OBSTACLE_TROT_WEIGHT, places=6,
+        )
 
     def test_tile_exit_and_promotion_use_the_same_boundary(self):
         n=3;called=[]
