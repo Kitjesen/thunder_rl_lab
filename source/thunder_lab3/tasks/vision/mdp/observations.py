@@ -17,12 +17,17 @@ from ..config import (
     POLICY_MAP_L,
     POLICY_MAP_RES_M,
     POLICY_MAP_W,
+    TEACHER_MAP_DRIFT_XY_M,
+    TEACHER_MAP_NOISE_CURRICULUM_STEPS,
+    TEACHER_MAP_NOISE_MAX_M,
     TEACHER_MAP_NOISE_STD_M,
+    TEACHER_MAP_XY_NOISE_M,
     VISION_CRITIC_CONTACT_DIM,
     VISION_CRITIC_PROP_DIM,
     VISION_STUDENT_HIST_LEN,
     VISION_STUDENT_HIST_STEP_DIM,
     VISION_TEACHER_PROP_DIM,
+    apply_teacher_map_drift_and_noise,
 )
 from .symmetry import CRITIC_CONTACT_BODIES
 
@@ -136,9 +141,43 @@ def elevation_map_from_scanner(
 def teacher_mapping_obs(
     env,
     sensor_cfg: SceneEntityCfg = SceneEntityCfg("height_scanner"),
-    noise_std: float = TEACHER_MAP_NOISE_STD_M,
+    noise_std: float = 0.0,
+    enable_noise: bool = True,
+    max_z_noise_m: float = TEACHER_MAP_NOISE_MAX_M,
+    max_xy_noise_m: float = TEACHER_MAP_XY_NOISE_M,
+    drift_xy_m: float = TEACHER_MAP_DRIFT_XY_M,
+    curriculum_steps: int = TEACHER_MAP_NOISE_CURRICULUM_STEPS,
 ) -> torch.Tensor:
-    return elevation_map_from_scanner(env, sensor_cfg, noise_std=noise_std)
+    """Teacher 3-channel map ``[x_norm, y_norm, z_rel]`` with official AME-2 noise curriculum & per-episode XY drift."""
+    clean = elevation_map_from_scanner(env, sensor_cfg, noise_std=noise_std)
+    if not enable_noise:
+        return clean
+
+    n = clean.shape[0]
+    dev = clean.device
+    drift_tensor = None
+    if float(drift_xy_m) > 0.0:
+        buf = getattr(env, "_thunder_vision_teacher_map_drift_xy", None)
+        if buf is None or buf.shape != (n, 2) or buf.device != dev:
+            buf = (2.0 * torch.rand((n, 2), device=dev, dtype=clean.dtype) - 1.0) * float(drift_xy_m)
+            env._thunder_vision_teacher_map_drift_xy = buf
+        else:
+            reset_m = env.episode_length_buf == 0
+            if bool(reset_m.any()):
+                k = int(reset_m.sum().item())
+                buf[reset_m] = (2.0 * torch.rand((k, 2), device=dev, dtype=clean.dtype) - 1.0) * float(drift_xy_m)
+        drift_tensor = buf
+
+    coords, z_grid = apply_teacher_map_drift_and_noise(
+        clean[..., :2],
+        clean[..., 2:3],
+        step_counter=int(getattr(env, "common_step_counter", 0)),
+        drift_xy_m=drift_tensor,
+        max_z_noise_m=max_z_noise_m,
+        max_xy_noise_m=max_xy_noise_m,
+        curriculum_steps=curriculum_steps,
+    )
+    return torch.cat([coords, z_grid], dim=-1)
 
 
 def critic_mapping_obs(

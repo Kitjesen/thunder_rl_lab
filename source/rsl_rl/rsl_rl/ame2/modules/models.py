@@ -194,12 +194,12 @@ class LSIOPropEncoder(nn.Module):
 
 
 class AsymmetricMoECritic(nn.Module):
-    """Official AME-2 spatial-preserving 16-expert ``MLP_512`` Mixture-of-Experts Critic.
+    """Official AME-2 spatial-preserving 16-expert ``MLP_512`` Multi-Head MoE Critic.
 
     Flattens spatial elevation channels ``critic_map[..., 2:]`` (preserving exact cell positions
     unlike global average pooling) and concatenates ``[height_flat, critic_prop, critic_contacts]``
-    into a ``MLP_512`` router + ``num_experts`` independent 2D-Linear ``MLP_512`` experts so
-    Muon orthogonalizes every expert & router weight matrix cleanly.
+    into a ``MLP_512`` router + ``num_experts`` independent 2D-Linear ``MLP_512`` experts
+    outputting ``num_heads`` value heads (one per reward component under GCR-PPO multi-head critic).
     """
 
     def __init__(
@@ -211,20 +211,24 @@ class AsymmetricMoECritic(nn.Module):
         contact_dim: int,
         num_experts: int = 16,
         hidden_dims: tuple[int, ...] = (512, 512),
+        num_heads: int = 1,
     ) -> None:
         super().__init__()
         if d_map < 3:
             raise ValueError(f"AsymmetricMoECritic requires d_map >= 3 ([x, y, z, ...]), got {d_map}")
+        if num_heads < 1:
+            raise ValueError(f"AsymmetricMoECritic requires num_heads >= 1, got {num_heads}")
         self.map_l = int(map_l)
         self.map_w = int(map_w)
         self.d_map = int(d_map)
         self.num_experts = int(num_experts)
+        self.num_heads = int(num_heads)
         map_flat_dim = self.map_l * self.map_w * (self.d_map - 2)
         self.state_dim = map_flat_dim + int(prop_dim) + int(contact_dim)
 
         self.router = _make_mlp(self.state_dim, self.num_experts, hidden_dims)
         self.experts = nn.ModuleList(
-            [_make_mlp(self.state_dim, 1, hidden_dims) for _ in range(self.num_experts)]
+            [_make_mlp(self.state_dim, self.num_heads, hidden_dims) for _ in range(self.num_experts)]
         )
 
     def forward(
@@ -237,8 +241,8 @@ class AsymmetricMoECritic(nn.Module):
         height_flat = critic_map[..., 2:].reshape(b, -1)
         state = torch.cat([height_flat, critic_prop, critic_contacts], dim=-1)
         gate_weights = F.softmax(self.router(state), dim=-1)  # (B, E)
-        expert_vals = torch.cat([expert(state) for expert in self.experts], dim=-1)  # (B, E)
-        return (gate_weights * expert_vals).sum(dim=-1, keepdim=True)
+        expert_vals = torch.stack([expert(state) for expert in self.experts], dim=1)  # (B, E, K)
+        return torch.sum(gate_weights.unsqueeze(-1) * expert_vals, dim=1)  # (B, K)
 
 
 class TeacherJitWrapper(nn.Module):
@@ -305,6 +309,7 @@ class AME2ActorCritic(nn.Module):
         decoder_hidden_dims: tuple[int, ...] = (512, 512),
         critic_hidden_dims: tuple[int, ...] = (512, 512),
         critic_num_experts: int = 16,
+        num_critic_heads: int = 1,
         init_noise_std: float = 1.0,
         noise_std_type: str = "log",
         min_noise_std: float = 0.05,
@@ -355,11 +360,12 @@ class AME2ActorCritic(nn.Module):
             decoder_hidden_dims,
         )
 
-        # Privileged Asymmetric 16-expert MoE Critic (preserves full 36x17 spatial geometry)
+        # Privileged Asymmetric 16-expert Multi-Head MoE Critic (preserves full 36x17 spatial geometry)
         cmap = obs["critic_mapping"]
         map_l, map_w, d_map_critic = int(cmap.shape[1]), int(cmap.shape[2]), int(cmap.shape[3])
         critic_prop_dim = int(obs["critic_prop"].shape[-1])
         critic_contact_dim = int(obs["critic_contacts"].shape[-1])
+        self.num_critic_heads = int(num_critic_heads)
         self.critic = AsymmetricMoECritic(
             map_l=map_l,
             map_w=map_w,
@@ -368,6 +374,7 @@ class AME2ActorCritic(nn.Module):
             contact_dim=critic_contact_dim,
             num_experts=critic_num_experts,
             hidden_dims=critic_hidden_dims,
+            num_heads=self.num_critic_heads,
         )
 
         # Action distribution std parameter

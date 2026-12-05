@@ -61,6 +61,7 @@ class Ame2AlgorithmCfg:
     value_loss_coef: float = 1.0
     use_clipped_value_loss: bool = True
     renorm_max_value_loss: float | None = 100.0
+    multi_head_critic: bool = True
     entropy_coef: float = 0.005
     entropy_coef_final: float = 0.0015
     entropy_anneal_start: int = 5000

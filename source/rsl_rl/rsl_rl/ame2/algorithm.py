@@ -54,6 +54,8 @@ class Ame2PPO(BaseAlgorithm):
         switched_lr: float = 1.0e-4,
         symmetry: Any | None = None,
         symmetry_for_critic_only: bool = False,
+        reward_manager: Any | None = None,
+        step_dt: float = 1.0,
         device: str = "cpu",
         multi_gpu_cfg: dict[str, int] | None = None,
     ) -> None:
@@ -63,6 +65,9 @@ class Ame2PPO(BaseAlgorithm):
 
         self.storage = storage
         self.transition = storage.Transition()
+        self.num_critic_heads = int(getattr(storage, "num_reward_components", 1))
+        self._reward_manager = reward_manager
+        self._step_dt = float(step_dt)
         opt_name = str(optimizer).lower()
         self.optimizer_name = opt_name
         if opt_name == "muon":
@@ -145,17 +150,28 @@ class Ame2PPO(BaseAlgorithm):
         extras: dict[str, Any],
     ) -> None:
         self.policy.update_normalization(obs)
-        self.transition.rewards = rewards.clone()
+        if self.num_critic_heads > 1:
+            if "reward_components" in extras and extras["reward_components"] is not None:
+                comp = extras["reward_components"].to(device=self.device, dtype=torch.float32)
+            elif self._reward_manager is not None:
+                comp = (self._reward_manager._step_reward * self._step_dt).to(device=self.device, dtype=torch.float32)
+            else:
+                raise RuntimeError(
+                    f"Multi-head critic (K={self.num_critic_heads}) requires extras['reward_components'] or reward_manager"
+                )
+            self.transition.rewards = comp.clone()
+        else:
+            self.transition.rewards = rewards.view(-1, 1).clone()
         self.transition.dones = dones
 
-        # Bootstrapping on time-outs (supports final_obs when compute_final_obs=True)
+        # Per-head bootstrapping on time-outs (supports final_obs when compute_final_obs=True)
         if "time_outs" in extras:
-            time_outs = extras["time_outs"].to(device=self.device, dtype=self.transition.rewards.dtype).view(-1)
-            bootstrap_values = self.transition.values.view(-1)
+            time_outs = extras["time_outs"].to(device=self.device, dtype=self.transition.rewards.dtype).view(-1, 1)
+            bootstrap_values = self.transition.values.view(-1, self.num_critic_heads)
             final_obs = extras.get("final_obs")
             if isinstance(final_obs, TensorDict) and bool(time_outs.any()):
                 with torch.inference_mode():
-                    bootstrap_values = self.policy.evaluate(final_obs.to(self.device)).view(-1)
+                    bootstrap_values = self.policy.evaluate(final_obs.to(self.device)).view(-1, self.num_critic_heads)
             self.transition.rewards += self.gamma * bootstrap_values * time_outs
 
         self.storage.add_transition(self.transition)
@@ -164,15 +180,16 @@ class Ame2PPO(BaseAlgorithm):
 
     def compute_returns(self, obs: TensorDict) -> None:
         st = self.storage
-        last_values = self.policy.evaluate(obs).detach()
+        last_values = self.policy.evaluate(obs).detach()  # (N, K)
         advantage = torch.zeros_like(last_values)
         for step in reversed(range(st.num_transitions_per_env)):
             next_values = last_values if step == st.num_transitions_per_env - 1 else st.values[step + 1]
-            next_is_not_terminal = 1.0 - st.dones[step].float()
+            next_is_not_terminal = 1.0 - st.dones[step].float()  # (N, 1), broadcasts across K heads
             delta = st.rewards[step] + next_is_not_terminal * self.gamma * next_values - st.values[step]
             advantage = delta + next_is_not_terminal * self.gamma * self.lam * advantage
             st.returns[step] = advantage + st.values[step]
-        st.advantages = st.returns - st.values
+        # GCR-PPO multi-head critic: linear GAE sum across K heads -> exact scalar policy advantage (T, N, 1)
+        st.advantages = (st.returns - st.values).sum(dim=-1, keepdim=True)
         if not self.normalize_advantage_per_mini_batch:
             st.advantages = (st.advantages - st.advantages.mean()) / (
                 st.advantages.std(unbiased=st.advantages.numel() > 1) + 1.0e-8
@@ -331,9 +348,9 @@ class Ame2PPO(BaseAlgorithm):
                     c_ret_mb = critic_returns[start:end]
 
                     with torch.amp.autocast(device_type=device_type, enabled=amp_enabled, dtype=torch.bfloat16):
-                        values = self.policy.evaluate(c_obs_mb).squeeze(-1)
-                        tgt_v = c_tgt_mb.squeeze(-1)
-                        ret_v = c_ret_mb.squeeze(-1)
+                        values = self.policy.evaluate(c_obs_mb)  # (mb, K)
+                        tgt_v = c_tgt_mb
+                        ret_v = c_ret_mb
                         if self.use_clipped_value_loss:
                             val_clipped = tgt_v + (values - tgt_v).clamp(-self.clip_param, self.clip_param)
                             value_loss = torch.maximum(

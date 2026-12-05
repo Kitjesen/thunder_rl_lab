@@ -33,6 +33,16 @@ class Ame2Runner(BaseRunner):
         p_cfg = dict(self.policy_cfg)
         a_cfg = dict(self.alg_cfg)
 
+        # Multi-head critic (official AME-2 / GCR-PPO): one value head per active reward term
+        use_mh = bool(a_cfg.get("multi_head_critic", True))
+        unwrapped_env = getattr(self.env, "unwrapped", self.env)
+        reward_manager = getattr(unwrapped_env, "reward_manager", None)
+        step_dt = float(getattr(unwrapped_env, "step_dt", 1.0))
+        active_terms = list(getattr(reward_manager, "active_terms", []) or [])
+        num_critic_heads = len(active_terms) if (use_mh and len(active_terms) > 1) else 1
+        if num_critic_heads > 1:
+            print(f"[AME-2] Multi-head critic enabled: {num_critic_heads} value heads -> {active_terms}", flush=True)
+
         policy = AME2ActorCritic(
             obs=obs,
             num_actions=self.env.num_actions,
@@ -46,6 +56,7 @@ class Ame2Runner(BaseRunner):
             decoder_hidden_dims=tuple(p_cfg.get("decoder_hidden_dims", (512, 512))),
             critic_hidden_dims=tuple(p_cfg.get("critic_hidden_dims", (512, 512))),
             critic_num_experts=int(p_cfg.get("critic_num_experts", 16)),
+            num_critic_heads=num_critic_heads,
             init_noise_std=float(p_cfg.get("init_noise_std", 1.0)),
             noise_std_type=str(p_cfg.get("noise_std_type", "log")),
             min_noise_std=float(p_cfg.get("min_noise_std", 0.05)),
@@ -58,6 +69,7 @@ class Ame2Runner(BaseRunner):
             obs=obs,
             actions_shape=(self.env.num_actions,),
             device=self.device,
+            num_reward_components=num_critic_heads,
         )
 
         symmetry = None
@@ -98,6 +110,8 @@ class Ame2Runner(BaseRunner):
             switched_lr=float(a_cfg.get("switched_lr", 1.0e-4)),
             symmetry=symmetry,
             symmetry_for_critic_only=bool(a_cfg.get("symmetry_for_critic_only", False)),
+            reward_manager=reward_manager if num_critic_heads > 1 else None,
+            step_dt=step_dt,
             device=self.device,
             multi_gpu_cfg=self.multi_gpu_cfg,
         )

@@ -110,14 +110,22 @@ def _make_dummy_obs(num_envs: int, device: str = "cpu") -> TensorDict:
     )
 
 
+class _DummyRewardManager:
+    def __init__(self, num_envs: int, num_terms: int = 6, device: str = "cpu") -> None:
+        self.active_terms = [f"term_{i}" for i in range(num_terms)]
+        self._step_reward = torch.zeros(num_envs, num_terms, device=device, dtype=torch.float32)
+
+
 class _DummyVecEnv:
-    def __init__(self, num_envs: int = 8, num_actions: int = VISION_NUM_ACTIONS, device: str = "cpu"):
+    def __init__(self, num_envs: int = 8, num_actions: int = VISION_NUM_ACTIONS, device: str = "cpu", num_reward_terms: int = 6):
         self.num_envs = num_envs
         self.num_actions = num_actions
         self.device = device
+        self.step_dt = 0.02
         self.max_episode_length = 100
         self.episode_length_buf = torch.zeros(num_envs, dtype=torch.long, device=device)
         self.cfg = {"dummy": True}
+        self.reward_manager = _DummyRewardManager(num_envs, num_terms=num_reward_terms, device=device)
         self._obs = _make_dummy_obs(num_envs, device=device)
 
     def get_observations(self) -> TensorDict:
@@ -126,7 +134,9 @@ class _DummyVecEnv:
     def step(self, actions: torch.Tensor):
         assert actions.shape == (self.num_envs, self.num_actions)
         self._obs = _make_dummy_obs(self.num_envs, device=self.device)
-        rewards = torch.randn(self.num_envs, device=self.device) * 0.1
+        comp = torch.randn(self.num_envs, len(self.reward_manager.active_terms), device=self.device) * 2.0
+        self.reward_manager._step_reward.copy_(comp)
+        rewards = comp.sum(dim=-1) * self.step_dt
         dones = torch.zeros(self.num_envs, dtype=torch.bool, device=self.device)
         dones[0] = True
         extras = {"time_outs": torch.zeros(self.num_envs, dtype=torch.float32, device=self.device)}
@@ -290,8 +300,19 @@ class TestThunderVisionAme2(unittest.TestCase):
     def test_phase1_teacher_and_phase2_student_ppo_il_and_exports(self):
         torch.manual_seed(0)
         with tempfile.TemporaryDirectory() as tmp:
-            # --- Phase 1: Teacher PPO with exact L/R symmetry ---
+            # --- Phase 1: Teacher PPO with Muon + Multi-Head MoE Critic + exact L/R symmetry ---
             env_t = _DummyVecEnv(num_envs=8)
+            # Verify default full-spec architecture (MLP_512, 32H MHA, 16E multi-head spatial MoE, log_std)
+            full_policy = AME2ActorCritic(env_t.get_observations(), num_actions=VISION_NUM_ACTIONS, num_critic_heads=6)
+            self.assertEqual(full_policy.map_encoder.mha.num_heads, 32)
+            self.assertEqual(len(full_policy.critic.experts), 16)
+            self.assertEqual(full_policy.critic.num_heads, 6)
+            self.assertEqual(full_policy.noise_std_type, "log")
+            self.assertEqual(full_policy.action_head[0].out_features, 512)
+            self.assertEqual(full_policy.critic.experts[0][0].out_features, 512)
+            self.assertEqual(full_policy.evaluate(env_t.get_observations()).shape, (8, 6))
+
+            fast_dims = (64, 64)
             teacher_cfg = {
                 "num_steps_per_env": 4,
                 "max_iterations": 2,
@@ -304,7 +325,16 @@ class TestThunderVisionAme2(unittest.TestCase):
                     "policy": ["teacher_prop", "teacher_mapping"],
                     "critic": ["critic_prop", "critic_contacts", "critic_mapping"],
                 },
-                "policy": {"is_student": False, "num_heads": 32, "critic_num_experts": 16, "noise_std_type": "log"},
+                "policy": {
+                    "is_student": False,
+                    "num_heads": 32,
+                    "critic_num_experts": 16,
+                    "noise_std_type": "log",
+                    "prop_hidden_dims": fast_dims,
+                    "query_hidden_dims": fast_dims,
+                    "decoder_hidden_dims": fast_dims,
+                    "critic_hidden_dims": fast_dims,
+                },
                 "algorithm": {
                     "num_learning_epochs": 2,
                     "num_mini_batches": 2,
@@ -321,6 +351,9 @@ class TestThunderVisionAme2(unittest.TestCase):
             runner_t = Ame2Runner(env_t, teacher_cfg, log_dir=teacher_log_dir, device="cpu")
             self.assertIsInstance(runner_t.alg.optimizer, Muon)
             self.assertEqual(len(runner_t.alg.policy.critic.experts), 16)
+            self.assertEqual(runner_t.alg.policy.num_critic_heads, 6)
+            self.assertEqual(runner_t.alg.num_critic_heads, 6)
+            self.assertEqual(runner_t.alg.policy.evaluate(env_t.get_observations()).shape, (8, 6))
             self.assertEqual(runner_t.alg.policy.map_encoder.mha.num_heads, 32)
             w_before = runner_t.alg.policy.action_head[-1].weight.detach().clone()
             runner_t.learn(num_learning_iterations=2)
@@ -353,11 +386,21 @@ class TestThunderVisionAme2(unittest.TestCase):
                     "policy": ["student_prop_hist", "student_cmds", "neural_map"],
                     "critic": ["critic_prop", "critic_contacts", "critic_mapping"],
                 },
-                "policy": {"is_student": True, "num_heads": 32, "critic_num_experts": 16, "noise_std_type": "log"},
+                "policy": {
+                    "is_student": True,
+                    "num_heads": 32,
+                    "critic_num_experts": 16,
+                    "noise_std_type": "log",
+                    "prop_hidden_dims": fast_dims,
+                    "query_hidden_dims": fast_dims,
+                    "decoder_hidden_dims": fast_dims,
+                    "critic_hidden_dims": fast_dims,
+                },
                 "algorithm": {
                     "num_learning_epochs": 2,
                     "num_mini_batches": 2,
                     "optimizer": "muon",
+                    "schedule": "fixed",
                     "learning_rate": 1e-3,
                     "switched_lr": 1e-4,
                     "rl_switch_point": 2,
@@ -390,7 +433,7 @@ class TestThunderVisionAme2(unittest.TestCase):
             runner_s.alg.compute_returns(obs)
             loss_2 = runner_s.alg.update()
             self.assertEqual(loss_2["rl_coef"], 1.0)
-            self.assertLessEqual(runner_s.alg.learning_rate, 2e-4)
+            self.assertAlmostEqual(runner_s.alg.learning_rate, 1e-4, places=7)
 
             # Checkpoint roundtrip preserves update_cnt
             ckpt_path = str(Path(tmp) / "student_ckpt.pt")
@@ -537,6 +580,36 @@ class TestThunderVisionAme2(unittest.TestCase):
 
         # Gentle progressive initial speed
         self.assertLessEqual(VISION_INITIAL_CMD_RANGES["lin_vel_x"][1], 0.80)
+
+    def test_teacher_map_drift_and_noise_curriculum(self):
+        from thunder_lab3.tasks.vision.config import apply_teacher_map_drift_and_noise
+
+        obs = _make_dummy_obs(4)
+        coords = obs["teacher_mapping"][..., :2]
+        z_grid = obs["teacher_mapping"][..., 2:3]
+        # Step 0 with zero drift -> exact identity (zero noise at start of curriculum)
+        c0, z0 = apply_teacher_map_drift_and_noise(
+            coords, z_grid, step_counter=0, drift_xy_m=torch.zeros(4, 2), curriculum_steps=1000
+        )
+        torch.testing.assert_close(c0, coords)
+        torch.testing.assert_close(z0, z_grid)
+        # Step >= curriculum_steps -> full noise bounded within +/-0.05 m + drift shifts map cleanly
+        torch.manual_seed(123)
+        c1, z1 = apply_teacher_map_drift_and_noise(
+            coords, z_grid, step_counter=1000, drift_xy_m=torch.zeros(4, 2), max_z_noise_m=0.05, curriculum_steps=1000
+        )
+        diff_z = (z1 - z_grid).abs()
+        self.assertGreater(float(diff_z.mean()), 0.01)
+        self.assertLessEqual(float(diff_z.max()), 0.0501)
+        self.assertGreater(float((c1 - coords).abs().max()), 0.0)
+        # Non-zero XY drift shifts a step-edge height field smoothly and stays finite
+        step_z = torch.zeros(2, POLICY_MAP_L, POLICY_MAP_W, 1)
+        step_z[:, 18:, :, :] = 0.8
+        _, z_drifted = apply_teacher_map_drift_and_noise(
+            coords[:2], step_z, step_counter=0, drift_xy_m=torch.tensor([[0.04, 0.0], [-0.04, 0.0]]), curriculum_steps=1000
+        )
+        self.assertTrue(torch.isfinite(z_drifted).all())
+        self.assertFalse(torch.allclose(z_drifted[0], z_drifted[1]))
 
 
 if __name__ == "__main__":

@@ -10,6 +10,7 @@ import math
 
 import numpy as np
 import torch
+import torch.nn.functional as F
 
 from rsl_rl.ame2.modules.mapping_net import HOLE_SENTINEL
 
@@ -104,6 +105,11 @@ FUSION_DEPTH_ONLY_PROB = 0.15
 ODOM_QUERY_DRIFT_XY_M = 0.03
 ODOM_QUERY_DRIFT_Z_M = 0.02
 TEACHER_MAP_NOISE_STD_M = 0.025
+# Official AME-2 teacher map noise curriculum (0 -> 5 cm uniform over 2000 iters) + +/-4 cm per-episode XY drift DR
+TEACHER_MAP_NOISE_MAX_M = 0.05
+TEACHER_MAP_XY_NOISE_M = 0.001
+TEACHER_MAP_DRIFT_XY_M = 0.04
+TEACHER_MAP_NOISE_CURRICULUM_STEPS = VISION_ROLLOUT_STEPS * 2000
 
 # Observation dimensions (100% locked to Thunder V5 16-DoF contract)
 # Teacher prop (56): base_lin_vel(3) + ang_vel(3) + grav(3) + cmd(3) + leg_q(12) + joint_dq(16) + last_act(16)
@@ -601,3 +607,55 @@ def snap_cardinal_yaw(
     jitter = (torch.rand_like(raw_yaw) * 2.0 - 1.0) * float(jitter_rad)
     snapped = torch.atan2(torch.sin(cardinal + jitter), torch.cos(cardinal + jitter))
     return torch.where(mask, snapped, raw_yaw)
+
+
+def apply_teacher_map_drift_and_noise(
+    coords: torch.Tensor,
+    z_grid: torch.Tensor,
+    *,
+    step_counter: int,
+    drift_xy_m: torch.Tensor | None = None,
+    x_span_m: float = POLICY_MAP_X_SPAN_M,
+    y_span_m: float = POLICY_MAP_Y_SPAN_M,
+    max_z_noise_m: float = TEACHER_MAP_NOISE_MAX_M,
+    max_xy_noise_m: float = TEACHER_MAP_XY_NOISE_M,
+    curriculum_steps: int = TEACHER_MAP_NOISE_CURRICULUM_STEPS,
+    z_clamp: tuple[float, float] = POLICY_MAP_HEIGHT_CLAMP,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Apply official AME-2 per-episode XY map drift DR and 0->5 cm linear noise curriculum.
+
+    ``coords`` has shape ``(N, L, W, 2)`` (normalized ``[-1, 1]``) and ``z_grid`` has shape
+    ``(N, L, W, 1)``. Keeps the shared RayCaster clean for the Critic and height rewards.
+    """
+    n, length, width, _ = z_grid.shape
+    progress = 1.0 if curriculum_steps <= 0 else min(max(float(step_counter), 0.0) / float(curriculum_steps), 1.0)
+
+    z_out = z_grid
+    if drift_xy_m is not None:
+        # grid_sample expects last dim = (col=Y, row=X) in [-1, 1]
+        base_x = torch.linspace(-1.0, 1.0, length, device=z_grid.device, dtype=z_grid.dtype)
+        base_y = torch.linspace(-1.0, 1.0, width, device=z_grid.device, dtype=z_grid.dtype)
+        gx, gy = torch.meshgrid(base_x, base_y, indexing="ij")
+        d_gx = (2.0 * drift_xy_m[:, 0] / max(float(x_span_m), 1e-6)).view(n, 1, 1)
+        d_gy = (2.0 * drift_xy_m[:, 1] / max(float(y_span_m), 1e-6)).view(n, 1, 1)
+        sample_grid = torch.stack([gy.unsqueeze(0) + d_gy, gx.unsqueeze(0) + d_gx], dim=-1)
+        z_sampled = F.grid_sample(
+            z_grid.permute(0, 3, 1, 2),
+            sample_grid,
+            mode="bilinear",
+            padding_mode="border",
+            align_corners=True,
+        )
+        z_out = z_sampled.permute(0, 2, 3, 1)
+
+    c_out = coords
+    if progress > 0.0:
+        z_amp = float(max_z_noise_m) * progress
+        if z_amp > 0.0:
+            z_out = z_out + (2.0 * torch.rand_like(z_out) - 1.0) * z_amp
+        xy_amp = float(max_xy_noise_m) * progress
+        if xy_amp > 0.0:
+            c_out = c_out + (2.0 * torch.rand_like(c_out) - 1.0) * xy_amp
+
+    z_out = z_out.clamp(float(z_clamp[0]), float(z_clamp[1]))
+    return c_out, z_out

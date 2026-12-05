@@ -218,7 +218,7 @@ class VisionTeacherObservationsCfg:
     class TeacherMapping(ObservationGroupCfg):
         grid = ObservationTermCfg(
             func=teacher_mapping_obs,
-            params={"sensor_cfg": SceneEntityCfg("height_scanner"), "noise_std": TEACHER_MAP_NOISE_STD_M},
+            params={"sensor_cfg": SceneEntityCfg("height_scanner"), "enable_noise": True},
         )
         enable_corruption = False
         concatenate_terms = True
@@ -600,7 +600,7 @@ class ThunderVisionTeacherPlayEnvCfg(ThunderVisionTeacherEnvCfg):
         self.observations.teacher_prop.frame.params = {"enable_noise": False}
         self.observations.teacher_mapping.grid.params = {
             "sensor_cfg": SceneEntityCfg("height_scanner"),
-            "noise_std": 0.0,
+            "enable_noise": False,
         }
         _configure_vision_playback(self)
 
@@ -620,7 +620,7 @@ class ThunderVisionStudentEnvCfg(ThunderVisionTeacherEnvCfg):
         self.observations.teacher_prop.frame.params = {"enable_noise": False}
         self.observations.teacher_mapping.grid.params = {
             "sensor_cfg": SceneEntityCfg("height_scanner"),
-            "noise_std": 0.0,
+            "enable_noise": False,
         }
 
 
