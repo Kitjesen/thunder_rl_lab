@@ -836,22 +836,26 @@ class OfflineClimbConfigTests(unittest.TestCase):
         self.assertAlmostEqual(float(raw_pen[2]), 400.0, places=5)
 
     def test_v2_7b_shared_floor_friction_and_pure_derating_effort_limits(self):
+        self.assertEqual(CLIMB_FRICTION_RANGE, (0.70, 2.0))
         self.assertEqual(CLIMB_EFFORT_LIMIT_SCALE_RANGE, (0.85, 1.00))
         torch.manual_seed(2026)
         samples = sample_shared_floor_friction(num_envs=4096, num_shapes=43)
         self.assertEqual(tuple(samples.shape), (4096, 43))
-        self.assertGreaterEqual(float(samples.min().item()), CLIMB_FRICTION_RANGE[0])
-        self.assertLessEqual(float(samples.max().item()), CLIMB_FRICTION_RANGE[1])
+        f32_lo = float(torch.tensor(CLIMB_FRICTION_RANGE[0], dtype=samples.dtype).item())
+        f32_hi = float(torch.tensor(CLIMB_FRICTION_RANGE[1], dtype=samples.dtype).item())
+        self.assertGreaterEqual(float(samples.min().item()), f32_lo)
+        self.assertLessEqual(float(samples.max().item()), f32_hi)
         # All 43 shapes in the same env stay within +-5% jitter (~1.1053 max ratio).
         ratio = samples.max(dim=1).values / samples.min(dim=1).values
         self.assertLessEqual(float(ratio.max().item()), 1.11)
-        # Log-uniform over [0.25, 2.0] yields ~1/3 each in [0.25, 0.50], [0.50, 1.0], and [1.0, 2.0].
-        tile_frac = float((samples.max(dim=1).values <= 0.525).float().mean().item())
-        high_frac = float((samples.min(dim=1).values >= 0.95).float().mean().item())
-        self.assertGreater(tile_frac, 0.28)
-        self.assertLess(tile_frac, 0.39)
-        self.assertGreater(high_frac, 0.28)
-        self.assertLess(high_frac, 0.39)
+        # Log-uniform over [0.70, 2.0] yields ~34% <= 1.0 and ~66% > 1.0.
+        env_mean = samples.mean(dim=1)
+        sub_one_frac = float((env_mean <= 1.0).float().mean().item())
+        high_frac = float((env_mean > 1.0).float().mean().item())
+        self.assertGreater(sub_one_frac, 0.29)
+        self.assertLess(sub_one_frac, 0.39)
+        self.assertGreater(high_frac, 0.61)
+        self.assertLess(high_frac, 0.71)
         empty = sample_shared_floor_friction(num_envs=0, num_shapes=43)
         self.assertEqual(tuple(empty.shape), (0, 43))
 

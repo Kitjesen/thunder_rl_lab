@@ -57,7 +57,7 @@ CLIMB_SAVE_INTERVAL = 250
 CLIMB_CRITIC_HEIGHT_CLAMP = (-1.6, 1.0)
 CLIMB_BAD_ORIENTATION_LIMIT_RAD = 2.05
 CLIMB_TERRAIN_FRICTION = 0.01  # Newton MJWarp max-combine passthrough so robot DR < 1.0 takes effect
-CLIMB_FRICTION_RANGE = (0.25, 2.0)  # Covers smooth indoor tiles (0.25..0.50) through concrete grip (2.0)
+CLIMB_FRICTION_RANGE = (0.70, 2.0)  # Sufficient climbing traction (dry concrete/wood 0.70 through rubber/rough grip 2.0)
 CLIMB_FRICTION_SHAPE_JITTER_RANGE = (0.95, 1.05)  # Subtle per-tire tolerance without artificial left/right tearing
 CLIMB_EFFORT_LIMIT_SCALE_RANGE = (0.85, 1.00)  # Pure battery-sag / thermal derating (never exceeds URDF peak)
 
