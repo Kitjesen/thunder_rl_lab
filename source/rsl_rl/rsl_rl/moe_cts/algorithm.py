@@ -126,6 +126,7 @@ class MoECTS(BaseAlgorithm):
         self.desired_kl = desired_kl
         self.schedule = schedule
         self.normalize_advantage_per_mini_batch = normalize_advantage_per_mini_batch
+        self._force_cache_epochs: bool | None = None
 
     def act(self, obs: TensorDict) -> torch.Tensor:
         if self.pure_blind_ppo:
@@ -241,10 +242,19 @@ class MoECTS(BaseAlgorithm):
         )
         batch_indices = self.storage.generate_mini_batch_indices()
         num_aug = 1
-        original_mask = torch.ones(teacher_samples + student_samples, dtype=torch.bool, device=self.device)
+        original_mask: torch.Tensor | slice = torch.ones(
+            teacher_samples + student_samples, dtype=torch.bool, device=self.device
+        )
         if self.symmetry is not None:
             num_aug = int(self.symmetry.num_aug)
             original_mask = self.symmetry.get_original_mask(teacher_samples, student_samples, self.device)
+            if self.pure_blind_ppo and num_aug > 0:
+                total_batch = teacher_samples + student_samples
+                orig_n = total_batch
+                if original_mask.shape == (total_batch * num_aug,) and bool(original_mask[:orig_n].all()) and not bool(original_mask[orig_n:].any()):
+                    original_mask = slice(0, orig_n)
+        elif self.pure_blind_ppo:
+            original_mask = slice(None)
 
         generator = self._mini_batch_generator(teacher_samples, batch_indices)
         augmented_teacher_samples = teacher_samples * num_aug
@@ -281,7 +291,7 @@ class MoECTS(BaseAlgorithm):
         generator: Generator,
         teacher_samples: int,
         student_samples: int,
-        original_mask: torch.Tensor,
+        original_mask: torch.Tensor | slice,
     ) -> tuple[dict[str, float], int]:
         zero_scalar = torch.zeros((), device=self.device)
         totals: dict[str, torch.Tensor] = {
@@ -295,7 +305,34 @@ class MoECTS(BaseAlgorithm):
             totals["mean_latent_loss"] = zero_scalar.clone()
             totals["mean_load_balance_loss"] = zero_scalar.clone()
         num_updates = 0
-        for batch in generator:
+
+        est_bytes = int(teacher_samples + student_samples) * int(self.num_mini_batches) * 4096
+        if self._force_cache_epochs is not None:
+            cache_epochs = self.num_learning_epochs > 1 and bool(self._force_cache_epochs)
+        else:
+            cache_epochs = (
+                self.num_learning_epochs > 1
+                and str(self.device).startswith("cuda")
+                and torch.cuda.is_available()
+                and torch.cuda.mem_get_info(self.device)[0] > est_bytes + 4_000_000_000
+            )
+        cached_epoch: list[tuple[Any, ...]] | None = [] if cache_epochs else None
+
+        def _iter_batches():
+            if cached_epoch is None:
+                yield from generator
+                return
+            batches_per_epoch = int(self.num_mini_batches)
+            for idx, batch in enumerate(generator):
+                if idx < batches_per_epoch:
+                    cached_epoch.append(batch)
+                yield batch
+                if idx + 1 == batches_per_epoch:
+                    break
+            for _ in range(1, int(self.num_learning_epochs)):
+                yield from cached_epoch
+
+        for batch in _iter_batches():
             (
                 obs_batch,
                 actions_batch,
@@ -416,6 +453,9 @@ class MoECTS(BaseAlgorithm):
             totals["surrogate"].add_(surrogate_loss.detach())
             totals["entropy"].add_(entropy_batch.detach().mean())
             num_updates += 1
+        if cached_epoch is not None:
+            cached_epoch.clear()
+        del cached_epoch
         return {k: v.item() for k, v in totals.items()}, num_updates
 
     def _update_student_batches(
@@ -423,7 +463,8 @@ class MoECTS(BaseAlgorithm):
         generator: Generator,
         teacher_samples: int,
     ) -> tuple[dict[str, float], int]:
-        totals = {"mean_latent_loss": 0.0, "mean_load_balance_loss": 0.0}
+        zero_scalar = torch.zeros((), device=self.device)
+        totals = {"mean_latent_loss": zero_scalar.clone(), "mean_load_balance_loss": zero_scalar.clone()}
         student_updates = 0
         for batch in generator:
             obs_batch = batch[0]
@@ -438,16 +479,16 @@ class MoECTS(BaseAlgorithm):
             load_balance_loss = (mean_usage - target_usage).pow(2).mean()
             student_loss = latent_loss + self.load_balance_coef * load_balance_loss
 
-            self.optimizer_stu_enc.zero_grad()
+            self.optimizer_stu_enc.zero_grad(set_to_none=True)
             student_loss.backward()
             if self.is_multi_gpu:
                 self.reduce_parameters()
             nn.utils.clip_grad_norm_(self.policy.student_moe_encoder.parameters(), self.max_grad_norm)
             self.optimizer_stu_enc.step()
-            totals["mean_latent_loss"] += latent_loss.item()
-            totals["mean_load_balance_loss"] += load_balance_loss.item()
+            totals["mean_latent_loss"].add_(latent_loss.detach())
+            totals["mean_load_balance_loss"].add_(load_balance_loss.detach())
             student_updates += 1
-        return totals, student_updates
+        return {k: v.item() for k, v in totals.items()}, student_updates
 
     def _mini_batch_generator(
         self,
@@ -471,7 +512,7 @@ class MoECTS(BaseAlgorithm):
         *,
         student_grad: bool = False,
     ) -> tuple[torch.Tensor, ...]:
-        self.policy.act(obs, is_teacher, student_grad=student_grad)
+        self.policy.act(obs, is_teacher, student_grad=student_grad, sample=False)
         precomputed_latent = None if is_teacher else self.policy._last_student_latent
         return (
             self.policy.get_actions_log_prob(actions),
@@ -487,15 +528,19 @@ class MoECTS(BaseAlgorithm):
         sigma: torch.Tensor,
         old_mu: torch.Tensor,
         old_sigma: torch.Tensor,
-        mask: torch.Tensor,
+        mask: torch.Tensor | slice,
     ) -> None:
         if self.desired_kl is None or self.schedule != "adaptive":
             return
         with torch.inference_mode():
+            sig_m = sigma[mask]
+            old_sig_m = old_sigma[mask]
+            mu_m = mu[mask]
+            old_mu_m = old_mu[mask]
             kl = torch.sum(
-                torch.log(sigma[mask] / old_sigma[mask] + 1.0e-5)
-                + (torch.square(old_sigma[mask]) + torch.square(old_mu[mask] - mu[mask]))
-                / (2.0 * torch.square(sigma[mask]))
+                torch.log(sig_m / old_sig_m + 1.0e-5)
+                + (torch.square(old_sig_m) + torch.square(old_mu_m - mu_m))
+                / (2.0 * torch.square(sig_m))
                 - 0.5,
                 dim=-1,
             )
@@ -504,9 +549,10 @@ class MoECTS(BaseAlgorithm):
                 torch.distributed.all_reduce(kl_mean, op=torch.distributed.ReduceOp.SUM)
                 kl_mean /= self.gpu_world_size
             if self.gpu_global_rank == 0:
-                if kl_mean > self.desired_kl * 2.0:
+                kl_val = float(kl_mean.item())
+                if kl_val > self.desired_kl * 2.0:
                     self.learning_rate = max(1.0e-5, self.learning_rate / 1.5)
-                elif 0.0 < kl_mean < self.desired_kl / 2.0:
+                elif 0.0 < kl_val < self.desired_kl / 2.0:
                     self.learning_rate = min(1.0e-2, self.learning_rate * 1.5)
             if self.is_multi_gpu:
                 learning_rate = torch.tensor(self.learning_rate, device=self.device)

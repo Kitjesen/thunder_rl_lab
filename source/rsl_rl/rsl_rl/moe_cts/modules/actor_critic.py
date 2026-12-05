@@ -181,8 +181,9 @@ class ActorCriticMoECTS(nn.Module):
         is_teacher: bool,
         *,
         student_grad: bool = False,
+        sample: bool = True,
         **kwargs: Any,
-    ) -> torch.Tensor:
+    ) -> torch.Tensor | None:
         single_obs = self.single_obs_normalizer(obs["single_obs"])
         if is_teacher:
             critic_obs = self.critic_obs_normalizer(self.get_critic_obs(obs))
@@ -201,7 +202,7 @@ class ActorCriticMoECTS(nn.Module):
                 self._last_student_latent = latent
                 self._last_student_gating_weights = gating_weights
         self._update_distribution(torch.cat([latent, single_obs], dim=-1))
-        return self._distribution().sample()
+        return self._distribution().sample() if sample else None
 
     def act_inference(self, obs: TensorDict) -> torch.Tensor:
         single_obs = self.single_obs_normalizer(obs["single_obs"])

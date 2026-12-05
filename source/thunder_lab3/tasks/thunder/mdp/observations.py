@@ -6,6 +6,10 @@ from ..config import IMU_TILT_BIAS_RAD, apply_gravity_tilt_bias
 from thunder_lab3.tasks.thunder.mdp.privileged import JOINTS, LEG_JOINTS, WHEEL_BODIES, normalized_features
 
 
+def _t_ver(t: torch.Tensor) -> int:
+    return -1 if t.is_inference() else int(t._version)
+
+
 def _ids(env):
     cached = getattr(env, "_newpose_joint_order_t", None)
     if cached is None:
@@ -70,14 +74,23 @@ class _SharedFrameNoise:
         if raw.ndim != 2 or raw.shape[1] != 53:
             raise ValueError("Expected one unscaled 53-value Thunder frame per environment")
         if self.sample is None:
-            self.sample = torch.zeros_like(raw)
-            self.valid = torch.zeros(len(raw), dtype=torch.bool, device=raw.device)
-            self.imu_roll_bias = torch.zeros(len(raw), dtype=raw.dtype, device=raw.device)
-            self.imu_pitch_bias = torch.zeros(len(raw), dtype=raw.dtype, device=raw.device)
-            self.bias_valid = torch.zeros(len(raw), dtype=torch.bool, device=raw.device)
-            # Go2 raw sensor amplitudes; commands and previous actions stay exact.
-            self._amplitude = raw.new_tensor([.2]*3 + [.05]*3 + [0.]*3 + [.03]*12 + [2.]*16 + [0.]*16)
-            self._scale = raw.new_tensor([.25]*3 + [1.]*18 + [.05]*16 + [1.]*16)
+            with torch.inference_mode(False):
+                self.sample = torch.zeros(raw.shape, dtype=raw.dtype, device=raw.device)
+                self.valid = torch.zeros(len(raw), dtype=torch.bool, device=raw.device)
+                self.imu_roll_bias = torch.zeros(len(raw), dtype=raw.dtype, device=raw.device)
+                self.imu_pitch_bias = torch.zeros(len(raw), dtype=raw.dtype, device=raw.device)
+                self.bias_valid = torch.zeros(len(raw), dtype=torch.bool, device=raw.device)
+                # Go2 raw sensor amplitudes; commands and previous actions stay exact.
+                self._amplitude = torch.tensor(
+                    [.2] * 3 + [.05] * 3 + [0.] * 3 + [.03] * 12 + [2.] * 16 + [0.] * 16,
+                    dtype=raw.dtype,
+                    device=raw.device,
+                )
+                self._scale = torch.tensor(
+                    [.25] * 3 + [1.] * 18 + [.05] * 16 + [1.] * 16,
+                    dtype=raw.dtype,
+                    device=raw.device,
+                )
             self._bias_dirty = True
             self._noise_dirty = True
         elif self.sample.shape != raw.shape or self.sample.device != raw.device or self.sample.dtype != raw.dtype:
@@ -148,12 +161,18 @@ class NoisyPolicyFrame(ManagerTermBase):
         sig = (
             step,
             self.state._reset_generation,
-            ang._version,
-            grav._version,
-            cmd._version,
-            q._version,
-            dq._version,
-            act._version,
+            ang.data_ptr(),
+            _t_ver(ang),
+            grav.data_ptr(),
+            _t_ver(grav),
+            cmd.data_ptr(),
+            _t_ver(cmd),
+            q.data_ptr(),
+            _t_ver(q),
+            dq.data_ptr(),
+            _t_ver(dq),
+            act.data_ptr(),
+            _t_ver(act),
         )
         if cached is not None and cached[0] == sig:
             return cached[1]

@@ -1,6 +1,7 @@
 """Reset events for Thunder high-platform climbing."""
 from __future__ import annotations
 
+import torch
 from go2_rl_lab.tasks.mixed.mdp.events import reset_root_state_uniform as go2_reset_root_state_uniform
 from isaaclab.managers import SceneEntityCfg
 from isaaclab.utils.math import euler_xyz_from_quat, quat_from_euler_xyz
@@ -48,4 +49,50 @@ def reset_climb_root_yaw(
     robot.write_root_pose_to_sim_index(root_pose=pose, env_ids=climb_ids)
 
 
-__all__ = ["reset_climb_root_yaw"]
+def randomize_climb_effort_limits(
+    env,
+    env_ids,
+    asset_cfg: SceneEntityCfg = SceneEntityCfg("robot"),
+    limit_scale_range: tuple[float, float] = (0.88, 1.12),
+) -> None:
+    """Scale leg DC motor and wheel effort limits to model battery sag and motor thermal derating."""
+    robot = env.scene[asset_cfg.name]
+    lo, hi = float(limit_scale_range[0]), float(limit_scale_range[1])
+    if lo <= 0.0 or hi < lo:
+        raise ValueError(f"Expected 0 < lo <= hi for limit_scale_range, got {limit_scale_range}")
+    ids = slice(None) if env_ids is None else env_indices(env_ids, env.num_envs, env.device)
+    count = env.num_envs if isinstance(ids, slice) else len(ids)
+    if count == 0:
+        return
+    defaults = getattr(robot, "_climb_default_effort_limits", None)
+    if defaults is None:
+        defaults = {
+            "joint": tensor(robot.data.joint_effort_limits).clone(),
+            "actuators": {},
+        }
+        for act_name, act in robot.actuators.items():
+            eff = getattr(act, "actuator_effort_limit", None)
+            sat = getattr(act, "_saturation_effort", None)
+            defaults["actuators"][act_name] = {
+                "effort": eff.clone() if isinstance(eff, torch.Tensor) else None,
+                "sat": sat.clone() if isinstance(sat, torch.Tensor) else None,
+            }
+        robot._climb_default_effort_limits = defaults
+
+    scales = torch.empty((count, robot.num_joints), device=env.device, dtype=torch.float32).uniform_(lo, hi)
+    scaled_joint = defaults["joint"][ids] * scales
+    robot.write_joint_effort_limit_to_sim_index(
+        limits=scaled_joint,
+        env_ids=None if isinstance(ids, slice) else ids,
+    )
+    for act_name, act in robot.actuators.items():
+        act_def = defaults["actuators"][act_name]
+        j_idx = act.joint_indices
+        act_scales = scales if isinstance(j_idx, slice) else scales[:, j_idx]
+        if act_def["effort"] is not None:
+            act.actuator_effort_limit[ids] = act_def["effort"][ids] * act_scales
+        if act_def["sat"] is not None:
+            act._saturation_effort[ids] = act_def["sat"][ids] * act_scales
+
+
+__all__ = ["randomize_climb_effort_limits", "reset_climb_root_yaw"]

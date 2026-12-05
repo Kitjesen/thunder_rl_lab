@@ -34,6 +34,8 @@ from thunder_lab3.tasks.climb.config import (
     CLIMB_HIP_ASCENT_SCALE,
     CLIMB_JOINT_VEL_DEADBAND_RAD_S,
     CLIMB_LATERAL_DODGE_DEADBAND_MPS,
+    CLIMB_LEG_NO_LOAD_VEL_RAD_S,
+    CLIMB_LEG_STALL_TORQUE_NM,
     CLIMB_MAX_ASCENT_VZ_MPS,
     CLIMB_MAX_DESCENT_VZ_MPS,
     CLIMB_NOSE_BOXES_B,
@@ -44,6 +46,7 @@ from thunder_lab3.tasks.climb.config import (
     CLIMB_NOSE_WALL_RESPONSE_TIME_S,
     CLIMB_NOSE_WALL_SAFE_MARGIN_M,
     CLIMB_NOSE_WALL_SCALE_M,
+    CLIMB_NOSE_WALL_WHEEL_FORCE_THRESHOLD_N,
     CLIMB_NOSE_WALL_WHEEL_TOL_M,
     CLIMB_ON_SUMMIT_HEIGHT_STD,
     CLIMB_ON_SUMMIT_REAR_DEADBAND_RAD,
@@ -90,12 +93,14 @@ from thunder_lab3.tasks.climb.config import (
     CLIMB_TALL_WALL_RECOIL_MIN_SCALE,
     CLIMB_TALL_WALL_THRESHOLD_M,
     CLIMB_TARGET_HEIGHT_M,
+    CLIMB_TORQUE_SATURATION_SOFT_RATIO,
     CLIMB_TRACK_LIN_STD,
     CLIMB_WALL_STALL_MIN_DZ_M,
     CLIMB_WALL_STALL_MIN_VX_MPS,
     CLIMB_WALL_STALL_TOP_MARGIN_M,
     CLIMB_WALL_STALL_VZ_SCALE,
     CLIMB_WHEEL_CONTACT_THRESHOLD_N,
+    CLIMB_WHEEL_EFFORT_LIMIT_NM,
     CLIMB_WHEEL_HEIGHT_SYNC_DEADBAND_M,
     CLIMB_WHEEL_HEIGHT_SYNC_REAR_SCALE,
     CLIMB_WHEEL_LEAD_L1_SCALE,
@@ -116,6 +121,7 @@ from thunder_lab3.tasks.climb.config import (
     compute_climb_joint_vel_excess_l2,
     compute_climb_lateral_dodge_l2,
     compute_climb_rebound_l2,
+    compute_climb_torque_saturation_l2,
     compute_climb_vertical_vel_excess_l2,
     compute_climb_wall_stall,
     compute_climb_wheel_height_sync_l2,
@@ -197,6 +203,11 @@ def _belly_crop_indices(
     return crop_idx
 
 
+def _t_ver(t: torch.Tensor) -> int:
+    """Return tensor version counter, or -1 for inference tensors (which lack _version)."""
+    return -1 if t.is_inference() else int(t._version)
+
+
 def _compute_climb_step_state(env, robot_name: str = "robot", sensor_name: str = "height_scanner") -> dict:
     """Compute and cache shared per-step climb masks/heights, auto-invalidating on tensor mutation."""
     robot = env.scene[robot_name]
@@ -210,15 +221,15 @@ def _compute_climb_step_state(env, robot_name: str = "robot", sensor_name: str =
     sig = (
         step,
         root_pos_w.data_ptr(),
-        root_pos_w._version,
+        _t_ver(root_pos_w),
         root_pos_w.shape,
         hits_w.data_ptr(),
-        hits_w._version,
+        _t_ver(hits_w),
         hits_w.shape,
         levels.data_ptr(),
-        levels._version,
+        _t_ver(levels),
         types.data_ptr(),
-        types._version,
+        _t_ver(types),
         robot_name,
         sensor_name,
     )
@@ -292,7 +303,7 @@ def _contact_peak_all(env, sensor_name: str) -> torch.Tensor:
     """Compute per-body peak normal contact force over history once per step and cache across terms."""
     hist = tensor(env.scene[sensor_name].data.net_normal_forces_w_history)
     step = getattr(env, "common_step_counter", None)
-    sig = (step, sensor_name, hist.data_ptr(), hist._version, hist.shape)
+    sig = (step, sensor_name, hist.data_ptr(), _t_ver(hist), hist.shape)
     cache = getattr(env, "_thunder_climb_contact_peak_cache", None)
     if cache is not None and cache[0] == sig:
         return cache[1]
@@ -314,12 +325,12 @@ def _cmd_frame_speeds(env, robot_name: str, command_name: str) -> tuple[torch.Te
         robot_name,
         command_name,
         lin_vel_w.data_ptr(),
-        lin_vel_w._version,
+        _t_ver(lin_vel_w),
         cmd_xy.data_ptr(),
-        cmd_xy._version,
+        _t_ver(cmd_xy),
         cmd_xy.shape,
         desired_yaw.data_ptr(),
-        desired_yaw._version,
+        _t_ver(desired_yaw),
     )
     cache = getattr(env, "_thunder_climb_cmd_speeds_cache", None)
     if cache is not None and cache[0] == sig:
@@ -383,7 +394,9 @@ def _idx_t(env, ids, device: torch.device):
     return t
 
 
-def _anti_dodge_vel_exp(env, command_name: str, std: float, asset_cfg) -> torch.Tensor:
+def _anti_dodge_vel_exp(
+    env, command_name: str, std: float, asset_cfg, flat_std: float | None = None
+) -> torch.Tensor:
     """Compute and cache anti-dodge linear velocity tracking exp across terms per step."""
     robot_name = asset_cfg.name if asset_cfg is not None else "robot"
     robot = env.scene[robot_name]
@@ -393,20 +406,22 @@ def _anti_dodge_vel_exp(env, command_name: str, std: float, asset_cfg) -> torch.
     lin_vel_w = tensor(robot.data.root_lin_vel_w)
     st = _compute_climb_step_state(env, robot_name=robot_name)
     step = getattr(env, "common_step_counter", None)
+    flat_std_key = float(flat_std) if flat_std is not None else None
     sig = (
         step,
         robot_name,
         command_name,
         float(std),
+        flat_std_key,
         lin_vel_b.data_ptr(),
-        lin_vel_b._version,
+        _t_ver(lin_vel_b),
         lin_vel_w.data_ptr(),
-        lin_vel_w._version,
+        _t_ver(lin_vel_w),
         cmd_xy.data_ptr(),
-        cmd_xy._version,
+        _t_ver(cmd_xy),
         cmd_xy.shape,
         cmd.desired_yaw.data_ptr(),
-        cmd.desired_yaw._version,
+        _t_ver(cmd.desired_yaw),
         st["sig"],
     )
     cache = getattr(env, "_thunder_climb_vel_exp_cache", None)
@@ -419,6 +434,8 @@ def _anti_dodge_vel_exp(env, command_name: str, std: float, asset_cfg) -> torch.
         desired_yaw=cmd.desired_yaw,
         is_heading_locked=st["is_heading_locked"],
         std=std,
+        in_climb_zone=st["active_climb_zone"],
+        flat_std=flat_std,
     )
     env._thunder_climb_vel_exp_cache = (sig, val)
     return val
@@ -436,9 +453,11 @@ def _summit_velocity_gate(
     return torch.where(cmd_speed > 0.10, vel_track, 1.0)
 
 
-def track_lin_vel_xy_anti_dodge(env, std: float, command_name: str, asset_cfg) -> torch.Tensor:
-    """World-heading-aligned velocity tracking on climb tiles, body-frame on flat."""
-    return _anti_dodge_vel_exp(env, command_name, std, asset_cfg)
+def track_lin_vel_xy_anti_dodge(
+    env, std: float, command_name: str, asset_cfg, flat_std: float | None = None
+) -> torch.Tensor:
+    """World-heading-aligned velocity tracking on climb tiles, with optional sharper flat/summit std."""
+    return _anti_dodge_vel_exp(env, command_name, std, asset_cfg, flat_std=flat_std)
 
 
 def climb_height_progress(
@@ -1072,6 +1091,7 @@ def nose_wall_closing_penalty(
     scale_m: float = CLIMB_NOSE_WALL_SCALE_M,
     max_penalty: float = CLIMB_NOSE_WALL_MAX_PENALTY,
     wheel_tol_m: float = CLIMB_NOSE_WALL_WHEEL_TOL_M,
+    wheel_force_threshold_n: float = CLIMB_NOSE_WALL_WHEEL_FORCE_THRESHOLD_N,
     disengage_gap_m: float = CLIMB_NOSE_WALL_DISENGAGE_GAP_M,
 ) -> torch.Tensor:
     """Latched geometric pre-impact barrier keeping box_3/box_4 from closing fast onto the touched wall."""
@@ -1082,7 +1102,7 @@ def nose_wall_closing_penalty(
     if wall_table is None:
         return torch.zeros(root_pos_w.shape[0], dtype=root_pos_w.dtype, device=root_pos_w.device)
 
-    wt_key = (root_pos_w.device, root_pos_w.dtype, wall_table.data_ptr(), wall_table._version)
+    wt_key = (root_pos_w.device, root_pos_w.dtype, wall_table.data_ptr(), _t_ver(wall_table))
     wt_cache = getattr(terrain, "_climb_wall_table_dev_cache", None)
     if wt_cache is not None and wt_cache[0] == wt_key:
         wall_table_dev = wt_cache[1]
@@ -1103,6 +1123,7 @@ def nose_wall_closing_penalty(
         wheel_force_n=wheel_force_n,
         env_origins=env.scene.env_origins,
         wall_meta=wall_meta,
+        force_threshold_n=wheel_force_threshold_n,
         wall_tol_m=wheel_tol_m,
     )
 
@@ -1296,6 +1317,33 @@ def climb_contact_force_excess_l1(
     )
 
 
+def climb_torque_saturation_l2(
+    env,
+    leg_cfg,
+    wheel_cfg,
+    leg_stall_nm: float = CLIMB_LEG_STALL_TORQUE_NM,
+    leg_no_load_rad_s: float = CLIMB_LEG_NO_LOAD_VEL_RAD_S,
+    wheel_limit_nm: float = CLIMB_WHEEL_EFFORT_LIMIT_NM,
+    soft_ratio: float = CLIMB_TORQUE_SATURATION_SOFT_RATIO,
+) -> torch.Tensor:
+    """Penalize torque saturation beyond soft_ratio of instantaneous DC motor and wheel limits."""
+    robot = env.scene[leg_cfg.name]
+    data = robot.data
+    torques = tensor(data.applied_torque)
+    vel = tensor(data.joint_vel)
+    l_idx = _idx_t(env, leg_cfg.joint_ids, torques.device)
+    w_idx = _idx_t(env, wheel_cfg.joint_ids, torques.device)
+    return compute_climb_torque_saturation_l2(
+        leg_torques=torques[:, l_idx],
+        leg_vel=vel[:, l_idx],
+        wheel_torques=torques[:, w_idx],
+        leg_stall_nm=leg_stall_nm,
+        leg_no_load_rad_s=leg_no_load_rad_s,
+        wheel_limit_nm=wheel_limit_nm,
+        soft_ratio=soft_ratio,
+    )
+
+
 __all__ = [
     "body_roll_l2",
     "climb_airborne_misbehavior_penalty",
@@ -1310,6 +1358,7 @@ __all__ = [
     "climb_rear_leg_trailing_l2",
     "climb_rebound_penalty",
     "climb_summit_success",
+    "climb_torque_saturation_l2",
     "climb_vertical_vel_excess_l2",
     "climb_wall_stall_penalty",
     "climb_wheel_height_sync_l2",

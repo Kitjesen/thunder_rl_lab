@@ -15,7 +15,7 @@ import trimesh
 # Task & schema identifiers
 CLIMB_TASK_ID = "Thunder-Climb-High-Platform-v0"
 CLIMB_EXPERIMENT_NAME = "thunder_climb_high_platform"
-CLIMB_TERRAIN_SCHEMA = "thunder_climb_v2_5_nose_closing_14row_140cm"
+CLIMB_TERRAIN_SCHEMA = "thunder_climb_v2_6_sim2real_14row_140cm"
 CLIMB_PHYSICS_SCHEMA = "newton_mjwarp_triangle_v1"
 
 # Episode & command horizons
@@ -41,9 +41,9 @@ CLIMB_TERRAIN = {
     "height_range": CLIMB_HEIGHT_RANGE_M,
     "platform_width_range": (3.4, 5.2),
     "mid_tread_width": 1.05,
-    "box_ring_up_proportion": 0.5625,
+    "box_ring_up_proportion": 0.4375,
     "stepped_high_platform_proportion": 0.25,
-    "flat_proportion": 0.1875,
+    "flat_proportion": 0.3125,
 }
 
 # Pure-blind asymmetric PPO: 100% blind Student actor + 156 cm Critic height scan
@@ -80,8 +80,9 @@ CLIMB_ZERO_COMMAND_CURRICULUM = {
 }
 
 # Climb guidance & anti-loophole rewards (ported from lope v5.16, adapted to 49.15 kg Thunder V5)
-CLIMB_TRACK_LIN_WEIGHT = 2.0
+CLIMB_TRACK_LIN_WEIGHT = 2.5
 CLIMB_TRACK_LIN_STD = 0.5
+CLIMB_TRACK_LIN_FLAT_STD = 0.25
 CLIMB_TRACK_YAW_WEIGHT = 1.0
 CLIMB_TRACK_YAW_STD = 0.35
 
@@ -124,7 +125,7 @@ CLIMB_SUMMIT_AIRBORNE_DECAY_S = 0.20
 CLIMB_SUMMIT_AIRBORNE_MIN_SCALE = 0.45
 
 CLIMB_ON_SUMMIT_CLEAN_WEIGHT = 1.8
-CLIMB_ON_SUMMIT_TILT_STD = 0.18
+CLIMB_ON_SUMMIT_TILT_STD = 0.12
 CLIMB_ON_SUMMIT_HEIGHT_STD = 0.09
 CLIMB_ON_SUMMIT_YAW_STD = 0.50
 CLIMB_ON_SUMMIT_REAR_DEADBAND_RAD = 0.10
@@ -147,27 +148,28 @@ CLIMB_YAW_RATE_ERROR_WEIGHT = -2.5
 
 CLIMB_NOSE_TIP_X_M = 0.441
 CLIMB_WHEEL_RADIUS_M = 0.100
-CLIMB_WHEEL_LEAD_MARGIN_M = 0.020
+CLIMB_WHEEL_LEAD_MARGIN_M = 0.055
 CLIMB_WHEEL_LEAD_MAX_DZ_M = 0.04
 CLIMB_WHEEL_LEAD_MIN_CMD_VX_MPS = 0.15
 CLIMB_WHEEL_LEAD_L1_SCALE = 0.05
 CLIMB_WHEEL_LEAD_REAR_PITCH_GX = -0.05
-CLIMB_WHEEL_LEAD_WEIGHT = -10.0
+CLIMB_WHEEL_LEAD_WEIGHT = -14.0
 
 CLIMB_NOSE_BOXES_B: tuple[tuple[tuple[float, float, float], tuple[float, float, float]], ...] = (
     ((0.3705, 0.0, 0.080), (0.0705, 0.068, 0.078)),
     ((0.3820, 0.0, 0.004), (0.0475, 0.032, 0.017)),
 )
-CLIMB_NOSE_WALL_SAFE_MARGIN_M = 0.010
+CLIMB_NOSE_WALL_SAFE_MARGIN_M = 0.020
 CLIMB_NOSE_WALL_RESPONSE_TIME_S = 0.040
 CLIMB_NOSE_WALL_DECEL_MPS2 = 8.0
 CLIMB_NOSE_WALL_SCALE_M = 0.040
-CLIMB_NOSE_WALL_MAX_PENALTY = 2.0
-CLIMB_NOSE_WALL_CLOSING_WEIGHT = -8.0
+CLIMB_NOSE_WALL_MAX_PENALTY = 3.0
+CLIMB_NOSE_WALL_CLOSING_WEIGHT = -18.0
 CLIMB_NOSE_WALL_WHEEL_TOL_M = 0.045
+CLIMB_NOSE_WALL_WHEEL_FORCE_THRESHOLD_N = 10.0
 CLIMB_NOSE_WALL_DISENGAGE_GAP_M = 0.35
 
-CLIMB_BODY_ROLL_WEIGHT = -3.5
+CLIMB_BODY_ROLL_WEIGHT = -10.0
 CLIMB_REBOUND_DEADBAND_MPS = 0.08
 CLIMB_TALL_WALL_REBOUND_DEADBAND_MPS = 0.10
 CLIMB_REBOUND_L1_WEIGHT = 1.0
@@ -192,7 +194,7 @@ CLIMB_FRONT_SYNC_WEIGHT = -2.2
 
 CLIMB_WHEEL_HEIGHT_SYNC_DEADBAND_M = 0.03
 CLIMB_WHEEL_HEIGHT_SYNC_REAR_SCALE = 0.85
-CLIMB_WHEEL_HEIGHT_SYNC_WEIGHT = -12.0
+CLIMB_WHEEL_HEIGHT_SYNC_WEIGHT = -16.0
 
 CLIMB_JOINT_VEL_DEADBAND_RAD_S = 10.0
 CLIMB_JOINT_VEL_EXCESS_WEIGHT = -0.10
@@ -212,7 +214,7 @@ CLIMB_DESCENT_VZ_SCALE = 4.0
 CLIMB_VZ_EXCESS_WEIGHT = -6.0
 
 # Flat / approach / summit wheeled rolling posture discipline (exempts active climb zone)
-CLIMB_FLAT_OR_SUMMIT_ORIENT_WEIGHT = -24.0
+CLIMB_FLAT_OR_SUMMIT_ORIENT_WEIGHT = -32.0
 CLIMB_FLAT_OR_SUMMIT_HEIGHT_WEIGHT = -18.0
 CLIMB_FLAT_OR_SUMMIT_LIN_VEL_Z_WEIGHT = -0.80
 CLIMB_FLAT_OR_SUMMIT_WHEEL_AIR_WEIGHT = -0.80
@@ -225,7 +227,7 @@ CLIMB_POSTURE_WEIGHT = -0.01
 CLIMB_FLAT_SUMMIT_POSTURE_SCALE = 28.0
 CLIMB_STAND_STILL_POSTURE_SCALE = 25.0
 CLIMB_POSTURE_L2_SCALE = 3.0
-CLIMB_FRONT_FWD_POSTURE_DEADBAND_RAD = 0.04
+CLIMB_FRONT_FWD_POSTURE_DEADBAND_RAD = 0.14
 
 CLIMB_REAR_TRAILING_DEADBAND_RAD = 0.08
 CLIMB_REAR_TRAILING_L1_SCALE = 0.15
@@ -240,7 +242,12 @@ CLIMB_ANG_VEL_XY_WEIGHT = -0.04
 CLIMB_JOINT_TORQUE_WEIGHT = -2.0e-5
 CLIMB_WHEEL_TORQUE_WEIGHT = -1.0e-4
 CLIMB_JOINT_ACC_WEIGHT = -3.0e-7
-CLIMB_JOINT_POWER_WEIGHT = -1.5e-5
+CLIMB_JOINT_POWER_WEIGHT = -3.0e-5
+CLIMB_LEG_STALL_TORQUE_NM = 120.0
+CLIMB_LEG_NO_LOAD_VEL_RAD_S = 17.48
+CLIMB_WHEEL_EFFORT_LIMIT_NM = 17.0
+CLIMB_TORQUE_SATURATION_SOFT_RATIO = 0.80
+CLIMB_TORQUE_SATURATION_WEIGHT = -4.0
 CLIMB_JOINT_POS_LIMITS_WEIGHT = -2.0
 CLIMB_ACTION_RATE_WEIGHT = -0.01
 CLIMB_ACTION_SMOOTHNESS_WEIGHT = -0.01
@@ -266,10 +273,10 @@ CLIMB_BASE_ASCENT_CONTACT_SCALE = 0.45
 CLIMB_BASE_UNDESIRED_CONTACT_WEIGHT = -5.0
 CLIMB_BASE_FORCE_EXCESS_THRESHOLD_N = 40.0
 CLIMB_BASE_FORCE_EXCESS_ASCENT_THRESHOLD_N = 100.0
-CLIMB_BASE_FORCE_EXCESS_LOW_MAX_N = 800.0
-CLIMB_BASE_FORCE_EXCESS_ASCENT_MAX_N = 800.0
-CLIMB_BASE_FORCE_EXCESS_ASCENT_SCALE = 0.55
-CLIMB_BASE_FORCE_EXCESS_WEIGHT = -0.015
+CLIMB_BASE_FORCE_EXCESS_LOW_MAX_N = 3000.0
+CLIMB_BASE_FORCE_EXCESS_ASCENT_MAX_N = 3000.0
+CLIMB_BASE_FORCE_EXCESS_ASCENT_SCALE = 0.85
+CLIMB_BASE_FORCE_EXCESS_WEIGHT = -0.020
 
 # Curriculum gating & anti-forgetting anchors
 CLIMB_PROMOTE_HEIGHT_RATIO = 0.85
@@ -436,8 +443,10 @@ def compute_anti_dodge_lin_vel_exp(
     desired_yaw: torch.Tensor,
     is_heading_locked: torch.Tensor,
     std: float,
+    in_climb_zone: torch.Tensor | None = None,
+    flat_std: float | None = None,
 ) -> torch.Tensor:
-    """World-heading-aligned velocity tracking on climb tiles, body-frame on flat."""
+    """World-heading-aligned velocity tracking on climb tiles, with optional sharper std outside climb zone."""
     err_body = torch.sum(torch.square(cmd_xy - lin_vel_b[:, :2]), dim=1)
     cy = torch.cos(desired_yaw)
     sy = torch.sin(desired_yaw)
@@ -445,6 +454,9 @@ def compute_anti_dodge_lin_vel_exp(
     des_vy_w = sy * cmd_xy[:, 0] + cy * cmd_xy[:, 1]
     err_world = torch.square(des_vx_w - lin_vel_w[:, 0]) + torch.square(des_vy_w - lin_vel_w[:, 1])
     error = torch.where(is_heading_locked, err_world, err_body)
+    if flat_std is not None and in_climb_zone is not None:
+        eff_var = torch.where(in_climb_zone, float(std) ** 2, float(flat_std) ** 2)
+        return torch.exp(-error / eff_var)
     return torch.exp(-error / (float(std) ** 2))
 
 
@@ -1144,6 +1156,28 @@ def compute_phased_contact_force_excess_l1(
         * float(ascent_scale)
     )
     return torch.where(is_mid_climb, ascent_excess, low_excess)
+
+
+def compute_climb_torque_saturation_l2(
+    leg_torques: torch.Tensor,
+    leg_vel: torch.Tensor,
+    wheel_torques: torch.Tensor,
+    leg_stall_nm: float = CLIMB_LEG_STALL_TORQUE_NM,
+    leg_no_load_rad_s: float = CLIMB_LEG_NO_LOAD_VEL_RAD_S,
+    wheel_limit_nm: float = CLIMB_WHEEL_EFFORT_LIMIT_NM,
+    soft_ratio: float = CLIMB_TORQUE_SATURATION_SOFT_RATIO,
+) -> torch.Tensor:
+    """Penalize normalized torque exceeding soft_ratio of instantaneous DC motor & wheel limits."""
+    stall = float(leg_stall_nm)
+    no_load = float(leg_no_load_rad_s)
+    ratio = float(soft_ratio)
+    max_leg = torch.clamp(stall * (1.0 - leg_vel / no_load), min=0.0, max=stall)
+    min_leg = torch.clamp(stall * (-1.0 - leg_vel / no_load), min=-stall, max=0.0)
+    pos_ex = torch.clamp(leg_torques / (ratio * max_leg.clamp_min(1.0)) - 1.0, min=0.0)
+    neg_ex = torch.clamp(leg_torques / (ratio * min_leg.clamp_max(-1.0)) - 1.0, min=0.0)
+    leg_ex = torch.where(leg_torques >= 0.0, pos_ex, neg_ex)
+    whl_ex = torch.clamp(wheel_torques.abs() / (ratio * float(wheel_limit_nm)) - 1.0, min=0.0)
+    return leg_ex.square().sum(dim=1) + whl_ex.square().sum(dim=1)
 
 
 def compute_climb_level_updates(

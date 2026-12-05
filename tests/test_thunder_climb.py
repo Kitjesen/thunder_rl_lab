@@ -22,6 +22,8 @@ from thunder_lab3.tasks.climb.config import (
     CLIMB_ENTROPY_COEF,
     CLIMB_HEIGHT_RANGE_M,
     CLIMB_MAX_INIT_TERRAIN_LEVEL,
+    CLIMB_NOSE_WALL_MAX_PENALTY,
+    CLIMB_NOSE_WALL_SAFE_MARGIN_M,
     CLIMB_NUM_COLS,
     CLIMB_NUM_ROWS,
     CLIMB_SPAWN_OBLIQUE_YAW_RANGE_DEG,
@@ -30,6 +32,7 @@ from thunder_lab3.tasks.climb.config import (
     CLIMB_TASK_ID,
     CLIMB_TEACHER_ENV_RATIO,
     CLIMB_TERRAIN,
+    CLIMB_WHEEL_LEAD_MARGIN_M,
     apply_straight_command_snap,
     build_box_ring_up_mesh,
     build_stepped_high_platform_mesh,
@@ -46,6 +49,7 @@ from thunder_lab3.tasks.climb.config import (
     compute_climb_lateral_dodge_l2,
     compute_climb_level_updates,
     compute_climb_rebound_l2,
+    compute_climb_torque_saturation_l2,
     compute_climb_vertical_vel_excess_l2,
     compute_climb_wall_stall,
     compute_climb_wheel_height_sync_l2,
@@ -321,10 +325,27 @@ class OfflineClimbConfigTests(unittest.TestCase):
             wheel_rel_xy=wheel_rel_xy,
             heading_w=torch.full((3,), 0.5 * torch.pi),
             active_approach=torch.tensor([True, True, False]),
+            lead_margin_m=0.020,
         )
         self.assertEqual(float(lead_pen[0]), 0.0)
         self.assertAlmostEqual(float(lead_pen[1]), 2.0 * (0.461 - 0.360) ** 2, places=5)
         self.assertEqual(float(lead_pen[2]), 0.0)
+
+        # v2.6 default 55 mm wheel lead margin: nominal 0.4628 m tip is penalized; 0.498 m tip pays 0.0
+        self.assertAlmostEqual(CLIMB_WHEEL_LEAD_MARGIN_M, 0.055, places=6)
+        wheel_v26 = torch.tensor(
+            [
+                [[0.0, 0.3628], [0.0, 0.3628]],  # tip 0.4628 < 0.496 -> penalized
+                [[0.0, 0.3980], [0.0, 0.3980]],  # tip 0.4980 >= 0.496 -> 0.0
+            ]
+        )
+        lead_v26 = compute_front_wheel_lead_l2(
+            wheel_rel_xy=wheel_v26,
+            heading_w=torch.full((2,), 0.5 * torch.pi),
+            active_approach=torch.tensor([True, True]),
+        )
+        self.assertAlmostEqual(float(lead_v26[0]), 2.0 * (0.496 - 0.4628) ** 2, places=5)
+        self.assertEqual(float(lead_v26[1]), 0.0)
 
         # 5. L/R wheel height sync inside the active climb zone
         wheel_z = torch.tensor(
@@ -632,7 +653,18 @@ class OfflineClimbConfigTests(unittest.TestCase):
         active = torch.ones(5, dtype=torch.bool)
 
         pen, min_gap, clipped = compute_nose_wall_closing_penalty(
-            root_pos, root_quat, lin_vel, ang_vel, origins, wall_r, wall_z_lo, wall_z_hi, wall_face, active
+            root_pos,
+            root_quat,
+            lin_vel,
+            ang_vel,
+            origins,
+            wall_r,
+            wall_z_lo,
+            wall_z_hi,
+            wall_face,
+            active,
+            safe_margin_m=0.010,
+            max_penalty=2.0,
         )
         self.assertAlmostEqual(float(min_gap[0]), 0.079, places=2)
         self.assertEqual(float(pen[0]), 0.0)
@@ -644,6 +676,19 @@ class OfflineClimbConfigTests(unittest.TestCase):
         self.assertGreater(float(pen[3]), 0.50)
         self.assertFalse(bool(clipped[4]))
         self.assertEqual(float(pen[4]), 0.0)
+
+        # v2.6 defaults (safe_margin_m=0.020, max_penalty=3.0) tighten closing barrier
+        self.assertAlmostEqual(CLIMB_NOSE_WALL_SAFE_MARGIN_M, 0.020, places=6)
+        self.assertAlmostEqual(CLIMB_NOSE_WALL_MAX_PENALTY, 3.0, places=6)
+        pen_v26, _, _ = compute_nose_wall_closing_penalty(
+            root_pos, root_quat, lin_vel, ang_vel, origins, wall_r, wall_z_lo, wall_z_hi, wall_face, active
+        )
+        self.assertEqual(float(pen_v26[0]), 0.0)
+        self.assertGreater(float(pen_v26[1]), float(pen[1]))
+        self.assertGreater(float(pen_v26[1]), 1.80)
+        # At 15 mm static gap (vx=0), safe_margin_m=20 mm softly nudges (~0.126), well below high-speed closing.
+        self.assertAlmostEqual(float(pen_v26[2]), 0.126, delta=0.02)
+        self.assertEqual(float(pen_v26[4]), 0.0)
 
         # Front-wheel cardinal + oblique + stepped stage touch detection
         origins_t = torch.zeros(7, 3)
@@ -687,6 +732,46 @@ class OfflineClimbConfigTests(unittest.TestCase):
         self.assertEqual(touched.tolist(), [True, True, True, True, True, False, True])
         self.assertEqual(stages[[0, 1, 2, 3, 4, 6]].tolist(), [0, 0, 0, 0, 0, 1])
         self.assertEqual(faces[[0, 1, 2, 3, 4, 6]].tolist(), [0, 1, 2, 3, 0, 0])
+
+    def test_v2_6_sim2real_torque_saturation_and_dual_std_tracking(self):
+        # 1. DC motor torque-speed saturation envelope (stall=120 Nm, no_load=17.48 rad/s, wheel=17 Nm, soft=0.80)
+        # Row 0: at rest (dq=0), +96 Nm = 0.80*120, wheel 13.6 Nm = 0.80*17 -> 0.0
+        # Row 1: dq=+8.74 rad/s -> max_leg = 60 Nm (soft=48), min_leg = -120 Nm (soft=-96):
+        #        +54 Nm exceeds 48 Nm (+0.125 ratio excess); -54 Nm stays well inside 96 Nm -> 0.0!
+        # Row 2: wheel at 17.0 Nm -> (17/(0.8*17) - 1)^2 = 0.25^2 = 0.0625
+        leg_torques = torch.zeros(3, 12)
+        leg_vel = torch.zeros(3, 12)
+        wheel_torques = torch.zeros(3, 4)
+
+        leg_torques[0, 0] = 96.0
+        wheel_torques[0, 0] = 13.6
+
+        leg_vel[1, 0] = 8.74
+        leg_torques[1, 0] = 54.0
+        leg_vel[1, 1] = 8.74
+        leg_torques[1, 1] = -54.0
+
+        wheel_torques[2, 0] = 17.0
+
+        sat = compute_climb_torque_saturation_l2(leg_torques, leg_vel, wheel_torques)
+        self.assertAlmostEqual(float(sat[0]), 0.0, places=5)
+        self.assertAlmostEqual(float(sat[1]), (54.0 / 48.0 - 1.0) ** 2, places=4)
+        self.assertAlmostEqual(float(sat[2]), (17.0 / (0.8 * 17.0) - 1.0) ** 2, places=5)
+
+        # 2. Dual-std anti-dodge linear velocity tracking: sharper std=0.25 outside active climb zone
+        lin_vel_b = torch.tensor([[0.50, 0.0, 0.0], [0.50, 0.0, 0.0]])
+        lin_vel_w = torch.tensor([[0.50, 0.0, 0.0], [0.50, 0.0, 0.0]])
+        cmd_xy = torch.tensor([[0.85, 0.0], [0.85, 0.0]])
+        desired_yaw = torch.zeros(2)
+        locked = torch.tensor([True, True])
+        in_zone = torch.tensor([True, False])
+        track = compute_anti_dodge_lin_vel_exp(
+            lin_vel_b, lin_vel_w, cmd_xy, desired_yaw, locked, std=0.5, in_climb_zone=in_zone, flat_std=0.25
+        )
+        err = (0.85 - 0.50) ** 2
+        self.assertAlmostEqual(float(track[0]), math.exp(-err / (0.5 ** 2)), places=5)
+        self.assertAlmostEqual(float(track[1]), math.exp(-err / (0.25 ** 2)), places=5)
+        self.assertGreater(float(track[0]), float(track[1]))
 
 
 @unittest.skipUnless(HAS_RSL_CTS and HAS_GO2, "Requires rsl_rl, tensordict, and go2_rl_lab")
@@ -824,11 +909,32 @@ class ClimbEnvConfigTests(unittest.TestCase):
                 "climb_wheel_height_sync_l2",
                 "leg_contact_force_excess",
                 "base_contact_force_excess",
+                "climb_torque_saturation_l2",
             ):
                 self.assertIsNotNone(getattr(env_cfg.rewards, term_name, None))
-            self.assertAlmostEqual(env_cfg.rewards.nose_wall_closing_penalty.weight, -8.0, places=6)
+            self.assertAlmostEqual(env_cfg.rewards.track_lin_vel_xy_exp.weight, 2.5, places=6)
+            self.assertAlmostEqual(env_cfg.rewards.track_lin_vel_xy_exp.params["flat_std"], 0.25, places=6)
+            self.assertAlmostEqual(env_cfg.rewards.body_roll_l2.weight, -10.0, places=6)
+            self.assertAlmostEqual(env_cfg.rewards.flat_or_summit_orientation_l2.weight, -32.0, places=6)
+            self.assertAlmostEqual(env_cfg.rewards.climb_wheel_height_sync_l2.weight, -16.0, places=6)
+            self.assertAlmostEqual(env_cfg.rewards.nose_wall_closing_penalty.weight, -18.0, places=6)
+            self.assertAlmostEqual(
+                env_cfg.rewards.nose_wall_closing_penalty.params["safe_margin_m"], 0.020, places=6
+            )
+            self.assertAlmostEqual(
+                env_cfg.rewards.nose_wall_closing_penalty.params["wheel_force_threshold_n"], 10.0, places=6
+            )
             self.assertIsNone(getattr(env_cfg.rewards, "climb_ascent_stall_penalty", None))
-            self.assertAlmostEqual(env_cfg.rewards.base_contact_force_excess.weight, -0.015, places=6)
+            self.assertAlmostEqual(env_cfg.rewards.base_contact_force_excess.weight, -0.020, places=6)
+            self.assertAlmostEqual(
+                env_cfg.rewards.base_contact_force_excess.params["low_max_excess_n"], 3000.0, places=6
+            )
+            self.assertAlmostEqual(env_cfg.rewards.climb_torque_saturation_l2.weight, -4.0, places=6)
+            self.assertEqual(env_cfg.actions.joint_pos.min_delay_steps, 0)
+            self.assertEqual(env_cfg.actions.joint_pos.max_delay_steps, 2)
+            self.assertEqual(env_cfg.actions.joint_vel.max_delay_steps, 2)
+            self.assertIsNotNone(getattr(env_cfg.events, "randomize_joint_friction", None))
+            self.assertIsNotNone(getattr(env_cfg.events, "randomize_effort_limits", None))
             self.assertIsInstance(env_cfg.scene.terrain, ThunderClimbTerrainImporterCfg)
             self.assertEqual(
                 list(env_cfg.rewards.rear_leg_trailing_l2.params["asset_cfg"].joint_names),
@@ -854,6 +960,10 @@ class ClimbEnvConfigTests(unittest.TestCase):
             play_cfg = ThunderClimbHighPlatformPlayEnvCfg()
             self.assertEqual(play_cfg.scene.num_envs, 64)
             self.assertFalse(play_cfg.observations.policy.enable_corruption)
+            self.assertEqual(play_cfg.actions.joint_pos.max_delay_steps, 0)
+            self.assertEqual(play_cfg.actions.joint_vel.max_delay_steps, 0)
+            self.assertIsNone(getattr(play_cfg.events, "randomize_joint_friction", None))
+            self.assertIsNone(getattr(play_cfg.events, "randomize_effort_limits", None))
             agent_cfg = ThunderClimbMoeCtsRunnerCfg()
             self.assertEqual(agent_cfg.algorithm.teacher_env_ratio, 0.0)
             self.assertEqual(agent_cfg.algorithm.entropy_coef, CLIMB_ENTROPY_COEF)

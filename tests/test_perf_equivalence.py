@@ -8,6 +8,8 @@ import torch
 
 from thunder_lab3.tasks.climb.config import (
     CLIMB_NOSE_BOXES_B,
+    CLIMB_NOSE_WALL_MAX_PENALTY,
+    CLIMB_NOSE_WALL_SAFE_MARGIN_M,
     _CARDINAL_NORMALS,
     _BOX_EDGES,
     _UNIT_BOX_SIGNS,
@@ -18,11 +20,20 @@ from thunder_lab3.tasks.climb.config import (
 from thunder_lab3.tasks.thunder.mdp.privileged import JOINTS
 
 try:
+    from isaaclab.managers import ObservationTermCfg
     from tensordict import TensorDict
-    from rsl_rl.moe_cts import ActorCriticMoECTS
+    from rsl_rl.moe_cts import ActorCriticMoECTS, MoECTS, MoeCtsRolloutStorage
     from rsl_rl.moe_cts.modules.moe import Experts
     from thunder_lab3.tasks.climb.mdp import rewards as climb_rewards
-    from thunder_lab3.tasks.thunder.mdp.symmetry import FOOT_PERM, GAIN_PERM, JOINT_PERM, ThunderSymmetryMapper
+    from thunder_lab3.tasks.climb.mdp.actions import _ActionDelayMixin
+    from thunder_lab3.tasks.thunder.mdp.observations import NoisyPolicyFrame
+    from thunder_lab3.tasks.thunder.mdp.symmetry import (
+        FOOT_PERM,
+        GAIN_PERM,
+        JOINT_PERM,
+        ThunderSymmetry,
+        ThunderSymmetryMapper,
+    )
     from thunder_lab3.tasks.thunder.mdp.terms import TerrainProgress
     _HAS_FULL_STACK = True
 except ModuleNotFoundError:
@@ -32,7 +43,8 @@ except ModuleNotFoundError:
 def _ref_compute_nose_wall_closing_penalty(
     root_pos_w, root_quat_w, root_lin_vel_w, root_ang_vel_w, env_origins,
     wall_r, wall_z_lo, wall_z_hi, wall_face, active, nose_boxes_b=CLIMB_NOSE_BOXES_B,
-    safe_margin_m=0.010, response_time_s=0.040, decel_mps2=8.0, scale_m=0.040, max_penalty=2.0,
+    safe_margin_m=CLIMB_NOSE_WALL_SAFE_MARGIN_M, response_time_s=0.040, decel_mps2=8.0,
+    scale_m=0.040, max_penalty=CLIMB_NOSE_WALL_MAX_PENALTY,
 ):
     device, dtype = root_pos_w.device, root_pos_w.dtype
     signs = torch.tensor(_UNIT_BOX_SIGNS, dtype=dtype, device=device)
@@ -393,6 +405,268 @@ class PerfEquivalenceTests(unittest.TestCase):
         self.assertIsNot(s1, s3)
         self.assertIsNot(v1, v3)
         self.assertAlmostEqual(float(p3[0, 2]), 42.0, places=5)
+
+    @unittest.skipUnless(_HAS_FULL_STACK, "Requires isaaclab, go2_rl_lab, and tensordict")
+    def test_inference_mode_caches_never_touch_version_counter(self):
+        from thunder_lab3.tasks.climb.terrain_cfg import climb_terrain_cfg
+
+        gen_cfg = climb_terrain_cfg()
+        gen_cfg.num_rows = 14
+        gen_cfg.num_cols = 16
+        x = torch.linspace(-0.8, 0.8, 17)
+        y = torch.linspace(-0.5, 0.5, 11)
+        yy, xx = torch.meshgrid(y, x, indexing="ij")
+        starts = torch.stack((xx.flatten(), yy.flatten(), torch.full((187,), 20.0)), dim=-1)
+
+        cmd_term = NS(
+            desired_yaw=torch.zeros(2),
+            nose_wall_active=torch.zeros(2, dtype=torch.bool),
+            nose_wall_stage=torch.zeros(2, dtype=torch.long),
+            nose_wall_face=torch.zeros(2, dtype=torch.long),
+        )
+        terrain = NS(
+            cfg=NS(terrain_generator=gen_cfg),
+            terrain_levels=torch.tensor([10, 10]),
+            terrain_types=torch.tensor([0, 1]),
+            climb_wall_table=None,
+        )
+        robot = NS(joint_names=list(JOINTS), data=NS())
+        hs = NS(cfg=NS(pattern_cfg=NS(resolution=0.1)), ray_starts=NS(torch=starts[None]), data=NS())
+        sensor = NS(data=NS())
+        scene = type(
+            "_SInf",
+            (dict,),
+            {"__getattr__": lambda s, k: s[k], "terrain": terrain, "env_origins": torch.zeros(2, 3)},
+        )(robot=robot, height_scanner=hs, wheel_contacts=sensor, terrain=terrain)
+
+        cmd_holder = [torch.zeros(2, 3)]
+        act_holder = [torch.zeros(2, 16)]
+        env = NS(
+            num_envs=2,
+            device="cpu",
+            common_step_counter=3,
+            cfg=NS(observations=NS(policy=NS(enable_corruption=True), single_obs=NS(enable_corruption=True))),
+            scene=scene,
+            command_manager=NS(get_command=lambda name: cmd_holder[0], get_term=lambda name: cmd_term),
+            action_manager=NS(action=act_holder[0]),
+        )
+        noisy_term = NoisyPolicyFrame(ObservationTermCfg(func=NoisyPolicyFrame), env)
+
+        with torch.inference_mode():
+            root_pos = torch.tensor([[0.0, 0.0, 0.45], [0.85, 0.0, 0.50]])
+            self.assertTrue(root_pos.is_inference())
+            terrain.climb_wall_table = torch.tensor(
+                [[[1.0, 1.40, 0.80, 0.0, 0.0]] * 16] * 14, dtype=torch.float32
+            )
+            self.assertTrue(terrain.climb_wall_table.is_inference())
+            robot.data.root_pos_w = NS(torch=root_pos)
+            robot.data.root_quat_w = NS(torch=torch.tensor([[1.0, 0.0, 0.0, 0.0], [1.0, 0.0, 0.0, 0.0]]))
+            robot.data.root_lin_vel_w = NS(torch=torch.tensor([[0.5, 0.0, 0.0], [0.5, 0.0, 0.0]]))
+            robot.data.root_lin_vel_b = NS(torch=torch.tensor([[0.5, 0.0, 0.0], [0.5, 0.0, 0.0]]))
+            robot.data.root_ang_vel_w = NS(torch=torch.zeros(2, 3))
+            robot.data.root_ang_vel_b = NS(torch=torch.zeros(2, 3))
+            robot.data.projected_gravity_b = NS(torch=torch.tensor([[0.0, 0.0, -1.0]] * 2))
+            robot.data.body_pos_w = NS(torch=torch.tensor([[[1.30, -0.25, 0.11], [1.30, 0.25, 0.11]]] * 2))
+            robot.data.joint_pos = NS(torch=torch.zeros(2, 16))
+            robot.data.default_joint_pos = NS(torch=torch.zeros(2, 16))
+            robot.data.joint_vel = NS(torch=torch.zeros(2, 16))
+            robot.data.default_joint_vel = NS(torch=torch.zeros(2, 16))
+            hs.data.ray_hits_w = NS(torch=torch.zeros(2, 187, 3))
+            sensor.data.net_normal_forces_w_history = NS(torch=torch.zeros(2, 4, 2, 3))
+            cmd_holder[0] = torch.tensor([[0.6, 0.0, 0.0], [0.6, 0.0, 0.0]])
+            act_holder[0] = torch.zeros(2, 16)
+            env.action_manager.action = act_holder[0]
+
+            st1 = climb_rewards._compute_climb_step_state(env)
+            st2 = climb_rewards._compute_climb_step_state(env)
+            self.assertIs(st1, st2)
+            p1 = climb_rewards._contact_peak_all(env, "wheel_contacts")
+            p2 = climb_rewards._contact_peak_all(env, "wheel_contacts")
+            self.assertIs(p1, p2)
+            s1 = climb_rewards._cmd_frame_speeds(env, "robot", "base_velocity")
+            s2 = climb_rewards._cmd_frame_speeds(env, "robot", "base_velocity")
+            self.assertIs(s1, s2)
+            v1 = climb_rewards._anti_dodge_vel_exp(env, "base_velocity", 0.5, NS(name="robot"), flat_std=0.25)
+            v2 = climb_rewards._anti_dodge_vel_exp(env, "base_velocity", 0.5, NS(name="robot"), flat_std=0.25)
+            self.assertIs(v1, v2)
+            pen = climb_rewards.nose_wall_closing_penalty(
+                env,
+                NS(name="robot"),
+                NS(name="robot", body_ids=[0, 1]),
+                NS(name="wheel_contacts", body_ids=[0, 1]),
+            )
+            self.assertEqual(pen.shape, (2,))
+            o1 = noisy_term(env)
+            o2 = noisy_term(env)
+            self.assertIs(o1, o2)
+
+            env.common_step_counter = 4
+            st3 = climb_rewards._compute_climb_step_state(env)
+            self.assertIsNot(st1, st3)
+            o3 = noisy_term(env)
+            self.assertFalse(torch.equal(o1, o3))
+
+            noisy_term.reset(torch.tensor([0]))
+            o4 = noisy_term(env)
+            self.assertFalse(torch.equal(o3, o4))
+
+    @unittest.skipUnless(_HAS_FULL_STACK, "Requires isaaclab, go2_rl_lab, and tensordict")
+    def test_action_delay_ring_buffer_step_and_reset(self):
+        class _MockBaseAction:
+            def __init__(self, cfg, env):
+                self.cfg = cfg
+                self._env = env
+                self.num_envs = env.num_envs
+                self.device = env.device
+                self.action_dim = cfg.dim
+                self._raw_actions = torch.zeros(self.num_envs, self.action_dim, device=self.device)
+                self._processed_actions = torch.zeros_like(self._raw_actions)
+
+            def process_actions(self, actions: torch.Tensor) -> None:
+                self._raw_actions[:] = actions
+                self._processed_actions = actions.clone() * 2.0
+
+            def reset(self, env_ids=None) -> None:
+                return None
+
+        class _MockDelayedAction(_ActionDelayMixin, _MockBaseAction):
+            def __init__(self, cfg, env):
+                super().__init__(cfg, env)
+                self._init_delay_buffer()
+
+            def process_actions(self, actions: torch.Tensor) -> None:
+                super().process_actions(actions)
+                self._apply_delay_process()
+
+            def reset(self, env_ids=None) -> None:
+                super().reset(env_ids)
+                self._apply_delay_reset(env_ids)
+
+        # 1. Fixed delays {0, 1, 2} inside inference_mode: step 0 returns current (zero stale-zero glitch)
+        for fixed_d in (0, 1, 2):
+            env = NS(num_envs=4, device="cpu", common_step_counter=0)
+            term = _MockDelayedAction(NS(dim=3, min_delay_steps=fixed_d, max_delay_steps=fixed_d), env)
+            history = []
+            with torch.inference_mode():
+                for step in range(5):
+                    env.common_step_counter = step
+                    raw = torch.full((4, 3), float(step + 1))
+                    term.process_actions(raw)
+                    history.append(term._processed_actions.clone())
+                    self.assertTrue(torch.equal(term._raw_actions, raw))
+                    expected_t = step - min(fixed_d, step)
+                    torch.testing.assert_close(history[-1], torch.full((4, 3), 2.0 * float(expected_t + 1)))
+
+                # Partial reset on env 1 clears only env 1's _term_age
+                term.reset(torch.tensor([1]))
+                env.common_step_counter = 5
+                raw5 = torch.full((4, 3), 99.0)
+                term.process_actions(raw5)
+                torch.testing.assert_close(term._processed_actions[1], torch.full((3,), 198.0))
+                if fixed_d > 0:
+                    exp_other = 5 - fixed_d
+                    torch.testing.assert_close(term._processed_actions[0], torch.full((3,), 2.0 * float(exp_other + 1)))
+
+        # 2. Sibling leg + wheel share synchronized delay sample across partial & repeated resets
+        torch.manual_seed(55)
+        env = NS(num_envs=32, device="cpu", common_step_counter=10)
+        leg = _MockDelayedAction(NS(dim=12, min_delay_steps=0, max_delay_steps=2), env)
+        wheel = _MockDelayedAction(NS(dim=4, min_delay_steps=0, max_delay_steps=2), env)
+        with torch.inference_mode():
+            steps_a = env._thunder_climb_action_delay_steps.clone()
+            ids = torch.tensor([0, 3, 7])
+            leg.reset(ids)
+            wheel.reset(ids)
+            steps_b = env._thunder_climb_action_delay_steps.clone()
+            # Un-reset rows keep their delay
+            self.assertTrue(torch.equal(steps_a[1], steps_b[1]))
+            # Repeated reset(None) at identical common_step_counter resamples cleanly and keeps leg/wheel synced
+            leg.reset(None)
+            wheel.reset(None)
+            steps_c = env._thunder_climb_action_delay_steps.clone()
+            self.assertFalse(torch.equal(steps_b, steps_c))
+            self.assertIs(leg._ensure_shared_delay_steps(), wheel._ensure_shared_delay_steps())
+
+    @unittest.skipUnless(_HAS_FULL_STACK, "Requires isaaclab, go2_rl_lab, and tensordict")
+    def test_moects_sample_false_and_cached_epoch_equivalence(self):
+        torch.manual_seed(17)
+        obs = TensorDict(
+            {"policy": torch.randn(6, 530), "single_obs": torch.randn(6, 53), "critic": torch.randn(6, 309)},
+            batch_size=[6],
+        )
+        ac_base = ActorCriticMoECTS(obs, {"policy": ["policy"], "critic": ["critic"]}, num_actions=16)
+        ac_base.eval()
+
+        sampled = ac_base.act(obs, is_teacher=False, student_grad=True, sample=True)
+        self.assertIsNotNone(sampled)
+        mean_true = ac_base.action_mean.detach().clone()
+        std_true = ac_base.action_std.detach().clone()
+        ent_true = ac_base.entropy.detach().clone()
+        lat_true = ac_base._last_student_latent.detach().clone()
+        gate_true = ac_base._last_student_gating_weights.detach().clone()
+
+        unsampled = ac_base.act(obs, is_teacher=False, student_grad=True, sample=False)
+        self.assertIsNone(unsampled)
+        self.assertTrue(torch.equal(ac_base.action_mean.detach(), mean_true))
+        self.assertTrue(torch.equal(ac_base.action_std.detach(), std_true))
+        self.assertTrue(torch.equal(ac_base.entropy.detach(), ent_true))
+        self.assertTrue(torch.equal(ac_base._last_student_latent.detach(), lat_true))
+        self.assertTrue(torch.equal(ac_base._last_student_gating_weights.detach(), gate_true))
+
+        # Cached-epoch PPO batches vs fresh generator batches with ThunderSymmetry (cpu parity check)
+        x = torch.linspace(-0.8, 0.8, 17)
+        y = torch.linspace(-0.5, 0.5, 11)
+        yy, xx = torch.meshgrid(y, x, indexing="ij")
+        starts = torch.stack((xx.flatten(), yy.flatten(), torch.full((187,), 20.0)), dim=-1)
+        dirs = torch.tensor([0.0, 0.0, -1.0]).expand_as(starts).clone()
+        robot = NS(joint_names=list(JOINTS), data=NS(default_joint_pos=NS(torch=torch.zeros(1, 16))))
+        sym_env = NS(scene={"robot": robot, "height_scanner": NS(ray_starts=NS(torch=starts[None]), ray_directions=NS(torch=dirs[None]))})
+        sym1 = ThunderSymmetry(sym_env)
+        sym2 = ThunderSymmetry(sym_env)
+
+        num_envs, num_steps = 8, 4
+        init_obs = TensorDict(
+            {"policy": torch.randn(num_envs, 530), "single_obs": torch.randn(num_envs, 53), "critic": torch.randn(num_envs, 309)},
+            batch_size=[num_envs],
+        )
+        ac1 = ActorCriticMoECTS(init_obs, {"policy": ["policy"], "critic": ["critic"]}, num_actions=16)
+        ac2 = ActorCriticMoECTS(init_obs, {"policy": ["policy"], "critic": ["critic"]}, num_actions=16)
+        ac2.load_state_dict({k: v.clone() for k, v in ac1.state_dict().items()})
+
+        st1 = MoeCtsRolloutStorage(num_envs, 0, num_steps, init_obs, (16,), device="cpu")
+        st2 = MoeCtsRolloutStorage(num_envs, 0, num_steps, init_obs, (16,), device="cpu")
+        alg1 = MoECTS(ac1, st1, num_envs, num_learning_epochs=3, num_mini_batches=2, teacher_env_ratio=0.0, symmetry=sym1, device="cpu")
+        alg2 = MoECTS(ac2, st2, num_envs, num_learning_epochs=3, num_mini_batches=2, teacher_env_ratio=0.0, symmetry=sym2, device="cpu")
+        alg1._force_cache_epochs = True
+        alg2._force_cache_epochs = False
+
+        roll_obs = [
+            TensorDict(
+                {"policy": torch.randn(num_envs, 530), "single_obs": torch.randn(num_envs, 53), "critic": torch.randn(num_envs, 309)},
+                batch_size=[num_envs],
+            )
+            for _ in range(num_steps + 1)
+        ]
+        roll_rew = [torch.randn(num_envs, 1) for _ in range(num_steps)]
+        roll_done = [torch.zeros(num_envs, dtype=torch.bool) for _ in range(num_steps)]
+
+        for alg in (alg1, alg2):
+            torch.manual_seed(4242)
+            for t in range(num_steps):
+                alg.act(roll_obs[t])
+                alg.process_env_step(roll_obs[t], roll_rew[t], roll_done[t], {})
+            alg.compute_returns(roll_obs[-1])
+
+        torch.manual_seed(999)
+        loss1 = alg1.update()
+        torch.manual_seed(999)
+        loss2 = alg2.update()
+
+        self.assertEqual(set(loss1.keys()), set(loss2.keys()))
+        for k in loss1:
+            self.assertAlmostEqual(loss1[k], loss2[k], delta=1e-6, msg=f"Loss mismatch on {k}")
+        for k, v1 in ac1.state_dict().items():
+            torch.testing.assert_close(v1, ac2.state_dict()[k], atol=1e-6, rtol=1e-5)
 
 
 if __name__ == "__main__":

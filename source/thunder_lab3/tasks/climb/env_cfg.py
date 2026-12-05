@@ -82,6 +82,8 @@ from thunder_lab3.tasks.climb.config import (
     CLIMB_LEG_FORCE_EXCESS_LOW_MAX_N,
     CLIMB_LEG_FORCE_EXCESS_THRESHOLD_N,
     CLIMB_LEG_FORCE_EXCESS_WEIGHT,
+    CLIMB_LEG_NO_LOAD_VEL_RAD_S,
+    CLIMB_LEG_STALL_TORQUE_NM,
     CLIMB_LEG_UNDESIRED_CONTACT_THRESHOLD_N,
     CLIMB_LEG_UNDESIRED_CONTACT_WEIGHT,
     CLIMB_LEG_VEL_WEIGHT,
@@ -96,11 +98,13 @@ from thunder_lab3.tasks.climb.config import (
     CLIMB_NOSE_WALL_RESPONSE_TIME_S,
     CLIMB_NOSE_WALL_SAFE_MARGIN_M,
     CLIMB_NOSE_WALL_SCALE_M,
+    CLIMB_NOSE_WALL_WHEEL_FORCE_THRESHOLD_N,
     CLIMB_NOSE_WALL_WHEEL_TOL_M,
     CLIMB_NUM_ROWS,
     CLIMB_ON_SUMMIT_CLEAN_WEIGHT,
     CLIMB_ON_SUMMIT_REAR_DEADBAND_RAD,
     CLIMB_ON_SUMMIT_REAR_STD,
+    CLIMB_ON_SUMMIT_TILT_STD,
     CLIMB_ON_SUMMIT_YAW_STD,
     CLIMB_PHYSICS_SCHEMA,
     CLIMB_POSTURE_L2_SCALE,
@@ -145,6 +149,9 @@ from thunder_lab3.tasks.climb.config import (
     CLIMB_TALL_WALL_THRESHOLD_M,
     CLIMB_TARGET_HEIGHT_M,
     CLIMB_TERRAIN_SCHEMA,
+    CLIMB_TORQUE_SATURATION_SOFT_RATIO,
+    CLIMB_TORQUE_SATURATION_WEIGHT,
+    CLIMB_TRACK_LIN_FLAT_STD,
     CLIMB_TRACK_LIN_STD,
     CLIMB_TRACK_LIN_WEIGHT,
     CLIMB_TRACK_YAW_STD,
@@ -158,6 +165,7 @@ from thunder_lab3.tasks.climb.config import (
     CLIMB_WHEEL_CONTACT_FORCE_THRESHOLD_N,
     CLIMB_WHEEL_CONTACT_FORCE_WEIGHT,
     CLIMB_WHEEL_CONTACT_THRESHOLD_N,
+    CLIMB_WHEEL_EFFORT_LIMIT_NM,
     CLIMB_WHEEL_HEIGHT_SYNC_DEADBAND_M,
     CLIMB_WHEEL_HEIGHT_SYNC_REAR_SCALE,
     CLIMB_WHEEL_HEIGHT_SYNC_WEIGHT,
@@ -172,8 +180,9 @@ from thunder_lab3.tasks.climb.config import (
     CLIMB_YAW_RATE_DEADBAND_RAD_S,
     CLIMB_YAW_RATE_ERROR_WEIGHT,
 )
+from thunder_lab3.tasks.climb.mdp.actions import climb_actions_cfg
 from thunder_lab3.tasks.climb.mdp.curriculums import ThunderClimbCurriculum
-from thunder_lab3.tasks.climb.mdp.events import reset_climb_root_yaw
+from thunder_lab3.tasks.climb.mdp.events import randomize_climb_effort_limits, reset_climb_root_yaw
 from thunder_lab3.tasks.climb.mdp.observations import climb_critic_frame
 from thunder_lab3.tasks.climb.mdp.rewards import (
     body_roll_l2,
@@ -189,6 +198,7 @@ from thunder_lab3.tasks.climb.mdp.rewards import (
     climb_rear_leg_trailing_l2,
     climb_rebound_penalty,
     climb_summit_success,
+    climb_torque_saturation_l2,
     climb_vertical_vel_excess_l2,
     climb_wall_stall_penalty,
     climb_wheel_height_sync_l2,
@@ -263,7 +273,12 @@ class ClimbRewardsCfg:
     track_lin_vel_xy_exp = RewardTermCfg(
         func=track_lin_vel_xy_anti_dodge,
         weight=CLIMB_TRACK_LIN_WEIGHT,
-        params={"command_name": "base_velocity", "std": CLIMB_TRACK_LIN_STD, "asset_cfg": ROBOT},
+        params={
+            "command_name": "base_velocity",
+            "std": CLIMB_TRACK_LIN_STD,
+            "flat_std": CLIMB_TRACK_LIN_FLAT_STD,
+            "asset_cfg": ROBOT,
+        },
     )
     track_ang_vel_z_exp = RewardTermCfg(
         func=go2_rewards.track_ang_vel_z_exp,
@@ -317,6 +332,7 @@ class ClimbRewardsCfg:
             "rear_thigh_cfg": REAR_THIGHS,
             "target_height": CLIMB_TARGET_HEIGHT_M,
             "command_name": "base_velocity",
+            "tilt_std": CLIMB_ON_SUMMIT_TILT_STD,
             "yaw_std": CLIMB_ON_SUMMIT_YAW_STD,
             "rear_drag_deadband_rad": CLIMB_ON_SUMMIT_REAR_DEADBAND_RAD,
             "rear_drag_std": CLIMB_ON_SUMMIT_REAR_STD,
@@ -374,6 +390,7 @@ class ClimbRewardsCfg:
             "scale_m": CLIMB_NOSE_WALL_SCALE_M,
             "max_penalty": CLIMB_NOSE_WALL_MAX_PENALTY,
             "wheel_tol_m": CLIMB_NOSE_WALL_WHEEL_TOL_M,
+            "wheel_force_threshold_n": CLIMB_NOSE_WALL_WHEEL_FORCE_THRESHOLD_N,
             "disengage_gap_m": CLIMB_NOSE_WALL_DISENGAGE_GAP_M,
         },
     )
@@ -636,6 +653,18 @@ class ClimbRewardsCfg:
         weight=CLIMB_WHEEL_CONTACT_FORCE_WEIGHT,
         params={"threshold": CLIMB_WHEEL_CONTACT_FORCE_THRESHOLD_N, "sensor_cfg": WHEEL_CONTACTS},
     )
+    climb_torque_saturation_l2 = RewardTermCfg(
+        func=climb_torque_saturation_l2,
+        weight=CLIMB_TORQUE_SATURATION_WEIGHT,
+        params={
+            "leg_cfg": LEGS,
+            "wheel_cfg": WHEELS,
+            "leg_stall_nm": CLIMB_LEG_STALL_TORQUE_NM,
+            "leg_no_load_rad_s": CLIMB_LEG_NO_LOAD_VEL_RAD_S,
+            "wheel_limit_nm": CLIMB_WHEEL_EFFORT_LIMIT_NM,
+            "soft_ratio": CLIMB_TORQUE_SATURATION_SOFT_RATIO,
+        },
+    )
 
 
 @configclass
@@ -675,6 +704,24 @@ class ClimbEventsCfg(EventsCfg):
             "straight_prob": CLIMB_SPAWN_STRAIGHT_PROB,
             "straight_yaw_deg": CLIMB_SPAWN_STRAIGHT_YAW_DEG,
             "oblique_yaw_range_deg": CLIMB_SPAWN_OBLIQUE_YAW_RANGE_DEG,
+        },
+    )
+    randomize_joint_friction = EventTermCfg(
+        func=lab_mdp.randomize_joint_parameters,
+        mode="startup",
+        params={
+            "asset_cfg": ROBOT,
+            "friction_distribution_params": (0.0, 0.08),
+            "operation": "add",
+            "distribution": "uniform",
+        },
+    )
+    randomize_effort_limits = EventTermCfg(
+        func=randomize_climb_effort_limits,
+        mode="startup",
+        params={
+            "asset_cfg": ROBOT,
+            "limit_scale_range": (0.88, 1.12),
         },
     )
 
@@ -732,7 +779,7 @@ class ThunderClimbHighPlatformEnvCfg(ManagerBasedRLEnvCfg):
         self.sim.physics.solver_cfg.integrator = "implicitfast"
         self.sim.physics.solver_cfg.nconmax = 128
         self.sim.physics.default_shape_cfg = NewtonShapeCfg(margin=0.01)
-        self.actions = fresh_actions_cfg()
+        self.actions = climb_actions_cfg(min_delay_steps=0, max_delay_steps=2)
         self.observations.policy.frame.func = NoisyPolicyFrame
         self.observations.single_obs.frame.func = NoisyPolicyFrame
         self.observations.critic.frame.func = climb_critic_frame
@@ -781,6 +828,7 @@ class ThunderClimbHighPlatformPlayEnvCfg(ThunderClimbHighPlatformEnvCfg):
     def __post_init__(self):
         super().__post_init__()
         configure_climb_playback(self)
+        self.actions = climb_actions_cfg(min_delay_steps=0, max_delay_steps=0)
         self.observations.policy.enable_corruption = False
         self.observations.single_obs.enable_corruption = False
         for name in vars(self.events):
