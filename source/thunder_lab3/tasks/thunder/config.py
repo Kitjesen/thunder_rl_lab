@@ -22,7 +22,7 @@ PHYSICS_SCHEMA = "newton_mjwarp_triangle_v1"
 # PPO / MoE-CTS anti-divergence, blind-student balance, tactile-reflex distillation, and active symmetry lock
 ENTROPY_COEF = 0.005                   # Prevents scalar action noise std divergence (was 0.01 -> std 40.55)
 TEACHER_ENV_RATIO = 0.40               # 60% blind Student / 40% tire-flush Teacher bootstraps stairs_up fast while keeping Student dominant
-TEACHER_HEIGHT_SCAN_MAX_ABS_X = 0.55   # Masks far lookahead (|x|>0.55m, 66 rays); keeps 121 rays (|x|<=0.50m, 9cm ahead of +0.41m tire / 6cm ahead of +0.441m nose, matching FRESH_LOCAL_FLAT_X) so Teacher clears L7/L9 Step 1-2 & 40-deg ramps without early-brake cheating
+TEACHER_HEIGHT_SCAN_MAX_ABS_X = None   # Full +-0.80m scan (187 rays) matches v1.5 teacher_encoder cleanly: eliminates L7/L9 Step-1 nose-slam & 40-deg ramp trot while 60% Student + PPO grad keeps 40ms blind tactile reflex
 STUDENT_PPO_GRAD_COEF = 0.30           # Trust-scaled end-to-end PPO + mirror gradients into student_moe_encoder for <80ms tactile lift & tight S_sym
 MIRROR_LOSS_COEF = 4.0                 # Explicit actor/std mirror equivariance loss (prevents PPO mirrored ratio death)
 WARMSTART_MAX_LEARNING_RATE = 3.0e-4   # Prevents cold-Adam signSGD shock on converged warmstart weights (adaptive KL adjusts after)
@@ -34,7 +34,7 @@ IMU_TILT_BIAS_RAD = 0.04      # Per-episode +-2.3 deg IMU mounting bias on proje
 SOLVER_NJMAX = 512            # Headroom for multi-link sharp-stair Newton contacts (was 300)
 
 # Initial curriculum & 49.15 kg Thunder V5 contact/torque scaling (measured across 7 Newton terrains)
-MAX_INIT_TERRAIN_LEVEL = 1    # Start on L0-L1 (5-7 cm) so POSE stabilizes before climbing to L9
+MAX_INIT_TERRAIN_LEVEL = 5    # Start spanning L0-L5 (5-15 cm) so v1.5 warmstart reaches L7-L9 within ~150 updates instead of crawling from L0-L1
 CONTACT_FORCE_THRESHOLD_N = 1000.0  # ~2.07x static weight (482 N): clears L7/L9 p99.5 (828-889 N), guards >100 kgf/wheel impacts
 UNDESIRED_CONTACT_THRESHOLD_N = 50.0  # Standard binary count (no 4x+F/100 amplification); filters light Newton edge rubs (< Go2's 110 N)
 UNDESIRED_CONTACT_WEIGHT = -1.0
@@ -95,7 +95,7 @@ FRESH_ROUGH_DOUBLE_FLIGHT_MULTI_AIR_SCALE = 3.0  # Extra penalty when >=3 wheels
 FRESH_ROUGH_DOUBLE_FLIGHT_ENTRY_PITCH_DEG = None   # Disabled in v1.5+: natural adaptive diagonal stepping instead of forced dual-front Step-1 lift
 FRESH_ROUGH_DOUBLE_FLIGHT_ENTRY_FRONT_SCALE = 1.0  # Keeps front double-hop penalized everywhere; adaptive single-leg diagonal step handles Step 1
 FRESH_ROUGH_TROT_GAIT_WEIGHT = 0.90          # Pure 2-wheel diagonal trot reward (FR+RL <-> FL+RR) capped at max_air_s (no mid-air reward farming)
-FRESH_ROUGH_SWING_CLEARANCE_WEIGHT = 4.5     # First-class terrain-relative swing clearance above approaching riser (drives full 23-27 cm front+rear lift on L7/L9; 0 on stairs_down & >max_air_s)
+FRESH_ROUGH_SWING_CLEARANCE_WEIGHT = 3.5     # Balanced terrain-relative swing clearance above approaching riser (drives clean 23-27 cm front+rear lift on L7/L9 without sky-high knees; 0 on stairs_down & >max_air_s)
 FRESH_ROUGH_SWING_CLEARANCE_TARGET_M = 0.12  # Floor target swing clearance (12 cm on L0-L1/tread/boxes/rough/wave; rises automatically to 23-27 cm on L7/L9 risers)
 FRESH_ROUGH_SWING_CLEARANCE_AHEAD_M = 0.18   # Forward lookahead from wheel center (8 cm ahead of R=0.10m tire face) so legs start lifting before riser impact
 FRESH_ROUGH_SWING_CLEARANCE_OVER_TREAD_M = 0.05  # Target tire-bottom clearance above next stair tread (clears 5-22 cm risers cleanly without sky-high knees)
@@ -116,18 +116,18 @@ FRESH_STAIR_WHEEL_LOCK_GND_SCALE = 1.0       # 1.0x braking on grounded stair wh
 FRESH_STAIR_WHEEL_LOCK_AIR_SCALE = 1.0       # 1.0x braking on airborne stair wheel speed > 0.15 m/s
 FRESH_STAIR_WHEEL_LOCK_REVERSE_SCALE = 5.0   # 5.0x (-4.0) lock on grounded stair backward roll-off against commanded vx (kills step-edge roll-back)
 FRESH_STAIR_WHEEL_LOCK_REVERSE_DEADBAND_MPS = 0.02  # Tight 2 cm/s reverse-roll deadband on grounded stair wheels
-FRESH_STAIR_DROP_EDGE_WEIGHT = 0.0           # Delayed cliff-edge guard: 0.0 during iter 0..300 so L4-L9 climbing takes off freely, then ramps to -1.0 by iter 1500
-FRESH_STAIR_DROP_EDGE_FINAL_WEIGHT = -1.0    # Full centered-tread guard once L3-L9 stairs are active
-FRESH_STAIR_DROP_EDGE_START_UPDATE = 300     # Start ramping stair_drop_edge_penalty after initial L4-L9 lift stabilizes
-FRESH_STAIR_DROP_EDGE_FINAL_UPDATE = 1500    # Reach full stair_drop_edge_penalty by iter 1500
+FRESH_STAIR_DROP_EDGE_WEIGHT = 0.0           # Delayed cliff-edge guard: 0.0 during iter 0..100 while wheel head adapts to kd=4.0, then ramps to -1.0 by iter 1000
+FRESH_STAIR_DROP_EDGE_FINAL_WEIGHT = -1.0    # Full centered-tread guard once L5-L9 stairs are active
+FRESH_STAIR_DROP_EDGE_START_UPDATE = 100     # Start ramping stair_drop_edge_penalty after initial kd=4.0 wheel adaptation
+FRESH_STAIR_DROP_EDGE_FINAL_UPDATE = 1000    # Reach full stair_drop_edge_penalty by iter 1000
 STAIR_EXACT_GRID_RES_M = 0.025               # 2.5 cm exact stair height & drop-edge raster resolution (4x finer than 10 cm scanner)
 STAIR_DROP_EDGE_MARGIN_M = 0.055             # 5.5 cm cliff-edge lip zone around every >8 cm stair drop-off (leaves solid center sweet spot on 26-30 cm treads)
 STAIR_DROP_EDGE_MIN_DROP_M = 0.08            # Minimum vertical drop (m) defining a real stair cliff edge (L2+ >=8 cm; harmless 5 cm L0 entry steps stay free)
 FRESH_STAIR_EDGE_SLIP_WEIGHT = -3.0          # Complementary penalty on brief <80 ms edge-graze slip-offs alongside direct cliff-edge placement guard
 FRESH_STAIR_EDGE_SLIP_MIN_CONTACT_S = 0.08   # Brief touches < 80 ms followed by liftoff count as step-edge slip-offs; brisk >=80 ms steps stay free
-FRESH_UNEVEN_STUMBLE_WEIGHT = -0.20          # Initial 90-deg riser sustained-squeeze + wall-scrub penalty (ramps to -0.45 over 1500 updates; keeps L7/L9 net reward strongly positive)
+FRESH_UNEVEN_STUMBLE_WEIGHT = -0.20          # Initial 90-deg riser sustained-squeeze + wall-scrub penalty (ramps to -0.45 over 1000 updates; keeps L7/L9 net reward strongly positive)
 FRESH_UNEVEN_STUMBLE_FINAL_WEIGHT = -0.45    # Calibrated riser-squeeze penalty at mature L7-L9 climbing (up to -1.35/wheel with 1.5x scrub: triggers <80ms lift without making L7/L9 net-negative)
-FRESH_UNEVEN_STUMBLE_FINAL_UPDATE = 1500     # Linearly ramps uneven_wheel_stumble_penalty from -0.20 -> -0.45 over 0..1500 updates
+FRESH_UNEVEN_STUMBLE_FINAL_UPDATE = 1000     # Linearly ramps uneven_wheel_stumble_penalty from -0.20 -> -0.45 over 0..1000 updates
 FRESH_UNEVEN_STUMBLE_FORCE_RATIO = 1.8       # Ratio guard on sloped non-orthogonal uneven terrains (random_rough, wave)
 FRESH_UNEVEN_STUMBLE_MIN_XY_N = 45.0         # Min XY force on sloped uneven terrains (random_rough, wave)
 FRESH_UNEVEN_STUMBLE_ORTHO_MIN_XY_N = 60.0   # Horizontal normal force threshold on 90-deg stairs/boxes (catches 75-433N wall-squeeze while ignoring 25-55N normal 49kg nosing roll-over)
