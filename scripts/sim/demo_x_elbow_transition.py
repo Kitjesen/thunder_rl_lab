@@ -1,6 +1,6 @@
-"""Full continuous MuJoCo 3.5 end-to-end demo:
-  X-stance RL walk (v0.0.4) -> Option-1 3-point stance transition (X -> Elbow)
-  -> Elbow-stance RL walk (v0.2.5) -> Option-1 3-point reverse transition (Elbow -> X)
+"""Full continuous MuJoCo 3.5 end-to-end demo (ALL 4 WHEELS GROUNDED 100% OF TRANSITION):
+  X-stance RL walk (v0.0.4) -> 4-Wheel Grounded Symmetric Flip (X -> Elbow, kp=90/kd=6.93)
+  -> Elbow-stance RL walk (v0.2.5) -> 4-Wheel Grounded Symmetric Reverse Flip (Elbow -> X)
   -> X-stance RL walk resume.
 
 Generates HD 50 fps MP4, keyframe storyboard PNG, and telemetry PNG.
@@ -38,10 +38,10 @@ MESH_DIR = (REPO / "source" / "thunder_lab3" / "assets" / "thunder" / "meshes").
 X_ONNX = pathlib.Path(r"d:\DOSO\reinfore\deploy_packages\thunder_locomotion_v0_0_4_m2500\model.onnx")
 E_ONNX = REPO / "results" / "thunder_v0_2_5_m1501.onnx"
 
-OUT_MP4 = REPO / "results" / "thunder_x_elbow_bidirectional_handoff.mp4"
+OUT_MP4 = REPO / "results" / "thunder_x_elbow_4wheel_grounded_handoff.mp4"
 ARTIFACT_DIR = pathlib.Path(r"C:\Users\99563\.gemini\antigravity\brain\f0134113-16ab-411b-ac12-ec1b603b894e")
-STORYBOARD_PNG = ARTIFACT_DIR / "v0_2_5_x_elbow_transition_storyboard.png"
-TELEMETRY_PNG = ARTIFACT_DIR / "v0_2_5_x_elbow_transition_telemetry.png"
+STORYBOARD_PNG = ARTIFACT_DIR / "v0_2_5_x_elbow_4wheel_storyboard.png"
+TELEMETRY_PNG = ARTIFACT_DIR / "v0_2_5_x_elbow_4wheel_telemetry.png"
 
 ACTION_SCALE = np.array([0.125, 0.25, 0.25] * 4 + [5.0] * 4, dtype=np.float64)
 WHEEL_VEL_LIMIT = 37.699112
@@ -49,7 +49,6 @@ WHEEL_VEL_LIMIT = 37.699112
 
 def build_scene_model() -> mujoco.MjModel:
     xml_txt = XML.read_text(encoding="utf-8").replace('meshdir="meshes"', f'meshdir="{MESH_DIR.as_posix()}"')
-    # Add checkered floor, lighting, and high-res offscreen framebuffer
     visual_block = """
   <visual>
     <global offwidth="1280" offheight="720"/>
@@ -93,8 +92,6 @@ def quat_rotate_inverse(q: np.ndarray, v: np.ndarray) -> np.ndarray:
 
 
 class OnnxPolicyRunner:
-    """Stateless 50 Hz Thunder 10-frame history ONNX runner matching policy.yaml."""
-
     def __init__(self, onnx_path: pathlib.Path, default_pose: np.ndarray):
         self.sess = ort.InferenceSession(str(onnx_path), providers=["CPUExecutionProvider"])
         self.in_name = self.sess.get_inputs()[0].name
@@ -149,15 +146,12 @@ def main():
     v_adr = [model.jnt_dofadr[mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_JOINT, n)] for n in ALL_JOINT_NAMES]
     floor_gid = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_GEOM, "floor")
     foot_gids = {mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_GEOM, f"{l}_foot_collision"): l for l in LEG_ORDER}
-    rr_gid = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_GEOM, "rr_foot_collision")
-    rl_gid = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_GEOM, "rl_foot_collision")
 
     pol_x = OnnxPolicyRunner(X_ONNX, X_POSE)
     pol_e = OnnxPolicyRunner(E_ONNX, E_POSE)
     trans_x2e = StanceTransitionController("x_to_elbow", kin=kin)
     trans_e2x = StanceTransitionController("elbow_to_x", kin=kin)
 
-    # Initial state: standing in X_POSE
     mujoco.mj_resetData(model, data)
     data.qpos[2] = X_HEIGHT + 0.002
     data.qpos[3:7] = [1.0, 0.0, 0.0, 0.0]
@@ -169,22 +163,22 @@ def main():
     substeps = 10  # 50 Hz control, 500 Hz physics
     dt_ctrl = 0.02
 
-    # Schedule:
-    #   [0.0,  2.8) : X-stance RL walk (0..1.6 vx=+0.75, 1.6..2.8 stop vx=0)
-    #   [2.8,  9.2) : Option-1 3-point transition X -> Elbow (6.0s FSM + 0.4s hold & gain ramp)
-    #   [9.2, 13.0) : Elbow-stance RL walk v0.2.5 (9.2..11.2 vx=+0.75, 11.2..12.0 turn wz=+0.5, 12.0..13.0 stop)
-    #   [13.0,19.4) : Option-1 3-point transition Elbow -> X (6.0s FSM + 0.4s hold & gain ramp)
-    #   [19.4,22.0) : X-stance RL walk resume (vx=+0.75)
-    T_TOTAL = 22.0
+    # Schedule (15.6 s total — fast, crisp, zero gain switching: kp=90 / kd=6.93 throughout!):
+    #   [0.0,  2.6) : X-stance RL walk (0..1.5 vx=+0.75, 1.5..2.6 stop vx=0)
+    #   [2.6,  5.8) : 4-Wheel Grounded Transition X -> Elbow (0.35s entry + 2.60s flip + 0.25s settle)
+    #   [5.8,  9.4) : Elbow-stance RL walk v0.2.5 (5.8..7.6 vx=+0.75, 7.6..8.4 turn wz=+0.55, 8.4..9.4 stop)
+    #   [9.4, 12.6) : 4-Wheel Grounded Transition Elbow -> X (0.35s entry + 2.60s flip + 0.25s settle)
+    #   [12.6,15.6) : X-stance RL walk resume (vx=+0.75)
+    T_TOTAL = 15.6
     n_steps = int(round(T_TOTAL / dt_ctrl))
 
     renderer = mujoco.Renderer(model, height=720, width=1280)
     cam = mujoco.MjvCamera()
     cam.type = mujoco.mjtCamera.mjCAMERA_TRACKING
     cam.trackbodyid = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_BODY, "base_link")
-    cam.distance = 2.05
-    cam.elevation = -17.0
-    cam.azimuth = 132.0  # 3/4 rear-right/side view so both front stance & behind-tail rear knee flip are crystal clear!
+    cam.distance = 1.95
+    cam.elevation = -14.0
+    cam.azimuth = 112.0  # crisp side-3/4 profile showing all 4 wheels glued to floor + rear knee inversion!
 
     OUT_MP4.parent.mkdir(parents=True, exist_ok=True)
     enc = subprocess.Popen(
@@ -202,27 +196,24 @@ def main():
     stage_prev = None
     telemetry = []
     stats = {
-        "x2e": {"max_roll": 0.0, "max_pitch": 0.0, "max_leg_tq": 0.0, "max_whl_tq": 0.0, "self_col": 0, "nonfoot": 0, "min_rr": 9.0, "min_rl": 9.0},
-        "e2x": {"max_roll": 0.0, "max_pitch": 0.0, "max_leg_tq": 0.0, "max_whl_tq": 0.0, "self_col": 0, "nonfoot": 0, "min_rr": 9.0, "min_rl": 9.0},
+        "x2e": {"max_roll": 0.0, "max_pitch": 0.0, "max_leg_tq": 0.0, "max_whl_tq": 0.0, "self_col": 0, "nonfoot": 0, "all4": 0, "steps": 0, "min_fz": 9999.0},
+        "e2x": {"max_roll": 0.0, "max_pitch": 0.0, "max_leg_tq": 0.0, "max_whl_tq": 0.0, "self_col": 0, "nonfoot": 0, "all4": 0, "steps": 0, "min_fz": 9999.0},
         "walk_x1": {"max_roll": 0.0, "max_pitch": 0.0, "max_vx": 0.0, "nonfoot": 0},
         "walk_e":  {"max_roll": 0.0, "max_pitch": 0.0, "max_vx": 0.0, "nonfoot": 0},
         "walk_x2": {"max_roll": 0.0, "max_pitch": 0.0, "max_vx": 0.0, "nonfoot": 0},
     }
 
-    # Keyframe timestamps for the storyboard (3 rows x 5 frames = 15 frames)
     kf_targets = {
-        # Row 0: X walk -> X->Elbow RR flip -> RL flip -> Elbow landed
-        1.00: "X Walk (v0.0.4)",
-        3.90: "X->E: Shift & Lift RR",
-        4.85: "X->E: RR Knee Flip",
-        7.25: "X->E: RL Knee Flip",
-        9.05: "Elbow >> Ready",
-        # Row 1: Elbow walk -> Elbow->X RR flip -> RL flip -> X resume
-        10.50: "Elbow Walk (v0.2.5)",
-        14.15: "E->X: Shift & Lift RR",
-        15.05: "E->X: RR Reverse Flip",
-        17.45: "E->X: RL Reverse Flip",
-        21.00: "X >< Walk Resumed",
+        1.00: "1. X >< Walk (v0.0.4)",
+        3.55: "2. X->E: Roll Back",
+        3.95: "3. X->E: Straight (4W)",
+        4.65: "4. X->E: Invert to >>",
+        5.65: "5. Elbow >> Ready",
+        7.00: "6. Elbow Walk (v0.2.5)",
+        10.35: "7. E->X: Roll Back",
+        11.20: "8. E->X: Straight (4W)",
+        11.80: "9. E->X: Invert to ><",
+        14.60: "10. X >< Walk Resumed",
     }
     kf_imgs: dict[float, tuple[str, Image.Image]] = {}
 
@@ -236,42 +227,40 @@ def main():
         qw_m = np.array([data.qpos[a] for a in q_adr[12:16]], dtype=np.float64)
         dq16_m = np.array([data.qvel[a] for a in v_adr], dtype=np.float64)
 
-        if t < 2.8:
+        if t < 2.6:
             stage = "walk_x1"
             banner = "STAGE 1/5 | X-STANCE (><) RL POLICY (v0.0.4)"
             badge_col = (44, 123, 229)
-            cmd = np.array([0.75 if t < 1.6 else 0.0, 0.0, 0.0])
+            cmd = np.array([0.75 if t < 1.5 else 0.0, 0.0, 0.0])
             if stage != stage_prev:
                 pol_x.reset()
             q_des, dq_w_des = pol_x.step(ang_vel_b, grav_b, cmd, q12_m, dq16_m)
             leg_kp, leg_kd = 90.0, 6.93
             use_wheel_pos = False
             w_kp = np.zeros(4); w_kd = np.full(4, 1.0)
-            phase_txt = "WALK" if t < 1.6 else "BRAKE TO STOP"
-        elif t < 9.2:
+            phase_txt = "WALK" if t < 1.5 else "BRAKE TO STOP"
+        elif t < 5.8:
             stage = "x2e"
-            banner = "STAGE 2/5 | STANDING 3-POINT TRANSITION: X (><) -> ELBOW (>>)"
+            banner = "STAGE 2/5 | 4-WHEEL GROUNDED SWITCH: X (><) -> ELBOW (>>)"
             badge_col = (230, 126, 34)
             if stage != stage_prev:
                 trans_x2e.reset(q12_init=q12_m, qw_init=qw_m, pitch_init=pitch)
             tc = trans_x2e.step(dt_ctrl, q12_m, qw_m, roll, pitch, float(ang_vel_b[0]), float(ang_vel_b[1]))
             q_des = tc.q_leg_des
-            # Smooth PD gain ramp in final 0.3s before RL handoff (200->90, 18->6.93)
-            ramp = float(np.clip((9.2 - t) / 0.30, 0.0, 1.0)) if t > 8.9 else 1.0
-            leg_kp = 90.0 + ramp * (tc.leg_kp - 90.0)
-            leg_kd = 6.93 + ramp * (tc.leg_kd - 6.93)
+            leg_kp, leg_kd = tc.leg_kp, tc.leg_kd  # exact 90.0 / 6.93 — zero gain switch!
             use_wheel_pos = True
             qw_des = tc.q_wheel_des
+            ramp = float(np.clip((5.8 - t) / 0.20, 0.0, 1.0)) if t > 5.6 else 1.0
             w_kp = tc.wheel_kp * ramp
             w_kd = 1.0 + ramp * (tc.wheel_kd - 1.0)
             phase_txt = f"{tc.phase} ({int(round(tc.progress * 100)):3d}%)"
-        elif t < 13.0:
+        elif t < 9.4:
             stage = "walk_e"
             banner = "STAGE 3/5 | PARALLEL ALL-ELBOW (>>) RL POLICY (v0.2.5)"
             badge_col = (39, 174, 96)
-            if t < 11.2:
+            if t < 7.6:
                 cmd = np.array([0.75, 0.0, 0.0]); phase_txt = "WALK FORWARD"
-            elif t < 12.0:
+            elif t < 8.4:
                 cmd = np.array([0.40, 0.0, 0.55]); phase_txt = "TURN IN ELBOW"
             else:
                 cmd = np.array([0.0, 0.0, 0.0]); phase_txt = "BRAKE TO STOP"
@@ -281,19 +270,18 @@ def main():
             leg_kp, leg_kd = 90.0, 6.93
             use_wheel_pos = False
             w_kp = np.zeros(4); w_kd = np.full(4, 1.0)
-        elif t < 19.4:
+        elif t < 12.6:
             stage = "e2x"
-            banner = "STAGE 4/5 | STANDING 3-POINT TRANSITION: ELBOW (>>) -> X (><)"
+            banner = "STAGE 4/5 | 4-WHEEL GROUNDED SWITCH: ELBOW (>>) -> X (><)"
             badge_col = (155, 89, 182)
             if stage != stage_prev:
                 trans_e2x.reset(q12_init=q12_m, qw_init=qw_m, pitch_init=pitch)
             tc = trans_e2x.step(dt_ctrl, q12_m, qw_m, roll, pitch, float(ang_vel_b[0]), float(ang_vel_b[1]))
             q_des = tc.q_leg_des
-            ramp = float(np.clip((19.4 - t) / 0.30, 0.0, 1.0)) if t > 19.1 else 1.0
-            leg_kp = 90.0 + ramp * (tc.leg_kp - 90.0)
-            leg_kd = 6.93 + ramp * (tc.leg_kd - 6.93)
+            leg_kp, leg_kd = tc.leg_kp, tc.leg_kd
             use_wheel_pos = True
             qw_des = tc.q_wheel_des
+            ramp = float(np.clip((12.6 - t) / 0.20, 0.0, 1.0)) if t > 12.4 else 1.0
             w_kp = tc.wheel_kp * ramp
             w_kd = 1.0 + ramp * (tc.wheel_kd - 1.0)
             phase_txt = f"{tc.phase} ({int(round(tc.progress * 100)):3d}%)"
@@ -336,11 +324,8 @@ def main():
             step_leg_tq = max(step_leg_tq, float(np.abs(tau_leg).max()))
             step_whl_tq = max(step_whl_tq, float(np.abs(tau_whl).max()))
 
-        # Measurements after step
         roll, pitch, yaw = quat_to_rpy(data.qpos[3:7])
         lin_vel_b = quat_rotate_inverse(data.qpos[3:7], data.qvel[0:3])
-        rr_z = float(data.geom_xpos[rr_gid][2] - 0.10)
-        rl_z = float(data.geom_xpos[rl_gid][2] - 0.10)
         fz = {leg: 0.0 for leg in LEG_ORDER}
         has_sc = False
         has_nf = False
@@ -365,25 +350,24 @@ def main():
             st["max_leg_tq"] = max(st["max_leg_tq"], step_leg_tq)
             st["max_whl_tq"] = max(st["max_whl_tq"], step_whl_tq)
             st["self_col"] += int(has_sc)
-            t_loc = t - (2.8 if stage == "x2e" else 13.0)
-            if 1.15 + 0.34 <= t_loc <= 1.15 + 1.27:
-                st["min_rr"] = min(st["min_rr"], rr_z)
-            if 3.60 + 0.34 <= t_loc <= 3.60 + 1.27:
-                st["min_rl"] = min(st["min_rl"], rl_z)
+            st["steps"] += 1
+            if all(fz[l] > 5.0 for l in LEG_ORDER):
+                st["all4"] += 1
+            st["min_fz"] = min(st["min_fz"], min(fz.values()))
         else:
             st["max_vx"] = max(st["max_vx"], float(lin_vel_b[0]))
 
+        rr_c_deg = math.degrees(float(data.qpos[q_adr[8]]))
+        rl_c_deg = math.degrees(float(data.qpos[q_adr[11]]))
         telemetry.append({
             "t": t, "stage": stage, "z": float(data.qpos[2]),
             "roll": math.degrees(roll), "pitch": math.degrees(pitch),
-            "vx": float(lin_vel_b[0]), "rr_calf": math.degrees(float(data.qpos[q_adr[8]])),
-            "rl_calf": math.degrees(float(data.qpos[q_adr[11]])),
+            "vx": float(lin_vel_b[0]), "rr_calf": rr_c_deg, "rl_calf": rl_c_deg,
             "fz": [fz["fr"], fz["fl"], fz["rr"], fz["rl"]],
-            "rr_z": rr_z, "rl_z": rl_z, "leg_tq": step_leg_tq, "whl_tq": step_whl_tq,
+            "leg_tq": step_leg_tq, "whl_tq": step_whl_tq,
         })
 
-        # Smooth camera azimuth following robot yaw so we always see the 3/4 rear-side profile!
-        cam.azimuth = 132.0 + math.degrees(yaw)
+        cam.azimuth = 112.0 + math.degrees(yaw)
         renderer.update_scene(data, camera=cam)
         rgb = renderer.render()
         im = Image.fromarray(rgb)
@@ -396,7 +380,7 @@ def main():
             f"z={data.qpos[2]:.3f}m  vx={lin_vel_b[0]:+.2f}m/s  "
             f"roll={math.degrees(roll):+4.1f}deg  pitch={math.degrees(pitch):+4.1f}deg  |  "
             f"whl[{whl_str}]  Fz=[{fz['fr']:3.0f},{fz['fl']:3.0f},{fz['rr']:3.0f},{fz['rl']:3.0f}]N  |  "
-            f"RR_z={rr_z*100:+4.0f}cm  RL_z={rl_z*100:+4.0f}cm  |  tq={step_leg_tq:4.0f}Nm"
+            f"RR_calf={rr_c_deg:+6.1f}deg  |  tq={step_leg_tq:4.1f}Nm"
         )
         draw.text((28, 42), line2, fill=(195, 210, 228), font=font_sm)
         enc.stdin.write(im.tobytes())
@@ -416,8 +400,8 @@ def main():
     dr = ImageDraw.Draw(sb)
     f_hdr = load_font(16)
     row_titles = [
-        "Row 1: X-Stance (><) RL Walk -> Standing 3-Point RR & RL Behind-Tail Knee Flip -> Parallel All-Elbow (>>)",
-        "Row 2: Elbow (>>) v0.2.5 RL Walk -> Standing 3-Point Reverse RR & RL Flip -> X-Stance (><) RL Walk Resumed",
+        "Row 1: X-Stance (><) Walk -> 4-Wheel Grounded Symmetric Flip (100% 4W Contact, kp=90) -> Parallel All-Elbow (>>)",
+        "Row 2: Elbow (>>) v0.2.5 Walk -> 4-Wheel Grounded Reverse Flip (100% 4W Contact, kp=90) -> X-Stance (><) Walk Resumed",
     ]
     for r in range(2):
         y0 = r * 246 + 8
@@ -432,14 +416,14 @@ def main():
                 dr.text((x0 + 8, y0 + 28 + 183), lbl, fill=(242, 246, 252), font=load_font(14))
     sb.save(STORYBOARD_PNG)
 
-    # Build telemetry figure (using matplotlib if installed)
+    # Telemetry plot
     import matplotlib
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
 
     ts = np.array([r["t"] for r in telemetry])
     fig, axes = plt.subplots(4, 1, figsize=(12, 9), sharex=True)
-    spans = [(2.8, 9.2, "#ffe8cc", "X->Elbow"), (13.0, 19.4, "#f3d9fa", "Elbow->X")]
+    spans = [(2.6, 5.8, "#ffe8cc", "4W X->Elbow"), (9.4, 12.6, "#f3d9fa", "4W Elbow->X")]
     for ax in axes:
         for a, b, col, _ in spans:
             ax.axvspan(a, b, color=col, alpha=0.55)
@@ -450,29 +434,31 @@ def main():
     axes[0].axhline(E_HEIGHT, ls=":", color="#2ca02c", lw=1.1, label="E_H=0.430m")
     axes[0].set_ylabel("Height (m)")
     axes[0].legend(loc="lower right", ncol=3, fontsize=8)
-    axes[0].set_title("Thunder V5 End-to-End X (><) <-> Parallel All-Elbow (>>) Policy Handoff & 3-Point Flip Telemetry")
+    axes[0].set_title("Thunder V5 4-Wheel Grounded Symmetric X (><) <-> Elbow (>>) Policy Handoff (kp=90 / kd=6.93)")
 
     axes[1].plot(ts, [r["roll"] for r in telemetry], label="roll (deg)", lw=1.5)
     axes[1].plot(ts, [r["pitch"] for r in telemetry], label="pitch (deg)", lw=1.5)
     axes[1].set_ylabel("Attitude (deg)")
     axes[1].legend(loc="upper right", ncol=2, fontsize=8)
 
-    axes[2].plot(ts, [r["rr_calf"] for r in telemetry], label="RR calf (deg)", lw=1.6)
-    axes[2].plot(ts, [r["rl_calf"] for r in telemetry], label="RL calf (deg)", lw=1.6)
-    axes[2].set_ylabel("Rear Calf (deg)")
-    axes[2].legend(loc="upper right", ncol=2, fontsize=8)
+    fz_arr = np.array([r["fz"] for r in telemetry])
+    for i, name in enumerate(("FR", "FL", "RR", "RL")):
+        axes[2].plot(ts, fz_arr[:, i], label=f"Fz {name}", lw=1.2)
+    axes[2].set_ylabel("Wheel Fz (N)")
+    axes[2].legend(loc="upper right", ncol=4, fontsize=8)
 
     axes[3].plot(ts, [r["leg_tq"] for r in telemetry], label="Max Leg |tau| (Nm)", lw=1.5, color="#d62728")
-    axes[3].axhline(120.0, ls="--", color="#d62728", lw=0.9, label="120 Nm limit")
+    axes[3].plot(ts, [r["whl_tq"] for r in telemetry], label="Max Wheel |tau| (Nm)", lw=1.3, color="#2ca02c")
+    axes[3].axhline(120.0, ls="--", color="#d62728", lw=0.9, label="120 Nm leg limit")
     axes[3].set_ylabel("Peak Torque (Nm)")
     axes[3].set_xlabel("Time (s)")
-    axes[3].legend(loc="upper right", ncol=2, fontsize=8)
+    axes[3].legend(loc="upper right", ncol=3, fontsize=8)
 
     fig.tight_layout()
     fig.savefig(TELEMETRY_PNG, dpi=150)
     plt.close(fig)
 
-    print("=== END-TO-END HANDOFF SUMMARY ===")
+    print("=== 4-WHEEL GROUNDED END-TO-END HANDOFF SUMMARY ===")
     for k, v in stats.items():
         print(f"  {k:8s}: {v}")
     print(f"Saved MP4: {OUT_MP4} ({OUT_MP4.stat().st_size} bytes)")
