@@ -289,7 +289,7 @@ class RecoveryRewardsCfg:
     grounded_wheel_vel = RewardTermCfg(func=rec_mdp.grounded_wheel_vel, weight=-0.02)
     lidar_and_base_impact = RewardTermCfg(func=rec_mdp.lidar_and_base_impact, weight=-0.50)
     nonwheel_contact_upright = RewardTermCfg(func=rec_mdp.nonwheel_contact_upright, weight=-1.50)
-    frnet_horiz_shear_force = RewardTermCfg(func=rec_mdp.frnet_horiz_shear_force, weight=-0.008)
+    frnet_horiz_shear_force = RewardTermCfg(func=rec_mdp.frnet_horiz_shear_force, weight=-0.05)
     body_xy_anchor = RewardTermCfg(func=rec_mdp.body_xy_anchor, weight=-0.60)
     wheel_self_collision = RewardTermCfg(func=rec_mdp.wheel_self_collision_guard, weight=-3.0)
     safe_flip_speed_cap = RewardTermCfg(func=rec_mdp.safe_flip_speed_cap, weight=-0.40)
