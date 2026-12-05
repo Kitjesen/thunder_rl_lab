@@ -42,6 +42,7 @@ class Ame2PPO(BaseAlgorithm):
         desired_kl: float = 0.01,
         normalize_advantage_per_mini_batch: bool = False,
         use_bf16: bool = False,
+        max_micro_batch_size: int = 8192,
         teacher_path: str | None = None,
         imitation_coef: float = 0.02,
         repr_coef: float = 0.20,
@@ -77,6 +78,7 @@ class Ame2PPO(BaseAlgorithm):
         self.desired_kl = float(desired_kl) if desired_kl is not None else None
         self.normalize_advantage_per_mini_batch = bool(normalize_advantage_per_mini_batch)
         self.use_bf16 = bool(use_bf16)
+        self.max_micro_batch_size = int(max_micro_batch_size)
 
         self.symmetry = symmetry
         self.symmetry_for_critic_only = bool(symmetry_for_critic_only)
@@ -233,74 +235,125 @@ class Ame2PPO(BaseAlgorithm):
                     critic_target_values = target_values
                     critic_returns = returns
 
-            teacher_outputs = None
-            if use_distill:
-                with torch.no_grad():
-                    teacher_outputs = self.teacher(obs["teacher_prop"], obs["teacher_mapping"])
+            n_actor = int(actions.shape[0])
+            n_critic = int(critic_returns.shape[0])
+            mb_size = self.max_micro_batch_size if self.max_micro_batch_size > 0 else max(n_actor, n_critic)
 
-            with torch.amp.autocast(device_type=device_type, enabled=amp_enabled, dtype=torch.bfloat16):
-                _, attn_s, global_s = self.policy.act_with_latent(obs)
-                log_prob = self.policy.get_actions_log_prob(actions)
-                entropy = self.policy.entropy.mean()
+            self.optimizer.zero_grad(set_to_none=True)
+            batch_non_finite = False
+            b_surr = 0.0
+            b_ent = 0.0
+            b_kl = 0.0
+            b_imit = 0.0
+            b_repr = 0.0
+            b_val = 0.0
 
-                with torch.no_grad():
-                    kl = self.policy.get_kl_divergence(old_mu, old_sigma).mean()
+            # Separated actor/critic micro-batch gradient accumulation keeps exact full-minibatch
+            # gradients while bounding 36x17 MHA peak VRAM to ~10-12 GiB even with 2x symmetry.
+            for start in range(0, n_actor, mb_size):
+                end = min(start + mb_size, n_actor)
+                w = float(end - start) / float(n_actor)
+                obs_mb = obs[start:end]
+                act_mb = actions[start:end]
+                adv_mb = advantages[start:end]
+                old_lp_mb = old_log_prob[start:end]
+                old_mu_mb = old_mu[start:end]
+                old_sigma_mb = old_sigma[start:end]
 
-                if rl_coef > 0.0:
-                    self._adjust_learning_rate(kl)
-                    log_ratio = torch.clamp(log_prob - old_log_prob.squeeze(-1), -20.0, 20.0)
-                    ratio = torch.exp(log_ratio)
-                    adv = advantages.squeeze(-1)
-                    surr1 = -adv * ratio
-                    surr2 = -adv * torch.clamp(ratio, 1.0 - self.clip_param, 1.0 + self.clip_param)
-                    surrogate_loss = torch.maximum(surr1, surr2).mean()
-                else:
-                    surrogate_loss = torch.zeros((), device=self.device)
+                teacher_outputs = None
+                if use_distill:
+                    with torch.no_grad():
+                        teacher_outputs = self.teacher(obs_mb["teacher_prop"], obs_mb["teacher_mapping"])
 
-                values = self.policy.evaluate(critic_obs).squeeze(-1)
-                tgt_v = critic_target_values.squeeze(-1)
-                ret_v = critic_returns.squeeze(-1)
-                if self.use_clipped_value_loss:
-                    val_clipped = tgt_v + (values - tgt_v).clamp(-self.clip_param, self.clip_param)
-                    value_loss = torch.maximum(
-                        (values - ret_v).square(),
-                        (val_clipped - ret_v).square(),
-                    ).mean()
-                else:
-                    value_loss = (ret_v - values).square().mean()
+                with torch.amp.autocast(device_type=device_type, enabled=amp_enabled, dtype=torch.bfloat16):
+                    _, attn_s, global_s = self.policy.act_with_latent(obs_mb)
+                    log_prob = self.policy.get_actions_log_prob(act_mb)
+                    entropy = self.policy.entropy.mean()
 
-                imit_loss = torch.zeros((), device=self.device)
-                repr_loss = torch.zeros((), device=self.device)
-                if use_distill and teacher_outputs is not None:
-                    action_t, attn_t, global_t = teacher_outputs
-                    imit_loss = -self.policy.get_actions_log_prob(action_t.detach()).mean()
-                    repr_loss = F.mse_loss(attn_s, attn_t.detach()) + F.mse_loss(global_s, global_t.detach())
+                    with torch.no_grad():
+                        kl = self.policy.get_kl_divergence(old_mu_mb, old_sigma_mb).mean()
 
-                total_loss = (
-                    rl_coef * (surrogate_loss - self.entropy_coef * entropy)
-                    + self.value_loss_coef * value_loss
-                    + (self.imitation_coef * imit_loss + self.repr_coef * repr_loss if use_distill else 0.0)
-                )
+                    if rl_coef > 0.0:
+                        log_ratio = torch.clamp(log_prob - old_lp_mb.squeeze(-1), -20.0, 20.0)
+                        ratio = torch.exp(log_ratio)
+                        adv = adv_mb.squeeze(-1)
+                        surr1 = -adv * ratio
+                        surr2 = -adv * torch.clamp(ratio, 1.0 - self.clip_param, 1.0 + self.clip_param)
+                        surrogate_loss = torch.maximum(surr1, surr2).mean()
+                    else:
+                        surrogate_loss = torch.zeros((), device=self.device)
 
-            if not torch.isfinite(total_loss):
+                    imit_loss = torch.zeros((), device=self.device)
+                    repr_loss = torch.zeros((), device=self.device)
+                    if use_distill and teacher_outputs is not None:
+                        action_t, attn_t, global_t = teacher_outputs
+                        imit_loss = -self.policy.get_actions_log_prob(action_t.detach()).mean()
+                        repr_loss = F.mse_loss(attn_s, attn_t.detach()) + F.mse_loss(global_s, global_t.detach())
+
+                    actor_loss = rl_coef * (surrogate_loss - self.entropy_coef * entropy) + (
+                        self.imitation_coef * imit_loss + self.repr_coef * repr_loss if use_distill else 0.0
+                    )
+
+                if not torch.isfinite(actor_loss):
+                    batch_non_finite = True
+                    break
+                if actor_loss.requires_grad:
+                    (actor_loss * w).backward()
+
+                b_surr += w * float(surrogate_loss.item())
+                b_ent += w * float(entropy.item())
+                b_kl += w * float(kl.item())
+                if use_distill:
+                    b_imit += w * float(imit_loss.item())
+                    b_repr += w * float(repr_loss.item())
+
+            if not batch_non_finite:
+                for start in range(0, n_critic, mb_size):
+                    end = min(start + mb_size, n_critic)
+                    w = float(end - start) / float(n_critic)
+                    c_obs_mb = critic_obs[start:end]
+                    c_tgt_mb = critic_target_values[start:end]
+                    c_ret_mb = critic_returns[start:end]
+
+                    with torch.amp.autocast(device_type=device_type, enabled=amp_enabled, dtype=torch.bfloat16):
+                        values = self.policy.evaluate(c_obs_mb).squeeze(-1)
+                        tgt_v = c_tgt_mb.squeeze(-1)
+                        ret_v = c_ret_mb.squeeze(-1)
+                        if self.use_clipped_value_loss:
+                            val_clipped = tgt_v + (values - tgt_v).clamp(-self.clip_param, self.clip_param)
+                            value_loss = torch.maximum(
+                                (values - ret_v).square(),
+                                (val_clipped - ret_v).square(),
+                            ).mean()
+                        else:
+                            value_loss = (ret_v - values).square().mean()
+
+                    if not torch.isfinite(value_loss):
+                        batch_non_finite = True
+                        break
+                    (value_loss * (self.value_loss_coef * w)).backward()
+                    b_val += w * float(value_loss.item())
+
+            if batch_non_finite:
                 non_finite_steps += 1
                 self.optimizer.zero_grad(set_to_none=True)
                 continue
 
-            self.optimizer.zero_grad(set_to_none=True)
-            total_loss.backward()
+            if rl_coef > 0.0:
+                self._adjust_learning_rate(torch.tensor(b_kl, device=self.device))
+
             if self.is_multi_gpu:
                 self.reduce_parameters()
             nn.utils.clip_grad_norm_(self.policy.parameters(), self.max_grad_norm)
             self.optimizer.step()
 
-            mean_value_loss += float(value_loss.item())
-            mean_surrogate_loss += float(surrogate_loss.item())
-            mean_entropy += float(entropy.item())
-            mean_kl += float(kl.item())
+            mean_value_loss += b_val
+            mean_surrogate_loss += b_surr
+            mean_entropy += b_ent
+            mean_kl += b_kl
             if use_distill:
-                mean_imit_loss += float(imit_loss.item())
-                mean_repr_loss += float(repr_loss.item())
+                mean_imit_loss += b_imit
+                mean_repr_loss += b_repr
 
         self.policy.distribution = None
         self.storage.clear()

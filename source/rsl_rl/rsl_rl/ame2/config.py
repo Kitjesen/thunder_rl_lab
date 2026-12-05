@@ -68,6 +68,7 @@ class Ame2AlgorithmCfg:
     desired_kl: float = 0.01
     normalize_advantage_per_mini_batch: bool = False
     use_bf16: bool = False
+    max_micro_batch_size: int = 8192
 
     # Phase 2 Student PPO_IL distillation parameters (inactive when teacher_path is None)
     teacher_path: str | None = None

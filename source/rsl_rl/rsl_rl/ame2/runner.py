@@ -85,6 +85,7 @@ class Ame2Runner(BaseRunner):
             desired_kl=a_cfg.get("desired_kl", 0.01),
             normalize_advantage_per_mini_batch=bool(a_cfg.get("normalize_advantage_per_mini_batch", False)),
             use_bf16=bool(a_cfg.get("use_bf16", False)),
+            max_micro_batch_size=int(a_cfg.get("max_micro_batch_size", 8192)),
             teacher_path=teacher_path,
             imitation_coef=float(a_cfg.get("imitation_coef", 0.02)),
             repr_coef=float(a_cfg.get("repr_coef", 0.20)),
