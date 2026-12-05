@@ -15,7 +15,7 @@ def _ids(env):
     if cached is None:
         robot = env.scene["robot"]
         ids = [robot.joint_names.index(n) for n in JOINTS]
-        dev = robot.data.joint_pos.torch.device
+        dev = robot.data.default_joint_pos.torch.device
         env._newpose_joint_order = ids
         env._newpose_joint_order_leg_t = torch.tensor(ids[:12], dtype=torch.long, device=dev)
         env._newpose_joint_order_t = torch.tensor(ids, dtype=torch.long, device=dev)
@@ -192,8 +192,15 @@ def actuator_ratios(robot, canonical):
         leg_order_t = torch.tensor(gain_order[:12], dtype=torch.long, device=kp_src.device)
         all_order_t = torch.tensor(gain_order, dtype=torch.long, device=kp_src.device)
         normalizer = torch.tensor([6.93] * 12 + [1.0] * 4, device=kp_src.device, dtype=kp_src.dtype)
-        act_list = [(torch.as_tensor(act.joint_indices, dtype=torch.long, device=kp_src.device), act)
-                    for act in robot.actuators.values()]
+        act_list = [
+            (
+                act.joint_indices
+                if isinstance(act.joint_indices, slice)
+                else torch.as_tensor(act.joint_indices, dtype=torch.long, device=kp_src.device),
+                act,
+            )
+            for act in robot.actuators.values()
+        ]
         cache = ((kp_src.device, kp_src.dtype), leg_order_t, all_order_t, normalizer, act_list)
         robot._newpose_actuator_order_cache = cache
     _, leg_order_t, all_order_t, normalizer, act_list = cache
@@ -251,7 +258,9 @@ def critic_frame(env):
         (robot.data.joint_pos.torch - robot.data.default_joint_pos.torch)[:, env._newpose_joint_order_leg_t],
         (robot.data.joint_vel.torch - robot.data.default_joint_vel.torch)[:, ids],
         env.action_manager.action), dim=-1).clamp(-100,100)
-    result = torch.cat((core,height,kp,kd,env._newpose_material_reader.read(check_finite=False),privileged),dim=-1)
+    reader = env._newpose_material_reader
+    material = reader.read(check_finite=False) if isinstance(reader, NewtonWheelMaterial) else reader.read()
+    result = torch.cat((core, height, kp, kd, material, privileged), dim=-1)
     if result.shape != (env.num_envs, 309) or not torch.isfinite(result).all():
         raise RuntimeError(f"Expected finite real-physics teacher observations [N,309], got {result.shape}")
     return result
