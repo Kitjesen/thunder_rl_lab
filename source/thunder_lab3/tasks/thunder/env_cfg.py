@@ -125,6 +125,7 @@ from .config import (
     RANDOM_ROUGH_PROPORTION,
     STAIR_STEP_WIDTH_RANGE,
     STAIRS_UP_PROPORTION,
+    TERRAIN_BASE_FRICTION,
     TERRAIN_SCHEMA,
     UNDESIRED_CONTACT_FINAL_UPDATE,
     UNDESIRED_CONTACT_FINAL_WEIGHT,
@@ -476,7 +477,7 @@ class ThunderNewposeEnvCfg(ManagerBasedRLEnvCfg):
         self.scene.terrain=ThunderTerrainImporterCfg(prim_path='/World/ground',
             terrain_type='generator',terrain_generator=terrain_cfg(),max_init_terrain_level=5,
             collision_group=-1,visual_material=None,
-            physics_material=sim_utils.RigidBodyMaterialCfg(static_friction=1.,dynamic_friction=1.,restitution=0.))
+            physics_material=sim_utils.RigidBodyMaterialCfg(static_friction=TERRAIN_BASE_FRICTION,dynamic_friction=TERRAIN_BASE_FRICTION,restitution=0.))
         self.scene.height_scanner.mesh_prim_paths=['/World/ground/terrain/mesh']
         self.scene.contact_forces.track_air_time=True
         self.scene.contact_forces.update_period=.005
@@ -573,7 +574,7 @@ class ThunderFreshEnvCfg(ThunderNewposeEnvCfg):
         self.scene.robot=robot_cfg(pose=POSE,spawn_height=POSE_SPAWN_HEIGHT,wheel_damping=FRESH_WHEEL_DAMPING)
         self.scene.terrain.physics_material=sim_utils.RigidBodyMaterialCfg(
             friction_combine_mode='average',restitution_combine_mode='average',
-            static_friction=1.,dynamic_friction=1.,restitution=0.)
+            static_friction=TERRAIN_BASE_FRICTION,dynamic_friction=TERRAIN_BASE_FRICTION,restitution=0.)
         self.decimation=4
         self.episode_length_s=25.
         self.sim.dt=.005
@@ -615,3 +616,9 @@ class ThunderFreshPlayEnvCfg(ThunderFreshEnvCfg):
             if name.startswith('randomize_'):
                 setattr(self.events,name,None)
         self.sim.physics.solver_cfg.body_com_buckets=None
+        eval_mu=os.environ.get('NEWPOSE_EVAL_FRICTION')
+        if eval_mu is not None and getattr(self.sim.physics.solver_cfg,'terrain_friction_floor',None) is not None:
+            mu_val=float(eval_mu)
+            if not math.isfinite(mu_val) or mu_val<=0.:
+                raise ValueError('NEWPOSE_EVAL_FRICTION must be finite and positive')
+            self.sim.physics.solver_cfg.terrain_friction_floor.default_robot_mu=mu_val

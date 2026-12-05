@@ -12,7 +12,7 @@ import numpy as np
 import torch
 
 # Release version, task & schema identifiers
-VERSION = "0.2.5"
+VERSION = "0.2.6"
 LOCOMOTION_TASK_ID = "Thunder-Locomotion-v0"
 LEGACY_TASK_ID = "Thunder-Newpose-Newton3-v0"
 EXPERIMENT_NAME = "thunder_locomotion"
@@ -28,8 +28,14 @@ MIRROR_LOSS_COEF = 4.0                 # Explicit actor/std mirror equivariance 
 WARMSTART_MAX_LEARNING_RATE = 3.0e-4   # Prevents cold-Adam signSGD shock on converged warmstart weights (adaptive KL adjusts after)
 FRESH_WHEEL_DAMPING = 1.0              # Smooth wheel velocity damping (matches v1.5 & hardware kd=1.0; avoids 17 Nm Step-1 riser-pinning saturation at kd=4.0 while 5x stair_wheel_lock + drop_edge curb back-roll)
 
-# Sim2Real domain randomization & solver headroom (learned from lope_rl_lab)
-FRICTION_RANGE = (0.25, 2.0)  # Drops unsolvable zero-friction ice-stairs (was 0.0..2.0)
+# Sim2Real domain randomization & solver headroom (v0.2.6: true MJWarp ceramic-tile + shared-floor friction DR)
+TERRAIN_BASE_FRICTION = 0.01               # Static terrain mu so MJWarp wp.max(mu_robot, mu_terrain) == mu_robot
+DEFAULT_ROBOT_FRICTION = 0.85              # Nominal dry-concrete grip used in playback/eval when material DR is off
+FRICTION_RANGE = (0.20, 1.60)              # Full floor friction span from glazed/wet ceramic tile (0.20) to rough concrete (1.60)
+CERAMIC_TILE_FRICTION_RANGE = (0.20, 0.45) # Smooth/glazed indoor ceramic tile & wet stair tread regime
+CERAMIC_TILE_FRICTION_PROB = 0.40          # 40% of envs train on slippery ceramic tile (all 4 wheels simultaneously)
+NORMAL_FLOOR_FRICTION_RANGE = (0.45, 1.60) # 60% of envs cover outdoor concrete, asphalt, rubber mats, rough stone
+PER_SHAPE_FRICTION_JITTER_RANGE = (0.95, 1.05)  # Shared env floor mu across 4 wheels + +-5% per-shape micro-jitter
 IMU_TILT_BIAS_RAD = 0.04      # Per-episode +-2.3 deg IMU mounting bias on projected_gravity_b
 SOLVER_NJMAX = 512            # Headroom for multi-link sharp-stair Newton contacts (was 300)
 
@@ -397,3 +403,45 @@ def build_exact_stairs_height_and_edge_grids(
             min_nb = np.minimum(min_nb, shifted)
     drop_edge_mask = (z_grid - min_nb) > float(drop_threshold_m)
     return z_grid, drop_edge_mask
+
+
+def sample_ceramic_tile_floor_friction(
+    num_envs: int,
+    num_shapes: int,
+    *,
+    low_prob: float = CERAMIC_TILE_FRICTION_PROB,
+    low_range: tuple[float, float] = CERAMIC_TILE_FRICTION_RANGE,
+    high_range: tuple[float, float] = NORMAL_FLOOR_FRICTION_RANGE,
+    shape_jitter: tuple[float, float] = PER_SHAPE_FRICTION_JITTER_RANGE,
+    clamp_range: tuple[float, float] = (0.18, 1.80),
+    device: str | torch.device = "cpu",
+    dtype: torch.dtype = torch.float32,
+) -> torch.Tensor:
+    """Sample a shared per-env floor friction mixture (ceramic tile + normal grip) with small per-shape jitter.
+
+    Every wheel/link in an environment experiences the same underlying surface regime so all 4
+    wheels feel smooth ceramic tile (``low_range``) simultaneously instead of independent random
+    grip per wheel.
+    """
+    n_env = int(num_envs)
+    n_shp = int(num_shapes)
+    if n_env < 0 or n_shp < 0:
+        raise ValueError(f"num_envs and num_shapes must be non-negative, got {(n_env, n_shp)}")
+    p_low = float(low_prob)
+    if not (0.0 <= p_low <= 1.0):
+        raise ValueError(f"low_prob must be in [0, 1], got {low_prob!r}")
+    lo_a, lo_b = float(low_range[0]), float(low_range[1])
+    hi_a, hi_b = float(high_range[0]), float(high_range[1])
+    jit_a, jit_b = float(shape_jitter[0]), float(shape_jitter[1])
+    c_lo, c_hi = float(clamp_range[0]), float(clamp_range[1])
+    if lo_a > lo_b or hi_a > hi_b or jit_a > jit_b or c_lo > c_hi or lo_a <= 0.0 or jit_a <= 0.0:
+        raise ValueError("Invalid friction or jitter bounds")
+    if n_env == 0 or n_shp == 0:
+        return torch.empty((n_env, n_shp), device=device, dtype=dtype)
+
+    is_low = torch.rand((n_env, 1), device=device, dtype=dtype) < p_low
+    low_mu = lo_a + (lo_b - lo_a) * torch.rand((n_env, 1), device=device, dtype=dtype)
+    high_mu = hi_a + (hi_b - hi_a) * torch.rand((n_env, 1), device=device, dtype=dtype)
+    env_mu = torch.where(is_low, low_mu, high_mu)
+    jitter = jit_a + (jit_b - jit_a) * torch.rand((n_env, n_shp), device=device, dtype=dtype)
+    return (env_mu * jitter).clamp(min=c_lo, max=c_hi)
