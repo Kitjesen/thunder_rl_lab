@@ -38,10 +38,10 @@ MESH_DIR = (REPO / "source" / "thunder_lab3" / "assets" / "thunder" / "meshes").
 X_ONNX = pathlib.Path(r"d:\DOSO\reinfore\deploy_packages\thunder_locomotion_v0_0_4_m2500\model.onnx")
 E_ONNX = REPO / "results" / "thunder_v0_2_5_m1501.onnx"
 
-OUT_MP4 = REPO / "results" / "thunder_x_elbow_4wheel_grounded_handoff.mp4"
+OUT_MP4 = REPO / "results" / "thunder_x_elbow_rear_fixed_handoff.mp4"
 ARTIFACT_DIR = pathlib.Path(r"C:\Users\99563\.gemini\antigravity\brain\f0134113-16ab-411b-ac12-ec1b603b894e")
-STORYBOARD_PNG = ARTIFACT_DIR / "v0_2_5_x_elbow_4wheel_storyboard.png"
-TELEMETRY_PNG = ARTIFACT_DIR / "v0_2_5_x_elbow_4wheel_telemetry.png"
+STORYBOARD_PNG = ARTIFACT_DIR / "v0_2_5_x_elbow_rear_fixed_storyboard.png"
+TELEMETRY_PNG = ARTIFACT_DIR / "v0_2_5_x_elbow_rear_fixed_telemetry.png"
 
 ACTION_SCALE = np.array([0.125, 0.25, 0.25] * 4 + [5.0] * 4, dtype=np.float64)
 WHEEL_VEL_LIMIT = 37.699112
@@ -146,6 +146,7 @@ def main():
     v_adr = [model.jnt_dofadr[mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_JOINT, n)] for n in ALL_JOINT_NAMES]
     floor_gid = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_GEOM, "floor")
     foot_gids = {mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_GEOM, f"{l}_foot_collision"): l for l in LEG_ORDER}
+    foot_bids = [mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_BODY, f"{l}_foot_Link") for l in LEG_ORDER]
 
     pol_x = OnnxPolicyRunner(X_ONNX, X_POSE)
     pol_e = OnnxPolicyRunner(E_ONNX, E_POSE)
@@ -174,11 +175,11 @@ def main():
 
     renderer = mujoco.Renderer(model, height=720, width=1280)
     cam = mujoco.MjvCamera()
-    cam.type = mujoco.mjtCamera.mjCAMERA_TRACKING
-    cam.trackbodyid = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_BODY, "base_link")
+    cam.type = mujoco.mjtCamera.mjCAMERA_FREE
+    cam.lookat[:] = [float(data.qpos[0]), float(data.qpos[1]), 0.36]
     cam.distance = 1.95
     cam.elevation = -14.0
-    cam.azimuth = 112.0  # crisp side-3/4 profile showing all 4 wheels glued to floor + rear knee inversion!
+    cam.azimuth = 112.0  # tripod-locked during transitions so stationary rear wheels on floor are crystal clear!
 
     OUT_MP4.parent.mkdir(parents=True, exist_ok=True)
     enc = subprocess.Popen(
@@ -194,10 +195,11 @@ def main():
     font_sm = load_font(17)
 
     stage_prev = None
+    trans_start_foot_xy: np.ndarray | None = None
     telemetry = []
     stats = {
-        "x2e": {"max_roll": 0.0, "max_pitch": 0.0, "max_leg_tq": 0.0, "max_whl_tq": 0.0, "self_col": 0, "nonfoot": 0, "all4": 0, "steps": 0, "min_fz": 9999.0},
-        "e2x": {"max_roll": 0.0, "max_pitch": 0.0, "max_leg_tq": 0.0, "max_whl_tq": 0.0, "self_col": 0, "nonfoot": 0, "all4": 0, "steps": 0, "min_fz": 9999.0},
+        "x2e": {"max_roll": 0.0, "max_pitch": 0.0, "max_leg_tq": 0.0, "max_whl_tq": 0.0, "self_col": 0, "nonfoot": 0, "all4": 0, "steps": 0, "min_fz": 9999.0, "max_rear_mm": 0.0, "end_rear_mm": 0.0, "max_front_cm": 0.0},
+        "e2x": {"max_roll": 0.0, "max_pitch": 0.0, "max_leg_tq": 0.0, "max_whl_tq": 0.0, "self_col": 0, "nonfoot": 0, "all4": 0, "steps": 0, "min_fz": 9999.0, "max_rear_mm": 0.0, "end_rear_mm": 0.0, "max_front_cm": 0.0},
         "walk_x1": {"max_roll": 0.0, "max_pitch": 0.0, "max_vx": 0.0, "nonfoot": 0},
         "walk_e":  {"max_roll": 0.0, "max_pitch": 0.0, "max_vx": 0.0, "nonfoot": 0},
         "walk_x2": {"max_roll": 0.0, "max_pitch": 0.0, "max_vx": 0.0, "nonfoot": 0},
@@ -205,14 +207,14 @@ def main():
 
     kf_targets = {
         1.00: "1. X >< Walk (v0.0.4)",
-        3.55: "2. X->E: Roll Back",
-        3.95: "3. X->E: Straight (4W)",
-        4.65: "4. X->E: Invert to >>",
+        3.55: "2. X->E: Body Forward (Rear Fixed)",
+        3.95: "3. X->E: Straight 180deg (Rear Fixed)",
+        4.65: "4. X->E: Fold to >> (Rear Fixed)",
         5.65: "5. Elbow >> Ready",
         7.00: "6. Elbow Walk (v0.2.5)",
-        10.35: "7. E->X: Roll Back",
-        11.20: "8. E->X: Straight (4W)",
-        11.80: "9. E->X: Invert to ><",
+        10.35: "7. E->X: Body Forward (Rear Fixed)",
+        11.20: "8. E->X: Straight 180deg (Rear Fixed)",
+        11.80: "9. E->X: Fold to >< (Rear Fixed)",
         14.60: "10. X >< Walk Resumed",
     }
     kf_imgs: dict[float, tuple[str, Image.Image]] = {}
@@ -241,10 +243,11 @@ def main():
             phase_txt = "WALK" if t < 1.5 else "BRAKE TO STOP"
         elif t < 5.8:
             stage = "x2e"
-            banner = "STAGE 2/5 | 4-WHEEL GROUNDED SWITCH: X (><) -> ELBOW (>>)"
+            banner = "STAGE 2/5 | REAR-WHEEL-FIXED 4W SWITCH: X (><) -> ELBOW (>>)"
             badge_col = (230, 126, 34)
             if stage != stage_prev:
                 trans_x2e.reset(q12_init=q12_m, qw_init=qw_m, pitch_init=pitch)
+                trans_start_foot_xy = np.array([data.xpos[b, :2] for b in foot_bids], dtype=np.float64)
             tc = trans_x2e.step(dt_ctrl, q12_m, qw_m, roll, pitch, float(ang_vel_b[0]), float(ang_vel_b[1]))
             q_des = tc.q_leg_des
             leg_kp, leg_kd = tc.leg_kp, tc.leg_kd  # exact 90.0 / 6.93 — zero gain switch!
@@ -272,10 +275,11 @@ def main():
             w_kp = np.zeros(4); w_kd = np.full(4, 1.0)
         elif t < 12.6:
             stage = "e2x"
-            banner = "STAGE 4/5 | 4-WHEEL GROUNDED SWITCH: ELBOW (>>) -> X (><)"
+            banner = "STAGE 4/5 | REAR-WHEEL-FIXED 4W SWITCH: ELBOW (>>) -> X (><)"
             badge_col = (155, 89, 182)
             if stage != stage_prev:
                 trans_e2x.reset(q12_init=q12_m, qw_init=qw_m, pitch_init=pitch)
+                trans_start_foot_xy = np.array([data.xpos[b, :2] for b in foot_bids], dtype=np.float64)
             tc = trans_e2x.step(dt_ctrl, q12_m, qw_m, roll, pitch, float(ang_vel_b[0]), float(ang_vel_b[1]))
             q_des = tc.q_leg_des
             leg_kp, leg_kd = tc.leg_kp, tc.leg_kd
@@ -346,6 +350,7 @@ def main():
         st["max_roll"] = max(st["max_roll"], abs(math.degrees(roll)))
         st["max_pitch"] = max(st["max_pitch"], abs(math.degrees(pitch)))
         st["nonfoot"] += int(has_nf)
+        rear_drift_mm = 0.0
         if stage in ("x2e", "e2x"):
             st["max_leg_tq"] = max(st["max_leg_tq"], step_leg_tq)
             st["max_whl_tq"] = max(st["max_whl_tq"], step_whl_tq)
@@ -354,6 +359,13 @@ def main():
             if all(fz[l] > 5.0 for l in LEG_ORDER):
                 st["all4"] += 1
             st["min_fz"] = min(st["min_fz"], min(fz.values()))
+            if trans_start_foot_xy is not None:
+                cur_xy = np.array([data.xpos[b, :2] for b in foot_bids], dtype=np.float64)
+                disp = np.linalg.norm(cur_xy - trans_start_foot_xy, axis=1)
+                rear_drift_mm = float(np.max(disp[2:4]) * 1000.0)
+                st["max_rear_mm"] = max(st["max_rear_mm"], rear_drift_mm)
+                st["end_rear_mm"] = rear_drift_mm
+                st["max_front_cm"] = max(st["max_front_cm"], float(np.max(disp[0:2]) * 100.0))
         else:
             st["max_vx"] = max(st["max_vx"], float(lin_vel_b[0]))
 
@@ -364,10 +376,14 @@ def main():
             "roll": math.degrees(roll), "pitch": math.degrees(pitch),
             "vx": float(lin_vel_b[0]), "rr_calf": rr_c_deg, "rl_calf": rl_c_deg,
             "fz": [fz["fr"], fz["fl"], fz["rr"], fz["rl"]],
-            "leg_tq": step_leg_tq, "whl_tq": step_whl_tq,
+            "leg_tq": step_leg_tq, "whl_tq": step_whl_tq, "rear_mm": rear_drift_mm,
         })
 
-        cam.azimuth = 112.0 + math.degrees(yaw)
+        # Smooth follow during walk; tripod-lock camera during transitions so fixed rear wheels on tiles are crystal clear!
+        if stage not in ("x2e", "e2x"):
+            target_look = np.array([float(data.qpos[0]), float(data.qpos[1]), 0.36])
+            cam.lookat[:] = 0.85 * cam.lookat + 0.15 * target_look
+            cam.azimuth = 112.0 + math.degrees(yaw)
         renderer.update_scene(data, camera=cam)
         rgb = renderer.render()
         im = Image.fromarray(rgb)
@@ -376,11 +392,12 @@ def main():
         draw.rectangle([(0, 0), (14, 74)], fill=badge_col)
         draw.text((28, 10), f"{banner}   |   t = {t:5.2f}s   |   {phase_txt}", fill=(246, 249, 255), font=font_lg)
         whl_str = "".join("G" if fz[l] > 5.0 else "^" for l in LEG_ORDER)
+        rear_tag = f"  rear_d={rear_drift_mm:4.1f}mm" if stage in ("x2e", "e2x") else ""
         line2 = (
             f"z={data.qpos[2]:.3f}m  vx={lin_vel_b[0]:+.2f}m/s  "
             f"roll={math.degrees(roll):+4.1f}deg  pitch={math.degrees(pitch):+4.1f}deg  |  "
             f"whl[{whl_str}]  Fz=[{fz['fr']:3.0f},{fz['fl']:3.0f},{fz['rr']:3.0f},{fz['rl']:3.0f}]N  |  "
-            f"RR_calf={rr_c_deg:+6.1f}deg  |  tq={step_leg_tq:4.1f}Nm"
+            f"RR_calf={rr_c_deg:+6.1f}deg{rear_tag}  |  tq={step_leg_tq:4.1f}Nm"
         )
         draw.text((28, 42), line2, fill=(195, 210, 228), font=font_sm)
         enc.stdin.write(im.tobytes())
@@ -400,8 +417,8 @@ def main():
     dr = ImageDraw.Draw(sb)
     f_hdr = load_font(16)
     row_titles = [
-        "Row 1: X-Stance (><) Walk -> 4-Wheel Grounded Symmetric Flip (100% 4W Contact, kp=90) -> Parallel All-Elbow (>>)",
-        "Row 2: Elbow (>>) v0.2.5 Walk -> 4-Wheel Grounded Reverse Flip (100% 4W Contact, kp=90) -> X-Stance (><) Walk Resumed",
+        "Row 1: X-Stance (><) Walk -> Rear-Wheel-Fixed 4W Switch (100% 4W Contact, Tripod Cam) -> Parallel All-Elbow (>>)",
+        "Row 2: Elbow (>>) v0.2.5 Walk -> Rear-Wheel-Fixed 4W Reverse Switch (100% 4W Contact, Tripod Cam) -> X-Stance (><) Walk",
     ]
     for r in range(2):
         y0 = r * 246 + 8
@@ -434,7 +451,7 @@ def main():
     axes[0].axhline(E_HEIGHT, ls=":", color="#2ca02c", lw=1.1, label="E_H=0.430m")
     axes[0].set_ylabel("Height (m)")
     axes[0].legend(loc="lower right", ncol=3, fontsize=8)
-    axes[0].set_title("Thunder V5 4-Wheel Grounded Symmetric X (><) <-> Elbow (>>) Policy Handoff (kp=90 / kd=6.93)")
+    axes[0].set_title("Thunder V5 Rear-Wheel-Fixed 4W Grounded X (><) <-> Elbow (>>) Policy Handoff (kp=90 / kd=6.93)")
 
     axes[1].plot(ts, [r["roll"] for r in telemetry], label="roll (deg)", lw=1.5)
     axes[1].plot(ts, [r["pitch"] for r in telemetry], label="pitch (deg)", lw=1.5)

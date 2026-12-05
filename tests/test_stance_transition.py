@@ -57,9 +57,11 @@ class StanceTransitionUnitTests(unittest.TestCase):
         np.testing.assert_allclose(q_grid[:, 9:12], -q_grid[:, 6:9], atol=1e-12)
         max_step_dq = float(np.abs(np.diff(q_grid, axis=0)).max())
         self.assertLess(max_step_dq, 0.08)
-        # Rear wheels stay behind rear hips during crossing and well behind front wheels (> 55 cm clearance)
-        min_front_rear_gap = float((feet_grid[:, 0, 0] - feet_grid[:, 2, 0]).min())
-        self.assertGreater(min_front_rear_gap, 0.55)
+        # Rear wheels stay behind rear hips during crossing and wheelbase stays strictly monotonic W_X -> W_E!
+        wb = feet_grid[:, 0, 0] - feet_grid[:, 2, 0]
+        self.assertGreater(float(wb.min()), 0.65)
+        self.assertLess(float(wb.max()), 0.73)
+        self.assertTrue(np.all(np.diff(wb) <= 1e-4))
 
     def test_reverse_manifold_is_exact_time_reversal(self):
         c_fwd = StanceTransitionController("x_to_elbow", kin=self.kin)
@@ -95,6 +97,10 @@ class StanceTransitionUnitTests(unittest.TestCase):
                 self.assertEqual(cmd.leg_kp, LEG_KP)
                 self.assertEqual(cmd.leg_kd, LEG_KD)
                 self.assertTrue(bool(cmd.grounded.all()))
+                # Rear wheels must stay strictly stationary on the ground (zero world angular roll!)
+                for r_idx in (2, 3):
+                    theta_world = q_init[3 * r_idx + 1] + q_init[3 * r_idx + 2] + cmd.q_wheel_des[r_idx]
+                    self.assertAlmostEqual(float(theta_world), float(ctrl.wheel_ref_sum[r_idx]), places=9)
                 self.assertTrue(np.all(np.isfinite(cmd.q_leg_des)))
                 self.assertTrue(np.all(cmd.q_leg_des >= Q_MIN - 1e-9))
                 self.assertTrue(np.all(cmd.q_leg_des <= Q_MAX + 1e-9))
