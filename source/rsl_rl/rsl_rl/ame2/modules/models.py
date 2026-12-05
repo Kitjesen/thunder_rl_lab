@@ -1,20 +1,36 @@
 """AME-2 Attention-Based Map Encoder, LSIO Student Encoder, Asymmetric MoE Critic & Actor-Critic.
 
-Implements ETH Zurich RSL's AME-2 (Zhang et al., IEEE T-RO 2026) adapted to Thunder V5
-(16-DoF wheel-leg, joystick velocity commands ``(vx, vy, wz)``). Uses explicit batched
-scaled-dot-product attention math instead of fused SDPA kernels so training is immune to
-Blackwell (sm_120 / RTX 5090) cuDNN bugs AND exports bit-identically to TorchScript & ONNX.
+Implements ETH Zurich RSL's full-spec AME-2 (Zhang et al., IEEE T-RO 2026) adapted to
+Thunder V5 (16-DoF wheel-leg, joystick velocity commands ``(vx, vy, wz)``):
+- Actor: parallel FC(coords+data) + 2x 5x5 CNN -> local_proj(96) + global_pool(64) ->
+  full ``MLP_512`` prop_encoder / query_mlp / action_head + 32-head explicit cross-attention
+  (immune to Blackwell sm_120 cuDNN bugs and bit-identical under TorchScript & ONNX opset 17).
+- Critic: full spatial-preserving 16-expert ``MLP_512`` Mixture-of-Experts with ``MLP_512``
+  router over ``[critic_height_flat, critic_prop, critic_contacts]`` (2D Linear matrices per
+  expert so Muon orthogonalizes every expert & router weight cleanly).
 """
 from __future__ import annotations
 
 import math
-from typing import Tuple
+from typing import Iterable, Tuple
 
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
 from tensordict import TensorDict
 from torch.distributions import Normal
+
+
+def _make_mlp(in_dim: int, out_dim: int, hidden_dims: tuple[int, ...] = (512, 512)) -> nn.Sequential:
+    """Build an ELU MLP matching official AME-2 ``MLP_512`` when ``hidden_dims=(512, 512)``."""
+    layers: list[nn.Module] = []
+    cur = int(in_dim)
+    for h in hidden_dims:
+        layers.append(nn.Linear(cur, int(h)))
+        layers.append(nn.ELU())
+        cur = int(h)
+    layers.append(nn.Linear(cur, int(out_dim)))
+    return nn.Sequential(*layers)
 
 
 class ExplicitSingleQueryMHA(nn.Module):
@@ -62,7 +78,7 @@ class ExplicitSingleQueryMHA(nn.Module):
 
 
 class AME2MapEncoder(nn.Module):
-    """Official AME-2 map encoder: parallel FC(coords+data) + 5x5 CNN(data) -> GlobalPool + MHA.
+    """Official AME-2 map encoder: parallel FC(coords+data) + 5x5 CNN(data) -> GlobalPool + 32-head MHA.
 
     Map layout: ``(B, L, W, d_map)`` where channels ``[0, 1]`` are normalized ``(x, y)``
     coordinates and channels ``[2:]`` are ``[z_rel]`` (teacher, ``d_map=3``) or
@@ -75,7 +91,8 @@ class AME2MapEncoder(nn.Module):
         d_prop_emb: int = 128,
         d_local: int = 96,
         d_global: int = 64,
-        num_heads: int = 16,
+        num_heads: int = 32,
+        query_hidden_dims: tuple[int, ...] = (512, 512),
     ) -> None:
         super().__init__()
         if d_map < 3:
@@ -104,11 +121,7 @@ class AME2MapEncoder(nn.Module):
             nn.ELU(),
             nn.Linear(self.d_global, self.d_global),
         )
-        self.query_mlp = nn.Sequential(
-            nn.Linear(self.d_prop_emb + self.d_global, 256),
-            nn.ELU(),
-            nn.Linear(256, self.d_local),
-        )
+        self.query_mlp = _make_mlp(self.d_prop_emb + self.d_global, self.d_local, query_hidden_dims)
         self.mha = ExplicitSingleQueryMHA(embed_dim=self.d_local, num_heads=num_heads)
 
     def forward(
@@ -135,7 +148,7 @@ class AME2MapEncoder(nn.Module):
 
 
 class LSIOPropEncoder(nn.Module):
-    """Long-Short I/O student proprioception encoder (1D-CNN long history + 3-step recent + cmd)."""
+    """Long-Short I/O student proprioception encoder (1D-CNN long history + 3-step recent + cmd -> MLP_512)."""
 
     def __init__(
         self,
@@ -144,6 +157,7 @@ class LSIOPropEncoder(nn.Module):
         cmd_dim: int,
         out_dim: int = 128,
         recent_steps: int = 3,
+        hidden_dims: tuple[int, ...] = (512, 512),
     ) -> None:
         super().__init__()
         if hist_len < 5:
@@ -167,12 +181,7 @@ class LSIOPropEncoder(nn.Module):
             nn.Linear(self.recent_steps * self.prop_dim, 64),
             nn.ELU(),
         )
-        self.fuse_mlp = nn.Sequential(
-            nn.Linear(64 + 64 + self.cmd_dim, 256),
-            nn.ELU(),
-            nn.Linear(256, out_dim),
-            nn.ELU(),
-        )
+        self.fuse_mlp = _make_mlp(64 + 64 + self.cmd_dim, out_dim, hidden_dims)
 
     def forward(self, prop_hist: torch.Tensor, cmds: torch.Tensor) -> torch.Tensor:
         """Encode ``prop_hist: (B, T, prop_dim)`` and ``cmds: (B, cmd_dim)`` -> ``(B, out_dim)``."""
@@ -184,87 +193,38 @@ class LSIOPropEncoder(nn.Module):
         return self.fuse_mlp(torch.cat([emb_hist, emb_recent, cmds], dim=-1))
 
 
-class CriticMapEncoder(nn.Module):
-    """Lightweight non-attention CNN map encoder for the asymmetric critic (AME-2 Sec. IV-B)."""
-
-    def __init__(self, d_map: int, out_dim: int = 128) -> None:
-        super().__init__()
-        self.cnn = nn.Sequential(
-            nn.Conv2d(d_map, 32, kernel_size=3, stride=2, padding=1),
-            nn.ELU(),
-            nn.Conv2d(32, 64, kernel_size=3, stride=2, padding=1),
-            nn.ELU(),
-            nn.AdaptiveAvgPool2d(1),
-        )
-        self.proj = nn.Sequential(
-            nn.Linear(64, out_dim),
-            nn.ELU(),
-        )
-
-    def forward(self, map_grid: torch.Tensor) -> torch.Tensor:
-        """Encode ``map_grid: (B, L, W, d_map)`` -> ``(B, out_dim)``."""
-        x = map_grid.permute(0, 3, 1, 2).contiguous()
-        return self.proj(self.cnn(x).flatten(1))
-
-
-class _BatchedMoEValueHead(nn.Module):
-    """Vectorized batched-bmm Mixture-of-Experts scalar value head (zero Python loop over experts)."""
-
-    def __init__(self, state_dim: int, num_experts: int = 8, hidden_dims: tuple[int, int] = (256, 128)) -> None:
-        super().__init__()
-        h1, h2 = int(hidden_dims[0]), int(hidden_dims[1])
-        e = int(num_experts)
-        self.num_experts = e
-
-        self.w1 = nn.Parameter(torch.empty(e, state_dim, h1))
-        self.b1 = nn.Parameter(torch.zeros(e, 1, h1))
-        self.w2 = nn.Parameter(torch.empty(e, h1, h2))
-        self.b2 = nn.Parameter(torch.zeros(e, 1, h2))
-        self.w3 = nn.Parameter(torch.empty(e, h2, 1))
-        self.b3 = nn.Parameter(torch.zeros(e, 1, 1))
-        for w in (self.w1, self.w2, self.w3):
-            nn.init.kaiming_uniform_(w, a=math.sqrt(5.0))
-
-    def forward(self, state: torch.Tensor, gate_weights: torch.Tensor) -> torch.Tensor:
-        """Compute ``sum_e gate_e * expert_e(state)`` -> ``(B, 1)``."""
-        # Expand state to (E, B, D) so one batched bmm evaluates every expert simultaneously
-        x = state.unsqueeze(0).expand(self.num_experts, -1, -1)
-        h = F.elu(torch.bmm(x, self.w1) + self.b1)
-        h = F.elu(torch.bmm(h, self.w2) + self.b2)
-        vals = (torch.bmm(h, self.w3) + self.b3).squeeze(-1).transpose(0, 1)  # (B, E)
-        return (gate_weights * vals).sum(dim=-1, keepdim=True)
-
-
 class AsymmetricMoECritic(nn.Module):
-    """Privileged Asymmetric MoE Critic gated by all-link binary/soft contact states."""
+    """Official AME-2 spatial-preserving 16-expert ``MLP_512`` Mixture-of-Experts Critic.
+
+    Flattens spatial elevation channels ``critic_map[..., 2:]`` (preserving exact cell positions
+    unlike global average pooling) and concatenates ``[height_flat, critic_prop, critic_contacts]``
+    into a ``MLP_512`` router + ``num_experts`` independent 2D-Linear ``MLP_512`` experts so
+    Muon orthogonalizes every expert & router weight matrix cleanly.
+    """
 
     def __init__(
         self,
+        map_l: int,
+        map_w: int,
         d_map: int,
         prop_dim: int,
         contact_dim: int,
-        map_emb_dim: int = 128,
-        prop_emb_dim: int = 128,
-        num_experts: int = 8,
-        hidden_dims: tuple[int, int] = (256, 128),
+        num_experts: int = 16,
+        hidden_dims: tuple[int, ...] = (512, 512),
     ) -> None:
         super().__init__()
-        self.map_encoder = CriticMapEncoder(d_map=d_map, out_dim=map_emb_dim)
-        self.prop_encoder = nn.Sequential(
-            nn.Linear(prop_dim, 256),
-            nn.ELU(),
-            nn.Linear(256, prop_emb_dim),
-            nn.ELU(),
-        )
-        self.gate = nn.Sequential(
-            nn.Linear(contact_dim, 64),
-            nn.ELU(),
-            nn.Linear(64, num_experts),
-        )
-        self.moe_head = _BatchedMoEValueHead(
-            state_dim=map_emb_dim + prop_emb_dim,
-            num_experts=num_experts,
-            hidden_dims=hidden_dims,
+        if d_map < 3:
+            raise ValueError(f"AsymmetricMoECritic requires d_map >= 3 ([x, y, z, ...]), got {d_map}")
+        self.map_l = int(map_l)
+        self.map_w = int(map_w)
+        self.d_map = int(d_map)
+        self.num_experts = int(num_experts)
+        map_flat_dim = self.map_l * self.map_w * (self.d_map - 2)
+        self.state_dim = map_flat_dim + int(prop_dim) + int(contact_dim)
+
+        self.router = _make_mlp(self.state_dim, self.num_experts, hidden_dims)
+        self.experts = nn.ModuleList(
+            [_make_mlp(self.state_dim, 1, hidden_dims) for _ in range(self.num_experts)]
         )
 
     def forward(
@@ -273,11 +233,12 @@ class AsymmetricMoECritic(nn.Module):
         critic_prop: torch.Tensor,
         critic_contacts: torch.Tensor,
     ) -> torch.Tensor:
-        map_emb = self.map_encoder(critic_map)
-        prop_emb = self.prop_encoder(critic_prop)
-        state = torch.cat([map_emb, prop_emb], dim=-1)
-        gate_weights = F.softmax(self.gate(critic_contacts), dim=-1)
-        return self.moe_head(state, gate_weights)
+        b = critic_prop.shape[0]
+        height_flat = critic_map[..., 2:].reshape(b, -1)
+        state = torch.cat([height_flat, critic_prop, critic_contacts], dim=-1)
+        gate_weights = F.softmax(self.router(state), dim=-1)  # (B, E)
+        expert_vals = torch.cat([expert(state) for expert in self.experts], dim=-1)  # (B, E)
+        return (gate_weights * expert_vals).sum(dim=-1, keepdim=True)
 
 
 class TeacherJitWrapper(nn.Module):
@@ -325,7 +286,7 @@ class StudentDeployWrapper(nn.Module):
 
 
 class AME2ActorCritic(nn.Module):
-    """Unified AME-2 Actor-Critic supporting Phase 1 Teacher and Phase 2 LSIO Student."""
+    """Unified full-spec AME-2 Actor-Critic supporting Phase 1 Teacher and Phase 2 LSIO Student."""
 
     is_recurrent: bool = False
 
@@ -335,15 +296,17 @@ class AME2ActorCritic(nn.Module):
         num_actions: int,
         *,
         is_student: bool = False,
-        num_heads: int = 16,
+        num_heads: int = 32,
         d_local: int = 96,
         d_global: int = 64,
         d_prop_emb: int = 128,
-        decoder_hidden_dims: tuple[int, ...] = (512, 256),
-        critic_hidden_dims: tuple[int, int] = (256, 128),
-        critic_num_experts: int = 8,
+        prop_hidden_dims: tuple[int, ...] = (512, 512),
+        query_hidden_dims: tuple[int, ...] = (512, 512),
+        decoder_hidden_dims: tuple[int, ...] = (512, 512),
+        critic_hidden_dims: tuple[int, ...] = (512, 512),
+        critic_num_experts: int = 16,
         init_noise_std: float = 1.0,
-        noise_std_type: str = "scalar",
+        noise_std_type: str = "log",
         min_noise_std: float = 0.05,
         recent_steps: int = 3,
     ) -> None:
@@ -368,17 +331,13 @@ class AME2ActorCritic(nn.Module):
                 cmd_dim=self.cmd_dim,
                 out_dim=self.d_prop_emb,
                 recent_steps=recent_steps,
+                hidden_dims=prop_hidden_dims,
             )
         else:
             self.map_key = "teacher_mapping"
             self.d_map_actor = int(obs["teacher_mapping"].shape[-1])
             self.prop_dim = int(obs["teacher_prop"].shape[-1])
-            self.prop_encoder = nn.Sequential(
-                nn.Linear(self.prop_dim, 256),
-                nn.ELU(),
-                nn.Linear(256, self.d_prop_emb),
-                nn.ELU(),
-            )
+            self.prop_encoder = _make_mlp(self.prop_dim, self.d_prop_emb, prop_hidden_dims)
 
         self.map_encoder = AME2MapEncoder(
             d_map=self.d_map_actor,
@@ -386,23 +345,24 @@ class AME2ActorCritic(nn.Module):
             d_local=self.d_local,
             d_global=self.d_global,
             num_heads=num_heads,
+            query_hidden_dims=query_hidden_dims,
         )
 
         # Action decoder MLP: [attn_out, prop_emb, global_feat] -> num_actions
-        dec_layers: list[nn.Module] = []
-        in_dim = self.d_local + self.d_prop_emb + self.d_global
-        for h in decoder_hidden_dims:
-            dec_layers.append(nn.Linear(in_dim, int(h)))
-            dec_layers.append(nn.ELU())
-            in_dim = int(h)
-        dec_layers.append(nn.Linear(in_dim, self.num_actions))
-        self.action_head = nn.Sequential(*dec_layers)
+        self.action_head = _make_mlp(
+            self.d_local + self.d_prop_emb + self.d_global,
+            self.num_actions,
+            decoder_hidden_dims,
+        )
 
-        # Privileged Asymmetric MoE Critic
-        d_map_critic = int(obs["critic_mapping"].shape[-1])
+        # Privileged Asymmetric 16-expert MoE Critic (preserves full 36x17 spatial geometry)
+        cmap = obs["critic_mapping"]
+        map_l, map_w, d_map_critic = int(cmap.shape[1]), int(cmap.shape[2]), int(cmap.shape[3])
         critic_prop_dim = int(obs["critic_prop"].shape[-1])
         critic_contact_dim = int(obs["critic_contacts"].shape[-1])
         self.critic = AsymmetricMoECritic(
+            map_l=map_l,
+            map_w=map_w,
             d_map=d_map_critic,
             prop_dim=critic_prop_dim,
             contact_dim=critic_contact_dim,
@@ -421,6 +381,20 @@ class AME2ActorCritic(nn.Module):
         self.distribution: Normal | None = None
         Normal.set_default_validate_args(False)
 
+    def actor_parameters(self) -> Iterable[nn.Parameter]:
+        """Yield all actor-side parameters (for independent actor/critic gradient clipping)."""
+        yield from self.prop_encoder.parameters()
+        yield from self.map_encoder.parameters()
+        yield from self.action_head.parameters()
+        if self.noise_std_type == "scalar":
+            yield self.std
+        else:
+            yield self.log_std
+
+    def critic_parameters(self) -> Iterable[nn.Parameter]:
+        """Yield all critic-side parameters."""
+        return self.critic.parameters()
+
     def _actor_forward(
         self, obs: TensorDict
     ) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
@@ -438,7 +412,7 @@ class AME2ActorCritic(nn.Module):
         if self.noise_std_type == "scalar":
             std_1d = self.std.clamp_min(self.min_noise_std)
         else:
-            std_1d = torch.exp(self.log_std).clamp_min(self.min_noise_std)
+            std_1d = torch.exp(self.log_std.clamp(-5.0, 2.0)).clamp_min(self.min_noise_std)
         return std_1d.to(dtype=mean.dtype).expand_as(mean)
 
     def _update_distribution(self, mean: torch.Tensor) -> None:
@@ -483,7 +457,7 @@ class AME2ActorCritic(nn.Module):
             return self.distribution.stddev
         if self.noise_std_type == "scalar":
             return self.std.clamp_min(self.min_noise_std)
-        return torch.exp(self.log_std).clamp_min(self.min_noise_std)
+        return torch.exp(self.log_std.clamp(-5.0, 2.0)).clamp_min(self.min_noise_std)
 
     @property
     def entropy(self) -> torch.Tensor:

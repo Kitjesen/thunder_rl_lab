@@ -1,4 +1,4 @@
-"""RSL-RL AME-2 runner configs for Thunder V5 Vision Teacher (Phase 1) and Student (Phase 2)."""
+"""RSL-RL full-spec AME-2 runner configs for Thunder V5 Vision Teacher (Phase 1) and Student (Phase 2)."""
 from __future__ import annotations
 
 from isaaclab.utils import configclass
@@ -16,7 +16,7 @@ from .config import (
 
 @configclass
 class ThunderVisionTeacherRunnerCfg(Ame2RunnerCfg):
-    """Phase 1: AME-2 Teacher PPO with exact Thunder L/R sagittal symmetry."""
+    """Phase 1: Full-spec AME-2 Teacher (MLP_512 + 32-head MHA + 16-expert MoE Critic + Muon + L/R symmetry)."""
 
     experiment_name = VISION_TEACHER_EXPERIMENT_NAME
     num_steps_per_env = VISION_ROLLOUT_STEPS
@@ -30,30 +30,35 @@ class ThunderVisionTeacherRunnerCfg(Ame2RunnerCfg):
     }
     policy = Ame2PolicyCfg(
         is_student=False,
-        num_heads=16,
+        num_heads=32,
         d_local=96,
         d_global=64,
         d_prop_emb=128,
-        decoder_hidden_dims=(512, 256),
-        critic_hidden_dims=(256, 128),
-        critic_num_experts=8,
+        prop_hidden_dims=(512, 512),
+        query_hidden_dims=(512, 512),
+        decoder_hidden_dims=(512, 512),
+        critic_hidden_dims=(512, 512),
+        critic_num_experts=16,
         init_noise_std=1.0,
-        noise_std_type="scalar",
+        noise_std_type="log",
         min_noise_std=0.05,
     )
     algorithm = Ame2AlgorithmCfg(
-        num_learning_epochs=2,  # 2x exact L/R symmetry -> 4 effective passes/rollout (~2x faster wall-clock)
+        num_learning_epochs=2,  # 2x exact L/R symmetry -> 4 effective passes/rollout
         num_mini_batches=4,
         clip_param=0.2,
         gamma=0.99,
         lam=0.95,
         value_loss_coef=1.0,
         use_clipped_value_loss=True,
+        renorm_max_value_loss=100.0,
         entropy_coef=0.005,
         entropy_coef_final=0.0015,
         entropy_anneal_start=3000,
         entropy_anneal_end=9500,
+        optimizer="muon",
         learning_rate=1.0e-3,
+        max_learning_rate=1.0e-3,
         max_grad_norm=1.0,
         schedule="adaptive",
         desired_kl=0.01,
@@ -68,7 +73,7 @@ class ThunderVisionTeacherRunnerCfg(Ame2RunnerCfg):
 
 @configclass
 class ThunderVisionStudentRunnerCfg(Ame2RunnerCfg):
-    """Phase 2: AME-2 LSIO Student PPO_IL (distillation from frozen Teacher JIT -> RL fine-tuning)."""
+    """Phase 2: Full-spec AME-2 LSIO Student PPO_IL (distillation from frozen Teacher JIT -> RL fine-tuning)."""
 
     experiment_name = VISION_STUDENT_EXPERIMENT_NAME
     num_steps_per_env = VISION_ROLLOUT_STEPS
@@ -82,15 +87,17 @@ class ThunderVisionStudentRunnerCfg(Ame2RunnerCfg):
     }
     policy = Ame2PolicyCfg(
         is_student=True,
-        num_heads=16,
+        num_heads=32,
         d_local=96,
         d_global=64,
         d_prop_emb=128,
-        decoder_hidden_dims=(512, 256),
-        critic_hidden_dims=(256, 128),
-        critic_num_experts=8,
+        prop_hidden_dims=(512, 512),
+        query_hidden_dims=(512, 512),
+        decoder_hidden_dims=(512, 512),
+        critic_hidden_dims=(512, 512),
+        critic_num_experts=16,
         init_noise_std=0.5,
-        noise_std_type="scalar",
+        noise_std_type="log",
         min_noise_std=0.05,
         recent_steps=3,
     )
@@ -102,11 +109,14 @@ class ThunderVisionStudentRunnerCfg(Ame2RunnerCfg):
         lam=0.95,
         value_loss_coef=1.0,
         use_clipped_value_loss=True,
+        renorm_max_value_loss=100.0,
         entropy_coef=0.003,
         entropy_coef_final=0.001,
         entropy_anneal_start=3000,
         entropy_anneal_end=7500,
+        optimizer="muon",
         learning_rate=1.0e-3,
+        max_learning_rate=1.0e-3,
         max_grad_norm=1.0,
         schedule="adaptive",
         desired_kl=0.008,

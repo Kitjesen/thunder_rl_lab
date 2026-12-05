@@ -118,6 +118,7 @@ from .mdp.commands_and_curriculum import (
     bad_orientation_vision,
     non_climb_base_contact_vision,
     pit_fall_termination,
+    reset_vision_aligned,
 )
 from .mdp.observations import (
     StudentPropHistTerm,
@@ -136,7 +137,9 @@ from .mdp.rewards import (
     leg_torque_barrier_l2,
     parkour_rebound_penalty,
     parkour_stall_penalty,
+    vision_action_smoothness_l2,
     vision_base_height_l2,
+    vision_hip_deviation_l1,
     vision_lin_vel_z_l2,
     vision_obstacle_stride_clearance,
     vision_smooth_wheel_air_penalty,
@@ -297,7 +300,7 @@ class VisionCommandsCfg:
 class VisionEventsCfg:
     reset_scene = EventTermCfg(func=lab_mdp.reset_scene_to_default, mode="reset")
     reset_root = EventTermCfg(
-        func=go2_reset_root_state_uniform,
+        func=reset_vision_aligned,
         mode="reset",
         params={
             "pose_range": {"x": (-0.35, 0.35), "y": (-0.35, 0.35), "z": (0.0, 0.04), "roll": (-0.08, 0.08), "pitch": (-0.08, 0.08), "yaw": (-math.pi, math.pi)},
@@ -383,7 +386,7 @@ class VisionRewardsCfg:
         },
     )
     hip_pos_penalty_l1 = RewardTermCfg(
-        func=thunder_mdp.hip_deviation_l1,
+        func=vision_hip_deviation_l1,
         weight=FRESH_HIP_POS_PENALTY_WEIGHT,
         params={
             "command_name": "base_velocity",
@@ -396,6 +399,7 @@ class VisionRewardsCfg:
             "outward_l2_scale": FRESH_HIP_OUTWARD_L2_SCALE,
             "over_inward_rad": FRESH_HIP_OVER_INWARD_RAD,
             "over_inward_l2_scale": FRESH_HIP_OVER_INWARD_L2_SCALE,
+            "active_parkour_scale": 0.30,
         },
     )
     flat_orientation_l2 = RewardTermCfg(func=thunder_mdp.flat_orientation_l2, weight=FRESH_FLAT_ORIENTATION_L2_WEIGHT)
@@ -440,7 +444,11 @@ class VisionRewardsCfg:
     joint_power = RewardTermCfg(func=go2_rewards.joint_power, weight=-1.5e-5, params={"asset_cfg": LEGS})
     joint_pos_limits = RewardTermCfg(func=lab_mdp.joint_pos_limits, weight=-2.0, params={"asset_cfg": LEGS})
     action_rate_l2 = RewardTermCfg(func=go2_rewards.clipped_action_rate_l2, weight=-0.01, params={"max_penalty": 20.0})
-    action_smoothness_l2 = RewardTermCfg(func=go2_rewards.clipped_action_smoothness_l2, weight=FRESH_ACTION_SMOOTHNESS_L2_WEIGHT, params={"max_penalty": 50.0})
+    action_smoothness_l2 = RewardTermCfg(
+        func=vision_action_smoothness_l2,
+        weight=FRESH_ACTION_SMOOTHNESS_L2_WEIGHT,
+        params={"max_penalty": 50.0, "parkour_scale": 0.35},
+    )
     contact_forces = RewardTermCfg(
         func=lab_mdp.contact_forces,
         weight=-0.01,

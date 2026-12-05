@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import torch
 from isaaclab.managers import ManagerTermBase, SceneEntityCfg
+from go2_rl_lab.tasks.mixed.mdp import rewards as go2_rewards
 from go2_rl_lab.utils.terrains import get_terrain_masks
 
 from thunder_lab3.tasks.thunder.config import (
@@ -15,6 +16,7 @@ from thunder_lab3.tasks.thunder.config import (
     UNDESIRED_CONTACT_SMOOTH_THRESHOLD_N,
     UNDESIRED_CONTACT_THRESHOLD_N,
 )
+from thunder_lab3.tasks.thunder.mdp import terms as thunder_mdp
 from thunder_lab3.tasks.thunder.mdp.privileged import tensor
 
 from ..config import (
@@ -26,11 +28,33 @@ from ..config import (
 )
 
 SMOOTH_ROLLING_VISION_TERRAINS = ("flat", "rough_slope")
-CLIMB_VISION_TERRAINS = ("high_platform", "box_up_down")
-PIT_VISION_TERRAINS = ("gap", "stepping_stones")
+CLIMB_VISION_TERRAINS = ("high_platform", "box_up_down", "consecutive_walls")
+PIT_VISION_TERRAINS = ("gap", "stepping_stones", "pallets", "balance_beam")
 STAIR_VISION_TERRAINS = ("stairs_up", "stairs_down", "single_curb_step")
-PARKOUR_VISION_TERRAINS = ("high_platform", "box_up_down", "gap", "stepping_stones")
-OBSTACLE_STEP_VISION_TERRAINS = ("stairs_up", "stairs_down", "single_curb_step", "discrete_boxes", "stepping_stones")
+PARKOUR_VISION_TERRAINS = (
+    "high_platform",
+    "box_up_down",
+    "consecutive_walls",
+    "climb_down",
+    "gap",
+    "stepping_stones",
+    "pallets",
+    "balance_beam",
+)
+# Include climb walls, gaps, and pallets so wheels get active leg-lift reward (exclude balance_beam so it rolls cleanly)
+OBSTACLE_STEP_VISION_TERRAINS = (
+    "stairs_up",
+    "stairs_down",
+    "single_curb_step",
+    "discrete_boxes",
+    "high_platform",
+    "box_up_down",
+    "consecutive_walls",
+    "climb_down",
+    "gap",
+    "stepping_stones",
+    "pallets",
+)
 
 
 def _mask_union(env, names: tuple[str, ...]) -> torch.Tensor:
@@ -103,23 +127,24 @@ def is_active_climb_zone(env) -> torch.Tensor:
 
 
 def is_drop_zone(env) -> torch.Tensor:
-    """True on ``box_up_down`` after reaching summit when approaching the outer drop ledge."""
+    """True on ``box_up_down`` (after summit) or ``climb_down`` when approaching a drop ledge."""
     on_box = _mask_union(env, ("box_up_down",))
-    if not bool(on_box.any()):
+    on_down = _mask_union(env, ("climb_down",))
+    if not bool((on_box | on_down).any()):
         return torch.zeros(env.num_envs, dtype=torch.bool, device=env.device)
     tracker = getattr(env, "_thunder_vision_climb_tracker", None)
     summit = tracker.summit_reached if tracker is not None else torch.zeros_like(on_box)
     _, _, _, fwd_drop = _scan_body_and_forward_terrain(env)
-    return on_box & summit & (fwd_drop > float(VISION_BOX_DROP_ZONE_M))
+    return ((on_box & summit) | on_down) & (fwd_drop > float(VISION_BOX_DROP_ZONE_M))
 
 
 def is_near_chasm(env) -> torch.Tensor:
-    """True on ``gap`` tiles when approaching or crossing a chasm drop (>25 cm)."""
-    on_gap = _mask_union(env, ("gap",))
-    if not bool(on_gap.any()):
+    """True on ``gap`` / ``pallets`` / ``stepping_stones`` when approaching or crossing a chasm drop (>25 cm)."""
+    on_chasm = _mask_union(env, ("gap", "pallets", "stepping_stones"))
+    if not bool(on_chasm.any()):
         return torch.zeros(env.num_envs, dtype=torch.bool, device=env.device)
     _, _, _, fwd_drop = _scan_body_and_forward_terrain(env)
-    return on_gap & (fwd_drop > float(VISION_GAP_NEAR_CHASM_DROP_M))
+    return on_chasm & (fwd_drop > float(VISION_GAP_NEAR_CHASM_DROP_M))
 
 
 def _unobstructed_parkour_mask(env) -> torch.Tensor:
@@ -229,8 +254,8 @@ def vision_base_height_l2(
 
     scale = torch.ones_like(err)
     scale = torch.where(_mask_union(env, STAIR_VISION_TERRAINS), torch.full_like(scale, 0.35), scale)
-    scale = torch.where(_mask_union(env, ("discrete_boxes", "stepping_stones")), torch.full_like(scale, 0.25), scale)
-    scale = torch.where(_mask_union(env, ("rough_slope",)), torch.full_like(scale, 0.50), scale)
+    scale = torch.where(_mask_union(env, ("discrete_boxes", "stepping_stones", "pallets")), torch.full_like(scale, 0.25), scale)
+    scale = torch.where(_mask_union(env, ("rough_slope", "balance_beam")), torch.full_like(scale, 0.50), scale)
     scale = torch.where(_unobstructed_parkour_mask(env), torch.zeros_like(scale), scale)
     return (err * scale).clamp(max=1.0)
 
@@ -244,10 +269,10 @@ def vision_lin_vel_z_l2(env) -> torch.Tensor:
     pen = torch.where(_mask_union(env, ("stairs_down",)), 0.80 * sd_ex.square(), pen)
 
     inc_ex = (vz_w.abs() - 0.45).clamp_min(0.0)
-    on_inc = _mask_union(env, ("rough_slope", "stairs_up", "single_curb_step", "discrete_boxes"))
+    on_inc = _mask_union(env, ("rough_slope", "stairs_up", "single_curb_step", "discrete_boxes", "balance_beam"))
     pen = torch.where(on_inc, 0.60 * inc_ex.square(), pen)
 
-    exempt = _unobstructed_parkour_mask(env) | _mask_union(env, ("stepping_stones",))
+    exempt = _unobstructed_parkour_mask(env) | _mask_union(env, ("stepping_stones", "pallets"))
     return torch.where(exempt, torch.zeros_like(pen), pen).clamp(max=4.0)
 
 
@@ -418,3 +443,46 @@ def leg_torque_barrier_l2(
     tau = tensor(robot.actuators.applied_effort)[:, asset_cfg.joint_ids].abs()
     excess = ((tau - float(barrier_nm)).clamp_min(0.0) / float(scale_nm)).square()
     return excess.sum(dim=1).clamp(max=float(max_penalty))
+
+
+def vision_action_smoothness_l2(
+    env,
+    max_penalty: float = 50.0,
+    parkour_scale: float = 0.35,
+) -> torch.Tensor:
+    """Full action-smoothness damping on flat/slopes; relaxed (0.35x) on dynamic parkour/stair tiles."""
+    raw = go2_rewards.clipped_action_smoothness_l2(env, max_penalty=max_penalty)
+    on_smooth = _mask_union(env, SMOOTH_ROLLING_VISION_TERRAINS)
+    return torch.where(on_smooth, raw, float(parkour_scale) * raw)
+
+
+def vision_hip_deviation_l1(
+    env,
+    command_name: str,
+    asset_cfg: SceneEntityCfg,
+    straight_scale: float,
+    tuck_target_rad: float,
+    lateral_std: float,
+    l2_scale: float,
+    outward_l1_scale: float,
+    outward_l2_scale: float,
+    over_inward_rad: float,
+    over_inward_l2_scale: float,
+    active_parkour_scale: float = 0.30,
+) -> torch.Tensor:
+    """Full hip discipline on flat/slopes/stairs/beam; relaxed (0.30x) in active climbs, chasms, stones, pallets."""
+    raw = thunder_mdp.hip_deviation_l1(
+        env,
+        command_name=command_name,
+        asset_cfg=asset_cfg,
+        straight_scale=straight_scale,
+        tuck_target_rad=tuck_target_rad,
+        lateral_std=lateral_std,
+        l2_scale=l2_scale,
+        outward_l1_scale=outward_l1_scale,
+        outward_l2_scale=outward_l2_scale,
+        over_inward_rad=over_inward_rad,
+        over_inward_l2_scale=over_inward_l2_scale,
+    )
+    relax = _unobstructed_parkour_mask(env) | _mask_union(env, ("stepping_stones", "pallets"))
+    return torch.where(relax, float(active_parkour_scale) * raw, raw)

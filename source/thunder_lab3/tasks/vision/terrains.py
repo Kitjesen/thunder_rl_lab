@@ -25,8 +25,15 @@ from thunder_lab3.tasks.thunder.terrain import (
 )
 
 from .config import (
+    VISION_BEAM_CHASM_DEPTH_M,
+    VISION_BEAM_GAP_LENGTH_M,
+    VISION_BEAM_WIDTH_RANGE_M,
     VISION_BOX_UP_DOWN_HEIGHT_RANGE_M,
     VISION_BOX_UP_DOWN_RING_WIDTH_M,
+    VISION_CLIMB_DOWN_HEIGHT_RANGE_M,
+    VISION_CLIMB_DOWN_PLATFORM_WIDTH_M,
+    VISION_CONSECUTIVE_WALLS_HEIGHT_RANGE_M,
+    VISION_CONSECUTIVE_WALLS_TIER1_WIDTH_M,
     VISION_CURB_HEIGHT_RANGE_M,
     VISION_DISCRETE_BOX_HEIGHT_RANGE_M,
     VISION_EDGE_GRID_RES_M,
@@ -36,6 +43,10 @@ from .config import (
     VISION_HIGH_PLATFORM_HEIGHT_RANGE_M,
     VISION_NUM_COLS,
     VISION_NUM_ROWS,
+    VISION_PALLET_CHASM_DEPTH_M,
+    VISION_PALLET_GAP_RANGE_M,
+    VISION_PALLET_HEIGHT_JITTER_MAX_M,
+    VISION_PALLET_SLAT_WIDTH_RANGE_M,
     VISION_SLOPE_MAX_DEG,
     VISION_STAIR_HEIGHT_RANGE_M,
     VISION_STAIR_TREAD_WIDTH_RANGE_M,
@@ -48,9 +59,13 @@ from .config import (
     VISION_TILE_SIZE_M,
 )
 from .terrain_builders import (
+    build_balance_beam_mesh,
     build_box_up_down_mesh,
+    build_climb_down_mesh,
+    build_consecutive_walls_mesh,
     build_gap_ring_mesh,
     build_high_platform_mesh,
+    build_pallets_mesh,
     build_stepping_stones_mesh,
 )
 
@@ -89,6 +104,36 @@ class VisionSteppingStonesCfg(SubTerrainBaseCfg):
     height_jitter_max: float = VISION_STONE_HEIGHT_JITTER_MAX_M
     xy_jitter_max: float = VISION_STONE_XY_JITTER_MAX_M
     chasm_depth: float = VISION_STONE_CHASM_DEPTH_M
+
+
+@configclass
+class VisionConsecutiveWallsCfg(SubTerrainBaseCfg):
+    height_range: tuple[float, float] = VISION_CONSECUTIVE_WALLS_HEIGHT_RANGE_M
+    platform_width: float = 2.8
+    tier1_width: float = VISION_CONSECUTIVE_WALLS_TIER1_WIDTH_M
+
+
+@configclass
+class VisionClimbDownCfg(SubTerrainBaseCfg):
+    height_range: tuple[float, float] = VISION_CLIMB_DOWN_HEIGHT_RANGE_M
+    platform_width: float = VISION_CLIMB_DOWN_PLATFORM_WIDTH_M
+
+
+@configclass
+class VisionPalletsCfg(SubTerrainBaseCfg):
+    slat_width_range: tuple[float, float] = VISION_PALLET_SLAT_WIDTH_RANGE_M
+    slat_gap_range: tuple[float, float] = VISION_PALLET_GAP_RANGE_M
+    platform_width: float = 2.6
+    height_jitter_max: float = VISION_PALLET_HEIGHT_JITTER_MAX_M
+    chasm_depth: float = VISION_PALLET_CHASM_DEPTH_M
+
+
+@configclass
+class VisionBalanceBeamCfg(SubTerrainBaseCfg):
+    beam_width_range: tuple[float, float] = VISION_BEAM_WIDTH_RANGE_M
+    platform_width: float = 2.6
+    gap_length: float = VISION_BEAM_GAP_LENGTH_M
+    chasm_depth: float = VISION_BEAM_CHASM_DEPTH_M
 
 
 def _high_platform_fn(difficulty: float, cfg: VisionHighPlatformCfg):
@@ -139,6 +184,56 @@ def _stepping_stones_fn(difficulty: float, cfg: VisionSteppingStonesCfg):
         xy_jitter=xyj,
         chasm_depth=float(cfg.chasm_depth),
         rng=rng,
+    )
+    return [mesh], origin
+
+
+def _consecutive_walls_fn(difficulty: float, cfg: VisionConsecutiveWallsCfg):
+    h = _interp(cfg.height_range[0], cfg.height_range[1], difficulty)
+    mesh, origin = build_consecutive_walls_mesh(
+        size=tuple(float(v) for v in cfg.size),
+        platform_width=float(cfg.platform_width),
+        total_height=h,
+        tier1_width=float(cfg.tier1_width),
+    )
+    return [mesh], origin
+
+
+def _climb_down_fn(difficulty: float, cfg: VisionClimbDownCfg):
+    h = _interp(cfg.height_range[0], cfg.height_range[1], difficulty)
+    mesh, origin = build_climb_down_mesh(
+        size=tuple(float(v) for v in cfg.size),
+        platform_width=float(cfg.platform_width),
+        drop_height=h,
+    )
+    return [mesh], origin
+
+
+def _pallets_fn(difficulty: float, cfg: VisionPalletsCfg):
+    sw = _interp(cfg.slat_width_range[0], cfg.slat_width_range[1], difficulty)
+    sg = _interp(cfg.slat_gap_range[0], cfg.slat_gap_range[1], difficulty)
+    hj = _interp(0.0, cfg.height_jitter_max, difficulty)
+    rng = getattr(cfg, "_thunder_rng", None)
+    mesh, origin = build_pallets_mesh(
+        size=tuple(float(v) for v in cfg.size),
+        platform_width=float(cfg.platform_width),
+        slat_width=sw,
+        slat_gap=sg,
+        height_jitter=hj,
+        chasm_depth=float(cfg.chasm_depth),
+        rng=rng,
+    )
+    return [mesh], origin
+
+
+def _balance_beam_fn(difficulty: float, cfg: VisionBalanceBeamCfg):
+    bw = _interp(cfg.beam_width_range[0], cfg.beam_width_range[1], difficulty)
+    mesh, origin = build_balance_beam_mesh(
+        size=tuple(float(v) for v in cfg.size),
+        platform_width=float(cfg.platform_width),
+        beam_width=bw,
+        gap_length=float(cfg.gap_length),
+        chasm_depth=float(cfg.chasm_depth),
     )
     return [mesh], origin
 
@@ -217,6 +312,48 @@ class ThunderVisionTerrainGenerator(ThunderExactStairsGenerator):
                 xy_jitter=xyj,
                 chasm_depth=float(cfg.chasm_depth),
                 rng=rng,
+                return_edge_mask=True,
+            )
+        elif isinstance(cfg, VisionConsecutiveWallsCfg):
+            wall_h = _interp(cfg.height_range[0], cfg.height_range[1], difficulty)
+            mesh, origin, mask = build_consecutive_walls_mesh(
+                size=size,
+                platform_width=float(cfg.platform_width),
+                total_height=wall_h,
+                tier1_width=float(cfg.tier1_width),
+                return_edge_mask=True,
+            )
+        elif isinstance(cfg, VisionClimbDownCfg):
+            dh = _interp(cfg.height_range[0], cfg.height_range[1], difficulty)
+            mesh, origin, mask = build_climb_down_mesh(
+                size=size,
+                platform_width=float(cfg.platform_width),
+                drop_height=dh,
+                return_edge_mask=True,
+            )
+        elif isinstance(cfg, VisionPalletsCfg):
+            sw = _interp(cfg.slat_width_range[0], cfg.slat_width_range[1], difficulty)
+            sg = _interp(cfg.slat_gap_range[0], cfg.slat_gap_range[1], difficulty)
+            hj = _interp(0.0, cfg.height_jitter_max, difficulty)
+            rng = np.random.default_rng(int(self.np_rng.integers(0, 2**31 - 1)))
+            mesh, origin, mask = build_pallets_mesh(
+                size=size,
+                platform_width=float(cfg.platform_width),
+                slat_width=sw,
+                slat_gap=sg,
+                height_jitter=hj,
+                chasm_depth=float(cfg.chasm_depth),
+                rng=rng,
+                return_edge_mask=True,
+            )
+        elif isinstance(cfg, VisionBalanceBeamCfg):
+            bw = _interp(cfg.beam_width_range[0], cfg.beam_width_range[1], difficulty)
+            mesh, origin, mask = build_balance_beam_mesh(
+                size=size,
+                platform_width=float(cfg.platform_width),
+                beam_width=bw,
+                gap_length=float(cfg.gap_length),
+                chasm_depth=float(cfg.chasm_depth),
                 return_edge_mask=True,
             )
 
@@ -325,6 +462,21 @@ def vision_terrain_cfg() -> TerrainGeneratorCfg:
                 platform_width=3.0,
                 ring_width=VISION_BOX_UP_DOWN_RING_WIDTH_M,
             ),
+            "consecutive_walls": VisionConsecutiveWallsCfg(
+                function=_consecutive_walls_fn,
+                proportion=VISION_TERRAIN_PROPORTIONS["consecutive_walls"],
+                size=size,
+                height_range=VISION_CONSECUTIVE_WALLS_HEIGHT_RANGE_M,
+                platform_width=2.8,
+                tier1_width=VISION_CONSECUTIVE_WALLS_TIER1_WIDTH_M,
+            ),
+            "climb_down": VisionClimbDownCfg(
+                function=_climb_down_fn,
+                proportion=VISION_TERRAIN_PROPORTIONS["climb_down"],
+                size=size,
+                height_range=VISION_CLIMB_DOWN_HEIGHT_RANGE_M,
+                platform_width=VISION_CLIMB_DOWN_PLATFORM_WIDTH_M,
+            ),
             "gap": VisionGapRingCfg(
                 function=_gap_ring_fn,
                 proportion=VISION_TERRAIN_PROPORTIONS["gap"],
@@ -344,6 +496,25 @@ def vision_terrain_cfg() -> TerrainGeneratorCfg:
                 height_jitter_max=VISION_STONE_HEIGHT_JITTER_MAX_M,
                 xy_jitter_max=VISION_STONE_XY_JITTER_MAX_M,
                 chasm_depth=VISION_STONE_CHASM_DEPTH_M,
+            ),
+            "pallets": VisionPalletsCfg(
+                function=_pallets_fn,
+                proportion=VISION_TERRAIN_PROPORTIONS["pallets"],
+                size=size,
+                slat_width_range=VISION_PALLET_SLAT_WIDTH_RANGE_M,
+                slat_gap_range=VISION_PALLET_GAP_RANGE_M,
+                platform_width=2.6,
+                height_jitter_max=VISION_PALLET_HEIGHT_JITTER_MAX_M,
+                chasm_depth=VISION_PALLET_CHASM_DEPTH_M,
+            ),
+            "balance_beam": VisionBalanceBeamCfg(
+                function=_balance_beam_fn,
+                proportion=VISION_TERRAIN_PROPORTIONS["balance_beam"],
+                size=size,
+                beam_width_range=VISION_BEAM_WIDTH_RANGE_M,
+                platform_width=2.6,
+                gap_length=VISION_BEAM_GAP_LENGTH_M,
+                chasm_depth=VISION_BEAM_CHASM_DEPTH_M,
             ),
             "discrete_boxes": ThunderMeshTerrainCfg(
                 function=bounded_boxes_terrain,

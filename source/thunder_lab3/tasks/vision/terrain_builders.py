@@ -5,11 +5,15 @@ import numpy as np
 import trimesh
 
 from .config import (
+    VISION_BEAM_CHASM_DEPTH_M,
+    VISION_BEAM_GAP_LENGTH_M,
     VISION_BOX_UP_DOWN_RING_WIDTH_M,
+    VISION_CONSECUTIVE_WALLS_TIER1_WIDTH_M,
     VISION_EDGE_DROP_THRESHOLD_M,
     VISION_EDGE_GRID_RES_M,
     VISION_GAP_CHASM_DEPTH_M,
     VISION_GAP_MIDDLE_DECK_M,
+    VISION_PALLET_CHASM_DEPTH_M,
     VISION_STONE_CHASM_DEPTH_M,
 )
 
@@ -287,6 +291,187 @@ def build_stepping_stones_mesh(
             if (x1 - x0) >= 0.75 * sw and (y1 - y0) >= 0.75 * sw:
                 specs.append((x0, x1, y0, y1, jz))
 
+    mesh = _boxes_to_trimesh(specs, bottom_z=bottom_z)
+    origin = np.array((cx, cy, 0.0), dtype=np.float64)
+    if return_edge_mask:
+        return mesh, origin, rasterize_boxes_edge_mask(specs, size, default_z=chasm_z)
+    return mesh, origin
+
+
+def build_consecutive_walls_mesh(
+    size: tuple[float, float],
+    platform_width: float,
+    total_height: float,
+    *,
+    tier1_width: float = VISION_CONSECUTIVE_WALLS_TIER1_WIDTH_M,
+    base_thickness: float = 0.15,
+    return_edge_mask: bool = False,
+):
+    """Build watertight 2-tier consecutive climb terraces: center (0) -> tier-1 (+H/2) -> outer (+H)."""
+    sx, sy = float(size[0]), float(size[1])
+    pw = float(platform_width)
+    h = float(total_height)
+    tw1 = float(tier1_width)
+    if h <= 0.0 or tw1 <= 0.6:
+        raise ValueError(f"Invalid consecutive_walls params: total_height={h}, tier1_width={tw1}")
+    if pw + 2.0 * tw1 >= min(sx, sy) - 1.6:
+        raise ValueError(f"platform_width={pw} + 2*tier1_width={2*tw1} leaves insufficient tier-2 deck on {sx}x{sy}")
+
+    cx, cy = 0.5 * sx, 0.5 * sy
+    r0 = 0.5 * pw
+    r1 = r0 + tw1
+    h1 = 0.5 * h
+    bottom_z = -float(base_thickness)
+    specs: list[tuple[float, float, float, float, float]] = [
+        (0.0, sx, 0.0, sy, 0.0),
+    ]
+    _add_ring_specs(specs, cx - r1, cx + r1, cy - r1, cy + r1, cx - r0, cx + r0, cy - r0, cy + r0, h1)
+    _add_ring_specs(specs, 0.0, sx, 0.0, sy, cx - r1, cx + r1, cy - r1, cy + r1, h)
+    mesh = _boxes_to_trimesh(specs, bottom_z=bottom_z)
+    origin = np.array((cx, cy, 0.0), dtype=np.float64)
+    if return_edge_mask:
+        return mesh, origin, rasterize_boxes_edge_mask(specs, size, default_z=0.0)
+    return mesh, origin
+
+
+def build_climb_down_mesh(
+    size: tuple[float, float],
+    platform_width: float,
+    drop_height: float,
+    *,
+    base_thickness: float = 0.15,
+    return_edge_mask: bool = False,
+):
+    """Build watertight high-ledge drop-down tile: raised center plateau (+H) dropping to outer deck (0)."""
+    sx, sy = float(size[0]), float(size[1])
+    pw = float(platform_width)
+    h = float(drop_height)
+    if h <= 0.0:
+        raise ValueError(f"drop_height must be positive, got {h}")
+    if pw >= min(sx, sy) - 2.0:
+        raise ValueError(f"platform_width={pw} leaves insufficient landing deck on {sx}x{sy}")
+
+    cx, cy = 0.5 * sx, 0.5 * sy
+    r0 = 0.5 * pw
+    bottom_z = -float(base_thickness)
+    specs: list[tuple[float, float, float, float, float]] = [
+        (0.0, sx, 0.0, sy, 0.0),
+        (cx - r0, cx + r0, cy - r0, cy + r0, h),
+    ]
+    mesh = _boxes_to_trimesh(specs, bottom_z=bottom_z)
+    origin = np.array((cx, cy, h), dtype=np.float64)
+    if return_edge_mask:
+        return mesh, origin, rasterize_boxes_edge_mask(specs, size, default_z=0.0)
+    return mesh, origin
+
+
+def build_pallets_mesh(
+    size: tuple[float, float],
+    platform_width: float,
+    slat_width: float,
+    slat_gap: float,
+    *,
+    height_jitter: float = 0.0,
+    runway_width: float = 3.0,
+    border_width: float = 0.60,
+    chasm_depth: float = VISION_PALLET_CHASM_DEPTH_M,
+    base_thickness: float = 0.15,
+    rng: np.random.Generator | None = None,
+    return_edge_mask: bool = False,
+):
+    """Build watertight 4-way slatted pallet runways radiating from a flat central spawn pad."""
+    sx, sy = float(size[0]), float(size[1])
+    pw = float(platform_width)
+    sw = float(slat_width)
+    sg = float(slat_gap)
+    rw = float(runway_width)
+    bw = float(border_width)
+    chasm_z = -abs(float(chasm_depth))
+    if sw <= 0.12 or sg < 0.04:
+        raise ValueError(f"Invalid pallet dimensions: slat_width={sw}, slat_gap={sg}")
+    if rng is None:
+        rng = np.random.default_rng(0)
+
+    cx, cy = 0.5 * sx, 0.5 * sy
+    r0 = 0.5 * pw
+    r_run = 0.5 * rw
+    bottom_z = chasm_z - float(base_thickness)
+    specs: list[tuple[float, float, float, float, float]] = [
+        (0.0, sx, 0.0, sy, chasm_z),
+        (cx - r0, cx + r0, cy - r0, cy + r0, 0.0),
+    ]
+    if bw > 0.05:
+        _add_ring_specs(specs, 0.0, sx, 0.0, sy, bw, sx - bw, bw, sy - bw, 0.0)
+
+    pitch = sw + sg
+    # +X and -X transverse slats
+    for sign in (1.0, -1.0):
+        pos = r0 + sg
+        limit = 0.5 * sx - bw - sw
+        while pos <= limit + 1e-6:
+            jz = float(rng.uniform(-height_jitter, height_jitter)) if height_jitter > 0.0 else 0.0
+            a = cx + sign * pos
+            b = cx + sign * (pos + sw)
+            x0, x1 = (a, b) if a < b else (b, a)
+            specs.append((x0, x1, cy - r_run, cy + r_run, jz))
+            pos += pitch
+
+    # +Y and -Y transverse slats
+    for sign in (1.0, -1.0):
+        pos = r0 + sg
+        limit = 0.5 * sy - bw - sw
+        while pos <= limit + 1e-6:
+            jz = float(rng.uniform(-height_jitter, height_jitter)) if height_jitter > 0.0 else 0.0
+            a = cy + sign * pos
+            b = cy + sign * (pos + sw)
+            y0, y1 = (a, b) if a < b else (b, a)
+            specs.append((cx - r_run, cx + r_run, y0, y1, jz))
+            pos += pitch
+
+    mesh = _boxes_to_trimesh(specs, bottom_z=bottom_z)
+    origin = np.array((cx, cy, 0.0), dtype=np.float64)
+    if return_edge_mask:
+        return mesh, origin, rasterize_boxes_edge_mask(specs, size, default_z=chasm_z)
+    return mesh, origin
+
+
+def build_balance_beam_mesh(
+    size: tuple[float, float],
+    platform_width: float,
+    beam_width: float,
+    *,
+    gap_length: float = VISION_BEAM_GAP_LENGTH_M,
+    chasm_depth: float = VISION_BEAM_CHASM_DEPTH_M,
+    base_thickness: float = 0.15,
+    return_edge_mask: bool = False,
+):
+    """Build watertight '+' cross balance beams bridging a chasm from center pad to outer deck."""
+    sx, sy = float(size[0]), float(size[1])
+    pw = float(platform_width)
+    bw = float(beam_width)
+    gl = float(gap_length)
+    chasm_z = -abs(float(chasm_depth))
+    if bw <= 0.40 or gl <= 0.50:
+        raise ValueError(f"Invalid balance_beam params: beam_width={bw}, gap_length={gl}")
+
+    cx, cy = 0.5 * sx, 0.5 * sy
+    r0 = 0.5 * pw
+    r_out = r0 + gl
+    if r_out >= 0.5 * min(sx, sy) - 0.8:
+        raise ValueError(f"platform_width={pw} + 2*gap_length={2*gl} leaves insufficient outer deck on {sx}x{sy}")
+
+    half_b = 0.5 * bw
+    bottom_z = chasm_z - float(base_thickness)
+    specs: list[tuple[float, float, float, float, float]] = [
+        (0.0, sx, 0.0, sy, chasm_z),
+        (cx - r0, cx + r0, cy - r0, cy + r0, 0.0),
+        # Four narrow bridge arms radiating along +/-X and +/-Y
+        (cx + r0, cx + r_out, cy - half_b, cy + half_b, 0.0),
+        (cx - r_out, cx - r0, cy - half_b, cy + half_b, 0.0),
+        (cx - half_b, cx + half_b, cy + r0, cy + r_out, 0.0),
+        (cx - half_b, cx + half_b, cy - r_out, cy - r0, 0.0),
+    ]
+    _add_ring_specs(specs, 0.0, sx, 0.0, sy, cx - r_out, cx + r_out, cy - r_out, cy + r_out, 0.0)
     mesh = _boxes_to_trimesh(specs, bottom_z=bottom_z)
     origin = np.array((cx, cy, 0.0), dtype=np.float64)
     if return_edge_mask:

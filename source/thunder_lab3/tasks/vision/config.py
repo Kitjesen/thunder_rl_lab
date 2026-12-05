@@ -118,9 +118,9 @@ VISION_CRITIC_PROP_DIM = 118
 VISION_CRITIC_CONTACT_DIM = 17
 VISION_NUM_ACTIONS = 16
 
-# All-terrain + parkour curriculum: 20 rows x 20 cols = 400 watertight 12 m x 12 m tiles
+# All-terrain + parkour curriculum: 20 rows x 24 cols = 480 watertight 12 m x 12 m tiles (14 terrains)
 VISION_NUM_ROWS = 20
-VISION_NUM_COLS = 20
+VISION_NUM_COLS = 24
 VISION_TILE_SIZE_M = (12.0, 12.0)
 VISION_EDGE_GRID_RES_M = 0.05
 VISION_EDGE_DROP_THRESHOLD_M = 0.14
@@ -129,14 +129,25 @@ VISION_MAX_INIT_TERRAIN_LEVEL = 2
 VISION_HIGH_PLATFORM_HEIGHT_RANGE_M = (0.12, 0.90)
 VISION_BOX_UP_DOWN_HEIGHT_RANGE_M = (0.12, 0.80)
 VISION_BOX_UP_DOWN_RING_WIDTH_M = 2.10
-VISION_GAP_WIDTH_RANGE_M = (0.20, 1.00)
+VISION_CONSECUTIVE_WALLS_HEIGHT_RANGE_M = (0.14, 0.85)
+VISION_CONSECUTIVE_WALLS_TIER1_WIDTH_M = 1.80
+VISION_CLIMB_DOWN_HEIGHT_RANGE_M = (0.15, 0.85)
+VISION_CLIMB_DOWN_PLATFORM_WIDTH_M = 3.60
+VISION_GAP_WIDTH_RANGE_M = (0.12, 1.00)
 VISION_GAP_MIDDLE_DECK_M = 2.00
 VISION_GAP_CHASM_DEPTH_M = 1.30
-VISION_STONE_WIDTH_RANGE_M = (0.75, 0.42)
-VISION_STONE_GAP_RANGE_M = (0.10, 0.32)
+VISION_STONE_WIDTH_RANGE_M = (0.78, 0.42)
+VISION_STONE_GAP_RANGE_M = (0.06, 0.32)
 VISION_STONE_HEIGHT_JITTER_MAX_M = 0.08
 VISION_STONE_XY_JITTER_MAX_M = 0.05
 VISION_STONE_CHASM_DEPTH_M = 1.10
+VISION_PALLET_SLAT_WIDTH_RANGE_M = (0.42, 0.22)
+VISION_PALLET_GAP_RANGE_M = (0.08, 0.22)
+VISION_PALLET_HEIGHT_JITTER_MAX_M = 0.12
+VISION_PALLET_CHASM_DEPTH_M = 1.10
+VISION_BEAM_WIDTH_RANGE_M = (1.60, 0.85)
+VISION_BEAM_GAP_LENGTH_M = 2.60
+VISION_BEAM_CHASM_DEPTH_M = 1.10
 VISION_DISCRETE_BOX_HEIGHT_RANGE_M = (0.04, 0.24)
 VISION_CURB_HEIGHT_RANGE_M = (0.06, 0.30)
 VISION_STAIR_HEIGHT_RANGE_M = (0.05, 0.24)
@@ -146,13 +157,17 @@ VISION_SLOPE_MAX_DEG = 35.0
 VISION_TERRAIN_COL_COUNTS: dict[str, int] = {
     "flat": 2,
     "rough_slope": 2,
-    "stairs_up": 3,
+    "stairs_up": 2,
     "stairs_down": 2,
     "single_curb_step": 1,
     "high_platform": 3,
-    "box_up_down": 3,
+    "box_up_down": 2,
+    "consecutive_walls": 2,
+    "climb_down": 1,
     "gap": 2,
-    "stepping_stones": 1,
+    "stepping_stones": 2,
+    "pallets": 1,
+    "balance_beam": 1,
     "discrete_boxes": 1,
 }
 VISION_TERRAIN_PROPORTIONS: dict[str, float] = {
@@ -173,25 +188,58 @@ VISION_CMD_CURRICULUM_STAGES = (
     {"iter": 1500, "lin_vel_x": (-1.00, 1.40), "lin_vel_y": (-0.60, 0.60), "ang_vel_yaw": (-1.10, 1.10)},
     {"iter": 4000, "lin_vel_x": (-1.50, 2.40), "lin_vel_y": (-0.80, 0.80), "ang_vel_yaw": (-1.50, 1.50)},
 )
+# Parkour/high-platform/chasm tiles enforce forward-only lin_vel_x, ZERO lateral lin_vel_y, and small ang_vel_yaw
 VISION_TERRAIN_MAX_COMMANDS = {
     "flat": {"lin_vel_x": (-1.5, 2.8), "lin_vel_y": (-0.8, 0.8), "ang_vel_yaw": (-1.5, 1.5)},
     "rough_slope": {"lin_vel_x": (-1.2, 1.8), "lin_vel_y": (-0.6, 0.6), "ang_vel_yaw": (-1.2, 1.2)},
-    "stairs_up": {"lin_vel_x": (0.25, 1.3), "lin_vel_y": (-0.30, 0.30), "ang_vel_yaw": (-0.6, 0.6)},
-    "stairs_down": {"lin_vel_x": (0.25, 1.3), "lin_vel_y": (-0.30, 0.30), "ang_vel_yaw": (-0.6, 0.6)},
-    "single_curb_step": {"lin_vel_x": (0.25, 1.4), "lin_vel_y": (-0.35, 0.35), "ang_vel_yaw": (-0.7, 0.7)},
-    "high_platform": {"lin_vel_x": (0.30, 1.3), "lin_vel_y": (-0.25, 0.25), "ang_vel_yaw": (-0.5, 0.5)},
-    "box_up_down": {"lin_vel_x": (0.30, 1.3), "lin_vel_y": (-0.25, 0.25), "ang_vel_yaw": (-0.5, 0.5)},
-    "gap": {"lin_vel_x": (0.45, 1.8), "lin_vel_y": (-0.20, 0.20), "ang_vel_yaw": (-0.4, 0.4)},
-    "stepping_stones": {"lin_vel_x": (0.25, 1.1), "lin_vel_y": (-0.15, 0.15), "ang_vel_yaw": (-0.35, 0.35)},
-    "discrete_boxes": {"lin_vel_x": (0.25, 1.3), "lin_vel_y": (-0.30, 0.30), "ang_vel_yaw": (-0.6, 0.6)},
+    "stairs_up": {"lin_vel_x": (0.25, 1.3), "lin_vel_y": (-0.25, 0.25), "ang_vel_yaw": (-0.5, 0.5)},
+    "stairs_down": {"lin_vel_x": (0.25, 1.3), "lin_vel_y": (-0.25, 0.25), "ang_vel_yaw": (-0.5, 0.5)},
+    "single_curb_step": {"lin_vel_x": (0.25, 1.4), "lin_vel_y": (-0.30, 0.30), "ang_vel_yaw": (-0.6, 0.6)},
+    "high_platform": {"lin_vel_x": (0.30, 1.3), "lin_vel_y": (0.0, 0.0), "ang_vel_yaw": (-0.20, 0.20)},
+    "box_up_down": {"lin_vel_x": (0.30, 1.3), "lin_vel_y": (0.0, 0.0), "ang_vel_yaw": (-0.20, 0.20)},
+    "consecutive_walls": {"lin_vel_x": (0.30, 1.3), "lin_vel_y": (0.0, 0.0), "ang_vel_yaw": (-0.20, 0.20)},
+    "climb_down": {"lin_vel_x": (0.30, 1.3), "lin_vel_y": (0.0, 0.0), "ang_vel_yaw": (-0.20, 0.20)},
+    "gap": {"lin_vel_x": (0.45, 1.8), "lin_vel_y": (0.0, 0.0), "ang_vel_yaw": (-0.20, 0.20)},
+    "stepping_stones": {"lin_vel_x": (0.25, 1.1), "lin_vel_y": (0.0, 0.0), "ang_vel_yaw": (-0.20, 0.20)},
+    "pallets": {"lin_vel_x": (0.25, 1.1), "lin_vel_y": (0.0, 0.0), "ang_vel_yaw": (-0.20, 0.20)},
+    "balance_beam": {"lin_vel_x": (0.30, 1.3), "lin_vel_y": (0.0, 0.0), "ang_vel_yaw": (-0.10, 0.10)},
+    "discrete_boxes": {"lin_vel_x": (0.25, 1.3), "lin_vel_y": (-0.25, 0.25), "ang_vel_yaw": (-0.5, 0.5)},
 }
+
+# Cardinal spawn alignment sets (avoids diagonal 90-deg inner corner traps on parkour rings/bridges)
+VISION_CARDINAL_ALIGNED_TERRAINS: tuple[str, ...] = (
+    "stairs_up",
+    "stairs_down",
+    "single_curb_step",
+    "high_platform",
+    "box_up_down",
+    "consecutive_walls",
+    "climb_down",
+    "gap",
+    "stepping_stones",
+    "pallets",
+)
+VISION_BEAM_ALIGNED_TERRAINS: tuple[str, ...] = ("balance_beam",)
+VISION_CARDINAL_YAW_JITTER_RAD = math.radians(15.0)
+VISION_BEAM_YAW_JITTER_RAD = math.radians(5.0)
 
 # Terminations & grounded climb geometry thresholds
 VISION_BAD_ORIENTATION_LIMIT_RAD = 2.05  # Allows dynamic high-platform rearing (~117 deg) while rejecting flips
-VISION_PIT_FALL_DEPTH_M = 0.55
-# 180 N (~37% of 49.15 kg / 482 N weight): blocks hard crashes on flat/slopes/stairs while exempting climb/boxes
+VISION_PIT_FALL_DEPTH_M = 0.25  # 25 cm below deck level = clean chasm fall termination without lip-graze false kills
+VISION_PIT_FALL_TERRAINS: tuple[str, ...] = ("gap", "stepping_stones", "pallets", "balance_beam")
+# 180 N (~37% of 49.15 kg / 482 N weight): blocks hard crashes on flat/slopes/stairs while exempting parkour & chasms
 VISION_BASE_ILLEGAL_CONTACT_N = 180.0
-VISION_BASE_CONTACT_EXEMPT_TERRAINS: tuple[str, ...] = ("high_platform", "box_up_down", "discrete_boxes")
+VISION_BASE_CONTACT_EXEMPT_TERRAINS: tuple[str, ...] = (
+    "high_platform",
+    "box_up_down",
+    "consecutive_walls",
+    "climb_down",
+    "discrete_boxes",
+    "gap",
+    "stepping_stones",
+    "pallets",
+    "balance_beam",
+)
 VISION_CLIMB_SUMMIT_CLEARANCE_M = 0.32
 VISION_CLIMB_DECK_MARGIN_M = 0.05
 VISION_CLIMB_MIN_DECK_Z_M = 0.06
@@ -538,3 +586,18 @@ def compute_grounded_climb_rewards(
     summit_bonus = first_summit.to(dtype=root_z.dtype)
     on_summit_clean = on_summit_now.to(dtype=root_z.dtype)
     return progress_rew, summit_bonus, on_summit_clean, new_max_z, new_summit
+
+
+def snap_cardinal_yaw(
+    raw_yaw: torch.Tensor,
+    mask: torch.Tensor,
+    jitter_rad: float,
+) -> torch.Tensor:
+    """Snap ``raw_yaw`` on ``mask`` entries to nearest cardinal direction ``k * pi/2`` plus uniform jitter."""
+    if not bool(mask.any()):
+        return raw_yaw
+    half_pi = 0.5 * math.pi
+    cardinal = torch.round(raw_yaw / half_pi) * half_pi
+    jitter = (torch.rand_like(raw_yaw) * 2.0 - 1.0) * float(jitter_rad)
+    snapped = torch.atan2(torch.sin(cardinal + jitter), torch.cos(cardinal + jitter))
+    return torch.where(mask, snapped, raw_yaw)

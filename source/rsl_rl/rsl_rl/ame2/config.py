@@ -31,18 +31,20 @@ except ModuleNotFoundError:
 
 @configclass
 class Ame2PolicyCfg:
-    """AME-2 Actor-Critic network architecture hyperparameters."""
+    """AME-2 Actor-Critic network architecture hyperparameters (full official ETH RSL spec)."""
 
     is_student: bool = False
-    num_heads: int = 16
+    num_heads: int = 32
     d_local: int = 96
     d_global: int = 64
     d_prop_emb: int = 128
-    decoder_hidden_dims: tuple[int, ...] = (512, 256)
-    critic_hidden_dims: tuple[int, int] = (256, 128)
-    critic_num_experts: int = 8
+    prop_hidden_dims: tuple[int, ...] = (512, 512)
+    query_hidden_dims: tuple[int, ...] = (512, 512)
+    decoder_hidden_dims: tuple[int, ...] = (512, 512)
+    critic_hidden_dims: tuple[int, ...] = (512, 512)
+    critic_num_experts: int = 16
     init_noise_std: float = 1.0
-    noise_std_type: str = "scalar"
+    noise_std_type: str = "log"
     min_noise_std: float = 0.05
     recent_steps: int = 3
 
@@ -58,17 +60,20 @@ class Ame2AlgorithmCfg:
     lam: float = 0.95
     value_loss_coef: float = 1.0
     use_clipped_value_loss: bool = True
+    renorm_max_value_loss: float | None = 100.0
     entropy_coef: float = 0.005
     entropy_coef_final: float = 0.0015
     entropy_anneal_start: int = 5000
     entropy_anneal_end: int = 25000
+    optimizer: str = "muon"
     learning_rate: float = 1.0e-3
+    max_learning_rate: float = 1.0e-3
     max_grad_norm: float = 1.0
     schedule: str = "adaptive"
     desired_kl: float = 0.01
     normalize_advantage_per_mini_batch: bool = False
     use_bf16: bool = False
-    max_micro_batch_size: int = 8192
+    max_micro_batch_size: int = 12288
 
     # Phase 2 Student PPO_IL distillation parameters (inactive when teacher_path is None)
     teacher_path: str | None = None

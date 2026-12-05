@@ -14,6 +14,7 @@ from .modules import (
     TeacherJitWrapper,
     ThunderGlobalProbWinnerPipeline,
 )
+from .muon import Muon
 from .runner import Ame2Runner
 from .storage import Ame2RolloutStorage
 
@@ -31,6 +32,7 @@ __all__ = [
     "GlobalElevationGrid",
     "LSIOPropEncoder",
     "MappingNet",
+    "Muon",
     "StudentDeployWrapper",
     "TeacherJitWrapper",
     "ThunderGlobalProbWinnerPipeline",

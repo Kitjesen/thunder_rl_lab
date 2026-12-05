@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import torch
+import isaaclab.utils.math as math_utils
 from isaaclab.envs.mdp.commands import UniformVelocityCommand, UniformVelocityCommandCfg
 from isaaclab.managers import ManagerTermBase, SceneEntityCfg
 from isaaclab.utils import configclass
@@ -15,16 +16,22 @@ from ..config import (
     VISION_BAD_ORIENTATION_LIMIT_RAD,
     VISION_BASE_CONTACT_EXEMPT_TERRAINS,
     VISION_BASE_ILLEGAL_CONTACT_N,
+    VISION_BEAM_ALIGNED_TERRAINS,
+    VISION_BEAM_YAW_JITTER_RAD,
+    VISION_CARDINAL_ALIGNED_TERRAINS,
+    VISION_CARDINAL_YAW_JITTER_RAD,
     VISION_CLIMB_DEMOTE_RATIO,
     VISION_CLIMB_PROMOTE_RATIO,
     VISION_CMD_CURRICULUM_STAGES,
     VISION_INITIAL_CMD_RANGES,
     VISION_PIT_FALL_DEPTH_M,
+    VISION_PIT_FALL_TERRAINS,
     VISION_RESAMPLING_TIME_S,
     VISION_ROLLOUT_STEPS,
     VISION_STALL_DEMOTE_RATIO,
     VISION_TERRAIN_MAX_COMMANDS,
     VISION_TRAVERSE_PROMOTE_DIST_M,
+    snap_cardinal_yaw,
 )
 
 
@@ -62,11 +69,14 @@ class VisionVelocityCommand(UniformVelocityCommand):
             for ax_i, ax_name in enumerate(("lin_vel_x", "lin_vel_y", "ang_vel_yaw")):
                 g_lo, g_hi = global_r[ax_name]
                 t_lo, t_hi = t_bounds[ax_name]
-                lo = max(t_lo, g_lo) if t_lo < 0.0 else min(t_lo, g_hi)
-                hi = min(t_hi, g_hi)
-                if hi < lo:
-                    lo, hi = hi, lo
-                cmd[local_m, ax_i] = torch.empty(k, device=self.device).uniform_(lo, hi)
+                if t_lo == t_hi:
+                    cmd[local_m, ax_i] = float(t_lo)
+                else:
+                    lo = max(t_lo, g_lo) if t_lo < 0.0 else min(t_lo, g_hi)
+                    hi = min(t_hi, g_hi)
+                    if hi < lo:
+                        lo, hi = hi, lo
+                    cmd[local_m, ax_i] = torch.empty(k, device=self.device).uniform_(lo, hi)
 
         # Occasional standstill commands only on flat terrain
         if "flat" in masks and self.cfg.rel_standing_envs > 0.0:
@@ -151,7 +161,11 @@ class VisionTerrainLevels(ManagerTermBase):
             cmd_dist = cmd_term.commanded_move_distance[ids]
 
             zero = torch.zeros(env.num_envs, device=env.device, dtype=torch.bool)
-            is_climb = (masks.get("high_platform", zero) | masks.get("box_up_down", zero))[ids]
+            is_climb = (
+                masks.get("high_platform", zero)
+                | masks.get("box_up_down", zero)
+                | masks.get("consecutive_walls", zero)
+            )[ids]
 
             # Traversal-based promotion/demotion
             move_up = (max_dist >= float(VISION_TRAVERSE_PROMOTE_DIST_M)) & (~terminated)
@@ -222,11 +236,17 @@ def non_climb_base_contact_vision(
     return hard_hit & (~exempt)
 
 
-def pit_fall_termination(env, max_drop_m: float = VISION_PIT_FALL_DEPTH_M) -> torch.Tensor:
-    """Terminate when falling into a gap or stepping-stone chasm."""
+def pit_fall_termination(
+    env,
+    max_drop_m: float = VISION_PIT_FALL_DEPTH_M,
+    pit_terrains: tuple[str, ...] = VISION_PIT_FALL_TERRAINS,
+) -> torch.Tensor:
+    """Terminate when falling into a gap, stepping-stone, pallet, or balance-beam chasm."""
     masks = get_terrain_masks(env)
-    zero = torch.zeros(env.num_envs, device=env.device, dtype=torch.bool)
-    is_pit = masks.get("gap", zero) | masks.get("stepping_stones", zero)
+    is_pit = torch.zeros(env.num_envs, device=env.device, dtype=torch.bool)
+    for name in pit_terrains:
+        if name in masks:
+            is_pit |= masks[name]
     root_z = tensor(env.scene["robot"].data.root_pos_w)[:, 2]
     origin_z = env.scene.env_origins[:, 2]
     return is_pit & (root_z < (origin_z - float(max_drop_m)))
@@ -237,3 +257,83 @@ def bad_orientation_vision(env, limit_rad: float = VISION_BAD_ORIENTATION_LIMIT_
     gz = tensor(env.scene["robot"].data.projected_gravity_b)[:, 2]
     tilt = torch.acos((-gz).clamp(-1.0, 1.0))
     return tilt > float(limit_rad)
+
+
+def reset_vision_aligned(
+    env,
+    env_ids: torch.Tensor | slice | None,
+    pose_range: dict[str, tuple[float, float]],
+    velocity_range: dict[str, tuple[float, float]],
+    asset_cfg: SceneEntityCfg = SceneEntityCfg("robot"),
+    cardinal_terrains: tuple[str, ...] = VISION_CARDINAL_ALIGNED_TERRAINS,
+    beam_terrains: tuple[str, ...] = VISION_BEAM_ALIGNED_TERRAINS,
+    cardinal_yaw_jitter_rad: float = VISION_CARDINAL_YAW_JITTER_RAD,
+    beam_yaw_jitter_rad: float = VISION_BEAM_YAW_JITTER_RAD,
+    parkour_xy_limit: float = 0.20,
+    beam_xy_limit: float = 0.10,
+) -> None:
+    """Reset root pose with cardinal yaw alignment on parkour/stair rings and narrow balance beams."""
+    asset = env.scene[asset_cfg.name]
+    ids = env_indices(env_ids, env.num_envs, env.device)
+    if ids.numel() == 0:
+        return
+
+    root_states = asset.data.default_root_state.torch[ids].clone()
+    pose_ranges = torch.tensor(
+        [pose_range.get(key, (0.0, 0.0)) for key in ["x", "y", "z", "roll", "pitch", "yaw"]],
+        device=asset.device,
+    )
+    pose_samples = math_utils.sample_uniform(
+        pose_ranges[:, 0],
+        pose_ranges[:, 1],
+        (ids.numel(), 6),
+        device=asset.device,
+    )
+
+    masks = get_terrain_masks(env)
+    cardinal_m = torch.zeros(ids.numel(), device=asset.device, dtype=torch.bool)
+    for name in cardinal_terrains:
+        if name in masks:
+            cardinal_m |= masks[name][ids]
+    beam_m = torch.zeros(ids.numel(), device=asset.device, dtype=torch.bool)
+    for name in beam_terrains:
+        if name in masks:
+            beam_m |= masks[name][ids]
+
+    if bool(cardinal_m.any()):
+        lim = float(parkour_xy_limit)
+        pose_samples[cardinal_m, 0] = pose_samples[cardinal_m, 0].clamp(-lim, lim)
+        pose_samples[cardinal_m, 1] = pose_samples[cardinal_m, 1].clamp(-lim, lim)
+        pose_samples[:, 5] = snap_cardinal_yaw(pose_samples[:, 5], cardinal_m, cardinal_yaw_jitter_rad)
+
+    if bool(beam_m.any()):
+        lim_b = float(beam_xy_limit)
+        pose_samples[beam_m, 0] = pose_samples[beam_m, 0].clamp(-lim_b, lim_b)
+        pose_samples[beam_m, 1] = pose_samples[beam_m, 1].clamp(-lim_b, lim_b)
+        pose_samples[:, 5] = snap_cardinal_yaw(pose_samples[:, 5], beam_m, beam_yaw_jitter_rad)
+
+    positions = root_states[:, 0:3] + env.scene.env_origins[ids] + pose_samples[:, 0:3]
+    orientation_delta = math_utils.quat_from_euler_xyz(
+        pose_samples[:, 3],
+        pose_samples[:, 4],
+        pose_samples[:, 5],
+    )
+    orientations = math_utils.quat_mul(root_states[:, 3:7], orientation_delta)
+
+    velocity_ranges = torch.tensor(
+        [velocity_range.get(key, (0.0, 0.0)) for key in ["x", "y", "z", "roll", "pitch", "yaw"]],
+        device=asset.device,
+    )
+    velocity_samples = math_utils.sample_uniform(
+        velocity_ranges[:, 0],
+        velocity_ranges[:, 1],
+        (ids.numel(), 6),
+        device=asset.device,
+    )
+    velocities = root_states[:, 7:13] + velocity_samples
+
+    asset.write_root_pose_to_sim_index(
+        root_pose=torch.cat([positions, orientations], dim=-1),
+        env_ids=ids,
+    )
+    asset.write_root_velocity_to_sim_index(root_velocity=velocities, env_ids=ids)

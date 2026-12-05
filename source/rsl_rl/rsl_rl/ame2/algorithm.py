@@ -12,6 +12,7 @@ from tensordict import TensorDict
 
 from rsl_rl.base.base_algorithm import BaseAlgorithm
 from rsl_rl.ame2.modules.models import AME2ActorCritic
+from rsl_rl.ame2.muon import Muon
 from rsl_rl.ame2.storage import Ame2RolloutStorage
 
 
@@ -32,17 +33,20 @@ class Ame2PPO(BaseAlgorithm):
         lam: float = 0.95,
         value_loss_coef: float = 1.0,
         use_clipped_value_loss: bool = True,
+        renorm_max_value_loss: float | None = 100.0,
         entropy_coef: float = 0.005,
         entropy_coef_final: float = 0.0015,
         entropy_anneal_start: int = 5000,
         entropy_anneal_end: int = 25000,
+        optimizer: str = "muon",
         learning_rate: float = 1.0e-3,
+        max_learning_rate: float = 1.0e-3,
         max_grad_norm: float = 1.0,
         schedule: str = "adaptive",
         desired_kl: float = 0.01,
         normalize_advantage_per_mini_batch: bool = False,
         use_bf16: bool = False,
-        max_micro_batch_size: int = 8192,
+        max_micro_batch_size: int = 12288,
         teacher_path: str | None = None,
         imitation_coef: float = 0.02,
         repr_coef: float = 0.20,
@@ -59,7 +63,16 @@ class Ame2PPO(BaseAlgorithm):
 
         self.storage = storage
         self.transition = storage.Transition()
-        self.optimizer = optim.Adam(self.policy.parameters(), lr=learning_rate)
+        opt_name = str(optimizer).lower()
+        self.optimizer_name = opt_name
+        if opt_name == "muon":
+            self.optimizer = Muon(self.policy.parameters(), lr=learning_rate)
+        elif opt_name == "adam":
+            self.optimizer = optim.Adam(self.policy.parameters(), lr=learning_rate)
+        elif opt_name == "adamw":
+            self.optimizer = optim.AdamW(self.policy.parameters(), lr=learning_rate)
+        else:
+            raise ValueError(f"Unsupported optimizer={optimizer!r}; expected 'muon', 'adam', or 'adamw'")
 
         self.num_learning_epochs = int(num_learning_epochs)
         self.num_mini_batches = int(num_mini_batches)
@@ -68,11 +81,13 @@ class Ame2PPO(BaseAlgorithm):
         self.lam = float(lam)
         self.value_loss_coef = float(value_loss_coef)
         self.use_clipped_value_loss = bool(use_clipped_value_loss)
+        self.renorm_max_value_loss = float(renorm_max_value_loss) if renorm_max_value_loss is not None else None
         self.entropy_coef_init = float(entropy_coef)
         self.entropy_coef_final = float(entropy_coef_final)
         self.entropy_anneal_start = int(entropy_anneal_start)
         self.entropy_anneal_end = int(entropy_anneal_end)
         self.entropy_coef = float(entropy_coef)
+        self.max_learning_rate = float(max_learning_rate)
         self.max_grad_norm = float(max_grad_norm)
         self.schedule = str(schedule)
         self.desired_kl = float(desired_kl) if desired_kl is not None else None
@@ -174,7 +189,7 @@ class Ame2PPO(BaseAlgorithm):
             if kl_val > self.desired_kl * 2.0:
                 self.learning_rate = max(1.0e-5, self.learning_rate / 1.5)
             elif 0.0 < kl_val < self.desired_kl / 2.0:
-                self.learning_rate = min(1.0e-2, self.learning_rate * 1.5)
+                self.learning_rate = min(self.max_learning_rate, self.learning_rate * 1.5)
         if self.is_multi_gpu:
             lr_tensor = torch.tensor(self.learning_rate, device=self.device)
             torch.distributed.broadcast(lr_tensor, src=0)
@@ -327,6 +342,8 @@ class Ame2PPO(BaseAlgorithm):
                             ).mean()
                         else:
                             value_loss = (ret_v - values).square().mean()
+                        if self.renorm_max_value_loss is not None and value_loss.item() > self.renorm_max_value_loss:
+                            value_loss = value_loss * (self.renorm_max_value_loss / value_loss.detach())
 
                     if not torch.isfinite(value_loss):
                         batch_non_finite = True
@@ -344,7 +361,9 @@ class Ame2PPO(BaseAlgorithm):
 
             if self.is_multi_gpu:
                 self.reduce_parameters()
-            nn.utils.clip_grad_norm_(self.policy.parameters(), self.max_grad_norm)
+            # Separate actor/critic gradient clipping prevents one-shot summit value spikes from squashing actor grads
+            nn.utils.clip_grad_norm_(self.policy.actor_parameters(), self.max_grad_norm)
+            nn.utils.clip_grad_norm_(self.policy.critic_parameters(), self.max_grad_norm)
             self.optimizer.step()
 
             mean_value_loss += b_val

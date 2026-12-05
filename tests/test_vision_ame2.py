@@ -21,6 +21,7 @@ from rsl_rl.ame2 import (
     AME2ActorCritic,
     Ame2Runner,
     MappingNet,
+    Muon,
     ThunderGlobalProbWinnerPipeline,
     export_ame2_jit,
     export_ame2_onnx,
@@ -72,9 +73,13 @@ from thunder_lab3.tasks.vision.config import (
 )
 from thunder_lab3.tasks.vision.mdp.symmetry import ThunderVisionSymmetry
 from thunder_lab3.tasks.vision.terrain_builders import (
+    build_balance_beam_mesh,
     build_box_up_down_mesh,
+    build_climb_down_mesh,
+    build_consecutive_walls_mesh,
     build_gap_ring_mesh,
     build_high_platform_mesh,
+    build_pallets_mesh,
     build_stepping_stones_mesh,
 )
 from train_mapping import train_mapping
@@ -299,11 +304,14 @@ class TestThunderVisionAme2(unittest.TestCase):
                     "policy": ["teacher_prop", "teacher_mapping"],
                     "critic": ["critic_prop", "critic_contacts", "critic_mapping"],
                 },
-                "policy": {"is_student": False, "num_heads": 16},
+                "policy": {"is_student": False, "num_heads": 32, "critic_num_experts": 16, "noise_std_type": "log"},
                 "algorithm": {
                     "num_learning_epochs": 2,
                     "num_mini_batches": 2,
+                    "optimizer": "muon",
                     "learning_rate": 1e-3,
+                    "max_learning_rate": 1e-3,
+                    "renorm_max_value_loss": 100.0,
                     "use_bf16": False,
                     "symmetry_class": "thunder_lab3.tasks.vision.mdp.symmetry:ThunderVisionSymmetry",
                     "use_symmetric_augmentation": True,
@@ -311,10 +319,14 @@ class TestThunderVisionAme2(unittest.TestCase):
             }
             teacher_log_dir = str(Path(tmp) / "teacher_run")
             runner_t = Ame2Runner(env_t, teacher_cfg, log_dir=teacher_log_dir, device="cpu")
+            self.assertIsInstance(runner_t.alg.optimizer, Muon)
+            self.assertEqual(len(runner_t.alg.policy.critic.experts), 16)
+            self.assertEqual(runner_t.alg.policy.map_encoder.mha.num_heads, 32)
             w_before = runner_t.alg.policy.action_head[-1].weight.detach().clone()
             runner_t.learn(num_learning_iterations=2)
             w_after = runner_t.alg.policy.action_head[-1].weight.detach()
             self.assertFalse(torch.allclose(w_before, w_after))
+            self.assertTrue(torch.isfinite(w_after).all())
             # Auto-exported Teacher JIT exists right after final save
             self.assertTrue((Path(teacher_log_dir) / "exported" / "teacher_policy.pt").is_file())
 
@@ -341,10 +353,11 @@ class TestThunderVisionAme2(unittest.TestCase):
                     "policy": ["student_prop_hist", "student_cmds", "neural_map"],
                     "critic": ["critic_prop", "critic_contacts", "critic_mapping"],
                 },
-                "policy": {"is_student": True, "num_heads": 16},
+                "policy": {"is_student": True, "num_heads": 32, "critic_num_experts": 16, "noise_std_type": "log"},
                 "algorithm": {
                     "num_learning_epochs": 2,
                     "num_mini_batches": 2,
+                    "optimizer": "muon",
                     "learning_rate": 1e-3,
                     "switched_lr": 1e-4,
                     "rl_switch_point": 2,
@@ -393,17 +406,22 @@ class TestThunderVisionAme2(unittest.TestCase):
 
     def test_parkour_watertight_meshes_and_edge_masks(self):
         self.assertAlmostEqual(sum(VISION_TERRAIN_PROPORTIONS.values()), 1.0, places=6)
+        self.assertEqual(len(VISION_TERRAIN_PROPORTIONS), 14)
         size = VISION_TILE_SIZE_M
-        for name, result in (
-            ("high_platform", build_high_platform_mesh(size, 3.2, 0.90, return_edge_mask=True)),
-            ("box_up_down", build_box_up_down_mesh(size, 3.0, 0.80, return_edge_mask=True)),
-            ("gap", build_gap_ring_mesh(size, 3.2, 1.00, return_edge_mask=True)),
-            ("stepping_stones", build_stepping_stones_mesh(size, 2.6, 0.42, 0.32, height_jitter=0.05, xy_jitter=0.04, return_edge_mask=True)),
+        for name, expected_oz, result in (
+            ("high_platform", 0.0, build_high_platform_mesh(size, 3.2, 0.90, return_edge_mask=True)),
+            ("box_up_down", 0.0, build_box_up_down_mesh(size, 3.0, 0.80, return_edge_mask=True)),
+            ("consecutive_walls", 0.0, build_consecutive_walls_mesh(size, 2.8, 0.85, return_edge_mask=True)),
+            ("climb_down", 0.85, build_climb_down_mesh(size, 3.6, 0.85, return_edge_mask=True)),
+            ("gap", 0.0, build_gap_ring_mesh(size, 3.2, 1.00, return_edge_mask=True)),
+            ("stepping_stones", 0.0, build_stepping_stones_mesh(size, 2.6, 0.42, 0.32, height_jitter=0.05, xy_jitter=0.04, return_edge_mask=True)),
+            ("pallets", 0.0, build_pallets_mesh(size, 2.6, 0.22, 0.22, height_jitter=0.08, return_edge_mask=True)),
+            ("balance_beam", 0.0, build_balance_beam_mesh(size, 2.6, 0.85, return_edge_mask=True)),
         ):
             mesh, origin, edge_mask = result
             self.assertGreater(len(mesh.faces), 12, msg=name)
             self.assertTrue(np.isfinite(mesh.vertices).all(), msg=name)
-            self.assertAlmostEqual(float(origin[2]), 0.0, places=6, msg=name)
+            self.assertAlmostEqual(float(origin[2]), expected_oz, places=6, msg=name)
             self.assertGreater(int(edge_mask.sum()), 50, msg=f"{name} should flag cliff edges")
             cx, cy = edge_mask.shape[0] // 2, edge_mask.shape[1] // 2
             self.assertFalse(bool(edge_mask[cx, cy]), msg=f"{name} spawn center must not be a cliff edge")
@@ -465,21 +483,60 @@ class TestThunderVisionAme2(unittest.TestCase):
         low_frac = float((env_max <= CERAMIC_TILE_FRICTION_RANGE[1] * 1.06).float().mean())
         self.assertAlmostEqual(low_frac, CERAMIC_TILE_FRICTION_PROB, delta=0.04)
 
-    def test_v2_parkour_contact_and_progressive_speed_contracts(self):
+    def test_v3_parkour_contact_zero_lateral_and_cardinal_yaw_contracts(self):
         from thunder_lab3.tasks.vision.config import (
             VISION_BASE_CONTACT_EXEMPT_TERRAINS,
             VISION_BASE_ILLEGAL_CONTACT_N,
+            VISION_GAP_WIDTH_RANGE_M,
             VISION_INITIAL_CMD_RANGES,
+            VISION_NUM_COLS,
+            VISION_PIT_FALL_DEPTH_M,
+            VISION_PIT_FALL_TERRAINS,
+            VISION_STONE_GAP_RANGE_M,
+            VISION_TERRAIN_COL_COUNTS,
             VISION_TERRAIN_MAX_COMMANDS,
+            snap_cardinal_yaw,
         )
 
-        # 49.15 kg Thunder base contact threshold clears minor bumper grazes & exempts vertical climbs
+        self.assertEqual(sum(VISION_TERRAIN_COL_COUNTS.values()), VISION_NUM_COLS)
+        self.assertEqual(VISION_NUM_COLS, 24)
+        # 49.15 kg Thunder base contact threshold clears minor bumper grazes & exempts parkour/chasms
         self.assertGreaterEqual(VISION_BASE_ILLEGAL_CONTACT_N, 150.0)
-        for exempt in ("high_platform", "box_up_down", "discrete_boxes"):
+        for exempt in (
+            "high_platform", "box_up_down", "consecutive_walls", "climb_down",
+            "discrete_boxes", "gap", "stepping_stones", "pallets", "balance_beam",
+        ):
             self.assertIn(exempt, VISION_BASE_CONTACT_EXEMPT_TERRAINS)
-        # Gentle progressive initial speed so untrained robots do not slam into L0 walls at 1.2+ m/s
+        self.assertEqual(VISION_PIT_FALL_DEPTH_M, 0.25)
+        for pit in ("gap", "stepping_stones", "pallets", "balance_beam"):
+            self.assertIn(pit, VISION_PIT_FALL_TERRAINS)
+
+        # L0 gap (12 cm) and stone gap (6 cm) stay below 20 cm wheel diameter so L0 is traversable
+        self.assertLess(VISION_GAP_WIDTH_RANGE_M[0], 0.18)
+        self.assertLess(VISION_STONE_GAP_RANGE_M[0], 0.08)
+
+        # Zero lateral vy + small yaw + forward-only vx on every high-platform / parkour / chasm tile
+        for parkour in (
+            "high_platform", "box_up_down", "consecutive_walls", "climb_down",
+            "gap", "stepping_stones", "pallets", "balance_beam",
+        ):
+            b = VISION_TERRAIN_MAX_COMMANDS[parkour]
+            self.assertEqual(b["lin_vel_y"], (0.0, 0.0), msg=parkour)
+            self.assertGreater(b["lin_vel_x"][0], 0.0, msg=parkour)
+            self.assertLessEqual(abs(b["ang_vel_yaw"][1]), 0.20, msg=parkour)
+
+        # Cardinal yaw snapping keeps angles within jitter of {0, +/-pi/2, pi}
+        torch.manual_seed(0)
+        raw = (torch.rand(256) * 2.0 - 1.0) * math.pi
+        mask = torch.ones(256, dtype=torch.bool)
+        jitter = math.radians(15.0)
+        snapped = snap_cardinal_yaw(raw, mask, jitter)
+        nearest_cardinal = torch.round(snapped / (0.5 * math.pi)) * (0.5 * math.pi)
+        ang_err = torch.atan2(torch.sin(snapped - nearest_cardinal), torch.cos(snapped - nearest_cardinal)).abs()
+        self.assertLessEqual(float(ang_err.max()), jitter + 1e-5)
+
+        # Gentle progressive initial speed
         self.assertLessEqual(VISION_INITIAL_CMD_RANGES["lin_vel_x"][1], 0.80)
-        self.assertLessEqual(VISION_TERRAIN_MAX_COMMANDS["gap"]["lin_vel_x"][0], 0.50)
 
 
 if __name__ == "__main__":
