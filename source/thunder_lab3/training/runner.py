@@ -114,7 +114,13 @@ class ThunderMoeCtsRunner(MoeCtsRunner):
             allow_urdf_change = os.environ.get("NEWPOSE_WARMSTART_ALLOW_URDF_CHANGE") == "1"
             locked_fields = ("network",) if allow_urdf_change else ("urdf_sha256", "network")
             for key in locked_fields:
-                if self._training_contract.get(key) != saved["training_contract"].get(key):
+                cur_val = self._training_contract.get(key)
+                src_val = saved["training_contract"].get(key)
+                if key == "network" and isinstance(cur_val, dict) and isinstance(src_val, dict):
+                    # teacher_height_scan_max_abs_x is a runtime input mask (not a parameter shape or buffer).
+                    cur_val = {k: v for k, v in cur_val.items() if k != "teacher_height_scan_max_abs_x"}
+                    src_val = {k: v for k, v in src_val.items() if k != "teacher_height_scan_max_abs_x"}
+                if cur_val != src_val:
                     raise ValueError(f"Thunder warmstart mismatch on locked field: {key}")
             infos = super()._load_checkpoint_state(saved, load_optimizer=False)
             warm_lr = min(float(self.alg.learning_rate), float(WARMSTART_MAX_LEARNING_RATE))

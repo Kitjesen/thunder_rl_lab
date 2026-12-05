@@ -316,6 +316,14 @@ class FreshRunnerTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "network"):
                     wrong_net.load(ckpt)
 
+            # Changing only teacher_height_scan_max_abs_x (a runtime input mask, not a parameter shape) is warmstart-compatible.
+            remasked = ThunderMoeCtsRunner(target_env, runner_config(), device="cpu")
+            remasked._training_contract["network"]["teacher_height_scan_max_abs_x"] = 0.55
+            with patch.dict(os.environ, {"NEWPOSE_WARMSTART_WEIGHTS_ONLY": "1"}):
+                remasked.load(ckpt)
+            self.assertEqual(remasked.completed_updates, 0)
+            self.assertTrue(equal_nested(remasked.alg.policy.state_dict(), source_weights))
+
     def test_act_and_evaluate_matches_separate_act_and_evaluate(self):
         env = NativeSyntheticEnv()
         runner = ThunderMoeCtsRunner(env, runner_config(), device="cpu")
