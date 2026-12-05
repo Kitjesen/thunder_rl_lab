@@ -128,7 +128,7 @@ def front_depth_camera_cfg(update_period: float = CAMERA1_UPDATE_PERIOD_S) -> Ra
     return RayCasterCfg(
         prim_path="{ENV_REGEX_NS}/Robot/.*base_link",
         offset=RayCasterCfg.OffsetCfg(pos=CAMERA1_POS_B, rot=CAMERA1_QUAT_WXYZ),
-        ray_alignment="full",
+        ray_alignment="base",
         pattern_cfg=PinholeDepthPatternCfg(),
         mesh_prim_paths=["/World/ground"],
         global_world_only=True,
@@ -146,7 +146,7 @@ def front_lidar_cfg(
     return RayCasterCfg(
         prim_path="{ENV_REGEX_NS}/Robot/.*base_link",
         offset=RayCasterCfg.OffsetCfg(pos=LIDAR1_POS_B, rot=LIDAR1_QUAT_WXYZ),
-        ray_alignment="full",
+        ray_alignment="base",
         pattern_cfg=Mid360RosettePatternCfg(raydirs_npy_path=raydirs_npy_path),
         mesh_prim_paths=["/World/ground"],
         global_world_only=True,
@@ -189,28 +189,25 @@ class DepthLidarNeuralMapSensor(SensorBase):
         import gc
         from isaaclab.scene import InteractiveScene
 
+        super()._initialize_impl()
         self._scene = next(
             o for o in gc.get_objects() if isinstance(o, InteractiveScene) and "robot" in o.articulations
         )
-        self._num_envs = int(self._scene.num_envs)
-        self._device = torch.device(self._scene.device)
+        self._torch_device = torch.device(self._device)
 
-        self._is_outdated = torch.ones(self._num_envs, dtype=torch.bool, device=self._device)
-        self._timestamp = torch.zeros(self._num_envs, device=self._device)
-        self._timestamp_last_update = torch.zeros_like(self._timestamp)
-        self._is_first_update = torch.ones(self._num_envs, dtype=torch.bool, device=self._device)
-        self._last_xyzyaw = torch.zeros((self._num_envs, 4), device=self._device)
-        self._query_drift = torch.zeros((self._num_envs, 3), device=self._device)
+        self._is_first_update = torch.ones(self._num_envs, dtype=torch.bool, device=self._torch_device)
+        self._last_xyzyaw = torch.zeros((self._num_envs, 4), device=self._torch_device)
+        self._query_drift = torch.zeros((self._num_envs, 3), device=self._torch_device)
 
         # Optional per-frame frozen Depth frame buffer for USB freeze simulation
         self._prev_depth_hits: torch.Tensor | None = None
 
         # Precompute sensor and policy base-yaw grids
         self.xs_s, self.ys_s = make_local_sensor_grid_xy(
-            self.cfg.local_x_range, self.cfg.local_y_range, self.cfg.local_res, device=self._device
+            self.cfg.local_x_range, self.cfg.local_y_range, self.cfg.local_res, device=self._torch_device
         )
         self.xb, self.yb = make_policy_grid_xy(
-            self.cfg.policy_l, self.cfg.policy_w, self.cfg.policy_res, self.cfg.policy_x_mid, device=self._device
+            self.cfg.policy_l, self.cfg.policy_w, self.cfg.policy_res, self.cfg.policy_x_mid, device=self._torch_device
         )
         # Normalized coordinate channels in [-1, 1] matching Teacher map layout
         x_norm = 2.0 * (self.xb - self.xb.min()) / (self.xb.max() - self.xb.min()).clamp_min(1e-6) - 1.0
@@ -221,7 +218,7 @@ class DepthLidarNeuralMapSensor(SensorBase):
         model_path = os.environ.get("THUNDER_VISION_MAPPING_NET") or self.cfg.mapping_net_path
         self.mapping_model = None
         if model_path and os.path.isfile(model_path):
-            self.mapping_model = torch.jit.load(model_path, map_location=self._device).eval()
+            self.mapping_model = torch.jit.load(model_path, map_location=self._torch_device).eval()
 
         self.pipeline = ThunderGlobalProbWinnerPipeline(
             xs_local=self.xs_s,
@@ -235,10 +232,10 @@ class DepthLidarNeuralMapSensor(SensorBase):
             overwrite_drop_m=self.cfg.overwrite_drop_m,
             overwrite_std_max=self.cfg.overwrite_std_max,
             ground_reject_slope=self.cfg.ground_reject_slope,
-            device=self._device,
+            device=self._torch_device,
         )
         self._data_output = torch.zeros(
-            (self._num_envs, self.cfg.policy_l, self.cfg.policy_w, 4), device=self._device
+            (self._num_envs, self.cfg.policy_l, self.cfg.policy_w, 4), device=self._torch_device
         )
 
     @property
@@ -265,33 +262,38 @@ class DepthLidarNeuralMapSensor(SensorBase):
         self._data_output = torch.cat([coords, mean_rel.unsqueeze(-1), var_rel.unsqueeze(-1)], dim=-1)
         return self._data_output
 
-    def reset(self, env_ids: Sequence[int] | None = None) -> None:
-        if env_ids is None:
-            ids = torch.arange(self._num_envs, device=self._device, dtype=torch.long)
-        else:
-            ids = torch.as_tensor(env_ids, device=self._device, dtype=torch.long).reshape(-1)
-        mask = torch.zeros(self._num_envs, dtype=torch.bool, device=self._device)
-        mask[ids] = True
-        self.pipeline.reset(mask)
-        self._is_first_update[ids] = True
-        self._last_xyzyaw[ids] = 0.0
-        if self.cfg.enable_corruption and (self.cfg.odom_drift_xy_m > 0.0 or self.cfg.odom_drift_z_m > 0.0):
-            self._query_drift[ids, :2] = torch.empty((len(ids), 2), device=self._device).uniform_(
-                -self.cfg.odom_drift_xy_m, self.cfg.odom_drift_xy_m
-            )
-            self._query_drift[ids, 2] = torch.empty((len(ids),), device=self._device).uniform_(
-                -self.cfg.odom_drift_z_m, self.cfg.odom_drift_z_m
-            )
-        else:
-            self._query_drift[ids] = 0.0
-        super().reset(env_ids)
+    def reset(self, env_ids: Sequence[int] | None = None, env_mask=None) -> None:
+        import warp as wp
 
-    def _update_buffers_impl(self, env_ids: Sequence[int]) -> None:
-        ids = (
-            env_ids.to(device=self._device, dtype=torch.long).reshape(-1)
-            if isinstance(env_ids, torch.Tensor)
-            else torch.as_tensor(env_ids, device=self._device, dtype=torch.long).reshape(-1)
-        )
+        resolved_mask = self._resolve_indices_and_mask(env_ids, env_mask)
+        mask = wp.to_torch(resolved_mask).bool()
+        ids = mask.nonzero(as_tuple=False).flatten()
+        if ids.numel() > 0:
+            self.pipeline.reset(mask)
+            self._is_first_update[ids] = True
+            self._last_xyzyaw[ids] = 0.0
+            if self.cfg.enable_corruption and (self.cfg.odom_drift_xy_m > 0.0 or self.cfg.odom_drift_z_m > 0.0):
+                self._query_drift[ids, :2] = torch.empty((len(ids), 2), device=self._torch_device).uniform_(
+                    -self.cfg.odom_drift_xy_m, self.cfg.odom_drift_xy_m
+                )
+                self._query_drift[ids, 2] = torch.empty((len(ids),), device=self._torch_device).uniform_(
+                    -self.cfg.odom_drift_z_m, self.cfg.odom_drift_z_m
+                )
+            else:
+                self._query_drift[ids] = 0.0
+        super().reset(env_ids=env_ids, env_mask=resolved_mask)
+
+    def _update_buffers_impl(self, env_mask) -> None:
+        import warp as wp
+
+        if isinstance(env_mask, wp.array):
+            ids = wp.to_torch(env_mask).bool().nonzero(as_tuple=False).flatten()
+        elif isinstance(env_mask, torch.Tensor) and env_mask.dtype == torch.bool:
+            ids = env_mask.nonzero(as_tuple=False).flatten()
+        elif isinstance(env_mask, torch.Tensor):
+            ids = env_mask.to(device=self._torch_device, dtype=torch.long).reshape(-1)
+        else:
+            ids = torch.as_tensor(env_mask, device=self._torch_device, dtype=torch.long).reshape(-1)
         n = ids.numel()
         if n == 0:
             return
@@ -319,9 +321,9 @@ class DepthLidarNeuralMapSensor(SensorBase):
         if self.cfg.enable_corruption and self.cfg.depth_freeze_prob > 0.0:
             if self._prev_depth_hits is None or self._prev_depth_hits.shape[1:] != cam_hits.shape[1:]:
                 self._prev_depth_hits = torch.full(
-                    (self._num_envs, *cam_hits.shape[1:]), float("inf"), device=self._device, dtype=cam_hits.dtype
+                    (self._num_envs, *cam_hits.shape[1:]), float("inf"), device=self._torch_device, dtype=cam_hits.dtype
                 )
-            freeze = (torch.rand(n, device=self._device) < self.cfg.depth_freeze_prob) & (~self._is_first_update[ids])
+            freeze = (torch.rand(n, device=self._torch_device) < self.cfg.depth_freeze_prob) & (~self._is_first_update[ids])
             cam_hits = torch.where(freeze.view(n, 1, 1), self._prev_depth_hits[ids], cam_hits)
             self._prev_depth_hits[ids] = cam_hits
 
@@ -337,7 +339,7 @@ class DepthLidarNeuralMapSensor(SensorBase):
         # Per-env modality fusion dropout DR (forces graceful camera-only / lidar-only fallback)
         if self.cfg.enable_corruption and self.cfg.enable_modality_dropout:
             use_depth, use_lidar = sample_modality_dropout(
-                n, self._device, both_prob=self.cfg.fusion_both_prob, lidar_only_prob=self.cfg.fusion_lidar_only_prob
+                n, self._torch_device, both_prob=self.cfg.fusion_both_prob, lidar_only_prob=self.cfg.fusion_lidar_only_prob
             )
             cam_hits = torch.where(use_depth.view(n, 1, 1), cam_hits, torch.full_like(cam_hits, float("inf")))
             lid_hits = torch.where(use_lidar.view(n, 1, 1), lid_hits, torch.full_like(lid_hits, float("inf")))
@@ -405,6 +407,7 @@ class DepthLidarNeuralMapSensorCfg(SensorBaseCfg):
     """Configuration for Thunder V5's fused camera1 + lidar1 AME-2 neural elevation map sensor."""
 
     class_type: type = DepthLidarNeuralMapSensor
+    prim_path: str = "{ENV_REGEX_NS}/Robot/.*base_link"
     update_period: float = CAMERA1_UPDATE_PERIOD_S
     depth_sensor_name: str = "front_depth_camera"
     lidar_sensor_name: str = "front_lidar"

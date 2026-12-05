@@ -200,8 +200,15 @@ class StudentPropHistTerm(ManagerTermBase):
             self._roll_bias[idx] = 0.0
             self._pitch_bias[idx] = 0.0
 
-    def __call__(self, env, **kwargs) -> torch.Tensor:
-        del kwargs
+    def __call__(
+        self,
+        env,
+        hist_len: int = VISION_STUDENT_HIST_LEN,
+        max_delay_steps: int = OBS_DELAY_MAX_STEPS,
+        imu_tilt_bias_rad: float = IMU_TILT_BIAS_RAD,
+        enable_corruption: bool = True,
+    ) -> torch.Tensor:
+        del hist_len, max_delay_steps, imu_tilt_bias_rad, enable_corruption
         step = int(env.common_step_counter)
         if step == self._last_step:
             return self._buf

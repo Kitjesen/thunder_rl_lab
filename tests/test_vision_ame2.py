@@ -410,15 +410,28 @@ class TestThunderVisionAme2(unittest.TestCase):
 
     def test_grounded_climb_rewards_anti_pogo_hack(self):
         # Env 0: mid-air pogo jump (0 wheels grounded) -> must get ZERO progress & ZERO summit
-        # Env 1: 4 wheels grounded on 0.60 m summit deck -> must get one-shot summit bonus once
-        root_z = torch.tensor([1.10, 1.05])
-        origin_z = torch.tensor([0.0, 0.0])
-        wheel_z = torch.tensor([[0.65, 0.65, 0.65, 0.65], [0.60, 0.60, 0.60, 0.60]])
-        wheel_contact = torch.tensor([[False, False, False, False], [True, True, True, True]])
-        wall_h = torch.tensor([0.60, 0.60])
-        is_climb = torch.tensor([True, True])
-        max_z = torch.zeros(2)
-        summit = torch.zeros(2, dtype=torch.bool)
+        # Env 1: standing on flat floor at L0 spawn (hub z=0.10 m, root z=0.45 m) vs 0.15 m wall -> ZERO
+        # Env 2: 4 wheels grounded on 0.60 m summit deck (hub z=0.70 m, root z=1.05 m) -> one-shot summit once
+        root_z = torch.tensor([1.10, 0.45, 1.05])
+        origin_z = torch.tensor([0.0, 0.0, 0.0])
+        wheel_z = torch.tensor(
+            [
+                [0.75, 0.75, 0.75, 0.75],
+                [0.10, 0.10, 0.10, 0.10],
+                [0.70, 0.70, 0.70, 0.70],
+            ]
+        )
+        wheel_contact = torch.tensor(
+            [
+                [False, False, False, False],
+                [True, True, True, True],
+                [True, True, True, True],
+            ]
+        )
+        wall_h = torch.tensor([0.60, 0.15, 0.60])
+        is_climb = torch.tensor([True, True, True])
+        max_z = torch.zeros(3)
+        summit = torch.zeros(3, dtype=torch.bool)
 
         prog, bonus, clean, max_z2, summit2 = compute_grounded_climb_rewards(
             root_z, origin_z, wheel_z, wheel_contact, wall_h, is_climb, max_z, summit
@@ -426,16 +439,19 @@ class TestThunderVisionAme2(unittest.TestCase):
         self.assertEqual(float(prog[0]), 0.0)
         self.assertEqual(float(bonus[0]), 0.0)
         self.assertEqual(float(clean[0]), 0.0)
-        self.assertAlmostEqual(float(prog[1]), 1.0, places=5)
-        self.assertEqual(float(bonus[1]), 1.0)
-        self.assertEqual(float(clean[1]), 1.0)
+        self.assertEqual(float(prog[1]), 0.0)
+        self.assertEqual(float(bonus[1]), 0.0)
+        self.assertEqual(float(clean[1]), 0.0)
+        self.assertAlmostEqual(float(prog[2]), 1.0, places=5)
+        self.assertEqual(float(bonus[2]), 1.0)
+        self.assertEqual(float(clean[2]), 1.0)
         # Second step on summit gives 0 duplicate one-shot bonus while retaining on_summit_clean
         prog2, bonus2, clean2, _, _ = compute_grounded_climb_rewards(
             root_z, origin_z, wheel_z, wheel_contact, wall_h, is_climb, max_z2, summit2
         )
-        self.assertEqual(float(prog2[1]), 0.0)
-        self.assertEqual(float(bonus2[1]), 0.0)
-        self.assertEqual(float(clean2[1]), 1.0)
+        self.assertEqual(float(prog2[2]), 0.0)
+        self.assertEqual(float(bonus2[2]), 0.0)
+        self.assertEqual(float(clean2[2]), 1.0)
 
     def test_two_layer_ceramic_tile_friction_contract(self):
         self.assertEqual(TERRAIN_BASE_FRICTION, 0.01)

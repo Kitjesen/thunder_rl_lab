@@ -25,6 +25,7 @@ from isaaclab_newton.physics import (
     NewtonCollisionPipelineCfg,
     NewtonShapeCfg,
 )
+from go2_rl_lab.tasks.mixed.mdp.events import reset_root_state_uniform as go2_reset_root_state_uniform
 from go2_rl_lab.tasks.mixed.mdp import rewards as go2_rewards
 
 from thunder_lab3.assets.contract import POSE, POSE_SPAWN_HEIGHT
@@ -33,7 +34,6 @@ from thunder_lab3.tasks.thunder.config import (
     ACTION_DELAY_MAX_STEPS,
     CONTACT_FORCE_THRESHOLD_N,
     DEFAULT_ROBOT_FRICTION,
-    FRESH_ACTION_RATE_L2_WEIGHT,
     FRESH_ACTION_SMOOTHNESS_L2_WEIGHT,
     FRESH_FLAT_ORIENTATION_L2_WEIGHT,
     FRESH_FLAT_POSTURE_SCALE,
@@ -56,6 +56,7 @@ from thunder_lab3.tasks.thunder.config import (
     FRESH_SLOPE_POSTURE_SCALE,
     FRESH_SMOOTH_SYMMETRY_LAT_STD,
     FRESH_SMOOTH_SYMMETRY_WEIGHT,
+    FRESH_STAIRS_DOWN_POSTURE_SCALE,
     FRESH_STAND_STILL_POSTURE_SCALE,
     FRESH_TARGET_HEIGHT,
     FRESH_TRACK_YAW_STD,
@@ -291,7 +292,7 @@ class VisionCommandsCfg:
 class VisionEventsCfg:
     reset_scene = EventTermCfg(func=lab_mdp.reset_scene_to_default, mode="reset")
     reset_root = EventTermCfg(
-        func=lab_mdp.reset_root_state_uniform,
+        func=go2_reset_root_state_uniform,
         mode="reset",
         params={
             "pose_range": {"x": (-0.35, 0.35), "y": (-0.35, 0.35), "z": (0.0, 0.04), "roll": (-0.08, 0.08), "pitch": (-0.08, 0.08), "yaw": (-math.pi, math.pi)},
@@ -410,14 +411,15 @@ class VisionRewardsCfg:
         params={
             "command_name": "base_velocity",
             "asset_cfg": THIGH_CALF,
-            "flat_scale": FRESH_FLAT_POSTURE_SCALE,
+            "flat_moving_scale": FRESH_FLAT_POSTURE_SCALE,
             "stand_still_scale": FRESH_STAND_STILL_POSTURE_SCALE,
             "slope_scale": FRESH_SLOPE_POSTURE_SCALE,
+            "stairs_down_scale": FRESH_STAIRS_DOWN_POSTURE_SCALE,
             "l2_scale": FRESH_POSTURE_L2_SCALE,
         },
     )
     smooth_symmetry_l2 = RewardTermCfg(
-        func=thunder_mdp.smooth_sagittal_symmetry_l2,
+        func=thunder_mdp.smooth_leg_symmetry_l2,
         weight=FRESH_SMOOTH_SYMMETRY_WEIGHT,
         params={
             "command_name": "base_velocity",
@@ -443,7 +445,7 @@ class VisionRewardsCfg:
     joint_acc_l2 = RewardTermCfg(func=go2_rewards.clipped_joint_acc_l2, weight=-3.0e-7, params={"asset_cfg": LEGS, "max_penalty": 1.0e8})
     joint_power = RewardTermCfg(func=go2_rewards.joint_power, weight=-1.5e-5, params={"asset_cfg": LEGS})
     joint_pos_limits = RewardTermCfg(func=lab_mdp.joint_pos_limits, weight=-2.0, params={"asset_cfg": LEGS})
-    action_rate_l2 = RewardTermCfg(func=go2_rewards.clipped_action_rate_l2, weight=FRESH_ACTION_RATE_L2_WEIGHT, params={"max_penalty": 20.0})
+    action_rate_l2 = RewardTermCfg(func=go2_rewards.clipped_action_rate_l2, weight=-0.01, params={"max_penalty": 20.0})
     action_smoothness_l2 = RewardTermCfg(func=go2_rewards.clipped_action_smoothness_l2, weight=FRESH_ACTION_SMOOTHNESS_L2_WEIGHT, params={"max_penalty": 50.0})
     contact_forces = RewardTermCfg(
         func=lab_mdp.contact_forces,

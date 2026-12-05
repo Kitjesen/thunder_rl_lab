@@ -359,7 +359,9 @@ class randomize_motor_strength(ManagerTermBase):
             else:
                 writer_joint_ids = global_indices.to(device=self.asset.device, dtype=torch.long)
 
-            is_implicit = getattr(actuator, "is_implicit_model", False)
+            is_implicit = getattr(actuator, "is_implicit_model", False) or (
+                actuator_name not in self.default_actuator_effort_limit
+            )
             if is_implicit:
                 if self.default_joint_effort_limits is None:
                     continue

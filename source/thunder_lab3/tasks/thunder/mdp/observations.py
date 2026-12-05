@@ -230,13 +230,21 @@ class NoisyPolicyFrame(ManagerTermBase):
 
 
 def actuator_ratios(robot, canonical):
-    # Explicit PD stores gains in its actuator, while implicit gains belong to the articulation.
+    # Explicit PD stores gains in its actuator, while implicit/Newton gains belong to robot.data.
     q_ref = robot.data.joint_pos.torch
-    kp = torch.zeros_like(q_ref)
-    kd = torch.zeros_like(q_ref)
+    if hasattr(robot.data, "joint_stiffness") and robot.data.joint_stiffness is not None:
+        kp = robot.data.joint_stiffness.torch.clone()
+    else:
+        kp = torch.zeros_like(q_ref)
+    if hasattr(robot.data, "joint_damping") and robot.data.joint_damping is not None:
+        kd = robot.data.joint_damping.torch.clone()
+    else:
+        kd = torch.zeros_like(q_ref)
     for actuator in robot.actuators.values():
-        kp[:, actuator.joint_indices] = actuator.stiffness
-        kd[:, actuator.joint_indices] = actuator.damping
+        if hasattr(actuator, "stiffness") and hasattr(actuator, "joint_indices"):
+            kp[:, actuator.joint_indices] = actuator.stiffness
+        if hasattr(actuator, "damping") and hasattr(actuator, "joint_indices"):
+            kd[:, actuator.joint_indices] = actuator.damping
     # Cache canonical gain_order & normalizer per (device, dtype) to eliminate per-step string lookups & H2D copies.
     cache = getattr(robot, "_thunder_actuator_ratio_cache", None)
     key = (q_ref.device, q_ref.dtype)

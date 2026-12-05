@@ -190,9 +190,10 @@ VISION_TERRAIN_MAX_COMMANDS = {
 VISION_BAD_ORIENTATION_LIMIT_RAD = 2.05  # Allows dynamic high-platform rearing (~117 deg) while rejecting flips
 VISION_PIT_FALL_DEPTH_M = 0.55
 VISION_BASE_ILLEGAL_CONTACT_N = 60.0
-VISION_CLIMB_SUMMIT_CLEARANCE_M = 0.18
-VISION_CLIMB_DECK_MARGIN_M = 0.10
+VISION_CLIMB_SUMMIT_CLEARANCE_M = 0.32
+VISION_CLIMB_DECK_MARGIN_M = 0.05
 VISION_CLIMB_MIN_DECK_Z_M = 0.06
+VISION_WHEEL_RADIUS_M = 0.10
 VISION_CLIMB_MIN_WHEELS_CONTACT = 2
 VISION_CLIMB_CONTACT_THRESHOLD_N = 10.0
 
@@ -499,10 +500,12 @@ def compute_grounded_climb_rewards(
     min_deck_z_m: float = VISION_CLIMB_MIN_DECK_Z_M,
     summit_clearance_m: float = VISION_CLIMB_SUMMIT_CLEARANCE_M,
     min_wheels_contact: int = VISION_CLIMB_MIN_WHEELS_CONTACT,
+    wheel_radius_m: float = VISION_WHEEL_RADIUS_M,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
-    """Pure-PyTorch grounded climb progress & summit success math (prevents mid-air pogo hacking)."""
+    """Pure-PyTorch grounded climb progress & summit success math (prevents mid-air pogo & spawn-floor hacks)."""
     active = is_climb_tile & (wall_height > float(min_deck_z_m))
-    wheel_rel_z = wheel_z - origin_z.unsqueeze(1)
+    # Subtract wheel radius so flat-floor spawn (hub z = +0.10 m) measures 0.00 m contact patch height
+    wheel_rel_z = (wheel_z - float(wheel_radius_m)) - origin_z.unsqueeze(1)
     grounded = wheel_contact.bool()
     n_grounded = grounded.sum(dim=1)
 

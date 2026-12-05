@@ -54,7 +54,7 @@ class VisionClimbProgress(ManagerTermBase):
         terrain = env.scene.terrain
 
         root_z = tensor(robot.data.root_pos_w)[:, 2]
-        origin_z = terrain.env_origins[:, 2]
+        origin_z = env.scene.env_origins[:, 2]
         wheel_z = tensor(robot.data.body_pos_w)[:, asset_cfg.body_ids, 2]
         wheel_f = torch.linalg.norm(tensor(sensor.data.net_normal_forces_w)[:, sensor_cfg.body_ids], dim=-1)
         wheel_contact = wheel_f > float(VISION_CLIMB_CONTACT_THRESHOLD_N)
@@ -115,7 +115,7 @@ def wheel_edge_penalty(
     robot = env.scene[asset_cfg.name]
     sensor = env.scene.sensors[sensor_cfg.name]
     wheel_xy = tensor(robot.data.body_pos_w)[:, asset_cfg.body_ids, :2]  # (N, 4, 2)
-    origin_xy = terrain.env_origins[:, :2].unsqueeze(1)
+    origin_xy = env.scene.env_origins[:, :2].unsqueeze(1)
     size = terrain.cfg.terrain_generator.size
     res = float(getattr(terrain, "edge_grid_res", 0.05))
     local_x = wheel_xy[..., 0] - origin_xy[..., 0] + 0.5 * float(size[0])
@@ -181,7 +181,7 @@ def vision_obstacle_stride_clearance(
     active = _mask_union(env, OBSTACLE_STEP_VISION_TERRAINS)
     cmd_norm = torch.linalg.norm(env.command_manager.get_command("base_velocity")[:, :2], dim=1)
     sensor = env.scene.sensors[sensor_cfg.name]
-    first_contact = sensor.compute_first_contact(env.step_dt)[:, sensor_cfg.body_ids]
+    first_contact = tensor(sensor.compute_first_contact(env.step_dt))[:, sensor_cfg.body_ids]
     last_air = tensor(sensor.data.last_air_time)[:, sensor_cfg.body_ids]
     reward = ((last_air.clamp(max=float(max_air_s)) - float(min_air_s)).clamp_min(0.0) * first_contact.float()).sum(dim=1)
     return torch.where(active & (cmd_norm > 0.15), reward, torch.zeros_like(reward))

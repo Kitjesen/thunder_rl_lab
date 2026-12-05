@@ -19,6 +19,7 @@ from thunder_lab3.tasks.thunder.terrain import (
     ThunderMeshTerrainCfg,
     ThunderPyramidStairsTerrainCfg,
     ThunderTerrainImporter,
+    ThunderTerrainImporterCfg,
     bounded_boxes_terrain,
     single_curb_step_terrain,
 )
@@ -142,6 +143,9 @@ def _stepping_stones_fn(difficulty: float, cfg: VisionSteppingStonesCfg):
     return [mesh], origin
 
 
+_VISION_GENERATOR_META: dict[int | str, tuple[np.ndarray, np.ndarray]] = {}
+
+
 class ThunderVisionTerrainGenerator(ThunderExactStairsGenerator):
     """Generates watertight Thunder parkour tiles + 5 cm cliff-edge masks & per-tile wall heights."""
 
@@ -153,11 +157,18 @@ class ThunderVisionTerrainGenerator(ThunderExactStairsGenerator):
             (cfg.num_rows, cfg.num_cols, self._edge_nx, self._edge_ny), dtype=np.bool_
         )
         self.tile_wall_heights_np = np.zeros((cfg.num_rows, cfg.num_cols), dtype=np.float32)
-        self._current_rc: tuple[int, int] | None = None
+        self._pending_tile_meta: tuple[np.ndarray | None, float] = (None, 0.0)
         super().__init__(cfg, device=device)
+        meta = (self.edge_masks_np, self.tile_wall_heights_np)
+        _VISION_GENERATOR_META[id(cfg)] = meta
+        _VISION_GENERATOR_META["__latest__"] = meta
 
     def _add_sub_terrain(self, mesh, origin, row: int, col: int, sub_terrain_cfg) -> None:
-        self._current_rc = (int(row), int(col))
+        mask, wall_h = self._pending_tile_meta
+        if mask is not None and mask.shape == (self._edge_nx, self._edge_ny):
+            self.edge_masks_np[int(row), int(col)] = mask
+        self.tile_wall_heights_np[int(row), int(col)] = float(wall_h)
+        self._pending_tile_meta = (None, 0.0)
         super()._add_sub_terrain(mesh, origin, row, col, sub_terrain_cfg)
 
     def _get_terrain_mesh(self, difficulty: float, cfg):
@@ -214,15 +225,10 @@ class ThunderVisionTerrainGenerator(ThunderExactStairsGenerator):
             transform[:2, 3] = -0.5 * size[0], -0.5 * size[1]
             mesh.apply_transform(transform)
             origin = np.asarray(origin, dtype=np.float64) + transform[:3, 3]
-            # Record edge mask / wall height keyed by difficulty & sub-terrain order via list fallback
-            if not hasattr(self, "_generated_meta"):
-                self._generated_meta = []
-            self._generated_meta.append((mask, float(wall_h)))
+            self._pending_tile_meta = (mask, float(wall_h))
             return mesh, origin
 
-        if not hasattr(self, "_generated_meta"):
-            self._generated_meta = []
-        self._generated_meta.append((None, 0.0))
+        self._pending_tile_meta = (None, 0.0)
         return super()._get_terrain_mesh(difficulty, cfg)
 
 
@@ -231,33 +237,23 @@ class ThunderVisionTerrainImporter(ThunderTerrainImporter):
 
     def __init__(self, cfg: TerrainImporterCfg):
         super().__init__(cfg)
-        gen = getattr(self, "_terrain_generator", None)
-        if gen is not None and hasattr(gen, "_generated_meta"):
-            rows, cols = int(gen.cfg.num_rows), int(gen.cfg.num_cols)
-            meta = gen._generated_meta
-            if len(meta) == rows * cols:
-                # Curriculum generator iterates col-major (col outer, row inner) in Isaac Lab
-                idx = 0
-                for c in range(cols):
-                    for r in range(rows):
-                        mask, wh = meta[idx]
-                        if mask is not None and mask.shape == (gen._edge_nx, gen._edge_ny):
-                            gen.edge_masks_np[r, c] = mask
-                        gen.tile_wall_heights_np[r, c] = wh
-                        idx += 1
-            self.edge_masks = torch.from_numpy(gen.edge_masks_np).to(device=self.device, dtype=torch.bool)
-            self.tile_wall_heights = torch.from_numpy(gen.tile_wall_heights_np).to(
-                device=self.device, dtype=torch.float32
-            )
-            self.edge_grid_res = float(VISION_EDGE_GRID_RES_M)
+        meta = _VISION_GENERATOR_META.pop(id(cfg.terrain_generator), None)
+        if meta is None:
+            meta = _VISION_GENERATOR_META.pop("__latest__", None)
+        else:
+            _VISION_GENERATOR_META.pop("__latest__", None)
+        self.edge_grid_res = float(VISION_EDGE_GRID_RES_M)
+        if meta is not None:
+            edge_masks_np, wall_heights_np = meta
+            self.edge_masks = torch.from_numpy(edge_masks_np).to(device=self.device, dtype=torch.bool)
+            self.tile_wall_heights = torch.from_numpy(wall_heights_np).to(device=self.device, dtype=torch.float32)
         else:
             self.edge_masks = None
             self.tile_wall_heights = None
-            self.edge_grid_res = float(VISION_EDGE_GRID_RES_M)
 
 
 @configclass
-class ThunderVisionTerrainImporterCfg(TerrainImporterCfg):
+class ThunderVisionTerrainImporterCfg(ThunderTerrainImporterCfg):
     class_type: type = ThunderVisionTerrainImporter
 
 
