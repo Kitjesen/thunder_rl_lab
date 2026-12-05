@@ -1,0 +1,253 @@
+"""All-pose, all-terrain fallen-state initialization & upright perturbation pushes for Thunder-Recovery-v0."""
+from __future__ import annotations
+
+import math
+import torch
+from isaaclab.managers import SceneEntityCfg
+from isaaclab.utils.math import quat_from_euler_xyz
+
+from thunder_lab3.assets.contract import POSE
+from thunder_lab3.tasks.thunder.mdp.privileged import JOINTS
+from thunder_lab3.tasks.thunder.mdp.terms import env_indices
+from ..config import (
+    RECOVERY_LEG_TARGET_BOUNDS,
+    RECOVERY_PRONE_COLLAPSE_POSE,
+    RECOVERY_PUSH_ANG_VEL_RANGE,
+    RECOVERY_PUSH_LIN_VEL_RANGE,
+    hard_pose_probability,
+)
+
+
+def _query_footprint_max_ground_z(env, xy: torch.Tensor, fallback_z: torch.Tensor) -> torch.Tensor:
+    """Query exact max terrain height under the robot's 5-point footprint on GPU via Warp raycast_mesh."""
+    try:
+        from isaaclab.sensors.ray_caster import BaseRayCaster
+        from isaaclab.utils.warp import raycast_mesh
+
+        scanner = env.scene["height_scanner"]
+        mesh = BaseRayCaster.meshes.get((scanner.cfg.mesh_prim_paths[0], scanner._device))
+        if mesh is None:
+            return fallback_z
+        n = xy.shape[0]
+        dev = xy.device
+        dtype = xy.dtype
+        offsets = torch.tensor(
+            [[0.0, 0.0], [0.38, 0.0], [-0.38, 0.0], [0.0, 0.30], [0.0, -0.30]],
+            device=dev,
+            dtype=dtype,
+        )
+        pts_xy = xy.unsqueeze(1) + offsets.unsqueeze(0)  # (N, 5, 2)
+        starts = torch.cat((pts_xy, torch.full((n, 5, 1), 20.0, device=dev, dtype=dtype)), dim=-1)
+        dirs = torch.tensor([0.0, 0.0, -1.0], device=dev, dtype=dtype).view(1, 1, 3).expand(n, 5, 3).contiguous()
+        hits, _, _, _ = raycast_mesh(starts.reshape(-1, 3), dirs.reshape(-1, 3), mesh, max_dist=100.0)
+        hits_z = hits.reshape(n, 5, 3)[..., 2]
+        finite = torch.isfinite(hits_z)
+        safe_z = torch.where(finite, hits_z, torch.full_like(hits_z, -1.0e6))
+        z_max = safe_z.amax(dim=1)
+        any_fin = finite.any(dim=1)
+        return torch.where(any_fin, z_max, fallback_z)
+    except Exception:
+        return fallback_z
+
+
+def _joint_bounds_tensors(robot, device, dtype):
+    key = (tuple(robot.joint_names), device, dtype)
+    cache = getattr(robot, "_recovery_joint_bounds_cache", None)
+    if cache is not None and cache[0] == key:
+        return cache[1], cache[2], cache[3], cache[4]
+    lo = []
+    hi = []
+    default_q = []
+    prone_q = []
+    for name in robot.joint_names:
+        default_q.append(float(POSE[name]))
+        prone_q.append(float(RECOVERY_PRONE_COLLAPSE_POSE[name]))
+        if name in RECOVERY_LEG_TARGET_BOUNDS:
+            l_v, u_v = RECOVERY_LEG_TARGET_BOUNDS[name]
+            lo.append(float(l_v))
+            hi.append(float(u_v))
+        else:
+            lo.append(-3.14)
+            hi.append(3.14)
+    out = (
+        torch.tensor(lo, device=device, dtype=dtype),
+        torch.tensor(hi, device=device, dtype=dtype),
+        torch.tensor(default_q, device=device, dtype=dtype),
+        torch.tensor(prone_q, device=device, dtype=dtype),
+    )
+    robot._recovery_joint_bounds_cache = (key, *out)
+    return out
+
+
+def reset_recovery_full_pose(
+    env,
+    env_ids,
+    asset_cfg: SceneEntityCfg = SceneEntityCfg("robot"),
+    num_steps_per_iter: int = 24,
+    fixed_pose_mode: str | None = None,
+):
+    """Spawn physically collision-free fallen poses across ALL orientations and ALL terrains.
+
+    Pose strata (smoothly ramping hard-fall fraction from 55% -> 80% over iter 0..400):
+      - Supine (upside-down on back, incl. 12% dead-center |roll - pi| < 0.03 rad symmetry-breaking)
+      - Left / Right side-lying (|roll| ~ 90 deg, bottom legs pinned & top legs extended/tucked)
+      - Prone / collapsed / splayed / tangled legs (|roll| < 32 deg)
+      - Extreme pitch / nose-down / tail-down / dynamic mid-tumble drops (+residual linear/angular vel)
+
+    Terrain placement:
+      - Samples across the entire 8x8 m tile (70% radius 1.1..2.8 m directly onto stairs/slopes/boxes,
+        30% radius 0.0..1.1 m on platforms/edges) and raycasts the exact 5-point footprint max Z on GPU.
+    """
+    ids = env_indices(env_ids, env.num_envs, env.device)
+    if not len(ids):
+        return
+
+    robot = env.scene[asset_cfg.name]
+    dev = env.device
+    dtype = robot.data.root_pos_w.torch.dtype
+    n = len(ids)
+
+    if not hasattr(env, "_recovery_init_xy"):
+        env._recovery_init_xy = torch.zeros((env.num_envs, 2), device=dev, dtype=dtype)
+        env._recovery_upright_streak = torch.zeros(env.num_envs, device=dev, dtype=torch.long)
+        env._recovery_ever_succeeded = torch.zeros(env.num_envs, device=dev, dtype=torch.bool)
+        env._recovery_last_success = torch.zeros(env.num_envs, device=dev, dtype=torch.bool)
+
+    current_it = float(env.common_step_counter) / float(max(1, num_steps_per_iter))
+    p_hard = hard_pose_probability(current_it)
+
+    # 1. Sample XY across the full 8x8 m tile so stairs & slope faces are heavily covered
+    origins = env.scene.env_origins[ids].to(device=dev, dtype=dtype)
+    on_feature = torch.rand(n, device=dev) < 0.70
+    ang = (torch.rand(n, device=dev, dtype=dtype) * 2.0 - 1.0) * math.pi
+    r_outer = 1.10 + torch.rand(n, device=dev, dtype=dtype) * 1.70  # [1.1, 2.8] m (stairs/slopes/boxes)
+    r_inner = torch.rand(n, device=dev, dtype=dtype) * 1.10         # [0.0, 1.1] m (center/transitions)
+    rad = torch.where(on_feature, r_outer, r_inner)
+    dx = rad * torch.cos(ang)
+    dy = rad * torch.sin(ang)
+    xy = origins[:, :2] + torch.stack((dx, dy), dim=-1)
+    z_ground = _query_footprint_max_ground_z(env, xy, origins[:, 2])
+
+    # 2. Sample stratified fallen pose category
+    # Category indices: 0=prone/collapsed, 1=side-lying, 2=supine, 3=extreme-pitch/tumble
+    if fixed_pose_mode == "supine":
+        cat = torch.full((n,), 2, device=dev, dtype=torch.long)
+    elif fixed_pose_mode == "side":
+        cat = torch.full((n,), 1, device=dev, dtype=torch.long)
+    elif fixed_pose_mode == "prone":
+        cat = torch.zeros(n, device=dev, dtype=torch.long)
+    elif fixed_pose_mode == "tumble":
+        cat = torch.full((n,), 3, device=dev, dtype=torch.long)
+    else:
+        u = torch.rand(n, device=dev)
+        p_prone = 1.0 - p_hard
+        # Split p_hard into 44% supine, 36% side-lying, 20% extreme-pitch/tumble
+        t_side = p_prone + 0.36 * p_hard
+        t_sup = t_side + 0.44 * p_hard
+        cat = torch.where(
+            u < p_prone,
+            0,
+            torch.where(u < t_side, 1, torch.where(u < t_sup, 2, 3)),
+        ).to(torch.long)
+
+    yaw = (torch.rand(n, device=dev, dtype=dtype) * 2.0 - 1.0) * math.pi
+    roll = torch.zeros(n, device=dev, dtype=dtype)
+    pitch = torch.zeros(n, device=dev, dtype=dtype)
+    clearance = torch.full((n,), 0.28, device=dev, dtype=dtype)
+
+    # Cat 0: Prone / collapsed / sprawled
+    m0 = cat == 0
+    roll = torch.where(m0, (torch.rand(n, device=dev, dtype=dtype) * 2.0 - 1.0) * 0.55, roll)
+    pitch = torch.where(m0, (torch.rand(n, device=dev, dtype=dtype) * 2.0 - 1.0) * 0.45, pitch)
+    clearance = torch.where(m0, 0.22 + torch.rand(n, device=dev, dtype=dtype) * 0.12, clearance)
+
+    # Cat 1: Left / Right side-lying
+    m1 = cat == 1
+    side_sign = torch.where(torch.rand(n, device=dev) < 0.5, 1.0, -1.0).to(dtype=dtype)
+    roll = torch.where(m1, side_sign * (0.5 * math.pi + (torch.rand(n, device=dev, dtype=dtype) * 2.0 - 1.0) * 0.42), roll)
+    pitch = torch.where(m1, (torch.rand(n, device=dev, dtype=dtype) * 2.0 - 1.0) * 0.40, pitch)
+    clearance = torch.where(m1, 0.28 + torch.rand(n, device=dev, dtype=dtype) * 0.10, clearance)
+
+    # Cat 2: Supine (upside-down on back — includes 12% dead-center roll ~ pi to guarantee symmetry breaking!)
+    m2 = cat == 2
+    dead_center = torch.rand(n, device=dev) < 0.12
+    sup_jitter = torch.where(
+        dead_center,
+        (torch.rand(n, device=dev, dtype=dtype) * 2.0 - 1.0) * 0.03,
+        (torch.rand(n, device=dev, dtype=dtype) * 2.0 - 1.0) * 0.55,
+    )
+    roll = torch.where(m2, math.pi + sup_jitter, roll)
+    pitch = torch.where(m2, (torch.rand(n, device=dev, dtype=dtype) * 2.0 - 1.0) * 0.35, pitch)
+    clearance = torch.where(m2, 0.29 + torch.rand(n, device=dev, dtype=dtype) * 0.09, clearance)
+
+    # Cat 3: Extreme pitch / nose-down / tail-down / full SO(3) tumble
+    m3 = cat == 3
+    pitch_sign = torch.where(torch.rand(n, device=dev) < 0.5, 1.0, -1.0).to(dtype=dtype)
+    roll = torch.where(m3, (torch.rand(n, device=dev, dtype=dtype) * 2.0 - 1.0) * math.pi, roll)
+    pitch = torch.where(m3, pitch_sign * (0.65 + torch.rand(n, device=dev, dtype=dtype) * 0.65), pitch)
+    clearance = torch.where(m3, 0.46 + torch.rand(n, device=dev, dtype=dtype) * 0.18, clearance)
+
+    # 3. Dynamic drop / residual tumble velocity for 35% of episodes (or all Cat 3)
+    is_dynamic = m3 | (torch.rand(n, device=dev) < 0.30)
+    extra_drop = torch.where(is_dynamic & (~m3), 0.14 + torch.rand(n, device=dev, dtype=dtype) * 0.24, torch.zeros_like(clearance))
+    pos_z = z_ground + clearance + extra_drop
+
+    quat = quat_from_euler_xyz(roll, pitch, yaw)
+    root_pose = torch.cat((xy, pos_z.unsqueeze(-1), quat), dim=-1)
+
+    root_vel = torch.zeros((n, 6), device=dev, dtype=dtype)
+    dyn_lin = (torch.rand((n, 3), device=dev, dtype=dtype) * 2.0 - 1.0) * torch.tensor([0.55, 0.55, 0.25], device=dev, dtype=dtype)
+    dyn_ang = (torch.rand((n, 3), device=dev, dtype=dtype) * 2.0 - 1.0) * 1.8
+    root_vel[:, :3] = torch.where(is_dynamic.unsqueeze(-1), dyn_lin, root_vel[:, :3])
+    root_vel[:, 3:6] = torch.where(is_dynamic.unsqueeze(-1), dyn_ang, root_vel[:, 3:6])
+
+    # 4. Sample diverse valid joint configurations strictly inside hardware-safe limits
+    q_lo, q_hi, q_default, q_prone = _joint_bounds_tensors(robot, dev, dtype)
+    # 40% wide uniform random tangled legs, 35% perturbed collapsed/tucked pose, 25% perturbed standing pose
+    ju = torch.rand(n, device=dev)
+    margin = torch.where((q_hi - q_lo) > 1.0, 0.20, 0.04)
+    q_rand = (q_lo + margin) + torch.rand((n, len(q_lo)), device=dev, dtype=dtype) * ((q_hi - q_lo) - 2.0 * margin).clamp_min(0.01)
+    q_col = (q_prone.unsqueeze(0) + (torch.rand((n, len(q_lo)), device=dev, dtype=dtype) * 2.0 - 1.0) * 0.45).clamp(q_lo + 0.03, q_hi - 0.03)
+    q_def = (q_default.unsqueeze(0) + (torch.rand((n, len(q_lo)), device=dev, dtype=dtype) * 2.0 - 1.0) * 0.55).clamp(q_lo + 0.03, q_hi - 0.03)
+    q_init = torch.where((ju < 0.40).unsqueeze(-1), q_rand, torch.where((ju < 0.75).unsqueeze(-1), q_col, q_def))
+    # Zero wheel initial angles (continuous joints)
+    wheel_mask = torch.tensor([name.endswith("_foot_joint") for name in robot.joint_names], device=dev)
+    q_init = torch.where(wheel_mask.unsqueeze(0), torch.zeros_like(q_init), q_init)
+
+    dq_init = torch.zeros_like(q_init)
+    dq_dyn = (torch.rand_like(q_init) * 2.0 - 1.0) * 1.5
+    dq_init = torch.where(is_dynamic.unsqueeze(-1), dq_dyn, dq_init)
+
+    robot.write_root_pose_to_sim_index(root_pose=root_pose, env_ids=ids)
+    robot.write_root_velocity_to_sim_index(root_velocity=root_vel, env_ids=ids)
+    robot.write_joint_state_to_sim_index(position=q_init, velocity=dq_init, env_ids=ids)
+
+    # Track per-episode fall origin & reset upright streak counters
+    env._recovery_init_xy[ids] = xy
+    env._recovery_upright_streak[ids] = 0
+    env._recovery_ever_succeeded[ids] = False
+
+
+def push_upright_recovery_robots(
+    env,
+    env_ids,
+    asset_cfg: SceneEntityCfg = SceneEntityCfg("robot"),
+    lin_vel_range: tuple[float, float] = RECOVERY_PUSH_LIN_VEL_RANGE,
+    ang_vel_range: tuple[float, float] = RECOVERY_PUSH_ANG_VEL_RANGE,
+):
+    """Apply gentle external perturbation ONLY to robots already upright (tests post-stand stability)."""
+    ids = env_indices(env_ids, env.num_envs, env.device)
+    if not len(ids):
+        return
+    robot = env.scene[asset_cfg.name]
+    neg_gz = -robot.data.projected_gravity_b.torch[ids, 2]
+    upright_mask = (neg_gz > 0.85) & (env.episode_length_buf[ids] > 180)
+    active = ids[upright_mask]
+    if not len(active):
+        return
+    vel = robot.data.root_vel_w.torch[active].clone()
+    lo_l, hi_l = float(lin_vel_range[0]), float(lin_vel_range[1])
+    lo_a, hi_a = float(ang_vel_range[0]), float(ang_vel_range[1])
+    vel[:, :2] += lo_l + torch.rand((len(active), 2), device=env.device, dtype=vel.dtype) * (hi_l - lo_l)
+    vel[:, 3:6] += lo_a + torch.rand((len(active), 3), device=env.device, dtype=vel.dtype) * (hi_a - lo_a)
+    robot.write_root_velocity_to_sim_index(root_velocity=vel, env_ids=active)

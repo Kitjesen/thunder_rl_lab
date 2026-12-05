@@ -1,0 +1,53 @@
+"""All-terrain L0->L9 recovery curriculum driven by BrainStem-compliant upright hold success."""
+from __future__ import annotations
+
+import torch
+
+from thunder_lab3.tasks.thunder.mdp.terms import env_indices
+from ..config import (
+    BRAINSTEM_UPRIGHT_HOLD_STEPS,
+    RECOVERY_DEMOTE_MAX_XY_DISP,
+    RECOVERY_PROMOTE_MIN_HEIGHT,
+)
+
+
+def recovery_terrain_levels(env, env_ids) -> dict[str, torch.Tensor]:
+    """Promote envs that held BrainStem upright recovery >= 0.5 s without tumbling; demote failures."""
+    terrain = env.scene.terrain
+    ids = env_indices(env_ids, env.num_envs, env.device)
+    if len(ids) and getattr(terrain, "terrain_levels", None) is not None:
+        robot = env.scene["robot"]
+        neg_gz = -robot.data.projected_gravity_b.torch[ids, 2]
+        init_xy = getattr(env, "_recovery_init_xy", None)
+        if init_xy is not None:
+            xy_disp = torch.linalg.vector_norm(robot.data.root_pos_w.torch[ids, :2] - init_xy[ids], dim=-1)
+        else:
+            xy_disp = torch.zeros_like(neg_gz)
+
+        ever_ok = getattr(env, "_recovery_ever_succeeded", None)
+        streak = getattr(env, "_recovery_upright_streak", None)
+        if ever_ok is not None and streak is not None:
+            # Promote only when the robot held BrainStem upright >= 0.5 s AND ended upright & in-place
+            move_up = ever_ok[ids] & (neg_gz >= 0.92) & (xy_disp <= 1.40)
+            move_down = (~ever_ok[ids]) | (neg_gz < 0.85) | (xy_disp > RECOVERY_DEMOTE_MAX_XY_DISP)
+            env._recovery_last_success[ids] = move_up
+        else:
+            move_up = (neg_gz >= 0.94) & (xy_disp <= 1.25)
+            move_down = ~move_up
+
+        # Avoid grading step-0 initial reset before any episode actually ran
+        ran = env.episode_length_buf[ids] > 50
+        move_up = move_up & ran
+        move_down = move_down & ran & (~move_up)
+        terrain.update_env_origins(ids, move_up, move_down)
+
+    levels = terrain.terrain_levels.float()
+    last_ok = getattr(env, "_recovery_last_success", None)
+    succ_rate = last_ok.float().mean() if last_ok is not None else torch.zeros((), device=env.device)
+    upright_now = (-env.scene["robot"].data.projected_gravity_b.torch[:, 2] >= 0.94).float().mean()
+    return {
+        "terrain_level_mean": levels.mean(),
+        "terrain_level_max": levels.max(),
+        "recovery_success_rate": succ_rate,
+        "upright_now_rate": upright_now,
+    }

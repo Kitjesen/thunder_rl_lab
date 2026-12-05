@@ -1,0 +1,416 @@
+"""Environment configuration for Thunder-Recovery-v0 (all-pose, all-terrain safe fall recovery)."""
+from __future__ import annotations
+
+import os
+from newton import ShapeFlags
+
+import isaaclab.sim as sim_utils
+from isaaclab.envs import ManagerBasedRLEnvCfg, mdp as lab_mdp
+from isaaclab.managers import (
+    CurriculumTermCfg,
+    EventTermCfg,
+    ObservationGroupCfg,
+    ObservationTermCfg,
+    RewardTermCfg,
+    SceneEntityCfg,
+    TerminationTermCfg,
+)
+from isaaclab.scene import InteractiveSceneCfg
+from isaaclab.sensors import ContactSensorCfg, RayCasterCfg, patterns
+from isaaclab.utils import configclass
+from isaaclab_newton.physics import MJWarpSolverCfg, NewtonCfg, NewtonCollisionPipelineCfg, NewtonShapeCfg
+
+from go2_rl_lab.physics import BodyComBucketRandomizationCfg
+from go2_rl_lab.tasks.mixed.mdp.events import randomize_action_joint_pos_offset
+
+from thunder_lab3.assets.contract import POSE, POSE_SPAWN_HEIGHT
+from thunder_lab3.assets.robot import robot_cfg
+from thunder_lab3.tasks.handstand.mdp.actions import DelayedJointPositionActionCfg, DelayedJointVelocityActionCfg
+from thunder_lab3.tasks.handstand.mdp.resets import randomize_actuator_effort_limits
+from thunder_lab3.tasks.thunder.config import PER_SHAPE_FRICTION_JITTER_RANGE, TERRAIN_BASE_FRICTION
+from thunder_lab3.tasks.thunder.mdp.privileged import JOINTS, LEG_JOINTS
+from thunder_lab3.tasks.thunder.mdp.randomization import (
+    TerrainFrictionFloorCfg,
+    ThunderMJWarpSolverCfg,
+    randomize_floor_material,
+)
+from thunder_lab3.tasks.thunder.terrain import ThunderTerrainImporterCfg
+
+from .config import (
+    RECOVERY_ACTION_DELAY_JITTER_PROB,
+    RECOVERY_ACTION_DELAY_MAX_STEPS,
+    RECOVERY_BASE_COM_BUCKETS,
+    RECOVERY_BASE_COM_RANGE,
+    RECOVERY_DEFAULT_NUM_ENVS,
+    RECOVERY_EFFORT_SCALE_LEG_RANGE,
+    RECOVERY_EFFORT_SCALE_WHEEL_RANGE,
+    RECOVERY_EPISODE_LENGTH_S,
+    RECOVERY_FRICTION_RANGE,
+    RECOVERY_HIGH_FRICTION_RANGE,
+    RECOVERY_HIP_ACTION_SCALE,
+    RECOVERY_HISTORY_LEN,
+    RECOVERY_JOINT_ARMATURE_LEG_RANGE,
+    RECOVERY_JOINT_FRICTION_LEG_RANGE,
+    RECOVERY_JOINT_FRICTION_WHEEL_RANGE,
+    RECOVERY_KD_SCALE_LEG_RANGE,
+    RECOVERY_KP_SCALE_RANGE,
+    RECOVERY_LEG_ACTION_SCALE,
+    RECOVERY_LEG_TARGET_BOUNDS,
+    RECOVERY_LEG_TARGET_RATE_LIMIT,
+    RECOVERY_LOW_FRICTION_PROB,
+    RECOVERY_LOW_FRICTION_RANGE,
+    RECOVERY_MASS_SCALE_RANGE,
+    RECOVERY_MAX_INIT_TERRAIN_LEVEL,
+    RECOVERY_PHYSICS_SCHEMA,
+    RECOVERY_PUSH_ANG_VEL_RANGE,
+    RECOVERY_PUSH_INTERVAL_RANGE_S,
+    RECOVERY_PUSH_LIN_VEL_RANGE,
+    RECOVERY_SOLVER_NJMAX,
+    RECOVERY_TERRAIN_SCHEMA,
+    RECOVERY_WHEEL_ACTION_SCALE,
+    RECOVERY_WHEEL_KD_NOMINAL,
+    RECOVERY_WHEEL_KD_RANGE,
+    RECOVERY_WHEEL_VEL_CLIP,
+)
+from .mdp import curriculum as rec_curr
+from .mdp import rewards as rec_mdp
+from .mdp.observations import NoisyRecoveryFrame, recovery_critic_frame
+from .mdp.resets import push_upright_recovery_robots, reset_recovery_full_pose
+from .terrain import recovery_terrain_cfg
+
+
+@configclass
+class RecoverySceneCfg(InteractiveSceneCfg):
+    terrain = ThunderTerrainImporterCfg(
+        prim_path="/World/ground",
+        terrain_type="generator",
+        terrain_generator=recovery_terrain_cfg(),
+        max_init_terrain_level=RECOVERY_MAX_INIT_TERRAIN_LEVEL,
+        collision_group=-1,
+        visual_material=None,
+        physics_material=sim_utils.RigidBodyMaterialCfg(
+            friction_combine_mode="average",
+            restitution_combine_mode="average",
+            static_friction=TERRAIN_BASE_FRICTION,
+            dynamic_friction=TERRAIN_BASE_FRICTION,
+            restitution=0.0,
+        ),
+    )
+    robot = None
+    contact_forces = ContactSensorCfg(prim_path="{ENV_REGEX_NS}/Robot/.*", update_period=0.005, history_length=3)
+    height_scanner = RayCasterCfg(
+        prim_path="{ENV_REGEX_NS}/Robot/.*base_link",
+        offset=RayCasterCfg.OffsetCfg(pos=(0.0, 0.0, 20.0)),
+        pattern_cfg=patterns.GridPatternCfg(resolution=0.1, size=(1.6, 1.0)),
+        ray_alignment="yaw",
+        mesh_prim_paths=["/World/ground"],
+        global_world_only=True,
+        max_distance=100.0,
+        update_period=0.02,
+    )
+
+
+@configclass
+class RecoveryActionsCfg:
+    joint_pos = DelayedJointPositionActionCfg(
+        asset_name="robot",
+        joint_names=list(LEG_JOINTS),
+        preserve_order=True,
+        scale={".*_hip_joint": RECOVERY_HIP_ACTION_SCALE, "^(?!.*_hip_joint).*": RECOVERY_LEG_ACTION_SCALE},
+        use_default_offset=True,
+        clip=dict(RECOVERY_LEG_TARGET_BOUNDS),
+        min_delay=0,
+        max_delay=RECOVERY_ACTION_DELAY_MAX_STEPS,
+        jitter_prob=RECOVERY_ACTION_DELAY_JITTER_PROB,
+        max_target_rate_rad_s=RECOVERY_LEG_TARGET_RATE_LIMIT,
+    )
+    joint_vel = DelayedJointVelocityActionCfg(
+        asset_name="robot",
+        joint_names=list(JOINTS[12:]),
+        preserve_order=True,
+        scale=RECOVERY_WHEEL_ACTION_SCALE,
+        use_default_offset=True,
+        clip={name: (-RECOVERY_WHEEL_VEL_CLIP, RECOVERY_WHEEL_VEL_CLIP) for name in JOINTS[12:]},
+        min_delay=0,
+        max_delay=RECOVERY_ACTION_DELAY_MAX_STEPS,
+        jitter_prob=RECOVERY_ACTION_DELAY_JITTER_PROB,
+    )
+
+
+@configclass
+class RecoveryObservationsCfg:
+    @configclass
+    class Policy(ObservationGroupCfg):
+        frame = ObservationTermCfg(func=NoisyRecoveryFrame, history_length=RECOVERY_HISTORY_LEN, flatten_history_dim=True)
+        enable_corruption = True
+        concatenate_terms = True
+
+    @configclass
+    class SingleObs(ObservationGroupCfg):
+        frame = ObservationTermCfg(func=NoisyRecoveryFrame)
+        enable_corruption = True
+        concatenate_terms = True
+
+    @configclass
+    class Critic(ObservationGroupCfg):
+        frame = ObservationTermCfg(func=recovery_critic_frame)
+        enable_corruption = False
+        concatenate_terms = True
+
+    policy = Policy()
+    single_obs = SingleObs()
+    critic = Critic()
+
+
+@configclass
+class RecoveryCommandsCfg:
+    pass
+
+
+@configclass
+class RecoveryEventsCfg:
+    reset_scene = EventTermCfg(func=lab_mdp.reset_scene_to_default, mode="reset")
+    reset_fallen = EventTermCfg(func=reset_recovery_full_pose, mode="reset", params={"num_steps_per_iter": 24})
+    randomize_rigid_body_mass_base = EventTermCfg(
+        func=lab_mdp.randomize_rigid_body_mass,
+        mode="startup",
+        params={
+            "asset_cfg": SceneEntityCfg("robot", body_names="base_link"),
+            "mass_distribution_params": RECOVERY_MASS_SCALE_RANGE,
+            "operation": "scale",
+            "recompute_inertia": True,
+        },
+    )
+    randomize_rigid_body_mass_others = EventTermCfg(
+        func=lab_mdp.randomize_rigid_body_mass,
+        mode="startup",
+        params={
+            "asset_cfg": SceneEntityCfg("robot", body_names="^(?!base_link$).*"),
+            "mass_distribution_params": RECOVERY_MASS_SCALE_RANGE,
+            "operation": "scale",
+            "recompute_inertia": True,
+        },
+    )
+    randomize_rigid_body_material = EventTermCfg(
+        func=randomize_floor_material,
+        mode="startup",
+        params={
+            "asset_cfg": SceneEntityCfg("robot", body_names=".*"),
+            "low_friction_range": RECOVERY_LOW_FRICTION_RANGE,
+            "high_friction_range": RECOVERY_HIGH_FRICTION_RANGE,
+            "low_friction_prob": RECOVERY_LOW_FRICTION_PROB,
+            "shape_jitter_range": PER_SHAPE_FRICTION_JITTER_RANGE,
+            "restitution_range": (0.0, 0.25),
+            "clamp_range": RECOVERY_FRICTION_RANGE,
+        },
+    )
+    randomize_actuator_gains = EventTermCfg(
+        func=lab_mdp.randomize_actuator_gains,
+        mode="reset",
+        params={
+            "asset_cfg": SceneEntityCfg("robot", joint_names=list(LEG_JOINTS), preserve_order=True),
+            "stiffness_distribution_params": RECOVERY_KP_SCALE_RANGE,
+            "damping_distribution_params": RECOVERY_KD_SCALE_LEG_RANGE,
+            "operation": "scale",
+            "distribution": "uniform",
+        },
+    )
+    randomize_wheel_gains = EventTermCfg(
+        func=lab_mdp.randomize_actuator_gains,
+        mode="startup",
+        params={
+            "asset_cfg": SceneEntityCfg("robot", joint_names=list(JOINTS[12:]), preserve_order=True),
+            "stiffness_distribution_params": None,
+            "damping_distribution_params": RECOVERY_WHEEL_KD_RANGE,
+            "operation": "scale",
+            "distribution": "uniform",
+        },
+    )
+    randomize_effort_limits = EventTermCfg(
+        func=randomize_actuator_effort_limits,
+        mode="reset",
+        params={
+            "asset_cfg": SceneEntityCfg("robot"),
+            "leg_scale_range": RECOVERY_EFFORT_SCALE_LEG_RANGE,
+            "wheel_scale_range": RECOVERY_EFFORT_SCALE_WHEEL_RANGE,
+        },
+    )
+    randomize_joint_params_legs = EventTermCfg(
+        func=lab_mdp.randomize_joint_parameters,
+        mode="startup",
+        params={
+            "asset_cfg": SceneEntityCfg("robot", joint_names=list(LEG_JOINTS), preserve_order=True),
+            "friction_distribution_params": RECOVERY_JOINT_FRICTION_LEG_RANGE,
+            "armature_distribution_params": RECOVERY_JOINT_ARMATURE_LEG_RANGE,
+            "operation": "abs",
+            "distribution": "uniform",
+        },
+    )
+    randomize_joint_params_wheels = EventTermCfg(
+        func=lab_mdp.randomize_joint_parameters,
+        mode="startup",
+        params={
+            "asset_cfg": SceneEntityCfg("robot", joint_names=list(JOINTS[12:]), preserve_order=True),
+            "friction_distribution_params": RECOVERY_JOINT_FRICTION_WHEEL_RANGE,
+            "operation": "abs",
+            "distribution": "uniform",
+        },
+    )
+    randomize_motor_zero_offset = EventTermCfg(
+        func=randomize_action_joint_pos_offset,
+        mode="reset",
+        params={"action_term_name": "joint_pos", "offset_range": (-0.025, 0.025)},
+    )
+    push_upright_robot = EventTermCfg(
+        func=push_upright_recovery_robots,
+        mode="interval",
+        interval_range_s=RECOVERY_PUSH_INTERVAL_RANGE_S,
+        params={
+            "lin_vel_range": RECOVERY_PUSH_LIN_VEL_RANGE,
+            "ang_vel_range": RECOVERY_PUSH_ANG_VEL_RANGE,
+        },
+    )
+
+
+@configclass
+class RecoveryRewardsCfg:
+    # 1. Task: Orientation, height, pose, 4-wheel support & BrainStem stillness
+    upright_progress = RewardTermCfg(func=rec_mdp.upright_progress, weight=2.0)
+    upright_sharp = RewardTermCfg(func=rec_mdp.upright_sharp, weight=4.0, params={"sigma": 0.35})
+    flat_xy_tilt = RewardTermCfg(func=rec_mdp.flat_xy_tilt, weight=-1.0)
+    base_height_gated = RewardTermCfg(func=rec_mdp.base_height_gated, weight=4.0)
+    target_pose_gated = RewardTermCfg(func=rec_mdp.target_pose_gated, weight=3.0)
+    four_wheel_support = RewardTermCfg(func=rec_mdp.four_wheel_support, weight=1.5)
+    upright_stillness_hold = RewardTermCfg(func=rec_mdp.upright_stillness_hold, weight=2.5)
+
+    # 2. Safety: airborne wheel lock, LiDAR/base impact, stair anti-tumble, self-collision, flip speed cap
+    airborne_wheel_spin = RewardTermCfg(func=rec_mdp.airborne_wheel_spin, weight=-0.25)
+    grounded_wheel_vel = RewardTermCfg(func=rec_mdp.grounded_wheel_vel, weight=-0.02)
+    lidar_and_base_impact = RewardTermCfg(func=rec_mdp.lidar_and_base_impact, weight=-0.50)
+    nonwheel_contact_upright = RewardTermCfg(func=rec_mdp.nonwheel_contact_upright, weight=-1.50)
+    frnet_horiz_shear_force = RewardTermCfg(func=rec_mdp.frnet_horiz_shear_force, weight=-0.008)
+    body_xy_anchor = RewardTermCfg(func=rec_mdp.body_xy_anchor, weight=-0.60)
+    wheel_self_collision = RewardTermCfg(func=rec_mdp.wheel_self_collision_guard, weight=-3.0)
+    safe_flip_speed_cap = RewardTermCfg(func=rec_mdp.safe_flip_speed_cap, weight=-0.40)
+
+    # 3. Hardware thermal, smoothness & strict joint limit protection (L2R CW ramped)
+    leg_torque_l2 = RewardTermCfg(func=rec_mdp.leg_torque_l2, weight=-3.0e-5)
+    leg_torque_soft_excess = RewardTermCfg(func=rec_mdp.leg_torque_soft_excess, weight=-1.50)
+    joint_acc_l2 = RewardTermCfg(func=rec_mdp.joint_acc_l2, weight=-2.5e-7)
+    leg_joint_vel_l2 = RewardTermCfg(func=rec_mdp.leg_joint_vel_l2, weight=-5.0e-3)
+    leg_action_rate_l2 = RewardTermCfg(func=rec_mdp.leg_action_rate_l2, weight=-0.015)
+    leg_target_rate_l2 = RewardTermCfg(func=rec_mdp.leg_target_rate_l2, weight=-0.010)
+    leg_pos_soft_limits = RewardTermCfg(func=rec_mdp.leg_pos_soft_limits, weight=-2.0)
+
+
+@configclass
+class RecoveryTerminationsCfg:
+    time_out = TerminationTermCfg(func=lab_mdp.time_out, time_out=True)
+    out_of_world = TerminationTermCfg(func=rec_mdp.fell_out_of_world, time_out=False)
+
+
+@configclass
+class RecoveryCurriculumCfg:
+    terrain_levels = CurriculumTermCfg(func=rec_curr.recovery_terrain_levels)
+
+
+@configclass
+class ThunderRecoveryEnvCfg(ManagerBasedRLEnvCfg):
+    seed: int = 42
+    decimation: int = 4
+    episode_length_s: float = RECOVERY_EPISODE_LENGTH_S
+    is_finite_horizon: bool = False
+    compute_final_obs: bool = True
+    newpose_history_layout: str = "frame_major_current_last"
+    newpose_timeout_bootstrap: str = "terminal_observation"
+    newpose_terrain_schema: str = RECOVERY_TERRAIN_SCHEMA
+    newpose_physics_schema: str = RECOVERY_PHYSICS_SCHEMA
+
+    scene: RecoverySceneCfg = RecoverySceneCfg(num_envs=RECOVERY_DEFAULT_NUM_ENVS, env_spacing=2.5)
+    observations: RecoveryObservationsCfg = RecoveryObservationsCfg()
+    actions: RecoveryActionsCfg = RecoveryActionsCfg()
+    commands: RecoveryCommandsCfg = RecoveryCommandsCfg()
+    events: RecoveryEventsCfg = RecoveryEventsCfg()
+    rewards: RecoveryRewardsCfg = RecoveryRewardsCfg()
+    terminations: RecoveryTerminationsCfg = RecoveryTerminationsCfg()
+    curriculum: RecoveryCurriculumCfg = RecoveryCurriculumCfg()
+
+    sim: sim_utils.SimulationCfg = sim_utils.SimulationCfg(
+        dt=0.005,
+        render_interval=4,
+        use_newton_actuators=True,
+        physics=NewtonCfg(
+            solver_cfg=ThunderMJWarpSolverCfg(
+                njmax=RECOVERY_SOLVER_NJMAX,
+                nconmax=120,
+                ls_iterations=15,
+                cone="pyramidal",
+                impratio=1.0,
+                ls_parallel=True,
+                integrator="implicitfast",
+                body_com_randomization=BodyComBucketRandomizationCfg(
+                    body_name="base_link",
+                    com_range=RECOVERY_BASE_COM_RANGE,
+                    num_buckets=RECOVERY_BASE_COM_BUCKETS,
+                ),
+                terrain_friction_floor=TerrainFrictionFloorCfg(
+                    terrain_mu=TERRAIN_BASE_FRICTION,
+                    restitution=0.0,
+                ),
+            ),
+            collision_pipeline=NewtonCollisionPipelineCfg(
+                broad_phase_mode="nxn",
+                shape_cfg=NewtonShapeCfg(
+                    flags=int(ShapeFlags.COLLIDE_SHAPES),
+                    thickness=0.002,
+                ),
+            ),
+            num_substeps=1,
+            debug_mode=False,
+        ),
+    )
+
+    def __post_init__(self):
+        super().__post_init__()
+        self.scene.robot = robot_cfg(pose=POSE, spawn_height=POSE_SPAWN_HEIGHT)
+        self.sim.render_interval = self.decimation
+
+
+@configclass
+class ThunderRecoveryPlayEnvCfg(ThunderRecoveryEnvCfg):
+    def __post_init__(self):
+        super().__post_init__()
+        self.scene.num_envs = 16
+        self.scene.terrain.max_init_terrain_level = None
+        eval_level = os.environ.get("NEWPOSE_EVAL_LEVEL")
+        if eval_level is not None:
+            self.scene.terrain.fixed_level = int(eval_level)
+        self.observations.policy.enable_corruption = False
+        self.observations.single_obs.enable_corruption = False
+        self.actions.joint_pos.min_delay = 1
+        self.actions.joint_pos.max_delay = 1
+        self.actions.joint_pos.jitter_prob = 0.0
+        self.actions.joint_vel.min_delay = 1
+        self.actions.joint_vel.max_delay = 1
+        self.actions.joint_vel.jitter_prob = 0.0
+        self.scene.robot.actuators["wheels"].damping = RECOVERY_WHEEL_KD_NOMINAL
+        self.events.randomize_rigid_body_mass_base = None
+        self.events.randomize_rigid_body_mass_others = None
+        self.events.randomize_rigid_body_material = None
+        self.events.randomize_actuator_gains = None
+        self.events.randomize_wheel_gains = None
+        self.events.randomize_effort_limits = None
+        self.events.randomize_joint_params_legs = None
+        self.events.randomize_joint_params_wheels = None
+        self.events.randomize_motor_zero_offset = None
+        self.events.push_upright_robot = None
+        self.curriculum.terrain_levels = None
+        self.sim.physics.solver_cfg = MJWarpSolverCfg(
+            njmax=RECOVERY_SOLVER_NJMAX,
+            nconmax=120,
+            ls_iterations=15,
+            cone="pyramidal",
+            impratio=1.0,
+            ls_parallel=True,
+            integrator="implicitfast",
+        )

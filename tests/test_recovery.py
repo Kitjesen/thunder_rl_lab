@@ -1,0 +1,211 @@
+"""Offline unit tests for Thunder-Recovery-v0 math, safety bounds, symmetry, rewards & 500/50/16 export."""
+from __future__ import annotations
+
+import math
+import pathlib
+import sys
+import unittest
+
+import torch
+
+_ROOT = pathlib.Path(__file__).resolve().parents[1]
+for _p in (_ROOT / "source", _ROOT / "source" / "rsl_rl"):
+    if str(_p) not in sys.path:
+        sys.path.insert(0, str(_p))
+
+from thunder_lab3.assets.contract import POSE, packaged_urdf, validate_urdf
+from thunder_lab3.tasks.recovery.config import (
+    BRAINSTEM_UPRIGHT_NEG_GZ,
+    RECOVERY_ACTION_PERM_16,
+    RECOVERY_ACTOR_OBS_DIM,
+    RECOVERY_BODY_CONTACT_PERM_13,
+    RECOVERY_CRITIC_DIM,
+    RECOVERY_FRAME_DIM,
+    RECOVERY_FRAME_PERM_50,
+    RECOVERY_FRAME_SIGN_50,
+    RECOVERY_HEIGHT_SCAN_DIM,
+    RECOVERY_HISTORY_LEN,
+    RECOVERY_LEG_TARGET_BOUNDS,
+    RECOVERY_PRONE_COLLAPSE_POSE,
+    apply_gravity_tilt_bias_3d,
+    auxiliary_curriculum_weight,
+    dynamic_shaping_factor,
+    hard_pose_probability,
+    is_brainstem_upright,
+    upright_gate,
+)
+from thunder_lab3.tasks.recovery.mdp.symmetry import build_critic_perm_and_sign
+
+
+class TestRecoveryConfigAndSafety(unittest.TestCase):
+    def test_leg_target_bounds_strictly_inside_brainstem_safety_gate_and_urdf(self):
+        asset = validate_urdf(packaged_urdf())
+        urdf_limits = asset["joint_position_limits"]
+        self.assertEqual(len(RECOVERY_LEG_TARGET_BOUNDS), 12)
+        for name, (lo, hi) in RECOVERY_LEG_TARGET_BOUNDS.items():
+            u_lo, u_hi = urdf_limits[name]
+            self.assertLess(lo, hi, name)
+            self.assertGreaterEqual(lo, u_lo, f"{name} lo below URDF")
+            self.assertLessEqual(hi, u_hi, f"{name} hi above URDF")
+            # BrainStem SafetyGate hardstop: DEFAULT_MAX_LEG_JOINT_RAD = 3.14
+            self.assertLess(abs(lo), 3.10, f"{name} lo too close to 3.14 SafetyGate")
+            self.assertLess(abs(hi), 3.10, f"{name} hi too close to 3.14 SafetyGate")
+            # Default POSE and collapsed prone pose must lie strictly inside safe target bounds
+            self.assertTrue(lo < POSE[name] < hi, f"POSE[{name}] outside bounds")
+            self.assertTrue(lo < RECOVERY_PRONE_COLLAPSE_POSE[name] < hi, f"PRONE[{name}] outside bounds")
+
+    def test_symmetry_involution_for_action_frame_and_335d_critic(self):
+        # 1. Action 16 involution
+        act_p = torch.tensor(RECOVERY_ACTION_PERM_16, dtype=torch.long)
+        x16 = torch.randn(8, 16)
+        m16 = -x16.index_select(-1, act_p)
+        mm16 = -m16.index_select(-1, act_p)
+        torch.testing.assert_close(mm16, x16)
+
+        # 2. Actor 50-D frame involution
+        f_p = torch.tensor(RECOVERY_FRAME_PERM_50, dtype=torch.long)
+        f_s = torch.tensor(RECOVERY_FRAME_SIGN_50, dtype=torch.float32)
+        self.assertEqual(len(RECOVERY_FRAME_PERM_50), RECOVERY_FRAME_DIM)
+        self.assertEqual(len(RECOVERY_FRAME_SIGN_50), RECOVERY_FRAME_DIM)
+        x50 = torch.randn(8, RECOVERY_FRAME_DIM)
+        m50 = x50.index_select(-1, f_p) * f_s
+        mm50 = m50.index_select(-1, f_p) * f_s
+        torch.testing.assert_close(mm50, x50)
+
+        # 3. 13-body contact permutation involution
+        b_p = torch.tensor(RECOVERY_BODY_CONTACT_PERM_13, dtype=torch.long)
+        self.assertTrue(torch.equal(b_p[b_p], torch.arange(13)))
+
+        # 4. 335-D critic involution with a realistic symmetric 17x11 height ray reflection
+        xs = torch.linspace(-0.8, 0.8, 17)
+        ys = torch.linspace(-0.5, 0.5, 11)
+        gx, gy = torch.meshgrid(xs, ys, indexing="ij")
+        starts = torch.stack((gx.reshape(-1), gy.reshape(-1), torch.zeros(RECOVERY_HEIGHT_SCAN_DIM)), dim=-1)
+        ref = starts * torch.tensor([1.0, -1.0, 1.0])
+        h_perm = torch.cdist(ref, starts).argmin(dim=1)
+        c_p, c_s = build_critic_perm_and_sign(h_perm)
+        self.assertEqual(len(c_p), RECOVERY_CRITIC_DIM)
+        x335 = torch.randn(6, RECOVERY_CRITIC_DIM)
+        m335 = x335.index_select(-1, c_p) * c_s
+        mm335 = m335.index_select(-1, c_p) * c_s
+        torch.testing.assert_close(mm335, x335)
+
+    def test_schedules_and_gates_monotonic(self):
+        # Upright gate: 0 on supine/side, smooth ramp, 1 upright
+        grav = torch.tensor([
+            [0.0, 0.0, 1.0],   # supine
+            [0.0, 1.0, 0.0],   # side
+            [0.0, 0.0, -0.80], # mid-upright
+            [0.0, 0.0, -0.98], # upright
+        ])
+        g = upright_gate(grav)
+        self.assertEqual(float(g[0]), 0.0)
+        self.assertEqual(float(g[1]), 0.0)
+        self.assertTrue(0.4 < float(g[2]) < 0.6)
+        self.assertEqual(float(g[3]), 1.0)
+
+        # L2R Dynamic shaping factor: starts at floor (0.20) -> 1.0 at t=2.5s
+        ts = torch.tensor([0.0, 1.25, 2.5, 5.0])
+        ds = dynamic_shaping_factor(ts)
+        self.assertAlmostEqual(float(ds[0]), 0.20, places=5)
+        self.assertTrue(0.20 < float(ds[1]) < 0.50)
+        self.assertAlmostEqual(float(ds[2]), 1.00, places=5)
+        self.assertAlmostEqual(float(ds[3]), 1.00, places=5)
+
+        # L2R CW auxiliary curriculum weight & hard pose curriculum
+        self.assertAlmostEqual(auxiliary_curriculum_weight(0), 0.35, places=5)
+        self.assertAlmostEqual(auxiliary_curriculum_weight(1500), 1.00, places=5)
+        self.assertAlmostEqual(auxiliary_curriculum_weight(5000), 1.00, places=5)
+        self.assertAlmostEqual(hard_pose_probability(0), 0.55, places=5)
+        self.assertAlmostEqual(hard_pose_probability(400), 0.80, places=5)
+
+    def test_brainstem_upright_acceptance_criteria(self):
+        grav = torch.tensor([
+            [0.0, 0.0, -0.99],  # PASS
+            [0.0, 0.0, -0.90],  # FAIL tilt
+            [0.0, 0.0, -0.99],  # FAIL spinning too fast
+            [0.0, 0.0, -0.99],  # FAIL collapsed belly
+            [0.0, 0.0, -0.99],  # FAIL rolled 2m away
+        ])
+        omega = torch.tensor([
+            [0.05, 0.05, 0.05],
+            [0.0, 0.0, 0.0],
+            [0.0, 0.0, 0.60],
+            [0.0, 0.0, 0.0],
+            [0.0, 0.0, 0.0],
+        ])
+        h = torch.tensor([0.45, 0.45, 0.45, 0.20, 0.45])
+        wc = torch.tensor([4.0, 4.0, 4.0, 4.0, 4.0])
+        xy = torch.tensor([0.20, 0.20, 0.20, 0.20, 2.00])
+        ok = is_brainstem_upright(grav, omega, h, wc, xy)
+        self.assertEqual(ok.tolist(), [True, False, False, False, False])
+
+    def test_3d_gravity_bias_preserves_norm(self):
+        g = torch.tensor([[0.0, 0.0, 1.0], [0.0, 1.0, 0.0], [0.0, 0.0, -1.0]])
+        b = torch.tensor([0.04, -0.03, 0.02])
+        rot = apply_gravity_tilt_bias_3d(g, b, -b, b * 0.5)
+        torch.testing.assert_close(torch.linalg.vector_norm(rot, dim=-1), torch.ones(3), atol=1e-6, rtol=0.0)
+
+    def test_thunder_history_policy_supports_500_50_16_without_exact_symmetry(self):
+        from thunder_lab3.training.exporter import ThunderHistoryPolicy
+
+        try:
+            from tensordict import TensorDict
+            from rsl_rl.moe_cts.modules.actor_critic import ActorCriticMoECTS
+
+            obs = TensorDict(
+                {
+                    "policy": torch.zeros(1, RECOVERY_ACTOR_OBS_DIM),
+                    "single_obs": torch.zeros(1, RECOVERY_FRAME_DIM),
+                    "critic": torch.zeros(1, RECOVERY_CRITIC_DIM),
+                },
+                batch_size=[1],
+            )
+            pol = ActorCriticMoECTS(
+                obs,
+                {"policy": ["policy"], "critic": ["critic"]},
+                16,
+                actor_obs_normalization=False,
+                critic_obs_normalization=False,
+                actor_hidden_dims=[512, 256, 128],
+                critic_hidden_dims=[512, 256, 128],
+                teacher_encoder_hidden_dims=[512, 256],
+                student_encoder_hidden_dims=[512, 256, 256],
+                expert_num=8,
+                latent_dim=32,
+                norm_type="l2norm",
+                activation="elu",
+            ).eval()
+        except ModuleNotFoundError:
+            class _StubEnc(torch.nn.Module):
+                def __init__(self):
+                    super().__init__()
+                    self.fc = torch.nn.Linear(RECOVERY_ACTOR_OBS_DIM, 32)
+
+                def forward(self, x: torch.Tensor):
+                    return self.fc(x), torch.zeros(1)
+
+            class _StubPol:
+                num_actor_obs = RECOVERY_ACTOR_OBS_DIM
+                num_single_obs = RECOVERY_FRAME_DIM
+                num_actions = 16
+                state_dependent_std = False
+                student_moe_encoder = _StubEnc()
+                actor = torch.nn.Linear(32 + RECOVERY_FRAME_DIM, 16)
+                actor_obs_normalizer = torch.nn.Identity()
+                single_obs_normalizer = torch.nn.Identity()
+
+            pol = _StubPol()
+
+        mod = ThunderHistoryPolicy(pol, exact_symmetry=False).eval()
+        self.assertFalse(mod.exact_symmetry)
+        x = torch.randn(2, RECOVERY_ACTOR_OBS_DIM)
+        y = mod(x)
+        self.assertEqual(tuple(y.shape), (2, 16))
+        self.assertTrue(torch.isfinite(y).all())
+        scripted = torch.jit.script(mod)
+        torch.testing.assert_close(scripted(x), y)
+
+
+if __name__ == "__main__":
+    unittest.main()

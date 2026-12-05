@@ -22,11 +22,13 @@ if str(_SOURCE) not in sys.path:
 from thunder_lab3.assets.contract import packaged_urdf
 
 HANDSTAND_TASK_ID = "Thunder-Handstand-Spin-v0"
+RECOVERY_TASK_ID = "Thunder-Recovery-v0"
 PLAY_MODES = ("showcase", "handstand", "spin", "auto")
 
 SUPPORTED_TASKS = (
     "Thunder-Locomotion-v0",
     HANDSTAND_TASK_ID,
+    RECOVERY_TASK_ID,
 )
 
 EVAL_TERRAINS = (
@@ -248,6 +250,7 @@ def main():
     from isaacsim.asset.importer.urdf import URDFImporter  # noqa: F401
     import thunder_lab3.tasks.thunder  # noqa: F401
     import thunder_lab3.tasks.handstand  # noqa: F401
+    import thunder_lab3.tasks.recovery  # noqa: F401
     if args.mode == "play":
         from rsl_rl import utils as rsl_utils
         import yaml

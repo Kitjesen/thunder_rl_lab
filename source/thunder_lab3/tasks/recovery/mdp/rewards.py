@@ -1,0 +1,349 @@
+"""Safety-first, all-terrain fall recovery rewards combining L2R (DS/CW + wheel-leg) & FR-Net (stability)."""
+from __future__ import annotations
+
+import math
+import torch
+
+from thunder_lab3.tasks.thunder.mdp.privileged import JOINTS, WHEEL_BODIES
+from thunder_lab3.tasks.thunder.mdp.terms import _surface_normal_cos
+from ..config import (
+    BRAINSTEM_UPRIGHT_HOLD_STEPS,
+    RECOVERY_BASE_IMPACT_THRESHOLD_N,
+    RECOVERY_BODY_CONTACT_NAMES,
+    RECOVERY_BODY_CONTACT_THRESHOLD_N,
+    RECOVERY_HEIGHT_SCAN_DIM,
+    RECOVERY_LEG_TORQUE_SOFT_LIMIT_NM,
+    RECOVERY_SAFE_BASE_OMEGA_RAD_S,
+    RECOVERY_SAFE_LEG_VEL_RAD_S,
+    RECOVERY_TARGET_HEIGHT,
+    RECOVERY_THIGH_CALF_BODY_NAMES,
+    RECOVERY_WHEEL_CONTACT_THRESHOLD_N,
+    RECOVERY_WHEEL_MIN_GAP_M,
+    RECOVERY_WHEEL_RADIUS_M,
+    auxiliary_curriculum_weight,
+    dynamic_shaping_factor,
+    is_brainstem_upright,
+    upright_gate,
+)
+
+
+def _step_cache(env) -> dict | None:
+    step = getattr(env, "common_step_counter", None)
+    if not isinstance(step, int):
+        return None
+    cache = getattr(env, "_recovery_reward_step_cache", None)
+    if cache is None or cache[0] != step:
+        cache = (step, {})
+        env._recovery_reward_step_cache = cache
+    return cache[1]
+
+
+def _indices(env):
+    cached = getattr(env, "_recovery_reward_indices", None)
+    if cached is None:
+        robot = env.scene["robot"]
+        sensor = env.scene["contact_forces"]
+        dev = robot.data.joint_pos.torch.device
+        j_all = [robot.joint_names.index(n) for n in JOINTS]
+        r_wheels = [robot.body_names.index(n) for n in WHEEL_BODIES]
+        s_names = list(sensor.body_names)
+        s_wheels = [s_names.index(n) for n in WHEEL_BODIES]
+        s_nonwheel = [s_names.index(n) for n in RECOVERY_BODY_CONTACT_NAMES]
+        s_tc = [s_names.index(n) for n in RECOVERY_THIGH_CALF_BODY_NAMES]
+        s_base = s_names.index("base_link")
+        cached = {
+            "j_leg": torch.tensor(j_all[:12], dtype=torch.long, device=dev),
+            "j_whl": torch.tensor(j_all[12:], dtype=torch.long, device=dev),
+            "j_all": torch.tensor(j_all, dtype=torch.long, device=dev),
+            "r_wheels": torch.tensor(r_wheels, dtype=torch.long, device=dev),
+            "s_wheels": torch.tensor(s_wheels, dtype=torch.long, device=dev),
+            "s_nonwheel": torch.tensor(s_nonwheel, dtype=torch.long, device=dev),
+            "s_tc": torch.tensor(s_tc, dtype=torch.long, device=dev),
+            "s_base": s_base,
+        }
+        env._recovery_reward_indices = cached
+    return cached
+
+
+def _shared_state(env) -> dict[str, torch.Tensor]:
+    """Compute and memoize common recovery physics quantities once per control step (zero CPU sync)."""
+    cache = _step_cache(env)
+    if cache is not None and "state" in cache:
+        return cache["state"]
+
+    robot = env.scene["robot"]
+    sensor = env.scene["contact_forces"]
+    idx = _indices(env)
+
+    grav = robot.data.projected_gravity_b.torch
+    ang_vel = robot.data.root_ang_vel_b.torch
+    lin_vel = robot.data.root_lin_vel_b.torch
+    root_pos = robot.data.root_pos_w.torch
+    ugate = upright_gate(grav)
+
+    ep_time_s = env.episode_length_buf.float() * float(getattr(env, "step_dt", 0.02))
+    ds = dynamic_shaping_factor(ep_time_s)
+    cur_iter = float(getattr(env, "common_step_counter", 0)) / 24.0
+    cw = auxiliary_curriculum_weight(cur_iter)
+
+    # Terrain-relative perpendicular base clearance using RayCaster center patch + surface normal cosine
+    scanner = env.scene["height_scanner"]
+    hits_w = scanner.data.ray_hits_w.torch
+    hits_z = hits_w[..., 2]
+    finite = torch.isfinite(hits_z)
+    center = RECOVERY_HEIGHT_SCAN_DIM // 2
+    # Use small 3x3-like local crop around center ray (indices center-12..center+12) for robust step averaging
+    local_slice = slice(max(0, center - 12), min(RECOVERY_HEIGHT_SCAN_DIM, center + 13))
+    local_hits = hits_w[:, local_slice, :]
+    local_z = hits_z[:, local_slice]
+    local_fin = finite[:, local_slice]
+    ground_z = torch.where(local_fin, local_z, 0.0).sum(dim=1) / local_fin.sum(dim=1).clamp_min(1)
+    any_fin = local_fin.any(dim=1)
+    ground_z = torch.where(any_fin, ground_z, env.scene.env_origins[:, 2])
+    normal_cos = _surface_normal_cos(local_hits, min_cos=math.cos(math.radians(40.0)))
+    h_rel = (root_pos[:, 2] - ground_z) * normal_cos
+
+    forces_w = sensor.data.net_normal_forces_w.torch
+    w_forces = forces_w[:, idx["s_wheels"], :]
+    w_force_norm = torch.linalg.vector_norm(w_forces, dim=-1)
+    w_contact = w_force_norm > RECOVERY_WHEEL_CONTACT_THRESHOLD_N
+    w_count = w_contact.sum(dim=1).float()
+
+    init_xy = getattr(env, "_recovery_init_xy", None)
+    if init_xy is None:
+        xy_disp = torch.zeros(env.num_envs, device=root_pos.device, dtype=root_pos.dtype)
+    else:
+        xy_disp = torch.linalg.vector_norm(root_pos[:, :2] - init_xy, dim=-1)
+
+    # Update continuous BrainStem-compliant upright streak tracker once per step
+    if hasattr(env, "_recovery_upright_streak"):
+        ok_now = is_brainstem_upright(grav, ang_vel, h_rel, w_count, xy_disp)
+        env._recovery_upright_streak = torch.where(ok_now, env._recovery_upright_streak + 1, torch.zeros_like(env._recovery_upright_streak))
+        env._recovery_ever_succeeded |= env._recovery_upright_streak >= BRAINSTEM_UPRIGHT_HOLD_STEPS
+
+    state = {
+        "grav": grav,
+        "ang_vel": ang_vel,
+        "lin_vel": lin_vel,
+        "root_pos": root_pos,
+        "ugate": ugate,
+        "ds": ds,
+        "cw": cw,
+        "h_rel": h_rel,
+        "forces_w": forces_w,
+        "w_contact": w_contact,
+        "w_count": w_count,
+        "xy_disp": xy_disp,
+        "q_leg": robot.data.joint_pos.torch[:, idx["j_leg"]],
+        "q_leg_def": robot.data.default_joint_pos.torch[:, idx["j_leg"]],
+        "dq_leg": robot.data.joint_vel.torch[:, idx["j_leg"]],
+        "dq_whl": robot.data.joint_vel.torch[:, idx["j_whl"]],
+        "ddq_all": robot.data.joint_acc.torch[:, idx["j_all"]],
+        "tau_leg": robot.actuators.applied_effort.torch[:, idx["j_leg"]],
+    }
+    if cache is not None:
+        cache["state"] = state
+    return state
+
+
+# ---------------------------------------------------------------------------
+# 1. Task rewards: orientation, height, pose, 4-wheel support & BrainStem stillness
+# ---------------------------------------------------------------------------
+
+def upright_progress(env) -> torch.Tensor:
+    """Linear orientation gradient from dead supine (g_z=+1 -> 0) to upright (g_z=-1 -> 1)."""
+    s = _shared_state(env)
+    return 0.5 * (1.0 - s["grav"][:, 2])
+
+
+def upright_sharp(env, sigma: float = 0.35) -> torch.Tensor:
+    """FR-Net Eq. 8 Gaussian orientation lock peaking sharply at g_z = -1.0."""
+    s = _shared_state(env)
+    err = s["grav"][:, 2] + 1.0
+    return torch.exp(-(err * err) / (2.0 * sigma * sigma))
+
+
+def flat_xy_tilt(env) -> torch.Tensor:
+    """Penalizes horizontal gravity components g_x^2 + g_y^2 (roll & pitch tilt)."""
+    s = _shared_state(env)
+    return s["grav"][:, 0].square() + s["grav"][:, 1].square()
+
+
+def base_height_gated(env, target_height: float = RECOVERY_TARGET_HEIGHT, sigma: float = 0.14) -> torch.Tensor:
+    """Upright-gated surface-normal standing height reward (prevents supine/side lifting hacks)."""
+    s = _shared_state(env)
+    err = (s["h_rel"] - float(target_height)).clamp(max=0.05)  # Focus strongly on reaching >= target_height
+    err_pos = (s["h_rel"] - float(target_height)).clamp(min=0.0)
+    sq = err.square() + 0.5 * err_pos.square()
+    return s["ugate"] * torch.exp(-sq / (sigma * sigma))
+
+
+def target_pose_gated(env, sigma_sq: float = 0.25) -> torch.Tensor:
+    """L2R DS + FR-Net upright-gated standing POSE convergence (free early rollover, crisp final stance)."""
+    s = _shared_state(env)
+    mse = (s["q_leg"] - s["q_leg_def"]).square().mean(dim=1)
+    return s["ugate"] * s["ds"] * torch.exp(-mse / float(sigma_sq))
+
+
+def four_wheel_support(env) -> torch.Tensor:
+    """Rewards simultaneous 4-wheel grounding once upright."""
+    s = _shared_state(env)
+    return s["ugate"] * (s["w_count"] / 4.0)
+
+
+def upright_stillness_hold(env) -> torch.Tensor:
+    """Direct alignment with BrainStem RecoveryRuntime handover: ||omega||->0, v_xy->0, dq_w->0 when standing."""
+    s = _shared_state(env)
+    standing = (s["h_rel"] > 0.32).float() * s["ugate"]
+    w2 = s["ang_vel"].square().sum(dim=1)
+    v2 = s["lin_vel"][:, :2].square().sum(dim=1)
+    dw2 = s["dq_whl"].square().mean(dim=1)
+    return standing * torch.exp(-w2 / 0.15) * torch.exp(-v2 / 0.12) * torch.exp(-dw2 / 2.0)
+
+
+# ---------------------------------------------------------------------------
+# 2. Safety & hardware protection rewards (wheels, LiDAR, stairs anti-tumble, self-collision)
+# ---------------------------------------------------------------------------
+
+def airborne_wheel_spin(env) -> torch.Tensor:
+    """Heavy penalty on spinning unloaded/airborne wheels (safe around people when upside-down!)."""
+    s = _shared_state(env)
+    airborne = (~s["w_contact"]).float()
+    return (airborne * s["dq_whl"].square()).sum(dim=1)
+
+
+def grounded_wheel_vel(env) -> torch.Tensor:
+    """Light L2R speed regularization on grounded wheels so wheel assist stays controlled & settles to 0."""
+    s = _shared_state(env)
+    grounded = s["w_contact"].float()
+    return s["ds"] * (grounded * s["dq_whl"].square()).sum(dim=1)
+
+
+def lidar_and_base_impact(env) -> torch.Tensor:
+    """Protects base_link & top lidar2_Link from slamming/grinding against floor or stairs."""
+    s = _shared_state(env)
+    idx = _indices(env)
+    f_base = s["forces_w"][:, idx["s_base"], :]
+    f_norm = torch.linalg.vector_norm(f_base, dim=-1)
+    # 1) High-force base/LiDAR impact penalty
+    excess_force = ((f_norm - RECOVERY_BASE_IMPACT_THRESHOLD_N).clamp_min(0.0) / 300.0).square()
+    # 2) Nose/tail pitch-grinding penalty (protects lidar1 at nose and lidar2 on top-rear)
+    base_in_contact = (f_norm > RECOVERY_BODY_CONTACT_THRESHOLD_N).float()
+    pitch_grind = base_in_contact * (s["grav"][:, 0].abs() - 0.65).clamp_min(0.0).square()
+    # 3) Downward base slam speed when colliding
+    v_down = (-env.scene["robot"].data.root_lin_vel_w.torch[:, 2]).clamp_min(0.0)
+    slam = base_in_contact * v_down.square()
+    return s["cw"] * (excess_force + 1.5 * pitch_grind + 0.5 * slam)
+
+
+def nonwheel_contact_upright(env) -> torch.Tensor:
+    """Penalizes knee/thigh/hip/belly resting on ground once upright (relaxed during initial rollover)."""
+    s = _shared_state(env)
+    idx = _indices(env)
+    f_nw = torch.linalg.vector_norm(s["forces_w"][:, idx["s_nonwheel"], :], dim=-1)
+    count = (f_nw > RECOVERY_BODY_CONTACT_THRESHOLD_N).float().sum(dim=1)
+    return s["ugate"] * count
+
+
+def frnet_horiz_shear_force(env) -> torch.Tensor:
+    """FR-Net Eq. 10: penalizes horizontal contact forces on thighs/calves/base to prevent stair tumbling."""
+    s = _shared_state(env)
+    idx = _indices(env)
+    tc_xy = torch.linalg.vector_norm(s["forces_w"][:, idx["s_tc"], :2], dim=-1).sum(dim=1)
+    base_xy = torch.linalg.vector_norm(s["forces_w"][:, idx["s_base"], :2], dim=-1)
+    return s["cw"] * ((tc_xy + base_xy) / 100.0).clamp(max=15.0)
+
+
+def body_xy_anchor(env, deadband_m: float = 0.35, max_clip_m: float = 4.0) -> torch.Tensor:
+    """FR-Net body-bias anchor: keeps recovery in-place and penalizes rolling down stairs/slopes."""
+    s = _shared_state(env)
+    return (s["xy_disp"] - float(deadband_m)).clamp(0.0, float(max_clip_m))
+
+
+def wheel_self_collision_guard(env, min_gap_m: float = RECOVERY_WHEEL_MIN_GAP_M) -> torch.Tensor:
+    """Penalizes ipsilateral front-rear wheel overlap (guards self-collision since Newton self_collision=False)."""
+    idx = _indices(env)
+    wpos = env.scene["robot"].data.body_pos_w.torch[:, idx["r_wheels"], :]  # [FR, FL, RR, RL]
+    gap_r = torch.linalg.vector_norm(wpos[:, 0] - wpos[:, 2], dim=-1) - 2.0 * RECOVERY_WHEEL_RADIUS_M
+    gap_l = torch.linalg.vector_norm(wpos[:, 1] - wpos[:, 3], dim=-1) - 2.0 * RECOVERY_WHEEL_RADIUS_M
+    pen_r = ((float(min_gap_m) - gap_r).clamp_min(0.0) / float(min_gap_m)).square()
+    pen_l = ((float(min_gap_m) - gap_l).clamp_min(0.0) / float(min_gap_m)).square()
+    return pen_r + pen_l
+
+
+def safe_flip_speed_cap(env) -> torch.Tensor:
+    """Caps excessive torso tumbling angular speed and reckless leg whipping for human/hardware safety."""
+    s = _shared_state(env)
+    w_norm = torch.linalg.vector_norm(s["ang_vel"], dim=-1)
+    base_excess = (w_norm - RECOVERY_SAFE_BASE_OMEGA_RAD_S).clamp_min(0.0).square()
+    leg_excess = (s["dq_leg"].abs() - RECOVERY_SAFE_LEG_VEL_RAD_S).clamp_min(0.0).square().sum(dim=1)
+    return base_excess + 0.15 * leg_excess
+
+
+# ---------------------------------------------------------------------------
+# 3. Motor thermal, smoothness & joint limit protection (L2R CW curriculum-ramped)
+# ---------------------------------------------------------------------------
+
+def leg_torque_l2(env) -> torch.Tensor:
+    s = _shared_state(env)
+    return s["cw"] * s["tau_leg"].square().sum(dim=1)
+
+
+def leg_torque_soft_excess(env, threshold_nm: float = RECOVERY_LEG_TORQUE_SOFT_LIMIT_NM) -> torch.Tensor:
+    """Penalizes leg torques exceeding 88 Nm so normal recovery stays safely below 120 Nm ceiling."""
+    s = _shared_state(env)
+    excess = ((s["tau_leg"].abs() - float(threshold_nm)).clamp_min(0.0) / 32.0).square().sum(dim=1)
+    return s["cw"] * excess
+
+
+def joint_acc_l2(env) -> torch.Tensor:
+    s = _shared_state(env)
+    return s["cw"] * s["ds"] * s["ddq_all"].square().sum(dim=1)
+
+
+def leg_joint_vel_l2(env) -> torch.Tensor:
+    s = _shared_state(env)
+    return s["cw"] * s["ds"] * s["dq_leg"].square().sum(dim=1)
+
+
+def leg_action_rate_l2(env) -> torch.Tensor:
+    """L2R Sec. III-E: penalizes leg action jumps while keeping wheels responsive for CoM buffering."""
+    s = _shared_state(env)
+    diff = env.action_manager.action[:, :12] - env.action_manager.prev_action[:, :12]
+    return s["cw"] * s["ds"] * diff.square().sum(dim=1)
+
+
+def leg_target_rate_l2(env) -> torch.Tensor:
+    s = _shared_state(env)
+    term = env.action_manager.get_term("joint_pos")
+    delta = getattr(term, "target_step_delta", None)
+    if delta is None:
+        return torch.zeros(env.num_envs, device=env.device)
+    rate = delta / max(float(getattr(env, "step_dt", 0.02)), 1.0e-6)
+    return s["cw"] * s["ds"] * (rate / 12.0).square().sum(dim=1)
+
+
+def leg_pos_soft_limits(env) -> torch.Tensor:
+    """Penalizes legs approaching the hardware-safe target boundaries (hip +-0.37, thigh +-2.80, calf [0.10,2.80])."""
+    s = _shared_state(env)
+    q = s["q_leg"]
+    # FR(0,1,2), FL(3,4,5), RR(6,7,8), RL(9,10,11)
+    hips = q[:, [0, 3, 6, 9]]
+    thighs = q[:, [1, 4, 7, 10]]
+    calves_pos = q[:, [2, 11]]
+    calves_neg = q[:, [5, 8]]
+    pen = (
+        (hips.abs() - 0.36).clamp_min(0.0).square().sum(dim=1)
+        + (thighs.abs() - 2.80).clamp_min(0.0).square().sum(dim=1)
+        + (0.12 - calves_pos).clamp_min(0.0).square().sum(dim=1)
+        + (calves_pos - 2.80).clamp_min(0.0).square().sum(dim=1)
+        + (calves_neg + 0.12).clamp_min(0.0).square().sum(dim=1)
+        + (-2.80 - calves_neg).clamp_min(0.0).square().sum(dim=1)
+    )
+    return pen
+
+
+def fell_out_of_world(env, min_z: float = -5.0) -> torch.Tensor:
+    """Pure numerical safety guard against mesh fall-through; never terminates normal falls."""
+    z = env.scene["robot"].data.root_pos_w.torch[:, 2]
+    return (~torch.isfinite(z)) | (z < float(min_z))

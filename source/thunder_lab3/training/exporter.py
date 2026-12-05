@@ -16,7 +16,7 @@ from thunder_lab3.tasks.handstand.config import (
 class ThunderHistoryPolicy(torch.nn.Module):
     def __init__(self, policy, *, exact_symmetry: bool | None = None):
         super().__init__()
-        if (policy.num_actor_obs, policy.num_single_obs, policy.num_actions) not in ((530, 53, 16), (540, 54, 16), (570, 57, 16)):
+        if (policy.num_actor_obs, policy.num_single_obs, policy.num_actions) not in ((500, 50, 16), (530, 53, 16), (540, 54, 16), (570, 57, 16)):
             raise ValueError("Unsupported Thunder observation/action shape")
         if policy.state_dependent_std:
             raise ValueError("The frozen NEWPOSE policy does not use state-dependent std")
