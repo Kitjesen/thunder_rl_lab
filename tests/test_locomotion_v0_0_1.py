@@ -172,7 +172,7 @@ class LocomotionV001OfflineTests(unittest.TestCase):
         self.assertEqual(STUDENT_PPO_GRAD_COEF, 0.30)
         self.assertEqual(MIRROR_LOSS_COEF, 4.0)
         self.assertEqual(WARMSTART_MAX_LEARNING_RATE, 3.0e-4)
-        self.assertEqual(FRESH_WHEEL_DAMPING, 4.0)
+        self.assertEqual(FRESH_WHEEL_DAMPING, 1.0)
         self.assertEqual(FRICTION_RANGE, (0.25, 2.0))
         self.assertEqual(IMU_TILT_BIAS_RAD, 0.04)
         self.assertEqual(SOLVER_NJMAX, 512)

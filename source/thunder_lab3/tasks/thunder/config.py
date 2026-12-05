@@ -26,7 +26,7 @@ TEACHER_HEIGHT_SCAN_MAX_ABS_X = None   # Full +-0.80m scan (187 rays) matches v1
 STUDENT_PPO_GRAD_COEF = 0.30           # Trust-scaled end-to-end PPO + mirror gradients into student_moe_encoder for <80ms tactile lift & tight S_sym
 MIRROR_LOSS_COEF = 4.0                 # Explicit actor/std mirror equivariance loss (prevents PPO mirrored ratio death)
 WARMSTART_MAX_LEARNING_RATE = 3.0e-4   # Prevents cold-Adam signSGD shock on converged warmstart weights (adaptive KL adjusts after)
-FRESH_WHEEL_DAMPING = 4.0              # 4x stiffer wheel velocity loop (synced with hardware kd=4.0): eliminates 35-deg stair back-roll & airborne overspin
+FRESH_WHEEL_DAMPING = 1.0              # Smooth wheel velocity damping (matches v1.5 & hardware kd=1.0; avoids 17 Nm Step-1 riser-pinning saturation at kd=4.0 while 5x stair_wheel_lock + drop_edge curb back-roll)
 
 # Sim2Real domain randomization & solver headroom (learned from lope_rl_lab)
 FRICTION_RANGE = (0.25, 2.0)  # Drops unsolvable zero-friction ice-stairs (was 0.0..2.0)
@@ -109,16 +109,16 @@ FRESH_ROUGH_STRIDE_MIN_AIR_S = 0.10          # Minimum swing duration (s) before
 FRESH_ROUGH_STRIDE_MAX_AIR_S = 0.28          # Upper cap (s) on rewarded swing duration (aligned with overhang cutoff for crisp 120-260 ms cadence)
 FRESH_ROUGH_STRIDE_REAR_SCALE = 2.0          # 2x rear-leg stride weight (L/R symmetric) so RR/RL lift in diagonal lockstep with FR/FL
 FRESH_ROUGH_STRIDE_STUTTER_SCALE = 0.60      # Stronger anti-chatter guard: curbs 20-60 ms edge-graze bounce taps
-FRESH_STAIR_WHEEL_LOCK_WEIGHT = -0.8         # Directional stair wheel discipline (with kd=4.0): unchoked forward climb <=0.65 m/s, tight 5x back-roll lock & 0.15 m/s airborne stop
+FRESH_STAIR_WHEEL_LOCK_WEIGHT = -0.8         # Directional stair wheel discipline (with kd=1.0): unchoked forward climb <=0.80 m/s, tight 5x back-roll lock & 0.15 m/s airborne stop
 FRESH_STAIR_WHEEL_LOCK_DEADBAND_MPS = 0.80   # Grounded forward speed cap (0.80 m/s) on stairs: matches STAIR_COMMAND_RANGES without front-brake endo
 FRESH_STAIR_WHEEL_LOCK_AIR_DEADBAND_MPS = 0.15  # Airborne stair tire brake deadband (m/s): stops tire spin before touchdown so wheels plant cleanly
 FRESH_STAIR_WHEEL_LOCK_GND_SCALE = 1.0       # 1.0x braking on grounded stair wheel speed > 0.80 m/s
 FRESH_STAIR_WHEEL_LOCK_AIR_SCALE = 1.0       # 1.0x braking on airborne stair wheel speed > 0.15 m/s
 FRESH_STAIR_WHEEL_LOCK_REVERSE_SCALE = 5.0   # 5.0x (-4.0) lock on grounded stair backward roll-off against commanded vx (kills step-edge roll-back)
 FRESH_STAIR_WHEEL_LOCK_REVERSE_DEADBAND_MPS = 0.02  # Tight 2 cm/s reverse-roll deadband on grounded stair wheels
-FRESH_STAIR_DROP_EDGE_WEIGHT = 0.0           # Delayed cliff-edge guard: 0.0 during iter 0..100 while wheel head adapts to kd=4.0, then ramps to -1.0 by iter 1000
+FRESH_STAIR_DROP_EDGE_WEIGHT = 0.0           # Delayed cliff-edge guard: 0.0 during iter 0..100 while warmstart critic settles, then ramps to -1.0 by iter 1000
 FRESH_STAIR_DROP_EDGE_FINAL_WEIGHT = -1.0    # Full centered-tread guard once L5-L9 stairs are active
-FRESH_STAIR_DROP_EDGE_START_UPDATE = 100     # Start ramping stair_drop_edge_penalty after initial kd=4.0 wheel adaptation
+FRESH_STAIR_DROP_EDGE_START_UPDATE = 100     # Start ramping stair_drop_edge_penalty after initial warmstart adaptation
 FRESH_STAIR_DROP_EDGE_FINAL_UPDATE = 1000    # Reach full stair_drop_edge_penalty by iter 1000
 STAIR_EXACT_GRID_RES_M = 0.025               # 2.5 cm exact stair height & drop-edge raster resolution (4x finer than 10 cm scanner)
 STAIR_DROP_EDGE_MARGIN_M = 0.055             # 5.5 cm cliff-edge lip zone around every >8 cm stair drop-off (leaves solid center sweet spot on 26-30 cm treads)
