@@ -36,7 +36,7 @@ from thunder_lab3.control.stance_transition import (
 XML = pathlib.Path(r"d:\DOSO\reinfore\thunder_rl_lab_backflip\backflip\supermimic_overlay\src\supermimic\assets\thunder_v5\thunder_v5.xml")
 MESH_DIR = (REPO / "source" / "thunder_lab3" / "assets" / "thunder" / "meshes").resolve()
 X_ONNX = pathlib.Path(r"d:\DOSO\reinfore\deploy_packages\thunder_locomotion_v0_0_4_m2500\model.onnx")
-E_ONNX = REPO / "results" / "thunder_v0_2_5_m1501.onnx"
+E_ONNX = pathlib.Path(r"d:\DOSO\reinfore\deploy_packages\thunder_elbow_v0_2_5_m3501\model.onnx")
 
 OUT_MP4 = REPO / "results" / "thunder_x_elbow_rear_fixed_handoff.mp4"
 ARTIFACT_DIR = pathlib.Path(r"C:\Users\99563\.gemini\antigravity\brain\f0134113-16ab-411b-ac12-ec1b603b894e")
@@ -200,9 +200,9 @@ def main():
     stats = {
         "x2e": {"max_roll": 0.0, "max_pitch": 0.0, "max_leg_tq": 0.0, "max_whl_tq": 0.0, "self_col": 0, "nonfoot": 0, "all4": 0, "steps": 0, "min_fz": 9999.0, "max_rear_mm": 0.0, "end_rear_mm": 0.0, "max_front_cm": 0.0},
         "e2x": {"max_roll": 0.0, "max_pitch": 0.0, "max_leg_tq": 0.0, "max_whl_tq": 0.0, "self_col": 0, "nonfoot": 0, "all4": 0, "steps": 0, "min_fz": 9999.0, "max_rear_mm": 0.0, "end_rear_mm": 0.0, "max_front_cm": 0.0},
-        "walk_x1": {"max_roll": 0.0, "max_pitch": 0.0, "max_vx": 0.0, "nonfoot": 0},
-        "walk_e":  {"max_roll": 0.0, "max_pitch": 0.0, "max_vx": 0.0, "nonfoot": 0},
-        "walk_x2": {"max_roll": 0.0, "max_pitch": 0.0, "max_vx": 0.0, "nonfoot": 0},
+        "walk_x1": {"max_roll": 0.0, "max_pitch": 0.0, "max_vx": 0.0, "max_raw_act": 0.0, "nonfoot": 0},
+        "walk_e":  {"max_roll": 0.0, "max_pitch": 0.0, "max_vx": 0.0, "max_raw_act": 0.0, "nonfoot": 0},
+        "walk_x2": {"max_roll": 0.0, "max_pitch": 0.0, "max_vx": 0.0, "max_raw_act": 0.0, "nonfoot": 0},
     }
 
     kf_targets = {
@@ -368,6 +368,8 @@ def main():
                 st["max_front_cm"] = max(st["max_front_cm"], float(np.max(disp[0:2]) * 100.0))
         else:
             st["max_vx"] = max(st["max_vx"], float(lin_vel_b[0]))
+            pol_cur = pol_e if stage == "walk_e" else pol_x
+            st["max_raw_act"] = max(st["max_raw_act"], float(np.abs(pol_cur.last_action).max()))
 
         rr_c_deg = math.degrees(float(data.qpos[q_adr[8]]))
         rl_c_deg = math.degrees(float(data.qpos[q_adr[11]]))
