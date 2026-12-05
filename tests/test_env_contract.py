@@ -948,9 +948,13 @@ class FullContractTest(unittest.TestCase):
                 turn_cmd_threshold=FRESH_SMOOTH_WHEEL_AIRBORNE_TURN_CMD,
                 slope_scale=FRESH_SMOOTH_WHEEL_AIRBORNE_SLOPE_SCALE,
             )
-        # v14: flat turns unified at 0.0 (diagonal stepping via trot/stride/double-flight); slopes strictly 1.5x; stairs 0.0
-        torch.testing.assert_close(air_2, torch.tensor([2.0, 0.0, 0.0, 3.0, 0.0]), atol=1e-6, rtol=0.0)
-        torch.testing.assert_close(air_1, torch.tensor([1.0, 0.0, 0.0, 1.5, 0.0]), atol=1e-6, rtol=0.0)
+        # Flat turns unified at 0.0 (diagonal stepping via trot/stride/double-flight); slopes strictly slope_scale; stairs 0.0
+        torch.testing.assert_close(
+            air_2, torch.tensor([2.0, 0.0, 0.0, 2.0 * FRESH_SMOOTH_WHEEL_AIRBORNE_SLOPE_SCALE, 0.0]), atol=1e-6, rtol=0.0
+        )
+        torch.testing.assert_close(
+            air_1, torch.tensor([1.0, 0.0, 0.0, 1.0 * FRESH_SMOOTH_WHEEL_AIRBORNE_SLOPE_SCALE, 0.0]), atol=1e-6, rtol=0.0
+        )
 
         # Verify v12 flat-turn leg lock and smooth leg velocity relaxation stay 1.0x on straight flat & 40-deg slopes
         dq8=torch.ones(n, 8)
@@ -1053,8 +1057,10 @@ class FullContractTest(unittest.TestCase):
                 turn_cmd_threshold=FRESH_SMOOTH_WHEEL_AIRBORNE_TURN_CMD,
                 slope_scale=FRESH_SMOOTH_WHEEL_AIRBORNE_SLOPE_SCALE,
             )
-        # env0 straight flat(2.0), env1 flat turn freed(0.0), env2/3 flat lateral freed(0.0), env4 slope stays 1.5x(3.0)
-        torch.testing.assert_close(air, torch.tensor([2.0, 0.0, 0.0, 0.0, 3.0]), atol=1e-6, rtol=0.0)
+        # env0 straight flat(2.0), env1 flat turn freed(0.0), env2/3 flat lateral freed(0.0), env4 slope stays 2*slope_scale
+        torch.testing.assert_close(
+            air, torch.tensor([2.0, 0.0, 0.0, 0.0, 2.0 * FRESH_SMOOTH_WHEEL_AIRBORNE_SLOPE_SCALE]), atol=1e-6, rtol=0.0
+        )
 
         # v14 unified gait activation on flat turns/strafe + stutter penalty + uneven riser stumble guard
         trot_f=torch.zeros(n, 4, 3); trot_f[:, [0, 3], 2]=150.0  # FR+RL grounded diagonal trot
