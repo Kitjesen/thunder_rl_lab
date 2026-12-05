@@ -78,7 +78,7 @@ HANDSTAND_EFFORT_SCALE_LEG_RANGE = (0.78, 1.05)     # Battery voltage sag & ther
 HANDSTAND_EFFORT_SCALE_WHEEL_RANGE = (0.85, 1.05)
 HANDSTAND_JOINT_FRICTION_LEG_RANGE = (0.0, 2.5)     # Gearbox Coulomb/viscous friction (Nm)
 HANDSTAND_JOINT_ARMATURE_LEG_RANGE = (0.0, 0.08)    # Reflected rotor inertia (kg*m^2)
-HANDSTAND_JOINT_FRICTION_WHEEL_RANGE = (0.0, 0.60)  # Realistic RS00/RS03 wheel drag without hurting T2 spin
+HANDSTAND_JOINT_FRICTION_WHEEL_RANGE = (0.0, 1.00)  # v0.3.2: full real-world RS00/RS03 wheel drag coverage (0..1.0 Nm)
 HANDSTAND_KP_SCALE_RANGE = (0.80, 1.20)
 HANDSTAND_KD_SCALE_LEG_RANGE = (0.80, 1.20)
 HANDSTAND_KD_SCALE_WHEEL_RANGE = (1.15, 1.85)       # Centered around deployed wkd=1.60 (+-23% spread)
@@ -164,14 +164,14 @@ HS_HIGH_SPIN_START_RAD_S = 3.0
 HS_HIGH_SPIN_FULL_RAD_S = 5.0
 
 # Curriculum schedules: (iteration, value) piecewise-linear knots
-# v3.0: Unlock Thunder V5's full zero-scrub physical envelope (T2 -> 10.5 rad/s, Pose D' -> 12.4 rad/s ~ 2.0 rev/s)
+# v0.3.2: Keep high-spin curriculum near full envelope on warmstart so +-12.0 rad/s tight orbit never regresses
 RSI_PROB_SCHEDULE = ((0.0, 0.18), (2000.0, 0.12))
-SPIN4_MIN_SCHEDULE = ((0.0, 4.50), (2000.0, 5.50))
-SPIN4_MAX_SCHEDULE = ((0.0, 8.00), (2000.0, 10.50))
-HANDSTAND_LIN_VEL_SCHEDULE = ((0.0, 1.30), (1500.0, 1.50))
-HANDSTAND_LOCO_SPIN_SCHEDULE = ((0.0, 3.00), (1500.0, 3.50))
-HS_HIGH_SPIN_MIN_SCHEDULE = ((0.0, 5.50), (2000.0, 6.50))
-HS_HIGH_SPIN_MAX_SCHEDULE = ((0.0, 11.00), (2000.0, 12.40))
+SPIN4_MIN_SCHEDULE = ((0.0, 5.00), (500.0, 5.50))
+SPIN4_MAX_SCHEDULE = ((0.0, 9.50), (500.0, 10.50))
+HANDSTAND_LIN_VEL_SCHEDULE = ((0.0, 1.35), (1000.0, 1.50))
+HANDSTAND_LOCO_SPIN_SCHEDULE = ((0.0, 3.00), (1000.0, 3.50))
+HS_HIGH_SPIN_MIN_SCHEDULE = ((0.0, 6.00), (500.0, 6.50))
+HS_HIGH_SPIN_MAX_SCHEDULE = ((0.0, 12.00), (500.0, 12.40))
 
 PLAY_MODES = ("showcase", "handstand", "spin", "auto")
 

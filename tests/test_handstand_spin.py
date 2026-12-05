@@ -763,9 +763,10 @@ class HandstandSpinMathTests(unittest.TestCase):
             handstand_standstill_precision_exp,
         )
 
-        # v3.0 deployment-isomorphic wheel KD centered near wkd=1.6, clean wheel drag <= 0.60, exact rl=12 rad/s
+        # v0.3.2: wheel KD centered near wkd=1.6, full wheel drag coverage [0, 1.0 Nm], exact rl=12 rad/s
         self.assertAlmostEqual(HANDSTAND_LEG_TARGET_RATE_LIMIT, 12.0)
-        self.assertLessEqual(HANDSTAND_JOINT_FRICTION_WHEEL_RANGE[1], 0.60)
+        self.assertGreaterEqual(HANDSTAND_JOINT_FRICTION_WHEEL_RANGE[1], 0.95)
+        self.assertLessEqual(HANDSTAND_JOINT_FRICTION_WHEEL_RANGE[1], 1.05)
         self.assertGreaterEqual(HANDSTAND_KD_SCALE_WHEEL_RANGE[0], 1.10)
         self.assertGreaterEqual(HANDSTAND_KD_SCALE_WHEEL_RANGE[1], 1.80)
 
@@ -1014,6 +1015,25 @@ class HandstandSpinMathTests(unittest.TestCase):
                 loaded = torch.jit.load(str(jit_path)).eval()
                 torch.testing.assert_close(loaded(obs["policy"]), a_orig, atol=1e-5, rtol=0.0)
                 torch.testing.assert_close(loaded(mir_obs["policy"]), mapper.reverse_joints(a_orig), atol=1e-5, rtol=0.0)
+
+    def test_v032_smooth_hip_splay_is_zero_at_origin_and_smooth_for_large_angles(self):
+        from thunder_lab3.tasks.handstand.mdp.rewards import front_hip_splay_l1, rear_hip_splay_l1
+
+        # 3 envs: [0] exact 0 splay in Pose D' -> 0.0; [1] tiny 0.01 rad jitter -> quadratic smooth (<< 0.01);
+        #         [2] large 0.40 rad splay -> approaches linear L1 (~0.37 per hip)
+        q = torch.zeros((3, 16), dtype=torch.float32)
+        q[1, [0, 3, 6, 9]] = torch.tensor([0.01, -0.01, 0.01, -0.01])
+        q[2, [0, 3, 6, 9]] = torch.tensor([0.40, -0.40, 0.40, -0.40])
+        cmd = torch.tensor([[0.0, 0.0, 12.0, 1.0]] * 3, dtype=torch.float32)
+        robot = NS(joint_names=list(JOINTS), data=NS(joint_pos=NS(torch=q)))
+        env = NS(scene={"robot": robot}, command_manager=NS(get_command=lambda name: cmd))
+        f_pen = front_hip_splay_l1(env)
+        r_pen = rear_hip_splay_l1(env)
+        self.assertAlmostEqual(float(f_pen[0]), 0.0, places=6)
+        self.assertAlmostEqual(float(r_pen[0]), 0.0, places=6)
+        self.assertLess(float(f_pen[1]), 0.004)  # smooth near 0 (raw L1 would be 0.020)
+        self.assertGreater(float(f_pen[2]), 0.70)
+        torch.testing.assert_close(f_pen, r_pen, atol=1e-6, rtol=0.0)
 
 
 if __name__ == "__main__":

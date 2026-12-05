@@ -437,19 +437,26 @@ def four_wheel_leg_symmetry_l2(
     return torch.where(is_four, total, torch.zeros_like(total))
 
 
-def front_hip_splay_l1(env) -> torch.Tensor:
-    """Keep supporting front hips aligned near 0 rad during handstand so front wheels roll cleanly."""
+def _smooth_abs(x: torch.Tensor, eps: float = 0.03) -> torch.Tensor:
+    """C^inf pseudo-Huber |x| = sqrt(x^2 + eps^2) - eps: exact 0 at x=0 with smooth gradient across zero."""
+    if eps <= 0.0:
+        return x.abs()
+    return torch.sqrt(x.square() + eps * eps) - eps
+
+
+def front_hip_splay_l1(env, smooth_eps: float = 0.03) -> torch.Tensor:
+    """Keep supporting front hips smoothly aligned near 0 rad during handstand so front wheels roll cleanly."""
     cmd = _cmd(env)
     q_fhip = env.scene["robot"].data.joint_pos.torch[:, _front_hip_ids(env)]
-    return torch.where(cmd[:, 3] > 0.5, q_fhip.abs().sum(dim=-1), torch.zeros_like(cmd[:, 0]))
+    return torch.where(cmd[:, 3] > 0.5, _smooth_abs(q_fhip, smooth_eps).sum(dim=-1), torch.zeros_like(cmd[:, 0]))
 
 
-def rear_hip_splay_l1(env) -> torch.Tensor:
-    """Lock overhead rear hips to zero outward splay (0.00 rad) during high-speed Pose D' spin."""
+def rear_hip_splay_l1(env, smooth_eps: float = 0.03) -> torch.Tensor:
+    """Smoothly lock overhead rear hips to zero outward splay (0.00 rad) during high-speed Pose D' spin."""
     cmd = _cmd(env)
     alpha_d = _cached_high_spin_alpha(env)
     q_rhip = env.scene["robot"].data.joint_pos.torch[:, _rear_hip_ids(env)]
-    return torch.where(cmd[:, 3] > 0.5, alpha_d * q_rhip.abs().sum(dim=-1), torch.zeros_like(cmd[:, 0]))
+    return torch.where(cmd[:, 3] > 0.5, alpha_d * _smooth_abs(q_rhip, smooth_eps).sum(dim=-1), torch.zeros_like(cmd[:, 0]))
 
 
 def non_spin_ang_vel_l2(env) -> torch.Tensor:

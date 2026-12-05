@@ -343,19 +343,19 @@ class HandstandRewardsCfg:
     # Singularity-free horizontal locomotion & high-speed vertical spin tracking
     track_lin_vel_horiz = RewardTermCfg(
         func=hs_mdp.track_lin_vel_horiz_exp,
-        weight=3.0,
+        weight=3.6,
         params={"std": 0.5, "inplace_fine_std": 0.12, "inplace_fine_weight": 0.35},
     )
     handstand_standstill_precision = RewardTermCfg(
         func=hs_mdp.handstand_standstill_precision_exp,
-        weight=6.0,
+        weight=4.5,
         params={
             "asset_cfg": FRONT_WHEELS,
             "vel_std": 0.04,
             "wheel_std": 0.35,
             "broad_vel_std": 0.25,
             "broad_wheel_std": 2.5,
-            "broad_weight": 0.30,
+            "broad_weight": 0.40,
         },
     )
     handstand_standstill_brake = RewardTermCfg(
@@ -365,12 +365,12 @@ class HandstandRewardsCfg:
     )
     handstand_standstill_zero_wheel_torque = RewardTermCfg(
         func=hs_mdp.handstand_standstill_zero_wheel_torque_l2,
-        weight=-1.5,
+        weight=-0.45,
         params={
             "asset_cfg": FRONT_WHEELS,
             "torque_scale_nm": 2.0,
             "cmd_vel_scale_rad_s": 2.0,
-            "cmd_weight": 1.0,
+            "cmd_weight": 0.25,
             "max_penalty": 16.0,
         },
     )
@@ -380,11 +380,11 @@ class HandstandRewardsCfg:
         params={
             "lin_deadband": 0.05,
             "grace_s": 1.2,
-            "ema_tau_s": 3.0,
+            "ema_tau_s": 2.0,
             "deadband_m": 0.02,
             "scale_m": 0.10,
-            "max_penalty": 4.0,
-            "standstill_boost": 2.5,
+            "max_penalty": 3.0,
+            "standstill_boost": 2.0,
         },
     )
     track_spin_vel = RewardTermCfg(

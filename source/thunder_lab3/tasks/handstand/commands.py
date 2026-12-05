@@ -91,9 +91,9 @@ def sample_handstand_commands(
         vf = (2.0 * torch.rand(k, device=device, dtype=dtype) - 1.0) * v_max
         ws = (2.0 * torch.rand(k, device=device, dtype=dtype) - 1.0) * w_max
         vy_drift = (2.0 * torch.rand(k, device=device, dtype=dtype) - 1.0) * 0.15
-        still = sub < 0.50
-        straight = (sub >= 0.50) & (sub < 0.72)
-        turn = (sub >= 0.72) & (sub < 0.86)
+        still = sub < 0.40
+        straight = (sub >= 0.40) & (sub < 0.65)
+        turn = (sub >= 0.65) & (sub < 0.82)
         cmd[is_hs_loco, 0] = torch.where(still | turn, torch.zeros_like(vf), vf)
         cmd[is_hs_loco, 1] = torch.where((~still) & (torch.rand(k, device=device) < 0.20), vy_drift, torch.zeros_like(vy_drift))
         cmd[is_hs_loco, 2] = torch.where(still | straight, torch.zeros_like(ws), ws)
