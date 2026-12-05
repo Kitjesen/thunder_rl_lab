@@ -23,11 +23,11 @@ from .commands import (
 )
 from .config import (
     ACTION_DELAY_MAX_STEPS,
-    BOXES_PROPORTION,
     BRAKING_PITCH_ROLL_RATE_L2_WEIGHT,
     CONTACT_FORCE_THRESHOLD_N,
     EVAL_TERRAIN_MAP,
-    FLAT_PROPORTION,
+    FRESH_ACTION_SMOOTHNESS_L2_WEIGHT,
+    FRESH_CROSSFALL_WHEEL_AIR_SCALE,
     FRESH_EXCESS_TILT_WEIGHT,
     FRESH_FLAT_ORIENTATION_L2_WEIGHT,
     FRESH_FLAT_POSTURE_SCALE,
@@ -74,10 +74,9 @@ from .config import (
     MAX_INIT_TERRAIN_LEVEL,
     OBS_DELAY_MAX_STEPS,
     PHYSICS_SCHEMA,
-    RANDOM_ROUGH_PROPORTION,
-    SLOPE_DOWN_PROPORTION,
-    STAIR_STEP_WIDTH_RANGE,
-    STAIRS_UP_PROPORTION,
+    RAMP_STAIR_OBLIQUE_MAX_RAD,
+    STAIR_OBLIQUE_MAX_RAD,
+    STAIR_OBLIQUE_SPAWN_PROB,
     TERRAIN_SCHEMA,
     THUNDER_WHEEL_RADIUS_M,
     UNDESIRED_CONTACT_FINAL_UPDATE,
@@ -90,7 +89,6 @@ from .config import (
     UNDESIRED_CONTACT_THRESHOLD_N,
     UNDESIRED_CONTACT_WEIGHT,
     URDF_WHEEL_AXIS_SIGNS,
-    WAVE_PROPORTION,
     WHEEL_ACTION_RATE_L2_WEIGHT,
     WHEEL_SLIP_DEADBAND_MPS,
     WHEEL_SLIP_L2_WEIGHT,
@@ -99,7 +97,13 @@ from .scene_cfg import SceneCfg,ActionsCfg,fresh_actions_cfg
 from thunder_lab3.tasks.thunder.mdp.observations import policy_frame,critic_frame,NoisyPolicyFrame
 from .mdp.randomization import configure_randomization
 from thunder_lab3.tasks.thunder.mdp.privileged import LEG_JOINTS,JOINTS,WHEEL_BODIES
-from .terrain import terrain_cfg,ThunderExactStairsGenerator,ThunderTerrainImporterCfg,gradual_random_grid_terrain
+from .terrain import (
+    ThunderTerrainImporterCfg,
+    bounded_boxes_terrain,
+    fresh_terrain_cfg,
+    gradual_random_grid_terrain,
+    terrain_cfg,
+)
 from .mdp import terms as mdp
 
 
@@ -205,15 +209,16 @@ class FreshRewardsCfg(RewardsCfg):
     joint_pos_limits=RewardTermCfg(func=lab_mdp.joint_pos_limits,weight=-2.,params={'asset_cfg':LEGS})
     action_rate_l2=RewardTermCfg(func=go2_rewards.clipped_action_rate_l2,weight=-.01,
         params={'max_penalty':20.})
-    action_smoothness_l2=RewardTermCfg(func=go2_rewards.clipped_action_smoothness_l2,weight=-.01,
-        params={'max_penalty':50.})
+    action_smoothness_l2=RewardTermCfg(func=go2_rewards.clipped_action_smoothness_l2,
+        weight=FRESH_ACTION_SMOOTHNESS_L2_WEIGHT,params={'max_penalty':50.})
     # Wheel impact guard scaled to ~2.07x static weight (482 N): clears normal L7/L9 climb load (<889 N p99.5).
     contact_forces=RewardTermCfg(func=lab_mdp.contact_forces,weight=-.01,
         params={'threshold':CONTACT_FORCE_THRESHOLD_N,'sensor_cfg':WHEEL_CONTACTS})
-    # 25 N threshold + bounded force-proportional impulse on stairs/rough; tightened 10 N x 2x on flat/slopes.
+    # 25 N threshold + bounded force-proportional impulse on stairs/rough/curbs; tightened 10 N x 2x on flat/slopes/crossfall.
     undesired_contacts=RewardTermCfg(func=mdp.terrain_aware_undesired_contacts,weight=UNDESIRED_CONTACT_WEIGHT,
         params={'threshold':UNDESIRED_CONTACT_THRESHOLD_N,'sensor_cfg':NONWHEEL_CONTACTS,
                 'smooth_threshold':UNDESIRED_CONTACT_SMOOTH_THRESHOLD_N,'smooth_scale':UNDESIRED_CONTACT_SMOOTH_SCALE,
+                'smooth_terrains':mdp.SMOOTH_ROLLING_TERRAINS + mdp.CROSSFALL_TERRAINS,
                 'force_scale':UNDESIRED_CONTACT_FORCE_SCALE_N,'max_force_penalty':UNDESIRED_CONTACT_MAX_FORCE_PENALTY,
                 'max_total_penalty':UNDESIRED_CONTACT_MAX_TOTAL})
     # Replace the old whole-leg posture costs instead of stacking both objectives.
@@ -242,7 +247,8 @@ class FreshRewardsCfg(RewardsCfg):
         params={'asset_cfg':LEGS,'smooth_scale':FRESH_SMOOTH_LEG_VEL_SCALE})
     smooth_wheel_airborne=RewardTermCfg(func=mdp.smooth_terrain_wheel_airborne,weight=FRESH_SMOOTH_WHEEL_AIR_WEIGHT,
         params={'sensor_cfg':WHEEL_CONTACTS,'force_threshold':FRESH_WHEEL_CONTACT_THRESHOLD_N,
-                'slope_scale':FRESH_SLOPE_WHEEL_AIR_SCALE,'stairs_down_scale':FRESH_STAIRS_DOWN_WHEEL_AIR_SCALE})
+                'slope_scale':FRESH_SLOPE_WHEEL_AIR_SCALE,'stairs_down_scale':FRESH_STAIRS_DOWN_WHEEL_AIR_SCALE,
+                'crossfall_scale':FRESH_CROSSFALL_WHEEL_AIR_SCALE})
     obstacle_trot_cadence=RewardTermCfg(func=mdp.obstacle_trot_cadence,weight=FRESH_OBSTACLE_TROT_WEIGHT,
         params={'command_name':'base_velocity','sensor_cfg':WHEEL_CONTACTS,'force_threshold':FRESH_WHEEL_CONTACT_THRESHOLD_N})
     obstacle_stride_clearance=RewardTermCfg(func=mdp.obstacle_stride_clearance,weight=FRESH_OBSTACLE_STRIDE_WEIGHT,
@@ -256,7 +262,8 @@ class FreshRewardsCfg(RewardsCfg):
                 'deadband':WHEEL_SLIP_DEADBAND_MPS,'force_threshold':FRESH_WHEEL_CONTACT_THRESHOLD_N})
     wheel_action_rate_l2=RewardTermCfg(func=mdp.wheel_action_rate_l2,weight=WHEEL_ACTION_RATE_L2_WEIGHT)
     knee_collapse_guard_l2=RewardTermCfg(func=mdp.knee_collapse_guard_l2,weight=KNEE_COLLAPSE_GUARD_L2_WEIGHT,
-        params={'asset_cfg':CALVES,'min_calf_rad':KNEE_COLLAPSE_MIN_CALF_RAD})
+        params={'asset_cfg':CALVES,'min_calf_rad':KNEE_COLLAPSE_MIN_CALF_RAD,
+                'smooth_terrains':mdp.SMOOTH_ROLLING_TERRAINS + mdp.CROSSFALL_TERRAINS})
 
 
 @configclass
@@ -357,8 +364,10 @@ class ThunderNewposeEnvCfg(ManagerBasedRLEnvCfg):
                         'final_weight':FRESH_HEIGHT_FINAL_SCALE*self.height_weight,'start_it':0,'end_it':5000})
                 if self.height_weight else None)
         if self.gradual_boxes:
-            if boxes.function is not gradual_random_grid_terrain:self._baseline_boxes_function=boxes.function
-            boxes.function=gradual_random_grid_terrain
+            if boxes.function is not bounded_boxes_terrain:
+                if boxes.function is not gradual_random_grid_terrain:
+                    self._baseline_boxes_function=boxes.function
+                boxes.function=gradual_random_grid_terrain
             generator.use_cache=False
         elif boxes is not None and boxes.function is gradual_random_grid_terrain:
             boxes.function=self._baseline_boxes_function
@@ -444,21 +453,12 @@ class ThunderFreshEnvCfg(ThunderNewposeEnvCfg):
         self.sim.physics.default_shape_cfg=NewtonShapeCfg(margin=.01)
         self.actions=fresh_actions_cfg()
         self.scene.terrain.max_init_terrain_level=MAX_INIT_TERRAIN_LEVEL
-        generator=self.scene.terrain.terrain_generator
-        generator.class_type=ThunderExactStairsGenerator
-        for stair_key in ('pyramid_stairs','pyramid_stairs_inv'):
-            if stair_key in generator.sub_terrains:
-                generator.sub_terrains[stair_key].step_width_range=STAIR_STEP_WIDTH_RANGE
-        if 'pyramid_stairs_inv' in generator.sub_terrains and 'random_rough' in generator.sub_terrains:
-            generator.sub_terrains['pyramid_stairs_inv'].proportion=STAIRS_UP_PROPORTION
-            generator.sub_terrains['random_rough'].proportion=RANDOM_ROUGH_PROPORTION
-        if 'flat' in generator.sub_terrains and 'boxes' in generator.sub_terrains:
-            generator.sub_terrains['flat'].proportion=FLAT_PROPORTION
-            generator.sub_terrains['boxes'].proportion=BOXES_PROPORTION
-        if 'hf_pyramid_slope' in generator.sub_terrains and 'wave' in generator.sub_terrains:
-            generator.sub_terrains['hf_pyramid_slope'].proportion=SLOPE_DOWN_PROPORTION
-            generator.sub_terrains['wave'].proportion=WAVE_PROPORTION
-        generator.sub_terrains['boxes'].grid_height_range=(.01,.20)
+        self.scene.terrain.terrain_generator=fresh_terrain_cfg()
+        self.events.reset_root.params.update({
+            'oblique_prob': STAIR_OBLIQUE_SPAWN_PROB,
+            'oblique_max_rad': STAIR_OBLIQUE_MAX_RAD,
+            'ramp_stair_oblique_max_rad': RAMP_STAIR_OBLIQUE_MAX_RAD,
+        })
         self.scene.contact_forces.update_period=self.sim.dt
         self.scene.contact_forces.history_length=self.decimation
         configure_randomization(self)

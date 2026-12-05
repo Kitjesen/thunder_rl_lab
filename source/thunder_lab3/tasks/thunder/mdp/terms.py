@@ -199,6 +199,12 @@ def stairs(env,assigned=False):
     return masks.get('pyramid_stairs',zero)|masks.get('pyramid_stairs_inv',zero)
 
 
+def ramp_stairs(env,assigned=False):
+    masks=(get_assigned_terrain_masks if assigned else get_terrain_masks)(env)
+    zero=torch.zeros(env.num_envs,device=env.device,dtype=torch.bool)
+    return masks.get('ramp_stair_split_up',zero)|masks.get('ramp_stair_split_down',zero)
+
+
 def upright_scale(env):
     return (-env.scene['robot'].data.projected_gravity_b.torch[:,2]).clamp(0,.7)/.7
 
@@ -267,9 +273,18 @@ def diagonal_mirror(env):
 
 
 SMOOTH_ROLLING_TERRAINS = ('flat', 'hf_pyramid_slope', 'hf_pyramid_slope_inv')
+CROSSFALL_TERRAINS = ('crossfall',)
 SLOPE_TERRAINS = ('hf_pyramid_slope', 'hf_pyramid_slope_inv')
-STAIRS_DOWN_TERRAINS = ('pyramid_stairs',)
-CLIMBING_OBSTACLE_TERRAINS = ('pyramid_stairs_inv', 'boxes', 'random_rough', 'wave')
+STAIRS_DOWN_TERRAINS = ('pyramid_stairs', 'ramp_stair_split_down')
+RAMP_STAIR_TERRAINS = ('ramp_stair_split_up', 'ramp_stair_split_down')
+CLIMBING_OBSTACLE_TERRAINS = (
+    'pyramid_stairs_inv',
+    'ramp_stair_split_up',
+    'single_curb_step',
+    'boxes',
+    'random_rough',
+    'wave',
+)
 
 
 def _robot_cache(robot) -> dict:
@@ -437,17 +452,30 @@ def smooth_leg_symmetry_l2(env, asset_cfg, command_name='base_velocity', lateral
 
 def smooth_terrain_wheel_airborne(env, sensor_cfg, force_threshold=10.0,
                                   smooth_terrains=SMOOTH_ROLLING_TERRAINS, slope_scale=1.0,
-                                  stairs_down_scale=0.0):
-    """Count airborne wheels (< force_threshold) on flat (1x), slopes (slope_scale), and stairs_down."""
+                                  stairs_down_scale=0.0, crossfall_scale=0.0,
+                                  crossfall_terrains=CROSSFALL_TERRAINS):
+    """Count airborne wheels (< force_threshold) on flat (1x), slopes, crossfall, and stairs_down."""
     forces = tensor(env.scene.sensors[sensor_cfg.name].data.net_normal_forces_w)[:, sensor_cfg.body_ids].norm(dim=-1)
     airborne = (forces < float(force_threshold)).float().sum(dim=1)
     on_smooth = _terrain_type_mask(env, smooth_terrains)
     on_slope = on_smooth & _terrain_type_mask(env, SLOPE_TERRAINS)
     on_stairs_down = _terrain_type_mask(env, STAIRS_DOWN_TERRAINS)
+    if float(crossfall_scale) != 0.0:
+        on_crossfall = _terrain_type_mask(env, crossfall_terrains)
+    else:
+        on_crossfall = torch.zeros_like(on_smooth)
     scale = torch.where(
         on_slope,
         float(slope_scale),
-        torch.where(on_smooth, 1.0, torch.where(on_stairs_down, float(stairs_down_scale), 0.0)),
+        torch.where(
+            on_smooth,
+            1.0,
+            torch.where(
+                on_crossfall,
+                float(crossfall_scale),
+                torch.where(on_stairs_down, float(stairs_down_scale), 0.0),
+            ),
+        ),
     )
     return scale * airborne
 
@@ -690,16 +718,50 @@ def tilt_flags(gravity):
     return (roll>math.radians(50))|(pitch>math.radians(60)),gravity[:,2]>=0
 
 
-def reset_stair_aligned(env,env_ids,pose_range,velocity_range,asset_cfg=SceneEntityCfg('robot')):
+def reset_stair_aligned(
+    env,
+    env_ids,
+    pose_range,
+    velocity_range,
+    asset_cfg=SceneEntityCfg('robot'),
+    oblique_prob: float = 0.0,
+    oblique_max_rad: float = 0.0,
+    ramp_stair_oblique_max_rad: float = 0.0,
+):
     ids=env_indices(env_ids,env.num_envs,env.device)
     # Lab 3's namesake is a manager class; Go2 supplies the reusable function.
     go2_reset_root_state_uniform(env,ids,pose_range,velocity_range,asset_cfg)
-    ids=ids[stairs(env,assigned=True)[ids]]
-    if not len(ids):return
-    robot=env.scene[asset_cfg.name];pose=robot.data.root_pose_w.torch[ids].clone()
-    roll,pitch,yaw=euler_xyz_from_quat(pose[:,3:7]);yaw=torch.round(yaw/(math.pi/2))*(math.pi/2)
-    pose[:,3:7]=quat_from_euler_xyz(roll,pitch,yaw)
-    robot.write_root_pose_to_sim_index(root_pose=pose,env_ids=ids)
+    stair_ids=ids[stairs(env,assigned=True)[ids]]
+    robot=env.scene[asset_cfg.name]
+    if len(stair_ids):
+        pose=robot.data.root_pose_w.torch[stair_ids].clone()
+        roll,pitch,yaw=euler_xyz_from_quat(pose[:,3:7])
+        yaw=torch.round(yaw/(math.pi/2))*(math.pi/2)
+        if float(oblique_prob) > 0.0 and float(oblique_max_rad) > 0.0:
+            oblique_mask = torch.rand(len(stair_ids), device=env.device) < float(oblique_prob)
+            if bool(oblique_mask.any()):
+                jitter = torch.empty(len(stair_ids), device=env.device, dtype=yaw.dtype).uniform_(
+                    -float(oblique_max_rad), float(oblique_max_rad)
+                )
+                yaw = torch.where(oblique_mask, yaw + jitter, yaw)
+        pose[:,3:7]=quat_from_euler_xyz(roll,pitch,yaw)
+        robot.write_root_pose_to_sim_index(root_pose=pose,env_ids=stair_ids)
+    # Ramp-stair split corridors run along +-X: align to 0 or pi with optional diagonal seam-crossing offset.
+    if float(oblique_prob) > 0.0 or float(ramp_stair_oblique_max_rad) > 0.0:
+        rs_ids = ids[ramp_stairs(env, assigned=True)[ids]]
+        if len(rs_ids):
+            pose = robot.data.root_pose_w.torch[rs_ids].clone()
+            roll, pitch, yaw = euler_xyz_from_quat(pose[:, 3:7])
+            yaw = torch.where(torch.cos(yaw) >= 0.0, torch.zeros_like(yaw), torch.full_like(yaw, math.pi))
+            if float(oblique_prob) > 0.0 and float(ramp_stair_oblique_max_rad) > 0.0:
+                oblique_mask = torch.rand(len(rs_ids), device=env.device) < float(oblique_prob)
+                if bool(oblique_mask.any()):
+                    jitter = torch.empty(len(rs_ids), device=env.device, dtype=yaw.dtype).uniform_(
+                        -float(ramp_stair_oblique_max_rad), float(ramp_stair_oblique_max_rad)
+                    )
+                    yaw = torch.where(oblique_mask, yaw + jitter, yaw)
+            pose[:, 3:7] = quat_from_euler_xyz(roll, pitch, yaw)
+            robot.write_root_pose_to_sim_index(root_pose=pose, env_ids=rs_ids)
 
 
 class TerrainProgress:

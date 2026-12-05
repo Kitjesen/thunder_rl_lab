@@ -13,18 +13,29 @@ import numpy as np
 import torch
 
 # Release version, task & schema identifiers
-VERSION = "0.0.4"
+VERSION = "0.0.5"
 LOCOMOTION_TASK_ID = "Thunder-Locomotion-v0"
 LEGACY_TASK_ID = "Thunder-Newpose-Newton3-v0"
 EXPERIMENT_NAME = "thunder_locomotion"
-TERRAIN_SCHEMA = "thunder_locomotion_v0_0_4"
+TERRAIN_SCHEMA = "thunder_locomotion_v0_0_5"
 PHYSICS_SCHEMA = "newton_mjwarp_triangle_v1"
 
-# PPO / MoE-CTS anti-divergence & blind-student balance (learned from lope_rl_lab)
-ENTROPY_COEF = 0.005          # Prevents scalar action noise std divergence (was 0.01 -> std 40.55)
-TEACHER_ENV_RATIO = 0.5       # 50/50 split gives blind Student 2x rollout samples (was 0.75)
+# PPO / MoE-CTS anti-divergence, annealing & blind-student balance
+ENTROPY_COEF = 0.005                  # Initial entropy coef for exploration on new terrains
+ENTROPY_COEF_FINAL = 0.0015           # Late fine-tuning floor eliminating post-peak policy buzz
+ENTROPY_ANNEAL_START_LOCAL_ITER = 1000
+ENTROPY_ANNEAL_END_LOCAL_ITER = 3000
+ENTROPY_ANNEAL_FRESH_START_ITER = 15000
+ENTROPY_ANNEAL_FRESH_END_ITER = 35000
+DESIRED_KL_INIT = 0.01
+DESIRED_KL_FINAL = 0.006
+STUDENT_ENC_LR_INIT = 1.0e-3
+STUDENT_ENC_LR_FINAL = 3.0e-4
+TEACHER_ENV_RATIO = 0.35              # 35/65 split boosts blind Student contact rollouts by +30%
+WARMSTART_STAIR_HIGH_LEVEL_FRACTION = 0.20  # Stratified L6-L9 old-stair init on warmstart
+WARMSTART_STAIR_HIGH_LEVEL_RANGE = (6, 9)
 
-# Sim2Real domain randomization, hardware latency, & solver headroom (v0.0.3 anti-flip braking release)
+# Sim2Real domain randomization, hardware latency, & solver headroom (v0.0.5 wide PD anti-oscillation)
 FRICTION_RANGE = (0.25, 1.80)              # Covers wet/dusty floor slip transitions during emergency braking & cornering
 BASE_MASS_ADD_RANGE_KG = (-3.0, 18.0)      # Heavy payload/battery pack variation up to +18 kg around 16.87 kg chassis
 OTHER_MASS_SCALE_RANGE = (0.85, 1.15)      # Link mass uncertainty
@@ -32,9 +43,9 @@ INERTIA_SCALE_RANGE = (0.80, 1.20)         # Diagonal inertia uncertainty affect
 BODY_COM_X_RANGE_M = (-0.08, 0.08)         # Aggressive forward/aft CoM shift (battery/payload mount tolerances)
 BODY_COM_Y_RANGE_M = (-0.05, 0.05)
 BODY_COM_Z_RANGE_M = (-0.04, 0.04)
-LEG_STIFFNESS_SCALE_RANGE = (0.80, 1.20)   # Wider Sim2Real actuator PD variation
-LEG_DAMPING_SCALE_RANGE = (0.75, 1.25)
-WHEEL_DAMPING_SCALE_RANGE = (0.80, 1.20)
+LEG_STIFFNESS_SCALE_RANGE = (0.75, 1.35)   # Wide Kp DR covering stiff/high-gain hardware & thermal drift
+LEG_DAMPING_SCALE_RANGE = (0.55, 1.35)     # Down to 0.55x Kd forces active virtual damping against 4-5 Hz buzz
+WHEEL_DAMPING_SCALE_RANGE = (0.65, 1.35)   # Wider wheel velocity-loop damping robustness
 MOTOR_STRENGTH_EFFORT_SCALE_RANGE = (0.75, 1.10)  # Models ~46V battery sag & motor heating derating
 LEG_ACTUATOR_VELOCITY_LIMIT_RAD_S = 15.0   # Matches RoboStride RS04 MIT protocol velocity_max (15.0 rad/s)
 WHEEL_NOMINAL_EFFORT_LIMIT_NM = 17.0       # RoboStride RS02 peak torque limit (Nm)
@@ -113,8 +124,10 @@ FRESH_LEG_JOINT_VEL_L2_WEIGHT = -1.0e-3      # 1x light global damping on stairs
 FRESH_SMOOTH_LEG_VEL_SCALE = 20.0            # -0.02 on flat & smooth slopes (allows static slope lean, kills 1.75 Hz pumping)
 
 # Smooth-terrain 4-wheel traction, stair-descent grounding, surface-normal height ref, and obstacle stepping cadence
+FRESH_ACTION_SMOOTHNESS_L2_WEIGHT = -0.015   # Slightly stronger 2nd-order action smoothing suppressing 4-6 Hz buzz
 FRESH_SMOOTH_WHEEL_AIR_WEIGHT = -1.00        # Per airborne wheel (<10 N) on flat (-1.00/wheel pins all 4 wheels at high speed)
 FRESH_SLOPE_WHEEL_AIR_SCALE = 0.15           # -0.15 per airborne wheel on 40-deg slopes (avoids forcing uphill lunge to keep load)
+FRESH_CROSSFALL_WHEEL_AIR_SCALE = 0.15       # -0.15 per airborne wheel on lateral crossfall (allows gentle uphill unloading)
 FRESH_STAIRS_DOWN_WHEEL_AIR_SCALE = 0.20     # -0.20 per airborne wheel on stairs_down (kills 0-wheel jumps down steps)
 FRESH_WHEEL_CONTACT_THRESHOLD_N = 10.0       # Normal force threshold (N) distinguishing grounded vs airborne wheel
 FRESH_TARGET_HEIGHT = 0.450                  # Normal clearance (m) matching exact 0.08 rad inward-tuck static FK height (0.4500 m)
@@ -128,34 +141,66 @@ FRESH_OBSTACLE_STRIDE_WEIGHT = 5.5           # Touchdown bonus (scaled for 50 Hz
 FRESH_OBSTACLE_STRIDE_MIN_S = 0.12           # Filters <120 ms riser-scuffing micro-hops
 FRESH_OBSTACLE_STRIDE_MAX_S = 0.32           # Caps bonus at 0.20 s above min to prevent exaggerated leaping
 
-# Exact GB building-code randomized stair treads (m), avoiding fixed 30 cm overfitting
+# Exact outdoor/GB randomized stair treads (m), oblique entry, and bounded boxes drop
 STAIR_STEP_WIDTH_DEFAULT = 0.30
-STAIR_STEP_WIDTH_RANGE = (0.26, 0.30)
+STAIR_STEP_WIDTH_RANGE = (0.25, 0.34)
+STAIR_OBLIQUE_SPAWN_PROB = 0.30
+STAIR_OBLIQUE_MAX_RAD = math.radians(25.0)
+RAMP_STAIR_OBLIQUE_MAX_RAD = math.radians(20.0)
+BOXES_MAX_ADJACENT_DROP_M = 0.20
 
-# Stair command bounds, hold time, and sub-terrain proportions
-# Prevents 1.41 m/s 45-deg corner slams and 5 s mid-climb reversals on 90-deg box-ring stairs
+# Stair command bounds, hold time, and v0.0.5 15-terrain 30-column allocation
 STAIR_COMMAND_RANGES = {
     "lin_vel_x": (-0.6, 1.0),
     "lin_vel_y": (-0.5, 0.5),
     "ang_vel_yaw": (-1.0, 1.0),
 }
 STAIR_COMMAND_RESAMPLING_TIME_S = 10.0
-FLAT_PROPORTION = 0.15
-BOXES_PROPORTION = 0.10
-STAIRS_UP_PROPORTION = 0.20
-RANDOM_ROUGH_PROPORTION = 0.10
-SLOPE_DOWN_PROPORTION = 0.15
-WAVE_PROPORTION = 0.05
+
+FRESH_TERRAIN_NUM_COLS = 30
+FRESH_TERRAIN_COL_COUNTS: dict[str, int] = {
+    "flat": 4,
+    "pyramid_stairs": 3,
+    "pyramid_stairs_inv": 5,
+    "ramp_stair_split_up": 2,
+    "ramp_stair_split_down": 2,
+    "single_curb_step": 2,
+    "boxes": 1,
+    "random_rough": 1,
+    "hf_pyramid_slope": 2,
+    "hf_pyramid_slope_inv": 2,
+    "crossfall": 2,
+    "skew_threshold": 1,
+    "shallow_gutter": 1,
+    "offset_pavers": 1,
+    "wave": 1,
+}
+FRESH_TERRAIN_PROPORTIONS: dict[str, float] = {
+    name: cols / float(FRESH_TERRAIN_NUM_COLS) for name, cols in FRESH_TERRAIN_COL_COUNTS.items()
+}
+FLAT_PROPORTION = FRESH_TERRAIN_PROPORTIONS["flat"]
+BOXES_PROPORTION = FRESH_TERRAIN_PROPORTIONS["boxes"]
+STAIRS_UP_PROPORTION = FRESH_TERRAIN_PROPORTIONS["pyramid_stairs_inv"]
+RANDOM_ROUGH_PROPORTION = FRESH_TERRAIN_PROPORTIONS["random_rough"]
+SLOPE_DOWN_PROPORTION = FRESH_TERRAIN_PROPORTIONS["hf_pyramid_slope"]
+WAVE_PROPORTION = FRESH_TERRAIN_PROPORTIONS["wave"]
 
 # Evaluation terrain aliases accepted by CLI & playback env
 EVAL_TERRAIN_MAP = {
     "flat": "flat",
     "stairs_up": "pyramid_stairs_inv",
     "stairs_down": "pyramid_stairs",
+    "ramp_stair_split_up": "ramp_stair_split_up",
+    "ramp_stair_split_down": "ramp_stair_split_down",
+    "single_curb_step": "single_curb_step",
     "boxes": "boxes",
     "random_rough": "random_rough",
     "slope_down": "hf_pyramid_slope",
     "slope_up": "hf_pyramid_slope_inv",
+    "crossfall": "crossfall",
+    "skew_threshold": "skew_threshold",
+    "shallow_gutter": "shallow_gutter",
+    "offset_pavers": "offset_pavers",
     "wave": "wave",
 }
 
@@ -163,6 +208,43 @@ EVAL_TERRAIN_MAP = {
 WARMSTART_SPEED_CATCHUP_RATE = 5.0
 
 _CMD_AXES = ("lin_vel_x", "lin_vel_y", "ang_vel_yaw")
+
+
+def scheduled_ppo_hyperparams(
+    local_iteration: int | float,
+    prior_updates: int = 0,
+    *,
+    entropy_init: float = ENTROPY_COEF,
+    entropy_final: float = ENTROPY_COEF_FINAL,
+    desired_kl_init: float = DESIRED_KL_INIT,
+    desired_kl_final: float = DESIRED_KL_FINAL,
+    student_lr_init: float = STUDENT_ENC_LR_INIT,
+    student_lr_final: float = STUDENT_ENC_LR_FINAL,
+) -> tuple[float, float, float]:
+    """Linearly anneal PPO entropy_coef, desired_kl, and student encoder LR in late fine-tuning.
+
+    On warmstart runs (``prior_updates > 0``), keeps full exploration across local updates
+    ``[0, 1000]`` while absorbing new terrains, then smoothly anneals across ``[1000, 3000]``
+    to eliminate late-training noise drift. Fresh runs anneal only past ``[15000, 35000]``.
+    """
+    it = max(0.0, float(local_iteration))
+    if not math.isfinite(it):
+        raise ValueError(f"local_iteration must be finite, got {local_iteration!r}")
+    if int(prior_updates) > 0:
+        start = float(ENTROPY_ANNEAL_START_LOCAL_ITER)
+        end = float(ENTROPY_ANNEAL_END_LOCAL_ITER)
+    else:
+        start = float(ENTROPY_ANNEAL_FRESH_START_ITER)
+        end = float(ENTROPY_ANNEAL_FRESH_END_ITER)
+    alpha = max(0.0, min(1.0, (it - start) / max(end - start, 1.0)))
+    if alpha <= 0.0:
+        return float(entropy_init), float(desired_kl_init), float(student_lr_init)
+    if alpha >= 1.0:
+        return float(entropy_final), float(desired_kl_final), float(student_lr_final)
+    ent = float(entropy_init) + alpha * (float(entropy_final) - float(entropy_init))
+    kl = float(desired_kl_init) + alpha * (float(desired_kl_final) - float(desired_kl_init))
+    stu_lr = float(student_lr_init) + alpha * (float(student_lr_final) - float(student_lr_init))
+    return ent, kl, stu_lr
 
 
 def effective_speed_curriculum_iter(

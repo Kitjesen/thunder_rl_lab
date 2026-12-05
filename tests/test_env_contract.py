@@ -11,7 +11,8 @@ import yaml
 from thunder_lab3.tasks.thunder.env_cfg import (RewardsCfg,FreshRewardsCfg,CommandsCfg,ObservationsCfg,
     ThunderNewposeEnvCfg,ThunderNewposePlayEnvCfg,ThunderFreshEnvCfg,ThunderFreshPlayEnvCfg,HIPS,THIGH_CALF)
 from thunder_lab3.tasks.thunder.config import (
-    BOXES_PROPORTION,CONTACT_FORCE_THRESHOLD_N,EVAL_TERRAIN_MAP,FLAT_PROPORTION,
+    BOXES_MAX_ADJACENT_DROP_M,BOXES_PROPORTION,CONTACT_FORCE_THRESHOLD_N,EVAL_TERRAIN_MAP,FLAT_PROPORTION,
+    FRESH_ACTION_SMOOTHNESS_L2_WEIGHT,
     FRESH_EXCESS_TILT_WEIGHT,FRESH_FLAT_ORIENTATION_L2_WEIGHT,FRESH_FLAT_POSTURE_SCALE,
     FRESH_HEIGHT_FINAL_SCALE,FRESH_HEIGHT_MAX_REF_LAG,FRESH_HEIGHT_MAX_REF_SPEED,FRESH_HEIGHT_MIN_NORMAL_COS,
     FRESH_HEIGHT_TOLERANCE,FRESH_HIP_L2_SCALE,FRESH_HIP_LATERAL_STD,
@@ -35,7 +36,7 @@ from thunder_lab3.tasks.thunder.config import (
     UNDESIRED_CONTACT_THRESHOLD_N,UNDESIRED_CONTACT_WEIGHT,WAVE_PROPORTION)
 from thunder_lab3.tasks.thunder.mdp.terms import HeightOptions
 from thunder_lab3.tasks.thunder.terrain import (terrain_cfg,pyramid_slope,gradual_random_grid_terrain,
-    ThunderExactStairsGenerator)
+    bounded_boxes_terrain,ThunderExactStairsGenerator)
 from thunder_lab3.tasks.thunder.mdp import terms as mdp
 from thunder_lab3.tasks.thunder import make_env
 from thunder_lab3.assets.contract import POSE,POSE_CONTACT_HEIGHT,POSE_SPAWN_HEIGHT
@@ -161,8 +162,8 @@ class FullContractTest(unittest.TestCase):
         self.assertAlmostEqual(fresh.scene.contact_forces.update_period*fresh.scene.contact_forces.history_length,
             fresh.sim.dt*fresh.decimation)
         self.assertEqual(legacy.scene.contact_forces.history_length,3)
-        self.assertIs(fresh.scene.terrain.terrain_generator.sub_terrains['boxes'].function,gradual_random_grid_terrain)
-        self.assertEqual(fresh.scene.terrain.terrain_generator.sub_terrains['boxes'].grid_height_range,(.01,.20))
+        self.assertIs(fresh.scene.terrain.terrain_generator.sub_terrains['boxes'].function,bounded_boxes_terrain)
+        self.assertEqual(fresh.scene.terrain.terrain_generator.sub_terrains['boxes'].max_adjacent_drop,BOXES_MAX_ADJACENT_DROP_M)
         self.assertIsNot(legacy.scene.terrain.terrain_generator.sub_terrains['boxes'].function,gradual_random_grid_terrain)
         self.assertEqual((fresh.height_weight,fresh.hip_extra_weight),(-1.,0.))
         self.assertEqual((legacy.height_weight,legacy.hip_extra_weight),(0.,0.))
@@ -277,10 +278,11 @@ class FullContractTest(unittest.TestCase):
         from go2_rl_lab.tasks.mixed.env_cfg import RewardsCfg as Go2RewardsCfg
         official=Go2RewardsCfg()
         for name in ('track_lin_vel_xy_exp','track_ang_vel_z_exp','joint_acc_l2','joint_power',
-                'joint_pos_limits','action_rate_l2','action_smoothness_l2',
+                'joint_pos_limits','action_rate_l2',
                 'joint_pos_penalty_l1'):
             expected=getattr(official,name).weight
             self.assertEqual(getattr(fresh,name).weight,getattr(expected,'newton_mjwarp',expected),name)
+        self.assertEqual(fresh.action_smoothness_l2.weight,FRESH_ACTION_SMOOTHNESS_L2_WEIGHT)
         self.assertEqual(fresh.joint_torques_l2.weight,FRESH_JOINT_TORQUES_L2_WEIGHT)
         self.assertEqual(fresh.joint_torques_l2.params['asset_cfg'].joint_names,THIGH_CALF.joint_names)
         self.assertEqual(old.joint_torques_l2.weight,-3.e-5)

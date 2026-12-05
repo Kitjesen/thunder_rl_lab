@@ -31,30 +31,60 @@ from .config import (
     interpolate_command_ranges,
     sample_aggressive_maneuver_commands,
 )
-from .mdp.terms import TerrainProgress, env_indices, stairs
+from .mdp.terms import TerrainProgress, _terrain_type_mask, env_indices, ramp_stairs, stairs
 
 _AXES = ("lin_vel_x", "lin_vel_y", "ang_vel_yaw")
 
 # Both pyramid families start in the centre: the inverted one climbs outward.
-# Random rough has no identical Go2 geometry; reuse the rough_slope speed policy.
+# New v0.0.5 terrains map to an existing Go2 upstream key, then receive exact range overrides below.
 TERRAIN_COMMAND_SOURCE = {
     "flat": "flat",
     "pyramid_stairs": "stairs_down",
     "pyramid_stairs_inv": "stairs_up",
+    "ramp_stair_split_up": "stairs_up",
+    "ramp_stair_split_down": "stairs_down",
+    "single_curb_step": "small_squares",
     "boxes": "small_squares",
     "random_rough": "rough_slope",
     "hf_pyramid_slope": "slope_down",
     "hf_pyramid_slope_inv": "slope_up",
+    "crossfall": "slope_down",
+    "skew_threshold": "wave",
+    "shallow_gutter": "wave",
+    "offset_pavers": "small_squares",
     "wave": "wave",
+}
+
+# Only the six original non-stair terrains receive 35% aggressive braking/reversal bursts;
+# new specialized obstacle/crossfall/ramp-stair terrains stay on steady traversal commands.
+AGGRESSIVE_BURST_TERRAINS = (
+    "flat",
+    "boxes",
+    "random_rough",
+    "hf_pyramid_slope",
+    "hf_pyramid_slope_inv",
+    "wave",
+)
+
+TERRAIN_COMMAND_OVERRIDES = {
+    "pyramid_stairs": STAIR_COMMAND_RANGES,
+    "pyramid_stairs_inv": STAIR_COMMAND_RANGES,
+    "ramp_stair_split_up": {"lin_vel_x": (-0.6, 1.0), "lin_vel_y": (-0.4, 0.4), "ang_vel_yaw": (-0.8, 0.8)},
+    "ramp_stair_split_down": {"lin_vel_x": (-0.6, 1.0), "lin_vel_y": (-0.4, 0.4), "ang_vel_yaw": (-0.8, 0.8)},
+    "single_curb_step": {"lin_vel_x": (-0.8, 1.5), "lin_vel_y": (-0.5, 0.5), "ang_vel_yaw": (-1.0, 1.0)},
+    "crossfall": {"lin_vel_x": (-0.8, 1.4), "lin_vel_y": (-0.4, 0.4), "ang_vel_yaw": (-0.8, 0.8)},
+    "skew_threshold": {"lin_vel_x": (-0.8, 1.4), "lin_vel_y": (-0.35, 0.35), "ang_vel_yaw": (-0.8, 0.8)},
+    "shallow_gutter": {"lin_vel_x": (-0.8, 1.3), "lin_vel_y": (-0.35, 0.35), "ang_vel_yaw": (-0.8, 0.8)},
+    "offset_pavers": {"lin_vel_x": (-0.7, 1.2), "lin_vel_y": (-0.35, 0.35), "ang_vel_yaw": (-0.8, 0.8)},
 }
 
 
 def terrain_command_ranges():
-    """Translate Thunder names and apply safe omnidirectional bounds on 90-deg stairs."""
+    """Translate Thunder names and apply exact velocity bounds across all 15 v0.0.5 terrains."""
     source = RLGymVelCommandCfg().terrain_max_command_ranges
     ranges = {name: deepcopy(source[upstream_name]) for name, upstream_name in TERRAIN_COMMAND_SOURCE.items()}
-    for stair_name in ("pyramid_stairs", "pyramid_stairs_inv"):
-        ranges[stair_name] = deepcopy(STAIR_COMMAND_RANGES)
+    for name, override in TERRAIN_COMMAND_OVERRIDES.items():
+        ranges[name] = deepcopy(override)
     return ranges
 
 
@@ -187,7 +217,8 @@ class ThunderRLGymVelocityCommand(TerrainProgress, RLGymVelCommand):
             # control intervals instead, including short stops and tile changes.
             self.commands_xy_accumulation[ids] = elapsed_budget
 
-        stair_mask = stairs(self._env)[ids]
+        stair_mask = (stairs(self._env) | ramp_stairs(self._env))[ids]
+        burst_eligible = _terrain_type_mask(self._env, AGGRESSIVE_BURST_TERRAINS)[ids] & (~stair_mask)
         burst_mask = torch.zeros(len(ids), dtype=torch.bool, device=self.device)
         _, speed_iter = curriculum_progress(self._env, self.cfg.num_steps_per_iter)
         if getattr(self.cfg, "enable_aggressive_bursts", False) and speed_iter >= float(
@@ -195,7 +226,7 @@ class ThunderRLGymVelocityCommand(TerrainProgress, RLGymVelCommand):
         ):
             prob = float(getattr(self.cfg, "aggressive_burst_prob", 0.0))
             if prob > 0.0:
-                burst_mask = (~stair_mask) & (torch.rand(len(ids), device=self.device) < prob)
+                burst_mask = burst_eligible & (torch.rand(len(ids), device=self.device) < prob)
                 if bool(burst_mask.any()):
                     burst_ids = ids[burst_mask]
                     burst_cmd = sample_aggressive_maneuver_commands(

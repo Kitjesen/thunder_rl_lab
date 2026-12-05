@@ -21,15 +21,23 @@ if str(_SOURCE) not in sys.path:
 
 from thunder_lab3.assets.contract import packaged_urdf
 
+# Kept dependency-free (no torch import) for instant CLI planning; parity with config.EVAL_TERRAIN_MAP is unit-tested.
 EVAL_TERRAINS = (
     "mixed",
     "flat",
     "stairs_up",
     "stairs_down",
+    "ramp_stair_split_up",
+    "ramp_stair_split_down",
+    "single_curb_step",
     "boxes",
     "random_rough",
     "slope_down",
     "slope_up",
+    "crossfall",
+    "skew_threshold",
+    "shallow_gutter",
+    "offset_pavers",
     "wave",
 )
 

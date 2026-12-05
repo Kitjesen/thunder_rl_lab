@@ -15,6 +15,7 @@ from isaaclab.managers import CurriculumTermCfg
 from go2_rl_lab.cmd_utils import rl_gym_cmd as upstream
 from go2_rl_lab.tasks.mixed.env_cfg import CommandsCfg as Go2CommandsCfg
 from thunder_lab3.tasks.thunder.commands import (
+    TERRAIN_COMMAND_OVERRIDES,
     TERRAIN_COMMAND_SOURCE,
     ThunderRLGymVelocityCommand,
     ThunderRLGymVelocityCommandCfg,
@@ -31,17 +32,19 @@ class Scene(dict):
 
 def fixture(terrain_names=("flat",), *, counter=0, cfg=None):
     names = tuple(TERRAIN_COMMAND_SOURCE)
+    n_cols = len(names)
     n = len(terrain_names)
     positions = torch.zeros(n, 3)
-    positions[:, 1] = torch.tensor([-28. + 8. * names.index(name) for name in terrain_names])
+    y0 = -4.0 * (n_cols - 1)
+    positions[:, 1] = torch.tensor([y0 + 8.0 * names.index(name) for name in terrain_names])
     robot = NS(data=NS(root_pos_w=NS(torch=positions),
         root_quat_w=NS(torch=torch.tensor([[0., 0., 0., 1.]]).repeat(n, 1)),
         projected_gravity_b=NS(torch=torch.tensor([[0., 0., -1.]]).repeat(n, 1))))
     scene = Scene(robot=robot)
     scene.env_origins = positions.clone()
     scene.terrain = NS(cfg=NS(terrain_type="generator", terrain_generator=NS(
-        curriculum=True, num_rows=1, num_cols=8, size=(8., 8.),
-        sub_terrains={name: NS(proportion=1. / 8.) for name in names})))
+        curriculum=True, num_rows=1, num_cols=n_cols, size=(8., 8.),
+        sub_terrains={name: NS(proportion=1.0 / n_cols) for name in names})))
     env = NS(num_envs=n, device="cpu", scene=scene, common_step_counter=counter,
         step_dt=.02, max_episode_length=1000, max_episode_length_s=20.,
         episode_length_buf=torch.zeros(n, dtype=torch.long),
@@ -85,7 +88,7 @@ class CommandTests(unittest.TestCase):
                       upstream.RLGymVelCommand._apply_terrain_command_limits)
         self.assertEqual(cfg.stair_resampling_time, STAIR_COMMAND_RESAMPLING_TIME_S)
         for terrain, original in TERRAIN_COMMAND_SOURCE.items():
-            expected = STAIR_COMMAND_RANGES if terrain.startswith("pyramid_stairs") else official.terrain_max_command_ranges[original]
+            expected = TERRAIN_COMMAND_OVERRIDES.get(terrain, official.terrain_max_command_ranges[original])
             self.assertEqual(cfg.terrain_max_command_ranges[terrain], expected)
 
     def test_exact_iteration_boundary_and_resume_do_not_mutate_declarative_cfg(self):
@@ -128,6 +131,10 @@ class CommandTests(unittest.TestCase):
         self.assertEqual(cfg.to_dict(), original)
 
     def test_current_tile_clips_stairs_then_restores_saved_flat_request(self):
+        names = tuple(TERRAIN_COMMAND_SOURCE)
+        y0 = -4.0 * (len(names) - 1)
+        y_flat = y0 + 8.0 * names.index("flat")
+        y_stairs_up = y0 + 8.0 * names.index("pyramid_stairs_inv")
         term, env, _ = fixture(counter=5000 * 24, cfg=differing_terrain_caps_cfg())
         term.reset()
         for direction in (-1., 1.):
@@ -135,11 +142,11 @@ class CommandTests(unittest.TestCase):
             term._requested_velocity_command_b[:] = request
             term._update_command()
             torch.testing.assert_close(term.command, request)
-            env.scene["robot"].data.root_pos_w.torch[:, 1] = -12.  # inverted pyramid: upstairs
+            env.scene["robot"].data.root_pos_w.torch[:, 1] = y_stairs_up  # inverted pyramid: upstairs
             term._update_command()
             torch.testing.assert_close(term.command, torch.tensor([[1., -.8, 1.4]]) * direction)
             torch.testing.assert_close(term._requested_velocity_command_b, request)
-            env.scene["robot"].data.root_pos_w.torch[:, 1] = -28.
+            env.scene["robot"].data.root_pos_w.torch[:, 1] = y_flat
             term._update_command()
             torch.testing.assert_close(term.command, request)
 
@@ -169,17 +176,27 @@ class CommandTests(unittest.TestCase):
 
     def test_final_caps_and_ordered_high_speed_coupling(self):
         names = tuple(TERRAIN_COMMAND_SOURCE)
-        term, _, _ = fixture(names * 2, counter=45000 * 24)
+        n_t = len(names)
+        term, _, cfg = fixture(names * 2, counter=45000 * 24)
         term.reset()
-        term._requested_velocity_command_b[:8] = 100.
-        term._requested_velocity_command_b[8:] = -100.
+        term._requested_velocity_command_b[:n_t] = 100.
+        term._requested_velocity_command_b[n_t:] = -100.
         term._update_command()
-        upper = torch.tensor([[4.2, .5, 1.], [1., .5, 1.], [1., .5, 1.], [1., 1., 1.5],
-                              [1.5, 1., 1.5], [1.5, 1., 1.5], [1.5, 1., 1.5], [1.5, 1., 1.5]])
-        lower = -upper.clone()
-        lower[0, 0] = -4.5
-        lower[1, 0] = -0.6
-        lower[2, 0] = -0.6
+        upper_rows, lower_rows = [], []
+        for name in names:
+            r = cfg.terrain_max_command_ranges[name]
+            vx_lo, vx_hi = float(r["lin_vel_x"][0]), float(r["lin_vel_x"][1])
+            vy_lo, vy_hi = float(r["lin_vel_y"][0]), float(r["lin_vel_y"][1])
+            wz_lo, wz_hi = float(r["ang_vel_yaw"][0]), float(r["ang_vel_yaw"][1])
+            # High-speed coupling rule: |vx| > 2.0 clips |vy| <= 0.5 and |wz| <= 1.0.
+            u_vy = min(vy_hi, 0.5) if abs(vx_hi) > 2.0 else vy_hi
+            u_wz = min(wz_hi, 1.0) if abs(vx_hi) > 2.0 else wz_hi
+            l_vy = max(vy_lo, -0.5) if abs(vx_lo) > 2.0 else vy_lo
+            l_wz = max(wz_lo, -1.0) if abs(vx_lo) > 2.0 else wz_lo
+            upper_rows.append([vx_hi, u_vy, u_wz])
+            lower_rows.append([vx_lo, l_vy, l_wz])
+        upper = torch.tensor(upper_rows, dtype=torch.float32)
+        lower = torch.tensor(lower_rows, dtype=torch.float32)
         torch.testing.assert_close(term.command, torch.cat((upper, lower)))
         flat, _, _ = fixture(("flat",) * 4, counter=45000 * 24)
         flat.reset()

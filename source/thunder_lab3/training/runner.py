@@ -11,7 +11,10 @@ import torch
 from rsl_rl.moe_cts.runner import MoeCtsRunner
 from thunder_lab3.tasks.thunder.config import (
     WARMSTART_SPEED_CATCHUP_RATE,
+    WARMSTART_STAIR_HIGH_LEVEL_FRACTION,
+    WARMSTART_STAIR_HIGH_LEVEL_RANGE,
     effective_speed_curriculum_iter,
+    scheduled_ppo_hyperparams,
 )
 
 from . import HISTORY_LAYOUT, UPSTREAM_COMMIT
@@ -21,6 +24,79 @@ from .history import validate_observations
 from .timeout import terminal_timeout_reward
 from thunder_lab3.legacy.environment_state import describe_state, require_formal_continuation
 from .fresh_state import capture_course, restore_course, training_contract, validate_course
+
+
+def apply_warmstart_stair_stratification(
+    raw_env,
+    *,
+    teacher_env_idxs: torch.Tensor | None = None,
+    student_env_idxs: torch.Tensor | None = None,
+    fraction: float = WARMSTART_STAIR_HIGH_LEVEL_FRACTION,
+    level_range: tuple[int, int] = WARMSTART_STAIR_HIGH_LEVEL_RANGE,
+) -> int:
+    """Stratify a fraction of old-stair envs directly into L6-L9 once on warmstart init.
+
+    Prevents early warmstart forgetting of 20-25 cm stair climbing while new terrains start at L0-L1.
+    """
+    scene = getattr(raw_env, "scene", None)
+    terrain = getattr(scene, "terrain", None) if scene is not None else None
+    if terrain is None or getattr(getattr(terrain, "cfg", None), "fixed_level", None) is not None:
+        return 0
+    if not (
+        hasattr(terrain, "terrain_levels")
+        and hasattr(terrain, "terrain_types")
+        and hasattr(terrain, "terrain_origins")
+        and hasattr(terrain, "env_origins")
+    ):
+        return 0
+    gen = getattr(getattr(terrain, "cfg", None), "terrain_generator", None)
+    if gen is None or getattr(gen, "sub_terrains", None) is None:
+        return 0
+    lo, hi = int(level_range[0]), int(level_range[1])
+    num_rows = int(terrain.terrain_origins.shape[0])
+    if hi >= num_rows or lo > hi or float(fraction) <= 0.0:
+        return 0
+
+    try:
+        from go2_rl_lab.utils.terrains import get_assigned_terrain_masks
+        masks = get_assigned_terrain_masks(raw_env)
+    except Exception:
+        return 0
+    zero = torch.zeros_like(terrain.terrain_levels, dtype=torch.bool)
+    stair_mask = masks.get("pyramid_stairs", zero) | masks.get("pyramid_stairs_inv", zero)
+    if not bool(stair_mask.any()):
+        return 0
+
+    # Stratify evenly across teacher and student partitions when known.
+    selected_chunks = []
+    if teacher_env_idxs is not None and student_env_idxs is not None:
+        t_idxs = teacher_env_idxs.to(device=stair_mask.device, dtype=torch.long)
+        s_idxs = student_env_idxs.to(device=stair_mask.device, dtype=torch.long)
+        groups = (t_idxs[stair_mask[t_idxs]], s_idxs[stair_mask[s_idxs]])
+    else:
+        groups = (torch.nonzero(stair_mask, as_tuple=False).flatten(),)
+    for grp in groups:
+        k = int(round(len(grp) * float(fraction)))
+        if k > 0:
+            step_idx = torch.linspace(0, len(grp) - 1, steps=k, device=grp.device).round().long()
+            selected_chunks.append(grp[step_idx])
+    if not selected_chunks:
+        return 0
+    selected = torch.unique(torch.cat(selected_chunks))
+    span = hi - lo + 1
+    target_levels = lo + (torch.arange(len(selected), device=selected.device, dtype=terrain.terrain_levels.dtype) % span)
+    terrain.terrain_levels[selected] = target_levels
+    terrain.env_origins[selected] = terrain.terrain_origins[target_levels, terrain.terrain_types[selected]]
+    if hasattr(raw_env, "_reset_idx"):
+        try:
+            raw_env._reset_idx(selected)
+        except Exception:
+            pass
+    print(
+        f"NEWPOSE_WARMSTART_STAIR_STRATIFICATION count={len(selected)} levels={lo}..{hi}",
+        flush=True,
+    )
+    return int(len(selected))
 
 
 class ThunderMoeCtsRunner(MoeCtsRunner):
@@ -273,6 +349,11 @@ class ThunderMoeCtsRunner(MoeCtsRunner):
                             cmd._update_env_command_ranges()
                         if hasattr(cmd, "reset"):
                             cmd.reset()
+                apply_warmstart_stair_stratification(
+                    raw_env,
+                    teacher_env_idxs=getattr(self.alg, "teacher_env_idxs", None),
+                    student_env_idxs=getattr(self.alg, "student_env_idxs", None),
+                )
                 self._warmstart_sync_pending = False
         else:
             self._validate_formal_continuation()
@@ -283,6 +364,19 @@ class ThunderMoeCtsRunner(MoeCtsRunner):
         upstream_process = self.alg.process_env_step
 
         def counted_update():
+            if self._native_run:
+                ent, kl, stu_lr = scheduled_ppo_hyperparams(
+                    self.completed_updates,
+                    self._prior_cumulative_updates,
+                )
+                if hasattr(self.alg, "entropy_coef"):
+                    self.alg.entropy_coef = ent
+                if hasattr(self.alg, "desired_kl"):
+                    self.alg.desired_kl = kl
+                stu_opt = getattr(self.alg, "optimizer_stu_enc", None)
+                if stu_opt is not None:
+                    for group in stu_opt.param_groups:
+                        group["lr"] = stu_lr
             result = upstream_update()
             self.completed_updates += 1
             return result
