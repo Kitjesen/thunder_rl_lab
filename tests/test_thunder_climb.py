@@ -734,14 +734,15 @@ class OfflineClimbConfigTests(unittest.TestCase):
         self.assertEqual(faces[[0, 1, 2, 3, 4, 6]].tolist(), [0, 1, 2, 3, 0, 0])
 
     def test_v2_6_sim2real_torque_saturation_and_dual_std_tracking(self):
-        # 1. DC motor torque-speed saturation envelope (stall=120 Nm, no_load=17.48 rad/s, wheel=17 Nm, soft=0.80)
+        # 1. Fixed-margin DC motor torque-speed saturation envelope (stall=120 Nm, leg_margin=24 Nm, wheel=17 Nm, wheel_margin=3.4 Nm)
         # Row 0: at rest (dq=0), +96 Nm = 0.80*120, wheel 13.6 Nm = 0.80*17 -> 0.0
         # Row 1: dq=+8.74 rad/s -> max_leg = 60 Nm (soft=48), min_leg = -120 Nm (soft=-96):
-        #        +54 Nm exceeds 48 Nm (+0.125 ratio excess); -54 Nm stays well inside 96 Nm -> 0.0!
-        # Row 2: wheel at 17.0 Nm -> (17/(0.8*17) - 1)^2 = 0.25^2 = 0.0625
-        leg_torques = torch.zeros(3, 12)
-        leg_vel = torch.zeros(3, 12)
-        wheel_torques = torch.zeros(3, 4)
+        #        +54 Nm exceeds 48 Nm by 6 Nm -> (6/24)^2 = 0.0625; -54 Nm stays inside 96 Nm -> 0.0
+        # Row 2: wheel at 17.0 Nm -> ((17.0 - 13.6) / 3.4)^2 = 1.0
+        # Row 3: high-speed leg vel (17.5 rad/s -> max_leg=0) with 40 Nm residual torque is capped at max_excess^2 = 2.25
+        leg_torques = torch.zeros(4, 12)
+        leg_vel = torch.zeros(4, 12)
+        wheel_torques = torch.zeros(4, 4)
 
         leg_torques[0, 0] = 96.0
         wheel_torques[0, 0] = 13.6
@@ -753,10 +754,14 @@ class OfflineClimbConfigTests(unittest.TestCase):
 
         wheel_torques[2, 0] = 17.0
 
+        leg_vel[3, 0] = 17.5
+        leg_torques[3, 0] = 40.0
+
         sat = compute_climb_torque_saturation_l2(leg_torques, leg_vel, wheel_torques)
         self.assertAlmostEqual(float(sat[0]), 0.0, places=5)
-        self.assertAlmostEqual(float(sat[1]), (54.0 / 48.0 - 1.0) ** 2, places=4)
-        self.assertAlmostEqual(float(sat[2]), (17.0 / (0.8 * 17.0) - 1.0) ** 2, places=5)
+        self.assertAlmostEqual(float(sat[1]), ((54.0 - 48.0) / 24.0) ** 2, places=5)
+        self.assertAlmostEqual(float(sat[2]), 1.0, places=5)
+        self.assertAlmostEqual(float(sat[3]), 2.25, places=5)
 
         # 2. Dual-std anti-dodge linear velocity tracking: sharper std=0.25 outside active climb zone
         lin_vel_b = torch.tensor([[0.50, 0.0, 0.0], [0.50, 0.0, 0.0]])
@@ -929,7 +934,7 @@ class ClimbEnvConfigTests(unittest.TestCase):
             self.assertAlmostEqual(
                 env_cfg.rewards.base_contact_force_excess.params["low_max_excess_n"], 3000.0, places=6
             )
-            self.assertAlmostEqual(env_cfg.rewards.climb_torque_saturation_l2.weight, -4.0, places=6)
+            self.assertAlmostEqual(env_cfg.rewards.climb_torque_saturation_l2.weight, -0.35, places=6)
             self.assertEqual(env_cfg.actions.joint_pos.min_delay_steps, 0)
             self.assertEqual(env_cfg.actions.joint_pos.max_delay_steps, 2)
             self.assertEqual(env_cfg.actions.joint_vel.max_delay_steps, 2)

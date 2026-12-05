@@ -247,7 +247,7 @@ CLIMB_LEG_STALL_TORQUE_NM = 120.0
 CLIMB_LEG_NO_LOAD_VEL_RAD_S = 17.48
 CLIMB_WHEEL_EFFORT_LIMIT_NM = 17.0
 CLIMB_TORQUE_SATURATION_SOFT_RATIO = 0.80
-CLIMB_TORQUE_SATURATION_WEIGHT = -4.0
+CLIMB_TORQUE_SATURATION_WEIGHT = -0.35
 CLIMB_JOINT_POS_LIMITS_WEIGHT = -2.0
 CLIMB_ACTION_RATE_WEIGHT = -0.01
 CLIMB_ACTION_SMOOTHNESS_WEIGHT = -0.01
@@ -1166,17 +1166,22 @@ def compute_climb_torque_saturation_l2(
     leg_no_load_rad_s: float = CLIMB_LEG_NO_LOAD_VEL_RAD_S,
     wheel_limit_nm: float = CLIMB_WHEEL_EFFORT_LIMIT_NM,
     soft_ratio: float = CLIMB_TORQUE_SATURATION_SOFT_RATIO,
+    max_excess: float = 1.5,
 ) -> torch.Tensor:
-    """Penalize normalized torque exceeding soft_ratio of instantaneous DC motor & wheel limits."""
+    """Penalize torque exceeding soft_ratio of instantaneous DC motor & wheel limits without 1/0 blowup."""
     stall = float(leg_stall_nm)
     no_load = float(leg_no_load_rad_s)
+    wheel_lim = float(wheel_limit_nm)
     ratio = float(soft_ratio)
+    cap = float(max_excess)
+    leg_margin = max(1.0e-3, (1.0 - ratio) * stall)
+    wheel_margin = max(1.0e-3, (1.0 - ratio) * wheel_lim)
     max_leg = torch.clamp(stall * (1.0 - leg_vel / no_load), min=0.0, max=stall)
     min_leg = torch.clamp(stall * (-1.0 - leg_vel / no_load), min=-stall, max=0.0)
-    pos_ex = torch.clamp(leg_torques / (ratio * max_leg.clamp_min(1.0)) - 1.0, min=0.0)
-    neg_ex = torch.clamp(leg_torques / (ratio * min_leg.clamp_max(-1.0)) - 1.0, min=0.0)
+    pos_ex = torch.clamp((leg_torques - ratio * max_leg) / leg_margin, min=0.0, max=cap)
+    neg_ex = torch.clamp((ratio * min_leg - leg_torques) / leg_margin, min=0.0, max=cap)
     leg_ex = torch.where(leg_torques >= 0.0, pos_ex, neg_ex)
-    whl_ex = torch.clamp(wheel_torques.abs() / (ratio * float(wheel_limit_nm)) - 1.0, min=0.0)
+    whl_ex = torch.clamp((wheel_torques.abs() - ratio * wheel_lim) / wheel_margin, min=0.0, max=cap)
     return leg_ex.square().sum(dim=1) + whl_ex.square().sum(dim=1)
 
 
