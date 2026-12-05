@@ -1,0 +1,454 @@
+"""Comprehensive offline unit tests for Thunder V5 AME-2 Vision + LiDAR pipeline."""
+from __future__ import annotations
+
+import math
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+import numpy as np
+import torch
+from tensordict import TensorDict
+
+_ROOT = Path(__file__).resolve().parents[1]
+for _p in (_ROOT / "source", _ROOT / "source" / "rsl_rl", _ROOT / "scripts" / "rsl_rl"):
+    if str(_p) not in sys.path:
+        sys.path.insert(0, str(_p))
+
+from rsl_rl.ame2 import (
+    HOLE_SENTINEL,
+    AME2ActorCritic,
+    Ame2Runner,
+    MappingNet,
+    ThunderGlobalProbWinnerPipeline,
+    export_ame2_jit,
+    export_ame2_onnx,
+)
+from thunder_lab3.tasks.thunder.config import (
+    CERAMIC_TILE_FRICTION_PROB,
+    CERAMIC_TILE_FRICTION_RANGE,
+    DEFAULT_ROBOT_FRICTION,
+    TERRAIN_BASE_FRICTION,
+    sample_ceramic_tile_floor_friction,
+)
+from thunder_lab3.tasks.vision.config import (
+    CAMERA1_HEIGHT,
+    CAMERA1_HFOV_DEG,
+    CAMERA1_RPY_RAD,
+    CAMERA1_VFOV_DEG,
+    CAMERA1_WIDTH,
+    LIDAR1_RPY_RAD,
+    LIDAR1_VFOV_DEG,
+    LOCAL_MAP_L,
+    LOCAL_MAP_RES_M,
+    LOCAL_MAP_W,
+    LOCAL_MAP_X_RANGE,
+    LOCAL_MAP_Y_RANGE,
+    POLICY_MAP_L,
+    POLICY_MAP_RES_M,
+    POLICY_MAP_W,
+    POLICY_MAP_X_MID_M,
+    VISION_CMD_DIM,
+    VISION_CRITIC_CONTACT_DIM,
+    VISION_CRITIC_PROP_DIM,
+    VISION_NUM_ACTIONS,
+    VISION_STUDENT_HIST_LEN,
+    VISION_STUDENT_HIST_STEP_DIM,
+    VISION_TEACHER_PROP_DIM,
+    VISION_TERRAIN_PROPORTIONS,
+    VISION_TILE_SIZE_M,
+    apply_self_body_box_filter,
+    compute_grounded_climb_rewards,
+    corrupt_depth_image_hits,
+    corrupt_lidar_hits,
+    generate_mid360_rosette_raydirs,
+    generate_pinhole_camera_raydirs,
+    make_local_sensor_grid_xy,
+    make_policy_grid_xy,
+    rpy_to_rotmat,
+    sample_modality_dropout,
+    scatter_points_to_local_em,
+)
+from thunder_lab3.tasks.vision.mdp.symmetry import ThunderVisionSymmetry
+from thunder_lab3.tasks.vision.terrain_builders import (
+    build_box_up_down_mesh,
+    build_gap_ring_mesh,
+    build_high_platform_mesh,
+    build_stepping_stones_mesh,
+)
+from train_mapping import train_mapping
+
+
+def _make_dummy_obs(num_envs: int, device: str = "cpu") -> TensorDict:
+    xb, yb = make_policy_grid_xy(POLICY_MAP_L, POLICY_MAP_W, POLICY_MAP_RES_M, POLICY_MAP_X_MID_M, device=device)
+    x_norm = 2.0 * (xb - xb.min()) / (xb.max() - xb.min()) - 1.0
+    y_norm = 2.0 * (yb - yb.min()) / (yb.max() - yb.min()) - 1.0
+    xy = torch.stack([x_norm, y_norm], dim=-1).unsqueeze(0).expand(num_envs, -1, -1, -1)
+    z_t = torch.randn(num_envs, POLICY_MAP_L, POLICY_MAP_W, 1, device=device) * 0.2 - 0.45
+    z_s = z_t + torch.randn_like(z_t) * 0.03
+    unc_s = torch.rand(num_envs, POLICY_MAP_L, POLICY_MAP_W, 1, device=device) * 0.5 + 0.01
+
+    return TensorDict(
+        {
+            "teacher_prop": torch.randn(num_envs, VISION_TEACHER_PROP_DIM, device=device),
+            "teacher_mapping": torch.cat([xy, z_t], dim=-1),
+            "student_prop_hist": torch.randn(num_envs, VISION_STUDENT_HIST_LEN, VISION_STUDENT_HIST_STEP_DIM, device=device),
+            "student_cmds": torch.randn(num_envs, VISION_CMD_DIM, device=device),
+            "neural_map": torch.cat([xy, z_s, unc_s], dim=-1),
+            "critic_prop": torch.randn(num_envs, VISION_CRITIC_PROP_DIM, device=device),
+            "critic_contacts": (torch.rand(num_envs, VISION_CRITIC_CONTACT_DIM, device=device) > 0.5).float(),
+            "critic_mapping": torch.cat([xy, z_t], dim=-1),
+        },
+        batch_size=[num_envs],
+        device=device,
+    )
+
+
+class _DummyVecEnv:
+    def __init__(self, num_envs: int = 8, num_actions: int = VISION_NUM_ACTIONS, device: str = "cpu"):
+        self.num_envs = num_envs
+        self.num_actions = num_actions
+        self.device = device
+        self.max_episode_length = 100
+        self.episode_length_buf = torch.zeros(num_envs, dtype=torch.long, device=device)
+        self.cfg = {"dummy": True}
+        self._obs = _make_dummy_obs(num_envs, device=device)
+
+    def get_observations(self) -> TensorDict:
+        return self._obs.clone()
+
+    def step(self, actions: torch.Tensor):
+        assert actions.shape == (self.num_envs, self.num_actions)
+        self._obs = _make_dummy_obs(self.num_envs, device=self.device)
+        rewards = torch.randn(self.num_envs, device=self.device) * 0.1
+        dones = torch.zeros(self.num_envs, dtype=torch.bool, device=self.device)
+        dones[0] = True
+        extras = {"time_outs": torch.zeros(self.num_envs, dtype=torch.float32, device=self.device)}
+        return self._obs.clone(), rewards, dones, extras
+
+
+class TestThunderVisionAme2(unittest.TestCase):
+    def test_urdf_sensor_extrinsics_and_rays(self):
+        # camera1_Link ROS optical axis +Z points forward (+X) and pitched down ~17.28 deg
+        r_cam = rpy_to_rotmat(*CAMERA1_RPY_RAD)
+        cam_fwd = r_cam[:, 2]
+        self.assertGreater(cam_fwd[0], 0.95)
+        self.assertLess(cam_fwd[2], -0.29)
+        pitch_down_deg = math.degrees(math.asin(-cam_fwd[2]))
+        self.assertAlmostEqual(pitch_down_deg, 17.28, delta=0.1)
+
+        # lidar1_Link chin mount tilts forward-down ~42.3 deg
+        r_lid = rpy_to_rotmat(*LIDAR1_RPY_RAD)
+        lid_z = r_lid[:, 2]
+        self.assertGreater(lid_z[0], 0.70)
+        self.assertLess(lid_z[2], -0.65)
+
+        cam_dirs = generate_pinhole_camera_raydirs(CAMERA1_HEIGHT, CAMERA1_WIDTH, CAMERA1_HFOV_DEG, CAMERA1_VFOV_DEG)
+        self.assertEqual(cam_dirs.shape, (CAMERA1_HEIGHT * CAMERA1_WIDTH, 3))
+        np.testing.assert_allclose(np.linalg.norm(cam_dirs, axis=-1), 1.0, atol=1e-5)
+
+        lid_dirs = generate_mid360_rosette_raydirs(num_rays=4096, vfov_deg=LIDAR1_VFOV_DEG)
+        self.assertEqual(lid_dirs.shape, (4096, 3))
+        np.testing.assert_allclose(np.linalg.norm(lid_dirs, axis=-1), 1.0, atol=1e-5)
+        elev_deg = np.degrees(np.arcsin(np.clip(lid_dirs[:, 2], -1.0, 1.0)))
+        self.assertGreaterEqual(float(elev_deg.min()), LIDAR1_VFOV_DEG[0] - 0.1)
+        self.assertLessEqual(float(elev_deg.max()), LIDAR1_VFOV_DEG[1] + 0.1)
+
+    def test_local_em_scatter_self_filter_and_modality_dropout(self):
+        origin = torch.tensor([[1.0, 2.0, 0.5]], dtype=torch.float32)
+        yaw = torch.tensor([0.0], dtype=torch.float32)
+        # Two hits in the same cell (x_local=0.60, y_local=0.0): amax should pick higher z (+0.30)
+        hits = torch.tensor(
+            [[[1.60, 2.00, 0.40], [1.60, 2.00, 0.80], [float("inf"), float("inf"), float("inf")]]],
+            dtype=torch.float32,
+        )
+        em = scatter_points_to_local_em(
+            hits, origin, yaw, x_range=LOCAL_MAP_X_RANGE, y_range=LOCAL_MAP_Y_RANGE, res=LOCAL_MAP_RES_M
+        )
+        self.assertEqual(tuple(em.shape), (1, 2, LOCAL_MAP_L, LOCAL_MAP_W))
+        ix = round((0.60 - LOCAL_MAP_X_RANGE[0]) / LOCAL_MAP_RES_M)
+        iy = round((0.0 - LOCAL_MAP_Y_RANGE[0]) / LOCAL_MAP_RES_M)
+        self.assertAlmostEqual(float(em[0, 0, ix, iy]), 0.30, places=5)
+        self.assertAlmostEqual(float(em[0, 1, ix, iy]), 1.0, places=5)
+        self.assertEqual(int(em[0, 1].sum().item()), 1)
+        self.assertAlmostEqual(float(em[0, 0, 0, 0]), HOLE_SENTINEL, places=5)
+
+        # Self-body filter drops hit inside chassis box and keeps external hit
+        rot_id = torch.eye(3).unsqueeze(0)
+        test_pts = torch.tensor([[[1.0, 2.0, 0.5], [2.5, 2.0, 0.5]]], dtype=torch.float32)
+        filtered = apply_self_body_box_filter(test_pts, origin, rot_id)
+        self.assertFalse(torch.isfinite(filtered[0, 0]).any())
+        self.assertTrue(torch.isfinite(filtered[0, 1]).all())
+
+        # Corruption helpers preserve shape & drop out-of-range hits
+        s_pos = torch.zeros(2, 3)
+        r_dirs = torch.tensor([[[1.0, 0.0, 0.0], [1.0, 0.0, 0.0]]] * 2)
+        r_hits = torch.tensor([[[0.05, 0.0, 0.0], [1.5, 0.0, 0.0]]] * 2)
+        c_depth = corrupt_depth_image_hits(r_hits, s_pos, r_dirs, hole_count=0, blackout_prob=0.0, dropout_prob=0.0)
+        c_lidar = corrupt_lidar_hits(r_hits, s_pos, r_dirs, dropout_prob=0.0)
+        self.assertFalse(torch.isfinite(c_depth[:, 0]).any())
+        self.assertTrue(torch.isfinite(c_depth[:, 1]).all())
+        self.assertFalse(torch.isfinite(c_lidar[:, 0]).any())
+        self.assertTrue(torch.isfinite(c_lidar[:, 1]).all())
+
+        # Modality dropout hits both, lidar-only, and depth-only regimes
+        torch.manual_seed(7)
+        ud, ul = sample_modality_dropout(4000)
+        both_frac = float((ud & ul).float().mean())
+        lid_only_frac = float((~ud & ul).float().mean())
+        dep_only_frac = float((ud & ~ul).float().mean())
+        self.assertAlmostEqual(both_frac, 0.70, delta=0.03)
+        self.assertAlmostEqual(lid_only_frac, 0.15, delta=0.03)
+        self.assertAlmostEqual(dep_only_frac, 0.15, delta=0.03)
+        self.assertTrue(bool((ud | ul).all()))
+
+    def test_mapping_net_training_and_jit_export(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            model, jit_path, losses = train_mapping(steps=4, batch_size=4, lr=1e-3, device="cpu", output_dir=tmp, seed=1)
+            self.assertEqual(len(losses), 4)
+            self.assertTrue(all(math.isfinite(x) for x in losses))
+            loaded = torch.jit.load(jit_path)
+            sample = torch.zeros(2, 2, LOCAL_MAP_L, LOCAL_MAP_W)
+            sample[:, 0] = HOLE_SENTINEL
+            sample[:, 0, 20:30, 20:30] = -0.45
+            sample[:, 1, 20:30, 20:30] = 1.0
+            model.eval()
+            with torch.no_grad():
+                e1, lv1 = model(sample)
+                e2, lv2 = loaded(sample)
+            torch.testing.assert_close(e1, e2, atol=1e-5, rtol=1e-4)
+            torch.testing.assert_close(lv1, lv2, atol=1e-5, rtol=1e-4)
+
+    def test_wta_global_map_fusion_recenter_and_anti_erase(self):
+        xs_s, ys_s = make_local_sensor_grid_xy(LOCAL_MAP_X_RANGE, LOCAL_MAP_Y_RANGE, LOCAL_MAP_RES_M)
+        xb, yb = make_policy_grid_xy(POLICY_MAP_L, POLICY_MAP_W, POLICY_MAP_RES_M, POLICY_MAP_X_MID_M)
+        pipe = ThunderGlobalProbWinnerPipeline(
+            xs_s, ys_s, batch_size=2, res=LOCAL_MAP_RES_M, size_m=6.0, overwrite_drop_m=0.15, device="cpu"
+        )
+        ids = torch.tensor([0, 1], dtype=torch.long)
+        pipe.seed_episode(
+            ids,
+            x=torch.zeros(2),
+            y=torch.zeros(2),
+            z=torch.full((2,), 0.45),
+            yaw=torch.zeros(2),
+            floor_xy=torch.zeros(2, 2),
+            floor_z=torch.zeros(2),
+            floor_half_m=0.60,
+            floor_var=0.04,
+        )
+        # Fuse an elevated platform at world z = +0.55 m (relative z = +0.10 m) with high confidence
+        mu = torch.full((2, LOCAL_MAP_L, LOCAL_MAP_W), HOLE_SENTINEL)
+        lv = torch.full((2, LOCAL_MAP_L, LOCAL_MAP_W), math.log(10.0))
+        mu[:, 30:55, 18:33] = 0.10
+        lv[:, 30:55, 18:33] = math.log(0.01)
+        pipe.step(torch.zeros(2), torch.zeros(2), torch.zeros(2), torch.zeros(2), mu, lv, deterministic=True)
+
+        # Anti-erase guard: a steep low close-range ground return (-0.45 m rel -> 0.0 m world) must NOT erase platform
+        mu_low = torch.full((2, LOCAL_MAP_L, LOCAL_MAP_W), HOLE_SENTINEL)
+        lv_low = torch.full((2, LOCAL_MAP_L, LOCAL_MAP_W), math.log(10.0))
+        mu_low[:, 16:26, 20:31] = -0.45  # close horizontal dist -> slope check triggers
+        lv_low[:, 16:26, 20:31] = math.log(0.01)
+        pipe.step(torch.zeros(2), torch.zeros(2), torch.zeros(2), torch.zeros(2), mu_low, lv_low, deterministic=True)
+
+        # Advance forward 3.0 m in 5 steps to trigger auto-recentering and check finite export
+        for _ in range(5):
+            pipe.step(torch.full((2,), 0.6), torch.zeros(2), torch.zeros(2), torch.zeros(2), mu, lv, deterministic=True)
+        mean_b, var_b = pipe.export_to_base(xb, yb)
+        mean_s, var_s = pipe.export_to_base_soft(xb, yb)
+        self.assertEqual(tuple(mean_b.shape), (2, 1, POLICY_MAP_L, POLICY_MAP_W))
+        self.assertEqual(tuple(mean_s.shape), (2, 1, POLICY_MAP_L, POLICY_MAP_W))
+        self.assertTrue(torch.isfinite(mean_b).all() and torch.isfinite(var_b).all())
+        self.assertTrue(torch.isfinite(mean_s).all() and torch.isfinite(var_s).all())
+        # Verify observed platform cell around x=+1.0 m relative still holds ~ +0.10 m (never smeared by -3 void)
+        ix_1m = int(torch.argmin((xb[:, 0] - 1.0).abs()).item())
+        iy_0 = POLICY_MAP_W // 2
+        self.assertAlmostEqual(float(mean_b[0, 0, ix_1m, iy_0]), 0.10, delta=0.03)
+
+    def test_ame2_symmetry_exact_involution(self):
+        sym = ThunderVisionSymmetry()
+        obs = _make_dummy_obs(4)
+        acts = torch.randn(4, VISION_NUM_ACTIONS)
+        stds = torch.rand(4, VISION_NUM_ACTIONS) + 0.1
+
+        torch.testing.assert_close(sym.flip_actions(sym.flip_actions(acts)), acts)
+        torch.testing.assert_close(sym.permute_stds(sym.permute_stds(stds)), stds)
+        obs2 = sym.flip_obs(sym.flip_obs(obs))
+        for k in obs.keys():
+            torch.testing.assert_close(obs2[k], obs[k], atol=1e-6, rtol=1e-6)
+        # Verify y-coordinate channel on flipped map matches -original y on mirrored column
+        flipped_map = sym.flip_map(obs["teacher_mapping"])
+        torch.testing.assert_close(flipped_map[..., 0], obs["teacher_mapping"][..., 0], atol=1e-6, rtol=1e-6)
+        torch.testing.assert_close(flipped_map[..., 1], obs["teacher_mapping"][..., 1], atol=1e-6, rtol=1e-6)
+
+    def test_phase1_teacher_and_phase2_student_ppo_il_and_exports(self):
+        torch.manual_seed(0)
+        with tempfile.TemporaryDirectory() as tmp:
+            # --- Phase 1: Teacher PPO with exact L/R symmetry ---
+            env_t = _DummyVecEnv(num_envs=8)
+            teacher_cfg = {
+                "num_steps_per_env": 4,
+                "max_iterations": 2,
+                "save_interval": 10,
+                "log_interval": 1,
+                "experiment_name": "test_teacher",
+                "run_name": "",
+                "logger": "tensorboard",
+                "obs_groups": {
+                    "policy": ["teacher_prop", "teacher_mapping"],
+                    "critic": ["critic_prop", "critic_contacts", "critic_mapping"],
+                },
+                "policy": {"is_student": False, "num_heads": 16},
+                "algorithm": {
+                    "num_learning_epochs": 2,
+                    "num_mini_batches": 2,
+                    "learning_rate": 1e-3,
+                    "use_bf16": False,
+                    "symmetry_class": "thunder_lab3.tasks.vision.mdp.symmetry:ThunderVisionSymmetry",
+                    "use_symmetric_augmentation": True,
+                },
+            }
+            teacher_log_dir = str(Path(tmp) / "teacher_run")
+            runner_t = Ame2Runner(env_t, teacher_cfg, log_dir=teacher_log_dir, device="cpu")
+            w_before = runner_t.alg.policy.action_head[-1].weight.detach().clone()
+            runner_t.learn(num_learning_iterations=2)
+            w_after = runner_t.alg.policy.action_head[-1].weight.detach()
+            self.assertFalse(torch.allclose(w_before, w_after))
+            # Auto-exported Teacher JIT exists right after final save
+            self.assertTrue((Path(teacher_log_dir) / "exported" / "teacher_policy.pt").is_file())
+
+            # Verify attention weights sum to 1
+            _, attn_w = runner_t.alg.policy.act_inference_with_attention(env_t.get_observations())
+            torch.testing.assert_close(attn_w.sum(dim=-1), torch.ones(8), atol=1e-5, rtol=1e-5)
+
+            teacher_jit = runner_t.export_policy_as_jit(path=tmp, filename="teacher_policy.pt")
+            teacher_onnx = runner_t.export_policy_as_onnx(path=tmp, filename="teacher_policy.onnx")
+            self.assertTrue(Path(teacher_jit).is_file())
+            self.assertTrue(Path(teacher_onnx).is_file())
+
+            # --- Phase 2: Student PPO_IL (iter 1 pure distill -> iter 2 RL switch) ---
+            env_s = _DummyVecEnv(num_envs=8)
+            student_cfg = {
+                "num_steps_per_env": 4,
+                "max_iterations": 2,
+                "save_interval": 10,
+                "log_interval": 1,
+                "experiment_name": "test_student",
+                "run_name": "",
+                "logger": "tensorboard",
+                "obs_groups": {
+                    "policy": ["student_prop_hist", "student_cmds", "neural_map"],
+                    "critic": ["critic_prop", "critic_contacts", "critic_mapping"],
+                },
+                "policy": {"is_student": True, "num_heads": 16},
+                "algorithm": {
+                    "num_learning_epochs": 2,
+                    "num_mini_batches": 2,
+                    "learning_rate": 1e-3,
+                    "switched_lr": 1e-4,
+                    "rl_switch_point": 2,
+                    "imitation_coef": 0.02,
+                    "repr_coef": 0.20,
+                    "teacher_path": teacher_jit,
+                    "use_bf16": False,
+                    "symmetry_class": "thunder_lab3.tasks.vision.mdp.symmetry:ThunderVisionSymmetry",
+                    "use_symmetric_augmentation": True,
+                },
+            }
+            runner_s = Ame2Runner(env_s, student_cfg, log_dir=None, device="cpu")
+            # Collect 1 rollout -> update #1 (pure distillation: rl_coef=0.0, surrogate=0.0)
+            obs = env_s.get_observations()
+            for _ in range(4):
+                act = runner_s.alg.act(obs)
+                obs, rew, done, ext = env_s.step(act)
+                runner_s.alg.process_env_step(obs, rew, done, ext)
+            runner_s.alg.compute_returns(obs)
+            loss_1 = runner_s.alg.update()
+            self.assertEqual(loss_1["rl_coef"], 0.0)
+            self.assertEqual(loss_1["surrogate"], 0.0)
+            self.assertGreater(loss_1["representation"], 0.0)
+
+            # Update #2 hits rl_switch_point=2 -> rl_coef=1.0 and LR drops to switched_lr
+            for _ in range(4):
+                act = runner_s.alg.act(obs)
+                obs, rew, done, ext = env_s.step(act)
+                runner_s.alg.process_env_step(obs, rew, done, ext)
+            runner_s.alg.compute_returns(obs)
+            loss_2 = runner_s.alg.update()
+            self.assertEqual(loss_2["rl_coef"], 1.0)
+            self.assertLessEqual(runner_s.alg.learning_rate, 2e-4)
+
+            # Checkpoint roundtrip preserves update_cnt
+            ckpt_path = str(Path(tmp) / "student_ckpt.pt")
+            runner_s.save(ckpt_path)
+            runner_s2 = Ame2Runner(env_s, student_cfg, log_dir=None, device="cpu")
+            runner_s2.load(ckpt_path)
+            self.assertEqual(runner_s2.alg.update_cnt, 2)
+
+            student_jit = runner_s.export_policy_as_jit(path=tmp, filename="student_policy.pt")
+            student_onnx = runner_s.export_policy_as_onnx(path=tmp, filename="student_policy.onnx")
+            self.assertTrue(Path(student_jit).is_file())
+            self.assertTrue(Path(student_onnx).is_file())
+
+    def test_parkour_watertight_meshes_and_edge_masks(self):
+        self.assertAlmostEqual(sum(VISION_TERRAIN_PROPORTIONS.values()), 1.0, places=6)
+        size = VISION_TILE_SIZE_M
+        for name, result in (
+            ("high_platform", build_high_platform_mesh(size, 3.2, 0.90, return_edge_mask=True)),
+            ("box_up_down", build_box_up_down_mesh(size, 3.0, 0.80, return_edge_mask=True)),
+            ("gap", build_gap_ring_mesh(size, 3.2, 1.00, return_edge_mask=True)),
+            ("stepping_stones", build_stepping_stones_mesh(size, 2.6, 0.42, 0.32, height_jitter=0.05, xy_jitter=0.04, return_edge_mask=True)),
+        ):
+            mesh, origin, edge_mask = result
+            self.assertGreater(len(mesh.faces), 12, msg=name)
+            self.assertTrue(np.isfinite(mesh.vertices).all(), msg=name)
+            self.assertAlmostEqual(float(origin[2]), 0.0, places=6, msg=name)
+            self.assertGreater(int(edge_mask.sum()), 50, msg=f"{name} should flag cliff edges")
+            cx, cy = edge_mask.shape[0] // 2, edge_mask.shape[1] // 2
+            self.assertFalse(bool(edge_mask[cx, cy]), msg=f"{name} spawn center must not be a cliff edge")
+
+    def test_grounded_climb_rewards_anti_pogo_hack(self):
+        # Env 0: mid-air pogo jump (0 wheels grounded) -> must get ZERO progress & ZERO summit
+        # Env 1: 4 wheels grounded on 0.60 m summit deck -> must get one-shot summit bonus once
+        root_z = torch.tensor([1.10, 1.05])
+        origin_z = torch.tensor([0.0, 0.0])
+        wheel_z = torch.tensor([[0.65, 0.65, 0.65, 0.65], [0.60, 0.60, 0.60, 0.60]])
+        wheel_contact = torch.tensor([[False, False, False, False], [True, True, True, True]])
+        wall_h = torch.tensor([0.60, 0.60])
+        is_climb = torch.tensor([True, True])
+        max_z = torch.zeros(2)
+        summit = torch.zeros(2, dtype=torch.bool)
+
+        prog, bonus, clean, max_z2, summit2 = compute_grounded_climb_rewards(
+            root_z, origin_z, wheel_z, wheel_contact, wall_h, is_climb, max_z, summit
+        )
+        self.assertEqual(float(prog[0]), 0.0)
+        self.assertEqual(float(bonus[0]), 0.0)
+        self.assertEqual(float(clean[0]), 0.0)
+        self.assertAlmostEqual(float(prog[1]), 1.0, places=5)
+        self.assertEqual(float(bonus[1]), 1.0)
+        self.assertEqual(float(clean[1]), 1.0)
+        # Second step on summit gives 0 duplicate one-shot bonus while retaining on_summit_clean
+        prog2, bonus2, clean2, _, _ = compute_grounded_climb_rewards(
+            root_z, origin_z, wheel_z, wheel_contact, wall_h, is_climb, max_z2, summit2
+        )
+        self.assertEqual(float(prog2[1]), 0.0)
+        self.assertEqual(float(bonus2[1]), 0.0)
+        self.assertEqual(float(clean2[1]), 1.0)
+
+    def test_two_layer_ceramic_tile_friction_contract(self):
+        self.assertEqual(TERRAIN_BASE_FRICTION, 0.01)
+        self.assertEqual(DEFAULT_ROBOT_FRICTION, 0.85)
+        torch.manual_seed(42)
+        mu = sample_ceramic_tile_floor_friction(4096, 17)
+        env_max = mu.max(dim=1).values
+        env_min = mu.min(dim=1).values
+        # Per-env shared floor: all 17 robot shapes stay within +/-5% jitter (ratio <= 1.05/0.95)
+        self.assertLessEqual(float((env_max / env_min).max()), 1.12)
+        low_frac = float((env_max <= CERAMIC_TILE_FRICTION_RANGE[1] * 1.06).float().mean())
+        self.assertAlmostEqual(low_frac, CERAMIC_TILE_FRICTION_PROB, delta=0.04)
+
+
+if __name__ == "__main__":
+    unittest.main()

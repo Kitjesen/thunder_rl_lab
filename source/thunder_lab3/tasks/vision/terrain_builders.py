@@ -1,0 +1,294 @@
+"""Pure NumPy + Trimesh watertight parkour terrain builders & 5 cm cliff-edge masks for Thunder V5."""
+from __future__ import annotations
+
+import numpy as np
+import trimesh
+
+from .config import (
+    VISION_BOX_UP_DOWN_RING_WIDTH_M,
+    VISION_EDGE_DROP_THRESHOLD_M,
+    VISION_EDGE_GRID_RES_M,
+    VISION_GAP_CHASM_DEPTH_M,
+    VISION_GAP_MIDDLE_DECK_M,
+    VISION_STONE_CHASM_DEPTH_M,
+)
+
+_BOX_FACES = np.array(
+    [
+        [0, 2, 1], [0, 3, 2],  # bottom (-z)
+        [4, 5, 6], [4, 6, 7],  # top (+z)
+        [0, 1, 5], [0, 5, 4],  # front (-y)
+        [2, 3, 7], [2, 7, 6],  # back (+y)
+        [0, 4, 7], [0, 7, 3],  # left (-x)
+        [1, 2, 6], [1, 6, 5],  # right (+x)
+    ],
+    dtype=np.int64,
+)
+
+
+def _boxes_to_trimesh(
+    specs: list[tuple[float, float, float, float, float]],
+    bottom_z: float,
+) -> trimesh.Trimesh:
+    """Vectorized watertight multi-box mesh builder extruded down to ``bottom_z``."""
+    tol = 1.0e-9
+    valid = [
+        (float(x0), float(x1), float(y0), float(y1), float(tz))
+        for x0, x1, y0, y1, tz in specs
+        if (x1 - x0) > tol and (y1 - y0) > tol and (tz - bottom_z) > tol
+    ]
+    if not valid:
+        raise ValueError("Cannot construct terrain mesh from zero valid boxes")
+    arr = np.asarray(valid, dtype=np.float64)
+    n = arr.shape[0]
+    x0, x1, y0, y1, tz = arr[:, 0], arr[:, 1], arr[:, 2], arr[:, 3], arr[:, 4]
+    verts = np.empty((n, 8, 3), dtype=np.float64)
+    verts[:, 0, 0] = x0; verts[:, 0, 1] = y0; verts[:, 0, 2] = bottom_z
+    verts[:, 1, 0] = x1; verts[:, 1, 1] = y0; verts[:, 1, 2] = bottom_z
+    verts[:, 2, 0] = x1; verts[:, 2, 1] = y1; verts[:, 2, 2] = bottom_z
+    verts[:, 3, 0] = x0; verts[:, 3, 1] = y1; verts[:, 3, 2] = bottom_z
+    verts[:, 4, 0] = x0; verts[:, 4, 1] = y0; verts[:, 4, 2] = tz
+    verts[:, 5, 0] = x1; verts[:, 5, 1] = y0; verts[:, 5, 2] = tz
+    verts[:, 6, 0] = x1; verts[:, 6, 1] = y1; verts[:, 6, 2] = tz
+    verts[:, 7, 0] = x0; verts[:, 7, 1] = y1; verts[:, 7, 2] = tz
+    offsets = (np.arange(n, dtype=np.int64) * 8)[:, None, None]
+    faces = (_BOX_FACES[None, :, :] + offsets).reshape(-1, 3)
+    return trimesh.Trimesh(vertices=verts.reshape(-1, 3), faces=faces, process=False, validate=False)
+
+
+def _add_ring_specs(
+    specs: list[tuple[float, float, float, float, float]],
+    ox0: float,
+    ox1: float,
+    oy0: float,
+    oy1: float,
+    ix0: float,
+    ix1: float,
+    iy0: float,
+    iy1: float,
+    top_z: float,
+) -> None:
+    specs.append((ox0, ox1, oy0, iy0, top_z))
+    specs.append((ox0, ox1, iy1, oy1, top_z))
+    specs.append((ox0, ix0, iy0, iy1, top_z))
+    specs.append((ix1, ox1, iy0, iy1, top_z))
+
+
+def rasterize_boxes_edge_mask(
+    box_specs: list[tuple[float, float, float, float, float]],
+    size: tuple[float, float],
+    *,
+    default_z: float = 0.0,
+    resolution: float = VISION_EDGE_GRID_RES_M,
+    drop_threshold: float = VISION_EDGE_DROP_THRESHOLD_M,
+) -> np.ndarray:
+    """Rasterize box top heights onto a 5 cm grid and mark pixels adjacent to cliff drops."""
+    sx, sy = float(size[0]), float(size[1])
+    nx = max(2, int(round(sx / resolution)))
+    ny = max(2, int(round(sy / resolution)))
+    z_grid = np.full((nx, ny), float(default_z), dtype=np.float32)
+    for x0, x1, y0, y1, top_z in box_specs:
+        ix0 = max(0, min(nx, int(np.floor(x0 / resolution))))
+        ix1 = max(0, min(nx, int(np.ceil(x1 / resolution))))
+        iy0 = max(0, min(ny, int(np.floor(y0 / resolution))))
+        iy1 = max(0, min(ny, int(np.ceil(y1 / resolution))))
+        if ix1 > ix0 and iy1 > iy0:
+            z_grid[ix0:ix1, iy0:iy1] = np.maximum(z_grid[ix0:ix1, iy0:iy1], float(top_z))
+
+    padded = np.pad(z_grid, pad_width=1, mode="edge")
+    min_nb = padded[1:-1, 1:-1].copy()
+    for dx in (-1, 0, 1):
+        for dy in (-1, 0, 1):
+            if dx == 0 and dy == 0:
+                continue
+            min_nb = np.minimum(min_nb, padded[1 + dx : 1 + dx + nx, 1 + dy : 1 + dy + ny])
+    return (z_grid - min_nb) > float(drop_threshold)
+
+
+def build_high_platform_mesh(
+    size: tuple[float, float],
+    platform_width: float,
+    wall_height: float,
+    *,
+    base_thickness: float = 0.15,
+    return_edge_mask: bool = False,
+):
+    """Build watertight single-wall climb ring: center spawn floor (0) -> outer climb deck (+H)."""
+    sx, sy = float(size[0]), float(size[1])
+    pw = float(platform_width)
+    h = float(wall_height)
+    if h <= 0.0:
+        raise ValueError(f"wall_height must be positive, got {h}")
+    if pw >= min(sx, sy) - 1.5:
+        raise ValueError(f"platform_width={pw} too large for {sx}x{sy} tile")
+
+    cx, cy = 0.5 * sx, 0.5 * sy
+    r0 = 0.5 * pw
+    bottom_z = -float(base_thickness)
+    specs: list[tuple[float, float, float, float, float]] = [
+        (0.0, sx, 0.0, sy, 0.0),
+    ]
+    _add_ring_specs(specs, 0.0, sx, 0.0, sy, cx - r0, cx + r0, cy - r0, cy + r0, h)
+    mesh = _boxes_to_trimesh(specs, bottom_z=bottom_z)
+    origin = np.array((cx, cy, 0.0), dtype=np.float64)
+    if return_edge_mask:
+        return mesh, origin, rasterize_boxes_edge_mask(specs, size, default_z=0.0)
+    return mesh, origin
+
+
+def build_box_up_down_mesh(
+    size: tuple[float, float],
+    platform_width: float,
+    wall_height: float,
+    *,
+    ring_width: float = VISION_BOX_UP_DOWN_RING_WIDTH_M,
+    base_thickness: float = 0.15,
+    return_edge_mask: bool = False,
+):
+    """Build watertight climb-up -> top roll -> drop-down ring: center (0) -> ring (+H) -> outer (0)."""
+    sx, sy = float(size[0]), float(size[1])
+    pw = float(platform_width)
+    h = float(wall_height)
+    rw = float(ring_width)
+    if h <= 0.0 or rw <= 0.6:
+        raise ValueError(f"Invalid box_up_down params: wall_height={h}, ring_width={rw}")
+    if pw + 2.0 * rw >= min(sx, sy) - 1.6:
+        raise ValueError(f"platform_width={pw} + 2*ring_width={2*rw} leaves insufficient outer deck on {sx}x{sy}")
+
+    cx, cy = 0.5 * sx, 0.5 * sy
+    r0 = 0.5 * pw
+    r1 = r0 + rw
+    bottom_z = -float(base_thickness)
+    specs: list[tuple[float, float, float, float, float]] = [
+        (0.0, sx, 0.0, sy, 0.0),
+    ]
+    _add_ring_specs(specs, cx - r1, cx + r1, cy - r1, cy + r1, cx - r0, cx + r0, cy - r0, cy + r0, h)
+    mesh = _boxes_to_trimesh(specs, bottom_z=bottom_z)
+    origin = np.array((cx, cy, 0.0), dtype=np.float64)
+    if return_edge_mask:
+        return mesh, origin, rasterize_boxes_edge_mask(specs, size, default_z=0.0)
+    return mesh, origin
+
+
+def build_gap_ring_mesh(
+    size: tuple[float, float],
+    platform_width: float,
+    gap_width: float,
+    *,
+    middle_deck_width: float = VISION_GAP_MIDDLE_DECK_M,
+    chasm_depth: float = VISION_GAP_CHASM_DEPTH_M,
+    base_thickness: float = 0.15,
+    return_edge_mask: bool = False,
+):
+    """Build watertight concentric dual-gap chasm tile sized for Thunder V5's 0.92 m wheelbase."""
+    sx, sy = float(size[0]), float(size[1])
+    pw = float(platform_width)
+    gw = float(gap_width)
+    mw = float(middle_deck_width)
+    chasm_z = -abs(float(chasm_depth))
+    if gw <= 0.0:
+        raise ValueError(f"gap_width must be positive, got {gw}")
+    if pw + 2.0 * gw >= min(sx, sy) - 0.8:
+        raise ValueError(f"gap_width={gw} leaves no landing deck on {sx}x{sy} tile")
+
+    cx, cy = 0.5 * sx, 0.5 * sy
+    r0 = 0.5 * pw
+    r1_in = r0 + gw
+    half_tile = 0.5 * min(sx, sy)
+    bottom_z = chasm_z - float(base_thickness)
+    specs: list[tuple[float, float, float, float, float]] = [
+        (0.0, sx, 0.0, sy, chasm_z),
+        (cx - r0, cx + r0, cy - r0, cy + r0, 0.0),
+    ]
+    if r1_in + mw + gw <= half_tile - 0.8:
+        r1_out = r1_in + mw
+        _add_ring_specs(specs, cx - r1_out, cx + r1_out, cy - r1_out, cy + r1_out, cx - r1_in, cx + r1_in, cy - r1_in, cy + r1_in, 0.0)
+        r2_in = r1_out + gw
+        _add_ring_specs(specs, 0.0, sx, 0.0, sy, cx - r2_in, cx + r2_in, cy - r2_in, cy + r2_in, 0.0)
+    else:
+        _add_ring_specs(specs, 0.0, sx, 0.0, sy, cx - r1_in, cx + r1_in, cy - r1_in, cy + r1_in, 0.0)
+
+    mesh = _boxes_to_trimesh(specs, bottom_z=bottom_z)
+    origin = np.array((cx, cy, 0.0), dtype=np.float64)
+    if return_edge_mask:
+        return mesh, origin, rasterize_boxes_edge_mask(specs, size, default_z=chasm_z)
+    return mesh, origin
+
+
+def build_stepping_stones_mesh(
+    size: tuple[float, float],
+    platform_width: float,
+    stone_width: float,
+    stone_gap: float,
+    *,
+    height_jitter: float = 0.0,
+    xy_jitter: float = 0.0,
+    border_width: float = 0.50,
+    chasm_depth: float = VISION_STONE_CHASM_DEPTH_M,
+    base_thickness: float = 0.15,
+    rng: np.random.Generator | None = None,
+    return_edge_mask: bool = False,
+):
+    """Build watertight stepping-stone pillars radiating around a flat central spawn pad."""
+    sx, sy = float(size[0]), float(size[1])
+    pw = float(platform_width)
+    sw = float(stone_width)
+    sg = float(stone_gap)
+    bw = float(border_width)
+    chasm_z = -abs(float(chasm_depth))
+    if sw <= 0.15 or sg < 0.04:
+        raise ValueError(f"Invalid stepping stone dimensions: width={sw}, gap={sg}")
+    if rng is None:
+        rng = np.random.default_rng(0)
+
+    cx, cy = 0.5 * sx, 0.5 * sy
+    pad_half = 0.5 * pw
+    bottom_z = chasm_z - float(base_thickness)
+    specs: list[tuple[float, float, float, float, float]] = [
+        (0.0, sx, 0.0, sy, chasm_z),
+        (cx - pad_half, cx + pad_half, cy - pad_half, cy + pad_half, 0.0),
+    ]
+    if bw > 0.05:
+        _add_ring_specs(specs, 0.0, sx, 0.0, sy, bw, sx - bw, bw, sy - bw, 0.0)
+
+    pitch = sw + sg
+    first_c = pad_half + sg + 0.5 * sw
+    max_half_x = 0.5 * sx - bw - 0.5 * sw - 0.05
+    max_half_y = 0.5 * sy - bw - 0.5 * sw - 0.05
+
+    def _axis_centers(max_half: float) -> list[float]:
+        outward: list[float] = []
+        v = first_c
+        while v <= max_half + 1e-6:
+            outward.append(v)
+            v += pitch
+        inner: list[float] = []
+        if pad_half > 0.5 * sw:
+            n_inner = max(1, int(round((2.0 * pad_half) / pitch)))
+            inner = [0.0] if n_inner == 1 else list(np.linspace(-(pad_half - 0.5 * sw), pad_half - 0.5 * sw, n_inner))
+        return sorted([-x for x in outward] + inner + outward)
+
+    xs = _axis_centers(max_half_x)
+    ys = _axis_centers(max_half_y)
+    safe_xy_jit = min(float(xy_jitter), 0.35 * sg)
+
+    for ox in xs:
+        for oy in ys:
+            if abs(ox) < pad_half + 0.5 * sg and abs(oy) < pad_half + 0.5 * sg:
+                continue
+            jx = float(rng.uniform(-safe_xy_jit, safe_xy_jit)) if safe_xy_jit > 0.0 else 0.0
+            jy = float(rng.uniform(-safe_xy_jit, safe_xy_jit)) if safe_xy_jit > 0.0 else 0.0
+            jz = float(rng.uniform(-height_jitter, height_jitter)) if height_jitter > 0.0 else 0.0
+            px, py = cx + ox + jx, cy + oy + jy
+            x0, x1 = max(bw, px - 0.5 * sw), min(sx - bw, px + 0.5 * sw)
+            y0, y1 = max(bw, py - 0.5 * sw), min(sy - bw, py + 0.5 * sw)
+            if x1 > cx - pad_half and x0 < cx + pad_half and y1 > cy - pad_half and y0 < cy + pad_half:
+                continue
+            if (x1 - x0) >= 0.75 * sw and (y1 - y0) >= 0.75 * sw:
+                specs.append((x0, x1, y0, y1, jz))
+
+    mesh = _boxes_to_trimesh(specs, bottom_z=bottom_z)
+    origin = np.array((cx, cy, 0.0), dtype=np.float64)
+    if return_edge_mask:
+        return mesh, origin, rasterize_boxes_edge_mask(specs, size, default_z=chasm_z)
+    return mesh, origin

@@ -33,6 +33,8 @@ for _extra_path in (
     if str(_extra_path) not in sys.path:
         sys.path.insert(0, str(_extra_path))
 os.environ.setdefault("NEWPOSE_USD_CACHE", str((_PROJECT_ROOT / "generated" / "thunder_usd").resolve()))
+from thunder_lab3.assets.contract import packaged_urdf
+os.environ.setdefault("NEWPOSE_URDF", str(packaged_urdf()))
 
 from isaaclab.app import add_launcher_args, launch_simulation
 from isaacsim.asset.importer.urdf import URDFImporter  # noqa: F401
@@ -96,6 +98,7 @@ if args_cli.video:
     video_utils.configure_video_writer()
 
 import thunder_lab3.tasks.thunder  # noqa: F401
+import thunder_lab3.tasks.vision  # noqa: F401
 
 try:
     import go2_rl_lab.tasks  # noqa: F401

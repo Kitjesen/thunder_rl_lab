@@ -77,6 +77,7 @@ from .config import (
     RAMP_STAIR_OBLIQUE_MAX_RAD,
     STAIR_OBLIQUE_MAX_RAD,
     STAIR_OBLIQUE_SPAWN_PROB,
+    TERRAIN_BASE_FRICTION,
     TERRAIN_SCHEMA,
     THUNDER_WHEEL_RADIUS_M,
     UNDESIRED_CONTACT_FINAL_UPDATE,
@@ -428,7 +429,7 @@ class ThunderFreshEnvCfg(ThunderNewposeEnvCfg):
             leg_velocity_limit=LEG_ACTUATOR_VELOCITY_LIMIT_RAD_S)
         self.scene.terrain.physics_material=sim_utils.RigidBodyMaterialCfg(
             friction_combine_mode='average',restitution_combine_mode='average',
-            static_friction=1.,dynamic_friction=1.,restitution=0.)
+            static_friction=TERRAIN_BASE_FRICTION,dynamic_friction=TERRAIN_BASE_FRICTION,restitution=0.)
         self.decimation=4
         self.episode_length_s=25.
         self.sim.dt=.005
@@ -487,3 +488,11 @@ class ThunderFreshPlayEnvCfg(ThunderFreshEnvCfg):
             if name.startswith('randomize_'):
                 setattr(self.events,name,None)
         self.sim.physics.solver_cfg.body_com_buckets=None
+        eval_mu = os.environ.get('NEWPOSE_EVAL_FRICTION')
+        if eval_mu is not None:
+            mu_val = float(eval_mu)
+            if not math.isfinite(mu_val) or mu_val <= 0.0:
+                raise ValueError(f'NEWPOSE_EVAL_FRICTION must be finite and positive, got {eval_mu!r}')
+            fric_cfg = getattr(self.sim.physics.solver_cfg, 'terrain_friction_floor', None)
+            if fric_cfg is not None:
+                fric_cfg.default_robot_mu = mu_val

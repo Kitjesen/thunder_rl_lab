@@ -7,7 +7,11 @@
 
 from .export_model_config import export_model_config
 from .metric_averager import MetricAverager
-from .robogauge_evaluator import RoboGaugeEvaluator, RoboGaugeEvaluatorCfg
+try:
+    from .robogauge_evaluator import RoboGaugeEvaluator, RoboGaugeEvaluatorCfg
+except ModuleNotFoundError:
+    RoboGaugeEvaluator = None  # type: ignore[assignment]
+    RoboGaugeEvaluatorCfg = None  # type: ignore[assignment]
 from .utils import (
     get_param,
     resolve_callable,

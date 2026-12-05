@@ -35,8 +35,14 @@ TEACHER_ENV_RATIO = 0.35              # 35/65 split boosts blind Student contact
 WARMSTART_STAIR_HIGH_LEVEL_FRACTION = 0.20  # Stratified L6-L9 old-stair init on warmstart
 WARMSTART_STAIR_HIGH_LEVEL_RANGE = (6, 9)
 
-# Sim2Real domain randomization, hardware latency, & solver headroom (v0.0.5 wide PD anti-oscillation)
-FRICTION_RANGE = (0.25, 1.80)              # Covers wet/dusty floor slip transitions during emergency braking & cornering
+# Sim2Real domain randomization, hardware latency, & solver headroom (two-layer ceramic-tile floor friction + wide PD)
+TERRAIN_BASE_FRICTION = 0.01               # Static terrain floor mu so MJWarp wp.max(mu_robot, mu_terrain) == mu_robot
+DEFAULT_ROBOT_FRICTION = 0.85              # Nominal dry concrete friction used in eval/play when material DR is off
+FRICTION_RANGE = (0.25, 1.50)              # Covers smooth ceramic tile (0.25) to dry concrete (1.50)
+CERAMIC_TILE_FRICTION_RANGE = (0.25, 0.48) # Smooth/glazed/dusty ceramic tile stair tread regime
+CERAMIC_TILE_FRICTION_PROB = 0.40          # 40% of envs train on slippery tile so all 4 wheels experience slip simultaneously
+NORMAL_FLOOR_FRICTION_RANGE = (0.48, 1.50) # 60% of envs cover concrete, asphalt, rubber mats, and stone
+PER_SHAPE_FRICTION_JITTER_RANGE = (0.95, 1.05)  # Subtle per-tire wear jitter around shared per-env floor mu
 BASE_MASS_ADD_RANGE_KG = (-3.0, 18.0)      # Heavy payload/battery pack variation up to +18 kg around 16.87 kg chassis
 OTHER_MASS_SCALE_RANGE = (0.85, 1.15)      # Link mass uncertainty
 INERTIA_SCALE_RANGE = (0.80, 1.20)         # Diagonal inertia uncertainty affecting pitch/roll angular inertia
@@ -729,3 +735,40 @@ def sample_aggressive_maneuver_commands(
         out[spin_mask, 2] = (spin_dir * spin_mag).clamp(wz_lo[spin_mask], wz_hi[spin_mask])
 
     return out
+
+
+def sample_ceramic_tile_floor_friction(
+    num_envs: int,
+    num_shapes: int,
+    *,
+    low_prob: float = CERAMIC_TILE_FRICTION_PROB,
+    low_range: tuple[float, float] = CERAMIC_TILE_FRICTION_RANGE,
+    high_range: tuple[float, float] = NORMAL_FLOOR_FRICTION_RANGE,
+    shape_jitter: tuple[float, float] = PER_SHAPE_FRICTION_JITTER_RANGE,
+    clamp_range: tuple[float, float] = (0.18, 1.80),
+    device: str | torch.device = "cpu",
+    dtype: torch.dtype = torch.float32,
+) -> torch.Tensor:
+    """Sample a shared per-env floor friction mixture (ceramic tile + normal grip) with small per-shape jitter."""
+    n_env = int(num_envs)
+    n_shp = int(num_shapes)
+    if n_env < 0 or n_shp < 0:
+        raise ValueError(f"num_envs and num_shapes must be non-negative, got {(n_env, n_shp)}")
+    p_low = float(low_prob)
+    if not (0.0 <= p_low <= 1.0):
+        raise ValueError(f"low_prob must be in [0, 1], got {low_prob!r}")
+    lo_a, lo_b = float(low_range[0]), float(low_range[1])
+    hi_a, hi_b = float(high_range[0]), float(high_range[1])
+    jit_a, jit_b = float(shape_jitter[0]), float(shape_jitter[1])
+    c_lo, c_hi = float(clamp_range[0]), float(clamp_range[1])
+    if lo_a > lo_b or hi_a > hi_b or jit_a > jit_b or c_lo > c_hi or lo_a <= 0.0 or jit_a <= 0.0:
+        raise ValueError("Invalid friction or jitter bounds")
+    if n_env == 0 or n_shp == 0:
+        return torch.empty((n_env, n_shp), device=device, dtype=dtype)
+
+    is_low = torch.rand((n_env, 1), device=device, dtype=dtype) < p_low
+    low_mu = lo_a + (lo_b - lo_a) * torch.rand((n_env, 1), device=device, dtype=dtype)
+    high_mu = hi_a + (hi_b - hi_a) * torch.rand((n_env, 1), device=device, dtype=dtype)
+    env_mu = torch.where(is_low, low_mu, high_mu)
+    jitter = jit_a + (jit_b - jit_a) * torch.rand((n_env, n_shp), device=device, dtype=dtype)
+    return (env_mu * jitter).clamp(min=c_lo, max=c_hi)
