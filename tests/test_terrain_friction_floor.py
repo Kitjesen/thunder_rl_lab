@@ -12,8 +12,12 @@ SRC_ROOT = REPO_ROOT / "source"
 if str(SRC_ROOT) not in sys.path:
     sys.path.insert(0, str(SRC_ROOT))
 
+import torch
+
 from thunder_lab3.tasks.handstand.config import HANDSTAND_FRICTION_RANGE
 from thunder_lab3.tasks.thunder.config import (
+    CERAMIC_TILE_FRICTION_PROB,
+    CERAMIC_TILE_FRICTION_RANGE,
     DEFAULT_ROBOT_FRICTION,
     FRICTION_RANGE,
     TERRAIN_BASE_FRICTION,
@@ -21,6 +25,7 @@ from thunder_lab3.tasks.thunder.config import (
 from thunder_lab3.tasks.thunder.mdp.friction_floor import (
     apply_terrain_friction_floor,
     parse_eval_friction,
+    sample_shared_floor_friction,
 )
 
 
@@ -76,7 +81,23 @@ class ThunderFrictionFloorTests(unittest.TestCase):
             self.assertNotIn("static_friction=1.", text, rel)
         rand_text = (pkg / "thunder/mdp/randomization.py").read_text(encoding="utf-8")
         self.assertIn("class NewtonThunderMJWarpManager", rand_text)
+        self.assertIn("class randomize_floor_material", rand_text)
+        self.assertIn("func=randomize_floor_material", rand_text)
+        self.assertNotIn("func=mdp.randomize_rigid_body_material", rand_text)
         self.assertIn("terrain_friction_floor=TerrainFrictionFloorCfg()", rand_text)
+        hs_text = (pkg / "handstand/env_cfg.py").read_text(encoding="utf-8")
+        self.assertIn("func=randomize_floor_material", hs_text)
+        self.assertNotIn("func=lab_mdp.randomize_rigid_body_material", hs_text)
+
+    def test_sample_shared_floor_friction_whole_robot_ceramic_tile_coherence(self):
+        torch.manual_seed(2026)
+        samples = sample_shared_floor_friction(num_envs=4096, num_shapes=43)
+        self.assertEqual(tuple(samples.shape), (4096, 43))
+        ratio = samples.max(dim=1).values / samples.min(dim=1).values
+        self.assertLessEqual(float(ratio.max().item()), 1.11)
+        all_tile_frac = float((samples.max(dim=1).values <= CERAMIC_TILE_FRICTION_RANGE[1] * 1.051).float().mean().item())
+        self.assertGreater(all_tile_frac, CERAMIC_TILE_FRICTION_PROB - 0.05)
+        self.assertLess(all_tile_frac, CERAMIC_TILE_FRICTION_PROB + 0.05)
 
 
 if __name__ == "__main__":

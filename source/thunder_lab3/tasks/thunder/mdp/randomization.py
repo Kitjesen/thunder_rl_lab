@@ -2,10 +2,12 @@
 
 from dataclasses import replace
 
-from newton import ModelBuilder, ShapeFlags
+import torch
+import warp as wp
+from newton import ModelBuilder, ModelFlags, ShapeFlags
 
 from isaaclab.envs import mdp
-from isaaclab.managers import EventTermCfg, SceneEntityCfg
+from isaaclab.managers import EventTermCfg, ManagerTermBase, SceneEntityCfg
 from isaaclab.physics import PhysicsManager
 from isaaclab.utils.configclass import configclass
 from go2_rl_lab.physics import (
@@ -15,8 +17,17 @@ from go2_rl_lab.physics import (
 )
 from go2_rl_lab.tasks.mixed.mdp.events import randomize_action_joint_pos_offset
 
-from ..config import DEFAULT_ROBOT_FRICTION, FRICTION_RANGE, SOLVER_NJMAX, TERRAIN_BASE_FRICTION
-from .friction_floor import apply_terrain_friction_floor
+from ..config import (
+    CERAMIC_TILE_FRICTION_PROB,
+    CERAMIC_TILE_FRICTION_RANGE,
+    DEFAULT_ROBOT_FRICTION,
+    FRICTION_RANGE,
+    NORMAL_FLOOR_FRICTION_RANGE,
+    PER_SHAPE_FRICTION_JITTER_RANGE,
+    SOLVER_NJMAX,
+    TERRAIN_BASE_FRICTION,
+)
+from .friction_floor import apply_terrain_friction_floor, sample_shared_floor_friction
 from .privileged import LEG_JOINTS, JOINTS
 
 
@@ -54,6 +65,78 @@ class NewtonThunderMJWarpManager(NewtonMJWarpResettableManager):
             )
 
 
+class randomize_floor_material(ManagerTermBase):
+    """Per-env ceramic-tile + normal-grip floor friction randomization for Newton/MJWarp."""
+
+    def __init__(self, cfg: EventTermCfg, env):
+        super().__init__(cfg, env)
+        self.asset_cfg: SceneEntityCfg = cfg.params["asset_cfg"]
+        self.asset = env.scene[self.asset_cfg.name]
+        self._newton_manager = env.sim.physics_manager
+        model = self._newton_manager.get_model()
+        self._friction_binding = self.asset._root_view.get_attribute("shape_material_mu", model)[:, 0]
+        self._restitution_binding = self.asset._root_view.get_attribute("shape_material_restitution", model)[:, 0]
+        if self.asset_cfg.body_ids != slice(None) and hasattr(self.asset._root_view, "body_shapes"):
+            body_shapes = self.asset._root_view.body_shapes
+            backend_body_ids = self.asset.map_body_ids_to_backend(self.asset_cfg.body_ids)
+            shape_indices_list = [shape_id for body_id in backend_body_ids for shape_id in body_shapes[body_id]]
+            self._shape_indices = torch.tensor(shape_indices_list, dtype=torch.long)
+        else:
+            n_shapes = int(self._friction_binding.shape[1])
+            self._shape_indices = torch.arange(n_shapes, dtype=torch.long)
+
+    def __call__(
+        self,
+        env,
+        env_ids: torch.Tensor | slice | None,
+        asset_cfg: SceneEntityCfg,
+        low_friction_range: tuple[float, float] = CERAMIC_TILE_FRICTION_RANGE,
+        high_friction_range: tuple[float, float] = NORMAL_FLOOR_FRICTION_RANGE,
+        low_friction_prob: float = CERAMIC_TILE_FRICTION_PROB,
+        shape_jitter_range: tuple[float, float] = PER_SHAPE_FRICTION_JITTER_RANGE,
+        restitution_range: tuple[float, float] = (0.0, 0.5),
+        clamp_range: tuple[float, float] = (0.18, 1.80),
+    ):
+        del asset_cfg
+        device = env.device
+        if env_ids is None:
+            env_ids = slice(None)
+        env_rows = env_ids if isinstance(env_ids, slice) else env_ids[:, None]
+        num_envs = len(range(env.num_envs)[env_ids]) if isinstance(env_ids, slice) else len(env_ids)
+        if num_envs == 0:
+            return
+        shape_idx = self._shape_indices.to(device)
+        num_shapes = len(shape_idx)
+        friction_view = (
+            self._friction_binding
+            if isinstance(self._friction_binding, torch.Tensor)
+            else wp.to_torch(self._friction_binding)
+        )
+        restitution_view = (
+            self._restitution_binding
+            if isinstance(self._restitution_binding, torch.Tensor)
+            else wp.to_torch(self._restitution_binding)
+        )
+        friction_samples = sample_shared_floor_friction(
+            num_envs=num_envs,
+            num_shapes=num_shapes,
+            low_prob=low_friction_prob,
+            low_range=low_friction_range,
+            high_range=high_friction_range,
+            shape_jitter=shape_jitter_range,
+            clamp_range=clamp_range,
+            device=device,
+            dtype=friction_view.dtype,
+        )
+        r_lo, r_hi = float(restitution_range[0]), float(restitution_range[1])
+        restitution_samples = r_lo + (r_hi - r_lo) * torch.rand(
+            (num_envs, num_shapes), device=device, dtype=restitution_view.dtype
+        )
+        friction_view[env_rows, shape_idx] = friction_samples
+        restitution_view[env_rows, shape_idx] = restitution_samples
+        self._newton_manager.add_model_change(ModelFlags.SHAPE_PROPERTIES)
+
+
 def configure_randomization(cfg):
     """Add startup/reset/interval events without replacing the task's reset events."""
     cfg.events.randomize_rigid_body_mass_base = EventTermCfg(
@@ -78,15 +161,16 @@ def configure_randomization(cfg):
         },
     )
     cfg.events.randomize_rigid_body_material = EventTermCfg(
-        func=mdp.randomize_rigid_body_material,
+        func=randomize_floor_material,
         mode="startup",
         params={
             "asset_cfg": SceneEntityCfg("robot", body_names=".*"),
-            "static_friction_range": FRICTION_RANGE,
-            "dynamic_friction_range": FRICTION_RANGE,
+            "low_friction_range": CERAMIC_TILE_FRICTION_RANGE,
+            "high_friction_range": NORMAL_FLOOR_FRICTION_RANGE,
+            "low_friction_prob": CERAMIC_TILE_FRICTION_PROB,
+            "shape_jitter_range": PER_SHAPE_FRICTION_JITTER_RANGE,
             "restitution_range": (0.0, 0.5),
-            "num_buckets": 64,
-            "make_consistent": True,
+            "clamp_range": (0.18, 1.80),
         },
     )
     cfg.events.randomize_actuator_gains = EventTermCfg(

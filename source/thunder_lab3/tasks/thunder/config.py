@@ -31,6 +31,11 @@ FRICTION_RANGE = (0.35, 2.0)  # Raises minimum friction off steep 40-deg downslo
 # are never masked to 1.0, while keeping nominal playback robot mu at 0.85.
 TERRAIN_BASE_FRICTION = 0.01
 DEFAULT_ROBOT_FRICTION = 0.85
+# Per-env shared ceramic-tile + normal floor mixture so all 4 wheels share one surface regime.
+CERAMIC_TILE_FRICTION_RANGE = (0.20, 0.45)
+NORMAL_FLOOR_FRICTION_RANGE = (0.45, 1.60)
+CERAMIC_TILE_FRICTION_PROB = 0.40
+PER_SHAPE_FRICTION_JITTER_RANGE = (0.95, 1.05)
 IMU_TILT_BIAS_RAD = 0.04      # Per-episode +-2.3 deg IMU mounting bias on projected_gravity_b
 SOLVER_NJMAX = 512            # Headroom for multi-link sharp-stair Newton contacts (was 300)
 

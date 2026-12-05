@@ -29,11 +29,19 @@ from go2_rl_lab.tasks.mixed.terrain import MeshFlatSlabTerrainCfg, PerSubTerrain
 
 from thunder_lab3.assets.contract import POSE, POSE_SPAWN_HEIGHT, validate_urdf
 from thunder_lab3.assets.robot import robot_cfg
-from thunder_lab3.tasks.thunder.config import TERRAIN_BASE_FRICTION
+from thunder_lab3.tasks.thunder.config import (
+    CERAMIC_TILE_FRICTION_PROB,
+    PER_SHAPE_FRICTION_JITTER_RANGE,
+    TERRAIN_BASE_FRICTION,
+)
 from thunder_lab3.tasks.thunder.mdp import terms as thunder_terms
 from thunder_lab3.tasks.thunder.mdp.friction_floor import parse_eval_friction
 from thunder_lab3.tasks.thunder.mdp.privileged import JOINTS, LEG_JOINTS, WHEEL_BODIES
-from thunder_lab3.tasks.thunder.mdp.randomization import TerrainFrictionFloorCfg, ThunderMJWarpSolverCfg
+from thunder_lab3.tasks.thunder.mdp.randomization import (
+    TerrainFrictionFloorCfg,
+    ThunderMJWarpSolverCfg,
+    randomize_floor_material,
+)
 
 from .commands import HandstandSpinCommandCfg
 from .config import (
@@ -238,15 +246,16 @@ class HandstandEventsCfg:
         },
     )
     randomize_rigid_body_material = EventTermCfg(
-        func=lab_mdp.randomize_rigid_body_material,
+        func=randomize_floor_material,
         mode="startup",
         params={
             "asset_cfg": SceneEntityCfg("robot", body_names=".*"),
-            "static_friction_range": HANDSTAND_FRICTION_RANGE,
-            "dynamic_friction_range": HANDSTAND_FRICTION_RANGE,
+            "low_friction_range": (HANDSTAND_FRICTION_RANGE[0], 0.55),
+            "high_friction_range": (0.55, HANDSTAND_FRICTION_RANGE[1]),
+            "low_friction_prob": CERAMIC_TILE_FRICTION_PROB,
+            "shape_jitter_range": PER_SHAPE_FRICTION_JITTER_RANGE,
             "restitution_range": (0.0, 0.3),
-            "num_buckets": 64,
-            "make_consistent": True,
+            "clamp_range": HANDSTAND_FRICTION_RANGE,
         },
     )
     randomize_actuator_gains = EventTermCfg(

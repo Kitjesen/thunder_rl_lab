@@ -87,20 +87,21 @@ class RandomizationTest(unittest.TestCase):
 
     def test_material_and_push_use_official_ranges(self):
         from go2_rl_lab.tasks.mixed.env_cfg import EventCfg
+        from thunder_lab3.tasks.thunder.mdp.randomization import randomize_floor_material
         cfg = configured()
         official = EventCfg()
         self.assertEqual(cfg.sim.physics.solver_cfg.njmax, SOLVER_NJMAX)
-        for name in ("randomize_rigid_body_material", "randomize_push_robot"):
-            ours, reference = getattr(cfg.events, name), getattr(official, name)
-            self.assertIs(ours.func, reference.func)
-            self.assertEqual(ours.mode, reference.mode)
-            for key, value in reference.params.items():
-                if key == "asset_cfg":
-                    continue
-                if name == "randomize_rigid_body_material" and key in ("static_friction_range", "dynamic_friction_range"):
-                    self.assertEqual(ours.params[key], FRICTION_RANGE)
-                else:
-                    self.assertEqual(ours.params[key], value)
+        mat = cfg.events.randomize_rigid_body_material
+        self.assertIs(mat.func, randomize_floor_material)
+        self.assertEqual(mat.mode, "startup")
+        self.assertGreater(mat.params["low_friction_prob"], 0.0)
+        ours, reference = cfg.events.randomize_push_robot, official.randomize_push_robot
+        self.assertIs(ours.func, reference.func)
+        self.assertEqual(ours.mode, reference.mode)
+        for key, value in reference.params.items():
+            if key == "asset_cfg":
+                continue
+            self.assertEqual(ours.params[key], value)
         self.assertEqual(cfg.events.randomize_push_robot.interval_range_s, (4., 4.))
 
     def test_actual_com_bucket_assignment_is_bounded_and_idempotent(self):
