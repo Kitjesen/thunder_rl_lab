@@ -237,8 +237,16 @@ def train(env_cfg: ManagerBasedRLEnvCfg, agent_cfg: RslRlBaseRunnerCfg, log_dir:
                 runner.current_learning_iteration = 0
                 if hasattr(runner.alg, "update_cnt"):
                     runner.alg.update_cnt = 0
+                if hasattr(runner.alg, "learning_rate"):
+                    warm_lr = min(float(runner.alg.learning_rate), 1.0e-4)
+                    runner.alg.learning_rate = warm_lr
+                    for group in runner.alg.optimizer.param_groups:
+                        group["lr"] = warm_lr
                 env.unwrapped.common_step_counter = 0
-                print("[INFO]: Warmstart reset iteration=0, update_cnt=0, common_step_counter=0 with fresh optimizer.")
+                print(
+                    "[INFO]: Warmstart reset iteration=0, update_cnt=0, common_step_counter=0 "
+                    f"with fresh optimizer (warmstart_lr={getattr(runner.alg, 'learning_rate', None)})."
+                )
             else:
                 print(f"[INFO]: Loading model checkpoint from: {resume_path}")
                 # load previously trained model
