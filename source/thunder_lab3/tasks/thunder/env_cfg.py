@@ -29,6 +29,7 @@ from .config import (
     FRESH_ACTION_SMOOTHNESS_L2_WEIGHT,
     FRESH_CROSSFALL_WHEEL_AIR_SCALE,
     FRESH_EXCESS_TILT_WEIGHT,
+    FRESH_FLAT_MANEUVER_LAT_STD,
     FRESH_FLAT_ORIENTATION_L2_WEIGHT,
     FRESH_FLAT_POSTURE_SCALE,
     FRESH_HEIGHT_FINAL_SCALE,
@@ -48,6 +49,7 @@ from .config import (
     FRESH_JOINT_POS_PENALTY_WEIGHT,
     FRESH_JOINT_TORQUES_L2_WEIGHT,
     FRESH_LEG_JOINT_VEL_L2_WEIGHT,
+    FRESH_LIN_VEL_Z_END_IT,
     FRESH_MAX_PITCH_DEG,
     FRESH_MAX_ROLL_DEG,
     FRESH_OBSTACLE_STRIDE_MAX_S,
@@ -200,7 +202,7 @@ class FreshRewardsCfg(RewardsCfg):
         params={'command_name':'base_velocity','std':.5})
     track_ang_vel_z_exp=RewardTermCfg(func=go2_rewards.track_ang_vel_z_exp,weight=1.,
         params={'command_name':'base_velocity','std':FRESH_TRACK_YAW_STD})
-    lin_vel_z_l2=RewardTermCfg(func=go2_rewards.lin_vel_z_l2,weight=-2.)
+    lin_vel_z_l2=RewardTermCfg(func=mdp.non_climbing_lin_vel_z_l2,weight=-2.)
     # Scaled for 49.15 kg Thunder V5 (120 Nm legs, 17 Nm wheels); exclude hip joints so static
     # lateral cantilever torque never incentivizes inward leg pinching under the chassis.
     joint_torques_l2=RewardTermCfg(func=lab_mdp.joint_torques_l2,weight=FRESH_JOINT_TORQUES_L2_WEIGHT,params={'asset_cfg':THIGH_CALF})
@@ -242,15 +244,16 @@ class FreshRewardsCfg(RewardsCfg):
         params={'command_name':'base_velocity','asset_cfg':SceneEntityCfg('robot',joint_names=['.*_(thigh|calf)_joint']),
                 'flat_moving_scale':FRESH_FLAT_POSTURE_SCALE,'stand_still_scale':FRESH_STAND_STILL_POSTURE_SCALE,
                 'slope_scale':FRESH_SLOPE_POSTURE_SCALE,'stairs_down_scale':FRESH_STAIRS_DOWN_POSTURE_SCALE,
-                'l2_scale':FRESH_POSTURE_L2_SCALE})
+                'l2_scale':FRESH_POSTURE_L2_SCALE,'lateral_std':FRESH_FLAT_MANEUVER_LAT_STD})
     smooth_leg_symmetry_l2=RewardTermCfg(func=mdp.smooth_leg_symmetry_l2,weight=FRESH_SMOOTH_SYMMETRY_WEIGHT,
         params={'command_name':'base_velocity','asset_cfg':LEGS,'lateral_std':FRESH_SMOOTH_SYMMETRY_LAT_STD})
     leg_joint_vel_l2=RewardTermCfg(func=mdp.smooth_terrain_leg_vel_l2,weight=FRESH_LEG_JOINT_VEL_L2_WEIGHT,
-        params={'asset_cfg':LEGS,'smooth_scale':FRESH_SMOOTH_LEG_VEL_SCALE})
+        params={'command_name':'base_velocity','asset_cfg':LEGS,'smooth_scale':FRESH_SMOOTH_LEG_VEL_SCALE,
+                'lateral_std':FRESH_FLAT_MANEUVER_LAT_STD})
     smooth_wheel_airborne=RewardTermCfg(func=mdp.smooth_terrain_wheel_airborne,weight=FRESH_SMOOTH_WHEEL_AIR_WEIGHT,
-        params={'sensor_cfg':WHEEL_CONTACTS,'force_threshold':FRESH_WHEEL_CONTACT_THRESHOLD_N,
+        params={'command_name':'base_velocity','sensor_cfg':WHEEL_CONTACTS,'force_threshold':FRESH_WHEEL_CONTACT_THRESHOLD_N,
                 'slope_scale':FRESH_SLOPE_WHEEL_AIR_SCALE,'stairs_down_scale':FRESH_STAIRS_DOWN_WHEEL_AIR_SCALE,
-                'crossfall_scale':FRESH_CROSSFALL_WHEEL_AIR_SCALE})
+                'crossfall_scale':FRESH_CROSSFALL_WHEEL_AIR_SCALE,'lateral_std':FRESH_FLAT_MANEUVER_LAT_STD})
     obstacle_trot_cadence=RewardTermCfg(func=mdp.obstacle_trot_cadence,weight=FRESH_OBSTACLE_TROT_WEIGHT,
         params={'command_name':'base_velocity','sensor_cfg':WHEEL_CONTACTS,'force_threshold':FRESH_WHEEL_CONTACT_THRESHOLD_N})
     obstacle_stride_clearance=RewardTermCfg(func=mdp.obstacle_stride_clearance,weight=FRESH_OBSTACLE_STRIDE_WEIGHT,
@@ -297,7 +300,7 @@ class FreshCurriculumCfg(CurriculumCfg):
     terrain_levels=CurriculumTermCfg(func=ThunderTerrainLevels)
     base_linear_velocity_z=CurriculumTermCfg(func=thunder_gradual_reward_weight_modification,
         params={'term_name':'lin_vel_z_l2','initial_weight':-2.,'final_weight':0.,
-                'start_it':0,'end_it':1500})
+                'start_it':0,'end_it':FRESH_LIN_VEL_Z_END_IT})
     base_height=CurriculumTermCfg(func=thunder_gradual_reward_weight_modification,
         params={'term_name':'cropped_ground_height','initial_weight':-1.,'final_weight':-FRESH_HEIGHT_FINAL_SCALE,
                 'start_it':0,'end_it':5000})

@@ -72,8 +72,8 @@ def _assert_tile_mesh_valid(testcase: unittest.TestCase, mesh, origin, size=(8.0
 
 class TerrainsV005OfflineTests(unittest.TestCase):
     def test_v005_30col_layout_and_training_constants(self):
-        self.assertEqual(VERSION, "0.3.0")
-        self.assertEqual(TERRAIN_SCHEMA, "thunder_elbow_locomotion_v0_3_0")
+        self.assertEqual(VERSION, "0.3.1")
+        self.assertEqual(TERRAIN_SCHEMA, "thunder_elbow_locomotion_v0_3_1")
         self.assertEqual(FRESH_TERRAIN_NUM_COLS, 30)
         self.assertEqual(len(FRESH_TERRAIN_COL_COUNTS), 15)
         self.assertEqual(sum(FRESH_TERRAIN_COL_COUNTS.values()), 30)
@@ -186,13 +186,17 @@ class TerrainsV005OfflineTests(unittest.TestCase):
             scheduled_ppo_hyperparams(5000, prior_updates=35013),
             (ENTROPY_COEF_FINAL, DESIRED_KL_FINAL, STUDENT_ENC_LR_FINAL),
         )
-        # Fresh from-scratch: stays at initial exploration until 15,000 updates.
+        # Fresh from-scratch (10k budget): holds full exploration until 5,000, anneals [5000, 9000].
         self.assertEqual(
-            scheduled_ppo_hyperparams(10000, prior_updates=0),
+            scheduled_ppo_hyperparams(4999, prior_updates=0),
             (ENTROPY_COEF, DESIRED_KL_INIT, STUDENT_ENC_LR_INIT),
         )
+        mid_fe, mid_fkl, mid_flr = scheduled_ppo_hyperparams(7000, prior_updates=0)
+        self.assertAlmostEqual(mid_fe, 0.5 * (ENTROPY_COEF + ENTROPY_COEF_FINAL), places=9)
+        self.assertAlmostEqual(mid_fkl, 0.5 * (DESIRED_KL_INIT + DESIRED_KL_FINAL), places=9)
+        self.assertAlmostEqual(mid_flr, 0.5 * (STUDENT_ENC_LR_INIT + STUDENT_ENC_LR_FINAL), places=9)
         self.assertEqual(
-            scheduled_ppo_hyperparams(35000, prior_updates=0),
+            scheduled_ppo_hyperparams(9000, prior_updates=0),
             (ENTROPY_COEF_FINAL, DESIRED_KL_FINAL, STUDENT_ENC_LR_FINAL),
         )
 

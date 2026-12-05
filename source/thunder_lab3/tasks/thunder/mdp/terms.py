@@ -278,6 +278,13 @@ CROSSFALL_TERRAINS = ('crossfall',)
 SLOPE_TERRAINS = ('hf_pyramid_slope', 'hf_pyramid_slope_inv')
 STAIRS_DOWN_TERRAINS = ('pyramid_stairs', 'ramp_stair_split_down')
 RAMP_STAIR_TERRAINS = ('ramp_stair_split_up', 'ramp_stair_split_down')
+NON_CLIMBING_VERTICAL_TERRAINS = (
+    'flat',
+    'hf_pyramid_slope',
+    'pyramid_stairs',
+    'ramp_stair_split_down',
+    'crossfall',
+)
 CLIMBING_OBSTACLE_TERRAINS = (
     'pyramid_stairs_inv',
     'ramp_stair_split_up',
@@ -286,6 +293,25 @@ CLIMBING_OBSTACLE_TERRAINS = (
     'random_rough',
     'wave',
 )
+
+
+def _lateral_maneuver_gate(env, command_name='base_velocity', lateral_cmd_idxs=(1, 2), lateral_std=None):
+    """Smooth L/R-symmetric Gaussian gate in (0, 1]: 1.0 on straight runs, relaxes on vy/wz maneuvers."""
+    if lateral_std is None:
+        return None
+    cmd = env.command_manager.get_command(command_name)[:, list(lateral_cmd_idxs)]
+    lat_sq = (
+        cmd[:, 0].square() + (0.5 * cmd[:, 1]).square()
+        if cmd.shape[1] == 2
+        else cmd.square().sum(dim=1)
+    )
+    return torch.exp(-lat_sq / (float(lateral_std) ** 2))
+
+
+def non_climbing_lin_vel_z_l2(env, active_terrains=NON_CLIMBING_VERTICAL_TERRAINS):
+    """Penalize vertical velocity bouncing on flat/downhill/crossfall without resisting stairs_up or slope_up."""
+    vz_sq = tensor(env.scene['robot'].data.root_lin_vel_b)[:, 2].square()
+    return torch.where(_terrain_type_mask(env, active_terrains), vz_sq, 0.0)
 
 
 def _robot_cache(robot) -> dict:
@@ -352,8 +378,9 @@ def _terrain_type_mask(env, terrain_names):
 
 def flat_rolling_posture_l1(env, asset_cfg, command_name='base_velocity', flat_moving_scale=8.0,
                             stand_still_scale=10.0, slope_scale=1.0, stairs_down_scale=1.0,
-                            stand_cmd_idxs=(0, 1, 2), l2_scale=0.0):
-    """Hold tight POSE on flat, prevent slope/stairs_down leg sprawl, and leave climbing obstacles compliant."""
+                            stand_cmd_idxs=(0, 1, 2), l2_scale=0.0,
+                            lateral_cmd_idxs=(1, 2), lateral_std=None):
+    """Hold tight POSE on straight flat/slopes, relax smoothly on vy/wz maneuvers, and leave climbs compliant."""
     data = env.scene[asset_cfg.name].data
     ids = asset_cfg.joint_ids
     diff = data.joint_pos.torch[:, ids] - data.default_joint_pos.torch[:, ids]
@@ -365,12 +392,15 @@ def flat_rolling_posture_l1(env, asset_cfg, command_name='base_velocity', flat_m
     on_flat = _terrain_type_mask(env, ('flat',))
     on_slope = _terrain_type_mask(env, SLOPE_TERRAINS)
     on_stairs_down = _terrain_type_mask(env, STAIRS_DOWN_TERRAINS)
+    lat_gate = _lateral_maneuver_gate(env, command_name, lateral_cmd_idxs, lateral_std)
+    flat_eff = float(flat_moving_scale) if lat_gate is None else (1.0 + (float(flat_moving_scale) - 1.0) * lat_gate)
+    slope_eff = float(slope_scale) if lat_gate is None else (1.0 + (float(slope_scale) - 1.0) * lat_gate)
     scale = torch.where(
         on_flat & standing, float(stand_still_scale),
         torch.where(
-            on_flat, float(flat_moving_scale),
+            on_flat, flat_eff,
             torch.where(
-                on_slope, float(slope_scale),
+                on_slope, slope_eff,
                 torch.where(on_stairs_down, float(stairs_down_scale), 1.0),
             ),
         ),
@@ -386,12 +416,15 @@ def flat_orientation_l2(env):
 
 
 def smooth_terrain_leg_vel_l2(env, asset_cfg, smooth_scale=20.0,
-                              smooth_terrains=SMOOTH_ROLLING_TERRAINS, max_penalty=500.0):
-    """Damp oscillatory leg pumping strongly on flat/slopes while staying light on stairs/boxes."""
+                              smooth_terrains=SMOOTH_ROLLING_TERRAINS, max_penalty=500.0,
+                              command_name='base_velocity', lateral_cmd_idxs=(1, 2), lateral_std=None):
+    """Damp oscillatory leg pumping strongly on straight flat/slopes, relaxing smoothly on vy/wz maneuvers."""
     data = env.scene[asset_cfg.name].data
     vel_sq = data.joint_vel.torch[:, asset_cfg.joint_ids].square().sum(dim=1).clamp(max=float(max_penalty))
     on_smooth = _terrain_type_mask(env, smooth_terrains)
-    return torch.where(on_smooth, float(smooth_scale), 1.0) * vel_sq
+    lat_gate = _lateral_maneuver_gate(env, command_name, lateral_cmd_idxs, lateral_std)
+    smooth_eff = float(smooth_scale) if lat_gate is None else (1.0 + (float(smooth_scale) - 1.0) * lat_gate)
+    return torch.where(on_smooth, smooth_eff, 1.0) * vel_sq
 
 
 def smooth_leg_symmetry_l2(env, asset_cfg, command_name='base_velocity', lateral_cmd_idxs=(1, 2),
@@ -454,8 +487,9 @@ def smooth_leg_symmetry_l2(env, asset_cfg, command_name='base_velocity', lateral
 def smooth_terrain_wheel_airborne(env, sensor_cfg, force_threshold=10.0,
                                   smooth_terrains=SMOOTH_ROLLING_TERRAINS, slope_scale=1.0,
                                   stairs_down_scale=0.0, crossfall_scale=0.0,
-                                  crossfall_terrains=CROSSFALL_TERRAINS):
-    """Count airborne wheels (< force_threshold) on flat (1x), slopes, crossfall, and stairs_down."""
+                                  crossfall_terrains=CROSSFALL_TERRAINS,
+                                  command_name='base_velocity', lateral_cmd_idxs=(1, 2), lateral_std=None):
+    """Count airborne wheels (< force_threshold) on flat (gated by vy/wz maneuvers), slopes, crossfall, and stairs_down."""
     forces = tensor(env.scene.sensors[sensor_cfg.name].data.net_normal_forces_w)[:, sensor_cfg.body_ids].norm(dim=-1)
     airborne = (forces < float(force_threshold)).float().sum(dim=1)
     on_smooth = _terrain_type_mask(env, smooth_terrains)
@@ -465,12 +499,14 @@ def smooth_terrain_wheel_airborne(env, sensor_cfg, force_threshold=10.0,
         on_crossfall = _terrain_type_mask(env, crossfall_terrains)
     else:
         on_crossfall = torch.zeros_like(on_smooth)
+    lat_gate = _lateral_maneuver_gate(env, command_name, lateral_cmd_idxs, lateral_std)
+    flat_eff = 1.0 if lat_gate is None else lat_gate
     scale = torch.where(
         on_slope,
         float(slope_scale),
         torch.where(
             on_smooth,
-            1.0,
+            flat_eff,
             torch.where(
                 on_crossfall,
                 float(crossfall_scale),

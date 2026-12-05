@@ -21,6 +21,7 @@ from go2_rl_lab.physics import (
     RandomizedMJWarpSolverCfg,
 )
 from go2_rl_lab.tasks.mixed.mdp.events import randomize_action_joint_pos_offset
+from go2_rl_lab.utils.terrains import get_assigned_terrain_masks
 
 from ..config import (
     BASE_MASS_ADD_RANGE_KG,
@@ -43,6 +44,8 @@ from ..config import (
     PUSH_VEL_RANGE_MPS,
     SOLVER_NJMAX,
     TERRAIN_BASE_FRICTION,
+    UPHILL_SLOPE_HIGH_FRICTION_RANGE,
+    UPHILL_SLOPE_LOW_FRICTION_RANGE,
     WHEEL_DAMPING_SCALE_RANGE,
     WHEEL_JOINT_FRICTION_RANGE_NM,
     WHEEL_RADIUS_MARGIN_COMPENSATION_M,
@@ -484,6 +487,9 @@ class randomize_floor_material(ManagerTermBase):
         shape_jitter_range: tuple[float, float] = PER_SHAPE_FRICTION_JITTER_RANGE,
         restitution_range: tuple[float, float] = (0.0, 0.5),
         clamp_range: tuple[float, float] = (0.18, 1.80),
+        uphill_slope_terrains: tuple[str, ...] = ("hf_pyramid_slope_inv",),
+        uphill_slope_low_range: tuple[float, float] = UPHILL_SLOPE_LOW_FRICTION_RANGE,
+        uphill_slope_high_range: tuple[float, float] = UPHILL_SLOPE_HIGH_FRICTION_RANGE,
     ):
         del asset_cfg
         device = env.device
@@ -516,6 +522,39 @@ class randomize_floor_material(ManagerTermBase):
             device=device,
             dtype=friction_view.dtype,
         )
+        # Keep physically climbable traction on smooth uphill ramps (up to 40 deg, tan=0.84)
+        # while preserving full 40% ceramic-tile [0.20, 0.45] DR on flat, stairs, curbs, and all other terrains.
+        scene_obj = getattr(env, "scene", None)
+        terrain = getattr(scene_obj, "terrain", None)
+        if terrain is None and isinstance(scene_obj, dict):
+            terrain = scene_obj.get("terrain")
+        if (
+            uphill_slope_terrains
+            and terrain is not None
+            and hasattr(terrain, "terrain_types")
+            and getattr(getattr(terrain, "cfg", None), "terrain_generator", None) is not None
+        ):
+            masks = get_assigned_terrain_masks(env)
+            uphill_all = None
+            for tname in uphill_slope_terrains:
+                m = masks.get(tname)
+                if m is not None:
+                    uphill_all = m if uphill_all is None else (uphill_all | m)
+            if uphill_all is not None:
+                uphill_sel = uphill_all[env_ids].to(device=device)
+                if bool(uphill_sel.any()):
+                    uphill_samples = sample_ceramic_tile_floor_friction(
+                        num_envs=num_envs,
+                        num_shapes=num_shapes,
+                        low_prob=low_friction_prob,
+                        low_range=uphill_slope_low_range,
+                        high_range=uphill_slope_high_range,
+                        shape_jitter=shape_jitter_range,
+                        clamp_range=clamp_range,
+                        device=device,
+                        dtype=friction_view.dtype,
+                    )
+                    friction_samples = torch.where(uphill_sel[:, None], uphill_samples, friction_samples)
         r_lo, r_hi = float(restitution_range[0]), float(restitution_range[1])
         restitution_samples = r_lo + (r_hi - r_lo) * torch.rand(
             (num_envs, num_shapes), device=device, dtype=restitution_view.dtype
@@ -568,6 +607,9 @@ def configure_randomization(cfg):
             "low_friction_prob": CERAMIC_TILE_FRICTION_PROB,
             "shape_jitter_range": PER_SHAPE_FRICTION_JITTER_RANGE,
             "restitution_range": (0.0, 0.5),
+            "uphill_slope_terrains": ("hf_pyramid_slope_inv",),
+            "uphill_slope_low_range": UPHILL_SLOPE_LOW_FRICTION_RANGE,
+            "uphill_slope_high_range": UPHILL_SLOPE_HIGH_FRICTION_RANGE,
         },
     )
     cfg.events.randomize_actuator_gains = EventTermCfg(

@@ -23,7 +23,12 @@ from thunder_lab3.tasks.thunder.commands import (
     curriculum_progress,
     thunder_gradual_reward_weight_modification,
 )
-from thunder_lab3.tasks.thunder.config import STAIR_COMMAND_RANGES, STAIR_COMMAND_RESAMPLING_TIME_S
+from thunder_lab3.tasks.thunder.config import (
+    FRESH_COMMAND_RANGE_CURRICULUM,
+    FRESH_INIT_COMMAND_RANGES,
+    STAIR_COMMAND_RANGES,
+    STAIR_COMMAND_RESAMPLING_TIME_S,
+)
 
 
 class Scene(dict):
@@ -71,12 +76,14 @@ class CommandTests(unittest.TestCase):
         cfg = ThunderRLGymVelocityCommandCfg()
         official = upstream.RLGymVelCommandCfg()
         self.assertTrue(issubclass(cfg.class_type, upstream.RLGymVelCommand))
-        for name in ("zero_command_curriculum", "limit_vel_prob", "command_range_curriculum", "command_clip_rules",
+        for name in ("zero_command_curriculum", "limit_vel_prob", "command_clip_rules",
                      "limit_ang_vel_at_zero_command_prob", "resampling_time", "num_steps_per_iter",
                      "dynamic_resample_commands", "limit_vel_invert_when_continuous"):
             self.assertEqual(getattr(cfg, name), getattr(official, name))
+        self.assertEqual(cfg.command_range_curriculum, FRESH_COMMAND_RANGE_CURRICULUM)
         self.assertEqual((cfg.ranges.lin_vel_x, cfg.ranges.lin_vel_y, cfg.ranges.ang_vel_yaw),
-                         ((-.5, .5), (-.5, .5), (-1., 1.)))
+                         (FRESH_INIT_COMMAND_RANGES["lin_vel_x"], FRESH_INIT_COMMAND_RANGES["lin_vel_y"],
+                          FRESH_INIT_COMMAND_RANGES["ang_vel_yaw"]))
         self.assertEqual(cfg.limit_vel_curriculum, Go2CommandsCfg().base_velocity.limit_vel_curriculum)
         self.assertEqual(set(cfg.terrain_max_command_ranges), set(TERRAIN_COMMAND_SOURCE))
         self.assertEqual(TERRAIN_COMMAND_SOURCE["random_rough"], "rough_slope")
@@ -95,18 +102,16 @@ class CommandTests(unittest.TestCase):
         cfg = ThunderRLGymVelocityCommandCfg(debug_vis=False)
         original = deepcopy(cfg.to_dict())
         term, env, _ = fixture(cfg=cfg)
-        stages = [(0, (-.5, .5), (-.5, .5), (-1., 1.)),
-                  (5000, (-1., 1.), (-1., 1.), (-2., 2.)),
-                  (15000, (-2., 2.), (-1., 1.), (-3., 3.)),
-                  (25000, (-3., 3.), (-1., 1.), (-3., 3.)),
-                  (35000, (-4., 4.), (-1., 1.), (-3., 3.)),
-                  (45000, (-4.5, 4.2), (-1., 1.), (-3., 3.))]
+        stages = [(0, (-.6, .8), (-.5, .5), (-1., 1.)),
+                  (1500, (-1., 1.2), (-.8, .8), (-1.5, 1.5)),
+                  (4000, (-1.5, 2.), (-1., 1.), (-2., 2.)),
+                  (7000, (-2., 2.5), (-1., 1.), (-2., 2.))]
         # Exact milestone bounds plus linear midpoints in monotonic iteration order.
         checkpoints = sorted(
             [(it, 0, bounds) for it, *bounds in stages]
             + [
-                (2500, 0, ((-.75, .75), (-.75, .75), (-1.5, 1.5))),
-                (10000, 0, ((-1.5, 1.5), (-1., 1.), (-2.5, 2.5))),
+                (750, 0, ((-.8, 1.0), (-.65, .65), (-1.25, 1.25))),
+                (2750, 0, ((-1.25, 1.6), (-.9, .9), (-1.75, 1.75))),
             ],
             key=lambda item: (item[0], item[1]),
         )
@@ -183,11 +188,15 @@ class CommandTests(unittest.TestCase):
         term._requested_velocity_command_b[n_t:] = -100.
         term._update_command()
         upper_rows, lower_rows = [], []
+        final_ranges = term.command_ranges
         for name in names:
             r = cfg.terrain_max_command_ranges[name]
-            vx_lo, vx_hi = float(r["lin_vel_x"][0]), float(r["lin_vel_x"][1])
-            vy_lo, vy_hi = float(r["lin_vel_y"][0]), float(r["lin_vel_y"][1])
-            wz_lo, wz_hi = float(r["ang_vel_yaw"][0]), float(r["ang_vel_yaw"][1])
+            vx_lo = max(float(r["lin_vel_x"][0]), float(final_ranges["lin_vel_x"][0]))
+            vx_hi = min(float(r["lin_vel_x"][1]), float(final_ranges["lin_vel_x"][1]))
+            vy_lo = max(float(r["lin_vel_y"][0]), float(final_ranges["lin_vel_y"][0]))
+            vy_hi = min(float(r["lin_vel_y"][1]), float(final_ranges["lin_vel_y"][1]))
+            wz_lo = max(float(r["ang_vel_yaw"][0]), float(final_ranges["ang_vel_yaw"][0]))
+            wz_hi = min(float(r["ang_vel_yaw"][1]), float(final_ranges["ang_vel_yaw"][1]))
             # High-speed coupling rule: |vx| > 2.0 clips |vy| <= 0.5 and |wz| <= 1.0.
             u_vy = min(vy_hi, 0.5) if abs(vx_hi) > 2.0 else vy_hi
             u_wz = min(wz_hi, 1.0) if abs(vx_hi) > 2.0 else wz_hi
@@ -201,10 +210,10 @@ class CommandTests(unittest.TestCase):
         flat, _, _ = fixture(("flat",) * 4, counter=45000 * 24)
         flat.reset()
         flat._requested_velocity_command_b[:] = torch.tensor(
-            [[2., 1., 2.], [2.0001, 1., 2.5], [-2.0001, -1., -2.5], [1.8, .8, 2.5]])
+            [[2., 1., 2.], [2.0001, 1., 2.], [-2.0, -1., -2.], [1.8, .8, 2.]])
         flat._update_command()
         torch.testing.assert_close(flat.command, torch.tensor(
-            [[2., 1., 2.], [2.0001, .5, 1.], [-2.0001, -.5, -1.], [1.8, .8, 2.5]]))
+            [[2., 1., 2.], [2.0001, .5, 1.], [-2.0, -1., -2.], [1.8, .8, 2.]]))
 
     def test_applied_budget_counts_once_and_partial_reset_clears_only_selected(self):
         term, env, _ = fixture(("flat", "pyramid_stairs_inv"), counter=5000 * 24,
@@ -249,8 +258,9 @@ class CommandTests(unittest.TestCase):
         self.assertEqual(env.episode_length_buf.tolist(), [1000, 400])
 
     def test_standing_time_reserves_motion_at_the_effective_stair_cap(self):
-        term, env, _ = fixture(("flat", "pyramid_stairs_inv"), counter=5000 * 24,
-                               cfg=differing_terrain_caps_cfg())
+        cfg = differing_terrain_caps_cfg()
+        cfg.enable_aggressive_bursts = False
+        term, env, _ = fixture(("flat", "pyramid_stairs_inv"), counter=5000 * 24, cfg=cfg)
         term.reset()
         env.episode_length_buf[:] = 700
         term.commands_xy_accumulation[:] = torch.tensor([.4, 0.])
@@ -330,7 +340,9 @@ class CommandTests(unittest.TestCase):
         self.assertEqual(decisions[-1][1].tolist(), [True, False, True])
 
     def test_stair_moving_commands_hold_longer_without_changing_flat_or_standing(self):
-        term, env, _ = fixture(("flat", "pyramid_stairs", "pyramid_stairs_inv"), counter=5000 * 24)
+        cfg = ThunderRLGymVelocityCommandCfg(debug_vis=False)
+        cfg.enable_aggressive_bursts = False
+        term, env, _ = fixture(("flat", "pyramid_stairs", "pyramid_stairs_inv"), counter=5000 * 24, cfg=cfg)
         # .95 bypasses limit_vel (.20) and zero_command (.10), producing normal moving commands.
         with patch.object(upstream.torch, "rand", side_effect=lambda n, device=None: torch.full((n,), .95, device=device)):
             term._resample([0, 1, 2])
@@ -357,7 +369,8 @@ class CommandTests(unittest.TestCase):
             "speed_catchup_rate": 5.0,
         }
         term.reset()
-        self.assertAlmostEqual(term.command_ranges["lin_vel_x"][1], 0.8502, places=4)
+        # 3502 in [1500, 4000] -> 1.2 + (2002 / 2500) * 0.8 = 1.84064
+        self.assertAlmostEqual(term.command_ranges["lin_vel_x"][1], 1.84064, places=4)
         self.assertEqual(term.limit_vel["lin_vel_y"], [-1, 1])
         self.assertAlmostEqual(term.zero_command_prob, 0.1, places=6)
 
@@ -371,15 +384,15 @@ class CommandTests(unittest.TestCase):
             get_term_cfg=lambda name: weights[name],
             set_term_cfg=lambda name, c: weights.update({name: c}),
         )
-        self.assertEqual(thunder_gradual_reward_weight_modification(env, None, "lin_vel_z_l2", -2.0, 0.0, 0, 1500), 0.0)
+        self.assertEqual(thunder_gradual_reward_weight_modification(env, None, "lin_vel_z_l2", -2.0, 0.0, 0, 1000), 0.0)
         self.assertEqual(thunder_gradual_reward_weight_modification(env, None, "cropped_ground_height", -1.0, -10.0, 0, 5000), -10.0)
         self.assertEqual(thunder_gradual_reward_weight_modification(env, None, "undesired_contacts", -1.0, -2.0, 0, 5000), -2.0)
 
         # Smooth catch-up progression and limit_vel switch at effective iter 25000 (local 4493)
         for local_iter, want_eff, want_vx, want_vy_lim in (
-            (250, 5002.0, 1.0002, [-1, 1]),
-            (3401, 23908.0, 2.8908, [-1, 1]),
-            (4493, 25000.0, 3.0, [0]),
+            (250, 5002.0, 2.0 + (1002.0 / 3000.0) * 0.5, [-1, 1]),
+            (3401, 23908.0, 2.5, [-1, 1]),
+            (4493, 25000.0, 2.5, [0]),
         ):
             env.common_step_counter = local_iter * 24
             term.reset()

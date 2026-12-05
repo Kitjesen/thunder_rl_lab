@@ -13,11 +13,11 @@ import numpy as np
 import torch
 
 # Release version, task & schema identifiers
-VERSION = "0.3.0"
+VERSION = "0.3.1"
 LOCOMOTION_TASK_ID = "Thunder-Locomotion-v0"
 LEGACY_TASK_ID = "Thunder-Newpose-Newton3-v0"
 EXPERIMENT_NAME = "thunder_locomotion"
-TERRAIN_SCHEMA = "thunder_elbow_locomotion_v0_3_0"
+TERRAIN_SCHEMA = "thunder_elbow_locomotion_v0_3_1"
 PHYSICS_SCHEMA = "newton_mjwarp_triangle_v1"
 
 # PPO / MoE-CTS anti-divergence, annealing, symmetry lock & blind-student balance
@@ -25,8 +25,8 @@ ENTROPY_COEF = 0.005                  # Initial entropy coef for exploration on 
 ENTROPY_COEF_FINAL = 0.0015           # Late fine-tuning floor eliminating post-peak policy buzz
 ENTROPY_ANNEAL_START_LOCAL_ITER = 1000
 ENTROPY_ANNEAL_END_LOCAL_ITER = 3000
-ENTROPY_ANNEAL_FRESH_START_ITER = 15000
-ENTROPY_ANNEAL_FRESH_END_ITER = 35000
+ENTROPY_ANNEAL_FRESH_START_ITER = 5000
+ENTROPY_ANNEAL_FRESH_END_ITER = 9000
 DESIRED_KL_INIT = 0.01
 DESIRED_KL_FINAL = 0.006
 STUDENT_ENC_LR_INIT = 1.0e-3
@@ -44,6 +44,8 @@ FRICTION_RANGE = (0.20, 1.60)              # Covers glazed/wet ceramic tile (0.2
 CERAMIC_TILE_FRICTION_RANGE = (0.20, 0.45) # Smooth/glazed/dusty ceramic tile stair tread regime
 CERAMIC_TILE_FRICTION_PROB = 0.40          # 40% of envs train on slippery tile so all 4 wheels experience slip simultaneously
 NORMAL_FLOOR_FRICTION_RANGE = (0.45, 1.60) # 60% of envs cover concrete, asphalt, rubber mats, and stone
+UPHILL_SLOPE_LOW_FRICTION_RANGE = (0.55, 0.90)   # Challenging but climbable traction on smooth uphill slopes (tan 30-40 deg = 0.58-0.84)
+UPHILL_SLOPE_HIGH_FRICTION_RANGE = (0.90, 1.60)  # Full-grip 40-deg uphill ramp traction
 PER_SHAPE_FRICTION_JITTER_RANGE = (0.95, 1.05)  # Subtle per-tire wear jitter around shared per-env floor mu
 BASE_MASS_ADD_RANGE_KG = (-3.0, 18.0)      # Heavy payload/battery pack variation up to +18 kg around 16.87 kg chassis
 OTHER_MASS_SCALE_RANGE = (0.85, 1.15)      # Link mass uncertainty
@@ -68,14 +70,27 @@ OBS_DELAY_MAX_STEPS = 1                    # 0..20 ms proprioception / IMU feedb
 IMU_TILT_BIAS_RAD = 0.04                   # Per-episode +-2.3 deg IMU mounting bias on projected_gravity_b
 SOLVER_NJMAX = 512                         # Headroom for multi-link sharp-stair Newton contacts (was 300)
 
-# Aggressive braking / reversal / fast-launch command sampling (v0.0.3)
+# Aggressive braking / reversal / fast-launch command sampling (v0.3.1: 10k-iter 16k-env schedule)
 AGGRESSIVE_BURST_PROB = 0.35               # Fraction of non-stair transitions using hard braking/reversal/launch bursts
 AGGRESSIVE_BURST_MIN_S = 1.2               # Fast hold window (s) so policy experiences frequent transient jerks
 AGGRESSIVE_BURST_MAX_S = 2.5
-AGGRESSIVE_BURST_MIN_SPEED_ITER = 15000.0  # Enabled after initial high-speed curriculum matures (active on m5000+ warmstart)
+AGGRESSIVE_BURST_MIN_SPEED_ITER = 2500.0   # Enabled once baseline speed & stairs stabilize within 10k fresh budget
 PURE_YAW_SPIN_PROB = 0.05                  # Moderate stationary yaw-spin share (|wz| in [0.6, 1.5] rad/s; drops wasted >1.5 spins)
 PURE_YAW_SPIN_MIN_RAD_S = 0.6
 PURE_YAW_SPIN_MAX_RAD_S = 1.5
+
+# 16,384-env 10k-update linear speed curriculum (covers 0.8 m/s target stair cruise from iter 0)
+FRESH_INIT_COMMAND_RANGES = {
+    "lin_vel_x": (-0.6, 0.8),
+    "lin_vel_y": (-0.5, 0.5),
+    "ang_vel_yaw": (-1.0, 1.0),
+}
+FRESH_COMMAND_RANGE_CURRICULUM = [
+    {"iter": 1500, "lin_vel_x": [-1.0, 1.2], "lin_vel_y": [-0.8, 0.8], "ang_vel_yaw": [-1.5, 1.5]},
+    {"iter": 4000, "lin_vel_x": [-1.5, 2.0], "lin_vel_y": [-1.0, 1.0], "ang_vel_yaw": [-2.0, 2.0]},
+    {"iter": 7000, "lin_vel_x": [-2.0, 2.5], "lin_vel_y": [-1.0, 1.0], "ang_vel_yaw": [-2.0, 2.0]},
+]
+FRESH_LIN_VEL_Z_END_IT = 1000              # Non-climbing vertical bounce suppression anneals -2 -> 0 over 0..1000 iters
 
 # Braking, anti-flip & downhill anti-collapse stability rewards (v0.0.3)
 BRAKING_PITCH_ROLL_RATE_L2_WEIGHT = -0.15  # Suppresses sudden pitch-down/rearing angular velocity spikes on hard stops
@@ -130,6 +145,7 @@ FRESH_STAIRS_DOWN_POSTURE_SCALE = 4.0        # -0.04 on stairs_down (replaces le
 FRESH_POSTURE_L2_SCALE = 3.0                 # Quadratic thigh/calf posture term breaking asymmetric multi-frame lock-in
 FRESH_SMOOTH_SYMMETRY_WEIGHT = -0.80         # Explicit L/R sagittal mirror symmetry on flat & smooth slopes (gated down on turns)
 FRESH_SMOOTH_SYMMETRY_LAT_STD = 0.35         # Smooth Gaussian relaxation over sqrt(vy^2 + (0.5*wz)^2)
+FRESH_FLAT_MANEUVER_LAT_STD = 0.35           # Shared vy/wz Gaussian gate relaxing flat/slope airborne, posture & leg-vel during strafe/turns
 FRESH_LEG_JOINT_VEL_L2_WEIGHT = -1.0e-3      # 1x light global damping on stairs/boxes/rough/wave (~-0.05/s on L9 stairs)
 FRESH_SMOOTH_LEG_VEL_SCALE = 20.0            # -0.02 on flat & smooth slopes (allows static slope lean, kills 1.75 Hz pumping)
 
@@ -235,7 +251,7 @@ def scheduled_ppo_hyperparams(
 
     On warmstart runs (``prior_updates > 0``), keeps full exploration across local updates
     ``[0, 1000]`` while absorbing new terrains, then smoothly anneals across ``[1000, 3000]``
-    to eliminate late-training noise drift. Fresh runs anneal only past ``[15000, 35000]``.
+    to eliminate late-training noise drift. Fresh runs anneal across ``[5000, 9000]``.
     """
     it = max(0.0, float(local_iteration))
     if not math.isfinite(it):

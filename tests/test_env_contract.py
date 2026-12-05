@@ -13,14 +13,14 @@ from thunder_lab3.tasks.thunder.env_cfg import (RewardsCfg,FreshRewardsCfg,Comma
 from thunder_lab3.tasks.thunder.config import (
     BOXES_MAX_ADJACENT_DROP_M,BOXES_PROPORTION,CONTACT_FORCE_THRESHOLD_N,EVAL_TERRAIN_MAP,FLAT_PROPORTION,
     FRESH_ACTION_SMOOTHNESS_L2_WEIGHT,
-    FRESH_EXCESS_TILT_WEIGHT,FRESH_FLAT_ORIENTATION_L2_WEIGHT,FRESH_FLAT_POSTURE_SCALE,
+    FRESH_EXCESS_TILT_WEIGHT,FRESH_FLAT_MANEUVER_LAT_STD,FRESH_FLAT_ORIENTATION_L2_WEIGHT,FRESH_FLAT_POSTURE_SCALE,
     FRESH_HEIGHT_FINAL_SCALE,FRESH_HEIGHT_MAX_REF_LAG,FRESH_HEIGHT_MAX_REF_SPEED,FRESH_HEIGHT_MIN_NORMAL_COS,
     FRESH_HEIGHT_TOLERANCE,FRESH_HIP_L2_SCALE,FRESH_HIP_LATERAL_STD,
     FRESH_HIP_OUTWARD_L1_SCALE,FRESH_HIP_OUTWARD_L2_SCALE,
     FRESH_HIP_OVER_INWARD_L2_SCALE,FRESH_HIP_OVER_INWARD_RAD,
     FRESH_HIP_POS_PENALTY_WEIGHT,FRESH_HIP_STRAIGHT_SCALE,FRESH_HIP_TUCK_TARGET_RAD,
     FRESH_JOINT_POS_PENALTY_WEIGHT,FRESH_JOINT_TORQUES_L2_WEIGHT,
-    FRESH_LEG_JOINT_VEL_L2_WEIGHT,FRESH_MAX_PITCH_DEG,FRESH_MAX_ROLL_DEG,
+    FRESH_LEG_JOINT_VEL_L2_WEIGHT,FRESH_LIN_VEL_Z_END_IT,FRESH_MAX_PITCH_DEG,FRESH_MAX_ROLL_DEG,
     FRESH_OBSTACLE_STRIDE_MAX_S,FRESH_OBSTACLE_STRIDE_MIN_S,FRESH_OBSTACLE_STRIDE_WEIGHT,
     FRESH_OBSTACLE_TROT_WEIGHT,FRESH_POSTURE_L2_SCALE,
     FRESH_SLOPE_POSTURE_SCALE,FRESH_SLOPE_WHEEL_AIR_SCALE,FRESH_SMOOTH_LEG_VEL_SCALE,
@@ -236,7 +236,7 @@ class FullContractTest(unittest.TestCase):
         self.assertEqual(fresh.rewards.cropped_ground_height.weight,-1.)
         self.assertFalse(hasattr(legacy.rewards,'cropped_ground_height'))
         self.assertEqual(fresh.curriculum.base_linear_velocity_z.params,
-            dict(term_name='lin_vel_z_l2',initial_weight=-2.,final_weight=0.,start_it=0,end_it=1500))
+            dict(term_name='lin_vel_z_l2',initial_weight=-2.,final_weight=0.,start_it=0,end_it=FRESH_LIN_VEL_Z_END_IT))
         self.assertEqual(fresh.curriculum.base_height.params,
             dict(term_name='cropped_ground_height',initial_weight=-1.,final_weight=-FRESH_HEIGHT_FINAL_SCALE,start_it=0,end_it=5000))
         self.assertFalse(hasattr(legacy.curriculum,'base_height'))
@@ -308,6 +308,8 @@ class FullContractTest(unittest.TestCase):
         self.assertIs(fresh.flat_orientation_l2.func,mdp.flat_orientation_l2)
         self.assertEqual(fresh.flat_orientation_l2.weight,FRESH_FLAT_ORIENTATION_L2_WEIGHT)
         self.assertFalse(hasattr(old,'flat_orientation_l2'))
+        self.assertIs(fresh.lin_vel_z_l2.func,mdp.non_climbing_lin_vel_z_l2)
+        self.assertEqual(fresh.lin_vel_z_l2.weight,-2.)
         self.assertIs(fresh.joint_pos_penalty_l1.func,mdp.flat_rolling_posture_l1)
         self.assertEqual(fresh.joint_pos_penalty_l1.weight,FRESH_JOINT_POS_PENALTY_WEIGHT)
         self.assertEqual(fresh.joint_pos_penalty_l1.params['flat_moving_scale'],FRESH_FLAT_POSTURE_SCALE)
@@ -315,6 +317,7 @@ class FullContractTest(unittest.TestCase):
         self.assertEqual(fresh.joint_pos_penalty_l1.params['slope_scale'],FRESH_SLOPE_POSTURE_SCALE)
         self.assertEqual(fresh.joint_pos_penalty_l1.params['stairs_down_scale'],FRESH_STAIRS_DOWN_POSTURE_SCALE)
         self.assertEqual(fresh.joint_pos_penalty_l1.params['l2_scale'],FRESH_POSTURE_L2_SCALE)
+        self.assertEqual(fresh.joint_pos_penalty_l1.params['lateral_std'],FRESH_FLAT_MANEUVER_LAT_STD)
         self.assertIs(fresh.smooth_leg_symmetry_l2.func,mdp.smooth_leg_symmetry_l2)
         self.assertEqual(fresh.smooth_leg_symmetry_l2.weight,FRESH_SMOOTH_SYMMETRY_WEIGHT)
         self.assertEqual(fresh.smooth_leg_symmetry_l2.params['lateral_std'],FRESH_SMOOTH_SYMMETRY_LAT_STD)
@@ -322,12 +325,14 @@ class FullContractTest(unittest.TestCase):
         self.assertIs(fresh.leg_joint_vel_l2.func,mdp.smooth_terrain_leg_vel_l2)
         self.assertEqual(fresh.leg_joint_vel_l2.weight,FRESH_LEG_JOINT_VEL_L2_WEIGHT)
         self.assertEqual(fresh.leg_joint_vel_l2.params['smooth_scale'],FRESH_SMOOTH_LEG_VEL_SCALE)
+        self.assertEqual(fresh.leg_joint_vel_l2.params['lateral_std'],FRESH_FLAT_MANEUVER_LAT_STD)
         self.assertFalse(hasattr(old,'leg_joint_vel_l2'))
         self.assertIs(fresh.smooth_wheel_airborne.func,mdp.smooth_terrain_wheel_airborne)
         self.assertEqual(fresh.smooth_wheel_airborne.weight,FRESH_SMOOTH_WHEEL_AIR_WEIGHT)
         self.assertEqual(fresh.smooth_wheel_airborne.params['force_threshold'],FRESH_WHEEL_CONTACT_THRESHOLD_N)
         self.assertEqual(fresh.smooth_wheel_airborne.params['slope_scale'],FRESH_SLOPE_WHEEL_AIR_SCALE)
         self.assertEqual(fresh.smooth_wheel_airborne.params['stairs_down_scale'],FRESH_STAIRS_DOWN_WHEEL_AIR_SCALE)
+        self.assertEqual(fresh.smooth_wheel_airborne.params['lateral_std'],FRESH_FLAT_MANEUVER_LAT_STD)
         self.assertIs(fresh.obstacle_trot_cadence.func,mdp.obstacle_trot_cadence)
         self.assertEqual(fresh.obstacle_trot_cadence.weight,FRESH_OBSTACLE_TROT_WEIGHT)
         self.assertEqual(fresh.obstacle_trot_cadence.params['force_threshold'],FRESH_WHEEL_CONTACT_THRESHOLD_N)
@@ -602,6 +607,99 @@ class FullContractTest(unittest.TestCase):
         torch.testing.assert_close(slope_air_vals,torch.tensor([2.,0.15,0.,0.,0.,0.,0.,0.,0.,0.,0.5]))
         torch.testing.assert_close(trot_vals,torch.tensor([0.,0.,0.,1.,1.,0.,0.,0.,0.,0.,0.]))
         torch.testing.assert_close(stride_vals,torch.tensor([0.,0.,0.,.10,.10,.20,0.,0.,0.,0.,0.]),atol=1e-6,rtol=0.)
+
+    def test_v031_lateral_maneuver_gating_and_non_climbing_vertical_vel(self):
+        # 8 envs:
+        # 0: flat standing (0,0,0)
+        # 1: flat straight (0.8,0,0)
+        # 2: flat lateral +vy (0,0.5,0)
+        # 3: flat lateral -vy (0,-0.5,0)  [L/R mirror of env 2]
+        # 4: flat spot turn +wz (0,0,0.8)
+        # 5: flat spot turn -wz (0,0,-0.8) [L/R mirror of env 4]
+        # 6: stairs_up moving (0.8,0,0) -> non_climbing_lin_vel_z_l2 must be 0
+        # 7: slope_up moving (0.8,0,0) -> non_climbing_lin_vel_z_l2 must be 0
+        n = 8
+        cmds = torch.tensor([
+            [0.0, 0.0, 0.0],
+            [0.8, 0.0, 0.0],
+            [0.0, 0.5, 0.0],
+            [0.0, -0.5, 0.0],
+            [0.0, 0.0, 0.8],
+            [0.0, 0.0, -0.8],
+            [0.8, 0.0, 0.0],
+            [0.8, 0.0, 0.0],
+        ])
+        forces = torch.zeros(n, 4, 3)
+        forces[:, :, 2] = 100.0
+        # Lift 2 diagonal wheels on every env so airborne count == 2
+        forces[:, 1, 2] = 0.0
+        forces[:, 2, 2] = 0.0
+        q_def = torch.zeros(n, 8)
+        q_pos = torch.full((n, 8), 0.1)  # L1 dev = 0.8
+        q_vel = torch.ones(n, 8)         # vel_sq = 8.0
+        lin_vel_b = torch.zeros(n, 3)
+        lin_vel_b[:, 2] = 0.5            # vz^2 = 0.25
+        robot = NS(data=NS(
+            joint_pos=NS(torch=q_pos),
+            default_joint_pos=NS(torch=q_def),
+            joint_vel=NS(torch=q_vel),
+            root_lin_vel_b=NS(torch=lin_vel_b),
+        ))
+        sensor = NS(data=NS(net_normal_forces_w=NS(torch=forces)))
+        masks = {
+            'flat': torch.tensor([i < 6 for i in range(n)]),
+            'pyramid_stairs_inv': torch.tensor([i == 6 for i in range(n)]),
+            'hf_pyramid_slope_inv': torch.tensor([i == 7 for i in range(n)]),
+        }
+        terrain = NS(cfg=NS(terrain_type='generator', terrain_generator=NS(sub_terrains={'flat': None})),
+                     terrain_types=torch.arange(n))
+        class Scene(dict):
+            sensors = {'contact_forces': sensor}
+        scene = Scene(robot=robot)
+        scene.terrain = terrain
+        env = NS(scene=scene, num_envs=n, device='cpu',
+                 command_manager=NS(get_command=lambda _: cmds))
+        scfg = NS(name='contact_forces', body_ids=[0, 1, 2, 3])
+        acfg = NS(name='robot', joint_ids=list(range(8)))
+        lat_std = FRESH_FLAT_MANEUVER_LAT_STD
+        g_vy = math.exp(-(0.5 ** 2) / (lat_std ** 2))
+        g_wz = math.exp(-((0.5 * 0.8) ** 2) / (lat_std ** 2))
+
+        with patch.object(mdp, 'get_terrain_masks', return_value=masks):
+            air = mdp.smooth_terrain_wheel_airborne(
+                env, scfg, force_threshold=10.0, slope_scale=0.15, stairs_down_scale=0.20, lateral_std=lat_std
+            )
+            post = mdp.flat_rolling_posture_l1(
+                env, acfg, flat_moving_scale=20.0, stand_still_scale=25.0, slope_scale=15.0,
+                stairs_down_scale=4.0, lateral_std=lat_std
+            )
+            lvel = mdp.smooth_terrain_leg_vel_l2(
+                env, acfg, smooth_scale=20.0, lateral_std=lat_std
+            )
+            vz = mdp.non_climbing_lin_vel_z_l2(env)
+
+        # Airborne: straight flat = 2.0, lateral drops sharply to 2*g_vy (~0.26 < 1.26 vy reward), mirror exact
+        torch.testing.assert_close(air[0], torch.tensor(2.0), atol=1e-6, rtol=0.)
+        torch.testing.assert_close(air[1], torch.tensor(2.0), atol=1e-6, rtol=0.)
+        torch.testing.assert_close(air[2], torch.tensor(2.0 * g_vy), atol=1e-6, rtol=0.)
+        torch.testing.assert_close(air[2], air[3], atol=1e-7, rtol=0.)
+        torch.testing.assert_close(air[4], torch.tensor(2.0 * g_wz), atol=1e-6, rtol=0.)
+        torch.testing.assert_close(air[4], air[5], atol=1e-7, rtol=0.)
+        self.assertLess(float(air[2]), 0.30)
+        # Posture: standing keeps 25x, straight keeps 20x, lateral/turn relax smoothly and stay L/R symmetric
+        torch.testing.assert_close(post[0], torch.tensor(25.0 * 0.8), atol=1e-5, rtol=0.)
+        torch.testing.assert_close(post[1], torch.tensor(20.0 * 0.8), atol=1e-5, rtol=0.)
+        torch.testing.assert_close(post[2], torch.tensor((1.0 + 19.0 * g_vy) * 0.8), atol=1e-5, rtol=0.)
+        torch.testing.assert_close(post[2], post[3], atol=1e-7, rtol=0.)
+        torch.testing.assert_close(post[4], post[5], atol=1e-7, rtol=0.)
+        # Leg vel: straight keeps 20x, lateral/turn relax smoothly and stay L/R symmetric
+        torch.testing.assert_close(lvel[1], torch.tensor(20.0 * 8.0), atol=1e-5, rtol=0.)
+        torch.testing.assert_close(lvel[2], torch.tensor((1.0 + 19.0 * g_vy) * 8.0), atol=1e-5, rtol=0.)
+        torch.testing.assert_close(lvel[2], lvel[3], atol=1e-7, rtol=0.)
+        torch.testing.assert_close(lvel[4], lvel[5], atol=1e-7, rtol=0.)
+        # Non-climbing vertical velocity: active on flat (0.25), strictly 0 on stairs_up & slope_up
+        torch.testing.assert_close(vz[:6], torch.full((6,), 0.25), atol=1e-6, rtol=0.)
+        torch.testing.assert_close(vz[6:], torch.zeros(2), atol=1e-6, rtol=0.)
 
     def test_tile_exit_and_promotion_use_the_same_boundary(self):
         n=3;called=[]

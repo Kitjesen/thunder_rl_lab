@@ -33,6 +33,8 @@ from thunder_lab3.tasks.thunder.config import (
     PUSH_VEL_RANGE_MPS,
     SOLVER_NJMAX,
     TERRAIN_BASE_FRICTION,
+    UPHILL_SLOPE_HIGH_FRICTION_RANGE,
+    UPHILL_SLOPE_LOW_FRICTION_RANGE,
     WHEEL_DAMPING_SCALE_RANGE,
     WHEEL_JOINT_FRICTION_RANGE_NM,
     WHEEL_RADIUS_MARGIN_COMPENSATION_M,
@@ -314,6 +316,52 @@ class RandomizationTest(unittest.TestCase):
         term(env, torch.tensor([1, 3]), asset_cfg, WHEEL_JOINT_FRICTION_RANGE_NM)
         self.assertEqual(written["joint_friction_coeff"].shape, (2, 4))
         self.assertTrue(bool((written["joint_friction_coeff"] <= 0.30001).all()))
+
+    def test_randomize_floor_material_preserves_ceramic_tile_and_raises_uphill_slope_floor(self):
+        from unittest.mock import patch
+        from isaaclab.managers import EventTermCfg, SceneEntityCfg
+
+        torch.manual_seed(11)
+        n_envs, n_shapes = 400, 4
+        mu_buf = torch.zeros(n_envs, n_shapes)
+        rest_buf = torch.zeros(n_envs, n_shapes)
+        changed = []
+        root_view = NS(get_attribute=lambda name, model: (mu_buf if "mu" in name else rest_buf)[:, None, :])
+        asset = NS(_root_view=root_view)
+        terrain = NS(
+            cfg=NS(terrain_type="generator", terrain_generator=NS(sub_terrains={"flat": None, "hf_pyramid_slope_inv": None})),
+            terrain_types=torch.arange(n_envs),
+        )
+        class Scene(dict):
+            pass
+        scene = Scene(robot=asset)
+        scene.terrain = terrain
+        env = NS(
+            num_envs=n_envs,
+            device="cpu",
+            scene=scene,
+            sim=NS(physics_manager=NS(get_model=lambda: None, add_model_change=lambda f: changed.append(f))),
+        )
+        asset_cfg = SceneEntityCfg("robot", body_names=".*")
+        asset_cfg.body_ids = slice(None)
+        cfg = EventTermCfg(func=randomize_floor_material, mode="startup", params={"asset_cfg": asset_cfg})
+        term = randomize_floor_material(cfg, env)
+        uphill_mask = torch.arange(n_envs) >= 200
+        with patch("thunder_lab3.tasks.thunder.mdp.randomization.get_assigned_terrain_masks",
+                   return_value={"flat": ~uphill_mask, "hf_pyramid_slope_inv": uphill_mask}):
+            term(env, None, asset_cfg)
+        self.assertTrue(len(changed) == 1)
+        other_mu = mu_buf[:200]
+        uphill_mu = mu_buf[200:]
+        # Non-uphill terrains retain full ~40% ceramic-tile low friction [0.20, 0.45]
+        low_frac_other = float((other_mu.mean(dim=1) <= 0.46).float().mean())
+        self.assertGreater(low_frac_other, 0.25)
+        self.assertLess(low_frac_other, 0.55)
+        self.assertLess(float(other_mu.min()), 0.30)
+        # Uphill slope envs use physically climbable [0.55, 1.60] floor (with 0.95x jitter >= 0.52)
+        self.assertGreaterEqual(float(uphill_mu.min()), UPHILL_SLOPE_LOW_FRICTION_RANGE[0] * 0.95 - 1.0e-5)
+        self.assertLessEqual(float(uphill_mu.max()), UPHILL_SLOPE_HIGH_FRICTION_RANGE[1] * 1.05 + 1.0e-5)
+        self.assertGreater(float((uphill_mu.mean(dim=1) <= 0.92).float().mean()), 0.25)
 
 
 if __name__ == "__main__":

@@ -22,6 +22,8 @@ from .config import (
     AGGRESSIVE_BURST_MIN_S,
     AGGRESSIVE_BURST_MIN_SPEED_ITER,
     AGGRESSIVE_BURST_PROB,
+    FRESH_COMMAND_RANGE_CURRICULUM,
+    FRESH_INIT_COMMAND_RANGES,
     PURE_YAW_SPIN_PROB,
     STAIR_COMMAND_RANGES,
     STAIR_COMMAND_RESAMPLING_TIME_S,
@@ -431,6 +433,8 @@ class ThunderTerrainLevels(TerrainLevelsVelGym):
 @configclass
 class ThunderRLGymVelocityCommandCfg(RLGymVelCommandCfg):
     class_type: type = ThunderRLGymVelocityCommand
+    ranges: RLGymVelCommandCfg.Ranges = RLGymVelCommandCfg.Ranges(**FRESH_INIT_COMMAND_RANGES)
+    command_range_curriculum: list[dict] = deepcopy(FRESH_COMMAND_RANGE_CURRICULUM)
     limit_vel_curriculum: list[dict] = deepcopy(Go2CommandsCfg().base_velocity.limit_vel_curriculum)
     terrain_max_command_ranges: dict = terrain_command_ranges()
     stair_resampling_time: float = STAIR_COMMAND_RESAMPLING_TIME_S
