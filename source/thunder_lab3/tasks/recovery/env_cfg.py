@@ -1,6 +1,7 @@
 """Environment configuration for Thunder-Recovery-v0 (all-pose, all-terrain safe fall recovery)."""
 from __future__ import annotations
 
+from dataclasses import replace
 import os
 from newton import ShapeFlags
 
@@ -326,7 +327,7 @@ class ThunderRecoveryEnvCfg(ManagerBasedRLEnvCfg):
     newpose_terrain_schema: str = RECOVERY_TERRAIN_SCHEMA
     newpose_physics_schema: str = RECOVERY_PHYSICS_SCHEMA
 
-    scene: RecoverySceneCfg = RecoverySceneCfg(num_envs=RECOVERY_DEFAULT_NUM_ENVS, env_spacing=2.5)
+    scene: RecoverySceneCfg = RecoverySceneCfg(num_envs=RECOVERY_DEFAULT_NUM_ENVS, env_spacing=2.5, lazy_sensor_update=False)
     observations: RecoveryObservationsCfg = RecoveryObservationsCfg()
     actions: RecoveryActionsCfg = RecoveryActionsCfg()
     commands: RecoveryCommandsCfg = RecoveryCommandsCfg()
@@ -335,45 +336,47 @@ class ThunderRecoveryEnvCfg(ManagerBasedRLEnvCfg):
     terminations: RecoveryTerminationsCfg = RecoveryTerminationsCfg()
     curriculum: RecoveryCurriculumCfg = RecoveryCurriculumCfg()
 
-    sim: sim_utils.SimulationCfg = sim_utils.SimulationCfg(
-        dt=0.005,
-        render_interval=4,
-        use_newton_actuators=True,
-        physics=NewtonCfg(
-            solver_cfg=ThunderMJWarpSolverCfg(
-                njmax=RECOVERY_SOLVER_NJMAX,
-                nconmax=120,
-                ls_iterations=15,
-                cone="pyramidal",
-                impratio=1.0,
-                ls_parallel=True,
-                integrator="implicitfast",
-                body_com_randomization=BodyComBucketRandomizationCfg(
-                    body_name="base_link",
-                    com_range=RECOVERY_BASE_COM_RANGE,
-                    num_buckets=RECOVERY_BASE_COM_BUCKETS,
-                ),
-                terrain_friction_floor=TerrainFrictionFloorCfg(
-                    terrain_mu=TERRAIN_BASE_FRICTION,
-                    restitution=0.0,
-                ),
-            ),
-            collision_pipeline=NewtonCollisionPipelineCfg(
-                broad_phase_mode="nxn",
-                shape_cfg=NewtonShapeCfg(
-                    flags=int(ShapeFlags.COLLIDE_SHAPES),
-                    thickness=0.002,
-                ),
-            ),
-            num_substeps=1,
-            debug_mode=False,
-        ),
-    )
-
     def __post_init__(self):
-        super().__post_init__()
         self.scene.robot = robot_cfg(pose=POSE, spawn_height=POSE_SPAWN_HEIGHT)
-        self.sim.render_interval = self.decimation
+        self.scene.contact_forces.track_air_time = True
+        self.decimation = 4
+        self.episode_length_s = RECOVERY_EPISODE_LENGTH_S
+        self.sim = sim_utils.SimulationCfg(
+            dt=0.005,
+            render_interval=self.decimation,
+            use_newton_actuators=False,
+            physics_material=self.scene.terrain.physics_material,
+            physics=NewtonCfg(
+                solver_cfg=MJWarpSolverCfg(use_mujoco_contacts=False),
+                num_substeps=1,
+                collision_cfg=NewtonCollisionPipelineCfg(max_triangle_pairs=4_000_000),
+                default_shape_cfg=NewtonShapeCfg(margin=0.01),
+            ),
+        )
+        solver = ThunderMJWarpSolverCfg(
+            class_type="thunder_lab3.tasks.thunder.mdp.randomization:NewtonThunderMJWarpManager",
+            njmax=RECOVERY_SOLVER_NJMAX,
+            nconmax=128,
+            cone="pyramidal",
+            impratio=1,
+            integrator="implicitfast",
+            update_data_interval=1,
+            use_mujoco_contacts=False,
+            sensor_bvh_shape_flags=int(ShapeFlags.COLLIDE_SHAPES),
+            body_com_buckets=BodyComBucketRandomizationCfg(
+                body_name_pattern=r"(?:^|/)Robot/Geometry/base_link$",
+                x_offset_range=RECOVERY_BASE_COM_RANGE["x"],
+                y_offset_range=RECOVERY_BASE_COM_RANGE["y"],
+                z_offset_range=RECOVERY_BASE_COM_RANGE["z"],
+                num_buckets=RECOVERY_BASE_COM_BUCKETS,
+                seed=42,
+            ),
+            terrain_friction_floor=TerrainFrictionFloorCfg(),
+        )
+        self.sim.physics = replace(self.sim.physics, class_type=None, solver_cfg=solver)
+
+    def apply_candidate_features(self):
+        return self
 
 
 @configclass
@@ -394,23 +397,22 @@ class ThunderRecoveryPlayEnvCfg(ThunderRecoveryEnvCfg):
         self.actions.joint_vel.max_delay = 1
         self.actions.joint_vel.jitter_prob = 0.0
         self.scene.robot.actuators["wheels"].damping = RECOVERY_WHEEL_KD_NOMINAL
-        self.events.randomize_rigid_body_mass_base = None
-        self.events.randomize_rigid_body_mass_others = None
-        self.events.randomize_rigid_body_material = None
-        self.events.randomize_actuator_gains = None
-        self.events.randomize_wheel_gains = None
-        self.events.randomize_effort_limits = None
-        self.events.randomize_joint_params_legs = None
-        self.events.randomize_joint_params_wheels = None
-        self.events.randomize_motor_zero_offset = None
+        for name in list(vars(self.events)):
+            if name.startswith("randomize_"):
+                setattr(self.events, name, None)
         self.events.push_upright_robot = None
         self.curriculum.terrain_levels = None
-        self.sim.physics.solver_cfg = MJWarpSolverCfg(
+        solver = ThunderMJWarpSolverCfg(
+            class_type="thunder_lab3.tasks.thunder.mdp.randomization:NewtonThunderMJWarpManager",
             njmax=RECOVERY_SOLVER_NJMAX,
-            nconmax=120,
-            ls_iterations=15,
+            nconmax=128,
             cone="pyramidal",
-            impratio=1.0,
-            ls_parallel=True,
+            impratio=1,
             integrator="implicitfast",
+            update_data_interval=1,
+            use_mujoco_contacts=False,
+            sensor_bvh_shape_flags=int(ShapeFlags.COLLIDE_SHAPES),
+            body_com_buckets=None,
+            terrain_friction_floor=TerrainFrictionFloorCfg(),
         )
+        self.sim.physics = replace(self.sim.physics, class_type=None, solver_cfg=solver)
