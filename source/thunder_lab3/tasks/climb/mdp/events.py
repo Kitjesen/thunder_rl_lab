@@ -14,10 +14,10 @@ from thunder_lab3.tasks.climb.config import (
     CLIMB_SPAWN_STRAIGHT_PROB,
     CLIMB_SPAWN_STRAIGHT_YAW_DEG,
     sample_climb_spawn_yaw,
-    sample_shared_floor_friction,
 )
 from thunder_lab3.tasks.climb.mdp.rewards import env_is_heading_locked
 from thunder_lab3.tasks.thunder.mdp.privileged import tensor
+from thunder_lab3.tasks.thunder.mdp.randomization import randomize_shared_floor_material
 from thunder_lab3.tasks.thunder.mdp.terms import env_indices
 
 
@@ -53,25 +53,8 @@ def reset_climb_root_yaw(
     robot.write_root_pose_to_sim_index(root_pose=pose, env_ids=climb_ids)
 
 
-class randomize_climb_floor_material(ManagerTermBase):
-    """Per-env log-uniform floor friction with small per-shape jitter on Newton/MJWarp."""
-
-    def __init__(self, cfg: EventTermCfg, env) -> None:
-        super().__init__(cfg, env)
-        self.asset_cfg: SceneEntityCfg = cfg.params["asset_cfg"]
-        self.asset = env.scene[self.asset_cfg.name]
-        self._newton_manager = env.sim.physics_manager
-        model = self._newton_manager.get_model()
-        self._friction_binding = self.asset._root_view.get_attribute("shape_material_mu", model)[:, 0]
-        self._restitution_binding = self.asset._root_view.get_attribute("shape_material_restitution", model)[:, 0]
-        if self.asset_cfg.body_ids != slice(None) and hasattr(self.asset._root_view, "body_shapes"):
-            body_shapes = self.asset._root_view.body_shapes
-            backend_body_ids = self.asset.map_body_ids_to_backend(self.asset_cfg.body_ids)
-            shape_indices_list = [shape_id for body_id in backend_body_ids for shape_id in body_shapes[body_id]]
-            self._shape_indices = torch.tensor(shape_indices_list, dtype=torch.long, device=env.device)
-        else:
-            n_shapes = int(self._friction_binding.shape[1])
-            self._shape_indices = torch.arange(n_shapes, dtype=torch.long, device=env.device)
+class randomize_climb_floor_material(randomize_shared_floor_material):
+    """Per-env log-uniform floor friction with climbing traction bounds on Newton/MJWarp."""
 
     def __call__(
         self,
@@ -80,54 +63,16 @@ class randomize_climb_floor_material(ManagerTermBase):
         asset_cfg: SceneEntityCfg,
         friction_range: tuple[float, float] = CLIMB_FRICTION_RANGE,
         shape_jitter_range: tuple[float, float] = CLIMB_FRICTION_SHAPE_JITTER_RANGE,
-        restitution_range: tuple[float, float] = (0.0, 0.5),
+        restitution_range: tuple[float, float] | None = None,
     ) -> None:
-        del asset_cfg
-        import warp as wp
-        from newton import ModelFlags
-
-        device = env.device
-        if env_ids is None or isinstance(env_ids, slice):
-            slice_obj = slice(None) if env_ids is None else env_ids
-            env_rows = slice_obj
-            num_envs = len(range(env.num_envs)[slice_obj])
-        else:
-            env_ids_t = torch.as_tensor(env_ids, dtype=torch.long, device=device)
-            num_envs = int(env_ids_t.numel())
-            env_rows = env_ids_t[:, None]
-        if num_envs == 0 or len(self._shape_indices) == 0:
-            return
-
-        shape_idx = self._shape_indices
-        if shape_idx.device != torch.device(device):
-            shape_idx = shape_idx.to(device)
-            self._shape_indices = shape_idx
-
-        friction_view = (
-            self._friction_binding
-            if isinstance(self._friction_binding, torch.Tensor)
-            else wp.to_torch(self._friction_binding)
-        )
-        restitution_view = (
-            self._restitution_binding
-            if isinstance(self._restitution_binding, torch.Tensor)
-            else wp.to_torch(self._restitution_binding)
-        )
-        friction_samples = sample_shared_floor_friction(
-            num_envs=num_envs,
-            num_shapes=len(shape_idx),
+        return super().__call__(
+            env,
+            env_ids,
+            asset_cfg,
             friction_range=friction_range,
             shape_jitter_range=shape_jitter_range,
-            device=device,
-            dtype=friction_view.dtype,
+            restitution_range=restitution_range,
         )
-        r_lo, r_hi = float(restitution_range[0]), float(restitution_range[1])
-        restitution_samples = r_lo + (r_hi - r_lo) * torch.rand(
-            (num_envs, len(shape_idx)), device=device, dtype=restitution_view.dtype
-        )
-        friction_view[env_rows, shape_idx] = friction_samples
-        restitution_view[env_rows, shape_idx] = restitution_samples
-        self._newton_manager.add_model_change(ModelFlags.SHAPE_PROPERTIES)
 
 
 def randomize_climb_effort_limits(

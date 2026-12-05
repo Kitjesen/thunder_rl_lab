@@ -830,7 +830,6 @@ class ThunderClimbHighPlatformEnvCfg(ManagerBasedRLEnvCfg):
                 "asset_cfg": SceneEntityCfg("robot", body_names=".*"),
                 "friction_range": CLIMB_FRICTION_RANGE,
                 "shape_jitter_range": CLIMB_FRICTION_SHAPE_JITTER_RANGE,
-                "restitution_range": (0.0, 0.5),
             },
         )
 

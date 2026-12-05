@@ -40,6 +40,8 @@ class LaunchTests(unittest.TestCase):
 
     def test_environment_count_uses_task_default_until_explicitly_overridden(self):
         default = self.plan("train", "--updates", "2")
+        self.assertIsNone(default["warmstart_lr"])
+        self.assertIsNone(default["warmstart_critic_warmup"])
         self.assertNotIn("--num_envs", default["argv"])
         explicit = self.plan("train", "--updates", "2", "--num-envs", "32")
         index = explicit["argv"].index("--num_envs")
@@ -79,10 +81,14 @@ class LaunchTests(unittest.TestCase):
         warm_sched = self.plan(
             "train", "--updates", "100", "--warmstart", "--checkpoint", "model_3501.pt",
             "--prior-updates", "20507", "--speed-start-iter", "3502", "--speed-catchup-rate", "5.0",
-            "--warmstart-min-std", "0.75",
+            "--warmstart-min-std", "0.75", "--warmstart-lr", "2e-5", "--warmstart-critic-warmup", "0",
         )
+        self.assertEqual(warm["warmstart_critic_warmup"], 15)
+        self.assertIsNone(warm["warmstart_lr"])
         self.assertEqual(warm_sched["prior_updates"], 20507)
         self.assertEqual(warm_sched["warmstart_min_std"], 0.75)
+        self.assertEqual(warm_sched["warmstart_lr"], 2e-5)
+        self.assertEqual(warm_sched["warmstart_critic_warmup"], 0)
         self.assertIsNone(warm["warmstart_min_std"])
         self.assertEqual(warm_sched["speed_start_iter"], 3502.0)
         self.assertEqual(warm_sched["speed_catchup_rate"], 5.0)
@@ -96,6 +102,11 @@ class LaunchTests(unittest.TestCase):
             ("train", "--updates", "100", "--warmstart-min-std", "0.75"),
             ("train", "--updates", "100", "--warmstart", "--checkpoint", "m.pt", "--warmstart-min-std", "0"),
             ("train", "--updates", "100", "--warmstart", "--checkpoint", "m.pt", "--warmstart-min-std", "-0.5"),
+            ("train", "--updates", "100", "--warmstart-lr", "2e-5"),
+            ("train", "--updates", "100", "--warmstart", "--checkpoint", "m.pt", "--warmstart-lr", "0"),
+            ("train", "--updates", "100", "--warmstart", "--checkpoint", "m.pt", "--warmstart-lr", "-1e-4"),
+            ("train", "--updates", "100", "--warmstart-critic-warmup", "5"),
+            ("train", "--updates", "100", "--warmstart", "--checkpoint", "m.pt", "--warmstart-critic-warmup", "-1"),
         ):
             self.plan(*bad_args, success=False)
         self.plan("train", "--updates", "100", "--allow-urdf-change", success=False)

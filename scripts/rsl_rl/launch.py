@@ -26,6 +26,7 @@ HANDSTAND_TASK_ID = "Thunder-Handstand-Spin-v0"
 CLIMB_TASK_ID = "Thunder-Climb-High-Platform-v0"
 PLAY_MODES = ("showcase", "handstand", "spin", "auto")
 CLIMB_NUM_ROWS = 14
+WARMSTART_DEFAULT_CRITIC_WARMUP_ITERS = 15
 
 SUPPORTED_TASKS = (
     LOCOMOTION_TASK_ID,
@@ -77,6 +78,10 @@ def main():
                         help="With --warmstart only: extra speed-curriculum iterations caught up per update")
     parser.add_argument("--warmstart-min-std", type=float, default=None,
                         help="With --warmstart only: minimum policy action noise std floor applied on load")
+    parser.add_argument("--warmstart-lr", type=float, default=None,
+                        help="With --warmstart only: initial PPO learning rate override (defaults to safe capped checkpoint lr)")
+    parser.add_argument("--warmstart-critic-warmup", type=int, default=None,
+                        help="With --warmstart only: critic-only warmup updates before updating actor (default: 15)")
     parser.add_argument("--legacy", action="store_true", help="Playback only: use the frozen 19538 environment")
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--run-name", default="")
@@ -125,6 +130,16 @@ def main():
             parser.error("--warmstart-min-std requires --warmstart")
         if not math.isfinite(float(args.warmstart_min_std)) or float(args.warmstart_min_std) <= 0.0:
             parser.error("--warmstart-min-std must be finite and positive")
+    if args.warmstart_lr is not None:
+        if not args.warmstart:
+            parser.error("--warmstart-lr requires --warmstart")
+        if not math.isfinite(float(args.warmstart_lr)) or float(args.warmstart_lr) <= 0.0:
+            parser.error("--warmstart-lr must be finite and positive")
+    if args.warmstart_critic_warmup is not None:
+        if not args.warmstart:
+            parser.error("--warmstart-critic-warmup requires --warmstart")
+        if args.warmstart_critic_warmup < 0:
+            parser.error("--warmstart-critic-warmup must be non-negative")
     if args.mode == "train" and args.checkpoint is not None and not (args.resume or args.warmstart):
         parser.error("Fresh training loads no checkpoint; use --resume or --warmstart explicitly")
     if args.legacy and args.mode != "play":
@@ -179,6 +194,11 @@ def main():
         upstream_args += ["--video", "--video_length", str(args.video_length)]
     else:
         upstream_args += ["--visualizer", "none"]
+    warmstart_critic_warmup = (
+        (WARMSTART_DEFAULT_CRITIC_WARMUP_ITERS if args.warmstart_critic_warmup is None else args.warmstart_critic_warmup)
+        if args.warmstart
+        else None
+    )
     plan = {"execute": args.execute, "task": task, "upstream_entry": str(entry), "argv": upstream_args[1:],
             "working_directory": str(project), "urdf": str(args.urdf.resolve()),
             "usd_cache": str(args.usd_cache.resolve()), "cumulative_target": 20000 if args.legacy else 100000,
@@ -199,6 +219,8 @@ def main():
             "speed_start_iter": args.speed_start_iter,
             "speed_catchup_rate": args.speed_catchup_rate,
             "warmstart_min_std": args.warmstart_min_std,
+            "warmstart_lr": args.warmstart_lr,
+            "warmstart_critic_warmup": warmstart_critic_warmup,
             "recording": "Go2 video_utils / env.video_recorders / Newton GL" if args.video else "disabled"}
     print(json.dumps(plan, indent=2), flush=True)
     if not args.execute:
@@ -247,6 +269,8 @@ def main():
         ("NEWPOSE_WARMSTART_SPEED_START_ITER", args.speed_start_iter),
         ("NEWPOSE_WARMSTART_SPEED_CATCHUP_RATE", args.speed_catchup_rate),
         ("NEWPOSE_WARMSTART_MIN_STD", args.warmstart_min_std),
+        ("NEWPOSE_WARMSTART_LR", args.warmstart_lr),
+        ("NEWPOSE_WARMSTART_CRITIC_WARMUP_ITERS", warmstart_critic_warmup),
     ):
         if arg_val is not None:
             os.environ[env_key] = str(arg_val)

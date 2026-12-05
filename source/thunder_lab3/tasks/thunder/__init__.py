@@ -7,7 +7,7 @@ try:
 except ModuleNotFoundError:
     gym = None
 
-from thunder_lab3.tasks.climb.config import CLIMB_TASK_ID
+CLIMB_TASK_ID = "Thunder-Climb-High-Platform-v0"
 
 TASK_ID = "Thunder-Newpose-Newton3-v0"
 LEGACY_TASK_ID = TASK_ID

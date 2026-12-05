@@ -408,6 +408,77 @@ class FreshRunnerTests(unittest.TestCase):
             expected_log_std[-1] = 1.1
             self.assertTrue(torch.allclose(s_log_min.alg.policy.log_std.detach().exp(), expected_log_std, atol=1e-6))
 
+    def test_warmstart_caps_initial_lr_and_runs_critic_only_warmup(self):
+        with tempfile.TemporaryDirectory(prefix="thunder_wmlr_cpu_") as directory:
+            # High saved lr (1e-3) is capped at 5e-5 on warmstart.
+            high = ThunderMoeCtsRunner(NativeSyntheticEnv(), runner_config(), str(Path(directory) / "hi"), "cpu")
+            high.learn(1)
+            high.alg.learning_rate = 1.0e-3
+            for g in high.alg.optimizer.param_groups:
+                g["lr"] = 1.0e-3
+            ckpt_hi = Path(directory) / "hi" / "model_1.pt"
+            high.save(ckpt_hi)
+
+            dst_hi = ThunderMoeCtsRunner(NativeSyntheticEnv(), runner_config(), str(Path(directory) / "dhi"), "cpu")
+            with patch.dict(os.environ, {"NEWPOSE_WARMSTART_WEIGHTS_ONLY": "1"}):
+                dst_hi.load(ckpt_hi)
+            self.assertAlmostEqual(float(dst_hi.alg.learning_rate), 5.0e-5)
+            self.assertTrue(all(abs(float(g["lr"]) - 5.0e-5) < 1e-12 for g in dst_hi.alg.optimizer.param_groups))
+
+            # Low saved lr (1e-5) is preserved directly.
+            low = ThunderMoeCtsRunner(NativeSyntheticEnv(), runner_config(), str(Path(directory) / "lo"), "cpu")
+            low.learn(1)
+            low.alg.learning_rate = 1.0e-5
+            for g in low.alg.optimizer.param_groups:
+                g["lr"] = 1.0e-5
+            ckpt_lo = Path(directory) / "lo" / "model_1.pt"
+            low.save(ckpt_lo)
+
+            dst_lo = ThunderMoeCtsRunner(NativeSyntheticEnv(), runner_config(), str(Path(directory) / "dlo"), "cpu")
+            with patch.dict(os.environ, {"NEWPOSE_WARMSTART_WEIGHTS_ONLY": "1"}):
+                dst_lo.load(ckpt_lo)
+            self.assertAlmostEqual(float(dst_lo.alg.learning_rate), 1.0e-5)
+
+            # Explicit override & invalid guards.
+            with patch.dict(os.environ, {"NEWPOSE_WARMSTART_WEIGHTS_ONLY": "1", "NEWPOSE_WARMSTART_LR": "2e-5"}):
+                dst_lo.load(ckpt_hi)
+            self.assertAlmostEqual(float(dst_lo.alg.learning_rate), 2.0e-5)
+            for bad_env in (
+                {"NEWPOSE_WARMSTART_WEIGHTS_ONLY": "1", "NEWPOSE_WARMSTART_LR": "0"},
+                {"NEWPOSE_WARMSTART_WEIGHTS_ONLY": "1", "NEWPOSE_WARMSTART_LR": "-1e-4"},
+                {"NEWPOSE_WARMSTART_WEIGHTS_ONLY": "1", "NEWPOSE_WARMSTART_CRITIC_WARMUP_ITERS": "-1"},
+            ):
+                with patch.dict(os.environ, bad_env):
+                    with self.assertRaises(ValueError):
+                        dst_lo.load(ckpt_hi)
+
+            # Critic-only warmup freezes actor/encoders/std and lr for N updates, then unfreezes cleanly.
+            warm = ThunderMoeCtsRunner(NativeSyntheticEnv(), runner_config(), str(Path(directory) / "wu"), "cpu")
+            with patch.dict(
+                os.environ,
+                {
+                    "NEWPOSE_WARMSTART_WEIGHTS_ONLY": "1",
+                    "NEWPOSE_WARMSTART_CRITIC_WARMUP_ITERS": "2",
+                },
+            ):
+                warm.load(ckpt_lo)
+            snap = {k: v.clone() for k, v in warm.alg.policy.state_dict().items()}
+            for step_idx in (1, 2):
+                warm.learn(1)
+                self.assertEqual(warm.completed_updates, step_idx)
+                self.assertAlmostEqual(float(warm.alg.learning_rate), 1.0e-5)
+                cur = warm.alg.policy.state_dict()
+                for prefix in ("actor.", "teacher_encoder.", "student_moe_encoder."):
+                    self.assertTrue(all(torch.equal(snap[k], cur[k]) for k in snap if k.startswith(prefix)))
+                self.assertTrue(torch.equal(snap["std"], cur["std"]))
+                self.assertTrue(any(not torch.equal(snap[k], cur[k]) for k in snap if k.startswith("critic.")))
+
+            warm.learn(1)
+            self.assertEqual(warm.completed_updates, 3)
+            after = warm.alg.policy.state_dict()
+            for prefix in ("actor.", "teacher_encoder.", "critic."):
+                self.assertTrue(any(not torch.equal(snap[k], after[k]) for k in snap if k.startswith(prefix)))
+
 
 if __name__ == "__main__":
     unittest.main()

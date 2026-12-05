@@ -26,6 +26,7 @@ TEACHER_ENV_RATIO = 0.5       # 50/50 split gives blind Student 2x rollout sampl
 
 # Sim2Real domain randomization & solver headroom (learned from lope_rl_lab)
 FRICTION_RANGE = (0.35, 2.0)  # Raises minimum friction off steep 40-deg downslope sliding threshold (was 0.25..2.0)
+FRICTION_SHAPE_JITTER_RANGE = (0.95, 1.05)  # Subtle per-tire tolerance without artificial left/right tearing
 TERRAIN_PASSTHROUGH_FRICTION = 0.01  # Newton MJWarp takes max(geom1, geom2) when priority ties; 0.01 lets <1.0 robot DR pass through
 IMU_TILT_BIAS_RAD = 0.04      # Per-episode +-2.3 deg IMU mounting bias on projected_gravity_b
 SOLVER_NJMAX = 512            # Headroom for multi-link sharp-stair Newton contacts (was 300)
@@ -117,8 +118,62 @@ EVAL_TERRAIN_MAP = {
 
 # Warmstart speed curriculum catch-up slope: total advance <= (1 + 5) = 6x eff iters per update (<= +0.60 m/s per 1k iters)
 WARMSTART_SPEED_CATCHUP_RATE = 5.0
+WARMSTART_MAX_INITIAL_LR = 5.0e-5
+WARMSTART_MIN_INITIAL_LR = 1.0e-5
+WARMSTART_DEFAULT_CRITIC_WARMUP_ITERS = 15
 
 _CMD_AXES = ("lin_vel_x", "lin_vel_y", "ang_vel_yaw")
+
+
+def sample_shared_floor_friction(
+    num_envs: int,
+    num_shapes: int,
+    *,
+    friction_range: tuple[float, float] = FRICTION_RANGE,
+    shape_jitter_range: tuple[float, float] = FRICTION_SHAPE_JITTER_RANGE,
+    device: str | torch.device = "cpu",
+    dtype: torch.dtype = torch.float32,
+) -> torch.Tensor:
+    """Sample log-uniform per-env floor friction with small per-shape jitter across regimes."""
+    n_env = int(num_envs)
+    n_shp = int(num_shapes)
+    if n_env < 0 or n_shp < 0:
+        raise ValueError(f"num_envs and num_shapes must be non-negative, got {(n_env, n_shp)}")
+    lo, hi = float(friction_range[0]), float(friction_range[1])
+    jit_lo, jit_hi = float(shape_jitter_range[0]), float(shape_jitter_range[1])
+    if not (math.isfinite(lo) and math.isfinite(hi) and math.isfinite(jit_lo) and math.isfinite(jit_hi)):
+        raise ValueError(f"Expected finite friction and jitter bounds, got {(friction_range, shape_jitter_range)}")
+    if lo <= 0.0 or hi < lo or jit_lo <= 0.0 or jit_hi < jit_lo:
+        raise ValueError(f"Expected 0 < lo <= hi and 0 < jit_lo <= jit_hi, got {(friction_range, shape_jitter_range)}")
+    if n_env == 0 or n_shp == 0:
+        return torch.empty((n_env, n_shp), device=device, dtype=dtype)
+    log_lo, log_hi = math.log(lo), math.log(hi)
+    base_mu = torch.exp(log_lo + (log_hi - log_lo) * torch.rand((n_env, 1), device=device, dtype=dtype))
+    jitter = jit_lo + (jit_hi - jit_lo) * torch.rand((n_env, n_shp), device=device, dtype=dtype)
+    return (base_mu * jitter).clamp(min=lo, max=hi)
+
+
+def resolve_warmstart_initial_lr(
+    saved_lr: float | None,
+    configured_lr: float,
+    override_lr: float | None = None,
+    *,
+    min_lr: float = WARMSTART_MIN_INITIAL_LR,
+    max_lr: float = WARMSTART_MAX_INITIAL_LR,
+) -> float:
+    """Return a safe warmstart learning rate that avoids cold-Adam 1e-3 shocks."""
+    if override_lr is not None:
+        val = float(override_lr)
+        if not math.isfinite(val) or val <= 0.0:
+            raise ValueError(f"warmstart_lr must be finite and positive, got {override_lr!r}")
+        return val
+    if saved_lr is not None and math.isfinite(float(saved_lr)) and float(saved_lr) > 0.0:
+        base = float(saved_lr)
+    else:
+        base = float(configured_lr)
+    if not math.isfinite(base) or base <= 0.0:
+        raise ValueError(f"configured_lr must be finite and positive, got {configured_lr!r}")
+    return max(float(min_lr), min(base, float(max_lr)))
 
 
 def effective_speed_curriculum_iter(

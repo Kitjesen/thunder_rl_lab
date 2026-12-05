@@ -127,6 +127,7 @@ class MoECTS(BaseAlgorithm):
         self.schedule = schedule
         self.normalize_advantage_per_mini_batch = normalize_advantage_per_mini_batch
         self._force_cache_epochs: bool | None = None
+        self.critic_only_update: bool = False
 
     def act(self, obs: TensorDict) -> torch.Tensor:
         if self.pure_blind_ppo:
@@ -268,7 +269,7 @@ class MoECTS(BaseAlgorithm):
         if num_updates == 0:
             raise RuntimeError("MoE-CTS received no PPO mini-batches.")
 
-        if (not self.pure_blind_ppo) and (not self.student_ppo_grad):
+        if (not self.critic_only_update) and (not self.pure_blind_ppo) and (not self.student_ppo_grad):
             # The distributed gradient reducer walks every policy parameter. Clear the
             # PPO gradients so the student-only pass cannot reduce stale actor/critic
             # gradients from the final PPO mini-batch.
@@ -285,6 +286,23 @@ class MoECTS(BaseAlgorithm):
             totals.update(student_totals)
         self.storage.clear()
         return {name: value / num_updates for name, value in totals.items()}
+
+    def _compute_value_loss(
+        self,
+        value_batch: torch.Tensor,
+        target_values_batch: torch.Tensor,
+        returns_batch: torch.Tensor,
+    ) -> torch.Tensor:
+        if self.use_clipped_value_loss:
+            value_clipped = target_values_batch + (value_batch - target_values_batch).clamp(
+                -self.clip_param,
+                self.clip_param,
+            )
+            return torch.max(
+                (value_batch - returns_batch).pow(2),
+                (value_clipped - returns_batch).pow(2),
+            ).mean()
+        return (returns_batch - value_batch).pow(2).mean()
 
     def _update_ppo_batches(
         self,
@@ -343,13 +361,35 @@ class MoECTS(BaseAlgorithm):
                 old_mu_batch,
                 old_sigma_batch,
             ) = batch
+            student_stop = teacher_samples + student_samples
+            if self.critic_only_update:
+                if self.pure_blind_ppo:
+                    value_batch = self.policy.evaluate(obs_batch[:student_stop], is_teacher=False)
+                else:
+                    value_batch = torch.cat(
+                        [
+                            self.policy.evaluate(obs_batch[:teacher_samples], is_teacher=True),
+                            self.policy.evaluate(obs_batch[teacher_samples:student_stop], is_teacher=False),
+                        ],
+                        dim=0,
+                    )
+                value_loss = self._compute_value_loss(value_batch, target_values_batch, returns_batch)
+                loss = self.value_loss_coef * value_loss
+                self.optimizer.zero_grad(set_to_none=True)
+                loss.backward()
+                if self.is_multi_gpu:
+                    self.reduce_parameters()
+                nn.utils.clip_grad_norm_(self.policy.critic.parameters(), self.max_grad_norm)
+                self.optimizer.step()
+                totals["value"].add_(value_loss.detach())
+                num_updates += 1
+                continue
+
             if self.normalize_advantage_per_mini_batch:
                 with torch.no_grad():
                     advantages_batch = (advantages_batch - advantages_batch.mean()) / (
                         advantages_batch.std() + 1e-8
                     )
-
-            student_stop = teacher_samples + student_samples
             if self.pure_blind_ppo:
                 (
                     actions_log_prob_batch,
@@ -395,17 +435,7 @@ class MoECTS(BaseAlgorithm):
                     surrogate_losses[:teacher_samples].mean() + surrogate_losses[teacher_samples:student_stop].mean()
                 )
 
-            if self.use_clipped_value_loss:
-                value_clipped = target_values_batch + (value_batch - target_values_batch).clamp(
-                    -self.clip_param,
-                    self.clip_param,
-                )
-                value_loss = torch.max(
-                    (value_batch - returns_batch).pow(2),
-                    (value_clipped - returns_batch).pow(2),
-                ).mean()
-            else:
-                value_loss = (returns_batch - value_batch).pow(2).mean()
+            value_loss = self._compute_value_loss(value_batch, target_values_batch, returns_batch)
 
             loss = (
                 surrogate_loss

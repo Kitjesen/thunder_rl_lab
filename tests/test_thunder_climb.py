@@ -956,6 +956,33 @@ class PureBlindPpoTests(unittest.TestCase):
             resumed.learn(1)
             self.assertEqual(resumed.completed_updates, 2)
 
+            # 4. Pure-blind warmstart with critic warmup keeps actor/student/std/lr frozen on step 1, then updates both
+            wu_env = self._climb_env()
+            wu_runner = ThunderMoeCtsRunner(wu_env, blind_cfg, str(Path(directory) / "climb_wu"), "cpu")
+            with patch.dict(
+                os.environ,
+                {
+                    "NEWPOSE_WARMSTART_WEIGHTS_ONLY": "1",
+                    "NEWPOSE_WARMSTART_LR": "2.5e-5",
+                    "NEWPOSE_WARMSTART_CRITIC_WARMUP_ITERS": "1",
+                },
+            ):
+                wu_runner.load(climb_ckpt)
+            self.assertAlmostEqual(float(wu_runner.alg.learning_rate), 2.5e-5)
+            wu_snap = {k: v.clone() for k, v in wu_runner.alg.policy.state_dict().items()}
+            wu_runner.learn(1)
+            cur = wu_runner.alg.policy.state_dict()
+            for prefix in ("actor.", "student_moe_encoder.", "teacher_encoder."):
+                self.assertTrue(all(torch.equal(wu_snap[k], cur[k]) for k in wu_snap if k.startswith(prefix)))
+            self.assertTrue(torch.equal(wu_snap["std"], cur["std"]))
+            self.assertTrue(any(not torch.equal(wu_snap[k], cur[k]) for k in wu_snap if k.startswith("critic.")))
+            self.assertAlmostEqual(float(wu_runner.alg.learning_rate), 2.5e-5)
+            wu_runner.learn(1)
+            after = wu_runner.alg.policy.state_dict()
+            for prefix in ("actor.", "student_moe_encoder."):
+                self.assertTrue(any(not torch.equal(wu_snap[k], after[k]) for k in wu_snap if k.startswith(prefix)))
+            self.assertTrue(all(torch.isfinite(v).all() for v in after.values()))
+
 
 @unittest.skipUnless(HAS_ISAAC_CLIMB, "Requires Isaac Lab 3 and Newton extensions")
 class ClimbEnvConfigTests(unittest.TestCase):
