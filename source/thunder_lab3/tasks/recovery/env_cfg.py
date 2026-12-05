@@ -285,7 +285,7 @@ class RecoveryRewardsCfg:
     upright_stillness_hold = RewardTermCfg(func=rec_mdp.upright_stillness_hold, weight=2.5)
 
     # 2. Safety: airborne wheel lock, LiDAR/base impact, stair anti-tumble, self-collision, flip speed cap
-    airborne_wheel_spin = RewardTermCfg(func=rec_mdp.airborne_wheel_spin, weight=-0.25)
+    airborne_wheel_spin = RewardTermCfg(func=rec_mdp.airborne_wheel_spin, weight=-0.10)
     grounded_wheel_vel = RewardTermCfg(func=rec_mdp.grounded_wheel_vel, weight=-0.02)
     lidar_and_base_impact = RewardTermCfg(func=rec_mdp.lidar_and_base_impact, weight=-0.50)
     nonwheel_contact_upright = RewardTermCfg(func=rec_mdp.nonwheel_contact_upright, weight=-1.50)

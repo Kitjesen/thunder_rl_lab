@@ -209,31 +209,32 @@ def airborne_wheel_spin(env) -> torch.Tensor:
     """Heavy penalty on spinning unloaded/airborne wheels (safe around people when upside-down!)."""
     s = _shared_state(env)
     airborne = (~s["w_contact"]).float()
-    return (airborne * s["dq_whl"].square()).sum(dim=1)
+    return (airborne * s["dq_whl"].square().clamp(max=25.0)).sum(dim=1)
 
 
 def grounded_wheel_vel(env) -> torch.Tensor:
     """Light L2R speed regularization on grounded wheels so wheel assist stays controlled & settles to 0."""
     s = _shared_state(env)
     grounded = s["w_contact"].float()
-    return s["ds"] * (grounded * s["dq_whl"].square()).sum(dim=1)
+    return s["ds"] * (grounded * s["dq_whl"].square().clamp(max=36.0)).sum(dim=1)
 
 
 def lidar_and_base_impact(env) -> torch.Tensor:
-    """Protects base_link & top lidar2_Link from slamming/grinding against floor or stairs."""
+    """Protects base_link & top lidar2_Link from slamming/grinding after initial drop settle (t >= 0.40s)."""
     s = _shared_state(env)
     idx = _indices(env)
+    active = (env.episode_length_buf >= 20).float()  # Exclude uncontrollable spawn drop landing
     f_base = s["forces_w"][:, idx["s_base"], :]
     f_norm = torch.linalg.vector_norm(f_base, dim=-1)
-    # 1) High-force base/LiDAR impact penalty
-    excess_force = ((f_norm - RECOVERY_BASE_IMPACT_THRESHOLD_N).clamp_min(0.0) / 300.0).square()
+    # 1) Bounded high-force base/LiDAR impact penalty (clamped to prevent single-substep impulse spikes)
+    excess_force = ((f_norm - RECOVERY_BASE_IMPACT_THRESHOLD_N).clamp(0.0, 1000.0) / 500.0).square()
     # 2) Nose/tail pitch-grinding penalty (protects lidar1 at nose and lidar2 on top-rear)
     base_in_contact = (f_norm > RECOVERY_BODY_CONTACT_THRESHOLD_N).float()
     pitch_grind = base_in_contact * (s["grav"][:, 0].abs() - 0.65).clamp_min(0.0).square()
     # 3) Downward base slam speed when colliding
-    v_down = (-torch.nan_to_num(env.scene["robot"].data.root_lin_vel_w.torch[:, 2], nan=0.0, posinf=0.0, neginf=0.0)).clamp_min(0.0)
+    v_down = (-torch.nan_to_num(env.scene["robot"].data.root_lin_vel_w.torch[:, 2], nan=0.0, posinf=0.0, neginf=0.0)).clamp(0.0, 3.0)
     slam = base_in_contact * v_down.square()
-    return s["cw"] * (excess_force + 1.5 * pitch_grind + 0.5 * slam)
+    return active * s["cw"] * (excess_force + 1.5 * pitch_grind + 0.5 * slam)
 
 
 def nonwheel_contact_upright(env) -> torch.Tensor:
@@ -275,8 +276,8 @@ def safe_flip_speed_cap(env) -> torch.Tensor:
     """Caps excessive torso tumbling angular speed and reckless leg whipping for human/hardware safety."""
     s = _shared_state(env)
     w_norm = torch.linalg.vector_norm(s["ang_vel"], dim=-1)
-    base_excess = (w_norm - RECOVERY_SAFE_BASE_OMEGA_RAD_S).clamp_min(0.0).square()
-    leg_excess = (s["dq_leg"].abs() - RECOVERY_SAFE_LEG_VEL_RAD_S).clamp_min(0.0).square().sum(dim=1)
+    base_excess = (w_norm - RECOVERY_SAFE_BASE_OMEGA_RAD_S).clamp(0.0, 3.0).square()
+    leg_excess = (s["dq_leg"].abs() - RECOVERY_SAFE_LEG_VEL_RAD_S).clamp(0.0, 4.0).square().sum(dim=1)
     return base_excess + 0.15 * leg_excess
 
 
@@ -298,7 +299,7 @@ def leg_torque_soft_excess(env, threshold_nm: float = RECOVERY_LEG_TORQUE_SOFT_L
 
 def joint_acc_l2(env) -> torch.Tensor:
     s = _shared_state(env)
-    return s["cw"] * s["ds"] * s["ddq_all"].square().sum(dim=1)
+    return s["cw"] * s["ds"] * s["ddq_all"].square().clamp(max=1.0e6).sum(dim=1)
 
 
 def leg_joint_vel_l2(env) -> torch.Tensor:
