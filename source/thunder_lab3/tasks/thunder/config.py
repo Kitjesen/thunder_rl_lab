@@ -12,7 +12,7 @@ import numpy as np
 import torch
 
 # Release version, task & schema identifiers
-VERSION = "0.0.1"
+VERSION = "0.2.5"
 LOCOMOTION_TASK_ID = "Thunder-Locomotion-v0"
 LEGACY_TASK_ID = "Thunder-Newpose-Newton3-v0"
 EXPERIMENT_NAME = "thunder_locomotion"
