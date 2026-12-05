@@ -5,7 +5,10 @@ import math
 import torch
 
 from thunder_lab3.tasks.thunder.mdp.privileged import JOINTS, WHEEL_BODIES
-from thunder_lab3.tasks.thunder.mdp.terms import _surface_normal_cos
+try:
+    from thunder_lab3.tasks.thunder.mdp.terms import _surface_normal_cos
+except ModuleNotFoundError:  # pragma: no cover - local CPU unit tests without Isaac Lab
+    _surface_normal_cos = None
 from ..config import (
     BRAINSTEM_UPRIGHT_HOLD_STEPS,
     RECOVERY_BASE_IMPACT_THRESHOLD_N,
@@ -84,7 +87,8 @@ def _shared_state(env) -> dict[str, torch.Tensor]:
     ep_time_s = env.episode_length_buf.float() * float(getattr(env, "step_dt", 0.02))
     ds = dynamic_shaping_factor(ep_time_s)
     cur_iter = float(getattr(env, "common_step_counter", 0)) / 24.0
-    cw = auxiliary_curriculum_weight(cur_iter)
+    cw_override = getattr(getattr(env, "cfg", None), "recovery_cw_override", None)
+    cw = float(cw_override) if cw_override is not None else auxiliary_curriculum_weight(cur_iter)
 
     # Terrain-relative perpendicular base clearance using RayCaster center patch + surface normal cosine
     scanner = env.scene["height_scanner"]
@@ -240,15 +244,15 @@ def grounded_wheel_vel(env) -> torch.Tensor:
     return s["motion_gate"] * (grounded * s["dq_whl"].square().clamp(max=36.0)).sum(dim=1)
 
 
-def lidar_and_base_impact(env) -> torch.Tensor:
+def lidar_and_base_impact(env, inv_scale_val: float = 0.20) -> torch.Tensor:
     """Protects base_link & top lidar2_Link from slamming/grinding without penalizing supine push-off."""
     s = _shared_state(env)
     idx = _indices(env)
     active = (env.episode_length_buf >= 20).float()  # Exclude uncontrollable spawn drop landing
     f_base = s["forces_w"][:, idx["s_base"], :]
     f_norm = torch.linalg.vector_norm(f_base, dim=-1)
-    # 1) Bounded high-force base/LiDAR impact penalty (relaxed to 0.2x while inverted so supine push-off isn't penalized)
-    inv_scale = torch.where(s["neg_gz"] < 0.0, 0.20, 1.00)
+    # 1) Bounded high-force base/LiDAR impact penalty
+    inv_scale = torch.where(s["neg_gz"] < 0.0, float(inv_scale_val), 1.00)
     excess_force = inv_scale * ((f_norm - RECOVERY_BASE_IMPACT_THRESHOLD_N).clamp(0.0, 1000.0) / 500.0).square()
     # 2) Nose/tail pitch-grinding penalty (always active: protects lidar1 at nose and lidar2 on top-rear -> prefer side roll)
     base_in_contact = (f_norm > RECOVERY_BODY_CONTACT_THRESHOLD_N).float()
@@ -294,12 +298,21 @@ def wheel_self_collision_guard(env, min_gap_m: float = RECOVERY_WHEEL_MIN_GAP_M)
     return pen_r + pen_l
 
 
-def safe_flip_speed_cap(env) -> torch.Tensor:
+def safe_flip_speed_cap(
+    env,
+    base_cap: float = RECOVERY_SAFE_BASE_OMEGA_RAD_S,
+    leg_cap: float = RECOVERY_SAFE_LEG_VEL_RAD_S,
+    unbounded: bool = False,
+) -> torch.Tensor:
     """Caps excessive torso tumbling angular speed and reckless leg whipping for human/hardware safety."""
     s = _shared_state(env)
     w_norm = torch.linalg.vector_norm(s["ang_vel"], dim=-1)
-    base_excess = (w_norm - RECOVERY_SAFE_BASE_OMEGA_RAD_S).clamp(0.0, 3.0).square()
-    leg_excess = (s["dq_leg"].abs() - RECOVERY_SAFE_LEG_VEL_RAD_S).clamp(0.0, 4.0).square().sum(dim=1)
+    if unbounded:
+        base_excess = (w_norm - float(base_cap)).clamp(0.0, 12.0).square()
+        leg_excess = (s["dq_leg"].abs() - float(leg_cap)).clamp(0.0, 18.0).square().sum(dim=1)
+    else:
+        base_excess = (w_norm - float(base_cap)).clamp(0.0, 3.0).square()
+        leg_excess = (s["dq_leg"].abs() - float(leg_cap)).clamp(0.0, 4.0).square().sum(dim=1)
     return max(0.10, s["cw"]) * (base_excess + 0.15 * leg_excess)
 
 
@@ -312,11 +325,29 @@ def leg_torque_l2(env) -> torch.Tensor:
     return s["cw"] * s["tau_leg"].square().sum(dim=1)
 
 
-def leg_torque_soft_excess(env, threshold_nm: float = RECOVERY_LEG_TORQUE_SOFT_LIMIT_NM) -> torch.Tensor:
-    """Penalizes leg torques exceeding 88 Nm so normal recovery stays safely below 120 Nm ceiling."""
+def leg_torque_soft_excess(
+    env,
+    threshold_nm: float = RECOVERY_LEG_TORQUE_SOFT_LIMIT_NM,
+    scale_nm: float = 32.0,
+) -> torch.Tensor:
+    """Penalizes leg torques exceeding threshold_nm so normal recovery stays safely below 120 Nm ceiling."""
     s = _shared_state(env)
-    excess = ((s["tau_leg"].abs() - float(threshold_nm)).clamp_min(0.0) / 32.0).square().sum(dim=1)
+    excess = ((s["tau_leg"].abs() - float(threshold_nm)).clamp_min(0.0) / float(scale_nm)).square().sum(dim=1)
     return s["cw"] * excess
+
+
+def leg_peak_torque_excess(env, threshold_nm: float = 65.0, scale_nm: float = 20.0) -> torch.Tensor:
+    """Directly suppresses the worst single-joint peak torque spike across all 12 leg actuators."""
+    s = _shared_state(env)
+    peak = s["tau_leg"].abs().amax(dim=1)
+    return s["cw"] * ((peak - float(threshold_nm)).clamp_min(0.0) / float(scale_nm)).square()
+
+
+def leg_mech_power_l2(env, scale_w: float = 300.0) -> torch.Tensor:
+    """Penalizes high instantaneous mechanical power sum(|tau_i * dq_i|) to cut current spikes & battery sag."""
+    s = _shared_state(env)
+    p_mech = (s["tau_leg"] * s["dq_leg"]).abs().sum(dim=1)
+    return s["cw"] * (p_mech / float(scale_w)).clamp(max=10.0).square()
 
 
 def joint_acc_l2(env) -> torch.Tensor:

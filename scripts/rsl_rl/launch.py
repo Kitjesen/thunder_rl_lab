@@ -23,12 +23,14 @@ from thunder_lab3.assets.contract import packaged_urdf
 
 HANDSTAND_TASK_ID = "Thunder-Handstand-Spin-v0"
 RECOVERY_TASK_ID = "Thunder-Recovery-v0"
+RECOVERY_POLISH_TASK_ID = "Thunder-Recovery-Polish-v0"
 PLAY_MODES = ("showcase", "handstand", "spin", "auto")
 
 SUPPORTED_TASKS = (
     "Thunder-Locomotion-v0",
     HANDSTAND_TASK_ID,
     RECOVERY_TASK_ID,
+    RECOVERY_POLISH_TASK_ID,
 )
 
 EVAL_TERRAINS = (

@@ -76,3 +76,16 @@ class ThunderRecoveryMoeCtsRunnerCfg(RslRlMoeCtsRunnerCfg):
             symmetry_class="thunder_lab3.tasks.recovery.mdp.symmetry:ThunderRecoverySymmetry",
         ),
     )
+
+
+@configclass
+class ThunderRecoveryPolishMoeCtsRunnerCfg(ThunderRecoveryMoeCtsRunnerCfg):
+    """Stage 2 low-torque/power & harsh-Sim2Real polish runner (warmstart from model_5001.pt)."""
+
+    max_iterations = 10000
+    save_interval = 500
+
+    def __post_init__(self):
+        self.algorithm.learning_rate = 1.5e-4
+        self.algorithm.student_encoder_learning_rate = 2.5e-4
+        self.algorithm.entropy_coef = 0.0015

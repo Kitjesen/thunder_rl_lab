@@ -19,6 +19,7 @@ import torch
 from thunder_lab3.assets.contract import POSE, POSE_CONTACT_HEIGHT
 
 RECOVERY_TASK_ID = "Thunder-Recovery-v0"
+RECOVERY_POLISH_TASK_ID = "Thunder-Recovery-Polish-v0"
 RECOVERY_EXPERIMENT_NAME = "thunder_recovery"
 RECOVERY_TERRAIN_SCHEMA = "thunder_recovery_allterrain_v1"
 RECOVERY_PHYSICS_SCHEMA = "newton_mjwarp_recovery_v1"

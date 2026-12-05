@@ -312,6 +312,42 @@ class RecoveryRewardsCfg:
 
 
 @configclass
+class RecoveryPolishRewardsCfg(RecoveryRewardsCfg):
+    """Stage 2 safety, ultra-low-torque/power, zero-self-collision & exact-POSE reward table."""
+
+    target_pose_gated = RewardTermCfg(func=rec_mdp.target_pose_gated, weight=4.5, params={"sigma_sq": 0.12})
+    upright_stillness_hold = RewardTermCfg(func=rec_mdp.upright_stillness_hold, weight=4.5)
+    airborne_wheel_spin = RewardTermCfg(func=rec_mdp.airborne_wheel_spin, weight=-0.30)
+    lidar_and_base_impact = RewardTermCfg(
+        func=rec_mdp.lidar_and_base_impact, weight=-2.00, params={"inv_scale_val": 0.50}
+    )
+    wheel_self_collision = RewardTermCfg(
+        func=rec_mdp.wheel_self_collision_guard, weight=-15.0, params={"min_gap_m": 0.08}
+    )
+    safe_flip_speed_cap = RewardTermCfg(
+        func=rec_mdp.safe_flip_speed_cap,
+        weight=-2.50,
+        params={"base_cap": 3.0, "leg_cap": 5.5, "unbounded": True},
+    )
+    leg_torque_l2 = RewardTermCfg(func=rec_mdp.leg_torque_l2, weight=-7.5e-5)
+    leg_torque_soft_excess = RewardTermCfg(
+        func=rec_mdp.leg_torque_soft_excess,
+        weight=-8.0,
+        params={"threshold_nm": 68.0, "scale_nm": 20.0},
+    )
+    leg_peak_torque_excess = RewardTermCfg(
+        func=rec_mdp.leg_peak_torque_excess,
+        weight=-6.0,
+        params={"threshold_nm": 65.0, "scale_nm": 20.0},
+    )
+    leg_mech_power_l2 = RewardTermCfg(
+        func=rec_mdp.leg_mech_power_l2,
+        weight=-2.50,
+        params={"scale_w": 300.0},
+    )
+
+
+@configclass
 class RecoveryTerminationsCfg:
     time_out = TerminationTermCfg(func=lab_mdp.time_out, time_out=True)
     out_of_world = TerminationTermCfg(func=rec_mdp.fell_out_of_world, time_out=False)
@@ -384,6 +420,65 @@ class ThunderRecoveryEnvCfg(ManagerBasedRLEnvCfg):
 
     def apply_candidate_features(self):
         return self
+
+
+@configclass
+class ThunderRecoveryPolishEnvCfg(ThunderRecoveryEnvCfg):
+    """Stage 2 warmstart safety, ultra-low-torque/power & harsh-Sim2Real polish (warmstart from model_5001.pt)."""
+
+    recovery_cw_override: float = 1.0
+    recovery_imu_tilt_bias_rad: float = 0.06
+    recovery_gyro_bias_rad_s: float = 0.15
+    recovery_encoder_zero_bias_rad: float = 0.045
+    rewards: RecoveryPolishRewardsCfg = RecoveryPolishRewardsCfg()
+
+    def __post_init__(self):
+        super().__post_init__()
+        # Continue directly across mid-to-high terrain levels (L0..L5 -> L9)
+        self.scene.terrain.max_init_terrain_level = 5
+
+        # Harsh control latency & jitter (0..60 ms + 25% +1-frame spike)
+        self.actions.joint_pos.min_delay = 0
+        self.actions.joint_pos.max_delay = 3
+        self.actions.joint_pos.jitter_prob = 0.25
+        self.actions.joint_vel.min_delay = 0
+        self.actions.joint_vel.max_delay = 3
+        self.actions.joint_vel.jitter_prob = 0.25
+
+        # Harsh Sim2Real DR: 68% low-battery/thermal torque derating (~82 Nm ceiling physically forces low-torque rollover!),
+        # wet/icy mu=0.15..1.80, heavier payloads +-25%, wider CoM, PD/gearbox mismatch, stronger pushes.
+        self.events.randomize_rigid_body_mass_base.params["mass_distribution_params"] = (0.80, 1.25)
+        self.events.randomize_rigid_body_mass_others.params["mass_distribution_params"] = (0.80, 1.25)
+        self.events.randomize_rigid_body_material.params["low_friction_range"] = (0.15, 0.45)
+        self.events.randomize_rigid_body_material.params["high_friction_range"] = (0.45, 1.80)
+        self.events.randomize_rigid_body_material.params["low_friction_prob"] = 0.50
+        self.events.randomize_rigid_body_material.params["clamp_range"] = (0.15, 1.80)
+        self.events.randomize_actuator_gains.params["stiffness_distribution_params"] = (0.72, 1.28)
+        self.events.randomize_actuator_gains.params["damping_distribution_params"] = (0.72, 1.28)
+        self.events.randomize_wheel_gains.params["damping_distribution_params"] = (1.00, 3.80)
+        self.events.randomize_effort_limits.params["leg_scale_range"] = (0.68, 1.05)
+        self.events.randomize_effort_limits.params["wheel_scale_range"] = (0.78, 1.05)
+        self.events.randomize_joint_params_legs.params["friction_distribution_params"] = (0.0, 3.5)
+        self.events.randomize_joint_params_legs.params["armature_distribution_params"] = (0.0, 0.10)
+        self.events.randomize_joint_params_wheels.params["friction_distribution_params"] = (0.0, 0.65)
+        self.events.randomize_motor_zero_offset.params["offset_range"] = (-0.04, 0.04)
+        self.events.push_upright_robot.interval_range_s = (3.0, 5.0)
+        self.events.push_upright_robot.params["lin_vel_range"] = (-0.45, 0.45)
+        self.events.push_upright_robot.params["ang_vel_range"] = (-0.50, 0.50)
+
+        # Wider asymmetric CoM bucket shift
+        solver = replace(
+            self.sim.physics.solver_cfg,
+            body_com_buckets=BodyComBucketRandomizationCfg(
+                body_name_pattern=r"(?:^|/)Robot/Geometry/base_link$",
+                x_offset_range=(-0.08, 0.08),
+                y_offset_range=(-0.05, 0.05),
+                z_offset_range=(-0.04, 0.06),
+                num_buckets=RECOVERY_BASE_COM_BUCKETS,
+                seed=42,
+            ),
+        )
+        self.sim.physics = replace(self.sim.physics, solver_cfg=solver)
 
 
 @configclass

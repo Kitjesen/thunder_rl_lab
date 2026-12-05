@@ -267,7 +267,11 @@ class NoisyRecoveryFrame(ManagerTermBase):
     def __init__(self, cfg, env):
         super().__init__(cfg, env)
         if not hasattr(env, "_thunder_recovery_frame_noise"):
-            env._thunder_recovery_frame_noise = _SharedRecoveryNoise()
+            env._thunder_recovery_frame_noise = _SharedRecoveryNoise(
+                imu_tilt_bias_rad=float(getattr(env.cfg, "recovery_imu_tilt_bias_rad", RECOVERY_IMU_TILT_BIAS_RAD)),
+                gyro_bias_rad_s=float(getattr(env.cfg, "recovery_gyro_bias_rad_s", RECOVERY_GYRO_BIAS_RAD_S)),
+                encoder_zero_bias_rad=float(getattr(env.cfg, "recovery_encoder_zero_bias_rad", RECOVERY_ENCODER_ZERO_BIAS_RAD)),
+            )
         self.state = env._thunder_recovery_frame_noise
 
     def reset(self, env_ids=None):

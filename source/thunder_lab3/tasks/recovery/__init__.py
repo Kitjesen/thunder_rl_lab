@@ -6,7 +6,7 @@ try:
 except ModuleNotFoundError:
     gym = None
 
-from .config import RECOVERY_TASK_ID
+from .config import RECOVERY_POLISH_TASK_ID, RECOVERY_TASK_ID
 
 
 def make_recovery_env(cfg, **kwargs):
@@ -24,18 +24,28 @@ def make_recovery_env(cfg, **kwargs):
 def register_recovery_tasks():
     if gym is None:
         raise ModuleNotFoundError("gymnasium is required to register Thunder recovery tasks")
-    if RECOVERY_TASK_ID in gym.envs.registry:
-        return
-    gym.register(
-        id=RECOVERY_TASK_ID,
-        entry_point="thunder_lab3.tasks.recovery:make_recovery_env",
-        disable_env_checker=True,
-        kwargs={
-            "env_cfg_entry_point": "thunder_lab3.tasks.recovery.env_cfg:ThunderRecoveryEnvCfg",
-            "play_env_cfg_entry_point": "thunder_lab3.tasks.recovery.env_cfg:ThunderRecoveryPlayEnvCfg",
-            "rsl_rl_cfg_entry_point": "thunder_lab3.tasks.recovery.rsl_rl_cfg:ThunderRecoveryMoeCtsRunnerCfg",
-        },
-    )
+    if RECOVERY_TASK_ID not in gym.envs.registry:
+        gym.register(
+            id=RECOVERY_TASK_ID,
+            entry_point="thunder_lab3.tasks.recovery:make_recovery_env",
+            disable_env_checker=True,
+            kwargs={
+                "env_cfg_entry_point": "thunder_lab3.tasks.recovery.env_cfg:ThunderRecoveryEnvCfg",
+                "play_env_cfg_entry_point": "thunder_lab3.tasks.recovery.env_cfg:ThunderRecoveryPlayEnvCfg",
+                "rsl_rl_cfg_entry_point": "thunder_lab3.tasks.recovery.rsl_rl_cfg:ThunderRecoveryMoeCtsRunnerCfg",
+            },
+        )
+    if RECOVERY_POLISH_TASK_ID not in gym.envs.registry:
+        gym.register(
+            id=RECOVERY_POLISH_TASK_ID,
+            entry_point="thunder_lab3.tasks.recovery:make_recovery_env",
+            disable_env_checker=True,
+            kwargs={
+                "env_cfg_entry_point": "thunder_lab3.tasks.recovery.env_cfg:ThunderRecoveryPolishEnvCfg",
+                "play_env_cfg_entry_point": "thunder_lab3.tasks.recovery.env_cfg:ThunderRecoveryPlayEnvCfg",
+                "rsl_rl_cfg_entry_point": "thunder_lab3.tasks.recovery.rsl_rl_cfg:ThunderRecoveryPolishMoeCtsRunnerCfg",
+            },
+        )
 
 
 if gym is not None:

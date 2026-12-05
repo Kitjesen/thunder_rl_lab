@@ -222,6 +222,52 @@ class TestRecoveryConfigAndSafety(unittest.TestCase):
         scripted = torch.jit.script(mod)
         torch.testing.assert_close(scripted(x), y)
 
+    def test_stage2_polish_torque_spike_power_and_unbounded_speed_penalties(self):
+        from thunder_lab3.tasks.recovery.mdp.rewards import (
+            leg_mech_power_l2,
+            leg_peak_torque_excess,
+            leg_torque_soft_excess,
+            safe_flip_speed_cap,
+        )
+
+        class _MockEnv:
+            common_step_counter = 100
+            _recovery_reward_step_cache = (
+                100,
+                {
+                    "state": {
+                        "cw": 1.0,
+                        "tau_leg": torch.tensor([
+                            [40.0] * 12,                     # safe low torque
+                            [40.0] * 11 + [118.0],           # single-joint spike
+                        ]),
+                        "dq_leg": torch.tensor([
+                            [2.0] * 12,
+                            [2.0] * 11 + [14.0],
+                        ]),
+                        "ang_vel": torch.tensor([
+                            [1.0, 0.0, 0.0],
+                            [9.0, 0.0, 0.0],
+                        ]),
+                    }
+                },
+            )
+
+        env = _MockEnv()
+        pk = leg_peak_torque_excess(env, threshold_nm=65.0, scale_nm=20.0)
+        soft = leg_torque_soft_excess(env, threshold_nm=68.0, scale_nm=20.0)
+        pwr = leg_mech_power_l2(env, scale_w=300.0)
+        spd_unb = safe_flip_speed_cap(env, base_cap=3.0, leg_cap=5.5, unbounded=True)
+        spd_bnd = safe_flip_speed_cap(env, base_cap=3.0, leg_cap=5.5, unbounded=False)
+
+        self.assertEqual(float(pk[0]), 0.0)
+        self.assertGreater(float(pk[1]), 6.0)
+        self.assertEqual(float(soft[0]), 0.0)
+        self.assertGreater(float(soft[1]), 6.0)
+        self.assertGreater(float(pwr[1]), float(pwr[0]) * 5.0)
+        self.assertEqual(float(spd_unb[0]), 0.0)
+        self.assertGreater(float(spd_unb[1]), float(spd_bnd[1]) * 3.0)
+
 
 if __name__ == "__main__":
     unittest.main()
