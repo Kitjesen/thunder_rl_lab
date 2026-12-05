@@ -22,7 +22,9 @@ from .commands import (
     thunder_gradual_reward_weight_modification,
 )
 from .config import (
+    ACTION_DELAY_MAX_STEPS,
     BOXES_PROPORTION,
+    BRAKING_PITCH_ROLL_RATE_L2_WEIGHT,
     CONTACT_FORCE_THRESHOLD_N,
     EVAL_TERRAIN_MAP,
     FLAT_PROPORTION,
@@ -66,18 +68,32 @@ from .config import (
     FRESH_TRACK_YAW_STD,
     FRESH_WHEEL_CONTACT_THRESHOLD_N,
     FRESH_WHEEL_TORQUES_L2_WEIGHT,
+    KNEE_COLLAPSE_GUARD_L2_WEIGHT,
+    KNEE_COLLAPSE_MIN_CALF_RAD,
+    LEG_ACTUATOR_VELOCITY_LIMIT_RAD_S,
     MAX_INIT_TERRAIN_LEVEL,
+    OBS_DELAY_MAX_STEPS,
     PHYSICS_SCHEMA,
     RANDOM_ROUGH_PROPORTION,
+    SLOPE_DOWN_PROPORTION,
     STAIR_STEP_WIDTH_RANGE,
     STAIRS_UP_PROPORTION,
     TERRAIN_SCHEMA,
+    THUNDER_WHEEL_RADIUS_M,
     UNDESIRED_CONTACT_FINAL_UPDATE,
     UNDESIRED_CONTACT_FINAL_WEIGHT,
+    UNDESIRED_CONTACT_FORCE_SCALE_N,
+    UNDESIRED_CONTACT_MAX_FORCE_PENALTY,
+    UNDESIRED_CONTACT_MAX_TOTAL,
     UNDESIRED_CONTACT_SMOOTH_SCALE,
     UNDESIRED_CONTACT_SMOOTH_THRESHOLD_N,
     UNDESIRED_CONTACT_THRESHOLD_N,
     UNDESIRED_CONTACT_WEIGHT,
+    URDF_WHEEL_AXIS_SIGNS,
+    WAVE_PROPORTION,
+    WHEEL_ACTION_RATE_L2_WEIGHT,
+    WHEEL_SLIP_DEADBAND_MPS,
+    WHEEL_SLIP_L2_WEIGHT,
 )
 from .scene_cfg import SceneCfg,ActionsCfg,fresh_actions_cfg
 from thunder_lab3.tasks.thunder.mdp.observations import policy_frame,critic_frame,NoisyPolicyFrame
@@ -89,8 +105,10 @@ from .mdp import terms as mdp
 
 LEGS=SceneEntityCfg('robot',joint_names=list(LEG_JOINTS),preserve_order=True)
 HIPS=SceneEntityCfg('robot',joint_names=['fr_hip_joint','fl_hip_joint','rr_hip_joint','rl_hip_joint'],preserve_order=True)
+CALVES=SceneEntityCfg('robot',joint_names=['fr_calf_joint','fl_calf_joint','rr_calf_joint','rl_calf_joint'],preserve_order=True)
 THIGH_CALF=SceneEntityCfg('robot',joint_names=[j for j in LEG_JOINTS if not j.endswith('_hip_joint')],preserve_order=True)
 WHEELS=SceneEntityCfg('robot',joint_names=list(JOINTS[12:]),preserve_order=True)
+WHEEL_SLIP_ROBOT=SceneEntityCfg('robot',joint_names=list(JOINTS[12:]),body_names=list(WHEEL_BODIES),preserve_order=True)
 WHEEL_CONTACTS=SceneEntityCfg('contact_forces',body_names=list(WHEEL_BODIES),preserve_order=True)
 LEG_CONTACTS=SceneEntityCfg('contact_forces',body_names=['.*_(thigh|calf)_Link'])
 NONWHEEL_CONTACTS=SceneEntityCfg('contact_forces',body_names=['^(?!.*_foot_Link).*'])
@@ -192,10 +210,12 @@ class FreshRewardsCfg(RewardsCfg):
     # Wheel impact guard scaled to ~2.07x static weight (482 N): clears normal L7/L9 climb load (<889 N p99.5).
     contact_forces=RewardTermCfg(func=lab_mdp.contact_forces,weight=-.01,
         params={'threshold':CONTACT_FORCE_THRESHOLD_N,'sensor_cfg':WHEEL_CONTACTS})
-    # 50 N threshold on stairs/boxes; tightened 10 N x 2x on flat/slopes to catch thigh/knee slope drags.
+    # 25 N threshold + bounded force-proportional impulse on stairs/rough; tightened 10 N x 2x on flat/slopes.
     undesired_contacts=RewardTermCfg(func=mdp.terrain_aware_undesired_contacts,weight=UNDESIRED_CONTACT_WEIGHT,
         params={'threshold':UNDESIRED_CONTACT_THRESHOLD_N,'sensor_cfg':NONWHEEL_CONTACTS,
-                'smooth_threshold':UNDESIRED_CONTACT_SMOOTH_THRESHOLD_N,'smooth_scale':UNDESIRED_CONTACT_SMOOTH_SCALE})
+                'smooth_threshold':UNDESIRED_CONTACT_SMOOTH_THRESHOLD_N,'smooth_scale':UNDESIRED_CONTACT_SMOOTH_SCALE,
+                'force_scale':UNDESIRED_CONTACT_FORCE_SCALE_N,'max_force_penalty':UNDESIRED_CONTACT_MAX_FORCE_PENALTY,
+                'max_total_penalty':UNDESIRED_CONTACT_MAX_TOTAL})
     # Replace the old whole-leg posture costs instead of stacking both objectives.
     stand_still=None
     joint_pos_penalty=None
@@ -228,6 +248,15 @@ class FreshRewardsCfg(RewardsCfg):
     obstacle_stride_clearance=RewardTermCfg(func=mdp.obstacle_stride_clearance,weight=FRESH_OBSTACLE_STRIDE_WEIGHT,
         params={'command_name':'base_velocity','sensor_cfg':WHEEL_CONTACTS,
                 'min_air_time':FRESH_OBSTACLE_STRIDE_MIN_S,'max_air_time':FRESH_OBSTACLE_STRIDE_MAX_S})
+    braking_pitch_roll_rate_l2=RewardTermCfg(func=mdp.braking_pitch_roll_rate_l2,weight=BRAKING_PITCH_ROLL_RATE_L2_WEIGHT,
+        params={'command_name':'base_velocity','transient_boost':1.0})
+    wheel_slip_l2=RewardTermCfg(func=mdp.wheel_slip_l2,weight=WHEEL_SLIP_L2_WEIGHT,
+        params={'asset_cfg':WHEEL_SLIP_ROBOT,'sensor_cfg':WHEEL_CONTACTS,
+                'wheel_radius':THUNDER_WHEEL_RADIUS_M,'axis_signs':URDF_WHEEL_AXIS_SIGNS,
+                'deadband':WHEEL_SLIP_DEADBAND_MPS,'force_threshold':FRESH_WHEEL_CONTACT_THRESHOLD_N})
+    wheel_action_rate_l2=RewardTermCfg(func=mdp.wheel_action_rate_l2,weight=WHEEL_ACTION_RATE_L2_WEIGHT)
+    knee_collapse_guard_l2=RewardTermCfg(func=mdp.knee_collapse_guard_l2,weight=KNEE_COLLAPSE_GUARD_L2_WEIGHT,
+        params={'asset_cfg':CALVES,'min_calf_rad':KNEE_COLLAPSE_MIN_CALF_RAD})
 
 
 @configclass
@@ -386,7 +415,8 @@ class ThunderFreshEnvCfg(ThunderNewposeEnvCfg):
 
     def __post_init__(self):
         super().__post_init__()
-        self.scene.robot=robot_cfg(pose=POSE,spawn_height=POSE_SPAWN_HEIGHT)
+        self.scene.robot=robot_cfg(pose=POSE,spawn_height=POSE_SPAWN_HEIGHT,
+            leg_velocity_limit=LEG_ACTUATOR_VELOCITY_LIMIT_RAD_S)
         self.scene.terrain.physics_material=sim_utils.RigidBodyMaterialCfg(
             friction_combine_mode='average',restitution_combine_mode='average',
             static_friction=1.,dynamic_friction=1.,restitution=0.)
@@ -397,6 +427,14 @@ class ThunderFreshEnvCfg(ThunderNewposeEnvCfg):
         self.sim.physics_material=self.scene.terrain.physics_material
         self.observations.policy.frame.func=NoisyPolicyFrame
         self.observations.single_obs.frame.func=NoisyPolicyFrame
+        # Shared sensor-only delay lives inside NoisyPolicyFrame/_SharedFrameNoise so
+        # single_obs == policy[:, -53:] holds 100% while host cmd/last_action stay undelayed.
+        self.observations.policy.frame.params={'max_delay_steps':OBS_DELAY_MAX_STEPS}
+        self.observations.single_obs.frame.params={'max_delay_steps':OBS_DELAY_MAX_STEPS}
+        self.observations.policy.frame.delay_min_lag=0
+        self.observations.policy.frame.delay_max_lag=0
+        self.observations.single_obs.frame.delay_min_lag=0
+        self.observations.single_obs.frame.delay_max_lag=0
         self.observations.policy.enable_corruption=True
         self.observations.single_obs.enable_corruption=True
         # Match Go2's allocation: the 1M default overflows contact hashing at 16384 environments.
@@ -417,6 +455,9 @@ class ThunderFreshEnvCfg(ThunderNewposeEnvCfg):
         if 'flat' in generator.sub_terrains and 'boxes' in generator.sub_terrains:
             generator.sub_terrains['flat'].proportion=FLAT_PROPORTION
             generator.sub_terrains['boxes'].proportion=BOXES_PROPORTION
+        if 'hf_pyramid_slope' in generator.sub_terrains and 'wave' in generator.sub_terrains:
+            generator.sub_terrains['hf_pyramid_slope'].proportion=SLOPE_DOWN_PROPORTION
+            generator.sub_terrains['wave'].proportion=WAVE_PROPORTION
         generator.sub_terrains['boxes'].grid_height_range=(.01,.20)
         self.scene.contact_forces.update_period=self.sim.dt
         self.scene.contact_forces.history_length=self.decimation
@@ -430,6 +471,18 @@ class ThunderFreshPlayEnvCfg(ThunderFreshEnvCfg):
         configure_playback(self)
         self.observations.policy.enable_corruption=False
         self.observations.single_obs.enable_corruption=False
+        self.observations.policy.frame.params={'max_delay_steps':0}
+        self.observations.single_obs.frame.params={'max_delay_steps':0}
+        self.observations.policy.frame.delay_min_lag=0
+        self.observations.policy.frame.delay_max_lag=0
+        self.observations.single_obs.frame.delay_min_lag=0
+        self.observations.single_obs.frame.delay_max_lag=0
+        if getattr(self.actions,'joint_pos',None) is not None and hasattr(self.actions.joint_pos,'max_delay_steps'):
+            self.actions.joint_pos.max_delay_steps=0
+        if getattr(self.actions,'joint_vel',None) is not None and hasattr(self.actions.joint_vel,'max_delay_steps'):
+            self.actions.joint_vel.max_delay_steps=0
+        if getattr(self.commands,'base_velocity',None) is not None and hasattr(self.commands.base_velocity,'enable_aggressive_bursts'):
+            self.commands.base_velocity.enable_aggressive_bursts=False
         for name in vars(self.events):
             if name.startswith('randomize_'):
                 setattr(self.events,name,None)

@@ -71,8 +71,13 @@ from thunder_lab3.tasks.thunder.config import (
     FRESH_WHEEL_TORQUES_L2_WEIGHT,
     FRICTION_RANGE,
     IMU_TILT_BIAS_RAD,
+    KNEE_COLLAPSE_GUARD_L2_WEIGHT,
+    KNEE_COLLAPSE_MIN_CALF_RAD,
+    LEG_ACTUATOR_VELOCITY_LIMIT_RAD_S,
+    LEG_JOINT_FRICTION_RANGE_NM,
     MAX_INIT_TERRAIN_LEVEL,
     RANDOM_ROUGH_PROPORTION,
+    SLOPE_DOWN_PROPORTION,
     SOLVER_NJMAX,
     STAIR_COMMAND_RANGES,
     STAIR_COMMAND_RESAMPLING_TIME_S,
@@ -82,12 +87,22 @@ from thunder_lab3.tasks.thunder.config import (
     TERRAIN_SCHEMA,
     UNDESIRED_CONTACT_FINAL_UPDATE,
     UNDESIRED_CONTACT_FINAL_WEIGHT,
+    UNDESIRED_CONTACT_FORCE_SCALE_N,
+    UNDESIRED_CONTACT_MAX_FORCE_PENALTY,
+    UNDESIRED_CONTACT_MAX_TOTAL,
     UNDESIRED_CONTACT_SMOOTH_SCALE,
     UNDESIRED_CONTACT_SMOOTH_THRESHOLD_N,
     UNDESIRED_CONTACT_THRESHOLD_N,
     UNDESIRED_CONTACT_WEIGHT,
     VERSION,
     WARMSTART_SPEED_CATCHUP_RATE,
+    WAVE_PROPORTION,
+    WHEEL_JOINT_FRICTION_RANGE_NM,
+    WHEEL_NO_LOAD_VELOCITY_RAD_S,
+    WHEEL_NOMINAL_EFFORT_LIMIT_NM,
+    WHEEL_RADIUS_MARGIN_COMPENSATION_M,
+    WHEEL_SATURATION_EFFORT_NM,
+    WHEEL_SLIP_L2_WEIGHT,
     apply_gravity_tilt_bias,
     build_exact_stairs_mesh,
     compute_terrain_level_updates,
@@ -98,16 +113,16 @@ from thunder_lab3.tasks.thunder.config import (
 
 class LocomotionV001OfflineTests(unittest.TestCase):
     def test_release_version_identifiers_and_cli_terrain_parity(self):
-        self.assertEqual(thunder_lab3.__version__, "0.0.1")
-        self.assertEqual(VERSION, "0.0.1")
+        self.assertEqual(thunder_lab3.__version__, "0.0.4")
+        self.assertEqual(VERSION, "0.0.4")
         self.assertEqual(LOCOMOTION_TASK_ID, "Thunder-Locomotion-v0")
         self.assertEqual(FRESH_TASK_ID, "Thunder-Locomotion-v0")
         self.assertEqual(LEGACY_TASK_ID, "Thunder-Newpose-Newton3-v0")
         self.assertEqual(EXPERIMENT_NAME, "thunder_locomotion")
-        self.assertEqual(TERRAIN_SCHEMA, "thunder_locomotion_v0_0_1")
+        self.assertEqual(TERRAIN_SCHEMA, "thunder_locomotion_v0_0_4")
         self.assertEqual(ENTROPY_COEF, 0.005)
         self.assertEqual(TEACHER_ENV_RATIO, 0.5)
-        self.assertEqual(FRICTION_RANGE, (0.35, 2.0))
+        self.assertEqual(FRICTION_RANGE, (0.25, 1.80))
         self.assertEqual(IMU_TILT_BIAS_RAD, 0.04)
         self.assertEqual(SOLVER_NJMAX, 512)
         self.assertEqual(MAX_INIT_TERRAIN_LEVEL, 1)
@@ -118,12 +133,27 @@ class LocomotionV001OfflineTests(unittest.TestCase):
         self.assertEqual(BOXES_PROPORTION, 0.10)
         self.assertEqual(STAIRS_UP_PROPORTION, 0.20)
         self.assertEqual(RANDOM_ROUGH_PROPORTION, 0.10)
+        self.assertEqual(SLOPE_DOWN_PROPORTION, 0.15)
+        self.assertEqual(WAVE_PROPORTION, 0.05)
+        self.assertEqual(KNEE_COLLAPSE_MIN_CALF_RAD, 1.65)
+        self.assertEqual(KNEE_COLLAPSE_GUARD_L2_WEIGHT, -15.0)
+        self.assertEqual(WHEEL_RADIUS_MARGIN_COMPENSATION_M, 0.01)
+        self.assertEqual(WHEEL_SLIP_L2_WEIGHT, -0.12)
+        self.assertEqual(LEG_ACTUATOR_VELOCITY_LIMIT_RAD_S, 15.0)
+        self.assertEqual(WHEEL_NOMINAL_EFFORT_LIMIT_NM, 17.0)
+        self.assertEqual(WHEEL_SATURATION_EFFORT_NM, 24.0)
+        self.assertEqual(WHEEL_NO_LOAD_VELOCITY_RAD_S, 42.0)
+        self.assertEqual(LEG_JOINT_FRICTION_RANGE_NM, (0.0, 1.5))
+        self.assertEqual(WHEEL_JOINT_FRICTION_RANGE_NM, (0.0, 0.30))
         self.assertEqual(CONTACT_FORCE_THRESHOLD_N, 1000.0)
-        self.assertEqual(UNDESIRED_CONTACT_THRESHOLD_N, 50.0)
+        self.assertEqual(UNDESIRED_CONTACT_THRESHOLD_N, 25.0)
+        self.assertEqual(UNDESIRED_CONTACT_FORCE_SCALE_N, 250.0)
+        self.assertEqual(UNDESIRED_CONTACT_MAX_FORCE_PENALTY, 4.0)
+        self.assertEqual(UNDESIRED_CONTACT_MAX_TOTAL, 12.0)
         self.assertEqual(UNDESIRED_CONTACT_SMOOTH_THRESHOLD_N, 10.0)
         self.assertEqual(UNDESIRED_CONTACT_SMOOTH_SCALE, 2.0)
         self.assertEqual(UNDESIRED_CONTACT_WEIGHT, -1.0)
-        self.assertEqual(UNDESIRED_CONTACT_FINAL_WEIGHT, -2.0)
+        self.assertEqual(UNDESIRED_CONTACT_FINAL_WEIGHT, -2.5)
         self.assertEqual(UNDESIRED_CONTACT_FINAL_UPDATE, 5000)
         self.assertEqual(FRESH_JOINT_TORQUES_L2_WEIGHT, -2.0e-5)
         self.assertEqual(FRESH_WHEEL_TORQUES_L2_WEIGHT, -1.5e-4)
@@ -158,11 +188,11 @@ class LocomotionV001OfflineTests(unittest.TestCase):
         self.assertEqual(FRESH_TARGET_HEIGHT, 0.450)
         self.assertEqual(FRESH_HEIGHT_TOLERANCE, 0.020)
         self.assertEqual(FRESH_HEIGHT_FINAL_SCALE, 15.0)
-        self.assertEqual(FRESH_HEIGHT_MAX_REF_SPEED, 1.2)
+        self.assertEqual(FRESH_HEIGHT_MAX_REF_SPEED, 2.0)
         self.assertEqual(FRESH_HEIGHT_MAX_REF_LAG, 0.15)
         self.assertAlmostEqual(FRESH_HEIGHT_MIN_NORMAL_COS, np.cos(np.radians(45.0)), places=12)
-        self.assertEqual(FRESH_OBSTACLE_TROT_WEIGHT, 0.25)
-        self.assertEqual(FRESH_OBSTACLE_STRIDE_WEIGHT, 4.0)
+        self.assertEqual(FRESH_OBSTACLE_TROT_WEIGHT, 0.35)
+        self.assertEqual(FRESH_OBSTACLE_STRIDE_WEIGHT, 5.5)
         self.assertEqual(FRESH_OBSTACLE_STRIDE_MIN_S, 0.12)
         self.assertEqual(FRESH_OBSTACLE_STRIDE_MAX_S, 0.32)
         self.assertEqual(WARMSTART_SPEED_CATCHUP_RATE, 5.0)

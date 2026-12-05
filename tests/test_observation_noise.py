@@ -104,6 +104,58 @@ class ObservationNoiseTests(unittest.TestCase):
         self.assertTrue(torch.equal(policy_frame(env)[:,3:6],torch.tensor([[0.,0.,-1.]]).repeat(16,1)))
         self.assertFalse(torch.equal(first[:,3:6],policy_frame(env)[:,3:6]))
 
+    def test_shared_sensor_delay_keeps_policy_and_single_obs_identical_and_host_channels_undelayed(self):
+        env = make_env(2)
+        cfg = ObservationTermCfg(func=NoisyPolicyFrame, params={"max_delay_steps": 1})
+        policy_term = NoisyPolicyFrame(cfg, env)
+        single_term = NoisyPolicyFrame(cfg, env)
+        # Zero IMU bias & inspect raw sensor vs host channels cleanly by testing _SharedFrameNoise directly too.
+        policy_term.state.imu_tilt_bias_rad = 0.0
+
+        # Step 0: both envs lag clamped to 0.
+        env.scene["robot"].data.root_ang_vel_b.torch[:] = torch.tensor([[4.0, 0.0, 0.0], [8.0, 0.0, 0.0]])
+        env.command_manager.get_command = lambda _n: torch.tensor([[1.0, 0.0, 0.0], [2.0, 0.0, 0.0]])
+        env.action_manager.action[:] = torch.tensor([[0.5] * 16, [-0.5] * 16])
+        f0_p = policy_term(env, max_delay_steps=1)
+        f0_s = single_term(env, max_delay_steps=1)
+        self.assertTrue(torch.equal(f0_p, f0_s))
+
+        # Pin deterministic lags: env 0 -> lag 0, env 1 -> lag 1.
+        policy_term.state.set_sensor_lags(torch.tensor([0, 1]))
+        # Step 1: update sensors, cmd_vel, and last_action.
+        env.common_step_counter += 1
+        env.scene["robot"].data.root_ang_vel_b.torch[:] = torch.tensor([[12.0, 0.0, 0.0], [20.0, 0.0, 0.0]])
+        env.command_manager.get_command = lambda _n: torch.tensor([[3.0, 0.0, 0.0], [4.0, 0.0, 0.0]])
+        env.action_manager.action[:] = torch.tensor([[1.5] * 16, [-1.5] * 16])
+
+        # Clear white noise sample after step-1 refresh to verify exact delayed vs undelayed channels.
+        f1_p = policy_term(env, max_delay_steps=1)
+        f1_s = single_term(env, max_delay_steps=1)
+        # Policy and single_obs are bit-identical even with active lag!
+        self.assertTrue(torch.equal(f1_p, f1_s))
+        # Host cmd_vel [6:9] and last_action [37:53] are NEVER delayed even on env 1 (lag=1).
+        torch.testing.assert_close(f1_p[:, 6:9], torch.tensor([[3.0, 0.0, 0.0], [4.0, 0.0, 0.0]]))
+        torch.testing.assert_close(f1_p[:, 37:], torch.tensor([[1.5] * 16, [-1.5] * 16]))
+        # Sensor ang_vel * 0.25 (+- 0.05 noise): env 0 sees step 1 (12*0.25=3.0), env 1 sees step 0 (8*0.25=2.0).
+        self.assertAlmostEqual(float(f1_p[0, 0]), 3.0, delta=0.051)
+        self.assertAlmostEqual(float(f1_p[1, 0]), 2.0, delta=0.051)
+
+        # Partial reset of env 1 must zero its delay clamp without shifting env 0.
+        policy_term.reset(torch.tensor([1]))
+        single_term.reset(torch.tensor([1]))
+        env.scene["robot"].data.root_ang_vel_b.torch[1, 0] = 28.0
+        f1_reset_p = policy_term(env, max_delay_steps=1)
+        f1_reset_s = single_term(env, max_delay_steps=1)
+        self.assertTrue(torch.equal(f1_reset_p, f1_reset_s))
+        self.assertTrue(torch.equal(f1_reset_p[0], f1_p[0]))
+        self.assertAlmostEqual(float(f1_reset_p[1, 0]), 7.0, delta=0.051)
+
+    def test_mismatched_delay_steps_between_policy_and_single_obs_is_rejected(self):
+        env = make_env(2)
+        NoisyPolicyFrame(ObservationTermCfg(func=NoisyPolicyFrame, params={"max_delay_steps": 1}), env)
+        with self.assertRaises(ValueError):
+            NoisyPolicyFrame(ObservationTermCfg(func=NoisyPolicyFrame, params={"max_delay_steps": 0}), env)
+
 
 if __name__=='__main__':
     unittest.main()
