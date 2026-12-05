@@ -70,7 +70,9 @@ class ThunderRecoveryMoeCtsRunnerCfg(RslRlMoeCtsRunnerCfg):
         teacher_env_ratio=RECOVERY_TEACHER_ENV_RATIO,
         normalize_advantage_per_mini_batch=False,
         symmetry_cfg=MoeCtsSymmetryCfg(
-            use_symmetric_augmentation=True,
+            # Disabled so dead-center supine (roll=180 deg, g_y=0) never gets mirror-averaged into zero-roll deadlock;
+            # left/right falls are already 50/50 balanced across 16,384 envs, and disabling cuts PPO update time ~2x.
+            use_symmetric_augmentation=False,
             symmetry_class="thunder_lab3.tasks.recovery.mdp.symmetry:ThunderRecoverySymmetry",
         ),
     )

@@ -136,68 +136,86 @@ def reset_recovery_full_pose(
     xy = origins[:, :2] + torch.stack((dx, dy), dim=-1)
     z_ground = _query_footprint_max_ground_z(env, xy, origins[:, 2])
 
-    # 2. Sample stratified fallen pose category
-    # Category indices: 0=prone/collapsed, 1=side-lying, 2=supine, 3=extreme-pitch/tumble
-    if fixed_pose_mode == "supine":
-        cat = torch.full((n,), 2, device=dev, dtype=torch.long)
-    elif fixed_pose_mode == "side":
-        cat = torch.full((n,), 1, device=dev, dtype=torch.long)
-    elif fixed_pose_mode == "prone":
+    # 2. Sample stratified continuous-roll fallen pose category (ZERO roll-angle gaps from 0 to 180 deg!)
+    # Category indices: 0=prone (0..35 deg), 1=bridge (35..75 deg), 2=side (75..115 deg),
+    #                   3=supine (115..180 deg, incl. dead-center 180 deg), 4=extreme-pitch/tumble
+    if fixed_pose_mode == "prone":
         cat = torch.zeros(n, device=dev, dtype=torch.long)
-    elif fixed_pose_mode == "tumble":
+    elif fixed_pose_mode == "bridge":
+        cat = torch.ones(n, device=dev, dtype=torch.long)
+    elif fixed_pose_mode == "side":
+        cat = torch.full((n,), 2, device=dev, dtype=torch.long)
+    elif fixed_pose_mode == "supine":
         cat = torch.full((n,), 3, device=dev, dtype=torch.long)
+    elif fixed_pose_mode == "tumble":
+        cat = torch.full((n,), 4, device=dev, dtype=torch.long)
     else:
         u = torch.rand(n, device=dev)
         p_prone = 1.0 - p_hard
-        # Split p_hard into 44% supine, 36% side-lying, 20% extreme-pitch/tumble
-        t_side = p_prone + 0.36 * p_hard
-        t_sup = t_side + 0.44 * p_hard
+        # Split p_hard into 26% bridge, 30% side, 30% supine, 14% extreme-pitch/tumble
+        t_bridge = p_prone + 0.26 * p_hard
+        t_side = t_bridge + 0.30 * p_hard
+        t_sup = t_side + 0.30 * p_hard
         cat = torch.where(
             u < p_prone,
             0,
-            torch.where(u < t_side, 1, torch.where(u < t_sup, 2, 3)),
+            torch.where(u < t_bridge, 1, torch.where(u < t_side, 2, torch.where(u < t_sup, 3, 4))),
         ).to(torch.long)
 
     yaw = (torch.rand(n, device=dev, dtype=dtype) * 2.0 - 1.0) * math.pi
     roll = torch.zeros(n, device=dev, dtype=dtype)
     pitch = torch.zeros(n, device=dev, dtype=dtype)
-    clearance = torch.full((n,), 0.28, device=dev, dtype=dtype)
+    clearance = torch.full((n,), 0.30, device=dev, dtype=dtype)
+    side_sign = torch.where(torch.rand(n, device=dev) < 0.5, 1.0, -1.0).to(dtype=dtype)
 
-    # Cat 0: Prone / collapsed / sprawled
+    # Cat 0: Prone / collapsed / sprawled (|roll| in [0, 35 deg])
     m0 = cat == 0
-    roll = torch.where(m0, (torch.rand(n, device=dev, dtype=dtype) * 2.0 - 1.0) * 0.55, roll)
-    pitch = torch.where(m0, (torch.rand(n, device=dev, dtype=dtype) * 2.0 - 1.0) * 0.45, pitch)
+    roll = torch.where(m0, (torch.rand(n, device=dev, dtype=dtype) * 2.0 - 1.0) * math.radians(35.0), roll)
+    pitch = torch.where(m0, (torch.rand(n, device=dev, dtype=dtype) * 2.0 - 1.0) * math.radians(26.0), pitch)
     clearance = torch.where(m0, 0.30 + torch.rand(n, device=dev, dtype=dtype) * 0.12, clearance)
 
-    # Cat 1: Left / Right side-lying
+    # Cat 1: Bridge roll (|roll| in [35, 75 deg]) — closes the prone-to-side bootstrap gap
     m1 = cat == 1
-    side_sign = torch.where(torch.rand(n, device=dev) < 0.5, 1.0, -1.0).to(dtype=dtype)
-    roll = torch.where(m1, side_sign * (0.5 * math.pi + (torch.rand(n, device=dev, dtype=dtype) * 2.0 - 1.0) * 0.42), roll)
-    pitch = torch.where(m1, (torch.rand(n, device=dev, dtype=dtype) * 2.0 - 1.0) * 0.40, pitch)
-    clearance = torch.where(m1, 0.36 + torch.rand(n, device=dev, dtype=dtype) * 0.10, clearance)
-
-    # Cat 2: Supine (upside-down on back — includes 12% dead-center roll ~ pi to guarantee symmetry breaking!)
-    m2 = cat == 2
-    dead_center = torch.rand(n, device=dev) < 0.12
-    sup_jitter = torch.where(
-        dead_center,
-        (torch.rand(n, device=dev, dtype=dtype) * 2.0 - 1.0) * 0.03,
-        (torch.rand(n, device=dev, dtype=dtype) * 2.0 - 1.0) * 0.55,
+    roll = torch.where(
+        m1,
+        side_sign * (math.radians(35.0) + torch.rand(n, device=dev, dtype=dtype) * math.radians(40.0)),
+        roll,
     )
-    roll = torch.where(m2, math.pi + sup_jitter, roll)
-    pitch = torch.where(m2, (torch.rand(n, device=dev, dtype=dtype) * 2.0 - 1.0) * 0.35, pitch)
-    clearance = torch.where(m2, 0.37 + torch.rand(n, device=dev, dtype=dtype) * 0.10, clearance)
+    pitch = torch.where(m1, (torch.rand(n, device=dev, dtype=dtype) * 2.0 - 1.0) * math.radians(25.0), pitch)
+    clearance = torch.where(m1, 0.34 + torch.rand(n, device=dev, dtype=dtype) * 0.10, clearance)
 
-    # Cat 3: Extreme pitch / nose-down / tail-down / full SO(3) tumble
+    # Cat 2: Left / Right side-lying (|roll| in [75, 115 deg])
+    m2 = cat == 2
+    roll = torch.where(
+        m2,
+        side_sign * (math.radians(75.0) + torch.rand(n, device=dev, dtype=dtype) * math.radians(40.0)),
+        roll,
+    )
+    pitch = torch.where(m2, (torch.rand(n, device=dev, dtype=dtype) * 2.0 - 1.0) * math.radians(24.0), pitch)
+    clearance = torch.where(m2, 0.36 + torch.rand(n, device=dev, dtype=dtype) * 0.10, clearance)
+
+    # Cat 3: Supine (|roll| in [115, 180 deg], incl. 15% dead-center |roll - 180| < 3 deg)
     m3 = cat == 3
-    pitch_sign = torch.where(torch.rand(n, device=dev) < 0.5, 1.0, -1.0).to(dtype=dtype)
-    roll = torch.where(m3, (torch.rand(n, device=dev, dtype=dtype) * 2.0 - 1.0) * math.pi, roll)
-    pitch = torch.where(m3, pitch_sign * (0.65 + torch.rand(n, device=dev, dtype=dtype) * 0.65), pitch)
-    clearance = torch.where(m3, 0.52 + torch.rand(n, device=dev, dtype=dtype) * 0.16, clearance)
+    dead_center = torch.rand(n, device=dev) < 0.15
+    sup_mag = torch.where(
+        dead_center,
+        math.pi - torch.rand(n, device=dev, dtype=dtype) * math.radians(3.0),
+        math.radians(115.0) + torch.rand(n, device=dev, dtype=dtype) * math.radians(65.0),
+    )
+    roll = torch.where(m3, side_sign * sup_mag, roll)
+    pitch = torch.where(m3, (torch.rand(n, device=dev, dtype=dtype) * 2.0 - 1.0) * math.radians(22.0), pitch)
+    clearance = torch.where(m3, 0.38 + torch.rand(n, device=dev, dtype=dtype) * 0.10, clearance)
 
-    # 3. Dynamic drop / residual tumble velocity for 35% of episodes (or all Cat 3)
-    is_dynamic = m3 | (torch.rand(n, device=dev) < 0.30)
-    extra_drop = torch.where(is_dynamic & (~m3), 0.14 + torch.rand(n, device=dev, dtype=dtype) * 0.24, torch.zeros_like(clearance))
+    # Cat 4: Extreme pitch / nose-down / tail-down / full SO(3) tumble
+    m4 = cat == 4
+    pitch_sign = torch.where(torch.rand(n, device=dev) < 0.5, 1.0, -1.0).to(dtype=dtype)
+    roll = torch.where(m4, (torch.rand(n, device=dev, dtype=dtype) * 2.0 - 1.0) * math.pi, roll)
+    pitch = torch.where(m4, pitch_sign * (math.radians(38.0) + torch.rand(n, device=dev, dtype=dtype) * math.radians(40.0)), pitch)
+    clearance = torch.where(m4, 0.52 + torch.rand(n, device=dev, dtype=dtype) * 0.16, clearance)
+
+    # 3. Dynamic drop / residual tumble velocity for 30% of episodes (or all Cat 4)
+    is_dynamic = m4 | (torch.rand(n, device=dev) < 0.30)
+    extra_drop = torch.where(is_dynamic & (~m4), 0.14 + torch.rand(n, device=dev, dtype=dtype) * 0.24, torch.zeros_like(clearance))
     pos_z = z_ground + clearance + extra_drop
 
     quat = quat_from_euler_xyz(roll, pitch, yaw)

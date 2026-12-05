@@ -59,7 +59,7 @@ RECOVERY_FRAME_SIGN_50: tuple[float, ...] = (
 )
 
 # PPO / MoE-CTS settings (matches proven fast 5090 Thunder settings)
-RECOVERY_ENTROPY_COEF = 0.004
+RECOVERY_ENTROPY_COEF = 0.006
 RECOVERY_TEACHER_ENV_RATIO = 0.5
 RECOVERY_DEFAULT_NUM_ENVS = 16384
 RECOVERY_TARGET_UPDATES = 20000
@@ -67,8 +67,12 @@ RECOVERY_EPISODE_LENGTH_S = 8.0
 RECOVERY_SOLVER_NJMAX = 640  # Extra contact headroom for supine/side multi-link stair/box contacts
 
 # Action scaling & hardware-safe joint limits (strictly inside BrainStem SafetyGate |q| <= 3.14 rad)
+# Per-group scales match BrainStem PolicyPackage v2 action_decode.scale_per_group: [hip, thigh, calf, wheel].
+# Wider thigh/calf scales (1.25 / 1.00) let N(0,1) exploration reach full [-2.95, +2.95] behind-back rollover poses!
 RECOVERY_HIP_ACTION_SCALE = 0.25
-RECOVERY_LEG_ACTION_SCALE = 0.50
+RECOVERY_THIGH_ACTION_SCALE = 1.25
+RECOVERY_CALF_ACTION_SCALE = 1.00
+RECOVERY_LEG_ACTION_SCALE = 1.00
 RECOVERY_WHEEL_ACTION_SCALE = 2.5   # Controlled L2R wheel-leg assist without oscillation
 RECOVERY_WHEEL_VEL_CLIP = 12.0      # Hard wheel speed cap (rad/s) during recovery
 RECOVERY_LEG_TARGET_RATE_LIMIT = 12.0  # Deployment-isomorphic smooth leg slew cap (rad/s)
@@ -111,11 +115,12 @@ RECOVERY_DEMOTE_MAX_XY_DISP = 1.90
 RECOVERY_DS_FLOOR = 0.20
 RECOVERY_DS_RAMP_S = 2.50
 RECOVERY_DS_POWER = 3.0
-RECOVERY_AUX_CW_INIT = 0.35
+RECOVERY_AUX_CW_INIT = 0.05
 RECOVERY_AUX_CW_FINAL = 1.00
-RECOVERY_AUX_CW_END_ITER = 1500
-RECOVERY_HARD_POSE_START_PROB = 0.55
-RECOVERY_HARD_POSE_FINAL_PROB = 0.80
+RECOVERY_AUX_CW_START_ITER = 250
+RECOVERY_AUX_CW_END_ITER = 2500
+RECOVERY_HARD_POSE_START_PROB = 0.70
+RECOVERY_HARD_POSE_FINAL_PROB = 0.82
 RECOVERY_HARD_POSE_END_ITER = 800
 
 # Sim2Real domain randomization (Thunder V5 49.15 kg)
@@ -200,9 +205,11 @@ def auxiliary_curriculum_weight(
     init_w: float = RECOVERY_AUX_CW_INIT,
     final_w: float = RECOVERY_AUX_CW_FINAL,
     end_iter: float = RECOVERY_AUX_CW_END_ITER,
+    start_iter: float = RECOVERY_AUX_CW_START_ITER,
 ) -> float:
-    """Smooth linear ramp for auxiliary smoothness/safety penalty weight (L2R CW)."""
-    frac = max(0.0, min(float(iteration) / max(float(end_iter), 1.0), 1.0))
+    """Delayed L2R CW ramp: free rollover discovery (init_w) until start_iter, then smooth ramp to final_w."""
+    span = max(float(end_iter) - float(start_iter), 1.0)
+    frac = max(0.0, min((float(iteration) - float(start_iter)) / span, 1.0))
     return float(init_w) + frac * (float(final_w) - float(init_w))
 
 

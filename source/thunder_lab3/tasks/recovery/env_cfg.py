@@ -42,6 +42,7 @@ from .config import (
     RECOVERY_ACTION_DELAY_MAX_STEPS,
     RECOVERY_BASE_COM_BUCKETS,
     RECOVERY_BASE_COM_RANGE,
+    RECOVERY_CALF_ACTION_SCALE,
     RECOVERY_DEFAULT_NUM_ENVS,
     RECOVERY_EFFORT_SCALE_LEG_RANGE,
     RECOVERY_EFFORT_SCALE_WHEEL_RANGE,
@@ -68,6 +69,7 @@ from .config import (
     RECOVERY_PUSH_LIN_VEL_RANGE,
     RECOVERY_SOLVER_NJMAX,
     RECOVERY_TERRAIN_SCHEMA,
+    RECOVERY_THIGH_ACTION_SCALE,
     RECOVERY_WHEEL_ACTION_SCALE,
     RECOVERY_WHEEL_KD_NOMINAL,
     RECOVERY_WHEEL_KD_RANGE,
@@ -117,7 +119,11 @@ class RecoveryActionsCfg:
         asset_name="robot",
         joint_names=list(LEG_JOINTS),
         preserve_order=True,
-        scale={".*_hip_joint": RECOVERY_HIP_ACTION_SCALE, "^(?!.*_hip_joint).*": RECOVERY_LEG_ACTION_SCALE},
+        scale={
+            ".*_hip_joint": RECOVERY_HIP_ACTION_SCALE,
+            ".*_thigh_joint": RECOVERY_THIGH_ACTION_SCALE,
+            ".*_calf_joint": RECOVERY_CALF_ACTION_SCALE,
+        },
         use_default_offset=True,
         clip=dict(RECOVERY_LEG_TARGET_BOUNDS),
         min_delay=0,
@@ -276,11 +282,11 @@ class RecoveryEventsCfg:
 @configclass
 class RecoveryRewardsCfg:
     # 1. Task: Strictly monotonic orientation highway + progress rate + gated height/pose/4W/stillness
-    upright_progress = RewardTermCfg(func=rec_mdp.upright_progress, weight=4.5)
-    upright_rate_progress = RewardTermCfg(func=rec_mdp.upright_rate_progress, weight=1.5)
+    upright_progress = RewardTermCfg(func=rec_mdp.upright_progress, weight=6.0)
+    upright_rate_progress = RewardTermCfg(func=rec_mdp.upright_rate_progress, weight=2.5)
     upright_sharp = RewardTermCfg(func=rec_mdp.upright_sharp, weight=4.0, params={"sigma": 0.35})
     flat_xy_tilt = RewardTermCfg(func=rec_mdp.flat_xy_tilt, weight=-1.5)
-    base_height_gated = RewardTermCfg(func=rec_mdp.base_height_gated, weight=4.0)
+    base_height_gated = RewardTermCfg(func=rec_mdp.base_height_gated, weight=4.5)
     target_pose_gated = RewardTermCfg(func=rec_mdp.target_pose_gated, weight=3.0)
     four_wheel_support = RewardTermCfg(func=rec_mdp.four_wheel_support, weight=1.5)
     upright_stillness_hold = RewardTermCfg(func=rec_mdp.upright_stillness_hold, weight=3.0)

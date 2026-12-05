@@ -53,7 +53,13 @@ def recovery_terrain_levels(env, env_ids) -> dict[str, torch.Tensor]:
     }
     init_cat = getattr(env, "_recovery_init_cat", None)
     if init_cat is not None:
-        for cid, cname in ((0, "prone_upright_rate"), (1, "side_upright_rate"), (2, "supine_upright_rate"), (3, "tumble_upright_rate")):
+        for cid, cname in (
+            (0, "prone_upright_rate"),
+            (1, "bridge_upright_rate"),
+            (2, "side_upright_rate"),
+            (3, "supine_upright_rate"),
+            (4, "tumble_upright_rate"),
+        ):
             m = init_cat == cid
             cnt = m.sum()
             out[cname] = (upright_mask * m.float()).sum() / cnt.clamp_min(1)

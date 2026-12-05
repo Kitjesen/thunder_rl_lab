@@ -141,6 +141,7 @@ def _shared_state(env) -> dict[str, torch.Tensor]:
         "ugate": ugate,
         "ds": ds,
         "cw": cw,
+        "motion_gate": cw * (0.10 + 0.90 * ds * ugate),
         "h_rel": h_rel,
         "forces_w": forces_w,
         "w_contact": w_contact,
@@ -229,14 +230,14 @@ def airborne_wheel_spin(env) -> torch.Tensor:
     """Heavy penalty on spinning unloaded/airborne wheels (safe around people when upside-down!)."""
     s = _shared_state(env)
     airborne = (~s["w_contact"]).float()
-    return (airborne * s["dq_whl"].square().clamp(max=25.0)).sum(dim=1)
+    return max(0.15, s["cw"]) * (airborne * s["dq_whl"].square().clamp(max=25.0)).sum(dim=1)
 
 
 def grounded_wheel_vel(env) -> torch.Tensor:
     """Light L2R speed regularization on grounded wheels so wheel assist stays controlled & settles to 0."""
     s = _shared_state(env)
     grounded = s["w_contact"].float()
-    return s["ds"] * (grounded * s["dq_whl"].square().clamp(max=36.0)).sum(dim=1)
+    return s["motion_gate"] * (grounded * s["dq_whl"].square().clamp(max=36.0)).sum(dim=1)
 
 
 def lidar_and_base_impact(env) -> torch.Tensor:
@@ -279,7 +280,7 @@ def frnet_horiz_shear_force(env) -> torch.Tensor:
 def body_xy_anchor(env, deadband_m: float = 0.35, max_clip_m: float = 4.0) -> torch.Tensor:
     """FR-Net body-bias anchor: keeps recovery in-place and penalizes rolling down stairs/slopes."""
     s = _shared_state(env)
-    return (s["xy_disp"] - float(deadband_m)).clamp(0.0, float(max_clip_m))
+    return max(0.20, s["cw"]) * (s["xy_disp"] - float(deadband_m)).clamp(0.0, float(max_clip_m))
 
 
 def wheel_self_collision_guard(env, min_gap_m: float = RECOVERY_WHEEL_MIN_GAP_M) -> torch.Tensor:
@@ -299,7 +300,7 @@ def safe_flip_speed_cap(env) -> torch.Tensor:
     w_norm = torch.linalg.vector_norm(s["ang_vel"], dim=-1)
     base_excess = (w_norm - RECOVERY_SAFE_BASE_OMEGA_RAD_S).clamp(0.0, 3.0).square()
     leg_excess = (s["dq_leg"].abs() - RECOVERY_SAFE_LEG_VEL_RAD_S).clamp(0.0, 4.0).square().sum(dim=1)
-    return base_excess + 0.15 * leg_excess
+    return max(0.10, s["cw"]) * (base_excess + 0.15 * leg_excess)
 
 
 # ---------------------------------------------------------------------------
@@ -320,19 +321,19 @@ def leg_torque_soft_excess(env, threshold_nm: float = RECOVERY_LEG_TORQUE_SOFT_L
 
 def joint_acc_l2(env) -> torch.Tensor:
     s = _shared_state(env)
-    return s["cw"] * s["ds"] * s["ddq_all"].square().clamp(max=1.0e6).sum(dim=1)
+    return s["motion_gate"] * s["ddq_all"].square().clamp(max=1.0e6).sum(dim=1)
 
 
 def leg_joint_vel_l2(env) -> torch.Tensor:
     s = _shared_state(env)
-    return s["cw"] * s["ds"] * s["dq_leg"].square().sum(dim=1)
+    return s["motion_gate"] * s["dq_leg"].square().sum(dim=1)
 
 
 def leg_action_rate_l2(env) -> torch.Tensor:
-    """L2R Sec. III-E: penalizes leg action jumps while keeping wheels responsive for CoM buffering."""
+    """L2R Sec. III-E: penalizes leg action jumps while keeping wheels & fallen rollover kicks responsive."""
     s = _shared_state(env)
     diff = env.action_manager.action[:, :12] - env.action_manager.prev_action[:, :12]
-    return s["cw"] * s["ds"] * diff.square().sum(dim=1)
+    return s["motion_gate"] * diff.square().sum(dim=1)
 
 
 def leg_target_rate_l2(env) -> torch.Tensor:
@@ -342,11 +343,11 @@ def leg_target_rate_l2(env) -> torch.Tensor:
     if delta is None:
         return torch.zeros(env.num_envs, device=env.device)
     rate = delta / max(float(getattr(env, "step_dt", 0.02)), 1.0e-6)
-    return s["cw"] * s["ds"] * (rate / 12.0).square().sum(dim=1)
+    return s["motion_gate"] * (rate / 12.0).square().sum(dim=1)
 
 
 def leg_pos_soft_limits(env) -> torch.Tensor:
-    """Penalizes legs approaching the hardware-safe target boundaries (hip +-0.37, thigh +-2.80, calf [0.10,2.80])."""
+    """Penalizes legs crowding hard boundaries while leaving straight-leg push-off (calf=+-2.95) free."""
     s = _shared_state(env)
     q = s["q_leg"]
     # FR(0,1,2), FL(3,4,5), RR(6,7,8), RL(9,10,11)
@@ -355,14 +356,14 @@ def leg_pos_soft_limits(env) -> torch.Tensor:
     calves_pos = q[:, [2, 11]]
     calves_neg = q[:, [5, 8]]
     pen = (
-        (hips.abs() - 0.36).clamp_min(0.0).square().sum(dim=1)
-        + (thighs.abs() - 2.80).clamp_min(0.0).square().sum(dim=1)
-        + (0.12 - calves_pos).clamp_min(0.0).square().sum(dim=1)
-        + (calves_pos - 2.80).clamp_min(0.0).square().sum(dim=1)
-        + (calves_neg + 0.12).clamp_min(0.0).square().sum(dim=1)
-        + (-2.80 - calves_neg).clamp_min(0.0).square().sum(dim=1)
+        (hips.abs() - 0.37).clamp_min(0.0).square().sum(dim=1)
+        + (thighs.abs() - 2.88).clamp_min(0.0).square().sum(dim=1)
+        + (0.08 - calves_pos).clamp_min(0.0).square().sum(dim=1)
+        + (calves_pos - 2.92).clamp_min(0.0).square().sum(dim=1)
+        + (calves_neg + 0.08).clamp_min(0.0).square().sum(dim=1)
+        + (-2.92 - calves_neg).clamp_min(0.0).square().sum(dim=1)
     )
-    return pen
+    return s["cw"] * pen
 
 
 def fell_out_of_world(env, min_z: float = -5.0, max_lin_vel: float = 40.0) -> torch.Tensor:
