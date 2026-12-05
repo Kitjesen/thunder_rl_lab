@@ -1,19 +1,34 @@
-"""Wheel-leg all-terrain + parkour rewards, cliff-edge guard, and grounded climb progress for Thunder V5."""
+"""Context-gated wheel-leg all-terrain + parkour rewards for Thunder V5 Vision."""
 from __future__ import annotations
 
 import torch
 from isaaclab.managers import ManagerTermBase, SceneEntityCfg
 from go2_rl_lab.utils.terrains import get_terrain_masks
 
+from thunder_lab3.tasks.thunder.config import (
+    FRESH_HEIGHT_TOLERANCE,
+    FRESH_TARGET_HEIGHT,
+    UNDESIRED_CONTACT_FORCE_SCALE_N,
+    UNDESIRED_CONTACT_MAX_FORCE_PENALTY,
+    UNDESIRED_CONTACT_MAX_TOTAL,
+    UNDESIRED_CONTACT_SMOOTH_SCALE,
+    UNDESIRED_CONTACT_SMOOTH_THRESHOLD_N,
+    UNDESIRED_CONTACT_THRESHOLD_N,
+)
 from thunder_lab3.tasks.thunder.mdp.privileged import tensor
 
 from ..config import (
+    VISION_BOX_DROP_ZONE_M,
     VISION_CLIMB_CONTACT_THRESHOLD_N,
+    VISION_CLIMB_MIN_DECK_Z_M,
+    VISION_GAP_NEAR_CHASM_DROP_M,
     compute_grounded_climb_rewards,
 )
 
 SMOOTH_ROLLING_VISION_TERRAINS = ("flat", "rough_slope")
 CLIMB_VISION_TERRAINS = ("high_platform", "box_up_down")
+PIT_VISION_TERRAINS = ("gap", "stepping_stones")
+STAIR_VISION_TERRAINS = ("stairs_up", "stairs_down", "single_curb_step")
 PARKOUR_VISION_TERRAINS = ("high_platform", "box_up_down", "gap", "stepping_stones")
 OBSTACLE_STEP_VISION_TERRAINS = ("stairs_up", "stairs_down", "single_curb_step", "discrete_boxes", "stepping_stones")
 
@@ -27,27 +42,110 @@ def _mask_union(env, names: tuple[str, ...]) -> torch.Tensor:
     return out
 
 
-class VisionClimbProgress(ManagerTermBase):
-    """Stateful grounded climb progress + one-shot summit reward for high_platform & box_up_down."""
+def _scan_body_and_forward_terrain(
+    env,
+    sensor_name: str = "height_scanner",
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Cached per-step body/forward elevation probes ``(local_z_max, belly_median_z, fwd_max_rise, fwd_min_drop)``."""
+    step = int(getattr(env, "common_step_counter", -1))
+    cache = getattr(env, "_thunder_vision_scan_step_cache", None)
+    if cache is not None and cache[0] == step:
+        return cache[1]
 
-    def __init__(self, cfg, env):
-        super().__init__(cfg, env)
-        self.max_achieved_z = torch.zeros(env.num_envs, device=env.device, dtype=torch.float32)
-        self.summit_reached = torch.zeros(env.num_envs, device=env.device, dtype=torch.bool)
-        self._last_step = -1
-        self._cached_progress = torch.zeros(env.num_envs, device=env.device, dtype=torch.float32)
-        self._cached_summit = torch.zeros(env.num_envs, device=env.device, dtype=torch.float32)
-        self._cached_clean = torch.zeros(env.num_envs, device=env.device, dtype=torch.float32)
-        env._thunder_vision_climb_tracker = self
+    sensor = env.scene.sensors[sensor_name]
+    hits_z = tensor(sensor.data.ray_hits_w)[..., 2]
+    valid_z = torch.nan_to_num(hits_z, nan=-2.0, posinf=-2.0, neginf=-2.0)
+
+    masks = getattr(env, "_thunder_vision_scan_ray_masks", None)
+    if masks is None:
+        starts = tensor(sensor.ray_starts)
+        if starts.ndim == 3:
+            starts = starts[0]
+        off = sensor.cfg.offset.pos
+        xs = starts[:, 0] + float(off[0])
+        ys = starts[:, 1] + float(off[1])
+        under_body = (xs >= -0.36) & (xs <= 0.36) & (ys.abs() <= 0.28)
+        belly_core = (xs.abs() <= 0.24) & (ys.abs() <= 0.20)
+        forward_wall = (xs >= -0.32) & (xs <= 1.04) & (ys.abs() <= 0.40)
+        forward_drop = (xs >= -0.32) & (xs <= 1.12) & (ys.abs() <= 0.40)
+        for name, m in (
+            ("under_body", under_body),
+            ("belly_core", belly_core),
+            ("forward_wall", forward_wall),
+            ("forward_drop", forward_drop),
+        ):
+            if not bool(m.any()):
+                raise RuntimeError(f"Vision height_scanner ray mask {name!r} matched 0 rays")
+        masks = (under_body, belly_core, forward_wall, forward_drop)
+        env._thunder_vision_scan_ray_masks = masks
+
+    under_body, belly_core, forward_wall, forward_drop = masks
+    local_z_max = valid_z[:, under_body].max(dim=1).values
+    belly_median_z = valid_z[:, belly_core].median(dim=1).values
+    fwd_max_rise = valid_z[:, forward_wall].max(dim=1).values - belly_median_z
+    fwd_min_drop = local_z_max - valid_z[:, forward_drop].min(dim=1).values
+    res = (local_z_max, belly_median_z, fwd_max_rise, fwd_min_drop)
+    env._thunder_vision_scan_step_cache = (step, res)
+    return res
+
+
+def is_active_climb_zone(env) -> torch.Tensor:
+    """True on ``high_platform`` / ``box_up_down`` near or ascending a wall before reaching summit."""
+    on_climb = _mask_union(env, CLIMB_VISION_TERRAINS)
+    if not bool(on_climb.any()):
+        return torch.zeros(env.num_envs, dtype=torch.bool, device=env.device)
+    tracker = getattr(env, "_thunder_vision_climb_tracker", None)
+    summit = tracker.summit_reached if tracker is not None else torch.zeros_like(on_climb)
+    _, belly_median_z, fwd_rise, _ = _scan_body_and_forward_terrain(env)
+    origin_z = env.scene.env_origins[:, 2]
+    near_wall = (fwd_rise > 0.08) | ((belly_median_z - origin_z) > float(VISION_CLIMB_MIN_DECK_Z_M))
+    return on_climb & (~summit) & near_wall
+
+
+def is_drop_zone(env) -> torch.Tensor:
+    """True on ``box_up_down`` after reaching summit when approaching the outer drop ledge."""
+    on_box = _mask_union(env, ("box_up_down",))
+    if not bool(on_box.any()):
+        return torch.zeros(env.num_envs, dtype=torch.bool, device=env.device)
+    tracker = getattr(env, "_thunder_vision_climb_tracker", None)
+    summit = tracker.summit_reached if tracker is not None else torch.zeros_like(on_box)
+    _, _, _, fwd_drop = _scan_body_and_forward_terrain(env)
+    return on_box & summit & (fwd_drop > float(VISION_BOX_DROP_ZONE_M))
+
+
+def is_near_chasm(env) -> torch.Tensor:
+    """True on ``gap`` tiles when approaching or crossing a chasm drop (>25 cm)."""
+    on_gap = _mask_union(env, ("gap",))
+    if not bool(on_gap.any()):
+        return torch.zeros(env.num_envs, dtype=torch.bool, device=env.device)
+    _, _, _, fwd_drop = _scan_body_and_forward_terrain(env)
+    return on_gap & (fwd_drop > float(VISION_GAP_NEAR_CHASM_DROP_M))
+
+
+def _unobstructed_parkour_mask(env) -> torch.Tensor:
+    """Envs actively climbing a vertical wall, leaping a chasm, or dropping off a box."""
+    return is_active_climb_zone(env) | is_near_chasm(env) | is_drop_zone(env)
+
+
+class _SharedClimbTracker:
+    """Single per-env climb progress / summit state shared across climb reward terms and curriculum."""
+
+    def __init__(self, num_envs: int, device) -> None:
+        self.max_achieved_z = torch.zeros(num_envs, device=device, dtype=torch.float32)
+        self.summit_reached = torch.zeros(num_envs, device=device, dtype=torch.bool)
+        self.last_step = -1
+        self.cached_progress = torch.zeros(num_envs, device=device, dtype=torch.float32)
+        self.cached_summit = torch.zeros(num_envs, device=device, dtype=torch.float32)
+        self.cached_clean = torch.zeros(num_envs, device=device, dtype=torch.float32)
 
     def reset(self, env_ids=None) -> None:
         idx = slice(None) if env_ids is None else env_ids
         self.max_achieved_z[idx] = 0.0
         self.summit_reached[idx] = False
 
-    def _update(self, env, sensor_cfg: SceneEntityCfg, asset_cfg: SceneEntityCfg) -> None:
+    def update(self, env, sensor_cfg: SceneEntityCfg, asset_cfg: SceneEntityCfg) -> None:
         step = int(env.common_step_counter)
-        if step == self._last_step:
+        if step == self.last_step:
             return
         robot = env.scene[asset_cfg.name]
         sensor = env.scene.sensors[sensor_cfg.name]
@@ -78,10 +176,29 @@ class VisionClimbProgress(ManagerTermBase):
         )
         self.max_achieved_z.copy_(new_max)
         self.summit_reached.copy_(new_sum)
-        self._cached_progress = prog
-        self._cached_summit = bonus
-        self._cached_clean = clean
-        self._last_step = step
+        self.cached_progress = prog
+        self.cached_summit = bonus
+        self.cached_clean = clean
+        self.last_step = step
+
+
+class VisionClimbProgress(ManagerTermBase):
+    """Stateful grounded climb progress + one-shot summit reward for high_platform & box_up_down."""
+
+    def __init__(self, cfg, env):
+        super().__init__(cfg, env)
+        tracker = getattr(env, "_thunder_vision_climb_tracker", None)
+        if tracker is None:
+            tracker = _SharedClimbTracker(env.num_envs, env.device)
+            env._thunder_vision_climb_tracker = tracker
+            self._owns_reset = True
+        else:
+            self._owns_reset = False
+        self._tracker = tracker
+
+    def reset(self, env_ids=None) -> None:
+        if self._owns_reset:
+            self._tracker.reset(env_ids)
 
     def __call__(
         self,
@@ -90,14 +207,85 @@ class VisionClimbProgress(ManagerTermBase):
         asset_cfg: SceneEntityCfg,
         mode: str = "progress",
     ) -> torch.Tensor:
-        self._update(env, sensor_cfg, asset_cfg)
+        self._tracker.update(env, sensor_cfg, asset_cfg)
         if mode == "progress":
-            return self._cached_progress
+            return self._tracker.cached_progress
         if mode == "summit":
-            return self._cached_summit
+            return self._tracker.cached_summit
         if mode == "on_summit_clean":
-            return self._cached_clean
+            return self._tracker.cached_clean
         raise ValueError(f"Unknown VisionClimbProgress mode: {mode!r}")
+
+
+def vision_base_height_l2(
+    env,
+    target_height: float = FRESH_TARGET_HEIGHT,
+    tolerance: float = FRESH_HEIGHT_TOLERANCE,
+) -> torch.Tensor:
+    """Context-gated base height: 1x on flat/approach/summit, relaxed on stairs/boxes, 0 in active climb/chasm/drop."""
+    root_z = tensor(env.scene["robot"].data.root_pos_w)[:, 2]
+    local_z, _, _, _ = _scan_body_and_forward_terrain(env)
+    err = ((root_z - local_z - float(target_height)).abs() - float(tolerance)).clamp_min(0.0).square()
+
+    scale = torch.ones_like(err)
+    scale = torch.where(_mask_union(env, STAIR_VISION_TERRAINS), torch.full_like(scale, 0.35), scale)
+    scale = torch.where(_mask_union(env, ("discrete_boxes", "stepping_stones")), torch.full_like(scale, 0.25), scale)
+    scale = torch.where(_mask_union(env, ("rough_slope",)), torch.full_like(scale, 0.50), scale)
+    scale = torch.where(_unobstructed_parkour_mask(env), torch.zeros_like(scale), scale)
+    return (err * scale).clamp(max=1.0)
+
+
+def vision_lin_vel_z_l2(env) -> torch.Tensor:
+    """Suppress vertical bobbing on flat/summit, deadband on slopes/stairs, and release completely in climb/chasm/stones."""
+    vz_w = tensor(env.scene["robot"].data.root_lin_vel_w)[:, 2]
+    pen = vz_w.square()
+
+    sd_ex = (vz_w - 0.15).clamp_min(0.0) + (-0.95 - vz_w).clamp_min(0.0)
+    pen = torch.where(_mask_union(env, ("stairs_down",)), 0.80 * sd_ex.square(), pen)
+
+    inc_ex = (vz_w.abs() - 0.45).clamp_min(0.0)
+    on_inc = _mask_union(env, ("rough_slope", "stairs_up", "single_curb_step", "discrete_boxes"))
+    pen = torch.where(on_inc, 0.60 * inc_ex.square(), pen)
+
+    exempt = _unobstructed_parkour_mask(env) | _mask_union(env, ("stepping_stones",))
+    return torch.where(exempt, torch.zeros_like(pen), pen).clamp(max=4.0)
+
+
+def vision_undesired_contacts(
+    env,
+    sensor_cfg: SceneEntityCfg,
+    threshold: float = UNDESIRED_CONTACT_THRESHOLD_N,
+    smooth_threshold: float = UNDESIRED_CONTACT_SMOOTH_THRESHOLD_N,
+    smooth_scale: float = UNDESIRED_CONTACT_SMOOTH_SCALE,
+    ascent_threshold: float = 80.0,
+    ascent_scale: float = 0.20,
+    force_scale: float = UNDESIRED_CONTACT_FORCE_SCALE_N,
+    max_force_penalty: float = UNDESIRED_CONTACT_MAX_FORCE_PENALTY,
+    max_total_penalty: float = UNDESIRED_CONTACT_MAX_TOTAL,
+) -> torch.Tensor:
+    """Context-gated non-wheel contact cost: tight on flat/slopes, relaxed during active wall climb & box drop."""
+    forces = tensor(env.scene.sensors[sensor_cfg.name].data.net_normal_forces_w_history)
+    peak = torch.linalg.norm(forces[:, :, sensor_cfg.body_ids], dim=-1).amax(dim=1)
+
+    on_smooth = _mask_union(env, SMOOTH_ROLLING_VISION_TERRAINS)
+    on_ascent = is_active_climb_zone(env) | is_drop_zone(env)
+
+    eff_thresh = torch.where(
+        on_ascent,
+        float(ascent_threshold),
+        torch.where(on_smooth, float(smooth_threshold), float(threshold)),
+    ).unsqueeze(1)
+    scale = torch.where(
+        on_ascent,
+        float(ascent_scale),
+        torch.where(on_smooth, float(smooth_scale), 1.0),
+    )
+
+    per_body = (peak > eff_thresh).float()
+    if float(force_scale) > 0.0:
+        excess = ((peak - eff_thresh).clamp_min(0.0) / float(force_scale)).clamp(max=float(max_force_penalty))
+        per_body = per_body + excess
+    return (per_body.sum(dim=1) * scale).clamp(max=float(max_total_penalty))
 
 
 def wheel_edge_penalty(
@@ -135,22 +323,31 @@ def wheel_edge_penalty(
     return (on_edge & grounded).float().sum(dim=1)
 
 
-def parkour_stall_penalty(env, min_cmd_x: float = 0.25, min_vel_x: float = 0.12) -> torch.Tensor:
-    """Penalize stalling in front of walls/gaps/stones when forward velocity is commanded."""
+def parkour_stall_penalty(env, min_cmd_x: float = 0.20) -> torch.Tensor:
+    """Penalize stalling in front of walls/gaps/stones; upward climb speed counts as progress in active climb/chasm."""
     is_parkour = _mask_union(env, PARKOUR_VISION_TERRAINS)
     cmd_x = env.command_manager.get_command("base_velocity")[:, 0]
     vel_x = tensor(env.scene["robot"].data.root_lin_vel_b)[:, 0]
-    stalled = is_parkour & (cmd_x > float(min_cmd_x)) & (vel_x < float(min_vel_x))
-    return torch.where(stalled, (float(min_vel_x) - vel_x).clamp(0.0, 0.5) / 0.5, torch.zeros_like(vel_x))
+    vz = tensor(env.scene["robot"].data.root_lin_vel_w)[:, 2].clamp_min(0.0)
+
+    in_climb = is_active_climb_zone(env)
+    allow_vz = in_climb | is_near_chasm(env)
+    flow = vel_x + torch.where(allow_vz, 0.8 * vz, torch.zeros_like(vz))
+    req = (cmd_x * 0.45).clamp(min=0.18, max=0.45)
+    deficit = ((req - flow) / req.clamp_min(1e-3)).clamp(0.0, 1.0)
+    scale = torch.where(in_climb, torch.full_like(deficit, 1.6), torch.ones_like(deficit))
+    return torch.where(is_parkour & (cmd_x > float(min_cmd_x)), deficit * scale, torch.zeros_like(deficit))
 
 
-def parkour_rebound_penalty(env, min_cmd_x: float = 0.25) -> torch.Tensor:
-    """Penalize backing away from climb walls or gaps when commanded forward."""
+def parkour_rebound_penalty(env, min_cmd_x: float = 0.20) -> torch.Tensor:
+    """Penalize backing away from climb walls or gaps when commanded forward (boosted in active climb zone)."""
     is_parkour = _mask_union(env, PARKOUR_VISION_TERRAINS)
     cmd_x = env.command_manager.get_command("base_velocity")[:, 0]
     vel_x = tensor(env.scene["robot"].data.root_lin_vel_b)[:, 0]
-    rebounding = is_parkour & (cmd_x > float(min_cmd_x)) & (vel_x < -0.05)
-    return torch.where(rebounding, (-vel_x).clamp(0.0, 1.0), torch.zeros_like(vel_x))
+    back = (-vel_x - 0.06).clamp(0.0, 1.0)
+    pen = back + 2.0 * back.square()
+    scale = torch.where(is_active_climb_zone(env), torch.full_like(pen, 2.5), torch.ones_like(pen))
+    return torch.where(is_parkour & (cmd_x > float(min_cmd_x)), pen * scale, torch.zeros_like(pen))
 
 
 def vision_smooth_wheel_air_penalty(
@@ -174,7 +371,7 @@ def vision_smooth_wheel_air_penalty(
 def vision_obstacle_stride_clearance(
     env,
     sensor_cfg: SceneEntityCfg,
-    min_air_s: float = 0.12,
+    min_air_s: float = 0.10,
     max_air_s: float = 0.30,
 ) -> torch.Tensor:
     """Reward crisp leg swing clearance on stairs, curbs, discrete boxes, and stepping stones."""

@@ -465,6 +465,22 @@ class TestThunderVisionAme2(unittest.TestCase):
         low_frac = float((env_max <= CERAMIC_TILE_FRICTION_RANGE[1] * 1.06).float().mean())
         self.assertAlmostEqual(low_frac, CERAMIC_TILE_FRICTION_PROB, delta=0.04)
 
+    def test_v2_parkour_contact_and_progressive_speed_contracts(self):
+        from thunder_lab3.tasks.vision.config import (
+            VISION_BASE_CONTACT_EXEMPT_TERRAINS,
+            VISION_BASE_ILLEGAL_CONTACT_N,
+            VISION_INITIAL_CMD_RANGES,
+            VISION_TERRAIN_MAX_COMMANDS,
+        )
+
+        # 49.15 kg Thunder base contact threshold clears minor bumper grazes & exempts vertical climbs
+        self.assertGreaterEqual(VISION_BASE_ILLEGAL_CONTACT_N, 150.0)
+        for exempt in ("high_platform", "box_up_down", "discrete_boxes"):
+            self.assertIn(exempt, VISION_BASE_CONTACT_EXEMPT_TERRAINS)
+        # Gentle progressive initial speed so untrained robots do not slam into L0 walls at 1.2+ m/s
+        self.assertLessEqual(VISION_INITIAL_CMD_RANGES["lin_vel_x"][1], 0.80)
+        self.assertLessEqual(VISION_TERRAIN_MAX_COMMANDS["gap"]["lin_vel_x"][0], 0.50)
+
 
 if __name__ == "__main__":
     unittest.main()

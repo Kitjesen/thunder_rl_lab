@@ -63,6 +63,12 @@ parser.add_argument("--max_iterations", type=int, default=None, help="RL Policy 
 parser.add_argument(
     "--distributed", action="store_true", default=False, help="Run training with multiple GPUs or nodes."
 )
+parser.add_argument(
+    "--warmstart",
+    action="store_true",
+    default=False,
+    help="Load neural weights only from --checkpoint and reset optimizer, iteration counter, and curriculum to 0.",
+)
 # append RSL-RL cli arguments
 cli_args.add_rsl_rl_args(parser)
 # append Rerun port arguments
@@ -197,9 +203,13 @@ def train(env_cfg: ManagerBasedRLEnvCfg, agent_cfg: RslRlBaseRunnerCfg, log_dir:
 
     completed = False
     try:
-        # save resume path before creating a new log_dir
+        # save resume / warmstart path before creating a new log_dir
         resume_path = None
-        if agent_cfg.resume:
+        if args_cli.warmstart:
+            if args_cli.checkpoint is None:
+                raise ValueError("--warmstart requires --checkpoint")
+            resume_path = retrieve_file_path(args_cli.checkpoint)
+        elif agent_cfg.resume:
             if args_cli.checkpoint is not None:
                 resume_path = retrieve_file_path(args_cli.checkpoint)
             else:
@@ -221,16 +231,25 @@ def train(env_cfg: ManagerBasedRLEnvCfg, agent_cfg: RslRlBaseRunnerCfg, log_dir:
         runner.add_git_repo_to_log(__file__)
         # load the checkpoint
         if resume_path is not None:
-            print(f"[INFO]: Loading model checkpoint from: {resume_path}")
-            # load previously trained model
-            runner.load(resume_path)
-            # iteration-based curriculum continue instead of restarting.
-            completed_iterations = runner.current_learning_iteration + 1
-            env.unwrapped.common_step_counter = completed_iterations * agent_cfg.num_steps_per_env
-            print(
-                "[INFO]: Restored environment curriculum progress: "
-                f"iteration={completed_iterations}, common_step_counter={env.unwrapped.common_step_counter}"
-            )
+            if args_cli.warmstart:
+                print(f"[INFO]: Warmstarting neural weights only from: {resume_path}")
+                runner.load(resume_path, load_optimizer=False)
+                runner.current_learning_iteration = 0
+                if hasattr(runner.alg, "update_cnt"):
+                    runner.alg.update_cnt = 0
+                env.unwrapped.common_step_counter = 0
+                print("[INFO]: Warmstart reset iteration=0, update_cnt=0, common_step_counter=0 with fresh optimizer.")
+            else:
+                print(f"[INFO]: Loading model checkpoint from: {resume_path}")
+                # load previously trained model
+                runner.load(resume_path)
+                # iteration-based curriculum continue instead of restarting.
+                completed_iterations = runner.current_learning_iteration + 1
+                env.unwrapped.common_step_counter = completed_iterations * agent_cfg.num_steps_per_env
+                print(
+                    "[INFO]: Restored environment curriculum progress: "
+                    f"iteration={completed_iterations}, common_step_counter={env.unwrapped.common_step_counter}"
+                )
 
         # dump the configuration into log-directory
         dump_yaml(os.path.join(log_dir, "params", "env.yaml"), env_cfg)

@@ -163,58 +163,63 @@ VISION_EVAL_TERRAIN_MAP: dict[str, str] = {
     name: name for name in VISION_TERRAIN_COL_COUNTS
 }
 
-# Velocity command bounds & curriculum (forward-biased on parkour tiles, omnidirectional on flat/slopes)
+# Velocity command bounds & progressive speed curriculum (gentle start for 49 kg Thunder climbing/stepping)
 VISION_INITIAL_CMD_RANGES = {
-    "lin_vel_x": (-0.8, 1.2),
-    "lin_vel_y": (-0.5, 0.5),
-    "ang_vel_yaw": (-0.8, 0.8),
+    "lin_vel_x": (-0.50, 0.75),
+    "lin_vel_y": (-0.35, 0.35),
+    "ang_vel_yaw": (-0.70, 0.70),
 }
 VISION_CMD_CURRICULUM_STAGES = (
-    {"iter": 2000, "lin_vel_x": (-1.2, 1.8), "lin_vel_y": (-0.7, 0.7), "ang_vel_yaw": (-1.2, 1.2)},
-    {"iter": 5000, "lin_vel_x": (-1.5, 2.5), "lin_vel_y": (-0.8, 0.8), "ang_vel_yaw": (-1.5, 1.5)},
+    {"iter": 1500, "lin_vel_x": (-1.00, 1.40), "lin_vel_y": (-0.60, 0.60), "ang_vel_yaw": (-1.10, 1.10)},
+    {"iter": 4000, "lin_vel_x": (-1.50, 2.40), "lin_vel_y": (-0.80, 0.80), "ang_vel_yaw": (-1.50, 1.50)},
 )
 VISION_TERRAIN_MAX_COMMANDS = {
     "flat": {"lin_vel_x": (-1.5, 2.8), "lin_vel_y": (-0.8, 0.8), "ang_vel_yaw": (-1.5, 1.5)},
     "rough_slope": {"lin_vel_x": (-1.2, 1.8), "lin_vel_y": (-0.6, 0.6), "ang_vel_yaw": (-1.2, 1.2)},
-    "stairs_up": {"lin_vel_x": (0.30, 1.3), "lin_vel_y": (-0.30, 0.30), "ang_vel_yaw": (-0.6, 0.6)},
-    "stairs_down": {"lin_vel_x": (0.30, 1.3), "lin_vel_y": (-0.30, 0.30), "ang_vel_yaw": (-0.6, 0.6)},
-    "single_curb_step": {"lin_vel_x": (0.30, 1.5), "lin_vel_y": (-0.35, 0.35), "ang_vel_yaw": (-0.7, 0.7)},
-    "high_platform": {"lin_vel_x": (0.35, 1.4), "lin_vel_y": (-0.25, 0.25), "ang_vel_yaw": (-0.5, 0.5)},
-    "box_up_down": {"lin_vel_x": (0.35, 1.4), "lin_vel_y": (-0.25, 0.25), "ang_vel_yaw": (-0.5, 0.5)},
-    "gap": {"lin_vel_x": (0.70, 2.0), "lin_vel_y": (-0.20, 0.20), "ang_vel_yaw": (-0.4, 0.4)},
-    "stepping_stones": {"lin_vel_x": (0.35, 1.1), "lin_vel_y": (-0.15, 0.15), "ang_vel_yaw": (-0.35, 0.35)},
-    "discrete_boxes": {"lin_vel_x": (0.30, 1.3), "lin_vel_y": (-0.30, 0.30), "ang_vel_yaw": (-0.6, 0.6)},
+    "stairs_up": {"lin_vel_x": (0.25, 1.3), "lin_vel_y": (-0.30, 0.30), "ang_vel_yaw": (-0.6, 0.6)},
+    "stairs_down": {"lin_vel_x": (0.25, 1.3), "lin_vel_y": (-0.30, 0.30), "ang_vel_yaw": (-0.6, 0.6)},
+    "single_curb_step": {"lin_vel_x": (0.25, 1.4), "lin_vel_y": (-0.35, 0.35), "ang_vel_yaw": (-0.7, 0.7)},
+    "high_platform": {"lin_vel_x": (0.30, 1.3), "lin_vel_y": (-0.25, 0.25), "ang_vel_yaw": (-0.5, 0.5)},
+    "box_up_down": {"lin_vel_x": (0.30, 1.3), "lin_vel_y": (-0.25, 0.25), "ang_vel_yaw": (-0.5, 0.5)},
+    "gap": {"lin_vel_x": (0.45, 1.8), "lin_vel_y": (-0.20, 0.20), "ang_vel_yaw": (-0.4, 0.4)},
+    "stepping_stones": {"lin_vel_x": (0.25, 1.1), "lin_vel_y": (-0.15, 0.15), "ang_vel_yaw": (-0.35, 0.35)},
+    "discrete_boxes": {"lin_vel_x": (0.25, 1.3), "lin_vel_y": (-0.30, 0.30), "ang_vel_yaw": (-0.6, 0.6)},
 }
 
 # Terminations & grounded climb geometry thresholds
 VISION_BAD_ORIENTATION_LIMIT_RAD = 2.05  # Allows dynamic high-platform rearing (~117 deg) while rejecting flips
 VISION_PIT_FALL_DEPTH_M = 0.55
-VISION_BASE_ILLEGAL_CONTACT_N = 60.0
+# 180 N (~37% of 49.15 kg / 482 N weight): blocks hard crashes on flat/slopes/stairs while exempting climb/boxes
+VISION_BASE_ILLEGAL_CONTACT_N = 180.0
+VISION_BASE_CONTACT_EXEMPT_TERRAINS: tuple[str, ...] = ("high_platform", "box_up_down", "discrete_boxes")
 VISION_CLIMB_SUMMIT_CLEARANCE_M = 0.32
 VISION_CLIMB_DECK_MARGIN_M = 0.05
 VISION_CLIMB_MIN_DECK_Z_M = 0.06
 VISION_WHEEL_RADIUS_M = 0.10
 VISION_CLIMB_MIN_WHEELS_CONTACT = 2
 VISION_CLIMB_CONTACT_THRESHOLD_N = 10.0
+VISION_GAP_NEAR_CHASM_DROP_M = 0.25
+VISION_BOX_DROP_ZONE_M = 0.16
 
 # Vision + parkour wheel-leg reward weights
 VISION_TRACK_LIN_WEIGHT = 2.4
 VISION_TRACK_YAW_WEIGHT = 1.2
-VISION_CLIMB_PROGRESS_WEIGHT = 2.0
+VISION_CLIMB_PROGRESS_WEIGHT = 2.5
 VISION_CLIMB_SUMMIT_SUCCESS_WEIGHT = 260.0
 VISION_CLIMB_ON_SUMMIT_CLEAN_WEIGHT = 1.8
 VISION_WHEEL_EDGE_PENALTY_WEIGHT = -1.4
 VISION_PARKOUR_STALL_WEIGHT = -1.5
 VISION_PARKOUR_REBOUND_WEIGHT = -1.5
-VISION_BASE_HEIGHT_WEIGHT = -10.0
-VISION_OBSTACLE_STRIDE_WEIGHT = 6.0
+VISION_BASE_HEIGHT_WEIGHT = -6.0
+VISION_LIN_VEL_Z_WEIGHT = -1.0
+VISION_OBSTACLE_STRIDE_WEIGHT = 6.5
 VISION_OBSTACLE_TROT_WEIGHT = 0.45
 
 # Curriculum thresholds
 VISION_CLIMB_PROMOTE_RATIO = 0.85
-VISION_CLIMB_DEMOTE_RATIO = 0.55
-VISION_TRAVERSE_PROMOTE_DIST_M = 4.8
-VISION_STALL_DEMOTE_RATIO = 0.45
+VISION_CLIMB_DEMOTE_RATIO = 0.50
+VISION_TRAVERSE_PROMOTE_DIST_M = 4.2
+VISION_STALL_DEMOTE_RATIO = 0.40
 
 
 def rpy_to_rotmat(roll: float, pitch: float, yaw: float) -> np.ndarray:

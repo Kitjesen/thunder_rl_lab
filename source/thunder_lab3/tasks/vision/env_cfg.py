@@ -98,6 +98,7 @@ from .config import (
     VISION_CLIMB_SUMMIT_SUCCESS_WEIGHT,
     VISION_EPISODE_LENGTH_S,
     VISION_EVAL_TERRAIN_MAP,
+    VISION_LIN_VEL_Z_WEIGHT,
     VISION_MAX_INIT_TERRAIN_LEVEL,
     VISION_NUM_ROWS,
     VISION_OBSTACLE_STRIDE_WEIGHT,
@@ -112,10 +113,11 @@ from .config import (
     VISION_WHEEL_EDGE_PENALTY_WEIGHT,
 )
 from .mdp.commands_and_curriculum import (
+    VisionTerrainLevels,
     VisionVelocityCommandCfg,
     bad_orientation_vision,
+    non_climb_base_contact_vision,
     pit_fall_termination,
-    vision_terrain_levels,
 )
 from .mdp.observations import (
     StudentPropHistTerm,
@@ -134,8 +136,11 @@ from .mdp.rewards import (
     leg_torque_barrier_l2,
     parkour_rebound_penalty,
     parkour_stall_penalty,
+    vision_base_height_l2,
+    vision_lin_vel_z_l2,
     vision_obstacle_stride_clearance,
     vision_smooth_wheel_air_penalty,
+    vision_undesired_contacts,
     wheel_edge_penalty,
 )
 from .sensors import DepthLidarNeuralMapSensorCfg, front_depth_camera_cfg, front_lidar_cfg
@@ -368,24 +373,13 @@ class VisionRewardsCfg:
     )
     wheel_action_rate_l2 = RewardTermCfg(func=thunder_mdp.wheel_action_rate_l2, weight=WHEEL_ACTION_RATE_L2_WEIGHT)
 
-    # Posture, height, and hardware torque/knee/contact safety
+    # Context-gated posture, height, vertical damping, and hardware torque/knee/contact safety
     base_height = RewardTermCfg(
-        func=thunder_mdp.CroppedGroundHeight,
+        func=vision_base_height_l2,
         weight=VISION_BASE_HEIGHT_WEIGHT,
         params={
-            "asset_cfg": SceneEntityCfg("robot"),
-            "sensor_cfg": SceneEntityCfg("height_scanner"),
-            "x_range": (-0.40, 0.40),
-            "y_range": (-0.32, 0.32),
-            "options": thunder_mdp.HeightOptions(
-                target_height=FRESH_TARGET_HEIGHT,
-                tolerance=FRESH_HEIGHT_TOLERANCE,
-                max_reference_speed=FRESH_HEIGHT_MAX_REF_SPEED,
-                max_reference_lag=FRESH_HEIGHT_MAX_REF_LAG,
-                min_valid_fraction=0.75,
-                use_surface_normal=True,
-                min_normal_cos=FRESH_HEIGHT_MIN_NORMAL_COS,
-            ),
+            "target_height": FRESH_TARGET_HEIGHT,
+            "tolerance": FRESH_HEIGHT_TOLERANCE,
         },
     )
     hip_pos_penalty_l1 = RewardTermCfg(
@@ -437,7 +431,7 @@ class VisionRewardsCfg:
             "smooth_terrains": SMOOTH_ROLLING_VISION_TERRAINS,
         },
     )
-    lin_vel_z_l2 = RewardTermCfg(func=go2_rewards.lin_vel_z_l2, weight=-1.0)
+    lin_vel_z_l2 = RewardTermCfg(func=vision_lin_vel_z_l2, weight=VISION_LIN_VEL_Z_WEIGHT)
     ang_vel_xy_l2 = RewardTermCfg(func=thunder_mdp.angular_xy, weight=-0.04)
     joint_torques_l2 = RewardTermCfg(func=lab_mdp.joint_torques_l2, weight=FRESH_JOINT_TORQUES_L2_WEIGHT, params={"asset_cfg": THIGH_CALF})
     wheel_torques_l2 = RewardTermCfg(func=lab_mdp.joint_torques_l2, weight=FRESH_WHEEL_TORQUES_L2_WEIGHT, params={"asset_cfg": WHEELS})
@@ -453,14 +447,15 @@ class VisionRewardsCfg:
         params={"threshold": CONTACT_FORCE_THRESHOLD_N, "sensor_cfg": WHEEL_CONTACTS},
     )
     undesired_contacts = RewardTermCfg(
-        func=thunder_mdp.terrain_aware_undesired_contacts,
+        func=vision_undesired_contacts,
         weight=UNDESIRED_CONTACT_WEIGHT,
         params={
             "threshold": UNDESIRED_CONTACT_THRESHOLD_N,
             "sensor_cfg": NONWHEEL_CONTACTS,
             "smooth_threshold": UNDESIRED_CONTACT_SMOOTH_THRESHOLD_N,
             "smooth_scale": UNDESIRED_CONTACT_SMOOTH_SCALE,
-            "smooth_terrains": SMOOTH_ROLLING_VISION_TERRAINS,
+            "ascent_threshold": 80.0,
+            "ascent_scale": 0.20,
             "force_scale": UNDESIRED_CONTACT_FORCE_SCALE_N,
             "max_force_penalty": UNDESIRED_CONTACT_MAX_FORCE_PENALTY,
             "max_total_penalty": UNDESIRED_CONTACT_MAX_TOTAL,
@@ -470,7 +465,7 @@ class VisionRewardsCfg:
 
 @configclass
 class VisionCurriculumCfg:
-    terrain_levels = CurriculumTermCfg(func=vision_terrain_levels)
+    terrain_levels = CurriculumTermCfg(func=VisionTerrainLevels)
 
 
 @configclass
@@ -480,7 +475,7 @@ class VisionTerminationsCfg:
     pit_fall = TerminationTermCfg(func=pit_fall_termination)
     bad_orientation = TerminationTermCfg(func=bad_orientation_vision)
     base_contact = TerminationTermCfg(
-        func=lab_mdp.illegal_contact,
+        func=non_climb_base_contact_vision,
         params={"sensor_cfg": BASE_CONTACTS, "threshold": VISION_BASE_ILLEGAL_CONTACT_N},
     )
 
