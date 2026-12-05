@@ -131,8 +131,15 @@ def actuator_ratios(robot, canonical):
         leg_order_t = torch.tensor(gain_order[:12], dtype=torch.long, device=kp_src.device)
         all_order_t = torch.tensor(gain_order, dtype=torch.long, device=kp_src.device)
         normalizer = torch.tensor([6.93] * 12 + [1.0] * 4, device=kp_src.device, dtype=kp_src.dtype)
-        act_list = [(torch.as_tensor(act.joint_indices, dtype=torch.long, device=kp_src.device), act)
-                    for act in robot.actuators.values()]
+        act_list = [
+            (
+                act.joint_indices
+                if isinstance(act.joint_indices, slice)
+                else torch.as_tensor(act.joint_indices, dtype=torch.long, device=kp_src.device),
+                act,
+            )
+            for act in robot.actuators.values()
+        ]
         cache = ((kp_src.device, kp_src.dtype), leg_order_t, all_order_t, normalizer, act_list)
         robot._newpose_actuator_order_cache = cache
     _, leg_order_t, all_order_t, normalizer, act_list = cache

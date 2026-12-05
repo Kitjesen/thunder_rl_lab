@@ -145,8 +145,9 @@ class Experts(nn.Module):
         x = shared.view(batch_size, self.expert_num, hidden_dim).transpose(0, 1)
         w = self.experts.weight.view(self.expert_num, self.output_dim, hidden_dim).transpose(1, 2)
         out = torch.bmm(x, w)
-        if self.experts.bias is not None:
-            out = out + self.experts.bias.view(self.expert_num, 1, self.output_dim)
+        bias = self.experts.bias
+        if bias is not None:
+            out = out + bias.view(self.expert_num, 1, self.output_dim)
         return out.transpose(0, 1).contiguous()
 
 
