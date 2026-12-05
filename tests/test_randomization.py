@@ -35,7 +35,7 @@ class RandomizationTest(unittest.TestCase):
 
     def test_parent_manager_dispatch_tracks_custom_solver_and_preserves_physics(self):
         physics = configured().sim.physics
-        expected = 'go2_rl_lab.physics.resettable_mjwarp_manager:NewtonMJWarpResettableManager'
+        expected = 'thunder_lab3.tasks.thunder.mdp.randomization:NewtonThunderMJWarpManager'
         self.assertEqual(physics.solver_cfg.class_type, expected)
         self.assertEqual(physics.class_type, expected)
         self.assertEqual(physics.collision_cfg.max_triangle_pairs, 2_500_000)

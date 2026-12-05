@@ -29,8 +29,11 @@ from go2_rl_lab.tasks.mixed.terrain import MeshFlatSlabTerrainCfg, PerSubTerrain
 
 from thunder_lab3.assets.contract import POSE, POSE_SPAWN_HEIGHT, validate_urdf
 from thunder_lab3.assets.robot import robot_cfg
+from thunder_lab3.tasks.thunder.config import TERRAIN_BASE_FRICTION
 from thunder_lab3.tasks.thunder.mdp import terms as thunder_terms
+from thunder_lab3.tasks.thunder.mdp.friction_floor import parse_eval_friction
 from thunder_lab3.tasks.thunder.mdp.privileged import JOINTS, LEG_JOINTS, WHEEL_BODIES
+from thunder_lab3.tasks.thunder.mdp.randomization import TerrainFrictionFloorCfg, ThunderMJWarpSolverCfg
 
 from .commands import HandstandSpinCommandCfg
 from .config import (
@@ -134,10 +137,10 @@ class HandstandSceneCfg(InteractiveSceneCfg):
         collision_group=-1,
         visual_material=None,
         physics_material=sim_utils.RigidBodyMaterialCfg(
-            friction_combine_mode="multiply",
+            friction_combine_mode="average",
             restitution_combine_mode="average",
-            static_friction=1.0,
-            dynamic_friction=1.0,
+            static_friction=TERRAIN_BASE_FRICTION,
+            dynamic_friction=TERRAIN_BASE_FRICTION,
             restitution=0.0,
         ),
     )
@@ -574,8 +577,8 @@ class ThunderHandstandEnvCfg(ManagerBasedRLEnvCfg):
                 default_shape_cfg=NewtonShapeCfg(margin=0.01),
             ),
         )
-        solver = RandomizedMJWarpSolverCfg(
-            class_type="go2_rl_lab.physics.resettable_mjwarp_manager:NewtonMJWarpResettableManager",
+        solver = ThunderMJWarpSolverCfg(
+            class_type="thunder_lab3.tasks.thunder.mdp.randomization:NewtonThunderMJWarpManager",
             njmax=HANDSTAND_SOLVER_NJMAX,
             nconmax=128,
             cone="pyramidal",
@@ -592,6 +595,7 @@ class ThunderHandstandEnvCfg(ManagerBasedRLEnvCfg):
                 num_buckets=HANDSTAND_BASE_COM_BUCKETS,
                 seed=42,
             ),
+            terrain_friction_floor=TerrainFrictionFloorCfg(),
         )
         self.sim.physics = replace(self.sim.physics, class_type=None, solver_cfg=solver)
         self.actions = handstand_actions_cfg()
@@ -611,6 +615,9 @@ class ThunderHandstandPlayEnvCfg(ThunderHandstandEnvCfg):
             if name.startswith("randomize_"):
                 setattr(self.events, name, None)
         self.sim.physics.solver_cfg.body_com_buckets = None
+        eval_mu = parse_eval_friction()
+        if eval_mu is not None and self.sim.physics.solver_cfg.terrain_friction_floor is not None:
+            self.sim.physics.solver_cfg.terrain_friction_floor.default_robot_mu = eval_mu
         self.scene.terrain.terrain_generator = flat_arena_terrain_cfg()
         self.actions.joint_pos.max_delay = 0
         self.actions.joint_pos.jitter_prob = 0.0

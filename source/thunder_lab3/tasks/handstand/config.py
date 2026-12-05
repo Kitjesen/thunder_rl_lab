@@ -60,7 +60,7 @@ HANDSTAND_LEG_ACTION_SCALE = 0.50
 HANDSTAND_WHEEL_ACTION_SCALE = 8.0
 
 # Sim2Real domain randomization for real-hardware deployment generalization (v3.0 deployment-isomorphic)
-# Used with terrain friction_combine_mode="multiply" (ground=1.0) so contact mu spans true [0.33, 1.60].
+# Used with MJWarp terrain friction floor (TERRAIN_BASE_FRICTION=0.01) so contact mu spans true [0.33, 1.60].
 HANDSTAND_FRICTION_RANGE = (0.33, 1.60)
 HANDSTAND_MASS_SCALE_RANGE = (0.85, 1.15)
 HANDSTAND_BASE_COM_RANGE = {

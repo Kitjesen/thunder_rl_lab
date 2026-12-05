@@ -2,15 +2,56 @@
 
 from dataclasses import replace
 
-from newton import ShapeFlags
+from newton import ModelBuilder, ShapeFlags
 
 from isaaclab.envs import mdp
 from isaaclab.managers import EventTermCfg, SceneEntityCfg
-from go2_rl_lab.physics import BodyComBucketRandomizationCfg, RandomizedMJWarpSolverCfg
+from isaaclab.physics import PhysicsManager
+from isaaclab.utils.configclass import configclass
+from go2_rl_lab.physics import (
+    BodyComBucketRandomizationCfg,
+    NewtonMJWarpResettableManager,
+    RandomizedMJWarpSolverCfg,
+)
 from go2_rl_lab.tasks.mixed.mdp.events import randomize_action_joint_pos_offset
 
-from ..config import FRICTION_RANGE, SOLVER_NJMAX
+from ..config import DEFAULT_ROBOT_FRICTION, FRICTION_RANGE, SOLVER_NJMAX, TERRAIN_BASE_FRICTION
+from .friction_floor import apply_terrain_friction_floor
 from .privileged import LEG_JOINTS, JOINTS
+
+
+@configclass
+class TerrainFrictionFloorCfg:
+    """Lower static terrain mu to ``terrain_mu`` so MJWarp ``max(mu_robot, mu_terrain)`` equals ``mu_robot``."""
+
+    terrain_mu: float = TERRAIN_BASE_FRICTION
+    default_robot_mu: float = DEFAULT_ROBOT_FRICTION
+
+
+@configclass
+class ThunderMJWarpSolverCfg(RandomizedMJWarpSolverCfg):
+    """MuJoCo Warp solver cfg with CoM buckets and MJWarp terrain friction floor."""
+
+    terrain_friction_floor: TerrainFrictionFloorCfg | None = None
+
+
+class NewtonThunderMJWarpManager(NewtonMJWarpResettableManager):
+    """Newton/MJWarp manager applying CoM buckets and terrain friction floor before finalize.
+
+    Class name intentionally starts with ``Newton`` for Isaac Lab backend dispatch.
+    """
+
+    @classmethod
+    def _prepare_builder_for_finalize(cls, builder: ModelBuilder) -> None:
+        super()._prepare_builder_for_finalize(builder)
+        solver_cfg = PhysicsManager._cfg.solver_cfg
+        fric_cfg = getattr(solver_cfg, "terrain_friction_floor", None)
+        if fric_cfg is not None:
+            apply_terrain_friction_floor(
+                builder,
+                terrain_mu=fric_cfg.terrain_mu,
+                default_robot_mu=fric_cfg.default_robot_mu,
+            )
 
 
 def configure_randomization(cfg):
@@ -85,9 +126,9 @@ def configure_randomization(cfg):
             "roll": (-0.6, 0.6), "pitch": (-0.6, 0.6), "yaw": (-0.6, 0.6),
         }},
     )
-    # CoM changes must precede model finalization so MJWarp builds the correct mass matrix.
-    solver = RandomizedMJWarpSolverCfg(
-        class_type="go2_rl_lab.physics.resettable_mjwarp_manager:NewtonMJWarpResettableManager",
+    # CoM & terrain friction floor must precede model finalization so MJWarp builds exact dynamics & friction.
+    solver = ThunderMJWarpSolverCfg(
+        class_type="thunder_lab3.tasks.thunder.mdp.randomization:NewtonThunderMJWarpManager",
         njmax=SOLVER_NJMAX,
         nconmax=128,
         cone="pyramidal",
@@ -104,6 +145,7 @@ def configure_randomization(cfg):
             num_buckets=10,
             seed=42,
         ),
+        terrain_friction_floor=TerrainFrictionFloorCfg(),
     )
     # NewtonCfg derives manager dispatch only in __post_init__; replacing solver_cfg alone skips CoM hooks.
     cfg.sim.physics = replace(cfg.sim.physics, class_type=None, solver_cfg=solver)
