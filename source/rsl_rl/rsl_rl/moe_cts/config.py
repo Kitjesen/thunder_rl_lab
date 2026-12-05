@@ -60,6 +60,8 @@ class RslRlMoeCtsAlgorithmCfg:
     use_clipped_value_loss: bool = MISSING
     clip_param: float = MISSING
     teacher_env_ratio: float = MISSING
+    student_ppo_grad: bool = False
+    student_latent_loss_coef: float = 1.0
     betas: tuple[float, float] = (0.9, 0.999)
     weight_decay: float = 0.0
     normalize_advantage_per_mini_batch: bool = False

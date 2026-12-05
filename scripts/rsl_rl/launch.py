@@ -21,12 +21,17 @@ if str(_SOURCE) not in sys.path:
 
 from thunder_lab3.assets.contract import packaged_urdf
 
+LOCOMOTION_TASK_ID = "Thunder-Locomotion-v0"
 HANDSTAND_TASK_ID = "Thunder-Handstand-Spin-v0"
+CLIMB_TASK_ID = "Thunder-Climb-High-Platform-v0"
 PLAY_MODES = ("showcase", "handstand", "spin", "auto")
+CLIMB_NUM_ROWS = 14
+WARMSTART_DEFAULT_CRITIC_WARMUP_ITERS = 15
 
 SUPPORTED_TASKS = (
-    "Thunder-Locomotion-v0",
+    LOCOMOTION_TASK_ID,
     HANDSTAND_TASK_ID,
+    CLIMB_TASK_ID,
 )
 
 EVAL_TERRAINS = (
@@ -40,14 +45,21 @@ EVAL_TERRAINS = (
     "slope_up",
     "wave",
 )
+CLIMB_EVAL_TERRAINS = (
+    "mixed",
+    "box_ring_up",
+    "stepped_high_platform",
+    "flat",
+)
+ALL_EVAL_TERRAINS = EVAL_TERRAINS + tuple(t for t in CLIMB_EVAL_TERRAINS if t not in EVAL_TERRAINS)
 
 
 def main():
     project = Path(__file__).resolve().parents[2]
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("mode", choices=("train", "play"))
-    parser.add_argument("--task", choices=SUPPORTED_TASKS, default="Thunder-Locomotion-v0",
-                        help="Task ID to train or play (default: Thunder-Locomotion-v0)")
+    parser.add_argument("--task", choices=SUPPORTED_TASKS, default=LOCOMOTION_TASK_ID,
+                        help="Registered Gym task to train or evaluate")
     parser.add_argument("--play-mode", choices=PLAY_MODES, default=None,
                         help="Playback choreography mode for Thunder-Handstand-Spin-v0")
     parser.add_argument("--go2-root", type=Path, default=project / "upstream" / "go2_rl_lab")
@@ -66,6 +78,10 @@ def main():
                         help="With --warmstart only: extra speed-curriculum iterations caught up per update")
     parser.add_argument("--warmstart-min-std", type=float, default=None,
                         help="With --warmstart only: minimum policy action noise std floor applied on load")
+    parser.add_argument("--warmstart-lr", type=float, default=None,
+                        help="With --warmstart only: initial PPO learning rate override (defaults to safe capped checkpoint lr)")
+    parser.add_argument("--warmstart-critic-warmup", type=int, default=None,
+                        help="With --warmstart only: critic-only warmup updates before updating actor (default: 15)")
     parser.add_argument("--legacy", action="store_true", help="Playback only: use the frozen 19538 environment")
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--run-name", default="")
@@ -76,9 +92,9 @@ def main():
     parser.add_argument("--updates", type=int, help="Additional updates; adapter enforces completed + updates <= 100000")
     parser.add_argument("--video", action="store_true")
     parser.add_argument("--video-length", type=int, default=600)
-    parser.add_argument("--terrain", choices=EVAL_TERRAINS,
+    parser.add_argument("--terrain", choices=ALL_EVAL_TERRAINS,
                         help="Playback scene selection; does not change the training curriculum")
-    parser.add_argument("--level", type=int, choices=range(10), help="Fixed playback terrain row L0..L9")
+    parser.add_argument("--level", type=int, help="Fixed playback terrain row (0..9 locomotion, 0..13 climb)")
     parser.add_argument("--env-override", action="append", default=[], metavar="FIELD=JSON",
                         help="Candidate override: gradual_boxes, height_weight, height_options, hip_extra_weight")
     parser.add_argument("--execute", action="store_true", help="Run the printed plan; omitted means no simulation or learning")
@@ -114,18 +130,37 @@ def main():
             parser.error("--warmstart-min-std requires --warmstart")
         if not math.isfinite(float(args.warmstart_min_std)) or float(args.warmstart_min_std) <= 0.0:
             parser.error("--warmstart-min-std must be finite and positive")
+    if args.warmstart_lr is not None:
+        if not args.warmstart:
+            parser.error("--warmstart-lr requires --warmstart")
+        if not math.isfinite(float(args.warmstart_lr)) or float(args.warmstart_lr) <= 0.0:
+            parser.error("--warmstart-lr must be finite and positive")
+    if args.warmstart_critic_warmup is not None:
+        if not args.warmstart:
+            parser.error("--warmstart-critic-warmup requires --warmstart")
+        if args.warmstart_critic_warmup < 0:
+            parser.error("--warmstart-critic-warmup must be non-negative")
     if args.mode == "train" and args.checkpoint is not None and not (args.resume or args.warmstart):
         parser.error("Fresh training loads no checkpoint; use --resume or --warmstart explicitly")
     if args.legacy and args.mode != "play":
         parser.error("Legacy checkpoints are playback-only; fresh training uses the new task")
-    if args.legacy and args.task != "Thunder-Locomotion-v0":
-        parser.error("--legacy cannot be combined with a non-default --task")
+    if args.legacy and args.task != LOCOMOTION_TASK_ID:
+        parser.error("--legacy cannot be combined with non-locomotion tasks")
     if args.play_mode is not None and (args.mode != "play" or args.task != HANDSTAND_TASK_ID):
         parser.error("--play-mode is only valid when playing Thunder-Handstand-Spin-v0")
     if args.mode != "play" and (args.terrain is not None or args.level is not None):
         parser.error("--terrain and --level are playback-only")
+    task = "Thunder-Newpose-Newton3-v0" if args.legacy else args.task
+    allowed_terrains = CLIMB_EVAL_TERRAINS if task == CLIMB_TASK_ID else EVAL_TERRAINS
+    if args.terrain is not None and args.terrain not in allowed_terrains:
+        parser.error(f"--terrain {args.terrain!r} is not supported by task {task}")
+    max_level = (CLIMB_NUM_ROWS - 1) if task == CLIMB_TASK_ID else 9
+    if args.level is not None and not 0 <= args.level <= max_level:
+        parser.error(f"--level must be in 0..{max_level} for task {task}")
     if args.terrain == "flat" and args.level not in (None, 0):
-        parser.error("Flat playback has no L1..L9 difficulty; omit --level or use 0")
+        parser.error("Flat playback has no L1+ difficulty; omit --level or use 0")
+    if task == CLIMB_TASK_ID and args.env_override:
+        parser.error("--env-override applies only to locomotion tasks")
     if args.video_length < 1:
         parser.error("--video-length must be positive")
     candidate_overrides = {}
@@ -143,7 +178,6 @@ def main():
     play_output = (project / "results" / ("play_" + datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
                    + "_" + uuid.uuid4().hex[:8])) if args.mode == "play" else None
     checkpoint = (play_output / args.checkpoint.name if play_output else args.checkpoint.resolve()) if args.checkpoint else None
-    task = "Thunder-Newpose-Newton3-v0" if args.legacy else args.task
     upstream_args = [str(entry), "--task", task, "--device", args.device]
     if args.num_envs is not None:
         upstream_args += ["--num_envs", str(args.num_envs)]
@@ -160,7 +194,12 @@ def main():
         upstream_args += ["--video", "--video_length", str(args.video_length)]
     else:
         upstream_args += ["--visualizer", "none"]
-    plan = {"execute": args.execute, "upstream_entry": str(entry), "argv": upstream_args[1:],
+    warmstart_critic_warmup = (
+        (WARMSTART_DEFAULT_CRITIC_WARMUP_ITERS if args.warmstart_critic_warmup is None else args.warmstart_critic_warmup)
+        if args.warmstart
+        else None
+    )
+    plan = {"execute": args.execute, "task": task, "upstream_entry": str(entry), "argv": upstream_args[1:],
             "working_directory": str(project), "urdf": str(args.urdf.resolve()),
             "usd_cache": str(args.usd_cache.resolve()), "cumulative_target": 20000 if args.legacy else 100000,
             "play_terrain": args.terrain or "mixed" if args.mode == "play" else None,
@@ -180,6 +219,8 @@ def main():
             "speed_start_iter": args.speed_start_iter,
             "speed_catchup_rate": args.speed_catchup_rate,
             "warmstart_min_std": args.warmstart_min_std,
+            "warmstart_lr": args.warmstart_lr,
+            "warmstart_critic_warmup": warmstart_critic_warmup,
             "recording": "Go2 video_utils / env.video_recorders / Newton GL" if args.video else "disabled"}
     print(json.dumps(plan, indent=2), flush=True)
     if not args.execute:
@@ -228,6 +269,8 @@ def main():
         ("NEWPOSE_WARMSTART_SPEED_START_ITER", args.speed_start_iter),
         ("NEWPOSE_WARMSTART_SPEED_CATCHUP_RATE", args.speed_catchup_rate),
         ("NEWPOSE_WARMSTART_MIN_STD", args.warmstart_min_std),
+        ("NEWPOSE_WARMSTART_LR", args.warmstart_lr),
+        ("NEWPOSE_WARMSTART_CRITIC_WARMUP_ITERS", warmstart_critic_warmup),
     ):
         if arg_val is not None:
             os.environ[env_key] = str(arg_val)

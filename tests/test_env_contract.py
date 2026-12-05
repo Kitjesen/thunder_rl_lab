@@ -28,7 +28,7 @@ from thunder_lab3.tasks.thunder.config import (
     FRESH_STAIRS_DOWN_WHEEL_AIR_SCALE,FRESH_STAND_STILL_POSTURE_SCALE,FRESH_TARGET_HEIGHT,
     FRESH_TRACK_YAW_STD,FRESH_WHEEL_CONTACT_THRESHOLD_N,FRESH_WHEEL_TORQUES_L2_WEIGHT,
     MAX_INIT_TERRAIN_LEVEL,RANDOM_ROUGH_PROPORTION,SOLVER_NJMAX,
-    STAIR_STEP_WIDTH_RANGE,STAIRS_UP_PROPORTION,TERRAIN_SCHEMA,
+    STAIR_STEP_WIDTH_RANGE,STAIRS_UP_PROPORTION,TERRAIN_PASSTHROUGH_FRICTION,TERRAIN_SCHEMA,
     UNDESIRED_CONTACT_FINAL_UPDATE,UNDESIRED_CONTACT_FINAL_WEIGHT,
     UNDESIRED_CONTACT_SMOOTH_SCALE,UNDESIRED_CONTACT_SMOOTH_THRESHOLD_N,
     UNDESIRED_CONTACT_THRESHOLD_N,UNDESIRED_CONTACT_WEIGHT)
@@ -149,6 +149,10 @@ class FullContractTest(unittest.TestCase):
         self.assertEqual(fresh.scene.terrain.max_init_terrain_level,MAX_INIT_TERRAIN_LEVEL)
         self.assertEqual(legacy.scene.terrain.max_init_terrain_level,5)
         self.assertEqual(fresh.sim.physics_material,fresh.scene.terrain.physics_material)
+        self.assertAlmostEqual(fresh.scene.terrain.physics_material.static_friction,TERRAIN_PASSTHROUGH_FRICTION,places=6)
+        self.assertAlmostEqual(fresh.scene.terrain.physics_material.dynamic_friction,TERRAIN_PASSTHROUGH_FRICTION,places=6)
+        self.assertAlmostEqual(fresh.sim.physics.default_shape_cfg.mu,1.0,places=6)
+        self.assertAlmostEqual(legacy.scene.terrain.physics_material.static_friction,1.0,places=6)
         self.assertIs(fresh.scene.terrain.terrain_generator.class_type,ThunderExactStairsGenerator)
         self.assertEqual(fresh.scene.terrain.terrain_generator.sub_terrains['pyramid_stairs'].step_width_range,STAIR_STEP_WIDTH_RANGE)
         self.assertEqual(fresh.scene.terrain.terrain_generator.sub_terrains['pyramid_stairs_inv'].step_width_range,STAIR_STEP_WIDTH_RANGE)

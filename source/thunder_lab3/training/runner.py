@@ -12,6 +12,7 @@ from rsl_rl.moe_cts.runner import MoeCtsRunner
 from thunder_lab3.tasks.thunder.config import (
     WARMSTART_SPEED_CATCHUP_RATE,
     effective_speed_curriculum_iter,
+    resolve_warmstart_initial_lr,
 )
 
 from . import HISTORY_LAYOUT, UPSTREAM_COMMIT
@@ -55,6 +56,7 @@ class ThunderMoeCtsRunner(MoeCtsRunner):
         self._prior_cumulative_updates = 0
         self._curriculum_schedule = None
         self._warmstart_sync_pending = False
+        self._warmstart_critic_warmup_iters = 0
         self._checkpoint_loaded = False
         self._native_run = getattr(env.cfg, "newpose_physics_schema", None) in (
             "newton_mjwarp_triangle_v1",
@@ -92,7 +94,7 @@ class ThunderMoeCtsRunner(MoeCtsRunner):
         if os.environ.get("NEWPOSE_RUN_MODE") == "play" or warmstart:
             load_optimizer = False
         saved = load_checkpoint(path, self.critic_dim, map_location or self.device, frame_dim=self.frame_dim)
-        validate_for_algorithm(saved, self.alg)
+        validate_for_algorithm(saved, self.alg, validate_optimizer=load_optimizer)
         native = saved["compat_format"] == FRESH_FORMAT
         if native != self._native_run:
             raise ValueError("Checkpoint lineage and task differ: select the fresh task, or --legacy for 19538 playback")
@@ -171,6 +173,31 @@ class ThunderMoeCtsRunner(MoeCtsRunner):
                 if not clamped:
                     raise ValueError("Policy exposes neither std nor log_std for NEWPOSE_WARMSTART_MIN_STD")
 
+            lr_env = os.environ.get("NEWPOSE_WARMSTART_LR")
+            override_lr = float(lr_env) if lr_env else None
+            warmstart_lr = resolve_warmstart_initial_lr(
+                saved.get("learning_rate"),
+                self.alg.learning_rate,
+                override_lr,
+            )
+            self.alg.learning_rate = float(warmstart_lr)
+            for group in self.alg.optimizer.param_groups:
+                group["lr"] = float(warmstart_lr)
+            if getattr(self.alg, "student_ppo_grad", False):
+                stu_lr = min(float(self.alg.student_encoder_learning_rate), float(warmstart_lr))
+                for group in self.alg.optimizer_stu_enc.param_groups:
+                    group["lr"] = stu_lr
+
+            warmup_env = os.environ.get("NEWPOSE_WARMSTART_CRITIC_WARMUP_ITERS")
+            if warmup_env:
+                critic_warmup_iters = int(warmup_env)
+                if critic_warmup_iters < 0:
+                    raise ValueError(
+                        f"NEWPOSE_WARMSTART_CRITIC_WARMUP_ITERS must be non-negative, got {warmup_env!r}"
+                    )
+            else:
+                critic_warmup_iters = 0
+
             self._prior_cumulative_updates = int(prior_updates)
             self._curriculum_schedule = {
                 "prior_updates": int(prior_updates),
@@ -179,6 +206,7 @@ class ThunderMoeCtsRunner(MoeCtsRunner):
             }
             raw_env._thunder_curriculum_schedule = dict(self._curriculum_schedule)
             self._warmstart_sync_pending = True
+            self._warmstart_critic_warmup_iters = int(critic_warmup_iters)
 
             self._compat_signature = saved["signature"]
             self._compat_provenance = copy.deepcopy(self._compat_provenance)
@@ -190,6 +218,8 @@ class ThunderMoeCtsRunner(MoeCtsRunner):
                 warmstart_allow_urdf_change=allow_urdf_change,
                 warmstart_source_run_id=saved_prov.get("run_id"),
                 warmstart_min_std=warmstart_min_std,
+                warmstart_initial_lr=float(warmstart_lr),
+                warmstart_critic_warmup_iters=int(critic_warmup_iters),
                 prior_cumulative_updates=int(prior_updates),
                 cumulative_updates=int(prior_updates),
                 speed_curriculum_start_iter=float(speed_start_iter),
@@ -204,12 +234,15 @@ class ThunderMoeCtsRunner(MoeCtsRunner):
                 "speed_start_iter": float(speed_start_iter),
                 "speed_catchup_rate": float(speed_catchup_rate),
                 "warmstart_min_std": warmstart_min_std,
+                "warmstart_initial_lr": float(warmstart_lr),
+                "warmstart_critic_warmup_iters": int(critic_warmup_iters),
                 "allow_urdf_change": allow_urdf_change,
                 "course_restored": False,
                 "physics_state_restored": False,
             }
             print("NEWPOSE_ENVIRONMENT_RESUME", self.environment_resume_status, flush=True)
             return infos
+        self._warmstart_critic_warmup_iters = 0
         if native and load_optimizer:
             if self._training_contract != saved["training_contract"]:
                 raise ValueError("Native resume requires the saved task/asset/control/reward configuration")
@@ -293,7 +326,11 @@ class ThunderMoeCtsRunner(MoeCtsRunner):
         upstream_process = self.alg.process_env_step
 
         def counted_update():
-            result = upstream_update()
+            self.alg.critic_only_update = self.completed_updates < self._warmstart_critic_warmup_iters
+            try:
+                result = upstream_update()
+            finally:
+                self.alg.critic_only_update = False
             self.completed_updates += 1
             return result
 

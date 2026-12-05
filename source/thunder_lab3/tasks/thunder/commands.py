@@ -187,6 +187,39 @@ class ThunderRLGymVelocityCommand(TerrainProgress, RLGymVelCommand):
                 )
 
     def accumulate(self, env_ids):
+        if env_ids is None:
+            step = self._env.common_step_counter
+            active = (self._env.episode_length_buf > 0) & (self.travel_step != step)
+            active_col = active.unsqueeze(1)
+            dt = float(self._env.step_dt)
+            cmd_xy = self.command[:, :2]
+            self.commands_xy_accumulation.add_(torch.where(active_col, cmd_xy * (dt / self.cfg.resampling_time), 0.0))
+            distance = (self.robot.data.root_pos_w.torch[:, :2] - self._env.scene.env_origins[:, :2]).norm(dim=1)
+            self.max_move_distance.copy_(torch.where(active, self.max_move_distance.maximum(distance), self.max_move_distance))
+
+            cmd_speed = torch.linalg.vector_norm(cmd_xy, dim=1)
+            valid_cmd = active & (cmd_speed > 0.1)
+            lin_vel_attr = getattr(self.robot.data, "root_lin_vel_b", None)
+            if lin_vel_attr is not None:
+                cmd_dir = torch.where(
+                    valid_cmd.unsqueeze(1),
+                    cmd_xy / cmd_speed.clamp(min=1.0e-6).unsqueeze(1),
+                    0.0,
+                )
+                vel_xy = lin_vel_attr.torch[:, :2]
+                progress_speed = torch.clamp(torch.sum(vel_xy * cmd_dir, dim=1), min=0.0)
+                self.projected_move_distance.add_(torch.where(valid_cmd, progress_speed * dt, 0.0))
+                self.commanded_move_distance.add_(torch.where(valid_cmd, cmd_speed * dt, 0.0))
+                self._accumulate_mask(active, step)
+                return
+
+            prev_prog = self.travel_progress.clone()
+            prev_exp = self.travel_expected.clone()
+            self._accumulate_mask(active, step)
+            self.projected_move_distance.add_(torch.where(active, self.travel_progress - prev_prog, 0.0))
+            self.commanded_move_distance.add_(torch.where(active, self.travel_expected - prev_exp, 0.0))
+            return
+
         ids = env_indices(env_ids, self.num_envs, self.device)
         ids = ids[(self._env.episode_length_buf[ids] > 0)
                   & (self.travel_step[ids] != self._env.common_step_counter)]
@@ -288,9 +321,8 @@ class ThunderTerrainLevels(TerrainLevelsVelGym):
         if hasattr(command, "commands_xy_accumulation"):
             fallback_cmd = torch.norm(command.commands_xy_accumulation[ids], dim=1) * float(command.cfg.resampling_time)
             preseeded = fallback_cmd > commanded + 1.0e-3
-            if bool(preseeded.any()):
-                commanded = torch.where(preseeded, fallback_cmd, commanded)
-                projected = torch.where(preseeded, command.max_move_distance[ids], projected)
+            commanded = torch.where(preseeded, fallback_cmd, commanded)
+            projected = torch.where(preseeded, command.max_move_distance[ids], projected)
 
         move_up, move_down = compute_terrain_level_updates(
             maximum_distance=command.max_move_distance[ids],

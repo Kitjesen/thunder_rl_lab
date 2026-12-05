@@ -118,8 +118,8 @@ def normalize_checkpoint(saved, source_sha256, critic_dim=309, frame_dim=53):
     return result
 
 
-def validate_for_algorithm(saved, algorithm):
-    """Validate every model tensor and Adam assignment before mutating the runner."""
+def validate_for_algorithm(saved, algorithm, *, validate_optimizer=True):
+    """Validate every model tensor and optional Adam assignment before mutating the runner."""
     current = algorithm.policy.state_dict()
     incoming = saved["model_state_dict"]
     if list(current) != list(incoming):
@@ -128,6 +128,8 @@ def validate_for_algorithm(saved, algorithm):
         source = incoming[name]
         if source.shape != target.shape or source.dtype != target.dtype or not torch.isfinite(source).all():
             raise ValueError(f"Incompatible/nonfinite model tensor: {name}")
+    if not validate_optimizer:
+        return
     for key, optimizer in (("optimizer_state_dict", algorithm.optimizer),
                            ("optimizer_stu_enc_state_dict", algorithm.optimizer_stu_enc)):
         source = saved[key]
@@ -136,13 +138,18 @@ def validate_for_algorithm(saved, algorithm):
         all_ids = []
         initial_optimizer = (saved.get("compat_format") == FRESH_FORMAT
                              and saved["completed_updates"] == 0 and not source["state"])
+        allow_empty_state = initial_optimizer or (
+            key == "optimizer_stu_enc_state_dict"
+            and getattr(algorithm, "pure_blind_ppo", False)
+            and not source["state"]
+        )
         for src, dst in zip(source["param_groups"], optimizer.param_groups):
             if len(src["params"]) != len(dst["params"]):
                 raise ValueError(f"Optimizer parameter count differs: {key}")
             all_ids.extend(src["params"])
             for identifier, parameter in zip(src["params"], dst["params"]):
                 moment = source["state"].get(identifier)
-                if initial_optimizer:
+                if allow_empty_state:
                     continue
                 if moment is None or not {"step", "exp_avg", "exp_avg_sq"} <= moment.keys():
                     raise ValueError(f"Incomplete Adam state: {key}")
@@ -155,7 +162,7 @@ def validate_for_algorithm(saved, algorithm):
                                 raise ValueError("Adam step must be scalar")
                         elif tensor.shape != parameter.shape:
                             raise ValueError(f"Adam moment shape differs: {key}/{field}")
-        if len(set(all_ids)) != len(all_ids) or (not initial_optimizer and set(all_ids) != set(source["state"])):
+        if len(set(all_ids)) != len(all_ids) or (not allow_empty_state and set(all_ids) != set(source["state"])):
             raise ValueError(f"Unexpected/repeated optimizer IDs: {key}")
 
 

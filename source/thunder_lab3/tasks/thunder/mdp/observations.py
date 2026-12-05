@@ -6,10 +6,21 @@ from ..config import IMU_TILT_BIAS_RAD, apply_gravity_tilt_bias
 from thunder_lab3.tasks.thunder.mdp.privileged import JOINTS, LEG_JOINTS, WHEEL_BODIES, normalized_features
 
 
+def _t_ver(t: torch.Tensor) -> int:
+    return -1 if t.is_inference() else int(t._version)
+
+
 def _ids(env):
-    if not hasattr(env, "_newpose_joint_order"):
-        env._newpose_joint_order = [env.scene["robot"].joint_names.index(n) for n in JOINTS]
-    return env._newpose_joint_order
+    cached = getattr(env, "_newpose_joint_order_t", None)
+    if cached is None:
+        robot = env.scene["robot"]
+        ids = [robot.joint_names.index(n) for n in JOINTS]
+        dev = robot.data.default_joint_pos.torch.device
+        env._newpose_joint_order = ids
+        env._newpose_joint_order_leg_t = torch.tensor(ids[:12], dtype=torch.long, device=dev)
+        env._newpose_joint_order_t = torch.tensor(ids, dtype=torch.long, device=dev)
+        cached = env._newpose_joint_order_t
+    return cached
 
 
 def policy_frame(env):
@@ -21,7 +32,7 @@ def _policy_inputs(env):
     ids = _ids(env)
     return (robot.data.root_ang_vel_b.torch, robot.data.projected_gravity_b.torch,
         env.command_manager.get_command("base_velocity"),
-        (robot.data.joint_pos.torch - robot.data.default_joint_pos.torch)[:, ids[:12]],
+        (robot.data.joint_pos.torch - robot.data.default_joint_pos.torch)[:, env._newpose_joint_order_leg_t],
         (robot.data.joint_vel.torch - robot.data.default_joint_vel.torch)[:, ids], env.action_manager.action)
 
 
@@ -43,6 +54,11 @@ class _SharedFrameNoise:
         self.imu_roll_bias = None
         self.imu_pitch_bias = None
         self.bias_valid = None
+        self._amplitude = None
+        self._scale = None
+        self._bias_dirty = True
+        self._noise_dirty = True
+        self._reset_generation = 0
 
     def reset(self, env_ids=None):
         idx = slice(None) if env_ids is None else env_ids
@@ -50,47 +66,63 @@ class _SharedFrameNoise:
             self.valid[idx] = False
         if self.bias_valid is not None:
             self.bias_valid[idx] = False
+        self._bias_dirty = True
+        self._noise_dirty = True
+        self._reset_generation += 1
 
     def apply(self, raw, step):
         if raw.ndim != 2 or raw.shape[1] != 53:
             raise ValueError("Expected one unscaled 53-value Thunder frame per environment")
         if self.sample is None:
-            self.sample = torch.zeros_like(raw)
-            self.valid = torch.zeros(len(raw), dtype=torch.bool, device=raw.device)
-            self.imu_roll_bias = torch.zeros(len(raw), dtype=raw.dtype, device=raw.device)
-            self.imu_pitch_bias = torch.zeros(len(raw), dtype=raw.dtype, device=raw.device)
-            self.bias_valid = torch.zeros(len(raw), dtype=torch.bool, device=raw.device)
+            with torch.inference_mode(False):
+                self.sample = torch.zeros(raw.shape, dtype=raw.dtype, device=raw.device)
+                self.valid = torch.zeros(len(raw), dtype=torch.bool, device=raw.device)
+                self.imu_roll_bias = torch.zeros(len(raw), dtype=raw.dtype, device=raw.device)
+                self.imu_pitch_bias = torch.zeros(len(raw), dtype=raw.dtype, device=raw.device)
+                self.bias_valid = torch.zeros(len(raw), dtype=torch.bool, device=raw.device)
+                # Go2 raw sensor amplitudes; commands and previous actions stay exact.
+                self._amplitude = torch.tensor(
+                    [.2] * 3 + [.05] * 3 + [0.] * 3 + [.03] * 12 + [2.] * 16 + [0.] * 16,
+                    dtype=raw.dtype,
+                    device=raw.device,
+                )
+                self._scale = torch.tensor(
+                    [.25] * 3 + [1.] * 18 + [.05] * 16 + [1.] * 16,
+                    dtype=raw.dtype,
+                    device=raw.device,
+                )
+            self._bias_dirty = True
+            self._noise_dirty = True
         elif self.sample.shape != raw.shape or self.sample.device != raw.device or self.sample.dtype != raw.dtype:
             raise ValueError("Observation noise cache shape/device/dtype changed")
-        refresh_bias = ~self.bias_valid
-        if refresh_bias.any():
+        if self._bias_dirty:
+            refresh_bias = ~self.bias_valid
             if self.imu_tilt_bias_rad > 0.0:
-                count = int(refresh_bias.sum().item())
-                self.imu_roll_bias[refresh_bias] = (
-                    2.0 * torch.rand(count, dtype=raw.dtype, device=raw.device) - 1.0
-                ) * self.imu_tilt_bias_rad
-                self.imu_pitch_bias[refresh_bias] = (
-                    2.0 * torch.rand(count, dtype=raw.dtype, device=raw.device) - 1.0
-                ) * self.imu_tilt_bias_rad
+                rand_roll = (2.0 * torch.rand_like(self.imu_roll_bias) - 1.0) * self.imu_tilt_bias_rad
+                rand_pitch = (2.0 * torch.rand_like(self.imu_pitch_bias) - 1.0) * self.imu_tilt_bias_rad
+                self.imu_roll_bias.copy_(torch.where(refresh_bias, rand_roll, self.imu_roll_bias))
+                self.imu_pitch_bias.copy_(torch.where(refresh_bias, rand_pitch, self.imu_pitch_bias))
             else:
-                self.imu_roll_bias[refresh_bias] = 0.0
-                self.imu_pitch_bias[refresh_bias] = 0.0
-            self.bias_valid[refresh_bias] = True
+                self.imu_roll_bias.masked_fill_(refresh_bias, 0.0)
+                self.imu_pitch_bias.masked_fill_(refresh_bias, 0.0)
+            self.bias_valid.fill_(True)
+            self._bias_dirty = False
         if self.step != step:
             self.valid.zero_()
             self.step = step
-        refresh = ~self.valid
-        # Go2 raw sensor amplitudes; commands and previous actions stay exact.
-        amplitude = raw.new_tensor([.2]*3 + [.05]*3 + [0.]*3 + [.03]*12 + [2.]*16 + [0.]*16)
-        self.sample[refresh] = (2*torch.rand_like(raw[refresh])-1)*amplitude
-        self.valid[refresh] = True
+            self._noise_dirty = True
+        if self._noise_dirty:
+            refresh = ~self.valid
+            fresh_noise = (2.0 * torch.rand_like(self.sample) - 1.0) * self._amplitude
+            self.sample.copy_(torch.where(refresh.unsqueeze(1), fresh_noise, self.sample))
+            self.valid.fill_(True)
+            self._noise_dirty = False
         if self.imu_tilt_bias_rad > 0.0:
             biased = raw.clone()
             biased[:, 3:6] = apply_gravity_tilt_bias(raw[:, 3:6], self.imu_roll_bias, self.imu_pitch_bias)
         else:
             biased = raw
-        scale = raw.new_tensor([.25]*3 + [1.]*18 + [.05]*16 + [1.]*16)
-        return (biased+self.sample).clamp(-100,100)*scale
+        return (biased + self.sample).clamp(-100, 100) * self._scale
 
 
 class NoisyPolicyFrame(ManagerTermBase):
@@ -117,27 +149,73 @@ class NoisyPolicyFrame(ManagerTermBase):
             raise ValueError("Thunder policy and single_obs must use identical corruption settings")
         if not enabled:
             return policy_frame(env)
+        step = int(env.common_step_counter)
+        cached = getattr(env, "_thunder_policy_frame_out_cache", None)
+        robot = env.scene["robot"]
+        ang = robot.data.root_ang_vel_b.torch
+        grav = robot.data.projected_gravity_b.torch
+        cmd = env.command_manager.get_command("base_velocity")
+        q = robot.data.joint_pos.torch
+        dq = robot.data.joint_vel.torch
+        act = env.action_manager.action
+        sig = (
+            step,
+            self.state._reset_generation,
+            ang.data_ptr(),
+            _t_ver(ang),
+            grav.data_ptr(),
+            _t_ver(grav),
+            cmd.data_ptr(),
+            _t_ver(cmd),
+            q.data_ptr(),
+            _t_ver(q),
+            dq.data_ptr(),
+            _t_ver(dq),
+            act.data_ptr(),
+            _t_ver(act),
+        )
+        if cached is not None and cached[0] == sig:
+            return cached[1]
         raw = torch.cat(_policy_inputs(env), dim=-1)
-        return self.state.apply(raw, int(env.common_step_counter))
+        out = self.state.apply(raw, step)
+        env._thunder_policy_frame_out_cache = (sig, out)
+        return out
 
 
 def actuator_ratios(robot, canonical):
     # Explicit PD stores gains in its actuator, while implicit gains belong to the articulation.
-    kp = torch.zeros_like(robot.data.joint_pos.torch)
+    kp_src = robot.data.joint_pos.torch
+    cache = getattr(robot, "_newpose_actuator_order_cache", None)
+    if cache is None or cache[0] != (kp_src.device, kp_src.dtype):
+        gain_order = [robot.joint_names.index(f"{leg}_{kind}_joint")
+                      for kind in ("hip", "thigh", "calf", "foot") for leg in ("fr", "fl", "rr", "rl")]
+        leg_order_t = torch.tensor(gain_order[:12], dtype=torch.long, device=kp_src.device)
+        all_order_t = torch.tensor(gain_order, dtype=torch.long, device=kp_src.device)
+        normalizer = torch.tensor([6.93] * 12 + [1.0] * 4, device=kp_src.device, dtype=kp_src.dtype)
+        act_list = [
+            (
+                act.joint_indices
+                if isinstance(act.joint_indices, slice)
+                else torch.as_tensor(act.joint_indices, dtype=torch.long, device=kp_src.device),
+                act,
+            )
+            for act in robot.actuators.values()
+        ]
+        cache = ((kp_src.device, kp_src.dtype), leg_order_t, all_order_t, normalizer, act_list)
+        robot._newpose_actuator_order_cache = cache
+    _, leg_order_t, all_order_t, normalizer, act_list = cache
+    kp = torch.zeros_like(kp_src)
     kd = torch.zeros_like(kp)
-    for actuator in robot.actuators.values():
-        kp[:, actuator.joint_indices] = actuator.stiffness
-        kd[:, actuator.joint_indices] = actuator.damping
-    # Historical critic slots concatenate hip, thigh, calf groups, unlike the leg-major actor.
-    gain_order = [robot.joint_names.index(f"{leg}_{kind}_joint")
-                  for kind in ("hip", "thigh", "calf", "foot") for leg in ("fr", "fl", "rr", "rl")]
-    normalizer = torch.tensor([6.93] * 12 + [1.0] * 4, device=kp.device, dtype=kp.dtype)
-    return (kp[:, gain_order[:12]] / 90.).clamp(0,3), (kd[:, gain_order] / normalizer).clamp(0,3)
+    for j_idx, actuator in act_list:
+        kp[:, j_idx] = actuator.stiffness
+        kd[:, j_idx] = actuator.damping
+    return (kp[:, leg_order_t] / 90.).clamp(0, 3), (kd[:, all_order_t] / normalizer).clamp(0, 3)
 
 
 class NewtonWheelMaterial:
     """Read actual live wheel-shape mu/restitution; no PhysX dynamic-friction placeholder."""
     def __init__(self, env):
+        import warp as wp
         robot = env.scene["robot"]
         model = env.sim.physics_manager.get_model()
         view = robot._root_view
@@ -149,14 +227,15 @@ class NewtonWheelMaterial:
         if not shapes:
             raise ValueError("Wheel material observation has no collision shapes")
         self.shapes = torch.tensor(shapes, device=env.device, dtype=torch.long)
+        self._mu_torch = wp.to_torch(self.mu)
+        self._rest_torch = wp.to_torch(self.restitution)
 
-    def read(self):
-        import warp as wp
-        values = torch.stack((wp.to_torch(self.mu)[:, self.shapes].mean(dim=1),
-                              wp.to_torch(self.restitution)[:, self.shapes].mean(dim=1)), dim=-1)
-        if not torch.isfinite(values).all():
+    def read(self, check_finite: bool = True):
+        values = torch.stack((self._mu_torch[:, self.shapes].mean(dim=1),
+                              self._rest_torch[:, self.shapes].mean(dim=1)), dim=-1)
+        if check_finite and not torch.isfinite(values).all():
             raise RuntimeError("Nonfinite Newton wheel materials")
-        return values.clamp(0,2)
+        return values.clamp(0, 2)
 
 
 def critic_frame(env):
@@ -165,19 +244,23 @@ def critic_frame(env):
     sensor = env.scene["contact_forces"]
     if not hasattr(env, "_newpose_material_reader"):
         env._newpose_material_reader = NewtonWheelMaterial(env)
-        env._newpose_wheel_order = [sensor.body_names.index(n) for n in WHEEL_BODIES]
+        wheel_order = [sensor.body_names.index(n) for n in WHEEL_BODIES]
+        env._newpose_wheel_order = torch.tensor(wheel_order, dtype=torch.long, device=robot.data.joint_pos.torch.device)
     height = (env.scene["height_scanner"].data.pos_w.torch[:, 2:3]
         - env.scene["height_scanner"].data.ray_hits_w.torch[..., 2] - 0.5).clamp(-1, 1)
     kp, kd = actuator_ratios(robot, ids)
     privileged = normalized_features(robot.data.joint_acc.torch[:, ids],
         robot.actuators.applied_effort.torch[:, ids],
-        sensor.data.net_normal_forces_w.torch[:, env._newpose_wheel_order], env.episode_length_buf == 0)
+        sensor.data.net_normal_forces_w.torch[:, env._newpose_wheel_order], env.episode_length_buf == 0,
+        check_finite=False)
     core = torch.cat((robot.data.root_lin_vel_b.torch, robot.data.root_ang_vel_b.torch,
         robot.data.projected_gravity_b.torch, env.command_manager.get_command("base_velocity"),
-        (robot.data.joint_pos.torch - robot.data.default_joint_pos.torch)[:, ids[:12]],
+        (robot.data.joint_pos.torch - robot.data.default_joint_pos.torch)[:, env._newpose_joint_order_leg_t],
         (robot.data.joint_vel.torch - robot.data.default_joint_vel.torch)[:, ids],
         env.action_manager.action), dim=-1).clamp(-100,100)
-    result = torch.cat((core,height,kp,kd,env._newpose_material_reader.read(),privileged),dim=-1)
+    reader = env._newpose_material_reader
+    material = reader.read(check_finite=False) if isinstance(reader, NewtonWheelMaterial) else reader.read()
+    result = torch.cat((core, height, kp, kd, material, privileged), dim=-1)
     if result.shape != (env.num_envs, 309) or not torch.isfinite(result).all():
         raise RuntimeError(f"Expected finite real-physics teacher observations [N,309], got {result.shape}")
     return result

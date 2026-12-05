@@ -75,6 +75,12 @@ def training_contract(env):
         "training/runner.py", "training/checkpoint.py", "training/fresh_state.py",
         "training/history.py", "training/timeout.py",
     )
+    if str(getattr(cfg, "newpose_terrain_schema", "")).startswith("thunder_climb_"):
+        source_files = source_files + (
+            "tasks/climb/config.py", "tasks/climb/terrain_cfg.py", "tasks/climb/commands_cfg.py",
+            "tasks/climb/env_cfg.py", "tasks/climb/mdp/observations.py",
+            "tasks/climb/mdp/rewards.py", "tasks/climb/mdp/curriculums.py",
+        )
     if getattr(cfg, "newpose_physics_schema", None) == "newton_mjwarp_plane_handstand_v1":
         source_files = source_files + (
             "tasks/handstand/config.py", "tasks/handstand/commands.py", "tasks/handstand/env_cfg.py",

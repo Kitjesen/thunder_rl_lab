@@ -71,6 +71,7 @@ from .config import (
     RANDOM_ROUGH_PROPORTION,
     STAIR_STEP_WIDTH_RANGE,
     STAIRS_UP_PROPORTION,
+    TERRAIN_PASSTHROUGH_FRICTION,
     TERRAIN_SCHEMA,
     UNDESIRED_CONTACT_FINAL_UPDATE,
     UNDESIRED_CONTACT_FINAL_WEIGHT,
@@ -389,7 +390,7 @@ class ThunderFreshEnvCfg(ThunderNewposeEnvCfg):
         self.scene.robot=robot_cfg(pose=POSE,spawn_height=POSE_SPAWN_HEIGHT)
         self.scene.terrain.physics_material=sim_utils.RigidBodyMaterialCfg(
             friction_combine_mode='average',restitution_combine_mode='average',
-            static_friction=1.,dynamic_friction=1.,restitution=0.)
+            static_friction=TERRAIN_PASSTHROUGH_FRICTION,dynamic_friction=TERRAIN_PASSTHROUGH_FRICTION,restitution=0.)
         self.decimation=4
         self.episode_length_s=25.
         self.sim.dt=.005
@@ -403,7 +404,7 @@ class ThunderFreshEnvCfg(ThunderNewposeEnvCfg):
         self.sim.physics.collision_cfg=NewtonCollisionPipelineCfg(max_triangle_pairs=2_500_000)
         self.sim.physics.solver_cfg.integrator='implicitfast'
         self.sim.physics.solver_cfg.nconmax=128
-        self.sim.physics.default_shape_cfg=NewtonShapeCfg(margin=.01)
+        self.sim.physics.default_shape_cfg=NewtonShapeCfg(margin=.01,mu=1.)
         self.actions=fresh_actions_cfg()
         self.scene.terrain.max_init_terrain_level=MAX_INIT_TERRAIN_LEVEL
         generator=self.scene.terrain.terrain_generator

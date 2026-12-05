@@ -30,7 +30,7 @@ def tensor(value):
     return result
 
 
-def normalized_features(acceleration, torque, force_w, reset_mask, scales=FeatureScales()):
+def normalized_features(acceleration, torque, force_w, reset_mask, scales=FeatureScales(), *, check_finite: bool = True):
     """Force is the norm of each wheel's net normal-contact vector, not a sum of point magnitudes."""
     acceleration, torque, force_w = map(tensor, (acceleration, torque, force_w))
     n = acceleration.shape[0]
@@ -39,8 +39,10 @@ def normalized_features(acceleration, torque, force_w, reset_mask, scales=Featur
     reset_mask = tensor(reset_mask).bool()
     if reset_mask.shape != (n,):
         raise ValueError('Reset mask must have one entry per environment')
-    if not all(torch.isfinite(value).all() for value in (acceleration, torque, force_w)):
-        raise ValueError('Nonfinite privileged physics signal')
+    if check_finite:
+        finite_ok = torch.isfinite(acceleration).all() & torch.isfinite(torque).all() & torch.isfinite(force_w).all()
+        if not finite_ok:
+            raise ValueError('Nonfinite privileged physics signal')
     # Reset velocities are discontinuous and must not become acceleration evidence.
     acceleration = torch.where(reset_mask[:, None], 0., acceleration)
     features = torch.cat((acceleration * scales.acceleration, torque * scales.torque,

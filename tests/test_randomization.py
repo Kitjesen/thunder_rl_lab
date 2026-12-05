@@ -12,8 +12,16 @@ from scripts.probe_alignment import qualified_class
 
 from go2_rl_lab.physics.randomize import apply_body_com_buckets
 from go2_rl_lab.tasks.mixed.mdp.events import randomize_action_joint_pos_offset
-from thunder_lab3.tasks.thunder.config import FRICTION_RANGE, SOLVER_NJMAX
-from thunder_lab3.tasks.thunder.mdp.randomization import configure_randomization
+from thunder_lab3.tasks.thunder.config import (
+    FRICTION_RANGE,
+    FRICTION_SHAPE_JITTER_RANGE,
+    SOLVER_NJMAX,
+    sample_shared_floor_friction,
+)
+from thunder_lab3.tasks.thunder.mdp.randomization import (
+    configure_randomization,
+    randomize_shared_floor_material,
+)
 from thunder_lab3.tasks.thunder.mdp.privileged import LEG_JOINTS, JOINTS
 
 
@@ -90,18 +98,32 @@ class RandomizationTest(unittest.TestCase):
         cfg = configured()
         official = EventCfg()
         self.assertEqual(cfg.sim.physics.solver_cfg.njmax, SOLVER_NJMAX)
-        for name in ("randomize_rigid_body_material", "randomize_push_robot"):
-            ours, reference = getattr(cfg.events, name), getattr(official, name)
-            self.assertIs(ours.func, reference.func)
-            self.assertEqual(ours.mode, reference.mode)
-            for key, value in reference.params.items():
-                if key == "asset_cfg":
-                    continue
-                if name == "randomize_rigid_body_material" and key in ("static_friction_range", "dynamic_friction_range"):
-                    self.assertEqual(ours.params[key], FRICTION_RANGE)
-                else:
-                    self.assertEqual(ours.params[key], value)
+        mat = cfg.events.randomize_rigid_body_material
+        self.assertIs(mat.func, randomize_shared_floor_material)
+        self.assertEqual(mat.mode, "reset")
+        self.assertEqual(mat.params["friction_range"], FRICTION_RANGE)
+        self.assertEqual(mat.params["shape_jitter_range"], FRICTION_SHAPE_JITTER_RANGE)
+        push, ref_push = cfg.events.randomize_push_robot, official.randomize_push_robot
+        self.assertIs(push.func, ref_push.func)
+        self.assertEqual(push.mode, ref_push.mode)
+        for key, value in ref_push.params.items():
+            if key != "asset_cfg":
+                self.assertEqual(push.params[key], value)
         self.assertEqual(cfg.events.randomize_push_robot.interval_range_s, (4., 4.))
+
+        torch.manual_seed(2026)
+        samples = sample_shared_floor_friction(num_envs=4096, num_shapes=43)
+        self.assertEqual(tuple(samples.shape), (4096, 43))
+        f32_lo = float(torch.tensor(FRICTION_RANGE[0], dtype=samples.dtype).item())
+        f32_hi = float(torch.tensor(FRICTION_RANGE[1], dtype=samples.dtype).item())
+        self.assertGreaterEqual(float(samples.min().item()), f32_lo)
+        self.assertLessEqual(float(samples.max().item()), f32_hi)
+        ratio = samples.max(dim=1).values / samples.min(dim=1).values
+        self.assertLessEqual(float(ratio.max().item()), 1.11)
+        # Log-uniform over [0.35, 2.0] yields ln(1.0/0.35)/ln(2.0/0.35) ~= 0.602 <= 1.0.
+        sub_one_frac = float((samples.mean(dim=1) <= 1.0).float().mean().item())
+        self.assertGreater(sub_one_frac, 0.55)
+        self.assertLess(sub_one_frac, 0.66)
 
     def test_actual_com_bucket_assignment_is_bounded_and_idempotent(self):
         cfg = configured().sim.physics.solver_cfg.body_com_buckets
