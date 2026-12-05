@@ -21,6 +21,7 @@ from thunder_lab3.tasks.climb.config import (
     CLIMB_ANCHOR_COL_COUNT,
     CLIMB_COMMAND_RANGE_CURRICULUM,
     CLIMB_ENTROPY_COEF,
+    CLIMB_FRICTION_RANGE,
     CLIMB_HEIGHT_RANGE_M,
     CLIMB_INITIAL_RANGES,
     CLIMB_MAX_INIT_TERRAIN_LEVEL,
@@ -34,6 +35,7 @@ from thunder_lab3.tasks.climb.config import (
     CLIMB_TASK_ID,
     CLIMB_TEACHER_ENV_RATIO,
     CLIMB_TERRAIN,
+    CLIMB_TERRAIN_FRICTION,
     CLIMB_TERRAIN_MAX_COMMANDS,
     CLIMB_WHEEL_LEAD_MARGIN_M,
     apply_straight_command_snap,
@@ -995,6 +997,17 @@ class ClimbEnvConfigTests(unittest.TestCase):
             self.assertEqual(env_cfg.actions.joint_pos.min_delay_steps, 0)
             self.assertEqual(env_cfg.actions.joint_pos.max_delay_steps, 2)
             self.assertEqual(env_cfg.actions.joint_vel.max_delay_steps, 2)
+            self.assertAlmostEqual(env_cfg.scene.terrain.physics_material.static_friction, CLIMB_TERRAIN_FRICTION, places=6)
+            self.assertAlmostEqual(env_cfg.scene.terrain.physics_material.dynamic_friction, CLIMB_TERRAIN_FRICTION, places=6)
+            self.assertAlmostEqual(env_cfg.sim.physics.default_shape_cfg.mu, 1.0, places=6)
+            self.assertEqual(
+                env_cfg.events.randomize_rigid_body_material.params["static_friction_range"],
+                CLIMB_FRICTION_RANGE,
+            )
+            self.assertEqual(
+                env_cfg.events.randomize_rigid_body_material.params["dynamic_friction_range"],
+                CLIMB_FRICTION_RANGE,
+            )
             self.assertIsNotNone(getattr(env_cfg.events, "randomize_joint_friction", None))
             self.assertIsNotNone(getattr(env_cfg.events, "randomize_effort_limits", None))
             self.assertIsInstance(env_cfg.scene.terrain, ThunderClimbTerrainImporterCfg)
@@ -1026,6 +1039,8 @@ class ClimbEnvConfigTests(unittest.TestCase):
             self.assertEqual(play_cfg.actions.joint_vel.max_delay_steps, 0)
             self.assertIsNone(getattr(play_cfg.events, "randomize_joint_friction", None))
             self.assertIsNone(getattr(play_cfg.events, "randomize_effort_limits", None))
+            self.assertIsNone(getattr(play_cfg.events, "randomize_rigid_body_material", None))
+            self.assertAlmostEqual(play_cfg.sim.physics.default_shape_cfg.mu, 1.0, places=6)
             agent_cfg = ThunderClimbMoeCtsRunnerCfg()
             self.assertEqual(agent_cfg.algorithm.teacher_env_ratio, 0.0)
             self.assertEqual(agent_cfg.algorithm.entropy_coef, CLIMB_ENTROPY_COEF)

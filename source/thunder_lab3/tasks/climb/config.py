@@ -56,6 +56,8 @@ CLIMB_SAVE_INTERVAL = 250
 # Critic height-scan clamp: bit-exact with locomotion (-1.0, 1.0) <= 96 cm, resolves up to 156 cm walls
 CLIMB_CRITIC_HEIGHT_CLAMP = (-1.6, 1.0)
 CLIMB_BAD_ORIENTATION_LIMIT_RAD = 2.05
+CLIMB_TERRAIN_FRICTION = 0.01  # Newton MJWarp max-combine passthrough so robot DR < 1.0 takes effect
+CLIMB_FRICTION_RANGE = (0.25, 2.0)  # Covers smooth indoor tiles (0.25..0.50) through concrete grip (2.0)
 
 # Velocity command bounds & curriculum (capped at 1.0 m/s for focused high-platform climb)
 CLIMB_INITIAL_RANGES = {

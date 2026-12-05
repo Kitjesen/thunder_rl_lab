@@ -26,6 +26,7 @@ TEACHER_ENV_RATIO = 0.5       # 50/50 split gives blind Student 2x rollout sampl
 
 # Sim2Real domain randomization & solver headroom (learned from lope_rl_lab)
 FRICTION_RANGE = (0.35, 2.0)  # Raises minimum friction off steep 40-deg downslope sliding threshold (was 0.25..2.0)
+TERRAIN_PASSTHROUGH_FRICTION = 0.01  # Newton MJWarp takes max(geom1, geom2) when priority ties; 0.01 lets <1.0 robot DR pass through
 IMU_TILT_BIAS_RAD = 0.04      # Per-episode +-2.3 deg IMU mounting bias on projected_gravity_b
 SOLVER_NJMAX = 512            # Headroom for multi-link sharp-stair Newton contacts (was 300)
 

@@ -56,6 +56,7 @@ from thunder_lab3.tasks.climb.config import (
     CLIMB_FLAT_OR_SUMMIT_WHEEL_AIR_WEIGHT,
     CLIMB_FLAT_SUMMIT_LEG_VEL_SCALE,
     CLIMB_FLAT_SUMMIT_POSTURE_SCALE,
+    CLIMB_FRICTION_RANGE,
     CLIMB_FRONT_FWD_POSTURE_DEADBAND_RAD,
     CLIMB_FRONT_SYNC_DEADBAND_RAD,
     CLIMB_FRONT_SYNC_MIN_DZ_M,
@@ -154,6 +155,7 @@ from thunder_lab3.tasks.climb.config import (
     CLIMB_TALL_WALL_RECOIL_MIN_SCALE,
     CLIMB_TALL_WALL_THRESHOLD_M,
     CLIMB_TARGET_HEIGHT_M,
+    CLIMB_TERRAIN_FRICTION,
     CLIMB_TERRAIN_SCHEMA,
     CLIMB_TORQUE_SATURATION_SOFT_RATIO,
     CLIMB_TORQUE_SATURATION_WEIGHT,
@@ -785,8 +787,8 @@ class ThunderClimbHighPlatformEnvCfg(ManagerBasedRLEnvCfg):
             physics_material=sim_utils.RigidBodyMaterialCfg(
                 friction_combine_mode="average",
                 restitution_combine_mode="average",
-                static_friction=1.0,
-                dynamic_friction=1.0,
+                static_friction=CLIMB_TERRAIN_FRICTION,
+                dynamic_friction=CLIMB_TERRAIN_FRICTION,
                 restitution=0.0,
             ),
         )
@@ -803,7 +805,7 @@ class ThunderClimbHighPlatformEnvCfg(ManagerBasedRLEnvCfg):
         self.sim.physics.collision_cfg = NewtonCollisionPipelineCfg(max_triangle_pairs=2_500_000)
         self.sim.physics.solver_cfg.integrator = "implicitfast"
         self.sim.physics.solver_cfg.nconmax = 128
-        self.sim.physics.default_shape_cfg = NewtonShapeCfg(margin=0.01)
+        self.sim.physics.default_shape_cfg = NewtonShapeCfg(margin=0.01, mu=1.0)
         self.actions = climb_actions_cfg(min_delay_steps=0, max_delay_steps=2)
         self.observations.policy.frame.func = NoisyPolicyFrame
         self.observations.single_obs.frame.func = NoisyPolicyFrame
@@ -815,6 +817,8 @@ class ThunderClimbHighPlatformEnvCfg(ManagerBasedRLEnvCfg):
         self.scene.contact_forces.history_length = self.decimation
         self.scene.height_scanner.update_period = self.decimation * self.sim.dt
         configure_randomization(self)
+        self.events.randomize_rigid_body_material.params["static_friction_range"] = CLIMB_FRICTION_RANGE
+        self.events.randomize_rigid_body_material.params["dynamic_friction_range"] = CLIMB_FRICTION_RANGE
 
     def apply_candidate_features(self):
         return self
