@@ -424,7 +424,8 @@ def four_wheel_leg_symmetry_l2(
     jw_key = ("joint_w", hip_weight, q.device, q.dtype)
     joint_w = _REWARD_CONST_CACHE.get(jw_key)
     if joint_w is None:
-        joint_w = q.new_tensor([hip_weight, 1.0, 1.0])
+        with torch.inference_mode(False):
+            joint_w = torch.tensor([hip_weight, 1.0, 1.0], device=q.device, dtype=q.dtype)
         _REWARD_CONST_CACHE[jw_key] = joint_w
     # Thunder V5 exact sagittal & front-rear mirror sign identities: q_FL = -q_FR, q_RL = -q_RR, q_RR = -q_FR
     lr_err = ((q_fr + q_fl).square() * joint_w).sum(dim=-1) + ((q_rr + q_rl).square() * joint_w).sum(dim=-1)

@@ -265,7 +265,8 @@ def _cached_const(name: str, values: tuple[float, ...], ref: torch.Tensor) -> to
     key = (name, ref.device, ref.dtype)
     cached = _CONST_TENSOR_CACHE.get(key)
     if cached is None:
-        cached = ref.new_tensor(values)
+        with torch.inference_mode(False):
+            cached = torch.tensor(values, device=ref.device, dtype=ref.dtype)
         _CONST_TENSOR_CACHE[key] = cached
     return cached
 

@@ -70,7 +70,8 @@ def _cached_joint_perm(device: torch.device) -> torch.Tensor:
     key = ("joint_perm", device)
     cached = _SYM_CACHE.get(key)
     if cached is None:
-        cached = (torch.tensor(JOINT_PERM, dtype=torch.long, device=device),)
+        with torch.inference_mode(False):
+            cached = (torch.tensor(JOINT_PERM, dtype=torch.long, device=device),)
         _SYM_CACHE[key] = cached
     return cached[0]
 
@@ -79,10 +80,11 @@ def _cached_frame_tables(device: torch.device, dtype: torch.dtype) -> tuple[torc
     key = ("frame_54", device, dtype)
     cached = _SYM_CACHE.get(key)
     if cached is None:
-        cached = (
-            torch.tensor(FRAME_PERM_54, dtype=torch.long, device=device),
-            torch.tensor(FRAME_SIGN_54, dtype=dtype, device=device),
-        )
+        with torch.inference_mode(False):
+            cached = (
+                torch.tensor(FRAME_PERM_54, dtype=torch.long, device=device),
+                torch.tensor(FRAME_SIGN_54, dtype=dtype, device=device),
+            )
         _SYM_CACHE[key] = cached
     return cached[0], cached[1]
 
@@ -91,10 +93,11 @@ def _cached_critic_tables(device: torch.device, dtype: torch.dtype) -> tuple[tor
     key = ("critic_132", device, dtype)
     cached = _SYM_CACHE.get(key)
     if cached is None:
-        cached = (
-            torch.tensor(CRITIC_PERM_132, dtype=torch.long, device=device),
-            torch.tensor(CRITIC_SIGN_132, dtype=dtype, device=device),
-        )
+        with torch.inference_mode(False):
+            cached = (
+                torch.tensor(CRITIC_PERM_132, dtype=torch.long, device=device),
+                torch.tensor(CRITIC_SIGN_132, dtype=dtype, device=device),
+            )
         _SYM_CACHE[key] = cached
     return cached[0], cached[1]
 
