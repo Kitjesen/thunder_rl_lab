@@ -815,22 +815,21 @@ def reset_stair_aligned(
                 yaw = torch.where(oblique_mask, yaw + jitter, yaw)
         pose[:,3:7]=quat_from_euler_xyz(roll,pitch,yaw)
         robot.write_root_pose_to_sim_index(root_pose=pose,env_ids=stair_ids)
-    # Ramp-stair split corridors run along +-X: align to 0 or pi with optional diagonal seam-crossing offset.
-    if float(oblique_prob) > 0.0 or float(ramp_stair_oblique_max_rad) > 0.0:
-        rs_ids = ids[ramp_stairs(env, assigned=True)[ids]]
-        if len(rs_ids):
-            pose = robot.data.root_pose_w.torch[rs_ids].clone()
-            roll, pitch, yaw = euler_xyz_from_quat(pose[:, 3:7])
-            yaw = torch.where(torch.cos(yaw) >= 0.0, torch.zeros_like(yaw), torch.full_like(yaw, math.pi))
-            if float(oblique_prob) > 0.0 and float(ramp_stair_oblique_max_rad) > 0.0:
-                oblique_mask = torch.rand(len(rs_ids), device=env.device) < float(oblique_prob)
-                if bool(oblique_mask.any()):
-                    jitter = torch.empty(len(rs_ids), device=env.device, dtype=yaw.dtype).uniform_(
-                        -float(ramp_stair_oblique_max_rad), float(ramp_stair_oblique_max_rad)
-                    )
-                    yaw = torch.where(oblique_mask, yaw + jitter, yaw)
-            pose[:, 3:7] = quat_from_euler_xyz(roll, pitch, yaw)
-            robot.write_root_pose_to_sim_index(root_pose=pose, env_ids=rs_ids)
+    # Ramp-stair split corridors run along +-X: always align to 0 or pi, with optional oblique offset.
+    rs_ids = ids[ramp_stairs(env, assigned=True)[ids]]
+    if len(rs_ids):
+        pose = robot.data.root_pose_w.torch[rs_ids].clone()
+        roll, pitch, yaw = euler_xyz_from_quat(pose[:, 3:7])
+        yaw = torch.where(torch.cos(yaw) >= 0.0, torch.zeros_like(yaw), torch.full_like(yaw, math.pi))
+        if float(oblique_prob) > 0.0 and float(ramp_stair_oblique_max_rad) > 0.0:
+            oblique_mask = torch.rand(len(rs_ids), device=env.device) < float(oblique_prob)
+            if bool(oblique_mask.any()):
+                jitter = torch.empty(len(rs_ids), device=env.device, dtype=yaw.dtype).uniform_(
+                    -float(ramp_stair_oblique_max_rad), float(ramp_stair_oblique_max_rad)
+                )
+                yaw = torch.where(oblique_mask, yaw + jitter, yaw)
+        pose[:, 3:7] = quat_from_euler_xyz(roll, pitch, yaw)
+        robot.write_root_pose_to_sim_index(root_pose=pose, env_ids=rs_ids)
 
 
 class TerrainProgress:

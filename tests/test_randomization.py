@@ -353,15 +353,12 @@ class RandomizationTest(unittest.TestCase):
         self.assertTrue(len(changed) == 1)
         other_mu = mu_buf[:200]
         uphill_mu = mu_buf[200:]
-        # Non-uphill terrains retain full ~40% ceramic-tile low friction [0.20, 0.45]
-        low_frac_other = float((other_mu.mean(dim=1) <= 0.46).float().mean())
-        self.assertGreater(low_frac_other, 0.25)
-        self.assertLess(low_frac_other, 0.55)
-        self.assertLess(float(other_mu.min()), 0.30)
-        # Uphill slope envs use physically climbable [0.55, 1.60] floor (with 0.95x jitter >= 0.52)
+        # Clean Stage-1 normal floor friction [0.55, 1.50] (with +-5% jitter, zero low-grip ice regime)
+        self.assertGreaterEqual(float(other_mu.min()), NORMAL_FLOOR_FRICTION_RANGE[0] * 0.95 - 1.0e-5)
+        self.assertLessEqual(float(other_mu.max()), NORMAL_FLOOR_FRICTION_RANGE[1] * 1.05 + 1.0e-5)
+        # Slope envs use physically climbable [0.90, 1.50] floor (with 0.95x jitter >= 0.855 > tan(40 deg))
         self.assertGreaterEqual(float(uphill_mu.min()), UPHILL_SLOPE_LOW_FRICTION_RANGE[0] * 0.95 - 1.0e-5)
         self.assertLessEqual(float(uphill_mu.max()), UPHILL_SLOPE_HIGH_FRICTION_RANGE[1] * 1.05 + 1.0e-5)
-        self.assertGreater(float((uphill_mu.mean(dim=1) <= 0.92).float().mean()), 0.25)
 
 
 if __name__ == "__main__":

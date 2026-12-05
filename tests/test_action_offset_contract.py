@@ -9,7 +9,7 @@ import torch
 from isaaclab.envs.mdp.actions.joint_actions import JointPositionAction,JointVelocityAction
 from go2_rl_lab.tasks.mixed.mdp.events import randomize_action_joint_pos_offset
 
-from thunder_lab3.assets.contract import POSE,packaged_urdf,validate_urdf
+from thunder_lab3.assets.contract import POSE,REAR_CALF_ELBOW_MAX_RAD,packaged_urdf,validate_urdf
 from thunder_lab3.tasks.thunder.mdp.observations import verify_student_contract
 from thunder_lab3.tasks.thunder.mdp.privileged import JOINTS
 
@@ -22,7 +22,13 @@ def fixture(randomized=True):
     defaults=torch.tensor([[POSE[name] for name in JOINTS]]).repeat(n,1)
     robot=NS(joint_names=list(JOINTS),data=NS(default_joint_pos=NS(torch=defaults)))
     asset=validate_urdf(URDF,pose=POSE)
-    limits=asset['joint_position_limits']
+    limits=dict(asset['joint_position_limits'])
+    if 'rr_calf_joint' in limits:
+        lo,hi=limits['rr_calf_joint']
+        limits['rr_calf_joint']=(max(lo,-REAR_CALF_ELBOW_MAX_RAD),hi)
+    if 'rl_calf_joint' in limits:
+        lo,hi=limits['rl_calf_joint']
+        limits['rl_calf_joint']=(lo,min(hi,REAR_CALF_ELBOW_MAX_RAD))
     wheel_limits=asset['wheel_velocity_limits']
     # Allocate only the tensors used by the unmodified real process_actions;
     # constructing a physics articulation is unnecessary for this boundary check.

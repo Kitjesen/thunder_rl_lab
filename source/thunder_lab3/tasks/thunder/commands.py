@@ -438,7 +438,7 @@ class ThunderRLGymVelocityCommandCfg(RLGymVelCommandCfg):
     limit_vel_curriculum: list[dict] = deepcopy(Go2CommandsCfg().base_velocity.limit_vel_curriculum)
     terrain_max_command_ranges: dict = terrain_command_ranges()
     stair_resampling_time: float = STAIR_COMMAND_RESAMPLING_TIME_S
-    enable_aggressive_bursts: bool = True
+    enable_aggressive_bursts: bool = False
     aggressive_burst_prob: float = AGGRESSIVE_BURST_PROB
     aggressive_burst_min_s: float = AGGRESSIVE_BURST_MIN_S
     aggressive_burst_max_s: float = AGGRESSIVE_BURST_MAX_S

@@ -159,12 +159,21 @@ def restore_course(env, state, completed_updates):
     finally:
         env.curriculum_manager.compute = compute
     # Reset above must skip terrain promotion/demotion, but a newly built reward
-    # manager still has the initial weights. Restore just the two timed schedules
+    # manager still has the initial weights. Restore all timed reward-weight schedules
     # before collecting the first resumed transition.
     curriculum_cfg = getattr(getattr(env, "cfg", None), "curriculum", None)
-    for name in ("base_linear_velocity_z", "base_height", "undesired_contacts"):
-        term = getattr(curriculum_cfg, name, None)
-        if term is not None:
-            term.func(env, env_ids=None, **term.params)
+    if curriculum_cfg is not None:
+        for name in vars(curriculum_cfg):
+            if name == "terrain_levels":
+                continue
+            term = getattr(curriculum_cfg, name, None)
+            params = getattr(term, "params", None)
+            if (
+                term is not None
+                and callable(getattr(term, "func", None))
+                and isinstance(params, dict)
+                and ("term_name" in params or name in ("base_linear_velocity_z", "base_height", "undesired_contacts"))
+            ):
+                term.func(env, env_ids=None, **params)
     return {"mode": "native_resume_episode_reset", "course_restored": True,
             "rng_restored_before_reset": True, "physics_state_restored": False}

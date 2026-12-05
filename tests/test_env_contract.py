@@ -176,15 +176,10 @@ class FullContractTest(unittest.TestCase):
         from isaaclab.envs import mdp as lab_mdp
         self.assertEqual(fresh.rewards.contact_forces.params['threshold'],CONTACT_FORCE_THRESHOLD_N)
         self.assertEqual(legacy.rewards.contact_forces.params['threshold'],450.)
-        self.assertIs(fresh.rewards.undesired_contacts.func,mdp.terrain_aware_undesired_contacts)
+        self.assertIs(fresh.rewards.undesired_contacts.func,lab_mdp.undesired_contacts)
         self.assertIs(legacy.rewards.undesired_contacts.func,mdp.nonwheel_contact_cost)
         self.assertEqual(fresh.rewards.undesired_contacts.weight,UNDESIRED_CONTACT_WEIGHT)
         self.assertEqual(fresh.rewards.undesired_contacts.params['threshold'],UNDESIRED_CONTACT_THRESHOLD_N)
-        self.assertEqual(fresh.rewards.undesired_contacts.params['smooth_threshold'],UNDESIRED_CONTACT_SMOOTH_THRESHOLD_N)
-        self.assertEqual(fresh.rewards.undesired_contacts.params['smooth_scale'],UNDESIRED_CONTACT_SMOOTH_SCALE)
-        self.assertEqual(fresh.rewards.undesired_contacts.params['force_scale'],UNDESIRED_CONTACT_FORCE_SCALE_N)
-        self.assertEqual(fresh.rewards.undesired_contacts.params['max_force_penalty'],UNDESIRED_CONTACT_MAX_FORCE_PENALTY)
-        self.assertEqual(fresh.rewards.undesired_contacts.params['max_total_penalty'],UNDESIRED_CONTACT_MAX_TOTAL)
         self.assertEqual(fresh.curriculum.undesired_contacts.params,dict(
             term_name='undesired_contacts',initial_weight=UNDESIRED_CONTACT_WEIGHT,
             final_weight=UNDESIRED_CONTACT_FINAL_WEIGHT,start_it=0,end_it=UNDESIRED_CONTACT_FINAL_UPDATE))
@@ -300,20 +295,11 @@ class FullContractTest(unittest.TestCase):
         self.assertEqual(fresh.hip_pos_penalty_l1.weight,FRESH_HIP_POS_PENALTY_WEIGHT)
         self.assertEqual(fresh.hip_pos_penalty_l1.params['asset_cfg'].joint_names,HIPS.joint_names)
         self.assertEqual(fresh.hip_pos_penalty_l1.params['straight_scale'],FRESH_HIP_STRAIGHT_SCALE)
-        self.assertEqual(fresh.hip_pos_penalty_l1.params['tuck_target_rad'],FRESH_HIP_TUCK_TARGET_RAD)
         self.assertEqual(fresh.hip_pos_penalty_l1.params['lateral_std'],FRESH_HIP_LATERAL_STD)
-        self.assertEqual(fresh.hip_pos_penalty_l1.params['l2_scale'],FRESH_HIP_L2_SCALE)
-        self.assertEqual(fresh.hip_pos_penalty_l1.params['outward_l1_scale'],FRESH_HIP_OUTWARD_L1_SCALE)
-        self.assertEqual(fresh.hip_pos_penalty_l1.params['outward_l2_scale'],FRESH_HIP_OUTWARD_L2_SCALE)
-        self.assertEqual(fresh.hip_pos_penalty_l1.params['over_inward_rad'],FRESH_HIP_OVER_INWARD_RAD)
-        self.assertEqual(fresh.hip_pos_penalty_l1.params['over_inward_l2_scale'],FRESH_HIP_OVER_INWARD_L2_SCALE)
         self.assertIs(fresh.excess_tilt_l2.func,mdp.excess_tilt_l2)
         self.assertEqual(fresh.excess_tilt_l2.weight,FRESH_EXCESS_TILT_WEIGHT)
         self.assertEqual(fresh.excess_tilt_l2.params,{'max_pitch_deg':FRESH_MAX_PITCH_DEG,'max_roll_deg':FRESH_MAX_ROLL_DEG})
         self.assertFalse(hasattr(old,'excess_tilt_l2'))
-        self.assertIs(fresh.flat_orientation_l2.func,mdp.flat_orientation_l2)
-        self.assertEqual(fresh.flat_orientation_l2.weight,FRESH_FLAT_ORIENTATION_L2_WEIGHT)
-        self.assertFalse(hasattr(old,'flat_orientation_l2'))
         self.assertIs(fresh.lin_vel_z_l2.func,mdp.non_climbing_lin_vel_z_l2)
         self.assertEqual(fresh.lin_vel_z_l2.weight,-2.)
         self.assertIs(fresh.joint_pos_penalty_l1.func,mdp.flat_rolling_posture_l1)
@@ -324,46 +310,30 @@ class FullContractTest(unittest.TestCase):
         self.assertEqual(fresh.joint_pos_penalty_l1.params['stairs_down_scale'],FRESH_STAIRS_DOWN_POSTURE_SCALE)
         self.assertEqual(fresh.joint_pos_penalty_l1.params['l2_scale'],FRESH_POSTURE_L2_SCALE)
         self.assertEqual(fresh.joint_pos_penalty_l1.params['lateral_std'],FRESH_FLAT_MANEUVER_LAT_STD)
-        self.assertIs(fresh.smooth_leg_symmetry_l2.func,mdp.smooth_leg_symmetry_l2)
-        self.assertEqual(fresh.smooth_leg_symmetry_l2.weight,FRESH_SMOOTH_SYMMETRY_WEIGHT)
-        self.assertEqual(fresh.smooth_leg_symmetry_l2.params['lateral_std'],FRESH_SMOOTH_SYMMETRY_LAT_STD)
-        self.assertFalse(hasattr(old,'smooth_leg_symmetry_l2'))
         self.assertIs(fresh.leg_joint_vel_l2.func,mdp.smooth_terrain_leg_vel_l2)
         self.assertEqual(fresh.leg_joint_vel_l2.weight,FRESH_LEG_JOINT_VEL_L2_WEIGHT)
         self.assertEqual(fresh.leg_joint_vel_l2.params['smooth_scale'],FRESH_SMOOTH_LEG_VEL_SCALE)
         self.assertEqual(fresh.leg_joint_vel_l2.params['lateral_std'],FRESH_FLAT_MANEUVER_LAT_STD)
         self.assertFalse(hasattr(old,'leg_joint_vel_l2'))
-        self.assertIs(fresh.smooth_wheel_airborne.func,mdp.smooth_terrain_wheel_airborne)
-        self.assertEqual(fresh.smooth_wheel_airborne.weight,FRESH_SMOOTH_WHEEL_AIR_INIT_WEIGHT)
-        self.assertEqual(fresh.smooth_wheel_airborne.params['force_threshold'],FRESH_WHEEL_CONTACT_THRESHOLD_N)
-        self.assertEqual(fresh.smooth_wheel_airborne.params['slope_scale'],FRESH_SLOPE_WHEEL_AIR_SCALE)
-        self.assertEqual(fresh.smooth_wheel_airborne.params['stairs_down_scale'],FRESH_STAIRS_DOWN_WHEEL_AIR_SCALE)
-        self.assertEqual(fresh.smooth_wheel_airborne.params['lateral_std'],FRESH_FLAT_MANEUVER_LAT_STD)
-        self.assertIs(fresh.obstacle_trot_cadence.func,mdp.obstacle_trot_cadence)
-        self.assertEqual(fresh.obstacle_trot_cadence.weight,FRESH_OBSTACLE_TROT_INIT_WEIGHT)
-        self.assertEqual(fresh.obstacle_trot_cadence.params['force_threshold'],FRESH_WHEEL_CONTACT_THRESHOLD_N)
-        self.assertIs(fresh.obstacle_stride_clearance.func,mdp.obstacle_stride_clearance)
-        self.assertEqual(fresh.obstacle_stride_clearance.weight,FRESH_OBSTACLE_STRIDE_INIT_WEIGHT)
-        self.assertEqual(fresh.obstacle_stride_clearance.params['min_air_time'],FRESH_OBSTACLE_STRIDE_MIN_S)
-        self.assertEqual(fresh.obstacle_stride_clearance.params['max_air_time'],FRESH_OBSTACLE_STRIDE_MAX_S)
-        self.assertIs(fresh.wheel_riser_stumble.func,mdp.wheel_riser_stumble)
-        self.assertEqual(fresh.wheel_riser_stumble.weight,FRESH_WHEEL_RISER_STUMBLE_WEIGHT)
-        self.assertEqual(fresh.wheel_riser_stumble.params['ratio'],FRESH_WHEEL_RISER_STUMBLE_RATIO)
-        self.assertEqual(fresh.wheel_riser_stumble.params['threshold'],FRESH_WHEEL_RISER_STUMBLE_THRESHOLD_N)
-        self.assertEqual(fresh.wheel_riser_stumble.params['force_scale'],FRESH_WHEEL_RISER_STUMBLE_FORCE_SCALE_N)
-        self.assertEqual(fresh.wheel_riser_stumble.params['max_force_penalty'],FRESH_WHEEL_RISER_STUMBLE_MAX_FORCE_PENALTY)
-        self.assertEqual(fresh.wheel_riser_stumble.params['max_total_penalty'],FRESH_WHEEL_RISER_STUMBLE_MAX_TOTAL)
-        for name in ('smooth_wheel_airborne','obstacle_trot_cadence','obstacle_stride_clearance','wheel_riser_stumble'):
-            self.assertFalse(hasattr(old,name))
-        for name in ('feet_contact_without_cmd','joint_mirror','upward','stand_still','joint_pos_penalty'):
-            self.assertIsNone(getattr(fresh,name))
+        for removed in (
+            'flat_orientation_l2','smooth_leg_symmetry_l2','smooth_wheel_airborne',
+            'obstacle_trot_cadence','obstacle_stride_clearance','wheel_riser_stumble',
+            'braking_pitch_roll_rate_l2','wheel_slip_l2','wheel_action_rate_l2',
+            'knee_collapse_guard_l2',
+        ):
+            self.assertFalse(hasattr(fresh,removed),removed)
+            self.assertFalse(hasattr(old,removed),removed)
+        for name in (
+            'feet_contact_without_cmd','joint_mirror','upward','stand_still','joint_pos_penalty',
+            'flat_lateral_ang_vel_l2','joint_acc_wheel_l2','wheel_power',
+        ):
+            self.assertIsNone(getattr(fresh,name),name)
         self.assertEqual(fresh.track_lin_vel_xy_exp.params,{'command_name':'base_velocity','std':.5})
         self.assertEqual(fresh.track_ang_vel_z_exp.params,{'command_name':'base_velocity','std':FRESH_TRACK_YAW_STD})
         self.assertEqual(fresh.action_rate_l2.params,{'max_penalty':20.})
         self.assertEqual(fresh.action_smoothness_l2.params,{'max_penalty':50.})
-        for name in ('wheel_power','joint_acc_wheel_l2','touchdown_velocity_l2'):
-            self.assertEqual(getattr(old,name).weight,getattr(fresh,name).weight)
-        self.assertIsNone(fresh.upward)
+        self.assertEqual(old.touchdown_velocity_l2.weight,fresh.touchdown_velocity_l2.weight)
+        self.assertEqual(len(weights(fresh)),18)
         self.assertFalse(any('air_time' in name or 'lift' in name for name in weights(fresh)))
 
     def test_fresh_stair_tracking_signal_and_normal_slope_upright_gate(self):
@@ -774,34 +744,19 @@ class FullContractTest(unittest.TestCase):
         torch.testing.assert_close(vals[6], torch.tensor(FRESH_WHEEL_RISER_STUMBLE_MAX_TOTAL), atol=1e-6, rtol=0.)
         torch.testing.assert_close(vals[7], torch.tensor(0.0), atol=1e-6, rtol=0.)
 
-        # Verify two-phase automatic curriculum windows (delayed smooth_wheel_airborne + annealed trot/stride)
+        # Verify clean v0.4.0 curriculum keeps only terrain_levels + the 3 original reward ramps.
         with patch('thunder_lab3.tasks.thunder.env_cfg.robot_cfg', return_value=None), \
                 patch('thunder_lab3.tasks.thunder.env_cfg.fresh_actions_cfg', return_value=None):
             fresh_cfg = ThunderFreshEnvCfg()
-        self.assertEqual(fresh_cfg.curriculum.smooth_wheel_airborne.params, dict(
-            term_name='smooth_wheel_airborne',
-            initial_weight=FRESH_SMOOTH_WHEEL_AIR_INIT_WEIGHT,
-            final_weight=FRESH_SMOOTH_WHEEL_AIR_WEIGHT,
-            start_it=FRESH_SMOOTH_WHEEL_AIR_START_IT,
-            end_it=FRESH_SMOOTH_WHEEL_AIR_END_IT,
-        ))
-        self.assertEqual(fresh_cfg.curriculum.obstacle_trot_cadence.params, dict(
-            term_name='obstacle_trot_cadence',
-            initial_weight=FRESH_OBSTACLE_TROT_INIT_WEIGHT,
-            final_weight=FRESH_OBSTACLE_TROT_WEIGHT,
-            start_it=FRESH_OBSTACLE_BOOTSTRAP_START_IT,
-            end_it=FRESH_OBSTACLE_BOOTSTRAP_END_IT,
-        ))
-        self.assertEqual(fresh_cfg.curriculum.obstacle_stride_clearance.params, dict(
-            term_name='obstacle_stride_clearance',
-            initial_weight=FRESH_OBSTACLE_STRIDE_INIT_WEIGHT,
-            final_weight=FRESH_OBSTACLE_STRIDE_WEIGHT,
-            start_it=FRESH_OBSTACLE_BOOTSTRAP_START_IT,
-            end_it=FRESH_OBSTACLE_BOOTSTRAP_END_IT,
-        ))
+        for removed_cur in ('smooth_wheel_airborne', 'obstacle_trot_cadence', 'obstacle_stride_clearance'):
+            self.assertFalse(hasattr(fresh_cfg.curriculum, removed_cur), removed_cur)
+        self.assertEqual(
+            set(k for k, v in vars(fresh_cfg.curriculum).items() if v is not None),
+            {'terrain_levels', 'base_linear_velocity_z', 'base_height', 'undesired_contacts'},
+        )
         weights = {
-            'smooth_wheel_airborne': NS(weight=FRESH_SMOOTH_WHEEL_AIR_INIT_WEIGHT),
-            'obstacle_trot_cadence': NS(weight=FRESH_OBSTACLE_TROT_INIT_WEIGHT),
+            'lin_vel_z_l2': NS(weight=-2.0),
+            'undesired_contacts': NS(weight=UNDESIRED_CONTACT_WEIGHT),
         }
         cenv = NS(
             common_step_counter=0,
@@ -810,31 +765,20 @@ class FullContractTest(unittest.TestCase):
                 set_term_cfg=lambda k, v: weights.update({k: v}),
             ),
         )
-        # Iter 500: smooth_wheel_airborne still -0.05; trot still +1.00
         cenv.common_step_counter = 500 * 24
         self.assertAlmostEqual(
-            thunder_gradual_reward_weight_modification(cenv, None, **fresh_cfg.curriculum.smooth_wheel_airborne.params),
-            FRESH_SMOOTH_WHEEL_AIR_INIT_WEIGHT, places=6,
+            thunder_gradual_reward_weight_modification(cenv, None, **fresh_cfg.curriculum.base_linear_velocity_z.params),
+            -1.0, places=6,
         )
-        self.assertAlmostEqual(
-            thunder_gradual_reward_weight_modification(cenv, None, **fresh_cfg.curriculum.obstacle_trot_cadence.params),
-            FRESH_OBSTACLE_TROT_INIT_WEIGHT, places=6,
-        )
-        # Iter 1750: smooth_wheel_airborne midpoint (-0.525); trot 62.5% annealed
-        cenv.common_step_counter = 1750 * 24
-        self.assertAlmostEqual(
-            thunder_gradual_reward_weight_modification(cenv, None, **fresh_cfg.curriculum.smooth_wheel_airborne.params),
-            0.5 * (FRESH_SMOOTH_WHEEL_AIR_INIT_WEIGHT + FRESH_SMOOTH_WHEEL_AIR_WEIGHT), places=6,
-        )
-        # Iter 2500: both reach exact clean final values (-1.00 and +0.35)
         cenv.common_step_counter = 2500 * 24
         self.assertAlmostEqual(
-            thunder_gradual_reward_weight_modification(cenv, None, **fresh_cfg.curriculum.smooth_wheel_airborne.params),
-            FRESH_SMOOTH_WHEEL_AIR_WEIGHT, places=6,
+            thunder_gradual_reward_weight_modification(cenv, None, **fresh_cfg.curriculum.undesired_contacts.params),
+            0.5 * (UNDESIRED_CONTACT_WEIGHT + UNDESIRED_CONTACT_FINAL_WEIGHT), places=6,
         )
+        cenv.common_step_counter = 5000 * 24
         self.assertAlmostEqual(
-            thunder_gradual_reward_weight_modification(cenv, None, **fresh_cfg.curriculum.obstacle_trot_cadence.params),
-            FRESH_OBSTACLE_TROT_WEIGHT, places=6,
+            thunder_gradual_reward_weight_modification(cenv, None, **fresh_cfg.curriculum.undesired_contacts.params),
+            UNDESIRED_CONTACT_FINAL_WEIGHT, places=6,
         )
 
     def test_tile_exit_and_promotion_use_the_same_boundary(self):

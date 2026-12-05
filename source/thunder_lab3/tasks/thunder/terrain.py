@@ -208,7 +208,11 @@ class ThunderExactStairsGenerator(PerSubTerrainSlopeThresholdGenerator):
             if counts is None:
                 counts = {}
                 self._hybrid_slope_counts = counts
-            key = (id(cfg), round(float(difficulty), 6))
+            # Bucket by difficulty row decile so randomized per-tile difficulty still alternates
+            # 1 smooth 0-40 deg column and 1 rough 0-35 deg column deterministically per row.
+            num_rows = int(getattr(self.cfg, "num_rows", 10) or 10)
+            row_bucket = int(min(max(num_rows - 1, 0), max(0, math.floor(float(difficulty) * num_rows))))
+            key = (id(cfg), row_bucket)
             col_idx = counts.get(key, 0)
             counts[key] = col_idx + 1
             if col_idx % 2 == 1:
@@ -313,7 +317,7 @@ def terrain_cfg():
 
 
 def fresh_terrain_cfg():
-    """Full v0.0.5 15-terrain, 30-column Sim2Real terrain suite."""
+    """Clean original 8-terrain, 20-column Sim2Real suite (20% stairs_up, exact 90-deg stairs, 1+1 hybrid slopes)."""
     p = FRESH_TERRAIN_PROPORTIONS
     return TerrainGeneratorCfg(
         class_type=ThunderExactStairsGenerator,
@@ -349,27 +353,6 @@ def fresh_terrain_cfg():
                 platform_width=3.0,
                 holes=False,
             ),
-            "ramp_stair_split_up": ThunderMeshTerrainCfg(
-                proportion=p["ramp_stair_split_up"],
-                function=ramp_stair_split_terrain,
-                inverted=True,
-                step_height_range=(0.04, 0.20),
-                step_width=0.30,
-                num_steps=6,
-            ),
-            "ramp_stair_split_down": ThunderMeshTerrainCfg(
-                proportion=p["ramp_stair_split_down"],
-                function=ramp_stair_split_terrain,
-                inverted=False,
-                step_height_range=(0.04, 0.20),
-                step_width=0.30,
-                num_steps=6,
-            ),
-            "single_curb_step": ThunderMeshTerrainCfg(
-                proportion=p["single_curb_step"],
-                function=single_curb_step_terrain,
-                curb_height_range=(0.05, 0.22),
-            ),
             "boxes": ThunderMeshTerrainCfg(
                 proportion=p["boxes"],
                 function=bounded_boxes_terrain,
@@ -403,28 +386,6 @@ def fresh_terrain_cfg():
                 hybrid_rough_slope=True,
                 rough_slope_deg_range=(0.0, 35.0),
                 rough_bump_range=(0.012, 0.038),
-            ),
-            "crossfall": ThunderMeshTerrainCfg(
-                proportion=p["crossfall"],
-                function=crossfall_terrain,
-                angle_deg_range=(2.0, 14.0),
-            ),
-            "skew_threshold": ThunderMeshTerrainCfg(
-                proportion=p["skew_threshold"],
-                function=skew_threshold_terrain,
-                height_range=(0.025, 0.085),
-                skew_deg_range=(0.0, 24.0),
-            ),
-            "shallow_gutter": ThunderMeshTerrainCfg(
-                proportion=p["shallow_gutter"],
-                function=shallow_gutter_terrain,
-                depth_range=(0.02, 0.07),
-                skew_deg_range=(0.0, 20.0),
-            ),
-            "offset_pavers": ThunderMeshTerrainCfg(
-                proportion=p["offset_pavers"],
-                function=offset_pavers_terrain,
-                height_range=(0.02, 0.09),
             ),
             "wave": ThunderMeshTerrainCfg(
                 proportion=p["wave"],

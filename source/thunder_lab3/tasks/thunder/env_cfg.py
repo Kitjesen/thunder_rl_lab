@@ -206,11 +206,15 @@ class RewardsCfg:
 
 @configclass
 class FreshRewardsCfg(RewardsCfg):
-    # Contact onsets reward bouncing, and diagonal joint signs are not a verified symmetry.
+    # Clean original a1882c2 minimal reward architecture (no gait/stumble/airborne/duplicate patches).
     feet_contact_without_cmd=None
     joint_mirror=None
-    # Velocity rewards already gate on uprightness; avoid a large stand-still survival bonus.
     upward=None
+    stand_still=None
+    joint_pos_penalty=None
+    flat_lateral_ang_vel_l2=None
+    joint_acc_wheel_l2=None
+    wheel_power=None
     track_lin_vel_xy_exp=RewardTermCfg(func=go2_rewards.track_lin_vel_xy_exp,weight=2.,
         params={'command_name':'base_velocity','std':.5})
     track_ang_vel_z_exp=RewardTermCfg(func=go2_rewards.track_ang_vel_z_exp,weight=1.,
@@ -231,64 +235,25 @@ class FreshRewardsCfg(RewardsCfg):
     # Wheel impact guard scaled to ~2.07x static weight (482 N): clears normal L7/L9 climb load (<889 N p99.5).
     contact_forces=RewardTermCfg(func=lab_mdp.contact_forces,weight=-.01,
         params={'threshold':CONTACT_FORCE_THRESHOLD_N,'sensor_cfg':WHEEL_CONTACTS})
-    # 25 N threshold + bounded force-proportional impulse on stairs/rough/curbs; tightened 10 N x 2x on flat/slopes/crossfall.
-    undesired_contacts=RewardTermCfg(func=mdp.terrain_aware_undesired_contacts,weight=UNDESIRED_CONTACT_WEIGHT,
-        params={'threshold':UNDESIRED_CONTACT_THRESHOLD_N,'sensor_cfg':NONWHEEL_CONTACTS,
-                'smooth_threshold':UNDESIRED_CONTACT_SMOOTH_THRESHOLD_N,'smooth_scale':UNDESIRED_CONTACT_SMOOTH_SCALE,
-                'smooth_terrains':mdp.SMOOTH_ROLLING_TERRAINS + mdp.CROSSFALL_TERRAINS,
-                'force_scale':UNDESIRED_CONTACT_FORCE_SCALE_N,'max_force_penalty':UNDESIRED_CONTACT_MAX_FORCE_PENALTY,
-                'max_total_penalty':UNDESIRED_CONTACT_MAX_TOTAL})
-    # Replace the old whole-leg posture costs instead of stacking both objectives.
-    stand_still=None
-    joint_pos_penalty=None
-    # All-terrain hip anti-splay/anti-pinch centered on vertical 0.0 rad (1.5x inward, Gaussian lateral relaxation).
+    # Clean original binary non-wheel contact count (50 N threshold, ramps -1 -> -2 over 5k updates).
+    undesired_contacts=RewardTermCfg(func=lab_mdp.undesired_contacts,weight=UNDESIRED_CONTACT_WEIGHT,
+        params={'threshold':UNDESIRED_CONTACT_THRESHOLD_N,'sensor_cfg':NONWHEEL_CONTACTS})
+    # Original clean all-terrain hip anti-splay (4x straight, smoothly relaxed on vy/wz maneuvers).
     hip_pos_penalty_l1=RewardTermCfg(func=mdp.hip_deviation_l1,weight=FRESH_HIP_POS_PENALTY_WEIGHT,
         params={'command_name':'base_velocity','asset_cfg':HIPS,
-                'straight_scale':FRESH_HIP_STRAIGHT_SCALE,'tuck_target_rad':FRESH_HIP_TUCK_TARGET_RAD,
-                'lateral_std':FRESH_HIP_LATERAL_STD,'l2_scale':FRESH_HIP_L2_SCALE,
-                'outward_l1_scale':FRESH_HIP_OUTWARD_L1_SCALE,'outward_l2_scale':FRESH_HIP_OUTWARD_L2_SCALE,
-                'over_inward_rad':FRESH_HIP_OVER_INWARD_RAD,'over_inward_l2_scale':FRESH_HIP_OVER_INWARD_L2_SCALE})
+                'straight_scale':FRESH_HIP_STRAIGHT_SCALE,'lateral_std':FRESH_HIP_LATERAL_STD})
     # Deadbanded anti-rearing & roll guard: free up to 42 deg pitch / 10 deg roll, quadratic above.
     excess_tilt_l2=RewardTermCfg(func=mdp.excess_tilt_l2,weight=FRESH_EXCESS_TILT_WEIGHT,
         params={'max_pitch_deg':FRESH_MAX_PITCH_DEG,'max_roll_deg':FRESH_MAX_ROLL_DEG})
-    # Flat-only body levelness so high-speed runs stay horizontal without resisting 40-deg slopes.
-    flat_orientation_l2=RewardTermCfg(func=mdp.flat_orientation_l2,weight=FRESH_FLAT_ORIENTATION_L2_WEIGHT)
+    # Original rolling suspension discipline on straight flat (8x moving / 10x standing, 1x everywhere else, relaxed on vy/wz).
     joint_pos_penalty_l1=RewardTermCfg(func=mdp.flat_rolling_posture_l1,weight=FRESH_JOINT_POS_PENALTY_WEIGHT,
         params={'command_name':'base_velocity','asset_cfg':SceneEntityCfg('robot',joint_names=['.*_(thigh|calf)_joint']),
                 'flat_moving_scale':FRESH_FLAT_POSTURE_SCALE,'stand_still_scale':FRESH_STAND_STILL_POSTURE_SCALE,
                 'slope_scale':FRESH_SLOPE_POSTURE_SCALE,'stairs_down_scale':FRESH_STAIRS_DOWN_POSTURE_SCALE,
                 'l2_scale':FRESH_POSTURE_L2_SCALE,'lateral_std':FRESH_FLAT_MANEUVER_LAT_STD})
-    smooth_leg_symmetry_l2=RewardTermCfg(func=mdp.smooth_leg_symmetry_l2,weight=FRESH_SMOOTH_SYMMETRY_WEIGHT,
-        params={'command_name':'base_velocity','asset_cfg':LEGS,'lateral_std':FRESH_SMOOTH_SYMMETRY_LAT_STD})
     leg_joint_vel_l2=RewardTermCfg(func=mdp.smooth_terrain_leg_vel_l2,weight=FRESH_LEG_JOINT_VEL_L2_WEIGHT,
         params={'command_name':'base_velocity','asset_cfg':LEGS,'smooth_scale':FRESH_SMOOTH_LEG_VEL_SCALE,
                 'lateral_std':FRESH_FLAT_MANEUVER_LAT_STD})
-    smooth_wheel_airborne=RewardTermCfg(func=mdp.smooth_terrain_wheel_airborne,weight=FRESH_SMOOTH_WHEEL_AIR_INIT_WEIGHT,
-        params={'command_name':'base_velocity','sensor_cfg':WHEEL_CONTACTS,'force_threshold':FRESH_WHEEL_CONTACT_THRESHOLD_N,
-                'slope_scale':FRESH_SLOPE_WHEEL_AIR_SCALE,'stairs_down_scale':FRESH_STAIRS_DOWN_WHEEL_AIR_SCALE,
-                'crossfall_scale':FRESH_CROSSFALL_WHEEL_AIR_SCALE,'lateral_std':FRESH_FLAT_MANEUVER_LAT_STD})
-    obstacle_trot_cadence=RewardTermCfg(func=mdp.obstacle_trot_cadence,weight=FRESH_OBSTACLE_TROT_INIT_WEIGHT,
-        params={'command_name':'base_velocity','sensor_cfg':WHEEL_CONTACTS,'force_threshold':FRESH_WHEEL_CONTACT_THRESHOLD_N})
-    obstacle_stride_clearance=RewardTermCfg(func=mdp.obstacle_stride_clearance,weight=FRESH_OBSTACLE_STRIDE_INIT_WEIGHT,
-        params={'command_name':'base_velocity','sensor_cfg':WHEEL_CONTACTS,
-                'min_air_time':FRESH_OBSTACLE_STRIDE_MIN_S,'max_air_time':FRESH_OBSTACLE_STRIDE_MAX_S})
-    wheel_riser_stumble=RewardTermCfg(func=mdp.wheel_riser_stumble,weight=FRESH_WHEEL_RISER_STUMBLE_WEIGHT,
-        params={'sensor_cfg':WHEEL_CONTACTS,'ratio':FRESH_WHEEL_RISER_STUMBLE_RATIO,
-                'threshold':FRESH_WHEEL_RISER_STUMBLE_THRESHOLD_N,
-                'force_scale':FRESH_WHEEL_RISER_STUMBLE_FORCE_SCALE_N,
-                'max_force_penalty':FRESH_WHEEL_RISER_STUMBLE_MAX_FORCE_PENALTY,
-                'max_total_penalty':FRESH_WHEEL_RISER_STUMBLE_MAX_TOTAL})
-    braking_pitch_roll_rate_l2=RewardTermCfg(func=mdp.braking_pitch_roll_rate_l2,weight=BRAKING_PITCH_ROLL_RATE_L2_WEIGHT,
-        params={'command_name':'base_velocity','transient_boost':1.0})
-    wheel_slip_l2=RewardTermCfg(func=mdp.wheel_slip_l2,weight=WHEEL_SLIP_L2_WEIGHT,
-        params={'asset_cfg':WHEEL_SLIP_ROBOT,'sensor_cfg':WHEEL_CONTACTS,
-                'wheel_radius':THUNDER_WHEEL_RADIUS_M,'axis_signs':URDF_WHEEL_AXIS_SIGNS,
-                'deadband':WHEEL_SLIP_DEADBAND_MPS,'force_threshold':FRESH_WHEEL_CONTACT_THRESHOLD_N})
-    wheel_action_rate_l2=RewardTermCfg(func=mdp.wheel_action_rate_l2,weight=WHEEL_ACTION_RATE_L2_WEIGHT)
-    knee_collapse_guard_l2=RewardTermCfg(func=mdp.knee_collapse_guard_l2,weight=KNEE_COLLAPSE_GUARD_L2_WEIGHT,
-        params={'asset_cfg':CALVES,'max_flex_rad':KNEE_COLLAPSE_MAX_FLEX_RAD,
-                'ext_signs':KNEE_COLLAPSE_EXT_SIGNS,
-                'smooth_terrains':mdp.SMOOTH_ROLLING_TERRAINS + mdp.CROSSFALL_TERRAINS})
 
 
 @configclass
@@ -327,18 +292,6 @@ class FreshCurriculumCfg(CurriculumCfg):
         params={'term_name':'undesired_contacts','initial_weight':UNDESIRED_CONTACT_WEIGHT,
                 'final_weight':UNDESIRED_CONTACT_FINAL_WEIGHT,'start_it':0,
                 'end_it':UNDESIRED_CONTACT_FINAL_UPDATE})
-    smooth_wheel_airborne=CurriculumTermCfg(func=thunder_gradual_reward_weight_modification,
-        params={'term_name':'smooth_wheel_airborne','initial_weight':FRESH_SMOOTH_WHEEL_AIR_INIT_WEIGHT,
-                'final_weight':FRESH_SMOOTH_WHEEL_AIR_WEIGHT,'start_it':FRESH_SMOOTH_WHEEL_AIR_START_IT,
-                'end_it':FRESH_SMOOTH_WHEEL_AIR_END_IT})
-    obstacle_trot_cadence=CurriculumTermCfg(func=thunder_gradual_reward_weight_modification,
-        params={'term_name':'obstacle_trot_cadence','initial_weight':FRESH_OBSTACLE_TROT_INIT_WEIGHT,
-                'final_weight':FRESH_OBSTACLE_TROT_WEIGHT,'start_it':FRESH_OBSTACLE_BOOTSTRAP_START_IT,
-                'end_it':FRESH_OBSTACLE_BOOTSTRAP_END_IT})
-    obstacle_stride_clearance=CurriculumTermCfg(func=thunder_gradual_reward_weight_modification,
-        params={'term_name':'obstacle_stride_clearance','initial_weight':FRESH_OBSTACLE_STRIDE_INIT_WEIGHT,
-                'final_weight':FRESH_OBSTACLE_STRIDE_WEIGHT,'start_it':FRESH_OBSTACLE_BOOTSTRAP_START_IT,
-                'end_it':FRESH_OBSTACLE_BOOTSTRAP_END_IT})
 
 
 @configclass

@@ -348,8 +348,15 @@ def verify_student_contract(env, *, fresh=False):
     targets=probe[:,:12]*scales+offset
     if fresh:
         import os
+        from thunder_lab3.assets.contract import REAR_CALF_ELBOW_MAX_RAD
         asset=validate_urdf(os.environ["NEWPOSE_URDF"],pose=pose)
-        limits=asset["joint_position_limits"]
+        limits=dict(asset["joint_position_limits"])
+        if "rr_calf_joint" in limits:
+            lo,hi=limits["rr_calf_joint"]
+            limits["rr_calf_joint"]=(max(lo,-REAR_CALF_ELBOW_MAX_RAD),hi)
+        if "rl_calf_joint" in limits:
+            lo,hi=limits["rl_calf_joint"]
+            limits["rl_calf_joint"]=(lo,min(hi,REAR_CALF_ELBOW_MAX_RAD))
         bounds=torch.tensor([limits[name] for name in LEG_JOINTS],device=env.device)
         targets=targets.clamp(min=bounds[:,0],max=bounds[:,1])
         wheel_limits=torch.tensor([asset["wheel_velocity_limits"][name] for name in JOINTS[12:]],device=env.device)

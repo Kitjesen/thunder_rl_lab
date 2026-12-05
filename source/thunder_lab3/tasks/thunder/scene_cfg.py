@@ -9,7 +9,7 @@ from isaaclab.scene import InteractiveSceneCfg
 from isaaclab.sensors import ContactSensorCfg, RayCasterCfg, patterns
 from isaaclab.terrains import TerrainImporterCfg
 from isaaclab.utils import configclass
-from thunder_lab3.assets.contract import validate_urdf
+from thunder_lab3.assets.contract import REAR_CALF_ELBOW_MAX_RAD, validate_urdf
 from thunder_lab3.tasks.thunder.config import (
     ACTION_DELAY_MAX_STEPS,
     WHEEL_NO_LOAD_VELOCITY_RAD_S,
@@ -159,8 +159,15 @@ class ActionsCfg:
 
 
 def fresh_actions_cfg(max_delay_steps: int = ACTION_DELAY_MAX_STEPS):
-    """Bound fresh-policy leg targets and wheel velocity targets by URDF limits with CAN action delay."""
+    """Bound fresh-policy leg targets (aligned to 5.65 rad rear-calf elbow bound) and wheel velocity targets."""
     asset = validate_urdf(os.environ["NEWPOSE_URDF"])
+    leg_limits = dict(asset["joint_position_limits"])
+    if "rr_calf_joint" in leg_limits:
+        lo, hi = leg_limits["rr_calf_joint"]
+        leg_limits["rr_calf_joint"] = (max(lo, -REAR_CALF_ELBOW_MAX_RAD), hi)
+    if "rl_calf_joint" in leg_limits:
+        lo, hi = leg_limits["rl_calf_joint"]
+        leg_limits["rl_calf_joint"] = (lo, min(hi, REAR_CALF_ELBOW_MAX_RAD))
     return ActionsCfg(
         joint_pos=DelayedJointPositionActionCfg(
             asset_name="robot",
@@ -168,7 +175,7 @@ def fresh_actions_cfg(max_delay_steps: int = ACTION_DELAY_MAX_STEPS):
             preserve_order=True,
             scale={".*_hip_joint": .125, "^(?!.*_hip_joint).*": .25},
             use_default_offset=True,
-            clip=asset["joint_position_limits"],
+            clip=leg_limits,
             max_delay_steps=int(max_delay_steps),
         ),
         joint_vel=DelayedJointVelocityActionCfg(

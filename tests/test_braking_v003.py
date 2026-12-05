@@ -385,7 +385,7 @@ class BrakingV003IsaacLabTests(unittest.TestCase):
         self.assertEqual(train.actions.joint_pos.max_delay_steps, ACTION_DELAY_MAX_STEPS)
         self.assertEqual(train.actions.joint_vel.max_delay_steps, ACTION_DELAY_MAX_STEPS)
         self.assertTrue(train.actions.joint_vel.enable_back_emf_clip)
-        self.assertTrue(train.commands.base_velocity.enable_aggressive_bursts)
+        self.assertFalse(train.commands.base_velocity.enable_aggressive_bursts)
         # super().__post_init__() calls legacy robot_cfg() first; ThunderFreshEnvCfg overrides with RS04 15.0 rad/s.
         self.assertEqual(captured_robot_kwargs[1]["leg_velocity_limit"], LEG_ACTUATOR_VELOCITY_LIMIT_RAD_S)
         self.assertEqual(captured_robot_kwargs[-1]["leg_velocity_limit"], LEG_ACTUATOR_VELOCITY_LIMIT_RAD_S)
@@ -400,10 +400,8 @@ class BrakingV003IsaacLabTests(unittest.TestCase):
         self.assertEqual(play.actions.joint_vel.max_delay_steps, 0)
         self.assertTrue(play.actions.joint_vel.enable_back_emf_clip)
         self.assertFalse(play.commands.base_velocity.enable_aggressive_bursts)
-        self.assertEqual(train.rewards.wheel_slip_l2.weight, WHEEL_SLIP_L2_WEIGHT)
-        self.assertEqual(train.rewards.knee_collapse_guard_l2.weight, KNEE_COLLAPSE_GUARD_L2_WEIGHT)
-        self.assertEqual(train.rewards.knee_collapse_guard_l2.params["max_flex_rad"], KNEE_COLLAPSE_MAX_FLEX_RAD)
-        self.assertEqual(train.rewards.knee_collapse_guard_l2.params["ext_signs"], KNEE_COLLAPSE_EXT_SIGNS)
+        for removed in ("wheel_slip_l2", "knee_collapse_guard_l2", "braking_pitch_roll_rate_l2", "wheel_action_rate_l2"):
+            self.assertFalse(hasattr(train.rewards, removed), removed)
         self.assertIsNone(play.events.randomize_leg_joint_friction)
         self.assertIsNone(play.events.randomize_wheel_joint_friction)
         # 1:1 wheel margin compensation stays active in both train and play (both use Newton margin=0.01).

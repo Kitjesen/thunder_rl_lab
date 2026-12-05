@@ -339,10 +339,19 @@ class ThunderMoeCtsRunner(MoeCtsRunner):
                     raw_env._thunder_curriculum_schedule = dict(self._curriculum_schedule)
                 if getattr(raw_env, "reward_manager", None) is not None:
                     curriculum_cfg = getattr(getattr(raw_env, "cfg", None), "curriculum", None)
-                    for name in ("base_linear_velocity_z", "base_height", "undesired_contacts"):
-                        term = getattr(curriculum_cfg, name, None)
-                        if term is not None:
-                            term.func(raw_env, env_ids=None, **term.params)
+                    if curriculum_cfg is not None:
+                        for name in vars(curriculum_cfg):
+                            if name == "terrain_levels":
+                                continue
+                            term = getattr(curriculum_cfg, name, None)
+                            params = getattr(term, "params", None)
+                            if (
+                                term is not None
+                                and callable(getattr(term, "func", None))
+                                and isinstance(params, dict)
+                                and ("term_name" in params or name in ("base_linear_velocity_z", "base_height", "undesired_contacts"))
+                            ):
+                                term.func(raw_env, env_ids=None, **params)
                 if getattr(raw_env, "command_manager", None) is not None:
                     cmd = raw_env.command_manager.get_term("base_velocity")
                     if cmd is not None and hasattr(cmd, "_update_command_range_curriculum"):

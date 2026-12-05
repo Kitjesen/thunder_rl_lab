@@ -72,20 +72,20 @@ def _assert_tile_mesh_valid(testcase: unittest.TestCase, mesh, origin, size=(8.0
 
 class TerrainsV005OfflineTests(unittest.TestCase):
     def test_v005_30col_layout_and_training_constants(self):
-        self.assertEqual(VERSION, "0.3.2")
-        self.assertEqual(TERRAIN_SCHEMA, "thunder_elbow_locomotion_v0_3_2")
-        self.assertEqual(FRESH_TERRAIN_NUM_COLS, 30)
-        self.assertEqual(len(FRESH_TERRAIN_COL_COUNTS), 15)
-        self.assertEqual(sum(FRESH_TERRAIN_COL_COUNTS.values()), 30)
+        self.assertEqual(VERSION, "0.4.0")
+        self.assertEqual(TERRAIN_SCHEMA, "thunder_elbow_clean_v0_4_0")
+        self.assertEqual(FRESH_TERRAIN_NUM_COLS, 20)
+        self.assertEqual(len(FRESH_TERRAIN_COL_COUNTS), 8)
+        self.assertEqual(sum(FRESH_TERRAIN_COL_COUNTS.values()), 20)
         self.assertAlmostEqual(sum(FRESH_TERRAIN_PROPORTIONS.values()), 1.0, places=12)
         self.assertEqual(set(FRESH_TERRAIN_COL_COUNTS.keys()), set(EVAL_TERRAIN_MAP.values()))
-        self.assertEqual(TEACHER_ENV_RATIO, 0.35)
-        self.assertEqual(LEG_STIFFNESS_SCALE_RANGE, (0.75, 1.35))
-        self.assertEqual(LEG_DAMPING_SCALE_RANGE, (0.55, 1.35))
-        self.assertEqual(WHEEL_DAMPING_SCALE_RANGE, (0.65, 1.35))
-        self.assertEqual(FRESH_ACTION_SMOOTHNESS_L2_WEIGHT, -0.015)
-        self.assertEqual(STAIR_STEP_WIDTH_RANGE, (0.25, 0.34))
-        self.assertEqual(STAIR_OBLIQUE_SPAWN_PROB, 0.30)
+        self.assertEqual(TEACHER_ENV_RATIO, 0.50)
+        self.assertEqual(LEG_STIFFNESS_SCALE_RANGE, (0.85, 1.15))
+        self.assertEqual(LEG_DAMPING_SCALE_RANGE, (0.80, 1.20))
+        self.assertEqual(WHEEL_DAMPING_SCALE_RANGE, (0.85, 1.15))
+        self.assertEqual(FRESH_ACTION_SMOOTHNESS_L2_WEIGHT, -0.01)
+        self.assertEqual(STAIR_STEP_WIDTH_RANGE, (0.26, 0.30))
+        self.assertEqual(STAIR_OBLIQUE_SPAWN_PROB, 0.0)
 
     def test_all_new_and_upgraded_meshes_watertight_across_l0_to_l9(self):
         size = (8.0, 8.0)
@@ -160,9 +160,8 @@ class TerrainsV005OfflineTests(unittest.TestCase):
         per_tile_tris["hf_pyramid_slope"] //= 2
         per_tile_tris["hf_pyramid_slope_inv"] //= 2
         total_v005_tris = sum(cols * 10 * per_tile_tris[k] for k, cols in FRESH_TERRAIN_COL_COUNTS.items())
-        # v0.0.4 had 2 cols random_rough (2*10*12800=256k) + 1 col wave (10*12800=128k) = 384k+ tris.
-        # v0.0.5 spans 15 terrains across 30 cols while staying ~25% below v0.0.4's static triangle count.
-        self.assertLess(total_v005_tris, 320_000, f"Unexpectedly high static tri count: {total_v005_tris}")
+        # Clean v0.4.0 8-terrain 20-col static mesh budget stays below original a1882c2 (~512k tris).
+        self.assertLess(total_v005_tris, 500_000, f"Unexpectedly high static tri count: {total_v005_tris}")
 
     def test_scheduled_ppo_hyperparams_warmstart_and_fresh_windows(self):
         # Warmstart: hold full exploration [0, 1000], linearly anneal [1000, 3000], hold floor > 3000.
