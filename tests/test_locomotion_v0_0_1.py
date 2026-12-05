@@ -23,273 +23,179 @@ from thunder_lab3.assets.contract import (
 )
 from thunder_lab3.tasks.thunder import FRESH_TASK_ID, LEGACY_TASK_ID, LOCOMOTION_TASK_ID
 from thunder_lab3.tasks.thunder.config import (
+    BOXES_PROPORTION,
     CONTACT_FORCE_THRESHOLD_N,
     ENTROPY_COEF,
     EVAL_TERRAIN_MAP,
     EXPERIMENT_NAME,
-    FRESH_CALF_OVEREXT_SCALE,
-    FRESH_CALF_SPLAY_WEIGHT,
+    FLAT_PROPORTION,
     FRESH_EXCESS_TILT_WEIGHT,
+    FRESH_FLAT_ORIENTATION_L2_WEIGHT,
     FRESH_FLAT_POSTURE_SCALE,
-    FRESH_FLAT_TURN_LEG_VEL_SCALE,
-    FRESH_GAIT_CONTACT_THRESHOLD_N,
-    FRESH_GAIT_MIN_CMD_SPEED,
-    FRESH_HIP_LATERAL_L2_SCALE,
+    FRESH_HEIGHT_FINAL_SCALE,
+    FRESH_HEIGHT_MAX_REF_LAG,
+    FRESH_HEIGHT_MAX_REF_SPEED,
+    FRESH_HEIGHT_MIN_NORMAL_COS,
+    FRESH_HEIGHT_TOLERANCE,
+    FRESH_HIP_L2_SCALE,
+    FRESH_HIP_LATERAL_STD,
+    FRESH_HIP_OUTWARD_L1_SCALE,
+    FRESH_HIP_OUTWARD_L2_SCALE,
+    FRESH_HIP_OVER_INWARD_L2_SCALE,
+    FRESH_HIP_OVER_INWARD_RAD,
     FRESH_HIP_POS_PENALTY_WEIGHT,
-    FRESH_HIP_SPLAY_L2_WEIGHT,
     FRESH_HIP_STRAIGHT_SCALE,
-    FRESH_HIP_SYM_L2_SCALE,
-    FRESH_HIP_VEL_L2_WEIGHT,
-    FRESH_HIP_VEL_LATERAL_SCALE,
+    FRESH_HIP_TUCK_TARGET_RAD,
     FRESH_JOINT_POS_PENALTY_WEIGHT,
     FRESH_JOINT_TORQUES_L2_WEIGHT,
-    FRESH_KNEE_ABOVE_CHASSIS_WEIGHT,
     FRESH_LEG_JOINT_VEL_L2_WEIGHT,
-    FRESH_LOCAL_FLAT_LEG_LOCK_L2_WEIGHT,
-    FRESH_LOCAL_FLAT_MAX_PTP_M,
-    FRESH_LOCAL_FLAT_SYM_SCALE,
-    FRESH_LOCAL_FLAT_TURN_SCALE,
-    FRESH_LOCAL_FLAT_X,
-    FRESH_MAX_CALF_FWD_DEG,
-    FRESH_MAX_KNEE_ABOVE_HIP_M,
     FRESH_MAX_PITCH_DEG,
-    FRESH_MAX_PITCH_DOWN_DEG,
     FRESH_MAX_ROLL_DEG,
-    FRESH_MAX_WHEEL_BEHIND_HIP_M,
-    FRESH_MIN_CALF_FWD_DEG,
-    FRESH_PITCH_DOWN_SCALE,
-    FRESH_ROUGH_DOUBLE_FLIGHT_DOWN_PITCH_DEG,
-    FRESH_ROUGH_DOUBLE_FLIGHT_DOWN_SCALE,
-    FRESH_ROUGH_DOUBLE_FLIGHT_ENTRY_FRONT_SCALE,
-    FRESH_ROUGH_DOUBLE_FLIGHT_ENTRY_PITCH_DEG,
-    FRESH_ROUGH_DOUBLE_FLIGHT_MULTI_AIR_SCALE,
-    FRESH_ROUGH_DOUBLE_FLIGHT_WEIGHT,
-    FRESH_ROUGH_OVERHANG_MAX_AIR_S,
-    FRESH_ROUGH_OVERHANG_PENALTY_WEIGHT,
-    FRESH_ROUGH_STRIDE_MAX_AIR_S,
-    FRESH_ROUGH_STRIDE_MIN_AIR_S,
-    FRESH_ROUGH_STRIDE_REAR_SCALE,
-    FRESH_ROUGH_STRIDE_RHYTHM_WEIGHT,
-    FRESH_ROUGH_STRIDE_STUTTER_SCALE,
-    FRESH_ROUGH_SWING_CLEARANCE_AHEAD_M,
-    FRESH_ROUGH_SWING_CLEARANCE_ALLOW_SINGLE,
-    FRESH_ROUGH_SWING_CLEARANCE_ENTRY_SCALE,
-    FRESH_ROUGH_SWING_CLEARANCE_MAX_DOWN_PITCH_DEG,
-    FRESH_ROUGH_SWING_CLEARANCE_OVER_TREAD_M,
-    FRESH_ROUGH_SWING_CLEARANCE_TARGET_M,
-    FRESH_ROUGH_SWING_CLEARANCE_WEIGHT,
-    FRESH_ROUGH_TROT_GAIT_WEIGHT,
+    FRESH_OBSTACLE_STRIDE_MAX_S,
+    FRESH_OBSTACLE_STRIDE_MIN_S,
+    FRESH_OBSTACLE_STRIDE_WEIGHT,
+    FRESH_OBSTACLE_TROT_WEIGHT,
+    FRESH_SLOPE_POSTURE_SCALE,
+    FRESH_SLOPE_WHEEL_AIR_SCALE,
+    FRESH_POSTURE_L2_SCALE,
     FRESH_SMOOTH_LEG_VEL_SCALE,
-    FRESH_SMOOTH_WHEEL_AIRBORNE_FLAT_LATERAL_SCALE,
-    FRESH_SMOOTH_WHEEL_AIRBORNE_FLAT_TURN_MULTI_SCALE,
-    FRESH_SMOOTH_WHEEL_AIRBORNE_FLAT_TURN_SCALE,
-    FRESH_SMOOTH_WHEEL_AIRBORNE_SLOPE_SCALE,
-    FRESH_SMOOTH_WHEEL_AIRBORNE_TURN_CMD,
-    FRESH_SMOOTH_WHEEL_AIRBORNE_WEIGHT,
-    FRESH_STAIR_DROP_EDGE_FINAL_UPDATE,
-    FRESH_STAIR_DROP_EDGE_FINAL_WEIGHT,
-    FRESH_STAIR_DROP_EDGE_START_UPDATE,
-    FRESH_STAIR_DROP_EDGE_WEIGHT,
-    FRESH_STAIR_EDGE_SLIP_MIN_CONTACT_S,
-    FRESH_STAIR_EDGE_SLIP_WEIGHT,
-    FRESH_STAIR_WHEEL_LOCK_AIR_DEADBAND_MPS,
-    FRESH_STAIR_WHEEL_LOCK_AIR_SCALE,
-    FRESH_STAIR_WHEEL_LOCK_DEADBAND_MPS,
-    FRESH_STAIR_WHEEL_LOCK_GND_SCALE,
-    FRESH_STAIR_WHEEL_LOCK_REVERSE_DEADBAND_MPS,
-    FRESH_STAIR_WHEEL_LOCK_REVERSE_SCALE,
-    FRESH_STAIR_WHEEL_LOCK_WEIGHT,
+    FRESH_SMOOTH_SYMMETRY_LAT_STD,
+    FRESH_SMOOTH_SYMMETRY_WEIGHT,
+    FRESH_SMOOTH_WHEEL_AIR_WEIGHT,
+    FRESH_STAIRS_DOWN_POSTURE_SCALE,
+    FRESH_STAIRS_DOWN_WHEEL_AIR_SCALE,
     FRESH_STAND_STILL_POSTURE_SCALE,
-    FRESH_STRAIGHT_VY_L2_WEIGHT,
+    FRESH_TARGET_HEIGHT,
     FRESH_TRACK_YAW_STD,
-    FRESH_TRACK_YAW_WEIGHT,
-    FRESH_UNEVEN_STALL_MIN_CMD,
-    FRESH_UNEVEN_STALL_MIN_RATIO,
-    FRESH_UNEVEN_STALL_WEIGHT,
-    FRESH_UNEVEN_STUMBLE_FINAL_UPDATE,
-    FRESH_UNEVEN_STUMBLE_FINAL_WEIGHT,
-    FRESH_UNEVEN_STUMBLE_FORCE_RATIO,
-    FRESH_UNEVEN_STUMBLE_MIN_XY_N,
-    FRESH_UNEVEN_STUMBLE_ORTHO_FORCE_SCALE_N,
-    FRESH_UNEVEN_STUMBLE_ORTHO_GRACE_STEPS,
-    FRESH_UNEVEN_STUMBLE_ORTHO_MIN_XY_N,
-    FRESH_UNEVEN_STUMBLE_WALL_SCRUB_SCALE,
-    FRESH_UNEVEN_STUMBLE_WEIGHT,
-    FRESH_WHEEL_AIR_SPEED_MARGIN,
-    FRESH_WHEEL_DAMPING,
-    FRESH_WHEEL_GND_SLIP_DEADBAND,
-    FRESH_WHEEL_GND_YAW_DEADBAND_SCALE,
-    FRESH_WHEEL_RADIUS_M,
-    FRESH_WHEEL_RETREAT_WEIGHT,
-    FRESH_WHEEL_REVERSE_SCALE,
-    FRESH_WHEEL_REVERSE_YAW_SCALE,
-    FRESH_WHEEL_SLIP_WEIGHT,
+    FRESH_WHEEL_CONTACT_THRESHOLD_N,
     FRESH_WHEEL_TORQUES_L2_WEIGHT,
-    FRESH_WHEEL_YAW_MARGIN_SCALE,
     FRICTION_RANGE,
     IMU_TILT_BIAS_RAD,
+    KNEE_COLLAPSE_GUARD_L2_WEIGHT,
+    KNEE_COLLAPSE_MIN_CALF_RAD,
+    LEG_ACTUATOR_VELOCITY_LIMIT_RAD_S,
+    LEG_JOINT_FRICTION_RANGE_NM,
     MAX_INIT_TERRAIN_LEVEL,
-    MIRROR_LOSS_COEF,
     RANDOM_ROUGH_PROPORTION,
+    SLOPE_DOWN_PROPORTION,
     SOLVER_NJMAX,
     STAIR_COMMAND_RANGES,
     STAIR_COMMAND_RESAMPLING_TIME_S,
-    STAIR_DROP_EDGE_MARGIN_M,
-    STAIR_DROP_EDGE_MIN_DROP_M,
-    STAIR_EXACT_GRID_RES_M,
     STAIR_STEP_WIDTH_RANGE,
     STAIRS_UP_PROPORTION,
-    STUDENT_PPO_GRAD_COEF,
     TEACHER_ENV_RATIO,
-    TEACHER_HEIGHT_SCAN_MAX_ABS_X,
     TERRAIN_SCHEMA,
     UNDESIRED_CONTACT_FINAL_UPDATE,
     UNDESIRED_CONTACT_FINAL_WEIGHT,
+    UNDESIRED_CONTACT_FORCE_SCALE_N,
+    UNDESIRED_CONTACT_MAX_FORCE_PENALTY,
+    UNDESIRED_CONTACT_MAX_TOTAL,
+    UNDESIRED_CONTACT_SMOOTH_SCALE,
+    UNDESIRED_CONTACT_SMOOTH_THRESHOLD_N,
     UNDESIRED_CONTACT_THRESHOLD_N,
     UNDESIRED_CONTACT_WEIGHT,
     VERSION,
-    WARMSTART_MAX_LEARNING_RATE,
+    WARMSTART_SPEED_CATCHUP_RATE,
+    WAVE_PROPORTION,
+    WHEEL_JOINT_FRICTION_RANGE_NM,
+    WHEEL_NO_LOAD_VELOCITY_RAD_S,
+    WHEEL_NOMINAL_EFFORT_LIMIT_NM,
+    WHEEL_RADIUS_MARGIN_COMPENSATION_M,
+    WHEEL_SATURATION_EFFORT_NM,
+    WHEEL_SLIP_L2_WEIGHT,
     apply_gravity_tilt_bias,
-    build_exact_stairs_height_and_edge_grids,
     build_exact_stairs_mesh,
     compute_terrain_level_updates,
+    effective_speed_curriculum_iter,
     interpolate_command_ranges,
 )
 
 
 class LocomotionV001OfflineTests(unittest.TestCase):
     def test_release_version_identifiers_and_cli_terrain_parity(self):
-        self.assertEqual(thunder_lab3.__version__, "0.2.5")
-        self.assertEqual(VERSION, "0.2.5")
+        self.assertEqual(thunder_lab3.__version__, "0.3.0")
+        self.assertEqual(VERSION, "0.3.0")
         self.assertEqual(LOCOMOTION_TASK_ID, "Thunder-Locomotion-v0")
         self.assertEqual(FRESH_TASK_ID, "Thunder-Locomotion-v0")
         self.assertEqual(LEGACY_TASK_ID, "Thunder-Newpose-Newton3-v0")
         self.assertEqual(EXPERIMENT_NAME, "thunder_locomotion")
-        self.assertEqual(TERRAIN_SCHEMA, "thunder_locomotion_v0_0_1")
+        self.assertEqual(TERRAIN_SCHEMA, "thunder_elbow_locomotion_v0_3_0")
         self.assertEqual(ENTROPY_COEF, 0.005)
-        self.assertEqual(TEACHER_ENV_RATIO, 0.40)
-        self.assertIsNone(TEACHER_HEIGHT_SCAN_MAX_ABS_X)
-        self.assertEqual(STUDENT_PPO_GRAD_COEF, 0.30)
-        self.assertEqual(MIRROR_LOSS_COEF, 4.0)
-        self.assertEqual(WARMSTART_MAX_LEARNING_RATE, 3.0e-4)
-        self.assertEqual(FRESH_WHEEL_DAMPING, 1.0)
-        self.assertEqual(FRICTION_RANGE, (0.25, 2.0))
+        self.assertEqual(TEACHER_ENV_RATIO, 0.35)
+        self.assertEqual(FRICTION_RANGE, (0.20, 1.60))
         self.assertEqual(IMU_TILT_BIAS_RAD, 0.04)
         self.assertEqual(SOLVER_NJMAX, 512)
-        self.assertEqual(MAX_INIT_TERRAIN_LEVEL, 5)
-        self.assertEqual(STAIR_STEP_WIDTH_RANGE, (0.26, 0.30))
-        self.assertEqual(STAIR_COMMAND_RANGES, {"lin_vel_x": (-0.5, 0.80), "lin_vel_y": (-0.4, 0.4), "ang_vel_yaw": (-0.8, 0.8)})
+        self.assertEqual(MAX_INIT_TERRAIN_LEVEL, 1)
+        self.assertEqual(STAIR_STEP_WIDTH_RANGE, (0.25, 0.34))
+        self.assertEqual(STAIR_COMMAND_RANGES, {"lin_vel_x": (-0.6, 1.0), "lin_vel_y": (-0.5, 0.5), "ang_vel_yaw": (-1.0, 1.0)})
         self.assertEqual(STAIR_COMMAND_RESAMPLING_TIME_S, 10.0)
-        self.assertEqual(STAIRS_UP_PROPORTION, 0.20)
-        self.assertEqual(RANDOM_ROUGH_PROPORTION, 0.10)
+        self.assertAlmostEqual(FLAT_PROPORTION, 4.0 / 30.0)
+        self.assertAlmostEqual(BOXES_PROPORTION, 1.0 / 30.0)
+        self.assertAlmostEqual(STAIRS_UP_PROPORTION, 5.0 / 30.0)
+        self.assertAlmostEqual(RANDOM_ROUGH_PROPORTION, 1.0 / 30.0)
+        self.assertAlmostEqual(SLOPE_DOWN_PROPORTION, 2.0 / 30.0)
+        self.assertAlmostEqual(WAVE_PROPORTION, 1.0 / 30.0)
+        self.assertEqual(KNEE_COLLAPSE_MIN_CALF_RAD, 1.45)
+        self.assertEqual(KNEE_COLLAPSE_GUARD_L2_WEIGHT, -15.0)
+        self.assertEqual(WHEEL_RADIUS_MARGIN_COMPENSATION_M, 0.01)
+        self.assertEqual(WHEEL_SLIP_L2_WEIGHT, -0.12)
+        self.assertEqual(LEG_ACTUATOR_VELOCITY_LIMIT_RAD_S, 15.0)
+        self.assertEqual(WHEEL_NOMINAL_EFFORT_LIMIT_NM, 17.0)
+        self.assertEqual(WHEEL_SATURATION_EFFORT_NM, 24.0)
+        self.assertEqual(WHEEL_NO_LOAD_VELOCITY_RAD_S, 42.0)
+        self.assertEqual(LEG_JOINT_FRICTION_RANGE_NM, (0.0, 1.5))
+        self.assertEqual(WHEEL_JOINT_FRICTION_RANGE_NM, (0.0, 0.30))
         self.assertEqual(CONTACT_FORCE_THRESHOLD_N, 1000.0)
-        self.assertEqual(UNDESIRED_CONTACT_THRESHOLD_N, 50.0)
+        self.assertEqual(UNDESIRED_CONTACT_THRESHOLD_N, 25.0)
+        self.assertEqual(UNDESIRED_CONTACT_FORCE_SCALE_N, 250.0)
+        self.assertEqual(UNDESIRED_CONTACT_MAX_FORCE_PENALTY, 4.0)
+        self.assertEqual(UNDESIRED_CONTACT_MAX_TOTAL, 12.0)
+        self.assertEqual(UNDESIRED_CONTACT_SMOOTH_THRESHOLD_N, 10.0)
+        self.assertEqual(UNDESIRED_CONTACT_SMOOTH_SCALE, 2.0)
         self.assertEqual(UNDESIRED_CONTACT_WEIGHT, -1.0)
-        self.assertEqual(UNDESIRED_CONTACT_FINAL_WEIGHT, -2.0)
+        self.assertEqual(UNDESIRED_CONTACT_FINAL_WEIGHT, -2.5)
         self.assertEqual(UNDESIRED_CONTACT_FINAL_UPDATE, 5000)
         self.assertEqual(FRESH_JOINT_TORQUES_L2_WEIGHT, -2.0e-5)
-        self.assertEqual(FRESH_WHEEL_TORQUES_L2_WEIGHT, -5.0e-5)
-        self.assertEqual(FRESH_HIP_POS_PENALTY_WEIGHT, -0.15)
-        self.assertEqual(FRESH_HIP_STRAIGHT_SCALE, 4.0)
-        self.assertEqual(FRESH_HIP_SPLAY_L2_WEIGHT, -2.0)
-        self.assertEqual(FRESH_HIP_LATERAL_L2_SCALE, 0.25)
-        self.assertEqual(FRESH_HIP_SYM_L2_SCALE, 1.0)
-        self.assertEqual(FRESH_HIP_VEL_L2_WEIGHT, -0.015)
-        self.assertEqual(FRESH_HIP_VEL_LATERAL_SCALE, 0.15)
-        self.assertEqual(FRESH_STRAIGHT_VY_L2_WEIGHT, -0.30)
-        self.assertEqual(FRESH_EXCESS_TILT_WEIGHT, -10.0)
+        self.assertEqual(FRESH_WHEEL_TORQUES_L2_WEIGHT, -1.5e-4)
+        self.assertEqual(FRESH_HIP_POS_PENALTY_WEIGHT, -0.25)
+        self.assertEqual(FRESH_HIP_TUCK_TARGET_RAD, 0.08)
+        self.assertEqual(FRESH_HIP_STRAIGHT_SCALE, 2.5)
+        self.assertEqual(FRESH_HIP_LATERAL_STD, 0.35)
+        self.assertEqual(FRESH_HIP_L2_SCALE, 2.0)
+        self.assertEqual(FRESH_HIP_OUTWARD_L1_SCALE, 1.5)
+        self.assertEqual(FRESH_HIP_OUTWARD_L2_SCALE, 6.0)
+        self.assertEqual(FRESH_HIP_OVER_INWARD_RAD, 0.14)
+        self.assertEqual(FRESH_HIP_OVER_INWARD_L2_SCALE, 4.0)
+        self.assertEqual(FRESH_EXCESS_TILT_WEIGHT, -8.0)
         self.assertEqual(FRESH_MAX_PITCH_DEG, 42.0)
-        self.assertEqual(FRESH_MAX_PITCH_DOWN_DEG, 26.0)
-        self.assertEqual(FRESH_PITCH_DOWN_SCALE, 5.0)
-        self.assertEqual(FRESH_MAX_ROLL_DEG, 3.0)
-        self.assertEqual(FRESH_TRACK_YAW_WEIGHT, 1.5)
+        self.assertEqual(FRESH_MAX_ROLL_DEG, 10.0)
+        self.assertEqual(FRESH_FLAT_ORIENTATION_L2_WEIGHT, -5.0)
         self.assertEqual(FRESH_TRACK_YAW_STD, 0.35)
-        self.assertEqual(FRESH_JOINT_POS_PENALTY_WEIGHT, -0.016)
-        self.assertEqual(FRESH_FLAT_POSTURE_SCALE, 5.0)
-        self.assertEqual(FRESH_STAND_STILL_POSTURE_SCALE, 6.25)
-        self.assertAlmostEqual(FRESH_JOINT_POS_PENALTY_WEIGHT * FRESH_FLAT_POSTURE_SCALE, -0.08, places=12)
-        self.assertAlmostEqual(FRESH_JOINT_POS_PENALTY_WEIGHT * FRESH_STAND_STILL_POSTURE_SCALE, -0.10, places=12)
-        self.assertEqual(FRESH_LOCAL_FLAT_MAX_PTP_M, 0.03)
-        self.assertEqual(FRESH_LOCAL_FLAT_X, (-0.5, 0.55))
-        self.assertEqual(FRESH_LOCAL_FLAT_LEG_LOCK_L2_WEIGHT, -1.5)
-        self.assertEqual(FRESH_LOCAL_FLAT_SYM_SCALE, 0.5)
-        self.assertEqual(FRESH_LOCAL_FLAT_TURN_SCALE, 0.0)
-        self.assertEqual(FRESH_CALF_SPLAY_WEIGHT, -3.0)
-        self.assertEqual(FRESH_MIN_CALF_FWD_DEG, 8.0)
-        self.assertEqual(FRESH_MAX_CALF_FWD_DEG, 52.0)
-        self.assertEqual(FRESH_CALF_OVEREXT_SCALE, 2.5)
-        self.assertEqual(FRESH_WHEEL_RETREAT_WEIGHT, -4.0)
-        self.assertEqual(FRESH_MAX_WHEEL_BEHIND_HIP_M, 0.16)
-        self.assertEqual(FRESH_KNEE_ABOVE_CHASSIS_WEIGHT, -100.0)
-        self.assertEqual(FRESH_MAX_KNEE_ABOVE_HIP_M, -0.02)
+        self.assertEqual(FRESH_JOINT_POS_PENALTY_WEIGHT, -0.01)
+        self.assertEqual(FRESH_FLAT_POSTURE_SCALE, 20.0)
+        self.assertEqual(FRESH_STAND_STILL_POSTURE_SCALE, 25.0)
+        self.assertEqual(FRESH_SLOPE_POSTURE_SCALE, 15.0)
+        self.assertEqual(FRESH_STAIRS_DOWN_POSTURE_SCALE, 4.0)
         self.assertEqual(FRESH_LEG_JOINT_VEL_L2_WEIGHT, -1.0e-3)
         self.assertEqual(FRESH_SMOOTH_LEG_VEL_SCALE, 20.0)
-        self.assertEqual(FRESH_FLAT_TURN_LEG_VEL_SCALE, 2.0)
-        self.assertEqual(FRESH_SMOOTH_WHEEL_AIRBORNE_WEIGHT, -0.80)
-        self.assertEqual(FRESH_SMOOTH_WHEEL_AIRBORNE_FLAT_TURN_SCALE, 0.0)
-        self.assertEqual(FRESH_SMOOTH_WHEEL_AIRBORNE_FLAT_TURN_MULTI_SCALE, 0.0)
-        self.assertEqual(FRESH_SMOOTH_WHEEL_AIRBORNE_FLAT_LATERAL_SCALE, 0.0)
-        self.assertEqual(FRESH_SMOOTH_WHEEL_AIRBORNE_SLOPE_SCALE, 2.5)
-        self.assertEqual(FRESH_SMOOTH_WHEEL_AIRBORNE_TURN_CMD, 0.25)
-        self.assertEqual(FRESH_ROUGH_DOUBLE_FLIGHT_WEIGHT, -0.5)
-        self.assertEqual(FRESH_ROUGH_DOUBLE_FLIGHT_DOWN_PITCH_DEG, 8.0)
-        self.assertEqual(FRESH_ROUGH_DOUBLE_FLIGHT_DOWN_SCALE, 4.0)
-        self.assertEqual(FRESH_ROUGH_DOUBLE_FLIGHT_MULTI_AIR_SCALE, 3.0)
-        self.assertIsNone(FRESH_ROUGH_DOUBLE_FLIGHT_ENTRY_PITCH_DEG)
-        self.assertEqual(FRESH_ROUGH_DOUBLE_FLIGHT_ENTRY_FRONT_SCALE, 1.0)
-        self.assertEqual(FRESH_ROUGH_TROT_GAIT_WEIGHT, 0.90)
-        self.assertEqual(FRESH_ROUGH_SWING_CLEARANCE_WEIGHT, 3.5)
-        self.assertEqual(FRESH_ROUGH_SWING_CLEARANCE_TARGET_M, 0.12)
-        self.assertEqual(FRESH_ROUGH_SWING_CLEARANCE_AHEAD_M, 0.18)
-        self.assertEqual(FRESH_ROUGH_SWING_CLEARANCE_OVER_TREAD_M, 0.05)
-        self.assertTrue(FRESH_ROUGH_SWING_CLEARANCE_ALLOW_SINGLE)
-        self.assertEqual(FRESH_ROUGH_SWING_CLEARANCE_MAX_DOWN_PITCH_DEG, 5.0)
-        self.assertEqual(FRESH_ROUGH_SWING_CLEARANCE_ENTRY_SCALE, 0.0)
-        self.assertEqual(FRESH_ROUGH_OVERHANG_PENALTY_WEIGHT, -4.0)
-        self.assertEqual(FRESH_ROUGH_OVERHANG_MAX_AIR_S, 0.28)
-        self.assertEqual(FRESH_ROUGH_STRIDE_RHYTHM_WEIGHT, 2.5)
-        self.assertEqual(FRESH_ROUGH_STRIDE_MIN_AIR_S, 0.10)
-        self.assertEqual(FRESH_ROUGH_STRIDE_MAX_AIR_S, 0.28)
-        self.assertEqual(FRESH_ROUGH_STRIDE_REAR_SCALE, 2.0)
-        self.assertEqual(FRESH_ROUGH_STRIDE_STUTTER_SCALE, 0.60)
-        self.assertEqual(FRESH_STAIR_WHEEL_LOCK_WEIGHT, -0.8)
-        self.assertEqual(FRESH_STAIR_WHEEL_LOCK_DEADBAND_MPS, 0.80)
-        self.assertEqual(FRESH_STAIR_WHEEL_LOCK_AIR_DEADBAND_MPS, 0.15)
-        self.assertEqual(FRESH_STAIR_WHEEL_LOCK_GND_SCALE, 1.0)
-        self.assertEqual(FRESH_STAIR_WHEEL_LOCK_AIR_SCALE, 1.0)
-        self.assertEqual(FRESH_STAIR_WHEEL_LOCK_REVERSE_SCALE, 5.0)
-        self.assertEqual(FRESH_STAIR_WHEEL_LOCK_REVERSE_DEADBAND_MPS, 0.02)
-        self.assertEqual(FRESH_STAIR_DROP_EDGE_WEIGHT, 0.0)
-        self.assertEqual(FRESH_STAIR_DROP_EDGE_FINAL_WEIGHT, -1.0)
-        self.assertEqual(FRESH_STAIR_DROP_EDGE_START_UPDATE, 100)
-        self.assertEqual(FRESH_STAIR_DROP_EDGE_FINAL_UPDATE, 1000)
-        self.assertEqual(STAIR_EXACT_GRID_RES_M, 0.025)
-        self.assertEqual(STAIR_DROP_EDGE_MARGIN_M, 0.055)
-        self.assertEqual(STAIR_DROP_EDGE_MIN_DROP_M, 0.08)
-        self.assertEqual(FRESH_STAIR_EDGE_SLIP_WEIGHT, -3.0)
-        self.assertEqual(FRESH_STAIR_EDGE_SLIP_MIN_CONTACT_S, 0.08)
-        self.assertEqual(FRESH_UNEVEN_STUMBLE_WEIGHT, -0.20)
-        self.assertEqual(FRESH_UNEVEN_STUMBLE_FINAL_WEIGHT, -0.45)
-        self.assertEqual(FRESH_UNEVEN_STUMBLE_FINAL_UPDATE, 1000)
-        self.assertEqual(FRESH_UNEVEN_STUMBLE_FORCE_RATIO, 1.8)
-        self.assertEqual(FRESH_UNEVEN_STUMBLE_MIN_XY_N, 45.0)
-        self.assertEqual(FRESH_UNEVEN_STUMBLE_ORTHO_MIN_XY_N, 60.0)
-        self.assertEqual(FRESH_UNEVEN_STUMBLE_ORTHO_FORCE_SCALE_N, 100.0)
-        self.assertEqual(FRESH_UNEVEN_STUMBLE_ORTHO_GRACE_STEPS, 3)
-        self.assertEqual(FRESH_UNEVEN_STUMBLE_WALL_SCRUB_SCALE, 1.5)
-        self.assertEqual(FRESH_GAIT_CONTACT_THRESHOLD_N, 10.0)
-        self.assertEqual(FRESH_GAIT_MIN_CMD_SPEED, 0.1)
-        self.assertEqual(FRESH_UNEVEN_STALL_WEIGHT, -1.20)
-        self.assertEqual(FRESH_UNEVEN_STALL_MIN_RATIO, 0.65)
-        self.assertEqual(FRESH_UNEVEN_STALL_MIN_CMD, 0.25)
-        self.assertEqual(FRESH_WHEEL_RADIUS_M, 0.10)
-        self.assertEqual(FRESH_WHEEL_SLIP_WEIGHT, -0.60)
-        self.assertEqual(FRESH_WHEEL_GND_SLIP_DEADBAND, 0.15)
-        self.assertEqual(FRESH_WHEEL_GND_YAW_DEADBAND_SCALE, 0.55)
-        self.assertEqual(FRESH_WHEEL_AIR_SPEED_MARGIN, 0.35)
-        self.assertEqual(FRESH_WHEEL_YAW_MARGIN_SCALE, 0.35)
-        self.assertEqual(FRESH_WHEEL_REVERSE_SCALE, 2.5)
-        self.assertEqual(FRESH_WHEEL_REVERSE_YAW_SCALE, 1.0)
+        self.assertEqual(FRESH_POSTURE_L2_SCALE, 3.0)
+        self.assertEqual(FRESH_SMOOTH_SYMMETRY_WEIGHT, -0.80)
+        self.assertEqual(FRESH_SMOOTH_SYMMETRY_LAT_STD, 0.35)
+        self.assertEqual(FRESH_SMOOTH_WHEEL_AIR_WEIGHT, -1.00)
+        self.assertEqual(FRESH_SLOPE_WHEEL_AIR_SCALE, 0.15)
+        self.assertEqual(FRESH_STAIRS_DOWN_WHEEL_AIR_SCALE, 0.20)
+        self.assertEqual(FRESH_WHEEL_CONTACT_THRESHOLD_N, 10.0)
+        self.assertEqual(FRESH_TARGET_HEIGHT, 0.420)
+        self.assertEqual(FRESH_HEIGHT_TOLERANCE, 0.020)
+        self.assertEqual(FRESH_HEIGHT_FINAL_SCALE, 15.0)
+        self.assertEqual(FRESH_HEIGHT_MAX_REF_SPEED, 2.0)
+        self.assertEqual(FRESH_HEIGHT_MAX_REF_LAG, 0.15)
+        self.assertAlmostEqual(FRESH_HEIGHT_MIN_NORMAL_COS, np.cos(np.radians(45.0)), places=12)
+        self.assertEqual(FRESH_OBSTACLE_TROT_WEIGHT, 0.35)
+        self.assertEqual(FRESH_OBSTACLE_STRIDE_WEIGHT, 5.5)
+        self.assertEqual(FRESH_OBSTACLE_STRIDE_MIN_S, 0.12)
+        self.assertEqual(FRESH_OBSTACLE_STRIDE_MAX_S, 0.32)
+        self.assertEqual(WARMSTART_SPEED_CATCHUP_RATE, 5.0)
 
         launch_path = Path(__file__).resolve().parents[1] / "scripts" / "rsl_rl" / "launch.py"
         spec = importlib.util.spec_from_file_location("thunder_launch_cli", launch_path)
@@ -325,6 +231,31 @@ class LocomotionV001OfflineTests(unittest.TestCase):
         self.assertEqual(mid2["ang_vel_yaw"], (-2.5, 2.5))
         after = interpolate_command_ranges(99999.0, initial, stages)
         self.assertEqual(after, {"lin_vel_x": (-2.0, 2.0), "lin_vel_y": (-1.0, 1.0), "ang_vel_yaw": (-3.0, 3.0)})
+
+    def test_effective_speed_curriculum_iter_catchup_and_validation(self):
+        # Fresh run (prior=0, start=0): exact 1:1 identity
+        self.assertEqual(effective_speed_curriculum_iter(0.0), 0.0)
+        self.assertEqual(effective_speed_curriculum_iter(2500.0), 2500.0)
+        # Caught-up warmstart (prior==start): seamless 1:1 continuation
+        self.assertEqual(effective_speed_curriculum_iter(0.0, prior_updates=25000, speed_start_iter=25000.0), 25000.0)
+        self.assertEqual(effective_speed_curriculum_iter(500.0, prior_updates=25000, speed_start_iter=25000.0), 25500.0)
+        # Lagging warmstart (Stage 7 -> 8: prior=20507, start=3502, rate=5.0 => slope 6x until intersection at 3401)
+        self.assertEqual(effective_speed_curriculum_iter(0.0, 20507, 3502.0, 5.0), 3502.0)
+        self.assertEqual(effective_speed_curriculum_iter(250.0, 20507, 3502.0, 5.0), 5002.0)
+        self.assertEqual(effective_speed_curriculum_iter(1083.0, 20507, 3502.0, 5.0), 10000.0)
+        self.assertEqual(effective_speed_curriculum_iter(3401.0, 20507, 3502.0, 5.0), 23908.0)
+        self.assertEqual(effective_speed_curriculum_iter(5000.0, 20507, 3502.0, 5.0), 25507.0)
+        # Disabled catch-up (rate=0.0) advances 1x from start
+        self.assertEqual(effective_speed_curriculum_iter(1000.0, 20507, 3502.0, 0.0), 4502.0)
+        for bad_kwargs in (
+            {"local_iteration": 0.0, "prior_updates": -1},
+            {"local_iteration": 0.0, "prior_updates": True},
+            {"local_iteration": 0.0, "speed_start_iter": -0.1},
+            {"local_iteration": 0.0, "catchup_rate": -1.0},
+            {"local_iteration": float("nan")},
+        ):
+            with self.assertRaises(ValueError):
+                effective_speed_curriculum_iter(**bad_kwargs)
 
     def test_compute_terrain_level_updates_clean_climb_and_yaw_guard(self):
         max_dist = torch.tensor([4.2, 4.5, 1.8, 0.4, 0.05])
@@ -383,53 +314,6 @@ class LocomotionV001OfflineTests(unittest.TestCase):
             build_exact_stairs_mesh((8.0, 8.0), 1.0, 3.0, 0.0, 0.15, inverted=False)
         with self.assertRaises(ValueError):
             build_exact_stairs_mesh((8.0, 8.0), 1.0, 3.0, 2.0, 0.15, inverted=True)
-
-    def test_build_exact_stairs_height_and_edge_grids_match_mesh_and_symmetry(self):
-        for inverted in (False, True):
-            z_grid, drop_mask = build_exact_stairs_height_and_edge_grids(
-                size=(8.0, 8.0),
-                border_width=1.0,
-                platform_width=3.0,
-                step_width=0.28,
-                step_height=0.22,
-                inverted=inverted,
-            )
-            self.assertEqual(z_grid.shape, (320, 320))
-            self.assertEqual(drop_mask.shape, (320, 320))
-            # Exact 4-way mirror symmetry
-            np.testing.assert_array_equal(z_grid, z_grid[::-1, :])
-            np.testing.assert_array_equal(z_grid, z_grid[:, ::-1])
-            np.testing.assert_array_equal(drop_mask, drop_mask[::-1, :])
-            np.testing.assert_array_equal(drop_mask, drop_mask[:, ::-1])
-            # Outer border is z=0.0; center is sign * 6 * 0.22 = +-1.32 m
-            self.assertAlmostEqual(float(z_grid[10, 160]), 0.0, places=5)
-            expected_center = -1.32 if inverted else 1.32
-            self.assertAlmostEqual(float(z_grid[160, 160]), expected_center, places=5)
-            # Lowest surface has zero drop-off edges
-            if inverted:
-                self.assertFalse(bool(drop_mask[160, 160]))
-                # Step 1 (d_border in [1.0+4*0.28, 1.0+5*0.28) = [2.12, 2.40)):
-                # inner lip x = 2.38 (2 cm from pit drop at 2.40) -> drop_edge=True;
-                # solid tread middle x = 2.26 (14 cm from pit drop) -> drop_edge=False!
-                ix_lip = int(2.38 / 0.025)
-                ix_mid = int(2.26 / 0.025)
-                self.assertAlmostEqual(float(z_grid[ix_lip, 160]), -1.10, places=5)
-                self.assertAlmostEqual(float(z_grid[ix_mid, 160]), -1.10, places=5)
-                self.assertTrue(bool(drop_mask[ix_lip, 160]))
-                self.assertFalse(bool(drop_mask[ix_mid, 160]))
-            else:
-                self.assertFalse(bool(drop_mask[10, 160]))
-                # On stairs_down, top plateau outer lip at x = 2.42 (2 cm from drop at 2.40) -> True;
-                # center plateau at x = 4.0 -> False!
-                ix_lip = int(2.42 / 0.025)
-                self.assertTrue(bool(drop_mask[ix_lip, 160]))
-                self.assertFalse(bool(drop_mask[160, 160]))
-        # Gentle 5 cm L0 entry steps (< 8 cm drop threshold) must have ZERO drop-edge cliff penalties!
-        _, drop_l0 = build_exact_stairs_height_and_edge_grids(
-            size=(8.0, 8.0), border_width=1.0, platform_width=3.0,
-            step_width=0.28, step_height=0.05, inverted=True,
-        )
-        self.assertFalse(bool(drop_l0.any()))
 
 
 if __name__ == "__main__":

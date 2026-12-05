@@ -14,7 +14,6 @@ from .config import (
     MIRROR_LOSS_COEF,
     STUDENT_PPO_GRAD_COEF,
     TEACHER_ENV_RATIO,
-    TEACHER_HEIGHT_SCAN_MAX_ABS_X,
 )
 
 
@@ -84,9 +83,8 @@ class ThunderFreshMoeCtsRunnerCfg(ThunderMoeCtsRunnerCfg):
 
     def __post_init__(self):
         self.policy.noise_std_type = "scalar"
-        self.policy.teacher_height_scan_max_abs_x = TEACHER_HEIGHT_SCAN_MAX_ABS_X
-        # Learned from lope_rl_lab + Thunder tactile-reflex analysis: 0.005 keeps scalar action noise std bounded,
-        # 25/75 teacher/student with blind-ahead teacher (|x|<=0.30m) + student PPO grad drives instant <80ms Step-1 lift.
+        # Learned from lope_rl_lab: 0.005 keeps scalar action noise std bounded (0.01 diverged to 40+ at 120k),
+        # and 50/50 teacher/student doubles blind student rollout data on stairs and obstacles.
         self.algorithm.entropy_coef = ENTROPY_COEF
         self.algorithm.teacher_env_ratio = TEACHER_ENV_RATIO
         self.algorithm.mirror_loss_coef = MIRROR_LOSS_COEF

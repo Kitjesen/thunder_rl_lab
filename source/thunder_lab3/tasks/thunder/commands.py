@@ -9,41 +9,123 @@ from copy import deepcopy
 
 import torch
 from isaaclab.utils import configclass
-from go2_rl_lab.cmd_utils.rl_gym_cmd import RLGymVelCommand, RLGymVelCommandCfg
+from go2_rl_lab.cmd_utils.rl_gym_cmd import (
+    RLGymVelCommand,
+    RLGymVelCommandCfg,
+    _apply_command_clip_rules,
+)
 from go2_rl_lab.tasks.mixed.env_cfg import CommandsCfg as Go2CommandsCfg
 from go2_rl_lab.tasks.mixed.mdp.curriculums import TerrainLevelsVelGym
 
 from .config import (
+    AGGRESSIVE_BURST_MAX_S,
+    AGGRESSIVE_BURST_MIN_S,
+    AGGRESSIVE_BURST_MIN_SPEED_ITER,
+    AGGRESSIVE_BURST_PROB,
+    PURE_YAW_SPIN_PROB,
     STAIR_COMMAND_RANGES,
     STAIR_COMMAND_RESAMPLING_TIME_S,
+    WARMSTART_SPEED_CATCHUP_RATE,
     compute_terrain_level_updates,
+    effective_speed_curriculum_iter,
     interpolate_command_ranges,
+    sample_aggressive_maneuver_commands,
 )
-from .mdp.terms import TerrainProgress, env_indices, stairs
+from .mdp.terms import TerrainProgress, _terrain_type_mask, env_indices, ramp_stairs, stairs
 
 _AXES = ("lin_vel_x", "lin_vel_y", "ang_vel_yaw")
 
 # Both pyramid families start in the centre: the inverted one climbs outward.
-# Random rough has no identical Go2 geometry; reuse the rough_slope speed policy.
+# New v0.0.5 terrains map to an existing Go2 upstream key, then receive exact range overrides below.
 TERRAIN_COMMAND_SOURCE = {
     "flat": "flat",
     "pyramid_stairs": "stairs_down",
     "pyramid_stairs_inv": "stairs_up",
+    "ramp_stair_split_up": "stairs_up",
+    "ramp_stair_split_down": "stairs_down",
+    "single_curb_step": "small_squares",
     "boxes": "small_squares",
     "random_rough": "rough_slope",
     "hf_pyramid_slope": "slope_down",
     "hf_pyramid_slope_inv": "slope_up",
+    "crossfall": "slope_down",
+    "skew_threshold": "wave",
+    "shallow_gutter": "wave",
+    "offset_pavers": "small_squares",
     "wave": "wave",
+}
+
+# Only the six original non-stair terrains receive 35% aggressive braking/reversal bursts;
+# new specialized obstacle/crossfall/ramp-stair terrains stay on steady traversal commands.
+AGGRESSIVE_BURST_TERRAINS = (
+    "flat",
+    "boxes",
+    "random_rough",
+    "hf_pyramid_slope",
+    "hf_pyramid_slope_inv",
+    "wave",
+)
+
+TERRAIN_COMMAND_OVERRIDES = {
+    "pyramid_stairs": STAIR_COMMAND_RANGES,
+    "pyramid_stairs_inv": STAIR_COMMAND_RANGES,
+    "ramp_stair_split_up": {"lin_vel_x": (-0.6, 1.0), "lin_vel_y": (-0.4, 0.4), "ang_vel_yaw": (-0.8, 0.8)},
+    "ramp_stair_split_down": {"lin_vel_x": (-0.6, 1.0), "lin_vel_y": (-0.4, 0.4), "ang_vel_yaw": (-0.8, 0.8)},
+    "single_curb_step": {"lin_vel_x": (-0.8, 1.5), "lin_vel_y": (-0.5, 0.5), "ang_vel_yaw": (-1.0, 1.0)},
+    "crossfall": {"lin_vel_x": (-0.8, 1.4), "lin_vel_y": (-0.4, 0.4), "ang_vel_yaw": (-0.8, 0.8)},
+    "skew_threshold": {"lin_vel_x": (-0.8, 1.4), "lin_vel_y": (-0.35, 0.35), "ang_vel_yaw": (-0.8, 0.8)},
+    "shallow_gutter": {"lin_vel_x": (-0.8, 1.3), "lin_vel_y": (-0.35, 0.35), "ang_vel_yaw": (-0.8, 0.8)},
+    "offset_pavers": {"lin_vel_x": (-0.7, 1.2), "lin_vel_y": (-0.35, 0.35), "ang_vel_yaw": (-0.8, 0.8)},
 }
 
 
 def terrain_command_ranges():
-    """Translate Thunder names and apply safe omnidirectional bounds on 90-deg stairs."""
+    """Translate Thunder names and apply exact velocity bounds across all 15 v0.0.5 terrains."""
     source = RLGymVelCommandCfg().terrain_max_command_ranges
     ranges = {name: deepcopy(source[upstream_name]) for name, upstream_name in TERRAIN_COMMAND_SOURCE.items()}
-    for stair_name in ("pyramid_stairs", "pyramid_stairs_inv"):
-        ranges[stair_name] = deepcopy(STAIR_COMMAND_RANGES)
+    for name, override in TERRAIN_COMMAND_OVERRIDES.items():
+        ranges[name] = deepcopy(override)
     return ranges
+
+
+def curriculum_progress(env, num_steps_per_iter: int = 24) -> tuple[float, float]:
+    """Return ``(cumulative_iter, effective_speed_iter)`` from step counter and warmstart schedule."""
+    local_iter = float(env.common_step_counter) / float(num_steps_per_iter)
+    state = getattr(env, "_thunder_curriculum_schedule", None)
+    prior_updates = int(state.get("prior_updates", 0)) if state else 0
+    speed_start_iter = float(state.get("speed_start_iter", 0.0)) if state else 0.0
+    catchup_rate = float(state.get("speed_catchup_rate", WARMSTART_SPEED_CATCHUP_RATE)) if state else WARMSTART_SPEED_CATCHUP_RATE
+    cumulative_iter = float(prior_updates) + local_iter
+    speed_iter = effective_speed_curriculum_iter(local_iter, prior_updates, speed_start_iter, catchup_rate)
+    return cumulative_iter, speed_iter
+
+
+def thunder_gradual_reward_weight_modification(
+    env,
+    env_ids,
+    term_name: str,
+    initial_weight: float,
+    final_weight: float,
+    start_it: int,
+    end_it: int,
+    num_steps_per_iter: int = 24,
+) -> float:
+    """Linearly ramp a reward weight over cumulative iterations across warmstarts."""
+    del env_ids
+    if end_it <= start_it:
+        raise ValueError(f"end_it must be greater than start_it, got {start_it=} and {end_it=}.")
+
+    state = getattr(env, "_thunder_curriculum_schedule", None)
+    prior_updates = int(state.get("prior_updates", 0)) if state else 0
+    current_iteration = prior_updates + (int(env.common_step_counter) // int(num_steps_per_iter))
+    progress = (current_iteration - start_it) / (end_it - start_it)
+    progress = max(0.0, min(float(progress), 1.0))
+    weight = initial_weight + progress * (final_weight - initial_weight)
+
+    term_cfg = env.reward_manager.get_term_cfg(term_name)
+    term_cfg.weight = weight
+    env.reward_manager.set_term_cfg(term_name, term_cfg)
+    return weight
 
 
 class ThunderRLGymVelocityCommand(TerrainProgress, RLGymVelCommand):
@@ -56,16 +138,25 @@ class ThunderRLGymVelocityCommand(TerrainProgress, RLGymVelCommand):
             axis: tuple(getattr(cfg.ranges, axis)) for axis in _AXES
         }
         self._curriculum_stages = [dict(stage) for stage in cfg.command_range_curriculum]
+        self._limit_vel_stages = sorted(
+            [dict(stage) for stage in cfg.limit_vel_curriculum],
+            key=lambda item: float(item["iter"]),
+        )
+        self._active_limit_vel_idx = None
         super().__init__(deepcopy(cfg), env)
         self._init_travel_statistics()
         self.projected_move_distance = torch.zeros(self.num_envs, dtype=torch.float, device=self.device)
         self.commanded_move_distance = torch.zeros(self.num_envs, dtype=torch.float, device=self.device)
+        self.speed_curriculum_iter = torch.zeros(self.num_envs, dtype=torch.float, device=self.device)
+        self.cumulative_updates_metric = torch.zeros(self.num_envs, dtype=torch.float, device=self.device)
+        self.transient_timer = torch.zeros(self.num_envs, dtype=torch.float, device=self.device)
+        self._prev_command_b = torch.zeros(self.num_envs, 3, dtype=torch.float, device=self.device)
 
     def _update_command_range_curriculum(self):
         if self._curriculum_stages:
-            current_iteration = self._env.common_step_counter / float(self.cfg.num_steps_per_iter)
+            _, speed_iter = curriculum_progress(self._env, self.cfg.num_steps_per_iter)
             self.command_ranges = interpolate_command_ranges(
-                current_iteration,
+                speed_iter,
                 self._initial_command_ranges,
                 self._curriculum_stages,
             )
@@ -83,10 +174,36 @@ class ThunderRLGymVelocityCommand(TerrainProgress, RLGymVelCommand):
             self.command_ranges = saved_ranges
             self.max_lin_vel = saved_max
 
+    def _update_limit_vel_curriculum(self):
+        if not self._limit_vel_stages:
+            return
+        _, speed_iter = curriculum_progress(self._env, self.cfg.num_steps_per_iter)
+        current_iteration = int(speed_iter + 1.0e-9)
+        selected_idx = None
+        for idx, stage in enumerate(self._limit_vel_stages):
+            if float(stage["iter"]) <= current_iteration:
+                selected_idx = idx
+        if selected_idx is not None and selected_idx != self._active_limit_vel_idx:
+            stage = self._limit_vel_stages[selected_idx]
+            self.limit_vel = self._resolve_limit_vel_stage(stage)
+            self.limit_vel_comb = self._build_limit_vel_comb()
+            self._active_limit_vel_idx = selected_idx
+
+    def _get_current_scale(self, config: dict) -> float:
+        state = getattr(self._env, "_thunder_curriculum_schedule", None)
+        prior_updates = int(state.get("prior_updates", 0)) if state else 0
+        current_iteration = prior_updates + (int(self._env.common_step_counter) // int(self.cfg.num_steps_per_iter))
+        percentage = (current_iteration - config["start_iter"]) / (
+            config["end_iter"] - config["start_iter"]
+        )
+        percentage = max(min(percentage, 1.0), 0.0)
+        return (1.0 - percentage) * config["start_value"] + percentage * config["end_value"]
+
     def _resample(self, env_ids):
         ids = env_indices(env_ids, self.num_envs, self.device)
         if not len(ids):
             return
+        prev_cmd = self.velocity_command_b[ids].clone()
         self._update_command_range_curriculum()
         self._update_env_command_ranges()
         global_max = self.max_lin_vel
@@ -99,11 +216,41 @@ class ThunderRLGymVelocityCommand(TerrainProgress, RLGymVelCommand):
             # Parent adds a prospective five-second command. Integrate actual
             # control intervals instead, including short stops and tile changes.
             self.commands_xy_accumulation[ids] = elapsed_budget
+
+        stair_mask = (stairs(self._env) | ramp_stairs(self._env))[ids]
+        burst_eligible = _terrain_type_mask(self._env, AGGRESSIVE_BURST_TERRAINS)[ids] & (~stair_mask)
+        burst_mask = torch.zeros(len(ids), dtype=torch.bool, device=self.device)
+        _, speed_iter = curriculum_progress(self._env, self.cfg.num_steps_per_iter)
+        if getattr(self.cfg, "enable_aggressive_bursts", False) and speed_iter >= float(
+            getattr(self.cfg, "aggressive_burst_min_speed_iter", 0.0)
+        ):
+            prob = float(getattr(self.cfg, "aggressive_burst_prob", 0.0))
+            if prob > 0.0:
+                burst_mask = burst_eligible & (torch.rand(len(ids), device=self.device) < prob)
+                if bool(burst_mask.any()):
+                    burst_ids = ids[burst_mask]
+                    burst_cmd = sample_aggressive_maneuver_commands(
+                        prev_cmd[burst_mask],
+                        self._env_command_ranges[burst_ids],
+                        pure_yaw_spin_prob=float(getattr(self.cfg, "pure_yaw_spin_prob", PURE_YAW_SPIN_PROB)),
+                    )
+                    self.velocity_command_b[burst_ids] = burst_cmd
+                    self._requested_velocity_command_b[burst_ids] = burst_cmd
+                    if getattr(self.cfg, "command_clip_rules", None):
+                        _apply_command_clip_rules(
+                            self.velocity_command_b, burst_ids, self.cfg.command_clip_rules
+                        )
+                        self._requested_velocity_command_b[burst_ids] = self.velocity_command_b[burst_ids]
+                    min_s = float(getattr(self.cfg, "aggressive_burst_min_s", AGGRESSIVE_BURST_MIN_S))
+                    max_s = max(min_s, float(getattr(self.cfg, "aggressive_burst_max_s", AGGRESSIVE_BURST_MAX_S)))
+                    self.time_left[burst_ids] = torch.empty(
+                        len(burst_ids), device=self.device, dtype=self.time_left.dtype
+                    ).uniform_(min_s, max_s)
+
         # Hold moving stair commands long enough to climb out of the 8 m pit
         # without reversing mid-flight; standing/zero commands keep their budget reservation.
         stair_hold = float(getattr(self.cfg, "stair_resampling_time", 0.0) or 0.0)
         if stair_hold > float(self.cfg.resampling_time):
-            stair_mask = stairs(self._env)[ids]
             moving_mask = torch.linalg.vector_norm(self.velocity_command_b[ids, :2], dim=1) > 0.1
             hold_ids = ids[stair_mask & moving_mask]
             if len(hold_ids) > 0:
@@ -112,12 +259,24 @@ class ThunderRLGymVelocityCommand(TerrainProgress, RLGymVelCommand):
                     torch.full((len(hold_ids),), stair_hold, device=self.device, dtype=self.time_left.dtype),
                 )
 
+        cmd_delta_xy = torch.linalg.vector_norm(self.velocity_command_b[ids, :2] - prev_cmd[:, :2], dim=1)
+        cmd_delta_yaw = (self.velocity_command_b[ids, 2] - prev_cmd[:, 2]).abs()
+        transient_mask = (cmd_delta_xy > 0.5) | (cmd_delta_yaw > 0.8) | burst_mask
+        if bool(transient_mask.any()):
+            self.transient_timer[ids] = torch.where(
+                transient_mask,
+                torch.full_like(self.transient_timer[ids], 1.5),
+                self.transient_timer[ids],
+            )
+        self._prev_command_b[ids] = self.velocity_command_b[ids]
+
     def accumulate(self, env_ids):
         ids = env_indices(env_ids, self.num_envs, self.device)
         ids = ids[(self._env.episode_length_buf[ids] > 0)
                   & (self.travel_step[ids] != self._env.common_step_counter)]
         if not len(ids):
             return
+        self.transient_timer[ids] = (self.transient_timer[ids] - float(self._env.step_dt)).clamp(min=0.0)
         # Preserve upstream units: its sampler multiplies this by resampling_time
         # to get commanded displacement.
         self.commands_xy_accumulation[ids] += self.command[ids, :2] * (
@@ -156,6 +315,11 @@ class ThunderRLGymVelocityCommand(TerrainProgress, RLGymVelCommand):
     def _update_metrics(self):
         super()._update_metrics()
         self.accumulate(None)
+        cumulative_iter, speed_iter = curriculum_progress(self._env, self.cfg.num_steps_per_iter)
+        self.speed_curriculum_iter.fill_(speed_iter)
+        self.cumulative_updates_metric.fill_(cumulative_iter)
+        self.metrics["speed_curriculum_iter"] = self.speed_curriculum_iter
+        self.metrics["cumulative_updates"] = self.cumulative_updates_metric
 
     def reset(self, env_ids=None):
         ids = env_indices(env_ids, self.num_envs, self.device)
@@ -168,6 +332,8 @@ class ThunderRLGymVelocityCommand(TerrainProgress, RLGymVelCommand):
         self._reset_travel_statistics(ids)
         self.projected_move_distance[ids] = 0.0
         self.commanded_move_distance[ids] = 0.0
+        self.transient_timer[ids] = 0.0
+        self._prev_command_b[ids] = 0.0
         return result
 
 
@@ -268,3 +434,9 @@ class ThunderRLGymVelocityCommandCfg(RLGymVelCommandCfg):
     limit_vel_curriculum: list[dict] = deepcopy(Go2CommandsCfg().base_velocity.limit_vel_curriculum)
     terrain_max_command_ranges: dict = terrain_command_ranges()
     stair_resampling_time: float = STAIR_COMMAND_RESAMPLING_TIME_S
+    enable_aggressive_bursts: bool = True
+    aggressive_burst_prob: float = AGGRESSIVE_BURST_PROB
+    aggressive_burst_min_s: float = AGGRESSIVE_BURST_MIN_S
+    aggressive_burst_max_s: float = AGGRESSIVE_BURST_MAX_S
+    aggressive_burst_min_speed_iter: float = AGGRESSIVE_BURST_MIN_SPEED_ITER
+    pure_yaw_spin_prob: float = PURE_YAW_SPIN_PROB

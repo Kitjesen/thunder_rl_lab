@@ -50,45 +50,81 @@ class ThunderSymmetryMapper:
         if len(starts) != 187:
             raise ValueError("Thunder 309-value critic requires its 187-ray height scan")
         self.height_perm = reflected_ray_indices(starts, directions)
+        self._frame_perm_cpu = torch.tensor(
+            [0, 1, 2, 3, 4, 5, 6, 7, 8]
+            + [9 + i for i in JOINT_PERM[:12]]
+            + [21 + i for i in JOINT_PERM]
+            + [37 + i for i in JOINT_PERM],
+            dtype=torch.long,
+        )
+        self._frame_sign_cpu = torch.tensor(
+            [-1., 1., -1., 1., -1., 1., 1., -1., -1.] + [-1.] * 44,
+            dtype=torch.float32,
+        )
+        h_cpu = self.height_perm.detach().to("cpu", dtype=torch.long).tolist()
+        self._critic_perm_cpu = torch.tensor(
+            [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+            + [12 + i for i in JOINT_PERM[:12]]
+            + [24 + i for i in JOINT_PERM]
+            + [40 + i for i in JOINT_PERM]
+            + [56 + i for i in h_cpu]
+            + [243 + i for i in GAIN_PERM[:12]]
+            + [255 + i for i in GAIN_PERM]
+            + [271, 272]
+            + [273 + i for i in JOINT_PERM]
+            + [289 + i for i in JOINT_PERM]
+            + [305 + i for i in FOOT_PERM],
+            dtype=torch.long,
+        )
+        self._critic_sign_cpu = torch.tensor(
+            [1., -1., 1., -1., 1., -1., 1., -1., 1., 1., -1., -1.]
+            + [-1.] * 44
+            + [1.] * (187 + 12 + 16 + 2)
+            + [-1.] * 32
+            + [1.] * 4,
+            dtype=torch.float32,
+        )
+        self._cache: dict[tuple, tuple[torch.Tensor, ...]] = {}
 
-    @staticmethod
-    def reverse_joints(value):
+    def _tensors(self, device, dtype):
+        key = (device, dtype)
+        cached = self._cache.get(key)
+        if cached is None:
+            cached = (
+                torch.tensor(JOINT_PERM, device=device, dtype=torch.long),
+                self._frame_perm_cpu.to(device=device),
+                self._frame_sign_cpu.to(device=device, dtype=dtype),
+                self._critic_perm_cpu.to(device=device),
+                self._critic_sign_cpu.to(device=device, dtype=dtype),
+            )
+            self._cache[key] = cached
+        return cached
+
+    def reverse_joints(self, value):
         if value.shape[-1] != 16:
             raise ValueError("Thunder requires 16 actions/joint vectors")
         # Axial velocity/torque reflection and opposite paired motor conventions
         # require a minus sign for hip, thigh, calf AND wheel joints.
-        return -value[...,list(JOINT_PERM)]
+        joint_perm = self._tensors(value.device, value.dtype)[0]
+        return -value.index_select(-1, joint_perm)
 
-    @staticmethod
-    def permute_joints(value):
+    def permute_joints(self, value):
         if value.shape[-1] != 16:
             raise ValueError("Thunder requires 16 action standard deviations")
-        return value[...,list(JOINT_PERM)]
+        joint_perm = self._tensors(value.device, value.dtype)[0]
+        return value.index_select(-1, joint_perm)
 
     def reverse_frame(self, value):
         if value.shape[-1] != 53:
             raise ValueError("Thunder actor frame must contain 53 values")
-        return torch.cat((value[...,:3]*value.new_tensor([-1.,1.,-1.]),
-            value[...,3:6]*value.new_tensor([1.,-1.,1.]),
-            value[...,6:9]*value.new_tensor([1.,-1.,-1.]),
-            -value[...,9:21][...,list(JOINT_PERM[:12])],
-            self.reverse_joints(value[...,21:37]),self.reverse_joints(value[...,37:53])),dim=-1)
+        _, f_perm, f_sign, _, _ = self._tensors(value.device, value.dtype)
+        return value.index_select(-1, f_perm) * f_sign
 
     def reverse_critic(self, value):
         if value.shape[-1] != 309:
             raise ValueError("Thunder critic must contain 309 values")
-        index = self.height_perm.to(value.device)
-        return torch.cat((value[...,:3]*value.new_tensor([1.,-1.,1.]),
-            value[...,3:6]*value.new_tensor([-1.,1.,-1.]),
-            value[...,6:9]*value.new_tensor([1.,-1.,1.]),
-            value[...,9:12]*value.new_tensor([1.,-1.,-1.]),
-            -value[...,12:24][...,list(JOINT_PERM[:12])],
-            self.reverse_joints(value[...,24:40]),self.reverse_joints(value[...,40:56]),
-            value[...,56:243].index_select(-1,index),
-            value[...,243:255][...,list(GAIN_PERM[:12])],
-            value[...,255:271][...,list(GAIN_PERM)],value[...,271:273],
-            self.reverse_joints(value[...,273:289]),self.reverse_joints(value[...,289:305]),
-            value[...,305:309][...,list(FOOT_PERM)]),dim=-1)
+        _, _, _, c_perm, c_sign = self._tensors(value.device, value.dtype)
+        return value.index_select(-1, c_perm) * c_sign
 
     def reverse_obs(self, obs):
         result = obs.clone()

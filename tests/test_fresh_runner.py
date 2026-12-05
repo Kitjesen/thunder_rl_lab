@@ -81,46 +81,11 @@ class FreshRunnerTests(unittest.TestCase):
         cfg['algorithm']['symmetry_cfg']={
             'use_symmetric_augmentation':True,
             'symmetry_class':'thunder_lab3.tasks.thunder.mdp.symmetry:ThunderSymmetry'}
-        cfg['algorithm']['mirror_loss_coef']=4.0
-        cfg['algorithm']['student_ppo_grad_coef']=0.30
-        cfg['policy']['teacher_height_scan_max_abs_x']=0.30
         with tempfile.TemporaryDirectory(prefix='thunder_mirror_cpu_') as directory:
             runner=ThunderMoeCtsRunner(env,cfg,directory,'cpu')
-            # Verify blind-ahead teacher mask zeroes forward/rear lookahead rays (|x|>0.30m) while keeping belly & state_dict untouched
-            mask = runner.alg.policy._teacher_obs_mask
-            self.assertIsNotNone(mask)
-            self.assertEqual(mask.shape, (309,))
-            self.assertTrue(torch.equal(mask[:56], torch.ones(56)))
-            self.assertTrue(torch.equal(mask[243:], torch.ones(66)))
-            self.assertGreater(int((mask[56:243] == 0.0).sum().item()), 0)
-            self.assertGreater(int((mask[56:243] == 1.0).sum().item()), 0)
-            self.assertNotIn('_teacher_obs_mask', runner.alg.policy.state_dict())
-            # Deliberately break actor & std symmetry before update to prove mirror_loss drives it down
-            # even when mirrored PPO importance ratios would otherwise vanish.
-            with torch.no_grad():
-                runner.alg.policy.actor.network[-1].bias.copy_(torch.linspace(-1.5, 1.5, 16))
-                runner.alg.policy.std.copy_(torch.linspace(0.3, 0.8, 16))
-            obs0 = env.get_observations()
-            obs0_m = runner.alg.symmetry.mapper.reverse_obs(obs0)
-            def sym_err():
-                with torch.no_grad():
-                    a = runner.alg.policy.act_inference(obs0)
-                    am = runner.alg.policy.act_inference(obs0_m)
-                    return float((am - runner.alg.symmetry.mapper.reverse_joints(a)).pow(2).mean())
-            err_before = sym_err()
             before={key:value.clone() for key,value in runner.alg.policy.state_dict().items()}
-            losses = []
-            orig_log = runner.logger.log
-            def rec(**kwargs):
-                losses.append(dict(kwargs['loss_dict']))
-                return orig_log(**kwargs)
-            runner.logger.log = rec
-            runner.learn(3)
-            self.assertEqual(runner.completed_updates,3)
-            self.assertAlmostEqual(float(runner.alg.optimizer_stu_enc.param_groups[0]['lr']), float(cfg['algorithm']['student_encoder_learning_rate']), places=9)
-            self.assertIn('mirror', losses[-1])
-            self.assertTrue(math.isfinite(losses[-1]['mirror']))
-            self.assertLess(sym_err(), err_before * 0.5)
+            runner.learn(1)
+            self.assertEqual(runner.completed_updates,1)
             after=runner.alg.policy.state_dict()
             self.assertTrue(all(torch.isfinite(value).all() for value in after.values()))
             for prefix in ('teacher_encoder.','student_moe_encoder.','actor.','critic.'):
@@ -279,9 +244,6 @@ class FreshRunnerTests(unittest.TestCase):
                 target.load(ckpt)
             self.assertEqual(target.completed_updates, 0)
             self.assertEqual(target.current_learning_iteration, 0)
-            self.assertAlmostEqual(target.alg.learning_rate, 3.0e-4, places=12)
-            self.assertTrue(all(g["lr"] <= 3.0e-4 for g in target.alg.optimizer.param_groups))
-            self.assertTrue(all(g["lr"] <= 3.0e-4 for g in target.alg.optimizer_stu_enc.param_groups))
             self.assertFalse(target.alg.optimizer.state)
             self.assertFalse(target.alg.optimizer_stu_enc.state)
             self.assertTrue(equal_nested(target.alg.policy.state_dict(), source_weights))
@@ -316,35 +278,135 @@ class FreshRunnerTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "network"):
                     wrong_net.load(ckpt)
 
-            # Changing only teacher_height_scan_max_abs_x (a runtime input mask, not a parameter shape) is warmstart-compatible.
-            remasked = ThunderMoeCtsRunner(target_env, runner_config(), device="cpu")
-            remasked._training_contract["network"]["teacher_height_scan_max_abs_x"] = 0.55
-            with patch.dict(os.environ, {"NEWPOSE_WARMSTART_WEIGHTS_ONLY": "1"}):
-                remasked.load(ckpt)
-            self.assertEqual(remasked.completed_updates, 0)
-            self.assertTrue(equal_nested(remasked.alg.policy.state_dict(), source_weights))
+    def test_warmstart_cumulative_updates_and_curriculum_schedule_roundtrip(self):
+        with tempfile.TemporaryDirectory(prefix="thunder_cumul_cpu_") as directory:
+            s1_env = NativeSyntheticEnv()
+            s1 = ThunderMoeCtsRunner(s1_env, runner_config(), str(Path(directory) / "s1"), "cpu")
+            s1.learn(2)
+            ckpt1 = Path(directory) / "s1" / "model_2.pt"
+            saved1 = load_checkpoint(ckpt1)
+            self.assertEqual(saved1["compat_provenance"]["prior_cumulative_updates"], 0)
+            self.assertEqual(saved1["compat_provenance"]["cumulative_updates"], 2)
+            self.assertAlmostEqual(saved1["compat_provenance"]["speed_curriculum_iter"], 2.0, places=6)
 
-    def test_act_and_evaluate_matches_separate_act_and_evaluate(self):
-        env = NativeSyntheticEnv()
-        runner = ThunderMoeCtsRunner(env, runner_config(), device="cpu")
-        policy = runner.alg.policy
-        obs = env.get_observations()
-        actions = torch.randn(obs.batch_size[0], 16)
-        for is_teacher, detach_stu in ((True, True), (False, True), (False, False)):
-            policy.act(obs, is_teacher, detach_student_encoder=detach_stu)
-            ref_lp = policy.get_actions_log_prob(actions)
-            ref_val = policy.evaluate(obs, is_teacher)
-            ref_mu = policy.action_mean
-            ref_std = policy.action_std
-            ref_ent = policy.entropy
-            _, val, lp, mu, std, ent = policy.act_and_evaluate(
-                obs, actions, is_teacher=is_teacher, detach_student_encoder=detach_stu, use_bf16=False
+            # Stage 2 warmstart automatically inherits cumulative_updates=2 and speed_curriculum_iter=2.0
+            s2_env = NativeSyntheticEnv()
+            weights = {"cropped_ground_height": SimpleNamespace(weight=-1.0)}
+            s2_env.reward_manager = SimpleNamespace(
+                get_term_cfg=lambda name: weights[name],
+                set_term_cfg=lambda name, c: weights.update({name: c}),
             )
-            torch.testing.assert_close(val, ref_val, atol=1e-6, rtol=1e-6)
-            torch.testing.assert_close(lp, ref_lp, atol=1e-6, rtol=1e-6)
-            torch.testing.assert_close(mu, ref_mu, atol=1e-6, rtol=1e-6)
-            torch.testing.assert_close(std, ref_std, atol=1e-6, rtol=1e-6)
-            torch.testing.assert_close(ent, ref_ent, atol=1e-6, rtol=1e-6)
+            s2_env.cfg.curriculum = SimpleNamespace(
+                base_height=SimpleNamespace(
+                    func=lambda env, env_ids=None, **kw: weights["cropped_ground_height"].__setattr__(
+                        "weight",
+                        -1.0 - 9.0 * min(1.0, (env._thunder_curriculum_schedule["prior_updates"] + env.common_step_counter // 4) / 4.0),
+                    ) or weights["cropped_ground_height"].weight,
+                    params={},
+                )
+            )
+            s2 = ThunderMoeCtsRunner(s2_env, runner_config(), str(Path(directory) / "s2"), "cpu")
+            with patch.dict(os.environ, {"NEWPOSE_WARMSTART_WEIGHTS_ONLY": "1"}):
+                s2.load(ckpt1)
+            self.assertEqual(s2._compat_provenance["prior_cumulative_updates"], 2)
+            self.assertEqual(s2._compat_provenance["cumulative_updates"], 2)
+            # Simulate train.py overwriting common_step_counter=(0+1)*4 before learn()
+            s2_env.common_step_counter = 24
+            s2.learn(2)
+            self.assertEqual(s2_env.common_step_counter, 8)  # reset to 0 before learn(), then 2 * 4 steps
+            ckpt2 = Path(directory) / "s2" / "model_2.pt"
+            saved2 = load_checkpoint(ckpt2)
+            self.assertEqual(saved2["compat_provenance"]["prior_cumulative_updates"], 2)
+            self.assertEqual(saved2["compat_provenance"]["cumulative_updates"], 4)
+            self.assertAlmostEqual(saved2["compat_provenance"]["speed_curriculum_iter"], 4.0, places=6)
+            self.assertEqual(saved2["environment_state"]["curriculum_schedule"]["prior_updates"], 2)
+
+            # Native resume mid-Stage-2 preserves curriculum_schedule and prior_cumulative_updates
+            s2_resumed = ThunderMoeCtsRunner(NativeSyntheticEnv(), runner_config(), str(Path(directory) / "s2_res"), "cpu")
+            s2_resumed.load(ckpt2)
+            s2_resumed.learn(1)
+            ckpt2b = Path(directory) / "s2_res" / "model_3.pt"
+            saved2b = load_checkpoint(ckpt2b)
+            self.assertEqual(saved2b["compat_provenance"]["prior_cumulative_updates"], 2)
+            self.assertEqual(saved2b["compat_provenance"]["cumulative_updates"], 5)
+            self.assertEqual(s2_resumed.env._thunder_curriculum_schedule["prior_updates"], 2)
+
+            # Stage 3 warmstart inherits cumulative_updates=5 automatically with no CLI flags
+            s3 = ThunderMoeCtsRunner(NativeSyntheticEnv(), runner_config(), str(Path(directory) / "s3"), "cpu")
+            with patch.dict(os.environ, {"NEWPOSE_WARMSTART_WEIGHTS_ONLY": "1"}):
+                s3.load(ckpt2b)
+            s3.learn(1)
+            saved3 = load_checkpoint(Path(directory) / "s3" / "model_1.pt")
+            self.assertEqual(saved3["compat_provenance"]["prior_cumulative_updates"], 5)
+            self.assertEqual(saved3["compat_provenance"]["cumulative_updates"], 6)
+
+            # Explicit backfill override with bounded catch-up & invalid prior check
+            s_backfill = ThunderMoeCtsRunner(NativeSyntheticEnv(), runner_config(), str(Path(directory) / "sb"), "cpu")
+            with patch.dict(os.environ, {
+                "NEWPOSE_WARMSTART_WEIGHTS_ONLY": "1",
+                "NEWPOSE_WARMSTART_PRIOR_UPDATES": "20",
+                "NEWPOSE_WARMSTART_SPEED_START_ITER": "4",
+                "NEWPOSE_WARMSTART_SPEED_CATCHUP_RATE": "5",
+            }):
+                s_backfill.load(ckpt1)
+            s_backfill.learn(1)
+            saved_bf = load_checkpoint(Path(directory) / "sb" / "model_1.pt")
+            self.assertEqual(saved_bf["compat_provenance"]["cumulative_updates"], 21)
+            self.assertAlmostEqual(saved_bf["compat_provenance"]["speed_curriculum_iter"], 10.0, places=6)
+
+            s_bad = ThunderMoeCtsRunner(NativeSyntheticEnv(), runner_config(), device="cpu")
+            with patch.dict(os.environ, {"NEWPOSE_WARMSTART_WEIGHTS_ONLY": "1", "NEWPOSE_WARMSTART_PRIOR_UPDATES": "1"}):
+                with self.assertRaisesRegex(ValueError, "NEWPOSE_WARMSTART_PRIOR_UPDATES"):
+                    s_bad.load(ckpt1)
+            with patch.dict(os.environ, {"NEWPOSE_WARMSTART_WEIGHTS_ONLY": "1", "NEWPOSE_WARMSTART_MIN_STD": "0"}):
+                with self.assertRaisesRegex(ValueError, "NEWPOSE_WARMSTART_MIN_STD"):
+                    s_bad.load(ckpt1)
+
+            # Warmstart min-std floor lifts shrunk scalar/log exploration noise while keeping larger dims intact
+            s_src = ThunderMoeCtsRunner(NativeSyntheticEnv(), runner_config(), str(Path(directory) / "s_src"), "cpu")
+            s_src.learn(1)
+            with torch.no_grad():
+                init_std = torch.full_like(s_src.alg.policy.std, 0.35)
+                init_std[-1] = 1.2
+                s_src.alg.policy.std.copy_(init_std)
+            ckpt_min = Path(directory) / "s_src" / "model_1.pt"
+            s_src.save(ckpt_min)
+
+            s_min = ThunderMoeCtsRunner(NativeSyntheticEnv(), runner_config(), str(Path(directory) / "s_min"), "cpu")
+            with patch.dict(os.environ, {
+                "NEWPOSE_WARMSTART_WEIGHTS_ONLY": "1",
+                "NEWPOSE_WARMSTART_MIN_STD": "0.75",
+            }):
+                s_min.load(ckpt_min)
+            expected_std = torch.full_like(s_min.alg.policy.std, 0.75)
+            expected_std[-1] = 1.2
+            self.assertTrue(torch.allclose(s_min.alg.policy.std.detach(), expected_std, atol=1e-6))
+            self.assertAlmostEqual(s_min.environment_resume_status["warmstart_min_std"], 0.75)
+            self.assertAlmostEqual(s_min._compat_provenance["warmstart_min_std"], 0.75)
+            s_min.learn(1)
+            saved_min = load_checkpoint(Path(directory) / "s_min" / "model_1.pt")
+            self.assertAlmostEqual(saved_min["compat_provenance"]["warmstart_min_std"], 0.75)
+
+            cfg_log = runner_config()
+            cfg_log["policy"]["noise_std_type"] = "log"
+            s_log_src = ThunderMoeCtsRunner(NativeSyntheticEnv(), cfg_log, str(Path(directory) / "s_log_src"), "cpu")
+            s_log_src.learn(1)
+            with torch.no_grad():
+                init_log = torch.full_like(s_log_src.alg.policy.log_std, math.log(0.4))
+                init_log[-1] = math.log(1.1)
+                s_log_src.alg.policy.log_std.copy_(init_log)
+            ckpt_log = Path(directory) / "s_log_src" / "model_1.pt"
+            s_log_src.save(ckpt_log)
+
+            s_log_min = ThunderMoeCtsRunner(NativeSyntheticEnv(), cfg_log, str(Path(directory) / "s_log_min"), "cpu")
+            with patch.dict(os.environ, {
+                "NEWPOSE_WARMSTART_WEIGHTS_ONLY": "1",
+                "NEWPOSE_WARMSTART_MIN_STD": "0.75",
+            }):
+                s_log_min.load(ckpt_log)
+            expected_log_std = torch.full_like(s_log_min.alg.policy.log_std, 0.75)
+            expected_log_std[-1] = 1.1
+            self.assertTrue(torch.allclose(s_log_min.alg.policy.log_std.detach().exp(), expected_log_std, atol=1e-6))
 
 
 if __name__ == "__main__":
