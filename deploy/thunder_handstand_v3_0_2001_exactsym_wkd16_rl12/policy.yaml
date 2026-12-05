@@ -1,0 +1,56 @@
+schema_version: 2
+name: thunder_handstand_v3_0_2001_exactsym_wkd16_rl12
+description: "Thunder V5 Unified 4-Action v3.0 iter2001 + ExactSym (1.9 rev/s Pose D' spin R=7.6cm, <85Nm 4-way switch, wkd=1.6, rl=12.0)"
+kind: locomotion
+robot: thunder_v4
+joint_order: thunder_leg_major
+model:
+  file: "model.onnx"
+  sha256: "e87af0ae7ef1741d1cb11192d84121b8dc616769bc78bb0ddfe657272df4b21c"
+  step_dt_s: 0.02
+kinematics:
+  standing_pose: [-0.12, -0.93, 1.96, 0.12, 0.93, -1.96, 0.12, 0.93, -1.96, -0.12, -0.93, 1.96, 0.0, 0.0, 0.0, 0.0]
+inputs:
+  - tensor: obs
+    history:
+      length: 10
+      layout: frame_major
+      order: oldest_first
+      padding: repeat_first
+    clip: [-100.0, 100.0]
+    obs:
+      - ang_vel
+      - gravity
+      - { source: velocity_cmd, scale_per_axis: [1.0, 1.0, 0.25] }
+      - cmd_handstand
+      - dof_pos_12
+      - dof_vel_16
+      - last_action
+outputs:
+  action_tensor: actions
+action_decode:
+  scale_per_group: [0.25, 0.5, 0.5, 8.0]
+  leg_rate_limit_rad_s: 12.0
+  raw_clip: [-100.0, 100.0]
+  max_abs_raw_guard: 25.0
+  lower_limits: [-0.39, -3.0, 0.02, -0.39, -0.6, -3.0, -0.39, -0.7, -3.0, -0.39, -3.0, 0.02, -35.0, -35.0, -35.0, -35.0]
+  upper_limits: [0.39, 0.6, 3.0, 0.39, 3.0, -0.02, 0.39, 3.0, -0.02, 0.39, 0.7, 3.0, 35.0, 35.0, 35.0, 35.0]
+  force_zero_wheel_on_stop: false
+  zero_command_wheel_history: false
+gains:
+  kp: { hip: 90.0, thigh: 90.0, calf: 90.0 }
+  kd: { hip: 6.93, thigh: 6.93, calf: 6.93, wheel: 1.6 }
+  stand_kd: { hip: 8.0, thigh: 8.0, calf: 8.0, wheel: 5.0 }
+command_limits:
+  vx_max: 1.2
+  vy_max: 0.5
+  yaw_max: 9.5
+  forward_min: 0.0
+  lateral_min: 0.0
+  yaw_min: 0.0
+capabilities:
+  handstand:
+    max_abs_gravity_y: 0.65
+    min_gravity_x: -0.55
+    max_gravity_z: 0.45
+    right_stick_yaw_gain: 1.25

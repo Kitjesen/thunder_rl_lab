@@ -7,7 +7,6 @@ from __future__ import annotations
 
 import torch
 from collections.abc import Generator
-from functools import partial
 from tensordict import TensorDict
 
 from rsl_rl.base.storage import RolloutStorage
@@ -117,27 +116,53 @@ class MoeCtsRolloutStorage(RolloutStorage):
             self.sigma.transpose(0, 1).flatten(0, 1),
         )
 
-        def select_segmented_batch(data: TensorDict | torch.Tensor, slices: tuple[tuple[int, int], tuple[int, int]]):
-            (teacher_start, teacher_stop), (student_start, student_stop) = slices
-            return torch.cat(
-                [
-                    data[teacher_indices[teacher_start:teacher_stop]],
-                    data[student_indices[student_start:student_stop]],
-                ],
+        # Precompute one combined gather index per mini-batch to avoid 16 separate gathers + torch.cat per batch.
+        combined_indices = [
+            torch.cat(
+                (
+                    teacher_indices[i * teacher_batch_size : (i + 1) * teacher_batch_size],
+                    student_indices[i * student_batch_size : (i + 1) * student_batch_size],
+                ),
                 dim=0,
-            ).detach()
+            )
+            for i in range(num_mini_batches)
+        ]
 
         for _ in range(num_epochs):
-            for batch_index in range(num_mini_batches):
-                slices = (
-                    (batch_index * teacher_batch_size, (batch_index + 1) * teacher_batch_size),
-                    (batch_index * student_batch_size, (batch_index + 1) * student_batch_size),
-                )
-                get_batch = partial(select_segmented_batch, slices=slices)
+            for idx in combined_indices:
                 yield (
-                    get_batch(observations),
-                    *(get_batch(array) for array in arrays),
+                    observations[idx].detach(),
+                    *(array[idx].detach() for array in arrays),
                 )
+
+    def student_obs_mini_batch_generator(
+        self,
+        num_mini_batches: int,
+        num_epochs: int = 8,
+        batch_indices: tuple[torch.Tensor, torch.Tensor] | None = None,
+    ) -> Generator[TensorDict, None, None]:
+        """Yield student-only observations without gathering teacher rows or non-observation PPO tensors."""
+        student_samples = self.student_num_envs * self.num_transitions_per_env
+        if student_samples % num_mini_batches != 0:
+            raise ValueError(
+                f"Student rollout sample count {student_samples} must be divisible by num_mini_batches {num_mini_batches}."
+            )
+        student_batch_size = student_samples // num_mini_batches
+        if batch_indices is None:
+            batch_indices = self.generate_mini_batch_indices()
+        _, student_indices = batch_indices
+        if student_indices.shape != (student_samples,):
+            raise ValueError(
+                f"Student batch indices shape {tuple(student_indices.shape)} != expected {(student_samples,)}."
+            )
+        observations = self.observations.transpose(0, 1).flatten(0, 1)
+        student_slices = [
+            student_indices[i * student_batch_size : (i + 1) * student_batch_size]
+            for i in range(num_mini_batches)
+        ]
+        for _ in range(num_epochs):
+            for idx in student_slices:
+                yield observations[idx].detach()
 
 
 __all__ = ["MoeCtsRolloutStorage"]

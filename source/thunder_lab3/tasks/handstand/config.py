@@ -28,6 +28,25 @@ HANDSTAND_ACTOR_OBS_DIM = HANDSTAND_FRAME_DIM * HANDSTAND_HISTORY_LEN  # 540
 HANDSTAND_CRITIC_DIM = 132
 HANDSTAND_W_SPIN_OBS_SCALE = 0.25
 
+# Exact sagittal mirror tables for 54-D handstand actor frame and 16-D action vector (dependency-free).
+HANDSTAND_ACTION_PERM_16: tuple[int, ...] = (3, 4, 5, 0, 1, 2, 9, 10, 11, 6, 7, 8, 13, 12, 15, 14)
+HANDSTAND_FRAME_PERM_54: tuple[int, ...] = (
+    0, 1, 2,
+    3, 4, 5,
+    6, 7, 8, 9,
+    *(10 + i for i in HANDSTAND_ACTION_PERM_16[:12]),
+    *(22 + i for i in HANDSTAND_ACTION_PERM_16),
+    *(38 + i for i in HANDSTAND_ACTION_PERM_16),
+)
+HANDSTAND_FRAME_SIGN_54: tuple[float, ...] = (
+    -1.0, 1.0, -1.0,
+    1.0, -1.0, 1.0,
+    1.0, -1.0, -1.0, 1.0,
+    *((-1.0,) * 12),
+    *((-1.0,) * 16),
+    *((-1.0,) * 16),
+)
+
 # PPO / MoE-CTS settings
 # 0.001 keeps scalar action_noise_std cleanly bounded (~0.25-0.35); 0.005 diverged to 0.78+ on flat ground.
 HANDSTAND_ENTROPY_COEF = 0.001
@@ -40,9 +59,9 @@ HANDSTAND_HIP_ACTION_SCALE = 0.25
 HANDSTAND_LEG_ACTION_SCALE = 0.50
 HANDSTAND_WHEEL_ACTION_SCALE = 8.0
 
-# Sim2Real domain randomization for real-hardware deployment generalization (v2.5)
-# Used with terrain friction_combine_mode="multiply" (ground=1.0) so contact mu spans true [0.35, 1.80].
-HANDSTAND_FRICTION_RANGE = (0.35, 1.80)
+# Sim2Real domain randomization for real-hardware deployment generalization (v3.0 deployment-isomorphic)
+# Used with MJWarp terrain friction floor (TERRAIN_BASE_FRICTION=0.01) so contact mu spans true [0.33, 1.60].
+HANDSTAND_FRICTION_RANGE = (0.33, 1.60)
 HANDSTAND_MASS_SCALE_RANGE = (0.85, 1.15)
 HANDSTAND_BASE_COM_RANGE = {
     "x": (-0.05, 0.05),  # +-5 cm fore/aft payload & battery CoM shift (symmetric for 2-wheel balance)
@@ -54,14 +73,15 @@ HANDSTAND_PUSH_INTERVAL_RANGE_S = (4.5, 6.5)
 HANDSTAND_PUSH_LIN_VEL_RANGE = (-0.45, 0.45)
 HANDSTAND_PUSH_ANG_VEL_RANGE = (-0.45, 0.45)
 HANDSTAND_KICKUP_RAMP_S = 0.90  # Smooth cosine S-curve 0 -> 84 deg pitch rise (peak ~2.56 rad/s)
+HANDSTAND_LEG_TARGET_RATE_LIMIT = 12.0  # Exact match to BrainStem deployed LEG_RATE_LIMIT (rad/s)
 HANDSTAND_EFFORT_SCALE_LEG_RANGE = (0.78, 1.05)     # Battery voltage sag & thermal derating
 HANDSTAND_EFFORT_SCALE_WHEEL_RANGE = (0.85, 1.05)
 HANDSTAND_JOINT_FRICTION_LEG_RANGE = (0.0, 2.5)     # Gearbox Coulomb/viscous friction (Nm)
 HANDSTAND_JOINT_ARMATURE_LEG_RANGE = (0.0, 0.08)    # Reflected rotor inertia (kg*m^2)
-HANDSTAND_JOINT_FRICTION_WHEEL_RANGE = (0.0, 0.60)  # Realistic RS00/RS03 wheel cogging + tire rolling drag (Nm)
+HANDSTAND_JOINT_FRICTION_WHEEL_RANGE = (0.0, 1.00)  # v0.3.2: full real-world RS00/RS03 wheel drag coverage (0..1.0 Nm)
 HANDSTAND_KP_SCALE_RANGE = (0.80, 1.20)
 HANDSTAND_KD_SCALE_LEG_RANGE = (0.80, 1.20)
-HANDSTAND_KD_SCALE_WHEEL_RANGE = (0.85, 1.65)       # Covers real-hardware wheel KD spread without blind-student collapse
+HANDSTAND_KD_SCALE_WHEEL_RANGE = (1.15, 1.85)       # Centered around deployed wkd=1.60 (+-23% spread)
 HANDSTAND_ACTION_DELAY_MAX_STEPS = 2                # 0..2 control steps (0..40 ms) bus/RTOS latency
 HANDSTAND_ACTION_DELAY_JITTER_PROB = 0.15           # Per-step +1 frame bus jitter probability
 HANDSTAND_IMU_TILT_BIAS_RAD = 0.04                  # 3D (Rx, Ry, Rz) +-2.3 deg IMU mounting bias
@@ -144,14 +164,14 @@ HS_HIGH_SPIN_START_RAD_S = 3.0
 HS_HIGH_SPIN_FULL_RAD_S = 5.0
 
 # Curriculum schedules: (iteration, value) piecewise-linear knots
-# Tuned for v2.3 Sim2Real hardening warmstart from v2.2 model_3001.pt: full speed + high real kick-up ratio
+# v0.3.2: Keep high-spin curriculum near full envelope on warmstart so +-12.0 rad/s tight orbit never regresses
 RSI_PROB_SCHEDULE = ((0.0, 0.18), (2000.0, 0.12))
-SPIN4_MIN_SCHEDULE = ((0.0, 4.00), (1500.0, 4.50))
-SPIN4_MAX_SCHEDULE = ((0.0, 7.50), (1500.0, 8.00))
-HANDSTAND_LIN_VEL_SCHEDULE = ((0.0, 1.30), (1500.0, 1.50))
-HANDSTAND_LOCO_SPIN_SCHEDULE = ((0.0, 3.00), (1500.0, 3.50))
-HS_HIGH_SPIN_MIN_SCHEDULE = ((0.0, 5.20), (1500.0, 6.00))
-HS_HIGH_SPIN_MAX_SCHEDULE = ((0.0, 10.50), (1500.0, 11.20))
+SPIN4_MIN_SCHEDULE = ((0.0, 5.00), (500.0, 5.50))
+SPIN4_MAX_SCHEDULE = ((0.0, 9.50), (500.0, 10.50))
+HANDSTAND_LIN_VEL_SCHEDULE = ((0.0, 1.35), (1000.0, 1.50))
+HANDSTAND_LOCO_SPIN_SCHEDULE = ((0.0, 3.00), (1000.0, 3.50))
+HS_HIGH_SPIN_MIN_SCHEDULE = ((0.0, 6.00), (500.0, 6.50))
+HS_HIGH_SPIN_MAX_SCHEDULE = ((0.0, 12.00), (500.0, 12.40))
 
 PLAY_MODES = ("showcase", "handstand", "spin", "auto")
 
@@ -238,25 +258,38 @@ def target_base_height(handstand_cmd: torch.Tensor, w_spin_cmd: torch.Tensor) ->
     return torch.where(handstand_cmd > 0.5, z_hs, z_four)
 
 
+_CONST_TENSOR_CACHE: dict[tuple, torch.Tensor] = {}
+
+
+def _cached_const(name: str, values: tuple[float, ...], ref: torch.Tensor) -> torch.Tensor:
+    key = (name, ref.device, ref.dtype)
+    cached = _CONST_TENSOR_CACHE.get(key)
+    if cached is None:
+        with torch.inference_mode(False):
+            cached = torch.tensor(values, device=ref.device, dtype=ref.dtype)
+        _CONST_TENSOR_CACHE[key] = cached
+    return cached
+
+
 def target_handstand_rear_legs(w_spin_cmd: torch.Tensor) -> torch.Tensor:
     """Smooth rear-leg target [rr_h, rr_t, rr_c, rl_h, rl_t, rl_c] blending Pose B -> zero-splay Pose D'."""
     alpha_d = handstand_high_spin_alpha(w_spin_cmd).unsqueeze(-1)
-    q_b = w_spin_cmd.new_tensor(REAR_HANDSTAND_B_TARGET)
-    q_d = w_spin_cmd.new_tensor(REAR_HANDSTAND_D_TARGET)
+    q_b = _cached_const("rear_b", REAR_HANDSTAND_B_TARGET, w_spin_cmd)
+    q_d = _cached_const("rear_d", REAR_HANDSTAND_D_TARGET, w_spin_cmd)
     return q_b + alpha_d * (q_d - q_b)
 
 
 def target_four_wheel_legs(w_spin_cmd: torch.Tensor) -> torch.Tensor:
     """Smooth 12-leg target blending regular 4-wheel POSE -> inward-tucked low SPIN4_TUCK_POSE."""
     alpha_tuck = four_wheel_tuck_alpha(w_spin_cmd).unsqueeze(-1)
-    q_norm = w_spin_cmd.new_tensor(FOUR_WHEEL_NORMAL_LEGS)
-    q_tuck = w_spin_cmd.new_tensor(FOUR_WHEEL_TUCK_LEGS)
+    q_norm = _cached_const("four_norm", FOUR_WHEEL_NORMAL_LEGS, w_spin_cmd)
+    q_tuck = _cached_const("four_tuck", FOUR_WHEEL_TUCK_LEGS, w_spin_cmd)
     return q_norm + alpha_tuck * (q_tuck - q_norm)
 
 
 def scale_handstand_command_obs(command: torch.Tensor) -> torch.Tensor:
     """Scale 4-D handstand command [v_fwd, v_lat, w_spin, handstand_cmd] for neural network input."""
-    scale = command.new_tensor([1.0, 1.0, HANDSTAND_W_SPIN_OBS_SCALE, 1.0])
+    scale = _cached_const("cmd_scale", (1.0, 1.0, HANDSTAND_W_SPIN_OBS_SCALE, 1.0), command)
     return command * scale
 
 

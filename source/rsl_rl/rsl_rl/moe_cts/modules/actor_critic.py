@@ -132,7 +132,12 @@ class ActorCriticMoECTS(nn.Module):
             raise ValueError(f"Unsupported standard-deviation type {noise_std_type!r}.")
 
         self.distribution: Normal | None = None
+        self._exact_symmetry_mapper: Any | None = None
         Normal.set_default_validate_args(False)
+
+    def set_exact_symmetry(self, mapper: Any | None) -> None:
+        """Attach an exact sagittal mirror mapper without altering checkpoint state_dict."""
+        self._exact_symmetry_mapper = mapper
 
     def reset(self, dones: torch.Tensor | None = None) -> None:
         return None
@@ -157,6 +162,12 @@ class ActorCriticMoECTS(nn.Module):
             raise RuntimeError("Action distribution has not been initialized; call act() first.")
         return self.distribution
 
+    def _scalar_or_log_std(self, ref: torch.Tensor) -> torch.Tensor:
+        base_std = self.std if self.noise_std_type == "scalar" else torch.exp(self.log_std)
+        if self._exact_symmetry_mapper is not None:
+            base_std = 0.5 * (base_std + self._exact_symmetry_mapper.permute_joints(base_std))
+        return base_std.expand_as(ref)
+
     def _update_distribution(self, latent_and_obs: torch.Tensor) -> None:
         if self.state_dependent_std:
             actor_output = self.actor(latent_and_obs)
@@ -167,25 +178,110 @@ class ActorCriticMoECTS(nn.Module):
                 std = torch.exp(log_std)
         else:
             mean = self.actor(latent_and_obs)
-            if self.noise_std_type == "scalar":
-                std = self.std.expand_as(mean)
-            else:
-                std = torch.exp(self.log_std).expand_as(mean)
+            std = self._scalar_or_log_std(mean)
         self.distribution = Normal(mean, std)
 
-    def act(self, obs: TensorDict, is_teacher: bool, **kwargs: Any) -> torch.Tensor:
-        single_obs = self.single_obs_normalizer(obs["single_obs"])
+    def _encode_latent(self, obs: TensorDict, is_teacher: bool) -> tuple[torch.Tensor, torch.Tensor | None]:
         if is_teacher:
             critic_obs = self.critic_obs_normalizer(self.get_critic_obs(obs))
-            latent = self.teacher_encoder(critic_obs)
+            return self.teacher_encoder(critic_obs), critic_obs
+        with torch.no_grad():
+            actor_obs = self.actor_obs_normalizer(self.get_actor_obs(obs))
+            latent, _ = self.student_moe_encoder(actor_obs)
+        return latent, None
+
+    def _act_and_evaluate_equivariant(
+        self,
+        obs: TensorDict,
+        is_teacher: bool,
+        *,
+        compute_value: bool,
+    ) -> tuple[torch.Tensor, torch.Tensor | None]:
+        mapper = self._exact_symmetry_mapper
+        assert mapper is not None
+        single_orig = obs["single_obs"]
+        single_mir = mapper.reverse_frame(single_orig)
+        single_both = self.single_obs_normalizer(torch.cat((single_orig, single_mir), dim=0))
+        batch_n = single_orig.shape[0]
+
+        critic_both: torch.Tensor | None = None
+        if is_teacher or compute_value:
+            critic_orig = self.get_critic_obs(obs)
+            critic_mir = mapper.reverse_critic(critic_orig)
+            critic_both = self.critic_obs_normalizer(torch.cat((critic_orig, critic_mir), dim=0))
+
+        if is_teacher:
+            assert critic_both is not None
+            latent_both = self.teacher_encoder(critic_both)
         else:
             with torch.no_grad():
-                actor_obs = self.actor_obs_normalizer(self.get_actor_obs(obs))
-                latent, _ = self.student_moe_encoder(actor_obs)
+                actor_orig = self.get_actor_obs(obs)
+                actor_mir = mapper.reverse_policy_history(actor_orig)
+                actor_both = self.actor_obs_normalizer(torch.cat((actor_orig, actor_mir), dim=0))
+                latent_both, _ = self.student_moe_encoder(actor_both)
+
+        actor_in = torch.cat((latent_both, single_both), dim=-1)
+        if self.state_dependent_std:
+            actor_out = self.actor(actor_in)
+            if self.noise_std_type == "scalar":
+                mean_both, std_both = torch.unbind(actor_out, dim=-2)
+            else:
+                mean_both, log_std_both = torch.unbind(actor_out, dim=-2)
+                std_both = torch.exp(log_std_both)
+            mean = 0.5 * (mean_both[:batch_n] + mapper.reverse_joints(mean_both[batch_n:]))
+            std = 0.5 * (std_both[:batch_n] + mapper.permute_joints(std_both[batch_n:]))
+        else:
+            mean_both = self.actor(actor_in)
+            mean = 0.5 * (mean_both[:batch_n] + mapper.reverse_joints(mean_both[batch_n:]))
+            std = self._scalar_or_log_std(mean)
+        self.distribution = Normal(mean, std)
+        actions = self.distribution.sample()
+
+        if not compute_value:
+            return actions, None
+        assert critic_both is not None
+        values_both = self.critic(torch.cat((latent_both.detach(), critic_both), dim=-1))
+        values = 0.5 * (values_both[:batch_n] + values_both[batch_n:])
+        return actions, values
+
+    def act_and_evaluate(self, obs: TensorDict, is_teacher: bool) -> tuple[torch.Tensor, torch.Tensor]:
+        """Compute action distribution sample and critic value in a single encoder pass."""
+        if self._exact_symmetry_mapper is not None:
+            actions, values = self._act_and_evaluate_equivariant(obs, is_teacher, compute_value=True)
+            assert values is not None
+            return actions, values
+        single_obs = self.single_obs_normalizer(obs["single_obs"])
+        latent, critic_obs = self._encode_latent(obs, is_teacher)
+        self._update_distribution(torch.cat([latent, single_obs], dim=-1))
+        actions = self._distribution().sample()
+        if critic_obs is None:
+            critic_obs = self.critic_obs_normalizer(self.get_critic_obs(obs))
+        values = self.critic(torch.cat([latent.detach(), critic_obs], dim=-1))
+        return actions, values
+
+    def act(self, obs: TensorDict, is_teacher: bool, **kwargs: Any) -> torch.Tensor:
+        if self._exact_symmetry_mapper is not None:
+            actions, _ = self._act_and_evaluate_equivariant(obs, is_teacher, compute_value=False)
+            return actions
+        single_obs = self.single_obs_normalizer(obs["single_obs"])
+        latent, _ = self._encode_latent(obs, is_teacher)
         self._update_distribution(torch.cat([latent, single_obs], dim=-1))
         return self._distribution().sample()
 
     def act_inference(self, obs: TensorDict) -> torch.Tensor:
+        if self._exact_symmetry_mapper is not None:
+            mapper = self._exact_symmetry_mapper
+            single_orig = obs["single_obs"]
+            single_both = self.single_obs_normalizer(torch.cat((single_orig, mapper.reverse_frame(single_orig)), dim=0))
+            actor_orig = self.get_actor_obs(obs)
+            actor_both = self.actor_obs_normalizer(
+                torch.cat((actor_orig, mapper.reverse_policy_history(actor_orig)), dim=0)
+            )
+            latent_both, _ = self.student_moe_encoder(actor_both)
+            actor_out = self.actor(torch.cat((latent_both, single_both), dim=-1))
+            mean_both = actor_out[..., 0, :] if self.state_dependent_std else actor_out
+            batch_n = single_orig.shape[0]
+            return 0.5 * (mean_both[:batch_n] + mapper.reverse_joints(mean_both[batch_n:]))
         single_obs = self.single_obs_normalizer(obs["single_obs"])
         actor_obs = self.actor_obs_normalizer(self.get_actor_obs(obs))
         latent, _ = self.student_moe_encoder(actor_obs)
@@ -193,12 +289,29 @@ class ActorCriticMoECTS(nn.Module):
         return actor_output[..., 0, :] if self.state_dependent_std else actor_output
 
     def evaluate(self, obs: TensorDict, is_teacher: bool, **kwargs: Any) -> torch.Tensor:
+        if self._exact_symmetry_mapper is not None:
+            mapper = self._exact_symmetry_mapper
+            critic_orig = self.get_critic_obs(obs)
+            critic_both = self.critic_obs_normalizer(torch.cat((critic_orig, mapper.reverse_critic(critic_orig)), dim=0))
+            if is_teacher:
+                latent_both = self.teacher_encoder(critic_both)
+            else:
+                with torch.no_grad():
+                    actor_orig = self.get_actor_obs(obs)
+                    actor_both = self.actor_obs_normalizer(
+                        torch.cat((actor_orig, mapper.reverse_policy_history(actor_orig)), dim=0)
+                    )
+                    latent_both, _ = self.student_moe_encoder(actor_both)
+            values_both = self.critic(torch.cat((latent_both.detach(), critic_both), dim=-1))
+            batch_n = critic_orig.shape[0]
+            return 0.5 * (values_both[:batch_n] + values_both[batch_n:])
         critic_obs = self.critic_obs_normalizer(self.get_critic_obs(obs))
         if is_teacher:
             latent = self.teacher_encoder(critic_obs)
         else:
-            actor_obs = self.actor_obs_normalizer(self.get_actor_obs(obs))
-            latent, _ = self.student_moe_encoder(actor_obs)
+            with torch.no_grad():
+                actor_obs = self.actor_obs_normalizer(self.get_actor_obs(obs))
+                latent, _ = self.student_moe_encoder(actor_obs)
         return self.critic(torch.cat([latent.detach(), critic_obs], dim=-1))
 
     def get_actor_obs(self, obs: TensorDict) -> torch.Tensor:

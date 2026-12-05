@@ -31,6 +31,7 @@ class ActionDelayBuffer:
         self.history = torch.zeros((self.num_envs, self.max_delay + 1, self.action_dim), device=self.device, dtype=self.dtype)
         self.delay_steps = torch.zeros(self.num_envs, device=self.device, dtype=torch.long)
         self.initialized = torch.zeros(self.num_envs, device=self.device, dtype=torch.bool)
+        self._has_uninitialized = True
         self._env_idx = torch.arange(self.num_envs, device=self.device, dtype=torch.long)
         self.reset(None)
 
@@ -51,6 +52,7 @@ class ActionDelayBuffer:
             return self.delay_steps
         self.history[ids] = 0.0
         self.initialized[ids] = False
+        self._has_uninitialized = True
         if shared_delay_steps is not None:
             self.delay_steps[ids] = shared_delay_steps[ids].clamp(self.min_delay, self.max_delay)
         elif self.max_delay == self.min_delay:
@@ -79,12 +81,15 @@ class ActionDelayBuffer:
             return actions, self.delay_steps
         if actions.dtype != self.history.dtype:
             self.history = self.history.to(dtype=actions.dtype)
-        self.history[:, 1:, :] = self.history[:, :-1, :].clone()
-        self.history[:, 0, :] = actions
-        if not bool(self.initialized.all()):
-            uninit = ~self.initialized
-            self.history[uninit] = actions[uninit].unsqueeze(1)
-            self.initialized[uninit] = True
+        # Shift history slots without allocating a temporary clone on every control step.
+        for slot in range(self.max_delay, 0, -1):
+            self.history[:, slot, :].copy_(self.history[:, slot - 1, :])
+        self.history[:, 0, :].copy_(actions)
+        if self._has_uninitialized:
+            uninit_mask = (~self.initialized).unsqueeze(1).unsqueeze(2)
+            self.history = torch.where(uninit_mask, actions.unsqueeze(1), self.history)
+            self.initialized.fill_(True)
+            self._has_uninitialized = False
         if step_jitter_override is not None:
             eff_delay = step_jitter_override.clamp(self.min_delay, self.max_delay)
         elif self.jitter_prob > 0.0:
@@ -116,6 +121,19 @@ def compute_target_rate_rad_s(
     return (curr_target - prev_target).abs() / max(float(dt), 1.0e-6)
 
 
+def apply_target_rate_limit(
+    curr_target: torch.Tensor,
+    prev_target: torch.Tensor,
+    max_rate_rad_s: float | None,
+    dt: float,
+) -> torch.Tensor:
+    """Clamp per-step leg target slew exactly like BrainStem decode_action_exact (rl=12 rad/s)."""
+    if max_rate_rad_s is None or max_rate_rad_s <= 0.0:
+        return curr_target
+    max_delta = float(max_rate_rad_s) * max(float(dt), 1.0e-6)
+    return prev_target + (curr_target - prev_target).clamp(-max_delta, max_delta)
+
+
 try:
     from isaaclab.envs import mdp as lab_mdp
     from isaaclab.utils import configclass
@@ -145,8 +163,16 @@ if lab_mdp is not None and configclass is not None:
             self._delayed_actions = self._processed_actions.clone()
             self._clip_excess_raw = torch.zeros_like(self._raw_actions)
             self._prev_processed_actions = torch.zeros_like(self._processed_actions)
+            self._prev_rate_limited_actions = torch.zeros_like(self._processed_actions)
             self._target_rate_initialized = torch.zeros(self.num_envs, dtype=torch.bool, device=self.device)
+            self._has_uninit_rate = True
             self._target_step_delta = torch.zeros_like(self._processed_actions)
+            self._max_target_rate_rad_s = cfg.max_target_rate_rad_s
+            self._scale_abs_clamped = (
+                torch.as_tensor(self._scale, device=self.device, dtype=self._processed_actions.dtype)
+                .abs()
+                .clamp_min(1.0e-6)
+            )
             env._handstand_action_delay_steps = self._delay_buf.delay_steps
             env._handstand_step_eff_delay = self._delay_buf.delay_steps.clone()
 
@@ -169,21 +195,27 @@ if lab_mdp is not None and configclass is not None:
                 self._clip_excess_raw[env_ids] = 0.0
                 self._target_step_delta[env_ids] = 0.0
                 self._target_rate_initialized[env_ids] = False
+            self._has_uninit_rate = True
             self._env._handstand_action_delay_steps = self._delay_buf.delay_steps
 
         def process_actions(self, actions: torch.Tensor):
             super().process_actions(actions)
             curr = self._processed_actions
-            uninit = ~self._target_rate_initialized
-            if bool(uninit.any()):
-                self._prev_processed_actions[uninit] = curr[uninit]
-                self._target_rate_initialized[uninit] = True
+            if self._has_uninit_rate:
+                uninit = (~self._target_rate_initialized).unsqueeze(-1)
+                self._prev_processed_actions = torch.where(uninit, curr, self._prev_processed_actions)
+                self._prev_rate_limited_actions = torch.where(uninit, curr, self._prev_rate_limited_actions)
+                self._target_rate_initialized.fill_(True)
+                self._has_uninit_rate = False
             self._target_step_delta = (curr - self._prev_processed_actions).abs()
-            self._prev_processed_actions = curr.clone()
-            self._clip_excess_raw = compute_clip_excess_raw(
-                self._raw_actions, self._processed_actions, self._scale, self._offset
+            self._prev_processed_actions.copy_(curr)
+            self._clip_excess_raw = ((self._raw_actions * self._scale + self._offset) - curr).abs() / self._scale_abs_clamped
+            dt = float(getattr(self._env, "step_dt", 0.02))
+            rate_limited = apply_target_rate_limit(
+                curr, self._prev_rate_limited_actions, self._max_target_rate_rad_s, dt
             )
-            self._delayed_actions, eff_delay = self._delay_buf.push_and_select(self._processed_actions)
+            self._prev_rate_limited_actions.copy_(rate_limited)
+            self._delayed_actions, eff_delay = self._delay_buf.push_and_select(rate_limited)
             self._env._handstand_step_eff_delay = eff_delay
 
         def apply_actions(self):
@@ -195,6 +227,7 @@ if lab_mdp is not None and configclass is not None:
         min_delay: int = 0
         max_delay: int = 0
         jitter_prob: float = 0.0
+        max_target_rate_rad_s: float | None = None
 
     class DelayedJointVelocityAction(lab_mdp.JointVelocityAction):
         """JointVelocityAction sharing per-episode latency and per-step jitter with legs."""
@@ -217,6 +250,11 @@ if lab_mdp is not None and configclass is not None:
                 self._delay_buf.reset(None, shared_delay_steps=shared)
             self._delayed_actions = self._processed_actions.clone()
             self._clip_excess_raw = torch.zeros_like(self._raw_actions)
+            self._scale_abs_clamped = (
+                torch.as_tensor(self._scale, device=self.device, dtype=self._processed_actions.dtype)
+                .abs()
+                .clamp_min(1.0e-6)
+            )
 
         @property
         def clip_excess_raw(self) -> torch.Tensor:
@@ -233,8 +271,9 @@ if lab_mdp is not None and configclass is not None:
 
         def process_actions(self, actions: torch.Tensor):
             super().process_actions(actions)
-            self._clip_excess_raw = compute_clip_excess_raw(
-                self._raw_actions, self._processed_actions, self._scale, self._offset
+            self._clip_excess_raw = (
+                ((self._raw_actions * self._scale + self._offset) - self._processed_actions).abs()
+                / self._scale_abs_clamped
             )
             eff_override = getattr(self._env, "_handstand_step_eff_delay", None)
             self._delayed_actions, _ = self._delay_buf.push_and_select(

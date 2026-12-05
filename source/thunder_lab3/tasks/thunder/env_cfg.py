@@ -71,6 +71,7 @@ from .config import (
     RANDOM_ROUGH_PROPORTION,
     STAIR_STEP_WIDTH_RANGE,
     STAIRS_UP_PROPORTION,
+    TERRAIN_BASE_FRICTION,
     TERRAIN_SCHEMA,
     UNDESIRED_CONTACT_FINAL_UPDATE,
     UNDESIRED_CONTACT_FINAL_WEIGHT,
@@ -81,6 +82,7 @@ from .config import (
 )
 from .scene_cfg import SceneCfg,ActionsCfg,fresh_actions_cfg
 from thunder_lab3.tasks.thunder.mdp.observations import policy_frame,critic_frame,NoisyPolicyFrame
+from .mdp.friction_floor import parse_eval_friction
 from .mdp.randomization import configure_randomization
 from thunder_lab3.tasks.thunder.mdp.privileged import LEG_JOINTS,JOINTS,WHEEL_BODIES
 from .terrain import terrain_cfg,ThunderExactStairsGenerator,ThunderTerrainImporterCfg,gradual_random_grid_terrain
@@ -290,7 +292,8 @@ class ThunderNewposeEnvCfg(ManagerBasedRLEnvCfg):
         self.scene.terrain=ThunderTerrainImporterCfg(prim_path='/World/ground',
             terrain_type='generator',terrain_generator=terrain_cfg(),max_init_terrain_level=5,
             collision_group=-1,visual_material=None,
-            physics_material=sim_utils.RigidBodyMaterialCfg(static_friction=1.,dynamic_friction=1.,restitution=0.))
+            physics_material=sim_utils.RigidBodyMaterialCfg(
+                static_friction=TERRAIN_BASE_FRICTION,dynamic_friction=TERRAIN_BASE_FRICTION,restitution=0.))
         self.scene.height_scanner.mesh_prim_paths=['/World/ground/terrain/mesh']
         self.scene.contact_forces.track_air_time=True
         self.scene.contact_forces.update_period=.005
@@ -358,6 +361,11 @@ def configure_playback(cfg):
         level=int(level)
         if not 0<=level<=9:raise ValueError('NEWPOSE_EVAL_LEVEL must be 0..9')
         cfg.scene.terrain.fixed_level=level
+    eval_mu=parse_eval_friction()
+    if eval_mu is not None:
+        fric_cfg=getattr(cfg.sim.physics.solver_cfg,'terrain_friction_floor',None)
+        if fric_cfg is not None:
+            fric_cfg.default_robot_mu=eval_mu
 
 
 @configclass
@@ -389,7 +397,7 @@ class ThunderFreshEnvCfg(ThunderNewposeEnvCfg):
         self.scene.robot=robot_cfg(pose=POSE,spawn_height=POSE_SPAWN_HEIGHT)
         self.scene.terrain.physics_material=sim_utils.RigidBodyMaterialCfg(
             friction_combine_mode='average',restitution_combine_mode='average',
-            static_friction=1.,dynamic_friction=1.,restitution=0.)
+            static_friction=TERRAIN_BASE_FRICTION,dynamic_friction=TERRAIN_BASE_FRICTION,restitution=0.)
         self.decimation=4
         self.episode_length_s=25.
         self.sim.dt=.005

@@ -32,64 +32,147 @@ REAR_HIP_JOINTS = ("rr_hip_joint", "rl_hip_joint")
 REAR_WHEEL_BODIES = ("rr_foot_Link", "rl_foot_Link")
 
 
+_REWARD_CONST_CACHE: dict[tuple, torch.Tensor] = {}
+
+
+def _step_cache(env) -> dict | None:
+    """Per-step memoization dict for real envs (bypassed in stateless mock unit tests)."""
+    step = getattr(env, "common_step_counter", None)
+    if not isinstance(step, int):
+        return None
+    cache = getattr(env, "_hs_reward_step_cache", None)
+    if cache is None or cache[0] != step:
+        cache = (step, {})
+        env._hs_reward_step_cache = cache
+    return cache[1]
+
+
 def _cmd(env):
-    return env.command_manager.get_command("handstand_spin")
+    cache = _step_cache(env)
+    if cache is not None and "cmd" in cache:
+        return cache["cmd"]
+    cmd = env.command_manager.get_command("handstand_spin")
+    if cache is not None:
+        cache["cmd"] = cmd
+    return cmd
 
 
 def _wheel_sensor_ids(env, sensor_name="contact_forces"):
     key = f"_hs_wheel_sensor_ids_{sensor_name}"
     if not hasattr(env, key):
         sensor = env.scene.sensors[sensor_name]
-        setattr(env, key, [sensor.body_names.index(n) for n in WHEEL_BODIES])
+        dev = sensor.data.net_normal_forces_w_history.torch.device
+        setattr(env, key, torch.tensor([sensor.body_names.index(n) for n in WHEEL_BODIES], dtype=torch.long, device=dev))
     return getattr(env, key)
 
 
 def _all_wheel_body_ids(env):
     if not hasattr(env, "_hs_all_wheel_body_ids"):
         robot = env.scene["robot"]
-        env._hs_all_wheel_body_ids = [robot.body_names.index(n) for n in WHEEL_BODIES]
+        dev = robot.data.body_pos_w.torch.device
+        env._hs_all_wheel_body_ids = torch.tensor([robot.body_names.index(n) for n in WHEEL_BODIES], dtype=torch.long, device=dev)
     return env._hs_all_wheel_body_ids
 
 
 def _rear_wheel_body_ids(env):
     if not hasattr(env, "_hs_rear_wheel_body_ids"):
         robot = env.scene["robot"]
-        env._hs_rear_wheel_body_ids = [robot.body_names.index(n) for n in REAR_WHEEL_BODIES]
+        dev = robot.data.body_pos_w.torch.device
+        env._hs_rear_wheel_body_ids = torch.tensor([robot.body_names.index(n) for n in REAR_WHEEL_BODIES], dtype=torch.long, device=dev)
     return env._hs_rear_wheel_body_ids
 
 
 def _ground_z_estimate(env) -> torch.Tensor:
     """Slope-invariant local floor Z estimated from the lowest supporting wheel center."""
+    cache = _step_cache(env)
+    if cache is not None and "ground_z" in cache:
+        return cache["ground_z"]
     robot = env.scene["robot"]
     wheel_z = robot.data.body_pos_w.torch[:, _all_wheel_body_ids(env), 2]
-    return wheel_z.amin(dim=-1) - HANDSTAND_WHEEL_RADIUS_M
+    z_g = wheel_z.amin(dim=-1) - HANDSTAND_WHEEL_RADIUS_M
+    if cache is not None:
+        cache["ground_z"] = z_g
+    return z_g
+
+
+def _cached_target_gravity(env) -> torch.Tensor:
+    cache = _step_cache(env)
+    if cache is not None and "target_g" in cache:
+        return cache["target_g"]
+    cmd = _cmd(env)
+    g_star = target_gravity_b(cmd[:, 3], cmd[:, 2])
+    if cache is not None:
+        cache["target_g"] = g_star
+    return g_star
+
+
+def _cached_alignment_gate(env) -> torch.Tensor:
+    cache = _step_cache(env)
+    if cache is not None and "align_gate" in cache:
+        return cache["align_gate"]
+    g = env.scene["robot"].data.projected_gravity_b.torch
+    gate = handstand_alignment_gate(g, _cached_target_gravity(env))
+    if cache is not None:
+        cache["align_gate"] = gate
+    return gate
+
+
+def _cached_high_spin_alpha(env) -> torch.Tensor:
+    cache = _step_cache(env)
+    if cache is not None and "hs_alpha" in cache:
+        return cache["hs_alpha"]
+    alpha_d = handstand_high_spin_alpha(_cmd(env)[:, 2])
+    if cache is not None:
+        cache["hs_alpha"] = alpha_d
+    return alpha_d
+
+
+def _wheel_pair_distances(env) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+    cache = _step_cache(env)
+    if cache is not None and "wheel_dists" in cache:
+        return cache["wheel_dists"]
+    pos = env.scene["robot"].data.body_pos_w.torch[:, _all_wheel_body_ids(env), :]
+    # WHEEL_BODIES order: [fr, fl, rr, rl]
+    dists = (
+        torch.linalg.vector_norm(pos[:, 0] - pos[:, 2], dim=-1),
+        torch.linalg.vector_norm(pos[:, 1] - pos[:, 3], dim=-1),
+        torch.linalg.vector_norm(pos[:, 0] - pos[:, 1], dim=-1),
+        torch.linalg.vector_norm(pos[:, 2] - pos[:, 3], dim=-1),
+    )
+    if cache is not None:
+        cache["wheel_dists"] = dists
+    return dists
 
 
 def _rear_joint_ids(env):
     if not hasattr(env, "_hs_rear_joint_ids"):
         robot = env.scene["robot"]
-        env._hs_rear_joint_ids = [robot.joint_names.index(n) for n in REAR_LEG_JOINTS]
+        dev = robot.data.joint_pos.torch.device
+        env._hs_rear_joint_ids = torch.tensor([robot.joint_names.index(n) for n in REAR_LEG_JOINTS], dtype=torch.long, device=dev)
     return env._hs_rear_joint_ids
 
 
 def _leg12_joint_ids(env):
     if not hasattr(env, "_hs_leg12_joint_ids"):
         robot = env.scene["robot"]
-        env._hs_leg12_joint_ids = [robot.joint_names.index(n) for n in LEG_ORDER_12]
+        dev = robot.data.joint_pos.torch.device
+        env._hs_leg12_joint_ids = torch.tensor([robot.joint_names.index(n) for n in LEG_ORDER_12], dtype=torch.long, device=dev)
     return env._hs_leg12_joint_ids
 
 
 def _front_hip_ids(env):
     if not hasattr(env, "_hs_front_hip_ids"):
         robot = env.scene["robot"]
-        env._hs_front_hip_ids = [robot.joint_names.index(n) for n in FRONT_HIP_JOINTS]
+        dev = robot.data.joint_pos.torch.device
+        env._hs_front_hip_ids = torch.tensor([robot.joint_names.index(n) for n in FRONT_HIP_JOINTS], dtype=torch.long, device=dev)
     return env._hs_front_hip_ids
 
 
 def _rear_hip_ids(env):
     if not hasattr(env, "_hs_rear_hip_ids"):
         robot = env.scene["robot"]
-        env._hs_rear_hip_ids = [robot.joint_names.index(n) for n in REAR_HIP_JOINTS]
+        dev = robot.data.joint_pos.torch.device
+        env._hs_rear_hip_ids = torch.tensor([robot.joint_names.index(n) for n in REAR_HIP_JOINTS], dtype=torch.long, device=dev)
     return env._hs_rear_hip_ids
 
 
@@ -105,15 +188,23 @@ def _mode_transition_scale(env, grace_s: float = 1.5, min_scale: float = 0.2) ->
 
 def _kickup_ramp_alpha(env, ramp_s: float = HANDSTAND_KICKUP_RAMP_S) -> torch.Tensor:
     """Smooth 0 -> 1 cosine S-curve during genuine 4W -> 2W kick-up; 1.0 elsewhere (incl. RSI handstand)."""
+    cache = _step_cache(env)
+    cache_key = ("kickup_ramp", ramp_s)
+    if cache is not None and cache_key in cache:
+        return cache[cache_key]
     cmd = _cmd(env)
     get_term = getattr(env.command_manager, "get_term", None)
     term = get_term("handstand_spin") if callable(get_term) else None
     elapsed = getattr(term, "time_since_mode_switch", None)
     if elapsed is None or ramp_s <= 0.0:
-        return torch.ones(len(cmd), device=cmd.device, dtype=cmd.dtype)
-    u = (elapsed / ramp_s).clamp(0.0, 1.0)
-    smooth = 0.5 - 0.5 * torch.cos(math.pi * u)
-    return torch.where(cmd[:, 3] > 0.5, smooth, torch.ones_like(smooth))
+        res = torch.ones(len(cmd), device=cmd.device, dtype=cmd.dtype)
+    else:
+        u = (elapsed / ramp_s).clamp(0.0, 1.0)
+        smooth = 0.5 - 0.5 * torch.cos(math.pi * u)
+        res = torch.where(cmd[:, 3] > 0.5, smooth, torch.ones_like(smooth))
+    if cache is not None:
+        cache[cache_key] = res
+    return res
 
 
 def orientation_shaping(env, sigma: float = 0.25, kickup_ramp_s: float = HANDSTAND_KICKUP_RAMP_S) -> torch.Tensor:
@@ -162,7 +253,7 @@ def rear_wheels_height(
     robot = env.scene["robot"]
     z_ground = _ground_z_estimate(env).unsqueeze(-1)
     rear_z = robot.data.body_pos_w.torch[:, _rear_wheel_body_ids(env), 2] - z_ground
-    alpha_d = handstand_high_spin_alpha(cmd[:, 2]).unsqueeze(-1)
+    alpha_d = _cached_high_spin_alpha(env).unsqueeze(-1)
     span = span_b + alpha_d * (span_d - span_b)
     progress = ((rear_z - min_h) / span).clamp(0.0, 1.0).mean(dim=-1) * _kickup_ramp_alpha(env, ramp_s=kickup_ramp_s)
     return torch.where(cmd[:, 3] > 0.5, progress, torch.zeros_like(progress))
@@ -220,9 +311,7 @@ def track_lin_vel_horiz_exp(
     else:
         kernel = broad
 
-    g = robot.data.projected_gravity_b.torch
-    g_star = target_gravity_b(cmd[:, 3], cmd[:, 2])
-    gate = handstand_alignment_gate(g, g_star)
+    gate = _cached_alignment_gate(env)
     return gate * kernel
 
 
@@ -243,9 +332,7 @@ def track_spin_vel_exp(
     broad_sigma = (broad_ratio * w_cmd.abs()).clamp_min(1.0)
     kernel = 0.60 * torch.exp(-err_sq / (broad_sigma * broad_sigma)) + 0.40 * torch.exp(-err_sq / (fine_std * fine_std))
 
-    g = robot.data.projected_gravity_b.torch
-    g_star = target_gravity_b(cmd[:, 3], cmd[:, 2])
-    gate = handstand_alignment_gate(g, g_star)
+    gate = _cached_alignment_gate(env)
 
     is_hs_fast = (cmd[:, 3] > 0.5) & (w_cmd.abs() >= HS_HIGH_SPIN_START_RAD_S)
     is_four_fast = (cmd[:, 3] <= 0.5) & (w_cmd.abs() >= SPIN4_TUCK_START_RAD_S)
@@ -269,9 +356,7 @@ def handstand_rear_posture_exp(env, broad_sigma: float = 14.0, fine_sigma: float
     q_target = target_handstand_rear_legs(cmd[:, 2])
     err_sq = (q_rear - q_target).square().sum(dim=-1)
 
-    g = robot.data.projected_gravity_b.torch
-    g_star = target_gravity_b(cmd[:, 3], cmd[:, 2])
-    gate = handstand_alignment_gate(g, g_star)
+    gate = _cached_alignment_gate(env)
     kernel = 0.55 * torch.exp(-err_sq / broad_sigma) + 0.45 * torch.exp(-err_sq / fine_sigma)
     return torch.where(is_hs, gate * kernel, torch.zeros_like(err_sq))
 
@@ -293,9 +378,7 @@ def four_wheel_posture_exp(
     q_target = target_four_wheel_legs(cmd[:, 2])
     err_sq = (q_legs - q_target).square().sum(dim=-1)
 
-    g = robot.data.projected_gravity_b.torch
-    g_star = target_gravity_b(cmd[:, 3], cmd[:, 2])
-    gate = handstand_alignment_gate(g, g_star)
+    gate = _cached_alignment_gate(env)
     kernel = 0.45 * torch.exp(-err_sq / broad_sigma) + 0.55 * torch.exp(-err_sq / fine_sigma)
     return torch.where(is_four, gate * kernel, torch.zeros_like(err_sq))
 
@@ -315,12 +398,10 @@ def four_wheel_hip_deviation_l2(
     is_four = cmd[:, 3] <= 0.5
     q_legs = robot.data.joint_pos.torch[:, _leg12_joint_ids(env)]
     q_target = target_four_wheel_legs(cmd[:, 2])
-    hip_excess = ((q_legs[:, [0, 3, 6, 9]] - q_target[:, [0, 3, 6, 9]]).abs() - deadband_rad).clamp_min(0.0)
+    hip_excess = ((q_legs[:, 0::3] - q_target[:, 0::3]).abs() - deadband_rad).clamp_min(0.0)
     hip_err_sq = hip_excess.square().sum(dim=-1)
 
-    g = robot.data.projected_gravity_b.torch
-    g_star = target_gravity_b(cmd[:, 3], cmd[:, 2])
-    flat_gate = handstand_alignment_gate(g, g_star)
+    flat_gate = _cached_alignment_gate(env)
     boost = 1.0 + spin_boost * four_wheel_tuck_alpha(cmd[:, 2])
     return torch.where(is_four, flat_gate * boost * hip_err_sq, torch.zeros_like(hip_err_sq))
 
@@ -340,32 +421,42 @@ def four_wheel_leg_symmetry_l2(
     is_four = cmd[:, 3] <= 0.5
     q = robot.data.joint_pos.torch[:, _leg12_joint_ids(env)]
     q_fr, q_fl, q_rr, q_rl = q[:, 0:3], q[:, 3:6], q[:, 6:9], q[:, 9:12]
-    joint_w = q.new_tensor([hip_weight, 1.0, 1.0])
+    jw_key = ("joint_w", hip_weight, q.device, q.dtype)
+    joint_w = _REWARD_CONST_CACHE.get(jw_key)
+    if joint_w is None:
+        with torch.inference_mode(False):
+            joint_w = torch.tensor([hip_weight, 1.0, 1.0], device=q.device, dtype=q.dtype)
+        _REWARD_CONST_CACHE[jw_key] = joint_w
     # Thunder V5 exact sagittal & front-rear mirror sign identities: q_FL = -q_FR, q_RL = -q_RR, q_RR = -q_FR
     lr_err = ((q_fr + q_fl).square() * joint_w).sum(dim=-1) + ((q_rr + q_rl).square() * joint_w).sum(dim=-1)
 
-    g = robot.data.projected_gravity_b.torch
-    g_star = target_gravity_b(cmd[:, 3], cmd[:, 2])
-    flat_gate = handstand_alignment_gate(g, g_star)
+    flat_gate = _cached_alignment_gate(env)
     in_place_spin = is_four & (cmd[:, 0].abs() < 0.35) & (cmd[:, 2].abs() >= SPIN4_TUCK_START_RAD_S)
     fr_err = ((q_fr + q_rr).square() * joint_w).sum(dim=-1) + ((q_fl + q_rl).square() * joint_w).sum(dim=-1)
     total = flat_gate * (lr_err + torch.where(in_place_spin, front_rear_weight * fr_err, torch.zeros_like(fr_err)))
     return torch.where(is_four, total, torch.zeros_like(total))
 
 
-def front_hip_splay_l1(env) -> torch.Tensor:
-    """Keep supporting front hips aligned near 0 rad during handstand so front wheels roll cleanly."""
+def _smooth_abs(x: torch.Tensor, eps: float = 0.03) -> torch.Tensor:
+    """C^inf pseudo-Huber |x| = sqrt(x^2 + eps^2) - eps: exact 0 at x=0 with smooth gradient across zero."""
+    if eps <= 0.0:
+        return x.abs()
+    return torch.sqrt(x.square() + eps * eps) - eps
+
+
+def front_hip_splay_l1(env, smooth_eps: float = 0.03) -> torch.Tensor:
+    """Keep supporting front hips smoothly aligned near 0 rad during handstand so front wheels roll cleanly."""
     cmd = _cmd(env)
     q_fhip = env.scene["robot"].data.joint_pos.torch[:, _front_hip_ids(env)]
-    return torch.where(cmd[:, 3] > 0.5, q_fhip.abs().sum(dim=-1), torch.zeros(env.num_envs, device=env.device))
+    return torch.where(cmd[:, 3] > 0.5, _smooth_abs(q_fhip, smooth_eps).sum(dim=-1), torch.zeros_like(cmd[:, 0]))
 
 
-def rear_hip_splay_l1(env) -> torch.Tensor:
-    """Lock overhead rear hips to zero outward splay (0.00 rad) during high-speed Pose D' spin."""
+def rear_hip_splay_l1(env, smooth_eps: float = 0.03) -> torch.Tensor:
+    """Smoothly lock overhead rear hips to zero outward splay (0.00 rad) during high-speed Pose D' spin."""
     cmd = _cmd(env)
-    alpha_d = handstand_high_spin_alpha(cmd[:, 2])
+    alpha_d = _cached_high_spin_alpha(env)
     q_rhip = env.scene["robot"].data.joint_pos.torch[:, _rear_hip_ids(env)]
-    return torch.where(cmd[:, 3] > 0.5, alpha_d * q_rhip.abs().sum(dim=-1), torch.zeros(env.num_envs, device=env.device))
+    return torch.where(cmd[:, 3] > 0.5, alpha_d * _smooth_abs(q_rhip, smooth_eps).sum(dim=-1), torch.zeros_like(cmd[:, 0]))
 
 
 def non_spin_ang_vel_l2(env) -> torch.Tensor:
@@ -400,8 +491,11 @@ def _handstand_standstill_gate(
     grace_s: float = 1.2,
 ) -> torch.Tensor:
     """Gate in [0, 1] active only during settled, aligned handstand standstill (cmd=[0,0,0,1])."""
+    cache = _step_cache(env)
+    cache_key = ("still_gate", lin_deadband, spin_deadband, grace_s)
+    if cache is not None and cache_key in cache:
+        return cache[cache_key]
     cmd = _cmd(env)
-    robot = env.scene["robot"]
     is_still_hs = (
         (cmd[:, 3] > 0.5)
         & (cmd[:, 0].abs() < lin_deadband)
@@ -412,10 +506,46 @@ def _handstand_standstill_gate(
     elapsed = getattr(term, "time_since_mode_switch", None)
     if elapsed is not None:
         is_still_hs = is_still_hs & (elapsed >= grace_s)
-    g = robot.data.projected_gravity_b.torch
-    g_star = target_gravity_b(cmd[:, 3], cmd[:, 2])
-    gate = handstand_alignment_gate(g, g_star)
-    return torch.where(is_still_hs, gate, torch.zeros_like(gate))
+    gate = _cached_alignment_gate(env)
+    res = torch.where(is_still_hs, gate, torch.zeros_like(gate))
+    if cache is not None:
+        cache[cache_key] = res
+    return res
+
+
+def handstand_standstill_zero_wheel_torque_l2(
+    env,
+    asset_cfg,
+    lin_deadband: float = 0.05,
+    spin_deadband: float = 0.15,
+    grace_s: float = 1.2,
+    torque_scale_nm: float = 2.0,
+    cmd_vel_scale_rad_s: float = 2.0,
+    cmd_weight: float = 1.0,
+    max_penalty: float = 16.0,
+) -> torch.Tensor:
+    """Drive true whole-body CoM_fwd -> 0.00 cm during settled handstand standstill.
+
+    On a two-wheeled inverted pendulum, steady front-wheel torque equals 0.5 * M * g * CoM_fwd.
+    Penalizing both front-wheel applied torque AND commanded wheel velocity at standstill forces
+    the robot to balance purely over the front axle (tau_w == 0, w_cmd == 0, w_real == 0), making
+    zero-drift standstill invariant to wheel KD (1.0..2.0) and Coulomb drag (0.0..1.0 Nm).
+    """
+    gate = _handstand_standstill_gate(env, lin_deadband=lin_deadband, spin_deadband=spin_deadband, grace_s=grace_s)
+    robot = env.scene[asset_cfg.name]
+    tau_front = robot.data.applied_torque.torch[:, asset_cfg.joint_ids]
+    cost = (tau_front / max(torque_scale_nm, 1.0e-3)).square().mean(dim=-1)
+    if cmd_weight > 0.0:
+        act_mgr = getattr(env, "action_manager", None)
+        get_term = getattr(act_mgr, "get_term", None) if act_mgr is not None else None
+        vel_term = get_term("joint_vel") if callable(get_term) else None
+        w_cmd = getattr(vel_term, "processed_actions", None) if vel_term is not None else None
+        if w_cmd is None and vel_term is not None:
+            w_cmd = getattr(vel_term, "_processed_actions", None)
+        if w_cmd is not None:
+            cmd_cost = (w_cmd[:, :2] / max(cmd_vel_scale_rad_s, 1.0e-3)).square().mean(dim=-1)
+            cost = cost + cmd_weight * cmd_cost
+    return gate * cost.clamp_max(max_penalty)
 
 
 def handstand_standstill_brake_l2(
@@ -445,31 +575,44 @@ def handstand_standstill_precision_exp(
     grace_s: float = 1.2,
     vel_std: float = 0.10,
     wheel_std: float = 1.2,
+    broad_vel_std: float = 0.25,
+    broad_wheel_std: float = 2.5,
+    broad_weight: float = 0.40,
 ) -> torch.Tensor:
-    """Sharp positive attractor at v=0, front_wheel_vel=0 during settled handstand standstill."""
+    """Multi-scale positive attractor at v=0, front_wheel_vel=0 during settled handstand standstill.
+
+    Combines a broad braking funnel (0.25 m/s, 2.5 rad/s) so post-kickup residual drift never falls
+    into a zero-gradient dead zone, with a razor-sharp fine lock (0.04 m/s, 0.35 rad/s) at zero.
+    """
     gate = _handstand_standstill_gate(env, lin_deadband=lin_deadband, spin_deadband=spin_deadband, grace_s=grace_s)
     robot = env.scene[asset_cfg.name]
     dq_front = robot.data.joint_vel.torch[:, asset_cfg.joint_ids]
     wheel_mean_sq = dq_front.square().mean(dim=-1)
     vel_sq = robot.data.root_lin_vel_w.torch[:, :2].square().sum(dim=-1)
-    kernel = 0.5 * torch.exp(-vel_sq / (vel_std * vel_std)) + 0.5 * torch.exp(-wheel_mean_sq / (wheel_std * wheel_std))
+    fine = 0.5 * torch.exp(-vel_sq / (vel_std * vel_std)) + 0.5 * torch.exp(-wheel_mean_sq / (wheel_std * wheel_std))
+    broad = 0.5 * torch.exp(-vel_sq / (broad_vel_std * broad_vel_std)) + 0.5 * torch.exp(
+        -wheel_mean_sq / (broad_wheel_std * broad_wheel_std)
+    )
+    kernel = (1.0 - broad_weight) * fine + broad_weight * broad
     return gate * kernel
 
 
 def handstand_inplace_anchor_l2(
     env,
     lin_deadband: float = 0.05,
+    spin_deadband: float = 0.15,
     grace_s: float = 1.2,
     ema_tau_s: float = 3.0,
     deadband_m: float = 0.02,
     scale_m: float = 0.10,
     max_penalty: float = 16.0,
+    standstill_boost: float = 1.0,
 ) -> torch.Tensor:
     """Pin XY position during settled zero-lin-vel handstand standstill and in-place high-speed spin.
 
-    Uses a slow 3-second sliding EMA anchor so:
-    - Slow creep v during pure standstill builds ||p_xy - p_ema|| -> v * tau (crushing 0.15 m/s creep).
-    - Orbiting a circle of radius R during high-speed spin puts p_ema at circle center -> ||p_xy - p_ema|| = R.
+    Uses a sliding EMA anchor so:
+    - Slow creep v during pure standstill builds ||p_xy - p_ema|| -> v * tau (boosted by standstill_boost).
+    - Orbiting a circle of radius R during high-speed spin keeps a gentle unboosted pull without hurting Pose D'.
     - External pushes or mode switches re-center smoothly without permanent unobservable ghost penalties.
     """
     cmd = _cmd(env)
@@ -484,9 +627,7 @@ def handstand_inplace_anchor_l2(
     elapsed = getattr(term, "time_since_mode_switch", None)
     if elapsed is not None:
         is_inplace_hs = is_inplace_hs & (elapsed >= grace_s)
-    g = robot.data.projected_gravity_b.torch
-    g_star = target_gravity_b(cmd[:, 3], cmd[:, 2])
-    gate = handstand_alignment_gate(g, g_star)
+    gate = _cached_alignment_gate(env)
     active = is_inplace_hs & (gate > 0.5)
 
     anchor = getattr(env, "_hs_xy_anchor", None)
@@ -507,6 +648,10 @@ def handstand_inplace_anchor_l2(
 
     dist = torch.linalg.vector_norm(p_xy - anchor, dim=-1)
     excess = ((dist - deadband_m).clamp_min(0.0) / max(scale_m, 1.0e-3)).square().clamp_max(max_penalty)
+    if standstill_boost != 1.0:
+        is_still = cmd[:, 2].abs() < spin_deadband
+        boost = torch.where(is_still, torch.full_like(excess, standstill_boost), torch.ones_like(excess))
+        excess = excess * boost
     return torch.where(is_inplace_hs, gate * excess, torch.zeros_like(excess))
 
 
@@ -665,12 +810,7 @@ def wheel_self_clearance_l2(
     Zone 1 (soft buffer): d < 0.27 m (+7 cm gap) gently prevents wheels from creeping closer than T2.
     Zone 2 (hard red-line): d < 0.24 m (+4 cm gap) escalates 10x steeper so dynamic spin or kick-up never grazes tires.
     """
-    pos = env.scene["robot"].data.body_pos_w.torch[:, _all_wheel_body_ids(env), :]
-    # WHEEL_BODIES order: [fr, fl, rr, rl]
-    d_fr_rr = torch.linalg.vector_norm(pos[:, 0] - pos[:, 2], dim=-1)
-    d_fl_rl = torch.linalg.vector_norm(pos[:, 1] - pos[:, 3], dim=-1)
-    d_fr_fl = torch.linalg.vector_norm(pos[:, 0] - pos[:, 1], dim=-1)
-    d_rr_rl = torch.linalg.vector_norm(pos[:, 2] - pos[:, 3], dim=-1)
+    d_fr_rr, d_fl_rl, d_fr_fl, d_rr_rl = _wheel_pair_distances(env)
     v_fr_rr = ((min_same_side_dist - d_fr_rr).clamp_min(0.0) / scale).square()
     v_fl_rl = ((min_same_side_dist - d_fl_rl).clamp_min(0.0) / scale).square()
     h_fr_rr = hard_boost * ((hard_same_side_dist - d_fr_rr).clamp_min(0.0) / hard_scale).square()
@@ -686,11 +826,7 @@ def wheel_self_contact(
     min_lr_dist: float = 0.12,
 ) -> torch.Tensor:
     """Hard red-line termination if same-side tires physically touch (<0.5 cm gap) or L-R wheels scissor."""
-    pos = env.scene["robot"].data.body_pos_w.torch[:, _all_wheel_body_ids(env), :]
-    d_fr_rr = torch.linalg.vector_norm(pos[:, 0] - pos[:, 2], dim=-1)
-    d_fl_rl = torch.linalg.vector_norm(pos[:, 1] - pos[:, 3], dim=-1)
-    d_fr_fl = torch.linalg.vector_norm(pos[:, 0] - pos[:, 1], dim=-1)
-    d_rr_rl = torch.linalg.vector_norm(pos[:, 2] - pos[:, 3], dim=-1)
+    d_fr_rr, d_fl_rl, d_fr_fl, d_rr_rl = _wheel_pair_distances(env)
     return (d_fr_rr < min_same_side_dist) | (d_fl_rl < min_same_side_dist) | (d_fr_fl < min_lr_dist) | (d_rr_rl < min_lr_dist)
 
 
