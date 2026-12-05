@@ -22,7 +22,7 @@ PHYSICS_SCHEMA = "newton_mjwarp_triangle_v1"
 # PPO / MoE-CTS anti-divergence, blind-student balance, tactile-reflex distillation, and active symmetry lock
 ENTROPY_COEF = 0.005                   # Prevents scalar action noise std divergence (was 0.01 -> std 40.55)
 TEACHER_ENV_RATIO = 0.40               # 60% blind Student / 40% tire-flush Teacher bootstraps stairs_up fast while keeping Student dominant
-TEACHER_HEIGHT_SCAN_MAX_ABS_X = 0.45   # Masks far lookahead (|x|>0.45m, 88 rays); keeps 99 rays flush with front tire face (+0.41m) so Teacher sees Step 1 on contact without 33cm early-brake cheating
+TEACHER_HEIGHT_SCAN_MAX_ABS_X = 0.55   # Masks far lookahead (|x|>0.55m, 66 rays); keeps 121 rays (|x|<=0.50m, 9cm ahead of +0.41m tire / 6cm ahead of +0.441m nose, matching FRESH_LOCAL_FLAT_X) so Teacher clears L7/L9 Step 1-2 & 40-deg ramps without early-brake cheating
 STUDENT_PPO_GRAD_COEF = 0.30           # Trust-scaled end-to-end PPO + mirror gradients into student_moe_encoder for <80ms tactile lift & tight S_sym
 MIRROR_LOSS_COEF = 4.0                 # Explicit actor/std mirror equivariance loss (prevents PPO mirrored ratio death)
 WARMSTART_MAX_LEARNING_RATE = 3.0e-4   # Prevents cold-Adam signSGD shock on converged warmstart weights (adaptive KL adjusts after)
@@ -86,7 +86,7 @@ FRESH_SMOOTH_WHEEL_AIRBORNE_WEIGHT = -0.80   # Keeps 4 wheels planted on straigh
 FRESH_SMOOTH_WHEEL_AIRBORNE_FLAT_TURN_SCALE = 0.0         # Release flat active turns (||(vy,wz)||>=0.25) to clean rhythmic diagonal stepping
 FRESH_SMOOTH_WHEEL_AIRBORNE_FLAT_TURN_MULTI_SCALE = 0.0   # Unified with flat_turn_scale (double-flight penalty + trot rhythm enforce clean 1-2 stepping)
 FRESH_SMOOTH_WHEEL_AIRBORNE_FLAT_LATERAL_SCALE = 0.0      # On flat deliberate lateral strafing (|vy|>=0.25), allow clean diagonal stepping
-FRESH_SMOOTH_WHEEL_AIRBORNE_SLOPE_SCALE = 1.5             # 1.5x (-1.20/wheel) on smooth slopes (any cmd) to keep 40-deg ramps strictly 4-wheel planted
+FRESH_SMOOTH_WHEEL_AIRBORNE_SLOPE_SCALE = 2.5             # 2.5x (-2.00/wheel) on smooth slopes (any cmd) to suppress stair-reflex trotting & keep 40-deg ramps 4-wheel planted
 FRESH_SMOOTH_WHEEL_AIRBORNE_TURN_CMD = 0.25  # ||(vy, wz)|| threshold switching non-slope flat from 4-wheel rolling to clean diagonal stepping
 FRESH_ROUGH_DOUBLE_FLIGHT_WEIGHT = -0.5      # Penalizes simultaneous front-pair or rear-pair flight on uneven terrain & flat turns (bans hopping)
 FRESH_ROUGH_DOUBLE_FLIGHT_DOWN_PITCH_DEG = 8.0   # Nose-down pitch threshold amplifying downstairs double-flight (also active across all pyramid_stairs)
@@ -95,9 +95,9 @@ FRESH_ROUGH_DOUBLE_FLIGHT_MULTI_AIR_SCALE = 3.0  # Extra penalty when >=3 wheels
 FRESH_ROUGH_DOUBLE_FLIGHT_ENTRY_PITCH_DEG = None   # Disabled in v1.5+: natural adaptive diagonal stepping instead of forced dual-front Step-1 lift
 FRESH_ROUGH_DOUBLE_FLIGHT_ENTRY_FRONT_SCALE = 1.0  # Keeps front double-hop penalized everywhere; adaptive single-leg diagonal step handles Step 1
 FRESH_ROUGH_TROT_GAIT_WEIGHT = 0.90          # Pure 2-wheel diagonal trot reward (FR+RL <-> FL+RR) capped at max_air_s (no mid-air reward farming)
-FRESH_ROUGH_SWING_CLEARANCE_WEIGHT = 2.0     # Exact terrain-relative swing clearance above approaching riser (0 on stairs_down & >max_air_s; supports single-leg Step-1 lift + diagonal trot)
+FRESH_ROUGH_SWING_CLEARANCE_WEIGHT = 4.5     # First-class terrain-relative swing clearance above approaching riser (drives full 23-27 cm front+rear lift on L7/L9; 0 on stairs_down & >max_air_s)
 FRESH_ROUGH_SWING_CLEARANCE_TARGET_M = 0.12  # Floor target swing clearance (12 cm on L0-L1/tread/boxes/rough/wave; rises automatically to 23-27 cm on L7/L9 risers)
-FRESH_ROUGH_SWING_CLEARANCE_AHEAD_M = 0.12   # Forward lookahead distance from wheel center on exact stair height grid to detect approaching riser
+FRESH_ROUGH_SWING_CLEARANCE_AHEAD_M = 0.18   # Forward lookahead from wheel center (8 cm ahead of R=0.10m tire face) so legs start lifting before riser impact
 FRESH_ROUGH_SWING_CLEARANCE_OVER_TREAD_M = 0.05  # Target tire-bottom clearance above next stair tread (clears 5-22 cm risers cleanly without sky-high knees)
 FRESH_ROUGH_SWING_CLEARANCE_ALLOW_SINGLE = True  # Rewards adaptive single-leg Step-1 lift ([^GGG]/[G^GG]) as well as clean diagonal trot (still bans hops/pace)
 FRESH_ROUGH_SWING_CLEARANCE_MAX_DOWN_PITCH_DEG = 5.0  # Disables swing-lift bonus whenever descending (pitch > +5 deg) or on pyramid_stairs
@@ -110,30 +110,30 @@ FRESH_ROUGH_STRIDE_MAX_AIR_S = 0.28          # Upper cap (s) on rewarded swing d
 FRESH_ROUGH_STRIDE_REAR_SCALE = 2.0          # 2x rear-leg stride weight (L/R symmetric) so RR/RL lift in diagonal lockstep with FR/FL
 FRESH_ROUGH_STRIDE_STUTTER_SCALE = 0.60      # Stronger anti-chatter guard: curbs 20-60 ms edge-graze bounce taps
 FRESH_STAIR_WHEEL_LOCK_WEIGHT = -0.8         # Directional stair wheel discipline (with kd=4.0): unchoked forward climb <=0.65 m/s, tight 5x back-roll lock & 0.15 m/s airborne stop
-FRESH_STAIR_WHEEL_LOCK_DEADBAND_MPS = 0.65   # Grounded forward speed cap (0.65 m/s) on stairs: clears 0.55 m/s climb & downhill without front-brake endo
+FRESH_STAIR_WHEEL_LOCK_DEADBAND_MPS = 0.80   # Grounded forward speed cap (0.80 m/s) on stairs: matches STAIR_COMMAND_RANGES without front-brake endo
 FRESH_STAIR_WHEEL_LOCK_AIR_DEADBAND_MPS = 0.15  # Airborne stair tire brake deadband (m/s): stops tire spin before touchdown so wheels plant cleanly
-FRESH_STAIR_WHEEL_LOCK_GND_SCALE = 1.0       # 1.0x braking on grounded stair wheel speed > 0.65 m/s
+FRESH_STAIR_WHEEL_LOCK_GND_SCALE = 1.0       # 1.0x braking on grounded stair wheel speed > 0.80 m/s
 FRESH_STAIR_WHEEL_LOCK_AIR_SCALE = 1.0       # 1.0x braking on airborne stair wheel speed > 0.15 m/s
 FRESH_STAIR_WHEEL_LOCK_REVERSE_SCALE = 5.0   # 5.0x (-4.0) lock on grounded stair backward roll-off against commanded vx (kills step-edge roll-back)
 FRESH_STAIR_WHEEL_LOCK_REVERSE_DEADBAND_MPS = 0.02  # Tight 2 cm/s reverse-roll deadband on grounded stair wheels
-FRESH_STAIR_DROP_EDGE_WEIGHT = 0.0           # Delayed cliff-edge guard: 0.0 during iter 0..500 so L0-L2 stair climbing bootstraps freely, then ramps to -1.2 by iter 2500
-FRESH_STAIR_DROP_EDGE_FINAL_WEIGHT = -1.2    # Full centered-tread guard once L3-L9 stairs are active
-FRESH_STAIR_DROP_EDGE_START_UPDATE = 500     # Start ramping stair_drop_edge_penalty after initial climb gait forms
-FRESH_STAIR_DROP_EDGE_FINAL_UPDATE = 2500    # Reach full stair_drop_edge_penalty by iter 2500
+FRESH_STAIR_DROP_EDGE_WEIGHT = 0.0           # Delayed cliff-edge guard: 0.0 during iter 0..300 so L4-L9 climbing takes off freely, then ramps to -1.0 by iter 1500
+FRESH_STAIR_DROP_EDGE_FINAL_WEIGHT = -1.0    # Full centered-tread guard once L3-L9 stairs are active
+FRESH_STAIR_DROP_EDGE_START_UPDATE = 300     # Start ramping stair_drop_edge_penalty after initial L4-L9 lift stabilizes
+FRESH_STAIR_DROP_EDGE_FINAL_UPDATE = 1500    # Reach full stair_drop_edge_penalty by iter 1500
 STAIR_EXACT_GRID_RES_M = 0.025               # 2.5 cm exact stair height & drop-edge raster resolution (4x finer than 10 cm scanner)
 STAIR_DROP_EDGE_MARGIN_M = 0.055             # 5.5 cm cliff-edge lip zone around every >8 cm stair drop-off (leaves solid center sweet spot on 26-30 cm treads)
 STAIR_DROP_EDGE_MIN_DROP_M = 0.08            # Minimum vertical drop (m) defining a real stair cliff edge (L2+ >=8 cm; harmless 5 cm L0 entry steps stay free)
 FRESH_STAIR_EDGE_SLIP_WEIGHT = -3.0          # Complementary penalty on brief <80 ms edge-graze slip-offs alongside direct cliff-edge placement guard
 FRESH_STAIR_EDGE_SLIP_MIN_CONTACT_S = 0.08   # Brief touches < 80 ms followed by liftoff count as step-edge slip-offs; brisk >=80 ms steps stay free
-FRESH_UNEVEN_STUMBLE_WEIGHT = -0.25          # Initial 90-deg riser sustained-squeeze + wall-scrub penalty (ramps to -1.00 over 2500 updates)
-FRESH_UNEVEN_STUMBLE_FINAL_WEIGHT = -1.00    # Full riser-squeeze penalty at mature L7-L9 climbing (with 2x wall_scrub = up to -4.0/wheel)
-FRESH_UNEVEN_STUMBLE_FINAL_UPDATE = 2500     # Linearly ramps uneven_wheel_stumble_penalty from -0.25 -> -1.00 over 0..2500 updates
+FRESH_UNEVEN_STUMBLE_WEIGHT = -0.20          # Initial 90-deg riser sustained-squeeze + wall-scrub penalty (ramps to -0.45 over 1500 updates; keeps L7/L9 net reward strongly positive)
+FRESH_UNEVEN_STUMBLE_FINAL_WEIGHT = -0.45    # Calibrated riser-squeeze penalty at mature L7-L9 climbing (up to -1.35/wheel with 1.5x scrub: triggers <80ms lift without making L7/L9 net-negative)
+FRESH_UNEVEN_STUMBLE_FINAL_UPDATE = 1500     # Linearly ramps uneven_wheel_stumble_penalty from -0.20 -> -0.45 over 0..1500 updates
 FRESH_UNEVEN_STUMBLE_FORCE_RATIO = 1.8       # Ratio guard on sloped non-orthogonal uneven terrains (random_rough, wave)
 FRESH_UNEVEN_STUMBLE_MIN_XY_N = 45.0         # Min XY force on sloped uneven terrains (random_rough, wave)
-FRESH_UNEVEN_STUMBLE_ORTHO_MIN_XY_N = 25.0   # Pure horizontal normal force threshold on 90-deg stairs/boxes (no F_xy/F_z blind spot while wheel sits on floor!)
-FRESH_UNEVEN_STUMBLE_ORTHO_FORCE_SCALE_N = 100.0  # Continuous force-magnitude ramp above 25 N on 90-deg risers
+FRESH_UNEVEN_STUMBLE_ORTHO_MIN_XY_N = 60.0   # Horizontal normal force threshold on 90-deg stairs/boxes (catches 75-433N wall-squeeze while ignoring 25-55N normal 49kg nosing roll-over)
+FRESH_UNEVEN_STUMBLE_ORTHO_FORCE_SCALE_N = 100.0  # Continuous force-magnitude ramp above 60 N on 90-deg risers
 FRESH_UNEVEN_STUMBLE_ORTHO_GRACE_STEPS = 3   # 60 ms (3x20 ms) blind tactile-touch grace window: instant touch-and-lift <=60 ms pays 0, sustained >=80 ms wall-squeeze pays full penalty!
-FRESH_UNEVEN_STUMBLE_WALL_SCRUB_SCALE = 2.0  # 2.0x penalty when spinning wheels forward against a vertical riser (forces instant wheel-unload + leg-lift)
+FRESH_UNEVEN_STUMBLE_WALL_SCRUB_SCALE = 1.5  # 1.5x penalty when spinning wheels forward against a vertical riser (forces instant wheel-unload + leg-lift without drowning L7/L9 net reward)
 FRESH_GAIT_CONTACT_THRESHOLD_N = 10.0        # Wheel normal-contact threshold (~8% of 120 N static per-wheel load)
 FRESH_GAIT_MIN_CMD_SPEED = 0.1               # Planar XY command speed threshold (m/s) enabling uneven gait shaping
 FRESH_UNEVEN_STALL_WEIGHT = -1.20            # Strong anti-stall penalty on stairs & uneven terrain so Step-1 touch triggers instant <80 ms lift
@@ -155,9 +155,9 @@ STAIR_STEP_WIDTH_DEFAULT = 0.30
 STAIR_STEP_WIDTH_RANGE = (0.26, 0.30)
 
 # Stair command bounds, hold time, and fresh-task stairs_up curriculum share
-# Physically realistic speed window (<=0.65 m/s, ~2 steps/s on 28 cm treads) prevents panic rushing & 45-deg corner slams
+# Physically realistic speed window (<=0.80 m/s, ~2.5 steps/s on 28 cm treads) prevents panic rushing while keeping 0.8 m/s climbs in-distribution
 STAIR_COMMAND_RANGES = {
-    "lin_vel_x": (-0.5, 0.65),
+    "lin_vel_x": (-0.5, 0.80),
     "lin_vel_y": (-0.4, 0.4),
     "ang_vel_yaw": (-0.8, 0.8),
 }
