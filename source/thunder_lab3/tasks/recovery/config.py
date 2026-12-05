@@ -59,7 +59,7 @@ RECOVERY_FRAME_SIGN_50: tuple[float, ...] = (
 )
 
 # PPO / MoE-CTS settings (matches proven fast 5090 Thunder settings)
-RECOVERY_ENTROPY_COEF = 0.0025
+RECOVERY_ENTROPY_COEF = 0.004
 RECOVERY_TEACHER_ENV_RATIO = 0.5
 RECOVERY_DEFAULT_NUM_ENVS = 16384
 RECOVERY_TARGET_UPDATES = 20000
@@ -99,13 +99,13 @@ RECOVERY_SAFE_BASE_OMEGA_RAD_S = 3.5
 RECOVERY_SAFE_LEG_VEL_RAD_S = 6.0
 RECOVERY_WHEEL_MIN_GAP_M = 0.06  # Minimum ipsilateral front-rear tire surface clearance (m)
 
-# BrainStem RecoveryRuntime exact upright acceptance thresholds
-BRAINSTEM_UPRIGHT_NEG_GZ = 0.94     # tilt <= 19.95 deg
-BRAINSTEM_UPRIGHT_MAX_OMEGA = 0.25  # rad/s (BrainStem uses 0.20 rad/s)
-BRAINSTEM_UPRIGHT_HOLD_STEPS = 25   # 25 ticks @ 50 Hz = 0.50 s continuous hold
-RECOVERY_PROMOTE_MIN_HEIGHT = 0.34
-RECOVERY_PROMOTE_MAX_XY_DISP = 1.25
-RECOVERY_DEMOTE_MAX_XY_DISP = 1.85
+# BrainStem RecoveryRuntime upright acceptance thresholds (training promotion allows exploration noise)
+BRAINSTEM_UPRIGHT_NEG_GZ = 0.92     # tilt <= 23 deg (stillness reward locks to -g_z > 0.98)
+BRAINSTEM_UPRIGHT_MAX_OMEGA = 0.80  # rad/s during noisy PPO exploration (deterministic ONNX < 0.20 rad/s)
+BRAINSTEM_UPRIGHT_HOLD_STEPS = 20   # 20 ticks @ 50 Hz = 0.40 s continuous hold
+RECOVERY_PROMOTE_MIN_HEIGHT = 0.33
+RECOVERY_PROMOTE_MAX_XY_DISP = 1.35
+RECOVERY_DEMOTE_MAX_XY_DISP = 1.90
 
 # L2R dynamic shaping & auxiliary curriculum schedules
 RECOVERY_DS_FLOOR = 0.20
@@ -116,7 +116,7 @@ RECOVERY_AUX_CW_FINAL = 1.00
 RECOVERY_AUX_CW_END_ITER = 1500
 RECOVERY_HARD_POSE_START_PROB = 0.55
 RECOVERY_HARD_POSE_FINAL_PROB = 0.80
-RECOVERY_HARD_POSE_END_ITER = 400
+RECOVERY_HARD_POSE_END_ITER = 800
 
 # Sim2Real domain randomization (Thunder V5 49.15 kg)
 RECOVERY_FRICTION_RANGE = (0.22, 1.60)

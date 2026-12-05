@@ -115,6 +115,8 @@ def reset_recovery_full_pose(
 
     if not hasattr(env, "_recovery_init_xy"):
         env._recovery_init_xy = torch.zeros((env.num_envs, 2), device=dev, dtype=dtype)
+        env._recovery_init_cat = torch.zeros(env.num_envs, device=dev, dtype=torch.long)
+        env._recovery_prev_theta = torch.zeros(env.num_envs, device=dev, dtype=dtype)
         env._recovery_upright_streak = torch.zeros(env.num_envs, device=dev, dtype=torch.long)
         env._recovery_ever_succeeded = torch.zeros(env.num_envs, device=dev, dtype=torch.bool)
         env._recovery_last_success = torch.zeros(env.num_envs, device=dev, dtype=torch.bool)
@@ -228,8 +230,10 @@ def reset_recovery_full_pose(
     robot.write_root_velocity_to_sim_index(root_velocity=root_vel, env_ids=ids)
     robot.write_joint_state_to_sim_index(position=q_init, velocity=dq_init, env_ids=ids)
 
-    # Track per-episode fall origin & reset upright streak counters
+    # Track per-episode fall origin, category & reset upright streak counters
     env._recovery_init_xy[ids] = xy
+    env._recovery_init_cat[ids] = cat
+    env._recovery_prev_theta[ids] = torch.acos((torch.cos(roll) * torch.cos(pitch)).clamp(-0.9999, 0.9999))
     env._recovery_upright_streak[ids] = 0
     env._recovery_ever_succeeded[ids] = False
 

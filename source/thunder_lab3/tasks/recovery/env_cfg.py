@@ -275,14 +275,15 @@ class RecoveryEventsCfg:
 
 @configclass
 class RecoveryRewardsCfg:
-    # 1. Task: Orientation, height, pose, 4-wheel support & BrainStem stillness
-    upright_progress = RewardTermCfg(func=rec_mdp.upright_progress, weight=2.0)
+    # 1. Task: Strictly monotonic orientation highway + progress rate + gated height/pose/4W/stillness
+    upright_progress = RewardTermCfg(func=rec_mdp.upright_progress, weight=4.5)
+    upright_rate_progress = RewardTermCfg(func=rec_mdp.upright_rate_progress, weight=1.5)
     upright_sharp = RewardTermCfg(func=rec_mdp.upright_sharp, weight=4.0, params={"sigma": 0.35})
-    flat_xy_tilt = RewardTermCfg(func=rec_mdp.flat_xy_tilt, weight=-1.0)
+    flat_xy_tilt = RewardTermCfg(func=rec_mdp.flat_xy_tilt, weight=-1.5)
     base_height_gated = RewardTermCfg(func=rec_mdp.base_height_gated, weight=4.0)
     target_pose_gated = RewardTermCfg(func=rec_mdp.target_pose_gated, weight=3.0)
     four_wheel_support = RewardTermCfg(func=rec_mdp.four_wheel_support, weight=1.5)
-    upright_stillness_hold = RewardTermCfg(func=rec_mdp.upright_stillness_hold, weight=2.5)
+    upright_stillness_hold = RewardTermCfg(func=rec_mdp.upright_stillness_hold, weight=3.0)
 
     # 2. Safety: airborne wheel lock, LiDAR/base impact, stair anti-tumble, self-collision, flip speed cap
     airborne_wheel_spin = RewardTermCfg(func=rec_mdp.airborne_wheel_spin, weight=-0.10)

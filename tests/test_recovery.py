@@ -117,20 +117,35 @@ class TestRecoveryConfigAndSafety(unittest.TestCase):
         self.assertAlmostEqual(auxiliary_curriculum_weight(1500), 1.00, places=5)
         self.assertAlmostEqual(auxiliary_curriculum_weight(5000), 1.00, places=5)
         self.assertAlmostEqual(hard_pose_probability(0), 0.55, places=5)
-        self.assertAlmostEqual(hard_pose_probability(400), 0.80, places=5)
+        self.assertAlmostEqual(hard_pose_probability(800), 0.80, places=5)
+
+    def test_orientation_reward_strictly_monotonic_from_supine_to_upright(self):
+        # Guarantee ZERO supine potential well anywhere from 180 deg down to 0 deg
+        degs = torch.linspace(180.0, 0.0, 181)
+        rads = degs * (math.pi / 180.0)
+        grav = torch.stack((torch.zeros_like(rads), torch.sin(rads), -torch.cos(rads)), dim=-1)
+        ug = upright_gate(grav)
+        r_prog = 4.5 * (1.0 - torch.acos((-grav[:, 2]).clamp(-0.9999, 0.9999)) / math.pi)
+        r_sharp = 4.0 * torch.exp(-((grav[:, 2] + 1.0).square()) / (2.0 * 0.35 * 0.35))
+        r_flat = -1.5 * ug * (grav[:, 0].square() + grav[:, 1].square())
+        r_tot = r_prog + r_sharp + r_flat
+        diffs = r_tot[1:] - r_tot[:-1]
+        self.assertTrue((diffs > 0.0).all(), f"Non-monotonic orientation reward! min diff={float(diffs.min()):.6f}")
+        # Verify meaningful escape slope right off dead-center supine (180 -> 170 deg)
+        self.assertGreater(float(r_tot[10] - r_tot[0]), 0.20)
 
     def test_brainstem_upright_acceptance_criteria(self):
         grav = torch.tensor([
             [0.0, 0.0, -0.99],  # PASS
-            [0.0, 0.0, -0.90],  # FAIL tilt
-            [0.0, 0.0, -0.99],  # FAIL spinning too fast
-            [0.0, 0.0, -0.99],  # FAIL collapsed belly
-            [0.0, 0.0, -0.99],  # FAIL rolled 2m away
+            [0.0, 0.0, -0.88],  # FAIL tilt (< 0.92)
+            [0.0, 0.0, -0.99],  # FAIL spinning too fast (> 0.80 rad/s)
+            [0.0, 0.0, -0.99],  # FAIL collapsed belly (< 0.33 m)
+            [0.0, 0.0, -0.99],  # FAIL rolled 2m away (> 1.35 m)
         ])
         omega = torch.tensor([
             [0.05, 0.05, 0.05],
             [0.0, 0.0, 0.0],
-            [0.0, 0.0, 0.60],
+            [0.0, 0.0, 1.20],
             [0.0, 0.0, 0.0],
             [0.0, 0.0, 0.0],
         ])

@@ -121,8 +121,20 @@ def _shared_state(env) -> dict[str, torch.Tensor]:
         env._recovery_upright_streak = torch.where(ok_now, env._recovery_upright_streak + 1, torch.zeros_like(env._recovery_upright_streak))
         env._recovery_ever_succeeded |= env._recovery_upright_streak >= BRAINSTEM_UPRIGHT_HOLD_STEPS
 
+    neg_gz = -grav[:, 2]
+    theta = torch.acos(neg_gz.clamp(-0.9999, 0.9999))
+    prev_theta = getattr(env, "_recovery_prev_theta", None)
+    if prev_theta is None:
+        theta_delta = torch.zeros_like(theta)
+    else:
+        theta_delta = torch.where(env.episode_length_buf <= 1, torch.zeros_like(theta), theta - prev_theta)
+        prev_theta.copy_(theta)
+
     state = {
         "grav": grav,
+        "neg_gz": neg_gz,
+        "theta": theta,
+        "theta_delta": theta_delta,
         "ang_vel": ang_vel,
         "lin_vel": lin_vel,
         "root_pos": root_pos,
@@ -151,9 +163,17 @@ def _shared_state(env) -> dict[str, torch.Tensor]:
 # ---------------------------------------------------------------------------
 
 def upright_progress(env) -> torch.Tensor:
-    """Linear orientation gradient from dead supine (g_z=+1 -> 0) to upright (g_z=-1 -> 1)."""
+    """Strictly monotonic orientation progress 1 - arccos(-g_z)/pi: non-zero escape slope even at roll=180 deg!"""
     s = _shared_state(env)
-    return 0.5 * (1.0 - s["grav"][:, 2])
+    return 1.0 - s["theta"] / math.pi
+
+
+def upright_rate_progress(env) -> torch.Tensor:
+    """Potential-based angular progress -d(theta)/dt: zero-sum on wobble, strong non-zero slope right at roll=180 deg."""
+    s = _shared_state(env)
+    dt = max(float(getattr(env, "step_dt", 0.02)), 1.0e-6)
+    active = (env.episode_length_buf >= 5).float()
+    return active * (-s["theta_delta"] / dt).clamp(-3.5, 3.5)
 
 
 def upright_sharp(env, sigma: float = 0.35) -> torch.Tensor:
@@ -164,9 +184,9 @@ def upright_sharp(env, sigma: float = 0.35) -> torch.Tensor:
 
 
 def flat_xy_tilt(env) -> torch.Tensor:
-    """Penalizes horizontal gravity components g_x^2 + g_y^2 (roll & pitch tilt)."""
+    """Upright-gated levelness penalty (g_x^2 + g_y^2): NEVER creates a potential well at supine roll=180 deg!"""
     s = _shared_state(env)
-    return s["grav"][:, 0].square() + s["grav"][:, 1].square()
+    return s["ugate"] * (s["grav"][:, 0].square() + s["grav"][:, 1].square())
 
 
 def base_height_gated(env, target_height: float = RECOVERY_TARGET_HEIGHT, sigma: float = 0.14) -> torch.Tensor:
@@ -220,30 +240,31 @@ def grounded_wheel_vel(env) -> torch.Tensor:
 
 
 def lidar_and_base_impact(env) -> torch.Tensor:
-    """Protects base_link & top lidar2_Link from slamming/grinding after initial drop settle (t >= 0.40s)."""
+    """Protects base_link & top lidar2_Link from slamming/grinding without penalizing supine push-off."""
     s = _shared_state(env)
     idx = _indices(env)
     active = (env.episode_length_buf >= 20).float()  # Exclude uncontrollable spawn drop landing
     f_base = s["forces_w"][:, idx["s_base"], :]
     f_norm = torch.linalg.vector_norm(f_base, dim=-1)
-    # 1) Bounded high-force base/LiDAR impact penalty (clamped to prevent single-substep impulse spikes)
-    excess_force = ((f_norm - RECOVERY_BASE_IMPACT_THRESHOLD_N).clamp(0.0, 1000.0) / 500.0).square()
-    # 2) Nose/tail pitch-grinding penalty (protects lidar1 at nose and lidar2 on top-rear)
+    # 1) Bounded high-force base/LiDAR impact penalty (relaxed to 0.2x while inverted so supine push-off isn't penalized)
+    inv_scale = torch.where(s["neg_gz"] < 0.0, 0.20, 1.00)
+    excess_force = inv_scale * ((f_norm - RECOVERY_BASE_IMPACT_THRESHOLD_N).clamp(0.0, 1000.0) / 500.0).square()
+    # 2) Nose/tail pitch-grinding penalty (always active: protects lidar1 at nose and lidar2 on top-rear -> prefer side roll)
     base_in_contact = (f_norm > RECOVERY_BODY_CONTACT_THRESHOLD_N).float()
     pitch_grind = base_in_contact * (s["grav"][:, 0].abs() - 0.65).clamp_min(0.0).square()
     # 3) Downward base slam speed when colliding
     v_down = (-torch.nan_to_num(env.scene["robot"].data.root_lin_vel_w.torch[:, 2], nan=0.0, posinf=0.0, neginf=0.0)).clamp(0.0, 3.0)
-    slam = base_in_contact * v_down.square()
+    slam = inv_scale * base_in_contact * v_down.square()
     return active * s["cw"] * (excess_force + 1.5 * pitch_grind + 0.5 * slam)
 
 
 def nonwheel_contact_upright(env) -> torch.Tensor:
-    """Penalizes knee/thigh/hip/belly resting on ground once upright (relaxed during initial rollover)."""
+    """Penalizes knee/thigh/hip/belly resting on ground once upright (L2R DS-ramped so early rollover is free)."""
     s = _shared_state(env)
     idx = _indices(env)
     f_nw = torch.linalg.vector_norm(s["forces_w"][:, idx["s_nonwheel"], :], dim=-1)
     count = (f_nw > RECOVERY_BODY_CONTACT_THRESHOLD_N).float().sum(dim=1)
-    return s["ugate"] * count
+    return s["ugate"] * s["ds"] * count
 
 
 def frnet_horiz_shear_force(env) -> torch.Tensor:

@@ -44,10 +44,17 @@ def recovery_terrain_levels(env, env_ids) -> dict[str, torch.Tensor]:
     levels = terrain.terrain_levels.float()
     last_ok = getattr(env, "_recovery_last_success", None)
     succ_rate = last_ok.float().mean() if last_ok is not None else torch.zeros((), device=env.device)
-    upright_now = (-env.scene["robot"].data.projected_gravity_b.torch[:, 2] >= 0.94).float().mean()
-    return {
+    upright_mask = (-env.scene["robot"].data.projected_gravity_b.torch[:, 2] >= 0.92).float()
+    out = {
         "terrain_level_mean": levels.mean(),
         "terrain_level_max": levels.max(),
         "recovery_success_rate": succ_rate,
-        "upright_now_rate": upright_now,
+        "upright_now_rate": upright_mask.mean(),
     }
+    init_cat = getattr(env, "_recovery_init_cat", None)
+    if init_cat is not None:
+        for cid, cname in ((0, "prone_upright_rate"), (1, "side_upright_rate"), (2, "supine_upright_rate"), (3, "tumble_upright_rate")):
+            m = init_cat == cid
+            cnt = m.sum()
+            out[cname] = (upright_mask * m.float()).sum() / cnt.clamp_min(1)
+    return out
