@@ -32,15 +32,21 @@ def _query_footprint_max_ground_z(env, xy: torch.Tensor, fallback_z: torch.Tenso
         dev = xy.device
         dtype = xy.dtype
         offsets = torch.tensor(
-            [[0.0, 0.0], [0.38, 0.0], [-0.38, 0.0], [0.0, 0.30], [0.0, -0.30]],
+            [
+                [0.0, 0.0],
+                [0.50, 0.0], [-0.50, 0.0],
+                [0.0, 0.42], [0.0, -0.42],
+                [0.44, 0.34], [0.44, -0.34],
+                [-0.44, 0.34], [-0.44, -0.34],
+            ],
             device=dev,
             dtype=dtype,
         )
-        pts_xy = xy.unsqueeze(1) + offsets.unsqueeze(0)  # (N, 5, 2)
-        starts = torch.cat((pts_xy, torch.full((n, 5, 1), 20.0, device=dev, dtype=dtype)), dim=-1)
-        dirs = torch.tensor([0.0, 0.0, -1.0], device=dev, dtype=dtype).view(1, 1, 3).expand(n, 5, 3).contiguous()
+        pts_xy = xy.unsqueeze(1) + offsets.unsqueeze(0)  # (N, 9, 2)
+        starts = torch.cat((pts_xy, torch.full((n, 9, 1), 20.0, device=dev, dtype=dtype)), dim=-1)
+        dirs = torch.tensor([0.0, 0.0, -1.0], device=dev, dtype=dtype).view(1, 1, 3).expand(n, 9, 3).contiguous()
         hits, _, _, _ = raycast_mesh(starts.reshape(-1, 3), dirs.reshape(-1, 3), mesh, max_dist=100.0)
-        hits_z = hits.reshape(n, 5, 3)[..., 2]
+        hits_z = hits.reshape(n, 9, 3)[..., 2]
         finite = torch.isfinite(hits_z)
         safe_z = torch.where(finite, hits_z, torch.full_like(hits_z, -1.0e6))
         z_max = safe_z.amax(dim=1)
@@ -159,14 +165,14 @@ def reset_recovery_full_pose(
     m0 = cat == 0
     roll = torch.where(m0, (torch.rand(n, device=dev, dtype=dtype) * 2.0 - 1.0) * 0.55, roll)
     pitch = torch.where(m0, (torch.rand(n, device=dev, dtype=dtype) * 2.0 - 1.0) * 0.45, pitch)
-    clearance = torch.where(m0, 0.22 + torch.rand(n, device=dev, dtype=dtype) * 0.12, clearance)
+    clearance = torch.where(m0, 0.30 + torch.rand(n, device=dev, dtype=dtype) * 0.12, clearance)
 
     # Cat 1: Left / Right side-lying
     m1 = cat == 1
     side_sign = torch.where(torch.rand(n, device=dev) < 0.5, 1.0, -1.0).to(dtype=dtype)
     roll = torch.where(m1, side_sign * (0.5 * math.pi + (torch.rand(n, device=dev, dtype=dtype) * 2.0 - 1.0) * 0.42), roll)
     pitch = torch.where(m1, (torch.rand(n, device=dev, dtype=dtype) * 2.0 - 1.0) * 0.40, pitch)
-    clearance = torch.where(m1, 0.28 + torch.rand(n, device=dev, dtype=dtype) * 0.10, clearance)
+    clearance = torch.where(m1, 0.36 + torch.rand(n, device=dev, dtype=dtype) * 0.10, clearance)
 
     # Cat 2: Supine (upside-down on back — includes 12% dead-center roll ~ pi to guarantee symmetry breaking!)
     m2 = cat == 2
@@ -178,14 +184,14 @@ def reset_recovery_full_pose(
     )
     roll = torch.where(m2, math.pi + sup_jitter, roll)
     pitch = torch.where(m2, (torch.rand(n, device=dev, dtype=dtype) * 2.0 - 1.0) * 0.35, pitch)
-    clearance = torch.where(m2, 0.29 + torch.rand(n, device=dev, dtype=dtype) * 0.09, clearance)
+    clearance = torch.where(m2, 0.37 + torch.rand(n, device=dev, dtype=dtype) * 0.10, clearance)
 
     # Cat 3: Extreme pitch / nose-down / tail-down / full SO(3) tumble
     m3 = cat == 3
     pitch_sign = torch.where(torch.rand(n, device=dev) < 0.5, 1.0, -1.0).to(dtype=dtype)
     roll = torch.where(m3, (torch.rand(n, device=dev, dtype=dtype) * 2.0 - 1.0) * math.pi, roll)
     pitch = torch.where(m3, pitch_sign * (0.65 + torch.rand(n, device=dev, dtype=dtype) * 0.65), pitch)
-    clearance = torch.where(m3, 0.46 + torch.rand(n, device=dev, dtype=dtype) * 0.18, clearance)
+    clearance = torch.where(m3, 0.52 + torch.rand(n, device=dev, dtype=dtype) * 0.16, clearance)
 
     # 3. Dynamic drop / residual tumble velocity for 35% of episodes (or all Cat 3)
     is_dynamic = m3 | (torch.rand(n, device=dev) < 0.30)

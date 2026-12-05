@@ -136,7 +136,7 @@ def recovery_policy_tensor_frame(
     actions: torch.Tensor,
 ) -> torch.Tensor:
     """50 values: omega*0.25 (3), gravity (3), leg q (12), joint dq*0.05 (16), prev action (16)."""
-    return torch.cat(
+    out = torch.cat(
         (
             angular_velocity.clamp(-100.0, 100.0) * 0.25,
             gravity.clamp(-100.0, 100.0),
@@ -146,6 +146,7 @@ def recovery_policy_tensor_frame(
         ),
         dim=-1,
     )
+    return torch.nan_to_num(out, nan=0.0, posinf=0.0, neginf=0.0)
 
 
 def recovery_policy_frame(env) -> torch.Tensor:
@@ -256,7 +257,8 @@ class _SharedRecoveryNoise:
             )
         if self.encoder_zero_bias_rad > 0.0:
             biased[:, 6:18] = biased[:, 6:18] + self.encoder_bias
-        return (biased + self.sample).clamp(-100.0, 100.0) * self._scale
+        out = (biased + self.sample).clamp(-100.0, 100.0) * self._scale
+        return torch.nan_to_num(out, nan=0.0, posinf=0.0, neginf=0.0)
 
 
 class NoisyRecoveryFrame(ManagerTermBase):
@@ -396,6 +398,6 @@ def recovery_critic_frame(env) -> torch.Tensor:
         ),
         dim=-1,
     )
-    if result.shape != (env.num_envs, RECOVERY_CRITIC_DIM) or not torch.isfinite(result).all():
-        raise RuntimeError(f"Expected finite recovery critic [N,{RECOVERY_CRITIC_DIM}], got {tuple(result.shape)}")
-    return result
+    if result.shape != (env.num_envs, RECOVERY_CRITIC_DIM):
+        raise RuntimeError(f"Expected recovery critic [N,{RECOVERY_CRITIC_DIM}], got {tuple(result.shape)}")
+    return torch.nan_to_num(result, nan=0.0, posinf=0.0, neginf=0.0)

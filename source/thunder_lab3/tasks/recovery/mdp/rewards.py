@@ -75,10 +75,10 @@ def _shared_state(env) -> dict[str, torch.Tensor]:
     sensor = env.scene["contact_forces"]
     idx = _indices(env)
 
-    grav = robot.data.projected_gravity_b.torch
-    ang_vel = robot.data.root_ang_vel_b.torch
-    lin_vel = robot.data.root_lin_vel_b.torch
-    root_pos = robot.data.root_pos_w.torch
+    grav = torch.nan_to_num(robot.data.projected_gravity_b.torch, nan=0.0, posinf=0.0, neginf=0.0)
+    ang_vel = torch.nan_to_num(robot.data.root_ang_vel_b.torch, nan=0.0, posinf=0.0, neginf=0.0)
+    lin_vel = torch.nan_to_num(robot.data.root_lin_vel_b.torch, nan=0.0, posinf=0.0, neginf=0.0)
+    root_pos = torch.nan_to_num(robot.data.root_pos_w.torch, nan=0.0, posinf=0.0, neginf=0.0)
     ugate = upright_gate(grav)
 
     ep_time_s = env.episode_length_buf.float() * float(getattr(env, "step_dt", 0.02))
@@ -103,7 +103,7 @@ def _shared_state(env) -> dict[str, torch.Tensor]:
     normal_cos = _surface_normal_cos(local_hits, min_cos=math.cos(math.radians(40.0)))
     h_rel = (root_pos[:, 2] - ground_z) * normal_cos
 
-    forces_w = sensor.data.net_normal_forces_w.torch
+    forces_w = torch.nan_to_num(sensor.data.net_normal_forces_w.torch, nan=0.0, posinf=0.0, neginf=0.0)
     w_forces = forces_w[:, idx["s_wheels"], :]
     w_force_norm = torch.linalg.vector_norm(w_forces, dim=-1)
     w_contact = w_force_norm > RECOVERY_WHEEL_CONTACT_THRESHOLD_N
@@ -134,12 +134,12 @@ def _shared_state(env) -> dict[str, torch.Tensor]:
         "w_contact": w_contact,
         "w_count": w_count,
         "xy_disp": xy_disp,
-        "q_leg": robot.data.joint_pos.torch[:, idx["j_leg"]],
+        "q_leg": torch.nan_to_num(robot.data.joint_pos.torch[:, idx["j_leg"]], nan=0.0, posinf=0.0, neginf=0.0),
         "q_leg_def": robot.data.default_joint_pos.torch[:, idx["j_leg"]],
-        "dq_leg": robot.data.joint_vel.torch[:, idx["j_leg"]],
-        "dq_whl": robot.data.joint_vel.torch[:, idx["j_whl"]],
-        "ddq_all": robot.data.joint_acc.torch[:, idx["j_all"]],
-        "tau_leg": robot.actuators.applied_effort.torch[:, idx["j_leg"]],
+        "dq_leg": torch.nan_to_num(robot.data.joint_vel.torch[:, idx["j_leg"]], nan=0.0, posinf=0.0, neginf=0.0),
+        "dq_whl": torch.nan_to_num(robot.data.joint_vel.torch[:, idx["j_whl"]], nan=0.0, posinf=0.0, neginf=0.0),
+        "ddq_all": torch.nan_to_num(robot.data.joint_acc.torch[:, idx["j_all"]], nan=0.0, posinf=0.0, neginf=0.0),
+        "tau_leg": torch.nan_to_num(robot.actuators.applied_effort.torch[:, idx["j_leg"]], nan=0.0, posinf=0.0, neginf=0.0),
     }
     if cache is not None:
         cache["state"] = state
@@ -231,7 +231,7 @@ def lidar_and_base_impact(env) -> torch.Tensor:
     base_in_contact = (f_norm > RECOVERY_BODY_CONTACT_THRESHOLD_N).float()
     pitch_grind = base_in_contact * (s["grav"][:, 0].abs() - 0.65).clamp_min(0.0).square()
     # 3) Downward base slam speed when colliding
-    v_down = (-env.scene["robot"].data.root_lin_vel_w.torch[:, 2]).clamp_min(0.0)
+    v_down = (-torch.nan_to_num(env.scene["robot"].data.root_lin_vel_w.torch[:, 2], nan=0.0, posinf=0.0, neginf=0.0)).clamp_min(0.0)
     slam = base_in_contact * v_down.square()
     return s["cw"] * (excess_force + 1.5 * pitch_grind + 0.5 * slam)
 
@@ -263,7 +263,7 @@ def body_xy_anchor(env, deadband_m: float = 0.35, max_clip_m: float = 4.0) -> to
 def wheel_self_collision_guard(env, min_gap_m: float = RECOVERY_WHEEL_MIN_GAP_M) -> torch.Tensor:
     """Penalizes ipsilateral front-rear wheel overlap (guards self-collision since Newton self_collision=False)."""
     idx = _indices(env)
-    wpos = env.scene["robot"].data.body_pos_w.torch[:, idx["r_wheels"], :]  # [FR, FL, RR, RL]
+    wpos = torch.nan_to_num(env.scene["robot"].data.body_pos_w.torch[:, idx["r_wheels"], :], nan=0.0, posinf=0.0, neginf=0.0)  # [FR, FL, RR, RL]
     gap_r = torch.linalg.vector_norm(wpos[:, 0] - wpos[:, 2], dim=-1) - 2.0 * RECOVERY_WHEEL_RADIUS_M
     gap_l = torch.linalg.vector_norm(wpos[:, 1] - wpos[:, 3], dim=-1) - 2.0 * RECOVERY_WHEEL_RADIUS_M
     pen_r = ((float(min_gap_m) - gap_r).clamp_min(0.0) / float(min_gap_m)).square()
@@ -343,7 +343,17 @@ def leg_pos_soft_limits(env) -> torch.Tensor:
     return pen
 
 
-def fell_out_of_world(env, min_z: float = -5.0) -> torch.Tensor:
-    """Pure numerical safety guard against mesh fall-through; never terminates normal falls."""
-    z = env.scene["robot"].data.root_pos_w.torch[:, 2]
-    return (~torch.isfinite(z)) | (z < float(min_z))
+def fell_out_of_world(env, min_z: float = -5.0, max_lin_vel: float = 40.0) -> torch.Tensor:
+    """Numerical safety guard: resets any rare edge-contact NaN/Inf/impulse blowup cleanly."""
+    robot = env.scene["robot"]
+    pos = robot.data.root_pos_w.torch
+    vel = robot.data.root_vel_w.torch
+    q = robot.data.joint_pos.torch
+    bad = (
+        (~torch.isfinite(pos).all(dim=-1))
+        | (~torch.isfinite(vel).all(dim=-1))
+        | (~torch.isfinite(q).all(dim=-1))
+        | (pos[:, 2] < float(min_z))
+        | (vel[:, :3].abs().amax(dim=-1) > float(max_lin_vel))
+    )
+    return bad
