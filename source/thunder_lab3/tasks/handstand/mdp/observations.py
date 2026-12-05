@@ -24,20 +24,28 @@ REAR_WHEEL_BODIES = ("rr_foot_Link", "rl_foot_Link")
 
 
 def _joint_ids(env):
-    if not hasattr(env, "_handstand_joint_order"):
-        env._handstand_joint_order = [env.scene["robot"].joint_names.index(n) for n in JOINTS]
-    return env._handstand_joint_order
+    cached = getattr(env, "_handstand_joint_order_t", None)
+    if cached is None:
+        robot = env.scene["robot"]
+        ids = [robot.joint_names.index(n) for n in JOINTS]
+        dev = robot.data.joint_pos.torch.device
+        env._handstand_joint_order = ids
+        env._handstand_joint_order_leg_t = torch.tensor(ids[:12], dtype=torch.long, device=dev)
+        env._handstand_joint_order_t = torch.tensor(ids, dtype=torch.long, device=dev)
+        cached = env._handstand_joint_order_t
+    return cached
 
 
 def _wheel_body_ids(env):
     if not hasattr(env, "_handstand_wheel_body_ids"):
         robot = env.scene["robot"]
+        dev = robot.data.body_pos_w.torch.device
         front = [robot.body_names.index(n) for n in FRONT_WHEEL_BODIES]
         rear = [robot.body_names.index(n) for n in REAR_WHEEL_BODIES]
         env._handstand_wheel_body_ids = {
-            "front": front,
-            "rear": rear,
-            "all": front + rear,
+            "front": torch.tensor(front, dtype=torch.long, device=dev),
+            "rear": torch.tensor(rear, dtype=torch.long, device=dev),
+            "all": torch.tensor(front + rear, dtype=torch.long, device=dev),
         }
     return env._handstand_wheel_body_ids
 
@@ -50,7 +58,7 @@ def _policy_raw_inputs(env):
         robot.data.root_ang_vel_b.torch,
         robot.data.projected_gravity_b.torch,
         cmd,
-        (robot.data.joint_pos.torch - robot.data.default_joint_pos.torch)[:, ids[:12]],
+        (robot.data.joint_pos.torch - robot.data.default_joint_pos.torch)[:, env._handstand_joint_order_leg_t],
         (robot.data.joint_vel.torch - robot.data.default_joint_vel.torch)[:, ids],
         env.action_manager.action,
     )
@@ -106,6 +114,7 @@ class _SharedHandstandNoise:
         self.bias_valid = None
         self._bias_dirty = True
         self._sample_dirty = True
+        self._reset_generation = 0
         self._amplitude = None
         self._scale = None
 
@@ -117,6 +126,7 @@ class _SharedHandstandNoise:
             self.bias_valid[idx] = False
         self._bias_dirty = True
         self._sample_dirty = True
+        self._reset_generation += 1
 
     def apply(self, raw: torch.Tensor, step: int) -> torch.Tensor:
         if raw.ndim != 2 or raw.shape[1] != HANDSTAND_FRAME_DIM:
@@ -145,35 +155,35 @@ class _SharedHandstandNoise:
             self._sample_dirty = True
         if self._bias_dirty:
             refresh_bias = ~self.bias_valid
-            if refresh_bias.any():
-                count = int(refresh_bias.sum().item())
-                if self.imu_tilt_bias_rad > 0.0:
-                    self.imu_roll_bias[refresh_bias] = (
-                        2.0 * torch.rand(count, dtype=raw.dtype, device=raw.device) - 1.0
-                    ) * self.imu_tilt_bias_rad
-                    self.imu_pitch_bias[refresh_bias] = (
-                        2.0 * torch.rand(count, dtype=raw.dtype, device=raw.device) - 1.0
-                    ) * self.imu_tilt_bias_rad
-                    self.imu_yaw_bias[refresh_bias] = (
-                        2.0 * torch.rand(count, dtype=raw.dtype, device=raw.device) - 1.0
-                    ) * self.imu_tilt_bias_rad
-                else:
-                    self.imu_roll_bias[refresh_bias] = 0.0
-                    self.imu_pitch_bias[refresh_bias] = 0.0
-                    self.imu_yaw_bias[refresh_bias] = 0.0
-                if self.gyro_bias_rad_s > 0.0:
-                    self.gyro_bias[refresh_bias] = (
-                        2.0 * torch.rand((count, 3), dtype=raw.dtype, device=raw.device) - 1.0
-                    ) * self.gyro_bias_rad_s
-                else:
-                    self.gyro_bias[refresh_bias] = 0.0
-                if self.encoder_zero_bias_rad > 0.0:
-                    self.encoder_bias[refresh_bias] = (
-                        2.0 * torch.rand((count, 12), dtype=raw.dtype, device=raw.device) - 1.0
-                    ) * self.encoder_zero_bias_rad
-                else:
-                    self.encoder_bias[refresh_bias] = 0.0
-                self.bias_valid[refresh_bias] = True
+            # Branchless full-tensor refresh eliminates .any()/.sum().item() CUDA-CPU syncs on reset steps.
+            if self.imu_tilt_bias_rad > 0.0:
+                self.imu_roll_bias.copy_(
+                    torch.where(refresh_bias, (2.0 * torch.rand_like(self.imu_roll_bias) - 1.0) * self.imu_tilt_bias_rad, self.imu_roll_bias)
+                )
+                self.imu_pitch_bias.copy_(
+                    torch.where(refresh_bias, (2.0 * torch.rand_like(self.imu_pitch_bias) - 1.0) * self.imu_tilt_bias_rad, self.imu_pitch_bias)
+                )
+                self.imu_yaw_bias.copy_(
+                    torch.where(refresh_bias, (2.0 * torch.rand_like(self.imu_yaw_bias) - 1.0) * self.imu_tilt_bias_rad, self.imu_yaw_bias)
+                )
+            else:
+                self.imu_roll_bias.masked_fill_(refresh_bias, 0.0)
+                self.imu_pitch_bias.masked_fill_(refresh_bias, 0.0)
+                self.imu_yaw_bias.masked_fill_(refresh_bias, 0.0)
+            refresh_col = refresh_bias.unsqueeze(1)
+            if self.gyro_bias_rad_s > 0.0:
+                self.gyro_bias.copy_(
+                    torch.where(refresh_col, (2.0 * torch.rand_like(self.gyro_bias) - 1.0) * self.gyro_bias_rad_s, self.gyro_bias)
+                )
+            else:
+                self.gyro_bias.masked_fill_(refresh_col, 0.0)
+            if self.encoder_zero_bias_rad > 0.0:
+                self.encoder_bias.copy_(
+                    torch.where(refresh_col, (2.0 * torch.rand_like(self.encoder_bias) - 1.0) * self.encoder_zero_bias_rad, self.encoder_bias)
+                )
+            else:
+                self.encoder_bias.masked_fill_(refresh_col, 0.0)
+            self.bias_valid.fill_(True)
             self._bias_dirty = False
         if self.step != step:
             # In-place uniform sample for all envs avoids boolean-mask CUDA sync and temp allocations.
@@ -182,9 +192,10 @@ class _SharedHandstandNoise:
             self.step = step
             self._sample_dirty = False
         elif self._sample_dirty:
-            refresh = ~self.valid
-            self.sample[refresh] = (2.0 * torch.rand_like(raw[refresh]) - 1.0) * self._amplitude
-            self.valid[refresh] = True
+            refresh = (~self.valid).unsqueeze(1)
+            fresh = (2.0 * torch.rand_like(self.sample) - 1.0) * self._amplitude
+            self.sample.copy_(torch.where(refresh, fresh, self.sample))
+            self.valid.fill_(True)
             self._sample_dirty = False
         biased = raw.clone()
         if self.gyro_bias_rad_s > 0.0:
@@ -217,8 +228,26 @@ class NoisyHandstandFrame(ManagerTermBase):
             raise ValueError("Handstand policy and single_obs must use identical corruption settings")
         if not enabled:
             return handstand_policy_frame(env)
+        step = int(env.common_step_counter)
+        robot = env.scene["robot"]
+        cmd = env.command_manager.get_command("handstand_spin")
+        sig = (
+            step,
+            self.state._reset_generation,
+            robot.data.root_ang_vel_b.torch._version,
+            robot.data.projected_gravity_b.torch._version,
+            cmd._version,
+            robot.data.joint_pos.torch._version,
+            robot.data.joint_vel.torch._version,
+            env.action_manager.action._version,
+        )
+        cached = getattr(env, "_thunder_handstand_frame_out_cache", None)
+        if cached is not None and cached[0] == sig:
+            return cached[1]
         raw = torch.cat(_policy_raw_inputs(env), dim=-1)
-        return self.state.apply(raw, int(env.common_step_counter))
+        out = self.state.apply(raw, step)
+        env._thunder_handstand_frame_out_cache = (sig, out)
+        return out
 
 
 def handstand_critic_frame(env) -> torch.Tensor:
@@ -249,7 +278,10 @@ def handstand_critic_frame(env) -> torch.Tensor:
     sensor = env.scene["contact_forces"]
     if not hasattr(env, "_handstand_material_reader"):
         env._handstand_material_reader = NewtonWheelMaterial(env)
-        env._handstand_wheel_sensor_order = [sensor.body_names.index(n) for n in WHEEL_BODIES]
+        wheel_order = [sensor.body_names.index(n) for n in WHEEL_BODIES]
+        env._handstand_wheel_sensor_order = torch.tensor(
+            wheel_order, dtype=torch.long, device=robot.data.joint_pos.torch.device
+        )
 
     cmd_scaled = scale_handstand_command_obs(env.command_manager.get_command("handstand_spin").clamp(-100.0, 100.0))
     core = torch.cat(
@@ -258,7 +290,7 @@ def handstand_critic_frame(env) -> torch.Tensor:
             robot.data.root_ang_vel_b.torch,
             robot.data.projected_gravity_b.torch,
             cmd_scaled,
-            (robot.data.joint_pos.torch - robot.data.default_joint_pos.torch)[:, ids[:12]],
+            (robot.data.joint_pos.torch - robot.data.default_joint_pos.torch)[:, env._handstand_joint_order_leg_t],
             (robot.data.joint_vel.torch - robot.data.default_joint_vel.torch)[:, ids],
             env.action_manager.action,
         ),
@@ -287,6 +319,7 @@ def handstand_critic_frame(env) -> torch.Tensor:
         robot.actuators.applied_effort.torch[:, ids],
         wheel_forces_w,
         env.episode_length_buf == 0,
+        check_finite=False,
     )
     contact_flags = (torch.linalg.vector_norm(wheel_forces_w, dim=-1) > 15.0).float()
 
@@ -298,7 +331,7 @@ def handstand_critic_frame(env) -> torch.Tensor:
             rear_h,
             kp,
             kd,
-            env._handstand_material_reader.read(),
+            env._handstand_material_reader.read(check_finite=False),
             privileged,
             contact_flags,
         ),

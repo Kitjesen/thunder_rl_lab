@@ -61,21 +61,24 @@ def _wheel_sensor_ids(env, sensor_name="contact_forces"):
     key = f"_hs_wheel_sensor_ids_{sensor_name}"
     if not hasattr(env, key):
         sensor = env.scene.sensors[sensor_name]
-        setattr(env, key, [sensor.body_names.index(n) for n in WHEEL_BODIES])
+        dev = sensor.data.net_normal_forces_w_history.torch.device
+        setattr(env, key, torch.tensor([sensor.body_names.index(n) for n in WHEEL_BODIES], dtype=torch.long, device=dev))
     return getattr(env, key)
 
 
 def _all_wheel_body_ids(env):
     if not hasattr(env, "_hs_all_wheel_body_ids"):
         robot = env.scene["robot"]
-        env._hs_all_wheel_body_ids = [robot.body_names.index(n) for n in WHEEL_BODIES]
+        dev = robot.data.body_pos_w.torch.device
+        env._hs_all_wheel_body_ids = torch.tensor([robot.body_names.index(n) for n in WHEEL_BODIES], dtype=torch.long, device=dev)
     return env._hs_all_wheel_body_ids
 
 
 def _rear_wheel_body_ids(env):
     if not hasattr(env, "_hs_rear_wheel_body_ids"):
         robot = env.scene["robot"]
-        env._hs_rear_wheel_body_ids = [robot.body_names.index(n) for n in REAR_WHEEL_BODIES]
+        dev = robot.data.body_pos_w.torch.device
+        env._hs_rear_wheel_body_ids = torch.tensor([robot.body_names.index(n) for n in REAR_WHEEL_BODIES], dtype=torch.long, device=dev)
     return env._hs_rear_wheel_body_ids
 
 
@@ -144,28 +147,32 @@ def _wheel_pair_distances(env) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor
 def _rear_joint_ids(env):
     if not hasattr(env, "_hs_rear_joint_ids"):
         robot = env.scene["robot"]
-        env._hs_rear_joint_ids = [robot.joint_names.index(n) for n in REAR_LEG_JOINTS]
+        dev = robot.data.joint_pos.torch.device
+        env._hs_rear_joint_ids = torch.tensor([robot.joint_names.index(n) for n in REAR_LEG_JOINTS], dtype=torch.long, device=dev)
     return env._hs_rear_joint_ids
 
 
 def _leg12_joint_ids(env):
     if not hasattr(env, "_hs_leg12_joint_ids"):
         robot = env.scene["robot"]
-        env._hs_leg12_joint_ids = [robot.joint_names.index(n) for n in LEG_ORDER_12]
+        dev = robot.data.joint_pos.torch.device
+        env._hs_leg12_joint_ids = torch.tensor([robot.joint_names.index(n) for n in LEG_ORDER_12], dtype=torch.long, device=dev)
     return env._hs_leg12_joint_ids
 
 
 def _front_hip_ids(env):
     if not hasattr(env, "_hs_front_hip_ids"):
         robot = env.scene["robot"]
-        env._hs_front_hip_ids = [robot.joint_names.index(n) for n in FRONT_HIP_JOINTS]
+        dev = robot.data.joint_pos.torch.device
+        env._hs_front_hip_ids = torch.tensor([robot.joint_names.index(n) for n in FRONT_HIP_JOINTS], dtype=torch.long, device=dev)
     return env._hs_front_hip_ids
 
 
 def _rear_hip_ids(env):
     if not hasattr(env, "_hs_rear_hip_ids"):
         robot = env.scene["robot"]
-        env._hs_rear_hip_ids = [robot.joint_names.index(n) for n in REAR_HIP_JOINTS]
+        dev = robot.data.joint_pos.torch.device
+        env._hs_rear_hip_ids = torch.tensor([robot.joint_names.index(n) for n in REAR_HIP_JOINTS], dtype=torch.long, device=dev)
     return env._hs_rear_hip_ids
 
 
@@ -391,7 +398,7 @@ def four_wheel_hip_deviation_l2(
     is_four = cmd[:, 3] <= 0.5
     q_legs = robot.data.joint_pos.torch[:, _leg12_joint_ids(env)]
     q_target = target_four_wheel_legs(cmd[:, 2])
-    hip_excess = ((q_legs[:, [0, 3, 6, 9]] - q_target[:, [0, 3, 6, 9]]).abs() - deadband_rad).clamp_min(0.0)
+    hip_excess = ((q_legs[:, 0::3] - q_target[:, 0::3]).abs() - deadband_rad).clamp_min(0.0)
     hip_err_sq = hip_excess.square().sum(dim=-1)
 
     flat_gate = _cached_alignment_gate(env)
