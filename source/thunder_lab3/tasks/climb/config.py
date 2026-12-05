@@ -15,7 +15,7 @@ import trimesh
 # Task & schema identifiers
 CLIMB_TASK_ID = "Thunder-Climb-High-Platform-v0"
 CLIMB_EXPERIMENT_NAME = "thunder_climb_high_platform"
-CLIMB_TERRAIN_SCHEMA = "thunder_climb_v2_6_sim2real_14row_140cm"
+CLIMB_TERRAIN_SCHEMA = "thunder_climb_v2_7_1mps_focused_14row_140cm"
 CLIMB_PHYSICS_SCHEMA = "newton_mjwarp_triangle_v1"
 
 # Episode & command horizons
@@ -41,9 +41,9 @@ CLIMB_TERRAIN = {
     "height_range": CLIMB_HEIGHT_RANGE_M,
     "platform_width_range": (3.4, 5.2),
     "mid_tread_width": 1.05,
-    "box_ring_up_proportion": 0.4375,
-    "stepped_high_platform_proportion": 0.25,
-    "flat_proportion": 0.3125,
+    "box_ring_up_proportion": 0.5625,
+    "stepped_high_platform_proportion": 0.3125,
+    "flat_proportion": 0.125,
 }
 
 # Pure-blind asymmetric PPO: 100% blind Student actor + 156 cm Critic height scan
@@ -57,20 +57,20 @@ CLIMB_SAVE_INTERVAL = 250
 CLIMB_CRITIC_HEIGHT_CLAMP = (-1.6, 1.0)
 CLIMB_BAD_ORIENTATION_LIMIT_RAD = 2.05
 
-# Velocity command bounds & curriculum
+# Velocity command bounds & curriculum (capped at 1.0 m/s for focused high-platform climb)
 CLIMB_INITIAL_RANGES = {
-    "lin_vel_x": (-1.0, 1.2),
+    "lin_vel_x": (-0.8, 1.0),
     "lin_vel_y": (-0.30, 0.30),
     "ang_vel_yaw": (-0.6, 0.6),
 }
 CLIMB_COMMAND_RANGE_CURRICULUM = (
-    {"iter": 3000, "lin_vel_x": (-1.5, 2.0), "lin_vel_y": (-0.6, 0.6), "ang_vel_yaw": (-1.0, 1.0)},
-    {"iter": 8000, "lin_vel_x": (-1.5, 2.5), "lin_vel_y": (-0.8, 0.8), "ang_vel_yaw": (-1.2, 1.2)},
+    {"iter": 3000, "lin_vel_x": (-0.8, 1.0), "lin_vel_y": (-0.45, 0.45), "ang_vel_yaw": (-0.8, 0.8)},
+    {"iter": 8000, "lin_vel_x": (-0.8, 1.0), "lin_vel_y": (-0.50, 0.50), "ang_vel_yaw": (-0.9, 0.9)},
 )
 CLIMB_TERRAIN_MAX_COMMANDS = {
     "box_ring_up": {"lin_vel_x": (0.0, 0.90), "lin_vel_y": (-0.30, 0.30), "ang_vel_yaw": (-0.6, 0.6)},
     "stepped_high_platform": {"lin_vel_x": (0.0, 0.90), "lin_vel_y": (-0.30, 0.30), "ang_vel_yaw": (-0.6, 0.6)},
-    "flat": {"lin_vel_x": (-1.5, 2.5), "lin_vel_y": (-0.8, 0.8), "ang_vel_yaw": (-1.2, 1.2)},
+    "flat": {"lin_vel_x": (-0.8, 1.0), "lin_vel_y": (-0.50, 0.50), "ang_vel_yaw": (-0.9, 0.9)},
 }
 CLIMB_ZERO_COMMAND_CURRICULUM = {
     "start_iter": 0,
@@ -248,6 +248,12 @@ CLIMB_LEG_NO_LOAD_VEL_RAD_S = 17.48
 CLIMB_WHEEL_EFFORT_LIMIT_NM = 17.0
 CLIMB_TORQUE_SATURATION_SOFT_RATIO = 0.80
 CLIMB_TORQUE_SATURATION_WEIGHT = -0.35
+CLIMB_OVER_PITCH_DEADBAND_RAD = math.radians(78.0)
+CLIMB_OVER_PITCH_L1_SCALE = 0.25
+CLIMB_OVER_PITCH_WEIGHT = -12.0
+CLIMB_RAW_ACTION_DEADBAND = 18.0
+CLIMB_RAW_ACTION_MAX_EXCESS = 20.0
+CLIMB_RAW_ACTION_EXCESS_WEIGHT = -0.002
 CLIMB_JOINT_POS_LIMITS_WEIGHT = -2.0
 CLIMB_ACTION_RATE_WEIGHT = -0.01
 CLIMB_ACTION_SMOOTHNESS_WEIGHT = -0.01
@@ -1183,6 +1189,29 @@ def compute_climb_torque_saturation_l2(
     leg_ex = torch.where(leg_torques >= 0.0, pos_ex, neg_ex)
     whl_ex = torch.clamp((wheel_torques.abs() - ratio * wheel_lim) / wheel_margin, min=0.0, max=cap)
     return leg_ex.square().sum(dim=1) + whl_ex.square().sum(dim=1)
+
+
+def compute_climb_over_pitch_penalty(
+    gravity_b: torch.Tensor,
+    in_climb_zone: torch.Tensor,
+    deadband_rad: float = CLIMB_OVER_PITCH_DEADBAND_RAD,
+    l1_scale: float = CLIMB_OVER_PITCH_L1_SCALE,
+) -> torch.Tensor:
+    """Penalize excessive nose-up rearing past ``deadband_rad`` in active climb zone to prevent backward flips."""
+    rear_pitch = torch.atan2(-gravity_b[:, 0], -gravity_b[:, 2])
+    excess = torch.clamp(rear_pitch - float(deadband_rad), min=0.0)
+    pen = float(l1_scale) * excess + torch.square(excess)
+    return torch.where(in_climb_zone, pen, torch.zeros_like(pen))
+
+
+def compute_climb_raw_action_excess_l2(
+    raw_actions: torch.Tensor,
+    deadband: float = CLIMB_RAW_ACTION_DEADBAND,
+    max_excess: float = CLIMB_RAW_ACTION_MAX_EXCESS,
+) -> torch.Tensor:
+    """Soft L2 envelope guard penalizing raw policy actions beyond ``deadband``."""
+    excess = torch.clamp(raw_actions.abs() - float(deadband), min=0.0, max=float(max_excess))
+    return excess.square().sum(dim=1)
 
 
 def compute_climb_level_updates(

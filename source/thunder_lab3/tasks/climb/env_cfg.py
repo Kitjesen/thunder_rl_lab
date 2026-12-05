@@ -106,9 +106,15 @@ from thunder_lab3.tasks.climb.config import (
     CLIMB_ON_SUMMIT_REAR_STD,
     CLIMB_ON_SUMMIT_TILT_STD,
     CLIMB_ON_SUMMIT_YAW_STD,
+    CLIMB_OVER_PITCH_DEADBAND_RAD,
+    CLIMB_OVER_PITCH_L1_SCALE,
+    CLIMB_OVER_PITCH_WEIGHT,
     CLIMB_PHYSICS_SCHEMA,
     CLIMB_POSTURE_L2_SCALE,
     CLIMB_POSTURE_WEIGHT,
+    CLIMB_RAW_ACTION_DEADBAND,
+    CLIMB_RAW_ACTION_EXCESS_WEIGHT,
+    CLIMB_RAW_ACTION_MAX_EXCESS,
     CLIMB_REAR_SYNC_SCALE,
     CLIMB_REAR_TRAILING_ASCENT_SCALE,
     CLIMB_REAR_TRAILING_DEADBAND_RAD,
@@ -195,6 +201,8 @@ from thunder_lab3.tasks.climb.mdp.rewards import (
     climb_height_progress,
     climb_joint_vel_excess_l2,
     climb_lateral_dodge_penalty,
+    climb_over_pitch_penalty,
+    climb_raw_action_excess_l2,
     climb_rear_leg_trailing_l2,
     climb_rebound_penalty,
     climb_summit_success,
@@ -663,6 +671,23 @@ class ClimbRewardsCfg:
             "leg_no_load_rad_s": CLIMB_LEG_NO_LOAD_VEL_RAD_S,
             "wheel_limit_nm": CLIMB_WHEEL_EFFORT_LIMIT_NM,
             "soft_ratio": CLIMB_TORQUE_SATURATION_SOFT_RATIO,
+        },
+    )
+    climb_over_pitch_penalty = RewardTermCfg(
+        func=climb_over_pitch_penalty,
+        weight=CLIMB_OVER_PITCH_WEIGHT,
+        params={
+            "asset_cfg": ROBOT,
+            "deadband_rad": CLIMB_OVER_PITCH_DEADBAND_RAD,
+            "l1_scale": CLIMB_OVER_PITCH_L1_SCALE,
+        },
+    )
+    climb_raw_action_excess_l2 = RewardTermCfg(
+        func=climb_raw_action_excess_l2,
+        weight=CLIMB_RAW_ACTION_EXCESS_WEIGHT,
+        params={
+            "deadband": CLIMB_RAW_ACTION_DEADBAND,
+            "max_excess": CLIMB_RAW_ACTION_MAX_EXCESS,
         },
     )
 

@@ -19,8 +19,10 @@ import torch
 
 from thunder_lab3.tasks.climb.config import (
     CLIMB_ANCHOR_COL_COUNT,
+    CLIMB_COMMAND_RANGE_CURRICULUM,
     CLIMB_ENTROPY_COEF,
     CLIMB_HEIGHT_RANGE_M,
+    CLIMB_INITIAL_RANGES,
     CLIMB_MAX_INIT_TERRAIN_LEVEL,
     CLIMB_NOSE_WALL_MAX_PENALTY,
     CLIMB_NOSE_WALL_SAFE_MARGIN_M,
@@ -32,6 +34,7 @@ from thunder_lab3.tasks.climb.config import (
     CLIMB_TASK_ID,
     CLIMB_TEACHER_ENV_RATIO,
     CLIMB_TERRAIN,
+    CLIMB_TERRAIN_MAX_COMMANDS,
     CLIMB_WHEEL_LEAD_MARGIN_M,
     apply_straight_command_snap,
     build_box_ring_up_mesh,
@@ -48,6 +51,8 @@ from thunder_lab3.tasks.climb.config import (
     compute_climb_joint_vel_excess_l2,
     compute_climb_lateral_dodge_l2,
     compute_climb_level_updates,
+    compute_climb_over_pitch_penalty,
+    compute_climb_raw_action_excess_l2,
     compute_climb_rebound_l2,
     compute_climb_torque_saturation_l2,
     compute_climb_vertical_vel_excess_l2,
@@ -778,6 +783,53 @@ class OfflineClimbConfigTests(unittest.TestCase):
         self.assertAlmostEqual(float(track[1]), math.exp(-err / (0.25 ** 2)), places=5)
         self.assertGreater(float(track[0]), float(track[1]))
 
+    def test_v2_7_focused_1mps_over_pitch_and_raw_action_guards(self):
+        props = (
+            CLIMB_TERRAIN["box_ring_up_proportion"],
+            CLIMB_TERRAIN["stepped_high_platform_proportion"],
+            CLIMB_TERRAIN["flat_proportion"],
+        )
+        self.assertEqual(props, (0.5625, 0.3125, 0.125))
+        self.assertAlmostEqual(sum(props), 1.0, places=9)
+        self.assertEqual(
+            select_anchor_columns(
+                ("box_ring_up", "stepped_high_platform", "flat"),
+                props,
+                num_cols=CLIMB_NUM_COLS,
+                anchor_count=CLIMB_ANCHOR_COL_COUNT,
+            ),
+            [0, 1, 2],
+        )
+
+        self.assertEqual(CLIMB_INITIAL_RANGES["lin_vel_x"], (-0.8, 1.0))
+        for stage in CLIMB_COMMAND_RANGE_CURRICULUM:
+            self.assertLessEqual(stage["lin_vel_x"][1], 1.0)
+        self.assertEqual(CLIMB_TERRAIN_MAX_COMMANDS["flat"]["lin_vel_x"], (-0.8, 1.0))
+
+        # Nose-up rearing angles -> gravity_b = [-sin(theta), 0, -cos(theta)]
+        angles_deg = (0.0, 78.0, -30.0, 82.0, 95.0, 95.0)
+        gravity_b = torch.tensor(
+            [[-math.sin(math.radians(a)), 0.0, -math.cos(math.radians(a))] for a in angles_deg],
+            dtype=torch.float32,
+        )
+        in_climb = torch.tensor([True, True, True, True, True, False])
+        over_pen = compute_climb_over_pitch_penalty(gravity_b, in_climb)
+        self.assertEqual(float(over_pen[0]), 0.0)
+        self.assertAlmostEqual(float(over_pen[1]), 0.0, places=6)
+        self.assertEqual(float(over_pen[2]), 0.0)
+        self.assertGreater(float(over_pen[3]), 0.0)
+        self.assertGreater(float(over_pen[4]), float(over_pen[3]))
+        self.assertEqual(float(over_pen[5]), 0.0)
+
+        raw = torch.zeros(3, 16)
+        raw[0] = 18.0
+        raw[1, 0] = -25.0
+        raw[2, 0] = 100.0
+        raw_pen = compute_climb_raw_action_excess_l2(raw)
+        self.assertEqual(float(raw_pen[0]), 0.0)
+        self.assertAlmostEqual(float(raw_pen[1]), 49.0, places=5)
+        self.assertAlmostEqual(float(raw_pen[2]), 400.0, places=5)
+
 
 @unittest.skipUnless(HAS_RSL_CTS and HAS_GO2, "Requires rsl_rl, tensordict, and go2_rl_lab")
 class PureBlindPpoTests(unittest.TestCase):
@@ -935,6 +987,11 @@ class ClimbEnvConfigTests(unittest.TestCase):
                 env_cfg.rewards.base_contact_force_excess.params["low_max_excess_n"], 3000.0, places=6
             )
             self.assertAlmostEqual(env_cfg.rewards.climb_torque_saturation_l2.weight, -0.35, places=6)
+            self.assertAlmostEqual(env_cfg.rewards.climb_over_pitch_penalty.weight, -12.0, places=6)
+            self.assertAlmostEqual(env_cfg.rewards.climb_raw_action_excess_l2.weight, -0.002, places=6)
+            self.assertEqual(
+                env_cfg.commands.base_velocity.terrain_max_command_ranges["flat"]["lin_vel_x"], (-0.8, 1.0)
+            )
             self.assertEqual(env_cfg.actions.joint_pos.min_delay_steps, 0)
             self.assertEqual(env_cfg.actions.joint_pos.max_delay_steps, 2)
             self.assertEqual(env_cfg.actions.joint_vel.max_delay_steps, 2)

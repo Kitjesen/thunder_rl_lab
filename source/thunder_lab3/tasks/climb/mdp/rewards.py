@@ -53,7 +53,11 @@ from thunder_lab3.tasks.climb.config import (
     CLIMB_ON_SUMMIT_REAR_STD,
     CLIMB_ON_SUMMIT_TILT_STD,
     CLIMB_ON_SUMMIT_YAW_STD,
+    CLIMB_OVER_PITCH_DEADBAND_RAD,
+    CLIMB_OVER_PITCH_L1_SCALE,
     CLIMB_POSTURE_L2_SCALE,
+    CLIMB_RAW_ACTION_DEADBAND,
+    CLIMB_RAW_ACTION_MAX_EXCESS,
     CLIMB_REAR_SYNC_SCALE,
     CLIMB_REAR_TRAILING_ASCENT_SCALE,
     CLIMB_REAR_TRAILING_DEADBAND_RAD,
@@ -120,6 +124,8 @@ from thunder_lab3.tasks.climb.config import (
     compute_climb_heading_error_l2,
     compute_climb_joint_vel_excess_l2,
     compute_climb_lateral_dodge_l2,
+    compute_climb_over_pitch_penalty,
+    compute_climb_raw_action_excess_l2,
     compute_climb_rebound_l2,
     compute_climb_torque_saturation_l2,
     compute_climb_vertical_vel_excess_l2,
@@ -1344,6 +1350,37 @@ def climb_torque_saturation_l2(
     )
 
 
+def climb_over_pitch_penalty(
+    env,
+    asset_cfg=None,
+    deadband_rad: float = CLIMB_OVER_PITCH_DEADBAND_RAD,
+    l1_scale: float = CLIMB_OVER_PITCH_L1_SCALE,
+) -> torch.Tensor:
+    """Penalize excessive nose-up rearing past ``deadband_rad`` inside the active climb zone."""
+    robot_name = asset_cfg.name if asset_cfg is not None else "robot"
+    gravity_b = tensor(env.scene[robot_name].data.projected_gravity_b)
+    in_climb_zone = _active_climb_zone_mask(env, asset_cfg=asset_cfg)
+    return compute_climb_over_pitch_penalty(
+        gravity_b=gravity_b,
+        in_climb_zone=in_climb_zone,
+        deadband_rad=deadband_rad,
+        l1_scale=l1_scale,
+    )
+
+
+def climb_raw_action_excess_l2(
+    env,
+    deadband: float = CLIMB_RAW_ACTION_DEADBAND,
+    max_excess: float = CLIMB_RAW_ACTION_MAX_EXCESS,
+) -> torch.Tensor:
+    """Soft envelope penalty keeping raw policy outputs within hardware guard headroom."""
+    return compute_climb_raw_action_excess_l2(
+        tensor(env.action_manager.action),
+        deadband=deadband,
+        max_excess=max_excess,
+    )
+
+
 __all__ = [
     "body_roll_l2",
     "climb_airborne_misbehavior_penalty",
@@ -1355,6 +1392,8 @@ __all__ = [
     "climb_height_progress",
     "climb_joint_vel_excess_l2",
     "climb_lateral_dodge_penalty",
+    "climb_over_pitch_penalty",
+    "climb_raw_action_excess_l2",
     "climb_rear_leg_trailing_l2",
     "climb_rebound_penalty",
     "climb_summit_success",
