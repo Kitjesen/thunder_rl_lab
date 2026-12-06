@@ -13,14 +13,14 @@ import numpy as np
 import torch
 
 # Release version, task & schema identifiers
-VERSION = "0.5.0"
+VERSION = "0.5.1"
 LOCOMOTION_TASK_ID = "Thunder-Locomotion-v0"
 LEGACY_TASK_ID = "Thunder-Newpose-Newton3-v0"
 EXPERIMENT_NAME = "thunder_locomotion"
-TERRAIN_SCHEMA = "thunder_elbow_v0_5_0"
+TERRAIN_SCHEMA = "thunder_elbow_v0_5_1"
 PHYSICS_SCHEMA = "newton_mjwarp_triangle_v1"
 
-# PPO / MoE-CTS anti-divergence, annealing, symmetry lock & blind-student balance
+# PPO / MoE-CTS anti-divergence, annealing, symmetry lock & blind-student tactile reflex balance
 ENTROPY_COEF = 0.005                  # Initial entropy coef for exploration on new terrains
 ENTROPY_COEF_FINAL = 0.0015           # Late fine-tuning floor eliminating post-peak policy buzz
 ENTROPY_ANNEAL_START_LOCAL_ITER = 1000
@@ -31,10 +31,10 @@ DESIRED_KL_INIT = 0.01
 DESIRED_KL_FINAL = 0.006
 STUDENT_ENC_LR_INIT = 1.0e-3
 STUDENT_ENC_LR_FINAL = 3.0e-4
-TEACHER_ENV_RATIO = 0.50              # Clean 50/50 split (8,192 Teacher + 8,192 Student @ 16,384 envs)
+TEACHER_ENV_RATIO = 0.40              # 40% Teacher / 60% blind Student (6,554 T + 9,830 S @ 16,384 envs; v0.2.5 proven tactile ratio)
 MIRROR_LOSS_COEF = 4.0                # Explicit actor/std L/R mirror equivariance loss (v0.2.5 razor-flat symmetry)
-STUDENT_PPO_GRAD_COEF = 0.0           # Pure CTS distillation (0.0 prevents blind student PPO from hacking U-turns & corrupting teacher)
-WARMSTART_MAX_LEARNING_RATE = 3.0e-4  # Prevents cold-Adam signSGD shock on converged warmstart weights (adaptive KL adjusts after)
+STUDENT_PPO_GRAD_COEF = 0.30          # Trust-scaled end-to-end PPO + mirror gradients into student_moe_encoder (safe under intended-heading anti-U-turn)
+WARMSTART_MAX_LEARNING_RATE = 3.0e-4  # Prevents cold-Adam signSGD shock on converged warmstart weights (caps both actor & student encoder LR)
 WARMSTART_STAIR_HIGH_LEVEL_FRACTION = 0.35  # Stratified L6-L9 stair init on warmstart so L7-L9 climbing stays sharp from iter 0
 WARMSTART_STAIR_HIGH_LEVEL_RANGE = (6, 9)
 
@@ -376,12 +376,14 @@ def scheduled_ppo_hyperparams(
     desired_kl_final: float = DESIRED_KL_FINAL,
     student_lr_init: float = STUDENT_ENC_LR_INIT,
     student_lr_final: float = STUDENT_ENC_LR_FINAL,
+    warmstart_student_lr_init: float = WARMSTART_MAX_LEARNING_RATE,
 ) -> tuple[float, float, float]:
     """Linearly anneal PPO entropy_coef, desired_kl, and student encoder LR in late fine-tuning.
 
-    On warmstart runs (``prior_updates > 0``), keeps full exploration across local updates
-    ``[0, 1000]`` while absorbing new terrains, then smoothly anneals across ``[1000, 3000]``
-    to eliminate late-training noise drift. Fresh runs anneal across ``[5000, 9000]``.
+    On warmstart runs (``prior_updates > 0``), caps student encoder LR at
+    ``warmstart_student_lr_init`` (3e-4) from iter 0 so cold-Adam never shocks converged
+    warmstart weights, holds exploration across local updates ``[0, 1000]``, and smoothly
+    anneals entropy/KL across ``[1000, 3000]``. Fresh runs anneal across ``[5000, 9000]``.
     """
     it = max(0.0, float(local_iteration))
     if not math.isfinite(it):
@@ -389,17 +391,21 @@ def scheduled_ppo_hyperparams(
     if int(prior_updates) > 0:
         start = float(ENTROPY_ANNEAL_START_LOCAL_ITER)
         end = float(ENTROPY_ANNEAL_END_LOCAL_ITER)
+        eff_stu_init = min(float(student_lr_init), float(warmstart_student_lr_init))
+        eff_stu_final = min(float(student_lr_final), eff_stu_init)
     else:
         start = float(ENTROPY_ANNEAL_FRESH_START_ITER)
         end = float(ENTROPY_ANNEAL_FRESH_END_ITER)
+        eff_stu_init = float(student_lr_init)
+        eff_stu_final = float(student_lr_final)
     alpha = max(0.0, min(1.0, (it - start) / max(end - start, 1.0)))
     if alpha <= 0.0:
-        return float(entropy_init), float(desired_kl_init), float(student_lr_init)
+        return float(entropy_init), float(desired_kl_init), eff_stu_init
     if alpha >= 1.0:
-        return float(entropy_final), float(desired_kl_final), float(student_lr_final)
+        return float(entropy_final), float(desired_kl_final), eff_stu_final
     ent = float(entropy_init) + alpha * (float(entropy_final) - float(entropy_init))
     kl = float(desired_kl_init) + alpha * (float(desired_kl_final) - float(desired_kl_init))
-    stu_lr = float(student_lr_init) + alpha * (float(student_lr_final) - float(student_lr_init))
+    stu_lr = eff_stu_init + alpha * (eff_stu_final - eff_stu_init)
     return ent, kl, stu_lr
 
 

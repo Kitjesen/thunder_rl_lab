@@ -34,6 +34,7 @@ from thunder_lab3.tasks.thunder.config import (
     TEACHER_ENV_RATIO,
     TERRAIN_SCHEMA,
     VERSION,
+    WARMSTART_MAX_LEARNING_RATE,
     WHEEL_DAMPING_SCALE_RANGE,
     scheduled_ppo_hyperparams,
 )
@@ -72,14 +73,14 @@ def _assert_tile_mesh_valid(testcase: unittest.TestCase, mesh, origin, size=(8.0
 
 class TerrainsV005OfflineTests(unittest.TestCase):
     def test_v005_30col_layout_and_training_constants(self):
-        self.assertEqual(VERSION, "0.5.0")
-        self.assertEqual(TERRAIN_SCHEMA, "thunder_elbow_v0_5_0")
+        self.assertEqual(VERSION, "0.5.1")
+        self.assertEqual(TERRAIN_SCHEMA, "thunder_elbow_v0_5_1")
         self.assertEqual(FRESH_TERRAIN_NUM_COLS, 20)
         self.assertEqual(len(FRESH_TERRAIN_COL_COUNTS), 8)
         self.assertEqual(sum(FRESH_TERRAIN_COL_COUNTS.values()), 20)
         self.assertAlmostEqual(sum(FRESH_TERRAIN_PROPORTIONS.values()), 1.0, places=12)
         self.assertEqual(set(FRESH_TERRAIN_COL_COUNTS.keys()), set(EVAL_TERRAIN_MAP.values()))
-        self.assertEqual(TEACHER_ENV_RATIO, 0.50)
+        self.assertEqual(TEACHER_ENV_RATIO, 0.40)
         self.assertEqual(LEG_STIFFNESS_SCALE_RANGE, (0.85, 1.15))
         self.assertEqual(LEG_DAMPING_SCALE_RANGE, (0.80, 1.20))
         self.assertEqual(WHEEL_DAMPING_SCALE_RANGE, (0.85, 1.15))
@@ -164,26 +165,29 @@ class TerrainsV005OfflineTests(unittest.TestCase):
         self.assertLess(total_v005_tris, 500_000, f"Unexpectedly high static tri count: {total_v005_tris}")
 
     def test_scheduled_ppo_hyperparams_warmstart_and_fresh_windows(self):
-        # Warmstart: hold full exploration [0, 1000], linearly anneal [1000, 3000], hold floor > 3000.
+        # Warmstart: cap student encoder LR at WARMSTART_MAX_LEARNING_RATE (3e-4) from iter 0 so
+        # cold-Adam never shocks converged weights; hold exploration [0, 1000], anneal [1000, 3000].
+        warm_stu_lr = min(STUDENT_ENC_LR_INIT, WARMSTART_MAX_LEARNING_RATE)
+        warm_stu_final = min(STUDENT_ENC_LR_FINAL, warm_stu_lr)
         self.assertEqual(
             scheduled_ppo_hyperparams(0, prior_updates=35013),
-            (ENTROPY_COEF, DESIRED_KL_INIT, STUDENT_ENC_LR_INIT),
+            (ENTROPY_COEF, DESIRED_KL_INIT, warm_stu_lr),
         )
         self.assertEqual(
             scheduled_ppo_hyperparams(1000, prior_updates=35013),
-            (ENTROPY_COEF, DESIRED_KL_INIT, STUDENT_ENC_LR_INIT),
+            (ENTROPY_COEF, DESIRED_KL_INIT, warm_stu_lr),
         )
         mid_e, mid_kl, mid_lr = scheduled_ppo_hyperparams(2000, prior_updates=35013)
         self.assertAlmostEqual(mid_e, 0.5 * (ENTROPY_COEF + ENTROPY_COEF_FINAL), places=9)
         self.assertAlmostEqual(mid_kl, 0.5 * (DESIRED_KL_INIT + DESIRED_KL_FINAL), places=9)
-        self.assertAlmostEqual(mid_lr, 0.5 * (STUDENT_ENC_LR_INIT + STUDENT_ENC_LR_FINAL), places=9)
+        self.assertAlmostEqual(mid_lr, 0.5 * (warm_stu_lr + warm_stu_final), places=9)
         self.assertEqual(
             scheduled_ppo_hyperparams(3000, prior_updates=35013),
-            (ENTROPY_COEF_FINAL, DESIRED_KL_FINAL, STUDENT_ENC_LR_FINAL),
+            (ENTROPY_COEF_FINAL, DESIRED_KL_FINAL, warm_stu_final),
         )
         self.assertEqual(
             scheduled_ppo_hyperparams(5000, prior_updates=35013),
-            (ENTROPY_COEF_FINAL, DESIRED_KL_FINAL, STUDENT_ENC_LR_FINAL),
+            (ENTROPY_COEF_FINAL, DESIRED_KL_FINAL, warm_stu_final),
         )
         # Fresh from-scratch (10k budget): holds full exploration until 5,000, anneals [5000, 9000].
         self.assertEqual(
