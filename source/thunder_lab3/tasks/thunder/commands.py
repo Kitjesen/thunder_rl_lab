@@ -25,6 +25,7 @@ from .config import (
     PURE_YAW_SPIN_PROB,
     STAIR_COMMAND_RANGES,
     STAIR_COMMAND_RESAMPLING_TIME_S,
+    STAIR_STALL_PROGRESS_RATIO,
     WARMSTART_SPEED_CATCHUP_RATE,
     compute_terrain_level_updates,
     effective_speed_curriculum_iter,
@@ -69,14 +70,24 @@ AGGRESSIVE_BURST_TERRAINS = (
 TERRAIN_COMMAND_OVERRIDES = {
     "pyramid_stairs": STAIR_COMMAND_RANGES,
     "pyramid_stairs_inv": STAIR_COMMAND_RANGES,
-    "ramp_stair_split_up": {"lin_vel_x": (-0.6, 1.0), "lin_vel_y": (-0.4, 0.4), "ang_vel_yaw": (-0.8, 0.8)},
-    "ramp_stair_split_down": {"lin_vel_x": (-0.6, 1.0), "lin_vel_y": (-0.4, 0.4), "ang_vel_yaw": (-0.8, 0.8)},
-    "single_curb_step": {"lin_vel_x": (-0.8, 1.5), "lin_vel_y": (-0.5, 0.5), "ang_vel_yaw": (-1.0, 1.0)},
-    "crossfall": {"lin_vel_x": (-0.8, 1.4), "lin_vel_y": (-0.4, 0.4), "ang_vel_yaw": (-0.8, 0.8)},
-    "skew_threshold": {"lin_vel_x": (-0.8, 1.4), "lin_vel_y": (-0.35, 0.35), "ang_vel_yaw": (-0.8, 0.8)},
-    "shallow_gutter": {"lin_vel_x": (-0.8, 1.3), "lin_vel_y": (-0.35, 0.35), "ang_vel_yaw": (-0.8, 0.8)},
-    "offset_pavers": {"lin_vel_x": (-0.7, 1.2), "lin_vel_y": (-0.35, 0.35), "ang_vel_yaw": (-0.8, 0.8)},
+    "ramp_stair_split_up": {"lin_vel_x": (-0.75, 1.0), "lin_vel_y": (-0.4, 0.4), "ang_vel_yaw": (-0.8, 0.8)},
+    "ramp_stair_split_down": {"lin_vel_x": (-0.75, 1.0), "lin_vel_y": (-0.4, 0.4), "ang_vel_yaw": (-0.8, 0.8)},
+    "single_curb_step": {"lin_vel_x": (-1.2, 1.5), "lin_vel_y": (-0.5, 0.5), "ang_vel_yaw": (-1.0, 1.0)},
+    "crossfall": {"lin_vel_x": (-1.2, 1.4), "lin_vel_y": (-0.4, 0.4), "ang_vel_yaw": (-0.8, 0.8)},
+    "skew_threshold": {"lin_vel_x": (-1.2, 1.4), "lin_vel_y": (-0.35, 0.35), "ang_vel_yaw": (-0.8, 0.8)},
+    "shallow_gutter": {"lin_vel_x": (-1.2, 1.3), "lin_vel_y": (-0.35, 0.35), "ang_vel_yaw": (-0.8, 0.8)},
+    "offset_pavers": {"lin_vel_x": (-1.2, 1.2), "lin_vel_y": (-0.35, 0.35), "ang_vel_yaw": (-0.8, 0.8)},
 }
+
+# Terrains where low-friction ceramic-tile climbing naturally runs at 0.35-0.55x max command speed
+# without stalling; relax stall demotion threshold from 0.50 -> STAIR_STALL_PROGRESS_RATIO (0.35).
+STAIR_STALL_RELAXED_TERRAINS = (
+    "pyramid_stairs",
+    "pyramid_stairs_inv",
+    "ramp_stair_split_up",
+    "ramp_stair_split_down",
+    "hf_pyramid_slope_inv",
+)
 
 
 def terrain_command_ranges():
@@ -379,12 +390,24 @@ class ThunderTerrainLevels(TerrainLevelsVelGym):
                 commanded = torch.where(preseeded, fallback_cmd, commanded)
                 projected = torch.where(preseeded, command.max_move_distance[ids], projected)
 
+        relaxed_mask = torch.zeros(len(ids), dtype=torch.bool, device=env.device)
+        for tname in STAIR_STALL_RELAXED_TERRAINS:
+            tmask = self._terrain_masks.get(tname)
+            if tmask is not None:
+                relaxed_mask |= tmask[ids]
+        stall_ratio = torch.where(
+            relaxed_mask,
+            torch.full((len(ids),), float(STAIR_STALL_PROGRESS_RATIO), dtype=projected.dtype, device=env.device),
+            torch.full((len(ids),), 0.5, dtype=projected.dtype, device=env.device),
+        )
+
         move_up, move_down = compute_terrain_level_updates(
             maximum_distance=command.max_move_distance[ids],
             terrain_length=terrain_length,
             terminated=terminated,
             projected_move_distance=projected,
             commanded_move_distance=commanded,
+            stall_progress_ratio=stall_ratio,
         )
         terrain.update_env_origins(ids, move_up, move_down)
 

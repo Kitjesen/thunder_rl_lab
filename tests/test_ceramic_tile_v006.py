@@ -1,0 +1,339 @@
+"""Unit tests for Thunder Locomotion v0.0.6 ceramic-tile stair & braking Sim2Real fixes.
+
+Run offline without Isaac Lab / Newton:
+    PYTHONPATH=source python -m unittest tests.test_ceramic_tile_v006 -v
+"""
+from __future__ import annotations
+
+import os
+from types import SimpleNamespace as NS
+import unittest
+from unittest.mock import patch
+
+import torch
+
+from thunder_lab3.tasks.thunder.config import (
+    AIRBORNE_WHEEL_SPIN_L2_WEIGHT,
+    AIRBORNE_WHEEL_SPIN_MARGIN_MPS,
+    CERAMIC_TILE_FRICTION_PROB,
+    CERAMIC_TILE_FRICTION_RANGE,
+    DEFAULT_ROBOT_FRICTION,
+    ENTROPY_ANNEAL_END_LOCAL_ITER,
+    ENTROPY_ANNEAL_START_LOCAL_ITER,
+    FRESH_ACTION_RATE_L2_WEIGHT,
+    FRESH_ACTION_SMOOTHNESS_L2_WEIGHT,
+    FRESH_STAIRS_DOWN_WHEEL_AIR_SCALE,
+    FRESH_TRACK_YAW_STD,
+    FRESH_TRACK_YAW_WIDE_STD,
+    FRESH_TRACK_YAW_WIDE_WEIGHT,
+    LEG_TORQUE_BARRIER_NM,
+    LEG_TORQUE_BARRIER_SCALE_NM,
+    LEG_TORQUE_BARRIER_WEIGHT,
+    NORMAL_FLOOR_FRICTION_RANGE,
+    PER_SHAPE_FRICTION_JITTER_RANGE,
+    PURE_YAW_SPIN_MAX_RAD_S,
+    PURE_YAW_SPIN_PROB,
+    STAIR_COMMAND_RANGES,
+    STAIR_STALL_MIN_CMD_MPS,
+    STAIR_STALL_PENALTY_WEIGHT,
+    STAIR_STALL_PROGRESS_RATIO,
+    STAIR_STALL_TARGET_PROGRESS_RATIO,
+    TERRAIN_BASE_FRICTION,
+    TERRAIN_SCHEMA,
+    THUNDER_WHEEL_RADIUS_M,
+    VERSION,
+    WARMSTART_STAIR_HIGH_LEVEL_FRACTION,
+    WARMSTART_STAIR_HIGH_LEVEL_RANGE,
+    WHEEL_ACTION_RATE_L2_WEIGHT,
+    WHEEL_SLIP_DEADBAND_MPS,
+    WHEEL_SLIP_L2_WEIGHT,
+    compute_terrain_level_updates,
+    sample_ceramic_tile_floor_friction,
+)
+
+try:
+    import isaaclab  # noqa: F401
+    import isaaclab_newton  # noqa: F401
+    import go2_rl_lab.tasks  # noqa: F401
+    HAS_ISAACLAB = True
+except ImportError:
+    HAS_ISAACLAB = False
+
+
+class CeramicTileV006OfflineTests(unittest.TestCase):
+    def test_v006_constants_target_ceramic_tile_and_bidirectional_stairs(self):
+        self.assertEqual(VERSION, "0.0.6")
+        self.assertEqual(TERRAIN_SCHEMA, "thunder_locomotion_v0_0_6")
+        self.assertEqual(TERRAIN_BASE_FRICTION, 0.01)
+        self.assertEqual(DEFAULT_ROBOT_FRICTION, 0.85)
+        self.assertEqual(CERAMIC_TILE_FRICTION_RANGE, (0.35, 0.65))
+        self.assertEqual(CERAMIC_TILE_FRICTION_PROB, 0.0)
+        self.assertEqual(NORMAL_FLOOR_FRICTION_RANGE, (0.70, 1.60))
+        self.assertEqual(PER_SHAPE_FRICTION_JITTER_RANGE, (0.95, 1.05))
+        self.assertEqual(STAIR_COMMAND_RANGES["lin_vel_x"], (-0.75, 1.0))
+        self.assertEqual(STAIR_STALL_PROGRESS_RATIO, 0.50)
+        self.assertEqual(STAIR_STALL_PENALTY_WEIGHT, -2.0)
+        self.assertEqual(STAIR_STALL_MIN_CMD_MPS, 0.25)
+        self.assertEqual(STAIR_STALL_TARGET_PROGRESS_RATIO, 0.40)
+        self.assertEqual(PURE_YAW_SPIN_PROB, 0.15)
+        self.assertEqual(PURE_YAW_SPIN_MAX_RAD_S, 1.8)
+        self.assertEqual(FRESH_TRACK_YAW_STD, 0.35)
+        self.assertEqual(FRESH_TRACK_YAW_WIDE_STD, 1.25)
+        self.assertEqual(FRESH_TRACK_YAW_WIDE_WEIGHT, 0.30)
+        self.assertEqual(WARMSTART_STAIR_HIGH_LEVEL_FRACTION, 0.50)
+        self.assertEqual(WARMSTART_STAIR_HIGH_LEVEL_RANGE, (5, 9))
+        self.assertEqual(ENTROPY_ANNEAL_START_LOCAL_ITER, 2000)
+        self.assertEqual(ENTROPY_ANNEAL_END_LOCAL_ITER, 3500)
+        self.assertEqual(WHEEL_SLIP_L2_WEIGHT, -0.12)
+        self.assertEqual(WHEEL_SLIP_DEADBAND_MPS, 0.25)
+        self.assertEqual(AIRBORNE_WHEEL_SPIN_L2_WEIGHT, -0.05)
+        self.assertEqual(AIRBORNE_WHEEL_SPIN_MARGIN_MPS, 0.45)
+        self.assertEqual(LEG_TORQUE_BARRIER_NM, 90.0)
+        self.assertEqual(LEG_TORQUE_BARRIER_WEIGHT, 0.0)
+        self.assertEqual(FRESH_ACTION_RATE_L2_WEIGHT, -0.010)
+        self.assertEqual(FRESH_ACTION_SMOOTHNESS_L2_WEIGHT, -0.015)
+        self.assertEqual(WHEEL_ACTION_RATE_L2_WEIGHT, -0.005)
+        self.assertEqual(FRESH_STAIRS_DOWN_WHEEL_AIR_SCALE, 0.30)
+
+    def test_stair_stall_progress_ratio_supports_custom_threshold(self):
+        # Climbing at 0.42x commanded speed: demoted under default 0.50, preserved under 0.35; true stall (0.20x) demotes.
+        max_d = torch.tensor([2.5, 2.5, 2.5])
+        term = torch.tensor([False, False, False])
+        proj = torch.tensor([4.2, 4.2, 2.0])
+        cmd_d = torch.tensor([10.0, 10.0, 10.0])
+        ratios = torch.tensor([STAIR_STALL_PROGRESS_RATIO, 0.35, 0.35])
+        up, down = compute_terrain_level_updates(max_d, 8.0, term, proj, cmd_d, stall_progress_ratio=ratios)
+        self.assertEqual(up.tolist(), [False, False, False])
+        self.assertEqual(down.tolist(), [True, False, True])
+
+    def test_sample_ceramic_tile_floor_friction_mixture_and_shared_per_env_regime(self):
+        torch.manual_seed(123)
+        mu = sample_ceramic_tile_floor_friction(num_envs=4000, num_shapes=16)
+        self.assertEqual(mu.shape, (4000, 16))
+        self.assertTrue(bool(torch.isfinite(mu).all()))
+        self.assertGreaterEqual(float(mu.min()), 0.65)
+        self.assertLessEqual(float(mu.max()), 1.80 + 1e-6)
+
+        # Shared floor surface per env: all 16 shapes in one env stay tightly clustered (+-5% jitter).
+        env_mean = mu.mean(dim=1, keepdim=True)
+        rel_spread = ((mu - env_mean).abs() / env_mean).amax(dim=1)
+        self.assertLess(float(rel_spread.max()), 0.12)
+
+        # Explicit mixture mode still yields requested low-friction fraction when enabled.
+        mix = sample_ceramic_tile_floor_friction(
+            num_envs=4000, num_shapes=16, low_prob=0.25, low_range=(0.35, 0.50), high_range=(0.70, 1.50)
+        )
+        tile_envs = (mix.amax(dim=1) <= 0.55).float().mean().item()
+        self.assertGreater(tile_envs, 0.21)
+        self.assertLess(tile_envs, 0.29)
+
+        # Zero-size edge case
+        empty = sample_ceramic_tile_floor_friction(0, 4)
+        self.assertEqual(empty.shape, (0, 4))
+
+
+@unittest.skipUnless(HAS_ISAACLAB, "Requires full IsaacLab/Newton Python environment")
+class CeramicTileV006IsaacLabTests(unittest.TestCase):
+    def test_airborne_wheel_spin_l2_blocks_free_spin_while_allowing_swing_coast(self):
+        from isaaclab.managers import SceneEntityCfg
+        from thunder_lab3.tasks.thunder.mdp.terms import airborne_wheel_spin_l2
+
+        # Env 0: climbing at vx=0.8 (allow 0.8 + 0.45 = 1.25 m/s -> 12.5 rad/s), 2 wheels airborne at 10 rad/s -> 0
+        # Env 1: climbing at vx=0.8, 1 wheel airborne spinning at 32.7 rad/s (3.27 m/s) -> excess=(3.27-1.25)=2.02 -> 4.0804
+        # Env 2: grounded at 32.7 rad/s (force=100 N) -> 0 (handled by wheel_slip_l2)
+        # Env 3: pure yaw wz=1.0 (allow 0.35*1.0 + 0.45 = 0.80 m/s), airborne at 7.0 rad/s -> 0
+        # Env 4: standing (cmd=0, allow 0.45 m/s), all 4 airborne at 40 rad/s -> clamped at max_penalty=16.0
+        wheel_vel = torch.tensor([
+            [10.0, -10.0, 8.0, -8.0],
+            [32.7, -8.0, 8.0, -8.0],
+            [32.7, -32.7, 32.7, -32.7],
+            [7.0, -7.0, 7.0, -7.0],
+            [40.0, -40.0, 40.0, -40.0],
+        ])
+        cmd = torch.tensor([
+            [0.8, 0.0, 0.0],
+            [0.8, 0.0, 0.0],
+            [0.8, 0.0, 0.0],
+            [0.0, 0.0, 1.0],
+            [0.0, 0.0, 0.0],
+        ])
+        forces = torch.zeros(5, 4, 3)
+        forces[0, [0, 3], 2] = 0.0
+        forces[0, [1, 2], 2] = 120.0
+        forces[1, 0, 2] = 0.0
+        forces[1, 1:, 2] = 120.0
+        forces[2, :, 2] = 120.0
+        forces[3, :, 2] = 0.0
+        forces[4, :, 2] = 0.0
+
+        robot = NS(data=NS(joint_vel=NS(torch=wheel_vel)))
+        sensor = NS(data=NS(net_normal_forces_w=NS(torch=forces)))
+        env = NS(
+            scene=type("S", (dict,), {"sensors": {"contact_forces": sensor}})({"robot": robot}),
+            command_manager=NS(get_command=lambda _: cmd),
+        )
+        asset_cfg = SceneEntityCfg("robot")
+        asset_cfg.joint_ids = [0, 1, 2, 3]
+        sensor_cfg = SceneEntityCfg("contact_forces")
+        sensor_cfg.body_ids = [0, 1, 2, 3]
+
+        loss = airborne_wheel_spin_l2(
+            env, asset_cfg, sensor_cfg,
+            wheel_radius=THUNDER_WHEEL_RADIUS_M,
+            margin_mps=AIRBORNE_WHEEL_SPIN_MARGIN_MPS,
+            force_threshold=10.0,
+            max_penalty=16.0,
+        )
+        torch.testing.assert_close(loss[0], torch.tensor(0.0), atol=1e-5, rtol=0)
+        torch.testing.assert_close(loss[1], torch.tensor((3.27 - 1.25) ** 2), atol=1e-4, rtol=0)
+        torch.testing.assert_close(loss[2], torch.tensor(0.0), atol=1e-5, rtol=0)
+        torch.testing.assert_close(loss[3], torch.tensor(0.0), atol=1e-5, rtol=0)
+        torch.testing.assert_close(loss[4], torch.tensor(16.0), atol=1e-5, rtol=0)
+
+    def test_stair_stall_penalty_l2_penalizes_freeze_and_exempts_normal_climb_and_flat(self):
+        from thunder_lab3.tasks.thunder.mdp import terms as mdp_terms
+
+        # 6 envs:
+        # 0: stairs_up, cmd=+0.7, vx=0.0 (frozen forward) -> 1.0
+        # 1: stairs_up, cmd=-0.6, vx=0.0 (frozen backward) -> 1.0
+        # 2: stairs_up, cmd=+0.7, vx=0.40 (>= 0.40*0.7=0.28) -> 0.0
+        # 3: stairs_up, cmd=0.0 (standing) -> 0.0
+        # 4: stairs_up, cmd=+0.7, vx=0.0, ep_len=5 (grace window) -> 0.0
+        # 5: flat, cmd=+0.7, vx=0.0 (non-stair terrain) -> 0.0
+        cmd = torch.tensor([
+            [0.7, 0.0, 0.0],
+            [-0.6, 0.0, 0.0],
+            [0.7, 0.0, 0.0],
+            [0.0, 0.0, 0.0],
+            [0.7, 0.0, 0.0],
+            [0.7, 0.0, 0.0],
+        ])
+        vel = torch.tensor([
+            [0.0, 0.0, 0.0],
+            [0.0, 0.0, 0.0],
+            [0.40, 0.0, 0.0],
+            [0.0, 0.0, 0.0],
+            [0.0, 0.0, 0.0],
+            [0.0, 0.0, 0.0],
+        ])
+        grav = torch.tensor([[0.0, 0.0, -1.0]] * 6)
+        ep_len = torch.tensor([50, 50, 50, 50, 5, 50], dtype=torch.long)
+        robot = NS(data=NS(root_lin_vel_b=NS(torch=vel), projected_gravity_b=NS(torch=grav)))
+        env = NS(
+            num_envs=6,
+            device="cpu",
+            episode_length_buf=ep_len,
+            scene={"robot": robot},
+            command_manager=NS(get_command=lambda _: cmd),
+        )
+        stairs_mask = torch.tensor([True, True, True, True, True, False])
+        with patch.object(mdp_terms, "_terrain_type_mask", return_value=stairs_mask):
+            loss = mdp_terms.stair_stall_penalty_l2(env)
+        torch.testing.assert_close(loss, torch.tensor([1.0, 1.0, 0.0, 0.0, 0.0, 0.0]), atol=1e-5, rtol=0)
+
+    def test_track_ang_vel_z_dual_exp_restores_step_jump_startup_gradient(self):
+        from thunder_lab3.tasks.thunder.mdp.terms import track_ang_vel_z_dual_exp
+
+        # Compare wz=0 vs wz=0.1 when commanded wz=+1.5 or -1.5 (and exact match wz=1.5).
+        cmd = torch.tensor([[0.0, 0.0, 1.5], [0.0, 0.0, 1.5], [0.0, 0.0, 1.5], [0.0, 0.0, -1.5], [0.0, 0.0, -1.5]])
+        ang = torch.tensor([[0.0, 0.0, 0.0], [0.0, 0.0, 0.1], [0.0, 0.0, 1.5], [0.0, 0.0, 0.0], [0.0, 0.0, -0.1]])
+        env = NS(
+            scene={"robot": NS(data=NS(root_ang_vel_b=NS(torch=ang)))},
+            command_manager=NS(get_command=lambda _: cmd),
+        )
+        r = track_ang_vel_z_dual_exp(env)
+        # Peak reward at exact match == 1.0
+        torch.testing.assert_close(r[2], torch.tensor(1.0), atol=1e-6, rtol=0)
+        # Strong positive startup gradient from 0 -> +-0.1 on +-1.5 rad/s step jumps (narrow std=0.35 was ~1e-8)
+        self.assertGreater(float(r[1] - r[0]), 0.01)
+        self.assertGreater(float(r[4] - r[3]), 0.01)
+        torch.testing.assert_close(r[0], r[3], atol=1e-6, rtol=0)
+        torch.testing.assert_close(r[1], r[4], atol=1e-6, rtol=0)
+
+    def test_leg_torque_barrier_l2_zero_below_threshold_and_quadratic_above(self):
+        from isaaclab.managers import SceneEntityCfg
+        from thunder_lab3.tasks.thunder.mdp.terms import leg_torque_barrier_l2
+
+        tau = torch.tensor([
+            [50.0, -90.0, 85.0, -40.0],    # all <= 90 Nm -> 0
+            [120.0, -120.0, 50.0, 0.0],    # two joints at 120 Nm -> 2 * ((120-90)/30)^2 = 2.0
+            [250.0, -250.0, 250.0, 250.0], # huge slam -> clamped to 16.0
+        ])
+        env = NS(scene={"robot": NS(data=NS(applied_torque=NS(torch=tau)))})
+        cfg = SceneEntityCfg("robot")
+        cfg.joint_ids = [0, 1, 2, 3]
+        loss = leg_torque_barrier_l2(
+            env, cfg,
+            torque_threshold_nm=LEG_TORQUE_BARRIER_NM,
+            scale_nm=LEG_TORQUE_BARRIER_SCALE_NM,
+            max_penalty=16.0,
+        )
+        torch.testing.assert_close(loss, torch.tensor([0.0, 2.0, 16.0]), atol=1e-5, rtol=0)
+
+    def test_terrain_friction_floor_and_randomize_floor_material(self):
+        from isaaclab.managers import EventTermCfg, SceneEntityCfg
+        from newton import ModelFlags, ShapeFlags
+        from thunder_lab3.tasks.thunder.mdp.randomization import (
+            TerrainFrictionFloorCfg,
+            apply_terrain_friction_floor,
+            randomize_floor_material,
+        )
+
+        # 1. apply_terrain_friction_floor lowers static terrain shapes (body == -1) to 0.01
+        # and sets colliding robot shapes (body >= 0) to 0.85, ignoring non-colliding visual shapes.
+        builder = NS(
+            shape_flags=[int(ShapeFlags.COLLIDE_SHAPES), int(ShapeFlags.COLLIDE_SHAPES), int(ShapeFlags.VISIBLE)],
+            shape_body=[-1, 0, -1],
+            shape_material_mu=[1.0, 0.5, 1.0],
+        )
+        cfg = TerrainFrictionFloorCfg(terrain_mu=0.01, default_robot_mu=0.85)
+        rep = apply_terrain_friction_floor(builder, cfg)
+        self.assertEqual(rep.terrain_shapes, 1)
+        self.assertEqual(rep.robot_shapes, 1)
+        self.assertAlmostEqual(builder.shape_material_mu[0], 0.01, places=6)
+        self.assertAlmostEqual(builder.shape_material_mu[1], 0.85, places=6)
+        self.assertAlmostEqual(builder.shape_material_mu[2], 1.0, places=6)
+        self.assertTrue(apply_terrain_friction_floor(builder, cfg).already_applied)
+
+        # 2. randomize_floor_material writes shared per-env floor mu and notifies SHAPE_PROPERTIES.
+        torch.manual_seed(9)
+        mu_buf = torch.ones((6, 1, 4), dtype=torch.float32)
+        rest_buf = torch.zeros((6, 1, 4), dtype=torch.float32)
+        notified = []
+
+        class _RootView:
+            def get_attribute(self, name, _model):
+                return mu_buf if name == "shape_material_mu" else rest_buf
+
+        asset = NS(_root_view=_RootView())
+        phys_mgr = NS(get_model=lambda: object(), add_model_change=lambda flag: notified.append(flag))
+        env = NS(num_envs=6, device="cpu", scene={"robot": asset}, sim=NS(physics_manager=phys_mgr))
+        acfg = SceneEntityCfg("robot")
+        acfg.body_ids = slice(None)
+        ecfg = EventTermCfg(func=randomize_floor_material, mode="startup", params={"asset_cfg": acfg})
+        term = randomize_floor_material(ecfg, env)
+        term(env, torch.tensor([0, 2, 4]), acfg, low_friction_prob=1.0, low_friction_range=(0.25, 0.35))
+        self.assertEqual(notified, [ModelFlags.SHAPE_PROPERTIES])
+        # Selected envs must be in ceramic tile band; untouched envs remain 1.0.
+        self.assertLessEqual(float(mu_buf[[0, 2, 4], 0, :].max()), 0.38)
+        self.assertGreaterEqual(float(mu_buf[[0, 2, 4], 0, :].min()), 0.22)
+        torch.testing.assert_close(mu_buf[[1, 3, 5], 0, :], torch.ones(3, 4))
+
+    def test_play_env_supports_eval_friction_override(self):
+        from thunder_lab3.tasks.thunder.env_cfg import ThunderFreshEnvCfg, ThunderFreshPlayEnvCfg
+
+        with patch("thunder_lab3.tasks.thunder.env_cfg.robot_cfg", return_value=None), \
+                patch("thunder_lab3.tasks.thunder.env_cfg.fresh_actions_cfg", return_value=None):
+            train = ThunderFreshEnvCfg()
+            with patch.dict(os.environ, {"NEWPOSE_EVAL_FRICTION": "0.30"}, clear=False):
+                play_tile = ThunderFreshPlayEnvCfg()
+        self.assertAlmostEqual(train.sim.physics.solver_cfg.terrain_friction_floor.terrain_mu, 0.01)
+        self.assertAlmostEqual(train.sim.physics.solver_cfg.terrain_friction_floor.default_robot_mu, 0.85)
+        self.assertAlmostEqual(play_tile.sim.physics.solver_cfg.terrain_friction_floor.default_robot_mu, 0.30)
+        self.assertEqual(train.rewards.airborne_wheel_spin_l2.weight, AIRBORNE_WHEEL_SPIN_L2_WEIGHT)
+        self.assertEqual(train.rewards.stair_stall_penalty_l2.weight, STAIR_STALL_PENALTY_WEIGHT)
+        self.assertIsNone(train.rewards.leg_torque_barrier_l2)
+
+
+if __name__ == "__main__":
+    unittest.main()

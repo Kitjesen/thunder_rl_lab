@@ -13,18 +13,18 @@ import numpy as np
 import torch
 
 # Release version, task & schema identifiers
-VERSION = "0.0.5"
+VERSION = "0.0.6"
 LOCOMOTION_TASK_ID = "Thunder-Locomotion-v0"
 LEGACY_TASK_ID = "Thunder-Newpose-Newton3-v0"
 EXPERIMENT_NAME = "thunder_locomotion"
-TERRAIN_SCHEMA = "thunder_locomotion_v0_0_5"
+TERRAIN_SCHEMA = "thunder_locomotion_v0_0_6"
 PHYSICS_SCHEMA = "newton_mjwarp_triangle_v1"
 
 # PPO / MoE-CTS anti-divergence, annealing & blind-student balance
 ENTROPY_COEF = 0.005                  # Initial entropy coef for exploration on new terrains
 ENTROPY_COEF_FINAL = 0.0015           # Late fine-tuning floor eliminating post-peak policy buzz
-ENTROPY_ANNEAL_START_LOCAL_ITER = 1000
-ENTROPY_ANNEAL_END_LOCAL_ITER = 3000
+ENTROPY_ANNEAL_START_LOCAL_ITER = 2000
+ENTROPY_ANNEAL_END_LOCAL_ITER = 3500
 ENTROPY_ANNEAL_FRESH_START_ITER = 15000
 ENTROPY_ANNEAL_FRESH_END_ITER = 35000
 DESIRED_KL_INIT = 0.01
@@ -32,11 +32,17 @@ DESIRED_KL_FINAL = 0.006
 STUDENT_ENC_LR_INIT = 1.0e-3
 STUDENT_ENC_LR_FINAL = 3.0e-4
 TEACHER_ENV_RATIO = 0.35              # 35/65 split boosts blind Student contact rollouts by +30%
-WARMSTART_STAIR_HIGH_LEVEL_FRACTION = 0.20  # Stratified L6-L9 old-stair init on warmstart
-WARMSTART_STAIR_HIGH_LEVEL_RANGE = (6, 9)
+WARMSTART_STAIR_HIGH_LEVEL_FRACTION = 0.50  # Stratified L5-L9 stair init preventing steep-stair forgetting on warmstart
+WARMSTART_STAIR_HIGH_LEVEL_RANGE = (5, 9)
 
-# Sim2Real domain randomization, hardware latency, & solver headroom (v0.0.5 wide PD anti-oscillation)
-FRICTION_RANGE = (0.25, 1.80)              # Covers wet/dusty floor slip transitions during emergency braking & cornering
+# Sim2Real domain randomization, hardware latency, & solver headroom (v0.0.6e holistic normal-grip DR + wide PD)
+TERRAIN_BASE_FRICTION = 0.01               # Static terrain floor mu so MJWarp wp.max(mu_robot, mu_terrain) == mu_robot
+DEFAULT_ROBOT_FRICTION = 0.85              # Nominal dry concrete friction used in eval/play when material DR is off
+FRICTION_RANGE = (0.70, 1.60)              # Realistic dry indoor floor (0.70) to outdoor concrete/asphalt (1.60) for rubber tires
+CERAMIC_TILE_FRICTION_RANGE = (0.35, 0.65) # Dormant slick-tile band (disabled in v0.0.6e while holistic locomotion matures)
+CERAMIC_TILE_FRICTION_PROB = 0.00          # 0% slick-tile envs in v0.0.6e; 100% realistic normal rubber-tire grip [0.70, 1.60]
+NORMAL_FLOOR_FRICTION_RANGE = (0.70, 1.60) # Covers dry indoor floor, asphalt, concrete, and rough stone without steep-stair collapse
+PER_SHAPE_FRICTION_JITTER_RANGE = (0.95, 1.05)  # Shared per-env floor mu across all 4 wheels + subtle per-tire wear jitter
 BASE_MASS_ADD_RANGE_KG = (-3.0, 18.0)      # Heavy payload/battery pack variation up to +18 kg around 16.87 kg chassis
 OTHER_MASS_SCALE_RANGE = (0.85, 1.15)      # Link mass uncertainty
 INERTIA_SCALE_RANGE = (0.80, 1.20)         # Diagonal inertia uncertainty affecting pitch/roll angular inertia
@@ -65,15 +71,26 @@ AGGRESSIVE_BURST_PROB = 0.35               # Fraction of non-stair transitions u
 AGGRESSIVE_BURST_MIN_S = 1.2               # Fast hold window (s) so policy experiences frequent transient jerks
 AGGRESSIVE_BURST_MAX_S = 2.5
 AGGRESSIVE_BURST_MIN_SPEED_ITER = 15000.0  # Enabled after initial high-speed curriculum matures (active on m5000+ warmstart)
-PURE_YAW_SPIN_PROB = 0.05                  # Moderate stationary yaw-spin share (|wz| in [0.6, 1.5] rad/s; drops wasted >1.5 spins)
+PURE_YAW_SPIN_PROB = 0.15                  # Expanded stationary yaw-spin share eliminating full-stick (+-1.5 rad/s) dead-zone lockup
 PURE_YAW_SPIN_MIN_RAD_S = 0.6
-PURE_YAW_SPIN_MAX_RAD_S = 1.5
+PURE_YAW_SPIN_MAX_RAD_S = 1.8
 
-# Braking, anti-flip & downhill anti-collapse stability rewards (v0.0.3)
+# Braking, anti-flip, anti-stall stair climb, & gentle air-spin hygiene (v0.0.6e holistic)
 BRAKING_PITCH_ROLL_RATE_L2_WEIGHT = -0.15  # Suppresses sudden pitch-down/rearing angular velocity spikes on hard stops
-WHEEL_SLIP_L2_WEIGHT = -0.12               # Wheel rim speed (r * w) vs projected chassis ground speed excess penalty
-WHEEL_SLIP_DEADBAND_MPS = 0.25             # Allows modest wheel spin during rapid acceleration without fighting traction
-WHEEL_ACTION_RATE_L2_WEIGHT = -0.005       # Smooths wheel velocity command reversals during hard braking
+WHEEL_SLIP_L2_WEIGHT = -0.12               # Restored v0.0.5 baseline; real MJWarp friction drives slip control naturally
+WHEEL_SLIP_DEADBAND_MPS = 0.25             # Preserves natural step-up micro-slip allowance while curbing burnouts
+AIRBORNE_WHEEL_SPIN_L2_WEIGHT = -0.05      # Gentle trim on 30-35 rad/s airborne wheel free-spin without suppressing stair lift
+AIRBORNE_WHEEL_SPIN_MARGIN_MPS = 0.45      # Generous headroom above |cmd_xy| + 0.35*|wz| so normal step swing pays zero penalty
+AIRBORNE_WHEEL_SPIN_YAW_LEVER_M = 0.35     # Effective wheel track half-lever (m) for yaw-spin rim speed allowance
+AIRBORNE_WHEEL_SPIN_MAX_PENALTY = 16.0     # Per-env cap on airborne wheel spin squared excess
+STAIR_STALL_PENALTY_WEIGHT = -2.0          # Eliminates "freeze before Step 0" reward hack & strengthens backward stair climb
+STAIR_STALL_MIN_CMD_MPS = 0.25             # Only active when commanded to traverse climbing stairs (standing exempt)
+STAIR_STALL_TARGET_PROGRESS_RATIO = 0.40   # Zero penalty whenever climbing at >= 40% of commanded speed
+WHEEL_ACTION_RATE_L2_WEIGHT = -0.005       # Restored v0.0.5 baseline keeping stair wheel traction responsive
+LEG_TORQUE_BARRIER_NM = 90.0               # Reference threshold for optional leg_torque_barrier_l2 helper
+LEG_TORQUE_BARRIER_SCALE_NM = 30.0         # Normalized excess scale ((120 - 90)/30 = 1.0)
+LEG_TORQUE_BARRIER_WEIGHT = 0.0            # Disabled so 20-24 cm steep stairs retain full leg-lift headroom
+LEG_TORQUE_BARRIER_MAX_PENALTY = 16.0      # Per-env cap preventing fallen-robot value-function spikes
 KNEE_COLLAPSE_MIN_CALF_RAD = 1.65          # Safe downhill/braking knee floor (~0.40 m stance; POSE is 1.96 rad / 0.456 m)
 KNEE_COLLAPSE_GUARD_L2_WEIGHT = -15.0      # Steep unilateral wall below 1.65 rad on flat/slopes (leaves stairs/boxes free)
 THUNDER_WHEEL_RADIUS_M = 0.10              # Thunder V5 rubber wheel radius (m) from thunder_v5.urdf
@@ -109,7 +126,9 @@ FRESH_EXCESS_TILT_WEIGHT = -8.0          # Quadratic penalty only beyond pitch >
 FRESH_MAX_PITCH_DEG = 42.0               # Clears 40-deg ramps & parallel L9 stairs straight-on (38 deg caused ramp crabbing)
 FRESH_MAX_ROLL_DEG = 10.0                # Headroom for lateral stairs & 20 cm boxes while guarding against roll
 FRESH_FLAT_ORIENTATION_L2_WEIGHT = -5.0  # Keeps chassis flat/level at high speed on flat without resisting 40-deg slopes
-FRESH_TRACK_YAW_STD = 0.35               # 2x sharper restoring gradient vs slow yaw drift on L9 stairs/slopes (was 0.5)
+FRESH_TRACK_YAW_STD = 0.35               # Sharp narrow core for precise yaw holding on L9 stairs/slopes
+FRESH_TRACK_YAW_WIDE_STD = 1.25          # Wide startup basin restoring non-zero gradient on +-1.5..2.0 rad/s step jumps from standstill
+FRESH_TRACK_YAW_WIDE_WEIGHT = 0.30       # Dual-scale blend: 0.70*narrow + 0.30*wide (exact 1.0 peak at zero error)
 
 # Wheeled-legged rolling suspension discipline (hold tight posture on flat/slopes/stairs_down without restricting climb)
 FRESH_JOINT_POS_PENALTY_WEIGHT = -0.01       # 1x moving baseline on stairs_up/boxes/rough/wave
@@ -124,11 +143,12 @@ FRESH_LEG_JOINT_VEL_L2_WEIGHT = -1.0e-3      # 1x light global damping on stairs
 FRESH_SMOOTH_LEG_VEL_SCALE = 20.0            # -0.02 on flat & smooth slopes (allows static slope lean, kills 1.75 Hz pumping)
 
 # Smooth-terrain 4-wheel traction, stair-descent grounding, surface-normal height ref, and obstacle stepping cadence
-FRESH_ACTION_SMOOTHNESS_L2_WEIGHT = -0.015   # Slightly stronger 2nd-order action smoothing suppressing 4-6 Hz buzz
+FRESH_ACTION_RATE_L2_WEIGHT = -0.010         # Restored v0.0.5 baseline so fast stair leg-lift is never over-damped
+FRESH_ACTION_SMOOTHNESS_L2_WEIGHT = -0.015   # Restored v0.0.5 baseline preserving crisp high-clearance stair stepping
 FRESH_SMOOTH_WHEEL_AIR_WEIGHT = -1.00        # Per airborne wheel (<10 N) on flat (-1.00/wheel pins all 4 wheels at high speed)
 FRESH_SLOPE_WHEEL_AIR_SCALE = 0.15           # -0.15 per airborne wheel on 40-deg slopes (avoids forcing uphill lunge to keep load)
 FRESH_CROSSFALL_WHEEL_AIR_SCALE = 0.15       # -0.15 per airborne wheel on lateral crossfall (allows gentle uphill unloading)
-FRESH_STAIRS_DOWN_WHEEL_AIR_SCALE = 0.20     # -0.20 per airborne wheel on stairs_down (kills 0-wheel jumps down steps)
+FRESH_STAIRS_DOWN_WHEEL_AIR_SCALE = 0.30     # -0.30 per airborne wheel on stairs_down (keeps wheels planted on steep tile descents)
 FRESH_WHEEL_CONTACT_THRESHOLD_N = 10.0       # Normal force threshold (N) distinguishing grounded vs airborne wheel
 FRESH_TARGET_HEIGHT = 0.450                  # Normal clearance (m) matching exact 0.08 rad inward-tuck static FK height (0.4500 m)
 FRESH_HEIGHT_TOLERANCE = 0.020               # Deadband [0.430, 0.470] m preventing crouch-collapse on 40-deg downslopes
@@ -136,8 +156,8 @@ FRESH_HEIGHT_FINAL_SCALE = 15.0              # Base-height curriculum ramps from
 FRESH_HEIGHT_MAX_REF_SPEED = 2.0             # Clears 1.29 m/s vertical rate at 2.0 m/s on 40-deg downslopes without lag dropout
 FRESH_HEIGHT_MAX_REF_LAG = 0.15
 FRESH_HEIGHT_MIN_NORMAL_COS = math.cos(math.radians(45.0))
-FRESH_OBSTACLE_TROT_WEIGHT = 0.35            # +0.35 for crisp 2-beat diagonal trot on climbing obstacles (excludes stairs_down)
-FRESH_OBSTACLE_STRIDE_WEIGHT = 5.5           # Touchdown bonus (scaled for 50 Hz step_dt=0.02s) encouraging high rear-leg stair/rough clearance
+FRESH_OBSTACLE_TROT_WEIGHT = 0.35            # Restored v0.0.5 baseline (+0.35) avoiding calf joint-limit slamming
+FRESH_OBSTACLE_STRIDE_WEIGHT = 5.5           # Restored v0.0.5 baseline (+5.5) eliminating 12x joint_pos_limits spikes
 FRESH_OBSTACLE_STRIDE_MIN_S = 0.12           # Filters <120 ms riser-scuffing micro-hops
 FRESH_OBSTACLE_STRIDE_MAX_S = 0.32           # Caps bonus at 0.20 s above min to prevent exaggerated leaping
 
@@ -149,13 +169,14 @@ STAIR_OBLIQUE_MAX_RAD = math.radians(25.0)
 RAMP_STAIR_OBLIQUE_MAX_RAD = math.radians(20.0)
 BOXES_MAX_ADJACENT_DROP_M = 0.20
 
-# Stair command bounds, hold time, and v0.0.5 15-terrain 30-column allocation
+# Stair command bounds, hold time, and 15-terrain 30-column allocation (v0.0.6e (-0.75, 1.0) + strict 0.50 stall demotion)
 STAIR_COMMAND_RANGES = {
-    "lin_vel_x": (-0.6, 1.0),
+    "lin_vel_x": (-0.75, 1.0),
     "lin_vel_y": (-0.5, 0.5),
     "ang_vel_yaw": (-1.0, 1.0),
 }
 STAIR_COMMAND_RESAMPLING_TIME_S = 10.0
+STAIR_STALL_PROGRESS_RATIO = 0.50  # Strict 50% progress gate preventing 3 m pit-bouncing stall camps
 
 FRESH_TERRAIN_NUM_COLS = 30
 FRESH_TERRAIN_COL_COUNTS: dict[str, int] = {
@@ -314,16 +335,18 @@ def compute_terrain_level_updates(
     projected_move_distance: torch.Tensor,
     commanded_move_distance: torch.Tensor,
     min_commanded_distance: float = 1.0,
+    stall_progress_ratio: float | torch.Tensor = 0.5,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """Yaw-aware clean-climb curriculum rule (ported from lope_rl_lab).
 
     Promotion requires crossing half the usable tile length without early termination.
     Demotion triggers on early termination (falls/leg-contact failure) or genuine
-    stalling along the commanded XY direction, preventing false demotions on curved yaw paths.
+    stalling along the commanded XY direction, preventing false demotions on curved yaw paths
+    or steady ceramic-tile stair climbing (via per-env ``stall_progress_ratio``).
     """
     move_up = (maximum_distance > (terrain_length / 2.0)) & (~terminated)
     stalled = (commanded_move_distance >= min_commanded_distance) & (
-        projected_move_distance < commanded_move_distance * 0.5
+        projected_move_distance < commanded_move_distance * stall_progress_ratio
     )
     move_down = (terminated | stalled) & (~move_up)
     return move_up, move_down
@@ -729,3 +752,45 @@ def sample_aggressive_maneuver_commands(
         out[spin_mask, 2] = (spin_dir * spin_mag).clamp(wz_lo[spin_mask], wz_hi[spin_mask])
 
     return out
+
+
+def sample_ceramic_tile_floor_friction(
+    num_envs: int,
+    num_shapes: int,
+    *,
+    low_prob: float = CERAMIC_TILE_FRICTION_PROB,
+    low_range: tuple[float, float] = CERAMIC_TILE_FRICTION_RANGE,
+    high_range: tuple[float, float] = NORMAL_FLOOR_FRICTION_RANGE,
+    shape_jitter: tuple[float, float] = PER_SHAPE_FRICTION_JITTER_RANGE,
+    clamp_range: tuple[float, float] = (0.18, 1.80),
+    device: str | torch.device = "cpu",
+    dtype: torch.dtype = torch.float32,
+) -> torch.Tensor:
+    """Sample a shared per-env floor friction mixture (ceramic tile + normal grip) with small per-shape jitter.
+
+    Every wheel/link in an environment experiences the same underlying surface regime so all 4
+    wheels feel smooth ceramic tile (``low_range``) simultaneously instead of independent random
+    grip per wheel.
+    """
+    n_env = int(num_envs)
+    n_shp = int(num_shapes)
+    if n_env < 0 or n_shp < 0:
+        raise ValueError(f"num_envs and num_shapes must be non-negative, got {(n_env, n_shp)}")
+    p_low = float(low_prob)
+    if not (0.0 <= p_low <= 1.0):
+        raise ValueError(f"low_prob must be in [0, 1], got {low_prob!r}")
+    lo_a, lo_b = float(low_range[0]), float(low_range[1])
+    hi_a, hi_b = float(high_range[0]), float(high_range[1])
+    jit_a, jit_b = float(shape_jitter[0]), float(shape_jitter[1])
+    c_lo, c_hi = float(clamp_range[0]), float(clamp_range[1])
+    if lo_a > lo_b or hi_a > hi_b or jit_a > jit_b or c_lo > c_hi or lo_a <= 0.0 or jit_a <= 0.0:
+        raise ValueError("Invalid friction or jitter bounds")
+    if n_env == 0 or n_shp == 0:
+        return torch.empty((n_env, n_shp), device=device, dtype=dtype)
+
+    is_low = torch.rand((n_env, 1), device=device, dtype=dtype) < p_low
+    low_mu = lo_a + (lo_b - lo_a) * torch.rand((n_env, 1), device=device, dtype=dtype)
+    high_mu = hi_a + (hi_b - hi_a) * torch.rand((n_env, 1), device=device, dtype=dtype)
+    env_mu = torch.where(is_low, low_mu, high_mu)
+    jitter = jit_a + (jit_b - jit_a) * torch.rand((n_env, n_shp), device=device, dtype=dtype)
+    return (env_mu * jitter).clamp(min=c_lo, max=c_hi)

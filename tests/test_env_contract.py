@@ -12,7 +12,7 @@ from thunder_lab3.tasks.thunder.env_cfg import (RewardsCfg,FreshRewardsCfg,Comma
     ThunderNewposeEnvCfg,ThunderNewposePlayEnvCfg,ThunderFreshEnvCfg,ThunderFreshPlayEnvCfg,HIPS,THIGH_CALF)
 from thunder_lab3.tasks.thunder.config import (
     BOXES_MAX_ADJACENT_DROP_M,BOXES_PROPORTION,CONTACT_FORCE_THRESHOLD_N,EVAL_TERRAIN_MAP,FLAT_PROPORTION,
-    FRESH_ACTION_SMOOTHNESS_L2_WEIGHT,
+    FRESH_ACTION_RATE_L2_WEIGHT,FRESH_ACTION_SMOOTHNESS_L2_WEIGHT,
     FRESH_EXCESS_TILT_WEIGHT,FRESH_FLAT_ORIENTATION_L2_WEIGHT,FRESH_FLAT_POSTURE_SCALE,
     FRESH_HEIGHT_FINAL_SCALE,FRESH_HEIGHT_MAX_REF_LAG,FRESH_HEIGHT_MAX_REF_SPEED,FRESH_HEIGHT_MIN_NORMAL_COS,
     FRESH_HEIGHT_TOLERANCE,FRESH_HIP_L2_SCALE,FRESH_HIP_LATERAL_STD,
@@ -27,7 +27,7 @@ from thunder_lab3.tasks.thunder.config import (
     FRESH_SMOOTH_SYMMETRY_LAT_STD,FRESH_SMOOTH_SYMMETRY_WEIGHT,
     FRESH_SMOOTH_WHEEL_AIR_WEIGHT,FRESH_STAIRS_DOWN_POSTURE_SCALE,
     FRESH_STAIRS_DOWN_WHEEL_AIR_SCALE,FRESH_STAND_STILL_POSTURE_SCALE,FRESH_TARGET_HEIGHT,
-    FRESH_TRACK_YAW_STD,FRESH_WHEEL_CONTACT_THRESHOLD_N,FRESH_WHEEL_TORQUES_L2_WEIGHT,
+    FRESH_TRACK_YAW_STD,FRESH_TRACK_YAW_WIDE_STD,FRESH_TRACK_YAW_WIDE_WEIGHT,FRESH_WHEEL_CONTACT_THRESHOLD_N,FRESH_WHEEL_TORQUES_L2_WEIGHT,
     MAX_INIT_TERRAIN_LEVEL,RANDOM_ROUGH_PROPORTION,SLOPE_DOWN_PROPORTION,SOLVER_NJMAX,
     STAIR_STEP_WIDTH_RANGE,STAIRS_UP_PROPORTION,TERRAIN_SCHEMA,
     UNDESIRED_CONTACT_FINAL_UPDATE,UNDESIRED_CONTACT_FINAL_WEIGHT,
@@ -278,10 +278,11 @@ class FullContractTest(unittest.TestCase):
         from go2_rl_lab.tasks.mixed.env_cfg import RewardsCfg as Go2RewardsCfg
         official=Go2RewardsCfg()
         for name in ('track_lin_vel_xy_exp','track_ang_vel_z_exp','joint_acc_l2','joint_power',
-                'joint_pos_limits','action_rate_l2',
+                'joint_pos_limits',
                 'joint_pos_penalty_l1'):
             expected=getattr(official,name).weight
             self.assertEqual(getattr(fresh,name).weight,getattr(expected,'newton_mjwarp',expected),name)
+        self.assertEqual(fresh.action_rate_l2.weight,FRESH_ACTION_RATE_L2_WEIGHT)
         self.assertEqual(fresh.action_smoothness_l2.weight,FRESH_ACTION_SMOOTHNESS_L2_WEIGHT)
         self.assertEqual(fresh.joint_torques_l2.weight,FRESH_JOINT_TORQUES_L2_WEIGHT)
         self.assertEqual(fresh.joint_torques_l2.params['asset_cfg'].joint_names,THIGH_CALF.joint_names)
@@ -340,7 +341,10 @@ class FullContractTest(unittest.TestCase):
         for name in ('feet_contact_without_cmd','joint_mirror','upward','stand_still','joint_pos_penalty'):
             self.assertIsNone(getattr(fresh,name))
         self.assertEqual(fresh.track_lin_vel_xy_exp.params,{'command_name':'base_velocity','std':.5})
-        self.assertEqual(fresh.track_ang_vel_z_exp.params,{'command_name':'base_velocity','std':FRESH_TRACK_YAW_STD})
+        self.assertIs(fresh.track_ang_vel_z_exp.func,mdp.track_ang_vel_z_dual_exp)
+        self.assertEqual(fresh.track_ang_vel_z_exp.params,{
+            'command_name':'base_velocity','std':FRESH_TRACK_YAW_STD,
+            'wide_std':FRESH_TRACK_YAW_WIDE_STD,'wide_weight':FRESH_TRACK_YAW_WIDE_WEIGHT})
         self.assertEqual(fresh.action_rate_l2.params,{'max_penalty':20.})
         self.assertEqual(fresh.action_smoothness_l2.params,{'max_penalty':50.})
         for name in ('wheel_power','joint_acc_wheel_l2','touchdown_velocity_l2'):

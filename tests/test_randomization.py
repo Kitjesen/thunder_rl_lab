@@ -17,24 +17,32 @@ from thunder_lab3.tasks.thunder.config import (
     BODY_COM_X_RANGE_M,
     BODY_COM_Y_RANGE_M,
     BODY_COM_Z_RANGE_M,
+    CERAMIC_TILE_FRICTION_PROB,
+    CERAMIC_TILE_FRICTION_RANGE,
+    DEFAULT_ROBOT_FRICTION,
     FRICTION_RANGE,
     INERTIA_SCALE_RANGE,
     LEG_DAMPING_SCALE_RANGE,
     LEG_JOINT_FRICTION_RANGE_NM,
     LEG_STIFFNESS_SCALE_RANGE,
     MOTOR_STRENGTH_EFFORT_SCALE_RANGE,
+    NORMAL_FLOOR_FRICTION_RANGE,
     OTHER_MASS_SCALE_RANGE,
+    PER_SHAPE_FRICTION_JITTER_RANGE,
     PUSH_ANG_RANGE_RAD_S,
     PUSH_VEL_RANGE_MPS,
     SOLVER_NJMAX,
+    TERRAIN_BASE_FRICTION,
     WHEEL_DAMPING_SCALE_RANGE,
     WHEEL_JOINT_FRICTION_RANGE_NM,
     WHEEL_RADIUS_MARGIN_COMPENSATION_M,
 )
 from thunder_lab3.tasks.thunder.mdp.randomization import (
     NewtonThunderMJWarpManager,
+    apply_terrain_friction_floor,
     apply_wheel_radius_margin_compensation,
     configure_randomization,
+    randomize_floor_material,
     randomize_joint_friction,
     randomize_motor_strength,
 )
@@ -72,6 +80,14 @@ class RandomizationTest(unittest.TestCase):
         self.assertEqual(
             physics.solver_cfg.wheel_radius_compensation.radius_offset_m,
             WHEEL_RADIUS_MARGIN_COMPENSATION_M,
+        )
+        self.assertEqual(
+            physics.solver_cfg.terrain_friction_floor.terrain_mu,
+            TERRAIN_BASE_FRICTION,
+        )
+        self.assertEqual(
+            physics.solver_cfg.terrain_friction_floor.default_robot_mu,
+            DEFAULT_ROBOT_FRICTION,
         )
 
     def test_preserves_reset_events_and_scales_mass_with_inertia(self):
@@ -150,27 +166,24 @@ class RandomizationTest(unittest.TestCase):
         cfg = configured()
         official = EventCfg()
         self.assertEqual(cfg.sim.physics.solver_cfg.njmax, SOLVER_NJMAX)
-        for name in ("randomize_rigid_body_material", "randomize_push_robot"):
-            ours, reference = getattr(cfg.events, name), getattr(official, name)
-            self.assertIs(ours.func, reference.func)
-            if name == "randomize_rigid_body_material":
-                self.assertEqual(ours.mode, reference.mode)
-                for key, value in reference.params.items():
-                    if key == "asset_cfg":
-                        continue
-                    if key in ("static_friction_range", "dynamic_friction_range"):
-                        self.assertEqual(ours.params[key], FRICTION_RANGE)
-                    else:
-                        self.assertEqual(ours.params[key], value)
-            else:
-                self.assertEqual(ours.mode, "interval")
-                self.assertEqual(ours.params["velocity_range"], {
-                    "x": (-PUSH_VEL_RANGE_MPS, PUSH_VEL_RANGE_MPS),
-                    "y": (-PUSH_VEL_RANGE_MPS, PUSH_VEL_RANGE_MPS),
-                    "roll": (-PUSH_ANG_RANGE_RAD_S, PUSH_ANG_RANGE_RAD_S),
-                    "pitch": (-PUSH_ANG_RANGE_RAD_S, PUSH_ANG_RANGE_RAD_S),
-                    "yaw": (-PUSH_ANG_RANGE_RAD_S, PUSH_ANG_RANGE_RAD_S),
-                })
+        mat = cfg.events.randomize_rigid_body_material
+        self.assertIs(mat.func, randomize_floor_material)
+        self.assertEqual(mat.mode, "startup")
+        self.assertEqual(mat.params["low_friction_range"], CERAMIC_TILE_FRICTION_RANGE)
+        self.assertEqual(mat.params["high_friction_range"], NORMAL_FLOOR_FRICTION_RANGE)
+        self.assertEqual(mat.params["low_friction_prob"], CERAMIC_TILE_FRICTION_PROB)
+        self.assertEqual(mat.params["shape_jitter_range"], PER_SHAPE_FRICTION_JITTER_RANGE)
+        self.assertEqual(mat.params["restitution_range"], (0.0, 0.5))
+        ours, reference = cfg.events.randomize_push_robot, official.randomize_push_robot
+        self.assertIs(ours.func, reference.func)
+        self.assertEqual(ours.mode, "interval")
+        self.assertEqual(ours.params["velocity_range"], {
+            "x": (-PUSH_VEL_RANGE_MPS, PUSH_VEL_RANGE_MPS),
+            "y": (-PUSH_VEL_RANGE_MPS, PUSH_VEL_RANGE_MPS),
+            "roll": (-PUSH_ANG_RANGE_RAD_S, PUSH_ANG_RANGE_RAD_S),
+            "pitch": (-PUSH_ANG_RANGE_RAD_S, PUSH_ANG_RANGE_RAD_S),
+            "yaw": (-PUSH_ANG_RANGE_RAD_S, PUSH_ANG_RANGE_RAD_S),
+        })
         self.assertEqual(cfg.events.randomize_push_robot.interval_range_s, (3.0, 5.0))
 
     def test_actual_com_bucket_assignment_is_bounded_and_idempotent(self):

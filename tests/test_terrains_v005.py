@@ -72,8 +72,8 @@ def _assert_tile_mesh_valid(testcase: unittest.TestCase, mesh, origin, size=(8.0
 
 class TerrainsV005OfflineTests(unittest.TestCase):
     def test_v005_30col_layout_and_training_constants(self):
-        self.assertEqual(VERSION, "0.0.5")
-        self.assertEqual(TERRAIN_SCHEMA, "thunder_locomotion_v0_0_5")
+        self.assertEqual(VERSION, "0.0.6")
+        self.assertEqual(TERRAIN_SCHEMA, "thunder_locomotion_v0_0_6")
         self.assertEqual(FRESH_TERRAIN_NUM_COLS, 30)
         self.assertEqual(len(FRESH_TERRAIN_COL_COUNTS), 15)
         self.assertEqual(sum(FRESH_TERRAIN_COL_COUNTS.values()), 30)
@@ -165,21 +165,21 @@ class TerrainsV005OfflineTests(unittest.TestCase):
         self.assertLess(total_v005_tris, 320_000, f"Unexpectedly high static tri count: {total_v005_tris}")
 
     def test_scheduled_ppo_hyperparams_warmstart_and_fresh_windows(self):
-        # Warmstart: hold full exploration [0, 1000], linearly anneal [1000, 3000], hold floor > 3000.
+        # Warmstart: hold full exploration [0, 2000], linearly anneal [2000, 3500], hold floor > 3500.
         self.assertEqual(
             scheduled_ppo_hyperparams(0, prior_updates=35013),
             (ENTROPY_COEF, DESIRED_KL_INIT, STUDENT_ENC_LR_INIT),
         )
         self.assertEqual(
-            scheduled_ppo_hyperparams(1000, prior_updates=35013),
+            scheduled_ppo_hyperparams(2000, prior_updates=35013),
             (ENTROPY_COEF, DESIRED_KL_INIT, STUDENT_ENC_LR_INIT),
         )
-        mid_e, mid_kl, mid_lr = scheduled_ppo_hyperparams(2000, prior_updates=35013)
+        mid_e, mid_kl, mid_lr = scheduled_ppo_hyperparams(2750, prior_updates=35013)
         self.assertAlmostEqual(mid_e, 0.5 * (ENTROPY_COEF + ENTROPY_COEF_FINAL), places=9)
         self.assertAlmostEqual(mid_kl, 0.5 * (DESIRED_KL_INIT + DESIRED_KL_FINAL), places=9)
         self.assertAlmostEqual(mid_lr, 0.5 * (STUDENT_ENC_LR_INIT + STUDENT_ENC_LR_FINAL), places=9)
         self.assertEqual(
-            scheduled_ppo_hyperparams(3000, prior_updates=35013),
+            scheduled_ppo_hyperparams(3500, prior_updates=35013),
             (ENTROPY_COEF_FINAL, DESIRED_KL_FINAL, STUDENT_ENC_LR_FINAL),
         )
         self.assertEqual(

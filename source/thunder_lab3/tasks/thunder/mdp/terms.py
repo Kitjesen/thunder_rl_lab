@@ -13,7 +13,18 @@ from isaaclab.utils.math import euler_xyz_from_quat,quat_apply_inverse,quat_from
 from go2_rl_lab.utils.terrains import get_terrain_masks,get_assigned_terrain_masks
 from go2_rl_lab.tasks.mixed.mdp.events import reset_root_state_uniform as go2_reset_root_state_uniform
 from ..config import (
+    AIRBORNE_WHEEL_SPIN_MARGIN_MPS,
+    AIRBORNE_WHEEL_SPIN_MAX_PENALTY,
+    AIRBORNE_WHEEL_SPIN_YAW_LEVER_M,
+    FRESH_TRACK_YAW_STD,
+    FRESH_TRACK_YAW_WIDE_STD,
+    FRESH_TRACK_YAW_WIDE_WEIGHT,
     KNEE_COLLAPSE_MIN_CALF_RAD,
+    LEG_TORQUE_BARRIER_MAX_PENALTY,
+    LEG_TORQUE_BARRIER_NM,
+    LEG_TORQUE_BARRIER_SCALE_NM,
+    STAIR_STALL_MIN_CMD_MPS,
+    STAIR_STALL_TARGET_PROGRESS_RATIO,
     THUNDER_WHEEL_RADIUS_M,
     URDF_WHEEL_AXIS_SIGNS,
     WHEEL_SLIP_DEADBAND_MPS,
@@ -223,6 +234,30 @@ def track_yaw(env,std=.5,command_name='base_velocity'):
     return lab_mdp.track_ang_vel_z_exp(env,std,command_name)*upright_scale(env)
 
 
+def track_ang_vel_z_dual_exp(
+    env,
+    std: float = FRESH_TRACK_YAW_STD,
+    wide_std: float = FRESH_TRACK_YAW_WIDE_STD,
+    wide_weight: float = FRESH_TRACK_YAW_WIDE_WEIGHT,
+    command_name: str = "base_velocity",
+    asset_cfg: SceneEntityCfg = SceneEntityCfg("robot"),
+) -> torch.Tensor:
+    """Dual-scale yaw tracking: sharp steady-state core plus wide step-jump startup basin.
+
+    A pure narrow Gaussian (std=0.35) decays to ~1e-8 at |wz_cmd| >= 1.5 rad/s from standstill,
+    killing the startup gradient on single-tick step commands. Blending wide_std=1.25 (30%) keeps
+    peak reward == 1.0 at zero error while preserving strong launch gradient across +-1.5..+-2.0 rad/s.
+    """
+    asset = env.scene[asset_cfg.name]
+    cmd_wz = env.command_manager.get_command(command_name)[:, 2]
+    act_wz = tensor(asset.data.root_ang_vel_b)[:, 2]
+    err_sq = torch.square(cmd_wz - act_wz)
+    w_wide = float(wide_weight)
+    narrow = torch.exp(-err_sq / (float(std) ** 2))
+    wide = torch.exp(-err_sq / (float(wide_std) ** 2))
+    return (1.0 - w_wide) * narrow + w_wide * wide
+
+
 def vertical(env):
     cost=env.scene['robot'].data.root_lin_vel_b.torch[:,2].square()*upright_scale(env)
     return torch.where(moving_stairs(env),0.,cost)
@@ -275,6 +310,7 @@ def diagonal_mirror(env):
 SMOOTH_ROLLING_TERRAINS = ('flat', 'hf_pyramid_slope', 'hf_pyramid_slope_inv')
 CROSSFALL_TERRAINS = ('crossfall',)
 SLOPE_TERRAINS = ('hf_pyramid_slope', 'hf_pyramid_slope_inv')
+STAIRS_UP_TERRAINS = ('pyramid_stairs_inv', 'ramp_stair_split_up')
 STAIRS_DOWN_TERRAINS = ('pyramid_stairs', 'ramp_stair_split_down')
 RAMP_STAIR_TERRAINS = ('ramp_stair_split_up', 'ramp_stair_split_down')
 CLIMBING_OBSTACLE_TERRAINS = (
@@ -997,6 +1033,98 @@ def wheel_action_rate_l2(env) -> torch.Tensor:
     """Penalize L2 rate of change of the 4 wheel velocity commands (`action[:, 12:]`)."""
     diff = env.action_manager.action[:, 12:] - env.action_manager.prev_action[:, 12:]
     return torch.sum(torch.square(diff), dim=1)
+
+
+def airborne_wheel_spin_l2(
+    env,
+    asset_cfg,
+    sensor_cfg,
+    command_name: str = "base_velocity",
+    wheel_radius: float = THUNDER_WHEEL_RADIUS_M,
+    margin_mps: float = AIRBORNE_WHEEL_SPIN_MARGIN_MPS,
+    yaw_lever_m: float = AIRBORNE_WHEEL_SPIN_YAW_LEVER_M,
+    force_threshold: float = 10.0,
+    max_penalty: float = AIRBORNE_WHEEL_SPIN_MAX_PENALTY,
+) -> torch.Tensor:
+    """Penalize runaway wheel free-spin while airborne beyond commanded rolling speed + margin.
+
+    Prevents lifted wheels on stairs/obstacles from spinning to 20-37 rad/s (which pollutes
+    blind-student velocity history and breaks ceramic-tile traction on touchdown), while allowing
+    natural coasting near ``|cmd_xy| + yaw_lever_m * |wz| + margin_mps`` so landing never jolts.
+    """
+    robot = env.scene[asset_cfg.name]
+    wheel_vel = tensor(robot.data.joint_vel)[:, asset_cfg.joint_ids]
+    rim_speed = wheel_vel.abs() * float(wheel_radius)
+    cmd = env.command_manager.get_command(command_name)
+    allowed_mps = (
+        torch.linalg.vector_norm(cmd[:, :2], dim=1)
+        + cmd[:, 2].abs() * float(yaw_lever_m)
+        + float(margin_mps)
+    )
+    excess = (rim_speed - allowed_mps.unsqueeze(1)).clamp_min(0.0)
+    sensor_data = env.scene.sensors[sensor_cfg.name].data
+    raw_forces = getattr(sensor_data, "net_normal_forces_w", None)
+    if raw_forces is None:
+        raw_forces = sensor_data.net_forces_w
+    forces = tensor(raw_forces)[:, sensor_cfg.body_ids, :].norm(dim=-1)
+    airborne = (forces < float(force_threshold)).to(excess.dtype)
+    return torch.sum(excess.square() * airborne, dim=1).clamp(max=float(max_penalty))
+
+
+def leg_torque_barrier_l2(
+    env,
+    asset_cfg,
+    torque_threshold_nm: float = LEG_TORQUE_BARRIER_NM,
+    scale_nm: float = LEG_TORQUE_BARRIER_SCALE_NM,
+    max_penalty: float = LEG_TORQUE_BARRIER_MAX_PENALTY,
+) -> torch.Tensor:
+    """Soft unilateral quadratic barrier on leg torques above ``torque_threshold_nm``.
+
+    Zero penalty during normal 20-75 Nm locomotion/climbing; sharply penalizes 85-120 Nm stair
+    slams and hard flat braking jolts so the policy uses wheel regen and compliant leg absorption.
+    """
+    tau = tensor(env.scene[asset_cfg.name].data.applied_torque)[:, asset_cfg.joint_ids]
+    excess = (tau.abs() - float(torque_threshold_nm)).clamp_min(0.0) / float(scale_nm)
+    return excess.square().sum(dim=1).clamp(max=float(max_penalty))
+
+
+def stair_stall_penalty_l2(
+    env,
+    command_name: str = "base_velocity",
+    min_cmd_mps: float = STAIR_STALL_MIN_CMD_MPS,
+    target_progress_ratio: float = STAIR_STALL_TARGET_PROGRESS_RATIO,
+    stair_terrains: tuple[str, ...] = STAIRS_UP_TERRAINS,
+    grace_steps: int = 20,
+) -> torch.Tensor:
+    """Penalize freezing in front of upward stairs when commanded to traverse forward or backward.
+
+    Returns zero on all non-upward-stair terrains, zero during standing/slow commands
+    (``||cmd_xy|| <= min_cmd_mps``), zero during the initial post-reset acceleration grace window,
+    and zero whenever progress velocity along ``cmd_xy`` meets ``target_progress_ratio * ||cmd_xy||``.
+    When completely frozen (``progress <= 0``), returns ``1.0`` (scaled by uprightness), making
+    "stop dead at Step 0" strictly lower reward than climbing.
+    """
+    cmd_xy = env.command_manager.get_command(command_name)[:, :2]
+    cmd_speed = torch.linalg.vector_norm(cmd_xy, dim=1)
+    active = cmd_speed > float(min_cmd_mps)
+    cmd_dir = torch.where(
+        active.unsqueeze(1),
+        cmd_xy / cmd_speed.clamp_min(1.0e-6).unsqueeze(1),
+        torch.zeros_like(cmd_xy),
+    )
+    data = env.scene["robot"].data
+    vel_xy = tensor(data.root_lin_vel_b)[:, :2]
+    progress = torch.sum(vel_xy * cmd_dir, dim=1)
+    min_target = (float(target_progress_ratio) * cmd_speed).clamp_min(0.1)
+    deficit = ((min_target - progress) / min_target).clamp(0.0, 1.0)
+    cost = deficit.square()
+    if getattr(data, "projected_gravity_b", None) is not None:
+        cost = cost * (-tensor(data.projected_gravity_b)[:, 2]).clamp(0.0, 0.7) / 0.7
+    ep_len = getattr(env, "episode_length_buf", None)
+    if ep_len is not None and int(grace_steps) > 0:
+        active = active & (ep_len >= int(grace_steps))
+    on_stairs_up = _terrain_type_mask(env, stair_terrains)
+    return torch.where(on_stairs_up & active, cost, 0.0)
 
 
 def knee_collapse_guard_l2(

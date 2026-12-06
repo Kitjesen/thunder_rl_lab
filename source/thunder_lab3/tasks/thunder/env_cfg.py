@@ -23,9 +23,14 @@ from .commands import (
 )
 from .config import (
     ACTION_DELAY_MAX_STEPS,
+    AIRBORNE_WHEEL_SPIN_L2_WEIGHT,
+    AIRBORNE_WHEEL_SPIN_MARGIN_MPS,
+    AIRBORNE_WHEEL_SPIN_MAX_PENALTY,
+    AIRBORNE_WHEEL_SPIN_YAW_LEVER_M,
     BRAKING_PITCH_ROLL_RATE_L2_WEIGHT,
     CONTACT_FORCE_THRESHOLD_N,
     EVAL_TERRAIN_MAP,
+    FRESH_ACTION_RATE_L2_WEIGHT,
     FRESH_ACTION_SMOOTHNESS_L2_WEIGHT,
     FRESH_CROSSFALL_WHEEL_AIR_SCALE,
     FRESH_EXCESS_TILT_WEIGHT,
@@ -66,17 +71,27 @@ from .config import (
     FRESH_STAND_STILL_POSTURE_SCALE,
     FRESH_TARGET_HEIGHT,
     FRESH_TRACK_YAW_STD,
+    FRESH_TRACK_YAW_WIDE_STD,
+    FRESH_TRACK_YAW_WIDE_WEIGHT,
     FRESH_WHEEL_CONTACT_THRESHOLD_N,
     FRESH_WHEEL_TORQUES_L2_WEIGHT,
     KNEE_COLLAPSE_GUARD_L2_WEIGHT,
     KNEE_COLLAPSE_MIN_CALF_RAD,
     LEG_ACTUATOR_VELOCITY_LIMIT_RAD_S,
+    LEG_TORQUE_BARRIER_MAX_PENALTY,
+    LEG_TORQUE_BARRIER_NM,
+    LEG_TORQUE_BARRIER_SCALE_NM,
+    LEG_TORQUE_BARRIER_WEIGHT,
     MAX_INIT_TERRAIN_LEVEL,
     OBS_DELAY_MAX_STEPS,
     PHYSICS_SCHEMA,
     RAMP_STAIR_OBLIQUE_MAX_RAD,
     STAIR_OBLIQUE_MAX_RAD,
     STAIR_OBLIQUE_SPAWN_PROB,
+    STAIR_STALL_MIN_CMD_MPS,
+    STAIR_STALL_PENALTY_WEIGHT,
+    STAIR_STALL_TARGET_PROGRESS_RATIO,
+    TERRAIN_BASE_FRICTION,
     TERRAIN_SCHEMA,
     THUNDER_WHEEL_RADIUS_M,
     UNDESIRED_CONTACT_FINAL_UPDATE,
@@ -196,8 +211,9 @@ class FreshRewardsCfg(RewardsCfg):
     upward=None
     track_lin_vel_xy_exp=RewardTermCfg(func=go2_rewards.track_lin_vel_xy_exp,weight=2.,
         params={'command_name':'base_velocity','std':.5})
-    track_ang_vel_z_exp=RewardTermCfg(func=go2_rewards.track_ang_vel_z_exp,weight=1.,
-        params={'command_name':'base_velocity','std':FRESH_TRACK_YAW_STD})
+    track_ang_vel_z_exp=RewardTermCfg(func=mdp.track_ang_vel_z_dual_exp,weight=1.,
+        params={'command_name':'base_velocity','std':FRESH_TRACK_YAW_STD,
+                'wide_std':FRESH_TRACK_YAW_WIDE_STD,'wide_weight':FRESH_TRACK_YAW_WIDE_WEIGHT})
     lin_vel_z_l2=RewardTermCfg(func=go2_rewards.lin_vel_z_l2,weight=-2.)
     # Scaled for 49.15 kg Thunder V5 (120 Nm legs, 17 Nm wheels); exclude hip joints so static
     # lateral cantilever torque never incentivizes inward leg pinching under the chassis.
@@ -207,7 +223,7 @@ class FreshRewardsCfg(RewardsCfg):
         params={'asset_cfg':LEGS,'max_penalty':1.e8})
     joint_power=RewardTermCfg(func=go2_rewards.joint_power,weight=-1.5e-5,params={'asset_cfg':LEGS})
     joint_pos_limits=RewardTermCfg(func=lab_mdp.joint_pos_limits,weight=-2.,params={'asset_cfg':LEGS})
-    action_rate_l2=RewardTermCfg(func=go2_rewards.clipped_action_rate_l2,weight=-.01,
+    action_rate_l2=RewardTermCfg(func=go2_rewards.clipped_action_rate_l2,weight=FRESH_ACTION_RATE_L2_WEIGHT,
         params={'max_penalty':20.})
     action_smoothness_l2=RewardTermCfg(func=go2_rewards.clipped_action_smoothness_l2,
         weight=FRESH_ACTION_SMOOTHNESS_L2_WEIGHT,params={'max_penalty':50.})
@@ -260,7 +276,16 @@ class FreshRewardsCfg(RewardsCfg):
         params={'asset_cfg':WHEEL_SLIP_ROBOT,'sensor_cfg':WHEEL_CONTACTS,
                 'wheel_radius':THUNDER_WHEEL_RADIUS_M,'axis_signs':URDF_WHEEL_AXIS_SIGNS,
                 'deadband':WHEEL_SLIP_DEADBAND_MPS,'force_threshold':FRESH_WHEEL_CONTACT_THRESHOLD_N})
+    airborne_wheel_spin_l2=RewardTermCfg(func=mdp.airborne_wheel_spin_l2,weight=AIRBORNE_WHEEL_SPIN_L2_WEIGHT,
+        params={'asset_cfg':WHEELS,'sensor_cfg':WHEEL_CONTACTS,'command_name':'base_velocity',
+                'wheel_radius':THUNDER_WHEEL_RADIUS_M,'margin_mps':AIRBORNE_WHEEL_SPIN_MARGIN_MPS,
+                'yaw_lever_m':AIRBORNE_WHEEL_SPIN_YAW_LEVER_M,'force_threshold':FRESH_WHEEL_CONTACT_THRESHOLD_N,
+                'max_penalty':AIRBORNE_WHEEL_SPIN_MAX_PENALTY})
+    stair_stall_penalty_l2=RewardTermCfg(func=mdp.stair_stall_penalty_l2,weight=STAIR_STALL_PENALTY_WEIGHT,
+        params={'command_name':'base_velocity','min_cmd_mps':STAIR_STALL_MIN_CMD_MPS,
+                'target_progress_ratio':STAIR_STALL_TARGET_PROGRESS_RATIO})
     wheel_action_rate_l2=RewardTermCfg(func=mdp.wheel_action_rate_l2,weight=WHEEL_ACTION_RATE_L2_WEIGHT)
+    leg_torque_barrier_l2=None
     knee_collapse_guard_l2=RewardTermCfg(func=mdp.knee_collapse_guard_l2,weight=KNEE_COLLAPSE_GUARD_L2_WEIGHT,
         params={'asset_cfg':CALVES,'min_calf_rad':KNEE_COLLAPSE_MIN_CALF_RAD,
                 'smooth_terrains':mdp.SMOOTH_ROLLING_TERRAINS + mdp.CROSSFALL_TERRAINS})
@@ -428,7 +453,7 @@ class ThunderFreshEnvCfg(ThunderNewposeEnvCfg):
             leg_velocity_limit=LEG_ACTUATOR_VELOCITY_LIMIT_RAD_S)
         self.scene.terrain.physics_material=sim_utils.RigidBodyMaterialCfg(
             friction_combine_mode='average',restitution_combine_mode='average',
-            static_friction=1.,dynamic_friction=1.,restitution=0.)
+            static_friction=TERRAIN_BASE_FRICTION,dynamic_friction=TERRAIN_BASE_FRICTION,restitution=0.)
         self.decimation=4
         self.episode_length_s=25.
         self.sim.dt=.005
@@ -487,3 +512,9 @@ class ThunderFreshPlayEnvCfg(ThunderFreshEnvCfg):
             if name.startswith('randomize_'):
                 setattr(self.events,name,None)
         self.sim.physics.solver_cfg.body_com_buckets=None
+        eval_mu=os.environ.get('NEWPOSE_EVAL_FRICTION')
+        if eval_mu is not None and getattr(self.sim.physics.solver_cfg,'terrain_friction_floor',None) is not None:
+            mu_val=float(eval_mu)
+            if not math.isfinite(mu_val) or mu_val<=0.:
+                raise ValueError('NEWPOSE_EVAL_FRICTION must be finite and positive')
+            self.sim.physics.solver_cfg.terrain_friction_floor.default_robot_mu=mu_val
