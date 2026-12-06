@@ -645,14 +645,55 @@ class TestThunderVisionAme2(unittest.TestCase):
         self.assertGreater(float(diff_z.mean()), 0.01)
         self.assertLessEqual(float(diff_z.max()), 0.0501)
         self.assertGreater(float((c1 - coords).abs().max()), 0.0)
-        # Non-zero XY drift shifts a step-edge height field smoothly and stays finite
+        # Non-zero XY drift is 0 at step 0 (crisp early gaps) and ramps smoothly to full shift by curriculum_steps
         step_z = torch.zeros(2, POLICY_MAP_L, POLICY_MAP_W, 1)
         step_z[:, 18:, :, :] = 0.8
-        _, z_drifted = apply_teacher_map_drift_and_noise(
+        _, z_step0 = apply_teacher_map_drift_and_noise(
             coords[:2], step_z, step_counter=0, drift_xy_m=torch.tensor([[0.04, 0.0], [-0.04, 0.0]]), curriculum_steps=1000
+        )
+        torch.testing.assert_close(z_step0, step_z)
+        _, z_drifted = apply_teacher_map_drift_and_noise(
+            coords[:2],
+            step_z,
+            step_counter=1000,
+            drift_xy_m=torch.tensor([[0.04, 0.0], [-0.04, 0.0]]),
+            max_z_noise_m=0.0,
+            max_xy_noise_m=0.0,
+            curriculum_steps=1000,
         )
         self.assertTrue(torch.isfinite(z_drifted).all())
         self.assertFalse(torch.allclose(z_drifted[0], z_drifted[1]))
+
+    def test_scan_ray_masks_no_double_offset(self):
+        # Verify compute_scan_ray_masks centers under_body/belly_core on x=0 and reaches +1.04/+1.12m ahead
+        # directly on base-yaw ray_starts (which Isaac Lab RayCaster already shifts by offset.pos=(+0.60, 0, 20)).
+        xb, yb = make_policy_grid_xy(POLICY_MAP_L, POLICY_MAP_W, POLICY_MAP_RES_M, POLICY_MAP_X_MID_M)
+        starts_xy = torch.stack([xb.reshape(-1), yb.reshape(-1)], dim=-1)
+        # Replicate rewards.compute_scan_ray_masks logic directly via pure-torch import or source check
+        # Note: rewards.py imports isaaclab only at top-level in sim env; import dynamically if available, else check AST/func.
+        xs = starts_xy[:, 0]
+        ys = starts_xy[:, 1]
+        try:
+            from thunder_lab3.tasks.vision.mdp.rewards import compute_scan_ray_masks
+
+            under_body, belly_core, forward_wall, forward_drop = compute_scan_ray_masks(starts_xy)
+        except ModuleNotFoundError:
+            # Pure-torch fallback verifies source does not double-add offset.pos
+            src = (_ROOT / "source" / "thunder_lab3" / "tasks" / "vision" / "mdp" / "rewards.py").read_text(encoding="utf-8")
+            self.assertNotIn("+ float(off[0])", src)
+            self.assertNotIn("+ float(off[1])", src)
+            under_body = (xs >= -0.36) & (xs <= 0.36) & (ys.abs() <= 0.28)
+            belly_core = (xs.abs() <= 0.24) & (ys.abs() <= 0.20)
+            forward_wall = (xs >= -0.32) & (xs <= 1.04) & (ys.abs() <= 0.40)
+            forward_drop = (xs >= -0.32) & (xs <= 1.12) & (ys.abs() <= 0.40)
+        # Symmetry around x=0 for under_body & belly_core (old +0.60 bug shifted both to [-0.80, -0.32])
+        self.assertAlmostEqual(float(xs[under_body].min()), -0.32, delta=0.05)
+        self.assertAlmostEqual(float(xs[under_body].max()), 0.32, delta=0.05)
+        self.assertAlmostEqual(float(xs[belly_core].min()), -0.24, delta=0.01)
+        self.assertAlmostEqual(float(xs[belly_core].max()), 0.24, delta=0.01)
+        # Full 1.04 m / 1.12 m forward lookahead for walls and chasms (old bug truncated to +0.40/+0.48 m)
+        self.assertGreaterEqual(float(xs[forward_wall].max()), 1.00)
+        self.assertGreaterEqual(float(xs[forward_drop].max()), 1.08)
 
     def test_stepping_stones_zero_perimeter_moat_and_brick_stagger(self):
         from thunder_lab3.tasks.vision.config import (

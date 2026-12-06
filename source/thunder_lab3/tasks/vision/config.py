@@ -661,13 +661,15 @@ def apply_teacher_map_drift_and_noise(
     progress = 1.0 if curriculum_steps <= 0 else min(max(float(step_counter), 0.0) / float(curriculum_steps), 1.0)
 
     z_out = z_grid
-    if drift_xy_m is not None:
+    if drift_xy_m is not None and progress > 0.0:
+        # Scale XY drift with the same 0->1 curriculum so narrow stepping-stone gaps are crisp early on
+        eff_drift = drift_xy_m * progress
         # grid_sample expects last dim = (col=Y, row=X) in [-1, 1]
         base_x = torch.linspace(-1.0, 1.0, length, device=z_grid.device, dtype=z_grid.dtype)
         base_y = torch.linspace(-1.0, 1.0, width, device=z_grid.device, dtype=z_grid.dtype)
         gx, gy = torch.meshgrid(base_x, base_y, indexing="ij")
-        d_gx = (2.0 * drift_xy_m[:, 0] / max(float(x_span_m), 1e-6)).view(n, 1, 1)
-        d_gy = (2.0 * drift_xy_m[:, 1] / max(float(y_span_m), 1e-6)).view(n, 1, 1)
+        d_gx = (2.0 * eff_drift[:, 0] / max(float(x_span_m), 1e-6)).view(n, 1, 1)
+        d_gy = (2.0 * eff_drift[:, 1] / max(float(y_span_m), 1e-6)).view(n, 1, 1)
         sample_grid = torch.stack([gy.unsqueeze(0) + d_gy, gx.unsqueeze(0) + d_gx], dim=-1)
         z_sampled = F.grid_sample(
             z_grid.permute(0, 3, 1, 2),

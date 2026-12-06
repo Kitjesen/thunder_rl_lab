@@ -184,8 +184,8 @@ class VisionTeacherSceneCfg(InteractiveSceneCfg):
             restitution=0.0,
         ),
         visual_material=sim_utils.PreviewSurfaceCfg(
-            diffuse_color=(0.72, 0.75, 0.78),
-            roughness=0.85,
+            diffuse_color=(0.46, 0.50, 0.54),
+            roughness=0.90,
             metallic=0.0,
         ),
         debug_vis=False,

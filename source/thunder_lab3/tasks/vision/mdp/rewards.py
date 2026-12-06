@@ -67,6 +67,32 @@ def _mask_union(env, names: tuple[str, ...]) -> torch.Tensor:
     return out
 
 
+def compute_scan_ray_masks(
+    starts_xy: torch.Tensor,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Build ``(under_body, belly_core, forward_wall, forward_drop)`` masks from RayCaster ``ray_starts[:, :2]``.
+
+    Note: Isaac Lab ``RayCaster.ray_starts`` ALREADY incorporates ``sensor.cfg.offset.pos`` in base-yaw frame
+    (e.g. ``x in [-0.80, +2.00]``, ``y in [-0.64, +0.64]``). Never add ``offset.pos`` a second time.
+    """
+    xs = starts_xy[:, 0]
+    ys = starts_xy[:, 1]
+    eps = 1.0e-4
+    under_body = (xs >= -0.36 - eps) & (xs <= 0.36 + eps) & (ys.abs() <= 0.28 + eps)
+    belly_core = (xs.abs() <= 0.24 + eps) & (ys.abs() <= 0.20 + eps)
+    forward_wall = (xs >= -0.32 - eps) & (xs <= 1.04 + eps) & (ys.abs() <= 0.40 + eps)
+    forward_drop = (xs >= -0.32 - eps) & (xs <= 1.12 + eps) & (ys.abs() <= 0.40 + eps)
+    for name, m in (
+        ("under_body", under_body),
+        ("belly_core", belly_core),
+        ("forward_wall", forward_wall),
+        ("forward_drop", forward_drop),
+    ):
+        if not bool(m.any()):
+            raise RuntimeError(f"Vision height_scanner ray mask {name!r} matched 0 rays")
+    return under_body, belly_core, forward_wall, forward_drop
+
+
 def _scan_body_and_forward_terrain(
     env,
     sensor_name: str = "height_scanner",
@@ -86,22 +112,7 @@ def _scan_body_and_forward_terrain(
         starts = tensor(sensor.ray_starts)
         if starts.ndim == 3:
             starts = starts[0]
-        off = sensor.cfg.offset.pos
-        xs = starts[:, 0] + float(off[0])
-        ys = starts[:, 1] + float(off[1])
-        under_body = (xs >= -0.36) & (xs <= 0.36) & (ys.abs() <= 0.28)
-        belly_core = (xs.abs() <= 0.24) & (ys.abs() <= 0.20)
-        forward_wall = (xs >= -0.32) & (xs <= 1.04) & (ys.abs() <= 0.40)
-        forward_drop = (xs >= -0.32) & (xs <= 1.12) & (ys.abs() <= 0.40)
-        for name, m in (
-            ("under_body", under_body),
-            ("belly_core", belly_core),
-            ("forward_wall", forward_wall),
-            ("forward_drop", forward_drop),
-        ):
-            if not bool(m.any()):
-                raise RuntimeError(f"Vision height_scanner ray mask {name!r} matched 0 rays")
-        masks = (under_body, belly_core, forward_wall, forward_drop)
+        masks = compute_scan_ray_masks(starts[:, :2])
         env._thunder_vision_scan_ray_masks = masks
 
     under_body, belly_core, forward_wall, forward_drop = masks
