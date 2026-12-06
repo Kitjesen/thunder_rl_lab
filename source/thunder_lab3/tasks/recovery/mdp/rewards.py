@@ -430,6 +430,32 @@ def wheel_touchdown_impact(
     return active * s["cw"] * excess
 
 
+def impact_spike_redline(
+    env,
+    base_threshold_n: float = 1200.0,
+    limb_threshold_n: float = 1500.0,
+    scale_n: float = 400.0,
+    max_excess_n: float = 3500.0,
+    active_after_step: int = 25,
+) -> torch.Tensor:
+    """High-threshold anti-slam redline wall targeting worst single-frame >1200N base or >1500N limb spikes.
+
+    Zero cost for normal rolling push-off (<=1200/1500 N) while slamming 1-frame 5G-10G outliers sharply.
+    """
+    s = _shared_state(env)
+    idx = _indices(env)
+    active = (env.episode_length_buf >= int(active_after_step)).float()
+    if "peak_forces_norm" in s:
+        f_base = s["peak_forces_norm"][:, idx["s_base"]]
+        f_limb_peak = s["peak_forces_norm"][:, idx["s_limbs"]].amax(dim=1)
+    else:
+        f_base = torch.linalg.vector_norm(s["forces_w"][:, idx["s_base"], :], dim=-1)
+        f_limb_peak = torch.linalg.vector_norm(s["forces_w"][:, idx["s_limbs"], :], dim=-1).amax(dim=1)
+    base_ex = ((f_base - float(base_threshold_n)).clamp(0.0, float(max_excess_n)) / float(scale_n)).square()
+    limb_ex = ((f_limb_peak - float(limb_threshold_n)).clamp(0.0, float(max_excess_n)) / float(scale_n)).square()
+    return active * s["cw"] * (1.2 * base_ex + limb_ex).clamp(max=25.0)
+
+
 def nonwheel_contact_upright(env) -> torch.Tensor:
     """Penalizes knee/thigh/hip/belly resting on ground once upright (L2R DS-ramped so early rollover is free)."""
     s = _shared_state(env)
@@ -497,8 +523,8 @@ def thigh_chassis_pinch_guard(
     return active * s["cw"] * (hip_ex * load).sum(dim=1).clamp(max=15.0)
 
 
-def action_clip_excess_l1(env, max_excess: float = 12.0) -> torch.Tensor:
-    """Bounded L1 penalty on raw action overshoot past physical clip bounds (eliminates +-40 raw-hip windup)."""
+def action_clip_excess_l1(env, max_excess: float = 12.0, use_log1p: bool = False) -> torch.Tensor:
+    """Penalty on raw action overshoot past physical clip bounds (log1p keeps strictly positive gradient at |raw|=50)."""
     s = _shared_state(env)
     am = getattr(env, "action_manager", None)
     if am is None or not hasattr(am, "get_term"):
@@ -507,12 +533,18 @@ def action_clip_excess_l1(env, max_excess: float = 12.0) -> torch.Tensor:
     leg_ex = getattr(leg_term, "clip_excess_raw", None)
     pen = torch.zeros(s["q_leg"].shape[0], device=s["q_leg"].device, dtype=s["q_leg"].dtype)
     if leg_ex is not None:
-        pen = pen + leg_ex.clamp(0.0, float(max_excess)).mean(dim=1)
+        if use_log1p:
+            pen = pen + torch.log1p(leg_ex.clamp_min(0.0)).mean(dim=1)
+        else:
+            pen = pen + leg_ex.clamp(0.0, float(max_excess)).mean(dim=1)
     try:
         whl_term = am.get_term("joint_vel")
         whl_ex = getattr(whl_term, "clip_excess_raw", None)
         if whl_ex is not None:
-            pen = pen + 0.5 * whl_ex.clamp(0.0, float(max_excess)).mean(dim=1)
+            if use_log1p:
+                pen = pen + 0.5 * torch.log1p(whl_ex.clamp_min(0.0)).mean(dim=1)
+            else:
+                pen = pen + 0.5 * whl_ex.clamp(0.0, float(max_excess)).mean(dim=1)
     except Exception:
         pass
     return s["cw"] * pen

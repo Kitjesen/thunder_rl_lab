@@ -490,6 +490,65 @@ class TestRecoveryConfigAndSafety(unittest.TestCase):
         self.assertEqual(float(scrape_p[0]), 0.0)
         self.assertGreater(float(scrape_p[1]), 4.0)  # strong guard on loaded horizontal scraping
 
+    def test_v003_log1p_clip_redline_wall_and_conditional_symmetry_mask(self):
+        from thunder_lab3.tasks.recovery.mdp.rewards import action_clip_excess_l1, impact_spike_redline
+        from thunder_lab3.tasks.recovery.mdp.symmetry import compute_conditional_mirror_mask
+
+        class _FakePosTerm:
+            clip_excess_raw = torch.tensor([[0.0] * 12, [15.0, 0.0, 0.0] * 4, [50.0, 0.0, 0.0] * 4])
+
+        class _FakeVelTerm:
+            clip_excess_raw = torch.zeros(3, 4)
+
+        class _FakeAM:
+            def get_term(self, name):
+                return _FakePosTerm() if name == "joint_pos" else _FakeVelTerm()
+
+        class _MockV003Env:
+            common_step_counter = 500
+            episode_length_buf = torch.tensor([60, 60, 60])
+            action_manager = _FakeAM()
+            _recovery_reward_indices = {
+                "s_base": 0,
+                "s_limbs": torch.tensor([1, 2, 3, 4], dtype=torch.long),
+            }
+            _recovery_reward_step_cache = (
+                500,
+                {
+                    "state": {
+                        "cw": 1.0,
+                        "q_leg": torch.zeros(3, 12),
+                        # row 0: gentle push-off inside redline deadband; row 1: 1800N moderate; row 2: 4500N violent slam
+                        "peak_forces_norm": torch.tensor([
+                            [900.0, 1200.0, 400.0, 0.0, 0.0],
+                            [1400.0, 1800.0, 200.0, 0.0, 0.0],
+                            [2800.0, 4500.0, 100.0, 0.0, 0.0],
+                        ]),
+                    }
+                },
+            )
+
+        env = _MockV003Env()
+        log_p = action_clip_excess_l1(env, use_log1p=True)
+        self.assertEqual(float(log_p[0]), 0.0)
+        # Strictly increasing past 12.0 (no gradient vanishing at |raw|=50!)
+        self.assertGreater(float(log_p[2]), float(log_p[1]))
+        self.assertLess(float(log_p[2]), 2.0)  # Bounded & safe for critic value loss
+
+        red = impact_spike_redline(env, base_threshold_n=1200.0, limb_threshold_n=1500.0, scale_n=400.0)
+        self.assertEqual(float(red[0]), 0.0)
+        self.assertGreater(float(red[1]), 0.5)
+        self.assertAlmostEqual(float(red[2]), 25.0, places=4)
+
+        # Conditional mirror mask: False ONLY at dead-center supine (g_z > 0.50 & |g_y| < 0.12)
+        critic = torch.zeros(4, 335)
+        critic[0, 6:9] = torch.tensor([0.0, 0.02, 0.99])   # dead-center supine -> False (no deadlock)
+        critic[1, 6:9] = torch.tensor([0.0, 0.98, 0.10])   # side fall -> True (mirrored!)
+        critic[2, 6:9] = torch.tensor([0.0, -0.45, 0.89])  # tilted supine -> True (mirrored!)
+        critic[3, 6:9] = torch.tensor([0.0, 0.01, -0.99])  # upright standing -> True (mirrored!)
+        mask = compute_conditional_mirror_mask({"critic": critic})
+        self.assertEqual(mask.tolist(), [False, True, True, True])
+
 
 if __name__ == "__main__":
     unittest.main()

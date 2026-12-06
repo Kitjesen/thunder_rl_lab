@@ -368,6 +368,11 @@ class RecoveryPolishRewardsCfg(RecoveryRewardsCfg):
         weight=-0.40,
         params={"threshold_n": 700.0, "scale_n": 600.0, "max_excess_n": 2500.0, "active_after_step": 25},
     )
+    impact_spike_redline = RewardTermCfg(
+        func=rec_mdp.impact_spike_redline,
+        weight=-1.50,
+        params={"base_threshold_n": 1200.0, "limb_threshold_n": 1500.0, "scale_n": 400.0, "max_excess_n": 3500.0, "active_after_step": 25},
+    )
     frnet_horiz_shear_force = RewardTermCfg(func=rec_mdp.frnet_horiz_shear_force, weight=-0.20)
     nonwheel_ground_scrape_shear = RewardTermCfg(
         func=rec_mdp.nonwheel_ground_scrape_shear,
@@ -376,20 +381,20 @@ class RecoveryPolishRewardsCfg(RecoveryRewardsCfg):
     )
     thigh_chassis_pinch_guard = RewardTermCfg(
         func=rec_mdp.thigh_chassis_pinch_guard,
-        weight=-0.80,
-        params={"hip_threshold_rad": 0.34, "hip_margin_rad": 0.06, "force_scale_n": 500.0, "active_after_step": 25},
+        weight=-1.20,
+        params={"hip_threshold_rad": 0.30, "hip_margin_rad": 0.06, "force_scale_n": 500.0, "active_after_step": 25},
     )
     action_clip_excess_l1 = RewardTermCfg(
         func=rec_mdp.action_clip_excess_l1,
-        weight=-0.45,
-        params={"max_excess": 12.0},
+        weight=-1.20,
+        params={"use_log1p": True},
     )
     leg_pos_soft_limits = RewardTermCfg(
         func=rec_mdp.leg_pos_soft_limits,
-        weight=-1.20,
+        weight=-1.50,
         params={
             "normalized": True,
-            "hip_soft": 0.31,
+            "hip_soft": 0.28,
             "hip_margin": 0.06,
             "thigh_soft": 2.82,
             "thigh_margin": 0.13,
@@ -540,6 +545,7 @@ class ThunderRecoveryPolishEnvCfg(ThunderRecoveryEnvCfg):
         self.actions.joint_vel.max_delay = 3
         self.actions.joint_vel.jitter_prob = 0.25
         self.actions.joint_vel.clip = {name: (-6.0, 6.0) for name in JOINTS[12:]}
+        self.actions.joint_vel.passive_zero_prob = 0.20
 
         # Harsh Sim2Real DR + 66-90 Nm leg ceiling (55-75% of 120 Nm, crisp 1-shot rollover headroom) & 6.0-9.4 Nm wheel ceiling (35-55% of 17 Nm),
         # gentle wheel damping Kd_w in [0.85, 1.60] (matching BrainStem default 1.0..1.2), wet/icy mu=0.15..1.80, +-25% mass.

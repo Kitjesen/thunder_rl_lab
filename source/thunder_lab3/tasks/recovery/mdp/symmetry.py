@@ -181,10 +181,69 @@ class ThunderRecoverySymmetryMapper:
         )
 
 
-class ThunderRecoverySymmetry(Go2Symmetry):
-    """Sagittal mirror data augmentation (num_aug=2) with exact_equivariance=False for supine symmetry-breaking."""
+def compute_conditional_mirror_mask(
+    obs_batch,
+    *,
+    supine_gz_threshold: float = 0.50,
+    supine_gy_deadband: float = 0.12,
+) -> torch.Tensor:
+    """Return True for states safe to sagittal-mirror, False near dead-center supine (roll ~ 180 deg, |g_y| < deadband).
 
-    def __init__(self, env):
+    Eliminates left/right side-roll asymmetry while preventing Buridan's-ass deadlock at dead-center supine!
+    """
+    if "critic" in obs_batch:
+        critic = obs_batch["critic"]
+        g_y = critic[:, 7]
+        g_z = critic[:, 8]
+    elif "policy" in obs_batch:
+        pol = obs_batch["policy"]
+        g_y = pol[:, -RECOVERY_FRAME_DIM + 4]
+        g_z = pol[:, -RECOVERY_FRAME_DIM + 5]
+    else:
+        single = obs_batch["single_obs"]
+        g_y = single[:, 4]
+        g_z = single[:, 5]
+    dead_center_supine = (g_z > float(supine_gz_threshold)) & (g_y.abs() < float(supine_gy_deadband))
+    return ~dead_center_supine
+
+
+class ThunderRecoverySymmetry(Go2Symmetry):
+    """Conditional sagittal mirror augmentation (num_aug=2, exact_equivariance=False).
+
+    Mirrors side/bridge/prone/tilted-supine states to equalize left/right rollover speed while keeping
+    dead-center supine (g_z > 0.50 & |g_y| < 0.12) un-mirrored so symmetry-breaking stays decisive.
+    """
+
+    def __init__(self, env, *, supine_gz_threshold: float = 0.50, supine_gy_deadband: float = 0.12):
         self.mapper = ThunderRecoverySymmetryMapper(env)
         self.num_aug = 2
         self.exact_equivariance = False
+        self.supine_gz_threshold = float(supine_gz_threshold)
+        self.supine_gy_deadband = float(supine_gy_deadband)
+
+    def augment_segment(
+        self,
+        obs_batch,
+        actions_batch: torch.Tensor,
+        old_mu_batch: torch.Tensor,
+        old_sigma_batch: torch.Tensor,
+    ):
+        mirror_mask = compute_conditional_mirror_mask(
+            obs_batch,
+            supine_gz_threshold=self.supine_gz_threshold,
+            supine_gy_deadband=self.supine_gy_deadband,
+        )
+        m_col = mirror_mask.unsqueeze(-1)
+        rev_obs = self.mapper.reverse_obs(obs_batch)
+        sel_obs = obs_batch.clone()
+        for key in obs_batch.keys():
+            sel_obs[key] = torch.where(m_col, rev_obs[key], obs_batch[key])
+        sel_act = torch.where(m_col, self.mapper.reverse_joints(actions_batch), actions_batch)
+        sel_mu = torch.where(m_col, self.mapper.reverse_joints(old_mu_batch), old_mu_batch)
+        sel_sigma = torch.where(m_col, self.mapper.permute_joints(old_sigma_batch), old_sigma_batch)
+        return (
+            torch.cat([obs_batch, sel_obs], dim=0),
+            torch.cat([actions_batch, sel_act], dim=0),
+            torch.cat([old_mu_batch, sel_mu], dim=0),
+            torch.cat([old_sigma_batch, sel_sigma], dim=0),
+        )

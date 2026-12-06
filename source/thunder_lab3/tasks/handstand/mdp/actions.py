@@ -250,6 +250,10 @@ if lab_mdp is not None and configclass is not None:
                 self._delay_buf.reset(None, shared_delay_steps=shared)
             self._delayed_actions = self._processed_actions.clone()
             self._clip_excess_raw = torch.zeros_like(self._raw_actions)
+            self._passive_zero_prob = float(getattr(cfg, "passive_zero_prob", 0.0))
+            self._passive_zero_mask = torch.zeros(self.num_envs, dtype=torch.bool, device=self.device)
+            if self._passive_zero_prob > 0.0:
+                self._passive_zero_mask.copy_(torch.rand(self.num_envs, device=self.device) < self._passive_zero_prob)
             self._scale_abs_clamped = (
                 torch.as_tensor(self._scale, device=self.device, dtype=self._processed_actions.dtype)
                 .abs()
@@ -266,8 +270,17 @@ if lab_mdp is not None and configclass is not None:
             self._delay_buf.reset(env_ids, shared_delay_steps=shared)
             if env_ids is None:
                 self._clip_excess_raw.zero_()
+                if self._passive_zero_prob > 0.0:
+                    self._passive_zero_mask.copy_(torch.rand(self.num_envs, device=self.device) < self._passive_zero_prob)
+                else:
+                    self._passive_zero_mask.fill_(False)
             else:
                 self._clip_excess_raw[env_ids] = 0.0
+                if self._passive_zero_prob > 0.0:
+                    n_ids = len(env_ids) if not isinstance(env_ids, slice) else self._passive_zero_mask[env_ids].shape[0]
+                    self._passive_zero_mask[env_ids] = torch.rand(n_ids, device=self.device) < self._passive_zero_prob
+                else:
+                    self._passive_zero_mask[env_ids] = False
 
         def process_actions(self, actions: torch.Tensor):
             super().process_actions(actions)
@@ -279,6 +292,12 @@ if lab_mdp is not None and configclass is not None:
             self._delayed_actions, _ = self._delay_buf.push_and_select(
                 self._processed_actions, step_jitter_override=eff_override
             )
+            if self._passive_zero_prob > 0.0:
+                self._delayed_actions = torch.where(
+                    self._passive_zero_mask.unsqueeze(-1),
+                    torch.zeros_like(self._delayed_actions),
+                    self._delayed_actions,
+                )
 
         def apply_actions(self):
             self._asset.set_joint_velocity_target_index(target=self._delayed_actions, joint_ids=self._joint_ids)
@@ -289,3 +308,4 @@ if lab_mdp is not None and configclass is not None:
         min_delay: int = 0
         max_delay: int = 0
         jitter_prob: float = 0.0
+        passive_zero_prob: float = 0.0
