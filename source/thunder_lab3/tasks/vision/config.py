@@ -197,20 +197,47 @@ VISION_CMD_CURRICULUM_STAGES = (
 # Parkour/high-platform/chasm/stair tiles enforce forward-only lin_vel_x, ZERO lateral lin_vel_y, and small ang_vel_yaw
 VISION_TERRAIN_MAX_COMMANDS = {
     "flat": {"lin_vel_x": (-1.5, 2.8), "lin_vel_y": (-0.8, 0.8), "ang_vel_yaw": (-1.5, 1.5)},
-    "rough_slope": {"lin_vel_x": (0.30, 1.6), "lin_vel_y": (-0.25, 0.25), "ang_vel_yaw": (-0.35, 0.35)},
-    "stairs_up": {"lin_vel_x": (0.30, 1.1), "lin_vel_y": (0.0, 0.0), "ang_vel_yaw": (-0.18, 0.18)},
-    "stairs_down": {"lin_vel_x": (0.30, 1.2), "lin_vel_y": (0.0, 0.0), "ang_vel_yaw": (-0.20, 0.20)},
+    "rough_slope": {"lin_vel_x": (0.35, 1.6), "lin_vel_y": (-0.15, 0.15), "ang_vel_yaw": (-0.80, 0.80)},
+    "stairs_up": {"lin_vel_x": (0.35, 1.1), "lin_vel_y": (0.0, 0.0), "ang_vel_yaw": (-0.80, 0.80)},
+    "stairs_down": {"lin_vel_x": (0.35, 1.2), "lin_vel_y": (0.0, 0.0), "ang_vel_yaw": (-0.80, 0.80)},
     "single_curb_step": {"lin_vel_x": (0.25, 1.4), "lin_vel_y": (-0.30, 0.30), "ang_vel_yaw": (-0.6, 0.6)},
-    "high_platform": {"lin_vel_x": (0.30, 1.3), "lin_vel_y": (0.0, 0.0), "ang_vel_yaw": (-0.20, 0.20)},
-    "box_up_down": {"lin_vel_x": (0.30, 1.3), "lin_vel_y": (0.0, 0.0), "ang_vel_yaw": (-0.20, 0.20)},
-    "consecutive_walls": {"lin_vel_x": (0.30, 1.3), "lin_vel_y": (0.0, 0.0), "ang_vel_yaw": (-0.20, 0.20)},
-    "climb_down": {"lin_vel_x": (0.30, 1.3), "lin_vel_y": (0.0, 0.0), "ang_vel_yaw": (-0.20, 0.20)},
-    "gap": {"lin_vel_x": (0.45, 1.8), "lin_vel_y": (0.0, 0.0), "ang_vel_yaw": (-0.20, 0.20)},
-    "stepping_stones": {"lin_vel_x": (0.25, 1.1), "lin_vel_y": (0.0, 0.0), "ang_vel_yaw": (-0.20, 0.20)},
-    "pallets": {"lin_vel_x": (0.25, 1.1), "lin_vel_y": (0.0, 0.0), "ang_vel_yaw": (-0.20, 0.20)},
-    "balance_beam": {"lin_vel_x": (0.30, 1.3), "lin_vel_y": (0.0, 0.0), "ang_vel_yaw": (-0.10, 0.10)},
+    "high_platform": {"lin_vel_x": (0.35, 1.3), "lin_vel_y": (0.0, 0.0), "ang_vel_yaw": (-0.80, 0.80)},
+    "box_up_down": {"lin_vel_x": (0.35, 1.3), "lin_vel_y": (0.0, 0.0), "ang_vel_yaw": (-0.80, 0.80)},
+    "consecutive_walls": {"lin_vel_x": (0.35, 1.3), "lin_vel_y": (0.0, 0.0), "ang_vel_yaw": (-0.80, 0.80)},
+    "climb_down": {"lin_vel_x": (0.35, 1.3), "lin_vel_y": (0.0, 0.0), "ang_vel_yaw": (-0.80, 0.80)},
+    "gap": {"lin_vel_x": (0.45, 1.8), "lin_vel_y": (0.0, 0.0), "ang_vel_yaw": (-0.80, 0.80)},
+    "stepping_stones": {"lin_vel_x": (0.30, 1.1), "lin_vel_y": (0.0, 0.0), "ang_vel_yaw": (-0.80, 0.80)},
+    "pallets": {"lin_vel_x": (0.30, 1.1), "lin_vel_y": (0.0, 0.0), "ang_vel_yaw": (-0.80, 0.80)},
+    "balance_beam": {"lin_vel_x": (0.35, 1.3), "lin_vel_y": (0.0, 0.0), "ang_vel_yaw": (-0.80, 0.80)},
     "discrete_boxes": {"lin_vel_x": (0.25, 1.3), "lin_vel_y": (-0.25, 0.25), "ang_vel_yaw": (-0.5, 0.5)},
 }
+
+# Closed-loop heading-locked directional obstacle terrains (prevents 90-deg turn-away obstacle dodging)
+VISION_HEADING_LOCKED_TERRAINS: tuple[str, ...] = (
+    "rough_slope",
+    "stairs_up",
+    "stairs_down",
+    "high_platform",
+    "box_up_down",
+    "consecutive_walls",
+    "climb_down",
+    "gap",
+    "stepping_stones",
+    "pallets",
+    "balance_beam",
+)
+VISION_HEADING_KP = 1.5
+VISION_HEADING_MAX_WZ_RAD_S = 0.80
+VISION_HEADING_JITTER_RAD = math.radians(10.0)
+VISION_BEAM_HEADING_JITTER_RAD = math.radians(4.0)
+VISION_MAX_HEADING_ERR_RAD = math.radians(55.0)
+VISION_INSTANT_HEADING_ERR_RAD = math.radians(78.0)
+VISION_HEADING_GRACE_S = 0.40
+VISION_CORRIDOR_MAX_LAT_M = 1.65
+VISION_BEAM_MAX_LAT_M = 0.90
+VISION_STAGNATION_TIMEOUT_S = 6.0
+VISION_STAGNATION_MIN_FWD_M = 0.35
+VISION_STAGNATION_MIN_CLIMB_Z_M = 0.08
 
 # Cardinal spawn alignment sets (avoids diagonal 90-deg inner corner traps on parkour/stair/slope rings)
 VISION_CARDINAL_ALIGNED_TERRAINS: tuple[str, ...] = (
@@ -274,6 +301,8 @@ VISION_OBSTACLE_TROT_WEIGHT = 0.45
 VISION_CLIMB_PROMOTE_RATIO = 0.85
 VISION_CLIMB_DEMOTE_RATIO = 0.50
 VISION_TRAVERSE_PROMOTE_DIST_M = 4.2
+VISION_GAP_PROMOTE_DIST_M = 5.20
+VISION_BOX_DOWN_PROMOTE_DIST_M = 4.35
 VISION_STALL_DEMOTE_RATIO = 0.40
 
 
@@ -660,3 +689,26 @@ def apply_teacher_map_drift_and_noise(
 
     z_out = z_out.clamp(float(z_clamp[0]), float(z_clamp[1]))
     return c_out, z_out
+
+
+def compute_heading_lock_wz(
+    current_yaw: torch.Tensor,
+    target_heading: torch.Tensor,
+    *,
+    kp: float = VISION_HEADING_KP,
+    max_wz: float = VISION_HEADING_MAX_WZ_RAD_S,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Closed-loop heading error & clamped yaw-rate command pulling the robot onto ``target_heading``."""
+    err = torch.atan2(torch.sin(target_heading - current_yaw), torch.cos(target_heading - current_yaw))
+    wz = (float(kp) * err).clamp(-float(max_wz), float(max_wz))
+    return wz, err.abs()
+
+
+def compute_corridor_projection(
+    offset_xy: torch.Tensor,
+    travel_axis: torch.Tensor,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Decompose ``offset_xy`` into signed forward progress along ``travel_axis`` and unsigned lateral drift."""
+    forward = (offset_xy * travel_axis).sum(dim=-1)
+    lateral = (offset_xy[:, 0] * travel_axis[:, 1] - offset_xy[:, 1] * travel_axis[:, 0]).abs()
+    return forward, lateral

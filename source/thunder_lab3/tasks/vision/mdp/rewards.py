@@ -1,6 +1,7 @@
 """Context-gated wheel-leg all-terrain + parkour rewards for Thunder V5 Vision."""
 from __future__ import annotations
 
+import math
 import torch
 from isaaclab.managers import ManagerTermBase, SceneEntityCfg
 from go2_rl_lab.tasks.mixed.mdp import rewards as go2_rewards
@@ -238,7 +239,9 @@ class VisionClimbProgress(ManagerTermBase):
         if mode == "summit":
             return self._tracker.cached_summit
         if mode == "on_summit_clean":
-            return self._tracker.cached_clean
+            # Exclude box_up_down so it never camps on top of the box instead of dropping down to the far deck
+            on_box = _mask_union(env, ("box_up_down",))
+            return torch.where(on_box, torch.zeros_like(self._tracker.cached_clean), self._tracker.cached_clean)
         raise ValueError(f"Unknown VisionClimbProgress mode: {mode!r}")
 
 
@@ -478,8 +481,9 @@ def vision_hip_deviation_l1(
     over_inward_rad: float,
     over_inward_l2_scale: float,
     active_parkour_scale: float = 0.30,
+    chasm_leap_scale: float = 0.75,
 ) -> torch.Tensor:
-    """Full hip discipline on flat/slopes/stairs/beam; relaxed (0.30x) in active climbs, chasms, stones, pallets."""
+    """Tight hip discipline on flat/slopes/beam, compact 0.75x on sagittal gap leaps, 0.30x on wall climbs/stones."""
     raw = thunder_mdp.hip_deviation_l1(
         env,
         command_name=command_name,
@@ -493,5 +497,90 @@ def vision_hip_deviation_l1(
         over_inward_rad=over_inward_rad,
         over_inward_l2_scale=over_inward_l2_scale,
     )
-    relax = _unobstructed_parkour_mask(env) | _mask_union(env, ("stepping_stones", "pallets", "stairs_up"))
-    return torch.where(relax, float(active_parkour_scale) * raw, raw)
+    relax_climb = is_active_climb_zone(env) | _mask_union(env, ("stepping_stones", "pallets", "stairs_up"))
+    relax_leap = _mask_union(env, ("gap", "climb_down")) & (~relax_climb)
+    scale = torch.where(
+        relax_climb,
+        torch.full_like(raw, float(active_parkour_scale)),
+        torch.where(relax_leap, torch.full_like(raw, float(chasm_leap_scale)), torch.ones_like(raw)),
+    )
+    return scale * raw
+
+
+def vision_orientation_l2(
+    env,
+    chasm_max_pitch_deg: float = 25.0,
+    chasm_roll_scale: float = 0.60,
+    chasm_pitch_scale: float = 0.40,
+) -> torch.Tensor:
+    """Level torso on flat (1x); on gap/beam/stones/pallets suppress roll & >25-deg pitch to keep leaps athletic."""
+    g = tensor(env.scene["robot"].data.projected_gravity_b)
+    flat_pen = g[:, 0].square() + g[:, 1].square()
+
+    down = (-g[:, 2]).clamp_min(1.0e-6)
+    pitch = torch.atan2(g[:, 0].abs(), torch.hypot(g[:, 1], down))
+    pitch_ex = (pitch - math.radians(float(chasm_max_pitch_deg))).clamp_min(0.0)
+    chasm_pen = float(chasm_roll_scale) * g[:, 1].square() + float(chasm_pitch_scale) * pitch_ex.square()
+
+    on_flat = _mask_union(env, ("flat",))
+    on_chasm = _mask_union(env, ("gap", "balance_beam", "stepping_stones", "pallets"))
+    return torch.where(on_flat, flat_pen, torch.where(on_chasm, chasm_pen, torch.zeros_like(flat_pen)))
+
+
+def vision_smooth_symmetry_l2(
+    env,
+    command_name: str,
+    asset_cfg: SceneEntityCfg,
+    lateral_std: float,
+    smooth_terrains: tuple[str, ...] = SMOOTH_ROLLING_VISION_TERRAINS,
+    leap_terrains: tuple[str, ...] = ("gap", "balance_beam", "climb_down"),
+    leap_scale: float = 0.45,
+) -> torch.Tensor:
+    """Enforce L/R sagittal symmetry on flat/slopes (1.0x) and gap/beam/drop leaps (0.45x, kills asymmetric donkey-kicks)."""
+    smooth = thunder_mdp.smooth_leg_symmetry_l2(
+        env,
+        command_name=command_name,
+        asset_cfg=asset_cfg,
+        lateral_std=lateral_std,
+        smooth_terrains=smooth_terrains,
+    )
+    leap = thunder_mdp.smooth_leg_symmetry_l2(
+        env,
+        command_name=command_name,
+        asset_cfg=asset_cfg,
+        lateral_std=lateral_std,
+        smooth_terrains=leap_terrains,
+    )
+    return smooth + float(leap_scale) * leap
+
+
+def vision_posture_l1(
+    env,
+    command_name: str,
+    asset_cfg: SceneEntityCfg,
+    flat_moving_scale: float,
+    stand_still_scale: float,
+    slope_scale: float,
+    stairs_down_scale: float,
+    l2_scale: float = 0.0,
+    leap_deadband_rad: float = 0.55,
+    leap_excess_scale: float = 4.0,
+) -> torch.Tensor:
+    """Base rolling posture plus a >=0.55 rad deadbanded guard preventing rear-leg hyper-extension over gaps/drops."""
+    base = thunder_mdp.flat_rolling_posture_l1(
+        env,
+        asset_cfg=asset_cfg,
+        command_name=command_name,
+        flat_moving_scale=flat_moving_scale,
+        stand_still_scale=stand_still_scale,
+        slope_scale=slope_scale,
+        stairs_down_scale=stairs_down_scale,
+        l2_scale=l2_scale,
+    )
+    data = env.scene[asset_cfg.name].data
+    ids = asset_cfg.joint_ids
+    diff = (tensor(data.joint_pos)[:, ids] - tensor(data.default_joint_pos)[:, ids]).abs()
+    excess = (diff - float(leap_deadband_rad)).clamp_min(0.0)
+    leap_pen = float(leap_excess_scale) * (excess.sum(dim=1) + float(l2_scale) * excess.square().sum(dim=1))
+    on_leap = _mask_union(env, ("gap", "balance_beam", "climb_down"))
+    return torch.where(on_leap, base + leap_pen, base)

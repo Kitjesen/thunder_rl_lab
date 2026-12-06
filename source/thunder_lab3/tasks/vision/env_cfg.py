@@ -116,7 +116,9 @@ from .mdp.commands_and_curriculum import (
     VisionTerrainLevels,
     VisionVelocityCommandCfg,
     bad_orientation_vision,
+    corridor_deviation_termination,
     non_climb_base_contact_vision,
+    parkour_stagnation_termination,
     pit_fall_termination,
     reset_vision_aligned,
 )
@@ -142,6 +144,9 @@ from .mdp.rewards import (
     vision_hip_deviation_l1,
     vision_lin_vel_z_l2,
     vision_obstacle_stride_clearance,
+    vision_orientation_l2,
+    vision_posture_l1,
+    vision_smooth_symmetry_l2,
     vision_smooth_wheel_air_penalty,
     vision_undesired_contacts,
     wheel_edge_penalty,
@@ -177,6 +182,11 @@ class VisionTeacherSceneCfg(InteractiveSceneCfg):
             static_friction=TERRAIN_BASE_FRICTION,
             dynamic_friction=TERRAIN_BASE_FRICTION,
             restitution=0.0,
+        ),
+        visual_material=sim_utils.PreviewSurfaceCfg(
+            diffuse_color=(0.72, 0.75, 0.78),
+            roughness=0.85,
+            metallic=0.0,
         ),
         debug_vis=False,
     )
@@ -402,9 +412,9 @@ class VisionRewardsCfg:
             "active_parkour_scale": 0.30,
         },
     )
-    flat_orientation_l2 = RewardTermCfg(func=thunder_mdp.flat_orientation_l2, weight=FRESH_FLAT_ORIENTATION_L2_WEIGHT)
+    flat_orientation_l2 = RewardTermCfg(func=vision_orientation_l2, weight=FRESH_FLAT_ORIENTATION_L2_WEIGHT)
     joint_pos_penalty_l1 = RewardTermCfg(
-        func=thunder_mdp.flat_rolling_posture_l1,
+        func=vision_posture_l1,
         weight=FRESH_JOINT_POS_PENALTY_WEIGHT,
         params={
             "command_name": "base_velocity",
@@ -414,16 +424,20 @@ class VisionRewardsCfg:
             "slope_scale": FRESH_SLOPE_POSTURE_SCALE,
             "stairs_down_scale": FRESH_STAIRS_DOWN_POSTURE_SCALE,
             "l2_scale": FRESH_POSTURE_L2_SCALE,
+            "leap_deadband_rad": 0.55,
+            "leap_excess_scale": 4.0,
         },
     )
     smooth_symmetry_l2 = RewardTermCfg(
-        func=thunder_mdp.smooth_leg_symmetry_l2,
+        func=vision_smooth_symmetry_l2,
         weight=FRESH_SMOOTH_SYMMETRY_WEIGHT,
         params={
             "command_name": "base_velocity",
             "asset_cfg": LEGS,
             "lateral_std": FRESH_SMOOTH_SYMMETRY_LAT_STD,
             "smooth_terrains": SMOOTH_ROLLING_VISION_TERRAINS,
+            "leap_terrains": ("gap", "balance_beam", "climb_down"),
+            "leap_scale": 0.45,
         },
     )
     knee_collapse_guard_l2 = RewardTermCfg(
@@ -482,6 +496,8 @@ class VisionTerminationsCfg:
     terrain_out_of_bounds = TerminationTermCfg(func=thunder_mdp.terrain_out_of_bounds, params={"distance_buffer": 3.0})
     pit_fall = TerminationTermCfg(func=pit_fall_termination)
     bad_orientation = TerminationTermCfg(func=bad_orientation_vision)
+    corridor_deviation = TerminationTermCfg(func=corridor_deviation_termination)
+    parkour_stagnation = TerminationTermCfg(func=parkour_stagnation_termination)
     base_contact = TerminationTermCfg(
         func=non_climb_base_contact_vision,
         params={"sensor_cfg": BASE_CONTACTS, "threshold": VISION_BASE_ILLEGAL_CONTACT_N},

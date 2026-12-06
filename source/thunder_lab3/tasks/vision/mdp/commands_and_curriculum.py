@@ -17,46 +17,114 @@ from ..config import (
     VISION_BASE_CONTACT_EXEMPT_TERRAINS,
     VISION_BASE_ILLEGAL_CONTACT_N,
     VISION_BEAM_ALIGNED_TERRAINS,
+    VISION_BEAM_HEADING_JITTER_RAD,
+    VISION_BEAM_MAX_LAT_M,
     VISION_BEAM_YAW_JITTER_RAD,
+    VISION_BOX_DOWN_PROMOTE_DIST_M,
     VISION_CARDINAL_ALIGNED_TERRAINS,
     VISION_CARDINAL_YAW_JITTER_RAD,
     VISION_CLIMB_DEMOTE_RATIO,
     VISION_CLIMB_PROMOTE_RATIO,
     VISION_CMD_CURRICULUM_STAGES,
+    VISION_CORRIDOR_MAX_LAT_M,
+    VISION_GAP_PROMOTE_DIST_M,
+    VISION_HEADING_GRACE_S,
+    VISION_HEADING_JITTER_RAD,
+    VISION_HEADING_KP,
+    VISION_HEADING_LOCKED_TERRAINS,
+    VISION_HEADING_MAX_WZ_RAD_S,
     VISION_INITIAL_CMD_RANGES,
+    VISION_INSTANT_HEADING_ERR_RAD,
+    VISION_MAX_HEADING_ERR_RAD,
     VISION_PIT_FALL_DEPTH_M,
     VISION_PIT_FALL_TERRAINS,
     VISION_RESAMPLING_TIME_S,
     VISION_ROLLOUT_STEPS,
+    VISION_STAGNATION_MIN_CLIMB_Z_M,
+    VISION_STAGNATION_MIN_FWD_M,
+    VISION_STAGNATION_TIMEOUT_S,
     VISION_STALL_DEMOTE_RATIO,
     VISION_TERRAIN_MAX_COMMANDS,
     VISION_TRAVERSE_PROMOTE_DIST_M,
+    compute_corridor_projection,
+    compute_heading_lock_wz,
     snap_cardinal_yaw,
 )
 
 
 class VisionVelocityCommand(UniformVelocityCommand):
-    """Per-terrain velocity command sampler with linear speed curriculum and forward parkour bias."""
+    """Per-terrain velocity command sampler with closed-loop heading lock and corridor/stagnation tracking."""
 
     cfg: "VisionVelocityCommandCfg"
 
     def __init__(self, cfg: "VisionVelocityCommandCfg", env):
+        # Allocate tracking buffers before super().__init__ in case base init invokes reset/resample
+        n, dev = env.num_envs, env.device
+        self.max_distance = torch.zeros(n, device=dev, dtype=torch.float32)
+        self.projected_move_distance = torch.zeros(n, device=dev, dtype=torch.float32)
+        self.commanded_move_distance = torch.zeros(n, device=dev, dtype=torch.float32)
+        self._last_root_xy = torch.zeros((n, 2), device=dev, dtype=torch.float32)
+
+        self.cardinal_yaw = torch.zeros(n, device=dev, dtype=torch.float32)
+        self.target_heading = torch.zeros(n, device=dev, dtype=torch.float32)
+        self.travel_axis = torch.zeros((n, 2), device=dev, dtype=torch.float32)
+        self.travel_axis[:, 0] = 1.0
+        self.heading_locked = torch.zeros(n, device=dev, dtype=torch.bool)
+        self.is_beam = torch.zeros(n, device=dev, dtype=torch.bool)
+        self.forward_proj = torch.zeros(n, device=dev, dtype=torch.float32)
+        self.forward_peak = torch.zeros(n, device=dev, dtype=torch.float32)
+        self.abs_lateral = torch.zeros(n, device=dev, dtype=torch.float32)
+        self.max_abs_lateral = torch.zeros(n, device=dev, dtype=torch.float32)
+        self.heading_err_abs = torch.zeros(n, device=dev, dtype=torch.float32)
+        self.heading_bad_time = torch.zeros(n, device=dev, dtype=torch.float32)
+        self.stagnation_anchor_fwd = torch.zeros(n, device=dev, dtype=torch.float32)
+        self.stagnation_anchor_z = torch.zeros(n, device=dev, dtype=torch.float32)
+        self.stagnation_time = torch.zeros(n, device=dev, dtype=torch.float32)
         super().__init__(cfg, env)
-        self.max_distance = torch.zeros(self.num_envs, device=self.device, dtype=torch.float32)
-        self.projected_move_distance = torch.zeros(self.num_envs, device=self.device, dtype=torch.float32)
-        self.commanded_move_distance = torch.zeros(self.num_envs, device=self.device, dtype=torch.float32)
-        self._last_root_xy = torch.zeros((self.num_envs, 2), device=self.device, dtype=torch.float32)
 
     def _current_global_ranges(self) -> dict[str, tuple[float, float]]:
         it = float(self._env.common_step_counter) / float(self.cfg.num_steps_per_iter)
         return interpolate_command_ranges(it, VISION_INITIAL_CMD_RANGES, VISION_CMD_CURRICULUM_STAGES)
+
+    def _apply_closed_loop_heading(self, ids: torch.Tensor | None = None) -> None:
+        robot = self._env.scene["robot"]
+        if ids is None:
+            locked = self.heading_locked
+            if not bool(locked.any()):
+                self.heading_err_abs.zero_()
+                return
+            yaw = math_utils.euler_xyz_from_quat(tensor(robot.data.root_quat_w))[2]
+            wz, err_abs = compute_heading_lock_wz(
+                yaw,
+                self.target_heading,
+                kp=VISION_HEADING_KP,
+                max_wz=VISION_HEADING_MAX_WZ_RAD_S,
+            )
+            self.vel_command_b[:, 2] = torch.where(locked, wz, self.vel_command_b[:, 2])
+            self.heading_err_abs = torch.where(locked, err_abs, torch.zeros_like(err_abs))
+        else:
+            locked_sub = self.heading_locked[ids]
+            if not bool(locked_sub.any()):
+                self.heading_err_abs[ids] = 0.0
+                return
+            l_ids = ids[locked_sub]
+            yaw = math_utils.euler_xyz_from_quat(tensor(robot.data.root_quat_w)[l_ids])[2]
+            wz, err_abs = compute_heading_lock_wz(
+                yaw,
+                self.target_heading[l_ids],
+                kp=VISION_HEADING_KP,
+                max_wz=VISION_HEADING_MAX_WZ_RAD_S,
+            )
+            self.vel_command_b[l_ids, 2] = wz
+            self.heading_err_abs[ids] = 0.0
+            self.heading_err_abs[l_ids] = err_abs
 
     def _resample_command(self, env_ids) -> None:
         ids = env_indices(env_ids, self.num_envs, self.device)
         if ids.numel() == 0:
             return
         global_r = self._current_global_ranges()
-        masks = get_terrain_masks(self._env)
+        masks = get_assigned_terrain_masks(self._env)
 
         cmd = torch.zeros((ids.numel(), 3), device=self.device, dtype=torch.float32)
         for t_name, t_bounds in VISION_TERRAIN_MAX_COMMANDS.items():
@@ -86,13 +154,57 @@ class VisionVelocityCommand(UniformVelocityCommand):
 
         self.vel_command_b[ids] = cmd
 
+        # Refresh tiny heading jitter around each locked episode's cardinal travel axis
+        locked_local = self.heading_locked[ids]
+        if bool(locked_local.any()):
+            jit_amp = torch.where(
+                self.is_beam[ids],
+                torch.full((ids.numel(),), float(VISION_BEAM_HEADING_JITTER_RAD), device=self.device),
+                torch.full((ids.numel(),), float(VISION_HEADING_JITTER_RAD), device=self.device),
+            )
+            jitter = (torch.rand(ids.numel(), device=self.device) * 2.0 - 1.0) * jit_amp
+            tgt = self.cardinal_yaw[ids] + jitter
+            tgt = torch.atan2(torch.sin(tgt), torch.cos(tgt))
+            self.target_heading[ids] = torch.where(locked_local, tgt, self.target_heading[ids])
+            self._apply_closed_loop_heading(ids)
+
+    def _update_command(self) -> None:
+        super()._update_command()
+        self._apply_closed_loop_heading()
+
     def _update_metrics(self) -> None:
         super()._update_metrics()
         robot = self._env.scene["robot"]
         root_xy = tensor(robot.data.root_pos_w)[:, :2]
         origin_xy = self._env.scene.env_origins[:, :2]
-        dist_from_origin = torch.linalg.norm(root_xy - origin_xy, dim=-1)
+        offset_xy = root_xy - origin_xy
+        dist_from_origin = torch.linalg.norm(offset_xy, dim=-1)
         self.max_distance = torch.maximum(self.max_distance, dist_from_origin)
+
+        fwd, lat = compute_corridor_projection(offset_xy, self.travel_axis)
+        self.forward_proj = fwd
+        self.forward_peak = torch.maximum(self.forward_peak, fwd)
+        self.abs_lateral = lat
+        self.max_abs_lateral = torch.maximum(self.max_abs_lateral, lat)
+
+        dt = float(self._env.step_dt)
+        bad_h = self.heading_locked & (self.heading_err_abs > float(VISION_MAX_HEADING_ERR_RAD))
+        self.heading_bad_time = torch.where(bad_h, self.heading_bad_time + dt, torch.zeros_like(self.heading_bad_time))
+
+        # Stagnation timer: resets on meaningful forward progress or vertical climb progress
+        tracker = getattr(self._env, "_thunder_vision_climb_tracker", None)
+        cur_z = tracker.max_achieved_z if tracker is not None else self.stagnation_anchor_z
+        progressed = (fwd >= (self.stagnation_anchor_fwd + float(VISION_STAGNATION_MIN_FWD_M))) | (
+            cur_z >= (self.stagnation_anchor_z + float(VISION_STAGNATION_MIN_CLIMB_Z_M))
+        )
+        self.stagnation_anchor_fwd = torch.where(progressed, torch.maximum(self.stagnation_anchor_fwd, fwd), self.stagnation_anchor_fwd)
+        self.stagnation_anchor_z = torch.where(progressed, torch.maximum(self.stagnation_anchor_z, cur_z), self.stagnation_anchor_z)
+        watch_stag = self.heading_locked & (fwd < 4.5) & (self.vel_command_b[:, 0] > 0.20)
+        self.stagnation_time = torch.where(
+            progressed | (~watch_stag),
+            torch.zeros_like(self.stagnation_time),
+            self.stagnation_time + dt,
+        )
 
         # Integrate forward/commanded progress along commanded body velocity
         lin_vel_xy = tensor(robot.data.root_lin_vel_b)[:, :2]
@@ -100,19 +212,48 @@ class VisionVelocityCommand(UniformVelocityCommand):
         cmd_speed = torch.linalg.norm(cmd_xy, dim=-1)
         cmd_dir = cmd_xy / cmd_speed.clamp_min(1e-5).unsqueeze(-1)
         proj_vel = (lin_vel_xy * cmd_dir).sum(dim=-1).clamp_min(0.0)
-        dt = float(self._env.step_dt)
         self.projected_move_distance += torch.where(cmd_speed > 0.15, proj_vel * dt, 0.0)
         self.commanded_move_distance += torch.where(cmd_speed > 0.15, cmd_speed * dt, 0.0)
         self._last_root_xy.copy_(root_xy)
 
     def reset(self, env_ids=None) -> dict:
-        metrics = super().reset(env_ids)
         ids = env_indices(env_ids, self.num_envs, self.device)
         if ids.numel() > 0:
+            masks = get_assigned_terrain_masks(self._env)
+            locked = torch.zeros(ids.numel(), device=self.device, dtype=torch.bool)
+            for name in VISION_HEADING_LOCKED_TERRAINS:
+                if name in masks:
+                    locked |= masks[name][ids]
+            beam = torch.zeros(ids.numel(), device=self.device, dtype=torch.bool)
+            for name in VISION_BEAM_ALIGNED_TERRAINS:
+                if name in masks:
+                    beam |= masks[name][ids]
+            self.heading_locked[ids] = locked
+            self.is_beam[ids] = beam
+
+            robot = self._env.scene["robot"]
+            spawn_yaw = math_utils.euler_xyz_from_quat(tensor(robot.data.root_quat_w)[ids])[2]
+            half_pi = 0.5 * 3.141592653589793
+            card = torch.round(spawn_yaw / half_pi) * half_pi
+            card = torch.atan2(torch.sin(card), torch.cos(card))
+            self.cardinal_yaw[ids] = card
+            self.target_heading[ids] = card
+            self.travel_axis[ids, 0] = torch.cos(card)
+            self.travel_axis[ids, 1] = torch.sin(card)
+
             self.max_distance[ids] = 0.0
             self.projected_move_distance[ids] = 0.0
             self.commanded_move_distance[ids] = 0.0
-        return metrics
+            self.forward_proj[ids] = 0.0
+            self.forward_peak[ids] = 0.0
+            self.abs_lateral[ids] = 0.0
+            self.max_abs_lateral[ids] = 0.0
+            self.heading_err_abs[ids] = 0.0
+            self.heading_bad_time[ids] = 0.0
+            self.stagnation_anchor_fwd[ids] = 0.0
+            self.stagnation_anchor_z[ids] = 0.0
+            self.stagnation_time[ids] = 0.0
+        return super().reset(env_ids)
 
 
 @configclass
@@ -133,7 +274,7 @@ class VisionVelocityCommandCfg(UniformVelocityCommandCfg):
 
 
 class VisionTerrainLevels(ManagerTermBase):
-    """Per-terrain parkour/climb curriculum with full ``Terrain_Levels/<name>/*`` telemetry."""
+    """Per-terrain parkour/climb curriculum with strict forward-axis promotion and full telemetry."""
 
     def __init__(self, cfg, env):
         super().__init__(cfg, env)
@@ -157,31 +298,62 @@ class VisionTerrainLevels(ManagerTermBase):
             cmd_term = env.command_manager.get_term("base_velocity")
             terminated = env.termination_manager.terminated[ids]
             max_dist = cmd_term.max_distance[ids]
+            fwd_peak = cmd_term.forward_peak[ids]
+            max_lat = cmd_term.max_abs_lateral[ids]
             proj_dist = cmd_term.projected_move_distance[ids]
             cmd_dist = cmd_term.commanded_move_distance[ids]
+            locked = cmd_term.heading_locked[ids]
+            is_beam = cmd_term.is_beam[ids]
 
             zero = torch.zeros(env.num_envs, device=env.device, dtype=torch.bool)
-            is_climb = (
-                masks.get("high_platform", zero)
-                | masks.get("box_up_down", zero)
-                | masks.get("consecutive_walls", zero)
-            )[ids]
+            is_oneway_climb = (masks.get("high_platform", zero) | masks.get("consecutive_walls", zero))[ids]
+            is_box = masks.get("box_up_down", zero)[ids]
+            is_gap = masks.get("gap", zero)[ids]
 
-            # Traversal-based promotion/demotion
-            move_up = (max_dist >= float(VISION_TRAVERSE_PROMOTE_DIST_M)) & (~terminated)
+            # Strict forward-projection & corridor discipline on locked terrains; Euclidean on free terrains
+            lat_lim = torch.where(
+                is_beam,
+                torch.full_like(max_lat, float(VISION_BEAM_MAX_LAT_M)),
+                torch.full_like(max_lat, float(VISION_CORRIDOR_MAX_LAT_M)),
+            )
+            req_fwd = torch.where(
+                is_gap,
+                torch.full_like(fwd_peak, float(VISION_GAP_PROMOTE_DIST_M)),
+                torch.full_like(fwd_peak, float(VISION_TRAVERSE_PROMOTE_DIST_M)),
+            )
+            free_up = (max_dist >= float(VISION_TRAVERSE_PROMOTE_DIST_M)) & (~terminated)
+            locked_up = (fwd_peak >= req_fwd) & (max_lat <= lat_lim) & (~terminated)
+            move_up = torch.where(locked, locked_up, free_up)
+
             stalled = (cmd_dist >= 1.2) & (proj_dist < cmd_dist * float(VISION_STALL_DEMOTE_RATIO))
             move_down = (terminated | stalled) & (~move_up)
 
-            # Override climb tiles with grounded summit / achieved height ratio
+            # One-way climbs require grounded summit & forward advancement; box_up_down requires summit + drop-down past 4.35 m
             tracker = getattr(env, "_thunder_vision_climb_tracker", None)
             tile_h = getattr(terrain, "tile_wall_heights", None)
-            if tracker is not None and tile_h is not None and bool(is_climb.any()):
+            if tracker is not None and tile_h is not None and bool((is_oneway_climb | is_box).any()):
                 wh = tile_h[terrain.terrain_levels[ids], terrain.terrain_types[ids]].clamp_min(0.10)
                 ratio = tracker.max_achieved_z[ids] / wh
-                climb_up = (tracker.summit_reached[ids] | (ratio >= float(VISION_CLIMB_PROMOTE_RATIO))) & (~terminated)
-                climb_down = (terminated | (ratio < float(VISION_CLIMB_DEMOTE_RATIO))) & (~climb_up)
-                move_up = torch.where(is_climb, climb_up, move_up)
-                move_down = torch.where(is_climb, climb_down, move_down)
+                if bool(is_oneway_climb.any()):
+                    climb_up = (
+                        (tracker.summit_reached[ids] | (ratio >= float(VISION_CLIMB_PROMOTE_RATIO)))
+                        & (fwd_peak >= 2.0)
+                        & (max_lat <= float(VISION_CORRIDOR_MAX_LAT_M))
+                        & (~terminated)
+                    )
+                    climb_down = (terminated | (ratio < float(VISION_CLIMB_DEMOTE_RATIO))) & (~climb_up)
+                    move_up = torch.where(is_oneway_climb, climb_up, move_up)
+                    move_down = torch.where(is_oneway_climb, climb_down, move_down)
+                if bool(is_box.any()):
+                    box_up = (
+                        tracker.summit_reached[ids]
+                        & (fwd_peak >= float(VISION_BOX_DOWN_PROMOTE_DIST_M))
+                        & (max_lat <= float(VISION_CORRIDOR_MAX_LAT_M))
+                        & (~terminated)
+                    )
+                    box_down = (terminated | (ratio < float(VISION_CLIMB_DEMOTE_RATIO)) | stalled) & (~box_up)
+                    move_up = torch.where(is_box, box_up, move_up)
+                    move_down = torch.where(is_box, box_down, move_down)
 
             terrain.update_env_origins(ids, move_up, move_down)
 
@@ -259,6 +431,38 @@ def bad_orientation_vision(env, limit_rad: float = VISION_BAD_ORIENTATION_LIMIT_
     return tilt > float(limit_rad)
 
 
+def corridor_deviation_termination(
+    env,
+    heading_grace_s: float = VISION_HEADING_GRACE_S,
+    instant_heading_rad: float = VISION_INSTANT_HEADING_ERR_RAD,
+    max_lateral_m: float = VISION_CORRIDOR_MAX_LAT_M,
+    beam_lateral_m: float = VISION_BEAM_MAX_LAT_M,
+) -> torch.Tensor:
+    """Terminate if the policy deliberately turns away (>55 deg sustained / >78 deg instant) or escapes laterally."""
+    cmd_term = env.command_manager.get_term("base_velocity")
+    active = cmd_term.heading_locked & (cmd_term.forward_proj < 4.8) & (env.episode_length_buf > 5)
+    lat_lim = torch.where(
+        cmd_term.is_beam,
+        torch.full_like(cmd_term.abs_lateral, float(beam_lateral_m)),
+        torch.full_like(cmd_term.abs_lateral, float(max_lateral_m)),
+    )
+    bad_heading = (cmd_term.heading_bad_time >= float(heading_grace_s)) | (
+        cmd_term.heading_err_abs > float(instant_heading_rad)
+    )
+    escaped_lat = cmd_term.abs_lateral > lat_lim
+    return active & (bad_heading | escaped_lat)
+
+
+def parkour_stagnation_termination(
+    env,
+    timeout_s: float = VISION_STAGNATION_TIMEOUT_S,
+) -> torch.Tensor:
+    """Terminate if stalling in front of an obstacle or camping on a box without forward/climb progress."""
+    cmd_term = env.command_manager.get_term("base_velocity")
+    active = cmd_term.heading_locked & (cmd_term.forward_proj < 4.5)
+    return active & (cmd_term.stagnation_time >= float(timeout_s))
+
+
 def reset_vision_aligned(
     env,
     env_ids: torch.Tensor | slice | None,
@@ -290,7 +494,7 @@ def reset_vision_aligned(
         device=asset.device,
     )
 
-    masks = get_terrain_masks(env)
+    masks = get_assigned_terrain_masks(env)
     cardinal_m = torch.zeros(ids.numel(), device=asset.device, dtype=torch.bool)
     for name in cardinal_terrains:
         if name in masks:

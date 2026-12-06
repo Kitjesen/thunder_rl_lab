@@ -558,7 +558,19 @@ class TestThunderVisionAme2(unittest.TestCase):
         self.assertLess(VISION_GAP_WIDTH_RANGE_M[0], 0.18)
         self.assertLess(VISION_STONE_GAP_RANGE_M[0], 0.08)
 
-        # Zero lateral vy + small yaw + forward-only vx on parkour/chasm/stair tiles
+        # Zero lateral vy + forward-only vx on parkour/chasm/stair tiles (yaw driven by closed-loop heading lock)
+        from thunder_lab3.tasks.vision.config import (
+            VISION_BOX_DOWN_PROMOTE_DIST_M,
+            VISION_CORRIDOR_MAX_LAT_M,
+            VISION_GAP_PROMOTE_DIST_M,
+            VISION_HEADING_LOCKED_TERRAINS,
+            VISION_HEADING_MAX_WZ_RAD_S,
+            VISION_INSTANT_HEADING_ERR_RAD,
+            VISION_MAX_HEADING_ERR_RAD,
+            compute_corridor_projection,
+            compute_heading_lock_wz,
+        )
+
         for parkour in (
             "stairs_up", "stairs_down",
             "high_platform", "box_up_down", "consecutive_walls", "climb_down",
@@ -567,12 +579,37 @@ class TestThunderVisionAme2(unittest.TestCase):
             b = VISION_TERRAIN_MAX_COMMANDS[parkour]
             self.assertEqual(b["lin_vel_y"], (0.0, 0.0), msg=parkour)
             self.assertGreater(b["lin_vel_x"][0], 0.0, msg=parkour)
-            self.assertLessEqual(abs(b["ang_vel_yaw"][1]), 0.20, msg=parkour)
+            self.assertIn(parkour, VISION_HEADING_LOCKED_TERRAINS, msg=parkour)
+            self.assertLessEqual(abs(b["ang_vel_yaw"][1]), VISION_HEADING_MAX_WZ_RAD_S + 1e-6, msg=parkour)
 
-        # Rough slope enforces forward-biased speed + bounded yaw to prevent circling inside the inverted bowl
+        # Rough slope enforces forward-biased speed + closed-loop heading lock
         rs_b = VISION_TERRAIN_MAX_COMMANDS["rough_slope"]
         self.assertGreater(rs_b["lin_vel_x"][0], 0.0)
-        self.assertLessEqual(abs(rs_b["ang_vel_yaw"][1]), 0.40)
+        self.assertIn("rough_slope", VISION_HEADING_LOCKED_TERRAINS)
+        self.assertGreaterEqual(VISION_GAP_PROMOTE_DIST_M, 5.0)
+        self.assertGreater(VISION_BOX_DOWN_PROMOTE_DIST_M, 4.0)
+
+        # Closed-loop heading lock pulls a 90-deg turn-away back onto target and flags instant heading violation
+        cur_yaw = torch.tensor([0.0, math.radians(20.0), math.radians(-90.0), math.pi])
+        tgt_yaw = torch.tensor([0.0, 0.0, 0.0, -math.pi])
+        wz, err = compute_heading_lock_wz(cur_yaw, tgt_yaw)
+        self.assertAlmostEqual(float(wz[0]), 0.0, places=5)
+        self.assertLess(float(wz[1]), -0.4)
+        self.assertAlmostEqual(float(wz[2]), VISION_HEADING_MAX_WZ_RAD_S, places=5)
+        self.assertGreater(float(err[2]), VISION_INSTANT_HEADING_ERR_RAD)
+        self.assertGreater(float(err[2]), VISION_MAX_HEADING_ERR_RAD)
+        self.assertAlmostEqual(float(err[3]), 0.0, places=5)
+
+        # Corridor projection catches diagonal middle-ring gap shortcuts (||xy||=4.53 >= 4.2, but lat=3.2 > 1.65 & fwd=3.2 < 5.2)
+        axes = torch.tensor([[1.0, 0.0], [1.0, 0.0], [0.0, 1.0]])
+        offs = torch.tensor([[5.3, 0.2], [3.2, 3.2], [-0.4, 4.4]])
+        fwd, lat = compute_corridor_projection(offs, axes)
+        self.assertGreater(float(fwd[0]), VISION_GAP_PROMOTE_DIST_M)
+        self.assertLess(float(lat[0]), VISION_CORRIDOR_MAX_LAT_M)
+        self.assertLess(float(fwd[1]), VISION_GAP_PROMOTE_DIST_M)
+        self.assertGreater(float(lat[1]), VISION_CORRIDOR_MAX_LAT_M)
+        self.assertAlmostEqual(float(fwd[2]), 4.4, places=5)
+        self.assertAlmostEqual(float(lat[2]), 0.4, places=5)
 
         # Cardinal yaw snapping keeps angles within jitter of {0, +/-pi/2, pi}
         torch.manual_seed(0)
