@@ -20,6 +20,7 @@ from isaaclab.scene import InteractiveSceneCfg
 from isaaclab.sensors import ContactSensorCfg, RayCasterCfg, patterns
 from isaaclab.utils import configclass
 from isaaclab_newton.physics import MJWarpSolverCfg, NewtonCfg, NewtonCollisionPipelineCfg, NewtonShapeCfg
+from isaaclab_newton.sim.schemas import NewtonArticulationCfg
 
 from go2_rl_lab.physics import BodyComBucketRandomizationCfg
 from go2_rl_lab.tasks.mixed.mdp.events import randomize_action_joint_pos_offset
@@ -393,6 +394,11 @@ class ThunderRecoveryEnvCfg(ManagerBasedRLEnvCfg):
 
     def __post_init__(self):
         self.scene.robot = robot_cfg(pose=POSE, spawn_height=POSE_SPAWN_HEIGHT)
+        # Enable full physical self-collision (calf/wheel/thigh/base) for all-pose fall recovery.
+        # Verified zero false self-overlaps in thunder_v5.urdf at POSE (ncon=0); isolate USD cache from locomotion.
+        self.scene.robot.spawn.self_collision = True
+        self.scene.robot.spawn.usd_dir = os.path.join(self.scene.robot.spawn.usd_dir, "recovery_self_col")
+        self.scene.robot.spawn.articulation_props = [NewtonArticulationCfg(self_collision_enabled=True)]
         self.scene.contact_forces.track_air_time = True
         self.decimation = 4
         self.episode_length_s = RECOVERY_EPISODE_LENGTH_S
@@ -411,7 +417,7 @@ class ThunderRecoveryEnvCfg(ManagerBasedRLEnvCfg):
         solver = ThunderMJWarpSolverCfg(
             class_type="thunder_lab3.tasks.thunder.mdp.randomization:NewtonThunderMJWarpManager",
             njmax=RECOVERY_SOLVER_NJMAX,
-            nconmax=128,
+            nconmax=160,
             cone="pyramidal",
             impratio=1,
             integrator="implicitfast",
@@ -525,7 +531,7 @@ class ThunderRecoveryPlayEnvCfg(ThunderRecoveryEnvCfg):
         solver = ThunderMJWarpSolverCfg(
             class_type="thunder_lab3.tasks.thunder.mdp.randomization:NewtonThunderMJWarpManager",
             njmax=RECOVERY_SOLVER_NJMAX,
-            nconmax=128,
+            nconmax=160,
             cone="pyramidal",
             impratio=1,
             integrator="implicitfast",
