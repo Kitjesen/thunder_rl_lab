@@ -478,7 +478,7 @@ class ThunderRecoveryPolishEnvCfg(ThunderRecoveryEnvCfg):
                 seed=42,
             ),
         )
-        self.sim.physics = replace(self.sim.physics, solver_cfg=solver)
+        self.sim.physics = replace(self.sim.physics, class_type=None, solver_cfg=solver)
 
 
 @configclass
