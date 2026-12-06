@@ -326,11 +326,11 @@ class RecoveryPolishRewardsCfg(RecoveryRewardsCfg):
     upright_stillness_hold = RewardTermCfg(
         func=rec_mdp.upright_stillness_hold,
         weight=5.5,
-        params={"w_var": 0.04, "v_var": 0.04, "dw_var": 0.06, "dq_leg_var": 0.015},
+        params={"w_var": 0.08, "v_var": 0.08, "dw_var": 0.45, "dq_leg_var": 0.25},
     )
     standing_joint_freeze = RewardTermCfg(
         func=rec_mdp.standing_joint_freeze_l2,
-        weight=-1.20,
+        weight=-0.25,
         params={"min_height": 0.36, "min_neg_gz": 0.94},
     )
     airborne_wheel_spin = RewardTermCfg(func=rec_mdp.airborne_wheel_spin, weight=-0.30)

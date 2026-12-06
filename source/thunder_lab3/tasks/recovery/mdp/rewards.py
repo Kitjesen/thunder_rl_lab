@@ -279,17 +279,12 @@ def upright_stillness_hold(
 
 
 def standing_joint_freeze_l2(env, min_height: float = 0.36, min_neg_gz: float = 0.94) -> torch.Tensor:
-    """Strictly standing-gated freeze penalty killing leg creeping, wheel drift & action jitter once upright."""
+    """Strictly standing-gated physical joint-velocity freeze penalty (no noisy raw-action cliff) killing leg & wheel creep."""
     s = _shared_state(env)
     standing = ((s["h_rel"] > float(min_height)) & (s["neg_gz"] > float(min_neg_gz))).float()
     dq_leg2 = s["dq_leg"].square().clamp(max=25.0).sum(dim=1)
     dq_whl2 = s["dq_whl"].square().clamp(max=25.0).sum(dim=1)
-    am = getattr(env, "action_manager", None)
-    if am is not None and hasattr(am, "action") and hasattr(am, "prev_action"):
-        act_diff2 = (am.action - am.prev_action).square().clamp(max=16.0).sum(dim=1)
-    else:
-        act_diff2 = torch.zeros_like(dq_leg2)
-    return s["cw"] * standing * (dq_leg2 + 0.50 * dq_whl2 + 0.50 * act_diff2)
+    return s["cw"] * standing * (dq_leg2 + 0.30 * dq_whl2)
 
 
 # ---------------------------------------------------------------------------
