@@ -44,7 +44,9 @@ from ..config import (
     VISION_STAGNATION_MIN_FWD_M,
     VISION_STAGNATION_TIMEOUT_S,
     VISION_STALL_DEMOTE_RATIO,
+    VISION_STONES_MAX_LAT_M,
     VISION_TERRAIN_MAX_COMMANDS,
+    VISION_TILE_EXIT_MARGIN_M,
     VISION_TRAVERSE_PROMOTE_DIST_M,
     compute_corridor_projection,
     compute_heading_lock_wz,
@@ -71,6 +73,7 @@ class VisionVelocityCommand(UniformVelocityCommand):
         self.travel_axis[:, 0] = 1.0
         self.heading_locked = torch.zeros(n, device=dev, dtype=torch.bool)
         self.is_beam = torch.zeros(n, device=dev, dtype=torch.bool)
+        self.is_stones = torch.zeros(n, device=dev, dtype=torch.bool)
         self.forward_proj = torch.zeros(n, device=dev, dtype=torch.float32)
         self.forward_peak = torch.zeros(n, device=dev, dtype=torch.float32)
         self.abs_lateral = torch.zeros(n, device=dev, dtype=torch.float32)
@@ -185,7 +188,12 @@ class VisionVelocityCommand(UniformVelocityCommand):
         self.forward_proj = fwd
         self.forward_peak = torch.maximum(self.forward_peak, fwd)
         self.abs_lateral = lat
-        self.max_abs_lateral = torch.maximum(self.max_abs_lateral, lat)
+        # Freeze peak lateral excursion once the robot clears the obstacle (>4.8 m) so post-finish deck drift never voids promotion
+        self.max_abs_lateral = torch.where(
+            self.forward_peak < 4.8,
+            torch.maximum(self.max_abs_lateral, lat),
+            self.max_abs_lateral,
+        )
 
         dt = float(self._env.step_dt)
         bad_h = self.heading_locked & (self.heading_err_abs > float(VISION_MAX_HEADING_ERR_RAD))
@@ -230,6 +238,7 @@ class VisionVelocityCommand(UniformVelocityCommand):
                     beam |= masks[name][ids]
             self.heading_locked[ids] = locked
             self.is_beam[ids] = beam
+            self.is_stones[ids] = masks["stepping_stones"][ids] if "stepping_stones" in masks else False
 
             robot = self._env.scene["robot"]
             spawn_yaw = math_utils.euler_xyz_from_quat(tensor(robot.data.root_quat_w)[ids])[2]
@@ -304,6 +313,7 @@ class VisionTerrainLevels(ManagerTermBase):
             cmd_dist = cmd_term.commanded_move_distance[ids]
             locked = cmd_term.heading_locked[ids]
             is_beam = cmd_term.is_beam[ids]
+            is_stones = cmd_term.is_stones[ids]
 
             zero = torch.zeros(env.num_envs, device=env.device, dtype=torch.bool)
             is_oneway_climb = (masks.get("high_platform", zero) | masks.get("consecutive_walls", zero))[ids]
@@ -314,7 +324,11 @@ class VisionTerrainLevels(ManagerTermBase):
             lat_lim = torch.where(
                 is_beam,
                 torch.full_like(max_lat, float(VISION_BEAM_MAX_LAT_M)),
-                torch.full_like(max_lat, float(VISION_CORRIDOR_MAX_LAT_M)),
+                torch.where(
+                    is_stones,
+                    torch.full_like(max_lat, float(VISION_STONES_MAX_LAT_M)),
+                    torch.full_like(max_lat, float(VISION_CORRIDOR_MAX_LAT_M)),
+                ),
             )
             req_fwd = torch.where(
                 is_gap,
@@ -436,6 +450,7 @@ def corridor_deviation_termination(
     heading_grace_s: float = VISION_HEADING_GRACE_S,
     instant_heading_rad: float = VISION_INSTANT_HEADING_ERR_RAD,
     max_lateral_m: float = VISION_CORRIDOR_MAX_LAT_M,
+    stones_lateral_m: float = VISION_STONES_MAX_LAT_M,
     beam_lateral_m: float = VISION_BEAM_MAX_LAT_M,
 ) -> torch.Tensor:
     """Terminate if the policy deliberately turns away (>55 deg sustained / >78 deg instant) or escapes laterally."""
@@ -444,13 +459,43 @@ def corridor_deviation_termination(
     lat_lim = torch.where(
         cmd_term.is_beam,
         torch.full_like(cmd_term.abs_lateral, float(beam_lateral_m)),
-        torch.full_like(cmd_term.abs_lateral, float(max_lateral_m)),
+        torch.where(
+            cmd_term.is_stones,
+            torch.full_like(cmd_term.abs_lateral, float(stones_lateral_m)),
+            torch.full_like(cmd_term.abs_lateral, float(max_lateral_m)),
+        ),
     )
     bad_heading = (cmd_term.heading_bad_time >= float(heading_grace_s)) | (
         cmd_term.heading_err_abs > float(instant_heading_rad)
     )
     escaped_lat = cmd_term.abs_lateral > lat_lim
     return active & (bad_heading | escaped_lat)
+
+
+def vision_tile_exit_timeout(
+    env,
+    margin_m: float = VISION_TILE_EXIT_MARGIN_M,
+) -> torch.Tensor:
+    """Clean time-out truncation right before exiting the assigned 12x12 m tile so neighbor seams never poison grading."""
+    gen = env.scene.terrain.cfg.terrain_generator
+    xy = tensor(env.scene["robot"].data.root_pos_w)[:, :2]
+    sz_cfg = tuple(float(v) for v in gen.size)
+    key = (sz_cfg, float(margin_m), xy.device, xy.dtype)
+    cache = getattr(env, "_thunder_vision_tile_exit_cache", None)
+    if cache is None or cache[0] != key:
+        half_limit = torch.tensor(
+            [max(1.0, 0.5 * sz_cfg[0] - float(margin_m)), max(1.0, 0.5 * sz_cfg[1] - float(margin_m))],
+            device=xy.device,
+            dtype=xy.dtype,
+        )
+        try:
+            env._thunder_vision_tile_exit_cache = (key, half_limit)
+        except Exception:
+            pass
+    else:
+        half_limit = cache[1]
+    offset = (xy - env.scene.env_origins[:, :2]).abs()
+    return (offset > half_limit).any(dim=1)
 
 
 def parkour_stagnation_termination(

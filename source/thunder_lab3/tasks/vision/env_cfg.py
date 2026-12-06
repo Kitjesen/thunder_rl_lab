@@ -121,6 +121,7 @@ from .mdp.commands_and_curriculum import (
     parkour_stagnation_termination,
     pit_fall_termination,
     reset_vision_aligned,
+    vision_tile_exit_timeout,
 )
 from .mdp.observations import (
     StudentPropHistTerm,
@@ -142,6 +143,7 @@ from .mdp.rewards import (
     vision_action_smoothness_l2,
     vision_base_height_l2,
     vision_hip_deviation_l1,
+    vision_knee_collapse_guard_l2,
     vision_lin_vel_z_l2,
     vision_obstacle_stride_clearance,
     vision_orientation_l2,
@@ -435,6 +437,9 @@ class VisionRewardsCfg:
             "l2_scale": FRESH_POSTURE_L2_SCALE,
             "leap_deadband_rad": 1.00,
             "leap_excess_scale": 1.2,
+            "climb_flat_scale": 0.60,
+            "climb_deadband_rad": 1.05,
+            "climb_excess_scale": 1.5,
         },
     )
     smooth_symmetry_l2 = RewardTermCfg(
@@ -447,15 +452,19 @@ class VisionRewardsCfg:
             "smooth_terrains": SMOOTH_ROLLING_VISION_TERRAINS,
             "leap_terrains": ("gap", "balance_beam", "climb_down"),
             "leap_scale": 0.12,
+            "climb_flat_scale": 0.50,
+            "climb_active_scale": 0.10,
         },
     )
     knee_collapse_guard_l2 = RewardTermCfg(
-        func=thunder_mdp.knee_collapse_guard_l2,
+        func=vision_knee_collapse_guard_l2,
         weight=KNEE_COLLAPSE_GUARD_L2_WEIGHT,
         params={
             "asset_cfg": CALVES,
             "min_calf_rad": KNEE_COLLAPSE_MIN_CALF_RAD,
             "smooth_terrains": SMOOTH_ROLLING_VISION_TERRAINS,
+            "extreme_min_calf_rad": 0.75,
+            "extreme_scale": 0.50,
         },
     )
     lin_vel_z_l2 = RewardTermCfg(func=vision_lin_vel_z_l2, weight=VISION_LIN_VEL_Z_WEIGHT)
@@ -502,6 +511,7 @@ class VisionCurriculumCfg:
 @configclass
 class VisionTerminationsCfg:
     time_out = TerminationTermCfg(func=lab_mdp.time_out, time_out=True)
+    tile_exit = TerminationTermCfg(func=vision_tile_exit_timeout, time_out=True)
     terrain_out_of_bounds = TerminationTermCfg(func=thunder_mdp.terrain_out_of_bounds, params={"distance_buffer": 3.0})
     pit_fall = TerminationTermCfg(func=pit_fall_termination)
     bad_orientation = TerminationTermCfg(func=bad_orientation_vision)
@@ -515,6 +525,8 @@ class VisionTerminationsCfg:
 
 def _configure_vision_playback(cfg) -> None:
     cfg.curriculum = None
+    if hasattr(cfg.terminations, "tile_exit"):
+        cfg.terminations.tile_exit = None
     cfg.events.play_camera_reset = EventTermCfg(func=thunder_mdp.follow_play_camera, mode="reset")
     cfg.events.play_camera_interval = EventTermCfg(
         func=thunder_mdp.follow_play_camera,

@@ -234,8 +234,10 @@ VISION_MAX_HEADING_ERR_RAD = math.radians(55.0)
 VISION_INSTANT_HEADING_ERR_RAD = math.radians(78.0)
 VISION_HEADING_GRACE_S = 0.40
 VISION_CORRIDOR_MAX_LAT_M = 1.65
+VISION_STONES_MAX_LAT_M = 2.25
 VISION_BEAM_MAX_LAT_M = 0.90
-VISION_STAGNATION_TIMEOUT_S = 6.0
+VISION_TILE_EXIT_MARGIN_M = 0.25
+VISION_STAGNATION_TIMEOUT_S = 8.0
 VISION_STAGNATION_MIN_FWD_M = 0.35
 VISION_STAGNATION_MIN_CLIMB_Z_M = 0.08
 
@@ -261,9 +263,13 @@ VISION_BEAM_YAW_JITTER_RAD = math.radians(5.0)
 VISION_BAD_ORIENTATION_LIMIT_RAD = 2.05  # Allows dynamic high-platform rearing (~117 deg) while rejecting flips
 VISION_PIT_FALL_DEPTH_M = 0.25  # 25 cm below deck level = clean chasm fall termination without lip-graze false kills
 VISION_PIT_FALL_TERRAINS: tuple[str, ...] = ("gap", "stepping_stones", "pallets", "balance_beam")
-# 180 N (~37% of 49.15 kg / 482 N weight): blocks hard crashes on flat/slopes/stairs while exempting parkour & chasms
+# 180 N (~37% of 49.15 kg / 482 N weight): blocks hard crashes on flat/curb while exempting steep stairs, rough slopes & parkour
+# (which keep smooth undesired_contacts penalties + bad_orientation flip termination so noisy grazes never false-demote)
 VISION_BASE_ILLEGAL_CONTACT_N = 180.0
 VISION_BASE_CONTACT_EXEMPT_TERRAINS: tuple[str, ...] = (
+    "rough_slope",
+    "stairs_up",
+    "stairs_down",
     "high_platform",
     "box_up_down",
     "consecutive_walls",

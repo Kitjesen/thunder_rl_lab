@@ -545,9 +545,11 @@ def vision_smooth_symmetry_l2(
     lateral_std: float,
     smooth_terrains: tuple[str, ...] = SMOOTH_ROLLING_VISION_TERRAINS,
     leap_terrains: tuple[str, ...] = ("gap", "balance_beam", "climb_down"),
-    leap_scale: float = 0.45,
+    leap_scale: float = 0.12,
+    climb_flat_scale: float = 0.50,
+    climb_active_scale: float = 0.10,
 ) -> torch.Tensor:
-    """Enforce L/R sagittal symmetry on flat/slopes (1.0x) and gap/beam/drop leaps (0.45x, kills asymmetric donkey-kicks)."""
+    """Enforce L/R sagittal symmetry on flat/slopes (1.0x), climb flat approach/summit (0.5x), and gentle guard during leaps/climbs."""
     smooth = thunder_mdp.smooth_leg_symmetry_l2(
         env,
         command_name=command_name,
@@ -562,7 +564,19 @@ def vision_smooth_symmetry_l2(
         lateral_std=lateral_std,
         smooth_terrains=leap_terrains,
     )
-    return smooth + float(leap_scale) * leap
+    climb_raw = thunder_mdp.smooth_leg_symmetry_l2(
+        env,
+        command_name=command_name,
+        asset_cfg=asset_cfg,
+        lateral_std=lateral_std,
+        smooth_terrains=CLIMB_VISION_TERRAINS,
+    )
+    climb_scale = torch.where(
+        is_active_climb_zone(env),
+        torch.full_like(climb_raw, float(climb_active_scale)),
+        torch.full_like(climb_raw, float(climb_flat_scale)),
+    )
+    return smooth + float(leap_scale) * leap + climb_scale * climb_raw
 
 
 def vision_posture_l1(
@@ -574,10 +588,13 @@ def vision_posture_l1(
     slope_scale: float,
     stairs_down_scale: float,
     l2_scale: float = 0.0,
-    leap_deadband_rad: float = 0.55,
-    leap_excess_scale: float = 4.0,
+    leap_deadband_rad: float = 1.00,
+    leap_excess_scale: float = 1.2,
+    climb_flat_scale: float = 0.60,
+    climb_deadband_rad: float = 1.05,
+    climb_excess_scale: float = 1.5,
 ) -> torch.Tensor:
-    """Base rolling posture plus a >=0.55 rad deadbanded guard preventing rear-leg hyper-extension over gaps/drops."""
+    """Base rolling posture plus deadbanded over-flexion guards on leaps and climb zones (normal posture on flat climb approaches)."""
     base = thunder_mdp.flat_rolling_posture_l1(
         env,
         asset_cfg=asset_cfg,
@@ -591,7 +608,54 @@ def vision_posture_l1(
     data = env.scene[asset_cfg.name].data
     ids = asset_cfg.joint_ids
     diff = (tensor(data.joint_pos)[:, ids] - tensor(data.default_joint_pos)[:, ids]).abs()
-    excess = (diff - float(leap_deadband_rad)).clamp_min(0.0)
-    leap_pen = float(leap_excess_scale) * (excess.sum(dim=1) + float(l2_scale) * excess.square().sum(dim=1))
+
+    leap_ex = (diff - float(leap_deadband_rad)).clamp_min(0.0)
+    leap_pen = float(leap_excess_scale) * (leap_ex.sum(dim=1) + float(l2_scale) * leap_ex.square().sum(dim=1))
     on_leap = _mask_union(env, ("gap", "balance_beam", "climb_down"))
-    return torch.where(on_leap, base + leap_pen, base)
+    out = torch.where(on_leap, base + leap_pen, base)
+
+    # Climb tiles: restore normal rolling posture on flat spawn/summit decks; use wide deadband near walls so 85 cm climbs stay free
+    # while blocking exaggerated front-wheel flips over the nose/D435i camera.
+    on_climb = _mask_union(env, CLIMB_VISION_TERRAINS)
+    if bool(on_climb.any()):
+        active_climb = is_active_climb_zone(env)
+        flat_dev = float(climb_flat_scale) * float(flat_moving_scale) * (
+            diff.sum(dim=1) + float(l2_scale) * diff.square().sum(dim=1)
+        )
+        climb_ex = (diff - float(climb_deadband_rad)).clamp_min(0.0)
+        climb_pen = float(climb_excess_scale) * (climb_ex.sum(dim=1) + float(l2_scale) * climb_ex.square().sum(dim=1))
+        climb_cost = torch.where(active_climb, climb_pen, flat_dev)
+        out = torch.where(on_climb, out + climb_cost, out)
+    return out
+
+
+def vision_knee_collapse_guard_l2(
+    env,
+    asset_cfg: SceneEntityCfg,
+    min_calf_rad: float,
+    smooth_terrains: tuple[str, ...] = SMOOTH_ROLLING_VISION_TERRAINS,
+    extreme_min_calf_rad: float = 0.75,
+    extreme_scale: float = 0.50,
+    max_penalty: float = 4.0,
+) -> torch.Tensor:
+    """Protect normal knee extension on smooth/flat climb approaches while globally blocking extreme calf inversions."""
+    smooth_cost = thunder_mdp.knee_collapse_guard_l2(
+        env,
+        asset_cfg=asset_cfg,
+        min_calf_rad=min_calf_rad,
+        smooth_terrains=smooth_terrains + CLIMB_VISION_TERRAINS,
+        max_penalty=max_penalty,
+    )
+    # Relax standard knee threshold inside active wall-climb zones, keeping only the extreme inversion floor globally
+    in_active_climb = is_active_climb_zone(env)
+    standard_cost = torch.where(in_active_climb, torch.zeros_like(smooth_cost), smooth_cost)
+    global_extreme = thunder_mdp.knee_collapse_guard_l2(
+        env,
+        asset_cfg=asset_cfg,
+        min_calf_rad=float(extreme_min_calf_rad),
+        smooth_terrains=tuple(env.scene.terrain.cfg.terrain_generator.sub_terrains.keys())
+        if getattr(env.scene.terrain.cfg, "terrain_generator", None) is not None
+        else smooth_terrains,
+        max_penalty=max_penalty,
+    )
+    return (standard_cost + float(extreme_scale) * global_extreme).clamp(max=float(max_penalty))

@@ -715,6 +715,29 @@ class TestThunderVisionAme2(unittest.TestCase):
         std_lo = pol._current_std(torch.zeros(4, VISION_NUM_ACTIONS))
         self.assertGreaterEqual(float(std_lo.min()), 0.0499)
 
+    def test_tile_exit_and_steep_terrain_curriculum_contracts(self):
+        from thunder_lab3.tasks.vision.config import (
+            VISION_BASE_CONTACT_EXEMPT_TERRAINS,
+            VISION_CORRIDOR_MAX_LAT_M,
+            VISION_GAP_PROMOTE_DIST_M,
+            VISION_STAGNATION_TIMEOUT_S,
+            VISION_STONES_MAX_LAT_M,
+            VISION_TILE_EXIT_MARGIN_M,
+            VISION_TILE_SIZE_M,
+        )
+
+        # Clean tile-exit boundary must lie past gap dual-chasm promotion (5.20 m) yet strictly inside 6.0 m tile seam
+        half_x = 0.5 * VISION_TILE_SIZE_M[0]
+        exit_lim = half_x - VISION_TILE_EXIT_MARGIN_M
+        self.assertGreater(exit_lim, VISION_GAP_PROMOTE_DIST_M + 0.30)
+        self.assertLess(exit_lim, half_x - 0.10)
+        # Steep stairs & rough_slope exempt from 180 N noisy belly-graze instant-kill (retain soft undesired_contacts)
+        for name in ("stairs_up", "stairs_down", "rough_slope"):
+            self.assertIn(name, VISION_BASE_CONTACT_EXEMPT_TERRAINS)
+        # Brick-staggered stepping_stones corridor allows lateral stone-to-stone weaving without false corridor kills
+        self.assertGreater(VISION_STONES_MAX_LAT_M, VISION_CORRIDOR_MAX_LAT_M)
+        self.assertGreaterEqual(VISION_STAGNATION_TIMEOUT_S, 8.0)
+
     def test_stepping_stones_zero_perimeter_moat_and_brick_stagger(self):
         from thunder_lab3.tasks.vision.config import (
             VISION_NUM_ROWS,
