@@ -368,6 +368,36 @@ class RecoveryPolishRewardsCfg(RecoveryRewardsCfg):
         weight=-0.40,
         params={"threshold_n": 700.0, "scale_n": 600.0, "max_excess_n": 2500.0, "active_after_step": 25},
     )
+    frnet_horiz_shear_force = RewardTermCfg(func=rec_mdp.frnet_horiz_shear_force, weight=-0.20)
+    nonwheel_ground_scrape_shear = RewardTermCfg(
+        func=rec_mdp.nonwheel_ground_scrape_shear,
+        weight=-0.25,
+        params={"force_threshold_n": 40.0, "active_after_step": 25},
+    )
+    thigh_chassis_pinch_guard = RewardTermCfg(
+        func=rec_mdp.thigh_chassis_pinch_guard,
+        weight=-0.80,
+        params={"hip_threshold_rad": 0.34, "hip_margin_rad": 0.06, "force_scale_n": 500.0, "active_after_step": 25},
+    )
+    action_clip_excess_l1 = RewardTermCfg(
+        func=rec_mdp.action_clip_excess_l1,
+        weight=-0.45,
+        params={"max_excess": 12.0},
+    )
+    leg_pos_soft_limits = RewardTermCfg(
+        func=rec_mdp.leg_pos_soft_limits,
+        weight=-1.20,
+        params={
+            "normalized": True,
+            "hip_soft": 0.31,
+            "hip_margin": 0.06,
+            "thigh_soft": 2.82,
+            "thigh_margin": 0.13,
+            "calf_lo_soft": 0.15,
+            "calf_hi_soft": 2.85,
+            "calf_margin": 0.15,
+        },
+    )
     wheel_self_collision = RewardTermCfg(
         func=rec_mdp.wheel_self_collision_guard, weight=-15.0, params={"min_gap_m": 0.08}
     )

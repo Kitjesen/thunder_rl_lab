@@ -54,16 +54,23 @@ def _indices(env):
         s_nonwheel = [s_names.index(n) for n in RECOVERY_BODY_CONTACT_NAMES]
         s_limbs = [s_names.index(n) for n in RECOVERY_BODY_CONTACT_NAMES[1:]]
         s_tc = [s_names.index(n) for n in RECOVERY_THIGH_CALF_BODY_NAMES]
+        s_thighs = [s_names.index(n) for n in RECOVERY_THIGH_CALF_BODY_NAMES[:4]]
         s_base = s_names.index("base_link")
+        scrape_names = ("base_link",) + tuple(RECOVERY_THIGH_CALF_BODY_NAMES)
+        s_scrape = [s_names.index(n) for n in scrape_names]
+        r_scrape = [robot.body_names.index(n) for n in scrape_names]
         cached = {
             "j_leg": torch.tensor(j_all[:12], dtype=torch.long, device=dev),
             "j_whl": torch.tensor(j_all[12:], dtype=torch.long, device=dev),
             "j_all": torch.tensor(j_all, dtype=torch.long, device=dev),
             "r_wheels": torch.tensor(r_wheels, dtype=torch.long, device=dev),
+            "r_scrape": torch.tensor(r_scrape, dtype=torch.long, device=dev),
             "s_wheels": torch.tensor(s_wheels, dtype=torch.long, device=dev),
             "s_nonwheel": torch.tensor(s_nonwheel, dtype=torch.long, device=dev),
             "s_limbs": torch.tensor(s_limbs, dtype=torch.long, device=dev),
             "s_tc": torch.tensor(s_tc, dtype=torch.long, device=dev),
+            "s_thighs": torch.tensor(s_thighs, dtype=torch.long, device=dev),
+            "s_scrape": torch.tensor(s_scrape, dtype=torch.long, device=dev),
             "s_base": s_base,
         }
         env._recovery_reward_indices = cached
@@ -441,6 +448,76 @@ def frnet_horiz_shear_force(env) -> torch.Tensor:
     return s["cw"] * ((tc_xy + base_xy) / 100.0).clamp(max=15.0)
 
 
+def nonwheel_ground_scrape_shear(
+    env,
+    force_threshold_n: float = 40.0,
+    active_after_step: int = 25,
+) -> torch.Tensor:
+    """Penalizes Coulomb tangential scraping on flat/sloped ground: loaded base/thigh/calf sliding horizontally."""
+    s = _shared_state(env)
+    idx = _indices(env)
+    active = (env.episode_length_buf >= int(active_after_step)).float()
+    if "peak_forces_norm" in s:
+        f_n = s["peak_forces_norm"][:, idx["s_scrape"]]
+    else:
+        f_n = torch.linalg.vector_norm(s["forces_w"][:, idx["s_scrape"], :], dim=-1)
+    load = (f_n - float(force_threshold_n)).clamp(0.0, 2000.0) / 500.0
+    v_xy = s.get("scrape_v_xy")
+    if v_xy is None:
+        robot = env.scene["robot"]
+        bv = getattr(robot.data, "body_lin_vel_w", None)
+        if bv is None:
+            return torch.zeros(f_n.shape[0], device=f_n.device, dtype=f_n.dtype)
+        bv_t = bv.torch if hasattr(bv, "torch") else bv
+        v_xy = torch.linalg.vector_norm(
+            torch.nan_to_num(bv_t[:, idx["r_scrape"], :2], nan=0.0, posinf=0.0, neginf=0.0), dim=-1
+        )
+    scrape = (load * v_xy.clamp(0.0, 3.0)).sum(dim=1).clamp(max=15.0)
+    return active * s["cw"] * scrape
+
+
+def thigh_chassis_pinch_guard(
+    env,
+    hip_threshold_rad: float = 0.34,
+    hip_margin_rad: float = 0.06,
+    force_scale_n: float = 500.0,
+    active_after_step: int = 25,
+) -> torch.Tensor:
+    """Suppresses base_link <-> thigh_Link self-collision pinching when hip is jammed past +-0.34 rad under load."""
+    s = _shared_state(env)
+    idx = _indices(env)
+    active = (env.episode_length_buf >= int(active_after_step)).float()
+    hips = s["q_leg"][:, [0, 3, 6, 9]]
+    hip_ex = ((hips.abs() - float(hip_threshold_rad)).clamp_min(0.0) / float(hip_margin_rad)).clamp(max=3.0).square()
+    if "peak_forces_norm" in s:
+        f_thigh = s["peak_forces_norm"][:, idx["s_thighs"]]
+    else:
+        f_thigh = torch.linalg.vector_norm(s["forces_w"][:, idx["s_thighs"], :], dim=-1)
+    load = (f_thigh / float(force_scale_n)).clamp(0.0, 3.0)
+    return active * s["cw"] * (hip_ex * load).sum(dim=1).clamp(max=15.0)
+
+
+def action_clip_excess_l1(env, max_excess: float = 12.0) -> torch.Tensor:
+    """Bounded L1 penalty on raw action overshoot past physical clip bounds (eliminates +-40 raw-hip windup)."""
+    s = _shared_state(env)
+    am = getattr(env, "action_manager", None)
+    if am is None or not hasattr(am, "get_term"):
+        return torch.zeros(s["q_leg"].shape[0], device=s["q_leg"].device, dtype=s["q_leg"].dtype)
+    leg_term = am.get_term("joint_pos")
+    leg_ex = getattr(leg_term, "clip_excess_raw", None)
+    pen = torch.zeros(s["q_leg"].shape[0], device=s["q_leg"].device, dtype=s["q_leg"].dtype)
+    if leg_ex is not None:
+        pen = pen + leg_ex.clamp(0.0, float(max_excess)).mean(dim=1)
+    try:
+        whl_term = am.get_term("joint_vel")
+        whl_ex = getattr(whl_term, "clip_excess_raw", None)
+        if whl_ex is not None:
+            pen = pen + 0.5 * whl_ex.clamp(0.0, float(max_excess)).mean(dim=1)
+    except Exception:
+        pass
+    return s["cw"] * pen
+
+
 def body_xy_anchor(env, deadband_m: float = 0.35, max_clip_m: float = 4.0) -> torch.Tensor:
     """FR-Net body-bias anchor: keeps recovery in-place and penalizes rolling down stairs/slopes."""
     s = _shared_state(env)
@@ -551,8 +628,18 @@ def leg_target_rate_l2(env) -> torch.Tensor:
     return s["motion_gate"] * (rate / 12.0).square().sum(dim=1)
 
 
-def leg_pos_soft_limits(env) -> torch.Tensor:
-    """Penalizes legs crowding hard boundaries while leaving straight-leg push-off (calf=+-2.95) free."""
+def leg_pos_soft_limits(
+    env,
+    normalized: bool = False,
+    hip_soft: float = 0.37,
+    hip_margin: float = 0.04,
+    thigh_soft: float = 2.88,
+    thigh_margin: float = 0.12,
+    calf_lo_soft: float = 0.08,
+    calf_hi_soft: float = 2.92,
+    calf_margin: float = 0.14,
+) -> torch.Tensor:
+    """Penalizes legs crowding hard boundaries while leaving safe rollover range free (normalized mode for polish)."""
     s = _shared_state(env)
     q = s["q_leg"]
     # FR(0,1,2), FL(3,4,5), RR(6,7,8), RL(9,10,11)
@@ -560,14 +647,30 @@ def leg_pos_soft_limits(env) -> torch.Tensor:
     thighs = q[:, [1, 4, 7, 10]]
     calves_pos = q[:, [2, 11]]
     calves_neg = q[:, [5, 8]]
-    pen = (
-        (hips.abs() - 0.37).clamp_min(0.0).square().sum(dim=1)
-        + (thighs.abs() - 2.88).clamp_min(0.0).square().sum(dim=1)
-        + (0.08 - calves_pos).clamp_min(0.0).square().sum(dim=1)
-        + (calves_pos - 2.92).clamp_min(0.0).square().sum(dim=1)
-        + (calves_neg + 0.08).clamp_min(0.0).square().sum(dim=1)
-        + (-2.92 - calves_neg).clamp_min(0.0).square().sum(dim=1)
-    )
+    h_ex = (hips.abs() - float(hip_soft)).clamp_min(0.0)
+    t_ex = (thighs.abs() - float(thigh_soft)).clamp_min(0.0)
+    cp_lo = (float(calf_lo_soft) - calves_pos).clamp_min(0.0)
+    cp_hi = (calves_pos - float(calf_hi_soft)).clamp_min(0.0)
+    cn_lo = (calves_neg + float(calf_lo_soft)).clamp_min(0.0)
+    cn_hi = (-float(calf_hi_soft) - calves_neg).clamp_min(0.0)
+    if normalized:
+        pen = (
+            (h_ex / float(hip_margin)).square().clamp(max=6.0).sum(dim=1)
+            + (t_ex / float(thigh_margin)).square().clamp(max=6.0).sum(dim=1)
+            + (cp_lo / float(calf_margin)).square().clamp(max=6.0).sum(dim=1)
+            + (cp_hi / float(calf_margin)).square().clamp(max=6.0).sum(dim=1)
+            + (cn_lo / float(calf_margin)).square().clamp(max=6.0).sum(dim=1)
+            + (cn_hi / float(calf_margin)).square().clamp(max=6.0).sum(dim=1)
+        )
+    else:
+        pen = (
+            h_ex.square().sum(dim=1)
+            + t_ex.square().sum(dim=1)
+            + cp_lo.square().sum(dim=1)
+            + cp_hi.square().sum(dim=1)
+            + cn_lo.square().sum(dim=1)
+            + cn_hi.square().sum(dim=1)
+        )
     return s["cw"] * pen
 
 

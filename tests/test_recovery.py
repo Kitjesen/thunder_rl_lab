@@ -425,6 +425,71 @@ class TestRecoveryConfigAndSafety(unittest.TestCase):
         self.assertAlmostEqual(float(fpen[0]), 1.0, places=5)
         self.assertAlmostEqual(float(fpen[1]), 0.0, places=5)
 
+    def test_hard_limit_pinch_clip_excess_and_scrape_shear_guards(self):
+        from thunder_lab3.tasks.recovery.mdp.rewards import (
+            action_clip_excess_l1,
+            leg_pos_soft_limits,
+            nonwheel_ground_scrape_shear,
+            thigh_chassis_pinch_guard,
+        )
+
+        class _FakePosTerm:
+            clip_excess_raw = torch.tensor([[0.0] * 12, [40.0, 0.0, 0.0] * 4])
+
+        class _FakeVelTerm:
+            clip_excess_raw = torch.tensor([[0.0] * 4, [2.0] * 4])
+
+        class _FakeAM:
+            def get_term(self, name):
+                return _FakePosTerm() if name == "joint_pos" else _FakeVelTerm()
+
+        class _MockForceEnv:
+            common_step_counter = 400
+            episode_length_buf = torch.tensor([60, 60])
+            action_manager = _FakeAM()
+            _recovery_reward_indices = {
+                "s_thighs": torch.tensor([1, 2, 3, 4], dtype=torch.long),
+                "s_scrape": torch.tensor([0, 1, 2, 3, 4], dtype=torch.long),
+            }
+            _recovery_reward_step_cache = (
+                400,
+                {
+                    "state": {
+                        "cw": 1.0,
+                        # row 0: safe POSE inside all deadbands; row 1: hip jammed past 0.40 + calf at 0.02
+                        "q_leg": torch.tensor([
+                            [-0.12, -0.93, 1.96, 0.12, 0.93, -1.96, -0.12, 0.93, -1.96, 0.12, -0.93, 1.96],
+                            [-0.41, -0.25, 0.02, 0.42, -0.25, -0.02, -0.40, 0.0, -1.5, -0.43, -0.25, 1.7],
+                        ]),
+                        "peak_forces_norm": torch.tensor([
+                            [0.0, 0.0, 0.0, 0.0, 0.0],
+                            [500.0, 900.0, 600.0, 0.0, 850.0],
+                        ]),
+                        "scrape_v_xy": torch.tensor([
+                            [0.0, 0.0, 0.0, 0.0, 0.0],
+                            [1.2, 1.0, 0.8, 0.0, 1.5],
+                        ]),
+                    }
+                },
+            )
+
+        env = _MockForceEnv()
+        clip_p = action_clip_excess_l1(env, max_excess=12.0)
+        lim_p = leg_pos_soft_limits(
+            env, normalized=True, hip_soft=0.31, hip_margin=0.06, thigh_soft=2.82, thigh_margin=0.13,
+            calf_lo_soft=0.15, calf_hi_soft=2.85, calf_margin=0.15,
+        )
+        pinch_p = thigh_chassis_pinch_guard(env, hip_threshold_rad=0.34, hip_margin_rad=0.06)
+        scrape_p = nonwheel_ground_scrape_shear(env, force_threshold_n=40.0, active_after_step=25)
+        self.assertEqual(float(clip_p[0]), 0.0)
+        self.assertAlmostEqual(float(clip_p[1]), 5.0, places=4)  # (4*12/12) + 0.5*2.0
+        self.assertEqual(float(lim_p[0]), 0.0)
+        self.assertGreater(float(lim_p[1]), 8.0)   # strong normalized barrier when hips/calves jam hard stops
+        self.assertEqual(float(pinch_p[0]), 0.0)
+        self.assertGreater(float(pinch_p[1]), 5.0)  # strong guard on loaded thigh with |hip| > 0.34
+        self.assertEqual(float(scrape_p[0]), 0.0)
+        self.assertGreater(float(scrape_p[1]), 4.0)  # strong guard on loaded horizontal scraping
+
 
 if __name__ == "__main__":
     unittest.main()
