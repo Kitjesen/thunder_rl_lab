@@ -93,6 +93,9 @@ from .config import (
     TEACHER_MAP_NOISE_STD_M,
     VISION_BASE_HEIGHT_WEIGHT,
     VISION_BASE_ILLEGAL_CONTACT_N,
+    VISION_CALF_MAX_RAD_GENERAL,
+    VISION_CALF_MAX_RAD_PARKOUR,
+    VISION_CALF_OVEREXT_WEIGHT,
     VISION_CLIMB_ON_SUMMIT_CLEAN_WEIGHT,
     VISION_CLIMB_PROGRESS_WEIGHT,
     VISION_CLIMB_SUMMIT_SUCCESS_WEIGHT,
@@ -111,6 +114,7 @@ from .config import (
     VISION_TERRAIN_SCHEMA,
     VISION_TRACK_LIN_WEIGHT,
     VISION_TRACK_YAW_WEIGHT,
+    VISION_UNDESIRED_CONTACT_WEIGHT,
     VISION_WHEEL_EDGE_PENALTY_WEIGHT,
 )
 from .mdp.commands_and_curriculum import (
@@ -137,16 +141,18 @@ from .mdp.observations import (
 from .mdp.rewards import (
     SMOOTH_ROLLING_VISION_TERRAINS,
     VisionClimbProgress,
+    VisionObstacleStrideClearance,
     airborne_wheel_spin_l2,
     leg_torque_barrier_l2,
     parkour_rebound_penalty,
     parkour_stall_penalty,
     vision_action_smoothness_l2,
     vision_base_height_l2,
+    vision_calf_overextension_l2,
     vision_hip_deviation_l1,
     vision_knee_collapse_guard_l2,
     vision_lin_vel_z_l2,
-    vision_obstacle_stride_clearance,
+    vision_obstacle_trot_cadence,
     vision_orientation_l2,
     vision_posture_l1,
     vision_smooth_symmetry_l2,
@@ -367,13 +373,19 @@ class VisionRewardsCfg:
         params={"sensor_cfg": WHEEL_CONTACTS},
     )
     obstacle_stride = RewardTermCfg(
-        func=vision_obstacle_stride_clearance,
+        func=VisionObstacleStrideClearance,
         weight=VISION_OBSTACLE_STRIDE_WEIGHT,
         params={
             "sensor_cfg": WHEEL_CONTACTS,
             "asset_cfg": WHEEL_BODIES_CFG,
-            "trot_scale": VISION_OBSTACLE_TROT_WEIGHT / VISION_OBSTACLE_STRIDE_WEIGHT,
+            "min_clear_m": 0.03,
+            "full_clear_m": 0.10,
         },
+    )
+    obstacle_trot = RewardTermCfg(
+        func=vision_obstacle_trot_cadence,
+        weight=VISION_OBSTACLE_TROT_WEIGHT,
+        params={"sensor_cfg": WHEEL_CONTACTS},
     )
     wheel_slip_l2 = RewardTermCfg(
         func=thunder_mdp.wheel_slip_l2,
@@ -424,12 +436,16 @@ class VisionRewardsCfg:
         func=vision_orientation_l2,
         weight=FRESH_FLAT_ORIENTATION_L2_WEIGHT,
         params={
-            "chasm_max_pitch_deg": 35.0,
-            "chasm_roll_scale": 0.45,
-            "chasm_pitch_scale": 0.25,
+            "chasm_max_pitch_deg": 30.0,
+            "chasm_roll_scale": 0.50,
+            "chasm_pitch_scale": 0.30,
             "inclined_max_pitch_deg": 36.0,
             "inclined_max_roll_deg": 10.0,
-            "inclined_scale": 0.60,
+            "inclined_scale": 0.70,
+            "climb_max_roll_deg": 14.0,
+            "climb_roll_scale": 0.50,
+            "drop_max_pitch_deg": 48.0,
+            "drop_pitch_scale": 0.40,
         },
     )
     joint_pos_penalty_l1 = RewardTermCfg(
@@ -442,7 +458,7 @@ class VisionRewardsCfg:
             "stand_still_scale": FRESH_STAND_STILL_POSTURE_SCALE,
             "slope_scale": 10.0,
             "stairs_down_scale": FRESH_STAIRS_DOWN_POSTURE_SCALE,
-            "stairs_up_scale": 2.0,
+            "stairs_up_scale": 1.0,
             "l2_scale": FRESH_POSTURE_L2_SCALE,
             "leap_deadband_rad": 1.00,
             "leap_excess_scale": 1.2,
@@ -460,9 +476,9 @@ class VisionRewardsCfg:
             "lateral_std": FRESH_SMOOTH_SYMMETRY_LAT_STD,
             "smooth_terrains": SMOOTH_ROLLING_VISION_TERRAINS,
             "leap_terrains": ("gap", "balance_beam", "climb_down"),
-            "leap_scale": 0.12,
+            "leap_scale": 0.18,
             "climb_flat_scale": 0.50,
-            "climb_active_scale": 0.10,
+            "climb_active_scale": 0.30,
         },
     )
     knee_collapse_guard_l2 = RewardTermCfg(
@@ -472,6 +488,15 @@ class VisionRewardsCfg:
             "asset_cfg": CALVES,
             "min_calf_rad": KNEE_COLLAPSE_MIN_CALF_RAD,
             "smooth_terrains": SMOOTH_ROLLING_VISION_TERRAINS,
+        },
+    )
+    calf_overextension_l2 = RewardTermCfg(
+        func=vision_calf_overextension_l2,
+        weight=VISION_CALF_OVEREXT_WEIGHT,
+        params={
+            "asset_cfg": CALVES,
+            "general_max_rad": VISION_CALF_MAX_RAD_GENERAL,
+            "parkour_max_rad": VISION_CALF_MAX_RAD_PARKOUR,
         },
     )
     lin_vel_z_l2 = RewardTermCfg(func=vision_lin_vel_z_l2, weight=VISION_LIN_VEL_Z_WEIGHT)
@@ -495,7 +520,7 @@ class VisionRewardsCfg:
     )
     undesired_contacts = RewardTermCfg(
         func=vision_undesired_contacts,
-        weight=UNDESIRED_CONTACT_WEIGHT,
+        weight=VISION_UNDESIRED_CONTACT_WEIGHT,
         params={
             "threshold": UNDESIRED_CONTACT_THRESHOLD_N,
             "sensor_cfg": NONWHEEL_CONTACTS,

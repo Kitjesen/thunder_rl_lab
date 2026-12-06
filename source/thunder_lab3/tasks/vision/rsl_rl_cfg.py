@@ -42,7 +42,7 @@ class ThunderVisionTeacherRunnerCfg(Ame2RunnerCfg):
         init_noise_std=0.85,
         noise_std_type="log",
         min_noise_std=0.05,
-        max_noise_std=1.25,
+        max_noise_std=1.15,
     )
     algorithm = Ame2AlgorithmCfg(
         num_learning_epochs=2,  # 2x exact L/R symmetry -> 4 effective passes/rollout
@@ -54,9 +54,9 @@ class ThunderVisionTeacherRunnerCfg(Ame2RunnerCfg):
         use_clipped_value_loss=True,
         renorm_max_value_loss=100.0,
         multi_head_critic=True,
-        entropy_coef=0.0005,
+        entropy_coef=0.0008,
         entropy_coef_final=0.00015,
-        entropy_anneal_start=3500,
+        entropy_anneal_start=2500,
         entropy_anneal_end=9000,
         optimizer="muon",
         learning_rate=1.0e-3,

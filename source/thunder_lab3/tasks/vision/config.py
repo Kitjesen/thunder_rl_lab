@@ -263,8 +263,8 @@ VISION_BEAM_YAW_JITTER_RAD = math.radians(5.0)
 VISION_BAD_ORIENTATION_LIMIT_RAD = 2.05  # Allows dynamic high-platform rearing (~117 deg) while rejecting flips
 VISION_PIT_FALL_DEPTH_M = 0.25  # 25 cm below deck level = clean chasm fall termination without lip-graze false kills
 VISION_PIT_FALL_TERRAINS: tuple[str, ...] = ("gap", "stepping_stones", "pallets", "balance_beam")
-# 180 N (~37% of 49.15 kg / 482 N weight): blocks hard crashes on flat/curb while exempting steep stairs, rough slopes & parkour
-# (which keep smooth undesired_contacts penalties + bad_orientation flip termination so noisy grazes never false-demote)
+# 180 N (~37% of 49.15 kg / 482 N weight): blocks hard crashes on flat/curb/stepping_stones/pallets/gap/beam
+# while exempting steep stairs, rough slopes & vertical climb walls (which keep smooth undesired_contacts + bad_orientation)
 VISION_BASE_ILLEGAL_CONTACT_N = 180.0
 VISION_BASE_CONTACT_EXEMPT_TERRAINS: tuple[str, ...] = (
     "rough_slope",
@@ -275,19 +275,21 @@ VISION_BASE_CONTACT_EXEMPT_TERRAINS: tuple[str, ...] = (
     "consecutive_walls",
     "climb_down",
     "discrete_boxes",
-    "gap",
-    "stepping_stones",
-    "pallets",
-    "balance_beam",
 )
-VISION_CLIMB_SUMMIT_CLEARANCE_M = 0.32
+VISION_CLIMB_SUMMIT_CLEARANCE_M = 0.30
 VISION_CLIMB_DECK_MARGIN_M = 0.05
 VISION_CLIMB_MIN_DECK_Z_M = 0.06
 VISION_WHEEL_RADIUS_M = 0.10
 VISION_CLIMB_MIN_WHEELS_CONTACT = 2
+VISION_CLIMB_MIN_SUMMIT_WHEELS = 3
 VISION_CLIMB_CONTACT_THRESHOLD_N = 10.0
 VISION_GAP_NEAR_CHASM_DROP_M = 0.25
 VISION_BOX_DROP_ZONE_M = 0.16
+VISION_VOID_DROP_THRESHOLD_M = 0.25
+VISION_VOID_CLEARANCE_GAP_M = 0.10
+VISION_VOID_CLEARANCE_STONES_M = 0.08
+VISION_CALF_MAX_RAD_GENERAL = 2.30
+VISION_CALF_MAX_RAD_PARKOUR = 2.50
 
 # Vision + parkour wheel-leg reward weights
 VISION_TRACK_LIN_WEIGHT = 2.4
@@ -295,13 +297,15 @@ VISION_TRACK_YAW_WEIGHT = 1.2
 VISION_CLIMB_PROGRESS_WEIGHT = 2.5
 VISION_CLIMB_SUMMIT_SUCCESS_WEIGHT = 260.0
 VISION_CLIMB_ON_SUMMIT_CLEAN_WEIGHT = 1.8
-VISION_WHEEL_EDGE_PENALTY_WEIGHT = -1.4
+VISION_WHEEL_EDGE_PENALTY_WEIGHT = -1.8
 VISION_PARKOUR_STALL_WEIGHT = -1.5
 VISION_PARKOUR_REBOUND_WEIGHT = -1.5
 VISION_BASE_HEIGHT_WEIGHT = -6.0
 VISION_LIN_VEL_Z_WEIGHT = -1.0
 VISION_OBSTACLE_STRIDE_WEIGHT = 6.5
-VISION_OBSTACLE_TROT_WEIGHT = 0.45
+VISION_OBSTACLE_TROT_WEIGHT = 0.50
+VISION_CALF_OVEREXT_WEIGHT = -6.0
+VISION_UNDESIRED_CONTACT_WEIGHT = -2.0
 
 # Curriculum thresholds
 VISION_CLIMB_PROMOTE_RATIO = 0.85
@@ -595,33 +599,35 @@ def compute_grounded_climb_rewards(
     min_deck_z_m: float = VISION_CLIMB_MIN_DECK_Z_M,
     summit_clearance_m: float = VISION_CLIMB_SUMMIT_CLEARANCE_M,
     min_wheels_contact: int = VISION_CLIMB_MIN_WHEELS_CONTACT,
+    min_summit_wheels: int = VISION_CLIMB_MIN_SUMMIT_WHEELS,
     wheel_radius_m: float = VISION_WHEEL_RADIUS_M,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
-    """Pure-PyTorch grounded climb progress & summit success math (prevents mid-air pogo & spawn-floor hacks)."""
+    """Pure-PyTorch 4-wheel grounded climb progress (40% front / 60% rear) & true all-wheel summit success."""
     active = is_climb_tile & (wall_height > float(min_deck_z_m))
     # Subtract wheel radius so flat-floor spawn (hub z = +0.10 m) measures 0.00 m contact patch height
     wheel_rel_z = (wheel_z - float(wheel_radius_m)) - origin_z.unsqueeze(1)
     grounded = wheel_contact.bool()
     n_grounded = grounded.sum(dim=1)
-
-    inf_fill = torch.full_like(wheel_rel_z, 1e6)
-    grounded_z = torch.where(grounded, wheel_rel_z, inf_fill)
-    min_grounded_z = grounded_z.min(dim=1).values
-    max_grounded_z = torch.where(grounded, wheel_rel_z, torch.full_like(wheel_rel_z, -1e6)).max(dim=1).values
     valid_support = active & (n_grounded >= int(min_wheels_contact))
 
-    support_z = torch.where(valid_support, max_grounded_z.clamp_min(0.0), torch.zeros_like(max_grounded_z))
+    # Canonical wheel order: [0:FR, 1:FL, 2:RR, 3:RL]. Require rear wheels to ascend for 60% of progress!
+    front_z = wheel_rel_z[:, :2].clamp_min(0.0).mean(dim=1)
+    rear_z = wheel_rel_z[:, 2:].clamp_min(0.0).mean(dim=1)
+    blended_z = 0.40 * front_z + 0.60 * rear_z
+    support_z = torch.where(valid_support, blended_z, torch.zeros_like(blended_z))
     clamped_z = torch.minimum(support_z, wall_height)
     delta_z = (clamped_z - max_achieved_z).clamp_min(0.0)
     new_max_z = torch.where(active, torch.maximum(max_achieved_z, clamped_z), max_achieved_z)
     progress_rew = torch.where(active, delta_z / wall_height.clamp_min(0.10), torch.zeros_like(delta_z))
 
+    # True summit requires >= 3 wheels planted on top deck AND ALL 4 wheels (incl. airborne!) cleared above wall_h - 8 cm
+    min_all_wheel_z = wheel_rel_z.min(dim=1).values
     on_deck_wheels = (grounded & (wheel_rel_z >= (wall_height.unsqueeze(1) - float(deck_margin_m)))).sum(dim=1)
     on_summit_now = (
         active
-        & (on_deck_wheels >= int(min_wheels_contact))
+        & (on_deck_wheels >= int(min_summit_wheels))
         & ((root_z - origin_z) >= (wall_height + float(summit_clearance_m)))
-        & (min_grounded_z >= (wall_height - float(deck_margin_m) - 0.10))
+        & (min_all_wheel_z >= (wall_height - float(deck_margin_m) - 0.03))
     )
     first_summit = on_summit_now & (~summit_reached)
     new_summit = summit_reached | on_summit_now
@@ -636,21 +642,40 @@ def compute_chasm_wheel_wall_penalty(
     wheel_contact: torch.Tensor,
     dip_margin_m: torch.Tensor,
     *,
+    over_void: torch.Tensor | None = None,
+    void_clearance_m: torch.Tensor | None = None,
     wheel_radius_m: float = VISION_WHEEL_RADIUS_M,
 ) -> tuple[torch.Tensor, torch.Tensor]:
-    """Penalize wheels dipping below chasm deck level or colliding with vertical chasm walls.
+    """Penalize low-dragging airborne wheels over chasm voids, below-deck dips, and vertical chasm wall hits.
 
     Returns ``(penalty, below_deck_mask)`` where ``penalty`` has shape ``(N,)`` and
-    ``below_deck_mask`` has shape ``(N, 4)`` (True for any wheel whose bottom is deeper than
-    ``-dip_margin_m`` below ``origin_z``). Set ``dip_margin_m = 1e6`` on non-pit terrains to disable.
+    ``below_deck_mask`` has shape ``(N, 4)``. Set ``dip_margin_m = 1e6`` on non-pit terrains to disable.
     """
     wheel_bottom_rel = (wheel_z - float(wheel_radius_m)) - origin_z.unsqueeze(1)
     margin = dip_margin_m.unsqueeze(1)
     dip = (-(wheel_bottom_rel + margin)).clamp_min(0.0)
     below_deck = wheel_bottom_rel < (-margin)
     wall_hit = wheel_contact.bool() & below_deck
-    per_wheel = (dip * 6.0).clamp(max=1.5) + wall_hit.to(dtype=wheel_z.dtype) * 2.5
+
+    void_pen = torch.zeros_like(wheel_bottom_rel)
+    if over_void is not None and void_clearance_m is not None:
+        tgt = void_clearance_m.unsqueeze(1)
+        airborne_over_void = over_void.bool() & (~wheel_contact.bool()) & (tgt > 0.0)
+        deficit = (tgt - wheel_bottom_rel).clamp_min(0.0)
+        raw_void = (deficit * 6.0 + (deficit * 8.0).square()).clamp(max=3.5)
+        void_pen = torch.where(airborne_over_void, raw_void, void_pen)
+
+    per_wheel = (dip * 8.0).clamp(max=2.0) + wall_hit.to(dtype=wheel_z.dtype) * 3.0 + void_pen
     return per_wheel.sum(dim=1), below_deck
+
+
+def compute_calf_overextension_penalty(
+    calf_pos: torch.Tensor,
+    max_calf_rad: torch.Tensor,
+) -> torch.Tensor:
+    """Quadratic barrier preventing straight-leg stilt over-extension (|q_calf| > max_calf_rad; POSE is 1.96 rad)."""
+    excess = (calf_pos.abs() - max_calf_rad.unsqueeze(1)).clamp_min(0.0)
+    return excess.square().sum(dim=1).clamp(max=4.0)
 
 
 def snap_cardinal_yaw(

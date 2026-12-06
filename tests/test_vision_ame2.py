@@ -472,14 +472,16 @@ class TestThunderVisionAme2(unittest.TestCase):
     def test_grounded_climb_rewards_anti_pogo_hack(self):
         # Env 0: mid-air pogo jump (0 wheels grounded) -> must get ZERO progress & ZERO summit
         # Env 1: standing on flat floor at L0 spawn (hub z=0.10 m, root z=0.45 m) vs 0.15 m wall -> ZERO
-        # Env 2: 4 wheels grounded on 0.60 m summit deck (hub z=0.70 m, root z=1.05 m) -> one-shot summit once
-        root_z = torch.tensor([1.10, 0.45, 1.05])
-        origin_z = torch.tensor([0.0, 0.0, 0.0])
+        # Env 2: 4 wheels grounded on 0.60 m summit deck (hub z=0.70 m, root z=1.05 m) -> 100% progress & one-shot summit
+        # Env 3: front-2-wheels hanging on 0.60 m deck while rear wheels dangle in air (z=0.20 m) -> ONLY 40% progress & ZERO summit!
+        root_z = torch.tensor([1.10, 0.45, 1.05, 0.96])
+        origin_z = torch.tensor([0.0, 0.0, 0.0, 0.0])
         wheel_z = torch.tensor(
             [
                 [0.75, 0.75, 0.75, 0.75],
                 [0.10, 0.10, 0.10, 0.10],
                 [0.70, 0.70, 0.70, 0.70],
+                [0.70, 0.70, 0.20, 0.20],
             ]
         )
         wheel_contact = torch.tensor(
@@ -487,12 +489,13 @@ class TestThunderVisionAme2(unittest.TestCase):
                 [False, False, False, False],
                 [True, True, True, True],
                 [True, True, True, True],
+                [True, True, False, False],
             ]
         )
-        wall_h = torch.tensor([0.60, 0.15, 0.60])
-        is_climb = torch.tensor([True, True, True])
-        max_z = torch.zeros(3)
-        summit = torch.zeros(3, dtype=torch.bool)
+        wall_h = torch.tensor([0.60, 0.15, 0.60, 0.60])
+        is_climb = torch.tensor([True, True, True, True])
+        max_z = torch.zeros(4)
+        summit = torch.zeros(4, dtype=torch.bool)
 
         prog, bonus, clean, max_z2, summit2 = compute_grounded_climb_rewards(
             root_z, origin_z, wheel_z, wheel_contact, wall_h, is_climb, max_z, summit
@@ -506,6 +509,11 @@ class TestThunderVisionAme2(unittest.TestCase):
         self.assertAlmostEqual(float(prog[2]), 1.0, places=5)
         self.assertEqual(float(bonus[2]), 1.0)
         self.assertEqual(float(clean[2]), 1.0)
+        # Front-only hang: 0.40 * 0.60 + 0.60 * 0.10 = 0.30 -> 50% progress, ZERO premature summit!
+        self.assertAlmostEqual(float(prog[3]), 0.50, places=5)
+        self.assertEqual(float(bonus[3]), 0.0)
+        self.assertEqual(float(clean[3]), 0.0)
+        self.assertFalse(bool(summit2[3]))
         # Second step on summit gives 0 duplicate one-shot bonus while retaining on_summit_clean
         prog2, bonus2, clean2, _, _ = compute_grounded_climb_rewards(
             root_z, origin_z, wheel_z, wheel_contact, wall_h, is_climb, max_z2, summit2
@@ -543,13 +551,15 @@ class TestThunderVisionAme2(unittest.TestCase):
 
         self.assertEqual(sum(VISION_TERRAIN_COL_COUNTS.values()), VISION_NUM_COLS)
         self.assertEqual(VISION_NUM_COLS, 24)
-        # 49.15 kg Thunder base contact threshold clears minor bumper grazes & exempts parkour/chasms
+        # 49.15 kg Thunder base contact threshold clears minor bumper grazes & exempts vertical climbs/steep stairs,
+        # while keeping base_contact ARMED on stepping_stones/pallets/gap/balance_beam to kill belly-flopping onto stones!
         self.assertGreaterEqual(VISION_BASE_ILLEGAL_CONTACT_N, 150.0)
         for exempt in (
-            "high_platform", "box_up_down", "consecutive_walls", "climb_down",
-            "discrete_boxes", "gap", "stepping_stones", "pallets", "balance_beam",
+            "high_platform", "box_up_down", "consecutive_walls", "climb_down", "discrete_boxes",
         ):
             self.assertIn(exempt, VISION_BASE_CONTACT_EXEMPT_TERRAINS)
+        for armed in ("gap", "stepping_stones", "pallets", "balance_beam"):
+            self.assertNotIn(armed, VISION_BASE_CONTACT_EXEMPT_TERRAINS)
         self.assertEqual(VISION_PIT_FALL_DEPTH_M, 0.25)
         for pit in ("gap", "stepping_stones", "pallets", "balance_beam"):
             self.assertIn(pit, VISION_PIT_FALL_TERRAINS)
@@ -686,15 +696,16 @@ class TestThunderVisionAme2(unittest.TestCase):
             under_body = (xs >= -0.36) & (xs <= 0.36) & (ys.abs() <= 0.28)
             belly_core = (xs.abs() <= 0.24) & (ys.abs() <= 0.20)
             forward_wall = (xs >= -0.32) & (xs <= 1.04) & (ys.abs() <= 0.40)
-            forward_drop = (xs >= -0.32) & (xs <= 1.12) & (ys.abs() <= 0.40)
+            forward_drop = (xs >= -0.75) & (xs <= 1.12) & (ys.abs() <= 0.40)
         # Symmetry around x=0 for under_body & belly_core (old +0.60 bug shifted both to [-0.80, -0.32])
         self.assertAlmostEqual(float(xs[under_body].min()), -0.32, delta=0.05)
         self.assertAlmostEqual(float(xs[under_body].max()), 0.32, delta=0.05)
         self.assertAlmostEqual(float(xs[belly_core].min()), -0.24, delta=0.01)
         self.assertAlmostEqual(float(xs[belly_core].max()), 0.24, delta=0.01)
-        # Full 1.04 m / 1.12 m forward lookahead for walls and chasms (old bug truncated to +0.40/+0.48 m)
+        # Full 1.04 m / 1.12 m forward lookahead AND -0.72 m rear coverage so trailing rear wheels keep is_near_chasm True
         self.assertGreaterEqual(float(xs[forward_wall].max()), 1.00)
         self.assertGreaterEqual(float(xs[forward_drop].max()), 1.08)
+        self.assertLessEqual(float(xs[forward_drop].min()), -0.70)
 
     def test_noise_std_upper_bound_guard(self):
         env_t = _DummyVecEnv(num_envs=4)
@@ -771,6 +782,67 @@ class TestThunderVisionAme2(unittest.TestCase):
         self.assertAlmostEqual(float(pen[2]), 0.0, places=5)
         self.assertFalse(bool(below[2].any()))
         self.assertGreaterEqual(VISION_HEADING_GRACE_S, 0.75)
+
+    def test_round7_clean_posture_void_tuck_and_anti_stilt(self):
+        from thunder_lab3.tasks.vision.config import (
+            VISION_CALF_MAX_RAD_GENERAL,
+            VISION_CALF_MAX_RAD_PARKOUR,
+            VISION_VOID_CLEARANCE_GAP_M,
+            compute_calf_overextension_penalty,
+            compute_chasm_wheel_wall_penalty,
+        )
+
+        # Void tuck clearance:
+        # Env 0: rear wheels airborne over gap void hanging lazily at 0.00 m (wheel_z = 0.10) -> heavy penalty!
+        # Env 1: rear wheels airborne over gap void tucked crisply to +0.12 m (wheel_z = 0.22) -> 0 penalty!
+        # Env 2: grounded wheels standing safely at 0.00 m on edge even if ray reads void -> 0 false void penalty!
+        wheel_z = torch.tensor(
+            [
+                [0.10, 0.10, 0.10, 0.10],
+                [0.10, 0.10, 0.22, 0.22],
+                [0.10, 0.10, 0.10, 0.10],
+            ]
+        )
+        origin_z = torch.zeros(3)
+        contact = torch.tensor(
+            [
+                [True, True, False, False],
+                [True, True, False, False],
+                [True, True, True, True],
+            ]
+        )
+        over_void = torch.tensor(
+            [
+                [False, False, True, True],
+                [False, False, True, True],
+                [False, False, True, True],
+            ]
+        )
+        margins = torch.full((3,), 0.03)
+        void_clr = torch.full((3,), VISION_VOID_CLEARANCE_GAP_M)
+        pen, _ = compute_chasm_wheel_wall_penalty(
+            wheel_z, origin_z, contact, margins, over_void=over_void, void_clearance_m=void_clr
+        )
+        self.assertGreater(float(pen[0]), 2.0)
+        self.assertAlmostEqual(float(pen[1]), 0.0, places=5)
+        self.assertAlmostEqual(float(pen[2]), 0.0, places=5)
+
+        # Anti-stilt calf overextension guard:
+        # Env 0: natural bent POSE (+/-1.96 rad) on stairs -> 0 penalty
+        # Env 1: straight-stilt poke (+/-2.85 rad) on stairs/stones -> sharp quadratic penalty
+        # Env 2: athletic 2.45 rad reach on gap/climb -> 0 penalty (<= 2.50 rad cap)
+        calves = torch.tensor(
+            [
+                [1.96, -1.96, -1.96, 1.96],
+                [2.85, -2.85, -2.40, 2.40],
+                [2.45, -2.45, -2.45, 2.45],
+            ]
+        )
+        max_rad = torch.tensor([VISION_CALF_MAX_RAD_GENERAL, VISION_CALF_MAX_RAD_GENERAL, VISION_CALF_MAX_RAD_PARKOUR])
+        stilt_pen = compute_calf_overextension_penalty(calves, max_rad)
+        self.assertAlmostEqual(float(stilt_pen[0]), 0.0, places=5)
+        self.assertGreater(float(stilt_pen[1]), 0.5)
+        self.assertAlmostEqual(float(stilt_pen[2]), 0.0, places=5)
 
     def test_stepping_stones_zero_perimeter_moat_and_brick_stagger(self):
         from thunder_lab3.tasks.vision.config import (
