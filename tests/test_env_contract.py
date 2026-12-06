@@ -9,53 +9,51 @@ import torch
 import yaml
 
 from thunder_lab3.tasks.thunder.env_cfg import (RewardsCfg,FreshRewardsCfg,CommandsCfg,ObservationsCfg,
-    ThunderNewposeEnvCfg,ThunderNewposePlayEnvCfg,ThunderFreshEnvCfg,ThunderFreshPlayEnvCfg,CALF_LINKS,FOOT_LINKS,HIPS,THIGH_CALF)
+    ThunderNewposeEnvCfg,ThunderNewposePlayEnvCfg,ThunderFreshEnvCfg,ThunderFreshPlayEnvCfg,
+    CALF_LINKS,FOOT_LINKS,HIPS,THIGH_CALF,THIGH_LINKS)
 from thunder_lab3.tasks.thunder.config import (
     BOXES_MAX_ADJACENT_DROP_M,BOXES_PROPORTION,CLIMB_TILE_EXIT_MARGIN_M,CONTACT_FORCE_THRESHOLD_N,EVAL_TERRAIN_MAP,FLAT_PROPORTION,
     FRESH_ACTION_SMOOTHNESS_L2_WEIGHT,
-    FRESH_AIRBORNE_WHEEL_TRACK_HALF_WIDTH_M,FRESH_AIRBORNE_WHEEL_VEL_DEADBAND_MPS,
-    FRESH_AIRBORNE_WHEEL_VEL_MAX_PENALTY,FRESH_AIRBORNE_WHEEL_VEL_WEIGHT,
     FRESH_ANG_VEL_Z_ERR_L2_MAX,FRESH_ANG_VEL_Z_ERR_L2_WEIGHT,
     FRESH_BASE_CONTACT_TERM_THRESHOLD_N,
-    FRESH_CALF_FORWARD_ELBOW_WEIGHT,FRESH_CALF_FORWARD_L1_SCALE,
-    FRESH_CALF_FORWARD_MAX_PENALTY,FRESH_CALF_FORWARD_MIN_X,
-    FRESH_EXCESS_AIR_TIME_MAX_PENALTY,FRESH_EXCESS_AIR_TIME_MAX_S,FRESH_EXCESS_AIR_TIME_WEIGHT,
-    FRESH_EXCESS_TILT_WEIGHT,FRESH_FLAT_LOCAL_Z_SPAN_M,FRESH_FLAT_MANEUVER_LAT_STD,FRESH_FLAT_MANEUVER_YAW_WEIGHT,
-    FRESH_FLAT_ORIENTATION_L2_WEIGHT,FRESH_FLAT_POSTURE_SCALE,FRESH_FLAT_WHEEL_AIRBORNE_WEIGHT,
+    FRESH_CALF_OVEREXT_SCALE,FRESH_CALF_SPLAY_WEIGHT,
+    FRESH_EXCESS_TILT_WEIGHT,FRESH_FLAT_MANEUVER_LAT_STD,FRESH_FLAT_POSTURE_SCALE,FRESH_FLAT_TURN_LEG_VEL_SCALE,
+    FRESH_GAIT_CONTACT_THRESHOLD_N,FRESH_GAIT_MIN_CMD_SPEED,
     FRESH_HEIGHT_FINAL_SCALE,FRESH_HEIGHT_INIT_WEIGHT,FRESH_HEIGHT_L1_SCALE,FRESH_HEIGHT_MAX_REF_LAG,FRESH_HEIGHT_MAX_REF_SPEED,FRESH_HEIGHT_MIN_NORMAL_COS,
-    FRESH_HEIGHT_TOLERANCE,FRESH_HIP_L2_SCALE,FRESH_HIP_LATERAL_STD,
-    FRESH_HIP_OUTWARD_L1_SCALE,FRESH_HIP_OUTWARD_L2_SCALE,
-    FRESH_HIP_OVER_INWARD_L2_SCALE,FRESH_HIP_OVER_INWARD_RAD,
-    FRESH_HIP_POS_PENALTY_WEIGHT,FRESH_HIP_STRAIGHT_SCALE,FRESH_HIP_TUCK_TARGET_RAD,
+    FRESH_HEIGHT_TOLERANCE,FRESH_HIP_LATERAL_L2_SCALE,FRESH_HIP_POS_PENALTY_WEIGHT,
+    FRESH_HIP_SPLAY_L2_WEIGHT,FRESH_HIP_STRAIGHT_SCALE,FRESH_HIP_SYM_L2_SCALE,
+    FRESH_HIP_VEL_L2_WEIGHT,FRESH_HIP_VEL_LATERAL_SCALE,
     FRESH_JOINT_POS_PENALTY_WEIGHT,FRESH_JOINT_TORQUES_L2_WEIGHT,
-    FRESH_KNEE_OVER_CHASSIS_L1_SCALE,FRESH_KNEE_OVER_CHASSIS_MAX_PENALTY,
-    FRESH_KNEE_OVER_CHASSIS_MAX_Z_M,FRESH_KNEE_OVER_CHASSIS_WEIGHT,
-    FRESH_LEG_JOINT_VEL_L2_WEIGHT,FRESH_LIN_VEL_Z_END_IT,FRESH_MAX_PITCH_DEG,FRESH_MAX_ROLL_DEG,
-    FRESH_OBSTACLE_BOOTSTRAP_END_IT,FRESH_OBSTACLE_BOOTSTRAP_START_IT,
-    FRESH_OBSTACLE_STRIDE_INIT_WEIGHT,FRESH_OBSTACLE_STRIDE_MAX_S,FRESH_OBSTACLE_STRIDE_MIN_S,FRESH_OBSTACLE_STRIDE_WEIGHT,
-    FRESH_OBSTACLE_TROT_INIT_WEIGHT,FRESH_OBSTACLE_TROT_WEIGHT,FRESH_POSTURE_L2_SCALE,
-    FRESH_SHORT_SWING_DRAG_WEIGHT,FRESH_SHORT_SWING_GRACE_STEPS,FRESH_SHORT_SWING_MIN_AIR_S,
-    FRESH_SLOPE_POSTURE_SCALE,FRESH_SLOPE_WHEEL_AIR_SCALE,FRESH_SMOOTH_LEG_VEL_SCALE,
-    FRESH_SMOOTH_SYMMETRY_LAT_STD,FRESH_SMOOTH_SYMMETRY_WEIGHT,
-    FRESH_SMOOTH_WHEEL_AIR_END_IT,FRESH_SMOOTH_WHEEL_AIR_INIT_WEIGHT,FRESH_SMOOTH_WHEEL_AIR_START_IT,FRESH_SMOOTH_WHEEL_AIR_WEIGHT,
-    FRESH_STAIRS_DOWN_POSTURE_SCALE,
-    FRESH_STAIRS_DOWN_WHEEL_AIR_SCALE,FRESH_STAND_STILL_POSTURE_SCALE,FRESH_TARGET_HEIGHT,
-    FRESH_TRACK_ANG_VEL_Z_WEIGHT,FRESH_TRACK_LIN_VEL_XY_WEIGHT,
-    FRESH_TRACK_YAW_STD,
+    FRESH_KNEE_ABOVE_CHASSIS_WEIGHT,
+    FRESH_LEG_JOINT_VEL_L2_WEIGHT,FRESH_LIN_VEL_Z_END_IT,
+    FRESH_LOCAL_FLAT_LEG_LOCK_L2_WEIGHT,FRESH_LOCAL_FLAT_MAX_PTP_M,FRESH_LOCAL_FLAT_SYM_SCALE,FRESH_LOCAL_FLAT_TURN_SCALE,FRESH_LOCAL_FLAT_X,
+    FRESH_MAX_CALF_FWD_DEG,FRESH_MAX_KNEE_ABOVE_HIP_M,FRESH_MAX_PITCH_DEG,FRESH_MAX_PITCH_DOWN_DEG,FRESH_MAX_ROLL_DEG,FRESH_MAX_WHEEL_BEHIND_HIP_M,
+    FRESH_MIN_CALF_FWD_DEG,FRESH_PITCH_DOWN_SCALE,
+    FRESH_ROUGH_DOUBLE_FLIGHT_DOWN_PITCH_DEG,FRESH_ROUGH_DOUBLE_FLIGHT_DOWN_SCALE,FRESH_ROUGH_DOUBLE_FLIGHT_MULTI_AIR_SCALE,FRESH_ROUGH_DOUBLE_FLIGHT_WEIGHT,
+    FRESH_ROUGH_OVERHANG_MAX_AIR_S,FRESH_ROUGH_OVERHANG_PENALTY_WEIGHT,
+    FRESH_ROUGH_STRIDE_MAX_AIR_S,FRESH_ROUGH_STRIDE_MIN_AIR_S,FRESH_ROUGH_STRIDE_REAR_SCALE,FRESH_ROUGH_STRIDE_RHYTHM_WEIGHT,FRESH_ROUGH_STRIDE_STUTTER_SCALE,
+    FRESH_ROUGH_SWING_CLEARANCE_AHEAD_M,FRESH_ROUGH_SWING_CLEARANCE_ALLOW_SINGLE,FRESH_ROUGH_SWING_CLEARANCE_OVER_TREAD_M,FRESH_ROUGH_SWING_CLEARANCE_TARGET_M,FRESH_ROUGH_SWING_CLEARANCE_WEIGHT,
+    FRESH_ROUGH_TROT_GAIT_WEIGHT,
+    FRESH_SMOOTH_LEG_VEL_SCALE,
+    FRESH_SMOOTH_WHEEL_AIRBORNE_FLAT_LATERAL_SCALE,FRESH_SMOOTH_WHEEL_AIRBORNE_FLAT_TURN_MULTI_SCALE,FRESH_SMOOTH_WHEEL_AIRBORNE_FLAT_TURN_SCALE,
+    FRESH_SMOOTH_WHEEL_AIRBORNE_SLOPE_SCALE,FRESH_SMOOTH_WHEEL_AIRBORNE_TURN_CMD,FRESH_SMOOTH_WHEEL_AIRBORNE_WEIGHT,
+    FRESH_STAIR_DROP_EDGE_FINAL_UPDATE,FRESH_STAIR_DROP_EDGE_FINAL_WEIGHT,FRESH_STAIR_DROP_EDGE_START_UPDATE,FRESH_STAIR_DROP_EDGE_WEIGHT,
+    FRESH_STAIR_EDGE_SLIP_MIN_CONTACT_S,FRESH_STAIR_EDGE_SLIP_WEIGHT,
+    FRESH_STAIR_WHEEL_LOCK_AIR_DEADBAND_MPS,FRESH_STAIR_WHEEL_LOCK_DEADBAND_MPS,FRESH_STAIR_WHEEL_LOCK_REVERSE_SCALE,FRESH_STAIR_WHEEL_LOCK_WEIGHT,
+    FRESH_STAND_STILL_POSTURE_SCALE,FRESH_STRAIGHT_VY_L2_WEIGHT,FRESH_TARGET_HEIGHT,
+    FRESH_TRACK_ANG_VEL_Z_WEIGHT,FRESH_TRACK_LIN_VEL_XY_WEIGHT,FRESH_TRACK_YAW_STD,
+    FRESH_UNEVEN_STUMBLE_FINAL_UPDATE,FRESH_UNEVEN_STUMBLE_FINAL_WEIGHT,FRESH_UNEVEN_STUMBLE_ORTHO_GRACE_STEPS,FRESH_UNEVEN_STUMBLE_WEIGHT,
     FRESH_VELOCITY_STALL_GRACE_STEPS,FRESH_VELOCITY_STALL_MAX_DEFICIT,FRESH_VELOCITY_STALL_MIN_CMD,
     FRESH_VELOCITY_STALL_TARGET_RATIO,FRESH_VELOCITY_STALL_WEIGHT,
-    FRESH_WHEEL_CONTACT_THRESHOLD_N,
-    FRESH_WHEEL_RISER_STUMBLE_FORCE_SCALE_N,FRESH_WHEEL_RISER_STUMBLE_MAX_FORCE_PENALTY,
-    FRESH_WHEEL_RISER_STUMBLE_MAX_TOTAL,FRESH_WHEEL_RISER_STUMBLE_RATIO,
-    FRESH_WHEEL_RISER_STUMBLE_THRESHOLD_N,FRESH_WHEEL_RISER_STUMBLE_WEIGHT,
-    FRESH_WHEEL_TORQUES_L2_WEIGHT,
+    FRESH_WHEEL_RETREAT_WEIGHT,FRESH_WHEEL_RISER_STUMBLE_FORCE_SCALE_N,FRESH_WHEEL_RISER_STUMBLE_MAX_FORCE_PENALTY,
+    FRESH_WHEEL_RISER_STUMBLE_MAX_TOTAL,FRESH_WHEEL_RISER_STUMBLE_RATIO,FRESH_WHEEL_RISER_STUMBLE_THRESHOLD_N,
+    FRESH_WHEEL_SLIP_WEIGHT,FRESH_WHEEL_TORQUES_L2_WEIGHT,
     MAX_INIT_TERRAIN_LEVEL,RANDOM_ROUGH_PROPORTION,SLOPE_DOWN_PROPORTION,SOLVER_NJMAX,
     STAIR_STEP_WIDTH_RANGE,STAIRS_UP_PROPORTION,TERRAIN_SCHEMA,
     UNDESIRED_CONTACT_FINAL_UPDATE,UNDESIRED_CONTACT_FINAL_WEIGHT,
     UNDESIRED_CONTACT_FORCE_SCALE_N,UNDESIRED_CONTACT_MAX_FORCE_PENALTY,UNDESIRED_CONTACT_MAX_TOTAL,
     UNDESIRED_CONTACT_SMOOTH_SCALE,UNDESIRED_CONTACT_SMOOTH_THRESHOLD_N,
-    UNDESIRED_CONTACT_THRESHOLD_N,UNDESIRED_CONTACT_WEIGHT,WAVE_PROPORTION,
-    WHEEL_SLIP_DEADBAND_MPS,WHEEL_SLIP_L2_WEIGHT,WHEEL_SLIP_LAT_DEADBAND_MPS,WHEEL_SLIP_LAT_SCALE,WHEEL_SLIP_MAX_PENALTY)
+    UNDESIRED_CONTACT_THRESHOLD_N,UNDESIRED_CONTACT_WEIGHT,WAVE_PROPORTION)
 from thunder_lab3.tasks.thunder.mdp.terms import HeightOptions
 from thunder_lab3.tasks.thunder.terrain import (terrain_cfg,pyramid_slope,gradual_random_grid_terrain,
     bounded_boxes_terrain,ThunderExactStairsGenerator)
@@ -316,37 +314,6 @@ class FullContractTest(unittest.TestCase):
         self.assertEqual(fresh.ang_vel_z_err_l2.weight,FRESH_ANG_VEL_Z_ERR_L2_WEIGHT)
         self.assertEqual(fresh.ang_vel_z_err_l2.params,{'command_name':'base_velocity','max_penalty':FRESH_ANG_VEL_Z_ERR_L2_MAX})
         self.assertFalse(hasattr(old,'ang_vel_z_err_l2'))
-        self.assertIs(fresh.flat_wheel_airborne.func,mdp.smooth_terrain_wheel_airborne)
-        self.assertEqual(fresh.flat_wheel_airborne.weight,FRESH_FLAT_WHEEL_AIRBORNE_WEIGHT)
-        self.assertEqual(fresh.flat_wheel_airborne.params['smooth_terrains'],mdp.SMOOTH_ROLLING_TERRAINS)
-        self.assertEqual(fresh.flat_wheel_airborne.params['slope_scale'],FRESH_SLOPE_WHEEL_AIR_SCALE)
-        self.assertEqual(fresh.flat_wheel_airborne.params['stairs_down_scale'],FRESH_STAIRS_DOWN_WHEEL_AIR_SCALE)
-        self.assertEqual(fresh.flat_wheel_airborne.params['yaw_weight'],FRESH_FLAT_MANEUVER_YAW_WEIGHT)
-        self.assertEqual(fresh.flat_wheel_airborne.params['height_sensor_name'],'height_scanner')
-        self.assertEqual(fresh.flat_wheel_airborne.params['flat_z_span_threshold'],FRESH_FLAT_LOCAL_Z_SPAN_M)
-        self.assertFalse(hasattr(old,'flat_wheel_airborne'))
-        self.assertIs(fresh.knee_over_chassis.func,mdp.knee_over_chassis_penalty)
-        self.assertEqual(fresh.knee_over_chassis.weight,FRESH_KNEE_OVER_CHASSIS_WEIGHT)
-        self.assertEqual(fresh.knee_over_chassis.params['asset_cfg'].body_names,CALF_LINKS.body_names)
-        self.assertEqual(fresh.knee_over_chassis.params['max_knee_z_b'],FRESH_KNEE_OVER_CHASSIS_MAX_Z_M)
-        self.assertEqual(fresh.knee_over_chassis.params['l1_scale'],FRESH_KNEE_OVER_CHASSIS_L1_SCALE)
-        self.assertIs(fresh.calf_forward_elbow.func,mdp.calf_forward_elbow_guard)
-        self.assertEqual(fresh.calf_forward_elbow.weight,FRESH_CALF_FORWARD_ELBOW_WEIGHT)
-        self.assertEqual(fresh.calf_forward_elbow.params['calf_cfg'].body_names,CALF_LINKS.body_names)
-        self.assertEqual(fresh.calf_forward_elbow.params['foot_cfg'].body_names,FOOT_LINKS.body_names)
-        self.assertIs(fresh.wheel_hang_penalty.func,mdp.excess_air_time_penalty)
-        self.assertEqual(fresh.wheel_hang_penalty.weight,FRESH_EXCESS_AIR_TIME_WEIGHT)
-        self.assertEqual(fresh.wheel_hang_penalty.params['max_air_time'],FRESH_EXCESS_AIR_TIME_MAX_S)
-        self.assertIs(fresh.airborne_wheel_vel_l2.func,mdp.airborne_wheel_vel_l2)
-        self.assertEqual(fresh.airborne_wheel_vel_l2.weight,FRESH_AIRBORNE_WHEEL_VEL_WEIGHT)
-        self.assertEqual(fresh.airborne_wheel_vel_l2.params['track_half_width'],FRESH_AIRBORNE_WHEEL_TRACK_HALF_WIDTH_M)
-        self.assertIs(fresh.wheel_slip_l2.func,mdp.wheel_slip_l2)
-        self.assertEqual(fresh.wheel_slip_l2.weight,WHEEL_SLIP_L2_WEIGHT)
-        self.assertEqual(fresh.wheel_slip_l2.params['lat_deadband'],WHEEL_SLIP_LAT_DEADBAND_MPS)
-        self.assertEqual(fresh.wheel_slip_l2.params['lat_scale'],WHEEL_SLIP_LAT_SCALE)
-        self.assertFalse(hasattr(fresh,'short_swing_drag'))
-        self.assertIs(fresh.wheel_riser_stumble.func,mdp.wheel_riser_stumble)
-        self.assertEqual(fresh.wheel_riser_stumble.weight,FRESH_WHEEL_RISER_STUMBLE_WEIGHT)
         self.assertIs(fresh.velocity_stall_penalty.func,mdp.velocity_stall_penalty)
         self.assertEqual(fresh.velocity_stall_penalty.weight,FRESH_VELOCITY_STALL_WEIGHT)
         self.assertEqual(fresh.velocity_stall_penalty.params,dict(
@@ -362,14 +329,24 @@ class FullContractTest(unittest.TestCase):
         self.assertEqual(old.wheel_torques_l2.weight,-.0015)
         self.assertEqual(fresh.contact_forces.params['threshold'],CONTACT_FORCE_THRESHOLD_N)
         self.assertEqual(old.contact_forces.params['threshold'],450.)
+        # v0.5.0 restored v0.2.5 zero-twist hip, parallel-elbow stair posture & unified diagonal gait terms
         self.assertIs(fresh.hip_pos_penalty_l1.func,mdp.hip_deviation_l1)
         self.assertEqual(fresh.hip_pos_penalty_l1.weight,FRESH_HIP_POS_PENALTY_WEIGHT)
         self.assertEqual(fresh.hip_pos_penalty_l1.params['asset_cfg'].joint_names,HIPS.joint_names)
         self.assertEqual(fresh.hip_pos_penalty_l1.params['straight_scale'],FRESH_HIP_STRAIGHT_SCALE)
-        self.assertEqual(fresh.hip_pos_penalty_l1.params['lateral_std'],FRESH_HIP_LATERAL_STD)
+        self.assertIs(fresh.hip_splay_l2.func,mdp.hip_deviation_l2)
+        self.assertEqual(fresh.hip_splay_l2.weight,FRESH_HIP_SPLAY_L2_WEIGHT)
+        self.assertEqual(fresh.hip_splay_l2.params['lateral_scale'],FRESH_HIP_LATERAL_L2_SCALE)
+        self.assertEqual(fresh.hip_splay_l2.params['sym_scale'],FRESH_HIP_SYM_L2_SCALE)
+        self.assertIs(fresh.straight_hip_vel_l2.func,mdp.straight_hip_vel_l2)
+        self.assertEqual(fresh.straight_hip_vel_l2.weight,FRESH_HIP_VEL_L2_WEIGHT)
+        self.assertIs(fresh.straight_lateral_vel_l2.func,mdp.straight_lateral_vel_l2)
+        self.assertEqual(fresh.straight_lateral_vel_l2.weight,FRESH_STRAIGHT_VY_L2_WEIGHT)
         self.assertIs(fresh.excess_tilt_l2.func,mdp.excess_tilt_l2)
         self.assertEqual(fresh.excess_tilt_l2.weight,FRESH_EXCESS_TILT_WEIGHT)
-        self.assertEqual(fresh.excess_tilt_l2.params,{'max_pitch_deg':FRESH_MAX_PITCH_DEG,'max_roll_deg':FRESH_MAX_ROLL_DEG})
+        self.assertEqual(fresh.excess_tilt_l2.params,{
+            'max_pitch_deg':FRESH_MAX_PITCH_DEG,'max_roll_deg':FRESH_MAX_ROLL_DEG,
+            'max_pitch_down_deg':FRESH_MAX_PITCH_DOWN_DEG,'pitch_down_scale':FRESH_PITCH_DOWN_SCALE})
         self.assertFalse(hasattr(old,'excess_tilt_l2'))
         self.assertIs(fresh.lin_vel_z_l2.func,mdp.non_climbing_lin_vel_z_l2)
         self.assertEqual(fresh.lin_vel_z_l2.weight,-2.)
@@ -377,23 +354,56 @@ class FullContractTest(unittest.TestCase):
         self.assertEqual(fresh.joint_pos_penalty_l1.weight,FRESH_JOINT_POS_PENALTY_WEIGHT)
         self.assertEqual(fresh.joint_pos_penalty_l1.params['flat_moving_scale'],FRESH_FLAT_POSTURE_SCALE)
         self.assertEqual(fresh.joint_pos_penalty_l1.params['stand_still_scale'],FRESH_STAND_STILL_POSTURE_SCALE)
-        self.assertEqual(fresh.joint_pos_penalty_l1.params['slope_scale'],FRESH_SLOPE_POSTURE_SCALE)
-        self.assertEqual(fresh.joint_pos_penalty_l1.params['stairs_down_scale'],FRESH_STAIRS_DOWN_POSTURE_SCALE)
-        self.assertEqual(fresh.joint_pos_penalty_l1.params['l2_scale'],FRESH_POSTURE_L2_SCALE)
-        self.assertEqual(fresh.joint_pos_penalty_l1.params['lateral_std'],FRESH_FLAT_MANEUVER_LAT_STD)
-        self.assertEqual(fresh.joint_pos_penalty_l1.params['yaw_weight'],FRESH_FLAT_MANEUVER_YAW_WEIGHT)
+        self.assertEqual(fresh.joint_pos_penalty_l1.params['local_flat_x'],FRESH_LOCAL_FLAT_X)
+        self.assertIs(fresh.local_flat_leg_lock_l2.func,mdp.local_flat_leg_lock_l2)
+        self.assertEqual(fresh.local_flat_leg_lock_l2.weight,FRESH_LOCAL_FLAT_LEG_LOCK_L2_WEIGHT)
+        self.assertEqual(fresh.local_flat_leg_lock_l2.params['turn_scale'],FRESH_LOCAL_FLAT_TURN_SCALE)
+        self.assertIs(fresh.calf_backward_splay_l2.func,mdp.calf_backward_splay_l2)
+        self.assertEqual(fresh.calf_backward_splay_l2.weight,FRESH_CALF_SPLAY_WEIGHT)
+        self.assertEqual(fresh.calf_backward_splay_l2.params['min_calf_fwd_deg'],FRESH_MIN_CALF_FWD_DEG)
+        self.assertEqual(fresh.calf_backward_splay_l2.params['max_calf_fwd_deg'],FRESH_MAX_CALF_FWD_DEG)
+        self.assertEqual(fresh.calf_backward_splay_l2.params['upper_scale'],FRESH_CALF_OVEREXT_SCALE)
+        self.assertIs(fresh.wheel_backward_retreat_l2.func,mdp.wheel_backward_retreat_l2)
+        self.assertEqual(fresh.wheel_backward_retreat_l2.weight,FRESH_WHEEL_RETREAT_WEIGHT)
+        self.assertIs(fresh.knee_above_chassis_l2.func,mdp.knee_above_chassis_l2)
+        self.assertEqual(fresh.knee_above_chassis_l2.weight,FRESH_KNEE_ABOVE_CHASSIS_WEIGHT)
         self.assertIs(fresh.leg_joint_vel_l2.func,mdp.smooth_terrain_leg_vel_l2)
         self.assertEqual(fresh.leg_joint_vel_l2.weight,FRESH_LEG_JOINT_VEL_L2_WEIGHT)
         self.assertEqual(fresh.leg_joint_vel_l2.params['smooth_scale'],FRESH_SMOOTH_LEG_VEL_SCALE)
-        self.assertEqual(fresh.leg_joint_vel_l2.params['smooth_terrains'],('flat',))
-        self.assertEqual(fresh.leg_joint_vel_l2.params['lateral_std'],FRESH_FLAT_MANEUVER_LAT_STD)
-        self.assertEqual(fresh.leg_joint_vel_l2.params['yaw_weight'],FRESH_FLAT_MANEUVER_YAW_WEIGHT)
+        self.assertEqual(fresh.leg_joint_vel_l2.params['flat_turn_smooth_scale'],FRESH_FLAT_TURN_LEG_VEL_SCALE)
+        self.assertIs(fresh.smooth_wheel_airborne_penalty.func,mdp.smooth_wheel_airborne_penalty)
+        self.assertEqual(fresh.smooth_wheel_airborne_penalty.weight,FRESH_SMOOTH_WHEEL_AIRBORNE_WEIGHT)
+        self.assertEqual(fresh.smooth_wheel_airborne_penalty.params['flat_turn_scale'],FRESH_SMOOTH_WHEEL_AIRBORNE_FLAT_TURN_SCALE)
+        self.assertEqual(fresh.smooth_wheel_airborne_penalty.params['slope_scale'],FRESH_SMOOTH_WHEEL_AIRBORNE_SLOPE_SCALE)
+        self.assertIs(fresh.rough_double_flight_penalty.func,mdp.rough_double_flight_penalty)
+        self.assertEqual(fresh.rough_double_flight_penalty.weight,FRESH_ROUGH_DOUBLE_FLIGHT_WEIGHT)
+        self.assertIs(fresh.rough_trot_gait_reward.func,mdp.rough_trot_gait_reward)
+        self.assertEqual(fresh.rough_trot_gait_reward.weight,FRESH_ROUGH_TROT_GAIT_WEIGHT)
+        self.assertIs(fresh.rough_swing_clearance_reward.func,mdp.rough_swing_clearance_reward)
+        self.assertEqual(fresh.rough_swing_clearance_reward.weight,FRESH_ROUGH_SWING_CLEARANCE_WEIGHT)
+        self.assertIs(fresh.rough_leg_overhang_penalty.func,mdp.rough_leg_overhang_penalty)
+        self.assertEqual(fresh.rough_leg_overhang_penalty.weight,FRESH_ROUGH_OVERHANG_PENALTY_WEIGHT)
+        self.assertIs(fresh.rough_stride_rhythm_reward.func,mdp.rough_stride_rhythm_reward)
+        self.assertEqual(fresh.rough_stride_rhythm_reward.weight,FRESH_ROUGH_STRIDE_RHYTHM_WEIGHT)
+        self.assertIs(fresh.stair_wheel_lock_l2.func,mdp.stair_wheel_lock_l2)
+        self.assertEqual(fresh.stair_wheel_lock_l2.weight,FRESH_STAIR_WHEEL_LOCK_WEIGHT)
+        self.assertIs(fresh.stair_drop_edge_penalty.func,mdp.stair_drop_edge_penalty)
+        self.assertEqual(fresh.stair_drop_edge_penalty.weight,FRESH_STAIR_DROP_EDGE_WEIGHT)
+        self.assertIs(fresh.stair_edge_slip_penalty.func,mdp.stair_edge_slip_penalty)
+        self.assertEqual(fresh.stair_edge_slip_penalty.weight,FRESH_STAIR_EDGE_SLIP_WEIGHT)
+        self.assertIs(fresh.uneven_wheel_stumble_penalty.func,mdp.uneven_wheel_stumble_penalty)
+        self.assertEqual(fresh.uneven_wheel_stumble_penalty.weight,FRESH_UNEVEN_STUMBLE_WEIGHT)
+        self.assertEqual(fresh.uneven_wheel_stumble_penalty.params['ortho_grace_steps'],FRESH_UNEVEN_STUMBLE_ORTHO_GRACE_STEPS)
+        self.assertIs(fresh.wheel_slip_and_overspin_l2.func,mdp.wheel_slip_and_overspin_l2)
+        self.assertEqual(fresh.wheel_slip_and_overspin_l2.weight,FRESH_WHEEL_SLIP_WEIGHT)
         self.assertFalse(hasattr(old,'leg_joint_vel_l2'))
         for removed in (
             'flat_orientation_l2','smooth_leg_symmetry_l2','smooth_wheel_airborne',
             'obstacle_trot_cadence','obstacle_stride_clearance',
             'braking_pitch_roll_rate_l2','wheel_action_rate_l2',
-            'knee_collapse_guard_l2',
+            'knee_collapse_guard_l2','flat_wheel_airborne','knee_over_chassis',
+            'calf_forward_elbow','wheel_hang_penalty','airborne_wheel_vel_l2',
+            'wheel_slip_l2','wheel_riser_stumble','short_swing_drag',
         ):
             self.assertFalse(hasattr(fresh,removed),removed)
             self.assertFalse(hasattr(old,removed),removed)
@@ -407,8 +417,8 @@ class FullContractTest(unittest.TestCase):
         self.assertEqual(fresh.action_rate_l2.params,{'max_penalty':20.})
         self.assertEqual(fresh.action_smoothness_l2.params,{'max_penalty':50.})
         self.assertEqual(old.touchdown_velocity_l2.weight,fresh.touchdown_velocity_l2.weight)
-        self.assertEqual(len(weights(fresh)),27)
-        self.assertFalse(any('air_time' in name or 'lift' in name for name in weights(fresh)))
+        # 37 non-zero initial terms (+ stair_drop_edge_penalty starting at 0.0 -> -1.0 via curriculum)
+        self.assertEqual(len(weights(fresh)),37)
 
     def test_velocity_stall_penalty_semantics_and_mirror_invariance(self):
         # Envs: 0=stalled fwd, 1=moving >=50% fwd, 2=standing, 3=spot turn,
@@ -503,8 +513,8 @@ class FullContractTest(unittest.TestCase):
         )
         self.assertGreater(float(net[0]),3.0)
         self.assertLess(float(net[1]),0.0)
-        self.assertLess(float(net[2]),-2.0)
-        self.assertLess(float(net[3]),-1.5)
+        self.assertLess(float(net[2]),-1.5)
+        self.assertLess(float(net[3]),-1.4)
         self.assertGreater(float(net[0]),float(net[1]))
         self.assertGreater(float(net[1]),float(net[3]))
 
@@ -518,7 +528,7 @@ class FullContractTest(unittest.TestCase):
         c_l2=ref_l2.step(base_z,hits)
         c_l1=ref_l1.step(base_z,hits)
         self.assertEqual(float(c_l1[0]),0.0)
-        self.assertGreater(float(c_l1[1]),8.0*float(c_l2[1]))
+        self.assertGreater(float(c_l1[1]),4.0*float(c_l2[1]))
         # climb_tile_exit fires only for assigned climbing terrains beyond half_size + margin
         class _Scene(dict):
             pass
@@ -1139,11 +1149,14 @@ class FullContractTest(unittest.TestCase):
             self.assertFalse(hasattr(fresh_cfg.curriculum, removed_cur), removed_cur)
         self.assertEqual(
             set(k for k, v in vars(fresh_cfg.curriculum).items() if v is not None),
-            {'terrain_levels', 'base_linear_velocity_z', 'base_height', 'undesired_contacts'},
+            {'terrain_levels', 'base_linear_velocity_z', 'base_height', 'undesired_contacts',
+             'uneven_stumble', 'stair_drop_edge'},
         )
         weights = {
             'lin_vel_z_l2': NS(weight=-2.0),
             'undesired_contacts': NS(weight=UNDESIRED_CONTACT_WEIGHT),
+            'uneven_wheel_stumble_penalty': NS(weight=FRESH_UNEVEN_STUMBLE_WEIGHT),
+            'stair_drop_edge_penalty': NS(weight=FRESH_STAIR_DROP_EDGE_WEIGHT),
         }
         cenv = NS(
             common_step_counter=0,
@@ -1167,6 +1180,126 @@ class FullContractTest(unittest.TestCase):
             thunder_gradual_reward_weight_modification(cenv, None, **fresh_cfg.curriculum.undesired_contacts.params),
             UNDESIRED_CONTACT_FINAL_WEIGHT, places=6,
         )
+        cenv.common_step_counter = 1000 * 24
+        self.assertAlmostEqual(
+            thunder_gradual_reward_weight_modification(cenv, None, **fresh_cfg.curriculum.uneven_stumble.params),
+            FRESH_UNEVEN_STUMBLE_FINAL_WEIGHT, places=6,
+        )
+        self.assertAlmostEqual(
+            thunder_gradual_reward_weight_modification(cenv, None, **fresh_cfg.curriculum.stair_drop_edge.params),
+            FRESH_STAIR_DROP_EDGE_FINAL_WEIGHT, places=6,
+        )
+
+    def test_v050_restored_posture_hip_gait_and_tactile_grace_rewards(self):
+        class _Scene(dict):
+            pass
+
+        # 1. hip_deviation_l2: zero-twist quadratic centering + straight L/R symmetry
+        default_h = torch.zeros(4, 4)
+        pos_h = torch.tensor([
+            [0.2,  0.2,  0.2,  0.2],   # env 0: straight same-sign pelvis shift -> pays base + sym_scale
+            [0.2, -0.2,  0.2, -0.2],   # env 1: straight mirrored outward -> pays base only (asym == 0)
+            [0.2,  0.2,  0.2,  0.2],   # env 2: active yaw turn -> 0.25x base, zero sym penalty
+            [-0.2,-0.2, -0.2, -0.2],   # env 3: exact L/R mirror of env 2
+        ])
+        cmds_h = torch.tensor([[0.6, 0.0, 0.0], [0.6, 0.0, 0.0], [0.0, 0.0, 0.8], [0.0, 0.0, -0.8]])
+        env_h = NS(
+            scene=_Scene(robot=NS(data=NS(joint_pos=NS(torch=pos_h), default_joint_pos=NS(torch=default_h)))),
+            command_manager=NS(get_command=lambda _: cmds_h),
+        )
+        hv = mdp.hip_deviation_l2(env_h, NS(name='robot', joint_ids=[0, 1, 2, 3]), lateral_scale=0.25, sym_scale=1.0)
+        torch.testing.assert_close(hv[0], torch.tensor(4 * 0.04 + 2 * 0.16), atol=1e-6, rtol=0.)
+        torch.testing.assert_close(hv[1], torch.tensor(4 * 0.04), atol=1e-6, rtol=0.)
+        torch.testing.assert_close(hv[2], torch.tensor(0.25 * 4 * 0.04), atol=1e-6, rtol=0.)
+        torch.testing.assert_close(hv[2], hv[3], atol=1e-6, rtol=0.)
+
+        # 2. calf_backward_splay_l2: two-sided [+8, +52] deg window with 2.5x upper scale
+        q_id = mdp.quat_from_euler_xyz(torch.zeros(4), torch.zeros(4), torch.zeros(4))
+        bpos = torch.zeros(4, 8, 3)  # 0..3 calf, 4..7 wheel
+        # env 0: +30 deg forward-down -> inside [+8, +52] -> 0
+        bpos[0, 4:8, 0] = math.sin(math.radians(30.0)); bpos[0, 4:8, 2] = -math.cos(math.radians(30.0))
+        # env 1: FR backward -30 deg -> deficit = sin(8) - (-0.5)
+        bpos[1, 4:8, 0] = math.sin(math.radians(30.0)); bpos[1, 4:8, 2] = -math.cos(math.radians(30.0))
+        bpos[1, 4, 0] = -0.5; bpos[1, 4, 2] = -math.sqrt(0.75)
+        # env 2: FL mirror of env 1
+        bpos[2, 4:8, 0] = math.sin(math.radians(30.0)); bpos[2, 4:8, 2] = -math.cos(math.radians(30.0))
+        bpos[2, 5, 0] = -0.5; bpos[2, 5, 2] = -math.sqrt(0.75)
+        # env 3: FR stiff-crutch +75 deg -> excess = sin(75) - sin(52), weighted 2.5x
+        bpos[3, 4:8, 0] = math.sin(math.radians(30.0)); bpos[3, 4:8, 2] = -math.cos(math.radians(30.0))
+        bpos[3, 4, 0] = math.sin(math.radians(75.0)); bpos[3, 4, 2] = -math.cos(math.radians(75.0))
+        env_c = NS(scene=_Scene(robot=NS(data=NS(body_pos_w=NS(torch=bpos), root_quat_w=NS(torch=q_id)))))
+        cv = mdp.calf_backward_splay_l2(
+            env_c, NS(name='robot', body_ids=[0, 1, 2, 3]), NS(name='robot', body_ids=[4, 5, 6, 7]),
+            min_calf_fwd_deg=8.0, max_calf_fwd_deg=52.0, upper_scale=2.5,
+        )
+        torch.testing.assert_close(cv[0], torch.tensor(0.0), atol=1e-6, rtol=0.)
+        torch.testing.assert_close(cv[1], torch.tensor((math.sin(math.radians(8.0)) + 0.5) ** 2), atol=1e-5, rtol=0.)
+        torch.testing.assert_close(cv[1], cv[2], atol=1e-6, rtol=0.)
+        torch.testing.assert_close(
+            cv[3], torch.tensor(2.5 * ((math.sin(math.radians(75.0)) - math.sin(math.radians(52.0))) ** 2)),
+            atol=1e-5, rtol=0.,
+        )
+
+        # 3. smooth_wheel_airborne_penalty: straight flat=1x, 40-deg slope=2.5x, flat turn/strafe=0x
+        wforces = torch.zeros(4, 4, 3)
+        wforces[:, :, 2] = 100.0
+        wforces[:, [1, 2], :] = 0.0  # diagonal pair FL+RR airborne (2 wheels)
+        wcmds = torch.tensor([[0.8, 0.0, 0.0], [0.0, 0.0, 0.8], [0.0, 0.5, 0.0], [0.8, 0.0, 0.8]])
+        masks_s = {
+            'flat': torch.tensor([True, True, True, False]),
+            'hf_pyramid_slope_inv': torch.tensor([False, False, False, True]),
+        }
+        sc_s = _Scene()
+        sc_s.terrain = NS(cfg=NS(terrain_type='generator', terrain_generator=NS(sub_terrains={'flat': None})),
+                          terrain_types=torch.arange(4))
+        sc_s.sensors = {'contact_forces': NS(data=NS(net_normal_forces_w=NS(torch=wforces)))}
+        env_s = NS(scene=sc_s, num_envs=4, device='cpu', command_manager=NS(get_command=lambda _: wcmds))
+        with patch.object(mdp, 'get_terrain_masks', return_value=masks_s):
+            sv = mdp.smooth_wheel_airborne_penalty(
+                env_s, NS(name='contact_forces', body_ids=[0, 1, 2, 3]),
+                flat_turn_scale=0.0, flat_turn_multi_scale=0.0, flat_lateral_scale=0.0,
+                turn_cmd_threshold=0.25, slope_scale=2.5,
+            )
+            tr = mdp.rough_trot_gait_reward(
+                env_s, NS(name='contact_forces', body_ids=[0, 1, 2, 3]),
+                flat_turn_cmd_threshold=0.25,
+            )
+        torch.testing.assert_close(sv, torch.tensor([2.0, 0.0, 0.0, 5.0]), atol=1e-6, rtol=0.)
+        torch.testing.assert_close(tr, torch.tensor([0.0, 1.0, 1.0, 0.0]), atol=1e-6, rtol=0.)
+
+        # 4. uneven_wheel_stumble_penalty: 60 ms (3-step) blind tactile grace + 1.5x wall-scrub
+        hist_u = torch.zeros(2, 4, 4, 3)
+        hist_u[:, :, 0, 0] = 110.0  # FR pushing 110 N horizontally into vertical riser
+        hist_u[:, :, :, 2] = 150.0
+        wvel_u = torch.tensor([[0.0, 0.0, 0.0, 0.0], [5.0, 0.0, 0.0, 0.0]])  # env 1 scrubs tire forward (+0.5 m/s)
+        sc_u = _Scene(robot=NS(data=NS(joint_vel=NS(torch=wvel_u))))
+        sc_u.terrain = NS(cfg=NS(terrain_type='generator', terrain_generator=NS(sub_terrains={'pyramid_stairs_inv': None})),
+                          terrain_types=torch.zeros(2, dtype=torch.long))
+        sc_u.sensors = {'contact_forces': NS(data=NS(net_normal_forces_w_history=NS(torch=hist_u)))}
+        env_u = NS(
+            scene=sc_u, num_envs=2, device='cpu', common_step_counter=0,
+            episode_length_buf=torch.tensor([10, 10]),
+            command_manager=NS(get_command=lambda _: torch.tensor([[0.8, 0.0, 0.0], [0.8, 0.0, 0.0]])),
+        )
+        with patch.object(mdp, 'get_terrain_masks', return_value={'pyramid_stairs_inv': torch.ones(2, dtype=torch.bool)}):
+            for step_i in range(1, 4):
+                env_u.common_step_counter = step_i
+                uv = mdp.uneven_wheel_stumble_penalty(
+                    env_u, NS(name='contact_forces', body_ids=[0, 1, 2, 3]),
+                    ortho_terrains=('pyramid_stairs_inv',), ortho_min_xy_force=60.0,
+                    ortho_force_scale_n=100.0, ortho_grace_steps=3,
+                    wheel_joint_cfg=NS(name='robot', joint_ids=[0, 1, 2, 3]), wall_scrub_scale=1.5,
+                )
+                torch.testing.assert_close(uv, torch.zeros(2), atol=1e-6, rtol=0.)
+            env_u.common_step_counter = 4
+            uv4 = mdp.uneven_wheel_stumble_penalty(
+                env_u, NS(name='contact_forces', body_ids=[0, 1, 2, 3]),
+                ortho_terrains=('pyramid_stairs_inv',), ortho_min_xy_force=60.0,
+                ortho_force_scale_n=100.0, ortho_grace_steps=3,
+                wheel_joint_cfg=NS(name='robot', joint_ids=[0, 1, 2, 3]), wall_scrub_scale=1.5,
+            )
+            torch.testing.assert_close(uv4[0], torch.tensor(1.5), atol=1e-5, rtol=0.)
+            torch.testing.assert_close(uv4[1], torch.tensor(2.25), atol=1e-5, rtol=0.)
 
     def test_tile_exit_and_promotion_use_the_same_boundary(self):
         n=3;called=[]

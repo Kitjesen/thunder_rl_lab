@@ -15,15 +15,15 @@ def test_friction_constants_prevent_mjwarp_max_masking():
     assert TERRAIN_BASE_FRICTION <= 0.02
     assert 0.70 <= DEFAULT_ROBOT_FRICTION <= 1.0
     assert CERAMIC_TILE_FRICTION_PROB == 0.0
-    assert NORMAL_FLOOR_FRICTION_RANGE == (0.55, 1.50)
+    assert NORMAL_FLOOR_FRICTION_RANGE == (0.45, 1.50)
 
 
 def test_shared_env_floor_friction_mixture_and_wheel_consistency():
     torch.manual_seed(0)
-    # Default Stage-1 distribution: uniform realistic floor grip [0.55, 1.50], zero ice regime
+    # Default Stage-1 distribution: uniform realistic floor grip [0.45, 1.50], zero ice regime
     mu = sample_ceramic_tile_floor_friction(num_envs=4096, num_shapes=43)
     assert mu.shape == (4096, 43)
-    assert float(mu.min()) >= 0.55 * 0.95 - 1e-4
+    assert float(mu.min()) >= 0.45 * 0.95 - 1e-4
     assert float(mu.max()) <= 1.50 * 1.05 + 1e-4
 
     # Per-env wheel/shape spread must stay within +-5% jitter (~10.5% max/min ratio)

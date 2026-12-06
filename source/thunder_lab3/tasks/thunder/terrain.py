@@ -14,7 +14,9 @@ from .config import (
     BOXES_MAX_ADJACENT_DROP_M,
     FRESH_TERRAIN_NUM_COLS,
     FRESH_TERRAIN_PROPORTIONS,
+    STAIR_EXACT_GRID_RES_M,
     STAIR_STEP_WIDTH_RANGE,
+    build_exact_stairs_height_and_edge_grids,
     build_exact_stairs_mesh,
 )
 from .terrain_builders import (
@@ -175,9 +177,36 @@ def multiscale_rough_terrain(difficulty, cfg):
 
 
 class ThunderExactStairsGenerator(PerSubTerrainSlopeThresholdGenerator):
-    """Exact 90-deg box-ring stair + hybrid smooth/rough slope generator for Thunder v0.0.5."""
+    """Exact 90-deg box-ring stair (with 2.5 cm exact height/drop-edge grids) + hybrid smooth/rough slope generator."""
+
+    def __init__(self, cfg: TerrainGeneratorCfg, device: str = "cpu"):
+        sx, sy = float(cfg.size[0]), float(cfg.size[1])
+        res = float(STAIR_EXACT_GRID_RES_M)
+        nx = max(2, int(round(sx / res)))
+        ny = max(2, int(round(sy / res)))
+        self.stair_grid_resolution = res
+        self.tile_height_grids = np.zeros((int(cfg.num_rows), int(cfg.num_cols), nx, ny), dtype=np.float32)
+        self.tile_drop_edge_masks = np.zeros((int(cfg.num_rows), int(cfg.num_cols), nx, ny), dtype=np.bool_)
+        self.tile_has_exact_grid = np.zeros((int(cfg.num_rows), int(cfg.num_cols)), dtype=np.bool_)
+        self._last_exact_grid: tuple[np.ndarray, np.ndarray] | None = None
+        super().__init__(cfg, device=device)
+        self.terrain_mesh.thunder_tile_height_grids = self.tile_height_grids
+        self.terrain_mesh.thunder_tile_drop_edge_masks = self.tile_drop_edge_masks
+        self.terrain_mesh.thunder_tile_has_exact_grid = self.tile_has_exact_grid
+        self.terrain_mesh.thunder_stair_grid_res = self.stair_grid_resolution
+
+    def _add_sub_terrain(self, mesh, origin, row, col, sub_terrain_cfg):
+        super()._add_sub_terrain(mesh, origin, row, col, sub_terrain_cfg)
+        if self._last_exact_grid is not None:
+            z_grid, drop_mask = self._last_exact_grid
+            if 0 <= row < self.tile_height_grids.shape[0] and 0 <= col < self.tile_height_grids.shape[1]:
+                self.tile_height_grids[row, col] = z_grid
+                self.tile_drop_edge_masks[row, col] = drop_mask
+                self.tile_has_exact_grid[row, col] = True
+            self._last_exact_grid = None
 
     def _get_terrain_mesh(self, difficulty, cfg):
+        self._last_exact_grid = None
         width_range = getattr(cfg, "step_width_range", None)
         if width_range is not None and isinstance(
             cfg, (terrain_gen.MeshPyramidStairsTerrainCfg, terrain_gen.MeshInvertedPyramidStairsTerrainCfg)
@@ -197,6 +226,15 @@ class ThunderExactStairsGenerator(PerSubTerrainSlopeThresholdGenerator):
                 step_width=step_width,
                 step_height=step_height,
                 inverted=inverted,
+            )
+            self._last_exact_grid = build_exact_stairs_height_and_edge_grids(
+                size=tuple(float(v) for v in cfg.size),
+                border_width=float(cfg.border_width),
+                platform_width=float(cfg.platform_width),
+                step_width=step_width,
+                step_height=step_height,
+                inverted=inverted,
+                resolution=self.stair_grid_resolution,
             )
             transform = np.eye(4)
             transform[:2, 3] = -float(cfg.size[0]) * 0.5, -float(cfg.size[1]) * 0.5
@@ -240,6 +278,18 @@ class ThunderExactStairsGenerator(PerSubTerrainSlopeThresholdGenerator):
 
 
 class ThunderTerrainImporter(MixedTerrainImporter):
+    def import_mesh(self, name, mesh):
+        super().import_mesh(name, mesh)
+        for attr in (
+            "thunder_tile_height_grids",
+            "thunder_tile_drop_edge_masks",
+            "thunder_tile_has_exact_grid",
+            "thunder_stair_grid_res",
+        ):
+            val = getattr(mesh, attr, None)
+            if val is not None:
+                setattr(self, attr, val)
+
     def _compute_env_origins_curriculum(self,num_envs,origins):
         result=super()._compute_env_origins_curriculum(num_envs,origins)
         level=self.cfg.fixed_level

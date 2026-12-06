@@ -81,6 +81,9 @@ from thunder_lab3.tasks.thunder.config import (
     SOLVER_NJMAX,
     STAIR_COMMAND_RANGES,
     STAIR_COMMAND_RESAMPLING_TIME_S,
+    STAIR_DROP_EDGE_MARGIN_M,
+    STAIR_DROP_EDGE_MIN_DROP_M,
+    STAIR_EXACT_GRID_RES_M,
     STAIR_PROMOTION_AXIS_MIN_M,
     STAIR_STEP_WIDTH_RANGE,
     STAIRS_UP_PROPORTION,
@@ -97,6 +100,7 @@ from thunder_lab3.tasks.thunder.config import (
     UNDESIRED_CONTACT_THRESHOLD_N,
     UNDESIRED_CONTACT_WEIGHT,
     VERSION,
+    WARMSTART_MAX_LEARNING_RATE,
     WARMSTART_SPEED_CATCHUP_RATE,
     WAVE_PROPORTION,
     WHEEL_JOINT_FRICTION_RANGE_NM,
@@ -106,6 +110,7 @@ from thunder_lab3.tasks.thunder.config import (
     WHEEL_SATURATION_EFFORT_NM,
     WHEEL_SLIP_L2_WEIGHT,
     apply_gravity_tilt_bias,
+    build_exact_stairs_height_and_edge_grids,
     build_exact_stairs_mesh,
     compute_terrain_level_updates,
     effective_speed_curriculum_iter,
@@ -115,24 +120,28 @@ from thunder_lab3.tasks.thunder.config import (
 
 class LocomotionV001OfflineTests(unittest.TestCase):
     def test_release_version_identifiers_and_cli_terrain_parity(self):
-        self.assertEqual(thunder_lab3.__version__, "0.4.4")
-        self.assertEqual(VERSION, "0.4.4")
+        self.assertEqual(thunder_lab3.__version__, "0.5.0")
+        self.assertEqual(VERSION, "0.5.0")
         self.assertEqual(LOCOMOTION_TASK_ID, "Thunder-Locomotion-v0")
         self.assertEqual(FRESH_TASK_ID, "Thunder-Locomotion-v0")
         self.assertEqual(LEGACY_TASK_ID, "Thunder-Newpose-Newton3-v0")
         self.assertEqual(EXPERIMENT_NAME, "thunder_locomotion")
-        self.assertEqual(TERRAIN_SCHEMA, "thunder_elbow_clean_v0_4_4")
+        self.assertEqual(TERRAIN_SCHEMA, "thunder_elbow_v0_5_0")
         self.assertEqual(ENTROPY_COEF, 0.005)
         self.assertEqual(TEACHER_ENV_RATIO, 0.50)
         self.assertEqual(STUDENT_PPO_GRAD_COEF, 0.0)
-        self.assertEqual(FRICTION_RANGE, (0.55, 1.05))
+        self.assertEqual(WARMSTART_MAX_LEARNING_RATE, 3.0e-4)
+        self.assertEqual(FRICTION_RANGE, (0.45, 1.50))
         self.assertEqual(IMU_TILT_BIAS_RAD, 0.04)
         self.assertEqual(SOLVER_NJMAX, 512)
-        self.assertEqual(MAX_INIT_TERRAIN_LEVEL, 1)
+        self.assertEqual(MAX_INIT_TERRAIN_LEVEL, 5)
         self.assertEqual(STAIR_STEP_WIDTH_RANGE, (0.26, 0.30))
-        self.assertEqual(STAIR_COMMAND_RANGES, {"lin_vel_x": (-0.5, 1.0), "lin_vel_y": (-0.4, 0.4), "ang_vel_yaw": (-0.8, 0.8)})
+        self.assertEqual(STAIR_COMMAND_RANGES, {"lin_vel_x": (-0.5, 0.85), "lin_vel_y": (-0.4, 0.4), "ang_vel_yaw": (-0.8, 0.8)})
         self.assertEqual(STAIR_COMMAND_RESAMPLING_TIME_S, 10.0)
         self.assertEqual(STAIR_PROMOTION_AXIS_MIN_M, 3.3)
+        self.assertEqual(STAIR_EXACT_GRID_RES_M, 0.025)
+        self.assertEqual(STAIR_DROP_EDGE_MARGIN_M, 0.055)
+        self.assertEqual(STAIR_DROP_EDGE_MIN_DROP_M, 0.08)
         self.assertAlmostEqual(FLAT_PROPORTION, 2.0 / 20.0)
         self.assertAlmostEqual(BOXES_PROPORTION, 3.0 / 20.0)
         self.assertAlmostEqual(STAIRS_UP_PROPORTION, 4.0 / 20.0)
@@ -160,8 +169,8 @@ class LocomotionV001OfflineTests(unittest.TestCase):
         self.assertEqual(UNDESIRED_CONTACT_FINAL_WEIGHT, -2.0)
         self.assertEqual(UNDESIRED_CONTACT_FINAL_UPDATE, 5000)
         self.assertEqual(FRESH_JOINT_TORQUES_L2_WEIGHT, -2.0e-5)
-        self.assertEqual(FRESH_WHEEL_TORQUES_L2_WEIGHT, -1.5e-4)
-        self.assertEqual(FRESH_HIP_POS_PENALTY_WEIGHT, -0.10)
+        self.assertEqual(FRESH_WHEEL_TORQUES_L2_WEIGHT, -5.0e-5)
+        self.assertEqual(FRESH_HIP_POS_PENALTY_WEIGHT, -0.15)
         self.assertEqual(FRESH_HIP_TUCK_TARGET_RAD, 0.08)
         self.assertEqual(FRESH_HIP_STRAIGHT_SCALE, 4.0)
         self.assertEqual(FRESH_HIP_LATERAL_STD, 0.35)
@@ -170,18 +179,18 @@ class LocomotionV001OfflineTests(unittest.TestCase):
         self.assertEqual(FRESH_HIP_OUTWARD_L2_SCALE, 0.0)
         self.assertEqual(FRESH_HIP_OVER_INWARD_RAD, 0.14)
         self.assertEqual(FRESH_HIP_OVER_INWARD_L2_SCALE, 0.0)
-        self.assertEqual(FRESH_EXCESS_TILT_WEIGHT, -20.0)
+        self.assertEqual(FRESH_EXCESS_TILT_WEIGHT, -10.0)
         self.assertEqual(FRESH_MAX_PITCH_DEG, 42.0)
-        self.assertEqual(FRESH_MAX_ROLL_DEG, 6.0)
+        self.assertEqual(FRESH_MAX_ROLL_DEG, 3.0)
         self.assertEqual(FRESH_FLAT_ORIENTATION_L2_WEIGHT, -5.0)
         self.assertEqual(FRESH_TRACK_YAW_STD, 0.35)
-        self.assertEqual(FRESH_JOINT_POS_PENALTY_WEIGHT, -0.06)
-        self.assertEqual(FRESH_FLAT_POSTURE_SCALE, 2.5)
-        self.assertEqual(FRESH_STAND_STILL_POSTURE_SCALE, 3.0)
+        self.assertEqual(FRESH_JOINT_POS_PENALTY_WEIGHT, -0.016)
+        self.assertEqual(FRESH_FLAT_POSTURE_SCALE, 5.0)
+        self.assertEqual(FRESH_STAND_STILL_POSTURE_SCALE, 6.25)
         self.assertEqual(FRESH_SLOPE_POSTURE_SCALE, 1.0)
         self.assertEqual(FRESH_STAIRS_DOWN_POSTURE_SCALE, 1.0)
-        self.assertEqual(FRESH_LEG_JOINT_VEL_L2_WEIGHT, -2.5e-3)
-        self.assertEqual(FRESH_SMOOTH_LEG_VEL_SCALE, 8.0)
+        self.assertEqual(FRESH_LEG_JOINT_VEL_L2_WEIGHT, -1.0e-3)
+        self.assertEqual(FRESH_SMOOTH_LEG_VEL_SCALE, 20.0)
         self.assertEqual(FRESH_POSTURE_L2_SCALE, 0.0)
         self.assertEqual(FRESH_SMOOTH_SYMMETRY_WEIGHT, -0.80)
         self.assertEqual(FRESH_SMOOTH_SYMMETRY_LAT_STD, 0.35)
@@ -190,8 +199,8 @@ class LocomotionV001OfflineTests(unittest.TestCase):
         self.assertEqual(FRESH_STAIRS_DOWN_WHEEL_AIR_SCALE, 0.25)
         self.assertEqual(FRESH_WHEEL_CONTACT_THRESHOLD_N, 10.0)
         self.assertEqual(FRESH_TARGET_HEIGHT, 0.430)
-        self.assertEqual(FRESH_HEIGHT_TOLERANCE, 0.015)
-        self.assertEqual(FRESH_HEIGHT_FINAL_SCALE, 12.5)
+        self.assertEqual(FRESH_HEIGHT_TOLERANCE, 0.02)
+        self.assertEqual(FRESH_HEIGHT_FINAL_SCALE, 8.0)
         self.assertEqual(FRESH_HEIGHT_MAX_REF_SPEED, 2.0)
         self.assertEqual(FRESH_HEIGHT_MAX_REF_LAG, 0.15)
         self.assertAlmostEqual(FRESH_HEIGHT_MIN_NORMAL_COS, np.cos(np.radians(45.0)), places=12)
@@ -342,6 +351,35 @@ class LocomotionV001OfflineTests(unittest.TestCase):
             build_exact_stairs_mesh((8.0, 8.0), 1.0, 3.0, 0.0, 0.15, inverted=False)
         with self.assertRaises(ValueError):
             build_exact_stairs_mesh((8.0, 8.0), 1.0, 3.0, 2.0, 0.15, inverted=True)
+
+    def test_build_exact_stairs_height_and_edge_grids_matches_mesh_and_symmetry(self):
+        z_grid, drop_mask = build_exact_stairs_height_and_edge_grids(
+            size=(8.0, 8.0),
+            border_width=1.0,
+            platform_width=3.0,
+            step_width=0.30,
+            step_height=0.22,
+            inverted=True,
+            resolution=STAIR_EXACT_GRID_RES_M,
+        )
+        self.assertEqual(z_grid.shape, (320, 320))
+        self.assertEqual(drop_mask.shape, (320, 320))
+        # Exact 4-way tile symmetry
+        np.testing.assert_allclose(z_grid, z_grid[::-1, :], atol=1e-6)
+        np.testing.assert_allclose(z_grid, z_grid[:, ::-1], atol=1e-6)
+        np.testing.assert_array_equal(drop_mask, drop_mask[::-1, :])
+        np.testing.assert_array_equal(drop_mask, drop_mask[:, ::-1])
+        # Center pit is flat at -6 * 0.22 = -1.32 m with zero drop-edge inside center
+        self.assertAlmostEqual(float(z_grid[160, 160]), -1.32, places=5)
+        self.assertFalse(bool(drop_mask[160, 160]))
+        # Outer border top is 0.0 m; inner cliff lip at x=1.025 m is flagged as drop edge
+        self.assertAlmostEqual(float(z_grid[5, 160]), 0.0, places=5)
+        self.assertTrue(bool(drop_mask.any()))
+        # Small 5 cm steps (< 8 cm drop threshold) do not trigger drop-edge mask
+        _, low_mask = build_exact_stairs_height_and_edge_grids(
+            size=(8.0, 8.0), border_width=1.0, platform_width=3.0, step_width=0.30, step_height=0.05, inverted=True
+        )
+        self.assertFalse(bool(low_mask.any()))
 
 
 if __name__ == "__main__":

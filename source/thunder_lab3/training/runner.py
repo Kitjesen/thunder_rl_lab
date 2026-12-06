@@ -10,6 +10,7 @@ from pathlib import Path
 import torch
 from rsl_rl.moe_cts.runner import MoeCtsRunner
 from thunder_lab3.tasks.thunder.config import (
+    WARMSTART_MAX_LEARNING_RATE,
     WARMSTART_SPEED_CATCHUP_RATE,
     WARMSTART_STAIR_HIGH_LEVEL_FRACTION,
     WARMSTART_STAIR_HIGH_LEVEL_RANGE,
@@ -185,6 +186,14 @@ class ThunderMoeCtsRunner(MoeCtsRunner):
             infos = super()._load_checkpoint_state(saved, load_optimizer=False)
             if hasattr(self.alg, "ensure_fused_optimizers"):
                 self.alg.ensure_fused_optimizers()
+            warm_lr = min(float(self.alg.learning_rate), float(WARMSTART_MAX_LEARNING_RATE))
+            self.alg.learning_rate = warm_lr
+            if getattr(self.alg, "optimizer", None) is not None:
+                for group in self.alg.optimizer.param_groups:
+                    group["lr"] = warm_lr
+            if getattr(self.alg, "optimizer_stu_enc", None) is not None:
+                for group in self.alg.optimizer_stu_enc.param_groups:
+                    group["lr"] = min(float(group["lr"]), warm_lr)
             self.completed_updates = 0
             self.current_learning_iteration = 0
             self._checkpoint_loaded = True
@@ -269,6 +278,7 @@ class ThunderMoeCtsRunner(MoeCtsRunner):
                 warmstart_allow_urdf_change=allow_urdf_change,
                 warmstart_source_run_id=saved_prov.get("run_id"),
                 warmstart_min_std=warmstart_min_std,
+                warmstart_initial_lr=warm_lr,
                 prior_cumulative_updates=int(prior_updates),
                 cumulative_updates=int(prior_updates),
                 speed_curriculum_start_iter=float(speed_start_iter),
@@ -283,6 +293,7 @@ class ThunderMoeCtsRunner(MoeCtsRunner):
                 "speed_start_iter": float(speed_start_iter),
                 "speed_catchup_rate": float(speed_catchup_rate),
                 "warmstart_min_std": warmstart_min_std,
+                "warmstart_initial_lr": warm_lr,
                 "allow_urdf_change": allow_urdf_change,
                 "course_restored": False,
                 "physics_state_restored": False,

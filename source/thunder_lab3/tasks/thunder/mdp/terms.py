@@ -462,8 +462,10 @@ def _terrain_type_mask(env, terrain_names):
 def flat_rolling_posture_l1(env, asset_cfg, command_name='base_velocity', flat_moving_scale=8.0,
                             stand_still_scale=10.0, slope_scale=1.0, stairs_down_scale=1.0,
                             stand_cmd_idxs=(0, 1, 2), l2_scale=0.0,
-                            lateral_cmd_idxs=(1, 2), lateral_std=None, yaw_weight=0.5):
-    """Hold tight POSE on straight flat/slopes, relax smoothly on vy/wz maneuvers, and leave climbs compliant."""
+                            lateral_cmd_idxs=(1, 2), lateral_std=None, yaw_weight=0.5,
+                            sensor_cfg=None, local_flat_x=(-0.5, 0.55), local_flat_y=(-0.4, 0.4),
+                            local_flat_max_ptp_m=0.03):
+    """Hold tight POSE on straight flat/local-flat/slopes, relax smoothly on maneuvers, and leave climbs compliant."""
     data = env.scene[asset_cfg.name].data
     ids = asset_cfg.joint_ids
     diff = data.joint_pos.torch[:, ids] - data.default_joint_pos.torch[:, ids]
@@ -473,6 +475,8 @@ def flat_rolling_posture_l1(env, asset_cfg, command_name='base_velocity', flat_m
     cmd = env.command_manager.get_command(command_name)[:, list(stand_cmd_idxs)]
     standing = torch.linalg.vector_norm(cmd, dim=1) < 1.0e-3
     on_flat = _terrain_type_mask(env, ('flat',))
+    if sensor_cfg is not None:
+        on_flat = on_flat | _local_flat_mask_cfg(env, sensor_cfg, local_flat_x, local_flat_y, local_flat_max_ptp_m)
     on_slope = _terrain_type_mask(env, SLOPE_TERRAINS)
     on_stairs_down = _terrain_type_mask(env, STAIRS_DOWN_TERRAINS)
     lat_gate = _lateral_maneuver_gate(env, command_name, lateral_cmd_idxs, lateral_std, yaw_weight=yaw_weight)
@@ -501,11 +505,23 @@ def flat_orientation_l2(env):
 def smooth_terrain_leg_vel_l2(env, asset_cfg, smooth_scale=20.0,
                               smooth_terrains=SMOOTH_ROLLING_TERRAINS, max_penalty=500.0,
                               command_name='base_velocity', lateral_cmd_idxs=(1, 2), lateral_std=None,
-                              yaw_weight=0.5):
-    """Damp oscillatory leg pumping strongly on straight flat/slopes, relaxing smoothly on vy/wz maneuvers."""
+                              yaw_weight=0.5, sensor_cfg=None, local_flat_x=(-0.5, 0.55),
+                              local_flat_y=(-0.4, 0.4), local_flat_max_ptp_m=0.03,
+                              flat_turn_smooth_scale=None, turn_cmd_threshold=0.25):
+    """Damp oscillatory leg pumping strongly on straight flat/pit/slopes, releasing cleanly on turns/stairs."""
     data = env.scene[asset_cfg.name].data
     vel_sq = data.joint_vel.torch[:, asset_cfg.joint_ids].square().sum(dim=1).clamp(max=float(max_penalty))
     on_smooth = _terrain_type_mask(env, smooth_terrains)
+    if sensor_cfg is not None:
+        on_smooth = on_smooth | _local_flat_mask_cfg(env, sensor_cfg, local_flat_x, local_flat_y, local_flat_max_ptp_m)
+    if flat_turn_smooth_scale is not None:
+        on_slope = _terrain_type_mask(env, SLOPE_TERRAINS)
+        cmd = env.command_manager.get_command(command_name)
+        turning = torch.hypot(cmd[:, 1], cmd[:, 2]) >= float(turn_cmd_threshold)
+        eff_smooth = torch.where(
+            on_smooth & (~on_slope) & turning, float(flat_turn_smooth_scale), float(smooth_scale)
+        )
+        return torch.where(on_smooth, eff_smooth, 1.0) * vel_sq
     lat_gate = _lateral_maneuver_gate(env, command_name, lateral_cmd_idxs, lateral_std, yaw_weight=yaw_weight)
     smooth_eff = float(smooth_scale) if lat_gate is None else (1.0 + (float(smooth_scale) - 1.0) * lat_gate)
     return torch.where(on_smooth, smooth_eff, 1.0) * vel_sq
@@ -813,20 +829,28 @@ def terrain_aware_undesired_contacts(
     return total
 
 
-def excess_tilt_l2(env, max_pitch_deg=42.0, max_roll_deg=10.0):
+def excess_tilt_l2(env, max_pitch_deg=42.0, max_roll_deg=10.0, max_pitch_down_deg=None, pitch_down_scale=1.0):
     """Quadratic penalty for pitch/roll exceeding comfortable stair/slope deadbands.
 
     Uses decoupled pitch/roll elevation angles from projected gravity so a 40-deg pitch
     slope never inflates lateral roll, leaves pitch <= max_pitch_deg and roll <= max_roll_deg
-    unpenalized, and strongly penalizes 50-69 deg rearing.
+    unpenalized, and strongly penalizes 50-69 deg rearing. When ``max_pitch_down_deg`` is
+    provided, applies a separate tighter nose-down deadband (``g_x > 0``) weighted by
+    ``pitch_down_scale`` so L9 downstairs stays level while 40-deg uphill ramps remain free.
     """
     g = env.scene['robot'].data.projected_gravity_b.torch
     down = (-g[:, 2]).clamp_min(1.0e-6)
-    pitch = torch.atan2(g[:, 0].abs(), torch.hypot(g[:, 1], down))
     roll = torch.atan2(g[:, 1].abs(), torch.hypot(g[:, 0], down))
-    pitch_excess = (pitch - math.radians(max_pitch_deg)).clamp_min(0.0)
     roll_excess = (roll - math.radians(max_roll_deg)).clamp_min(0.0)
-    return pitch_excess.square() + roll_excess.square()
+    if max_pitch_down_deg is None:
+        pitch = torch.atan2(g[:, 0].abs(), torch.hypot(g[:, 1], down))
+        pitch_excess = (pitch - math.radians(max_pitch_deg)).clamp_min(0.0)
+        return pitch_excess.square() + roll_excess.square()
+    # In FLU body frame, g_x = +sin(pitch): positive is nose-down, negative is nose-up.
+    pitch_signed = torch.atan2(g[:, 0], torch.hypot(g[:, 1], down))
+    pitch_up_excess = (-pitch_signed - math.radians(max_pitch_deg)).clamp_min(0.0)
+    pitch_down_excess = (pitch_signed - math.radians(max_pitch_down_deg)).clamp_min(0.0)
+    return pitch_up_excess.square() + float(pitch_down_scale) * pitch_down_excess.square() + roll_excess.square()
 
 
 def nonwheel_contact_cost(env,threshold,sensor_cfg):
@@ -1432,3 +1456,800 @@ def knee_collapse_guard_l2(
         cost = cost * (-tensor(data.projected_gravity_b)[:, 2]).clamp(0.0, 0.7) / 0.7
     on_smooth = _terrain_type_mask(env, smooth_terrains)
     return torch.where(on_smooth, cost, 0.0)
+
+
+# ---------------------------------------------------------------------------
+# v0.5.0 restored v0.2.5 proven all-elbow posture, zero-twist hip, and diagonal
+# stair/turn gait shaping terms (cached per-step, zero extra CUDA syncs).
+# ---------------------------------------------------------------------------
+
+
+def _local_flat_mask_cfg(env, sensor_cfg=None, x_range=(-0.5, 0.55), y_range=(-0.4, 0.4), max_ptp_m=0.03):
+    """Return True where the yaw-aligned height scan over the wheel footprint + lookahead is locally flat."""
+    if sensor_cfg is None:
+        return torch.zeros(env.num_envs, dtype=torch.bool, device=env.device)
+    sensors = getattr(env.scene, 'sensors', None)
+    if sensors is None or sensor_cfg.name not in sensors:
+        return torch.zeros(env.num_envs, dtype=torch.bool, device=env.device)
+    sensor = sensors[sensor_cfg.name]
+    hits_w = tensor(sensor.data.ray_hits_w)
+    step = getattr(env, 'common_step_counter', None)
+    val_key = (
+        step, id(hits_w), getattr(hits_w, '_version', -1),
+        sensor_cfg.name, tuple(x_range), tuple(y_range), float(max_ptp_m),
+    )
+    step_cache = getattr(env, '_thunder_local_flat_val_cache', None)
+    if step is not None and step_cache is not None and step_cache[0] == val_key:
+        return step_cache[1]
+
+    cache_key = (sensor_cfg.name, tuple(x_range), tuple(y_range), hits_w.device)
+    crop_cache = getattr(env, '_local_flat_crop_cache', None)
+    if crop_cache is None:
+        crop_cache = {}
+        try:
+            env._local_flat_crop_cache = crop_cache
+        except Exception:
+            pass
+    crop = crop_cache.get(cache_key)
+    if crop is None:
+        local = tensor(sensor.ray_starts)
+        if local.ndim == 3:
+            local = local[0]
+        local_xy = local[:, :2]
+        res = float(getattr(getattr(sensor.cfg, 'pattern_cfg', None), 'resolution', 0.0) or 0.0)
+        tol = max(1e-6, res * 1e-5)
+        crop = (
+            (local_xy[:, 0] >= x_range[0] - tol) & (local_xy[:, 0] <= x_range[1] + tol)
+            & (local_xy[:, 1] >= y_range[0] - tol) & (local_xy[:, 1] <= y_range[1] + tol)
+        ).to(device=hits_w.device)
+        if not bool(crop.any()):
+            raise ValueError('local flatness crop contains no height-scanner rays')
+        crop_cache[cache_key] = crop
+    hits_z = hits_w[:, crop, 2]
+    finite = torch.isfinite(hits_z)
+    all_finite = finite.all(dim=1)
+    safe_z = torch.where(finite, hits_z, 0.0)
+    ptp = safe_z.amax(dim=1) - safe_z.amin(dim=1)
+    res_mask = all_finite & (ptp < float(max_ptp_m))
+    if step is not None:
+        try:
+            env._thunder_local_flat_val_cache = (val_key, res_mask)
+        except Exception:
+            pass
+    return res_mask
+
+
+def local_flat_leg_lock_l2(env, asset_cfg, command_name='base_velocity', sensor_cfg=None,
+                           local_flat_x=(-0.5, 0.55), local_flat_y=(-0.4, 0.4),
+                           local_flat_max_ptp_m=0.03, sym_scale=0.5,
+                           lateral_cmd_idxs=(1, 2), lateral_threshold=0.05,
+                           turn_scale=1.0, turn_cmd_threshold=0.25):
+    """Quadratic thigh/calf POSE lock and L/R mirror symmetry strictly on flat / local-flat ground."""
+    data = env.scene[asset_cfg.name].data
+    ids = asset_cfg.joint_ids
+    dq = data.joint_pos.torch[:, ids] - data.default_joint_pos.torch[:, ids]
+    on_flat = _terrain_type_mask(env, ('flat',)) | _local_flat_mask_cfg(
+        env, sensor_cfg, local_flat_x, local_flat_y, local_flat_max_ptp_m
+    )
+    cost = dq.square().sum(dim=1)
+    cmd_lat = None
+    if sym_scale > 0.0 and dq.shape[1] == 8:
+        cmd_lat = env.command_manager.get_command(command_name)[:, list(lateral_cmd_idxs)]
+        straight = torch.linalg.vector_norm(cmd_lat, dim=1) < float(lateral_threshold)
+        front_asym = (dq[:, 0:2] + dq[:, 2:4]).square().sum(dim=1)
+        rear_asym = (dq[:, 4:6] + dq[:, 6:8]).square().sum(dim=1)
+        cost = cost + torch.where(straight, float(sym_scale) * (front_asym + rear_asym), 0.0)
+    if float(turn_scale) != 1.0:
+        if cmd_lat is None:
+            cmd_lat = env.command_manager.get_command(command_name)[:, list(lateral_cmd_idxs)]
+        turning = torch.linalg.vector_norm(cmd_lat, dim=1) >= float(turn_cmd_threshold)
+        cost = torch.where(turning, float(turn_scale) * cost, cost)
+    return torch.where(on_flat, cost, 0.0)
+
+
+def hip_deviation_l2(env, asset_cfg, command_name='base_velocity', lateral_cmd_idxs=(1, 2),
+                     lateral_scale=0.25, lateral_threshold=0.05, sym_scale=0.0):
+    """Quadratic hip anti-splay and straight-motion L/R centering guard (canonical [FR, FL, RR, RL] hips)."""
+    data = env.scene[asset_cfg.name].data
+    ids = asset_cfg.joint_ids
+    dq = data.joint_pos.torch[:, ids] - data.default_joint_pos.torch[:, ids]
+    dev_sq = dq.square().sum(dim=1)
+    cmd = env.command_manager.get_command(command_name)[:, list(lateral_cmd_idxs)]
+    straight = torch.linalg.vector_norm(cmd, dim=1) < float(lateral_threshold)
+    cost = torch.where(straight, dev_sq, float(lateral_scale) * dev_sq)
+    if float(sym_scale) > 0.0 and dq.shape[1] == 4:
+        asym = (dq[:, 0] + dq[:, 1]).square() + (dq[:, 2] + dq[:, 3]).square()
+        cost = cost + torch.where(straight, float(sym_scale) * asym, 0.0)
+    return cost
+
+
+def straight_hip_vel_l2(env, asset_cfg, command_name='base_velocity', lateral_cmd_idxs=(1, 2),
+                        lateral_scale=0.15, lateral_threshold=0.15, max_penalty=200.0):
+    """Damp hip abduction angular velocity during straight/standing motion across all terrains."""
+    data = env.scene[asset_cfg.name].data
+    vel_sq = data.joint_vel.torch[:, asset_cfg.joint_ids].square().sum(dim=1).clamp(max=float(max_penalty))
+    cmd = env.command_manager.get_command(command_name)[:, list(lateral_cmd_idxs)]
+    straight = torch.linalg.vector_norm(cmd, dim=1) < float(lateral_threshold)
+    return torch.where(straight, vel_sq, float(lateral_scale) * vel_sq)
+
+
+def straight_lateral_vel_l2(env, command_name='base_velocity', vy_cmd_threshold=0.05,
+                            yaw_cmd_threshold=0.15, max_penalty=10.0):
+    """Penalize unintended body-frame lateral sway (vy) during straight climbing and rolling."""
+    cmd = env.command_manager.get_command(command_name)
+    straight = (cmd[:, 1].abs() < float(vy_cmd_threshold)) & (cmd[:, 2].abs() < float(yaw_cmd_threshold))
+    vy_sq = tensor(env.scene['robot'].data.root_lin_vel_b)[:, 1].square().clamp(max=float(max_penalty))
+    return torch.where(straight, vy_sq, 0.0)
+
+
+def _body_frame_link_vectors(env, from_cfg, to_cfg):
+    """Return body-frame vectors from ``from_cfg`` bodies to ``to_cfg`` bodies, shape (N, K, 3)."""
+    if from_cfg.name != to_cfg.name:
+        raise ValueError("Paired body link configs must reference the same robot asset")
+    from_ids = from_cfg.body_ids
+    to_ids = to_cfg.body_ids
+    if len(from_ids) != len(to_ids):
+        raise ValueError("Paired body link configs must have identical body counts")
+    data = env.scene[from_cfg.name].data
+    body_pos_w = tensor(data.body_pos_w)
+    root_quat_w = tensor(data.root_quat_w)
+    diff_w = body_pos_w[:, to_ids, :] - body_pos_w[:, from_ids, :]
+    n, k, _ = diff_w.shape
+    quat_flat = root_quat_w[:, None, :].expand(n, k, 4).reshape(-1, 4)
+    return quat_apply_inverse(quat_flat, diff_w.reshape(-1, 3)).reshape(n, k, 3)
+
+
+def calf_backward_splay_l2(env, calf_cfg, wheel_cfg, min_calf_fwd_deg=8.0, max_calf_fwd_deg=None,
+                           upper_scale=1.0):
+    """Deadbanded two-sided quadratic guard keeping calves inside the parallel-elbow forward-down window."""
+    calf_vec_b = _body_frame_link_vectors(env, calf_cfg, wheel_cfg)
+    calf_len = torch.linalg.vector_norm(calf_vec_b, dim=-1).clamp_min(1.0e-6)
+    fwd_sin = calf_vec_b[..., 0] / calf_len
+    min_sin = math.sin(math.radians(float(min_calf_fwd_deg)))
+    deficit = (min_sin - fwd_sin).clamp_min(0.0)
+    cost = deficit.square()
+    if max_calf_fwd_deg is not None:
+        max_sin = math.sin(math.radians(float(max_calf_fwd_deg)))
+        excess = (fwd_sin - max_sin).clamp_min(0.0)
+        cost = cost + float(upper_scale) * excess.square()
+    return cost.sum(dim=1)
+
+
+def wheel_backward_retreat_l2(env, thigh_cfg, wheel_cfg, max_behind_hip_m=0.16):
+    """One-sided quadratic guard preventing wheels from retreating far behind their hips."""
+    rel_b = _body_frame_link_vectors(env, thigh_cfg, wheel_cfg)
+    retreat = (-float(max_behind_hip_m) - rel_b[..., 0]).clamp_min(0.0)
+    return retreat.square().sum(dim=1)
+
+
+def knee_above_chassis_l2(env, thigh_cfg, calf_cfg, max_knee_above_hip_m=-0.02):
+    """One-sided quadratic guard preventing thighs/knees from rising above the chassis roof."""
+    rel_b = _body_frame_link_vectors(env, thigh_cfg, calf_cfg)
+    excess = (rel_b[..., 2] - float(max_knee_above_hip_m)).clamp_min(0.0)
+    return excess.square().sum(dim=1)
+
+
+def _wheel_contact_mask(env, sensor_cfg, contact_threshold_n=10.0):
+    """Return float (N, 4) wheel ground-contact indicator in canonical [FR, FL, RR, RL] order."""
+    sensor = env.scene.sensors[sensor_cfg.name]
+    raw = getattr(sensor.data, 'net_normal_forces_w', None)
+    if raw is None:
+        raw = sensor.data.net_forces_w
+    forces = tensor(raw)[:, sensor_cfg.body_ids]
+    if forces.ndim != 3 or forces.shape[1] != 4:
+        raise ValueError(f'Expected 4 wheel contacts in [FR, FL, RR, RL] order, got {tuple(forces.shape)}')
+    return (torch.linalg.vector_norm(forces, dim=-1) > float(contact_threshold_n)).float()
+
+
+def _uneven_moving_mask(env, command_name='base_velocity', height_sensor_cfg=None,
+                        smooth_terrains=SMOOTH_ROLLING_TERRAINS,
+                        local_flat_x=(-0.5, 0.55), local_flat_y=(-0.4, 0.4),
+                        local_flat_max_ptp_m=0.03, min_cmd_speed=0.1,
+                        flat_turn_cmd_threshold=None):
+    """Return True when gait stepping is active (uneven motion, plus optional non-slope flat turns/strafe)."""
+    on_smooth = _terrain_type_mask(env, smooth_terrains) | _local_flat_mask_cfg(
+        env, height_sensor_cfg, local_flat_x, local_flat_y, local_flat_max_ptp_m
+    )
+    cmd = env.command_manager.get_command(command_name)
+    moving_xy = torch.linalg.vector_norm(cmd[:, :2], dim=1) > float(min_cmd_speed)
+    if flat_turn_cmd_threshold is None:
+        return (~on_smooth) & moving_xy
+    turning = torch.hypot(cmd[:, 1], cmd[:, 2]) >= float(flat_turn_cmd_threshold)
+    on_slope = _terrain_type_mask(env, SLOPE_TERRAINS)
+    return ((~on_smooth) & (moving_xy | turning)) | (on_smooth & (~on_slope) & turning)
+
+
+def smooth_wheel_airborne_penalty(env, sensor_cfg, height_sensor_cfg=None,
+                                  smooth_terrains=SMOOTH_ROLLING_TERRAINS,
+                                  local_flat_x=(-0.5, 0.55), local_flat_y=(-0.4, 0.4),
+                                  local_flat_max_ptp_m=0.03, contact_threshold_n=10.0,
+                                  command_name='base_velocity', flat_turn_scale=1.0,
+                                  turn_cmd_threshold=0.25, slope_scale=1.0,
+                                  flat_turn_multi_scale=None, flat_lateral_scale=None):
+    """Penalize airborne wheels on straight flat, local-flat platforms, and slopes; release flat turns/strafe."""
+    c = _wheel_contact_mask(env, sensor_cfg, contact_threshold_n)
+    on_smooth = _terrain_type_mask(env, smooth_terrains) | _local_flat_mask_cfg(
+        env, height_sensor_cfg, local_flat_x, local_flat_y, local_flat_max_ptp_m
+    )
+    air_count = (1.0 - c).sum(dim=1)
+    if (
+        float(flat_turn_scale) != 1.0
+        or float(slope_scale) != 1.0
+        or flat_turn_multi_scale is not None
+        or flat_lateral_scale is not None
+    ):
+        on_slope = _terrain_type_mask(env, SLOPE_TERRAINS)
+        scale = torch.where(on_slope, float(slope_scale), 1.0)
+        if float(flat_turn_scale) != 1.0 or flat_turn_multi_scale is not None or flat_lateral_scale is not None:
+            cmd = env.command_manager.get_command(command_name)
+            on_flat_only = on_smooth & (~on_slope)
+            turning = torch.hypot(cmd[:, 1], cmd[:, 2]) >= float(turn_cmd_threshold)
+            multi_scale = float(flat_turn_scale) if flat_turn_multi_scale is None else float(flat_turn_multi_scale)
+            turn_scale = torch.where(air_count <= 1.0, float(flat_turn_scale), multi_scale)
+            scale = torch.where(on_flat_only & turning, turn_scale, scale)
+            if flat_lateral_scale is not None:
+                lateral = cmd[:, 1].abs() >= float(turn_cmd_threshold)
+                scale = torch.where(on_flat_only & lateral, float(flat_lateral_scale), scale)
+        air_count = scale * air_count
+    return torch.where(on_smooth, air_count, 0.0)
+
+
+def _rising_entry_mask(env, command_name, height_sensor_cfg, smooth_terrains,
+                       local_flat_x, local_flat_y, local_flat_max_ptp_m,
+                       min_cmd_speed, entry_pitch_deg, pitch_signed):
+    """True strictly when driving forward on level non-smooth terrain into a rising step ahead."""
+    on_smooth = _terrain_type_mask(env, smooth_terrains) | _local_flat_mask_cfg(
+        env, height_sensor_cfg, local_flat_x, local_flat_y, local_flat_max_ptp_m
+    )
+    cmd = env.command_manager.get_command(command_name)
+    forward = cmd[:, 0] > float(min_cmd_speed)
+    level = pitch_signed.abs() < math.radians(float(entry_pitch_deg))
+    mask = (~on_smooth) & forward & level
+    if height_sensor_cfg is None or height_sensor_cfg.name not in env.scene.sensors:
+        return mask & (~_terrain_type_mask(env, ('pyramid_stairs',)))
+    sensor = env.scene.sensors[height_sensor_cfg.name]
+    hits_z = tensor(sensor.data.ray_hits_w)[..., 2]
+    cache_key = ('rising_entry', height_sensor_cfg.name, tuple(local_flat_x), tuple(local_flat_y), hits_z.device)
+    cache = getattr(env, '_local_flat_crop_cache', None)
+    if cache is None:
+        cache = {}
+        try:
+            env._local_flat_crop_cache = cache
+        except Exception:
+            pass
+    crops = cache.get(cache_key)
+    if crops is None:
+        local = tensor(sensor.ray_starts)
+        if local.ndim == 3:
+            local = local[0]
+        local_xy = local[:, :2]
+        res = float(getattr(getattr(sensor.cfg, 'pattern_cfg', None), 'resolution', 0.0) or 0.0)
+        tol = max(1e-6, res * 1e-5)
+        in_y = (local_xy[:, 1] >= local_flat_y[0] - tol) & (local_xy[:, 1] <= local_flat_y[1] + tol)
+        front = (in_y & (local_xy[:, 0] > tol) & (local_xy[:, 0] <= local_flat_x[1] + tol)).to(device=hits_z.device)
+        rear = (in_y & (local_xy[:, 0] >= local_flat_x[0] - tol) & (local_xy[:, 0] <= tol)).to(device=hits_z.device)
+        if not bool(front.any()) or not bool(rear.any()):
+            raise ValueError('rising entry crop requires both front and rear height-scanner rays')
+        crops = (front, rear)
+        cache[cache_key] = crops
+    front_crop, rear_crop = crops
+    f_z = hits_z[:, front_crop]
+    r_z = hits_z[:, rear_crop]
+    f_fin = torch.isfinite(f_z)
+    r_fin = torch.isfinite(r_z)
+    valid = f_fin.any(dim=1) & r_fin.any(dim=1)
+    f_max = torch.where(f_fin, f_z, -1.0e9).amax(dim=1)
+    r_mean = torch.where(r_fin, r_z, 0.0).sum(dim=1) / r_fin.float().sum(dim=1).clamp_min(1.0)
+    rising_ahead = valid & ((f_max - r_mean) > float(local_flat_max_ptp_m))
+    return mask & rising_ahead
+
+
+def rough_double_flight_penalty(env, sensor_cfg, command_name='base_velocity',
+                                height_sensor_cfg=None, smooth_terrains=SMOOTH_ROLLING_TERRAINS,
+                                local_flat_x=(-0.5, 0.55), local_flat_y=(-0.4, 0.4),
+                                local_flat_max_ptp_m=0.03, contact_threshold_n=10.0,
+                                min_cmd_speed=0.1, flat_turn_cmd_threshold=None,
+                                down_pitch_deg=None, down_scale=1.0,
+                                entry_pitch_deg=None, entry_front_scale=1.0,
+                                down_terrains=(), multi_air_scale=0.0):
+    """Penalize simultaneous front-pair, rear-pair, or >=3-wheel flight on uneven terrain / flat turns."""
+    c = _wheel_contact_mask(env, sensor_cfg, contact_threshold_n)
+    front_double_air = (1.0 - c[:, 0]) * (1.0 - c[:, 1])
+    rear_double_air = (1.0 - c[:, 2]) * (1.0 - c[:, 3])
+    active = _uneven_moving_mask(
+        env, command_name, height_sensor_cfg, smooth_terrains,
+        local_flat_x, local_flat_y, local_flat_max_ptp_m, min_cmd_speed,
+        flat_turn_cmd_threshold=flat_turn_cmd_threshold,
+    )
+    pitch_signed = None
+    need_pitch = (down_pitch_deg is not None and float(down_scale) != 1.0) or (
+        entry_pitch_deg is not None and float(entry_front_scale) != 1.0
+    )
+    if need_pitch:
+        g = env.scene['robot'].data.projected_gravity_b.torch
+        down = (-g[:, 2]).clamp_min(1.0e-6)
+        pitch_signed = torch.atan2(g[:, 0], torch.hypot(g[:, 1], down))
+    front_cost = front_double_air
+    if entry_pitch_deg is not None and float(entry_front_scale) != 1.0:
+        level_rising_entry = _rising_entry_mask(
+            env, command_name, height_sensor_cfg, smooth_terrains,
+            local_flat_x, local_flat_y, local_flat_max_ptp_m,
+            min_cmd_speed, entry_pitch_deg, pitch_signed,
+        )
+        front_cost = torch.where(level_rising_entry, float(entry_front_scale) * front_cost, front_cost)
+    cost = front_cost + rear_double_air
+    if float(multi_air_scale) > 0.0:
+        air_count = (1.0 - c).sum(dim=1)
+        cost = cost + float(multi_air_scale) * (air_count - 2.0).clamp_min(0.0)
+    if float(down_scale) != 1.0 and (down_pitch_deg is not None or down_terrains):
+        descending = torch.zeros(c.shape[0], dtype=torch.bool, device=c.device)
+        if down_pitch_deg is not None:
+            descending = descending | (pitch_signed > math.radians(float(down_pitch_deg)))
+        if down_terrains:
+            descending = descending | _terrain_type_mask(env, down_terrains)
+        cost = torch.where(descending, float(down_scale) * cost, cost)
+    return torch.where(active, cost, 0.0)
+
+
+def rough_trot_gait_reward(env, sensor_cfg, command_name='base_velocity',
+                           height_sensor_cfg=None, smooth_terrains=SMOOTH_ROLLING_TERRAINS,
+                           local_flat_x=(-0.5, 0.55), local_flat_y=(-0.4, 0.4),
+                           local_flat_max_ptp_m=0.03, contact_threshold_n=10.0,
+                           min_cmd_speed=0.1, flat_turn_cmd_threshold=None,
+                           max_air_s=None):
+    """Pure 2-wheel diagonal trot reward on uneven terrain & flat turns/strafe, capped at ``max_air_s``."""
+    c = _wheel_contact_mask(env, sensor_cfg, contact_threshold_n)
+    diag_a = c[:, 0] * c[:, 3] * (1.0 - c[:, 1]) * (1.0 - c[:, 2])
+    diag_b = c[:, 1] * c[:, 2] * (1.0 - c[:, 0]) * (1.0 - c[:, 3])
+    if max_air_s is not None:
+        sensor = env.scene.sensors[sensor_cfg.name]
+        cur_air_raw = getattr(sensor.data, 'current_air_time', None)
+        if cur_air_raw is not None:
+            cur_air = tensor(cur_air_raw)[:, sensor_cfg.body_ids]
+            lim = float(max_air_s)
+            diag_a = diag_a * ((cur_air[:, 1] <= lim) & (cur_air[:, 2] <= lim)).float()
+            diag_b = diag_b * ((cur_air[:, 0] <= lim) & (cur_air[:, 3] <= lim)).float()
+    active = _uneven_moving_mask(
+        env, command_name, height_sensor_cfg, smooth_terrains,
+        local_flat_x, local_flat_y, local_flat_max_ptp_m, min_cmd_speed,
+        flat_turn_cmd_threshold=flat_turn_cmd_threshold,
+    )
+    return torch.where(active, diag_a + diag_b, 0.0)
+
+
+def _sample_exact_stair_grid(env, xy_w):
+    """Look up exact 2.5 cm world-Z elevation and drop-edge flag at world XY points ``(N, K, 2)``.
+
+    Returns ``(has_any_exact_bool, valid_env [N], z_w [N, K], on_drop_edge [N, K])``.
+    Caches GPU tables and a Python ``has_any_exact`` flag to avoid per-step CUDA syncs.
+    """
+    n, k = xy_w.shape[0], xy_w.shape[1]
+    terrain = getattr(env.scene, 'terrain', None)
+    if terrain is None or not hasattr(terrain, 'terrain_levels') or not hasattr(terrain, 'terrain_types'):
+        return (
+            False,
+            torch.zeros(n, dtype=torch.bool, device=xy_w.device),
+            torch.zeros((n, k), dtype=xy_w.dtype, device=xy_w.device),
+            torch.zeros((n, k), dtype=torch.bool, device=xy_w.device),
+        )
+    cache = getattr(env, '_thunder_exact_stair_grid_gpu', None)
+    if cache is None:
+        h_raw = getattr(terrain, 'thunder_tile_height_grids', None)
+        e_raw = getattr(terrain, 'thunder_tile_drop_edge_masks', None)
+        v_raw = getattr(terrain, 'thunder_tile_has_exact_grid', None)
+        res = getattr(terrain, 'thunder_stair_grid_res', None)
+        if h_raw is None or e_raw is None or v_raw is None or res is None:
+            gen = getattr(terrain, 'terrain_generator', None)
+            if gen is not None:
+                h_raw = getattr(gen, 'tile_height_grids', None)
+                e_raw = getattr(gen, 'tile_drop_edge_masks', None)
+                v_raw = getattr(gen, 'tile_has_exact_grid', None)
+                res = getattr(gen, 'stair_grid_resolution', None)
+        gen_cfg = getattr(getattr(terrain, 'cfg', None), 'terrain_generator', None)
+        if h_raw is None or e_raw is None or v_raw is None or res is None or gen_cfg is None:
+            return (
+                False,
+                torch.zeros(n, dtype=torch.bool, device=xy_w.device),
+                torch.zeros((n, k), dtype=xy_w.dtype, device=xy_w.device),
+                torch.zeros((n, k), dtype=torch.bool, device=xy_w.device),
+            )
+        v_tensor = torch.as_tensor(v_raw, dtype=torch.bool, device=xy_w.device)
+        has_any = bool(v_tensor.any().item())
+        cache = (
+            torch.as_tensor(h_raw, dtype=torch.float32, device=xy_w.device),
+            torch.as_tensor(e_raw, dtype=torch.bool, device=xy_w.device),
+            v_tensor,
+            float(res),
+            float(gen_cfg.size[0]),
+            float(gen_cfg.size[1]),
+            has_any,
+        )
+        try:
+            env._thunder_exact_stair_grid_gpu = cache
+        except Exception:
+            pass
+    h_grid, e_grid, v_grid, res, sx, sy, has_any = cache
+    if not has_any:
+        return (
+            False,
+            torch.zeros(n, dtype=torch.bool, device=xy_w.device),
+            torch.zeros((n, k), dtype=xy_w.dtype, device=xy_w.device),
+            torch.zeros((n, k), dtype=torch.bool, device=xy_w.device),
+        )
+    num_rows, num_cols, nx, ny = h_grid.shape
+    levels = tensor(terrain.terrain_levels).long().clamp(0, num_rows - 1)
+    types = tensor(terrain.terrain_types).long().clamp(0, num_cols - 1)
+    valid_env = v_grid[levels, types]
+    origins_xy = tensor(env.scene.env_origins)[:, None, :2]
+    local_x = xy_w[..., 0] - origins_xy[..., 0] + 0.5 * sx
+    local_y = xy_w[..., 1] - origins_xy[..., 1] + 0.5 * sy
+    ix = torch.floor(local_x / res).long().clamp(0, nx - 1)
+    iy = torch.floor(local_y / res).long().clamp(0, ny - 1)
+    lv_exp = levels[:, None].expand_as(ix)
+    ty_exp = types[:, None].expand_as(ix)
+    z_w = h_grid[lv_exp, ty_exp, ix, iy].to(dtype=xy_w.dtype)
+    on_edge = e_grid[lv_exp, ty_exp, ix, iy]
+    return True, valid_env, z_w, on_edge
+
+
+def rough_swing_clearance_reward(env, sensor_cfg, thigh_cfg, wheel_cfg, command_name='base_velocity',
+                                 height_sensor_cfg=None, smooth_terrains=SMOOTH_ROLLING_TERRAINS,
+                                 local_flat_x=(-0.5, 0.55), local_flat_y=(-0.4, 0.4),
+                                 local_flat_max_ptp_m=0.03, contact_threshold_n=10.0,
+                                 min_cmd_speed=0.1, target_clearance_m=0.12,
+                                 entry_pitch_deg=None, entry_scale=0.0,
+                                 max_air_s=None, max_down_pitch_deg=None,
+                                 exclude_terrains=(), tent_decay=False,
+                                 wheel_radius_m=0.10, ahead_look_m=0.18,
+                                 over_tread_margin_m=0.05, allow_single_swing=True):
+    """Reward terrain-accurate 2.5 cm exact stair-riser swing clearance on non-downhill uneven terrain."""
+    c = _wheel_contact_mask(env, sensor_cfg, contact_threshold_n)
+    diag_a = c[:, 0] * c[:, 3] * (1.0 - c[:, 1]) * (1.0 - c[:, 2])
+    diag_b = c[:, 1] * c[:, 2] * (1.0 - c[:, 0]) * (1.0 - c[:, 3])
+    single_mask = ((1.0 - c).sum(dim=1) == 1.0).float()
+    fresh_air = None
+    if max_air_s is not None:
+        sensor = env.scene.sensors[sensor_cfg.name]
+        cur_air_raw = getattr(sensor.data, 'current_air_time', None)
+        if cur_air_raw is not None:
+            cur_air = tensor(cur_air_raw)[:, sensor_cfg.body_ids]
+            lim = float(max_air_s)
+            fresh_air = (cur_air <= lim).float()
+            diag_a = diag_a * ((cur_air[:, 1] <= lim) & (cur_air[:, 2] <= lim)).float()
+            diag_b = diag_b * ((cur_air[:, 0] <= lim) & (cur_air[:, 3] <= lim)).float()
+    if allow_single_swing:
+        single_swing = single_mask[:, None] * (1.0 - c)
+        if fresh_air is not None:
+            single_swing = single_swing * fresh_air
+        allowed_swing = torch.stack((
+            diag_b + single_swing[:, 0],
+            diag_a + single_swing[:, 1],
+            diag_a + single_swing[:, 2],
+            diag_b + single_swing[:, 3],
+        ), dim=1).clamp(max=1.0)
+    else:
+        allowed_swing = torch.stack((diag_b, diag_a, diag_a, diag_b), dim=1)
+    rel_z = _body_frame_link_vectors(env, thigh_cfg, wheel_cfg)[..., 2]
+    cap = float(target_clearance_m)
+
+    def _lift_shape(dz):
+        h = dz.clamp_min(0.0)
+        if tent_decay:
+            return (cap - (h - cap).abs()).clamp_min(0.0)
+        return h.clamp(max=cap)
+
+    contra_dz = torch.stack((
+        rel_z[:, 0] - rel_z[:, 1],
+        rel_z[:, 1] - rel_z[:, 0],
+        rel_z[:, 2] - rel_z[:, 3],
+        rel_z[:, 3] - rel_z[:, 2],
+    ), dim=1)
+    score_body = (allowed_swing * _lift_shape(contra_dz)).sum(dim=1)
+
+    robot_data = env.scene[wheel_cfg.name].data
+    wheel_pos_w = tensor(robot_data.body_pos_w)[:, wheel_cfg.body_ids, :]
+    has_any_exact, valid_exact, z_under, _ = _sample_exact_stair_grid(env, wheel_pos_w[..., :2])
+    if has_any_exact:
+        cmd_xy = env.command_manager.get_command(command_name)[:, :2]
+        cmd_norm = torch.linalg.vector_norm(cmd_xy, dim=1, keepdim=True).clamp_min(1.0e-6)
+        dir_b = cmd_xy / cmd_norm
+        yaw = euler_xyz_from_quat(tensor(robot_data.root_quat_w))[2]
+        cy, sy = torch.cos(yaw), torch.sin(yaw)
+        dir_w = torch.stack((cy * dir_b[:, 0] - sy * dir_b[:, 1], sy * dir_b[:, 0] + cy * dir_b[:, 1]), dim=-1)
+        _, _, z_mid, _ = _sample_exact_stair_grid(env, wheel_pos_w[..., :2] + dir_w[:, None, :] * (0.5 * float(ahead_look_m)))
+        _, _, z_ahead, _ = _sample_exact_stair_grid(env, wheel_pos_w[..., :2] + dir_w[:, None, :] * float(ahead_look_m))
+        z_ref = torch.maximum(z_under, torch.maximum(z_mid, z_ahead))
+        min_target = max(float(target_clearance_m), float(over_tread_margin_m))
+        target_h = torch.maximum(
+            (z_ref - z_under).clamp(min=0.0, max=0.26) + float(over_tread_margin_m),
+            torch.full_like(z_under, min_target),
+        )
+        wheel_bottom_z = wheel_pos_w[..., 2] - float(wheel_radius_m)
+        h_above = (wheel_bottom_z - z_under).clamp_min(0.0)
+        lift_exact = (target_h - (h_above - target_h).abs()).clamp_min(0.0)
+        score_exact = (allowed_swing * lift_exact).sum(dim=1)
+        score = torch.where(valid_exact, score_exact, score_body)
+    else:
+        score = score_body
+
+    pitch_signed = None
+    if (entry_pitch_deg is not None and float(entry_scale) > 0.0) or max_down_pitch_deg is not None:
+        g = env.scene['robot'].data.projected_gravity_b.torch
+        down = (-g[:, 2]).clamp_min(1.0e-6)
+        pitch_signed = torch.atan2(g[:, 0], torch.hypot(g[:, 1], down))
+    if entry_pitch_deg is not None and float(entry_scale) > 0.0:
+        level_rising_entry = _rising_entry_mask(
+            env, command_name, height_sensor_cfg, smooth_terrains,
+            local_flat_x, local_flat_y, local_flat_max_ptp_m,
+            min_cmd_speed, entry_pitch_deg, pitch_signed,
+        )
+        front_mount = (1.0 - c[:, 0]) * (1.0 - c[:, 1]) * c[:, 2] * c[:, 3]
+        entry_lift = _lift_shape(rel_z[:, 0] - rel_z[:, 2]) + _lift_shape(rel_z[:, 1] - rel_z[:, 3])
+        score = score + torch.where(level_rising_entry, float(entry_scale) * front_mount * entry_lift, 0.0)
+    active = _uneven_moving_mask(
+        env, command_name, height_sensor_cfg, smooth_terrains,
+        local_flat_x, local_flat_y, local_flat_max_ptp_m, min_cmd_speed,
+        flat_turn_cmd_threshold=None,
+    )
+    if exclude_terrains:
+        active = active & (~_terrain_type_mask(env, exclude_terrains))
+    if max_down_pitch_deg is not None:
+        active = active & (pitch_signed <= math.radians(float(max_down_pitch_deg)))
+    return torch.where(active, score, 0.0)
+
+
+def rough_leg_overhang_penalty(env, sensor_cfg, command_name='base_velocity',
+                               height_sensor_cfg=None, smooth_terrains=SMOOTH_ROLLING_TERRAINS,
+                               local_flat_x=(-0.5, 0.55), local_flat_y=(-0.4, 0.4),
+                               local_flat_max_ptp_m=0.03, min_cmd_speed=0.1,
+                               max_air_s=0.28, flat_turn_cmd_threshold=None):
+    """Penalize any wheel staying continuously airborne longer than ``max_air_s`` while stepping."""
+    sensor = env.scene.sensors[sensor_cfg.name]
+    cur_air = tensor(sensor.data.current_air_time)[:, sensor_cfg.body_ids]
+    if cur_air.ndim != 2 or cur_air.shape[1] != 4:
+        raise ValueError(f'Expected 4-wheel current_air_time (N,4), got {tuple(cur_air.shape)}')
+    overhang = (cur_air - float(max_air_s)).clamp_min(0.0).sum(dim=1)
+    active = _uneven_moving_mask(
+        env, command_name, height_sensor_cfg, smooth_terrains,
+        local_flat_x, local_flat_y, local_flat_max_ptp_m, min_cmd_speed,
+        flat_turn_cmd_threshold=flat_turn_cmd_threshold,
+    )
+    return torch.where(active, overhang, 0.0)
+
+
+def rough_stride_rhythm_reward(env, sensor_cfg, command_name='base_velocity',
+                               height_sensor_cfg=None, smooth_terrains=SMOOTH_ROLLING_TERRAINS,
+                               local_flat_x=(-0.5, 0.55), local_flat_y=(-0.4, 0.4),
+                               local_flat_max_ptp_m=0.03, min_cmd_speed=0.1,
+                               min_air_s=0.10, max_air_s=0.28, rear_scale=2.0,
+                               stutter_scale=0.60, flat_turn_cmd_threshold=None):
+    """Reward clean swing strides on touchdown (100-280 ms, 2x rear) with anti-chatter stutter guard."""
+    sensor = env.scene.sensors[sensor_cfg.name]
+    first = sensor.compute_first_contact(env.step_dt)
+    if not isinstance(first, torch.Tensor):
+        first = first.torch
+    first_w = first[:, sensor_cfg.body_ids].float()
+    last_air = tensor(sensor.data.last_air_time)[:, sensor_cfg.body_ids]
+    if first_w.shape[1] != 4 or last_air.shape[1] != 4:
+        raise ValueError(f'Expected 4 wheels in [FR, FL, RR, RL] order, got {tuple(first_w.shape)}')
+    clean_gain = (last_air.clamp(max=float(max_air_s)) - float(min_air_s)).clamp_min(0.0)
+    if float(stutter_scale) > 0.0:
+        stutter_pen = (float(min_air_s) - last_air).clamp_min(0.0)
+        stride_gain = torch.where(
+            last_air >= float(min_air_s),
+            clean_gain,
+            -float(stutter_scale) * stutter_pen,
+        )
+    else:
+        stride_gain = clean_gain
+    leg_w = first_w.new_tensor([1.0, 1.0, float(rear_scale), float(rear_scale)])
+    active = _uneven_moving_mask(
+        env, command_name, height_sensor_cfg, smooth_terrains,
+        local_flat_x, local_flat_y, local_flat_max_ptp_m, min_cmd_speed,
+        flat_turn_cmd_threshold=flat_turn_cmd_threshold,
+    )
+    return torch.where(active, (first_w * stride_gain * leg_w).sum(dim=1), 0.0)
+
+
+def stair_wheel_lock_l2(env, wheel_joint_cfg, sensor_cfg,
+                        command_name='base_velocity',
+                        height_sensor_cfg=None,
+                        stair_terrains=('pyramid_stairs', 'pyramid_stairs_inv', 'boxes'),
+                        local_flat_x=(-0.5, 0.55), local_flat_y=(-0.4, 0.4),
+                        local_flat_max_ptp_m=0.03, wheel_radius_m=0.10,
+                        contact_threshold_n=10.0, deadband_mps=0.85,
+                        airborne_deadband_mps=0.15,
+                        grounded_scale=1.0, airborne_scale=1.0,
+                        reverse_scale=5.0, reverse_deadband_mps=0.02,
+                        reverse_cmd_threshold=0.15, max_per_wheel=2.0):
+    """Directional wheel speed & anti-backroll brake strictly on sharp step/box terrains."""
+    data = env.scene[wheel_joint_cfg.name].data
+    w_vel = tensor(data.joint_vel)[:, wheel_joint_cfg.joint_ids]
+    if w_vel.ndim != 2 or w_vel.shape[1] != 4:
+        raise ValueError(f'Expected 4 wheel joints in [FR, FL, RR, RL] order, got {tuple(w_vel.shape)}')
+    w_sign = w_vel.new_tensor([1.0, -1.0, 1.0, -1.0])
+    v_rim = w_vel * w_sign * float(wheel_radius_m)
+    v_rim_abs = v_rim.abs()
+    air_db = float(deadband_mps) if airborne_deadband_mps is None else float(airborne_deadband_mps)
+    gnd_err_sq = (v_rim_abs - float(deadband_mps)).clamp_min(0.0).square()
+    air_err_sq = (v_rim_abs - air_db).clamp_min(0.0).square()
+    gnd_cost = float(grounded_scale) * gnd_err_sq
+    if float(reverse_scale) > 0.0:
+        cmd_vx = env.command_manager.get_command(command_name)[:, 0:1]
+        fwd = cmd_vx > float(reverse_cmd_threshold)
+        bwd = cmd_vx < -float(reverse_cmd_threshold)
+        rev_err = torch.where(
+            fwd,
+            (-v_rim - float(reverse_deadband_mps)).clamp_min(0.0),
+            torch.where(bwd, (v_rim - float(reverse_deadband_mps)).clamp_min(0.0), 0.0),
+        )
+        gnd_cost = gnd_cost + float(reverse_scale) * rev_err.square()
+    c = _wheel_contact_mask(env, sensor_cfg, contact_threshold_n)
+    per_wheel = torch.where(c > 0.5, gnd_cost, float(airborne_scale) * air_err_sq)
+    cost = per_wheel.clamp(max=float(max_per_wheel)).sum(dim=1)
+    on_steps = _terrain_type_mask(env, stair_terrains) & (
+        ~_local_flat_mask_cfg(env, height_sensor_cfg, local_flat_x, local_flat_y, local_flat_max_ptp_m)
+    )
+    return torch.where(on_steps, cost, 0.0)
+
+
+def stair_drop_edge_penalty(env, wheel_cfg, sensor_cfg, command_name='base_velocity',
+                            stair_terrains=('pyramid_stairs', 'pyramid_stairs_inv'),
+                            contact_threshold_n=10.0, min_cmd_speed=0.1):
+    """Penalize grounded wheels placed within 5.5 cm of a >8 cm stair drop-off cliff edge."""
+    wheel_xy_w = tensor(env.scene[wheel_cfg.name].data.body_pos_w)[:, wheel_cfg.body_ids, :2]
+    has_any_exact, valid_exact, _, on_drop_edge = _sample_exact_stair_grid(env, wheel_xy_w)
+    if not has_any_exact:
+        return torch.zeros(env.num_envs, dtype=wheel_xy_w.dtype, device=wheel_xy_w.device)
+    c = _wheel_contact_mask(env, sensor_cfg, contact_threshold_n)
+    cmd = env.command_manager.get_command(command_name)
+    moving = torch.linalg.vector_norm(cmd[:, :2], dim=1) > float(min_cmd_speed)
+    on_stairs = _terrain_type_mask(env, stair_terrains)
+    count = (on_drop_edge.float() * c).sum(dim=1)
+    return torch.where(valid_exact & on_stairs & moving, count, 0.0)
+
+
+def stair_edge_slip_penalty(env, sensor_cfg, command_name='base_velocity',
+                            height_sensor_cfg=None, smooth_terrains=SMOOTH_ROLLING_TERRAINS,
+                            local_flat_x=(-0.5, 0.55), local_flat_y=(-0.4, 0.4),
+                            local_flat_max_ptp_m=0.03, min_cmd_speed=0.1,
+                            min_contact_s=0.08):
+    """Penalize brief step-edge touches (< ``min_contact_s``) that immediately slip back into air."""
+    sensor = env.scene.sensors[sensor_cfg.name]
+    first_air = sensor.compute_first_air(env.step_dt)
+    if not isinstance(first_air, torch.Tensor):
+        first_air = first_air.torch
+    first_air_w = first_air[:, sensor_cfg.body_ids].float()
+    last_contact = tensor(sensor.data.last_contact_time)[:, sensor_cfg.body_ids]
+    if first_air_w.shape[1] != 4 or last_contact.shape[1] != 4:
+        raise ValueError(f'Expected 4 wheels in [FR, FL, RR, RL] order, got {tuple(first_air_w.shape)}')
+    min_c = float(min_contact_s)
+    brief_touch = (last_contact > 1.0e-4) & (last_contact < min_c)
+    slip_sev = torch.where(brief_touch, (min_c - last_contact) / max(min_c, 1.0e-6), 0.0)
+    active = _uneven_moving_mask(
+        env, command_name, height_sensor_cfg, smooth_terrains,
+        local_flat_x, local_flat_y, local_flat_max_ptp_m, min_cmd_speed,
+        flat_turn_cmd_threshold=None,
+    )
+    return torch.where(active, (first_air_w * slip_sev).sum(dim=1), 0.0)
+
+
+def uneven_wheel_stumble_penalty(env, sensor_cfg, command_name='base_velocity',
+                                 height_sensor_cfg=None, smooth_terrains=SMOOTH_ROLLING_TERRAINS,
+                                 local_flat_x=(-0.5, 0.55), local_flat_y=(-0.4, 0.4),
+                                 local_flat_max_ptp_m=0.03, force_ratio=1.8,
+                                 min_xy_force=45.0, min_cmd_speed=0.1,
+                                 turn_cmd_threshold=0.25, ortho_terrains=(),
+                                 ortho_min_xy_force=60.0, ortho_force_scale_n=100.0,
+                                 ortho_max_force_bonus=1.0, ortho_grace_steps=3,
+                                 wheel_joint_cfg=None, wall_scrub_scale=1.5,
+                                 wheel_radius_m=0.10):
+    """Penalize sustained vertical-riser squeezing (with 60 ms blind tactile grace) and wall scrubbing."""
+    sensor = env.scene.sensors[sensor_cfg.name]
+    raw = getattr(sensor.data, 'net_normal_forces_w_history', None)
+    if raw is None:
+        raw = sensor.data.net_forces_w_history
+    forces = tensor(raw)[:, :, sensor_cfg.body_ids, :]
+    if forces.ndim != 4 or forces.shape[2] != 4:
+        raise ValueError(f'Expected 4-wheel force history (N,H,4,3), got {tuple(forces.shape)}')
+    f_xy = torch.linalg.vector_norm(forces[..., :2], dim=-1).amax(dim=1)
+    f_z = forces[..., 2].abs().amax(dim=1)
+    ratio_stumble = ((f_xy > float(force_ratio) * f_z) & (f_xy > float(min_xy_force))).float().sum(dim=1)
+    on_smooth = _terrain_type_mask(env, smooth_terrains) | _local_flat_mask_cfg(
+        env, height_sensor_cfg, local_flat_x, local_flat_y, local_flat_max_ptp_m
+    )
+    cmd = env.command_manager.get_command(command_name)
+    moving = (torch.linalg.vector_norm(cmd[:, :2], dim=1) > float(min_cmd_speed)) | (
+        torch.hypot(cmd[:, 1], cmd[:, 2]) >= float(turn_cmd_threshold)
+    )
+    if ortho_terrains:
+        on_ortho = _terrain_type_mask(env, ortho_terrains)
+        hit = f_xy > float(ortho_min_xy_force)
+        grace = int(ortho_grace_steps)
+        if grace > 0:
+            active_hit = hit & on_ortho[:, None] & moving[:, None]
+            step_id = int(getattr(env, 'common_step_counter', -1))
+            buf = getattr(env, '_thunder_ortho_hit_steps', None)
+            prev_step = getattr(env, '_thunder_ortho_hit_step_id', None)
+            if buf is None or buf.shape != hit.shape or buf.device != hit.device:
+                buf = torch.zeros(hit.shape, dtype=torch.int32, device=hit.device)
+                prev_step = None
+            if prev_step != step_id or step_id < 0:
+                ep_len = getattr(env, 'episode_length_buf', None)
+                if ep_len is not None:
+                    ep_t = tensor(ep_len)
+                    if ep_t.shape[0] == hit.shape[0]:
+                        buf = torch.where((ep_t == 0)[:, None], torch.zeros_like(buf), buf)
+                buf = torch.where(active_hit, buf + 1, torch.zeros_like(buf))
+                env._thunder_ortho_hit_steps = buf
+                env._thunder_ortho_hit_step_id = step_id
+            hit_pen = active_hit & (buf > grace)
+        else:
+            hit_pen = hit
+        mag = ((f_xy - float(ortho_min_xy_force)).clamp_min(0.0) / max(float(ortho_force_scale_n), 1.0e-6)).clamp(
+            max=float(ortho_max_force_bonus)
+        )
+        per_wheel = torch.where(hit_pen, 1.0 + mag, torch.zeros_like(mag))
+        if wheel_joint_cfg is not None and float(wall_scrub_scale) > 1.0:
+            w_vel = tensor(env.scene[wheel_joint_cfg.name].data.joint_vel)[:, wheel_joint_cfg.joint_ids]
+            w_sign = w_vel.new_tensor([1.0, -1.0, 1.0, -1.0])
+            v_rim = w_vel * w_sign * float(wheel_radius_m)
+            cmd_vx = cmd[:, 0:1]
+            scrubbing = hit_pen & (
+                ((cmd_vx > 0.1) & (v_rim > 0.05)) | ((cmd_vx < -0.1) & (v_rim < -0.05))
+            )
+            per_wheel = torch.where(scrubbing, float(wall_scrub_scale) * per_wheel, per_wheel)
+        ortho_stumble = per_wheel.sum(dim=1)
+        non_ortho_cost = torch.where((~on_smooth) & (~on_ortho), ratio_stumble, 0.0)
+        ortho_cost = torch.where(on_ortho, ortho_stumble, 0.0)
+        return torch.where(moving, ortho_cost + non_ortho_cost, 0.0)
+    return torch.where((~on_smooth) & moving, ratio_stumble, 0.0)
+
+
+def wheel_slip_and_overspin_l2(env, wheel_joint_cfg, wheel_body_cfg, sensor_cfg,
+                               command_name='base_velocity', wheel_radius_m=0.10,
+                               contact_threshold_n=10.0, gnd_slip_deadband=0.15,
+                               gnd_yaw_deadband_scale=0.55,
+                               air_margin=0.35, yaw_margin_scale=0.35,
+                               reverse_scale=2.5, reverse_cmd_threshold=0.2,
+                               reverse_yaw_scale=1.0,
+                               reverse_deadband=0.05, max_per_wheel=25.0):
+    """Penalize grounded wheel skid/reverse-roll and airborne wheel overspin (100% mirror invariant)."""
+    data = env.scene[wheel_joint_cfg.name].data
+    w_vel = tensor(data.joint_vel)[:, wheel_joint_cfg.joint_ids]
+    v_foot_w = tensor(data.body_lin_vel_w)[:, wheel_body_cfg.body_ids, :]
+    root_quat_w = tensor(data.root_quat_w)
+    if w_vel.shape[1] != 4 or v_foot_w.shape[1] != 4:
+        raise ValueError(f'Expected 4 wheels in [FR, FL, RR, RL] order, got {tuple(w_vel.shape)} / {tuple(v_foot_w.shape)}')
+    w_sign = w_vel.new_tensor([1.0, -1.0, 1.0, -1.0])
+    v_rim = w_vel * w_sign * float(wheel_radius_m)
+
+    n = v_foot_w.shape[0]
+    quat_flat = root_quat_w[:, None, :].expand(n, 4, 4).reshape(-1, 4)
+    v_foot_b_x = quat_apply_inverse(quat_flat, v_foot_w.reshape(-1, 3)).reshape(n, 4, 3)[..., 0]
+
+    cmd = env.command_manager.get_command(command_name)
+    c = _wheel_contact_mask(env, sensor_cfg, contact_threshold_n)
+    gnd_db = float(gnd_slip_deadband) + float(gnd_yaw_deadband_scale) * cmd[:, 2:3].abs()
+    gnd_err = ((v_rim - v_foot_b_x).abs() - gnd_db).clamp_min(0.0)
+    gnd_cost = c * gnd_err.square()
+
+    if float(reverse_scale) > 0.0:
+        cmd_vx = cmd[:, 0:1]
+        non_spot = cmd_vx.abs() > (float(reverse_cmd_threshold) + float(reverse_yaw_scale) * cmd[:, 2:3].abs())
+        fwd_rev = (cmd_vx > 0.0) & non_spot
+        bwd_rev = (cmd_vx < 0.0) & non_spot
+        rev_err = torch.where(
+            fwd_rev,
+            (-v_rim - float(reverse_deadband)).clamp_min(0.0),
+            torch.where(bwd_rev, (v_rim - float(reverse_deadband)).clamp_min(0.0), 0.0),
+        )
+        gnd_cost = gnd_cost + float(reverse_scale) * c * rev_err.square()
+
+    margin = float(air_margin) + float(yaw_margin_scale) * cmd[:, 2:3].abs()
+    lo = cmd[:, 0:1].clamp_max(0.0) - margin
+    hi = cmd[:, 0:1].clamp_min(0.0) + margin
+    air_err = (v_rim - hi).clamp_min(0.0) + (lo - v_rim).clamp_min(0.0)
+    air_cost = (1.0 - c) * air_err.square()
+
+    return (gnd_cost + air_cost).clamp(max=float(max_per_wheel)).sum(dim=1)
