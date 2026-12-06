@@ -364,39 +364,66 @@ class TestRecoveryConfigAndSafety(unittest.TestCase):
         self.assertGreater(float(w_pen[2]), 10.0)
 
     def test_standing_joint_freeze_and_tight_stillness_only_engage_when_standing(self):
-        from thunder_lab3.tasks.recovery.mdp.rewards import standing_joint_freeze_l2, upright_stillness_hold
+        from thunder_lab3.tasks.recovery.mdp.rewards import (
+            fallen_time_penalty,
+            standing_joint_freeze_l2,
+            target_pose_gated,
+            upright_stillness_hold,
+        )
+
+        class _FakeWheelTerm:
+            processed_actions = torch.tensor([[3.0] * 4, [0.0] * 4, [0.25] * 4])
 
         class _FakeAM:
             action = torch.tensor([[1.0] * 16, [0.0] * 16, [0.3] * 16])
             prev_action = torch.tensor([[0.0] * 16, [0.0] * 16, [0.0] * 16])
 
+            def get_term(self, name):
+                assert name == "joint_vel"
+                return _FakeWheelTerm()
+
         class _MockFreezeEnv:
             common_step_counter = 300
+            step_dt = 0.02
+            episode_length_buf = torch.tensor([50, 50, 50])
             action_manager = _FakeAM()
             _recovery_reward_step_cache = (
                 300,
                 {
                     "state": {
                         "cw": 1.0,
-                        "h_rel": torch.tensor([0.20, 0.45, 0.45]),      # row 0 fallen, row 1 still, row 2 twitching
+                        "ds": torch.tensor([1.0, 1.0, 1.0]),
+                        "h_rel": torch.tensor([0.20, 0.45, 0.45]),      # row 0 fallen, row 1 still, row 2 creeping
                         "neg_gz": torch.tensor([0.10, 0.99, 0.99]),
                         "ugate": torch.tensor([0.0, 1.0, 1.0]),
+                        "q_leg": torch.tensor([[0.0] * 12, [0.0] * 12, [0.05] * 12]),
+                        "q_leg_def": torch.zeros(3, 12),
                         "ang_vel": torch.tensor([[2.0, 0.0, 0.0], [0.0, 0.0, 0.0], [0.02, 0.0, 0.0]]),
                         "lin_vel": torch.tensor([[0.5, 0.0, 0.0], [0.0, 0.0, 0.0], [0.01, 0.0, 0.0]]),
-                        "dq_leg": torch.tensor([[4.0] * 12, [0.0] * 12, [0.25] * 12]),
-                        "dq_whl": torch.tensor([[3.0] * 4, [0.0] * 4, [0.40] * 4]),
+                        "dq_leg": torch.tensor([[4.0] * 12, [0.0] * 12, [0.03] * 12]),
+                        "dq_whl": torch.tensor([[3.0] * 4, [0.0] * 4, [0.15] * 4]),
                     }
                 },
             )
 
         env = _MockFreezeEnv()
-        frz = standing_joint_freeze_l2(env)
-        stl = upright_stillness_hold(env, w_var=0.08, v_var=0.08, dw_var=0.45, dq_leg_var=0.25)
-        self.assertEqual(float(frz[0]), 0.0)     # Zero penalty during rollover
-        self.assertEqual(float(frz[1]), 0.0)     # Zero penalty when dead-still
-        self.assertGreater(float(frz[2]), 0.8)   # Clear physical velocity freeze penalty on standing joint wiggle
+        frz = standing_joint_freeze_l2(
+            env, l1_leg_weight=1.2, l1_whl_weight=0.9, whl_cmd_weight=0.5
+        )
+        stl = upright_stillness_hold(
+            env, w_var=0.08, v_var=0.08, dw_var=0.45, dq_leg_var=0.25, sharp_leg_l1=0.08, sharp_whl_l1=0.12
+        )
+        tpose = target_pose_gated(env, sigma_sq=0.08, sharp_l1_scale=0.08)
+        fpen = fallen_time_penalty(env, active_after_s=0.30)
+        self.assertEqual(float(frz[0]), 0.0)     # Zero freeze penalty during rollover
+        self.assertEqual(float(frz[1]), 0.0)     # Zero freeze penalty when dead-still
+        self.assertGreater(float(frz[2]), 0.25)  # Strong L1+cmd gradient even on tiny 0.03 rad/s leg / 0.15 rad/s wheel creep
         self.assertAlmostEqual(float(stl[1]), 1.0, places=5)
-        self.assertLess(float(stl[2]), 0.60)     # Meaningful drop when leg/wheel wiggle while standing
+        self.assertLess(float(stl[2]), 0.65)     # Sharp L1 stillness drop on tiny standing creep
+        self.assertAlmostEqual(float(tpose[1]), 1.0, places=5)
+        self.assertLess(float(tpose[2]), 0.80)
+        self.assertAlmostEqual(float(fpen[0]), 1.0, places=5)
+        self.assertAlmostEqual(float(fpen[1]), 0.0, places=5)
 
 
 if __name__ == "__main__":

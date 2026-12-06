@@ -245,11 +245,24 @@ def base_height_gated(env, target_height: float = RECOVERY_TARGET_HEIGHT, sigma:
     return s["ugate"] * torch.exp(-sq / (sigma * sigma))
 
 
-def target_pose_gated(env, sigma_sq: float = 0.25) -> torch.Tensor:
+def target_pose_gated(env, sigma_sq: float = 0.25, sharp_l1_scale: float | None = None) -> torch.Tensor:
     """L2R DS + FR-Net upright-gated standing POSE convergence (free early rollover, crisp final stance)."""
     s = _shared_state(env)
-    mse = (s["q_leg"] - s["q_leg_def"]).square().mean(dim=1)
-    return s["ugate"] * s["ds"] * torch.exp(-mse / float(sigma_sq))
+    diff = s["q_leg"] - s["q_leg_def"]
+    mse = diff.square().mean(dim=1)
+    coarse = torch.exp(-mse / float(sigma_sq))
+    if sharp_l1_scale is not None:
+        mae = diff.abs().mean(dim=1)
+        coarse = 0.5 * coarse + 0.5 * torch.exp(-mae / float(sharp_l1_scale))
+    return s["ugate"] * s["ds"] * coarse
+
+
+def fallen_time_penalty(env, active_after_s: float = 0.30) -> torch.Tensor:
+    """Direct time-urgency penalty while not yet upright (1 - ugate), cutting slow hesitation/re-cocking."""
+    s = _shared_state(env)
+    ep_time_s = env.episode_length_buf.float() * float(getattr(env, "step_dt", 0.02))
+    active = (ep_time_s >= float(active_after_s)).float()
+    return active * (1.0 - s["ugate"])
 
 
 def four_wheel_support(env) -> torch.Tensor:
@@ -264,6 +277,8 @@ def upright_stillness_hold(
     v_var: float = 0.12,
     dw_var: float = 2.0,
     dq_leg_var: float | None = None,
+    sharp_leg_l1: float | None = None,
+    sharp_whl_l1: float | None = None,
 ) -> torch.Tensor:
     """Direct alignment with BrainStem RecoveryRuntime handover: ||omega||->0, v_xy->0, dq_w->0, dq_leg->0 when standing."""
     s = _shared_state(env)
@@ -274,17 +289,54 @@ def upright_stillness_hold(
     rew = standing * torch.exp(-w2 / float(w_var)) * torch.exp(-v2 / float(v_var)) * torch.exp(-dw2 / float(dw_var))
     if dq_leg_var is not None:
         dq2 = s["dq_leg"].square().mean(dim=1)
-        rew = rew * torch.exp(-dq2 / float(dq_leg_var))
+        leg_term = torch.exp(-dq2 / float(dq_leg_var))
+        if sharp_leg_l1 is not None:
+            leg_term = 0.5 * leg_term + 0.5 * torch.exp(-s["dq_leg"].abs().mean(dim=1) / float(sharp_leg_l1))
+        rew = rew * leg_term
+    if sharp_whl_l1 is not None:
+        whl_sharp = 0.5 + 0.5 * torch.exp(-s["dq_whl"].abs().mean(dim=1) / float(sharp_whl_l1))
+        rew = rew * whl_sharp
     return rew
 
 
-def standing_joint_freeze_l2(env, min_height: float = 0.36, min_neg_gz: float = 0.94) -> torch.Tensor:
-    """Strictly standing-gated physical joint-velocity freeze penalty (no noisy raw-action cliff) killing leg & wheel creep."""
+def standing_joint_freeze_l2(
+    env,
+    min_height: float = 0.36,
+    min_neg_gz: float = 0.94,
+    l1_leg_weight: float = 0.0,
+    l1_whl_weight: float = 0.0,
+    whl_cmd_weight: float = 0.0,
+) -> torch.Tensor:
+    """Strictly standing-gated physical joint-velocity freeze (L2 + smooth L1 + wheel zero-cmd) killing leg & wheel creep."""
     s = _shared_state(env)
     standing = ((s["h_rel"] > float(min_height)) & (s["neg_gz"] > float(min_neg_gz))).float()
-    dq_leg2 = s["dq_leg"].square().clamp(max=25.0).sum(dim=1)
-    dq_whl2 = s["dq_whl"].square().clamp(max=25.0).sum(dim=1)
-    return s["cw"] * standing * (dq_leg2 + 0.30 * dq_whl2)
+    dq_leg = s["dq_leg"]
+    dq_whl = s["dq_whl"]
+    dq_leg2 = dq_leg.square().clamp(max=25.0).sum(dim=1)
+    dq_whl2 = dq_whl.square().clamp(max=25.0).sum(dim=1)
+    pen = 0.15 * dq_leg2 + 0.10 * dq_whl2 if (l1_leg_weight > 0.0 or l1_whl_weight > 0.0) else (dq_leg2 + 0.30 * dq_whl2)
+    if l1_leg_weight > 0.0:
+        eps = 0.005
+        leg_l1 = (torch.sqrt(dq_leg.square() + eps * eps) - eps).clamp(max=5.0).mean(dim=1)
+        pen = pen + float(l1_leg_weight) * leg_l1
+    if l1_whl_weight > 0.0:
+        eps = 0.005
+        whl_l1 = (torch.sqrt(dq_whl.square() + eps * eps) - eps).clamp(max=5.0).mean(dim=1)
+        pen = pen + float(l1_whl_weight) * whl_l1
+    if whl_cmd_weight > 0.0:
+        am = getattr(env, "action_manager", None)
+        v_tgt = None
+        if am is not None and hasattr(am, "get_term"):
+            try:
+                w_term = am.get_term("joint_vel")
+                v_tgt = getattr(w_term, "processed_actions", None)
+            except Exception:
+                v_tgt = None
+        if v_tgt is not None:
+            eps = 0.005
+            cmd_l1 = (torch.sqrt(v_tgt.square() + eps * eps) - eps).clamp(max=6.0).mean(dim=1)
+            pen = pen + float(whl_cmd_weight) * cmd_l1
+    return s["cw"] * standing * pen
 
 
 # ---------------------------------------------------------------------------
@@ -310,6 +362,7 @@ def lidar_and_base_impact(
     inv_scale_val: float = 0.20,
     max_excess_n: float = 1000.0,
     use_peak_history: bool = False,
+    threshold_n: float = RECOVERY_BASE_IMPACT_THRESHOLD_N,
 ) -> torch.Tensor:
     """Protects base_link & top lidar2_Link from slamming/grinding without penalizing gentle supine push-off."""
     s = _shared_state(env)
@@ -322,7 +375,7 @@ def lidar_and_base_impact(
         f_norm = torch.linalg.vector_norm(f_base, dim=-1)
     # 1) High-force base/LiDAR impact penalty (unclamped up to max_excess_n in polish so 4000N slams hurt far more than 1200N)
     inv_scale = torch.where(s["neg_gz"] < 0.0, float(inv_scale_val), 1.00)
-    excess_force = inv_scale * ((f_norm - RECOVERY_BASE_IMPACT_THRESHOLD_N).clamp(0.0, float(max_excess_n)) / 500.0).square()
+    excess_force = inv_scale * ((f_norm - float(threshold_n)).clamp(0.0, float(max_excess_n)) / 500.0).square()
     # 2) Nose/tail pitch-grinding penalty (always active: protects lidar1 at nose and lidar2 on top-rear -> prefer side roll)
     base_in_contact = (f_norm > RECOVERY_BODY_CONTACT_THRESHOLD_N).float()
     pitch_grind = base_in_contact * (s["grav"][:, 0].abs() - 0.65).clamp_min(0.0).square()
