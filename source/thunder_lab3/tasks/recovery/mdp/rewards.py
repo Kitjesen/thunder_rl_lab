@@ -68,6 +68,35 @@ def _indices(env):
     return cached
 
 
+def _estimate_wheel_torque(env, dq_whl: torch.Tensor) -> torch.Tensor:
+    """Compute exact implicit-damping wheel torque clamp(kd_w * (v_tgt - dq_w), -lim, lim)."""
+    robot = env.scene["robot"]
+    acts = getattr(robot, "actuators", None)
+    w_act = acts.get("wheels") if acts is not None and hasattr(acts, "get") else None
+    kd_w = getattr(w_act, "damping", None) if w_act is not None else None
+    lim_w = getattr(w_act, "effort_limit", None) if w_act is not None else None
+    v_tgt = None
+    am = getattr(env, "action_manager", None)
+    if am is not None and hasattr(am, "get_term"):
+        try:
+            w_term = am.get_term("joint_vel")
+            v_tgt = getattr(w_term, "_delayed_actions", None)
+            if v_tgt is None:
+                v_tgt = getattr(w_term, "processed_actions", None)
+        except Exception:
+            v_tgt = None
+    if v_tgt is None:
+        v_tgt = torch.zeros_like(dq_whl)
+    kd = kd_w.to(device=dq_whl.device, dtype=dq_whl.dtype) if isinstance(kd_w, torch.Tensor) else 1.2
+    tau = kd * (v_tgt.to(device=dq_whl.device, dtype=dq_whl.dtype) - dq_whl)
+    if isinstance(lim_w, torch.Tensor):
+        lim = lim_w.to(device=dq_whl.device, dtype=dq_whl.dtype).abs()
+        tau = tau.clamp(-lim, lim)
+    else:
+        tau = tau.clamp(-17.0, 17.0)
+    return torch.nan_to_num(tau, nan=0.0, posinf=0.0, neginf=0.0)
+
+
 def _shared_state(env) -> dict[str, torch.Tensor]:
     """Compute and memoize common recovery physics quantities once per control step (zero CPU sync)."""
     cache = _step_cache(env)
@@ -134,6 +163,7 @@ def _shared_state(env) -> dict[str, torch.Tensor]:
         theta_delta = torch.where(env.episode_length_buf <= 1, torch.zeros_like(theta), theta - prev_theta)
         prev_theta.copy_(theta)
 
+    dq_whl = torch.nan_to_num(robot.data.joint_vel.torch[:, idx["j_whl"]], nan=0.0, posinf=0.0, neginf=0.0)
     state = {
         "grav": grav,
         "neg_gz": neg_gz,
@@ -154,9 +184,10 @@ def _shared_state(env) -> dict[str, torch.Tensor]:
         "q_leg": torch.nan_to_num(robot.data.joint_pos.torch[:, idx["j_leg"]], nan=0.0, posinf=0.0, neginf=0.0),
         "q_leg_def": robot.data.default_joint_pos.torch[:, idx["j_leg"]],
         "dq_leg": torch.nan_to_num(robot.data.joint_vel.torch[:, idx["j_leg"]], nan=0.0, posinf=0.0, neginf=0.0),
-        "dq_whl": torch.nan_to_num(robot.data.joint_vel.torch[:, idx["j_whl"]], nan=0.0, posinf=0.0, neginf=0.0),
+        "dq_whl": dq_whl,
         "ddq_all": torch.nan_to_num(robot.data.joint_acc.torch[:, idx["j_all"]], nan=0.0, posinf=0.0, neginf=0.0),
         "tau_leg": torch.nan_to_num(robot.actuators.applied_effort.torch[:, idx["j_leg"]], nan=0.0, posinf=0.0, neginf=0.0),
+        "tau_whl": _estimate_wheel_torque(env, dq_whl),
     }
     if cache is not None:
         cache["state"] = state
@@ -302,6 +333,7 @@ def safe_flip_speed_cap(
     env,
     base_cap: float = RECOVERY_SAFE_BASE_OMEGA_RAD_S,
     leg_cap: float = RECOVERY_SAFE_LEG_VEL_RAD_S,
+    leg_weight: float = 0.15,
     unbounded: bool = False,
 ) -> torch.Tensor:
     """Caps excessive torso tumbling angular speed and reckless leg whipping for human/hardware safety."""
@@ -313,7 +345,7 @@ def safe_flip_speed_cap(
     else:
         base_excess = (w_norm - float(base_cap)).clamp(0.0, 3.0).square()
         leg_excess = (s["dq_leg"].abs() - float(leg_cap)).clamp(0.0, 4.0).square().sum(dim=1)
-    return max(0.10, s["cw"]) * (base_excess + 0.15 * leg_excess)
+    return max(0.10, s["cw"]) * (base_excess + float(leg_weight) * leg_excess)
 
 
 # ---------------------------------------------------------------------------
@@ -348,6 +380,19 @@ def leg_mech_power_l2(env, scale_w: float = 300.0) -> torch.Tensor:
     s = _shared_state(env)
     p_mech = (s["tau_leg"] * s["dq_leg"]).abs().sum(dim=1)
     return s["cw"] * (p_mech / float(scale_w)).clamp(max=10.0).square()
+
+
+def wheel_torque_l2(env) -> torch.Tensor:
+    """Penalizes sustained wheel motor effort so wheels assist gently without thermal/current waste."""
+    s = _shared_state(env)
+    return s["cw"] * s["tau_whl"].square().sum(dim=1)
+
+
+def wheel_torque_soft_excess(env, threshold_nm: float = 4.5, scale_nm: float = 2.0) -> torch.Tensor:
+    """Directly suppresses wheel torque spikes above threshold_nm (well below the 17 Nm hardware ceiling)."""
+    s = _shared_state(env)
+    excess = ((s["tau_whl"].abs() - float(threshold_nm)).clamp_min(0.0) / float(scale_nm)).square().sum(dim=1)
+    return s["cw"] * excess
 
 
 def joint_acc_l2(env) -> torch.Tensor:

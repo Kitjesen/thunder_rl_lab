@@ -224,10 +224,13 @@ class TestRecoveryConfigAndSafety(unittest.TestCase):
 
     def test_stage2_polish_torque_spike_power_and_unbounded_speed_penalties(self):
         from thunder_lab3.tasks.recovery.mdp.rewards import (
+            _estimate_wheel_torque,
             leg_mech_power_l2,
             leg_peak_torque_excess,
             leg_torque_soft_excess,
             safe_flip_speed_cap,
+            wheel_torque_l2,
+            wheel_torque_soft_excess,
         )
 
         class _MockEnv:
@@ -240,6 +243,10 @@ class TestRecoveryConfigAndSafety(unittest.TestCase):
                         "tau_leg": torch.tensor([
                             [40.0] * 12,                     # safe low torque
                             [40.0] * 11 + [118.0],           # single-joint spike
+                        ]),
+                        "tau_whl": torch.tensor([
+                            [2.0, -3.0, 4.0, 1.0],           # safe low wheel torque
+                            [2.0, -3.0, 9.5, -14.0],         # wheel torque spikes
                         ]),
                         "dq_leg": torch.tensor([
                             [2.0] * 12,
@@ -257,8 +264,10 @@ class TestRecoveryConfigAndSafety(unittest.TestCase):
         pk = leg_peak_torque_excess(env, threshold_nm=65.0, scale_nm=20.0)
         soft = leg_torque_soft_excess(env, threshold_nm=68.0, scale_nm=20.0)
         pwr = leg_mech_power_l2(env, scale_w=300.0)
-        spd_unb = safe_flip_speed_cap(env, base_cap=3.0, leg_cap=5.5, unbounded=True)
+        spd_unb = safe_flip_speed_cap(env, base_cap=3.0, leg_cap=5.5, leg_weight=0.50, unbounded=True)
         spd_bnd = safe_flip_speed_cap(env, base_cap=3.0, leg_cap=5.5, unbounded=False)
+        w_l2 = wheel_torque_l2(env)
+        w_soft = wheel_torque_soft_excess(env, threshold_nm=4.5, scale_nm=2.0)
 
         self.assertEqual(float(pk[0]), 0.0)
         self.assertGreater(float(pk[1]), 6.0)
@@ -267,6 +276,36 @@ class TestRecoveryConfigAndSafety(unittest.TestCase):
         self.assertGreater(float(pwr[1]), float(pwr[0]) * 5.0)
         self.assertEqual(float(spd_unb[0]), 0.0)
         self.assertGreater(float(spd_unb[1]), float(spd_bnd[1]) * 3.0)
+        self.assertEqual(float(w_soft[0]), 0.0)
+        self.assertGreater(float(w_soft[1]), 20.0)
+        self.assertGreater(float(w_l2[1]), float(w_l2[0]) * 5.0)
+
+        # Verify exact implicit wheel torque estimator clamps at per-env effort_limit
+        class _FakeAct:
+            damping = torch.tensor([[1.2] * 4, [1.5] * 4])
+            effort_limit = torch.tensor([[7.0] * 4, [8.0] * 4])
+
+        class _FakeTerm:
+            _delayed_actions = torch.tensor([[2.0, 0.0, -10.0, 1.0], [6.0, -6.0, 0.0, 0.0]])
+
+        class _FakeAM:
+            def get_term(self, name):
+                assert name == "joint_vel"
+                return _FakeTerm()
+
+        class _FakeRobot:
+            actuators = {"wheels": _FakeAct()}
+
+        class _FakeWheelEnv:
+            scene = {"robot": _FakeRobot()}
+            action_manager = _FakeAM()
+
+        dq_w = torch.tensor([[0.0, 0.0, 0.0, 0.0], [0.0, 4.0, 0.0, 0.0]])
+        tau_w = _estimate_wheel_torque(_FakeWheelEnv(), dq_w)
+        torch.testing.assert_close(
+            tau_w,
+            torch.tensor([[2.4, 0.0, -7.0, 1.2], [8.0, -8.0, 0.0, 0.0]]),
+        )
 
     def test_recovery_checkpoint_signature_allowed_for_warmstart_and_resume(self):
         from thunder_lab3.training.checkpoint import fresh_signature, validate_signature
