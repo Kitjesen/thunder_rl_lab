@@ -60,6 +60,7 @@ class Ame2Runner(BaseRunner):
             init_noise_std=float(p_cfg.get("init_noise_std", 1.0)),
             noise_std_type=str(p_cfg.get("noise_std_type", "log")),
             min_noise_std=float(p_cfg.get("min_noise_std", 0.05)),
+            max_noise_std=float(p_cfg.get("max_noise_std", 1.25)),
             recent_steps=int(p_cfg.get("recent_steps", 3)),
         )
 
@@ -131,6 +132,18 @@ class Ame2Runner(BaseRunner):
             self.alg.learning_rate = float(loaded_dict["learning_rate"])
             for group in self.alg.optimizer.param_groups:
                 group["lr"] = self.alg.learning_rate
+        # Keep resumed action noise within max_noise_std (or explicit THUNDER_RESUME_STD_CAP) and clear stale std momentum
+        std_cap_env = os.environ.get("THUNDER_RESUME_STD_CAP")
+        std_cap = float(std_cap_env) if std_cap_env is not None else float(self.alg.policy.max_noise_std)
+        if self.alg.policy.noise_std_type == "log" and hasattr(self.alg.policy, "log_std"):
+            import math
+            log_cap = math.log(max(std_cap, self.alg.policy.min_noise_std))
+            with torch.no_grad():
+                clipped = bool((self.alg.policy.log_std > log_cap).any().item())
+                self.alg.policy.log_std.clamp_(max=log_cap)
+            if clipped:
+                self.alg.optimizer.state.pop(self.alg.policy.log_std, None)
+                print(f"[AME-2] Clamped resumed action noise std to <= {std_cap:.2f} and cleared stale log_std optimizer state.", flush=True)
         return infos
 
     def _after_save(self, iteration: int, final: bool) -> None:

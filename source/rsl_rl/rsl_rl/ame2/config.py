@@ -46,6 +46,7 @@ class Ame2PolicyCfg:
     init_noise_std: float = 1.0
     noise_std_type: str = "log"
     min_noise_std: float = 0.05
+    max_noise_std: float = 1.25
     recent_steps: int = 3
 
 

@@ -142,7 +142,7 @@ VISION_CLIMB_DOWN_PLATFORM_WIDTH_M = 3.60
 VISION_GAP_WIDTH_RANGE_M = (0.12, 1.00)
 VISION_GAP_MIDDLE_DECK_M = 2.00
 VISION_GAP_CHASM_DEPTH_M = 1.30
-VISION_STONE_WIDTH_RANGE_M = (0.78, 0.42)
+VISION_STONE_WIDTH_RANGE_M = (0.80, 0.52)
 VISION_STONE_GAP_RANGE_M = (0.06, 0.32)
 VISION_STONE_HEIGHT_JITTER_MAX_M = 0.08
 VISION_STONE_XY_JITTER_MAX_M = 0.05
@@ -184,15 +184,15 @@ VISION_EVAL_TERRAIN_MAP: dict[str, str] = {
     name: name for name in VISION_TERRAIN_COL_COUNTS
 }
 
-# Velocity command bounds & progressive speed curriculum (gentle start for 49 kg Thunder climbing/stepping)
+# Velocity command bounds & progressive speed curriculum (balanced momentum for gap crossing & parkour)
 VISION_INITIAL_CMD_RANGES = {
-    "lin_vel_x": (-0.50, 0.75),
+    "lin_vel_x": (-0.50, 0.95),
     "lin_vel_y": (-0.35, 0.35),
     "ang_vel_yaw": (-0.70, 0.70),
 }
 VISION_CMD_CURRICULUM_STAGES = (
-    {"iter": 1500, "lin_vel_x": (-1.00, 1.40), "lin_vel_y": (-0.60, 0.60), "ang_vel_yaw": (-1.10, 1.10)},
-    {"iter": 4000, "lin_vel_x": (-1.50, 2.40), "lin_vel_y": (-0.80, 0.80), "ang_vel_yaw": (-1.50, 1.50)},
+    {"iter": 800, "lin_vel_x": (-1.00, 1.50), "lin_vel_y": (-0.60, 0.60), "ang_vel_yaw": (-1.10, 1.10)},
+    {"iter": 3000, "lin_vel_x": (-1.50, 2.40), "lin_vel_y": (-0.80, 0.80), "ang_vel_yaw": (-1.50, 1.50)},
 )
 # Parkour/high-platform/chasm/stair tiles enforce forward-only lin_vel_x, ZERO lateral lin_vel_y, and small ang_vel_yaw
 VISION_TERRAIN_MAX_COMMANDS = {
@@ -205,7 +205,7 @@ VISION_TERRAIN_MAX_COMMANDS = {
     "box_up_down": {"lin_vel_x": (0.35, 1.3), "lin_vel_y": (0.0, 0.0), "ang_vel_yaw": (-0.80, 0.80)},
     "consecutive_walls": {"lin_vel_x": (0.35, 1.3), "lin_vel_y": (0.0, 0.0), "ang_vel_yaw": (-0.80, 0.80)},
     "climb_down": {"lin_vel_x": (0.35, 1.3), "lin_vel_y": (0.0, 0.0), "ang_vel_yaw": (-0.80, 0.80)},
-    "gap": {"lin_vel_x": (0.45, 1.8), "lin_vel_y": (0.0, 0.0), "ang_vel_yaw": (-0.80, 0.80)},
+    "gap": {"lin_vel_x": (0.60, 1.8), "lin_vel_y": (0.0, 0.0), "ang_vel_yaw": (-0.80, 0.80)},
     "stepping_stones": {"lin_vel_x": (0.30, 1.1), "lin_vel_y": (0.0, 0.0), "ang_vel_yaw": (-0.80, 0.80)},
     "pallets": {"lin_vel_x": (0.30, 1.1), "lin_vel_y": (0.0, 0.0), "ang_vel_yaw": (-0.80, 0.80)},
     "balance_beam": {"lin_vel_x": (0.35, 1.3), "lin_vel_y": (0.0, 0.0), "ang_vel_yaw": (-0.80, 0.80)},

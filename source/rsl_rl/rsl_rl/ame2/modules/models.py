@@ -313,6 +313,7 @@ class AME2ActorCritic(nn.Module):
         init_noise_std: float = 1.0,
         noise_std_type: str = "log",
         min_noise_std: float = 0.05,
+        max_noise_std: float = 1.25,
         recent_steps: int = 3,
     ) -> None:
         super().__init__()
@@ -323,6 +324,7 @@ class AME2ActorCritic(nn.Module):
         self.d_prop_emb = int(d_prop_emb)
         self.noise_std_type = str(noise_std_type)
         self.min_noise_std = float(min_noise_std)
+        self.max_noise_std = float(max_noise_std)
 
         if self.is_student:
             self.map_key = "neural_map"
@@ -417,9 +419,11 @@ class AME2ActorCritic(nn.Module):
 
     def _current_std(self, mean: torch.Tensor) -> torch.Tensor:
         if self.noise_std_type == "scalar":
-            std_1d = self.std.clamp_min(self.min_noise_std)
+            std_1d = self.std.clamp(min=self.min_noise_std, max=self.max_noise_std)
         else:
-            std_1d = torch.exp(self.log_std.clamp(-5.0, 2.0)).clamp_min(self.min_noise_std)
+            lo = math.log(max(self.min_noise_std, 1.0e-4))
+            hi = math.log(max(self.max_noise_std, self.min_noise_std + 1.0e-4))
+            std_1d = torch.exp(self.log_std.clamp(lo, hi))
         return std_1d.to(dtype=mean.dtype).expand_as(mean)
 
     def _update_distribution(self, mean: torch.Tensor) -> None:

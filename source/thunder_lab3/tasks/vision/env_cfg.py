@@ -410,9 +410,18 @@ class VisionRewardsCfg:
             "over_inward_rad": FRESH_HIP_OVER_INWARD_RAD,
             "over_inward_l2_scale": FRESH_HIP_OVER_INWARD_L2_SCALE,
             "active_parkour_scale": 0.30,
+            "chasm_leap_scale": 0.40,
         },
     )
-    flat_orientation_l2 = RewardTermCfg(func=vision_orientation_l2, weight=FRESH_FLAT_ORIENTATION_L2_WEIGHT)
+    flat_orientation_l2 = RewardTermCfg(
+        func=vision_orientation_l2,
+        weight=FRESH_FLAT_ORIENTATION_L2_WEIGHT,
+        params={
+            "chasm_max_pitch_deg": 35.0,
+            "chasm_roll_scale": 0.45,
+            "chasm_pitch_scale": 0.25,
+        },
+    )
     joint_pos_penalty_l1 = RewardTermCfg(
         func=vision_posture_l1,
         weight=FRESH_JOINT_POS_PENALTY_WEIGHT,
@@ -424,8 +433,8 @@ class VisionRewardsCfg:
             "slope_scale": FRESH_SLOPE_POSTURE_SCALE,
             "stairs_down_scale": FRESH_STAIRS_DOWN_POSTURE_SCALE,
             "l2_scale": FRESH_POSTURE_L2_SCALE,
-            "leap_deadband_rad": 0.55,
-            "leap_excess_scale": 4.0,
+            "leap_deadband_rad": 1.00,
+            "leap_excess_scale": 1.2,
         },
     )
     smooth_symmetry_l2 = RewardTermCfg(
@@ -437,7 +446,7 @@ class VisionRewardsCfg:
             "lateral_std": FRESH_SMOOTH_SYMMETRY_LAT_STD,
             "smooth_terrains": SMOOTH_ROLLING_VISION_TERRAINS,
             "leap_terrains": ("gap", "balance_beam", "climb_down"),
-            "leap_scale": 0.45,
+            "leap_scale": 0.12,
         },
     )
     knee_collapse_guard_l2 = RewardTermCfg(

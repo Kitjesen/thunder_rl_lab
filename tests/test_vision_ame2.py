@@ -621,8 +621,9 @@ class TestThunderVisionAme2(unittest.TestCase):
         ang_err = torch.atan2(torch.sin(snapped - nearest_cardinal), torch.cos(snapped - nearest_cardinal)).abs()
         self.assertLessEqual(float(ang_err.max()), jitter + 1e-5)
 
-        # Gentle progressive initial speed
-        self.assertLessEqual(VISION_INITIAL_CMD_RANGES["lin_vel_x"][1], 0.80)
+        # Balanced progressive initial speed (enough forward momentum for gap crossing without reckless launch)
+        self.assertLessEqual(VISION_INITIAL_CMD_RANGES["lin_vel_x"][1], 1.00)
+        self.assertGreaterEqual(VISION_TERRAIN_MAX_COMMANDS["gap"]["lin_vel_x"][0], 0.55)
 
     def test_teacher_map_drift_and_noise_curriculum(self):
         from thunder_lab3.tasks.vision.config import apply_teacher_map_drift_and_noise
@@ -694,6 +695,25 @@ class TestThunderVisionAme2(unittest.TestCase):
         # Full 1.04 m / 1.12 m forward lookahead for walls and chasms (old bug truncated to +0.40/+0.48 m)
         self.assertGreaterEqual(float(xs[forward_wall].max()), 1.00)
         self.assertGreaterEqual(float(xs[forward_drop].max()), 1.08)
+
+    def test_noise_std_upper_bound_guard(self):
+        env_t = _DummyVecEnv(num_envs=4)
+        pol = AME2ActorCritic(
+            env_t.get_observations(),
+            num_actions=VISION_NUM_ACTIONS,
+            init_noise_std=0.85,
+            noise_std_type="log",
+            min_noise_std=0.05,
+            max_noise_std=1.25,
+        )
+        with torch.no_grad():
+            pol.log_std.fill_(2.5)  # exp(2.5) = 12.18 -> must be clamped to <= 1.25
+        std_hi = pol._current_std(torch.zeros(4, VISION_NUM_ACTIONS))
+        self.assertLessEqual(float(std_hi.max()), 1.2501)
+        with torch.no_grad():
+            pol.log_std.fill_(-10.0)
+        std_lo = pol._current_std(torch.zeros(4, VISION_NUM_ACTIONS))
+        self.assertGreaterEqual(float(std_lo.min()), 0.0499)
 
     def test_stepping_stones_zero_perimeter_moat_and_brick_stagger(self):
         from thunder_lab3.tasks.vision.config import (
