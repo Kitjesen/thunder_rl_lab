@@ -441,12 +441,15 @@ def smooth_terrain_leg_vel_l2(env, asset_cfg, smooth_scale=20.0,
 
 def smooth_leg_symmetry_l2(env, asset_cfg, command_name='base_velocity', lateral_cmd_idxs=(1, 2),
                            lateral_std=0.35, smooth_terrains=SMOOTH_ROLLING_TERRAINS,
-                           slope_scale=1.0, max_penalty=4.0, pure_yaw_min_gate=0.0):
+                           slope_scale=1.0, max_penalty=4.0, pure_yaw_min_gate=0.0,
+                           pure_yaw_diag_scale=0.0):
     """Penalize L/R sagittal asymmetry ((q_R + q_L)^2) on flat and smooth slopes.
 
     Relaxes smoothly during lateral strafing and high-speed cornering, while optionally holding
-    a ``pure_yaw_min_gate`` floor during pure in-place yaw spins (``||cmd_xy|| < 0.25``) so the
-    robot never develops a lopsided limping-leg crouch when rotating in place.
+    a ``pure_yaw_min_gate`` L/R floor and diagonal-pair equality ``(q_FR - q_RL)^2 + (q_FL - q_RR)^2``
+    during pure in-place yaw spins (``||cmd_xy|| < 0.25 & |wz| > 0.15``) so the robot never develops
+    a lopsided single-leg limp or front-only squat when rotating in place (while still allowing clean
+    symmetric diagonal pivots on high-friction floors).
     """
     robot = env.scene[asset_cfg.name]
     data = robot.data
@@ -454,23 +457,33 @@ def smooth_leg_symmetry_l2(env, asset_cfg, command_name='base_velocity', lateral
     q = data.joint_pos.torch
     joint_names = getattr(robot, 'joint_names', None)
     cache = _robot_cache(robot)
-    ckey = ('sym_pairs', ids, tuple(joint_names) if joint_names is not None else None, q.device)
+    ckey = ('sym_pairs_v2', ids, tuple(joint_names) if joint_names is not None else None, q.device)
     pair = cache.get(ckey)
     if pair is None:
         right_ids, left_ids = [], []
+        diag_a_ids, diag_b_ids = [], []
         if joint_names is not None:
             by_name = {joint_names[idx]: idx for idx in ids}
             for idx in ids:
                 name = joint_names[idx]
                 if name.startswith('fr_'):
                     mate = by_name.get('fl_' + name[3:])
+                    dmate = by_name.get('rl_' + name[3:])
                 elif name.startswith('rr_'):
                     mate = by_name.get('rl_' + name[3:])
+                    dmate = None
+                elif name.startswith('fl_'):
+                    mate = None
+                    dmate = by_name.get('rr_' + name[3:])
                 else:
                     mate = None
+                    dmate = None
                 if mate is not None:
                     right_ids.append(idx)
                     left_ids.append(mate)
+                if dmate is not None:
+                    diag_a_ids.append(idx)
+                    diag_b_ids.append(dmate)
         if not right_ids:
             if len(ids) == 12:
                 right_ids = list(ids[0:3]) + list(ids[6:9])
@@ -478,12 +491,17 @@ def smooth_leg_symmetry_l2(env, asset_cfg, command_name='base_velocity', lateral
             elif len(ids) % 2 == 0:
                 right_ids = list(ids[0::2])
                 left_ids = list(ids[1::2])
+        if not diag_a_ids and len(ids) == 12:
+            diag_a_ids = list(ids[0:3]) + list(ids[3:6])
+            diag_b_ids = list(ids[9:12]) + list(ids[6:9])
         pair = (
             torch.tensor(right_ids, device=q.device, dtype=torch.long),
             torch.tensor(left_ids, device=q.device, dtype=torch.long),
+            torch.tensor(diag_a_ids, device=q.device, dtype=torch.long),
+            torch.tensor(diag_b_ids, device=q.device, dtype=torch.long),
         )
         cache[ckey] = pair
-    right_t, left_t = pair
+    right_t, left_t, diag_a_t, diag_b_t = pair
     asym_sq = (q.index_select(1, right_t) + q.index_select(1, left_t)).square().sum(dim=1).clamp(max=float(max_penalty))
     full_cmd = env.command_manager.get_command(command_name)
     cmd = full_cmd[:, list(lateral_cmd_idxs)]
@@ -493,16 +511,22 @@ def smooth_leg_symmetry_l2(env, asset_cfg, command_name='base_velocity', lateral
         else cmd.square().sum(dim=1)
     )
     lat_gate = torch.exp(-lat_sq / (float(lateral_std) ** 2))
-    if float(pure_yaw_min_gate) > 0.0 and full_cmd.shape[1] >= 3:
+    pure_yaw = None
+    if (float(pure_yaw_min_gate) > 0.0 or float(pure_yaw_diag_scale) > 0.0) and full_cmd.shape[1] >= 3:
         pure_yaw = (torch.linalg.vector_norm(full_cmd[:, :2], dim=1) < 0.25) & (full_cmd[:, 2].abs() > 0.15)
-        lat_gate = torch.where(pure_yaw, lat_gate.clamp_min(float(pure_yaw_min_gate)), lat_gate)
+        if float(pure_yaw_min_gate) > 0.0:
+            lat_gate = torch.where(pure_yaw, lat_gate.clamp_min(float(pure_yaw_min_gate)), lat_gate)
+    total_asym = lat_gate * asym_sq
+    if float(pure_yaw_diag_scale) > 0.0 and pure_yaw is not None and diag_a_t.numel() > 0:
+        diag_sq = (q.index_select(1, diag_a_t) - q.index_select(1, diag_b_t)).square().sum(dim=1).clamp(max=float(max_penalty))
+        total_asym = (total_asym + torch.where(pure_yaw, float(pure_yaw_diag_scale) * diag_sq, 0.0)).clamp(max=float(max_penalty))
     on_smooth = _terrain_type_mask(env, smooth_terrains)
     if float(slope_scale) != 1.0:
         on_slope = on_smooth & _terrain_type_mask(env, SLOPE_TERRAINS)
         terrain_scale = torch.where(on_slope, float(slope_scale), torch.where(on_smooth, 1.0, 0.0))
     else:
         terrain_scale = on_smooth.float()
-    return terrain_scale * lat_gate * asym_sq
+    return terrain_scale * total_asym
 
 
 def smooth_terrain_wheel_airborne(env, sensor_cfg, force_threshold=10.0,

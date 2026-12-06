@@ -24,6 +24,7 @@ from thunder_lab3.tasks.thunder.config import (
     FRESH_ACTION_SMOOTHNESS_L2_WEIGHT,
     FRESH_JOINT_NEG_POWER_SCALE,
     FRESH_JOINT_POWER_WEIGHT,
+    FRESH_SMOOTH_SYMMETRY_PURE_YAW_DIAG_SCALE,
     FRESH_SMOOTH_SYMMETRY_PURE_YAW_FLOOR,
     FRESH_STAIRS_DOWN_POSTURE_SCALE,
     FRESH_STAIRS_DOWN_WHEEL_AIR_SCALE,
@@ -124,24 +125,25 @@ class CeramicTileV006OfflineTests(unittest.TestCase):
         self.assertEqual(AIRBORNE_WHEEL_SPIN_L2_WEIGHT, -0.05)
         self.assertEqual(AIRBORNE_WHEEL_SPIN_MARGIN_MPS, 0.45)
         self.assertEqual(HIP_TORQUE_DEADBAND_NM, 10.0)
-        self.assertEqual(HIP_TORQUE_DEADBAND_WEIGHT, -4.0e-5)
+        self.assertEqual(HIP_TORQUE_DEADBAND_WEIGHT, -1.2e-4)
         self.assertEqual(FRESH_JOINT_POWER_WEIGHT, -5.0e-5)
         self.assertEqual(FRESH_JOINT_NEG_POWER_SCALE, 1.5)
         self.assertEqual(LEG_TORQUE_BARRIER_NM, 90.0)
         self.assertEqual(LEG_TORQUE_BARRIER_WEIGHT, -0.20)
         self.assertEqual(FRESH_ACTION_RATE_L2_WEIGHT, -0.010)
-        self.assertEqual(FRESH_ACTION_SMOOTHNESS_L2_WEIGHT, -0.022)
-        self.assertEqual(WHEEL_ACTION_RATE_L2_WEIGHT, -0.012)
+        self.assertEqual(FRESH_ACTION_SMOOTHNESS_L2_WEIGHT, -0.018)
+        self.assertEqual(WHEEL_ACTION_RATE_L2_WEIGHT, -0.005)
         self.assertEqual(FRESH_STAIRS_DOWN_POSTURE_SCALE, 1.0)
         self.assertEqual(FRESH_STAIRS_DOWN_WHEEL_AIR_SCALE, 0.30)
         self.assertEqual(FRESH_TOUCHDOWN_VEL_WEIGHT, -1.2)
         self.assertEqual(FRESH_TOUCHDOWN_STAIRS_DOWN_SCALE, 2.5)
-        self.assertEqual(STAIRS_DOWN_SOFT_DESCENT_WEIGHT, -1.0)
+        self.assertEqual(STAIRS_DOWN_SOFT_DESCENT_WEIGHT, -3.0)
         self.assertEqual(STAIRS_DOWN_IMPACT_THRESHOLD_N, 650.0)
         self.assertEqual(STAIRS_DOWN_IMPACT_SCALE_N, 350.0)
         self.assertEqual(STAIRS_DOWN_MAX_VZ_MPS, 0.55)
         self.assertEqual(STAIRS_DOWN_SOFT_DESCENT_MAX_PENALTY, 12.0)
-        self.assertEqual(FRESH_SMOOTH_SYMMETRY_PURE_YAW_FLOOR, 0.50)
+        self.assertEqual(FRESH_SMOOTH_SYMMETRY_PURE_YAW_FLOOR, 0.75)
+        self.assertEqual(FRESH_SMOOTH_SYMMETRY_PURE_YAW_DIAG_SCALE, 2.0)
 
     def test_stair_stall_progress_ratio_supports_custom_threshold(self):
         # Climbing at 0.42x commanded speed: demoted under default 0.50, preserved under 0.35; true stall (0.20x) demotes.
@@ -602,37 +604,44 @@ class CeramicTileV006IsaacLabTests(unittest.TestCase):
             td_loss = td(td_env, acfg, scfg, velocity_threshold=0.15, stairs_down_scale=2.5, max_penalty=16.0)
         torch.testing.assert_close(td_loss, torch.tensor([1.0, 2.5]), atol=1e-5, rtol=0)
 
-        # 3. smooth_leg_symmetry_l2 holds >= 0.50 floor during pure yaw spin (0,0,+-1.5),
-        #    while still relaxing strongly during lateral strafing (0, 0.8, 0) and high-speed cornering (2.0, 0, 1.5).
+        # 3. smooth_leg_symmetry_l2 holds >= 0.75 L/R floor and 2.0x diagonal equality during pure yaw,
+        #    allowing symmetric diagonal pivots with zero diagonal cost, crushing single-leg/front squats,
+        #    and still relaxing strongly during lateral strafing (0, 0.8, 0) and high-speed cornering (2.0, 0, 1.5).
         q = torch.tensor([
-            [0.0, 0.2, 0.0, 0.0],   # env 0: pure yaw (0,0,+1.5) -> asym_sq = 0.04, gate >= 0.50 -> 0.02
-            [0.0, 0.2, 0.0, 0.0],   # env 1: pure yaw (0,0,-1.5) -> asym_sq = 0.04, gate >= 0.50 -> 0.02
-            [0.0, 0.2, 0.0, 0.0],   # env 2: lateral strafe (0,0.8,0) -> relaxed (< 0.001)
-            [0.0, 0.2, 0.0, 0.0],   # env 3: high-speed turn (2.0,0,1.5) -> relaxed (< 0.001)
+            [0.0, 0.2, 0.0, 0.0],     # env 0: pure yaw +1.5 single-leg limp FL=+0.2 -> L/R: 0.75*0.04=0.03 + diag: 2.0*0.04=0.08 -> 0.11
+            [0.2, -0.2, 0.0, 0.0],    # env 1: pure yaw -1.5 front-only squat FR=+0.2, FL=-0.2 -> L/R=0 + diag: 2.0*(0.04+0.04)=0.16 -> 0.16
+            [0.2, -0.1, -0.1, 0.2],   # env 2: pure yaw +1.5 clean symmetric diagonal pivot (FR=RL=0.2, FL=RR=-0.1) -> diag=0, L/R=0.75*2*0.01=0.015
+            [0.0, 0.2, 0.0, 0.0],     # env 3: lateral strafe (0,0.8,0) -> relaxed (< 0.001)
+            [0.0, 0.2, 0.0, 0.0],     # env 4: high-speed turn (2.0,0,1.5) -> relaxed (< 0.001)
         ])
         cmds = torch.tensor([
             [0.0, 0.0, 1.5],
             [0.0, 0.0, -1.5],
+            [0.0, 0.0, 1.5],
             [0.0, 0.8, 0.0],
             [2.0, 0.0, 1.5],
         ])
         sym_robot = NS(joint_names=["fr_calf_joint", "fl_calf_joint", "rr_calf_joint", "rl_calf_joint"],
                        data=NS(joint_pos=NS(torch=q)))
         sym_env = NS(
-            num_envs=4,
+            num_envs=5,
             device="cpu",
             scene={"robot": sym_robot},
             command_manager=NS(get_command=lambda _: cmds),
         )
         sym_cfg = SceneEntityCfg("robot")
         sym_cfg.joint_ids = [0, 1, 2, 3]
-        with patch.object(mdp_terms, "_terrain_type_mask", return_value=torch.ones(4, dtype=torch.bool)):
+        with patch.object(mdp_terms, "_terrain_type_mask", return_value=torch.ones(5, dtype=torch.bool)):
             sym_loss = mdp_terms.smooth_leg_symmetry_l2(
-                sym_env, sym_cfg, lateral_std=0.35, pure_yaw_min_gate=FRESH_SMOOTH_SYMMETRY_PURE_YAW_FLOOR
+                sym_env,
+                sym_cfg,
+                lateral_std=0.35,
+                pure_yaw_min_gate=FRESH_SMOOTH_SYMMETRY_PURE_YAW_FLOOR,
+                pure_yaw_diag_scale=FRESH_SMOOTH_SYMMETRY_PURE_YAW_DIAG_SCALE,
             )
-        torch.testing.assert_close(sym_loss[:2], torch.tensor([0.02, 0.02]), atol=1e-5, rtol=0)
-        self.assertLess(float(sym_loss[2]), 0.001)
+        torch.testing.assert_close(sym_loss[:3], torch.tensor([0.11, 0.16, 0.015]), atol=1e-5, rtol=0)
         self.assertLess(float(sym_loss[3]), 0.001)
+        self.assertLess(float(sym_loss[4]), 0.001)
 
 
 if __name__ == "__main__":

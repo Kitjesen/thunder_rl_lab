@@ -24,7 +24,7 @@ from thunder_lab3.tasks.thunder.config import (
     FRESH_OBSTACLE_STRIDE_MAX_S,FRESH_OBSTACLE_STRIDE_MIN_S,FRESH_OBSTACLE_STRIDE_WEIGHT,
     FRESH_OBSTACLE_TROT_WEIGHT,FRESH_POSTURE_L2_SCALE,
     FRESH_SLOPE_POSTURE_SCALE,FRESH_SLOPE_WHEEL_AIR_SCALE,FRESH_SMOOTH_LEG_VEL_SCALE,
-    FRESH_SMOOTH_SYMMETRY_LAT_STD,FRESH_SMOOTH_SYMMETRY_PURE_YAW_FLOOR,FRESH_SMOOTH_SYMMETRY_WEIGHT,
+    FRESH_SMOOTH_SYMMETRY_LAT_STD,FRESH_SMOOTH_SYMMETRY_PURE_YAW_DIAG_SCALE,FRESH_SMOOTH_SYMMETRY_PURE_YAW_FLOOR,FRESH_SMOOTH_SYMMETRY_WEIGHT,
     FRESH_SMOOTH_WHEEL_AIR_WEIGHT,FRESH_STAIRS_DOWN_POSTURE_SCALE,
     FRESH_STAIRS_DOWN_WHEEL_AIR_SCALE,FRESH_STAND_STILL_POSTURE_SCALE,FRESH_TARGET_HEIGHT,
     FRESH_TOUCHDOWN_STAIRS_DOWN_SCALE,FRESH_TOUCHDOWN_VEL_WEIGHT,
@@ -331,6 +331,7 @@ class FullContractTest(unittest.TestCase):
         self.assertEqual(fresh.smooth_leg_symmetry_l2.weight,FRESH_SMOOTH_SYMMETRY_WEIGHT)
         self.assertEqual(fresh.smooth_leg_symmetry_l2.params['lateral_std'],FRESH_SMOOTH_SYMMETRY_LAT_STD)
         self.assertEqual(fresh.smooth_leg_symmetry_l2.params['pure_yaw_min_gate'],FRESH_SMOOTH_SYMMETRY_PURE_YAW_FLOOR)
+        self.assertEqual(fresh.smooth_leg_symmetry_l2.params['pure_yaw_diag_scale'],FRESH_SMOOTH_SYMMETRY_PURE_YAW_DIAG_SCALE)
         self.assertFalse(hasattr(old,'smooth_leg_symmetry_l2'))
         self.assertIs(fresh.leg_joint_vel_l2.func,mdp.smooth_terrain_leg_vel_l2)
         self.assertEqual(fresh.leg_joint_vel_l2.weight,FRESH_LEG_JOINT_VEL_L2_WEIGHT)
