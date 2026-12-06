@@ -112,28 +112,28 @@ class TestRecoveryConfigAndSafety(unittest.TestCase):
         self.assertAlmostEqual(float(ds[2]), 1.00, places=5)
         self.assertAlmostEqual(float(ds[3]), 1.00, places=5)
 
-        # L2R CW auxiliary curriculum weight & hard pose curriculum
+        # L2R CW auxiliary curriculum weight & hard pose curriculum (v0.0.4 schedule)
         self.assertAlmostEqual(auxiliary_curriculum_weight(0), 0.05, places=5)
-        self.assertAlmostEqual(auxiliary_curriculum_weight(250), 0.05, places=5)
-        self.assertAlmostEqual(auxiliary_curriculum_weight(2500), 1.00, places=5)
-        self.assertAlmostEqual(auxiliary_curriculum_weight(5000), 1.00, places=5)
-        self.assertAlmostEqual(hard_pose_probability(0), 0.70, places=5)
-        self.assertAlmostEqual(hard_pose_probability(800), 0.82, places=5)
+        self.assertAlmostEqual(auxiliary_curriculum_weight(150), 0.05, places=5)
+        self.assertAlmostEqual(auxiliary_curriculum_weight(1600), 1.00, places=5)
+        self.assertAlmostEqual(auxiliary_curriculum_weight(4000), 1.00, places=5)
+        self.assertAlmostEqual(hard_pose_probability(0), 0.75, places=5)
+        self.assertAlmostEqual(hard_pose_probability(600), 0.86, places=5)
 
     def test_orientation_reward_strictly_monotonic_from_supine_to_upright(self):
-        # Guarantee ZERO supine potential well anywhere from 180 deg down to 0 deg
+        # Guarantee ZERO supine potential well anywhere from 180 deg down to 0 deg (v0.0.4 weights 7.5 / 4.0 / -2.5)
         degs = torch.linspace(180.0, 0.0, 181)
         rads = degs * (math.pi / 180.0)
         grav = torch.stack((torch.zeros_like(rads), torch.sin(rads), -torch.cos(rads)), dim=-1)
         ug = upright_gate(grav)
-        r_prog = 6.0 * (1.0 - torch.acos((-grav[:, 2]).clamp(-0.9999, 0.9999)) / math.pi)
+        r_prog = 7.5 * (1.0 - torch.acos((-grav[:, 2]).clamp(-0.9999, 0.9999)) / math.pi)
         r_sharp = 4.0 * torch.exp(-((grav[:, 2] + 1.0).square()) / (2.0 * 0.35 * 0.35))
-        r_flat = -1.5 * ug * (grav[:, 0].square() + grav[:, 1].square())
+        r_flat = -2.5 * ug * (grav[:, 0].square() + grav[:, 1].square())
         r_tot = r_prog + r_sharp + r_flat
         diffs = r_tot[1:] - r_tot[:-1]
         self.assertTrue((diffs > 0.0).all(), f"Non-monotonic orientation reward! min diff={float(diffs.min()):.6f}")
         # Verify meaningful escape slope right off dead-center supine (180 -> 170 deg)
-        self.assertGreater(float(r_tot[10] - r_tot[0]), 0.30)
+        self.assertGreater(float(r_tot[10] - r_tot[0]), 0.35)
 
     def test_brainstem_upright_acceptance_criteria(self):
         grav = torch.tensor([
@@ -548,6 +548,110 @@ class TestRecoveryConfigAndSafety(unittest.TestCase):
         critic[3, 6:9] = torch.tensor([0.0, 0.01, -0.99])  # upright standing -> True (mirrored!)
         mask = compute_conditional_mirror_mask({"critic": critic})
         self.assertEqual(mask.tolist(), [False, True, True, True])
+
+    def test_v004_antiflail_antiroback_pose_gate_and_standing_symmetry(self):
+        from thunder_lab3.tasks.recovery.mdp.rewards import (
+            action_clip_excess_l1,
+            base_height_gated,
+            fallen_leg_flail_penalty,
+            standing_joint_freeze_l2,
+            standing_lr_symmetry_penalty,
+            standing_pose_error_penalty,
+            upright_rate_progress,
+            upright_stillness_hold,
+        )
+        from thunder_lab3.tasks.recovery.config import RECOVERY_TARGET_HEIGHT
+
+        pose_vec = torch.tensor([
+            -0.12, -0.93, 1.96,   # FR
+             0.12,  0.93, -1.96,  # FL
+             0.12,  0.93, -1.96,  # RR
+            -0.12, -0.93, 1.96,   # RL
+        ])
+        crooked = pose_vec.clone()
+        crooked[0] = 0.01       # fr_hip splayed +7 deg
+        crooked[2] = 2.38       # fr_calf over-bent +24 deg
+
+        class _FakePosTerm:
+            clip_excess_raw = torch.tensor([[10.0] + [0.0] * 11, [10.0] + [0.0] * 11, [0.0] * 12])
+
+        class _FakeVelTerm:
+            clip_excess_raw = torch.zeros(3, 4)
+
+        class _FakeAM:
+            # row 0: fallen thrashing; row 1: upright crooked & high raw; row 2: upright exact POSE & clean raw
+            action = torch.tensor([[4.0] * 16, [44.0] + [0.0] * 15, [0.5] * 16])
+            prev_action = torch.tensor([[-4.0] * 16, [44.0] + [0.0] * 15, [0.5] * 16])
+
+            def get_term(self, name):
+                return _FakePosTerm() if name == "joint_pos" else _FakeVelTerm()
+
+        class _MockV004Env:
+            common_step_counter = 600
+            step_dt = 0.02
+            episode_length_buf = torch.tensor([30, 120, 120])
+            action_manager = _FakeAM()
+            _recovery_reward_step_cache = (
+                600,
+                {
+                    "state": {
+                        "cw": 1.0,
+                        "ds": torch.tensor([0.3, 1.0, 1.0]),
+                        "ugate": torch.tensor([0.0, 1.0, 1.0]),
+                        "neg_gz": torch.tensor([-0.9, 0.99, 0.99]),
+                        "h_rel": torch.tensor([0.21, RECOVERY_TARGET_HEIGHT + 0.05, RECOVERY_TARGET_HEIGHT]),
+                        "theta_delta": torch.tensor([+0.04, -0.04, 0.0]),  # row 0 bouncing back, row 1 rolling forward
+                        "q_leg": torch.stack([crooked, crooked, pose_vec]),
+                        "q_leg_def": pose_vec.unsqueeze(0).expand(3, -1),
+                        "dq_leg": torch.tensor([[6.0] * 12, [0.2] * 12, [0.2] * 12]),
+                        "dq_whl": torch.tensor([[2.0] * 4, [0.0] * 4, [0.0] * 4]),
+                        "ddq_all": torch.tensor([[50.0] * 16, [0.0] * 16, [0.0] * 16]),
+                        "ang_vel": torch.tensor([[2.0, 0.0, 0.0], [0.0, 0.0, 0.0], [0.0, 0.0, 0.0]]),
+                        "lin_vel": torch.tensor([[0.2, 0.0, 0.0], [0.0, 0.0, 0.0], [0.0, 0.0, 0.0]]),
+                    }
+                },
+            )
+
+        env = _MockV004Env()
+        # 1. Asymmetric anti-rollback: bouncing back (+0.04) hurts 2x harder than rolling forward (-0.04)
+        prog = upright_rate_progress(env, rollback_penalty_scale=2.0, active_after_step=10, max_rate=4.0)
+        self.assertAlmostEqual(float(prog[1]), 2.0, places=4)
+        self.assertAlmostEqual(float(prog[0]), -4.0, places=4)
+
+        # 2. Anti-flail only penalizes fallen thrashing, zero once upright
+        flail = fallen_leg_flail_penalty(env, active_after_step=10)
+        self.assertGreater(float(flail[0]), 4.0)
+        self.assertEqual(float(flail[1]), 0.0)
+        self.assertEqual(float(flail[2]), 0.0)
+
+        # 3. Standing pose error & L/R symmetry: zero when fallen or exact POSE, strong on crooked stance
+        perr = standing_pose_error_penalty(env)
+        symp = standing_lr_symmetry_penalty(env)
+        self.assertEqual(float(perr[0]), 0.0)
+        self.assertGreater(float(perr[1]), 0.50)
+        self.assertAlmostEqual(float(perr[2]), 0.0, places=5)
+        self.assertEqual(float(symp[0]), 0.0)
+        self.assertGreater(float(symp[1]), 0.2)
+        self.assertAlmostEqual(float(symp[2]), 0.0, places=5)
+
+        # 4. Pose-first-then-freeze: crooked standing loses >80% stillness reward & unlocks freeze so legs can adjust
+        stl = upright_stillness_hold(env, dq_leg_var=0.25, sharp_leg_l1=0.08, use_pose_gate=True)
+        frz = standing_joint_freeze_l2(env, l1_leg_weight=1.2, use_pose_gate=True)
+        self.assertLess(float(stl[1]), float(stl[2]) * 0.25)
+        self.assertLess(float(frz[1]), float(frz[2]) * 0.25)
+
+        # 5. Upright-boosted clip excess kills raw=44 standing cheat (exact 3x boost on identical clip excess + raw_soft_cap)
+        clip_no_cap = action_clip_excess_l1(env, use_log1p=True, upright_boost=3.0, raw_soft_cap=None)
+        self.assertAlmostEqual(float(clip_no_cap[1]), float(clip_no_cap[0]) * 3.0, places=5)
+        self.assertEqual(float(clip_no_cap[2]), 0.0)
+        clip = action_clip_excess_l1(env, use_log1p=True, upright_boost=3.0, raw_soft_cap=3.0)
+        self.assertGreater(float(clip[1]), float(clip_no_cap[1]))
+        self.assertEqual(float(clip[2]), 0.0)
+
+        # 6. Symmetric base_height_gated peaks uniquely at exact POSE_CONTACT_HEIGHT
+        bh = base_height_gated(env, sigma=0.10, symmetric=True)
+        self.assertAlmostEqual(float(bh[2]), 1.0, places=5)
+        self.assertLess(float(bh[1]), 0.80)
 
 
 if __name__ == "__main__":

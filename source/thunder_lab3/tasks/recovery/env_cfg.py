@@ -58,6 +58,8 @@ from .config import (
     RECOVERY_KD_SCALE_LEG_RANGE,
     RECOVERY_KP_SCALE_RANGE,
     RECOVERY_LEG_ACTION_SCALE,
+    RECOVERY_LEG_KD_NOMINAL,
+    RECOVERY_LEG_KP_NOMINAL,
     RECOVERY_LEG_TARGET_BOUNDS,
     RECOVERY_LEG_TARGET_RATE_LIMIT,
     RECOVERY_LOW_FRICTION_PROB,
@@ -74,6 +76,7 @@ from .config import (
     RECOVERY_WHEEL_ACTION_SCALE,
     RECOVERY_WHEEL_KD_NOMINAL,
     RECOVERY_WHEEL_KD_RANGE,
+    RECOVERY_WHEEL_PASSIVE_ZERO_PROB,
     RECOVERY_WHEEL_VEL_CLIP,
 )
 from .mdp import curriculum as rec_curr
@@ -142,6 +145,7 @@ class RecoveryActionsCfg:
         min_delay=0,
         max_delay=RECOVERY_ACTION_DELAY_MAX_STEPS,
         jitter_prob=RECOVERY_ACTION_DELAY_JITTER_PROB,
+        passive_zero_prob=RECOVERY_WHEEL_PASSIVE_ZERO_PROB,
     )
 
 
@@ -282,34 +286,152 @@ class RecoveryEventsCfg:
 
 @configclass
 class RecoveryRewardsCfg:
-    # 1. Task: Strictly monotonic orientation highway + progress rate + gated height/pose/4W/stillness
-    upright_progress = RewardTermCfg(func=rec_mdp.upright_progress, weight=6.0)
-    upright_rate_progress = RewardTermCfg(func=rec_mdp.upright_rate_progress, weight=2.5)
+    """v0.0.4 from-scratch clean 1-shot rollover, exact canonical POSE convergence & hardware-safe recovery table."""
+
+    # 1. Task: Crisp 1-shot bidirectional rollover (2x anti-rollback + fast urgency + anti-flail)
+    upright_progress = RewardTermCfg(func=rec_mdp.upright_progress, weight=7.5)
+    upright_rate_progress = RewardTermCfg(
+        func=rec_mdp.upright_rate_progress,
+        weight=6.0,
+        params={"rollback_penalty_scale": 2.0, "active_after_step": 10, "max_rate": 4.0},
+    )
+    fallen_time_penalty = RewardTermCfg(
+        func=rec_mdp.fallen_time_penalty, weight=-4.5, params={"active_after_s": 0.15}
+    )
+    fallen_leg_flail = RewardTermCfg(
+        func=rec_mdp.fallen_leg_flail_penalty, weight=-0.30, params={"active_after_step": 10}
+    )
     upright_sharp = RewardTermCfg(func=rec_mdp.upright_sharp, weight=4.0, params={"sigma": 0.35})
-    flat_xy_tilt = RewardTermCfg(func=rec_mdp.flat_xy_tilt, weight=-1.5)
-    base_height_gated = RewardTermCfg(func=rec_mdp.base_height_gated, weight=4.5)
-    target_pose_gated = RewardTermCfg(func=rec_mdp.target_pose_gated, weight=3.0)
+    flat_xy_tilt = RewardTermCfg(func=rec_mdp.flat_xy_tilt, weight=-2.5)
+    base_height_gated = RewardTermCfg(
+        func=rec_mdp.base_height_gated, weight=5.0, params={"sigma": 0.10, "symmetric": True}
+    )
+    # Exact canonical X-stance POSE convergence BEFORE freezing dead-still
+    target_pose_gated = RewardTermCfg(
+        func=rec_mdp.target_pose_gated,
+        weight=6.0,
+        params={"sigma_sq": 0.04, "sharp_l1_scale": 0.06, "use_ds": False},
+    )
+    standing_pose_error = RewardTermCfg(func=rec_mdp.standing_pose_error_penalty, weight=-6.0)
+    standing_lr_symmetry = RewardTermCfg(func=rec_mdp.standing_lr_symmetry_penalty, weight=-4.0)
     four_wheel_support = RewardTermCfg(func=rec_mdp.four_wheel_support, weight=1.5)
-    upright_stillness_hold = RewardTermCfg(func=rec_mdp.upright_stillness_hold, weight=3.0)
+    upright_stillness_hold = RewardTermCfg(
+        func=rec_mdp.upright_stillness_hold,
+        weight=6.0,
+        params={
+            "w_var": 0.08,
+            "v_var": 0.08,
+            "dw_var": 0.45,
+            "dq_leg_var": 0.25,
+            "sharp_leg_l1": 0.08,
+            "sharp_whl_l1": 0.12,
+            "use_pose_gate": True,
+        },
+    )
+    standing_joint_freeze = RewardTermCfg(
+        func=rec_mdp.standing_joint_freeze_l2,
+        weight=-1.0,
+        params={
+            "min_height": 0.38,
+            "min_neg_gz": 0.94,
+            "l1_leg_weight": 1.2,
+            "l1_whl_weight": 0.9,
+            "whl_cmd_weight": 0.5,
+            "use_pose_gate": True,
+        },
+    )
 
-    # 2. Safety: airborne wheel lock, LiDAR/base impact, stair anti-tumble, self-collision, flip speed cap
-    airborne_wheel_spin = RewardTermCfg(func=rec_mdp.airborne_wheel_spin, weight=-0.10)
+    # 2. Safety: generous 1-shot rollover pivot headroom + strict anti-slam redline + zero wheel self-collision
+    airborne_wheel_spin = RewardTermCfg(func=rec_mdp.airborne_wheel_spin, weight=-0.30)
     grounded_wheel_vel = RewardTermCfg(func=rec_mdp.grounded_wheel_vel, weight=-0.02)
-    lidar_and_base_impact = RewardTermCfg(func=rec_mdp.lidar_and_base_impact, weight=-0.50)
-    nonwheel_contact_upright = RewardTermCfg(func=rec_mdp.nonwheel_contact_upright, weight=-1.50)
-    frnet_horiz_shear_force = RewardTermCfg(func=rec_mdp.frnet_horiz_shear_force, weight=-0.05)
+    lidar_and_base_impact = RewardTermCfg(
+        func=rec_mdp.lidar_and_base_impact,
+        weight=-1.20,
+        params={"inv_scale_val": 0.35, "max_excess_n": 3500.0, "use_peak_history": True, "threshold_n": 850.0},
+    )
+    limb_impact_excess = RewardTermCfg(
+        func=rec_mdp.limb_impact_excess,
+        weight=-0.25,
+        params={"threshold_n": 850.0, "scale_n": 650.0, "max_excess_n": 2500.0, "active_after_step": 25},
+    )
+    wheel_touchdown_impact = RewardTermCfg(
+        func=rec_mdp.wheel_touchdown_impact,
+        weight=-0.35,
+        params={"threshold_n": 800.0, "scale_n": 600.0, "max_excess_n": 2500.0, "active_after_step": 25},
+    )
+    impact_spike_redline = RewardTermCfg(
+        func=rec_mdp.impact_spike_redline,
+        weight=-1.20,
+        params={"base_threshold_n": 1350.0, "limb_threshold_n": 1600.0, "scale_n": 400.0, "max_excess_n": 3500.0, "active_after_step": 25},
+    )
+    nonwheel_contact_upright = RewardTermCfg(func=rec_mdp.nonwheel_contact_upright, weight=-2.0)
+    frnet_horiz_shear_force = RewardTermCfg(func=rec_mdp.frnet_horiz_shear_force, weight=-0.12)
+    nonwheel_ground_scrape_shear = RewardTermCfg(
+        func=rec_mdp.nonwheel_ground_scrape_shear,
+        weight=-0.15,
+        params={"force_threshold_n": 60.0, "active_after_step": 25},
+    )
+    thigh_chassis_pinch_guard = RewardTermCfg(
+        func=rec_mdp.thigh_chassis_pinch_guard,
+        weight=-1.20,
+        params={"hip_threshold_rad": 0.30, "hip_margin_rad": 0.06, "force_scale_n": 500.0, "active_after_step": 25},
+    )
     body_xy_anchor = RewardTermCfg(func=rec_mdp.body_xy_anchor, weight=-0.60)
-    wheel_self_collision = RewardTermCfg(func=rec_mdp.wheel_self_collision_guard, weight=-3.0)
-    safe_flip_speed_cap = RewardTermCfg(func=rec_mdp.safe_flip_speed_cap, weight=-0.40)
+    wheel_self_collision = RewardTermCfg(
+        func=rec_mdp.wheel_self_collision_guard, weight=-15.0, params={"min_gap_m": 0.08}
+    )
+    safe_flip_speed_cap = RewardTermCfg(
+        func=rec_mdp.safe_flip_speed_cap,
+        weight=-0.50,
+        params={"base_cap": 5.0, "leg_cap": 11.0, "leg_weight": 0.10, "unbounded": True},
+    )
 
-    # 3. Hardware thermal, smoothness & strict joint limit protection (L2R CW ramped)
-    leg_torque_l2 = RewardTermCfg(func=rec_mdp.leg_torque_l2, weight=-3.0e-5)
-    leg_torque_soft_excess = RewardTermCfg(func=rec_mdp.leg_torque_soft_excess, weight=-1.50)
+    # 3. Hardware thermal, smoothness, unclipped raw actions & joint limits (L2R CW ramped 150..1600)
+    action_clip_excess_l1 = RewardTermCfg(
+        func=rec_mdp.action_clip_excess_l1,
+        weight=-1.50,
+        params={"use_log1p": True, "upright_boost": 3.0, "raw_soft_cap": 3.0},
+    )
+    leg_torque_l2 = RewardTermCfg(func=rec_mdp.leg_torque_l2, weight=-3.5e-5)
+    leg_torque_soft_excess = RewardTermCfg(
+        func=rec_mdp.leg_torque_soft_excess,
+        weight=-2.5,
+        params={"threshold_nm": 70.0, "scale_nm": 20.0},
+    )
+    leg_peak_torque_excess = RewardTermCfg(
+        func=rec_mdp.leg_peak_torque_excess,
+        weight=-3.0,
+        params={"threshold_nm": 82.0, "scale_nm": 18.0},
+    )
+    leg_mech_power_l2 = RewardTermCfg(
+        func=rec_mdp.leg_mech_power_l2,
+        weight=-0.25,
+        params={"scale_w": 700.0},
+    )
+    wheel_torque_l2 = RewardTermCfg(func=rec_mdp.wheel_torque_l2, weight=-4.0e-3)
+    wheel_torque_soft_excess = RewardTermCfg(
+        func=rec_mdp.wheel_torque_soft_excess,
+        weight=-3.0,
+        params={"threshold_nm": 4.5, "scale_nm": 2.0},
+    )
     joint_acc_l2 = RewardTermCfg(func=rec_mdp.joint_acc_l2, weight=-2.5e-7)
     leg_joint_vel_l2 = RewardTermCfg(func=rec_mdp.leg_joint_vel_l2, weight=-5.0e-3)
     leg_action_rate_l2 = RewardTermCfg(func=rec_mdp.leg_action_rate_l2, weight=-0.015)
     leg_target_rate_l2 = RewardTermCfg(func=rec_mdp.leg_target_rate_l2, weight=-0.010)
-    leg_pos_soft_limits = RewardTermCfg(func=rec_mdp.leg_pos_soft_limits, weight=-2.0)
+    leg_pos_soft_limits = RewardTermCfg(
+        func=rec_mdp.leg_pos_soft_limits,
+        weight=-1.50,
+        params={
+            "normalized": True,
+            "hip_soft": 0.28,
+            "hip_margin": 0.06,
+            "thigh_soft": 2.82,
+            "thigh_margin": 0.13,
+            "calf_lo_soft": 0.15,
+            "calf_hi_soft": 2.85,
+            "calf_margin": 0.15,
+        },
+    )
 
 
 @configclass
@@ -469,6 +591,10 @@ class ThunderRecoveryEnvCfg(ManagerBasedRLEnvCfg):
 
     def __post_init__(self):
         self.scene.robot = robot_cfg(pose=POSE, spawn_height=POSE_SPAWN_HEIGHT)
+        # v0.0.4 BrainStem-aligned crisp PD gains (Kp=75, Kd=6.0) & gentle wheel damping (1.2)
+        self.scene.robot.actuators["legs"].stiffness = RECOVERY_LEG_KP_NOMINAL
+        self.scene.robot.actuators["legs"].damping = RECOVERY_LEG_KD_NOMINAL
+        self.scene.robot.actuators["wheels"].damping = RECOVERY_WHEEL_KD_NOMINAL
         # Enable full physical self-collision (calf/wheel/thigh/base) for all-pose fall recovery.
         # Verified zero false self-overlaps in thunder_v5.urdf at POSE (ncon=0); isolate USD cache from locomotion.
         self.scene.robot.spawn.self_collision = True
@@ -600,6 +726,7 @@ class ThunderRecoveryPlayEnvCfg(ThunderRecoveryEnvCfg):
         self.actions.joint_vel.min_delay = 1
         self.actions.joint_vel.max_delay = 1
         self.actions.joint_vel.jitter_prob = 0.0
+        self.actions.joint_vel.passive_zero_prob = 0.0
         self.scene.robot.actuators["wheels"].damping = RECOVERY_WHEEL_KD_NOMINAL
         for name in list(vars(self.events)):
             if name.startswith("randomize_"):

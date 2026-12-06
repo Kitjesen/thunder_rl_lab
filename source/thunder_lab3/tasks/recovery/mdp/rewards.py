@@ -181,6 +181,10 @@ def _shared_state(env) -> dict[str, torch.Tensor]:
         prev_theta.copy_(theta)
 
     dq_whl = torch.nan_to_num(robot.data.joint_vel.torch[:, idx["j_whl"]], nan=0.0, posinf=0.0, neginf=0.0)
+    q_leg = torch.nan_to_num(robot.data.joint_pos.torch[:, idx["j_leg"]], nan=0.0, posinf=0.0, neginf=0.0)
+    q_leg_def = robot.data.default_joint_pos.torch[:, idx["j_leg"]]
+    pose_abs = (q_leg - q_leg_def).abs()
+    pose_gate = torch.exp(-(pose_abs.mean(dim=1) / 0.14).square() - (pose_abs.amax(dim=1) / 0.30).square())
     state = {
         "grav": grav,
         "neg_gz": neg_gz,
@@ -190,6 +194,7 @@ def _shared_state(env) -> dict[str, torch.Tensor]:
         "lin_vel": lin_vel,
         "root_pos": root_pos,
         "ugate": ugate,
+        "pose_gate": pose_gate,
         "ds": ds,
         "cw": cw,
         "motion_gate": cw * (0.10 + 0.90 * ds * ugate),
@@ -199,8 +204,8 @@ def _shared_state(env) -> dict[str, torch.Tensor]:
         "w_contact": w_contact,
         "w_count": w_count,
         "xy_disp": xy_disp,
-        "q_leg": torch.nan_to_num(robot.data.joint_pos.torch[:, idx["j_leg"]], nan=0.0, posinf=0.0, neginf=0.0),
-        "q_leg_def": robot.data.default_joint_pos.torch[:, idx["j_leg"]],
+        "q_leg": q_leg,
+        "q_leg_def": q_leg_def,
         "dq_leg": torch.nan_to_num(robot.data.joint_vel.torch[:, idx["j_leg"]], nan=0.0, posinf=0.0, neginf=0.0),
         "dq_whl": dq_whl,
         "ddq_all": torch.nan_to_num(robot.data.joint_acc.torch[:, idx["j_all"]], nan=0.0, posinf=0.0, neginf=0.0),
@@ -222,12 +227,28 @@ def upright_progress(env) -> torch.Tensor:
     return 1.0 - s["theta"] / math.pi
 
 
-def upright_rate_progress(env) -> torch.Tensor:
-    """Potential-based angular progress -d(theta)/dt: zero-sum on wobble, strong non-zero slope right at roll=180 deg."""
+def _pose_gate(s: dict[str, torch.Tensor]) -> torch.Tensor:
+    pg = s.get("pose_gate")
+    if pg is not None:
+        return pg
+    pose_abs = (s["q_leg"] - s["q_leg_def"]).abs()
+    return torch.exp(-(pose_abs.mean(dim=1) / 0.14).square() - (pose_abs.amax(dim=1) / 0.30).square())
+
+
+def upright_rate_progress(
+    env,
+    rollback_penalty_scale: float = 1.0,
+    active_after_step: int = 5,
+    max_rate: float = 3.5,
+) -> torch.Tensor:
+    """Angular progress -d(theta)/dt with optional asymmetric anti-rollback penalty (scale>1 punishes bouncing back)."""
     s = _shared_state(env)
     dt = max(float(getattr(env, "step_dt", 0.02)), 1.0e-6)
-    active = (env.episode_length_buf >= 5).float()
-    return active * (-s["theta_delta"] / dt).clamp(-3.5, 3.5)
+    active = (env.episode_length_buf >= int(active_after_step)).float()
+    rate = (-s["theta_delta"] / dt).clamp(-float(max_rate), float(max_rate))
+    if float(rollback_penalty_scale) != 1.0:
+        rate = torch.where(rate >= 0.0, rate, float(rollback_penalty_scale) * rate)
+    return active * rate
 
 
 def upright_sharp(env, sigma: float = 0.35) -> torch.Tensor:
@@ -243,17 +264,31 @@ def flat_xy_tilt(env) -> torch.Tensor:
     return s["ugate"] * (s["grav"][:, 0].square() + s["grav"][:, 1].square())
 
 
-def base_height_gated(env, target_height: float = RECOVERY_TARGET_HEIGHT, sigma: float = 0.14) -> torch.Tensor:
-    """Upright-gated surface-normal standing height reward (prevents supine/side lifting hacks)."""
+def base_height_gated(
+    env,
+    target_height: float = RECOVERY_TARGET_HEIGHT,
+    sigma: float = 0.14,
+    symmetric: bool = False,
+) -> torch.Tensor:
+    """Upright-gated surface-normal standing height reward (symmetric mode peaks uniquely at canonical POSE height)."""
     s = _shared_state(env)
-    err = (s["h_rel"] - float(target_height)).clamp(max=0.05)  # Focus strongly on reaching >= target_height
-    err_pos = (s["h_rel"] - float(target_height)).clamp(min=0.0)
-    sq = err.square() + 0.5 * err_pos.square()
+    delta = s["h_rel"] - float(target_height)
+    if symmetric:
+        sq = delta.square()
+    else:
+        err = delta.clamp(max=0.05)  # Focus strongly on reaching >= target_height
+        err_pos = delta.clamp(min=0.0)
+        sq = err.square() + 0.5 * err_pos.square()
     return s["ugate"] * torch.exp(-sq / (sigma * sigma))
 
 
-def target_pose_gated(env, sigma_sq: float = 0.25, sharp_l1_scale: float | None = None) -> torch.Tensor:
-    """L2R DS + FR-Net upright-gated standing POSE convergence (free early rollover, crisp final stance)."""
+def target_pose_gated(
+    env,
+    sigma_sq: float = 0.25,
+    sharp_l1_scale: float | None = None,
+    use_ds: bool = True,
+) -> torch.Tensor:
+    """Upright-gated standing POSE convergence (free early rollover, crisp immediate final stance)."""
     s = _shared_state(env)
     diff = s["q_leg"] - s["q_leg_def"]
     mse = diff.square().mean(dim=1)
@@ -261,7 +296,45 @@ def target_pose_gated(env, sigma_sq: float = 0.25, sharp_l1_scale: float | None 
     if sharp_l1_scale is not None:
         mae = diff.abs().mean(dim=1)
         coarse = 0.5 * coarse + 0.5 * torch.exp(-mae / float(sharp_l1_scale))
-    return s["ugate"] * s["ds"] * coarse
+    gate = s["ugate"] * s["ds"] if use_ds else s["ugate"]
+    return gate * coarse
+
+
+def standing_pose_error_penalty(env) -> torch.Tensor:
+    """Unbounded upright-only L1 + L2 + worst-joint POSE error penalty preventing single-joint standing drift."""
+    s = _shared_state(env)
+    diff = (s["q_leg"] - s["q_leg_def"]).abs()
+    eps = 0.01
+    l1_mean = (torch.sqrt(diff.square() + eps * eps) - eps).mean(dim=1)
+    l1_max = torch.sqrt(diff.amax(dim=1).square() + eps * eps) - eps
+    l2_mean = diff.square().mean(dim=1)
+    return s["ugate"] * (1.5 * l1_mean + 1.2 * l1_max + 2.0 * l2_mean).clamp(max=8.0)
+
+
+def standing_lr_symmetry_penalty(env) -> torch.Tensor:
+    """Upright-only exact sagittal L/R & X-stance symmetry penalty (q_FR + q_FL = 0, q_RR + q_RL = 0, FR=RL, FL=RR)."""
+    s = _shared_state(env)
+    q = s["q_leg"]
+    fr, fl, rr, rl = q[:, 0:3], q[:, 3:6], q[:, 6:9], q[:, 9:12]
+    lr_err = (fr + fl).abs().mean(dim=1) + (rr + rl).abs().mean(dim=1)
+    x_err = (fr - rl).abs().mean(dim=1) + (fl - rr).abs().mean(dim=1)
+    return s["ugate"] * (lr_err + 0.5 * x_err).clamp(max=6.0)
+
+
+def fallen_leg_flail_penalty(env, active_after_step: int = 10) -> torch.Tensor:
+    """Penalizes chaotic back-and-forth leg thrashing while fallen without blocking a smooth 1-shot tuck-and-roll."""
+    s = _shared_state(env)
+    active = (env.episode_length_buf >= int(active_after_step)).float()
+    fallen = (1.0 - s["ugate"]).clamp(0.0, 1.0)
+    ddq_leg = s["ddq_all"][:, :12]
+    acc_term = (ddq_leg / 40.0).square().clamp(max=4.0).mean(dim=1)
+    vel_term = 0.25 * (s["dq_leg"] / 6.0).square().clamp(max=4.0).mean(dim=1)
+    act_term = torch.zeros_like(acc_term)
+    am = getattr(env, "action_manager", None)
+    if am is not None and hasattr(am, "action") and hasattr(am, "prev_action"):
+        act_diff = am.action[:, :12] - am.prev_action[:, :12]
+        act_term = (act_diff.square().clamp(max=16.0).mean(dim=1)) * 0.5
+    return active * s["cw"] * fallen * (act_term + acc_term + vel_term).clamp(max=8.0)
 
 
 def fallen_time_penalty(env, active_after_s: float = 0.30) -> torch.Tensor:
@@ -286,10 +359,13 @@ def upright_stillness_hold(
     dq_leg_var: float | None = None,
     sharp_leg_l1: float | None = None,
     sharp_whl_l1: float | None = None,
+    use_pose_gate: bool = False,
 ) -> torch.Tensor:
     """Direct alignment with BrainStem RecoveryRuntime handover: ||omega||->0, v_xy->0, dq_w->0, dq_leg->0 when standing."""
     s = _shared_state(env)
     standing = (s["h_rel"] > 0.32).float() * s["ugate"]
+    if use_pose_gate:
+        standing = standing * _pose_gate(s)
     w2 = s["ang_vel"].square().sum(dim=1)
     v2 = s["lin_vel"][:, :2].square().sum(dim=1)
     dw2 = s["dq_whl"].square().mean(dim=1)
@@ -313,10 +389,13 @@ def standing_joint_freeze_l2(
     l1_leg_weight: float = 0.0,
     l1_whl_weight: float = 0.0,
     whl_cmd_weight: float = 0.0,
+    use_pose_gate: bool = False,
 ) -> torch.Tensor:
-    """Strictly standing-gated physical joint-velocity freeze (L2 + smooth L1 + wheel zero-cmd) killing leg & wheel creep."""
+    """Strictly standing-gated physical joint-velocity freeze (pose-gated so crooked feet can adjust to POSE first!)."""
     s = _shared_state(env)
     standing = ((s["h_rel"] > float(min_height)) & (s["neg_gz"] > float(min_neg_gz))).float()
+    if use_pose_gate:
+        standing = standing * _pose_gate(s)
     dq_leg = s["dq_leg"]
     dq_whl = s["dq_whl"]
     dq_leg2 = dq_leg.square().clamp(max=25.0).sum(dim=1)
@@ -523,8 +602,14 @@ def thigh_chassis_pinch_guard(
     return active * s["cw"] * (hip_ex * load).sum(dim=1).clamp(max=15.0)
 
 
-def action_clip_excess_l1(env, max_excess: float = 12.0, use_log1p: bool = False) -> torch.Tensor:
-    """Penalty on raw action overshoot past physical clip bounds (log1p keeps strictly positive gradient at |raw|=50)."""
+def action_clip_excess_l1(
+    env,
+    max_excess: float = 12.0,
+    use_log1p: bool = False,
+    upright_boost: float = 1.0,
+    raw_soft_cap: float | None = None,
+) -> torch.Tensor:
+    """Penalty on raw action overshoot past physical clip bounds (upright_boost kills raw=+-44 clip-noise cheating)."""
     s = _shared_state(env)
     am = getattr(env, "action_manager", None)
     if am is None or not hasattr(am, "get_term"):
@@ -547,7 +632,13 @@ def action_clip_excess_l1(env, max_excess: float = 12.0, use_log1p: bool = False
                 pen = pen + 0.5 * whl_ex.clamp(0.0, float(max_excess)).mean(dim=1)
     except Exception:
         pass
-    return s["cw"] * pen
+    if raw_soft_cap is not None and hasattr(am, "action"):
+        raw_ex = (am.action.abs() - float(raw_soft_cap)).clamp_min(0.0)
+        pen = pen + 0.5 * torch.log1p(raw_ex).mean(dim=1)
+    boost = 1.0
+    if float(upright_boost) > 1.0 and "ugate" in s:
+        boost = 1.0 + (float(upright_boost) - 1.0) * s["ugate"]
+    return s["cw"] * boost * pen
 
 
 def body_xy_anchor(env, deadband_m: float = 0.35, max_clip_m: float = 4.0) -> torch.Tensor:

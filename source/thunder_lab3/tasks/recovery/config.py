@@ -18,7 +18,7 @@ import torch
 
 from thunder_lab3.assets.contract import POSE, POSE_CONTACT_HEIGHT
 
-RECOVERY_VERSION = "0.0.3"
+RECOVERY_VERSION = "0.0.4"
 RECOVERY_TASK_ID = "Thunder-Recovery-v0"
 RECOVERY_POLISH_TASK_ID = "Thunder-Recovery-Polish-v0"
 RECOVERY_EXPERIMENT_NAME = "thunder_recovery"
@@ -61,10 +61,10 @@ RECOVERY_FRAME_SIGN_50: tuple[float, ...] = (
 )
 
 # PPO / MoE-CTS settings (matches proven fast 5090 Thunder settings)
-RECOVERY_ENTROPY_COEF = 0.006
+RECOVERY_ENTROPY_COEF = 0.0020
 RECOVERY_TEACHER_ENV_RATIO = 0.5
 RECOVERY_DEFAULT_NUM_ENVS = 16384
-RECOVERY_TARGET_UPDATES = 20000
+RECOVERY_TARGET_UPDATES = 4000
 RECOVERY_EPISODE_LENGTH_S = 8.0
 RECOVERY_SOLVER_NJMAX = 640  # Extra contact headroom for supine/side multi-link stair/box contacts
 
@@ -76,7 +76,7 @@ RECOVERY_THIGH_ACTION_SCALE = 1.25
 RECOVERY_CALF_ACTION_SCALE = 1.00
 RECOVERY_LEG_ACTION_SCALE = 1.00
 RECOVERY_WHEEL_ACTION_SCALE = 2.5   # Controlled L2R wheel-leg assist without oscillation
-RECOVERY_WHEEL_VEL_CLIP = 12.0      # Hard wheel speed cap (rad/s) during recovery
+RECOVERY_WHEEL_VEL_CLIP = 6.0       # BrainStem-aligned wheel speed cap (rad/s) during recovery
 RECOVERY_LEG_TARGET_RATE_LIMIT = 12.0  # Deployment-isomorphic smooth leg slew cap (rad/s)
 
 RECOVERY_LEG_TARGET_BOUNDS: dict[str, tuple[float, float]] = {
@@ -94,8 +94,10 @@ RECOVERY_LEG_TARGET_BOUNDS: dict[str, tuple[float, float]] = {
     "rl_calf_joint": (0.05, 2.95),
 }
 
-# Nominal standing target & wheel geometry
-RECOVERY_TARGET_HEIGHT = 0.450
+# Nominal standing target & wheel geometry (aligned exactly to canonical X-stance POSE height)
+RECOVERY_TARGET_HEIGHT = float(POSE_CONTACT_HEIGHT)
+RECOVERY_LEG_KP_NOMINAL = 75.0
+RECOVERY_LEG_KD_NOMINAL = 6.0
 RECOVERY_WHEEL_RADIUS_M = 0.100
 RECOVERY_WHEEL_CONTACT_THRESHOLD_N = 10.0
 RECOVERY_BODY_CONTACT_THRESHOLD_N = 15.0
@@ -119,35 +121,36 @@ RECOVERY_DS_RAMP_S = 2.50
 RECOVERY_DS_POWER = 3.0
 RECOVERY_AUX_CW_INIT = 0.05
 RECOVERY_AUX_CW_FINAL = 1.00
-RECOVERY_AUX_CW_START_ITER = 250
-RECOVERY_AUX_CW_END_ITER = 2500
-RECOVERY_HARD_POSE_START_PROB = 0.70
-RECOVERY_HARD_POSE_FINAL_PROB = 0.82
-RECOVERY_HARD_POSE_END_ITER = 800
+RECOVERY_AUX_CW_START_ITER = 150
+RECOVERY_AUX_CW_END_ITER = 1600
+RECOVERY_HARD_POSE_START_PROB = 0.75
+RECOVERY_HARD_POSE_FINAL_PROB = 0.86
+RECOVERY_HARD_POSE_END_ITER = 600
 
 # Sim2Real domain randomization (Thunder V5 49.15 kg)
-RECOVERY_FRICTION_RANGE = (0.22, 1.60)
-RECOVERY_LOW_FRICTION_RANGE = (0.22, 0.45)  # Slippery ceramic tile
-RECOVERY_HIGH_FRICTION_RANGE = (0.45, 1.60)
-RECOVERY_LOW_FRICTION_PROB = 0.40
-RECOVERY_MASS_SCALE_RANGE = (0.85, 1.15)
+RECOVERY_FRICTION_RANGE = (0.18, 1.80)
+RECOVERY_LOW_FRICTION_RANGE = (0.18, 0.45)  # Wet/icy ceramic tile
+RECOVERY_HIGH_FRICTION_RANGE = (0.45, 1.80)
+RECOVERY_LOW_FRICTION_PROB = 0.45
+RECOVERY_MASS_SCALE_RANGE = (0.82, 1.22)
 RECOVERY_BASE_COM_RANGE = {
-    "x": (-0.05, 0.05),
-    "y": (-0.03, 0.03),
-    "z": (-0.03, 0.04),
+    "x": (-0.07, 0.07),
+    "y": (-0.04, 0.04),
+    "z": (-0.04, 0.05),
 }
 RECOVERY_BASE_COM_BUCKETS = 12
 RECOVERY_KP_SCALE_RANGE = (0.80, 1.20)
 RECOVERY_KD_SCALE_LEG_RANGE = (0.80, 1.20)
-RECOVERY_WHEEL_KD_NOMINAL = 2.0
-RECOVERY_WHEEL_KD_RANGE = (1.20, 3.20)  # Covers both soft (1.6) and firm (3.0) wheel damping
-RECOVERY_EFFORT_SCALE_LEG_RANGE = (0.78, 1.05)    # Battery voltage sag & thermal derating
-RECOVERY_EFFORT_SCALE_WHEEL_RANGE = (0.85, 1.05)
-RECOVERY_JOINT_FRICTION_LEG_RANGE = (0.0, 2.5)    # Gearbox friction (Nm)
-RECOVERY_JOINT_ARMATURE_LEG_RANGE = (0.0, 0.08)   # Reflected rotor inertia (kg*m^2)
-RECOVERY_JOINT_FRICTION_WHEEL_RANGE = (0.0, 0.55) # Safe upper bound learned from handstand v0.3.2
-RECOVERY_ACTION_DELAY_MAX_STEPS = 2               # 0..40 ms CAN/IMU control latency
-RECOVERY_ACTION_DELAY_JITTER_PROB = 0.15
+RECOVERY_WHEEL_KD_NOMINAL = 1.2
+RECOVERY_WHEEL_KD_RANGE = (0.85, 1.60)  # Matches BrainStem gentle wheel damping (1.0..1.2)
+RECOVERY_EFFORT_SCALE_LEG_RANGE = (0.60, 0.85)    # 72..102 Nm crisp 1-shot rollover headroom under battery sag
+RECOVERY_EFFORT_SCALE_WHEEL_RANGE = (0.35, 0.55)  # 6.0..9.4 Nm safe low-torque wheel cap
+RECOVERY_JOINT_FRICTION_LEG_RANGE = (0.0, 3.0)    # Gearbox friction (Nm)
+RECOVERY_JOINT_ARMATURE_LEG_RANGE = (0.0, 0.09)   # Reflected rotor inertia (kg*m^2)
+RECOVERY_JOINT_FRICTION_WHEEL_RANGE = (0.0, 0.60) # Safe upper bound learned from handstand v0.3.2
+RECOVERY_ACTION_DELAY_MAX_STEPS = 3               # 0..60 ms CAN/IMU control latency
+RECOVERY_ACTION_DELAY_JITTER_PROB = 0.20
+RECOVERY_WHEEL_PASSIVE_ZERO_PROB = 0.20           # 20% passive-wheel episodes matching BrainStem discard_wheels()
 RECOVERY_IMU_TILT_BIAS_RAD = 0.04                 # +-2.3 deg 3D IMU mounting bias
 RECOVERY_GYRO_BIAS_RAD_S = 0.10                   # +-0.10 rad/s gyro drift
 RECOVERY_ENCODER_ZERO_BIAS_RAD = 0.035            # +-2.0 deg encoder calibration zero drift

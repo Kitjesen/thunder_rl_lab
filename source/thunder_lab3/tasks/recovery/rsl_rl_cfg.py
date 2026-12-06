@@ -37,7 +37,7 @@ class ThunderRecoveryMoeCtsRunnerCfg(RslRlMoeCtsRunnerCfg):
         "history_layout": "frame_major_current_last",
     }
     policy = RslRlMoeCtsActorCriticCfg(
-        init_noise_std=1.0,
+        init_noise_std=0.85,
         noise_std_type="scalar",
         actor_obs_normalization=False,
         critic_obs_normalization=False,
@@ -70,9 +70,9 @@ class ThunderRecoveryMoeCtsRunnerCfg(RslRlMoeCtsRunnerCfg):
         teacher_env_ratio=RECOVERY_TEACHER_ENV_RATIO,
         normalize_advantage_per_mini_batch=False,
         symmetry_cfg=MoeCtsSymmetryCfg(
-            # Disabled so dead-center supine (roll=180 deg, g_y=0) never gets mirror-averaged into zero-roll deadlock;
-            # left/right falls are already 50/50 balanced across 16,384 envs, and disabling cuts PPO update time ~2x.
-            use_symmetric_augmentation=False,
+            # Conditional sagittal mirror (|g_y| > 0.12) active from iter 0: equalizes L/R shortest-path rollover
+            # while leaving dead-center supine un-mirrored to prevent Buridan's-ass deadlock!
+            use_symmetric_augmentation=True,
             symmetry_class="thunder_lab3.tasks.recovery.mdp.symmetry:ThunderRecoverySymmetry",
         ),
     )

@@ -152,10 +152,10 @@ def reset_recovery_full_pose(
     else:
         u = torch.rand(n, device=dev)
         p_prone = 1.0 - p_hard
-        # Split p_hard into 26% bridge, 30% side, 30% supine, 14% extreme-pitch/tumble
-        t_bridge = p_prone + 0.26 * p_hard
-        t_side = t_bridge + 0.30 * p_hard
-        t_sup = t_side + 0.30 * p_hard
+        # Split p_hard into 20% bridge, 28% side, 38% supine (dense fully-inverted coverage), 14% extreme-pitch/tumble
+        t_bridge = p_prone + 0.20 * p_hard
+        t_side = t_bridge + 0.28 * p_hard
+        t_sup = t_side + 0.38 * p_hard
         cat = torch.where(
             u < p_prone,
             0,
@@ -194,12 +194,12 @@ def reset_recovery_full_pose(
     pitch = torch.where(m2, (torch.rand(n, device=dev, dtype=dtype) * 2.0 - 1.0) * math.radians(24.0), pitch)
     clearance = torch.where(m2, 0.36 + torch.rand(n, device=dev, dtype=dtype) * 0.10, clearance)
 
-    # Cat 3: Supine (|roll| in [115, 180 deg], incl. 15% dead-center |roll - 180| < 3 deg)
+    # Cat 3: Supine (|roll| in [115, 180 deg], incl. 25% dead-center |roll - 180| < 5 deg)
     m3 = cat == 3
-    dead_center = torch.rand(n, device=dev) < 0.15
+    dead_center = torch.rand(n, device=dev) < 0.25
     sup_mag = torch.where(
         dead_center,
-        math.pi - torch.rand(n, device=dev, dtype=dtype) * math.radians(3.0),
+        math.pi - torch.rand(n, device=dev, dtype=dtype) * math.radians(5.0),
         math.radians(115.0) + torch.rand(n, device=dev, dtype=dtype) * math.radians(65.0),
     )
     roll = torch.where(m3, side_sign * sup_mag, roll)
