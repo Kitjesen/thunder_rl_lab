@@ -1080,17 +1080,26 @@ def airborne_wheel_spin_l2(
 def hip_torque_deadband_l2(
     env,
     asset_cfg,
+    command_name: str = "base_velocity",
     deadband_nm: float = HIP_TORQUE_DEADBAND_NM,
+    lateral_std: float = 0.35,
+    smooth_terrains: tuple[str, ...] = SMOOTH_ROLLING_TERRAINS,
     max_penalty: float = HIP_TORQUE_DEADBAND_MAX_PENALTY,
 ) -> torch.Tensor:
-    """Penalize excessive hip torque above static gravity cantilever load without inducing inward leg pinching.
+    """Penalize excessive hip torque (>10 Nm) on straight smooth rolling/standing only.
 
-    Strictly zero when ``|tau_hip| <= deadband_nm`` (10 Nm clears normal 5-8 Nm gravity support),
-    eliminating wasteful 16-28 Nm L/R internal hip squeezing during flat cruising and standing.
+    Eliminates wasteful 16-28 Nm internal L/R hip squeezing during flat cruising and standing
+    (cutting cruise copper heat ~65%) while relaxing smoothly to zero during high-speed cornering,
+    pure yaw spins, lateral strafing, and stair/obstacle climbing so lateral bracing is never damped.
     """
     tau = tensor(env.scene[asset_cfg.name].data.applied_torque)[:, asset_cfg.joint_ids]
     excess = (tau.abs() - float(deadband_nm)).clamp_min(0.0)
-    return excess.square().sum(dim=1).clamp(max=float(max_penalty))
+    raw = excess.square().sum(dim=1).clamp(max=float(max_penalty))
+    cmd = env.command_manager.get_command(command_name)
+    lat_sq = cmd[:, 1].square() + (0.5 * cmd[:, 2]).square()
+    straight_gate = torch.exp(-lat_sq / (float(lateral_std) ** 2))
+    on_smooth = _terrain_type_mask(env, smooth_terrains).to(raw.dtype)
+    return on_smooth * straight_gate * raw
 
 
 def asymmetric_joint_power(

@@ -98,9 +98,9 @@ YAW_STALL_MAX_LIN_CMD_MPS = 0.25           # Exempts walking/running turns & sta
 YAW_STALL_TARGET_PROGRESS_RATIO = 0.45     # Zero penalty once spinning at >= 45% of commanded yaw rate in right sign
 WHEEL_ACTION_RATE_L2_WEIGHT = -0.005       # Restored v0.0.5 baseline keeping stair wheel traction responsive
 HIP_TORQUE_DEADBAND_NM = 10.0              # Free below 10 Nm static gravity cantilever load (never induces inward hip pinching)
-HIP_TORQUE_DEADBAND_WEIGHT = -4.0e-4       # Eliminates 16-28 Nm internal L/R hip squeeze during flat cruise (-40..50% copper heat)
+HIP_TORQUE_DEADBAND_WEIGHT = -4.0e-5       # 2x thigh/calf L2, gated to straight flat/standing (zero drag on turns & stairs)
 HIP_TORQUE_DEADBAND_MAX_PENALTY = 5000.0   # Per-env cap bounding extreme collision torque spikes
-FRESH_JOINT_POWER_WEIGHT = -8.0e-5         # Stronger real-motor power discipline trimming negative fighting work
+FRESH_JOINT_POWER_WEIGHT = -5.0e-5         # Gentle real-motor power discipline trimming negative fighting work without hurting climb
 FRESH_JOINT_NEG_POWER_SCALE = 1.5          # 1.5x penalty on dissipative/fighting negative work while preserving climbing lift
 LEG_TORQUE_BARRIER_NM = 90.0               # Gentle unilateral ceiling preserving 25% RS04 headroom below 120 Nm limit
 LEG_TORQUE_BARRIER_SCALE_NM = 30.0         # Normalized excess scale ((120 - 90)/30 = 1.0)
@@ -141,9 +141,9 @@ FRESH_EXCESS_TILT_WEIGHT = -8.0          # Quadratic penalty only beyond pitch >
 FRESH_MAX_PITCH_DEG = 42.0               # Clears 40-deg ramps & parallel L9 stairs straight-on (38 deg caused ramp crabbing)
 FRESH_MAX_ROLL_DEG = 10.0                # Headroom for lateral stairs & 20 cm boxes while guarding against roll
 FRESH_FLAT_ORIENTATION_L2_WEIGHT = -5.0  # Keeps chassis flat/level at high speed on flat without resisting 40-deg slopes
-FRESH_TRACK_YAW_STD = 0.35               # Sharp narrow core (80%) for crisp oblique-stair heading hold & high-speed cornering
-FRESH_TRACK_YAW_WIDE_STD = 1.60          # Wide startup basin keeping non-zero pull across +-1.5..2.2 rad/s step snaps
-FRESH_TRACK_YAW_WIDE_WEIGHT = 0.20       # Dual-scale blend: 0.80*narrow + 0.20*wide (exact 1.0 peak; crisp micro-yaw & turns)
+FRESH_TRACK_YAW_STD = 0.35               # Sharp narrow core (70%) for crisp oblique-stair heading hold & high-speed cornering
+FRESH_TRACK_YAW_WIDE_STD = 1.60          # Wide startup basin keeping strong pull across +-1.5..2.2 rad/s step snaps
+FRESH_TRACK_YAW_WIDE_WEIGHT = 0.30       # Dual-scale blend: 0.70*narrow + 0.30*wide (exact 1.0 peak; crisp turns + instant snap)
 
 # Wheeled-legged rolling suspension discipline (hold tight posture on flat/slopes/stairs_down without restricting climb)
 FRESH_JOINT_POS_PENALTY_WEIGHT = -0.01       # 1x moving baseline on stairs_up/boxes/rough/wave

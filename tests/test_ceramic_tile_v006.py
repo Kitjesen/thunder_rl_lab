@@ -105,7 +105,7 @@ class CeramicTileV006OfflineTests(unittest.TestCase):
         self.assertEqual(YAW_STALL_TARGET_PROGRESS_RATIO, 0.45)
         self.assertEqual(FRESH_TRACK_YAW_STD, 0.35)
         self.assertEqual(FRESH_TRACK_YAW_WIDE_STD, 1.60)
-        self.assertEqual(FRESH_TRACK_YAW_WIDE_WEIGHT, 0.20)
+        self.assertEqual(FRESH_TRACK_YAW_WIDE_WEIGHT, 0.30)
         self.assertEqual(WARMSTART_STAIR_HIGH_LEVEL_FRACTION, 0.50)
         self.assertEqual(WARMSTART_STAIR_HIGH_LEVEL_RANGE, (5, 9))
         self.assertEqual(ENTROPY_ANNEAL_START_LOCAL_ITER, 500)
@@ -115,8 +115,8 @@ class CeramicTileV006OfflineTests(unittest.TestCase):
         self.assertEqual(AIRBORNE_WHEEL_SPIN_L2_WEIGHT, -0.05)
         self.assertEqual(AIRBORNE_WHEEL_SPIN_MARGIN_MPS, 0.45)
         self.assertEqual(HIP_TORQUE_DEADBAND_NM, 10.0)
-        self.assertEqual(HIP_TORQUE_DEADBAND_WEIGHT, -4.0e-4)
-        self.assertEqual(FRESH_JOINT_POWER_WEIGHT, -8.0e-5)
+        self.assertEqual(HIP_TORQUE_DEADBAND_WEIGHT, -4.0e-5)
+        self.assertEqual(FRESH_JOINT_POWER_WEIGHT, -5.0e-5)
         self.assertEqual(FRESH_JOINT_NEG_POWER_SCALE, 1.5)
         self.assertEqual(LEG_TORQUE_BARRIER_NM, 90.0)
         self.assertEqual(LEG_TORQUE_BARRIER_WEIGHT, -0.20)
@@ -339,22 +339,45 @@ class CeramicTileV006IsaacLabTests(unittest.TestCase):
         from thunder_lab3.tasks.thunder.mdp.terms import asymmetric_joint_power, hip_torque_deadband_l2
         from tests.test_commands import fixture
 
-        # 1. hip_torque_deadband_l2: zero <=10 Nm, quadratic above 10 Nm, clamped at max_penalty.
+        # 1. hip_torque_deadband_l2: zero <=10 Nm, quadratic above 10 Nm on straight flat,
+        #    relaxed during high-speed cornering/yaw spins and zero on stairs.
         tau = torch.tensor([
-            [5.0, -8.0, 10.0, -10.0],      # normal gravity load -> 0
-            [20.0, -15.0, 8.0, 0.0],       # (10)^2 + (5)^2 = 125
-            [100.0, -100.0, 100.0, 100.0], # 4 * 8100 = 32400 -> clamped at 5000
+            [5.0, -8.0, 10.0, -10.0],      # env 0: flat straight <=10 Nm -> 0
+            [20.0, -15.0, 8.0, 0.0],       # env 1: flat straight -> (10)^2 + (5)^2 = 125
+            [100.0, -100.0, 100.0, 100.0], # env 2: flat straight -> clamped at 5000
+            [25.0, -25.0, 25.0, -25.0],    # env 3: flat cornering (vx=2, wz=1.5) -> gated down strongly (<5% raw)
+            [25.0, -25.0, 25.0, -25.0],    # env 4: stairs -> 0 (exempt)
         ])
         vel = torch.tensor([
             [2.0, 2.0, 0.0, 0.0],          # pos=10, neg=16 -> 10 + 1.5*16 = 34
             [1.0, 1.0, 0.0, 0.0],          # pos=20, neg=15 -> 20 + 1.5*15 = 42.5
-            [0.0, 0.0, 0.0, 0.0],          # 0
+            [0.0, 0.0, 0.0, 0.0],
+            [0.0, 0.0, 0.0, 0.0],
+            [0.0, 0.0, 0.0, 0.0],
         ])
-        env = NS(scene={"robot": NS(data=NS(applied_torque=NS(torch=tau), joint_vel=NS(torch=vel)))})
+        cmd = torch.tensor([
+            [2.0, 0.0, 0.0],
+            [2.0, 0.0, 0.0],
+            [0.0, 0.0, 0.0],
+            [2.0, 0.0, 1.5],
+            [0.75, 0.0, 0.0],
+        ])
+        env = NS(
+            num_envs=5,
+            device="cpu",
+            scene={"robot": NS(data=NS(applied_torque=NS(torch=tau), joint_vel=NS(torch=vel)))},
+            command_manager=NS(get_command=lambda _: cmd),
+        )
         cfg = SceneEntityCfg("robot")
         cfg.joint_ids = [0, 1, 2, 3]
-        torch.testing.assert_close(hip_torque_deadband_l2(env, cfg), torch.tensor([0.0, 125.0, 5000.0]), atol=1e-5, rtol=0)
-        torch.testing.assert_close(asymmetric_joint_power(env, cfg), torch.tensor([34.0, 42.5, 0.0]), atol=1e-5, rtol=0)
+        smooth_mask = torch.tensor([True, True, True, True, False])
+        from thunder_lab3.tasks.thunder.mdp import terms as mdp_terms
+        with patch.object(mdp_terms, "_terrain_type_mask", return_value=smooth_mask):
+            hip_loss = hip_torque_deadband_l2(env, cfg)
+        torch.testing.assert_close(hip_loss[:3], torch.tensor([0.0, 125.0, 5000.0]), atol=1e-5, rtol=0)
+        self.assertLess(float(hip_loss[3]), 20.0)  # raw=900, exp(-(0.75^2)/(0.35^2)) ~= 0.010 -> ~9.1
+        torch.testing.assert_close(hip_loss[4], torch.tensor(0.0), atol=1e-6, rtol=0)
+        torch.testing.assert_close(asymmetric_joint_power(env, cfg)[:3], torch.tensor([34.0, 42.5, 0.0]), atol=1e-5, rtol=0)
 
         # 2. Mid-stair stop only fires on stairs after ep_len >= 100 while moving.
         tcfg = fixture()[2]

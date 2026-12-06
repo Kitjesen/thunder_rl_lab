@@ -228,8 +228,8 @@ class FreshRewardsCfg(RewardsCfg):
     # use a 10 Nm deadband (zero below static gravity load) to kill 16-28 Nm internal cruise squeeze.
     joint_torques_l2=RewardTermCfg(func=lab_mdp.joint_torques_l2,weight=FRESH_JOINT_TORQUES_L2_WEIGHT,params={'asset_cfg':THIGH_CALF})
     hip_torque_deadband_l2=RewardTermCfg(func=mdp.hip_torque_deadband_l2,weight=HIP_TORQUE_DEADBAND_WEIGHT,
-        params={'asset_cfg':HIPS,'deadband_nm':HIP_TORQUE_DEADBAND_NM,
-                'max_penalty':HIP_TORQUE_DEADBAND_MAX_PENALTY})
+        params={'asset_cfg':HIPS,'command_name':'base_velocity','deadband_nm':HIP_TORQUE_DEADBAND_NM,
+                'lateral_std':FRESH_HIP_LATERAL_STD,'max_penalty':HIP_TORQUE_DEADBAND_MAX_PENALTY})
     wheel_torques_l2=RewardTermCfg(func=lab_mdp.joint_torques_l2,weight=FRESH_WHEEL_TORQUES_L2_WEIGHT,params={'asset_cfg':WHEELS})
     joint_acc_l2=RewardTermCfg(func=go2_rewards.clipped_joint_acc_l2,weight=-3.e-7,
         params={'asset_cfg':LEGS,'max_penalty':1.e8})
