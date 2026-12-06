@@ -11,12 +11,13 @@ import yaml
 from thunder_lab3.tasks.thunder.env_cfg import (RewardsCfg,FreshRewardsCfg,CommandsCfg,ObservationsCfg,
     ThunderNewposeEnvCfg,ThunderNewposePlayEnvCfg,ThunderFreshEnvCfg,ThunderFreshPlayEnvCfg,HIPS,THIGH_CALF)
 from thunder_lab3.tasks.thunder.config import (
-    BOXES_MAX_ADJACENT_DROP_M,BOXES_PROPORTION,CONTACT_FORCE_THRESHOLD_N,EVAL_TERRAIN_MAP,FLAT_PROPORTION,
+    BOXES_MAX_ADJACENT_DROP_M,BOXES_PROPORTION,CLIMB_TILE_EXIT_MARGIN_M,CONTACT_FORCE_THRESHOLD_N,EVAL_TERRAIN_MAP,FLAT_PROPORTION,
     FRESH_ACTION_SMOOTHNESS_L2_WEIGHT,
+    FRESH_ANG_VEL_Z_ERR_L2_MAX,FRESH_ANG_VEL_Z_ERR_L2_WEIGHT,
     FRESH_BASE_CONTACT_TERM_THRESHOLD_N,
     FRESH_EXCESS_TILT_WEIGHT,FRESH_FLAT_MANEUVER_LAT_STD,FRESH_FLAT_MANEUVER_YAW_WEIGHT,
-    FRESH_FLAT_ORIENTATION_L2_WEIGHT,FRESH_FLAT_POSTURE_SCALE,
-    FRESH_HEIGHT_FINAL_SCALE,FRESH_HEIGHT_INIT_WEIGHT,FRESH_HEIGHT_MAX_REF_LAG,FRESH_HEIGHT_MAX_REF_SPEED,FRESH_HEIGHT_MIN_NORMAL_COS,
+    FRESH_FLAT_ORIENTATION_L2_WEIGHT,FRESH_FLAT_POSTURE_SCALE,FRESH_FLAT_WHEEL_AIRBORNE_WEIGHT,
+    FRESH_HEIGHT_FINAL_SCALE,FRESH_HEIGHT_INIT_WEIGHT,FRESH_HEIGHT_L1_SCALE,FRESH_HEIGHT_MAX_REF_LAG,FRESH_HEIGHT_MAX_REF_SPEED,FRESH_HEIGHT_MIN_NORMAL_COS,
     FRESH_HEIGHT_TOLERANCE,FRESH_HIP_L2_SCALE,FRESH_HIP_LATERAL_STD,
     FRESH_HIP_OUTWARD_L1_SCALE,FRESH_HIP_OUTWARD_L2_SCALE,
     FRESH_HIP_OVER_INWARD_L2_SCALE,FRESH_HIP_OVER_INWARD_RAD,
@@ -31,7 +32,7 @@ from thunder_lab3.tasks.thunder.config import (
     FRESH_SMOOTH_WHEEL_AIR_END_IT,FRESH_SMOOTH_WHEEL_AIR_INIT_WEIGHT,FRESH_SMOOTH_WHEEL_AIR_START_IT,FRESH_SMOOTH_WHEEL_AIR_WEIGHT,
     FRESH_STAIRS_DOWN_POSTURE_SCALE,
     FRESH_STAIRS_DOWN_WHEEL_AIR_SCALE,FRESH_STAND_STILL_POSTURE_SCALE,FRESH_TARGET_HEIGHT,
-    FRESH_TRACK_LIN_VEL_XY_WEIGHT,
+    FRESH_TRACK_ANG_VEL_Z_WEIGHT,FRESH_TRACK_LIN_VEL_XY_WEIGHT,
     FRESH_TRACK_YAW_STD,
     FRESH_VELOCITY_STALL_GRACE_STEPS,FRESH_VELOCITY_STALL_MAX_DEFICIT,FRESH_VELOCITY_STALL_MIN_CMD,
     FRESH_VELOCITY_STALL_TARGET_RATIO,FRESH_VELOCITY_STALL_WEIGHT,
@@ -182,14 +183,19 @@ class FullContractTest(unittest.TestCase):
         from isaaclab.envs import mdp as lab_mdp
         self.assertEqual(fresh.rewards.contact_forces.params['threshold'],CONTACT_FORCE_THRESHOLD_N)
         self.assertEqual(legacy.rewards.contact_forces.params['threshold'],450.)
-        self.assertIs(fresh.rewards.undesired_contacts.func,lab_mdp.undesired_contacts)
+        self.assertIs(fresh.rewards.undesired_contacts.func,mdp.terrain_aware_undesired_contacts)
         self.assertIs(legacy.rewards.undesired_contacts.func,mdp.nonwheel_contact_cost)
         self.assertEqual(fresh.rewards.undesired_contacts.weight,UNDESIRED_CONTACT_WEIGHT)
         self.assertEqual(fresh.rewards.undesired_contacts.params['threshold'],UNDESIRED_CONTACT_THRESHOLD_N)
+        self.assertEqual(fresh.rewards.undesired_contacts.params['force_scale'],UNDESIRED_CONTACT_FORCE_SCALE_N)
+        self.assertEqual(fresh.rewards.undesired_contacts.params['smooth_threshold'],UNDESIRED_CONTACT_SMOOTH_THRESHOLD_N)
         self.assertEqual(fresh.curriculum.undesired_contacts.params,dict(
             term_name='undesired_contacts',initial_weight=UNDESIRED_CONTACT_WEIGHT,
             final_weight=UNDESIRED_CONTACT_FINAL_WEIGHT,start_it=0,end_it=UNDESIRED_CONTACT_FINAL_UPDATE))
         self.assertFalse(hasattr(fresh.terminations,'terrain_tile_exit'))
+        self.assertIs(fresh.terminations.climb_tile_exit.func,mdp.climb_tile_exit)
+        self.assertTrue(fresh.terminations.climb_tile_exit.time_out)
+        self.assertEqual(fresh.terminations.climb_tile_exit.params['margin'],CLIMB_TILE_EXIT_MARGIN_M)
         self.assertIs(fresh.terminations.terrain_out_of_bounds.func,mdp.terrain_out_of_bounds)
         self.assertTrue(fresh.terminations.terrain_out_of_bounds.time_out)
         self.assertTrue(fresh.terminations.time_out.time_out)
@@ -242,6 +248,7 @@ class FullContractTest(unittest.TestCase):
         self.assertEqual(fresh.height_options.min_valid_fraction,.8)
         self.assertTrue(fresh.height_options.use_surface_normal)
         self.assertAlmostEqual(fresh.height_options.min_normal_cos,FRESH_HEIGHT_MIN_NORMAL_COS)
+        self.assertEqual(fresh.height_options.l1_scale,FRESH_HEIGHT_L1_SCALE)
         self.assertEqual(fresh.rewards.cropped_ground_height.weight,FRESH_HEIGHT_INIT_WEIGHT)
         self.assertFalse(hasattr(legacy.rewards,'cropped_ground_height'))
         self.assertEqual(fresh.curriculum.base_linear_velocity_z.params,
@@ -277,6 +284,8 @@ class FullContractTest(unittest.TestCase):
         self.assertTrue(train.observations.policy.enable_corruption)
         self.assertIsNone(play.sim.physics.solver_cfg.body_com_buckets)
         self.assertIsNotNone(train.sim.physics.solver_cfg.body_com_buckets)
+        self.assertIsNone(play.terminations.climb_tile_exit)
+        self.assertIsNotNone(train.terminations.climb_tile_exit)
         for name in vars(train.events):
             if name.startswith('randomize_'):
                 self.assertIsNotNone(getattr(train.events,name))
@@ -287,12 +296,24 @@ class FullContractTest(unittest.TestCase):
         def weights(cfg):return {k:v.weight for k,v in vars(cfg).items() if hasattr(v,'weight') and v.weight}
         from go2_rl_lab.tasks.mixed.env_cfg import RewardsCfg as Go2RewardsCfg
         official=Go2RewardsCfg()
-        for name in ('track_ang_vel_z_exp','joint_acc_l2','joint_power',
+        for name in ('joint_acc_l2','joint_power',
                 'joint_pos_limits','action_rate_l2',
                 'joint_pos_penalty_l1'):
             expected=getattr(official,name).weight
             self.assertEqual(getattr(fresh,name).weight,getattr(expected,'newton_mjwarp',expected),name)
+        self.assertIs(fresh.track_lin_vel_xy_exp.func,mdp.intended_track_lin_vel_xy_exp)
         self.assertEqual(fresh.track_lin_vel_xy_exp.weight,FRESH_TRACK_LIN_VEL_XY_WEIGHT)
+        self.assertEqual(fresh.track_ang_vel_z_exp.weight,FRESH_TRACK_ANG_VEL_Z_WEIGHT)
+        self.assertIs(fresh.ang_vel_z_err_l2.func,mdp.ang_vel_z_err_l2)
+        self.assertEqual(fresh.ang_vel_z_err_l2.weight,FRESH_ANG_VEL_Z_ERR_L2_WEIGHT)
+        self.assertEqual(fresh.ang_vel_z_err_l2.params,{'command_name':'base_velocity','max_penalty':FRESH_ANG_VEL_Z_ERR_L2_MAX})
+        self.assertFalse(hasattr(old,'ang_vel_z_err_l2'))
+        self.assertIs(fresh.flat_wheel_airborne.func,mdp.smooth_terrain_wheel_airborne)
+        self.assertEqual(fresh.flat_wheel_airborne.weight,FRESH_FLAT_WHEEL_AIRBORNE_WEIGHT)
+        self.assertEqual(fresh.flat_wheel_airborne.params['smooth_terrains'],('flat',))
+        self.assertEqual(fresh.flat_wheel_airborne.params['slope_scale'],0.)
+        self.assertEqual(fresh.flat_wheel_airborne.params['yaw_weight'],FRESH_FLAT_MANEUVER_YAW_WEIGHT)
+        self.assertFalse(hasattr(old,'flat_wheel_airborne'))
         self.assertIs(fresh.velocity_stall_penalty.func,mdp.velocity_stall_penalty)
         self.assertEqual(fresh.velocity_stall_penalty.weight,FRESH_VELOCITY_STALL_WEIGHT)
         self.assertEqual(fresh.velocity_stall_penalty.params,dict(
@@ -353,7 +374,7 @@ class FullContractTest(unittest.TestCase):
         self.assertEqual(fresh.action_rate_l2.params,{'max_penalty':20.})
         self.assertEqual(fresh.action_smoothness_l2.params,{'max_penalty':50.})
         self.assertEqual(old.touchdown_velocity_l2.weight,fresh.touchdown_velocity_l2.weight)
-        self.assertEqual(len(weights(fresh)),19)
+        self.assertEqual(len(weights(fresh)),21)
         self.assertFalse(any('air_time' in name or 'lift' in name for name in weights(fresh)))
 
     def test_velocity_stall_penalty_semantics_and_mirror_invariance(self):
@@ -388,9 +409,97 @@ class FullContractTest(unittest.TestCase):
         torch.testing.assert_close(vals[5],vals[6],atol=1e-6,rtol=0.)
         self.assertGreater(float(vals[5]),0.0)
         torch.testing.assert_close(vals[7],torch.tensor(1.5),atol=1e-6,rtol=0.)
-        # Confirm net step reward when stalled at (0.8, 0, 0) is strictly negative (breaks Step-1 freeze local min).
-        stalled_net=FRESH_TRACK_LIN_VEL_XY_WEIGHT*math.exp(-(0.8**2)/0.25)+1.0+FRESH_VELOCITY_STALL_WEIGHT*float(vals[0])
+        # Confirm net step reward when stalled or U-turning at (0.8, 0, 0) is strictly negative.
+        stalled_net=FRESH_TRACK_LIN_VEL_XY_WEIGHT*math.exp(-(0.8**2)/0.25)+FRESH_TRACK_ANG_VEL_Z_WEIGHT+FRESH_VELOCITY_STALL_WEIGHT*float(vals[0])
         self.assertLess(stalled_net,0.0)
+
+    def test_intended_heading_anti_uturn_payoff_ordering_and_mirror_invariance(self):
+        # Envs: 0=honest climb (v=+0.5, yaw_err=0), 1=passive stall (v=0, yaw_err=0),
+        # 2=90-deg dodge (v_body=+0.8, yaw_err=+90deg), 3=180-deg U-turn (v_body=+0.8, yaw_err=180deg),
+        # 4=left-drift mirror pair, 5=right-drift mirror pair
+        cmds=torch.tensor([
+            [0.8, 0.0, 0.0],
+            [0.8, 0.0, 0.0],
+            [0.8, 0.0, 0.0],
+            [0.8, 0.0, 0.0],
+            [0.6, 0.2, 0.0],
+            [0.6,-0.2, 0.0],
+        ])
+        vels=torch.tensor([
+            [0.5, 0.0, 0.0],
+            [0.0, 0.0, 0.0],
+            [0.8, 0.0, 0.0],
+            [0.8, 0.0, 0.0],
+            [0.6, 0.1, 0.0],
+            [0.6,-0.1, 0.0],
+        ])
+        ang_vels=torch.tensor([
+            [0.0, 0.0, 0.0],
+            [0.0, 0.0, 0.0],
+            [0.0, 0.0, 1.0],
+            [0.0, 0.0, 0.0],
+            [0.0, 0.0, 0.4],
+            [0.0, 0.0,-0.4],
+        ])
+        yaw_errs=torch.tensor([0.0, 0.0, math.pi/2, math.pi, 0.35, -0.35])
+        cmd_term=NS(heading_error=lambda: yaw_errs)
+        env=NS(
+            scene={'robot':NS(data=NS(root_lin_vel_b=NS(torch=vels),root_ang_vel_b=NS(torch=ang_vels)))},
+            command_manager=NS(get_command=lambda _:cmds,get_term=lambda _:cmd_term),
+            episode_length_buf=torch.full((6,),50),
+        )
+        trk_xy=mdp.intended_track_lin_vel_xy_exp(env,std=0.5)
+        stl=mdp.velocity_stall_penalty(env,min_cmd_speed=0.20,target_ratio=0.50,max_deficit=1.5,grace_steps=20)
+        wz_l2=mdp.ang_vel_z_err_l2(env,max_penalty=FRESH_ANG_VEL_Z_ERR_L2_MAX)
+        # Exact L/R mirror invariance on envs 4 & 5
+        torch.testing.assert_close(trk_xy[4],trk_xy[5],atol=1e-6,rtol=0.)
+        torch.testing.assert_close(stl[4],stl[5],atol=1e-6,rtol=0.)
+        torch.testing.assert_close(wz_l2[4],wz_l2[5],atol=1e-6,rtol=0.)
+        # Turning 90/180 deg crushes track_xy to ~0 and triggers full stall/U-turn deficit
+        self.assertLess(float(trk_xy[2]),0.02)
+        self.assertLess(float(trk_xy[3]),0.001)
+        torch.testing.assert_close(stl[0],torch.tensor(0.0),atol=1e-6,rtol=0.)
+        torch.testing.assert_close(stl[2],torch.tensor(1.0),atol=1e-6,rtol=0.)
+        torch.testing.assert_close(stl[3],torch.tensor(1.5),atol=1e-6,rtol=0.)
+        # Net reward ordering: honest climb >> passive stall > 90-deg dodge > 180-deg U-turn (all cheats strictly negative!)
+        net=(
+            FRESH_TRACK_LIN_VEL_XY_WEIGHT*trk_xy
+            + FRESH_VELOCITY_STALL_WEIGHT*stl
+            + FRESH_ANG_VEL_Z_ERR_L2_WEIGHT*wz_l2
+            + FRESH_TRACK_ANG_VEL_Z_WEIGHT*torch.exp(-wz_l2/(FRESH_TRACK_YAW_STD**2))
+        )
+        self.assertGreater(float(net[0]),3.0)
+        self.assertLess(float(net[1]),0.0)
+        self.assertLess(float(net[2]),-2.0)
+        self.assertLess(float(net[3]),-1.5)
+        self.assertGreater(float(net[0]),float(net[1]))
+        self.assertGreater(float(net[1]),float(net[3]))
+
+    def test_height_reference_l1_slope_and_climb_tile_exit(self):
+        opts_l2=HeightOptions(target_height=0.430,tolerance=0.015,max_reference_speed=2.0,max_reference_lag=0.15,l1_scale=0.0)
+        opts_l1=HeightOptions(target_height=0.430,tolerance=0.015,max_reference_speed=2.0,max_reference_lag=0.15,l1_scale=FRESH_HEIGHT_L1_SCALE)
+        ref_l2=mdp.HeightReference(2,'cpu',torch.float32,0.02,opts_l2)
+        ref_l1=mdp.HeightReference(2,'cpu',torch.float32,0.02,opts_l1)
+        base_z=torch.tensor([0.435, 0.474])
+        hits=torch.zeros(2,4)
+        c_l2=ref_l2.step(base_z,hits)
+        c_l1=ref_l1.step(base_z,hits)
+        self.assertEqual(float(c_l1[0]),0.0)
+        self.assertGreater(float(c_l1[1]),8.0*float(c_l2[1]))
+        # climb_tile_exit fires only for assigned climbing terrains beyond half_size + margin
+        class _Scene(dict):
+            pass
+        scene=_Scene(robot=NS(data=NS(root_pos_w=NS(torch=torch.tensor([[4.3,0.,0.],[4.3,0.,0.],[3.9,0.,0.],[0.,-4.3,0.]])))))
+        scene.terrain=NS(cfg=NS(terrain_generator=NS(size=(8.0,8.0))))
+        scene.env_origins=torch.zeros(4,3)
+        env=NS(num_envs=4,scene=scene)
+        masks={
+            'flat':torch.tensor([True,False,False,False]),
+            'pyramid_stairs_inv':torch.tensor([False,True,True,False]),
+            'hf_pyramid_slope_inv':torch.tensor([False,False,False,True]),
+        }
+        with patch.object(mdp,'get_assigned_terrain_masks',return_value=masks):
+            self.assertEqual(mdp.climb_tile_exit(env,margin=0.2).tolist(),[False,True,False,True])
 
     def test_fresh_stair_tracking_signal_and_normal_slope_upright_gate(self):
         data=NS(root_lin_vel_b=NS(torch=torch.zeros(2,3)),

@@ -13,11 +13,11 @@ import numpy as np
 import torch
 
 # Release version, task & schema identifiers
-VERSION = "0.4.1"
+VERSION = "0.4.2"
 LOCOMOTION_TASK_ID = "Thunder-Locomotion-v0"
 LEGACY_TASK_ID = "Thunder-Newpose-Newton3-v0"
 EXPERIMENT_NAME = "thunder_locomotion"
-TERRAIN_SCHEMA = "thunder_elbow_clean_v0_4_1"
+TERRAIN_SCHEMA = "thunder_elbow_clean_v0_4_2"
 PHYSICS_SCHEMA = "newton_mjwarp_triangle_v1"
 
 # PPO / MoE-CTS anti-divergence, annealing, symmetry lock & blind-student balance
@@ -33,7 +33,7 @@ STUDENT_ENC_LR_INIT = 1.0e-3
 STUDENT_ENC_LR_FINAL = 3.0e-4
 TEACHER_ENV_RATIO = 0.50              # Clean original 50/50 split (8,192 Teacher + 8,192 Student @ 16,384 envs)
 MIRROR_LOSS_COEF = 2.0                # Explicit actor/std L/R mirror equivariance loss (keeps dead_ratio=0% & tight sym)
-STUDENT_PPO_GRAD_COEF = 0.20          # Trust-scaled end-to-end PPO grad into student_moe_encoder for fast blind tactile reflex
+STUDENT_PPO_GRAD_COEF = 0.0           # Pure CTS distillation (0.0 prevents blind student PPO from hacking U-turns & corrupting teacher)
 WARMSTART_STAIR_HIGH_LEVEL_FRACTION = 0.20  # Stratified L6-L9 old-stair init on warmstart
 WARMSTART_STAIR_HIGH_LEVEL_RANGE = (6, 9)
 
@@ -108,11 +108,11 @@ URDF_WHEEL_AXIS_SIGNS = (1.0, -1.0, 1.0, -1.0)  # FR(+Y), FL(-Y), RR(+Y), RL(-Y)
 # Initial curriculum & 49.15 kg Thunder V5 contact/torque scaling (clean original a1882c2 values)
 MAX_INIT_TERRAIN_LEVEL = 1    # Start on L0-L1 (5-7 cm) so POSE stabilizes before climbing to L9
 CONTACT_FORCE_THRESHOLD_N = 1000.0  # ~2.07x static weight (482 N): clears L7/L9 p99.5 (828-889 N), guards >100 kgf/wheel impacts
-UNDESIRED_CONTACT_THRESHOLD_N = 50.0  # Clean original binary non-wheel contact count (no impulse amplification)
-UNDESIRED_CONTACT_FORCE_SCALE_N = 0.0
-UNDESIRED_CONTACT_MAX_FORCE_PENALTY = 4.0
-UNDESIRED_CONTACT_MAX_TOTAL = 12.0
-UNDESIRED_CONTACT_SMOOTH_THRESHOLD_N = 50.0
+UNDESIRED_CONTACT_THRESHOLD_N = 50.0  # Non-wheel stair/obstacle contact threshold with bounded force scaling (stops zero-cost shin grinding)
+UNDESIRED_CONTACT_FORCE_SCALE_N = 200.0
+UNDESIRED_CONTACT_MAX_FORCE_PENALTY = 3.0
+UNDESIRED_CONTACT_MAX_TOTAL = 10.0
+UNDESIRED_CONTACT_SMOOTH_THRESHOLD_N = 20.0
 UNDESIRED_CONTACT_SMOOTH_SCALE = 1.0
 UNDESIRED_CONTACT_WEIGHT = -1.0
 UNDESIRED_CONTACT_FINAL_WEIGHT = -2.0
@@ -130,13 +130,18 @@ FRESH_HIP_OUTWARD_L1_SCALE = 1.0
 FRESH_HIP_OUTWARD_L2_SCALE = 0.0
 FRESH_HIP_OVER_INWARD_RAD = 0.14
 FRESH_HIP_OVER_INWARD_L2_SCALE = 0.0
-FRESH_EXCESS_TILT_WEIGHT = -8.0          # Quadratic penalty only beyond pitch > 42 deg or roll > 10 deg
+FRESH_EXCESS_TILT_WEIGHT = -15.0         # Stronger quadratic guard beyond 42 deg pitch / 10 deg roll (suppresses 46-49 deg wheelies)
 FRESH_MAX_PITCH_DEG = 42.0               # Clears 40-deg ramps & parallel L9 stairs straight-on
 FRESH_MAX_ROLL_DEG = 10.0                # Headroom for lateral stairs & 20 cm boxes while guarding against roll
-FRESH_FLAT_ORIENTATION_L2_WEIGHT = -5.0  # Retained constant (disabled in clean v0.4.0 FreshRewardsCfg)
-FRESH_TRACK_LIN_VEL_XY_WEIGHT = 3.5      # Strong XY drive (+75% over 2.0) to motivate all-elbow forward stair/slope/box climb
+FRESH_FLAT_ORIENTATION_L2_WEIGHT = -5.0  # Retained constant (disabled in clean v0.4.x FreshRewardsCfg)
+FRESH_TRACK_LIN_VEL_XY_WEIGHT = 3.5      # Intended-heading XY tracking (turning 90/180 deg drops reward to 0)
+FRESH_TRACK_ANG_VEL_Z_WEIGHT = 1.5       # Stronger yaw tracking alongside intended-heading velocity
 FRESH_TRACK_YAW_STD = 0.35               # 2x sharper restoring gradient vs slow yaw drift on L9 stairs/slopes
-FRESH_VELOCITY_STALL_WEIGHT = -1.8       # Makes stalling in front of Step 1 net-negative (-0.53/step); exact 0.0 when v >= 50% cmd
+FRESH_ANG_VEL_Z_ERR_L2_WEIGHT = -0.5     # Unbounded-gradient yaw-rate disobedience penalty (wz - wz_cmd)^2
+FRESH_ANG_VEL_Z_ERR_L2_MAX = 9.0         # Cap at (3 rad/s)^2 so falls never cause value spikes
+FRESH_HEADING_STRAIGHT_WZ_THRESHOLD = 0.05  # Hard-lock target heading when |wz_cmd| < 0.05 (zero slip on straight/lateral)
+FRESH_HEADING_TURN_LEAK_RATE = 0.25      # Gentle heading leak proportional to |wz_cmd| during active turns (tau ~ 5 s @ wz=0.8)
+FRESH_VELOCITY_STALL_WEIGHT = -2.2       # Intended-heading anti-stall: 0.0 when v_proj >= 50% cmd, -2.2..-3.3 when stalling or U-turning
 FRESH_VELOCITY_STALL_MIN_CMD = 0.20      # Inactive when standing or spot-turning (||cmd_xy|| <= 0.20 m/s)
 FRESH_VELOCITY_STALL_TARGET_RATIO = 0.50 # Zero penalty once projected speed reaches >= 50% of commanded XY speed
 FRESH_VELOCITY_STALL_MAX_DEFICIT = 1.5   # Bounded penalty even under backward pushback
@@ -152,8 +157,9 @@ FRESH_STAIRS_DOWN_POSTURE_SCALE = 1.0        # Free 1x posture on stairs_down
 FRESH_POSTURE_L2_SCALE = 0.0                 # Pure L1 matching original a1882c2
 FRESH_SMOOTH_SYMMETRY_WEIGHT = -0.80         # Retained constant (disabled; mirror_loss_coef=2.0 enforces L/R symmetry)
 FRESH_SMOOTH_SYMMETRY_LAT_STD = 0.35
-FRESH_FLAT_MANEUVER_LAT_STD = 0.25           # vy=0.5 -> 0.018 (free lateral trot); wz=0.8 with yaw_weight=0.25 -> 0.53 (calm wheel turn)
-FRESH_FLAT_MANEUVER_YAW_WEIGHT = 0.25        # Keeps 53% flat rolling discipline on wz=0.8 turns while relaxing for high-yaw spot spins
+FRESH_FLAT_MANEUVER_LAT_STD = 0.25           # vy=0.5 -> 0.018 (free lateral trot); wz=0.8 with yaw_weight=0.15 -> 0.79 (grounded turn)
+FRESH_FLAT_MANEUVER_YAW_WEIGHT = 0.15        # Keeps 79% flat rolling discipline on wz=0.8 turns while keeping vy=0.5 98% free
+FRESH_FLAT_WHEEL_AIRBORNE_WEIGHT = -0.30     # Flat-only wheel lift guard (gated by lat_std=0.25, yaw_weight=0.15; exact 0 on climbs/slopes)
 FRESH_LEG_JOINT_VEL_L2_WEIGHT = -1.0e-3      # 1x light global damping on slopes/stairs/boxes/rough/wave
 FRESH_SMOOTH_LEG_VEL_SCALE = 20.0            # -0.02 on flat only (unlocked on 40-deg slopes in v0.4.1)
 
@@ -169,6 +175,7 @@ FRESH_STAIRS_DOWN_WHEEL_AIR_SCALE = 0.20
 FRESH_WHEEL_CONTACT_THRESHOLD_N = 10.0
 FRESH_TARGET_HEIGHT = 0.430                  # Exact all-elbow static POSE_CONTACT_HEIGHT (0.4300 m)
 FRESH_HEIGHT_TOLERANCE = 0.015               # Tight deadband [0.415, 0.445] m centered on POSE
+FRESH_HEIGHT_L1_SCALE = 0.25                 # L1 slope outside deadband (10x stronger pull at +3 cm to stop 0.474 m stilt drift)
 FRESH_HEIGHT_INIT_WEIGHT = -2.0              # Stronger height anchor (-2 -> -25 over 0..5000) stopping 0.505 m stilt stretch
 FRESH_HEIGHT_FINAL_SCALE = 12.5              # Ramps -2.0 to -25.0 over 0..5000 (0.0 inside [0.415, 0.445] m)
 FRESH_HEIGHT_MAX_REF_SPEED = 2.0             # Clears 1.29 m/s vertical rate at 2.0 m/s on 40-deg downslopes without lag dropout
@@ -199,11 +206,13 @@ BOXES_MAX_ADJACENT_DROP_M = 0.20
 
 # Stair command bounds, hold time, and clean original 8-terrain 20-column allocation (20% stairs_up)
 STAIR_COMMAND_RANGES = {
-    "lin_vel_x": (-0.6, 1.0),
-    "lin_vel_y": (-0.5, 0.5),
-    "ang_vel_yaw": (-1.0, 1.0),
+    "lin_vel_x": (-0.5, 1.0),
+    "lin_vel_y": (-0.4, 0.4),
+    "ang_vel_yaw": (-0.8, 0.8),
 }
 STAIR_COMMAND_RESAMPLING_TIME_S = 10.0
+STAIR_PROMOTION_AXIS_MIN_M = 3.3             # Chebyshev max(|dx|,|dy|) > 3.3 m requires climbing all 5 steps onto top border (no 45-deg cut)
+CLIMB_TILE_EXIT_MARGIN_M = 0.2               # End climb episode cleanly at |offset| > 4.2 m (time_out=True) to stop neighbor-tile farming
 
 FRESH_TERRAIN_NUM_COLS = 20
 FRESH_TERRAIN_COL_COUNTS: dict[str, int] = {
@@ -348,17 +357,28 @@ def compute_terrain_level_updates(
     projected_move_distance: torch.Tensor,
     commanded_move_distance: torch.Tensor,
     min_commanded_distance: float = 1.0,
+    axis_distance: torch.Tensor | None = None,
+    axis_promotion_mask: torch.Tensor | None = None,
+    axis_promotion_threshold: float | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor]:
-    """Yaw-aware clean-climb curriculum rule (ported from lope_rl_lab).
+    """Heading-aware clean-climb curriculum rule with anti-corner-cut gate.
 
-    Promotion requires crossing half the usable tile length without early termination.
-    Demotion triggers on early termination (falls/leg-contact failure) or genuine
-    stalling along the commanded XY direction, preventing false demotions on curved yaw paths.
+    Promotion requires crossing half the usable tile length without early termination or
+    intended-heading stalling. When ``axis_promotion_mask`` is provided (e.g., inverted
+    pyramid stairs), promotion additionally requires Chebyshev ``max(|dx|, |dy|)`` to clear
+    ``axis_promotion_threshold`` so 45-deg corner cuts cannot promote before reaching the top.
     """
-    move_up = (maximum_distance > (terrain_length / 2.0)) & (~terminated)
     stalled = (commanded_move_distance >= min_commanded_distance) & (
         projected_move_distance < commanded_move_distance * 0.5
     )
+    reached_goal = maximum_distance > (terrain_length / 2.0)
+    if axis_distance is not None and axis_promotion_mask is not None and axis_promotion_threshold is not None:
+        reached_goal = torch.where(
+            axis_promotion_mask.bool(),
+            axis_distance > float(axis_promotion_threshold),
+            reached_goal,
+        )
+    move_up = reached_goal & (~terminated) & (~stalled)
     move_down = (terminated | stalled) & (~move_up)
     return move_up, move_down
 

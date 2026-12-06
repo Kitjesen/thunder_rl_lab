@@ -32,12 +32,14 @@ class HeightOptions:
     min_valid_fraction: float = 1.0
     use_surface_normal: bool = False
     min_normal_cos: float = math.cos(math.radians(45.0))
+    l1_scale: float = 0.0
 
     def __post_init__(self):
         if not isinstance(self.use_surface_normal, bool):
             raise ValueError("use_surface_normal must be a boolean")
         values = (self.target_height, self.tolerance, self.max_reference_speed,
-                  self.max_reference_lag, self.min_valid_fraction, self.min_normal_cos)
+                  self.max_reference_lag, self.min_valid_fraction, self.min_normal_cos,
+                  self.l1_scale)
         if not all(math.isfinite(x) for x in values):
             raise ValueError("height settings must be finite")
         if self.target_height <= 0 or not 0 <= self.tolerance < self.target_height:
@@ -48,6 +50,8 @@ class HeightOptions:
             raise ValueError("min_valid_fraction must be in (0, 1]")
         if not 0 < self.min_normal_cos <= 1:
             raise ValueError("min_normal_cos must be in (0, 1]")
+        if self.l1_scale < 0:
+            raise ValueError("l1_scale must be non-negative")
 
 
 def _surface_normal_cos(hits_w: torch.Tensor, min_cos: float) -> torch.Tensor:
@@ -131,7 +135,10 @@ class HeightReference:
         self.relative_height = torch.where(valid, (base_z - self.ground_z) * cos_val, 0)
         error = (torch.abs(self.relative_height - self.options.target_height)
                  - self.options.tolerance).clamp_min(0)
-        return torch.where(self.active, error.square(), 0)
+        cost = error.square()
+        if self.options.l1_scale > 0.0:
+            cost = cost + float(self.options.l1_scale) * error
+        return torch.where(self.active, cost, 0)
 
 
 class CroppedGroundHeight(ManagerTermBase):
@@ -308,6 +315,55 @@ def _lateral_maneuver_gate(env, command_name='base_velocity', lateral_cmd_idxs=(
     return torch.exp(-lat_sq / (float(lateral_std) ** 2))
 
 
+def intended_lin_vel_xy(env, command_name: str = 'base_velocity') -> torch.Tensor:
+    """Rotate body-frame XY velocity into the command's intended-heading frame.
+
+    When ``cmd_term`` tracks ``target_heading_w``, returns ``R(yaw - target_heading_w) @ v_body_xy``:
+    identical to ``v_body_xy`` when aligned with commanded heading, drops to 0 on a 90-deg stair dodge,
+    and flips sign on a 180-deg U-turn (closing the body-frame spin-escape loophole without slope
+    cosine distortion). Falls back to ``v_body_xy`` for legacy/mock commands without heading state.
+    """
+    vel_xy = tensor(env.scene['robot'].data.root_lin_vel_b)[:, :2]
+    cmd_mgr = getattr(env, 'command_manager', None)
+    if cmd_mgr is None or not hasattr(cmd_mgr, 'get_term'):
+        return vel_xy
+    try:
+        cmd_term = cmd_mgr.get_term(command_name)
+    except Exception:
+        return vel_xy
+    if cmd_term is None or not hasattr(cmd_term, 'heading_error'):
+        return vel_xy
+    yaw_err = cmd_term.heading_error()
+    c = torch.cos(yaw_err)
+    s = torch.sin(yaw_err)
+    vx = c * vel_xy[:, 0] - s * vel_xy[:, 1]
+    vy = s * vel_xy[:, 0] + c * vel_xy[:, 1]
+    return torch.stack((vx, vy), dim=1)
+
+
+def intended_track_lin_vel_xy_exp(
+    env,
+    std: float = 0.5,
+    command_name: str = 'base_velocity',
+) -> torch.Tensor:
+    """Exponential XY velocity tracking evaluated in the intended-heading frame."""
+    cmd_xy = env.command_manager.get_command(command_name)[:, :2]
+    vel_xy = intended_lin_vel_xy(env, command_name=command_name)
+    err_sq = torch.sum(torch.square(cmd_xy - vel_xy), dim=1)
+    return torch.exp(-err_sq / (float(std) ** 2))
+
+
+def ang_vel_z_err_l2(
+    env,
+    command_name: str = 'base_velocity',
+    max_penalty: float = 9.0,
+) -> torch.Tensor:
+    """Bounded quadratic yaw-rate disobedience penalty ``(wz - wz_cmd)^2``."""
+    wz_cmd = env.command_manager.get_command(command_name)[:, 2]
+    wz = tensor(env.scene['robot'].data.root_ang_vel_b)[:, 2]
+    return torch.square(wz - wz_cmd).clamp(max=float(max_penalty))
+
+
 def velocity_stall_penalty(
     env,
     command_name: str = 'base_velocity',
@@ -316,14 +372,15 @@ def velocity_stall_penalty(
     max_deficit: float = 1.5,
     grace_steps: int = 20,
 ) -> torch.Tensor:
-    """Penalize stalling below ``target_ratio`` of commanded XY speed (exact 0.0 when moving >= target_ratio).
+    """Penalize stalling or U-turning below ``target_ratio`` of commanded XY speed.
 
-    Exact L/R mirror invariant: depends only on ``dot(v_xy, cmd_xy) / ||cmd_xy||`` in body frame.
-    Breaks the passive stop-in-front-of-Step-1 local minimum without prescribing any gait.
+    Evaluated in the intended-heading frame (``intended_lin_vel_xy``): exact 0.0 when advancing at
+    >= ``target_ratio`` along intended heading; -1.0x weight when stalling or dodging 90 deg; up to
+    ``max_deficit`` (1.5x weight) when U-turning 180 deg back into the pit. Exact L/R mirror invariant.
     """
     cmd_xy = env.command_manager.get_command(command_name)[:, :2]
     cmd_speed = torch.linalg.vector_norm(cmd_xy, dim=1)
-    vel_xy = tensor(env.scene['robot'].data.root_lin_vel_b)[:, :2]
+    vel_xy = intended_lin_vel_xy(env, command_name=command_name)
     v_proj = (vel_xy[:, 0] * cmd_xy[:, 0] + vel_xy[:, 1] * cmd_xy[:, 1]) / cmd_speed.clamp_min(1.0e-6)
     ratio = v_proj / cmd_speed.clamp_min(1.0e-6)
     deficit = (1.0 - ratio / max(float(target_ratio), 1.0e-3)).clamp(min=0.0, max=float(max_deficit))
@@ -515,7 +572,8 @@ def smooth_terrain_wheel_airborne(env, sensor_cfg, force_threshold=10.0,
                                   smooth_terrains=SMOOTH_ROLLING_TERRAINS, slope_scale=1.0,
                                   stairs_down_scale=0.0, crossfall_scale=0.0,
                                   crossfall_terrains=CROSSFALL_TERRAINS,
-                                  command_name='base_velocity', lateral_cmd_idxs=(1, 2), lateral_std=None):
+                                  command_name='base_velocity', lateral_cmd_idxs=(1, 2), lateral_std=None,
+                                  yaw_weight=0.5):
     """Count airborne wheels (< force_threshold) on flat (gated by vy/wz maneuvers), slopes, crossfall, and stairs_down."""
     forces = tensor(env.scene.sensors[sensor_cfg.name].data.net_normal_forces_w)[:, sensor_cfg.body_ids].norm(dim=-1)
     airborne = (forces < float(force_threshold)).float().sum(dim=1)
@@ -526,7 +584,7 @@ def smooth_terrain_wheel_airborne(env, sensor_cfg, force_threshold=10.0,
         on_crossfall = _terrain_type_mask(env, crossfall_terrains)
     else:
         on_crossfall = torch.zeros_like(on_smooth)
-    lat_gate = _lateral_maneuver_gate(env, command_name, lateral_cmd_idxs, lateral_std)
+    lat_gate = _lateral_maneuver_gate(env, command_name, lateral_cmd_idxs, lateral_std, yaw_weight=yaw_weight)
     flat_eff = 1.0 if lat_gate is None else lat_gate
     scale = torch.where(
         on_slope,
@@ -1020,6 +1078,22 @@ def terrain_tile_exit(env):
         half_size=cache[1]
     offset=xy-env.scene.env_origins[:,:2]
     return (offset.abs()>half_size).any(1)
+
+
+def climb_tile_exit(env, terrains=('pyramid_stairs_inv', 'hf_pyramid_slope_inv'), margin: float = 0.2):
+    """End climbing episodes cleanly past the assigned tile edge so robots don't farm neighbor tiles."""
+    xy = tensor(env.scene['robot'].data.root_pos_w)[:, :2]
+    sz_cfg = tuple(env.scene.terrain.cfg.terrain_generator.size)
+    half_size = xy.new_tensor(sz_cfg) * 0.5 + float(margin)
+    offset = xy - env.scene.env_origins[:, :2]
+    exited = (offset.abs() > half_size).any(1)
+    assigned = get_assigned_terrain_masks(env)
+    mask = torch.zeros(env.num_envs, device=xy.device, dtype=torch.bool)
+    for name in terrains:
+        m = assigned.get(name)
+        if m is not None:
+            mask |= m
+    return mask & exited
 
 
 def body_inverted(env):

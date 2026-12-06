@@ -24,9 +24,12 @@ from .commands import (
 from .config import (
     ACTION_DELAY_MAX_STEPS,
     BRAKING_PITCH_ROLL_RATE_L2_WEIGHT,
+    CLIMB_TILE_EXIT_MARGIN_M,
     CONTACT_FORCE_THRESHOLD_N,
     EVAL_TERRAIN_MAP,
     FRESH_ACTION_SMOOTHNESS_L2_WEIGHT,
+    FRESH_ANG_VEL_Z_ERR_L2_MAX,
+    FRESH_ANG_VEL_Z_ERR_L2_WEIGHT,
     FRESH_BASE_CONTACT_TERM_THRESHOLD_N,
     FRESH_CROSSFALL_WHEEL_AIR_SCALE,
     FRESH_EXCESS_TILT_WEIGHT,
@@ -34,8 +37,10 @@ from .config import (
     FRESH_FLAT_MANEUVER_YAW_WEIGHT,
     FRESH_FLAT_ORIENTATION_L2_WEIGHT,
     FRESH_FLAT_POSTURE_SCALE,
+    FRESH_FLAT_WHEEL_AIRBORNE_WEIGHT,
     FRESH_HEIGHT_FINAL_SCALE,
     FRESH_HEIGHT_INIT_WEIGHT,
+    FRESH_HEIGHT_L1_SCALE,
     FRESH_HEIGHT_MAX_REF_LAG,
     FRESH_HEIGHT_MAX_REF_SPEED,
     FRESH_HEIGHT_MIN_NORMAL_COS,
@@ -77,6 +82,7 @@ from .config import (
     FRESH_STAIRS_DOWN_WHEEL_AIR_SCALE,
     FRESH_STAND_STILL_POSTURE_SCALE,
     FRESH_TARGET_HEIGHT,
+    FRESH_TRACK_ANG_VEL_Z_WEIGHT,
     FRESH_TRACK_LIN_VEL_XY_WEIGHT,
     FRESH_TRACK_YAW_STD,
     FRESH_VELOCITY_STALL_GRACE_STEPS,
@@ -224,11 +230,14 @@ class FreshRewardsCfg(RewardsCfg):
     flat_lateral_ang_vel_l2=None
     joint_acc_wheel_l2=None
     wheel_power=None
-    track_lin_vel_xy_exp=RewardTermCfg(func=go2_rewards.track_lin_vel_xy_exp,weight=FRESH_TRACK_LIN_VEL_XY_WEIGHT,
+    # Heading-locked intended-frame XY tracking + yaw disobedience guard (kills 90/180-deg stair U-turn cheat).
+    track_lin_vel_xy_exp=RewardTermCfg(func=mdp.intended_track_lin_vel_xy_exp,weight=FRESH_TRACK_LIN_VEL_XY_WEIGHT,
         params={'command_name':'base_velocity','std':.5})
-    track_ang_vel_z_exp=RewardTermCfg(func=go2_rewards.track_ang_vel_z_exp,weight=1.,
+    track_ang_vel_z_exp=RewardTermCfg(func=go2_rewards.track_ang_vel_z_exp,weight=FRESH_TRACK_ANG_VEL_Z_WEIGHT,
         params={'command_name':'base_velocity','std':FRESH_TRACK_YAW_STD})
-    # Zero-gait anti-stall guard: exact 0.0 when v_proj >= 50% cmd, makes passive Step-1 stall net-negative.
+    ang_vel_z_err_l2=RewardTermCfg(func=mdp.ang_vel_z_err_l2,weight=FRESH_ANG_VEL_Z_ERR_L2_WEIGHT,
+        params={'command_name':'base_velocity','max_penalty':FRESH_ANG_VEL_Z_ERR_L2_MAX})
+    # Zero-gait anti-stall & anti-U-turn guard in intended heading frame: 0.0 when v_proj >= 50% cmd, -1.8..-2.7 when stalling or U-turning.
     velocity_stall_penalty=RewardTermCfg(func=mdp.velocity_stall_penalty,weight=FRESH_VELOCITY_STALL_WEIGHT,
         params={'command_name':'base_velocity','min_cmd_speed':FRESH_VELOCITY_STALL_MIN_CMD,
                 'target_ratio':FRESH_VELOCITY_STALL_TARGET_RATIO,'max_deficit':FRESH_VELOCITY_STALL_MAX_DEFICIT,
@@ -249,9 +258,12 @@ class FreshRewardsCfg(RewardsCfg):
     # Wheel impact guard scaled to ~2.07x static weight (482 N): clears normal L7/L9 climb load (<889 N p99.5).
     contact_forces=RewardTermCfg(func=lab_mdp.contact_forces,weight=-.01,
         params={'threshold':CONTACT_FORCE_THRESHOLD_N,'sensor_cfg':WHEEL_CONTACTS})
-    # Clean original binary non-wheel contact count (50 N threshold, ramps -1 -> -2 over 5k updates).
-    undesired_contacts=RewardTermCfg(func=lab_mdp.undesired_contacts,weight=UNDESIRED_CONTACT_WEIGHT,
-        params={'threshold':UNDESIRED_CONTACT_THRESHOLD_N,'sensor_cfg':NONWHEEL_CONTACTS})
+    # Bounded force-scaled non-wheel contact guard (50 N stair / 20 N smooth, force_scale=200 N, ramps -1 -> -2 over 5k updates).
+    undesired_contacts=RewardTermCfg(func=mdp.terrain_aware_undesired_contacts,weight=UNDESIRED_CONTACT_WEIGHT,
+        params={'threshold':UNDESIRED_CONTACT_THRESHOLD_N,'sensor_cfg':NONWHEEL_CONTACTS,
+                'smooth_threshold':UNDESIRED_CONTACT_SMOOTH_THRESHOLD_N,'smooth_scale':UNDESIRED_CONTACT_SMOOTH_SCALE,
+                'force_scale':UNDESIRED_CONTACT_FORCE_SCALE_N,'max_force_penalty':UNDESIRED_CONTACT_MAX_FORCE_PENALTY,
+                'max_total_penalty':UNDESIRED_CONTACT_MAX_TOTAL})
     # Original clean all-terrain hip anti-splay (4x straight, smoothly relaxed on vy/wz maneuvers).
     hip_pos_penalty_l1=RewardTermCfg(func=mdp.hip_deviation_l1,weight=FRESH_HIP_POS_PENALTY_WEIGHT,
         params={'command_name':'base_velocity','asset_cfg':HIPS,
@@ -271,6 +283,12 @@ class FreshRewardsCfg(RewardsCfg):
         params={'command_name':'base_velocity','asset_cfg':LEGS,'smooth_scale':FRESH_SMOOTH_LEG_VEL_SCALE,
                 'smooth_terrains':('flat',),'lateral_std':FRESH_FLAT_MANEUVER_LAT_STD,
                 'yaw_weight':FRESH_FLAT_MANEUVER_YAW_WEIGHT})
+    # Flat-only wheel grounding guard (79% active on wz=0.8 turns, 98% free on vy=0.5 lateral trot, exact 0 on all slopes/stairs/obstacles).
+    flat_wheel_airborne=RewardTermCfg(func=mdp.smooth_terrain_wheel_airborne,weight=FRESH_FLAT_WHEEL_AIRBORNE_WEIGHT,
+        params={'sensor_cfg':WHEEL_CONTACTS,'force_threshold':FRESH_WHEEL_CONTACT_THRESHOLD_N,
+                'smooth_terrains':('flat',),'slope_scale':0.,'stairs_down_scale':0.,'crossfall_scale':0.,
+                'command_name':'base_velocity','lateral_std':FRESH_FLAT_MANEUVER_LAT_STD,
+                'yaw_weight':FRESH_FLAT_MANEUVER_YAW_WEIGHT})
 
 
 @configclass
@@ -287,6 +305,8 @@ class FreshTerminationsCfg(TerminationsCfg):
     # undesired_contacts (-1 -> -2, 50 N) instead of instant calf-spike kill, matching lope_rl_lab.
     # Terminate only real stair belly slams (150 N ~ 31% of 482 N weight), not 1 N exploratory grazes.
     leg_contact=None
+    climb_tile_exit=TerminationTermCfg(func=mdp.climb_tile_exit,time_out=True,params={
+        'terrains':('pyramid_stairs_inv','hf_pyramid_slope_inv'),'margin':CLIMB_TILE_EXIT_MARGIN_M})
     stair_base_contact=TerminationTermCfg(func=mdp.base_contact,params={
         'threshold':FRESH_BASE_CONTACT_TERM_THRESHOLD_N,
         'sensor_cfg':SceneEntityCfg('contact_forces',body_names='base_link')})
@@ -428,7 +448,8 @@ class ThunderFreshEnvCfg(ThunderNewposeEnvCfg):
     height_options: object=mdp.HeightOptions(
         target_height=FRESH_TARGET_HEIGHT,tolerance=FRESH_HEIGHT_TOLERANCE,
         max_reference_speed=FRESH_HEIGHT_MAX_REF_SPEED,max_reference_lag=FRESH_HEIGHT_MAX_REF_LAG,
-        min_valid_fraction=.8,use_surface_normal=True,min_normal_cos=FRESH_HEIGHT_MIN_NORMAL_COS)
+        min_valid_fraction=.8,use_surface_normal=True,min_normal_cos=FRESH_HEIGHT_MIN_NORMAL_COS,
+        l1_scale=FRESH_HEIGHT_L1_SCALE)
     newpose_terrain_schema: str=TERRAIN_SCHEMA
     newpose_physics_schema: str=PHYSICS_SCHEMA
 
@@ -497,6 +518,8 @@ class ThunderFreshPlayEnvCfg(ThunderFreshEnvCfg):
             if name.startswith('randomize_'):
                 setattr(self.events,name,None)
         self.sim.physics.solver_cfg.body_com_buckets=None
+        if getattr(self.terminations,'climb_tile_exit',None) is not None:
+            self.terminations.climb_tile_exit=None
         eval_mu = os.environ.get('NEWPOSE_EVAL_FRICTION')
         if eval_mu is not None:
             mu_val = float(eval_mu)

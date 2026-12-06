@@ -81,8 +81,10 @@ from thunder_lab3.tasks.thunder.config import (
     SOLVER_NJMAX,
     STAIR_COMMAND_RANGES,
     STAIR_COMMAND_RESAMPLING_TIME_S,
+    STAIR_PROMOTION_AXIS_MIN_M,
     STAIR_STEP_WIDTH_RANGE,
     STAIRS_UP_PROPORTION,
+    STUDENT_PPO_GRAD_COEF,
     TEACHER_ENV_RATIO,
     TERRAIN_SCHEMA,
     UNDESIRED_CONTACT_FINAL_UPDATE,
@@ -113,22 +115,24 @@ from thunder_lab3.tasks.thunder.config import (
 
 class LocomotionV001OfflineTests(unittest.TestCase):
     def test_release_version_identifiers_and_cli_terrain_parity(self):
-        self.assertEqual(thunder_lab3.__version__, "0.4.1")
-        self.assertEqual(VERSION, "0.4.1")
+        self.assertEqual(thunder_lab3.__version__, "0.4.2")
+        self.assertEqual(VERSION, "0.4.2")
         self.assertEqual(LOCOMOTION_TASK_ID, "Thunder-Locomotion-v0")
         self.assertEqual(FRESH_TASK_ID, "Thunder-Locomotion-v0")
         self.assertEqual(LEGACY_TASK_ID, "Thunder-Newpose-Newton3-v0")
         self.assertEqual(EXPERIMENT_NAME, "thunder_locomotion")
-        self.assertEqual(TERRAIN_SCHEMA, "thunder_elbow_clean_v0_4_1")
+        self.assertEqual(TERRAIN_SCHEMA, "thunder_elbow_clean_v0_4_2")
         self.assertEqual(ENTROPY_COEF, 0.005)
         self.assertEqual(TEACHER_ENV_RATIO, 0.50)
+        self.assertEqual(STUDENT_PPO_GRAD_COEF, 0.0)
         self.assertEqual(FRICTION_RANGE, (0.55, 1.50))
         self.assertEqual(IMU_TILT_BIAS_RAD, 0.04)
         self.assertEqual(SOLVER_NJMAX, 512)
         self.assertEqual(MAX_INIT_TERRAIN_LEVEL, 1)
         self.assertEqual(STAIR_STEP_WIDTH_RANGE, (0.26, 0.30))
-        self.assertEqual(STAIR_COMMAND_RANGES, {"lin_vel_x": (-0.6, 1.0), "lin_vel_y": (-0.5, 0.5), "ang_vel_yaw": (-1.0, 1.0)})
+        self.assertEqual(STAIR_COMMAND_RANGES, {"lin_vel_x": (-0.5, 1.0), "lin_vel_y": (-0.4, 0.4), "ang_vel_yaw": (-0.8, 0.8)})
         self.assertEqual(STAIR_COMMAND_RESAMPLING_TIME_S, 10.0)
+        self.assertEqual(STAIR_PROMOTION_AXIS_MIN_M, 3.3)
         self.assertAlmostEqual(FLAT_PROPORTION, 2.0 / 20.0)
         self.assertAlmostEqual(BOXES_PROPORTION, 3.0 / 20.0)
         self.assertAlmostEqual(STAIRS_UP_PROPORTION, 4.0 / 20.0)
@@ -147,10 +151,10 @@ class LocomotionV001OfflineTests(unittest.TestCase):
         self.assertEqual(WHEEL_JOINT_FRICTION_RANGE_NM, (0.0, 0.30))
         self.assertEqual(CONTACT_FORCE_THRESHOLD_N, 1000.0)
         self.assertEqual(UNDESIRED_CONTACT_THRESHOLD_N, 50.0)
-        self.assertEqual(UNDESIRED_CONTACT_FORCE_SCALE_N, 0.0)
-        self.assertEqual(UNDESIRED_CONTACT_MAX_FORCE_PENALTY, 4.0)
-        self.assertEqual(UNDESIRED_CONTACT_MAX_TOTAL, 12.0)
-        self.assertEqual(UNDESIRED_CONTACT_SMOOTH_THRESHOLD_N, 50.0)
+        self.assertEqual(UNDESIRED_CONTACT_FORCE_SCALE_N, 200.0)
+        self.assertEqual(UNDESIRED_CONTACT_MAX_FORCE_PENALTY, 3.0)
+        self.assertEqual(UNDESIRED_CONTACT_MAX_TOTAL, 10.0)
+        self.assertEqual(UNDESIRED_CONTACT_SMOOTH_THRESHOLD_N, 20.0)
         self.assertEqual(UNDESIRED_CONTACT_SMOOTH_SCALE, 1.0)
         self.assertEqual(UNDESIRED_CONTACT_WEIGHT, -1.0)
         self.assertEqual(UNDESIRED_CONTACT_FINAL_WEIGHT, -2.0)
@@ -166,7 +170,7 @@ class LocomotionV001OfflineTests(unittest.TestCase):
         self.assertEqual(FRESH_HIP_OUTWARD_L2_SCALE, 0.0)
         self.assertEqual(FRESH_HIP_OVER_INWARD_RAD, 0.14)
         self.assertEqual(FRESH_HIP_OVER_INWARD_L2_SCALE, 0.0)
-        self.assertEqual(FRESH_EXCESS_TILT_WEIGHT, -8.0)
+        self.assertEqual(FRESH_EXCESS_TILT_WEIGHT, -15.0)
         self.assertEqual(FRESH_MAX_PITCH_DEG, 42.0)
         self.assertEqual(FRESH_MAX_ROLL_DEG, 10.0)
         self.assertEqual(FRESH_FLAT_ORIENTATION_L2_WEIGHT, -5.0)
@@ -266,6 +270,30 @@ class LocomotionV001OfflineTests(unittest.TestCase):
         self.assertEqual(up.tolist(), [True, False, False, False, False])
         self.assertEqual(down.tolist(), [False, True, False, True, False])
         self.assertFalse(bool((up & down).any()))
+
+    def test_compute_terrain_level_updates_blocks_corner_cut_and_stalled_promotion(self):
+        # Env 0: 45-deg corner cut (2.83, 2.83) -> d=4.01 > 4.0, axis=2.83 < 3.3 -> blocked on stairs_up
+        # Env 1: clean straight top climb (axis=3.5 > 3.3, projected>=50%) -> promoted
+        # Env 2: stalled/U-turned (projected=0.5 < 2.5) even with d=4.2 -> blocked & demoted
+        # Env 3: non-stair terrain (axis_mask=False) with d=4.1 -> promoted normally
+        max_dist = torch.tensor([4.01, 3.55, 4.20, 4.10])
+        axis_dist = torch.tensor([2.83, 3.50, 3.50, 2.90])
+        stair_mask = torch.tensor([True, True, True, False])
+        terminated = torch.tensor([False, False, False, False])
+        projected = torch.tensor([4.0, 3.5, 0.5, 4.0])
+        commanded = torch.tensor([5.0, 5.0, 5.0, 5.0])
+        up, down = compute_terrain_level_updates(
+            max_dist,
+            8.0,
+            terminated,
+            projected,
+            commanded,
+            axis_distance=axis_dist,
+            axis_promotion_mask=stair_mask,
+            axis_promotion_threshold=STAIR_PROMOTION_AXIS_MIN_M,
+        )
+        self.assertEqual(up.tolist(), [False, True, False, True])
+        self.assertEqual(down.tolist(), [False, False, True, False])
 
     def test_apply_gravity_tilt_bias_preserves_unit_norm_and_direction(self):
         g = torch.tensor([[0.0, 0.0, -1.0]] * 5, dtype=torch.float64)

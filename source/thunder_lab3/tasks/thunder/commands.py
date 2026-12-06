@@ -9,6 +9,7 @@ from copy import deepcopy
 
 import torch
 from isaaclab.utils import configclass
+from isaaclab.utils.math import euler_xyz_from_quat, wrap_to_pi
 from go2_rl_lab.cmd_utils.rl_gym_cmd import (
     RLGymVelCommand,
     RLGymVelCommandCfg,
@@ -23,10 +24,13 @@ from .config import (
     AGGRESSIVE_BURST_MIN_SPEED_ITER,
     AGGRESSIVE_BURST_PROB,
     FRESH_COMMAND_RANGE_CURRICULUM,
+    FRESH_HEADING_STRAIGHT_WZ_THRESHOLD,
+    FRESH_HEADING_TURN_LEAK_RATE,
     FRESH_INIT_COMMAND_RANGES,
     PURE_YAW_SPIN_PROB,
     STAIR_COMMAND_RANGES,
     STAIR_COMMAND_RESAMPLING_TIME_S,
+    STAIR_PROMOTION_AXIS_MIN_M,
     WARMSTART_SPEED_CATCHUP_RATE,
     compute_terrain_level_updates,
     effective_speed_curriculum_iter,
@@ -149,10 +153,63 @@ class ThunderRLGymVelocityCommand(TerrainProgress, RLGymVelCommand):
         self._init_travel_statistics()
         self.projected_move_distance = torch.zeros(self.num_envs, dtype=torch.float, device=self.device)
         self.commanded_move_distance = torch.zeros(self.num_envs, dtype=torch.float, device=self.device)
+        self.max_axis_distance = torch.zeros(self.num_envs, dtype=torch.float, device=self.device)
+        self.target_heading_w = torch.zeros(self.num_envs, dtype=torch.float, device=self.device)
+        self._heading_prev_cmd = torch.zeros(self.num_envs, 3, dtype=torch.float, device=self.device)
+        self._heading_step = -1
         self.speed_curriculum_iter = torch.zeros(self.num_envs, dtype=torch.float, device=self.device)
         self.cumulative_updates_metric = torch.zeros(self.num_envs, dtype=torch.float, device=self.device)
         self.transient_timer = torch.zeros(self.num_envs, dtype=torch.float, device=self.device)
         self._prev_command_b = torch.zeros(self.num_envs, 3, dtype=torch.float, device=self.device)
+
+    def _current_yaw(self, ids=None) -> torch.Tensor:
+        quat_attr = getattr(getattr(self, "robot", None), "data", None)
+        quat_attr = getattr(quat_attr, "root_quat_w", None) if quat_attr is not None else None
+        if quat_attr is None:
+            n = self.num_envs if ids is None else len(ids)
+            return torch.zeros(n, dtype=torch.float, device=self.device)
+        quat = quat_attr if isinstance(quat_attr, torch.Tensor) else quat_attr.torch
+        if ids is not None:
+            quat = quat[ids]
+        return euler_xyz_from_quat(quat)[2]
+
+    def _anchor_heading(self, env_ids) -> None:
+        ids = env_indices(env_ids, self.num_envs, self.device)
+        if not len(ids):
+            return
+        self.target_heading_w[ids] = self._current_yaw(ids)
+        self._heading_prev_cmd[ids] = self.command[ids]
+
+    def update_target_heading(self) -> None:
+        step = int(self._env.common_step_counter)
+        if self._heading_step == step:
+            return
+        yaw_now = self._current_yaw()
+        cmd = self.command
+        ep_buf = getattr(self._env, "episode_length_buf", None)
+        fresh_reset = (
+            (ep_buf == 0)
+            if ep_buf is not None
+            else torch.zeros(self.num_envs, dtype=torch.bool, device=self.device)
+        )
+        cmd_jump = torch.linalg.vector_norm(cmd - self._heading_prev_cmd, dim=1) > 0.25
+        reanchor = fresh_reset | cmd_jump | (self._heading_step < 0)
+        dt = float(self._env.step_dt)
+        wz_cmd = cmd[:, 2]
+        integrated = wrap_to_pi(self.target_heading_w + wz_cmd * dt)
+        turning = wz_cmd.abs() >= float(FRESH_HEADING_STRAIGHT_WZ_THRESHOLD)
+        leak = (wz_cmd.abs() * float(FRESH_HEADING_TURN_LEAK_RATE) * dt).clamp(min=0.0, max=0.2)
+        decayed = wrap_to_pi(
+            integrated
+            + torch.where(turning, leak, torch.zeros_like(leak)) * wrap_to_pi(yaw_now - integrated)
+        )
+        self.target_heading_w = torch.where(reanchor, yaw_now, decayed)
+        self._heading_prev_cmd.copy_(cmd)
+        self._heading_step = step
+
+    def heading_error(self) -> torch.Tensor:
+        self.update_target_heading()
+        return wrap_to_pi(self._current_yaw() - self.target_heading_w)
 
     def _update_command_range_curriculum(self):
         if self._curriculum_stages:
@@ -271,6 +328,7 @@ class ThunderRLGymVelocityCommand(TerrainProgress, RLGymVelCommand):
                 self.transient_timer[ids],
             )
         self._prev_command_b[ids] = self.velocity_command_b[ids]
+        self._anchor_heading(ids)
 
     def accumulate(self, env_ids):
         ids = env_indices(env_ids, self.num_envs, self.device)
@@ -283,11 +341,13 @@ class ThunderRLGymVelocityCommand(TerrainProgress, RLGymVelCommand):
         # to get commanded displacement.
         self.commands_xy_accumulation[ids] += self.command[ids, :2] * (
             self._env.step_dt / self.cfg.resampling_time)
-        distance = (self.robot.data.root_pos_w.torch[ids, :2]
-                    - self._env.scene.env_origins[ids, :2]).norm(dim=1)
+        offset_xy = self.robot.data.root_pos_w.torch[ids, :2] - self._env.scene.env_origins[ids, :2]
+        distance = offset_xy.norm(dim=1)
+        axis_dist = offset_xy.abs().amax(dim=1)
         self.max_move_distance[ids] = self.max_move_distance[ids].maximum(distance)
+        self.max_axis_distance[ids] = self.max_axis_distance[ids].maximum(axis_dist)
 
-        # Yaw-invariant progress along body-frame commanded XY direction (from lope_rl_lab)
+        # Heading-locked progress along intended XY direction (kills 90/180-deg circular-pit non-demotion)
         cmd_xy = self.command[ids, :2]
         cmd_speed = torch.linalg.vector_norm(cmd_xy, dim=1)
         valid_cmd = cmd_speed > 0.1
@@ -299,7 +359,11 @@ class ThunderRLGymVelocityCommand(TerrainProgress, RLGymVelCommand):
                 torch.zeros_like(cmd_xy),
             )
             vel_xy = lin_vel_attr.torch[ids, :2]
-            progress_speed = torch.clamp(torch.sum(vel_xy * cmd_dir, dim=1), min=0.0)
+            yaw_err = self.heading_error()[ids]
+            c = torch.cos(yaw_err)
+            s = torch.sin(yaw_err)
+            vel_int = torch.stack((c * vel_xy[:, 0] - s * vel_xy[:, 1], s * vel_xy[:, 0] + c * vel_xy[:, 1]), dim=1)
+            progress_speed = torch.clamp(torch.sum(vel_int * cmd_dir, dim=1), min=0.0)
             dt = float(self._env.step_dt)
             zeros = torch.zeros_like(progress_speed)
             self.projected_move_distance[ids] += torch.where(valid_cmd, progress_speed * dt, zeros)
@@ -334,8 +398,10 @@ class ThunderRLGymVelocityCommand(TerrainProgress, RLGymVelCommand):
         self._reset_travel_statistics(ids)
         self.projected_move_distance[ids] = 0.0
         self.commanded_move_distance[ids] = 0.0
+        self.max_axis_distance[ids] = 0.0
         self.transient_timer[ids] = 0.0
         self._prev_command_b[ids] = 0.0
+        self._anchor_heading(ids)
         return result
 
 
@@ -381,12 +447,19 @@ class ThunderTerrainLevels(TerrainLevelsVelGym):
                 commanded = torch.where(preseeded, fallback_cmd, commanded)
                 projected = torch.where(preseeded, command.max_move_distance[ids], projected)
 
+        stairs_up_mask = self._terrain_masks.get("pyramid_stairs_inv")
+        axis_dist = getattr(command, "max_axis_distance", None)
+        axis_dist_ids = axis_dist[ids] if axis_dist is not None else None
+        axis_mask_ids = stairs_up_mask[ids] if (stairs_up_mask is not None and axis_dist_ids is not None) else None
         move_up, move_down = compute_terrain_level_updates(
             maximum_distance=command.max_move_distance[ids],
             terrain_length=terrain_length,
             terminated=terminated,
             projected_move_distance=projected,
             commanded_move_distance=commanded,
+            axis_distance=axis_dist_ids,
+            axis_promotion_mask=axis_mask_ids,
+            axis_promotion_threshold=STAIR_PROMOTION_AXIS_MIN_M if axis_mask_ids is not None else None,
         )
         terrain.update_env_origins(ids, move_up, move_down)
 
@@ -394,6 +467,19 @@ class ThunderTerrainLevels(TerrainLevelsVelGym):
         levels = terrain.terrain_levels.float()
         max_level = float(max(0, terrain_generator.num_rows - 1))
         statistics = {"mean_level": torch.mean(levels)}
+        teacher_mask = getattr(env, "_thunder_teacher_env_mask", None)
+        has_split = (
+            teacher_mask is not None
+            and isinstance(teacher_mask, torch.Tensor)
+            and teacher_mask.shape == levels.shape
+        )
+        if has_split:
+            t_mask = teacher_mask.to(device=levels.device, dtype=torch.bool)
+            s_mask = ~t_mask
+            if bool(t_mask.any()):
+                statistics["teacher_mean_level"] = torch.mean(levels[t_mask])
+            if bool(s_mask.any()):
+                statistics["student_mean_level"] = torch.mean(levels[s_mask])
         for terrain_index, terrain_name in enumerate(self._terrain_names):
             terrain_mask = self._terrain_masks[terrain_name]
             if self._terrain_has_envs[terrain_name]:
@@ -416,6 +502,20 @@ class ThunderTerrainLevels(TerrainLevelsVelGym):
                     else:
                         self._up_rate[terrain_index] = 0.9 * self._up_rate[terrain_index] + 0.1 * batch_up
                         self._down_rate[terrain_index] = 0.9 * self._down_rate[terrain_index] + 0.1 * batch_down
+                if has_split and terrain_name in ("pyramid_stairs_inv", "hf_pyramid_slope_inv"):
+                    tm_sub = terrain_mask & t_mask
+                    sm_sub = terrain_mask & s_mask
+                    if bool(tm_sub.any()):
+                        statistics[f"{terrain_name}/teacher_mean_level"] = torch.mean(levels[tm_sub])
+                    if bool(sm_sub.any()):
+                        s_lvls = levels[sm_sub]
+                        statistics[f"{terrain_name}/student_mean_level"] = torch.mean(s_lvls)
+                        statistics[f"{terrain_name}/student_l7_plus_ratio"] = torch.mean(
+                            (s_lvls >= max(0.0, max_level - 2.5)).float()
+                        )
+                        statistics[f"{terrain_name}/student_l9_ratio"] = torch.mean(
+                            (s_lvls >= max_level - 0.5).float()
+                        )
             else:
                 mean_level = torch.tensor(-1.0, device=env.device)
                 l9_ratio = torch.tensor(0.0, device=env.device)

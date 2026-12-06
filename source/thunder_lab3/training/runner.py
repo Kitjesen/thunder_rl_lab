@@ -154,6 +154,14 @@ class ThunderMoeCtsRunner(MoeCtsRunner):
             }
             self.environment_resume_status = {"mode": "fresh_random_initialization", "start_update": 0}
         super().__init__(env, train_cfg, log_dir, device)
+        if (
+            hasattr(self.alg, "teacher_env_idxs")
+            and hasattr(raw_env, "num_envs")
+            and hasattr(raw_env, "device")
+        ):
+            t_mask = torch.zeros(int(raw_env.num_envs), dtype=torch.bool, device=raw_env.device)
+            t_mask[self.alg.teacher_env_idxs.to(device=raw_env.device, dtype=torch.long)] = True
+            raw_env._thunder_teacher_env_mask = t_mask
 
     def load(self, path, load_optimizer=True, map_location=None):
         warmstart = os.environ.get("NEWPOSE_WARMSTART_WEIGHTS_ONLY") == "1"
