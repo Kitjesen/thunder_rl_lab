@@ -71,9 +71,12 @@ AGGRESSIVE_BURST_PROB = 0.35               # Fraction of non-stair transitions u
 AGGRESSIVE_BURST_MIN_S = 1.2               # Fast hold window (s) so policy experiences frequent transient jerks
 AGGRESSIVE_BURST_MAX_S = 2.5
 AGGRESSIVE_BURST_MIN_SPEED_ITER = 15000.0  # Enabled after initial high-speed curriculum matures (active on m5000+ warmstart)
-PURE_YAW_SPIN_PROB = 0.15                  # Expanded stationary yaw-spin share eliminating full-stick (+-1.5 rad/s) dead-zone lockup
+PURE_YAW_SPIN_PROB = 0.25                  # High-density stationary yaw-spin share for instant zero-ramp full-stick snap
 PURE_YAW_SPIN_MIN_RAD_S = 0.6
-PURE_YAW_SPIN_MAX_RAD_S = 1.8
+PURE_YAW_SPIN_MAX_RAD_S = 2.2
+STANDSTILL_TO_YAW_SNAP_PROB = 0.50         # Direct (0,0,0) -> (0,0,+-wz) step-snap chance on burst terrains
+STANDSTILL_TO_YAW_SNAP_MIN_RAD_S = 1.0
+STANDSTILL_TO_YAW_SNAP_MAX_RAD_S = 2.2
 
 # Braking, anti-flip, anti-stall stair climb, & gentle air-spin hygiene (v0.0.6e holistic)
 BRAKING_PITCH_ROLL_RATE_L2_WEIGHT = -0.15  # Suppresses sudden pitch-down/rearing angular velocity spikes on hard stops
@@ -86,6 +89,10 @@ AIRBORNE_WHEEL_SPIN_MAX_PENALTY = 16.0     # Per-env cap on airborne wheel spin 
 STAIR_STALL_PENALTY_WEIGHT = -2.0          # Eliminates "freeze before Step 0" reward hack & strengthens backward stair climb
 STAIR_STALL_MIN_CMD_MPS = 0.25             # Only active when commanded to traverse climbing stairs (standing exempt)
 STAIR_STALL_TARGET_PROGRESS_RATIO = 0.40   # Zero penalty whenever climbing at >= 40% of commanded speed
+YAW_STALL_PENALTY_WEIGHT = -1.5            # Breaks stationary +-1.4..2.2 rad/s single-tick snap deadzone (>0.20 s grace)
+YAW_STALL_MIN_CMD_RAD_S = 0.6              # Only active for deliberate pure/near-pure yaw spin commands
+YAW_STALL_MAX_LIN_CMD_MPS = 0.25           # Exempts walking/running turns & stair climbs
+YAW_STALL_TARGET_PROGRESS_RATIO = 0.45     # Zero penalty once spinning at >= 45% of commanded yaw rate in right sign
 WHEEL_ACTION_RATE_L2_WEIGHT = -0.005       # Restored v0.0.5 baseline keeping stair wheel traction responsive
 LEG_TORQUE_BARRIER_NM = 90.0               # Reference threshold for optional leg_torque_barrier_l2 helper
 LEG_TORQUE_BARRIER_SCALE_NM = 30.0         # Normalized excess scale ((120 - 90)/30 = 1.0)
@@ -127,8 +134,8 @@ FRESH_MAX_PITCH_DEG = 42.0               # Clears 40-deg ramps & parallel L9 sta
 FRESH_MAX_ROLL_DEG = 10.0                # Headroom for lateral stairs & 20 cm boxes while guarding against roll
 FRESH_FLAT_ORIENTATION_L2_WEIGHT = -5.0  # Keeps chassis flat/level at high speed on flat without resisting 40-deg slopes
 FRESH_TRACK_YAW_STD = 0.35               # Sharp narrow core for precise yaw holding on L9 stairs/slopes
-FRESH_TRACK_YAW_WIDE_STD = 1.25          # Wide startup basin restoring non-zero gradient on +-1.5..2.0 rad/s step jumps from standstill
-FRESH_TRACK_YAW_WIDE_WEIGHT = 0.30       # Dual-scale blend: 0.70*narrow + 0.30*wide (exact 1.0 peak at zero error)
+FRESH_TRACK_YAW_WIDE_STD = 1.60          # Wide startup basin keeping strong gradient across +-1.5..2.2 rad/s single-tick snaps
+FRESH_TRACK_YAW_WIDE_WEIGHT = 0.45       # Dual-scale blend: 0.55*narrow + 0.45*wide (exact 1.0 peak at zero error)
 
 # Wheeled-legged rolling suspension discipline (hold tight posture on flat/slopes/stairs_down without restricting climb)
 FRESH_JOINT_POS_PENALTY_WEIGHT = -0.01       # 1x moving baseline on stairs_up/boxes/rough/wave
@@ -743,10 +750,16 @@ def sample_aggressive_maneuver_commands(
             vy_lo[corner_mask] + torch.rand(k, device=device, dtype=dtype) * (vy_hi[corner_mask] - vy_lo[corner_mask])
         )
 
-    # 5. Stationary moderate yaw spin: vx=vy=0, |wz| in [PURE_YAW_SPIN_MIN_RAD_S, PURE_YAW_SPIN_MAX_RAD_S].
+    # 5. Stationary yaw spin: vx=vy=0, |wz| in [PURE_YAW_SPIN_MIN_RAD_S, PURE_YAW_SPIN_MAX_RAD_S],
+    #    with 65% focused on the high-rate full-stick band [1.3, 2.2] rad/s in symmetric +- directions.
     if spin_mask.any():
-        spin_dir = torch.where(torch.rand(int(spin_mask.sum()), device=device) < 0.5, -1.0, 1.0)
-        spin_mag = PURE_YAW_SPIN_MIN_RAD_S + (PURE_YAW_SPIN_MAX_RAD_S - PURE_YAW_SPIN_MIN_RAD_S) * torch.rand_like(spin_dir)
+        k_spin = int(spin_mask.sum())
+        spin_dir = torch.where(torch.rand(k_spin, device=device, dtype=dtype) < 0.5, -1.0, 1.0)
+        hi_band = torch.rand(k_spin, device=device, dtype=dtype) < 0.65
+        mid = min(1.3, float(PURE_YAW_SPIN_MAX_RAD_S))
+        low_mag = PURE_YAW_SPIN_MIN_RAD_S + (mid - PURE_YAW_SPIN_MIN_RAD_S) * torch.rand(k_spin, device=device, dtype=dtype)
+        high_mag = mid + (PURE_YAW_SPIN_MAX_RAD_S - mid) * torch.rand(k_spin, device=device, dtype=dtype)
+        spin_mag = torch.where(hi_band, high_mag, low_mag)
         out[spin_mask, 0] = 0.0
         out[spin_mask, 1] = 0.0
         out[spin_mask, 2] = (spin_dir * spin_mag).clamp(wz_lo[spin_mask], wz_hi[spin_mask])

@@ -38,6 +38,9 @@ from thunder_lab3.tasks.thunder.config import (
     STAIR_STALL_PENALTY_WEIGHT,
     STAIR_STALL_PROGRESS_RATIO,
     STAIR_STALL_TARGET_PROGRESS_RATIO,
+    STANDSTILL_TO_YAW_SNAP_MAX_RAD_S,
+    STANDSTILL_TO_YAW_SNAP_MIN_RAD_S,
+    STANDSTILL_TO_YAW_SNAP_PROB,
     TERRAIN_BASE_FRICTION,
     TERRAIN_SCHEMA,
     THUNDER_WHEEL_RADIUS_M,
@@ -47,6 +50,10 @@ from thunder_lab3.tasks.thunder.config import (
     WHEEL_ACTION_RATE_L2_WEIGHT,
     WHEEL_SLIP_DEADBAND_MPS,
     WHEEL_SLIP_L2_WEIGHT,
+    YAW_STALL_MAX_LIN_CMD_MPS,
+    YAW_STALL_MIN_CMD_RAD_S,
+    YAW_STALL_PENALTY_WEIGHT,
+    YAW_STALL_TARGET_PROGRESS_RATIO,
     compute_terrain_level_updates,
     sample_ceramic_tile_floor_friction,
 )
@@ -75,11 +82,18 @@ class CeramicTileV006OfflineTests(unittest.TestCase):
         self.assertEqual(STAIR_STALL_PENALTY_WEIGHT, -2.0)
         self.assertEqual(STAIR_STALL_MIN_CMD_MPS, 0.25)
         self.assertEqual(STAIR_STALL_TARGET_PROGRESS_RATIO, 0.40)
-        self.assertEqual(PURE_YAW_SPIN_PROB, 0.15)
-        self.assertEqual(PURE_YAW_SPIN_MAX_RAD_S, 1.8)
+        self.assertEqual(PURE_YAW_SPIN_PROB, 0.25)
+        self.assertEqual(PURE_YAW_SPIN_MAX_RAD_S, 2.2)
+        self.assertEqual(STANDSTILL_TO_YAW_SNAP_PROB, 0.50)
+        self.assertEqual(STANDSTILL_TO_YAW_SNAP_MIN_RAD_S, 1.0)
+        self.assertEqual(STANDSTILL_TO_YAW_SNAP_MAX_RAD_S, 2.2)
+        self.assertEqual(YAW_STALL_PENALTY_WEIGHT, -1.5)
+        self.assertEqual(YAW_STALL_MIN_CMD_RAD_S, 0.6)
+        self.assertEqual(YAW_STALL_MAX_LIN_CMD_MPS, 0.25)
+        self.assertEqual(YAW_STALL_TARGET_PROGRESS_RATIO, 0.45)
         self.assertEqual(FRESH_TRACK_YAW_STD, 0.35)
-        self.assertEqual(FRESH_TRACK_YAW_WIDE_STD, 1.25)
-        self.assertEqual(FRESH_TRACK_YAW_WIDE_WEIGHT, 0.30)
+        self.assertEqual(FRESH_TRACK_YAW_WIDE_STD, 1.60)
+        self.assertEqual(FRESH_TRACK_YAW_WIDE_WEIGHT, 0.45)
         self.assertEqual(WARMSTART_STAIR_HIGH_LEVEL_FRACTION, 0.50)
         self.assertEqual(WARMSTART_STAIR_HIGH_LEVEL_RANGE, (5, 9))
         self.assertEqual(ENTROPY_ANNEAL_START_LOCAL_ITER, 2000)
@@ -250,6 +264,80 @@ class CeramicTileV006IsaacLabTests(unittest.TestCase):
         torch.testing.assert_close(r[0], r[3], atol=1e-6, rtol=0)
         torch.testing.assert_close(r[1], r[4], atol=1e-6, rtol=0)
 
+    def test_yaw_stall_penalty_l2_breaks_standstill_deadzone_with_200ms_grace(self):
+        from thunder_lab3.tasks.thunder.mdp import terms as mdp_terms
+
+        # 8 envs:
+        # 0: flat, cmd=(0,0,+1.8), act_wz=0.0, timer=1.0 (>0.20s after jump) -> 1.0
+        # 1: flat, cmd=(0,0,-1.8), act_wz=+0.2 (wrong-sign twitch) -> 1.0
+        # 2: flat, cmd=(0,0,+1.8), act_wz=+0.9 (>=0.45*1.8=0.81) -> 0.0
+        # 3: flat, cmd=(0,0,+1.8), act_wz=0.0, timer=1.40 (within 0.20s launch grace) -> 0.0
+        # 4: flat, cmd=(1.0,0,+1.8), act_wz=0.0 (running turn, lin >= 0.25) -> 0.0
+        # 5: flat, cmd=(0,0,+0.3), act_wz=0.0 (below min_yaw_cmd=0.6) -> 0.0
+        # 6: flat, cmd=(0,0,+1.8), act_wz=0.0, ep_len=4 (reset grace) -> 0.0
+        # 7: stairs, cmd=(0,0,+1.8), act_wz=0.0 (exempt on stairs) -> 0.0
+        cmd = torch.tensor([
+            [0.0, 0.0, 1.8],
+            [0.0, 0.0, -1.8],
+            [0.0, 0.0, 1.8],
+            [0.0, 0.0, 1.8],
+            [1.0, 0.0, 1.8],
+            [0.0, 0.0, 0.3],
+            [0.0, 0.0, 1.8],
+            [0.0, 0.0, 1.8],
+        ])
+        ang = torch.tensor([
+            [0.0, 0.0, 0.0],
+            [0.0, 0.0, 0.2],
+            [0.0, 0.0, 0.9],
+            [0.0, 0.0, 0.0],
+            [0.0, 0.0, 0.0],
+            [0.0, 0.0, 0.0],
+            [0.0, 0.0, 0.0],
+            [0.0, 0.0, 0.0],
+        ])
+        grav = torch.tensor([[0.0, 0.0, -1.0]] * 8)
+        ep_len = torch.tensor([50, 50, 50, 50, 50, 50, 4, 50], dtype=torch.long)
+        timer = torch.tensor([1.0, 0.0, 0.0, 1.40, 0.0, 0.0, 0.0, 0.0])
+        robot = NS(data=NS(root_ang_vel_b=NS(torch=ang), projected_gravity_b=NS(torch=grav)))
+        cmd_term = NS(transient_timer=timer)
+        env = NS(
+            num_envs=8,
+            device="cpu",
+            episode_length_buf=ep_len,
+            scene={"robot": robot},
+            command_manager=NS(get_command=lambda _: cmd, get_term=lambda _: cmd_term),
+        )
+        stairs_mask = torch.tensor([False, False, False, False, False, False, False, True])
+        with patch.object(mdp_terms, "_terrain_type_mask", return_value=stairs_mask):
+            loss = mdp_terms.yaw_stall_penalty_l2(env)
+        torch.testing.assert_close(
+            loss, torch.tensor([1.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]), atol=1e-5, rtol=0
+        )
+
+    def test_standstill_to_yaw_snap_fires_symmetric_full_stick_commands(self):
+        from tests.test_commands import fixture
+
+        torch.manual_seed(42)
+        cfg = fixture()[2]
+        cfg.enable_aggressive_bursts = True
+        cfg.aggressive_burst_prob = 0.0
+        cfg.standstill_to_yaw_snap_prob = 1.0
+        cfg.aggressive_burst_min_speed_iter = 0.0
+        terrains = ("flat",) * 64 + ("pyramid_stairs_inv",) * 4
+        term, env, _ = fixture(terrains, counter=2400, cfg=cfg)
+        env.episode_length_buf[:] = 30
+        term._env_command_ranges[:] = torch.tensor([[[-3.0, 3.0], [-1.0, 1.0], [-2.5, 2.5]]])
+        term.velocity_command_b[:] = 0.0
+        term._resample(list(range(68)))
+        flat_cmds = term.velocity_command_b[:64]
+        torch.testing.assert_close(flat_cmds[:, :2], torch.zeros(64, 2))
+        self.assertTrue(bool((flat_cmds[:, 2].abs() >= 1.0).all()))
+        self.assertTrue(bool((flat_cmds[:, 2].abs() <= 2.2001).all()))
+        self.assertGreater(int((flat_cmds[:, 2] > 0).sum()), 15)
+        self.assertGreater(int((flat_cmds[:, 2] < 0).sum()), 15)
+        self.assertTrue(bool((term.transient_timer[:64] >= 1.49).all()))
+
     def test_leg_torque_barrier_l2_zero_below_threshold_and_quadratic_above(self):
         from isaaclab.managers import SceneEntityCfg
         from thunder_lab3.tasks.thunder.mdp.terms import leg_torque_barrier_l2
@@ -332,6 +420,7 @@ class CeramicTileV006IsaacLabTests(unittest.TestCase):
         self.assertAlmostEqual(play_tile.sim.physics.solver_cfg.terrain_friction_floor.default_robot_mu, 0.30)
         self.assertEqual(train.rewards.airborne_wheel_spin_l2.weight, AIRBORNE_WHEEL_SPIN_L2_WEIGHT)
         self.assertEqual(train.rewards.stair_stall_penalty_l2.weight, STAIR_STALL_PENALTY_WEIGHT)
+        self.assertEqual(train.rewards.yaw_stall_penalty_l2.weight, YAW_STALL_PENALTY_WEIGHT)
         self.assertIsNone(train.rewards.leg_torque_barrier_l2)
 
 

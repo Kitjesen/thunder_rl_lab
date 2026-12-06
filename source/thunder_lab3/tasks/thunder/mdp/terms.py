@@ -28,6 +28,9 @@ from ..config import (
     THUNDER_WHEEL_RADIUS_M,
     URDF_WHEEL_AXIS_SIGNS,
     WHEEL_SLIP_DEADBAND_MPS,
+    YAW_STALL_MAX_LIN_CMD_MPS,
+    YAW_STALL_MIN_CMD_RAD_S,
+    YAW_STALL_TARGET_PROGRESS_RATIO,
 )
 from .privileged import tensor
 
@@ -1125,6 +1128,52 @@ def stair_stall_penalty_l2(
         active = active & (ep_len >= int(grace_steps))
     on_stairs_up = _terrain_type_mask(env, stair_terrains)
     return torch.where(on_stairs_up & active, cost, 0.0)
+
+
+def yaw_stall_penalty_l2(
+    env,
+    command_name: str = "base_velocity",
+    min_yaw_cmd: float = YAW_STALL_MIN_CMD_RAD_S,
+    max_lin_cmd: float = YAW_STALL_MAX_LIN_CMD_MPS,
+    target_progress_ratio: float = YAW_STALL_TARGET_PROGRESS_RATIO,
+    grace_steps: int = 10,
+    transient_grace_s: float = 0.20,
+) -> torch.Tensor:
+    """Penalize freezing or wrong-sign twitching on pure/near-pure yaw commands after a 200 ms launch grace.
+
+    Strictly zero during walking/running turns (``||cmd_xy|| >= max_lin_cmd``), standing
+    (``|cmd_wz| <= min_yaw_cmd``), stairs, the initial 0.20 s launch window after reset or a command
+    jump, and whenever yaw rate along ``sign(cmd_wz)`` reaches ``target_progress_ratio * |cmd_wz|``.
+    """
+    cmd = env.command_manager.get_command(command_name)
+    cmd_lin = torch.linalg.vector_norm(cmd[:, :2], dim=1)
+    cmd_wz = cmd[:, 2]
+    cmd_wz_abs = cmd_wz.abs()
+    active = (cmd_wz_abs > float(min_yaw_cmd)) & (cmd_lin < float(max_lin_cmd))
+
+    data = env.scene["robot"].data
+    act_wz = tensor(data.root_ang_vel_b)[:, 2]
+    progress = act_wz * torch.sign(cmd_wz)
+    min_target = (float(target_progress_ratio) * cmd_wz_abs).clamp_min(0.25)
+    deficit = ((min_target - progress) / min_target).clamp(0.0, 1.0)
+    cost = deficit.square()
+    if getattr(data, "projected_gravity_b", None) is not None:
+        cost = cost * (-tensor(data.projected_gravity_b)[:, 2]).clamp(0.0, 0.7) / 0.7
+
+    ep_len = getattr(env, "episode_length_buf", None)
+    if ep_len is not None and int(grace_steps) > 0:
+        active = active & (ep_len >= int(grace_steps))
+    if float(transient_grace_s) > 0.0:
+        try:
+            cmd_term = env.command_manager.get_term(command_name)
+        except Exception:
+            cmd_term = None
+        timer = getattr(cmd_term, "transient_timer", None)
+        if timer is not None:
+            # transient_timer starts at 1.5 s on step jumps; exempt only the first transient_grace_s.
+            active = active & (timer <= (1.5 - float(transient_grace_s) + 1.0e-5))
+    on_stairs = _terrain_type_mask(env, STAIRS_UP_TERRAINS + STAIRS_DOWN_TERRAINS)
+    return torch.where((~on_stairs) & active, cost, 0.0)
 
 
 def knee_collapse_guard_l2(

@@ -107,6 +107,10 @@ from .config import (
     WHEEL_ACTION_RATE_L2_WEIGHT,
     WHEEL_SLIP_DEADBAND_MPS,
     WHEEL_SLIP_L2_WEIGHT,
+    YAW_STALL_MAX_LIN_CMD_MPS,
+    YAW_STALL_MIN_CMD_RAD_S,
+    YAW_STALL_PENALTY_WEIGHT,
+    YAW_STALL_TARGET_PROGRESS_RATIO,
 )
 from .scene_cfg import SceneCfg,ActionsCfg,fresh_actions_cfg
 from thunder_lab3.tasks.thunder.mdp.observations import policy_frame,critic_frame,NoisyPolicyFrame
@@ -284,6 +288,10 @@ class FreshRewardsCfg(RewardsCfg):
     stair_stall_penalty_l2=RewardTermCfg(func=mdp.stair_stall_penalty_l2,weight=STAIR_STALL_PENALTY_WEIGHT,
         params={'command_name':'base_velocity','min_cmd_mps':STAIR_STALL_MIN_CMD_MPS,
                 'target_progress_ratio':STAIR_STALL_TARGET_PROGRESS_RATIO})
+    yaw_stall_penalty_l2=RewardTermCfg(func=mdp.yaw_stall_penalty_l2,weight=YAW_STALL_PENALTY_WEIGHT,
+        params={'command_name':'base_velocity','min_yaw_cmd':YAW_STALL_MIN_CMD_RAD_S,
+                'max_lin_cmd':YAW_STALL_MAX_LIN_CMD_MPS,
+                'target_progress_ratio':YAW_STALL_TARGET_PROGRESS_RATIO})
     wheel_action_rate_l2=RewardTermCfg(func=mdp.wheel_action_rate_l2,weight=WHEEL_ACTION_RATE_L2_WEIGHT)
     leg_torque_barrier_l2=None
     knee_collapse_guard_l2=RewardTermCfg(func=mdp.knee_collapse_guard_l2,weight=KNEE_COLLAPSE_GUARD_L2_WEIGHT,

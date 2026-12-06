@@ -17,6 +17,7 @@ from thunder_lab3.tasks.thunder.config import (
     LEG_ACTUATOR_VELOCITY_LIMIT_RAD_S,
     LEG_JOINT_FRICTION_RANGE_NM,
     OBS_DELAY_MAX_STEPS,
+    PURE_YAW_SPIN_MAX_RAD_S,
     THUNDER_WHEEL_RADIUS_M,
     URDF_WHEEL_AXIS_SIGNS,
     WHEEL_JOINT_FRICTION_RANGE_NM,
@@ -101,7 +102,7 @@ class BrakingV003OfflineTests(unittest.TestCase):
         is_rev = sampled[:, 0] < -1.0
         is_launch = (sampled[:, 0] > 2.2) & (sampled[:, 2].abs() <= 0.76)
         is_corner = (sampled[:, 0].abs() >= 1.6) & (sampled[:, 2] < -1.5)
-        is_spin = (sampled[:, 0] == 0.0) & (sampled[:, 1] == 0.0) & (sampled[:, 2].abs() >= 0.6) & (sampled[:, 2].abs() <= 1.8001)
+        is_spin = (sampled[:, 0] == 0.0) & (sampled[:, 1] == 0.0) & (sampled[:, 2].abs() >= 0.6) & (sampled[:, 2].abs() <= PURE_YAW_SPIN_MAX_RAD_S + 1e-4)
         self.assertGreater(int(is_stop.sum()), 120)
         self.assertGreater(int(is_rev.sum()), 100)
         self.assertGreater(int(is_launch.sum()), 50)

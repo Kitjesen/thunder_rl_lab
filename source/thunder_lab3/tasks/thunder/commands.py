@@ -26,6 +26,9 @@ from .config import (
     STAIR_COMMAND_RANGES,
     STAIR_COMMAND_RESAMPLING_TIME_S,
     STAIR_STALL_PROGRESS_RATIO,
+    STANDSTILL_TO_YAW_SNAP_MAX_RAD_S,
+    STANDSTILL_TO_YAW_SNAP_MIN_RAD_S,
+    STANDSTILL_TO_YAW_SNAP_PROB,
     WARMSTART_SPEED_CATCHUP_RATE,
     compute_terrain_level_updates,
     effective_speed_curriculum_iter,
@@ -210,6 +213,25 @@ class ThunderRLGymVelocityCommand(TerrainProgress, RLGymVelCommand):
         percentage = max(min(percentage, 1.0), 0.0)
         return (1.0 - percentage) * config["start_value"] + percentage * config["end_value"]
 
+    def _add_limit_yaw_to_zero_commands(self, env_ids: torch.Tensor):
+        """Sample realistic joystick pure-yaw snaps in +- [1.0, 2.2] rad/s instead of only +-3.0."""
+        if self.cfg.limit_ang_vel_at_zero_command_prob <= 0.0 or len(env_ids) == 0:
+            return
+        add_yaw_mask = (
+            torch.rand(len(env_ids), device=self.device) < self.cfg.limit_ang_vel_at_zero_command_prob
+        )
+        add_yaw_env_ids = env_ids[add_yaw_mask]
+        if len(add_yaw_env_ids) == 0:
+            return
+        k = len(add_yaw_env_ids)
+        sign = torch.where(torch.rand(k, device=self.device) < 0.5, -1.0, 1.0)
+        lo_m = float(STANDSTILL_TO_YAW_SNAP_MIN_RAD_S)
+        hi_m = float(STANDSTILL_TO_YAW_SNAP_MAX_RAD_S)
+        mag = lo_m + (hi_m - lo_m) * torch.rand(k, device=self.device)
+        wz_lo = self.env_command_ranges["ang_vel_yaw"][add_yaw_env_ids, 0]
+        wz_hi = self.env_command_ranges["ang_vel_yaw"][add_yaw_env_ids, 1]
+        self.velocity_command_b[add_yaw_env_ids, 2] = (sign * mag).clamp(wz_lo, wz_hi)
+
     def _resample(self, env_ids):
         ids = env_indices(env_ids, self.num_envs, self.device)
         if not len(ids):
@@ -257,6 +279,39 @@ class ThunderRLGymVelocityCommand(TerrainProgress, RLGymVelCommand):
                     self.time_left[burst_ids] = torch.empty(
                         len(burst_ids), device=self.device, dtype=self.time_left.dtype
                     ).uniform_(min_s, max_s)
+
+            # Direct standstill -> single-tick pure-yaw snap so 10-frame history densely covers
+            # (0,0,0) -> (0,0,+-1.0..+-2.2) instant joystick commands in both directions.
+            snap_prob = float(getattr(self.cfg, "standstill_to_yaw_snap_prob", STANDSTILL_TO_YAW_SNAP_PROB))
+            if snap_prob > 0.0:
+                was_standing = (
+                    burst_eligible
+                    & (torch.linalg.vector_norm(prev_cmd, dim=1) < 0.15)
+                    & (self._env.episode_length_buf[ids] >= 15)
+                )
+                snap_mask = was_standing & (torch.rand(len(ids), device=self.device) < snap_prob)
+                if bool(snap_mask.any()):
+                    snap_ids = ids[snap_mask]
+                    k_snap = len(snap_ids)
+                    snap_dir = torch.where(torch.rand(k_snap, device=self.device) < 0.5, -1.0, 1.0)
+                    lo_m = float(STANDSTILL_TO_YAW_SNAP_MIN_RAD_S)
+                    hi_m = float(STANDSTILL_TO_YAW_SNAP_MAX_RAD_S)
+                    snap_mag = lo_m + (hi_m - lo_m) * torch.rand(k_snap, device=self.device)
+                    wz_lo = self._env_command_ranges[snap_ids, 2, 0]
+                    wz_hi = self._env_command_ranges[snap_ids, 2, 1]
+                    snap_cmd = torch.zeros((k_snap, 3), device=self.device, dtype=self.velocity_command_b.dtype)
+                    snap_cmd[:, 2] = (snap_dir * snap_mag).clamp(wz_lo, wz_hi)
+                    self.velocity_command_b[snap_ids] = snap_cmd
+                    self._requested_velocity_command_b[snap_ids] = snap_cmd
+                    if getattr(self.cfg, "command_clip_rules", None):
+                        _apply_command_clip_rules(
+                            self.velocity_command_b, snap_ids, self.cfg.command_clip_rules
+                        )
+                        self._requested_velocity_command_b[snap_ids] = self.velocity_command_b[snap_ids]
+                    self.time_left[snap_ids] = torch.empty(
+                        k_snap, device=self.device, dtype=self.time_left.dtype
+                    ).uniform_(1.5, 3.0)
+                    burst_mask = burst_mask | snap_mask
 
         # Hold moving stair commands long enough to climb out of the 8 m pit
         # without reversing mid-flight; standing/zero commands keep their budget reservation.
@@ -463,3 +518,4 @@ class ThunderRLGymVelocityCommandCfg(RLGymVelCommandCfg):
     aggressive_burst_max_s: float = AGGRESSIVE_BURST_MAX_S
     aggressive_burst_min_speed_iter: float = AGGRESSIVE_BURST_MIN_SPEED_ITER
     pure_yaw_spin_prob: float = PURE_YAW_SPIN_PROB
+    standstill_to_yaw_snap_prob: float = STANDSTILL_TO_YAW_SNAP_PROB
