@@ -29,7 +29,6 @@ from ..config import (
     LEG_TORQUE_BARRIER_SCALE_NM,
     STAIR_STALL_MIN_CMD_MPS,
     STAIR_STALL_TARGET_PROGRESS_RATIO,
-    STAIR_STRAIGHT_LAT_DEADBAND_M,
     STAIR_STRAIGHT_MAX_PENALTY,
     STAIR_STRAIGHT_YAW_DEADBAND_RAD,
     STAIRS_DOWN_IMPACT_SCALE_N,
@@ -861,18 +860,18 @@ def stairs_down_soft_descent(
 
 
 class StairStraightCourse(ManagerTermBase):
-    """Keep straight stair traversal on a dead-straight corridor while allowing staggered stepping.
+    """Keep straight stair traversal aligned without penalizing forward climbing speed.
 
     Strictly active on stairs when commanded straight (``|cmd_vx| > min_vx_mps``, ``|cmd_vy| < max_vy_mps``,
-    ``|cmd_wz| < max_wz_rad_s``). Snapshots ``(ref_pos_xy, ref_yaw)`` upon entering each straight-stair
-    segment and allows a ``+-yaw_deadband_rad`` (default +-4 deg) heading band and ``+-lat_deadband_m``
-    (default +-6 cm) lateral band so front wheels can freely alternate/stagger over risers, while strongly
-    penalizing cumulative unilateral yaw arc or corridor drift into stair railings.
+    ``|cmd_wz| < max_wz_rad_s``). Snapshots ``ref_yaw`` upon entering each straight-stair segment and
+    allows a ``+-yaw_deadband_rad`` (default +-3 deg) heading band so front wheels can freely stagger
+    over risers. Deliberately omits integrated lateral position (``lat_err = integral(v*sin(dyaw))``)
+    so slowing down at Step 1 or on steep stairs never lowers penalty; penalizes only excess heading
+    error, body-frame lateral velocity ``vy``, and yaw-rate spikes ``wz``.
     """
 
     def __init__(self, cfg, env):
         super().__init__(cfg, env)
-        self.ref_pos_xy = torch.zeros((env.num_envs, 2), device=env.device)
         self.ref_yaw = torch.zeros(env.num_envs, device=env.device)
         self.active_prev = torch.zeros(env.num_envs, device=env.device, dtype=torch.bool)
 
@@ -888,7 +887,6 @@ class StairStraightCourse(ManagerTermBase):
         max_vy_mps: float = 0.05,
         max_wz_rad_s: float = 0.05,
         yaw_deadband_rad: float = STAIR_STRAIGHT_YAW_DEADBAND_RAD,
-        lat_deadband_m: float = STAIR_STRAIGHT_LAT_DEADBAND_M,
         max_penalty: float = STAIR_STRAIGHT_MAX_PENALTY,
     ) -> torch.Tensor:
         cmd = env.command_manager.get_command(command_name)
@@ -900,25 +898,21 @@ class StairStraightCourse(ManagerTermBase):
             & (cmd[:, 2].abs() < float(max_wz_rad_s))
         )
         data = env.scene["robot"].data
-        pos_xy = tensor(data.root_pos_w)[:, :2]
         _, _, yaw = euler_xyz_from_quat(tensor(data.root_quat_w))
 
         entered = straight_cmd & (~self.active_prev)
         ep_len = getattr(env, "episode_length_buf", None)
         if ep_len is not None:
             entered = entered | (straight_cmd & (ep_len <= 1))
-        self.ref_pos_xy = torch.where(entered.unsqueeze(1), pos_xy, self.ref_pos_xy)
         self.ref_yaw = torch.where(entered, yaw, self.ref_yaw)
         self.active_prev = straight_cmd
 
         dyaw = wrap_to_pi(yaw - self.ref_yaw)
         yaw_excess = (dyaw.abs() - float(yaw_deadband_rad)).clamp_min(0.0)
-        dxy = pos_xy - self.ref_pos_xy
-        lat_err = -dxy[:, 0] * torch.sin(self.ref_yaw) + dxy[:, 1] * torch.cos(self.ref_yaw)
-        lat_excess = (lat_err.abs() - float(lat_deadband_m)).clamp_min(0.0)
+        vy = tensor(data.root_lin_vel_b)[:, 1] if getattr(data, "root_lin_vel_b", None) is not None else torch.zeros_like(yaw)
         wz = tensor(data.root_ang_vel_b)[:, 2]
 
-        cost = (4.0 * yaw_excess.square() + 2.5 * lat_excess.square() + 0.35 * wz.square()).clamp(max=float(max_penalty))
+        cost = (2.5 * yaw_excess.square() + 0.5 * vy.square() + 0.25 * wz.square()).clamp(max=float(max_penalty))
         if getattr(data, "projected_gravity_b", None) is not None:
             cost = cost * (-tensor(data.projected_gravity_b)[:, 2]).clamp(0.0, 0.7) / 0.7
         return torch.where(straight_cmd, cost, 0.0)

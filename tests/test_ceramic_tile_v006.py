@@ -55,7 +55,6 @@ from thunder_lab3.tasks.thunder.config import (
     STAIR_STALL_TARGET_PROGRESS_RATIO,
     STAIR_STRAIGHT_CMD_PROB,
     STAIR_STRAIGHT_COURSE_WEIGHT,
-    STAIR_STRAIGHT_LAT_DEADBAND_M,
     STAIR_STRAIGHT_MAX_PENALTY,
     STAIR_STRAIGHT_YAW_DEADBAND_RAD,
     STAIRS_DOWN_IMPACT_SCALE_N,
@@ -107,9 +106,9 @@ class CeramicTileV006OfflineTests(unittest.TestCase):
         self.assertEqual(STAIR_OBLIQUE_SPAWN_PROB, 0.45)
         self.assertEqual(STAIR_MID_STOP_PROB, 0.12)
         self.assertEqual(STAIR_STALL_PROGRESS_RATIO, 0.50)
-        self.assertEqual(STAIR_STALL_PENALTY_WEIGHT, -2.0)
+        self.assertEqual(STAIR_STALL_PENALTY_WEIGHT, -2.5)
         self.assertEqual(STAIR_STALL_MIN_CMD_MPS, 0.25)
-        self.assertEqual(STAIR_STALL_TARGET_PROGRESS_RATIO, 0.40)
+        self.assertEqual(STAIR_STALL_TARGET_PROGRESS_RATIO, 0.50)
         self.assertEqual(PURE_YAW_SPIN_PROB, 0.25)
         self.assertEqual(PURE_YAW_SPIN_MIN_RAD_S, 0.25)
         self.assertEqual(PURE_YAW_SPIN_MAX_RAD_S, 2.2)
@@ -154,10 +153,9 @@ class CeramicTileV006OfflineTests(unittest.TestCase):
         self.assertEqual(FRESH_TRACK_YAW_WIDE_MIN_CMD_RAD_S, 0.35)
         self.assertEqual(FRESH_HIP_DEADBAND_RAD, 0.035)
         self.assertEqual(STAIR_STRAIGHT_CMD_PROB, 0.55)
-        self.assertEqual(STAIR_STRAIGHT_COURSE_WEIGHT, -2.0)
-        self.assertEqual(STAIR_STRAIGHT_YAW_DEADBAND_RAD, 0.07)
-        self.assertEqual(STAIR_STRAIGHT_LAT_DEADBAND_M, 0.06)
-        self.assertEqual(STAIR_STRAIGHT_MAX_PENALTY, 8.0)
+        self.assertEqual(STAIR_STRAIGHT_COURSE_WEIGHT, -0.60)
+        self.assertEqual(STAIR_STRAIGHT_YAW_DEADBAND_RAD, 0.052)
+        self.assertEqual(STAIR_STRAIGHT_MAX_PENALTY, 4.0)
 
     def test_stair_stall_progress_ratio_supports_custom_threshold(self):
         # Climbing at 0.42x commanded speed: demoted under default 0.50, preserved under 0.35; true stall (0.20x) demotes.
@@ -676,16 +674,16 @@ class CeramicTileV006IsaacLabTests(unittest.TestCase):
         torch.testing.assert_close(r_cond[0], torch.tensor(math.exp(-1.0)), atol=1e-5, rtol=0)
         self.assertGreater(float(r_cond[2] - r_cond[1]), 0.005)
 
-        # 2. StairStraightCourse: allows +-4 deg / +-6 cm staggered stepping freely, penalizes unilateral drift,
-        #    exempts flat and turning commands, and works relative to oblique spawn yaw.
+        # 2. StairStraightCourse: speed-neutral heading hold allowing +-3 deg staggered stepping freely,
+        #    penalizing unilateral yaw drift + body lateral slip vy + wz without penalizing forward travel speed,
+        #    exempting flat and turning commands, and preserving oblique spawn headings.
         term = object.__new__(mdp_terms.StairStraightCourse)
-        term.ref_pos_xy = torch.zeros((4, 2))
         term.ref_yaw = torch.zeros(4)
         term.active_prev = torch.zeros(4, dtype=torch.bool)
 
-        pos = torch.zeros(4, 3)
         yaw0 = torch.tensor([0.0, 0.0, 0.35, 0.0])  # env 2 spawned at +20 deg oblique
         quat = quat_from_euler_xyz(torch.zeros(4), torch.zeros(4), yaw0)
+        lin = torch.zeros(4, 3)
         ang = torch.zeros(4, 3)
         grav = torch.tensor([[0.0, 0.0, -1.0]] * 4)
         cmd = torch.tensor([
@@ -695,7 +693,7 @@ class CeramicTileV006IsaacLabTests(unittest.TestCase):
             [0.8, 0.0, 0.5],  # env 3: stairs turning -> exempt
         ])
         robot = NS(data=NS(
-            root_pos_w=NS(torch=pos), root_quat_w=NS(torch=quat),
+            root_quat_w=NS(torch=quat), root_lin_vel_b=NS(torch=lin),
             root_ang_vel_b=NS(torch=ang), projected_gravity_b=NS(torch=grav),
         ))
         env = NS(
@@ -707,22 +705,22 @@ class CeramicTileV006IsaacLabTests(unittest.TestCase):
             # Step 1: snapshot refs -> all zero
             loss1 = term(env)
             torch.testing.assert_close(loss1, torch.zeros(4), atol=1e-6, rtol=0)
-            # Step 2: env 1 tiny staggered step (+3 deg, +4 cm lat -> within deadband -> 0.0);
-            #         env 2 moves +2.0m straight along its +20 deg heading (+0.0 lat_err, 0 dyaw -> 0.0)
+            # Step 2: env 1 tiny staggered step (+2.5 deg = 0.044 rad within +-0.052 deadband) at fast vx=1.0 -> 0.0;
+            #         env 2 moves straight along its +20 deg heading -> 0.0
             env.episode_length_buf[:] = 20
-            pos[1, 0], pos[1, 1] = 1.0, 0.04
-            pos[2, 0], pos[2, 1] = 2.0 * math.cos(0.35), 2.0 * math.sin(0.35)
-            quat[:] = quat_from_euler_xyz(torch.zeros(4), torch.zeros(4), torch.tensor([0.0, 0.05, 0.35, 0.5]))
+            lin[1, 0] = 1.0
+            lin[2, 0] = 0.8
+            quat[:] = quat_from_euler_xyz(torch.zeros(4), torch.zeros(4), torch.tensor([0.0, 0.044, 0.35, 0.5]))
             loss2 = term(env)
             torch.testing.assert_close(loss2, torch.zeros(4), atol=1e-5, rtol=0)
-            # Step 3: env 1 drifts +17 deg (0.297 rad) & +0.56 m sideways -> strong penalty; env 0/3 stay 0.0
-            pos[0, 1] = 1.0
-            pos[1, 1] = 0.56
+            # Step 3: env 1 drifts +17 deg (0.297 rad) with vy=0.20, wz=0.40 -> speed-neutral penalty; env 0/3 stay 0.0
+            lin[1, 1] = 0.20
+            ang[1, 2] = 0.40
             quat[:] = quat_from_euler_xyz(torch.zeros(4), torch.zeros(4), torch.tensor([0.5, 0.297, 0.35, 0.5]))
             loss3 = term(env)
             self.assertEqual(float(loss3[0]), 0.0)
             self.assertEqual(float(loss3[3]), 0.0)
-            expected_1 = 4.0 * (0.297 - 0.07) ** 2 + 2.5 * (0.56 - 0.06) ** 2
+            expected_1 = 2.5 * (0.297 - 0.052) ** 2 + 0.5 * (0.20 ** 2) + 0.25 * (0.40 ** 2)
             torch.testing.assert_close(loss3[1], torch.tensor(expected_1), atol=1e-4, rtol=0)
 
         # 3. hip_deviation_l1 deadband_rad=0.035 gives exact zero inside [0.045, 0.115] rad inward adduction

@@ -90,9 +90,9 @@ AIRBORNE_WHEEL_SPIN_L2_WEIGHT = -0.05      # Gentle trim on 30-35 rad/s airborne
 AIRBORNE_WHEEL_SPIN_MARGIN_MPS = 0.45      # Generous headroom above |cmd_xy| + 0.35*|wz| so normal step swing pays zero penalty
 AIRBORNE_WHEEL_SPIN_YAW_LEVER_M = 0.35     # Effective wheel track half-lever (m) for yaw-spin rim speed allowance
 AIRBORNE_WHEEL_SPIN_MAX_PENALTY = 16.0     # Per-env cap on airborne wheel spin squared excess
-STAIR_STALL_PENALTY_WEIGHT = -2.0          # Eliminates "freeze before Step 0" reward hack & strengthens backward stair climb
+STAIR_STALL_PENALTY_WEIGHT = -2.5          # Eliminates Step-1 hesitation/freeze & strengthens steep/backward stair climb
 STAIR_STALL_MIN_CMD_MPS = 0.25             # Only active when commanded to traverse climbing stairs (standing exempt)
-STAIR_STALL_TARGET_PROGRESS_RATIO = 0.40   # Zero penalty whenever climbing at >= 40% of commanded speed
+STAIR_STALL_TARGET_PROGRESS_RATIO = 0.50   # Zero penalty whenever climbing at >= 50% of commanded speed
 YAW_STALL_PENALTY_WEIGHT = -1.5            # Breaks stationary +-0.25..2.2 rad/s snap & micro-turn deadzones (>0.20 s grace)
 YAW_STALL_MIN_CMD_RAD_S = 0.25             # Covers gentle micro-turns (+-0.3 rad/s) through full-stick (+-2.2 rad/s)
 YAW_STALL_MAX_LIN_CMD_MPS = 0.25           # Exempts walking/running turns & stair climbs
@@ -105,10 +105,9 @@ STAIRS_DOWN_IMPACT_THRESHOLD_N = 650.0     # Zero penalty on soft <=650 N step-d
 STAIRS_DOWN_IMPACT_SCALE_N = 350.0         # Normalized excess scale for per-wheel landing impact on stairs_down
 STAIRS_DOWN_MAX_VZ_MPS = 0.55              # Clears smooth steady descent (up to 1 m/s on L9) while curbing free-fall plunges & bounces
 STAIRS_DOWN_SOFT_DESCENT_MAX_PENALTY = 12.0
-STAIR_STRAIGHT_COURSE_WEIGHT = -2.0        # Keeps straight stair climbs on centerline while allowing +-4 deg staggered stepping
-STAIR_STRAIGHT_YAW_DEADBAND_RAD = 0.07     # +-4.0 deg heading deadband letting alternating front wheels climb stairs freely
-STAIR_STRAIGHT_LAT_DEADBAND_M = 0.06       # +-6 cm lateral corridor deadband preventing 0.8-1.1 m unilateral stair drift
-STAIR_STRAIGHT_MAX_PENALTY = 8.0
+STAIR_STRAIGHT_COURSE_WEIGHT = -0.60       # Speed-neutral straight-stair heading hold (zero std shock, preserves crisp tracking)
+STAIR_STRAIGHT_YAW_DEADBAND_RAD = 0.052    # +-3.0 deg heading deadband letting alternating front wheels climb stairs freely
+STAIR_STRAIGHT_MAX_PENALTY = 4.0
 HIP_TORQUE_DEADBAND_NM = 10.0              # Free below 10 Nm static gravity cantilever load (never induces inward hip pinching)
 HIP_TORQUE_DEADBAND_WEIGHT = -1.2e-4       # Gated strictly to straight flat/standing (locks hip heat <200 permanently; zero turn/stair drag)
 HIP_TORQUE_DEADBAND_MAX_PENALTY = 5000.0   # Per-env cap bounding extreme collision torque spikes

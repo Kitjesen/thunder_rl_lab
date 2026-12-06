@@ -103,7 +103,6 @@ from .config import (
     STAIR_STALL_PENALTY_WEIGHT,
     STAIR_STALL_TARGET_PROGRESS_RATIO,
     STAIR_STRAIGHT_COURSE_WEIGHT,
-    STAIR_STRAIGHT_LAT_DEADBAND_M,
     STAIR_STRAIGHT_MAX_PENALTY,
     STAIR_STRAIGHT_YAW_DEADBAND_RAD,
     STAIRS_DOWN_IMPACT_SCALE_N,
@@ -269,7 +268,7 @@ class FreshRewardsCfg(RewardsCfg):
                 'max_vz_mps':STAIRS_DOWN_MAX_VZ_MPS,'max_penalty':STAIRS_DOWN_SOFT_DESCENT_MAX_PENALTY})
     stair_straight_course_l2=RewardTermCfg(func=mdp.StairStraightCourse,weight=STAIR_STRAIGHT_COURSE_WEIGHT,
         params={'command_name':'base_velocity','yaw_deadband_rad':STAIR_STRAIGHT_YAW_DEADBAND_RAD,
-                'lat_deadband_m':STAIR_STRAIGHT_LAT_DEADBAND_M,'max_penalty':STAIR_STRAIGHT_MAX_PENALTY})
+                'max_penalty':STAIR_STRAIGHT_MAX_PENALTY})
     # 25 N threshold + bounded force-proportional impulse on stairs/rough/curbs; tightened 10 N x 2x on flat/slopes/crossfall.
     undesired_contacts=RewardTermCfg(func=mdp.terrain_aware_undesired_contacts,weight=UNDESIRED_CONTACT_WEIGHT,
         params={'threshold':UNDESIRED_CONTACT_THRESHOLD_N,'sensor_cfg':NONWHEEL_CONTACTS,
