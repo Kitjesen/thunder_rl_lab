@@ -301,24 +301,24 @@ def target_pose_gated(
 
 
 def standing_pose_error_penalty(env) -> torch.Tensor:
-    """Unbounded upright-only L1 + L2 + worst-joint POSE error penalty preventing single-joint standing drift."""
+    """CW-ramped upright-only L1 + L2 + worst-joint POSE error penalty (zero early flip barrier, crisp final POSE)."""
     s = _shared_state(env)
     diff = (s["q_leg"] - s["q_leg_def"]).abs()
     eps = 0.01
     l1_mean = (torch.sqrt(diff.square() + eps * eps) - eps).mean(dim=1)
     l1_max = torch.sqrt(diff.amax(dim=1).square() + eps * eps) - eps
     l2_mean = diff.square().mean(dim=1)
-    return s["ugate"] * (1.5 * l1_mean + 1.2 * l1_max + 2.0 * l2_mean).clamp(max=8.0)
+    return s["cw"] * s["ugate"] * (1.5 * l1_mean + 1.2 * l1_max + 2.0 * l2_mean).clamp(max=2.5)
 
 
 def standing_lr_symmetry_penalty(env) -> torch.Tensor:
-    """Upright-only exact sagittal L/R & X-stance symmetry penalty (q_FR + q_FL = 0, q_RR + q_RL = 0, FR=RL, FL=RR)."""
+    """CW-ramped upright-only exact sagittal L/R & X-stance symmetry penalty (FR+FL=0, RR+RL=0, FR=RL, FL=RR)."""
     s = _shared_state(env)
     q = s["q_leg"]
     fr, fl, rr, rl = q[:, 0:3], q[:, 3:6], q[:, 6:9], q[:, 9:12]
     lr_err = (fr + fl).abs().mean(dim=1) + (rr + rl).abs().mean(dim=1)
     x_err = (fr - rl).abs().mean(dim=1) + (fl - rr).abs().mean(dim=1)
-    return s["ugate"] * (lr_err + 0.5 * x_err).clamp(max=6.0)
+    return s["cw"] * s["ugate"] * (lr_err + 0.5 * x_err).clamp(max=2.0)
 
 
 def fallen_leg_flail_penalty(env, active_after_step: int = 10) -> torch.Tensor:

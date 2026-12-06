@@ -293,7 +293,7 @@ class RecoveryRewardsCfg:
     upright_rate_progress = RewardTermCfg(
         func=rec_mdp.upright_rate_progress,
         weight=6.0,
-        params={"rollback_penalty_scale": 2.0, "active_after_step": 10, "max_rate": 4.0},
+        params={"rollback_penalty_scale": 1.6, "active_after_step": 10, "max_rate": 4.0},
     )
     fallen_time_penalty = RewardTermCfg(
         func=rec_mdp.fallen_time_penalty, weight=-4.5, params={"active_after_s": 0.15}
@@ -312,8 +312,8 @@ class RecoveryRewardsCfg:
         weight=6.0,
         params={"sigma_sq": 0.04, "sharp_l1_scale": 0.06, "use_ds": False},
     )
-    standing_pose_error = RewardTermCfg(func=rec_mdp.standing_pose_error_penalty, weight=-6.0)
-    standing_lr_symmetry = RewardTermCfg(func=rec_mdp.standing_lr_symmetry_penalty, weight=-4.0)
+    standing_pose_error = RewardTermCfg(func=rec_mdp.standing_pose_error_penalty, weight=-2.5)
+    standing_lr_symmetry = RewardTermCfg(func=rec_mdp.standing_lr_symmetry_penalty, weight=-1.5)
     four_wheel_support = RewardTermCfg(func=rec_mdp.four_wheel_support, weight=1.5)
     upright_stillness_hold = RewardTermCfg(
         func=rec_mdp.upright_stillness_hold,
