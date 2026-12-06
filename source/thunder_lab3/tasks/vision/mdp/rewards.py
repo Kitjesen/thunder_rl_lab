@@ -247,29 +247,38 @@ def vision_base_height_l2(
     target_height: float = FRESH_TARGET_HEIGHT,
     tolerance: float = FRESH_HEIGHT_TOLERANCE,
 ) -> torch.Tensor:
-    """Context-gated base height: 1x on flat/approach/summit, relaxed on stairs/boxes, 0 in active climb/chasm/drop."""
+    """Context-gated base height: median belly ground on stairs/slopes, max under-body on chasm/flat, 0 in climb/chasm."""
     root_z = tensor(env.scene["robot"].data.root_pos_w)[:, 2]
-    local_z, _, _, _ = _scan_body_and_forward_terrain(env)
-    err = ((root_z - local_z - float(target_height)).abs() - float(tolerance)).clamp_min(0.0).square()
+    local_z_max, belly_median_z, _, _ = _scan_body_and_forward_terrain(env)
+    # On inclined stairs/slopes, local_z_max over [-0.36, +0.36] reads 1-2 treads ahead (+15..25 cm bias);
+    # use centered belly_median_z so ascending steeper risers is never penalized relative to staying flat.
+    use_median = _mask_union(env, ("stairs_up", "stairs_down", "rough_slope"))
+    ref_z = torch.where(use_median, belly_median_z, local_z_max)
+    err = ((root_z - ref_z - float(target_height)).abs() - float(tolerance)).clamp_min(0.0).square()
 
     scale = torch.ones_like(err)
-    scale = torch.where(_mask_union(env, STAIR_VISION_TERRAINS), torch.full_like(scale, 0.35), scale)
-    scale = torch.where(_mask_union(env, ("discrete_boxes", "stepping_stones", "pallets")), torch.full_like(scale, 0.25), scale)
-    scale = torch.where(_mask_union(env, ("rough_slope", "balance_beam")), torch.full_like(scale, 0.50), scale)
+    scale = torch.where(_mask_union(env, ("stairs_down", "single_curb_step")), torch.full_like(scale, 0.35), scale)
+    scale = torch.where(_mask_union(env, ("stairs_up",)), torch.full_like(scale, 0.20), scale)
+    scale = torch.where(_mask_union(env, ("discrete_boxes", "stepping_stones", "pallets", "rough_slope")), torch.full_like(scale, 0.25), scale)
+    scale = torch.where(_mask_union(env, ("balance_beam",)), torch.full_like(scale, 0.50), scale)
     scale = torch.where(_unobstructed_parkour_mask(env), torch.zeros_like(scale), scale)
     return (err * scale).clamp(max=1.0)
 
 
 def vision_lin_vel_z_l2(env) -> torch.Tensor:
-    """Suppress vertical bobbing on flat/summit, deadband on slopes/stairs, and release completely in climb/chasm/stones."""
+    """Suppress vertical bobbing on flat/summit, asymmetric deadbands on stairs/slopes, 0 in climb/chasm/stones."""
     vz_w = tensor(env.scene["robot"].data.root_lin_vel_w)[:, 2]
     pen = vz_w.square()
 
     sd_ex = (vz_w - 0.15).clamp_min(0.0) + (-0.95 - vz_w).clamp_min(0.0)
     pen = torch.where(_mask_union(env, ("stairs_down",)), 0.80 * sd_ex.square(), pen)
 
+    # Mirror stairs_down asymmetrically for uphill stairs/35-deg slopes: allow clean upward climb up to +0.95 m/s
+    su_ex = (vz_w - 0.95).clamp_min(0.0) + (-0.45 - vz_w).clamp_min(0.0)
+    pen = torch.where(_mask_union(env, ("rough_slope", "stairs_up")), 0.60 * su_ex.square(), pen)
+
     inc_ex = (vz_w.abs() - 0.45).clamp_min(0.0)
-    on_inc = _mask_union(env, ("rough_slope", "stairs_up", "single_curb_step", "discrete_boxes", "balance_beam"))
+    on_inc = _mask_union(env, ("single_curb_step", "discrete_boxes", "balance_beam"))
     pen = torch.where(on_inc, 0.60 * inc_ex.square(), pen)
 
     exempt = _unobstructed_parkour_mask(env) | _mask_union(env, ("stepping_stones", "pallets"))
@@ -349,14 +358,14 @@ def wheel_edge_penalty(
 
 
 def parkour_stall_penalty(env, min_cmd_x: float = 0.20) -> torch.Tensor:
-    """Penalize stalling in front of walls/gaps/stones; upward climb speed counts as progress in active climb/chasm."""
-    is_parkour = _mask_union(env, PARKOUR_VISION_TERRAINS)
+    """Penalize stalling in front of walls/gaps/stones/stairs_up; upward climb speed counts as progress."""
+    is_parkour = _mask_union(env, PARKOUR_VISION_TERRAINS + ("stairs_up",))
     cmd_x = env.command_manager.get_command("base_velocity")[:, 0]
     vel_x = tensor(env.scene["robot"].data.root_lin_vel_b)[:, 0]
     vz = tensor(env.scene["robot"].data.root_lin_vel_w)[:, 2].clamp_min(0.0)
 
     in_climb = is_active_climb_zone(env)
-    allow_vz = in_climb | is_near_chasm(env)
+    allow_vz = in_climb | is_near_chasm(env) | _mask_union(env, ("stairs_up",))
     flow = vel_x + torch.where(allow_vz, 0.8 * vz, torch.zeros_like(vz))
     req = (cmd_x * 0.45).clamp(min=0.18, max=0.45)
     deficit = ((req - flow) / req.clamp_min(1e-3)).clamp(0.0, 1.0)
@@ -365,8 +374,8 @@ def parkour_stall_penalty(env, min_cmd_x: float = 0.20) -> torch.Tensor:
 
 
 def parkour_rebound_penalty(env, min_cmd_x: float = 0.20) -> torch.Tensor:
-    """Penalize backing away from climb walls or gaps when commanded forward (boosted in active climb zone)."""
-    is_parkour = _mask_union(env, PARKOUR_VISION_TERRAINS)
+    """Penalize backing away from climb walls, gaps, or stairs_up when commanded forward."""
+    is_parkour = _mask_union(env, PARKOUR_VISION_TERRAINS + ("stairs_up",))
     cmd_x = env.command_manager.get_command("base_velocity")[:, 0]
     vel_x = tensor(env.scene["robot"].data.root_lin_vel_b)[:, 0]
     back = (-vel_x - 0.06).clamp(0.0, 1.0)
@@ -484,5 +493,5 @@ def vision_hip_deviation_l1(
         over_inward_rad=over_inward_rad,
         over_inward_l2_scale=over_inward_l2_scale,
     )
-    relax = _unobstructed_parkour_mask(env) | _mask_union(env, ("stepping_stones", "pallets"))
+    relax = _unobstructed_parkour_mask(env) | _mask_union(env, ("stepping_stones", "pallets", "stairs_up"))
     return torch.where(relax, float(active_parkour_scale) * raw, raw)

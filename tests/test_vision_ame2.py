@@ -558,8 +558,9 @@ class TestThunderVisionAme2(unittest.TestCase):
         self.assertLess(VISION_GAP_WIDTH_RANGE_M[0], 0.18)
         self.assertLess(VISION_STONE_GAP_RANGE_M[0], 0.08)
 
-        # Zero lateral vy + small yaw + forward-only vx on every high-platform / parkour / chasm tile
+        # Zero lateral vy + small yaw + forward-only vx on parkour/chasm/stair tiles
         for parkour in (
+            "stairs_up", "stairs_down",
             "high_platform", "box_up_down", "consecutive_walls", "climb_down",
             "gap", "stepping_stones", "pallets", "balance_beam",
         ):
@@ -567,6 +568,11 @@ class TestThunderVisionAme2(unittest.TestCase):
             self.assertEqual(b["lin_vel_y"], (0.0, 0.0), msg=parkour)
             self.assertGreater(b["lin_vel_x"][0], 0.0, msg=parkour)
             self.assertLessEqual(abs(b["ang_vel_yaw"][1]), 0.20, msg=parkour)
+
+        # Rough slope enforces forward-biased speed + bounded yaw to prevent circling inside the inverted bowl
+        rs_b = VISION_TERRAIN_MAX_COMMANDS["rough_slope"]
+        self.assertGreater(rs_b["lin_vel_x"][0], 0.0)
+        self.assertLessEqual(abs(rs_b["ang_vel_yaw"][1]), 0.40)
 
         # Cardinal yaw snapping keeps angles within jitter of {0, +/-pi/2, pi}
         torch.manual_seed(0)
@@ -610,6 +616,80 @@ class TestThunderVisionAme2(unittest.TestCase):
         )
         self.assertTrue(torch.isfinite(z_drifted).all())
         self.assertFalse(torch.allclose(z_drifted[0], z_drifted[1]))
+
+    def test_stepping_stones_zero_perimeter_moat_and_brick_stagger(self):
+        from thunder_lab3.tasks.vision.config import (
+            VISION_NUM_ROWS,
+            VISION_STONE_GAP_RANGE_M,
+            VISION_STONE_HEIGHT_JITTER_MAX_M,
+            VISION_STONE_WIDTH_RANGE_M,
+            VISION_STONE_XY_JITTER_MAX_M,
+        )
+
+        # Verify across L0, L1, L2, L10, L19: flush outer border (no 84 cm L0/L1 moat),
+        # zero continuous longitudinal chasm in +/-X and +/-Y corridors, and monotonic difficulty.
+        solid_fracs = []
+        for lvl in (0, 1, 2, 10, 19):
+            d = lvl / float(VISION_NUM_ROWS - 1)
+            sw = VISION_STONE_WIDTH_RANGE_M[0] + d * (VISION_STONE_WIDTH_RANGE_M[1] - VISION_STONE_WIDTH_RANGE_M[0])
+            sg = VISION_STONE_GAP_RANGE_M[0] + d * (VISION_STONE_GAP_RANGE_M[1] - VISION_STONE_GAP_RANGE_M[0])
+            mesh, origin, edge_mask = build_stepping_stones_mesh(
+                size=VISION_TILE_SIZE_M,
+                platform_width=2.6,
+                stone_width=sw,
+                stone_gap=sg,
+                height_jitter=d * VISION_STONE_HEIGHT_JITTER_MAX_M,
+                xy_jitter=d * VISION_STONE_XY_JITTER_MAX_M,
+                rng=np.random.default_rng(100 + lvl),
+                return_edge_mask=True,
+            )
+            self.assertTrue(mesh.is_watertight, msg=f"L{lvl} must be watertight")
+            # Sample top heights via vertical ray hits on a 10 cm grid along the +X corridor
+            # Top faces of all solid boxes (pad + stones + outer border) have z >= -0.20 m; chasm is at -1.10 m
+            verts = mesh.vertices
+            faces = mesh.faces
+            # Every box adds 8 verts (4..7 are top face); collect all boxes with top_z > -0.5
+            n_boxes = len(verts) // 8
+            top_boxes = []
+            for bi in range(n_boxes):
+                bv = verts[bi * 8 : (bi + 1) * 8]
+                tz = float(bv[4, 2])
+                if tz > -0.5:
+                    top_boxes.append((float(bv[0, 0]), float(bv[1, 0]), float(bv[0, 1]), float(bv[2, 1])))
+            cx, cy = float(origin[0]), float(origin[1])
+            gx = np.linspace(0.05, 11.95, 239) - cx
+            gy = np.linspace(0.05, 11.95, 239) - cy
+            XX, YY = np.meshgrid(gx, gy, indexing="ij")
+            solid = np.zeros_like(XX, dtype=bool)
+            for x0, x1, y0, y1 in top_boxes:
+                solid |= (XX >= x0 - cx) & (XX <= x1 - cx) & (YY >= y0 - cy) & (YY <= y1 - cy)
+            # Check max radial gap along the y=0 centerline from spawn pad edge (1.30 m) to tile edge (5.95 m):
+            # Because border is flush at last_stone + sg, no ring/moat gap along y=0 can exceed sw + 2*sg + jitter
+            iy0 = int(np.argmin(np.abs(gy)))
+            x_out = gx >= 1.32
+            row = solid[x_out, iy0]
+            max_run = 0
+            cur = 0
+            for v in row:
+                cur = 0 if v else cur + 1
+                max_run = max(max_run, cur)
+            max_center_gap_m = max_run * 0.05
+            # On L0/L1, center ray y=0 hits ring 0 (stone), ring 1 (staggered gap <= sw+2*sg), ..., flush border
+            # Critically, outer border must start <= 4.75 m on L0 (zero 84 cm moat between 4.66 and 5.50!)
+            if lvl in (0, 1):
+                # Verify solid outer border is already present by x = 4.85 m
+                self.assertTrue(bool(solid[int(np.argmin(np.abs(gx - 4.85))), iy0]), msg=f"L{lvl} outer moat detected")
+            # No continuous longitudinal chasm along ANY track y in [-1.0, +1.0] (brick stagger guarantee)
+            y_band = np.abs(gy) <= 1.0
+            track_solid = solid[(gx >= 1.35) & (gx <= 4.65), :][:, y_band].mean(axis=0)
+            self.assertGreater(float(track_solid.min()), 0.15, msg=f"L{lvl} continuous longitudinal chasm detected")
+            # Record ring solid fraction for monotonic check
+            in_ring = (np.maximum(np.abs(XX), np.abs(YY)) > 1.35) & (np.maximum(np.abs(XX), np.abs(YY)) < 4.65)
+            solid_fracs.append(float((solid & in_ring).sum() / in_ring.sum()))
+        # L0 must be strictly easier (higher solid coverage) than L2, L10, L19
+        self.assertGreater(solid_fracs[0], solid_fracs[2])
+        self.assertGreater(solid_fracs[2], solid_fracs[3])
+        self.assertGreater(solid_fracs[3], solid_fracs[4])
 
 
 if __name__ == "__main__":

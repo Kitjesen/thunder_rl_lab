@@ -233,12 +233,12 @@ def build_stepping_stones_mesh(
     rng: np.random.Generator | None = None,
     return_edge_mask: bool = False,
 ):
-    """Build watertight stepping-stone pillars radiating around a flat central spawn pad."""
+    """Build watertight brick-staggered stepping-stone rings with a flush outer border (zero perimeter moat)."""
     sx, sy = float(size[0]), float(size[1])
     pw = float(platform_width)
     sw = float(stone_width)
     sg = float(stone_gap)
-    bw = float(border_width)
+    bw_min = float(border_width)
     chasm_z = -abs(float(chasm_depth))
     if sw <= 0.15 or sg < 0.04:
         raise ValueError(f"Invalid stepping stone dimensions: width={sw}, gap={sg}")
@@ -247,49 +247,93 @@ def build_stepping_stones_mesh(
 
     cx, cy = 0.5 * sx, 0.5 * sy
     pad_half = 0.5 * pw
+    pitch = sw + sg
     bottom_z = chasm_z - float(base_thickness)
+
+    def _outward_rings(half_span: float) -> list[float]:
+        rings: list[float] = []
+        v = pad_half + sg + 0.5 * sw
+        limit = half_span - bw_min - 0.5 * sw - sg
+        while v <= limit + 1e-6:
+            rings.append(v)
+            v += pitch
+        return rings
+
+    out_x = _outward_rings(0.5 * sx)
+    out_y = _outward_rings(0.5 * sy)
+    # Match outer border inner edge flush to (last_stone_edge + sg) so L0/L1 never create a wide perimeter moat
+    outer_hx = (out_x[-1] + 0.5 * sw + sg) if out_x else (0.5 * sx - bw_min)
+    outer_hy = (out_y[-1] + 0.5 * sw + sg) if out_y else (0.5 * sy - bw_min)
+    bx_in = max(bw_min, 0.5 * sx - outer_hx)
+    by_in = max(bw_min, 0.5 * sy - outer_hy)
+
     specs: list[tuple[float, float, float, float, float]] = [
         (0.0, sx, 0.0, sy, chasm_z),
         (cx - pad_half, cx + pad_half, cy - pad_half, cy + pad_half, 0.0),
     ]
-    if bw > 0.05:
-        _add_ring_specs(specs, 0.0, sx, 0.0, sy, bw, sx - bw, bw, sy - bw, 0.0)
+    if bx_in > 0.05 or by_in > 0.05:
+        _add_ring_specs(specs, 0.0, sx, 0.0, sy, bx_in, sx - bx_in, by_in, sy - by_in, 0.0)
 
-    pitch = sw + sg
-    first_c = pad_half + sg + 0.5 * sw
-    max_half_x = 0.5 * sx - bw - 0.5 * sw - 0.05
-    max_half_y = 0.5 * sy - bw - 0.5 * sw - 0.05
+    safe_xy_jit = min(float(xy_jitter), 0.30 * sg)
+    margin = 0.5 * sg
+    placed: list[tuple[float, float, float, float]] = []
 
-    def _axis_centers(max_half: float) -> list[float]:
-        outward: list[float] = []
-        v = first_c
-        while v <= max_half + 1e-6:
-            outward.append(v)
-            v += pitch
-        inner: list[float] = []
-        if pad_half > 0.5 * sw:
-            n_inner = max(1, int(round((2.0 * pad_half) / pitch)))
-            inner = [0.0] if n_inner == 1 else list(np.linspace(-(pad_half - 0.5 * sw), pad_half - 0.5 * sw, n_inner))
-        return sorted([-x for x in outward] + inner + outward)
+    def _try_add_stone(ox: float, oy: float) -> None:
+        jx = float(rng.uniform(-safe_xy_jit, safe_xy_jit)) if safe_xy_jit > 0.0 else 0.0
+        jy = float(rng.uniform(-safe_xy_jit, safe_xy_jit)) if safe_xy_jit > 0.0 else 0.0
+        jz = float(rng.uniform(-height_jitter, height_jitter)) if height_jitter > 0.0 else 0.0
+        x0, x1 = ox + jx - 0.5 * sw, ox + jx + 0.5 * sw
+        y0, y1 = oy + jy - 0.5 * sw, oy + jy + 0.5 * sw
+        if (
+            x1 > -pad_half - margin
+            and x0 < pad_half + margin
+            and y1 > -pad_half - margin
+            and y0 < pad_half + margin
+        ):
+            return
+        if (
+            x0 < -outer_hx + margin
+            or x1 > outer_hx - margin
+            or y0 < -outer_hy + margin
+            or y1 > outer_hy - margin
+        ):
+            return
+        for ax0, ax1, ay0, ay1 in placed:
+            if x1 > ax0 - 1e-4 and x0 < ax1 + 1e-4 and y1 > ay0 - 1e-4 and y0 < ay1 + 1e-4:
+                return
+        placed.append((x0, x1, y0, y1))
+        specs.append((cx + x0, cx + x1, cy + y0, cy + y1, jz))
 
-    xs = _axis_centers(max_half_x)
-    ys = _axis_centers(max_half_y)
-    safe_xy_jit = min(float(xy_jitter), 0.35 * sg)
-
-    for ox in xs:
-        for oy in ys:
-            if abs(ox) < pad_half + 0.5 * sg and abs(oy) < pad_half + 0.5 * sg:
-                continue
-            jx = float(rng.uniform(-safe_xy_jit, safe_xy_jit)) if safe_xy_jit > 0.0 else 0.0
-            jy = float(rng.uniform(-safe_xy_jit, safe_xy_jit)) if safe_xy_jit > 0.0 else 0.0
-            jz = float(rng.uniform(-height_jitter, height_jitter)) if height_jitter > 0.0 else 0.0
-            px, py = cx + ox + jx, cy + oy + jy
-            x0, x1 = max(bw, px - 0.5 * sw), min(sx - bw, px + 0.5 * sw)
-            y0, y1 = max(bw, py - 0.5 * sw), min(sy - bw, py + 0.5 * sw)
-            if x1 > cx - pad_half and x0 < cx + pad_half and y1 > cy - pad_half and y0 < cy + pad_half:
-                continue
-            if (x1 - x0) >= 0.75 * sw and (y1 - y0) >= 0.75 * sw:
-                specs.append((x0, x1, y0, y1, jz))
+    # Concentric 4-way brick-staggered rings: exact pitch = sw + sg and half-pitch stagger across adjacent rings
+    n_rings = max(len(out_x), len(out_y))
+    for k in range(n_rings):
+        stagger = 0.0 if (k % 2 == 0) else 0.5 * pitch
+        if k < len(out_x):
+            rx = out_x[k]
+            y_lim = (out_y[k] if k < len(out_y) else outer_hy - sg - 0.5 * sw) + 1e-6
+            ys: list[float] = []
+            y = stagger
+            while y <= y_lim:
+                ys.append(y)
+                if y > 1e-9:
+                    ys.append(-y)
+                y += pitch
+            for sx_sgn in (-1.0, 1.0):
+                for yc in sorted(ys):
+                    _try_add_stone(sx_sgn * rx, yc)
+        if k < len(out_y):
+            ry = out_y[k]
+            x_lim = (out_x[k] if k < len(out_x) else outer_hx - sg - 0.5 * sw) - pitch + 1e-6
+            xs: list[float] = []
+            x = stagger
+            while x <= x_lim:
+                xs.append(x)
+                if x > 1e-9:
+                    xs.append(-x)
+                x += pitch
+            for sy_sgn in (-1.0, 1.0):
+                for xc in sorted(xs):
+                    _try_add_stone(xc, sy_sgn * ry)
 
     mesh = _boxes_to_trimesh(specs, bottom_z=bottom_z)
     origin = np.array((cx, cy, 0.0), dtype=np.float64)
