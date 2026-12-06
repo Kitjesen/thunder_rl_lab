@@ -24,5 +24,6 @@ wandb/
 
 # Tracked standing-backflip V4 deployable policy & reference trajectories
 !backflip/deploy_packages/thunder_backflip_v4/model.onnx
+!backflip/deploy_packages/thunder_backflip_v4_antilag/model.onnx
 !backflip/trajectory/thunder_v5_backflip_v4_50hz.npz
 !backflip/trajectory/thunder_v5_backflip_v4_base_50hz.npz

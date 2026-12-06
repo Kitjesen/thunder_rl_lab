@@ -12,7 +12,14 @@ import tyro
 import wandb
 from tensordict import TensorDict
 
-from supermimic.envs.world_model_env import WorldModelEnv, sample_start
+from supermimic.envs.world_model_env import (
+  WorldModelEnv,
+  _back_integrate_quat,
+  _jitter_quat_pitch,
+  _proj_gravity_from_quat,
+  _quat_lpf_step,
+  sample_start,
+)
 from supermimic.learners.policy_learner import (
   ActorCriticPolicyLearner,
   ActorCriticPolicyLearnerCfg,
@@ -66,6 +73,12 @@ class SuperMimicRunnerCfg:
   history_length: int = 1
   termination_softness: float = 0.05
   full_3d_ori_term: bool = False
+  imu_quat_lpf_max_tau_s: float = 0.0
+  imu_quat_lpf_zero_prob: float = 0.15
+  imu_quat_lpf_start_tau_s: float = 0.0
+  imu_quat_lpf_ramp_iters: int = 0
+  imu_goal_ori_pitch_jitter_rad: float = 0.0
+  mask_motion_goal_ori: bool = False
   dynamics_hidden_dims: tuple[int, ...] = (2048, 2048, 2048)
   wm: WorldModelLearnerCfg = field(default_factory=WorldModelLearnerCfg)
   reward: TrackingRewardCfg = field(default_factory=TrackingRewardCfg)
@@ -198,6 +211,7 @@ def build_actor(
     hidden_dims=cfg.actor_hidden_dims,
     latent_bc_weight=cfg.latent_bc_weight,
     history_length=cfg.history_length,
+    mask_motion_goal_ori_dims=60 if cfg.mask_motion_goal_ori else 0,
   ).to(device)
 
 
@@ -295,14 +309,57 @@ class SuperMimicRunner:
 
     self._pending_norm_updates: list[tuple] = []
     self._sim_history: torch.Tensor | None = None
+    self._sim_imu_quat: torch.Tensor | None = None
+    self._sim_imu_alpha: torch.Tensor | None = None
+    self._train_step: int = 0
+
+  def _current_imu_max_tau_s(self) -> float:
+    """Return the current IMU quaternion LPF max time constant along the curriculum."""
+    target = float(self.cfg.imu_quat_lpf_max_tau_s)
+    ramp = int(self.cfg.imu_quat_lpf_ramp_iters)
+    if ramp <= 0 or target <= 0.0:
+      return target
+    start = float(self.cfg.imu_quat_lpf_start_tau_s)
+    ramp_begin = int(self.cfg.init_warmup_collect_steps) + int(
+      self.cfg.init_critic_only_steps
+    )
+    frac = min(1.0, max(0.0, (self._train_step - ramp_begin) / float(ramp)))
+    return start + frac * (target - start)
+
+  def _sample_imu_lag(self, n: int) -> tuple[torch.Tensor, torch.Tensor]:
+    """Sample per-env IMU quaternion LPF time constants and blend alphas."""
+    tau_s = self._current_imu_max_tau_s() * torch.rand(
+      (n, 1), device=self.device
+    )
+    if self.cfg.imu_quat_lpf_zero_prob > 0.0:
+      zero_mask = (
+        torch.rand((n, 1), device=self.device) < self.cfg.imu_quat_lpf_zero_prob
+      )
+      tau_s = torch.where(zero_mask, torch.zeros_like(tau_s), tau_s)
+    dt = float(self._representation.dt)
+    alpha = dt / (tau_s + dt)
+    return tau_s, alpha
+
+  def _root_ang_vel_w_from_full(self, full_states: torch.Tensor) -> torch.Tensor:
+    """Extract world-frame root angular velocity from GenCoord full_state."""
+    num_joints = self._representation.num_joints
+    return full_states[:, 10 + num_joints : 13 + num_joints]
 
   def _seed_sim_history(self) -> None:
     """Seed the real-sim obs-history ring with the noised current sensor."""
+    obs0 = self.env.get_observations()
+    actor0 = obs0["actor"].to(self.device).clone()
+    if self.cfg.imu_quat_lpf_max_tau_s > 0.0:
+      full0 = obs0["full_state"].to(self.device)
+      tau0, alpha0 = self._sample_imu_lag(self.env.num_envs)
+      self._sim_imu_alpha = alpha0
+      self._sim_imu_quat = _back_integrate_quat(
+        full0[:, 3:7], self._root_ang_vel_w_from_full(full0), tau0
+      )
+      actor0[:, :3] = _proj_gravity_from_quat(self._sim_imu_quat)
     if self.cfg.history_length == 1:
       return
-    seed = self._representation.add_proprio_noise(
-      self.env.get_observations()["actor"].to(self.device)
-    )
+    seed = self._representation.add_proprio_noise(actor0)
     self._sim_history = seed.unsqueeze(1).repeat(1, self.cfg.history_length, 1)
 
   def _collection_history(self, sensor: torch.Tensor) -> torch.Tensor:
@@ -346,6 +403,9 @@ class SuperMimicRunner:
       schema["actor_obs"] = FieldSpec(
         self._representation.proprio_obs_dim(self._num_actions)
       )
+    if self.cfg.imu_quat_lpf_max_tau_s > 0.0:
+      schema["imu_quat"] = FieldSpec(4)
+      schema["imu_alpha"] = FieldSpec(1)
     schema["sim_ctx"] = FieldSpec(self._sim_context.output_dim)
     return schema
 
@@ -482,6 +542,8 @@ class SuperMimicRunner:
       history_length=self.cfg.history_length,
       termination_softness=self.cfg.termination_softness,
       full_3d_ori_term=self.cfg.full_3d_ori_term,
+      imu_quat_lpf_max_tau_s=self.cfg.imu_quat_lpf_max_tau_s,
+      imu_goal_ori_pitch_jitter_rad=self.cfg.imu_goal_ori_pitch_jitter_rad,
     )
     if torch.cuda.is_available():
       self.wm_env.step = torch.compile(self.wm_env.step)
@@ -556,15 +618,36 @@ class SuperMimicRunner:
       rep_state = self._representation.represent(curr_states)
       aux_state = self._representation.extract_aux_state(curr_states)
       sim_ctx = self._sim_context.read(self.env.unwrapped)
-      actor_td = self._build_sim_obs_td(
-        rep_state, aux_state, sim_actor_obs, motion_times, sim_ctx
-      )
+      if self.cfg.imu_quat_lpf_max_tau_s > 0.0:
+        assert self._sim_imu_quat is not None and self._sim_imu_alpha is not None
+        lagged_actor_obs = sim_actor_obs.clone()
+        lagged_actor_obs[:, :3] = _proj_gravity_from_quat(self._sim_imu_quat)
+        goal_q = self._sim_imu_quat
+        if self.cfg.imu_goal_ori_pitch_jitter_rad > 0.0:
+          goal_q = _jitter_quat_pitch(
+            goal_q,
+            self.cfg.imu_goal_ori_pitch_jitter_rad * (1.0 - self._sim_imu_alpha),
+          )
+        actor_aux_state = torch.cat([aux_state[:, :3], goal_q], dim=-1)
+        actor_td = self._build_sim_obs_td(
+          rep_state, actor_aux_state, lagged_actor_obs, motion_times, sim_ctx
+        )
+        extra_fields = {
+          "sim_ctx": sim_ctx,
+          "imu_quat": self._sim_imu_quat.clone(),
+          "imu_alpha": self._sim_imu_alpha.clone(),
+        }
+        if self._stores_actor_obs:
+          extra_fields["actor_obs"] = lagged_actor_obs
+      else:
+        actor_td = self._build_sim_obs_td(
+          rep_state, aux_state, sim_actor_obs, motion_times, sim_ctx
+        )
+        extra_fields = {"sim_ctx": sim_ctx}
+        if self._stores_actor_obs:
+          extra_fields["actor_obs"] = sim_actor_obs
 
       actions = self.policy_learner.actor(actor_td)
-
-      extra_fields = {"sim_ctx": sim_ctx}
-      if self._stores_actor_obs:
-        extra_fields["actor_obs"] = sim_actor_obs
 
       next_obs, rewards, dones, extras = self._step_and_store(
         actions,
@@ -572,7 +655,25 @@ class SuperMimicRunner:
         actor_td=actor_td,
         extra_fields=extra_fields,
       )
-      self._advance_sim_history(next_obs["actor"].to(self.device), dones)
+      if self.cfg.imu_quat_lpf_max_tau_s > 0.0:
+        assert self._sim_imu_quat is not None and self._sim_imu_alpha is not None
+        next_full = next_obs["full_state"].to(self.device)
+        next_true_quat = next_full[:, 3:7]
+        filt_q = _quat_lpf_step(
+          self._sim_imu_quat, next_true_quat, self._sim_imu_alpha
+        )
+        tau_new, alpha_new = self._sample_imu_lag(self.env.num_envs)
+        reset_q = _back_integrate_quat(
+          next_true_quat, self._root_ang_vel_w_from_full(next_full), tau_new
+        )
+        done_mask = dones.bool().unsqueeze(-1)
+        self._sim_imu_quat = torch.where(done_mask, reset_q, filt_q)
+        self._sim_imu_alpha = torch.where(done_mask, alpha_new, self._sim_imu_alpha)
+        next_actor = next_obs["actor"].to(self.device).clone()
+        next_actor[:, :3] = _proj_gravity_from_quat(self._sim_imu_quat)
+      else:
+        next_actor = next_obs["actor"].to(self.device)
+      self._advance_sim_history(next_actor, dones)
       terminated = self.env.unwrapped.termination_manager.terminated
       self.logger.process_env_step(rewards, terminated, extras)
 
@@ -626,6 +727,7 @@ class SuperMimicRunner:
     upload: Future | None = None
 
     for step in range(self.cfg.max_iterations):
+      self._train_step = step
       num_collected_steps += self.step()
 
       if step >= self.cfg.init_warmup_collect_steps:
@@ -662,6 +764,10 @@ class SuperMimicRunner:
           loss_dict.update(policy_logs)
 
       if step % self.cfg.log_interval == 0:
+        if self.cfg.imu_quat_lpf_ramp_iters > 0:
+          print(
+            f"[INFO] step={step} imu_quat_lpf_max_tau_s={self._current_imu_max_tau_s():.4f}"
+          )
         elapsed_time = time.time() - start_time
         total_train_time = wm_learn_time + policy_learn_time
         collect_time = elapsed_time - total_train_time

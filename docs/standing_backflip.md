@@ -106,3 +106,60 @@ python backflip/scripts/build_jump_package_v4.py <path/to/eval_out_or_policy_dir
 # Apply backflip/supermimic_overlay/supermimic_changes.patch (+ new thunder_v5.py & thunder_v5.xml)
 bash backflip/scripts/train_v4_final.sh
 ```
+
+---
+
+## V4 Anti-Lag / Anti-Over-Rotation Upgrade (`thunder_backflip_v4_antilag`)
+
+Real-robot telemetry (`540°` flip / `58.66 V` impact bus overvoltage vs `1918.3 W` regen) and 32-case closed-loop SysID established that during high-speed airborne rotation the onboard IMU attitude output lags unlagged gyro angular velocity by `~45–60 ms` (`13.2°` RMSE match across `540°`). Near touchdown (`t = 2.39 s`), true body pitch had already reached `390°–395°` while the lagged quaternion/projected gravity still reported behind-target (`362.5°`), causing `motion_anchor_ori_b` conditioning to keep driving backward pitch to `~540°`. Mass, inertia, CoM, torque cap, mat softness, gyro clipping, and action execution delay were ruled out.
+
+### Architecture & Training (`dagger_antilag.py`, `models.py`, `exporter.py`, `world_model_env.py`, `supermimic_runner.py`)
+- **Strict Orientation-Goal Immunity (`mask_motion_goal_ori=True`)**: Masks the trailing `60-D` normalized `motion_anchor_ori_b` slice inside `MultiEncoderAE` and `_SingleEncoderOnnx` via non-persistent `_motion_goal_mask` / `_goal_mask`, enforcing exact `0.0e+00` output sensitivity to arbitrary target-orientation perturbations.
+- **Privileged-Teacher Online DAgger (`backflip/scripts/dagger_antilag.py`)**: Distills the frozen nominal teacher (`backflip/deploy_packages/thunder_backflip_v4`, unlagged observations) into the ori-masked student (`2200` GPU rollouts across `1024` environments, `beta: 1.0 -> 0.0` by step `600`, frozen obs/goal normalizers, `obs[:, :3]` lagged gravity projection with back-integrated IMU ring randomization: `20%` nominal, `55%` `15–105 ms` LPF, `25%` `20–80 ms` pure quat delay, plus `10%` 1-step closed-loop action delay).
+- **Standalone Package (`backflip/deploy_packages/thunder_backflip_v4_antilag`)**: `sha256: 4a7665d9be65506a221df80102b32b1333286dea0190177952a90e64a13d020d`, deterministic golden parity `max_err = 1.44e-06` (`< 1e-4`), ori-mask invariance `0.0e+00`. The original `thunder_backflip_v4` bundle (`cce7994958f83379c2e0b49e861ee936899a4f6d8f6f4ae29b891cebe2aad58f`) remains unmodified.
+
+### 10-Scenario Real-Robot IMU Lag & Hardware Safety Suite (`audit_antilag.py`)
+
+| Scenario | `thunder_backflip_v4` (Status / End Pitch / SC / Land Regen) | `thunder_backflip_v4_antilag` (Status / End Pitch / Max Pitch / SC / WW All-Land / Land Regen) |
+| --- | --- | --- |
+| `nominal (0 ms)` | `LANDED` · `359.9°` · `0.00 mm` · `1085 W` | `LANDED` · `359.9°` · `360.5°` · `0.00 mm` · `+25.2 / +66.8 mm` · `1129 W` |
+| `quat_lpf_30ms` | `MARGINAL` · `357.9°` (`max 396.3°`) · `0.00 mm` · `2864 W` | `LANDED` · `359.8°` · `360.9°` · `0.00 mm` · `+23.7 / +70.7 mm` · `961 W` |
+| `quat_lpf_45ms` | `OVERFLIP` · `545.4°` · `0.00 mm` · `2523 W` | `LANDED` · `359.9°` · `360.9°` · `0.00 mm` · `+23.3 / +70.7 mm` · `939 W` |
+| `quat_lpf_60ms` | `OVERFLIP` · `545.4°` · `1.33 mm` · `3437 W` | `LANDED` · `359.7°` · `361.1°` · `0.00 mm` · `+22.9 / +68.5 mm` · `1005 W` |
+| `quat_lpf_80ms` | `OVERFLIP` · `545.4°` · `0.01 mm` · `3115 W` | `LANDED` · `359.9°` · `360.8°` · `0.00 mm` · `+23.2 / +72.7 mm` · `1084 W` |
+| `quat_lpf_95ms` | `OVERFLIP` · `545.4°` · `1.37 mm` · `3590 W` | `LANDED` · `359.9°` · `360.7°` · `0.00 mm` · `+23.5 / +65.1 mm` · `1091 W` |
+| `quat_delay_40ms_only` | `OVERFLIP` · `545.4°` · `0.00 mm` · `2384 W` | `LANDED` · `359.9°` · `360.7°` · `0.00 mm` · `+22.2 / +70.4 mm` · `934 W` |
+| `quat_delay_60ms_only` | `OVERFLIP` · `545.4°` · `1.98 mm` · `4015 W` | `LANDED` · `359.8°` · `360.8°` · `0.00 mm` · `+23.1 / +71.6 mm` · `1081 W` |
+| `quat_lpf_60ms+mass+10%` | `OVERFLIP` · `545.4°` · `6.50 mm` · `2859 W` | `LANDED` · `359.9°` · `360.2°` · `0.00 mm` · `+14.8 / +14.8 mm` · `1376 W` |
+| `quat_lpf_45ms+act+5ms` | `OVERFLIP` · `545.4°` · `0.00 mm` · `3439 W` | `LANDED` · `360.1°` · `361.8°` · `0.00 mm` · `+26.4 / +67.2 mm` · `1973 W` |
+
+- **Gate summary (`AUDIT4_PASS = True`)**: `10/10 LANDED` (`up = 1.000` across all 10 scenarios, vs `1/10` on shipped `thunder_backflip_v4`), `0.00 mm` self-collision across all 10, minimum non-wheel ground clearance `+16.9` to `+47.3 mm`, crouch net regen `229–254 W`, `60 ms` LPF landing regen `1005 W`.
+
+### 200 Hz Controller Perturbation Sweeps (`thunder_backflip_v4_antilag`, `yaw = +35°`)
+
+| Perturbation | Pitch | End Upright | Apex Z | Leg / Wheel Torque | Max \|q\| / \|dq\| | R/L Landing Rim Gap | Crouch / Air / Land Regen |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| `Sim2Sim-Exact` | `-358.9°` | `1.000` | `0.833 m` | `109.8 Nm / 11.14 Nm` | `2.826 / 12.38` | `80 / 81 mm` | `239 / 1043 / 1437 W` |
+| `+10% Mass` | `-358.8°` | `1.000` | `0.802 m` | `104.4 Nm / 12.23 Nm` | `2.855 / 12.82` | `63 / 62 mm` | `250 / 976 / 1243 W` |
+| `Friction mu = 0.45` | `-360.1°` | `1.000` | `0.831 m` | `102.3 Nm / 11.16 Nm` | `2.817 / 12.34` | `81 / 84 mm` | `234 / 1072 / 1436 W` |
+| `Friction mu = 0.35` | `-359.9°` | `1.000` | `0.832 m` | `117.2 Nm / 11.36 Nm` | `2.828 / 12.31` | `79 / 82 mm` | `213 / 1132 / 1509 W` |
+| `Torque Cap 100 Nm` | `-359.0°` | `1.000` | `0.833 m` | `100.0 Nm / 11.14 Nm` | `2.826 / 12.38` | `80 / 81 mm` | `239 / 1041 / 1437 W` |
+| `+5 ms Cmd Delay` | `-359.6°` | `1.000` | `0.807 m` | `120.0 Nm / 17.00 Nm` | `2.844 / 12.99` | `6 / 41 mm` | `291 / 2038 / 2458 W` |
+| `Advisory mu = 0.30` | `-359.7°` | `1.000` | `0.843 m` | `120.0 Nm / 11.26 Nm` | `2.877 / 12.28` | `76 / 79 mm` | `206 / 1119 / 1660 W` |
+
+### Anti-Lag Reproduction Commands
+
+```bash
+# 1. Train masked-orientation anti-lag policy via privileged-teacher DAgger (SuperMimic env)
+python -u backflip/scripts/dagger_antilag.py \
+  --teacher-ckpt <path/to/thunder_backflip_v4_ckpt> \
+  --motion-file backflip/trajectory/thunder_v5_backflip_v4_50hz.npz \
+  --out-dir <out_dir> \
+  --run-name thunder_v5_backflip_sim2real_v4_antilag
+
+# 2. Run 10-scenario IMU attitude-lag & safety audit
+python backflip/scripts/audit_antilag.py backflip/deploy_packages/thunder_backflip_v4_antilag/model.onnx
+
+# 3. Repackage anti-lag policy bundle & run 200 Hz Sim2Sim perturbation sweeps
+python backflip/scripts/package_antilag.py --src-onnx <out_dir>/policy_motion.onnx
+```

@@ -10,7 +10,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 import torch
-from mjlab.utils.lab_api.math import matrix_from_quat
+from mjlab.utils.lab_api.math import matrix_from_quat, quat_mul
 from tensordict import TensorDict
 
 from supermimic.tasks.task_spec import TaskSpec, build_actor_obs_td
@@ -22,6 +22,57 @@ if TYPE_CHECKING:
   from supermimic.models import Dynamics
   from supermimic.replay_buffer import ReplayBuffer
   from supermimic.representations import StateRepresentation
+
+
+def _quat_lpf_step(
+  prev_q: torch.Tensor, target_q: torch.Tensor, alpha: torch.Tensor
+) -> torch.Tensor:
+  """One sign-aligned spherical-blend LPF step on wxyz quaternions (compile-safe)."""
+  dot = (prev_q * target_q).sum(dim=-1, keepdim=True)
+  aligned = torch.where(dot < 0.0, -target_q, target_q)
+  blended = (1.0 - alpha) * prev_q + alpha * aligned
+  return blended / torch.norm(blended, dim=-1, keepdim=True).clamp(min=1e-8)
+
+
+def _proj_gravity_from_quat(q: torch.Tensor) -> torch.Tensor:
+  """Rotate world [0, 0, -1] into body frame via inverse wxyz quaternion."""
+  w, x, y, z = q.unbind(dim=-1)
+  return torch.stack(
+    [
+      2.0 * (w * y - x * z),
+      -2.0 * (w * x + y * z),
+      2.0 * (x * x + y * y) - 1.0,
+    ],
+    dim=-1,
+  )
+
+
+def _back_integrate_quat(
+  quat_wxyz: torch.Tensor, ang_vel_w: torch.Tensor, tau_s: torch.Tensor
+) -> torch.Tensor:
+  """Synthesize steady-state LPF-lagged quaternion q(t - tau_s) from world omega."""
+  dtheta = -ang_vel_w * tau_s
+  angle = torch.sqrt((dtheta * dtheta).sum(dim=-1, keepdim=True) + 1e-12)
+  clamped = torch.clamp(angle, max=0.95)
+  axis = dtheta / angle
+  half = 0.5 * clamped
+  dq = torch.cat([torch.cos(half), torch.sin(half) * axis], dim=-1)
+  q_back = quat_mul(dq, quat_wxyz)
+  return q_back / torch.norm(q_back, dim=-1, keepdim=True).clamp(min=1e-8)
+
+
+def _jitter_quat_pitch(
+  q: torch.Tensor, max_rad: float | torch.Tensor
+) -> torch.Tensor:
+  """Apply i.i.d. body-Y pitch offset in [-max_rad, +max_rad] (compile-safe)."""
+  ang = (
+    torch.rand(q.shape[:-1] + (1,), device=q.device, dtype=q.dtype) * 2.0 - 1.0
+  ) * max_rad
+  half = 0.5 * ang
+  zeros = torch.zeros_like(half)
+  dq = torch.cat([torch.cos(half), zeros, torch.sin(half), zeros], dim=-1)
+  out = quat_mul(q, dq)
+  return out / torch.norm(out, dim=-1, keepdim=True).clamp(min=1e-8)
 
 
 class WorldModelEnv:
@@ -41,6 +92,8 @@ class WorldModelEnv:
     history_length: int,
     termination_softness: float,
     full_3d_ori_term: bool = False,
+    imu_quat_lpf_max_tau_s: float = 0.0,
+    imu_goal_ori_pitch_jitter_rad: float = 0.0,
   ) -> None:
     assert task_specs[0].name == "motion", "task_specs[0] must be the motion task"
     self.dynamics = dynamics
@@ -48,6 +101,8 @@ class WorldModelEnv:
     self.task_specs = task_specs
     self.history_length = history_length
     self._full_3d_ori_term = full_3d_ori_term
+    self._imu_quat_lpf_max_tau_s = float(imu_quat_lpf_max_tau_s)
+    self._imu_goal_ori_pitch_jitter_rad = float(imu_goal_ori_pitch_jitter_rad)
 
     # Analytic per-step reward ceiling: positive tracking-reward weights, dt-scaled.
     rc = representation.reward_cfg
@@ -81,6 +136,9 @@ class WorldModelEnv:
     self.last_actions = batch["prev_action"].detach()
     self.sim_ctx = batch["sim_ctx"]
     self.motion_times = batch["motion_time"]
+    if self._imu_quat_lpf_max_tau_s > 0.0:
+      self._imu_quat = batch["imu_quat"].detach()
+      self._imu_alpha = batch["imu_alpha"].detach()
     self._update_goal()
     if self.history_length > 1:
       self._past_sensors = self._warmstart_past_sensors(batch)
@@ -97,6 +155,10 @@ class WorldModelEnv:
     self.aux_state, self.rep_state = self.dynamics(
       self.rep_state, actions, self.aux_state, self.sim_ctx
     )
+    if self._imu_quat_lpf_max_tau_s > 0.0:
+      self._imu_quat = _quat_lpf_step(
+        self._imu_quat, self.aux_state[..., 3:7], self._imu_alpha
+      )
     self.joint_state = self.representation.joint_state(self.rep_state)
     term_prob = self._compute_term_prob(self.aux_state, *self._ref_body_state[:2])
     rewards = self.representation.compute_wm_reward_from_reference(
@@ -123,6 +185,19 @@ class WorldModelEnv:
 
   def _synth_sensor(self) -> torch.Tensor:
     """Synthesize the actor's sensor from the current WM state."""
+    if self._imu_quat_lpf_max_tau_s > 0.0:
+      obs = self.representation.compute_actor_sensor(
+        self.rep_state,
+        self.sim_ctx,
+        aux_state=self.aux_state,
+        joint_state=self.joint_state,
+        last_action=self.last_actions,
+        noisy=False,
+      )
+      obs = torch.cat(
+        [_proj_gravity_from_quat(self._imu_quat), obs[..., 3:]], dim=-1
+      )
+      return self.representation.add_proprio_noise(obs)
     return self.representation.compute_actor_sensor(
       self.rep_state,
       self.sim_ctx,
@@ -178,14 +253,30 @@ class WorldModelEnv:
   def _update_goal(self) -> None:
     """Compute the reference body state at ``motion_times`` and rebuild goals."""
     self._ref_body_state = self.motion.body_state(self.motion_times)
-    self._wm_goal_obs, actor_goal = self.representation.compute_wm_goal(
+    self._wm_goal_obs, full_actor_goal = self.representation.compute_wm_goal(
       self.motion, self.motion_times, self.aux_state
     )
-    self._task_goal_obs = {"motion": actor_goal}
-    for ts in self.task_specs[1:]:
-      self._task_goal_obs[ts.name] = ts.extract_training_goal(
-        self.motion, self.motion_times, self.aux_state
+    if self._imu_quat_lpf_max_tau_s > 0.0:
+      goal_q = self._imu_quat
+      if self._imu_goal_ori_pitch_jitter_rad > 0.0:
+        goal_q = _jitter_quat_pitch(
+          goal_q, self._imu_goal_ori_pitch_jitter_rad * (1.0 - self._imu_alpha)
+        )
+      imu_aux = torch.cat([self.aux_state[..., :3], goal_q], dim=-1)
+      _, actor_goal = self.representation.compute_wm_goal(
+        self.motion, self.motion_times, imu_aux
       )
+      self._task_goal_obs = {"motion": actor_goal}
+      for ts in self.task_specs[1:]:
+        self._task_goal_obs[ts.name] = ts.extract_training_goal(
+          self.motion, self.motion_times, imu_aux
+        )
+    else:
+      self._task_goal_obs = {"motion": full_actor_goal}
+      for ts in self.task_specs[1:]:
+        self._task_goal_obs[ts.name] = ts.extract_training_goal(
+          self.motion, self.motion_times, self.aux_state
+        )
 
   def _warmstart_past_sensors(self, batch: TensorDict) -> torch.Tensor:
     """Noise the sampled predecessor window; clamp-padded slots (before the

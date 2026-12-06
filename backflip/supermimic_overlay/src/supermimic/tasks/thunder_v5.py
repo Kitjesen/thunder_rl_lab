@@ -289,7 +289,7 @@ def thunder_v5_sim2real_env_cfg(play: bool = False) -> ManagerBasedRlEnvCfg:
     motion_cmd.joint_position_range = (-0.06, 0.06)
 
   foot_friction = cfg.events["foot_friction"]
-  foot_friction.params["ranges"] = (0.45, 1.35)
+  foot_friction.params["ranges"] = (0.30, 1.35)
   base_com = cfg.events["base_com"]
   base_com.params["ranges"] = {0: (-0.03, 0.03), 1: (-0.03, 0.03), 2: (-0.03, 0.03)}
   encoder_bias = cfg.events["encoder_bias"]

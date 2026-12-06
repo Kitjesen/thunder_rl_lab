@@ -321,6 +321,9 @@ def generate_golden(sess, manifest: dict) -> dict:
 
 def build_mujoco_with_floor(xml_path: Path, friction_mu: float = 0.8, mass_scale: float = 1.0):
     spec = mujoco.MjSpec.from_file(str(xml_path))
+    fallback_meshes = REPO_ROOT / "source" / "thunder_lab3" / "assets" / "thunder" / "meshes"
+    if not (xml_path.parent / "meshes" / "base_link.STL").exists() and fallback_meshes.exists():
+        spec.meshdir = str(fallback_meshes)
     floor = spec.worldbody.add_geom()
     floor.name = "floor"
     floor.type = mujoco.mjtGeom.mjGEOM_PLANE
@@ -330,6 +333,9 @@ def build_mujoco_with_floor(xml_path: Path, friction_mu: float = 0.8, mass_scale
     floor.contype = 1
     floor.conaffinity = 1
     model = spec.compile()
+    for wn in ("fr_foot_collision", "fl_foot_collision", "rr_foot_collision", "rl_foot_collision"):
+        wgid = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_GEOM, wn)
+        model.geom_friction[wgid, 0] = friction_mu
     if mass_scale != 1.0:
         model.body_mass[:] *= mass_scale
         model.body_inertia[:] *= mass_scale
