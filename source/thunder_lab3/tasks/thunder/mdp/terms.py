@@ -295,17 +295,43 @@ CLIMBING_OBSTACLE_TERRAINS = (
 )
 
 
-def _lateral_maneuver_gate(env, command_name='base_velocity', lateral_cmd_idxs=(1, 2), lateral_std=None):
+def _lateral_maneuver_gate(env, command_name='base_velocity', lateral_cmd_idxs=(1, 2), lateral_std=None, yaw_weight=0.5):
     """Smooth L/R-symmetric Gaussian gate in (0, 1]: 1.0 on straight runs, relaxes on vy/wz maneuvers."""
     if lateral_std is None:
         return None
     cmd = env.command_manager.get_command(command_name)[:, list(lateral_cmd_idxs)]
     lat_sq = (
-        cmd[:, 0].square() + (0.5 * cmd[:, 1]).square()
+        cmd[:, 0].square() + (float(yaw_weight) * cmd[:, 1]).square()
         if cmd.shape[1] == 2
         else cmd.square().sum(dim=1)
     )
     return torch.exp(-lat_sq / (float(lateral_std) ** 2))
+
+
+def velocity_stall_penalty(
+    env,
+    command_name: str = 'base_velocity',
+    min_cmd_speed: float = 0.20,
+    target_ratio: float = 0.50,
+    max_deficit: float = 1.5,
+    grace_steps: int = 20,
+) -> torch.Tensor:
+    """Penalize stalling below ``target_ratio`` of commanded XY speed (exact 0.0 when moving >= target_ratio).
+
+    Exact L/R mirror invariant: depends only on ``dot(v_xy, cmd_xy) / ||cmd_xy||`` in body frame.
+    Breaks the passive stop-in-front-of-Step-1 local minimum without prescribing any gait.
+    """
+    cmd_xy = env.command_manager.get_command(command_name)[:, :2]
+    cmd_speed = torch.linalg.vector_norm(cmd_xy, dim=1)
+    vel_xy = tensor(env.scene['robot'].data.root_lin_vel_b)[:, :2]
+    v_proj = (vel_xy[:, 0] * cmd_xy[:, 0] + vel_xy[:, 1] * cmd_xy[:, 1]) / cmd_speed.clamp_min(1.0e-6)
+    ratio = v_proj / cmd_speed.clamp_min(1.0e-6)
+    deficit = (1.0 - ratio / max(float(target_ratio), 1.0e-3)).clamp(min=0.0, max=float(max_deficit))
+    active = cmd_speed > float(min_cmd_speed)
+    ep_buf = getattr(env, 'episode_length_buf', None)
+    if ep_buf is not None and int(grace_steps) > 0:
+        active = active & (ep_buf >= int(grace_steps))
+    return torch.where(active, deficit, 0.0)
 
 
 def non_climbing_lin_vel_z_l2(env, active_terrains=NON_CLIMBING_VERTICAL_TERRAINS):
@@ -379,7 +405,7 @@ def _terrain_type_mask(env, terrain_names):
 def flat_rolling_posture_l1(env, asset_cfg, command_name='base_velocity', flat_moving_scale=8.0,
                             stand_still_scale=10.0, slope_scale=1.0, stairs_down_scale=1.0,
                             stand_cmd_idxs=(0, 1, 2), l2_scale=0.0,
-                            lateral_cmd_idxs=(1, 2), lateral_std=None):
+                            lateral_cmd_idxs=(1, 2), lateral_std=None, yaw_weight=0.5):
     """Hold tight POSE on straight flat/slopes, relax smoothly on vy/wz maneuvers, and leave climbs compliant."""
     data = env.scene[asset_cfg.name].data
     ids = asset_cfg.joint_ids
@@ -392,7 +418,7 @@ def flat_rolling_posture_l1(env, asset_cfg, command_name='base_velocity', flat_m
     on_flat = _terrain_type_mask(env, ('flat',))
     on_slope = _terrain_type_mask(env, SLOPE_TERRAINS)
     on_stairs_down = _terrain_type_mask(env, STAIRS_DOWN_TERRAINS)
-    lat_gate = _lateral_maneuver_gate(env, command_name, lateral_cmd_idxs, lateral_std)
+    lat_gate = _lateral_maneuver_gate(env, command_name, lateral_cmd_idxs, lateral_std, yaw_weight=yaw_weight)
     flat_eff = float(flat_moving_scale) if lat_gate is None else (1.0 + (float(flat_moving_scale) - 1.0) * lat_gate)
     slope_eff = float(slope_scale) if lat_gate is None else (1.0 + (float(slope_scale) - 1.0) * lat_gate)
     scale = torch.where(
@@ -417,12 +443,13 @@ def flat_orientation_l2(env):
 
 def smooth_terrain_leg_vel_l2(env, asset_cfg, smooth_scale=20.0,
                               smooth_terrains=SMOOTH_ROLLING_TERRAINS, max_penalty=500.0,
-                              command_name='base_velocity', lateral_cmd_idxs=(1, 2), lateral_std=None):
+                              command_name='base_velocity', lateral_cmd_idxs=(1, 2), lateral_std=None,
+                              yaw_weight=0.5):
     """Damp oscillatory leg pumping strongly on straight flat/slopes, relaxing smoothly on vy/wz maneuvers."""
     data = env.scene[asset_cfg.name].data
     vel_sq = data.joint_vel.torch[:, asset_cfg.joint_ids].square().sum(dim=1).clamp(max=float(max_penalty))
     on_smooth = _terrain_type_mask(env, smooth_terrains)
-    lat_gate = _lateral_maneuver_gate(env, command_name, lateral_cmd_idxs, lateral_std)
+    lat_gate = _lateral_maneuver_gate(env, command_name, lateral_cmd_idxs, lateral_std, yaw_weight=yaw_weight)
     smooth_eff = float(smooth_scale) if lat_gate is None else (1.0 + (float(smooth_scale) - 1.0) * lat_gate)
     return torch.where(on_smooth, smooth_eff, 1.0) * vel_sq
 

@@ -27,12 +27,15 @@ from .config import (
     CONTACT_FORCE_THRESHOLD_N,
     EVAL_TERRAIN_MAP,
     FRESH_ACTION_SMOOTHNESS_L2_WEIGHT,
+    FRESH_BASE_CONTACT_TERM_THRESHOLD_N,
     FRESH_CROSSFALL_WHEEL_AIR_SCALE,
     FRESH_EXCESS_TILT_WEIGHT,
     FRESH_FLAT_MANEUVER_LAT_STD,
+    FRESH_FLAT_MANEUVER_YAW_WEIGHT,
     FRESH_FLAT_ORIENTATION_L2_WEIGHT,
     FRESH_FLAT_POSTURE_SCALE,
     FRESH_HEIGHT_FINAL_SCALE,
+    FRESH_HEIGHT_INIT_WEIGHT,
     FRESH_HEIGHT_MAX_REF_LAG,
     FRESH_HEIGHT_MAX_REF_SPEED,
     FRESH_HEIGHT_MIN_NORMAL_COS,
@@ -74,7 +77,13 @@ from .config import (
     FRESH_STAIRS_DOWN_WHEEL_AIR_SCALE,
     FRESH_STAND_STILL_POSTURE_SCALE,
     FRESH_TARGET_HEIGHT,
+    FRESH_TRACK_LIN_VEL_XY_WEIGHT,
     FRESH_TRACK_YAW_STD,
+    FRESH_VELOCITY_STALL_GRACE_STEPS,
+    FRESH_VELOCITY_STALL_MAX_DEFICIT,
+    FRESH_VELOCITY_STALL_MIN_CMD,
+    FRESH_VELOCITY_STALL_TARGET_RATIO,
+    FRESH_VELOCITY_STALL_WEIGHT,
     FRESH_WHEEL_CONTACT_THRESHOLD_N,
     FRESH_WHEEL_RISER_STUMBLE_FORCE_SCALE_N,
     FRESH_WHEEL_RISER_STUMBLE_MAX_FORCE_PENALTY,
@@ -215,10 +224,15 @@ class FreshRewardsCfg(RewardsCfg):
     flat_lateral_ang_vel_l2=None
     joint_acc_wheel_l2=None
     wheel_power=None
-    track_lin_vel_xy_exp=RewardTermCfg(func=go2_rewards.track_lin_vel_xy_exp,weight=2.,
+    track_lin_vel_xy_exp=RewardTermCfg(func=go2_rewards.track_lin_vel_xy_exp,weight=FRESH_TRACK_LIN_VEL_XY_WEIGHT,
         params={'command_name':'base_velocity','std':.5})
     track_ang_vel_z_exp=RewardTermCfg(func=go2_rewards.track_ang_vel_z_exp,weight=1.,
         params={'command_name':'base_velocity','std':FRESH_TRACK_YAW_STD})
+    # Zero-gait anti-stall guard: exact 0.0 when v_proj >= 50% cmd, makes passive Step-1 stall net-negative.
+    velocity_stall_penalty=RewardTermCfg(func=mdp.velocity_stall_penalty,weight=FRESH_VELOCITY_STALL_WEIGHT,
+        params={'command_name':'base_velocity','min_cmd_speed':FRESH_VELOCITY_STALL_MIN_CMD,
+                'target_ratio':FRESH_VELOCITY_STALL_TARGET_RATIO,'max_deficit':FRESH_VELOCITY_STALL_MAX_DEFICIT,
+                'grace_steps':FRESH_VELOCITY_STALL_GRACE_STEPS})
     lin_vel_z_l2=RewardTermCfg(func=mdp.non_climbing_lin_vel_z_l2,weight=-2.)
     # Scaled for 49.15 kg Thunder V5 (120 Nm legs, 17 Nm wheels); exclude hip joints so static
     # lateral cantilever torque never incentivizes inward leg pinching under the chassis.
@@ -245,15 +259,18 @@ class FreshRewardsCfg(RewardsCfg):
     # Deadbanded anti-rearing & roll guard: free up to 42 deg pitch / 10 deg roll, quadratic above.
     excess_tilt_l2=RewardTermCfg(func=mdp.excess_tilt_l2,weight=FRESH_EXCESS_TILT_WEIGHT,
         params={'max_pitch_deg':FRESH_MAX_PITCH_DEG,'max_roll_deg':FRESH_MAX_ROLL_DEG})
-    # Original rolling suspension discipline on straight flat (8x moving / 10x standing, 1x everywhere else, relaxed on vy/wz).
+    # Rolling suspension discipline on flat (15x straight/stand, calm wheel turns via yaw_weight=0.25, free on vy & climbs/slopes).
     joint_pos_penalty_l1=RewardTermCfg(func=mdp.flat_rolling_posture_l1,weight=FRESH_JOINT_POS_PENALTY_WEIGHT,
         params={'command_name':'base_velocity','asset_cfg':SceneEntityCfg('robot',joint_names=['.*_(thigh|calf)_joint']),
                 'flat_moving_scale':FRESH_FLAT_POSTURE_SCALE,'stand_still_scale':FRESH_STAND_STILL_POSTURE_SCALE,
                 'slope_scale':FRESH_SLOPE_POSTURE_SCALE,'stairs_down_scale':FRESH_STAIRS_DOWN_POSTURE_SCALE,
-                'l2_scale':FRESH_POSTURE_L2_SCALE,'lateral_std':FRESH_FLAT_MANEUVER_LAT_STD})
+                'l2_scale':FRESH_POSTURE_L2_SCALE,'lateral_std':FRESH_FLAT_MANEUVER_LAT_STD,
+                'yaw_weight':FRESH_FLAT_MANEUVER_YAW_WEIGHT})
+    # 20x leg damping on flat only (unlocked to 1x on 40-deg slopes/stairs/boxes/rough/wave).
     leg_joint_vel_l2=RewardTermCfg(func=mdp.smooth_terrain_leg_vel_l2,weight=FRESH_LEG_JOINT_VEL_L2_WEIGHT,
         params={'command_name':'base_velocity','asset_cfg':LEGS,'smooth_scale':FRESH_SMOOTH_LEG_VEL_SCALE,
-                'lateral_std':FRESH_FLAT_MANEUVER_LAT_STD})
+                'smooth_terrains':('flat',),'lateral_std':FRESH_FLAT_MANEUVER_LAT_STD,
+                'yaw_weight':FRESH_FLAT_MANEUVER_YAW_WEIGHT})
 
 
 @configclass
@@ -267,10 +284,12 @@ class TerminationsCfg:
 @configclass
 class FreshTerminationsCfg(TerminationsCfg):
     # Box-ring 90-deg stairs amplify single-step calf impulses under Newton; use soft
-    # undesired_contacts (-1 -> -2, 10 N) instead of instant calf-spike kill, matching lope_rl_lab.
-    # Inherit full-map terrain_out_of_bounds and 25 s time_out (matching go2_rl_lab) so high-speed
-    # flat cruising/braking/reversals and cross-tile transitions train over the full 25 s horizon.
+    # undesired_contacts (-1 -> -2, 50 N) instead of instant calf-spike kill, matching lope_rl_lab.
+    # Terminate only real stair belly slams (150 N ~ 31% of 482 N weight), not 1 N exploratory grazes.
     leg_contact=None
+    stair_base_contact=TerminationTermCfg(func=mdp.base_contact,params={
+        'threshold':FRESH_BASE_CONTACT_TERM_THRESHOLD_N,
+        'sensor_cfg':SceneEntityCfg('contact_forces',body_names='base_link')})
     body_inverted=TerminationTermCfg(func=mdp.body_inverted)
 
 
@@ -286,7 +305,8 @@ class FreshCurriculumCfg(CurriculumCfg):
         params={'term_name':'lin_vel_z_l2','initial_weight':-2.,'final_weight':0.,
                 'start_it':0,'end_it':FRESH_LIN_VEL_Z_END_IT})
     base_height=CurriculumTermCfg(func=thunder_gradual_reward_weight_modification,
-        params={'term_name':'cropped_ground_height','initial_weight':-1.,'final_weight':-FRESH_HEIGHT_FINAL_SCALE,
+        params={'term_name':'cropped_ground_height','initial_weight':FRESH_HEIGHT_INIT_WEIGHT,
+                'final_weight':FRESH_HEIGHT_INIT_WEIGHT*FRESH_HEIGHT_FINAL_SCALE,
                 'start_it':0,'end_it':5000})
     undesired_contacts=CurriculumTermCfg(func=thunder_gradual_reward_weight_modification,
         params={'term_name':'undesired_contacts','initial_weight':UNDESIRED_CONTACT_WEIGHT,
@@ -404,7 +424,7 @@ class ThunderFreshEnvCfg(ThunderNewposeEnvCfg):
     rewards=FreshRewardsCfg()
     terminations=FreshTerminationsCfg()
     gradual_boxes: bool=True
-    height_weight: float=-1.
+    height_weight: float=FRESH_HEIGHT_INIT_WEIGHT
     height_options: object=mdp.HeightOptions(
         target_height=FRESH_TARGET_HEIGHT,tolerance=FRESH_HEIGHT_TOLERANCE,
         max_reference_speed=FRESH_HEIGHT_MAX_REF_SPEED,max_reference_lag=FRESH_HEIGHT_MAX_REF_LAG,

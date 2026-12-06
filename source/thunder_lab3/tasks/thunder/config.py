@@ -13,11 +13,11 @@ import numpy as np
 import torch
 
 # Release version, task & schema identifiers
-VERSION = "0.4.0"
+VERSION = "0.4.1"
 LOCOMOTION_TASK_ID = "Thunder-Locomotion-v0"
 LEGACY_TASK_ID = "Thunder-Newpose-Newton3-v0"
 EXPERIMENT_NAME = "thunder_locomotion"
-TERRAIN_SCHEMA = "thunder_elbow_clean_v0_4_0"
+TERRAIN_SCHEMA = "thunder_elbow_clean_v0_4_1"
 PHYSICS_SCHEMA = "newton_mjwarp_triangle_v1"
 
 # PPO / MoE-CTS anti-divergence, annealing, symmetry lock & blind-student balance
@@ -134,24 +134,32 @@ FRESH_EXCESS_TILT_WEIGHT = -8.0          # Quadratic penalty only beyond pitch >
 FRESH_MAX_PITCH_DEG = 42.0               # Clears 40-deg ramps & parallel L9 stairs straight-on
 FRESH_MAX_ROLL_DEG = 10.0                # Headroom for lateral stairs & 20 cm boxes while guarding against roll
 FRESH_FLAT_ORIENTATION_L2_WEIGHT = -5.0  # Retained constant (disabled in clean v0.4.0 FreshRewardsCfg)
+FRESH_TRACK_LIN_VEL_XY_WEIGHT = 3.5      # Strong XY drive (+75% over 2.0) to motivate all-elbow forward stair/slope/box climb
 FRESH_TRACK_YAW_STD = 0.35               # 2x sharper restoring gradient vs slow yaw drift on L9 stairs/slopes
+FRESH_VELOCITY_STALL_WEIGHT = -1.8       # Makes stalling in front of Step 1 net-negative (-0.53/step); exact 0.0 when v >= 50% cmd
+FRESH_VELOCITY_STALL_MIN_CMD = 0.20      # Inactive when standing or spot-turning (||cmd_xy|| <= 0.20 m/s)
+FRESH_VELOCITY_STALL_TARGET_RATIO = 0.50 # Zero penalty once projected speed reaches >= 50% of commanded XY speed
+FRESH_VELOCITY_STALL_MAX_DEFICIT = 1.5   # Bounded penalty even under backward pushback
+FRESH_VELOCITY_STALL_GRACE_STEPS = 20    # 0.40 s post-reset settle grace @ 50 Hz
+FRESH_BASE_CONTACT_TERM_THRESHOLD_N = 150.0  # Terminate real belly slams (~31% of 482 N weight), not 1 N exploratory stair grazes
 
-# Clean original a1882c2 rolling suspension discipline (flat straight only; relaxed on turns/lateral & free on climbs/slopes)
+# Clean v0.4.1 rolling suspension discipline (flat straight + calm wheel turns; relaxed on vy strafing & free on slopes/climbs)
 FRESH_JOINT_POS_PENALTY_WEIGHT = -0.01       # 1x moving baseline on stairs/slopes/boxes/rough/wave
-FRESH_FLAT_POSTURE_SCALE = 8.0               # Original -0.08 on flat straight while moving
-FRESH_STAND_STILL_POSTURE_SCALE = 10.0       # Original -0.10 on flat while standing
+FRESH_FLAT_POSTURE_SCALE = 15.0              # -0.15 on flat straight to hold 0.43 m POSE (eliminates 0.505 m high-speed stilt stretch)
+FRESH_STAND_STILL_POSTURE_SCALE = 15.0       # -0.15 on flat while standing
 FRESH_SLOPE_POSTURE_SCALE = 1.0              # Free 1x posture on slopes (no 15x locking on 40-deg ramps)
 FRESH_STAIRS_DOWN_POSTURE_SCALE = 1.0        # Free 1x posture on stairs_down
 FRESH_POSTURE_L2_SCALE = 0.0                 # Pure L1 matching original a1882c2
 FRESH_SMOOTH_SYMMETRY_WEIGHT = -0.80         # Retained constant (disabled; mirror_loss_coef=2.0 enforces L/R symmetry)
 FRESH_SMOOTH_SYMMETRY_LAT_STD = 0.35
-FRESH_FLAT_MANEUVER_LAT_STD = 0.20           # Tight vy/wz Gaussian gate: 1.0 straight, 0.105 at vy=0.30, 0.002 at vy=0.50
-FRESH_LEG_JOINT_VEL_L2_WEIGHT = -1.0e-3      # 1x light global damping on stairs/boxes/rough/wave
-FRESH_SMOOTH_LEG_VEL_SCALE = 20.0            # Original -0.02 on flat & smooth slopes straight (relaxed on vy/wz)
+FRESH_FLAT_MANEUVER_LAT_STD = 0.25           # vy=0.5 -> 0.018 (free lateral trot); wz=0.8 with yaw_weight=0.25 -> 0.53 (calm wheel turn)
+FRESH_FLAT_MANEUVER_YAW_WEIGHT = 0.25        # Keeps 53% flat rolling discipline on wz=0.8 turns while relaxing for high-yaw spot spins
+FRESH_LEG_JOINT_VEL_L2_WEIGHT = -1.0e-3      # 1x light global damping on slopes/stairs/boxes/rough/wave
+FRESH_SMOOTH_LEG_VEL_SCALE = 20.0            # -0.02 on flat only (unlocked on 40-deg slopes in v0.4.1)
 
-# Clean original smoothness & surface-normal height reference (no gait/airborne/stumble hacks in v0.4.0)
+# Clean original smoothness & surface-normal height reference (no gait/airborne/stumble hacks)
 FRESH_ACTION_SMOOTHNESS_L2_WEIGHT = -0.01    # Original Go2 / a1882c2 2nd-order action smoothing
-FRESH_SMOOTH_WHEEL_AIR_INIT_WEIGHT = -0.05   # Retained constants for helper compatibility (unused in v0.4.0)
+FRESH_SMOOTH_WHEEL_AIR_INIT_WEIGHT = -0.05   # Retained constants for helper compatibility (unused in v0.4.x)
 FRESH_SMOOTH_WHEEL_AIR_WEIGHT = -1.00
 FRESH_SMOOTH_WHEEL_AIR_START_IT = 1000
 FRESH_SMOOTH_WHEEL_AIR_END_IT = 2500
@@ -159,9 +167,10 @@ FRESH_SLOPE_WHEEL_AIR_SCALE = 0.15
 FRESH_CROSSFALL_WHEEL_AIR_SCALE = 0.15
 FRESH_STAIRS_DOWN_WHEEL_AIR_SCALE = 0.20
 FRESH_WHEEL_CONTACT_THRESHOLD_N = 10.0
-FRESH_TARGET_HEIGHT = 0.420                  # Normal clearance (m) matching all-elbow static FK height (~0.420-0.430 m)
-FRESH_HEIGHT_TOLERANCE = 0.020               # Deadband [0.400, 0.440] m
-FRESH_HEIGHT_FINAL_SCALE = 10.0              # Original base-height curriculum ramps 1x (-1.0) to 10x (-10.0) over 0..5000
+FRESH_TARGET_HEIGHT = 0.430                  # Exact all-elbow static POSE_CONTACT_HEIGHT (0.4300 m)
+FRESH_HEIGHT_TOLERANCE = 0.015               # Tight deadband [0.415, 0.445] m centered on POSE
+FRESH_HEIGHT_INIT_WEIGHT = -2.0              # Stronger height anchor (-2 -> -25 over 0..5000) stopping 0.505 m stilt stretch
+FRESH_HEIGHT_FINAL_SCALE = 12.5              # Ramps -2.0 to -25.0 over 0..5000 (0.0 inside [0.415, 0.445] m)
 FRESH_HEIGHT_MAX_REF_SPEED = 2.0             # Clears 1.29 m/s vertical rate at 2.0 m/s on 40-deg downslopes without lag dropout
 FRESH_HEIGHT_MAX_REF_LAG = 0.15
 FRESH_HEIGHT_MIN_NORMAL_COS = math.cos(math.radians(45.0))
