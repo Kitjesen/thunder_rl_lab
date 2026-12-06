@@ -333,7 +333,7 @@ class RecoveryPolishRewardsCfg(RecoveryRewardsCfg):
     safe_flip_speed_cap = RewardTermCfg(
         func=rec_mdp.safe_flip_speed_cap,
         weight=-0.80,
-        params={"base_cap": 4.0, "leg_cap": 6.5, "leg_weight": 0.50, "unbounded": True},
+        params={"base_cap": 4.0, "leg_cap": 8.0, "leg_weight": 0.18, "unbounded": True},
     )
     leg_torque_l2 = RewardTermCfg(func=rec_mdp.leg_torque_l2, weight=-8.0e-5)
     leg_torque_soft_excess = RewardTermCfg(
