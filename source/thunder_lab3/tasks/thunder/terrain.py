@@ -403,12 +403,28 @@ def fresh_terrain_cfg():
                 platform_width=3.0,
                 holes=False,
             ),
+            "single_curb_step": ThunderMeshTerrainCfg(
+                proportion=p["single_curb_step"],
+                function=single_curb_step_terrain,
+                curb_height_range=(0.05, 0.22),
+            ),
             "boxes": ThunderMeshTerrainCfg(
                 proportion=p["boxes"],
                 function=bounded_boxes_terrain,
                 grid_width=0.45,
                 platform_width=2.0,
                 max_adjacent_drop=BOXES_MAX_ADJACENT_DROP_M,
+            ),
+            "offset_pavers": ThunderMeshTerrainCfg(
+                proportion=p["offset_pavers"],
+                function=offset_pavers_terrain,
+                height_range=(0.02, 0.09),
+            ),
+            "shallow_gutter": ThunderMeshTerrainCfg(
+                proportion=p["shallow_gutter"],
+                function=shallow_gutter_terrain,
+                depth_range=(0.02, 0.07),
+                skew_deg_range=(0.0, 20.0),
             ),
             "random_rough": ThunderMeshTerrainCfg(
                 proportion=p["random_rough"],
@@ -436,6 +452,11 @@ def fresh_terrain_cfg():
                 hybrid_rough_slope=True,
                 rough_slope_deg_range=(0.0, 35.0),
                 rough_bump_range=(0.012, 0.038),
+            ),
+            "crossfall": ThunderMeshTerrainCfg(
+                proportion=p["crossfall"],
+                function=crossfall_terrain,
+                angle_deg_range=(2.0, 14.0),
             ),
             "wave": ThunderMeshTerrainCfg(
                 proportion=p["wave"],

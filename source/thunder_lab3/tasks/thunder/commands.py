@@ -31,6 +31,7 @@ from .config import (
     STAIR_COMMAND_RANGES,
     STAIR_COMMAND_RESAMPLING_TIME_S,
     STAIR_PROMOTION_AXIS_MIN_M,
+    STAIR_STRAIGHT_CMD_PROB,
     WARMSTART_SPEED_CATCHUP_RATE,
     compute_terrain_level_updates,
     effective_speed_curriculum_iter,
@@ -306,6 +307,20 @@ class ThunderRLGymVelocityCommand(TerrainProgress, RLGymVelCommand):
                         len(burst_ids), device=self.device, dtype=self.time_left.dtype
                     ).uniform_(min_s, max_s)
 
+        # Sample 50% pure-straight (vy=wz=0) commands on stairs & single curbs so straight-climb
+        # heading hold and bidirectional hip centering receive strong direct supervision.
+        straight_prob = float(getattr(self.cfg, "stair_straight_cmd_prob", STAIR_STRAIGHT_CMD_PROB))
+        if straight_prob > 0.0:
+            curb_mask = _terrain_type_mask(self._env, ("single_curb_step",))[ids]
+            straight_elig = (stair_mask | curb_mask) & (self.velocity_command_b[ids, 0].abs() > 0.20)
+            straight_mask = straight_elig & (torch.rand(len(ids), device=self.device) < straight_prob)
+            if bool(straight_mask.any()):
+                s_ids = ids[straight_mask]
+                self.velocity_command_b[s_ids, 1] = 0.0
+                self.velocity_command_b[s_ids, 2] = 0.0
+                self._requested_velocity_command_b[s_ids, 1] = 0.0
+                self._requested_velocity_command_b[s_ids, 2] = 0.0
+
         # Hold moving stair commands long enough to climb out of the 8 m pit
         # without reversing mid-flight; standing/zero commands keep their budget reservation.
         stair_hold = float(getattr(self.cfg, "stair_resampling_time", 0.0) or 0.0)
@@ -538,6 +553,7 @@ class ThunderRLGymVelocityCommandCfg(RLGymVelCommandCfg):
     limit_vel_curriculum: list[dict] = deepcopy(Go2CommandsCfg().base_velocity.limit_vel_curriculum)
     terrain_max_command_ranges: dict = terrain_command_ranges()
     stair_resampling_time: float = STAIR_COMMAND_RESAMPLING_TIME_S
+    stair_straight_cmd_prob: float = STAIR_STRAIGHT_CMD_PROB
     enable_aggressive_bursts: bool = False
     aggressive_burst_prob: float = AGGRESSIVE_BURST_PROB
     aggressive_burst_min_s: float = AGGRESSIVE_BURST_MIN_S

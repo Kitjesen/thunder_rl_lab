@@ -27,10 +27,14 @@ EVAL_TERRAINS = (
     "flat",
     "stairs_up",
     "stairs_down",
+    "single_curb_step",
     "boxes",
+    "offset_pavers",
+    "shallow_gutter",
     "random_rough",
     "slope_down",
     "slope_up",
+    "crossfall",
     "wave",
 )
 

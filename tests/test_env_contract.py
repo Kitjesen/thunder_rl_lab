@@ -417,8 +417,14 @@ class FullContractTest(unittest.TestCase):
         self.assertEqual(fresh.action_rate_l2.params,{'max_penalty':20.})
         self.assertEqual(fresh.action_smoothness_l2.params,{'max_penalty':50.})
         self.assertEqual(old.touchdown_velocity_l2.weight,fresh.touchdown_velocity_l2.weight)
-        # 37 non-zero initial terms (+ stair_drop_edge_penalty starting at 0.0 -> -1.0 via curriculum)
-        self.assertEqual(len(weights(fresh)),37)
+        # 39 non-zero initial terms (+ stair_drop_edge_penalty starting at 0.0 -> -1.0 via curriculum)
+        self.assertEqual(len(weights(fresh)),39)
+        self.assertEqual(fresh.hip_pos_penalty_l1.params['outward_l2_scale'],8.0)
+        self.assertEqual(fresh.hip_pos_penalty_l1.params['over_inward_l2_scale'],6.0)
+        self.assertEqual(fresh.hip_splay_l2.params['lateral_std'],0.35)
+        self.assertEqual(fresh.uneven_wheel_stumble_penalty.params['reverse_scrub_scale'],2.0)
+        self.assertIs(fresh.stairs_down_soft_descent.func,mdp.stairs_down_soft_descent)
+        self.assertIs(fresh.stair_straight_course_l2.func,mdp.StairStraightCourse)
 
     def test_velocity_stall_penalty_semantics_and_mirror_invariance(self):
         # Envs: 0=stalled fwd, 1=moving >=50% fwd, 2=standing, 3=spot turn,
@@ -1545,6 +1551,101 @@ class FullContractTest(unittest.TestCase):
         self.assertIs(boxes.function,baseline)
         self.assertFalse(hasattr(cfg.rewards,'cropped_ground_height'))
         self.assertFalse(hasattr(cfg.rewards,'hip_extra'))
+
+    def test_v052_hip_walls_reverse_snag_soft_descent_and_straight_course(self):
+        # 1) Smooth lateral_std hip_deviation_l2 + bidirectional outward/over-inward walls
+        hips_cfg = NS(name='robot', joint_ids=[0, 1, 2, 3])
+        joint_names = ['fr_hip_joint', 'fl_hip_joint', 'rr_hip_joint', 'rl_hip_joint']
+        default_q = torch.tensor([[-0.12, 0.12, 0.12, -0.12]])
+        # Env 0: clean stand; Env 1: +20 deg outward splay on front legs; Env 2: +18 deg inward pinch on front legs
+        q_mat = torch.tensor([
+            [-0.12, 0.12, 0.12, -0.12],
+            [0.35, -0.35, 0.12, -0.12],
+            [-0.32, 0.32, 0.12, -0.12],
+        ])
+        cmd = torch.tensor([[0.8, 0.15, 0.0], [0.8, 0.15, 0.0], [0.8, 0.15, 0.0]])
+        env = NS(
+            num_envs=3, device=torch.device('cpu'),
+            scene={'robot': NS(joint_names=joint_names, data=NS(
+                joint_pos=NS(torch=q_mat), default_joint_pos=NS(torch=default_q.expand(3, -1))))},
+            command_manager=NS(get_command=lambda name: cmd),
+        )
+        c_l1 = mdp.hip_deviation_l1(
+            env, hips_cfg, straight_scale=4.0, lateral_std=0.35,
+            outward_l1_scale=1.5, outward_l2_scale=8.0, over_inward_rad=0.175, over_inward_l2_scale=6.0,
+        )
+        self.assertAlmostEqual(float(c_l1[0]), 0.0, places=6)
+        self.assertGreater(float(c_l1[1]), 5.0)
+        self.assertGreater(float(c_l1[2]), 1.5)
+        c_l2_smooth = mdp.hip_deviation_l2(env, hips_cfg, lateral_scale=0.25, sym_scale=1.0, lateral_std=0.35)
+        c_l2_hard = mdp.hip_deviation_l2(env, hips_cfg, lateral_scale=0.25, sym_scale=1.0, lateral_std=None)
+        # With vy=0.15, smooth Gaussian preserves much higher hip wall than 0.05 hard cliff (0.25x)!
+        self.assertGreater(float(c_l2_smooth[1]), float(c_l2_hard[1]) * 2.5)
+
+        # 2) uneven_wheel_stumble_penalty penalizes reverse-spin riser snag by 2.0x
+        f_hist = torch.zeros(2, 4, 4, 3)
+        f_hist[:, :, 0, 0] = 120.0  # FR wheel jammed horizontally against riser
+        f_hist[:, :, 0, 2] = 50.0
+        w_vel = torch.tensor([[0.0, 0.0, 0.0, 0.0], [-5.0, 0.0, 0.0, 0.0]])  # Env 1 back-spinning FR wheel
+        s_env = NS(
+            num_envs=2, device=torch.device('cpu'), common_step_counter=10,
+            episode_length_buf=torch.tensor([10, 10]),
+            scene=NS(
+                terrain=NS(cfg=NS(terrain_type='generator', terrain_generator=NS(sub_terrains={'pyramid_stairs_inv': None})),
+                           terrain_types=torch.tensor([0, 0])),
+                sensors={'contact_forces': NS(data=NS(net_normal_forces_w_history=f_hist))},
+                __getitem__=lambda self, k: NS(data=NS(joint_vel=w_vel)),
+            ),
+            command_manager=NS(get_command=lambda name: torch.tensor([[0.8, 0.0, 0.0], [0.8, 0.0, 0.0]])),
+        )
+        # Allow dict-style indexing on mock scene
+        class _MockScene(dict):
+            pass
+        sc = _MockScene(robot=NS(data=NS(joint_vel=w_vel)))
+        sc.terrain = s_env.scene.terrain
+        sc.sensors = s_env.scene.sensors
+        s_env.scene = sc
+        with patch.object(mdp, 'get_terrain_masks', return_value={'pyramid_stairs_inv': torch.tensor([True, True])}):
+            for step_idx in (10, 11, 12):
+                s_env.common_step_counter = step_idx
+                st = mdp.uneven_wheel_stumble_penalty(
+                    s_env, NS(name='contact_forces', body_ids=[0, 1, 2, 3]),
+                    ortho_terrains=('pyramid_stairs_inv',), ortho_grace_steps=2,
+                    wheel_joint_cfg=NS(name='robot', joint_ids=[0, 1, 2, 3]),
+                    wall_scrub_scale=1.5, reverse_scrub_scale=2.0,
+                )
+        self.assertAlmostEqual(float(st[1]), 2.0 * float(st[0]), places=5)
+
+        # 3) StairStraightCourse +-3 deg deadband & strict zero off stairs (Lab 3 XYZW quaternions!)
+        quat_0 = torch.tensor([[0.0, 0.0, 0.0, 1.0], [0.0, 0.0, 0.0, 1.0]])
+        yaw10 = math.radians(10.0)
+        quat_10 = torch.tensor([[0.0, 0.0, math.sin(yaw10 / 2), math.cos(yaw10 / 2)], [0.0, 0.0, 0.0, 1.0]])
+        g_up = torch.tensor([[0.0, 0.0, -1.0], [0.0, 0.0, -1.0]])
+        c_scene = _MockScene(robot=NS(data=NS(
+            root_quat_w=quat_0, root_lin_vel_b=torch.zeros(2, 3),
+            root_ang_vel_b=torch.zeros(2, 3), projected_gravity_b=g_up,
+        )))
+        c_scene.terrain = NS(
+            cfg=NS(terrain_type='generator', terrain_generator=NS(sub_terrains={'pyramid_stairs_inv': None, 'flat': None})),
+            terrain_types=torch.tensor([0, 1]),
+        )
+        c_env = NS(
+            num_envs=2, device=torch.device('cpu'), episode_length_buf=torch.tensor([1, 1]),
+            scene=c_scene,
+            command_manager=NS(get_command=lambda name: torch.tensor([[0.8, 0.0, 0.0], [0.8, 0.0, 0.0]])),
+        )
+        with patch.object(mdp.ManagerTermBase, '__init__', return_value=None):
+            course = mdp.StairStraightCourse(NS(params={}), c_env)
+        course.ref_yaw = torch.zeros(2)
+        course.active_prev = torch.zeros(2, dtype=torch.bool)
+        c_masks = {'pyramid_stairs_inv': torch.tensor([True, False]), 'flat': torch.tensor([False, True])}
+        with patch.object(mdp, 'get_terrain_masks', return_value=c_masks):
+            self.assertEqual(course(c_env).tolist(), [0.0, 0.0])
+            c_env.episode_length_buf = torch.tensor([5, 5])
+            c_scene['robot'].data.root_quat_w = quat_10
+            out = course(c_env)
+        self.assertGreater(float(out[0]), 0.03)
+        self.assertEqual(float(out[1]), 0.0)
 
 
 if __name__=='__main__':unittest.main()

@@ -13,11 +13,11 @@ import numpy as np
 import torch
 
 # Release version, task & schema identifiers
-VERSION = "0.5.1"
+VERSION = "0.5.2"
 LOCOMOTION_TASK_ID = "Thunder-Locomotion-v0"
 LEGACY_TASK_ID = "Thunder-Newpose-Newton3-v0"
 EXPERIMENT_NAME = "thunder_locomotion"
-TERRAIN_SCHEMA = "thunder_elbow_v0_5_1"
+TERRAIN_SCHEMA = "thunder_elbow_v0_5_2"
 PHYSICS_SCHEMA = "newton_mjwarp_triangle_v1"
 
 # PPO / MoE-CTS anti-divergence, annealing, symmetry lock & blind-student tactile reflex balance
@@ -130,10 +130,10 @@ FRESH_HIP_TUCK_TARGET_RAD = 0.08         # Retained for offline helper/test comp
 FRESH_HIP_STRAIGHT_SCALE = 4.0           # 4x straight hip centering
 FRESH_HIP_LATERAL_STD = 0.35             # Retained for helper/test compatibility
 FRESH_HIP_L2_SCALE = 0.0
-FRESH_HIP_OUTWARD_L1_SCALE = 1.0
-FRESH_HIP_OUTWARD_L2_SCALE = 0.0
-FRESH_HIP_OVER_INWARD_RAD = 0.14
-FRESH_HIP_OVER_INWARD_L2_SCALE = 0.0
+FRESH_HIP_OUTWARD_L1_SCALE = 1.5         # Extra L1 slope whenever splayed outward past vertical 0.0 rad
+FRESH_HIP_OUTWARD_L2_SCALE = 8.0         # Steep quadratic wall past vertical 0.0 rad (kills +23 deg front-hip stair splay)
+FRESH_HIP_OVER_INWARD_RAD = 0.175        # 10.0 deg inward cap (clears 6.9 deg standing pose, blocks 22 deg downstairs pinch)
+FRESH_HIP_OVER_INWARD_L2_SCALE = 6.0     # Steep quadratic wall past 10.0 deg inward adduction
 FRESH_HIP_SPLAY_L2_WEIGHT = -2.0         # v0.2.5 quadratic hip centering (-2.0 straight/standing, -0.50 turning -> zero hip twist!)
 FRESH_HIP_LATERAL_L2_SCALE = 0.25
 FRESH_HIP_SYM_L2_SCALE = 1.0             # Extra straight-motion L/R hip centering (blocks same-sign pelvis shift)
@@ -189,8 +189,8 @@ FRESH_MAX_CALF_FWD_DEG = 52.0                # Blocks horizontal stiff-crutch ex
 FRESH_CALF_OVEREXT_SCALE = 2.5               # 2.5x (-7.5) on >52 deg front crutch over-extension during downhill & ramp braking
 FRESH_WHEEL_RETREAT_WEIGHT = -4.0            # Penalizes wheels retreating > 16 cm behind their hip (blocks belly tuck without choking L9 stairs)
 FRESH_MAX_WHEEL_BEHIND_HIP_M = 0.16          # Clears flat (+0.056 m), 4-wheel-planted 40-deg slopes, and clean L7/L9 stairs
-FRESH_KNEE_ABOVE_CHASSIS_WEIGHT = -100.0     # Strongly keeps knees/thighs strictly below chassis roof (hip z=+0.081m, roof=+0.158m)
-FRESH_MAX_KNEE_ABOVE_HIP_M = -0.02           # Knee center <= hip - 2 cm (shell top < roof; clears 22 cm steps solidly onto tread)
+FRESH_KNEE_ABOVE_CHASSIS_WEIGHT = -30.0      # Balanced knee roof guard without forcing front hips to splay 23 deg outward
+FRESH_MAX_KNEE_ABOVE_HIP_M = 0.04            # Knee center <= hip + 4 cm (still 3.7 cm below +7.7 cm roof; restores straight L9 lift)
 
 # v0.2.5 proven smooth-terrain 4-wheel contact + unified diagonal trot rhythm & 2.5 cm exact stair clearance
 FRESH_SMOOTH_WHEEL_AIRBORNE_WEIGHT = -0.80   # Keeps 4 wheels planted on straight flat/landings & 40-deg slopes (2.5x=-2.00)
@@ -199,9 +199,9 @@ FRESH_SMOOTH_WHEEL_AIRBORNE_FLAT_TURN_MULTI_SCALE = 0.0   # Unified with flat_tu
 FRESH_SMOOTH_WHEEL_AIRBORNE_FLAT_LATERAL_SCALE = 0.0      # On flat deliberate lateral strafing (|vy|>=0.25), allow clean diagonal stepping
 FRESH_SMOOTH_WHEEL_AIRBORNE_SLOPE_SCALE = 2.5             # 2.5x (-2.00/wheel) on slopes (any cmd) to keep 40-deg ramps 4-wheel planted
 FRESH_SMOOTH_WHEEL_AIRBORNE_TURN_CMD = 0.25  # ||(vy, wz)|| threshold switching non-slope flat from 4-wheel rolling to clean diagonal stepping
-FRESH_ROUGH_DOUBLE_FLIGHT_WEIGHT = -0.5      # Penalizes simultaneous front-pair or rear-pair flight on uneven terrain & flat turns (bans hopping)
+FRESH_ROUGH_DOUBLE_FLIGHT_WEIGHT = -1.2      # Suppresses simultaneous front-pair/rear-pair leaping (kills 15% L9 front hops)
 FRESH_ROUGH_DOUBLE_FLIGHT_DOWN_PITCH_DEG = 8.0   # Nose-down pitch threshold amplifying downstairs double-flight (also active across pyramid_stairs)
-FRESH_ROUGH_DOUBLE_FLIGHT_DOWN_SCALE = 4.0   # 4.0x (-2.0/s) on downstairs pair-drops (kills ledge free-fall off stair steps)
+FRESH_ROUGH_DOUBLE_FLIGHT_DOWN_SCALE = 2.0   # 2.0x (-2.4/s) on downstairs pair-drops (kills ledge free-fall off stair steps)
 FRESH_ROUGH_DOUBLE_FLIGHT_MULTI_AIR_SCALE = 3.0  # Extra penalty when >=3 wheels lose contact simultaneously
 FRESH_ROUGH_DOUBLE_FLIGHT_ENTRY_PITCH_DEG = None   # Natural adaptive diagonal stepping instead of forced dual-front Step-1 lift
 FRESH_ROUGH_DOUBLE_FLIGHT_ENTRY_FRONT_SCALE = 1.0
@@ -236,15 +236,27 @@ STAIR_DROP_EDGE_MARGIN_M = 0.055             # 5.5 cm cliff-edge lip zone around
 STAIR_DROP_EDGE_MIN_DROP_M = 0.08            # Minimum vertical drop (m) defining a real stair cliff edge (L2+ >=8 cm)
 FRESH_STAIR_EDGE_SLIP_WEIGHT = -3.0          # Complementary penalty on brief <80 ms edge-graze slip-offs
 FRESH_STAIR_EDGE_SLIP_MIN_CONTACT_S = 0.08
-FRESH_UNEVEN_STUMBLE_WEIGHT = -0.20          # 90-deg riser sustained-squeeze + wall-scrub penalty (ramps -0.20 -> -0.45 over 0..1000)
-FRESH_UNEVEN_STUMBLE_FINAL_WEIGHT = -0.45
+FRESH_UNEVEN_STUMBLE_WEIGHT = -0.50          # 90-deg riser squeeze + forward/reverse wall-scrub penalty (ramps -0.50 -> -1.00 over 0..1000)
+FRESH_UNEVEN_STUMBLE_FINAL_WEIGHT = -1.00
 FRESH_UNEVEN_STUMBLE_FINAL_UPDATE = 1000
 FRESH_UNEVEN_STUMBLE_FORCE_RATIO = 1.8       # Ratio guard on sloped non-orthogonal uneven terrains (random_rough, wave)
 FRESH_UNEVEN_STUMBLE_MIN_XY_N = 45.0
-FRESH_UNEVEN_STUMBLE_ORTHO_MIN_XY_N = 60.0   # Horizontal normal force threshold on 90-deg stairs/boxes
+FRESH_UNEVEN_STUMBLE_ORTHO_MIN_XY_N = 60.0   # Horizontal normal force threshold on 90-deg stairs/boxes/curbs/pavers
 FRESH_UNEVEN_STUMBLE_ORTHO_FORCE_SCALE_N = 100.0
-FRESH_UNEVEN_STUMBLE_ORTHO_GRACE_STEPS = 3   # 60 ms (3x20 ms) blind tactile-touch grace window: instant touch-and-lift <=60 ms pays 0!
+FRESH_UNEVEN_STUMBLE_ORTHO_GRACE_STEPS = 2   # 40 ms (2x20 ms) blind tactile-touch grace window: touch-and-lift <=40 ms pays 0
 FRESH_UNEVEN_STUMBLE_WALL_SCRUB_SCALE = 1.5  # 1.5x penalty when spinning wheels forward against a vertical riser
+FRESH_UNEVEN_STUMBLE_REVERSE_SCRUB_SCALE = 2.0  # 2.0x penalty when back-spinning wheels while jammed against a riser
+
+# v0.5.2 soft downstairs cushion & velocity-independent straight-stair heading hold (proven in v0.0.9b)
+STAIRS_DOWN_SOFT_DESCENT_WEIGHT = -0.35
+STAIRS_DOWN_IMPACT_THRESHOLD_N = 750.0
+STAIRS_DOWN_IMPACT_SCALE_N = 300.0
+STAIRS_DOWN_MAX_VZ_MPS = 0.85
+STAIRS_DOWN_SOFT_DESCENT_MAX_PENALTY = 6.0
+STAIR_STRAIGHT_CMD_PROB = 0.50               # 50% pure straight (vy=wz=0) commands on stairs & curbs
+STAIR_STRAIGHT_COURSE_WEIGHT = -0.50         # Velocity-independent +-3 deg deadband heading + vy/wz guard
+STAIR_STRAIGHT_YAW_DEADBAND_RAD = math.radians(3.0)
+STAIR_STRAIGHT_MAX_PENALTY = 6.0
 FRESH_GAIT_CONTACT_THRESHOLD_N = 10.0        # Wheel normal-contact threshold (~8% of 120 N static per-wheel load)
 FRESH_GAIT_MIN_CMD_SPEED = 0.1               # Planar XY command speed threshold (m/s) enabling uneven gait shaping
 FRESH_WHEEL_RADIUS_M = 0.10                  # Exact thunder_v5.urdf wheel collision cylinder radius (m)
@@ -327,16 +339,20 @@ STAIR_COMMAND_RESAMPLING_TIME_S = 10.0
 STAIR_PROMOTION_AXIS_MIN_M = 3.3             # Chebyshev max(|dx|,|dy|) > 3.3 m requires climbing all 5 steps onto top border (no 45-deg cut)
 CLIMB_TILE_EXIT_MARGIN_M = 0.2               # End climb episode cleanly at |offset| > 4.2 m (time_out=True) to stop neighbor-tile farming
 
-FRESH_TERRAIN_NUM_COLS = 20
+FRESH_TERRAIN_NUM_COLS = 24
 FRESH_TERRAIN_COL_COUNTS: dict[str, int] = {
     "flat": 2,
     "pyramid_stairs": 3,
-    "pyramid_stairs_inv": 4,
-    "boxes": 3,
+    "pyramid_stairs_inv": 5,
+    "single_curb_step": 2,
+    "boxes": 2,
+    "offset_pavers": 1,
+    "shallow_gutter": 1,
     "random_rough": 2,
     "hf_pyramid_slope": 2,
     "hf_pyramid_slope_inv": 2,
-    "wave": 2,
+    "crossfall": 1,
+    "wave": 1,
 }
 FRESH_TERRAIN_PROPORTIONS: dict[str, float] = {
     name: cols / float(FRESH_TERRAIN_NUM_COLS) for name, cols in FRESH_TERRAIN_COL_COUNTS.items()
@@ -353,10 +369,14 @@ EVAL_TERRAIN_MAP = {
     "flat": "flat",
     "stairs_up": "pyramid_stairs_inv",
     "stairs_down": "pyramid_stairs",
+    "single_curb_step": "single_curb_step",
     "boxes": "boxes",
+    "offset_pavers": "offset_pavers",
+    "shallow_gutter": "shallow_gutter",
     "random_rough": "random_rough",
     "slope_down": "hf_pyramid_slope",
     "slope_up": "hf_pyramid_slope_inv",
+    "crossfall": "crossfall",
     "wave": "wave",
 }
 
