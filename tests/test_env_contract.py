@@ -19,7 +19,7 @@ from thunder_lab3.tasks.thunder.config import (
     FRESH_HIP_OUTWARD_L1_SCALE,FRESH_HIP_OUTWARD_L2_SCALE,
     FRESH_HIP_OVER_INWARD_L2_SCALE,FRESH_HIP_OVER_INWARD_RAD,
     FRESH_HIP_POS_PENALTY_WEIGHT,FRESH_HIP_STRAIGHT_SCALE,FRESH_HIP_TUCK_TARGET_RAD,
-    FRESH_JOINT_POS_PENALTY_WEIGHT,FRESH_JOINT_TORQUES_L2_WEIGHT,
+    FRESH_JOINT_NEG_POWER_SCALE,FRESH_JOINT_POS_PENALTY_WEIGHT,FRESH_JOINT_POWER_WEIGHT,FRESH_JOINT_TORQUES_L2_WEIGHT,
     FRESH_LEG_JOINT_VEL_L2_WEIGHT,FRESH_MAX_PITCH_DEG,FRESH_MAX_ROLL_DEG,
     FRESH_OBSTACLE_STRIDE_MAX_S,FRESH_OBSTACLE_STRIDE_MIN_S,FRESH_OBSTACLE_STRIDE_WEIGHT,
     FRESH_OBSTACLE_TROT_WEIGHT,FRESH_POSTURE_L2_SCALE,
@@ -28,6 +28,7 @@ from thunder_lab3.tasks.thunder.config import (
     FRESH_SMOOTH_WHEEL_AIR_WEIGHT,FRESH_STAIRS_DOWN_POSTURE_SCALE,
     FRESH_STAIRS_DOWN_WHEEL_AIR_SCALE,FRESH_STAND_STILL_POSTURE_SCALE,FRESH_TARGET_HEIGHT,
     FRESH_TRACK_YAW_STD,FRESH_TRACK_YAW_WIDE_STD,FRESH_TRACK_YAW_WIDE_WEIGHT,FRESH_WHEEL_CONTACT_THRESHOLD_N,FRESH_WHEEL_TORQUES_L2_WEIGHT,
+    HIP_TORQUE_DEADBAND_NM,HIP_TORQUE_DEADBAND_WEIGHT,LEG_TORQUE_BARRIER_NM,LEG_TORQUE_BARRIER_WEIGHT,
     MAX_INIT_TERRAIN_LEVEL,RANDOM_ROUGH_PROPORTION,SLOPE_DOWN_PROPORTION,SOLVER_NJMAX,
     STAIR_STEP_WIDTH_RANGE,STAIRS_UP_PROPORTION,TERRAIN_SCHEMA,
     UNDESIRED_CONTACT_FINAL_UPDATE,UNDESIRED_CONTACT_FINAL_WEIGHT,
@@ -277,11 +278,20 @@ class FullContractTest(unittest.TestCase):
         def weights(cfg):return {k:v.weight for k,v in vars(cfg).items() if hasattr(v,'weight') and v.weight}
         from go2_rl_lab.tasks.mixed.env_cfg import RewardsCfg as Go2RewardsCfg
         official=Go2RewardsCfg()
-        for name in ('track_lin_vel_xy_exp','track_ang_vel_z_exp','joint_acc_l2','joint_power',
+        for name in ('track_lin_vel_xy_exp','track_ang_vel_z_exp','joint_acc_l2',
                 'joint_pos_limits',
                 'joint_pos_penalty_l1'):
             expected=getattr(official,name).weight
             self.assertEqual(getattr(fresh,name).weight,getattr(expected,'newton_mjwarp',expected),name)
+        self.assertIs(fresh.joint_power.func,mdp.asymmetric_joint_power)
+        self.assertEqual(fresh.joint_power.weight,FRESH_JOINT_POWER_WEIGHT)
+        self.assertEqual(fresh.joint_power.params['neg_power_scale'],FRESH_JOINT_NEG_POWER_SCALE)
+        self.assertIs(fresh.hip_torque_deadband_l2.func,mdp.hip_torque_deadband_l2)
+        self.assertEqual(fresh.hip_torque_deadband_l2.weight,HIP_TORQUE_DEADBAND_WEIGHT)
+        self.assertEqual(fresh.hip_torque_deadband_l2.params['deadband_nm'],HIP_TORQUE_DEADBAND_NM)
+        self.assertIs(fresh.leg_torque_barrier_l2.func,mdp.leg_torque_barrier_l2)
+        self.assertEqual(fresh.leg_torque_barrier_l2.weight,LEG_TORQUE_BARRIER_WEIGHT)
+        self.assertEqual(fresh.leg_torque_barrier_l2.params['torque_threshold_nm'],LEG_TORQUE_BARRIER_NM)
         self.assertEqual(fresh.action_rate_l2.weight,FRESH_ACTION_RATE_L2_WEIGHT)
         self.assertEqual(fresh.action_smoothness_l2.weight,FRESH_ACTION_SMOOTHNESS_L2_WEIGHT)
         self.assertEqual(fresh.joint_torques_l2.weight,FRESH_JOINT_TORQUES_L2_WEIGHT)

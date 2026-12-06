@@ -13,18 +13,18 @@ import numpy as np
 import torch
 
 # Release version, task & schema identifiers
-VERSION = "0.0.6"
+VERSION = "0.0.7"
 LOCOMOTION_TASK_ID = "Thunder-Locomotion-v0"
 LEGACY_TASK_ID = "Thunder-Newpose-Newton3-v0"
 EXPERIMENT_NAME = "thunder_locomotion"
-TERRAIN_SCHEMA = "thunder_locomotion_v0_0_6"
+TERRAIN_SCHEMA = "thunder_locomotion_v0_0_7"
 PHYSICS_SCHEMA = "newton_mjwarp_triangle_v1"
 
 # PPO / MoE-CTS anti-divergence, annealing & blind-student balance
 ENTROPY_COEF = 0.005                  # Initial entropy coef for exploration on new terrains
 ENTROPY_COEF_FINAL = 0.0015           # Late fine-tuning floor eliminating post-peak policy buzz
-ENTROPY_ANNEAL_START_LOCAL_ITER = 2000
-ENTROPY_ANNEAL_END_LOCAL_ITER = 3500
+ENTROPY_ANNEAL_START_LOCAL_ITER = 500
+ENTROPY_ANNEAL_END_LOCAL_ITER = 1500
 ENTROPY_ANNEAL_FRESH_START_ITER = 15000
 ENTROPY_ANNEAL_FRESH_END_ITER = 35000
 DESIRED_KL_INIT = 0.01
@@ -52,7 +52,7 @@ BODY_COM_Z_RANGE_M = (-0.04, 0.04)
 LEG_STIFFNESS_SCALE_RANGE = (0.75, 1.35)   # Wide Kp DR covering stiff/high-gain hardware & thermal drift
 LEG_DAMPING_SCALE_RANGE = (0.55, 1.35)     # Down to 0.55x Kd forces active virtual damping against 4-5 Hz buzz
 WHEEL_DAMPING_SCALE_RANGE = (0.65, 1.35)   # Wider wheel velocity-loop damping robustness
-MOTOR_STRENGTH_EFFORT_SCALE_RANGE = (0.75, 1.10)  # Models ~46V battery sag & motor heating derating
+MOTOR_STRENGTH_EFFORT_SCALE_RANGE = (0.70, 1.10)  # Models ~44V battery sag & per-joint RS04 thermal derating
 LEG_ACTUATOR_VELOCITY_LIMIT_RAD_S = 15.0   # Matches RoboStride RS04 MIT protocol velocity_max (15.0 rad/s)
 WHEEL_NOMINAL_EFFORT_LIMIT_NM = 17.0       # RoboStride RS02 peak torque limit (Nm)
 WHEEL_SATURATION_EFFORT_NM = 24.0          # RS02 linear DC-motor stall intercept (17 Nm peak, ~6.06 Nm @ 300 rpm)
@@ -71,12 +71,15 @@ AGGRESSIVE_BURST_PROB = 0.35               # Fraction of non-stair transitions u
 AGGRESSIVE_BURST_MIN_S = 1.2               # Fast hold window (s) so policy experiences frequent transient jerks
 AGGRESSIVE_BURST_MAX_S = 2.5
 AGGRESSIVE_BURST_MIN_SPEED_ITER = 15000.0  # Enabled after initial high-speed curriculum matures (active on m5000+ warmstart)
-PURE_YAW_SPIN_PROB = 0.25                  # High-density stationary yaw-spin share for instant zero-ramp full-stick snap
-PURE_YAW_SPIN_MIN_RAD_S = 0.6
+PURE_YAW_SPIN_PROB = 0.25                  # High-density stationary yaw-spin share covering micro-turn (0.25) to full-stick (2.2)
+PURE_YAW_SPIN_MIN_RAD_S = 0.25
 PURE_YAW_SPIN_MAX_RAD_S = 2.2
 STANDSTILL_TO_YAW_SNAP_PROB = 0.50         # Direct (0,0,0) -> (0,0,+-wz) step-snap chance on burst terrains
 STANDSTILL_TO_YAW_SNAP_MIN_RAD_S = 1.0
 STANDSTILL_TO_YAW_SNAP_MAX_RAD_S = 2.2
+STAIR_MID_STOP_PROB = 0.12                 # Mid-stair stop-and-go probability for operator stick-release safety on stairs
+STAIR_MID_STOP_MIN_S = 1.5
+STAIR_MID_STOP_MAX_S = 2.5
 
 # Braking, anti-flip, anti-stall stair climb, & gentle air-spin hygiene (v0.0.6e holistic)
 BRAKING_PITCH_ROLL_RATE_L2_WEIGHT = -0.15  # Suppresses sudden pitch-down/rearing angular velocity spikes on hard stops
@@ -89,14 +92,19 @@ AIRBORNE_WHEEL_SPIN_MAX_PENALTY = 16.0     # Per-env cap on airborne wheel spin 
 STAIR_STALL_PENALTY_WEIGHT = -2.0          # Eliminates "freeze before Step 0" reward hack & strengthens backward stair climb
 STAIR_STALL_MIN_CMD_MPS = 0.25             # Only active when commanded to traverse climbing stairs (standing exempt)
 STAIR_STALL_TARGET_PROGRESS_RATIO = 0.40   # Zero penalty whenever climbing at >= 40% of commanded speed
-YAW_STALL_PENALTY_WEIGHT = -1.5            # Breaks stationary +-1.4..2.2 rad/s single-tick snap deadzone (>0.20 s grace)
-YAW_STALL_MIN_CMD_RAD_S = 0.6              # Only active for deliberate pure/near-pure yaw spin commands
+YAW_STALL_PENALTY_WEIGHT = -1.5            # Breaks stationary +-0.25..2.2 rad/s snap & micro-turn deadzones (>0.20 s grace)
+YAW_STALL_MIN_CMD_RAD_S = 0.25             # Covers gentle micro-turns (+-0.3 rad/s) through full-stick (+-2.2 rad/s)
 YAW_STALL_MAX_LIN_CMD_MPS = 0.25           # Exempts walking/running turns & stair climbs
 YAW_STALL_TARGET_PROGRESS_RATIO = 0.45     # Zero penalty once spinning at >= 45% of commanded yaw rate in right sign
 WHEEL_ACTION_RATE_L2_WEIGHT = -0.005       # Restored v0.0.5 baseline keeping stair wheel traction responsive
-LEG_TORQUE_BARRIER_NM = 90.0               # Reference threshold for optional leg_torque_barrier_l2 helper
+HIP_TORQUE_DEADBAND_NM = 10.0              # Free below 10 Nm static gravity cantilever load (never induces inward hip pinching)
+HIP_TORQUE_DEADBAND_WEIGHT = -4.0e-4       # Eliminates 16-28 Nm internal L/R hip squeeze during flat cruise (-40..50% copper heat)
+HIP_TORQUE_DEADBAND_MAX_PENALTY = 5000.0   # Per-env cap bounding extreme collision torque spikes
+FRESH_JOINT_POWER_WEIGHT = -8.0e-5         # Stronger real-motor power discipline trimming negative fighting work
+FRESH_JOINT_NEG_POWER_SCALE = 1.5          # 1.5x penalty on dissipative/fighting negative work while preserving climbing lift
+LEG_TORQUE_BARRIER_NM = 90.0               # Gentle unilateral ceiling preserving 25% RS04 headroom below 120 Nm limit
 LEG_TORQUE_BARRIER_SCALE_NM = 30.0         # Normalized excess scale ((120 - 90)/30 = 1.0)
-LEG_TORQUE_BARRIER_WEIGHT = 0.0            # Disabled so 20-24 cm steep stairs retain full leg-lift headroom
+LEG_TORQUE_BARRIER_WEIGHT = -0.20          # Trims 109-120 Nm landing/stair slams back to 85-90 Nm with zero <=90 Nm drag
 LEG_TORQUE_BARRIER_MAX_PENALTY = 16.0      # Per-env cap preventing fallen-robot value-function spikes
 KNEE_COLLAPSE_MIN_CALF_RAD = 1.65          # Safe downhill/braking knee floor (~0.40 m stance; POSE is 1.96 rad / 0.456 m)
 KNEE_COLLAPSE_GUARD_L2_WEIGHT = -15.0      # Steep unilateral wall below 1.65 rad on flat/slopes (leaves stairs/boxes free)
@@ -133,9 +141,9 @@ FRESH_EXCESS_TILT_WEIGHT = -8.0          # Quadratic penalty only beyond pitch >
 FRESH_MAX_PITCH_DEG = 42.0               # Clears 40-deg ramps & parallel L9 stairs straight-on (38 deg caused ramp crabbing)
 FRESH_MAX_ROLL_DEG = 10.0                # Headroom for lateral stairs & 20 cm boxes while guarding against roll
 FRESH_FLAT_ORIENTATION_L2_WEIGHT = -5.0  # Keeps chassis flat/level at high speed on flat without resisting 40-deg slopes
-FRESH_TRACK_YAW_STD = 0.35               # Sharp narrow core for precise yaw holding on L9 stairs/slopes
-FRESH_TRACK_YAW_WIDE_STD = 1.60          # Wide startup basin keeping strong gradient across +-1.5..2.2 rad/s single-tick snaps
-FRESH_TRACK_YAW_WIDE_WEIGHT = 0.45       # Dual-scale blend: 0.55*narrow + 0.45*wide (exact 1.0 peak at zero error)
+FRESH_TRACK_YAW_STD = 0.35               # Sharp narrow core (80%) for crisp oblique-stair heading hold & high-speed cornering
+FRESH_TRACK_YAW_WIDE_STD = 1.60          # Wide startup basin keeping non-zero pull across +-1.5..2.2 rad/s step snaps
+FRESH_TRACK_YAW_WIDE_WEIGHT = 0.20       # Dual-scale blend: 0.80*narrow + 0.20*wide (exact 1.0 peak; crisp micro-yaw & turns)
 
 # Wheeled-legged rolling suspension discipline (hold tight posture on flat/slopes/stairs_down without restricting climb)
 FRESH_JOINT_POS_PENALTY_WEIGHT = -0.01       # 1x moving baseline on stairs_up/boxes/rough/wave
@@ -171,7 +179,7 @@ FRESH_OBSTACLE_STRIDE_MAX_S = 0.32           # Caps bonus at 0.20 s above min to
 # Exact outdoor/GB randomized stair treads (m), oblique entry, and bounded boxes drop
 STAIR_STEP_WIDTH_DEFAULT = 0.30
 STAIR_STEP_WIDTH_RANGE = (0.25, 0.34)
-STAIR_OBLIQUE_SPAWN_PROB = 0.30
+STAIR_OBLIQUE_SPAWN_PROB = 0.45
 STAIR_OBLIQUE_MAX_RAD = math.radians(25.0)
 RAMP_STAIR_OBLIQUE_MAX_RAD = math.radians(20.0)
 BOXES_MAX_ADJACENT_DROP_M = 0.20

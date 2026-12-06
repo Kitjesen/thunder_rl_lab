@@ -25,6 +25,9 @@ from .config import (
     PURE_YAW_SPIN_PROB,
     STAIR_COMMAND_RANGES,
     STAIR_COMMAND_RESAMPLING_TIME_S,
+    STAIR_MID_STOP_MAX_S,
+    STAIR_MID_STOP_MIN_S,
+    STAIR_MID_STOP_PROB,
     STAIR_STALL_PROGRESS_RATIO,
     STANDSTILL_TO_YAW_SNAP_MAX_RAD_S,
     STANDSTILL_TO_YAW_SNAP_MIN_RAD_S,
@@ -314,7 +317,29 @@ class ThunderRLGymVelocityCommand(TerrainProgress, RLGymVelCommand):
                     burst_mask = burst_mask | snap_mask
 
         # Hold moving stair commands long enough to climb out of the 8 m pit
-        # without reversing mid-flight; standing/zero commands keep their budget reservation.
+        # without reversing mid-flight; also inject occasional mid-stair stop-and-go
+        # (after >=2 s of climbing) so operator stick-release halfway up stairs stays rock-solid.
+        mid_stop_prob = float(getattr(self.cfg, "stair_mid_stop_prob", STAIR_MID_STOP_PROB))
+        if (
+            getattr(self.cfg, "enable_aggressive_bursts", False)
+            and speed_iter >= float(getattr(self.cfg, "aggressive_burst_min_speed_iter", 0.0))
+            and mid_stop_prob > 0.0
+        ):
+            mid_eligible = (
+                stair_mask
+                & (torch.linalg.vector_norm(prev_cmd[:, :2], dim=1) > 0.25)
+                & (self._env.episode_length_buf[ids] >= 100)
+            )
+            mid_stop_mask = mid_eligible & (torch.rand(len(ids), device=self.device) < mid_stop_prob)
+            if bool(mid_stop_mask.any()):
+                stop_ids = ids[mid_stop_mask]
+                self.velocity_command_b[stop_ids] = 0.0
+                self._requested_velocity_command_b[stop_ids] = 0.0
+                self.time_left[stop_ids] = torch.empty(
+                    len(stop_ids), device=self.device, dtype=self.time_left.dtype
+                ).uniform_(float(STAIR_MID_STOP_MIN_S), float(STAIR_MID_STOP_MAX_S))
+                burst_mask = burst_mask | mid_stop_mask
+
         stair_hold = float(getattr(self.cfg, "stair_resampling_time", 0.0) or 0.0)
         if stair_hold > float(self.cfg.resampling_time):
             moving_mask = torch.linalg.vector_norm(self.velocity_command_b[ids, :2], dim=1) > 0.1
@@ -519,3 +544,4 @@ class ThunderRLGymVelocityCommandCfg(RLGymVelCommandCfg):
     aggressive_burst_min_speed_iter: float = AGGRESSIVE_BURST_MIN_SPEED_ITER
     pure_yaw_spin_prob: float = PURE_YAW_SPIN_PROB
     standstill_to_yaw_snap_prob: float = STANDSTILL_TO_YAW_SNAP_PROB
+    stair_mid_stop_prob: float = STAIR_MID_STOP_PROB

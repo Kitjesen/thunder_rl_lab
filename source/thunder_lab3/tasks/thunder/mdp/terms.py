@@ -16,9 +16,12 @@ from ..config import (
     AIRBORNE_WHEEL_SPIN_MARGIN_MPS,
     AIRBORNE_WHEEL_SPIN_MAX_PENALTY,
     AIRBORNE_WHEEL_SPIN_YAW_LEVER_M,
+    FRESH_JOINT_NEG_POWER_SCALE,
     FRESH_TRACK_YAW_STD,
     FRESH_TRACK_YAW_WIDE_STD,
     FRESH_TRACK_YAW_WIDE_WEIGHT,
+    HIP_TORQUE_DEADBAND_MAX_PENALTY,
+    HIP_TORQUE_DEADBAND_NM,
     KNEE_COLLAPSE_MIN_CALF_RAD,
     LEG_TORQUE_BARRIER_MAX_PENALTY,
     LEG_TORQUE_BARRIER_NM,
@@ -1074,6 +1077,37 @@ def airborne_wheel_spin_l2(
     return torch.sum(excess.square() * airborne, dim=1).clamp(max=float(max_penalty))
 
 
+def hip_torque_deadband_l2(
+    env,
+    asset_cfg,
+    deadband_nm: float = HIP_TORQUE_DEADBAND_NM,
+    max_penalty: float = HIP_TORQUE_DEADBAND_MAX_PENALTY,
+) -> torch.Tensor:
+    """Penalize excessive hip torque above static gravity cantilever load without inducing inward leg pinching.
+
+    Strictly zero when ``|tau_hip| <= deadband_nm`` (10 Nm clears normal 5-8 Nm gravity support),
+    eliminating wasteful 16-28 Nm L/R internal hip squeezing during flat cruising and standing.
+    """
+    tau = tensor(env.scene[asset_cfg.name].data.applied_torque)[:, asset_cfg.joint_ids]
+    excess = (tau.abs() - float(deadband_nm)).clamp_min(0.0)
+    return excess.square().sum(dim=1).clamp(max=float(max_penalty))
+
+
+def asymmetric_joint_power(
+    env,
+    asset_cfg,
+    neg_power_scale: float = FRESH_JOINT_NEG_POWER_SCALE,
+) -> torch.Tensor:
+    """Weighted mechanical power penalizing dissipative/fighting negative work more than positive drive."""
+    data = env.scene[asset_cfg.name].data
+    tau = tensor(data.applied_torque)[:, asset_cfg.joint_ids]
+    vel = tensor(data.joint_vel)[:, asset_cfg.joint_ids]
+    p = tau * vel
+    pos = p.clamp_min(0.0).sum(dim=1)
+    neg = (-p).clamp_min(0.0).sum(dim=1)
+    return pos + float(neg_power_scale) * neg
+
+
 def leg_torque_barrier_l2(
     env,
     asset_cfg,
@@ -1154,7 +1188,7 @@ def yaw_stall_penalty_l2(
     data = env.scene["robot"].data
     act_wz = tensor(data.root_ang_vel_b)[:, 2]
     progress = act_wz * torch.sign(cmd_wz)
-    min_target = (float(target_progress_ratio) * cmd_wz_abs).clamp_min(0.25)
+    min_target = (float(target_progress_ratio) * cmd_wz_abs).clamp_min(0.10)
     deficit = ((min_target - progress) / min_target).clamp(0.0, 1.0)
     cost = deficit.square()
     if getattr(data, "projected_gravity_b", None) is not None:

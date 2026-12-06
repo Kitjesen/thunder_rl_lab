@@ -50,7 +50,9 @@ from .config import (
     FRESH_HIP_POS_PENALTY_WEIGHT,
     FRESH_HIP_STRAIGHT_SCALE,
     FRESH_HIP_TUCK_TARGET_RAD,
+    FRESH_JOINT_NEG_POWER_SCALE,
     FRESH_JOINT_POS_PENALTY_WEIGHT,
+    FRESH_JOINT_POWER_WEIGHT,
     FRESH_JOINT_TORQUES_L2_WEIGHT,
     FRESH_LEG_JOINT_VEL_L2_WEIGHT,
     FRESH_MAX_PITCH_DEG,
@@ -75,6 +77,9 @@ from .config import (
     FRESH_TRACK_YAW_WIDE_WEIGHT,
     FRESH_WHEEL_CONTACT_THRESHOLD_N,
     FRESH_WHEEL_TORQUES_L2_WEIGHT,
+    HIP_TORQUE_DEADBAND_MAX_PENALTY,
+    HIP_TORQUE_DEADBAND_NM,
+    HIP_TORQUE_DEADBAND_WEIGHT,
     KNEE_COLLAPSE_GUARD_L2_WEIGHT,
     KNEE_COLLAPSE_MIN_CALF_RAD,
     LEG_ACTUATOR_VELOCITY_LIMIT_RAD_S,
@@ -219,13 +224,17 @@ class FreshRewardsCfg(RewardsCfg):
         params={'command_name':'base_velocity','std':FRESH_TRACK_YAW_STD,
                 'wide_std':FRESH_TRACK_YAW_WIDE_STD,'wide_weight':FRESH_TRACK_YAW_WIDE_WEIGHT})
     lin_vel_z_l2=RewardTermCfg(func=go2_rewards.lin_vel_z_l2,weight=-2.)
-    # Scaled for 49.15 kg Thunder V5 (120 Nm legs, 17 Nm wheels); exclude hip joints so static
-    # lateral cantilever torque never incentivizes inward leg pinching under the chassis.
+    # Scaled for 49.15 kg Thunder V5 (120 Nm legs, 17 Nm wheels); thigh/calf use full L2 while hips
+    # use a 10 Nm deadband (zero below static gravity load) to kill 16-28 Nm internal cruise squeeze.
     joint_torques_l2=RewardTermCfg(func=lab_mdp.joint_torques_l2,weight=FRESH_JOINT_TORQUES_L2_WEIGHT,params={'asset_cfg':THIGH_CALF})
+    hip_torque_deadband_l2=RewardTermCfg(func=mdp.hip_torque_deadband_l2,weight=HIP_TORQUE_DEADBAND_WEIGHT,
+        params={'asset_cfg':HIPS,'deadband_nm':HIP_TORQUE_DEADBAND_NM,
+                'max_penalty':HIP_TORQUE_DEADBAND_MAX_PENALTY})
     wheel_torques_l2=RewardTermCfg(func=lab_mdp.joint_torques_l2,weight=FRESH_WHEEL_TORQUES_L2_WEIGHT,params={'asset_cfg':WHEELS})
     joint_acc_l2=RewardTermCfg(func=go2_rewards.clipped_joint_acc_l2,weight=-3.e-7,
         params={'asset_cfg':LEGS,'max_penalty':1.e8})
-    joint_power=RewardTermCfg(func=go2_rewards.joint_power,weight=-1.5e-5,params={'asset_cfg':LEGS})
+    joint_power=RewardTermCfg(func=mdp.asymmetric_joint_power,weight=FRESH_JOINT_POWER_WEIGHT,
+        params={'asset_cfg':LEGS,'neg_power_scale':FRESH_JOINT_NEG_POWER_SCALE})
     joint_pos_limits=RewardTermCfg(func=lab_mdp.joint_pos_limits,weight=-2.,params={'asset_cfg':LEGS})
     action_rate_l2=RewardTermCfg(func=go2_rewards.clipped_action_rate_l2,weight=FRESH_ACTION_RATE_L2_WEIGHT,
         params={'max_penalty':20.})
@@ -293,7 +302,10 @@ class FreshRewardsCfg(RewardsCfg):
                 'max_lin_cmd':YAW_STALL_MAX_LIN_CMD_MPS,
                 'target_progress_ratio':YAW_STALL_TARGET_PROGRESS_RATIO})
     wheel_action_rate_l2=RewardTermCfg(func=mdp.wheel_action_rate_l2,weight=WHEEL_ACTION_RATE_L2_WEIGHT)
-    leg_torque_barrier_l2=None
+    leg_torque_barrier_l2=RewardTermCfg(func=mdp.leg_torque_barrier_l2,weight=LEG_TORQUE_BARRIER_WEIGHT,
+        params={'asset_cfg':LEGS,'torque_threshold_nm':LEG_TORQUE_BARRIER_NM,
+                'scale_nm':LEG_TORQUE_BARRIER_SCALE_NM,
+                'max_penalty':LEG_TORQUE_BARRIER_MAX_PENALTY})
     knee_collapse_guard_l2=RewardTermCfg(func=mdp.knee_collapse_guard_l2,weight=KNEE_COLLAPSE_GUARD_L2_WEIGHT,
         params={'asset_cfg':CALVES,'min_calf_rad':KNEE_COLLAPSE_MIN_CALF_RAD,
                 'smooth_terrains':mdp.SMOOTH_ROLLING_TERRAINS + mdp.CROSSFALL_TERRAINS})
