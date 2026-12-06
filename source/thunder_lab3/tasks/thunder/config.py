@@ -13,11 +13,11 @@ import numpy as np
 import torch
 
 # Release version, task & schema identifiers
-VERSION = "0.0.8"
+VERSION = "0.0.9"
 LOCOMOTION_TASK_ID = "Thunder-Locomotion-v0"
 LEGACY_TASK_ID = "Thunder-Newpose-Newton3-v0"
 EXPERIMENT_NAME = "thunder_locomotion"
-TERRAIN_SCHEMA = "thunder_locomotion_v0_0_8"
+TERRAIN_SCHEMA = "thunder_locomotion_v0_0_9"
 PHYSICS_SCHEMA = "newton_mjwarp_triangle_v1"
 
 # PPO / MoE-CTS anti-divergence, annealing & blind-student balance
@@ -80,6 +80,7 @@ STANDSTILL_TO_YAW_SNAP_MAX_RAD_S = 2.2
 STAIR_MID_STOP_PROB = 0.12                 # Mid-stair stop-and-go probability for operator stick-release safety on stairs
 STAIR_MID_STOP_MIN_S = 1.5
 STAIR_MID_STOP_MAX_S = 2.5
+STAIR_STRAIGHT_CMD_PROB = 0.55             # Share of moving stair commands forced to pure straight (vx, 0, 0) matching real stick driving
 
 # Braking, anti-flip, anti-stall stair climb, & gentle air-spin hygiene (v0.0.6e holistic)
 BRAKING_PITCH_ROLL_RATE_L2_WEIGHT = -0.15  # Suppresses sudden pitch-down/rearing angular velocity spikes on hard stops
@@ -104,6 +105,10 @@ STAIRS_DOWN_IMPACT_THRESHOLD_N = 650.0     # Zero penalty on soft <=650 N step-d
 STAIRS_DOWN_IMPACT_SCALE_N = 350.0         # Normalized excess scale for per-wheel landing impact on stairs_down
 STAIRS_DOWN_MAX_VZ_MPS = 0.55              # Clears smooth steady descent (up to 1 m/s on L9) while curbing free-fall plunges & bounces
 STAIRS_DOWN_SOFT_DESCENT_MAX_PENALTY = 12.0
+STAIR_STRAIGHT_COURSE_WEIGHT = -2.0        # Keeps straight stair climbs on centerline while allowing +-4 deg staggered stepping
+STAIR_STRAIGHT_YAW_DEADBAND_RAD = 0.07     # +-4.0 deg heading deadband letting alternating front wheels climb stairs freely
+STAIR_STRAIGHT_LAT_DEADBAND_M = 0.06       # +-6 cm lateral corridor deadband preventing 0.8-1.1 m unilateral stair drift
+STAIR_STRAIGHT_MAX_PENALTY = 8.0
 HIP_TORQUE_DEADBAND_NM = 10.0              # Free below 10 Nm static gravity cantilever load (never induces inward hip pinching)
 HIP_TORQUE_DEADBAND_WEIGHT = -1.2e-4       # Gated strictly to straight flat/standing (locks hip heat <200 permanently; zero turn/stair drag)
 HIP_TORQUE_DEADBAND_MAX_PENALTY = 5000.0   # Per-env cap bounding extreme collision torque spikes
@@ -137,6 +142,7 @@ FRESH_WHEEL_TORQUES_L2_WEIGHT = -1.5e-4  # Lowered 5x from -7.5e-4 so 40-deg slo
 # All-terrain slight inward hip tuck (0.08 rad) + outward/over-inward barriers, deadbanded anti-rearing, flat levelness, and yaw tracking
 FRESH_HIP_POS_PENALTY_WEIGHT = -0.25     # Active on all terrains; centers hips on a subtle 4.6 deg inward stance
 FRESH_HIP_TUCK_TARGET_RAD = 0.08         # Subtle inward adduction target (+0.08 rad ~ 4.6 deg; matches 0.4500 m static FK)
+FRESH_HIP_DEADBAND_RAD = 0.035           # +-2.0 deg free band [0.045, 0.115] rad eliminating locked-tire flat cruise hip fight
 FRESH_HIP_STRAIGHT_SCALE = 2.5           # Tightens straight walking & smooth slopes while relaxing smoothly on turns
 FRESH_HIP_LATERAL_STD = 0.35             # Smooth Gaussian relaxation over sqrt(vy^2 + (0.5*wz)^2)
 FRESH_HIP_L2_SCALE = 2.0                 # Quadratic gradient around 0.08 rad tuck target
@@ -148,9 +154,10 @@ FRESH_EXCESS_TILT_WEIGHT = -8.0          # Quadratic penalty only beyond pitch >
 FRESH_MAX_PITCH_DEG = 42.0               # Clears 40-deg ramps & parallel L9 stairs straight-on (38 deg caused ramp crabbing)
 FRESH_MAX_ROLL_DEG = 10.0                # Headroom for lateral stairs & 20 cm boxes while guarding against roll
 FRESH_FLAT_ORIENTATION_L2_WEIGHT = -5.0  # Keeps chassis flat/level at high speed on flat without resisting 40-deg slopes
-FRESH_TRACK_YAW_STD = 0.35               # Sharp narrow core (70%) for crisp oblique-stair heading hold & high-speed cornering
+FRESH_TRACK_YAW_STD = 0.35               # Sharp narrow core (100% active on straight/micro-yaw) for crisp stair heading hold
 FRESH_TRACK_YAW_WIDE_STD = 1.60          # Wide startup basin keeping strong pull across +-1.5..2.2 rad/s step snaps
-FRESH_TRACK_YAW_WIDE_WEIGHT = 0.30       # Dual-scale blend: 0.70*narrow + 0.30*wide (exact 1.0 peak; crisp turns + instant snap)
+FRESH_TRACK_YAW_WIDE_WEIGHT = 0.30       # Dual-scale blend active only above wide_min_cmd (60 ms snap + razor-straight climb)
+FRESH_TRACK_YAW_WIDE_MIN_CMD_RAD_S = 0.35  # Below 0.35 rad/s uses 100% narrow core; ramps to 0.30 wide basin by 0.70 rad/s
 
 # Wheeled-legged rolling suspension discipline (hold tight posture on flat/slopes/stairs_down without restricting climb)
 FRESH_JOINT_POS_PENALTY_WEIGHT = -0.01       # 1x moving baseline on stairs_up/boxes/rough/wave

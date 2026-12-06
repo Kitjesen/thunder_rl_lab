@@ -29,6 +29,7 @@ from .config import (
     STAIR_MID_STOP_MIN_S,
     STAIR_MID_STOP_PROB,
     STAIR_STALL_PROGRESS_RATIO,
+    STAIR_STRAIGHT_CMD_PROB,
     STANDSTILL_TO_YAW_SNAP_MAX_RAD_S,
     STANDSTILL_TO_YAW_SNAP_MIN_RAD_S,
     STANDSTILL_TO_YAW_SNAP_PROB,
@@ -340,6 +341,17 @@ class ThunderRLGymVelocityCommand(TerrainProgress, RLGymVelCommand):
                 ).uniform_(float(STAIR_MID_STOP_MIN_S), float(STAIR_MID_STOP_MAX_S))
                 burst_mask = burst_mask | mid_stop_mask
 
+        straight_prob = float(getattr(self.cfg, "stair_straight_cmd_prob", STAIR_STRAIGHT_CMD_PROB))
+        if straight_prob > 0.0:
+            straight_elig = stair_mask & (self.velocity_command_b[ids, 0].abs() > 0.20)
+            straight_mask = straight_elig & (torch.rand(len(ids), device=self.device) < straight_prob)
+            if bool(straight_mask.any()):
+                s_ids = ids[straight_mask]
+                self.velocity_command_b[s_ids, 1] = 0.0
+                self.velocity_command_b[s_ids, 2] = 0.0
+                self._requested_velocity_command_b[s_ids, 1] = 0.0
+                self._requested_velocity_command_b[s_ids, 2] = 0.0
+
         stair_hold = float(getattr(self.cfg, "stair_resampling_time", 0.0) or 0.0)
         if stair_hold > float(self.cfg.resampling_time):
             moving_mask = torch.linalg.vector_norm(self.velocity_command_b[ids, :2], dim=1) > 0.1
@@ -545,3 +557,4 @@ class ThunderRLGymVelocityCommandCfg(RLGymVelCommandCfg):
     pure_yaw_spin_prob: float = PURE_YAW_SPIN_PROB
     standstill_to_yaw_snap_prob: float = STANDSTILL_TO_YAW_SNAP_PROB
     stair_mid_stop_prob: float = STAIR_MID_STOP_PROB
+    stair_straight_cmd_prob: float = STAIR_STRAIGHT_CMD_PROB

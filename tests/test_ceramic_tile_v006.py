@@ -22,6 +22,7 @@ from thunder_lab3.tasks.thunder.config import (
     ENTROPY_ANNEAL_START_LOCAL_ITER,
     FRESH_ACTION_RATE_L2_WEIGHT,
     FRESH_ACTION_SMOOTHNESS_L2_WEIGHT,
+    FRESH_HIP_DEADBAND_RAD,
     FRESH_JOINT_NEG_POWER_SCALE,
     FRESH_JOINT_POWER_WEIGHT,
     FRESH_SMOOTH_SYMMETRY_PURE_YAW_DIAG_SCALE,
@@ -31,6 +32,7 @@ from thunder_lab3.tasks.thunder.config import (
     FRESH_TOUCHDOWN_STAIRS_DOWN_SCALE,
     FRESH_TOUCHDOWN_VEL_WEIGHT,
     FRESH_TRACK_YAW_STD,
+    FRESH_TRACK_YAW_WIDE_MIN_CMD_RAD_S,
     FRESH_TRACK_YAW_WIDE_STD,
     FRESH_TRACK_YAW_WIDE_WEIGHT,
     HIP_TORQUE_DEADBAND_NM,
@@ -51,6 +53,11 @@ from thunder_lab3.tasks.thunder.config import (
     STAIR_STALL_PENALTY_WEIGHT,
     STAIR_STALL_PROGRESS_RATIO,
     STAIR_STALL_TARGET_PROGRESS_RATIO,
+    STAIR_STRAIGHT_CMD_PROB,
+    STAIR_STRAIGHT_COURSE_WEIGHT,
+    STAIR_STRAIGHT_LAT_DEADBAND_M,
+    STAIR_STRAIGHT_MAX_PENALTY,
+    STAIR_STRAIGHT_YAW_DEADBAND_RAD,
     STAIRS_DOWN_IMPACT_SCALE_N,
     STAIRS_DOWN_IMPACT_THRESHOLD_N,
     STAIRS_DOWN_MAX_VZ_MPS,
@@ -87,8 +94,8 @@ except ImportError:
 
 class CeramicTileV006OfflineTests(unittest.TestCase):
     def test_v006_constants_target_ceramic_tile_and_bidirectional_stairs(self):
-        self.assertEqual(VERSION, "0.0.8")
-        self.assertEqual(TERRAIN_SCHEMA, "thunder_locomotion_v0_0_8")
+        self.assertEqual(VERSION, "0.0.9")
+        self.assertEqual(TERRAIN_SCHEMA, "thunder_locomotion_v0_0_9")
         self.assertEqual(TERRAIN_BASE_FRICTION, 0.01)
         self.assertEqual(DEFAULT_ROBOT_FRICTION, 0.85)
         self.assertEqual(CERAMIC_TILE_FRICTION_RANGE, (0.35, 0.65))
@@ -144,6 +151,13 @@ class CeramicTileV006OfflineTests(unittest.TestCase):
         self.assertEqual(STAIRS_DOWN_SOFT_DESCENT_MAX_PENALTY, 12.0)
         self.assertEqual(FRESH_SMOOTH_SYMMETRY_PURE_YAW_FLOOR, 0.75)
         self.assertEqual(FRESH_SMOOTH_SYMMETRY_PURE_YAW_DIAG_SCALE, 2.0)
+        self.assertEqual(FRESH_TRACK_YAW_WIDE_MIN_CMD_RAD_S, 0.35)
+        self.assertEqual(FRESH_HIP_DEADBAND_RAD, 0.035)
+        self.assertEqual(STAIR_STRAIGHT_CMD_PROB, 0.55)
+        self.assertEqual(STAIR_STRAIGHT_COURSE_WEIGHT, -2.0)
+        self.assertEqual(STAIR_STRAIGHT_YAW_DEADBAND_RAD, 0.07)
+        self.assertEqual(STAIR_STRAIGHT_LAT_DEADBAND_M, 0.06)
+        self.assertEqual(STAIR_STRAIGHT_MAX_PENALTY, 8.0)
 
     def test_stair_stall_progress_ratio_supports_custom_threshold(self):
         # Climbing at 0.42x commanded speed: demoted under default 0.50, preserved under 0.35; true stall (0.20x) demotes.
@@ -642,6 +656,109 @@ class CeramicTileV006IsaacLabTests(unittest.TestCase):
         torch.testing.assert_close(sym_loss[:3], torch.tensor([0.11, 0.16, 0.015]), atol=1e-5, rtol=0)
         self.assertLess(float(sym_loss[3]), 0.001)
         self.assertLess(float(sym_loss[4]), 0.001)
+
+    def test_v009_stair_straight_course_conditional_yaw_and_hip_deadband(self):
+        import math
+        from isaaclab.managers import SceneEntityCfg
+        from isaaclab.utils.math import quat_from_euler_xyz
+        from thunder_lab3.tasks.thunder.mdp import terms as mdp_terms
+        from tests.test_commands import fixture
+
+        # 1. track_ang_vel_z_dual_exp with wide_min_cmd=0.35 uses 100% pure narrow Gaussian at cmd_wz=0
+        #    and full 0.30 wide startup basin at cmd_wz=+-1.5.
+        cmd_y = torch.tensor([[0.0, 0.0, 0.0], [0.0, 0.0, 1.5], [0.0, 0.0, 1.5]])
+        ang_y = torch.tensor([[0.0, 0.0, 0.35], [0.0, 0.0, 0.0], [0.0, 0.0, 0.10]])
+        env_y = NS(
+            scene={"robot": NS(data=NS(root_ang_vel_b=NS(torch=ang_y)))},
+            command_manager=NS(get_command=lambda _: cmd_y),
+        )
+        r_cond = mdp_terms.track_ang_vel_z_dual_exp(env_y, wide_min_cmd=FRESH_TRACK_YAW_WIDE_MIN_CMD_RAD_S)
+        torch.testing.assert_close(r_cond[0], torch.tensor(math.exp(-1.0)), atol=1e-5, rtol=0)
+        self.assertGreater(float(r_cond[2] - r_cond[1]), 0.005)
+
+        # 2. StairStraightCourse: allows +-4 deg / +-6 cm staggered stepping freely, penalizes unilateral drift,
+        #    exempts flat and turning commands, and works relative to oblique spawn yaw.
+        term = object.__new__(mdp_terms.StairStraightCourse)
+        term.ref_pos_xy = torch.zeros((4, 2))
+        term.ref_yaw = torch.zeros(4)
+        term.active_prev = torch.zeros(4, dtype=torch.bool)
+
+        pos = torch.zeros(4, 3)
+        yaw0 = torch.tensor([0.0, 0.0, 0.35, 0.0])  # env 2 spawned at +20 deg oblique
+        quat = quat_from_euler_xyz(torch.zeros(4), torch.zeros(4), yaw0)
+        ang = torch.zeros(4, 3)
+        grav = torch.tensor([[0.0, 0.0, -1.0]] * 4)
+        cmd = torch.tensor([
+            [0.8, 0.0, 0.0],  # env 0: flat -> exempt
+            [0.8, 0.0, 0.0],  # env 1: stairs straight
+            [0.8, 0.0, 0.0],  # env 2: stairs oblique straight
+            [0.8, 0.0, 0.5],  # env 3: stairs turning -> exempt
+        ])
+        robot = NS(data=NS(
+            root_pos_w=NS(torch=pos), root_quat_w=NS(torch=quat),
+            root_ang_vel_b=NS(torch=ang), projected_gravity_b=NS(torch=grav),
+        ))
+        env = NS(
+            num_envs=4, device="cpu", episode_length_buf=torch.tensor([1, 1, 1, 1], dtype=torch.long),
+            scene={"robot": robot}, command_manager=NS(get_command=lambda _: cmd),
+        )
+        stairs_mask = torch.tensor([False, True, True, True])
+        with patch.object(mdp_terms, "_terrain_type_mask", return_value=stairs_mask):
+            # Step 1: snapshot refs -> all zero
+            loss1 = term(env)
+            torch.testing.assert_close(loss1, torch.zeros(4), atol=1e-6, rtol=0)
+            # Step 2: env 1 tiny staggered step (+3 deg, +4 cm lat -> within deadband -> 0.0);
+            #         env 2 moves +2.0m straight along its +20 deg heading (+0.0 lat_err, 0 dyaw -> 0.0)
+            env.episode_length_buf[:] = 20
+            pos[1, 0], pos[1, 1] = 1.0, 0.04
+            pos[2, 0], pos[2, 1] = 2.0 * math.cos(0.35), 2.0 * math.sin(0.35)
+            quat[:] = quat_from_euler_xyz(torch.zeros(4), torch.zeros(4), torch.tensor([0.0, 0.05, 0.35, 0.5]))
+            loss2 = term(env)
+            torch.testing.assert_close(loss2, torch.zeros(4), atol=1e-5, rtol=0)
+            # Step 3: env 1 drifts +17 deg (0.297 rad) & +0.56 m sideways -> strong penalty; env 0/3 stay 0.0
+            pos[0, 1] = 1.0
+            pos[1, 1] = 0.56
+            quat[:] = quat_from_euler_xyz(torch.zeros(4), torch.zeros(4), torch.tensor([0.5, 0.297, 0.35, 0.5]))
+            loss3 = term(env)
+            self.assertEqual(float(loss3[0]), 0.0)
+            self.assertEqual(float(loss3[3]), 0.0)
+            expected_1 = 4.0 * (0.297 - 0.07) ** 2 + 2.5 * (0.56 - 0.06) ** 2
+            torch.testing.assert_close(loss3[1], torch.tensor(expected_1), atol=1e-4, rtol=0)
+
+        # 3. hip_deviation_l1 deadband_rad=0.035 gives exact zero inside [0.045, 0.115] rad inward adduction
+        #    while still penalizing outward splay past 0.0 and over-inward past 0.14.
+        # Inward signs for FR/FL/RR/RL: (-1, +1, +1, -1)
+        q_hip = torch.tensor([
+            [-0.05, 0.05, 0.11, -0.11],   # all within 0.08 +- 0.035 -> 0.0
+            [0.05, -0.05, -0.05, 0.05],   # splayed outward past 0.0 -> strong penalty
+        ])
+        h_robot = NS(
+            joint_names=["fr_hip_joint", "fl_hip_joint", "rr_hip_joint", "rl_hip_joint"],
+            data=NS(joint_pos=NS(torch=q_hip), default_joint_pos=NS(torch=torch.zeros_like(q_hip))),
+        )
+        h_env = NS(
+            scene={"robot": h_robot},
+            command_manager=NS(get_command=lambda _: torch.tensor([[2.0, 0.0, 0.0], [2.0, 0.0, 0.0]])),
+        )
+        h_cfg = SceneEntityCfg("robot")
+        h_cfg.joint_ids = [0, 1, 2, 3]
+        h_loss = mdp_terms.hip_deviation_l1(
+            h_env, h_cfg, tuck_target_rad=0.08, deadband_rad=FRESH_HIP_DEADBAND_RAD,
+            straight_scale=2.5, lateral_std=0.35, l2_scale=2.0, outward_l1_scale=1.5, outward_l2_scale=6.0,
+        )
+        torch.testing.assert_close(h_loss[0], torch.tensor(0.0), atol=1e-6, rtol=0)
+        self.assertGreater(float(h_loss[1]), 1.0)
+
+        # 4. STAIR_STRAIGHT_CMD_PROB forces moving stair commands to pure straight (vx, 0, 0).
+        scfg = fixture()[2]
+        scfg.stair_mid_stop_prob = 0.0
+        scfg.stair_straight_cmd_prob = 1.0
+        sterm, senv, _ = fixture(("pyramid_stairs_inv",) * 16, counter=2400, cfg=scfg)
+        senv.episode_length_buf[:] = 30
+        sterm._resample(list(range(16)))
+        moving_x = sterm.velocity_command_b[:, 0].abs() > 0.20
+        if bool(moving_x.any()):
+            torch.testing.assert_close(sterm.velocity_command_b[moving_x, 1:], torch.zeros(int(moving_x.sum()), 2))
 
 
 if __name__ == "__main__":

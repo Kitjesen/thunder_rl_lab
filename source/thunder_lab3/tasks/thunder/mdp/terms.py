@@ -18,6 +18,7 @@ from ..config import (
     AIRBORNE_WHEEL_SPIN_YAW_LEVER_M,
     FRESH_JOINT_NEG_POWER_SCALE,
     FRESH_TRACK_YAW_STD,
+    FRESH_TRACK_YAW_WIDE_MIN_CMD_RAD_S,
     FRESH_TRACK_YAW_WIDE_STD,
     FRESH_TRACK_YAW_WIDE_WEIGHT,
     HIP_TORQUE_DEADBAND_MAX_PENALTY,
@@ -28,6 +29,9 @@ from ..config import (
     LEG_TORQUE_BARRIER_SCALE_NM,
     STAIR_STALL_MIN_CMD_MPS,
     STAIR_STALL_TARGET_PROGRESS_RATIO,
+    STAIR_STRAIGHT_LAT_DEADBAND_M,
+    STAIR_STRAIGHT_MAX_PENALTY,
+    STAIR_STRAIGHT_YAW_DEADBAND_RAD,
     STAIRS_DOWN_IMPACT_SCALE_N,
     STAIRS_DOWN_IMPACT_THRESHOLD_N,
     STAIRS_DOWN_MAX_VZ_MPS,
@@ -249,20 +253,27 @@ def track_ang_vel_z_dual_exp(
     std: float = FRESH_TRACK_YAW_STD,
     wide_std: float = FRESH_TRACK_YAW_WIDE_STD,
     wide_weight: float = FRESH_TRACK_YAW_WIDE_WEIGHT,
+    wide_min_cmd: float = 0.0,
     command_name: str = "base_velocity",
     asset_cfg: SceneEntityCfg = SceneEntityCfg("robot"),
 ) -> torch.Tensor:
-    """Dual-scale yaw tracking: sharp steady-state core plus wide step-jump startup basin.
+    """Dual-scale yaw tracking: sharp steady-state core plus conditional wide step-jump startup basin.
 
-    A pure narrow Gaussian (std=0.35) decays to ~1e-8 at |wz_cmd| >= 1.5 rad/s from standstill,
-    killing the startup gradient on single-tick step commands. Blending wide_std=1.25 (30%) keeps
-    peak reward == 1.0 at zero error while preserving strong launch gradient across +-1.5..+-2.0 rad/s.
+    When ``wide_min_cmd > 0`` (e.g. 0.35 rad/s), straight walking/climbing (``cmd_wz == 0``) and
+    micro-turns retain 100% pure narrow Gaussian stiffness (preventing slow stair heading drift),
+    while large step-jump yaw commands (``|cmd_wz| >= 2 * wide_min_cmd``) blend ``wide_weight`` of
+    the wide basin for instant 60-80 ms standstill launch.
     """
     asset = env.scene[asset_cfg.name]
     cmd_wz = env.command_manager.get_command(command_name)[:, 2]
     act_wz = tensor(asset.data.root_ang_vel_b)[:, 2]
     err_sq = torch.square(cmd_wz - act_wz)
-    w_wide = float(wide_weight)
+    if float(wide_min_cmd) > 0.0:
+        span = max(float(wide_min_cmd), 1.0e-6)
+        ramp = ((cmd_wz.abs() - float(wide_min_cmd)) / span).clamp(0.0, 1.0)
+        w_wide = float(wide_weight) * ramp
+    else:
+        w_wide = float(wide_weight)
     narrow = torch.exp(-err_sq / (float(std) ** 2))
     wide = torch.exp(-err_sq / (float(wide_std) ** 2))
     return (1.0 - w_wide) * narrow + w_wide * wide
@@ -589,7 +600,8 @@ def hip_deviation_l1(env, asset_cfg, command_name='base_velocity', lateral_cmd_i
                      straight_scale=4.0, lateral_threshold=0.05, target_pos=None,
                      lateral_std=None, inward_scale=1.0, inward_signs=(-1.0, 1.0, 1.0, -1.0),
                      tuck_target_rad=None, l2_scale=0.0, outward_l1_scale=1.0,
-                     outward_l2_scale=0.0, over_inward_rad=None, over_inward_l2_scale=0.0):
+                     outward_l2_scale=0.0, over_inward_rad=None, over_inward_l2_scale=0.0,
+                     deadband_rad=0.0):
     """Penalize hip abduction deviation across all terrains, with stronger inward anti-pinch.
 
     Defaults preserve historical behavior; setting ``target_pos=0.0``, ``inward_scale=1.5``,
@@ -628,13 +640,17 @@ def hip_deviation_l1(env, asset_cfg, command_name='base_velocity', lateral_cmd_i
     else:
         ref = float(target_pos)
     err = q - ref
-    mag = err.abs()
+    if float(deadband_rad) > 0.0:
+        eff_abs = (err.abs() - float(deadband_rad)).clamp_min(0.0)
+    else:
+        eff_abs = err.abs()
+    mag = eff_abs
     if float(inward_scale) != 1.0:
         inward = (q * signs) > 0.0
         mag = torch.where(inward, float(inward_scale) * mag, mag)
     per_joint = mag
     if float(l2_scale) != 0.0:
-        per_joint = per_joint + float(l2_scale) * err.square()
+        per_joint = per_joint + float(l2_scale) * eff_abs.square()
     if signs is not None:
         q_in = q * signs
         if float(outward_l1_scale) != 1.0 or float(outward_l2_scale) != 0.0:
@@ -842,6 +858,70 @@ def stairs_down_soft_descent(
         total = total * (-tensor(data.projected_gravity_b)[:, 2]).clamp(0.0, 0.7) / 0.7
     on_sd = _terrain_type_mask(env, STAIRS_DOWN_TERRAINS)
     return torch.where(on_sd, total, 0.0)
+
+
+class StairStraightCourse(ManagerTermBase):
+    """Keep straight stair traversal on a dead-straight corridor while allowing staggered stepping.
+
+    Strictly active on stairs when commanded straight (``|cmd_vx| > min_vx_mps``, ``|cmd_vy| < max_vy_mps``,
+    ``|cmd_wz| < max_wz_rad_s``). Snapshots ``(ref_pos_xy, ref_yaw)`` upon entering each straight-stair
+    segment and allows a ``+-yaw_deadband_rad`` (default +-4 deg) heading band and ``+-lat_deadband_m``
+    (default +-6 cm) lateral band so front wheels can freely alternate/stagger over risers, while strongly
+    penalizing cumulative unilateral yaw arc or corridor drift into stair railings.
+    """
+
+    def __init__(self, cfg, env):
+        super().__init__(cfg, env)
+        self.ref_pos_xy = torch.zeros((env.num_envs, 2), device=env.device)
+        self.ref_yaw = torch.zeros(env.num_envs, device=env.device)
+        self.active_prev = torch.zeros(env.num_envs, device=env.device, dtype=torch.bool)
+
+    def reset(self, env_ids=None):
+        ids = env_indices(env_ids, self.ref_yaw.shape[0], self.ref_yaw.device)
+        self.active_prev[ids] = False
+
+    def __call__(
+        self,
+        env,
+        command_name: str = "base_velocity",
+        min_vx_mps: float = 0.20,
+        max_vy_mps: float = 0.05,
+        max_wz_rad_s: float = 0.05,
+        yaw_deadband_rad: float = STAIR_STRAIGHT_YAW_DEADBAND_RAD,
+        lat_deadband_m: float = STAIR_STRAIGHT_LAT_DEADBAND_M,
+        max_penalty: float = STAIR_STRAIGHT_MAX_PENALTY,
+    ) -> torch.Tensor:
+        cmd = env.command_manager.get_command(command_name)
+        on_stairs = _terrain_type_mask(env, STAIRS_UP_TERRAINS + STAIRS_DOWN_TERRAINS)
+        straight_cmd = (
+            on_stairs
+            & (cmd[:, 0].abs() > float(min_vx_mps))
+            & (cmd[:, 1].abs() < float(max_vy_mps))
+            & (cmd[:, 2].abs() < float(max_wz_rad_s))
+        )
+        data = env.scene["robot"].data
+        pos_xy = tensor(data.root_pos_w)[:, :2]
+        _, _, yaw = euler_xyz_from_quat(tensor(data.root_quat_w))
+
+        entered = straight_cmd & (~self.active_prev)
+        ep_len = getattr(env, "episode_length_buf", None)
+        if ep_len is not None:
+            entered = entered | (straight_cmd & (ep_len <= 1))
+        self.ref_pos_xy = torch.where(entered.unsqueeze(1), pos_xy, self.ref_pos_xy)
+        self.ref_yaw = torch.where(entered, yaw, self.ref_yaw)
+        self.active_prev = straight_cmd
+
+        dyaw = wrap_to_pi(yaw - self.ref_yaw)
+        yaw_excess = (dyaw.abs() - float(yaw_deadband_rad)).clamp_min(0.0)
+        dxy = pos_xy - self.ref_pos_xy
+        lat_err = -dxy[:, 0] * torch.sin(self.ref_yaw) + dxy[:, 1] * torch.cos(self.ref_yaw)
+        lat_excess = (lat_err.abs() - float(lat_deadband_m)).clamp_min(0.0)
+        wz = tensor(data.root_ang_vel_b)[:, 2]
+
+        cost = (4.0 * yaw_excess.square() + 2.5 * lat_excess.square() + 0.35 * wz.square()).clamp(max=float(max_penalty))
+        if getattr(data, "projected_gravity_b", None) is not None:
+            cost = cost * (-tensor(data.projected_gravity_b)[:, 2]).clamp(0.0, 0.7) / 0.7
+        return torch.where(straight_cmd, cost, 0.0)
 
 
 def tilt_flags(gravity):
