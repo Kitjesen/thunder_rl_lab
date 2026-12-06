@@ -313,26 +313,32 @@ class RecoveryRewardsCfg:
 
 @configclass
 class RecoveryPolishRewardsCfg(RecoveryRewardsCfg):
-    """Stage 2 safety, ultra-low-torque/power, zero-self-collision & exact-POSE reward table."""
+    """Stage 2 balanced safety, ultra-low-torque/power, zero-self-collision & exact-POSE reward table.
 
+    Calibrated from v4_polish iter 1001 audit: keep strong torque-spike & 68% battery-derating pressure while
+    moderating power/speed penalties so 49 kg supine rollovers use clean low-torque momentum instead of slow stall-grinding.
+    """
+
+    upright_progress = RewardTermCfg(func=rec_mdp.upright_progress, weight=7.5)
+    upright_rate_progress = RewardTermCfg(func=rec_mdp.upright_rate_progress, weight=3.0)
     target_pose_gated = RewardTermCfg(func=rec_mdp.target_pose_gated, weight=4.5, params={"sigma_sq": 0.12})
     upright_stillness_hold = RewardTermCfg(func=rec_mdp.upright_stillness_hold, weight=4.5)
     airborne_wheel_spin = RewardTermCfg(func=rec_mdp.airborne_wheel_spin, weight=-0.30)
     lidar_and_base_impact = RewardTermCfg(
-        func=rec_mdp.lidar_and_base_impact, weight=-2.00, params={"inv_scale_val": 0.50}
+        func=rec_mdp.lidar_and_base_impact, weight=-1.50, params={"inv_scale_val": 0.40}
     )
     wheel_self_collision = RewardTermCfg(
         func=rec_mdp.wheel_self_collision_guard, weight=-15.0, params={"min_gap_m": 0.08}
     )
     safe_flip_speed_cap = RewardTermCfg(
         func=rec_mdp.safe_flip_speed_cap,
-        weight=-2.50,
-        params={"base_cap": 3.0, "leg_cap": 5.5, "unbounded": True},
+        weight=-0.80,
+        params={"base_cap": 4.0, "leg_cap": 8.0, "unbounded": True},
     )
-    leg_torque_l2 = RewardTermCfg(func=rec_mdp.leg_torque_l2, weight=-7.5e-5)
+    leg_torque_l2 = RewardTermCfg(func=rec_mdp.leg_torque_l2, weight=-6.5e-5)
     leg_torque_soft_excess = RewardTermCfg(
         func=rec_mdp.leg_torque_soft_excess,
-        weight=-8.0,
+        weight=-6.0,
         params={"threshold_nm": 68.0, "scale_nm": 20.0},
     )
     leg_peak_torque_excess = RewardTermCfg(
@@ -342,8 +348,8 @@ class RecoveryPolishRewardsCfg(RecoveryRewardsCfg):
     )
     leg_mech_power_l2 = RewardTermCfg(
         func=rec_mdp.leg_mech_power_l2,
-        weight=-2.50,
-        params={"scale_w": 300.0},
+        weight=-0.60,
+        params={"scale_w": 400.0},
     )
 
 
@@ -437,10 +443,11 @@ class ThunderRecoveryPolishEnvCfg(ThunderRecoveryEnvCfg):
         # Continue directly across mid-to-high terrain levels (L0..L5 -> L9)
         self.scene.terrain.max_init_terrain_level = 5
 
-        # Harsh control latency & jitter (0..60 ms + 25% +1-frame spike)
+        # Harsh control latency & jitter (0..60 ms + 25% +1-frame spike) + smoother 10 rad/s slew cap to cut pinned-leg torque spikes
         self.actions.joint_pos.min_delay = 0
         self.actions.joint_pos.max_delay = 3
         self.actions.joint_pos.jitter_prob = 0.25
+        self.actions.joint_pos.max_target_rate_rad_s = 10.0
         self.actions.joint_vel.min_delay = 0
         self.actions.joint_vel.max_delay = 3
         self.actions.joint_vel.jitter_prob = 0.25
