@@ -25,6 +25,8 @@ from ..config import (
     VISION_CLIMB_CONTACT_THRESHOLD_N,
     VISION_CLIMB_MIN_DECK_Z_M,
     VISION_GAP_NEAR_CHASM_DROP_M,
+    VISION_WHEEL_RADIUS_M,
+    compute_chasm_wheel_wall_penalty,
     compute_grounded_climb_rewards,
 )
 
@@ -272,7 +274,7 @@ def vision_base_height_l2(
 
     scale = torch.ones_like(err)
     scale = torch.where(_mask_union(env, ("stairs_down", "single_curb_step")), torch.full_like(scale, 0.35), scale)
-    scale = torch.where(_mask_union(env, ("stairs_up",)), torch.full_like(scale, 0.20), scale)
+    scale = torch.where(_mask_union(env, ("stairs_up",)), torch.full_like(scale, 0.45), scale)
     scale = torch.where(_mask_union(env, ("discrete_boxes", "stepping_stones", "pallets", "rough_slope")), torch.full_like(scale, 0.25), scale)
     scale = torch.where(_mask_union(env, ("balance_beam",)), torch.full_like(scale, 0.50), scale)
     scale = torch.where(_unobstructed_parkour_mask(env), torch.zeros_like(scale), scale)
@@ -336,39 +338,58 @@ def vision_undesired_contacts(
     return (per_body.sum(dim=1) * scale).clamp(max=float(max_total_penalty))
 
 
+def _pit_dip_margins(env, dtype: torch.dtype) -> torch.Tensor:
+    """Per-env chasm dip tolerance (m): tight 3 cm on flat-deck gap/beam, clears stone/pallet z-jitter."""
+    margins = torch.full((env.num_envs,), 1.0e6, device=env.device, dtype=dtype)
+    margins = torch.where(_mask_union(env, ("gap", "balance_beam")), torch.full_like(margins, 0.03), margins)
+    margins = torch.where(_mask_union(env, ("stepping_stones",)), torch.full_like(margins, 0.11), margins)
+    margins = torch.where(_mask_union(env, ("pallets",)), torch.full_like(margins, 0.14), margins)
+    return margins
+
+
 def wheel_edge_penalty(
     env,
     sensor_cfg: SceneEntityCfg,
     asset_cfg: SceneEntityCfg,
     contact_threshold_n: float = VISION_CLIMB_CONTACT_THRESHOLD_N,
 ) -> torch.Tensor:
-    """Penalize grounded wheels stepping onto 5 cm cliff edges (gap, stones, box_up_down, high_platform)."""
+    """Penalize grounded wheels stepping onto 5 cm cliff edges AND wheels dipping/slamming below chasm deck lips."""
     terrain = env.scene.terrain
     edge_masks = getattr(terrain, "edge_masks", None)
-    if edge_masks is None:
-        return torch.zeros(env.num_envs, device=env.device, dtype=torch.float32)
-
     robot = env.scene[asset_cfg.name]
     sensor = env.scene.sensors[sensor_cfg.name]
-    wheel_xy = tensor(robot.data.body_pos_w)[:, asset_cfg.body_ids, :2]  # (N, 4, 2)
-    origin_xy = env.scene.env_origins[:, :2].unsqueeze(1)
-    size = terrain.cfg.terrain_generator.size
-    res = float(getattr(terrain, "edge_grid_res", 0.05))
-    local_x = wheel_xy[..., 0] - origin_xy[..., 0] + 0.5 * float(size[0])
-    local_y = wheel_xy[..., 1] - origin_xy[..., 1] + 0.5 * float(size[1])
-
-    nx, ny = edge_masks.shape[2], edge_masks.shape[3]
-    in_bounds = (local_x >= 0.0) & (local_x < float(size[0])) & (local_y >= 0.0) & (local_y < float(size[1]))
-    ix = torch.floor(local_x / res).long().clamp(0, nx - 1)
-    iy = torch.floor(local_y / res).long().clamp(0, ny - 1)
-
-    rows = terrain.terrain_levels.unsqueeze(1).expand_as(ix)
-    cols = terrain.terrain_types.unsqueeze(1).expand_as(iy)
-    on_edge = edge_masks[rows, cols, ix, iy] & in_bounds
-
+    wheel_pos_w = tensor(robot.data.body_pos_w)[:, asset_cfg.body_ids, :]  # (N, 4, 3)
     wheel_f = torch.linalg.norm(tensor(sensor.data.net_normal_forces_w)[:, sensor_cfg.body_ids], dim=-1)
     grounded = wheel_f > float(contact_threshold_n)
-    return (on_edge & grounded).float().sum(dim=1)
+
+    edge_pen = torch.zeros(env.num_envs, device=env.device, dtype=wheel_pos_w.dtype)
+    if edge_masks is not None:
+        wheel_xy = wheel_pos_w[..., :2]
+        origin_xy = env.scene.env_origins[:, :2].unsqueeze(1)
+        size = terrain.cfg.terrain_generator.size
+        res = float(getattr(terrain, "edge_grid_res", 0.05))
+        local_x = wheel_xy[..., 0] - origin_xy[..., 0] + 0.5 * float(size[0])
+        local_y = wheel_xy[..., 1] - origin_xy[..., 1] + 0.5 * float(size[1])
+
+        nx, ny = edge_masks.shape[2], edge_masks.shape[3]
+        in_bounds = (local_x >= 0.0) & (local_x < float(size[0])) & (local_y >= 0.0) & (local_y < float(size[1]))
+        ix = torch.floor(local_x / res).long().clamp(0, nx - 1)
+        iy = torch.floor(local_y / res).long().clamp(0, ny - 1)
+
+        rows = terrain.terrain_levels.unsqueeze(1).expand_as(ix)
+        cols = terrain.terrain_types.unsqueeze(1).expand_as(iy)
+        on_edge = edge_masks[rows, cols, ix, iy] & in_bounds
+        edge_pen = (on_edge & grounded).float().sum(dim=1)
+
+    dip_margins = _pit_dip_margins(env, wheel_pos_w.dtype)
+    chasm_pen, _ = compute_chasm_wheel_wall_penalty(
+        wheel_z=wheel_pos_w[..., 2],
+        origin_z=env.scene.env_origins[:, 2],
+        wheel_contact=grounded,
+        dip_margin_m=dip_margins,
+        wheel_radius_m=VISION_WHEEL_RADIUS_M,
+    )
+    return (edge_pen + chasm_pen).clamp(max=8.0)
 
 
 def parkour_stall_penalty(env, min_cmd_x: float = 0.20) -> torch.Tensor:
@@ -419,17 +440,44 @@ def vision_smooth_wheel_air_penalty(
 def vision_obstacle_stride_clearance(
     env,
     sensor_cfg: SceneEntityCfg,
+    asset_cfg: SceneEntityCfg | None = None,
     min_air_s: float = 0.10,
     max_air_s: float = 0.30,
+    trot_scale: float = 0.07,
+    contact_threshold_n: float = VISION_CLIMB_CONTACT_THRESHOLD_N,
 ) -> torch.Tensor:
-    """Reward crisp leg swing clearance on stairs, curbs, discrete boxes, and stepping stones."""
+    """Reward crisp leg swing clearance on obstacles (excluding below-deck chasm wall hits) + diagonal trot on stairs/boxes."""
     active = _mask_union(env, OBSTACLE_STEP_VISION_TERRAINS)
     cmd_norm = torch.linalg.norm(env.command_manager.get_command("base_velocity")[:, :2], dim=1)
+    moving = cmd_norm > 0.15
     sensor = env.scene.sensors[sensor_cfg.name]
-    first_contact = tensor(sensor.compute_first_contact(env.step_dt))[:, sensor_cfg.body_ids]
+    first_contact = tensor(sensor.compute_first_contact(env.step_dt))[:, sensor_cfg.body_ids].bool()
     last_air = tensor(sensor.data.last_air_time)[:, sensor_cfg.body_ids]
+
+    # Never reward slamming a wheel into a chasm wall below deck level
+    if asset_cfg is not None:
+        wheel_z = tensor(env.scene[asset_cfg.name].data.body_pos_w)[:, asset_cfg.body_ids, 2]
+        dip_margins = _pit_dip_margins(env, wheel_z.dtype)
+        _, below_deck = compute_chasm_wheel_wall_penalty(
+            wheel_z=wheel_z,
+            origin_z=env.scene.env_origins[:, 2],
+            wheel_contact=first_contact,
+            dip_margin_m=dip_margins,
+            wheel_radius_m=VISION_WHEEL_RADIUS_M,
+        )
+        first_contact = first_contact & (~below_deck)
+
     reward = ((last_air.clamp(max=float(max_air_s)) - float(min_air_s)).clamp_min(0.0) * first_contact.float()).sum(dim=1)
-    return torch.where(active & (cmd_norm > 0.15), reward, torch.zeros_like(reward))
+
+    # Encourage crisp 2-beat diagonal trot (FR+RL vs FL+RR) on stairs_up, curbs, discrete_boxes (breaks rigid bow-drag)
+    if float(trot_scale) > 0.0:
+        on_trot = _mask_union(env, ("stairs_up", "single_curb_step", "discrete_boxes"))
+        forces = torch.linalg.norm(tensor(sensor.data.net_normal_forces_w)[:, sensor_cfg.body_ids], dim=-1)
+        grounded = forces > float(contact_threshold_n)
+        trot = (grounded[:, 0] == grounded[:, 3]) & (grounded[:, 1] == grounded[:, 2]) & (grounded[:, 0] != grounded[:, 1])
+        reward = reward + float(trot_scale) * (trot & on_trot).float()
+
+    return torch.where(active & moving, reward, torch.zeros_like(reward))
 
 
 def airborne_wheel_spin_l2(
@@ -520,22 +568,36 @@ def vision_hip_deviation_l1(
 
 def vision_orientation_l2(
     env,
-    chasm_max_pitch_deg: float = 25.0,
-    chasm_roll_scale: float = 0.60,
-    chasm_pitch_scale: float = 0.40,
+    chasm_max_pitch_deg: float = 35.0,
+    chasm_roll_scale: float = 0.45,
+    chasm_pitch_scale: float = 0.25,
+    inclined_max_pitch_deg: float = 36.0,
+    inclined_max_roll_deg: float = 10.0,
+    inclined_scale: float = 0.60,
 ) -> torch.Tensor:
-    """Level torso on flat (1x); on gap/beam/stones/pallets suppress roll & >25-deg pitch to keep leaps athletic."""
+    """Level torso on flat (1x); deadbanded tilt guard on chasms and inclined stairs/slopes (prevents bow-crouch & roll)."""
     g = tensor(env.scene["robot"].data.projected_gravity_b)
     flat_pen = g[:, 0].square() + g[:, 1].square()
 
     down = (-g[:, 2]).clamp_min(1.0e-6)
     pitch = torch.atan2(g[:, 0].abs(), torch.hypot(g[:, 1], down))
+    roll = torch.atan2(g[:, 1].abs(), torch.hypot(g[:, 0], down))
+
     pitch_ex = (pitch - math.radians(float(chasm_max_pitch_deg))).clamp_min(0.0)
     chasm_pen = float(chasm_roll_scale) * g[:, 1].square() + float(chasm_pitch_scale) * pitch_ex.square()
 
+    inc_p_ex = (pitch - math.radians(float(inclined_max_pitch_deg))).clamp_min(0.0)
+    inc_r_ex = (roll - math.radians(float(inclined_max_roll_deg))).clamp_min(0.0)
+    inclined_pen = float(inclined_scale) * (inc_p_ex.square() + inc_r_ex.square())
+
     on_flat = _mask_union(env, ("flat",))
     on_chasm = _mask_union(env, ("gap", "balance_beam", "stepping_stones", "pallets"))
-    return torch.where(on_flat, flat_pen, torch.where(on_chasm, chasm_pen, torch.zeros_like(flat_pen)))
+    on_inclined = _mask_union(env, ("stairs_up", "stairs_down", "rough_slope"))
+    return torch.where(
+        on_flat,
+        flat_pen,
+        torch.where(on_chasm, chasm_pen, torch.where(on_inclined, inclined_pen, torch.zeros_like(flat_pen))),
+    )
 
 
 def vision_smooth_symmetry_l2(
@@ -587,6 +649,7 @@ def vision_posture_l1(
     stand_still_scale: float,
     slope_scale: float,
     stairs_down_scale: float,
+    stairs_up_scale: float = 2.0,
     l2_scale: float = 0.0,
     leap_deadband_rad: float = 1.00,
     leap_excess_scale: float = 1.2,
@@ -594,38 +657,53 @@ def vision_posture_l1(
     climb_deadband_rad: float = 1.05,
     climb_excess_scale: float = 1.5,
 ) -> torch.Tensor:
-    """Base rolling posture plus deadbanded over-flexion guards on leaps and climb zones (normal posture on flat climb approaches)."""
-    base = thunder_mdp.flat_rolling_posture_l1(
-        env,
-        asset_cfg=asset_cfg,
-        command_name=command_name,
-        flat_moving_scale=flat_moving_scale,
-        stand_still_scale=stand_still_scale,
-        slope_scale=slope_scale,
-        stairs_down_scale=stairs_down_scale,
-        l2_scale=l2_scale,
-    )
+    """Vision-native terrain posture discipline (fixes name mismatch for rough_slope/stairs_down + climb/leap guards)."""
     data = env.scene[asset_cfg.name].data
     ids = asset_cfg.joint_ids
     diff = (tensor(data.joint_pos)[:, ids] - tensor(data.default_joint_pos)[:, ids]).abs()
+    dev = diff.sum(dim=1)
+    if float(l2_scale) != 0.0:
+        dev = dev + float(l2_scale) * diff.square().sum(dim=1)
+
+    cmd = env.command_manager.get_command(command_name)[:, :3]
+    standing = torch.linalg.vector_norm(cmd, dim=1) < 1.0e-3
+    on_flat = _mask_union(env, ("flat",))
+    on_slope = _mask_union(env, ("rough_slope",))
+    on_stairs_down = _mask_union(env, ("stairs_down",))
+    on_stairs_up = _mask_union(env, ("stairs_up",))
+
+    scale = torch.where(
+        on_flat & standing,
+        torch.full_like(dev, float(stand_still_scale)),
+        torch.where(
+            on_flat,
+            torch.full_like(dev, float(flat_moving_scale)),
+            torch.where(
+                on_slope,
+                torch.full_like(dev, float(slope_scale)),
+                torch.where(
+                    on_stairs_down,
+                    torch.full_like(dev, float(stairs_down_scale)),
+                    torch.where(on_stairs_up, torch.full_like(dev, float(stairs_up_scale)), torch.ones_like(dev)),
+                ),
+            ),
+        ),
+    )
+    out = scale * dev
 
     leap_ex = (diff - float(leap_deadband_rad)).clamp_min(0.0)
     leap_pen = float(leap_excess_scale) * (leap_ex.sum(dim=1) + float(l2_scale) * leap_ex.square().sum(dim=1))
     on_leap = _mask_union(env, ("gap", "balance_beam", "climb_down"))
-    out = torch.where(on_leap, base + leap_pen, base)
+    out = torch.where(on_leap, out + leap_pen, out)
 
-    # Climb tiles: restore normal rolling posture on flat spawn/summit decks; use wide deadband near walls so 85 cm climbs stay free
-    # while blocking exaggerated front-wheel flips over the nose/D435i camera.
     on_climb = _mask_union(env, CLIMB_VISION_TERRAINS)
     if bool(on_climb.any()):
         active_climb = is_active_climb_zone(env)
-        flat_dev = float(climb_flat_scale) * float(flat_moving_scale) * (
-            diff.sum(dim=1) + float(l2_scale) * diff.square().sum(dim=1)
-        )
+        flat_dev = float(climb_flat_scale) * float(flat_moving_scale) * dev
         climb_ex = (diff - float(climb_deadband_rad)).clamp_min(0.0)
         climb_pen = float(climb_excess_scale) * (climb_ex.sum(dim=1) + float(l2_scale) * climb_ex.square().sum(dim=1))
         climb_cost = torch.where(active_climb, climb_pen, flat_dev)
-        out = torch.where(on_climb, out + climb_cost, out)
+        out = torch.where(on_climb, climb_cost, out)
     return out
 
 
@@ -634,11 +712,9 @@ def vision_knee_collapse_guard_l2(
     asset_cfg: SceneEntityCfg,
     min_calf_rad: float,
     smooth_terrains: tuple[str, ...] = SMOOTH_ROLLING_VISION_TERRAINS,
-    extreme_min_calf_rad: float = 0.75,
-    extreme_scale: float = 0.50,
     max_penalty: float = 4.0,
 ) -> torch.Tensor:
-    """Protect normal knee extension on smooth/flat climb approaches while globally blocking extreme calf inversions."""
+    """Protect normal knee extension strictly on flat/rough_slope and non-climb flat decks (never restricts wall climbs, gaps, or stairs)."""
     smooth_cost = thunder_mdp.knee_collapse_guard_l2(
         env,
         asset_cfg=asset_cfg,
@@ -646,16 +722,4 @@ def vision_knee_collapse_guard_l2(
         smooth_terrains=smooth_terrains + CLIMB_VISION_TERRAINS,
         max_penalty=max_penalty,
     )
-    # Relax standard knee threshold inside active wall-climb zones, keeping only the extreme inversion floor globally
-    in_active_climb = is_active_climb_zone(env)
-    standard_cost = torch.where(in_active_climb, torch.zeros_like(smooth_cost), smooth_cost)
-    global_extreme = thunder_mdp.knee_collapse_guard_l2(
-        env,
-        asset_cfg=asset_cfg,
-        min_calf_rad=float(extreme_min_calf_rad),
-        smooth_terrains=tuple(env.scene.terrain.cfg.terrain_generator.sub_terrains.keys())
-        if getattr(env.scene.terrain.cfg, "terrain_generator", None) is not None
-        else smooth_terrains,
-        max_penalty=max_penalty,
-    )
-    return (standard_cost + float(extreme_scale) * global_extreme).clamp(max=float(max_penalty))
+    return torch.where(is_active_climb_zone(env), torch.zeros_like(smooth_cost), smooth_cost)

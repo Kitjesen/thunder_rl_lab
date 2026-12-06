@@ -102,6 +102,7 @@ from .config import (
     VISION_MAX_INIT_TERRAIN_LEVEL,
     VISION_NUM_ROWS,
     VISION_OBSTACLE_STRIDE_WEIGHT,
+    VISION_OBSTACLE_TROT_WEIGHT,
     VISION_PARKOUR_REBOUND_WEIGHT,
     VISION_PARKOUR_STALL_WEIGHT,
     VISION_STUDENT_HIST_LEN,
@@ -368,7 +369,11 @@ class VisionRewardsCfg:
     obstacle_stride = RewardTermCfg(
         func=vision_obstacle_stride_clearance,
         weight=VISION_OBSTACLE_STRIDE_WEIGHT,
-        params={"sensor_cfg": WHEEL_CONTACTS},
+        params={
+            "sensor_cfg": WHEEL_CONTACTS,
+            "asset_cfg": WHEEL_BODIES_CFG,
+            "trot_scale": VISION_OBSTACLE_TROT_WEIGHT / VISION_OBSTACLE_STRIDE_WEIGHT,
+        },
     )
     wheel_slip_l2 = RewardTermCfg(
         func=thunder_mdp.wheel_slip_l2,
@@ -422,6 +427,9 @@ class VisionRewardsCfg:
             "chasm_max_pitch_deg": 35.0,
             "chasm_roll_scale": 0.45,
             "chasm_pitch_scale": 0.25,
+            "inclined_max_pitch_deg": 36.0,
+            "inclined_max_roll_deg": 10.0,
+            "inclined_scale": 0.60,
         },
     )
     joint_pos_penalty_l1 = RewardTermCfg(
@@ -432,8 +440,9 @@ class VisionRewardsCfg:
             "asset_cfg": THIGH_CALF,
             "flat_moving_scale": FRESH_FLAT_POSTURE_SCALE,
             "stand_still_scale": FRESH_STAND_STILL_POSTURE_SCALE,
-            "slope_scale": FRESH_SLOPE_POSTURE_SCALE,
+            "slope_scale": 10.0,
             "stairs_down_scale": FRESH_STAIRS_DOWN_POSTURE_SCALE,
+            "stairs_up_scale": 2.0,
             "l2_scale": FRESH_POSTURE_L2_SCALE,
             "leap_deadband_rad": 1.00,
             "leap_excess_scale": 1.2,
@@ -463,8 +472,6 @@ class VisionRewardsCfg:
             "asset_cfg": CALVES,
             "min_calf_rad": KNEE_COLLAPSE_MIN_CALF_RAD,
             "smooth_terrains": SMOOTH_ROLLING_VISION_TERRAINS,
-            "extreme_min_calf_rad": 0.75,
-            "extreme_scale": 0.50,
         },
     )
     lin_vel_z_l2 = RewardTermCfg(func=vision_lin_vel_z_l2, weight=VISION_LIN_VEL_Z_WEIGHT)

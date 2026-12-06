@@ -738,6 +738,40 @@ class TestThunderVisionAme2(unittest.TestCase):
         self.assertGreater(VISION_STONES_MAX_LAT_M, VISION_CORRIDOR_MAX_LAT_M)
         self.assertGreaterEqual(VISION_STAGNATION_TIMEOUT_S, 8.0)
 
+    def test_chasm_wheel_wall_penalty_and_heading_grace(self):
+        from thunder_lab3.tasks.vision.config import (
+            VISION_HEADING_GRACE_S,
+            compute_chasm_wheel_wall_penalty,
+        )
+
+        # Env 0 (gap): clean high crossing above deck -> 0 penalty
+        # Env 1 (gap): rear wheels dip 8 cm below deck and hit vertical chasm wall -> sharp penalty & below_deck flagged
+        # Env 2 (stepping_stones): standing on -8 cm jittered stone (margin 11 cm) -> 0 false penalty
+        wheel_z = torch.tensor(
+            [
+                [0.10, 0.10, 0.14, 0.14],
+                [0.10, 0.10, 0.02, 0.02],
+                [0.02, 0.02, 0.02, 0.02],
+            ]
+        )
+        origin_z = torch.zeros(3)
+        contact = torch.tensor(
+            [
+                [True, True, False, False],
+                [True, True, True, True],
+                [True, True, True, True],
+            ]
+        )
+        margins = torch.tensor([0.03, 0.03, 0.11])
+        pen, below = compute_chasm_wheel_wall_penalty(wheel_z, origin_z, contact, margins)
+        self.assertAlmostEqual(float(pen[0]), 0.0, places=5)
+        self.assertFalse(bool(below[0].any()))
+        self.assertGreater(float(pen[1]), 5.0)
+        self.assertTrue(bool(below[1, 2]) and bool(below[1, 3]))
+        self.assertAlmostEqual(float(pen[2]), 0.0, places=5)
+        self.assertFalse(bool(below[2].any()))
+        self.assertGreaterEqual(VISION_HEADING_GRACE_S, 0.75)
+
     def test_stepping_stones_zero_perimeter_moat_and_brick_stagger(self):
         from thunder_lab3.tasks.vision.config import (
             VISION_NUM_ROWS,

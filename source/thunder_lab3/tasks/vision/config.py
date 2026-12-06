@@ -232,7 +232,7 @@ VISION_HEADING_JITTER_RAD = math.radians(10.0)
 VISION_BEAM_HEADING_JITTER_RAD = math.radians(4.0)
 VISION_MAX_HEADING_ERR_RAD = math.radians(55.0)
 VISION_INSTANT_HEADING_ERR_RAD = math.radians(78.0)
-VISION_HEADING_GRACE_S = 0.40
+VISION_HEADING_GRACE_S = 0.80
 VISION_CORRIDOR_MAX_LAT_M = 1.65
 VISION_STONES_MAX_LAT_M = 2.25
 VISION_BEAM_MAX_LAT_M = 0.90
@@ -628,6 +628,29 @@ def compute_grounded_climb_rewards(
     summit_bonus = first_summit.to(dtype=root_z.dtype)
     on_summit_clean = on_summit_now.to(dtype=root_z.dtype)
     return progress_rew, summit_bonus, on_summit_clean, new_max_z, new_summit
+
+
+def compute_chasm_wheel_wall_penalty(
+    wheel_z: torch.Tensor,
+    origin_z: torch.Tensor,
+    wheel_contact: torch.Tensor,
+    dip_margin_m: torch.Tensor,
+    *,
+    wheel_radius_m: float = VISION_WHEEL_RADIUS_M,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Penalize wheels dipping below chasm deck level or colliding with vertical chasm walls.
+
+    Returns ``(penalty, below_deck_mask)`` where ``penalty`` has shape ``(N,)`` and
+    ``below_deck_mask`` has shape ``(N, 4)`` (True for any wheel whose bottom is deeper than
+    ``-dip_margin_m`` below ``origin_z``). Set ``dip_margin_m = 1e6`` on non-pit terrains to disable.
+    """
+    wheel_bottom_rel = (wheel_z - float(wheel_radius_m)) - origin_z.unsqueeze(1)
+    margin = dip_margin_m.unsqueeze(1)
+    dip = (-(wheel_bottom_rel + margin)).clamp_min(0.0)
+    below_deck = wheel_bottom_rel < (-margin)
+    wall_hit = wheel_contact.bool() & below_deck
+    per_wheel = (dip * 6.0).clamp(max=1.5) + wall_hit.to(dtype=wheel_z.dtype) * 2.5
+    return per_wheel.sum(dim=1), below_deck
 
 
 def snap_cardinal_yaw(
