@@ -24,13 +24,14 @@ from thunder_lab3.tasks.thunder.config import (
     FRESH_OBSTACLE_STRIDE_MAX_S,FRESH_OBSTACLE_STRIDE_MIN_S,FRESH_OBSTACLE_STRIDE_WEIGHT,
     FRESH_OBSTACLE_TROT_WEIGHT,FRESH_POSTURE_L2_SCALE,
     FRESH_SLOPE_POSTURE_SCALE,FRESH_SLOPE_WHEEL_AIR_SCALE,FRESH_SMOOTH_LEG_VEL_SCALE,
-    FRESH_SMOOTH_SYMMETRY_LAT_STD,FRESH_SMOOTH_SYMMETRY_WEIGHT,
+    FRESH_SMOOTH_SYMMETRY_LAT_STD,FRESH_SMOOTH_SYMMETRY_PURE_YAW_FLOOR,FRESH_SMOOTH_SYMMETRY_WEIGHT,
     FRESH_SMOOTH_WHEEL_AIR_WEIGHT,FRESH_STAIRS_DOWN_POSTURE_SCALE,
     FRESH_STAIRS_DOWN_WHEEL_AIR_SCALE,FRESH_STAND_STILL_POSTURE_SCALE,FRESH_TARGET_HEIGHT,
+    FRESH_TOUCHDOWN_STAIRS_DOWN_SCALE,FRESH_TOUCHDOWN_VEL_WEIGHT,
     FRESH_TRACK_YAW_STD,FRESH_TRACK_YAW_WIDE_STD,FRESH_TRACK_YAW_WIDE_WEIGHT,FRESH_WHEEL_CONTACT_THRESHOLD_N,FRESH_WHEEL_TORQUES_L2_WEIGHT,
     HIP_TORQUE_DEADBAND_NM,HIP_TORQUE_DEADBAND_WEIGHT,LEG_TORQUE_BARRIER_NM,LEG_TORQUE_BARRIER_WEIGHT,
     MAX_INIT_TERRAIN_LEVEL,RANDOM_ROUGH_PROPORTION,SLOPE_DOWN_PROPORTION,SOLVER_NJMAX,
-    STAIR_STEP_WIDTH_RANGE,STAIRS_UP_PROPORTION,TERRAIN_SCHEMA,
+    STAIR_STEP_WIDTH_RANGE,STAIRS_DOWN_IMPACT_THRESHOLD_N,STAIRS_DOWN_SOFT_DESCENT_WEIGHT,STAIRS_UP_PROPORTION,TERRAIN_SCHEMA,
     UNDESIRED_CONTACT_FINAL_UPDATE,UNDESIRED_CONTACT_FINAL_WEIGHT,
     UNDESIRED_CONTACT_FORCE_SCALE_N,UNDESIRED_CONTACT_MAX_FORCE_PENALTY,UNDESIRED_CONTACT_MAX_TOTAL,
     UNDESIRED_CONTACT_SMOOTH_SCALE,UNDESIRED_CONTACT_SMOOTH_THRESHOLD_N,
@@ -329,6 +330,7 @@ class FullContractTest(unittest.TestCase):
         self.assertIs(fresh.smooth_leg_symmetry_l2.func,mdp.smooth_leg_symmetry_l2)
         self.assertEqual(fresh.smooth_leg_symmetry_l2.weight,FRESH_SMOOTH_SYMMETRY_WEIGHT)
         self.assertEqual(fresh.smooth_leg_symmetry_l2.params['lateral_std'],FRESH_SMOOTH_SYMMETRY_LAT_STD)
+        self.assertEqual(fresh.smooth_leg_symmetry_l2.params['pure_yaw_min_gate'],FRESH_SMOOTH_SYMMETRY_PURE_YAW_FLOOR)
         self.assertFalse(hasattr(old,'smooth_leg_symmetry_l2'))
         self.assertIs(fresh.leg_joint_vel_l2.func,mdp.smooth_terrain_leg_vel_l2)
         self.assertEqual(fresh.leg_joint_vel_l2.weight,FRESH_LEG_JOINT_VEL_L2_WEIGHT)
@@ -357,8 +359,15 @@ class FullContractTest(unittest.TestCase):
             'wide_std':FRESH_TRACK_YAW_WIDE_STD,'wide_weight':FRESH_TRACK_YAW_WIDE_WEIGHT})
         self.assertEqual(fresh.action_rate_l2.params,{'max_penalty':20.})
         self.assertEqual(fresh.action_smoothness_l2.params,{'max_penalty':50.})
-        for name in ('wheel_power','joint_acc_wheel_l2','touchdown_velocity_l2'):
+        for name in ('wheel_power','joint_acc_wheel_l2'):
             self.assertEqual(getattr(old,name).weight,getattr(fresh,name).weight)
+        self.assertEqual(old.touchdown_velocity_l2.weight,-.2)
+        self.assertEqual(fresh.touchdown_velocity_l2.weight,FRESH_TOUCHDOWN_VEL_WEIGHT)
+        self.assertEqual(fresh.touchdown_velocity_l2.params['stairs_down_scale'],FRESH_TOUCHDOWN_STAIRS_DOWN_SCALE)
+        self.assertIs(fresh.stairs_down_soft_descent.func,mdp.stairs_down_soft_descent)
+        self.assertEqual(fresh.stairs_down_soft_descent.weight,STAIRS_DOWN_SOFT_DESCENT_WEIGHT)
+        self.assertEqual(fresh.stairs_down_soft_descent.params['impact_threshold_n'],STAIRS_DOWN_IMPACT_THRESHOLD_N)
+        self.assertFalse(hasattr(old,'stairs_down_soft_descent'))
         self.assertIsNone(fresh.upward)
         self.assertFalse(any('air_time' in name or 'lift' in name for name in weights(fresh)))
 

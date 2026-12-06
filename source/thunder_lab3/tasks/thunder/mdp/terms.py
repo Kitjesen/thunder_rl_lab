@@ -28,6 +28,10 @@ from ..config import (
     LEG_TORQUE_BARRIER_SCALE_NM,
     STAIR_STALL_MIN_CMD_MPS,
     STAIR_STALL_TARGET_PROGRESS_RATIO,
+    STAIRS_DOWN_IMPACT_SCALE_N,
+    STAIRS_DOWN_IMPACT_THRESHOLD_N,
+    STAIRS_DOWN_MAX_VZ_MPS,
+    STAIRS_DOWN_SOFT_DESCENT_MAX_PENALTY,
     THUNDER_WHEEL_RADIUS_M,
     URDF_WHEEL_AXIS_SIGNS,
     WHEEL_SLIP_DEADBAND_MPS,
@@ -437,8 +441,13 @@ def smooth_terrain_leg_vel_l2(env, asset_cfg, smooth_scale=20.0,
 
 def smooth_leg_symmetry_l2(env, asset_cfg, command_name='base_velocity', lateral_cmd_idxs=(1, 2),
                            lateral_std=0.35, smooth_terrains=SMOOTH_ROLLING_TERRAINS,
-                           slope_scale=1.0, max_penalty=4.0):
-    """Penalize L/R sagittal asymmetry ((q_R + q_L)^2) on flat and smooth slopes, gated down on turns."""
+                           slope_scale=1.0, max_penalty=4.0, pure_yaw_min_gate=0.0):
+    """Penalize L/R sagittal asymmetry ((q_R + q_L)^2) on flat and smooth slopes.
+
+    Relaxes smoothly during lateral strafing and high-speed cornering, while optionally holding
+    a ``pure_yaw_min_gate`` floor during pure in-place yaw spins (``||cmd_xy|| < 0.25``) so the
+    robot never develops a lopsided limping-leg crouch when rotating in place.
+    """
     robot = env.scene[asset_cfg.name]
     data = robot.data
     ids = tuple(asset_cfg.joint_ids)
@@ -476,13 +485,17 @@ def smooth_leg_symmetry_l2(env, asset_cfg, command_name='base_velocity', lateral
         cache[ckey] = pair
     right_t, left_t = pair
     asym_sq = (q.index_select(1, right_t) + q.index_select(1, left_t)).square().sum(dim=1).clamp(max=float(max_penalty))
-    cmd = env.command_manager.get_command(command_name)[:, list(lateral_cmd_idxs)]
+    full_cmd = env.command_manager.get_command(command_name)
+    cmd = full_cmd[:, list(lateral_cmd_idxs)]
     lat_sq = (
         cmd[:, 0].square() + (0.5 * cmd[:, 1]).square()
         if cmd.shape[1] == 2
         else cmd.square().sum(dim=1)
     )
     lat_gate = torch.exp(-lat_sq / (float(lateral_std) ** 2))
+    if float(pure_yaw_min_gate) > 0.0 and full_cmd.shape[1] >= 3:
+        pure_yaw = (torch.linalg.vector_norm(full_cmd[:, :2], dim=1) < 0.25) & (full_cmd[:, 2].abs() > 0.15)
+        lat_gate = torch.where(pure_yaw, lat_gate.clamp_min(float(pure_yaw_min_gate)), lat_gate)
     on_smooth = _terrain_type_mask(env, smooth_terrains)
     if float(slope_scale) != 1.0:
         on_slope = on_smooth & _terrain_type_mask(env, SLOPE_TERRAINS)
@@ -746,12 +759,65 @@ class TouchdownVelocity(ManagerTermBase):
     def reset(self,env_ids=None):
         self.previous[env_indices(env_ids,self.previous.shape[0],self.previous.device)]=0.
 
-    def __call__(self,env,asset_cfg,sensor_cfg,velocity_threshold):
+    def __call__(self,env,asset_cfg,sensor_cfg,velocity_threshold,stairs_down_scale=1.0,max_penalty=None):
         first=env.scene.sensors[sensor_cfg.name].compute_first_contact(env.step_dt)
         if not isinstance(first,torch.Tensor):first=first.torch
         cost=(first[:,sensor_cfg.body_ids].float()*(-self.previous-velocity_threshold).clamp_min(0).square()).sum(1)
         self.previous.copy_(env.scene[asset_cfg.name].data.body_lin_vel_w.torch[:,asset_cfg.body_ids,2])
+        if float(stairs_down_scale)!=1.0:
+            on_sd=_terrain_type_mask(env,STAIRS_DOWN_TERRAINS)
+            cost=torch.where(on_sd,cost*float(stairs_down_scale),cost)
+        if max_penalty is not None:
+            cost=cost.clamp(max=float(max_penalty))
         return cost
+
+
+def stairs_down_soft_descent(
+    env,
+    sensor_cfg,
+    force_threshold: float = 10.0,
+    impact_threshold_n: float = STAIRS_DOWN_IMPACT_THRESHOLD_N,
+    impact_scale_n: float = STAIRS_DOWN_IMPACT_SCALE_N,
+    max_vz_mps: float = STAIRS_DOWN_MAX_VZ_MPS,
+    max_penalty: float = STAIRS_DOWN_SOFT_DESCENT_MAX_PENALTY,
+) -> torch.Tensor:
+    """Eliminate stiff skateboard-drop bouncing on stairs_down without restricting compliant stepping.
+
+    Strictly zero on all non-stairs-down terrains. On ``pyramid_stairs`` and ``ramp_stair_split_down``,
+    penalizes: (1) >=3 wheels launching airborne simultaneously (0 penalty for 1-2 wheel walk steps),
+    (2) peak single-wheel impact forces above ``impact_threshold_n`` (curbing 2800-3250 N slams),
+    (3) sudden vertical plunges/bounces above ``max_vz_mps``, and (4) pitch-rate whipping (``wy^2``).
+    """
+    sensor_data = env.scene.sensors[sensor_cfg.name].data
+    raw_forces = getattr(sensor_data, "net_normal_forces_w", None)
+    if raw_forces is None:
+        raw_forces = sensor_data.net_forces_w
+    forces = tensor(raw_forces)[:, sensor_cfg.body_ids, :].norm(dim=-1)
+    airborne_cnt = (forces < float(force_threshold)).float().sum(dim=1)
+    full_air_cost = (airborne_cnt - 2.0).clamp_min(0.0).square()
+
+    # Check history peak if available so sub-step landing spikes are caught cleanly.
+    raw_hist = getattr(sensor_data, "net_normal_forces_w_history", None)
+    if raw_hist is not None:
+        peak_f = tensor(raw_hist)[:, :, sensor_cfg.body_ids, :].norm(dim=-1).amax(dim=1)
+    else:
+        peak_f = forces
+    impact_cost = ((peak_f - float(impact_threshold_n)).clamp_min(0.0) / float(impact_scale_n)).square().sum(dim=1)
+
+    data = env.scene["robot"].data
+    vz_b = tensor(data.root_lin_vel_b)[:, 2]
+    max_vz = float(max_vz_mps)
+    # Allow steady downhill speed up to max_vz_mps downward; curb ballistic plunges and upward rebounds (>0.4*max_vz).
+    down_excess = (-vz_b - max_vz).clamp_min(0.0)
+    up_excess = (vz_b - 0.4 * max_vz).clamp_min(0.0)
+    vz_cost = down_excess.square() + up_excess.square()
+    wy_cost = 0.25 * tensor(data.root_ang_vel_b)[:, 1].square()
+
+    total = (full_air_cost + impact_cost + vz_cost + wy_cost).clamp(max=float(max_penalty))
+    if getattr(data, "projected_gravity_b", None) is not None:
+        total = total * (-tensor(data.projected_gravity_b)[:, 2]).clamp(0.0, 0.7) / 0.7
+    on_sd = _terrain_type_mask(env, STAIRS_DOWN_TERRAINS)
+    return torch.where(on_sd, total, 0.0)
 
 
 def tilt_flags(gravity):

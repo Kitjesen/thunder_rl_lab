@@ -24,7 +24,11 @@ from thunder_lab3.tasks.thunder.config import (
     FRESH_ACTION_SMOOTHNESS_L2_WEIGHT,
     FRESH_JOINT_NEG_POWER_SCALE,
     FRESH_JOINT_POWER_WEIGHT,
+    FRESH_SMOOTH_SYMMETRY_PURE_YAW_FLOOR,
+    FRESH_STAIRS_DOWN_POSTURE_SCALE,
     FRESH_STAIRS_DOWN_WHEEL_AIR_SCALE,
+    FRESH_TOUCHDOWN_STAIRS_DOWN_SCALE,
+    FRESH_TOUCHDOWN_VEL_WEIGHT,
     FRESH_TRACK_YAW_STD,
     FRESH_TRACK_YAW_WIDE_STD,
     FRESH_TRACK_YAW_WIDE_WEIGHT,
@@ -46,6 +50,11 @@ from thunder_lab3.tasks.thunder.config import (
     STAIR_STALL_PENALTY_WEIGHT,
     STAIR_STALL_PROGRESS_RATIO,
     STAIR_STALL_TARGET_PROGRESS_RATIO,
+    STAIRS_DOWN_IMPACT_SCALE_N,
+    STAIRS_DOWN_IMPACT_THRESHOLD_N,
+    STAIRS_DOWN_MAX_VZ_MPS,
+    STAIRS_DOWN_SOFT_DESCENT_MAX_PENALTY,
+    STAIRS_DOWN_SOFT_DESCENT_WEIGHT,
     STANDSTILL_TO_YAW_SNAP_MAX_RAD_S,
     STANDSTILL_TO_YAW_SNAP_MIN_RAD_S,
     STANDSTILL_TO_YAW_SNAP_PROB,
@@ -77,8 +86,8 @@ except ImportError:
 
 class CeramicTileV006OfflineTests(unittest.TestCase):
     def test_v006_constants_target_ceramic_tile_and_bidirectional_stairs(self):
-        self.assertEqual(VERSION, "0.0.7")
-        self.assertEqual(TERRAIN_SCHEMA, "thunder_locomotion_v0_0_7")
+        self.assertEqual(VERSION, "0.0.8")
+        self.assertEqual(TERRAIN_SCHEMA, "thunder_locomotion_v0_0_8")
         self.assertEqual(TERRAIN_BASE_FRICTION, 0.01)
         self.assertEqual(DEFAULT_ROBOT_FRICTION, 0.85)
         self.assertEqual(CERAMIC_TILE_FRICTION_RANGE, (0.35, 0.65))
@@ -121,9 +130,18 @@ class CeramicTileV006OfflineTests(unittest.TestCase):
         self.assertEqual(LEG_TORQUE_BARRIER_NM, 90.0)
         self.assertEqual(LEG_TORQUE_BARRIER_WEIGHT, -0.20)
         self.assertEqual(FRESH_ACTION_RATE_L2_WEIGHT, -0.010)
-        self.assertEqual(FRESH_ACTION_SMOOTHNESS_L2_WEIGHT, -0.015)
-        self.assertEqual(WHEEL_ACTION_RATE_L2_WEIGHT, -0.005)
+        self.assertEqual(FRESH_ACTION_SMOOTHNESS_L2_WEIGHT, -0.022)
+        self.assertEqual(WHEEL_ACTION_RATE_L2_WEIGHT, -0.012)
+        self.assertEqual(FRESH_STAIRS_DOWN_POSTURE_SCALE, 1.0)
         self.assertEqual(FRESH_STAIRS_DOWN_WHEEL_AIR_SCALE, 0.30)
+        self.assertEqual(FRESH_TOUCHDOWN_VEL_WEIGHT, -1.2)
+        self.assertEqual(FRESH_TOUCHDOWN_STAIRS_DOWN_SCALE, 2.5)
+        self.assertEqual(STAIRS_DOWN_SOFT_DESCENT_WEIGHT, -1.0)
+        self.assertEqual(STAIRS_DOWN_IMPACT_THRESHOLD_N, 650.0)
+        self.assertEqual(STAIRS_DOWN_IMPACT_SCALE_N, 350.0)
+        self.assertEqual(STAIRS_DOWN_MAX_VZ_MPS, 0.55)
+        self.assertEqual(STAIRS_DOWN_SOFT_DESCENT_MAX_PENALTY, 12.0)
+        self.assertEqual(FRESH_SMOOTH_SYMMETRY_PURE_YAW_FLOOR, 0.50)
 
     def test_stair_stall_progress_ratio_supports_custom_threshold(self):
         # Climbing at 0.42x commanded speed: demoted under default 0.50, preserved under 0.35; true stall (0.20x) demotes.
@@ -503,6 +521,118 @@ class CeramicTileV006IsaacLabTests(unittest.TestCase):
         self.assertEqual(train.rewards.yaw_stall_penalty_l2.weight, YAW_STALL_PENALTY_WEIGHT)
         self.assertEqual(train.rewards.hip_torque_deadband_l2.weight, HIP_TORQUE_DEADBAND_WEIGHT)
         self.assertEqual(train.rewards.leg_torque_barrier_l2.weight, LEG_TORQUE_BARRIER_WEIGHT)
+        self.assertEqual(train.rewards.touchdown_velocity_l2.weight, FRESH_TOUCHDOWN_VEL_WEIGHT)
+        self.assertEqual(train.rewards.stairs_down_soft_descent.weight, STAIRS_DOWN_SOFT_DESCENT_WEIGHT)
+
+    def test_v008_stairs_down_soft_descent_touchdown_scale_and_pure_yaw_symmetry_floor(self):
+        from isaaclab.managers import SceneEntityCfg
+        from thunder_lab3.tasks.thunder.mdp import terms as mdp_terms
+
+        # 1. stairs_down_soft_descent:
+        #    env 0: flat terrain with huge slam & 4 wheels airborne -> 0.0 (exempt outside stairs_down)
+        #    env 1: stairs_down, 2 wheels airborne (walking step), peak 500 N <= 650 N, vz=-0.45, wy=0 -> 0.0
+        #    env 2: stairs_down, 3 wheels airborne (+1.0), peak 1000 N on 1 wheel (+((1000-650)/350)^2 = +1.0),
+        #           vz=-0.55 (0), wy=0 -> 2.0
+        #    env 3: stairs_down, 4 wheels grounded, peak 500 N, rebound vz=+0.62 ((0.62-0.22)^2=0.16), wy=2.0 (0.25*4=1.0) -> 1.16
+        #    env 4: stairs_down, 4 wheels airborne + 3000 N slam -> clamped at 12.0
+        forces = torch.zeros(5, 4, 3)
+        forces[0, :, 2] = 0.0
+        forces[1, [0, 3], 2] = 400.0
+        forces[2, 0, 2] = 400.0
+        forces[3, :, 2] = 300.0
+        forces[4, :, 2] = 0.0
+
+        hist = torch.zeros(5, 4, 4, 3)
+        hist[0, 0, 0, 2] = 3000.0
+        hist[1, 0, [0, 3], 2] = 500.0
+        hist[2, 2, 0, 2] = 1000.0
+        hist[3, :, :, 2] = 500.0
+        hist[4, 0, :, 2] = 3000.0
+
+        lin_vel = torch.tensor([
+            [0.0, 0.0, -2.0],
+            [0.8, 0.0, -0.45],
+            [0.8, 0.0, -0.55],
+            [0.8, 0.0, 0.62],
+            [0.8, 0.0, -2.0],
+        ])
+        ang_vel = torch.tensor([
+            [0.0, 3.0, 0.0],
+            [0.0, 0.0, 0.0],
+            [0.0, 0.0, 0.0],
+            [0.0, 2.0, 0.0],
+            [0.0, 2.0, 0.0],
+        ])
+        grav = torch.tensor([[0.0, 0.0, -1.0]] * 5)
+        sensor = NS(data=NS(net_normal_forces_w=NS(torch=forces), net_normal_forces_w_history=NS(torch=hist)))
+        robot = NS(data=NS(
+            root_lin_vel_b=NS(torch=lin_vel),
+            root_ang_vel_b=NS(torch=ang_vel),
+            projected_gravity_b=NS(torch=grav),
+        ))
+        env = NS(
+            num_envs=5,
+            device="cpu",
+            scene=type("S", (dict,), {"sensors": {"contact_forces": sensor}})({"robot": robot}),
+        )
+        scfg = SceneEntityCfg("contact_forces")
+        scfg.body_ids = [0, 1, 2, 3]
+        sd_mask = torch.tensor([False, True, True, True, True])
+        with patch.object(mdp_terms, "_terrain_type_mask", return_value=sd_mask):
+            sd_loss = mdp_terms.stairs_down_soft_descent(env, scfg)
+        torch.testing.assert_close(
+            sd_loss, torch.tensor([0.0, 0.0, 2.0, 1.16, 12.0]), atol=1e-4, rtol=0
+        )
+
+        # 2. TouchdownVelocity applies stairs_down_scale=2.5 on stairs_down and clamps at max_penalty.
+        td = object.__new__(mdp_terms.TouchdownVelocity)
+        td.previous = torch.tensor([[-1.15, 0.0, 0.0, 0.0], [-1.15, 0.0, 0.0, 0.0]])  # (-(-1.15)-0.15)^2 = 1.0
+        first_c = torch.tensor([[True, False, False, False], [True, False, False, False]])
+        td_sensor = NS(compute_first_contact=lambda _dt: first_c)
+        td_robot = NS(data=NS(body_lin_vel_w=NS(torch=torch.zeros(2, 4, 3))))
+        td_env = NS(
+            num_envs=2,
+            device="cpu",
+            step_dt=0.02,
+            scene=type("S", (dict,), {"sensors": {"contact_forces": td_sensor}})({"robot": td_robot}),
+        )
+        acfg = SceneEntityCfg("robot")
+        acfg.body_ids = [0, 1, 2, 3]
+        with patch.object(mdp_terms, "_terrain_type_mask", return_value=torch.tensor([False, True])):
+            td_loss = td(td_env, acfg, scfg, velocity_threshold=0.15, stairs_down_scale=2.5, max_penalty=16.0)
+        torch.testing.assert_close(td_loss, torch.tensor([1.0, 2.5]), atol=1e-5, rtol=0)
+
+        # 3. smooth_leg_symmetry_l2 holds >= 0.50 floor during pure yaw spin (0,0,+-1.5),
+        #    while still relaxing strongly during lateral strafing (0, 0.8, 0) and high-speed cornering (2.0, 0, 1.5).
+        q = torch.tensor([
+            [0.0, 0.2, 0.0, 0.0],   # env 0: pure yaw (0,0,+1.5) -> asym_sq = 0.04, gate >= 0.50 -> 0.02
+            [0.0, 0.2, 0.0, 0.0],   # env 1: pure yaw (0,0,-1.5) -> asym_sq = 0.04, gate >= 0.50 -> 0.02
+            [0.0, 0.2, 0.0, 0.0],   # env 2: lateral strafe (0,0.8,0) -> relaxed (< 0.001)
+            [0.0, 0.2, 0.0, 0.0],   # env 3: high-speed turn (2.0,0,1.5) -> relaxed (< 0.001)
+        ])
+        cmds = torch.tensor([
+            [0.0, 0.0, 1.5],
+            [0.0, 0.0, -1.5],
+            [0.0, 0.8, 0.0],
+            [2.0, 0.0, 1.5],
+        ])
+        sym_robot = NS(joint_names=["fr_calf_joint", "fl_calf_joint", "rr_calf_joint", "rl_calf_joint"],
+                       data=NS(joint_pos=NS(torch=q)))
+        sym_env = NS(
+            num_envs=4,
+            device="cpu",
+            scene={"robot": sym_robot},
+            command_manager=NS(get_command=lambda _: cmds),
+        )
+        sym_cfg = SceneEntityCfg("robot")
+        sym_cfg.joint_ids = [0, 1, 2, 3]
+        with patch.object(mdp_terms, "_terrain_type_mask", return_value=torch.ones(4, dtype=torch.bool)):
+            sym_loss = mdp_terms.smooth_leg_symmetry_l2(
+                sym_env, sym_cfg, lateral_std=0.35, pure_yaw_min_gate=FRESH_SMOOTH_SYMMETRY_PURE_YAW_FLOOR
+            )
+        torch.testing.assert_close(sym_loss[:2], torch.tensor([0.02, 0.02]), atol=1e-5, rtol=0)
+        self.assertLess(float(sym_loss[2]), 0.001)
+        self.assertLess(float(sym_loss[3]), 0.001)
 
 
 if __name__ == "__main__":

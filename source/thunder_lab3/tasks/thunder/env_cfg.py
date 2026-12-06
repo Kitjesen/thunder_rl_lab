@@ -66,12 +66,15 @@ from .config import (
     FRESH_SLOPE_WHEEL_AIR_SCALE,
     FRESH_SMOOTH_LEG_VEL_SCALE,
     FRESH_SMOOTH_SYMMETRY_LAT_STD,
+    FRESH_SMOOTH_SYMMETRY_PURE_YAW_FLOOR,
     FRESH_SMOOTH_SYMMETRY_WEIGHT,
     FRESH_SMOOTH_WHEEL_AIR_WEIGHT,
     FRESH_STAIRS_DOWN_POSTURE_SCALE,
     FRESH_STAIRS_DOWN_WHEEL_AIR_SCALE,
     FRESH_STAND_STILL_POSTURE_SCALE,
     FRESH_TARGET_HEIGHT,
+    FRESH_TOUCHDOWN_STAIRS_DOWN_SCALE,
+    FRESH_TOUCHDOWN_VEL_WEIGHT,
     FRESH_TRACK_YAW_STD,
     FRESH_TRACK_YAW_WIDE_STD,
     FRESH_TRACK_YAW_WIDE_WEIGHT,
@@ -96,6 +99,11 @@ from .config import (
     STAIR_STALL_MIN_CMD_MPS,
     STAIR_STALL_PENALTY_WEIGHT,
     STAIR_STALL_TARGET_PROGRESS_RATIO,
+    STAIRS_DOWN_IMPACT_SCALE_N,
+    STAIRS_DOWN_IMPACT_THRESHOLD_N,
+    STAIRS_DOWN_MAX_VZ_MPS,
+    STAIRS_DOWN_SOFT_DESCENT_MAX_PENALTY,
+    STAIRS_DOWN_SOFT_DESCENT_WEIGHT,
     TERRAIN_BASE_FRICTION,
     TERRAIN_SCHEMA,
     THUNDER_WHEEL_RADIUS_M,
@@ -243,6 +251,14 @@ class FreshRewardsCfg(RewardsCfg):
     # Wheel impact guard scaled to ~2.07x static weight (482 N): clears normal L7/L9 climb load (<889 N p99.5).
     contact_forces=RewardTermCfg(func=lab_mdp.contact_forces,weight=-.01,
         params={'threshold':CONTACT_FORCE_THRESHOLD_N,'sensor_cfg':WHEEL_CONTACTS})
+    touchdown_velocity_l2=RewardTermCfg(func=mdp.TouchdownVelocity,weight=FRESH_TOUCHDOWN_VEL_WEIGHT,
+        params={'velocity_threshold':.15,'sensor_cfg':WHEEL_CONTACTS,
+                'asset_cfg':SceneEntityCfg('robot',body_names=list(WHEEL_BODIES),preserve_order=True),
+                'stairs_down_scale':FRESH_TOUCHDOWN_STAIRS_DOWN_SCALE,'max_penalty':16.0})
+    stairs_down_soft_descent=RewardTermCfg(func=mdp.stairs_down_soft_descent,weight=STAIRS_DOWN_SOFT_DESCENT_WEIGHT,
+        params={'sensor_cfg':WHEEL_CONTACTS,'force_threshold':FRESH_WHEEL_CONTACT_THRESHOLD_N,
+                'impact_threshold_n':STAIRS_DOWN_IMPACT_THRESHOLD_N,'impact_scale_n':STAIRS_DOWN_IMPACT_SCALE_N,
+                'max_vz_mps':STAIRS_DOWN_MAX_VZ_MPS,'max_penalty':STAIRS_DOWN_SOFT_DESCENT_MAX_PENALTY})
     # 25 N threshold + bounded force-proportional impulse on stairs/rough/curbs; tightened 10 N x 2x on flat/slopes/crossfall.
     undesired_contacts=RewardTermCfg(func=mdp.terrain_aware_undesired_contacts,weight=UNDESIRED_CONTACT_WEIGHT,
         params={'threshold':UNDESIRED_CONTACT_THRESHOLD_N,'sensor_cfg':NONWHEEL_CONTACTS,
@@ -271,7 +287,8 @@ class FreshRewardsCfg(RewardsCfg):
                 'slope_scale':FRESH_SLOPE_POSTURE_SCALE,'stairs_down_scale':FRESH_STAIRS_DOWN_POSTURE_SCALE,
                 'l2_scale':FRESH_POSTURE_L2_SCALE})
     smooth_leg_symmetry_l2=RewardTermCfg(func=mdp.smooth_leg_symmetry_l2,weight=FRESH_SMOOTH_SYMMETRY_WEIGHT,
-        params={'command_name':'base_velocity','asset_cfg':LEGS,'lateral_std':FRESH_SMOOTH_SYMMETRY_LAT_STD})
+        params={'command_name':'base_velocity','asset_cfg':LEGS,'lateral_std':FRESH_SMOOTH_SYMMETRY_LAT_STD,
+                'pure_yaw_min_gate':FRESH_SMOOTH_SYMMETRY_PURE_YAW_FLOOR})
     leg_joint_vel_l2=RewardTermCfg(func=mdp.smooth_terrain_leg_vel_l2,weight=FRESH_LEG_JOINT_VEL_L2_WEIGHT,
         params={'asset_cfg':LEGS,'smooth_scale':FRESH_SMOOTH_LEG_VEL_SCALE})
     smooth_wheel_airborne=RewardTermCfg(func=mdp.smooth_terrain_wheel_airborne,weight=FRESH_SMOOTH_WHEEL_AIR_WEIGHT,

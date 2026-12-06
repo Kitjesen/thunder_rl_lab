@@ -13,11 +13,11 @@ import numpy as np
 import torch
 
 # Release version, task & schema identifiers
-VERSION = "0.0.7"
+VERSION = "0.0.8"
 LOCOMOTION_TASK_ID = "Thunder-Locomotion-v0"
 LEGACY_TASK_ID = "Thunder-Newpose-Newton3-v0"
 EXPERIMENT_NAME = "thunder_locomotion"
-TERRAIN_SCHEMA = "thunder_locomotion_v0_0_7"
+TERRAIN_SCHEMA = "thunder_locomotion_v0_0_8"
 PHYSICS_SCHEMA = "newton_mjwarp_triangle_v1"
 
 # PPO / MoE-CTS anti-divergence, annealing & blind-student balance
@@ -96,7 +96,14 @@ YAW_STALL_PENALTY_WEIGHT = -1.5            # Breaks stationary +-0.25..2.2 rad/s
 YAW_STALL_MIN_CMD_RAD_S = 0.25             # Covers gentle micro-turns (+-0.3 rad/s) through full-stick (+-2.2 rad/s)
 YAW_STALL_MAX_LIN_CMD_MPS = 0.25           # Exempts walking/running turns & stair climbs
 YAW_STALL_TARGET_PROGRESS_RATIO = 0.45     # Zero penalty once spinning at >= 45% of commanded yaw rate in right sign
-WHEEL_ACTION_RATE_L2_WEIGHT = -0.005       # Restored v0.0.5 baseline keeping stair wheel traction responsive
+WHEEL_ACTION_RATE_L2_WEIGHT = -0.012       # Smooths longitudinal/yaw wheel torque jolts (eliminates transition jerk)
+FRESH_TOUCHDOWN_VEL_WEIGHT = -1.2          # 6x stronger foot-slam guard eliminating flat-spin stomping & stair bounce
+FRESH_TOUCHDOWN_STAIRS_DOWN_SCALE = 2.5    # -3.0 effective weight on stairs_down forcing soft wheel placement
+STAIRS_DOWN_SOFT_DESCENT_WEIGHT = -1.0     # Penalizes >=3-wheel airborne launch, >650 N slam, vertical plunge & pitch whip
+STAIRS_DOWN_IMPACT_THRESHOLD_N = 650.0     # Zero penalty on soft <=650 N step-downs; sharply curbs 2800-3250 N drops
+STAIRS_DOWN_IMPACT_SCALE_N = 350.0         # Normalized excess scale for per-wheel landing impact on stairs_down
+STAIRS_DOWN_MAX_VZ_MPS = 0.55              # Clears smooth steady descent (up to 1 m/s on L9) while curbing free-fall plunges & bounces
+STAIRS_DOWN_SOFT_DESCENT_MAX_PENALTY = 12.0
 HIP_TORQUE_DEADBAND_NM = 10.0              # Free below 10 Nm static gravity cantilever load (never induces inward hip pinching)
 HIP_TORQUE_DEADBAND_WEIGHT = -4.0e-5       # 2x thigh/calf L2, gated to straight flat/standing (zero drag on turns & stairs)
 HIP_TORQUE_DEADBAND_MAX_PENALTY = 5000.0   # Per-env cap bounding extreme collision torque spikes
@@ -150,16 +157,17 @@ FRESH_JOINT_POS_PENALTY_WEIGHT = -0.01       # 1x moving baseline on stairs_up/b
 FRESH_FLAT_POSTURE_SCALE = 20.0              # -0.20 on flat while moving (holds symmetrical POSE even at 2+ m/s)
 FRESH_STAND_STILL_POSTURE_SCALE = 25.0       # -0.25 on flat while standing
 FRESH_SLOPE_POSTURE_SCALE = 15.0             # -0.15 on slopes (holds symmetric knee clearance on 40-deg ramps)
-FRESH_STAIRS_DOWN_POSTURE_SCALE = 4.0        # -0.04 on stairs_down (replaces leg flailing with compliant wheel step-downs)
+FRESH_STAIRS_DOWN_POSTURE_SCALE = 1.0        # Compliant leg reach on stairs_down (was 4.0 which froze legs rigid & bounced)
 FRESH_POSTURE_L2_SCALE = 3.0                 # Quadratic thigh/calf posture term breaking asymmetric multi-frame lock-in
-FRESH_SMOOTH_SYMMETRY_WEIGHT = -0.80         # Explicit L/R sagittal mirror symmetry on flat & smooth slopes (gated down on turns)
-FRESH_SMOOTH_SYMMETRY_LAT_STD = 0.35         # Smooth Gaussian relaxation over sqrt(vy^2 + (0.5*wz)^2)
+FRESH_SMOOTH_SYMMETRY_WEIGHT = -0.80         # Explicit L/R sagittal mirror symmetry on flat & smooth slopes
+FRESH_SMOOTH_SYMMETRY_LAT_STD = 0.35         # Smooth Gaussian relaxation during lateral strafing / high-G cornering
+FRESH_SMOOTH_SYMMETRY_PURE_YAW_FLOOR = 0.50  # Keeps >=50% symmetry during pure yaw spin (eliminates lopsided limping leg)
 FRESH_LEG_JOINT_VEL_L2_WEIGHT = -1.0e-3      # 1x light global damping on stairs/boxes/rough/wave (~-0.05/s on L9 stairs)
 FRESH_SMOOTH_LEG_VEL_SCALE = 20.0            # -0.02 on flat & smooth slopes (allows static slope lean, kills 1.75 Hz pumping)
 
 # Smooth-terrain 4-wheel traction, stair-descent grounding, surface-normal height ref, and obstacle stepping cadence
-FRESH_ACTION_RATE_L2_WEIGHT = -0.010         # Restored v0.0.5 baseline so fast stair leg-lift is never over-damped
-FRESH_ACTION_SMOOTHNESS_L2_WEIGHT = -0.015   # Restored v0.0.5 baseline preserving crisp high-clearance stair stepping
+FRESH_ACTION_RATE_L2_WEIGHT = -0.010         # Keeps crisp stair leg-lift headroom while guarding high-freq spikes
+FRESH_ACTION_SMOOTHNESS_L2_WEIGHT = -0.022   # Slightly tighter 2nd-order smoothness cutting transition/stair jerkiness
 FRESH_SMOOTH_WHEEL_AIR_WEIGHT = -1.00        # Per airborne wheel (<10 N) on flat (-1.00/wheel pins all 4 wheels at high speed)
 FRESH_SLOPE_WHEEL_AIR_SCALE = 0.15           # -0.15 per airborne wheel on 40-deg slopes (avoids forcing uphill lunge to keep load)
 FRESH_CROSSFALL_WHEEL_AIR_SCALE = 0.15       # -0.15 per airborne wheel on lateral crossfall (allows gentle uphill unloading)

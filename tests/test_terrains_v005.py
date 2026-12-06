@@ -72,8 +72,8 @@ def _assert_tile_mesh_valid(testcase: unittest.TestCase, mesh, origin, size=(8.0
 
 class TerrainsV005OfflineTests(unittest.TestCase):
     def test_v005_30col_layout_and_training_constants(self):
-        self.assertEqual(VERSION, "0.0.7")
-        self.assertEqual(TERRAIN_SCHEMA, "thunder_locomotion_v0_0_7")
+        self.assertEqual(VERSION, "0.0.8")
+        self.assertEqual(TERRAIN_SCHEMA, "thunder_locomotion_v0_0_8")
         self.assertEqual(FRESH_TERRAIN_NUM_COLS, 30)
         self.assertEqual(len(FRESH_TERRAIN_COL_COUNTS), 15)
         self.assertEqual(sum(FRESH_TERRAIN_COL_COUNTS.values()), 30)
@@ -83,7 +83,7 @@ class TerrainsV005OfflineTests(unittest.TestCase):
         self.assertEqual(LEG_STIFFNESS_SCALE_RANGE, (0.75, 1.35))
         self.assertEqual(LEG_DAMPING_SCALE_RANGE, (0.55, 1.35))
         self.assertEqual(WHEEL_DAMPING_SCALE_RANGE, (0.65, 1.35))
-        self.assertEqual(FRESH_ACTION_SMOOTHNESS_L2_WEIGHT, -0.015)
+        self.assertEqual(FRESH_ACTION_SMOOTHNESS_L2_WEIGHT, -0.022)
         self.assertEqual(STAIR_STEP_WIDTH_RANGE, (0.25, 0.34))
         self.assertEqual(STAIR_OBLIQUE_SPAWN_PROB, 0.45)
 
