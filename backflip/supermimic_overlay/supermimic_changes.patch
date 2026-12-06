@@ -1,0 +1,1799 @@
+diff --git a/src/supermimic/envs/world_model_env.py b/src/supermimic/envs/world_model_env.py
+index 0ec7cd1..4374553 100644
+--- a/src/supermimic/envs/world_model_env.py
++++ b/src/supermimic/envs/world_model_env.py
+@@ -10,9 +10,11 @@ from __future__ import annotations
+ from typing import TYPE_CHECKING
+ 
+ import torch
++from mjlab.utils.lab_api.math import matrix_from_quat, quat_mul
+ from tensordict import TensorDict
+ 
+ from supermimic.tasks.task_spec import TaskSpec, build_actor_obs_td
++from supermimic.utils.helpers import rotation_error_magnitude
+ 
+ if TYPE_CHECKING:
+   from mjlab.rl import RslRlVecEnvWrapper
+@@ -22,6 +24,57 @@ if TYPE_CHECKING:
+   from supermimic.representations import StateRepresentation
+ 
+ 
++def _quat_lpf_step(
++  prev_q: torch.Tensor, target_q: torch.Tensor, alpha: torch.Tensor
++) -> torch.Tensor:
++  """One sign-aligned spherical-blend LPF step on wxyz quaternions (compile-safe)."""
++  dot = (prev_q * target_q).sum(dim=-1, keepdim=True)
++  aligned = torch.where(dot < 0.0, -target_q, target_q)
++  blended = (1.0 - alpha) * prev_q + alpha * aligned
++  return blended / torch.norm(blended, dim=-1, keepdim=True).clamp(min=1e-8)
++
++
++def _proj_gravity_from_quat(q: torch.Tensor) -> torch.Tensor:
++  """Rotate world [0, 0, -1] into body frame via inverse wxyz quaternion."""
++  w, x, y, z = q.unbind(dim=-1)
++  return torch.stack(
++    [
++      2.0 * (w * y - x * z),
++      -2.0 * (w * x + y * z),
++      2.0 * (x * x + y * y) - 1.0,
++    ],
++    dim=-1,
++  )
++
++
++def _back_integrate_quat(
++  quat_wxyz: torch.Tensor, ang_vel_w: torch.Tensor, tau_s: torch.Tensor
++) -> torch.Tensor:
++  """Synthesize steady-state LPF-lagged quaternion q(t - tau_s) from world omega."""
++  dtheta = -ang_vel_w * tau_s
++  angle = torch.sqrt((dtheta * dtheta).sum(dim=-1, keepdim=True) + 1e-12)
++  clamped = torch.clamp(angle, max=0.95)
++  axis = dtheta / angle
++  half = 0.5 * clamped
++  dq = torch.cat([torch.cos(half), torch.sin(half) * axis], dim=-1)
++  q_back = quat_mul(dq, quat_wxyz)
++  return q_back / torch.norm(q_back, dim=-1, keepdim=True).clamp(min=1e-8)
++
++
++def _jitter_quat_pitch(
++  q: torch.Tensor, max_rad: float | torch.Tensor
++) -> torch.Tensor:
++  """Apply i.i.d. body-Y pitch offset in [-max_rad, +max_rad] (compile-safe)."""
++  ang = (
++    torch.rand(q.shape[:-1] + (1,), device=q.device, dtype=q.dtype) * 2.0 - 1.0
++  ) * max_rad
++  half = 0.5 * ang
++  zeros = torch.zeros_like(half)
++  dq = torch.cat([torch.cos(half), zeros, torch.sin(half), zeros], dim=-1)
++  out = quat_mul(q, dq)
++  return out / torch.norm(out, dim=-1, keepdim=True).clamp(min=1e-8)
++
++
+ class WorldModelEnv:
+   """Differentiable world model env for motion tracking.
+ 
+@@ -38,16 +91,24 @@ class WorldModelEnv:
+     task_specs: list[TaskSpec],
+     history_length: int,
+     termination_softness: float,
++    full_3d_ori_term: bool = False,
++    imu_quat_lpf_max_tau_s: float = 0.0,
++    imu_goal_ori_pitch_jitter_rad: float = 0.0,
+   ) -> None:
+     assert task_specs[0].name == "motion", "task_specs[0] must be the motion task"
+     self.dynamics = dynamics
+     self.representation = representation
+     self.task_specs = task_specs
+     self.history_length = history_length
++    self._full_3d_ori_term = full_3d_ori_term
++    self._imu_quat_lpf_max_tau_s = float(imu_quat_lpf_max_tau_s)
++    self._imu_goal_ori_pitch_jitter_rad = float(imu_goal_ori_pitch_jitter_rad)
+ 
+     # Analytic per-step reward ceiling: positive tracking-reward weights, dt-scaled.
+-    self.max_step_reward = env.unwrapped.step_dt * sum(
+-      term.weight for term in env.cfg.rewards.values() if term.weight > 0.0
++    rc = representation.reward_cfg
++    extra_w = max(0.0, rc.global_root_ori_weight - 0.5) + max(0.0, rc.root_ang_vel_weight)
++    self.max_step_reward = env.unwrapped.step_dt * (
++      sum(term.weight for term in env.cfg.rewards.values() if term.weight > 0.0) + extra_w
+     )
+ 
+     # Reference-motion buffers.
+@@ -75,6 +136,9 @@ class WorldModelEnv:
+     self.last_actions = batch["prev_action"].detach()
+     self.sim_ctx = batch["sim_ctx"]
+     self.motion_times = batch["motion_time"]
++    if self._imu_quat_lpf_max_tau_s > 0.0:
++      self._imu_quat = batch["imu_quat"].detach()
++      self._imu_alpha = batch["imu_alpha"].detach()
+     self._update_goal()
+     if self.history_length > 1:
+       self._past_sensors = self._warmstart_past_sensors(batch)
+@@ -86,9 +150,15 @@ class WorldModelEnv:
+   ) -> tuple[TensorDict, torch.Tensor, torch.Tensor]:
+     """Advance one step. Termination and reward score the post-step state against
+     the pre-step reference frame, as the simulator does before advancing the clip."""
++    prev_joint_state = self.joint_state
++    prev_base_vz = self.representation.base_lin_vel_z(self.aux_state, self.rep_state)
+     self.aux_state, self.rep_state = self.dynamics(
+       self.rep_state, actions, self.aux_state, self.sim_ctx
+     )
++    if self._imu_quat_lpf_max_tau_s > 0.0:
++      self._imu_quat = _quat_lpf_step(
++        self._imu_quat, self.aux_state[..., 3:7], self._imu_alpha
++      )
+     self.joint_state = self.representation.joint_state(self.rep_state)
+     term_prob = self._compute_term_prob(self.aux_state, *self._ref_body_state[:2])
+     rewards = self.representation.compute_wm_reward_from_reference(
+@@ -98,6 +168,8 @@ class WorldModelEnv:
+       actions,
+       self.last_actions,
+       *self._ref_body_state,
++      prev_joint_state=prev_joint_state,
++      prev_base_vz=prev_base_vz,
+     )
+     self.last_actions = actions
+ 
+@@ -113,6 +185,19 @@ class WorldModelEnv:
+ 
+   def _synth_sensor(self) -> torch.Tensor:
+     """Synthesize the actor's sensor from the current WM state."""
++    if self._imu_quat_lpf_max_tau_s > 0.0:
++      obs = self.representation.compute_actor_sensor(
++        self.rep_state,
++        self.sim_ctx,
++        aux_state=self.aux_state,
++        joint_state=self.joint_state,
++        last_action=self.last_actions,
++        noisy=False,
++      )
++      obs = torch.cat(
++        [_proj_gravity_from_quat(self._imu_quat), obs[..., 3:]], dim=-1
++      )
++      return self.representation.add_proprio_noise(obs)
+     return self.representation.compute_actor_sensor(
+       self.rep_state,
+       self.sim_ctx,
+@@ -140,13 +225,18 @@ class WorldModelEnv:
+     anchor_quat_w = ref_body_quat_w[:, self._anchor_index]
+     root_pos, root_quat = aux_state[..., :3], aux_state[..., 3:7]
+     height_error = (anchor_pos_w[..., 2] - root_pos[..., 2]).abs()
+-    # Gravity's z in a body frame is 2(x^2 + y^2) - 1 for a unit quaternion.
+-    ref_gravity_z = 2 * (anchor_quat_w[..., 1:3] ** 2).sum(-1) - 1.0
+-    root_gravity_z = 2 * (root_quat[..., 1:3] ** 2).sum(-1) - 1.0
+-    tilt_error = (ref_gravity_z - root_gravity_z).abs()
++    if self._full_3d_ori_term:
++      ori_error = rotation_error_magnitude(
++        matrix_from_quat(root_quat), matrix_from_quat(anchor_quat_w)
++      )
++    else:
++      # Gravity's z in a body frame is 2(x^2 + y^2) - 1 for a unit quaternion.
++      ref_gravity_z = 2 * (anchor_quat_w[..., 1:3] ** 2).sum(-1) - 1.0
++      root_gravity_z = 2 * (root_quat[..., 1:3] ** 2).sum(-1) - 1.0
++      ori_error = (ref_gravity_z - root_gravity_z).abs()
+     normalized_error = torch.maximum(
+       height_error / self._anchor_pos_threshold,
+-      tilt_error / self._anchor_ori_threshold,
++      ori_error / self._anchor_ori_threshold,
+     )
+     return torch.sigmoid((normalized_error - 1.0) / self._termination_softness)
+ 
+@@ -163,14 +253,30 @@ class WorldModelEnv:
+   def _update_goal(self) -> None:
+     """Compute the reference body state at ``motion_times`` and rebuild goals."""
+     self._ref_body_state = self.motion.body_state(self.motion_times)
+-    self._wm_goal_obs, actor_goal = self.representation.compute_wm_goal(
++    self._wm_goal_obs, full_actor_goal = self.representation.compute_wm_goal(
+       self.motion, self.motion_times, self.aux_state
+     )
+-    self._task_goal_obs = {"motion": actor_goal}
+-    for ts in self.task_specs[1:]:
+-      self._task_goal_obs[ts.name] = ts.extract_training_goal(
+-        self.motion, self.motion_times, self.aux_state
++    if self._imu_quat_lpf_max_tau_s > 0.0:
++      goal_q = self._imu_quat
++      if self._imu_goal_ori_pitch_jitter_rad > 0.0:
++        goal_q = _jitter_quat_pitch(
++          goal_q, self._imu_goal_ori_pitch_jitter_rad * (1.0 - self._imu_alpha)
++        )
++      imu_aux = torch.cat([self.aux_state[..., :3], goal_q], dim=-1)
++      _, actor_goal = self.representation.compute_wm_goal(
++        self.motion, self.motion_times, imu_aux
+       )
++      self._task_goal_obs = {"motion": actor_goal}
++      for ts in self.task_specs[1:]:
++        self._task_goal_obs[ts.name] = ts.extract_training_goal(
++          self.motion, self.motion_times, imu_aux
++        )
++    else:
++      self._task_goal_obs = {"motion": full_actor_goal}
++      for ts in self.task_specs[1:]:
++        self._task_goal_obs[ts.name] = ts.extract_training_goal(
++          self.motion, self.motion_times, self.aux_state
++        )
+ 
+   def _warmstart_past_sensors(self, batch: TensorDict) -> torch.Tensor:
+     """Noise the sampled predecessor window; clamp-padded slots (before the
+diff --git a/src/supermimic/learners/policy_learner.py b/src/supermimic/learners/policy_learner.py
+index ecdd2b0..a5d7d7c 100644
+--- a/src/supermimic/learners/policy_learner.py
++++ b/src/supermimic/learners/policy_learner.py
+@@ -28,6 +28,7 @@ class BpttPolicyLearnerCfg:
+   survival_masking: bool = True
+   beta2: float = 0.95  # faster Adam EMA recovery after gradient spikes
+   grad_clip_value: float = 0.1  # per-parameter gradient element clipping
++  term_penalty: float = 0.0  # differentiable termination cost weighted by survival
+ 
+ 
+ @dataclass
+@@ -106,9 +107,12 @@ class BpttPolicyLearner:
+       with torch.autocast("cuda", torch.bfloat16, enabled=obs.is_cuda):
+         actions = self._rollout_actor(obs).float()
+       next_obs, reward, term_prob = self.wm_env.step(actions)
+-      step = {"critic": obs["critic"], "reward": reward, "done": term_prob}
++      eff_reward = (
++        reward - cfg.term_penalty * term_prob if cfg.term_penalty > 0.0 else reward
++      )
++      step = {"critic": obs["critic"], "reward": eff_reward, "done": term_prob}
+       rollout.append(TensorDict(step, batch_size=reward.shape).detach())
+-      ret = ret + cfg.gamma**t * survival * reward
++      ret = ret + cfg.gamma**t * survival * eff_reward
+       aux_loss = aux_loss + getattr(self.actor, "auxiliary_loss", lambda: 0.0)()
+       if cfg.survival_masking:
+         survival = survival * (1 - term_prob)
+@@ -139,6 +143,11 @@ class BpttPolicyLearner:
+     del rollout, last_obs
+     return {}
+ 
++  def update_critic_only(self, starts: Iterable[TensorDict]) -> dict[str, torch.Tensor]:
++    """Optional critic-only calibration step without updating the actor."""
++    del starts
++    return {}
++
+   def _graph_state(self) -> list[torch.Tensor]:
+     """What the captured update reads that Python can rebind."""
+     wm = self.wm_env
+@@ -184,7 +193,7 @@ class ActorCriticPolicyLearner(BpttPolicyLearner):
+       steps["done"].unsqueeze(-1),
+       self.cfg.gamma,
+       self.cfg.lam,
+-    ).clamp(max=self._v_max)
++    ).clamp(min=-self._v_max, max=self._v_max)
+     obs, returns = steps["critic"].flatten(0, 1), returns.flatten(0, 1)
+     perm = torch.randperm(len(returns) // 4 * 4, device=returns.device)
+     self.critic.requires_grad_(True)
+@@ -198,5 +207,43 @@ class ActorCriticPolicyLearner(BpttPolicyLearner):
+         losses.append(loss.detach())
+     return {"value_function": torch.stack(losses).mean()}
+ 
++  def update_critic_only(self, starts: Iterable[TensorDict]) -> dict[str, torch.Tensor]:
++    """Eagerly roll out the frozen actor in the world model and fit only the critic."""
++    cfg = self.cfg
++    starts_td = torch.stack(list(starts))
++    self.actor.eval()
++    self.actor.requires_grad_(False)
++    for module in (self.wm_env.dynamics, self.wm_env.representation):
++      module.eval()
++      module.requires_grad_(False)
++    totals: dict[str, torch.Tensor] = {}
++    try:
++      for start in starts_td.unbind(0):
++        with torch.no_grad():
++          obs = self.wm_env.reset(start)
++          ret, survival = 0.0, 1.0
++          rollout: list[TensorDict] = []
++          for t in range(cfg.horizon):
++            with torch.autocast("cuda", torch.bfloat16, enabled=obs.is_cuda):
++              actions = self._rollout_actor(obs).float()
++            next_obs, reward, term_prob = self.wm_env.step(actions)
++            eff_reward = (
++              reward - cfg.term_penalty * term_prob if cfg.term_penalty > 0.0 else reward
++            )
++            step = {"critic": obs["critic"], "reward": eff_reward, "done": term_prob}
++            rollout.append(TensorDict(step, batch_size=reward.shape).detach())
++            ret = ret + cfg.gamma**t * survival * eff_reward
++            if cfg.survival_masking:
++              survival = survival * (1 - term_prob)
++            obs = next_obs
++        batch_logs = {"return": ret.mean().detach(), **self._fit_critic(rollout, obs)}
++        for k, v in batch_logs.items():
++          totals[k] = totals[k] + v if k in totals else v
++    finally:
++      self.actor.requires_grad_(True)
++    n = starts_td.shape[0]
++    reward = totals.pop("return") / cfg.horizon / n / self.wm_env.representation.dt
++    return {"Policy/reward": reward} | {f"Policy/{k}": v / n for k, v in totals.items()}
++
+   def _graph_state(self) -> list[torch.Tensor]:
+     return super()._graph_state() + graph_state([self.critic], self.critic_optimizers)
+diff --git a/src/supermimic/models.py b/src/supermimic/models.py
+index 533b078..5811e1d 100644
+--- a/src/supermimic/models.py
++++ b/src/supermimic/models.py
+@@ -130,6 +130,7 @@ class MultiEncoderAE(nn.Module):
+     hidden_dims: tuple[int, ...],
+     latent_bc_weight: float,
+     history_length: int,
++    mask_motion_goal_ori_dims: int = 0,
+   ):
+     super().__init__()
+     if not task_specs:
+@@ -138,12 +139,20 @@ class MultiEncoderAE(nn.Module):
+     self.history_length = history_length
+     self.latent_dim = latent_dim
+     self.latent_bc_weight = latent_bc_weight
++    self.mask_motion_goal_ori_dims = int(mask_motion_goal_ori_dims)
+     self.task_specs = task_specs
+     self._task_names = [ts.name for ts in task_specs]
+     # Anchor: the first task. The aux-loss hook regularizes each non-anchor
+     # encoder against the anchor encoder on the same state.
+     self._anchor = self._task_names[0]
+     self._aux_loss = torch.zeros(0)
++    if self.mask_motion_goal_ori_dims > 0:
++      motion_dim = next(ts.goal_dim for ts in task_specs if ts.name == "motion")
++      mask = torch.ones(motion_dim)
++      mask[-self.mask_motion_goal_ori_dims :] = 0.0
++      self.register_buffer("_motion_goal_mask", mask, persistent=False)
++    else:
++      self._motion_goal_mask: torch.Tensor | None = None
+ 
+     self.obs_normalizer = _CudaGraphNormalization(obs_dim)
+     self.goal_normalizers = nn.ModuleDict(
+@@ -194,6 +203,8 @@ class MultiEncoderAE(nn.Module):
+       if lo == hi:
+         continue
+       goal_n = self.goal_normalizers[name](obs_td[f"goal_{name}"][lo:hi])
++      if name == "motion" and self._motion_goal_mask is not None:
++        goal_n = goal_n * self._motion_goal_mask
+       enc_outs.append(self.encoders[name](goal_n))
+ 
+     self._aux_loss = self._compute_aux_loss(obs_td, slots)
+@@ -220,6 +231,8 @@ class MultiEncoderAE(nn.Module):
+       return out
+     anchor = self._anchor
+     anchor_goal_d = self.goal_normalizers[anchor](obs_td[f"goal_{anchor}"]).detach()
++    if anchor == "motion" and self._motion_goal_mask is not None:
++      anchor_goal_d = anchor_goal_d * self._motion_goal_mask
+     for name, (lo, hi) in zip(self._task_names, slots, strict=True):
+       if name == anchor or lo == hi:
+         continue
+diff --git a/src/supermimic/representations.py b/src/supermimic/representations.py
+index 583c83d..645ea8f 100644
+--- a/src/supermimic/representations.py
++++ b/src/supermimic/representations.py
+@@ -35,6 +35,7 @@ from supermimic.utils.gencoord_helpers import (
+   rep_state_dim_from_num_joints,
+ )
+ from supermimic.utils.helpers import (
++  extract_action_scale_offset,
+   quat_integrate,
+   quat_to_rot6d,
+   rodrigues_apply,
+@@ -50,7 +51,7 @@ from supermimic.utils.maxcoord_helpers import (
+   reconstruct_full_from_aux_and_rep,
+   world_frame_bodies,
+ )
+-from supermimic.utils.tracking_reward import tracking_reward
++from supermimic.utils.tracking_reward import TrackingRewardCfg, tracking_reward
+ 
+ 
+ def create_representation(
+@@ -61,6 +62,7 @@ def create_representation(
+   decimation: int,
+   default_joint_pos: torch.Tensor,
+   actor_obs_mode: str,
++  reward_cfg: TrackingRewardCfg | None = None,
+ ) -> StateRepresentation:
+   """Create a state representation wired up for training and reward compute."""
+   if name == "gencoord":
+@@ -86,6 +88,7 @@ def create_representation(
+   rep.dt = dt
+   # Semi-implicit composition of `decimation` substeps under constant accel.
+   rep.substep_coeff = (decimation + 1) / (2 * decimation)
++  rep.reward_cfg = reward_cfg or TrackingRewardCfg()
+   return rep
+ 
+ 
+@@ -264,6 +267,7 @@ class StateRepresentation(nn.Module, ABC):
+   }
+ 
+   substep_coeff: float = 1.0
++  reward_cfg: TrackingRewardCfg | None = None
+ 
+   # ------------------------------------------------------------------
+   # Abstract methods (must be implemented by subclasses)
+@@ -301,7 +305,159 @@ class StateRepresentation(nn.Module, ABC):
+ 
+   def bind(self, env: ManagerBasedRlEnv, sim_context: SimContext) -> None:
+     """Resolve env-dependent state needed by the reward and the proprio sensor."""
+-    self._soft_joint_pos_limits = env.scene["robot"].data.soft_joint_pos_limits[0]
++    robot = env.scene["robot"]
++    soft_limits = robot.data.soft_joint_pos_limits[0]
++    self._soft_joint_pos_limits = soft_limits
++    device = soft_limits.device
++    dtype = soft_limits.dtype
++
++    leg_mask = torch.tensor(
++      [0.0 if n.endswith("_foot_joint") else 1.0 for n in robot.joint_names],
++      device=device,
++      dtype=dtype,
++    )
++    self.register_buffer("_leg_mask", leg_mask, persistent=False)
++
++    hip_mask = torch.tensor(
++      [1.0 if n.endswith("_hip_joint") else 0.0 for n in robot.joint_names],
++      device=device,
++      dtype=dtype,
++    )
++    self.register_buffer("_hip_mask", hip_mask, persistent=False)
++
++    scale, offset = extract_action_scale_offset(env)
++    self.register_buffer(
++      "_action_scale", scale.reshape(-1).to(device=device, dtype=dtype), persistent=False
++    )
++    self.register_buffer(
++      "_action_offset", offset.reshape(-1).to(device=device, dtype=dtype), persistent=False
++    )
++
++    kp = torch.zeros(len(robot.joint_names), device=device, dtype=dtype)
++    kd = torch.zeros(len(robot.joint_names), device=device, dtype=dtype)
++    for actuator in robot.actuators:
++      stiff = getattr(actuator, "default_stiffness", None)
++      damp = getattr(actuator, "default_damping", None)
++      if stiff is not None and damp is not None:
++        tids = actuator.target_ids.to(device=device, dtype=torch.long)
++        kp[tids] = stiff[0].to(device=device, dtype=dtype)
++        kd[tids] = damp[0].to(device=device, dtype=dtype)
++    self.register_buffer("_joint_kp", kp, persistent=False)
++    self.register_buffer("_joint_kd", kd, persistent=False)
++
++    motion_cmd = env.command_manager.get_term("motion")
++    lower_names = [name.lower() for name in motion_cmd.cfg.body_names]
++    thigh_mask = torch.tensor(
++      [1.0 if "thigh" in name else 0.0 for name in lower_names],
++      device=device,
++      dtype=dtype,
++    )
++    self.register_buffer("_thigh_body_mask", thigh_mask, persistent=False)
++
++    calf_mask = torch.tensor(
++      [1.0 if "calf" in name else 0.0 for name in lower_names],
++      device=device,
++      dtype=dtype,
++    )
++    self.register_buffer("_calf_body_mask", calf_mask, persistent=False)
++
++    foot_mask = torch.tensor(
++      [1.0 if "foot" in name else 0.0 for name in lower_names],
++      device=device,
++      dtype=dtype,
++    )
++    self.register_buffer("_foot_body_mask", foot_mask, persistent=False)
++
++    calf_by_leg = {name.split("_")[0]: idx for idx, name in enumerate(lower_names) if "calf" in name}
++    foot_by_leg = {name.split("_")[0]: idx for idx, name in enumerate(lower_names) if "foot" in name}
++    paired_legs = [leg for leg in calf_by_leg if leg in foot_by_leg]
++    if paired_legs:
++      self.register_buffer(
++        "_calf_body_ids",
++        torch.tensor([calf_by_leg[leg] for leg in paired_legs], device=device, dtype=torch.long),
++        persistent=False,
++      )
++      self.register_buffer(
++        "_foot_body_ids",
++        torch.tensor([foot_by_leg[leg] for leg in paired_legs], device=device, dtype=torch.long),
++        persistent=False,
++      )
++    else:
++      self._calf_body_ids = None
++      self._foot_body_ids = None
++
++    if all(leg in foot_by_leg and leg in calf_by_leg for leg in ("fr", "fl", "rr", "rl")):
++      self.register_buffer(
++        "_front_foot_ids",
++        torch.tensor([foot_by_leg["fr"], foot_by_leg["fl"]], device=device, dtype=torch.long),
++        persistent=False,
++      )
++      self.register_buffer(
++        "_rear_foot_ids",
++        torch.tensor([foot_by_leg["rr"], foot_by_leg["rl"]], device=device, dtype=torch.long),
++        persistent=False,
++      )
++      self.register_buffer(
++        "_front_calf_ids",
++        torch.tensor([calf_by_leg["fr"], calf_by_leg["fl"]], device=device, dtype=torch.long),
++        persistent=False,
++      )
++      self.register_buffer(
++        "_rear_calf_ids",
++        torch.tensor([calf_by_leg["rr"], calf_by_leg["rl"]], device=device, dtype=torch.long),
++        persistent=False,
++      )
++    else:
++      self._front_foot_ids = None
++      self._rear_foot_ids = None
++      self._front_calf_ids = None
++      self._rear_calf_ids = None
++
++    chassis_pts = torch.tensor(
++      [
++        [0.441, 0.068, 0.002],
++        [0.441, -0.068, 0.002],
++        [0.441, 0.068, 0.158],
++        [0.441, -0.068, 0.158],
++        [0.210, 0.133, 0.000],
++        [0.210, -0.133, 0.000],
++        [-0.210, 0.133, 0.000],
++        [-0.210, -0.133, 0.000],
++        [-0.426, 0.060, 0.005],
++        [-0.426, -0.060, 0.005],
++        [-0.345, 0.0, 0.235],
++      ],
++      device=device,
++      dtype=dtype,
++    )
++    chassis_min_z = torch.tensor(
++      [0.115, 0.115, 0.115, 0.115, 0.095, 0.095, 0.095, 0.095, 0.095, 0.095, 0.110],
++      device=device,
++      dtype=dtype,
++    )
++    self.register_buffer("_chassis_pts_local", chassis_pts, persistent=False)
++    self.register_buffer("_chassis_pts_min_z", chassis_min_z, persistent=False)
++
++    j_by_name = {n: i for i, n in enumerate(robot.joint_names)}
++    lr_pairs = [
++      (f"fl_{part}_joint", f"fr_{part}_joint") for part in ("hip", "thigh", "calf")
++    ] + [
++      (f"rl_{part}_joint", f"rr_{part}_joint") for part in ("hip", "thigh", "calf")
++    ]
++    if all(a in j_by_name and b in j_by_name for a, b in lr_pairs):
++      self.register_buffer(
++        "_lr_left_leg_ids",
++        torch.tensor([j_by_name[a] for a, _ in lr_pairs], device=device, dtype=torch.long),
++        persistent=False,
++      )
++      self.register_buffer(
++        "_lr_right_leg_ids",
++        torch.tensor([j_by_name[b] for _, b in lr_pairs], device=device, dtype=torch.long),
++        persistent=False,
++      )
++    else:
++      self._lr_left_leg_ids = None
++      self._lr_right_leg_ids = None
+ 
+   @abstractmethod
+   def joint_state(self, rep_state: torch.Tensor) -> torch.Tensor:
+@@ -407,6 +563,13 @@ class StateRepresentation(nn.Module, ABC):
+     """World-frame ``(pos, rot_mat, lin_vel, ang_vel)`` of the tracked bodies."""
+     ...
+ 
++  def base_lin_vel_z(
++    self, aux_state: torch.Tensor, rep_state: torch.Tensor
++  ) -> torch.Tensor | None:
++    """World-frame base vertical linear velocity if exposed by this representation."""
++    del aux_state, rep_state
++    return None
++
+   def compute_wm_reward_from_reference(
+     self,
+     next_rep_state: torch.Tensor,
+@@ -418,6 +581,8 @@ class StateRepresentation(nn.Module, ABC):
+     target_body_quat_w: torch.Tensor,
+     target_body_lin_vel_w: torch.Tensor,
+     target_body_ang_vel_w: torch.Tensor,
++    prev_joint_state: torch.Tensor | None = None,
++    prev_base_vz: torch.Tensor | None = None,
+   ) -> torch.Tensor:
+     """Per-env scalar reward used for WM-env rollouts.
+ 
+@@ -437,6 +602,28 @@ class StateRepresentation(nn.Module, ABC):
+       target_body_ang_vel_w,
+       self._soft_joint_pos_limits,
+       self.dt,
++      cfg=self.reward_cfg,
++      prev_joint_state=prev_joint_state,
++      prev_base_vz=prev_base_vz,
++      leg_mask=self._leg_mask,
++      action_scale=self._action_scale,
++      action_offset=self._action_offset,
++      joint_kp=self._joint_kp,
++      joint_kd=self._joint_kd,
++      calf_body_mask=self._calf_body_mask,
++      foot_body_mask=self._foot_body_mask,
++      thigh_body_mask=self._thigh_body_mask,
++      calf_body_ids=self._calf_body_ids,
++      foot_body_ids=self._foot_body_ids,
++      front_foot_ids=self._front_foot_ids,
++      rear_foot_ids=self._rear_foot_ids,
++      front_calf_ids=self._front_calf_ids,
++      rear_calf_ids=self._rear_calf_ids,
++      chassis_pts_local=self._chassis_pts_local,
++      chassis_pts_min_z=self._chassis_pts_min_z,
++      lr_left_leg_ids=self._lr_left_leg_ids,
++      lr_right_leg_ids=self._lr_right_leg_ids,
++      hip_mask=self._hip_mask,
+     )
+ 
+   @abstractmethod
+@@ -576,6 +763,12 @@ class GenCoordRepresentation(StateRepresentation):
+     )
+     return pos, matrix_from_quat(quat), lin_vel, ang_vel
+ 
++  def base_lin_vel_z(
++    self, aux_state: torch.Tensor, rep_state: torch.Tensor
++  ) -> torch.Tensor:
++    _, _, v_b, _, _, _ = decompose_rep_state(rep_state)
++    return quat_apply(aux_state[..., 3:7], v_b)[..., 2]
++
+   def joint_state(self, rep_state: torch.Tensor) -> torch.Tensor:
+     _, _, _, _, qj, vj = decompose_rep_state(rep_state)
+     return torch.cat([qj, vj], dim=-1)
+diff --git a/src/supermimic/runners/exporter.py b/src/supermimic/runners/exporter.py
+index 4100e18..4646a62 100644
+--- a/src/supermimic/runners/exporter.py
++++ b/src/supermimic/runners/exporter.py
+@@ -96,6 +96,11 @@ class _SingleEncoderOnnx(nn.Module):
+     self.term_widths = term_widths
+     self.goal_dim = next(ts for ts in actor.task_specs if ts.name == task_name).goal_dim
+     self.input_size = self.hist_size + self.goal_dim
++    mask = getattr(actor, "_motion_goal_mask", None)
++    if task_name == "motion" and mask is not None:
++      self.register_buffer("_goal_mask", mask.clone(), persistent=False)
++    else:
++      self._goal_mask: torch.Tensor | None = None
+ 
+   def forward(self, x: torch.Tensor) -> torch.Tensor:
+     history = term_major_to_temporal(
+@@ -103,7 +108,10 @@ class _SingleEncoderOnnx(nn.Module):
+     )
+     goal = x[..., self.hist_size :]
+     history_n = self.obs_normalizer(history)
+-    z = torch.tanh(self.encoder(self.goal_normalizer(goal)))
++    goal_n = self.goal_normalizer(goal)
++    if self._goal_mask is not None:
++      goal_n = goal_n * self._goal_mask
++    z = torch.tanh(self.encoder(goal_n))
+     return self.decoder(torch.cat([z, history_n.flatten(start_dim=1)], dim=-1))
+ 
+ 
+diff --git a/src/supermimic/runners/supermimic_runner.py b/src/supermimic/runners/supermimic_runner.py
+index 82aef5a..52a11e7 100644
+--- a/src/supermimic/runners/supermimic_runner.py
++++ b/src/supermimic/runners/supermimic_runner.py
+@@ -12,7 +12,14 @@ import tyro
+ import wandb
+ from tensordict import TensorDict
+ 
+-from supermimic.envs.world_model_env import WorldModelEnv, sample_start
++from supermimic.envs.world_model_env import (
++  WorldModelEnv,
++  _back_integrate_quat,
++  _jitter_quat_pitch,
++  _proj_gravity_from_quat,
++  _quat_lpf_step,
++  sample_start,
++)
+ from supermimic.learners.policy_learner import (
+   ActorCriticPolicyLearner,
+   ActorCriticPolicyLearnerCfg,
+@@ -36,6 +43,7 @@ from supermimic.utils.helpers import (
+   unpack_obs_dims,
+ )
+ from supermimic.utils.logger import Logger
++from supermimic.utils.tracking_reward import TrackingRewardCfg
+ from supermimic.utils.wandb_artifacts import download_model_dir, log_model_artifact
+ 
+ if TYPE_CHECKING:
+@@ -52,6 +60,10 @@ class SuperMimicRunnerCfg:
+   wandb_project: str = "supermimic"
+   run_name: str | None = None
+   wandb_run_path: str | None = None
++  init_from: str | None = None
++  init_warmup_collect_steps: int = 0
++  init_critic_only_steps: int = 0
++  freeze_normalizers: bool = False
+   headless: bool = True
+   buffer_size: int = 1000
+   representation: str = "gencoord"  # "gencoord" or "maxcoord"
+@@ -60,8 +72,16 @@ class SuperMimicRunnerCfg:
+   save_interval: int = 1000
+   history_length: int = 1
+   termination_softness: float = 0.05
++  full_3d_ori_term: bool = False
++  imu_quat_lpf_max_tau_s: float = 0.0
++  imu_quat_lpf_zero_prob: float = 0.15
++  imu_quat_lpf_start_tau_s: float = 0.0
++  imu_quat_lpf_ramp_iters: int = 0
++  imu_goal_ori_pitch_jitter_rad: float = 0.0
++  mask_motion_goal_ori: bool = False
+   dynamics_hidden_dims: tuple[int, ...] = (2048, 2048, 2048)
+   wm: WorldModelLearnerCfg = field(default_factory=WorldModelLearnerCfg)
++  reward: TrackingRewardCfg = field(default_factory=TrackingRewardCfg)
+   max_iterations: int = 1000000
+   replay_ratio: int = 16
+   latent_dim: int = 32
+@@ -142,6 +162,7 @@ def build_world_model(
+     env.unwrapped.cfg.decimation,
+     default_joint_pos,
+     actor_obs_mode=cfg.actor_obs,
++    reward_cfg=cfg.reward,
+   ).to(device)
+ 
+   representation.bind(env.unwrapped, sim_context)
+@@ -190,6 +211,7 @@ def build_actor(
+     hidden_dims=cfg.actor_hidden_dims,
+     latent_bc_weight=cfg.latent_bc_weight,
+     history_length=cfg.history_length,
++    mask_motion_goal_ori_dims=60 if cfg.mask_motion_goal_ori else 0,
+   ).to(device)
+ 
+ 
+@@ -265,6 +287,11 @@ class SuperMimicRunner:
+ 
+     if self.cfg.wandb_run_path is not None:
+       load_wandb_checkpoint(self.cfg.wandb_run_path, wm, self.device)
++    if self.cfg.init_from is not None:
++      wm_path = Path(self.cfg.init_from) / "world_model.pt"
++      if wm_path.exists():
++        print(f"[INFO] Warm-starting World Model from: {wm_path}")
++        wm.load_bundle(torch.load(wm_path, map_location=self.device))
+ 
+     self.action_manager = self.env.unwrapped.action_manager
+     self.motion_cmd = self.env.unwrapped.command_manager.get_term("motion")
+@@ -282,14 +309,57 @@ class SuperMimicRunner:
+ 
+     self._pending_norm_updates: list[tuple] = []
+     self._sim_history: torch.Tensor | None = None
++    self._sim_imu_quat: torch.Tensor | None = None
++    self._sim_imu_alpha: torch.Tensor | None = None
++    self._train_step: int = 0
++
++  def _current_imu_max_tau_s(self) -> float:
++    """Return the current IMU quaternion LPF max time constant along the curriculum."""
++    target = float(self.cfg.imu_quat_lpf_max_tau_s)
++    ramp = int(self.cfg.imu_quat_lpf_ramp_iters)
++    if ramp <= 0 or target <= 0.0:
++      return target
++    start = float(self.cfg.imu_quat_lpf_start_tau_s)
++    ramp_begin = int(self.cfg.init_warmup_collect_steps) + int(
++      self.cfg.init_critic_only_steps
++    )
++    frac = min(1.0, max(0.0, (self._train_step - ramp_begin) / float(ramp)))
++    return start + frac * (target - start)
++
++  def _sample_imu_lag(self, n: int) -> tuple[torch.Tensor, torch.Tensor]:
++    """Sample per-env IMU quaternion LPF time constants and blend alphas."""
++    tau_s = self._current_imu_max_tau_s() * torch.rand(
++      (n, 1), device=self.device
++    )
++    if self.cfg.imu_quat_lpf_zero_prob > 0.0:
++      zero_mask = (
++        torch.rand((n, 1), device=self.device) < self.cfg.imu_quat_lpf_zero_prob
++      )
++      tau_s = torch.where(zero_mask, torch.zeros_like(tau_s), tau_s)
++    dt = float(self._representation.dt)
++    alpha = dt / (tau_s + dt)
++    return tau_s, alpha
++
++  def _root_ang_vel_w_from_full(self, full_states: torch.Tensor) -> torch.Tensor:
++    """Extract world-frame root angular velocity from GenCoord full_state."""
++    num_joints = self._representation.num_joints
++    return full_states[:, 10 + num_joints : 13 + num_joints]
+ 
+   def _seed_sim_history(self) -> None:
+     """Seed the real-sim obs-history ring with the noised current sensor."""
++    obs0 = self.env.get_observations()
++    actor0 = obs0["actor"].to(self.device).clone()
++    if self.cfg.imu_quat_lpf_max_tau_s > 0.0:
++      full0 = obs0["full_state"].to(self.device)
++      tau0, alpha0 = self._sample_imu_lag(self.env.num_envs)
++      self._sim_imu_alpha = alpha0
++      self._sim_imu_quat = _back_integrate_quat(
++        full0[:, 3:7], self._root_ang_vel_w_from_full(full0), tau0
++      )
++      actor0[:, :3] = _proj_gravity_from_quat(self._sim_imu_quat)
+     if self.cfg.history_length == 1:
+       return
+-    seed = self._representation.add_proprio_noise(
+-      self.env.get_observations()["actor"].to(self.device)
+-    )
++    seed = self._representation.add_proprio_noise(actor0)
+     self._sim_history = seed.unsqueeze(1).repeat(1, self.cfg.history_length, 1)
+ 
+   def _collection_history(self, sensor: torch.Tensor) -> torch.Tensor:
+@@ -333,6 +403,9 @@ class SuperMimicRunner:
+       schema["actor_obs"] = FieldSpec(
+         self._representation.proprio_obs_dim(self._num_actions)
+       )
++    if self.cfg.imu_quat_lpf_max_tau_s > 0.0:
++      schema["imu_quat"] = FieldSpec(4)
++      schema["imu_alpha"] = FieldSpec(1)
+     schema["sim_ctx"] = FieldSpec(self._sim_context.output_dim)
+     return schema
+ 
+@@ -379,6 +452,9 @@ class SuperMimicRunner:
+     """Apply queued normalizer updates. Call outside ``inference_mode()``."""
+     if not self._pending_norm_updates:
+       return
++    if self.cfg.freeze_normalizers:
++      self._pending_norm_updates.clear()
++      return
+     states, actions, actor_inputs = zip(*self._pending_norm_updates, strict=True)
+     self.world_model_learner.update_normalization(torch.cat(states), torch.cat(actions))
+     self._update_actor_normalization(actor_inputs)
+@@ -445,6 +521,17 @@ class SuperMimicRunner:
+       output_dim=1,
+     ).to(self.device)
+ 
++    if self.cfg.init_from is not None:
++      init_dir = Path(self.cfg.init_from)
++      actor_path = init_dir / "actor.pt"
++      if actor_path.exists():
++        print(f"[INFO] Warm-starting Actor from: {actor_path}")
++        actor.load_state_dict(torch.load(actor_path, map_location=self.device))
++      critic_path = init_dir / "critic.pt"
++      if critic_path.exists():
++        print(f"[INFO] Warm-starting Critic from: {critic_path}")
++        critic.load_state_dict(torch.load(critic_path, map_location=self.device))
++
+     policy_cfg = self.cfg.policy
+ 
+     self.wm_env = WorldModelEnv(
+@@ -454,6 +541,9 @@ class SuperMimicRunner:
+       task_specs=self._active_task_specs,
+       history_length=self.cfg.history_length,
+       termination_softness=self.cfg.termination_softness,
++      full_3d_ori_term=self.cfg.full_3d_ori_term,
++      imu_quat_lpf_max_tau_s=self.cfg.imu_quat_lpf_max_tau_s,
++      imu_goal_ori_pitch_jitter_rad=self.cfg.imu_goal_ori_pitch_jitter_rad,
+     )
+     if torch.cuda.is_available():
+       self.wm_env.step = torch.compile(self.wm_env.step)
+@@ -528,23 +618,62 @@ class SuperMimicRunner:
+       rep_state = self._representation.represent(curr_states)
+       aux_state = self._representation.extract_aux_state(curr_states)
+       sim_ctx = self._sim_context.read(self.env.unwrapped)
+-      actor_td = self._build_sim_obs_td(
+-        rep_state, aux_state, sim_actor_obs, motion_times, sim_ctx
+-      )
++      if self.cfg.imu_quat_lpf_max_tau_s > 0.0:
++        assert self._sim_imu_quat is not None and self._sim_imu_alpha is not None
++        lagged_actor_obs = sim_actor_obs.clone()
++        lagged_actor_obs[:, :3] = _proj_gravity_from_quat(self._sim_imu_quat)
++        goal_q = self._sim_imu_quat
++        if self.cfg.imu_goal_ori_pitch_jitter_rad > 0.0:
++          goal_q = _jitter_quat_pitch(
++            goal_q,
++            self.cfg.imu_goal_ori_pitch_jitter_rad * (1.0 - self._sim_imu_alpha),
++          )
++        actor_aux_state = torch.cat([aux_state[:, :3], goal_q], dim=-1)
++        actor_td = self._build_sim_obs_td(
++          rep_state, actor_aux_state, lagged_actor_obs, motion_times, sim_ctx
++        )
++        extra_fields = {
++          "sim_ctx": sim_ctx,
++          "imu_quat": self._sim_imu_quat.clone(),
++          "imu_alpha": self._sim_imu_alpha.clone(),
++        }
++        if self._stores_actor_obs:
++          extra_fields["actor_obs"] = lagged_actor_obs
++      else:
++        actor_td = self._build_sim_obs_td(
++          rep_state, aux_state, sim_actor_obs, motion_times, sim_ctx
++        )
++        extra_fields = {"sim_ctx": sim_ctx}
++        if self._stores_actor_obs:
++          extra_fields["actor_obs"] = sim_actor_obs
+ 
+       actions = self.policy_learner.actor(actor_td)
+ 
+-      extra_fields = {"sim_ctx": sim_ctx}
+-      if self._stores_actor_obs:
+-        extra_fields["actor_obs"] = sim_actor_obs
+-
+       next_obs, rewards, dones, extras = self._step_and_store(
+         actions,
+         curr_states,
+         actor_td=actor_td,
+         extra_fields=extra_fields,
+       )
+-      self._advance_sim_history(next_obs["actor"].to(self.device), dones)
++      if self.cfg.imu_quat_lpf_max_tau_s > 0.0:
++        assert self._sim_imu_quat is not None and self._sim_imu_alpha is not None
++        next_full = next_obs["full_state"].to(self.device)
++        next_true_quat = next_full[:, 3:7]
++        filt_q = _quat_lpf_step(
++          self._sim_imu_quat, next_true_quat, self._sim_imu_alpha
++        )
++        tau_new, alpha_new = self._sample_imu_lag(self.env.num_envs)
++        reset_q = _back_integrate_quat(
++          next_true_quat, self._root_ang_vel_w_from_full(next_full), tau_new
++        )
++        done_mask = dones.bool().unsqueeze(-1)
++        self._sim_imu_quat = torch.where(done_mask, reset_q, filt_q)
++        self._sim_imu_alpha = torch.where(done_mask, alpha_new, self._sim_imu_alpha)
++        next_actor = next_obs["actor"].to(self.device).clone()
++        next_actor[:, :3] = _proj_gravity_from_quat(self._sim_imu_quat)
++      else:
++        next_actor = next_obs["actor"].to(self.device)
++      self._advance_sim_history(next_actor, dones)
+       terminated = self.env.unwrapped.termination_manager.terminated
+       self.logger.process_env_step(rewards, terminated, extras)
+ 
+@@ -598,35 +727,47 @@ class SuperMimicRunner:
+     upload: Future | None = None
+ 
+     for step in range(self.cfg.max_iterations):
++      self._train_step = step
+       num_collected_steps += self.step()
+ 
+-      for _ in range(should_train(step)):
+-        if self.replay_buffer.num_transitions < self.cfg.wm.horizon:
+-          continue
+-
+-        data = (
+-          self.replay_buffer.sample(self.cfg.wm.horizon, self.cfg.wm.batch_size)
+-          for _ in range(self.cfg.wm.num_batches)
++      if step >= self.cfg.init_warmup_collect_steps:
++        critic_only_end = (
++          self.cfg.init_warmup_collect_steps + self.cfg.init_critic_only_steps
+         )
+-        starts = (
+-          sample_start(
+-            self.replay_buffer, self.cfg.history_length, self.cfg.policy.batch_size
++        for _ in range(should_train(step)):
++          if self.replay_buffer.num_transitions < self.cfg.wm.horizon:
++            continue
++
++          data = (
++            self.replay_buffer.sample(self.cfg.wm.horizon, self.cfg.wm.batch_size)
++            for _ in range(self.cfg.wm.num_batches)
++          )
++          starts = (
++            sample_start(
++              self.replay_buffer, self.cfg.history_length, self.cfg.policy.batch_size
++            )
++            for _ in range(self.cfg.policy.num_batches)
+           )
+-          for _ in range(self.cfg.policy.num_batches)
+-        )
+ 
+-        start_wm_time = time.time()
+-        wm_logs = self.world_model_learner.update(data)
+-        wm_learn_time += time.time() - start_wm_time
++          start_wm_time = time.time()
++          wm_logs = self.world_model_learner.update(data)
++          wm_learn_time += time.time() - start_wm_time
+ 
+-        start_policy_time = time.time()
+-        policy_logs = self.policy_learner.update(starts)
+-        policy_learn_time += time.time() - start_policy_time
++          start_policy_time = time.time()
++          if step < critic_only_end:
++            policy_logs = self.policy_learner.update_critic_only(starts)
++          else:
++            policy_logs = self.policy_learner.update(starts)
++          policy_learn_time += time.time() - start_policy_time
+ 
+-        loss_dict.update(wm_logs)
+-        loss_dict.update(policy_logs)
++          loss_dict.update(wm_logs)
++          loss_dict.update(policy_logs)
+ 
+       if step % self.cfg.log_interval == 0:
++        if self.cfg.imu_quat_lpf_ramp_iters > 0:
++          print(
++            f"[INFO] step={step} imu_quat_lpf_max_tau_s={self._current_imu_max_tau_s():.4f}"
++          )
+         elapsed_time = time.time() - start_time
+         total_train_time = wm_learn_time + policy_learn_time
+         collect_time = elapsed_time - total_train_time
+diff --git a/src/supermimic/sim_context.py b/src/supermimic/sim_context.py
+index 8b0d493..da99515 100644
+--- a/src/supermimic/sim_context.py
++++ b/src/supermimic/sim_context.py
+@@ -2,6 +2,7 @@
+ 
+ from __future__ import annotations
+ 
++import math
+ import re
+ from abc import ABC, abstractmethod
+ from typing import TYPE_CHECKING
+@@ -153,6 +154,104 @@ class EncoderBiasSpec(SimContextSpec):
+     return env.scene[self._asset_name].data.encoder_bias
+ 
+ 
++class BaseMassSpec(SimContextSpec):
++  name = "base_mass_inertia"
++  dim = 1
++
++  def __init__(self) -> None:
++    self._body_id: int | None = None
++
++  def bind(self, env: ManagerBasedRlEnv) -> list[tuple[float, float]]:
++    event_cfg = env.cfg.events.get(self.name)
++    if event_cfg is None:
++      raise RuntimeError(f"BaseMassSpec: no event '{self.name}' on env.cfg.events")
++    params = event_cfg.params
++    alpha_lo, alpha_hi = params["alpha_range"]
++    asset_cfg = params["asset_cfg"]
++    asset = env.scene[asset_cfg.name]
++    self._body_id = self._global_entity_id(
++      asset, "body", asset.body_names.index("base_link")
++    )
++    def_mass = float(env.sim.get_default_field("body_mass")[self._body_id].item())
++    return [(def_mass * math.exp(2.0 * alpha_lo), def_mass * math.exp(2.0 * alpha_hi))]
++
++  def read(self, env: ManagerBasedRlEnv) -> torch.Tensor:
++    if self._body_id is None:
++      raise RuntimeError("BaseMassSpec.read() called before bind()")
++    return env.sim.model.body_mass[:, self._body_id : self._body_id + 1]
++
++
++class ActuatorPdGainsSpec(SimContextSpec):
++  name = "actuator_pd_gains"
++  dim = 0
++
++  def __init__(self) -> None:
++    self._actuators: list = []
++
++  def bind(self, env: ManagerBasedRlEnv) -> list[tuple[float, float]]:
++    event_cfg = env.cfg.events.get(self.name)
++    if event_cfg is None:
++      raise RuntimeError(f"ActuatorPdGainsSpec: no event '{self.name}' on env.cfg.events")
++    params = event_cfg.params
++    kp_lo, kp_hi = params["kp_range"]
++    kd_lo, kd_hi = params["kd_range"]
++    asset = env.scene[params["asset_cfg"].name]
++    self._actuators = [
++      a
++      for a in asset.actuators
++      if getattr(a, "stiffness", None) is not None and getattr(a, "damping", None) is not None
++    ]
++    ranges: list[tuple[float, float]] = []
++    for a in self._actuators:
++      for v in a.default_stiffness[0].tolist():
++        ranges.append((v * kp_lo, v * kp_hi))
++    for a in self._actuators:
++      for v in a.default_damping[0].tolist():
++        ranges.append((v * kd_lo, v * kd_hi))
++    self.dim = len(ranges)
++    return ranges
++
++  def read(self, env: ManagerBasedRlEnv) -> torch.Tensor:
++    if not self._actuators:
++      raise RuntimeError("ActuatorPdGainsSpec.read() called before bind()")
++    return torch.cat(
++      [a.stiffness for a in self._actuators] + [a.damping for a in self._actuators],
++      dim=-1,
++    )
++
++
++class ActuatorEffortLimitsSpec(SimContextSpec):
++  name = "actuator_effort_limits"
++  dim = 0
++
++  def __init__(self) -> None:
++    self._actuators: list = []
++
++  def bind(self, env: ManagerBasedRlEnv) -> list[tuple[float, float]]:
++    event_cfg = env.cfg.events.get(self.name)
++    if event_cfg is None:
++      raise RuntimeError(
++        f"ActuatorEffortLimitsSpec: no event '{self.name}' on env.cfg.events"
++      )
++    params = event_cfg.params
++    lo, hi = params["effort_limit_range"]
++    asset = env.scene[params["asset_cfg"].name]
++    self._actuators = [
++      a for a in asset.actuators if getattr(a, "force_limit", None) is not None
++    ]
++    ranges: list[tuple[float, float]] = []
++    for a in self._actuators:
++      for v in a.default_force_limit[0].tolist():
++        ranges.append((v * lo, v * hi))
++    self.dim = len(ranges)
++    return ranges
++
++  def read(self, env: ManagerBasedRlEnv) -> torch.Tensor:
++    if not self._actuators:
++      raise RuntimeError("ActuatorEffortLimitsSpec.read() called before bind()")
++    return torch.cat([a.force_limit for a in self._actuators], dim=-1)
++
++
+ class SimContext(nn.Module):
+   def __init__(self, specs: list[SimContextSpec], ranges: list[tuple[float, float]]):
+     super().__init__()
+@@ -172,6 +271,9 @@ class SimContext(nn.Module):
+       FootFrictionSpec,
+       CoMOffsetSpec,
+       EncoderBiasSpec,
++      BaseMassSpec,
++      ActuatorPdGainsSpec,
++      ActuatorEffortLimitsSpec,
+     )
+     specs = [c() for c in candidates if c.name in env.cfg.events]
+     if not specs:
+diff --git a/src/supermimic/tasks/__init__.py b/src/supermimic/tasks/__init__.py
+index 43576f4..f2f237f 100644
+--- a/src/supermimic/tasks/__init__.py
++++ b/src/supermimic/tasks/__init__.py
+@@ -3,6 +3,11 @@
+ from mjlab.tasks.registry import load_rl_cfg, register_mjlab_task
+ 
+ from .env_cfgs import gencoord_env_cfg, maxcoord_env_cfg
++from .thunder_v5 import (
++  thunder_v5_gencoord_env_cfg,
++  thunder_v5_sim2real_env_cfg,
++  thunder_v5_spinjump_sim2real_env_cfg,
++)
+ 
+ # We reuse the RL config from the base tracking task
+ BASE_TASK_ID = "Mjlab-Tracking-Flat-Unitree-G1"
+@@ -28,3 +33,52 @@ try:
+ except ValueError:
+   # Already registered
+   pass
++
++try:
++  register_mjlab_task(
++    task_id="SuperMimic-GenCoord-ThunderV5",
++    env_cfg=thunder_v5_gencoord_env_cfg(),
++    play_env_cfg=thunder_v5_gencoord_env_cfg(play=True),
++    rl_cfg=load_rl_cfg(BASE_TASK_ID),
++  )
++except ValueError:
++  pass
++
++try:
++  register_mjlab_task(
++    task_id="SuperMimic-GenCoord-ThunderV5-Sim2Real",
++    env_cfg=thunder_v5_sim2real_env_cfg(),
++    play_env_cfg=thunder_v5_sim2real_env_cfg(play=True),
++    rl_cfg=load_rl_cfg(BASE_TASK_ID),
++  )
++except ValueError:
++  pass
++
++try:
++  register_mjlab_task(
++    task_id="SuperMimic-GenCoord-ThunderV5-Flat120",
++    env_cfg=thunder_v5_gencoord_env_cfg(
++      leg_effort_limit=120.0,
++      leg_saturation_effort=240.0,
++      leg_velocity_limit=17.48,
++    ),
++    play_env_cfg=thunder_v5_gencoord_env_cfg(
++      play=True,
++      leg_effort_limit=120.0,
++      leg_saturation_effort=240.0,
++      leg_velocity_limit=17.48,
++    ),
++    rl_cfg=load_rl_cfg(BASE_TASK_ID),
++  )
++except ValueError:
++  pass
++
++try:
++  register_mjlab_task(
++    task_id="SuperMimic-GenCoord-ThunderV5-SpinJump-Sim2Real",
++    env_cfg=thunder_v5_spinjump_sim2real_env_cfg(),
++    play_env_cfg=thunder_v5_spinjump_sim2real_env_cfg(play=True),
++    rl_cfg=load_rl_cfg(BASE_TASK_ID),
++  )
++except ValueError:
++  pass
+diff --git a/src/supermimic/utils/tracking_reward.py b/src/supermimic/utils/tracking_reward.py
+index e71905c..17a4afd 100644
+--- a/src/supermimic/utils/tracking_reward.py
++++ b/src/supermimic/utils/tracking_reward.py
+@@ -8,12 +8,105 @@ body targets are re-anchored to the predicted root xy + yaw, matching
+ 
+ from __future__ import annotations
+ 
++import math
++from dataclasses import dataclass
++
+ import torch
+ from mjlab.utils.lab_api.math import matrix_from_quat, quat_inv, quat_mul, yaw_quat
+ 
+ from supermimic.utils.helpers import rotation_error_magnitude, small_matmul
+ 
+ 
++@dataclass
++class TrackingRewardCfg:
++  action_rate_weight: float = 0.1
++  joint_limit_weight: float = 2.0
++  leg_vel_soft_limit: float = 14.5
++  leg_vel_excess_weight: float = 0.0
++  leg_vel_l2_weight: float = 0.0
++  leg_vel_hard_limit: float = 14.0
++  leg_vel_hard_weight: float = 0.0
++  leg_torque_soft_limit: float = 90.0
++  leg_torque_excess_scale: float = 30.0
++  leg_torque_excess_weight: float = 0.0
++  leg_torque_l2_weight: float = 0.0
++  leg_torque_hard_limit: float = 102.0
++  leg_torque_hard_weight: float = 0.0
++  leg_power_soft_limit: float = 800.0
++  leg_power_excess_weight: float = 0.0
++  leg_power_l2_weight: float = 0.0
++  leg_power_hard_limit: float = 950.0
++  leg_power_hard_weight: float = 0.0
++  total_power_hard_limit: float = 2800.0
++  total_power_hard_weight: float = 0.0
++  wheel_torque_soft_limit: float = 10.5
++  wheel_torque_excess_scale: float = 5.0
++  wheel_torque_excess_weight: float = 0.0
++  wheel_torque_l2_weight: float = 0.0
++  wheel_torque_hard_limit: float = 12.5
++  wheel_torque_hard_weight: float = 0.0
++  min_knee_z: float = 0.145
++  min_base_z: float = 0.24
++  clearance_weight: float = 0.0
++  chassis_clearance_weight: float = 0.0
++  leg_dv_soft_limit: float = 3.5
++  leg_dv_excess_weight: float = 0.0
++  leg_dv_l2_weight: float = 0.0
++  touchdown_vel_threshold: float = 0.5
++  touchdown_vel_weight: float = 0.0
++  landing_grf_soft_bw: float = 3.2
++  landing_grf_excess_weight: float = 0.0
++  off_plane_soft_deg: float = 24.0
++  off_plane_weight: float = 0.0
++  hold_torque_soft_limit: float = 14.0
++  hold_torque_weight: float = 0.0
++  self_col_weight: float = 0.0
++  min_wheel_sep: float = 0.218
++  min_limb_sep: float = 0.152
++  min_shin_wheel_sep: float = 0.132
++  min_knee_sep: float = 0.142
++  min_knee_shin_sep: float = 0.118
++  min_rc_ff_sep: float = 0.0
++  wheel_vel_soft_limit: float = 16.0
++  wheel_vel_excess_weight: float = 0.0
++  wheel_landing_vel_soft_limit: float = 8.5
++  wheel_landing_vel_weight: float = 0.0
++  lr_sym_soft_rad: float = 0.08
++  lr_sym_weight: float = 0.0
++  hip_abs_soft_rad: float = 0.20
++  hip_abs_weight: float = 0.0
++  net_regen_soft_limit: float = 80.0
++  net_regen_excess_scale: float = 400.0
++  net_regen_excess_weight: float = 0.0
++  net_regen_hard_limit: float = 400.0
++  net_regen_hard_scale: float = 600.0
++  net_regen_hard_weight: float = 0.0
++  net_regen_l2_weight: float = 0.0
++  joint_regen_hard_limit: float = 450.0
++  joint_regen_hard_weight: float = 0.0
++  sum_regen_soft_limit: float = 160.0
++  sum_regen_excess_scale: float = 500.0
++  sum_regen_excess_weight: float = 0.0
++  sum_regen_hard_limit: float = 650.0
++  sum_regen_hard_weight: float = 0.0
++  air_net_regen_limit: float = 550.0
++  air_net_regen_scale: float = 450.0
++  air_net_regen_weight: float = 0.0
++  landing_leg_power_hard_limit: float = 460.0
++  landing_leg_power_hard_weight: float = 0.0
++  landing_total_power_hard_limit: float = 1550.0
++  landing_total_power_hard_weight: float = 0.0
++  leg_abs_q_soft_limit: float = 2.68
++  leg_abs_q_weight: float = 0.0
++  max_base_z_soft_limit: float = 0.78
++  max_base_z_weight: float = 0.0
++  landing_min_wheel_sep: float = 0.305
++  landing_wheel_sep_weight: float = 0.0
++  global_root_ori_weight: float = 0.5
++  root_ang_vel_weight: float = 0.0
++  root_ang_vel_std: float = 1.2
++
++
+ def _reanchor_targets(
+   target_pos: torch.Tensor,
+   target_quat: torch.Tensor,
+@@ -38,6 +131,50 @@ def _reanchor_targets(
+   return tgt_pos, tgt_mat, rotate(target_lin_vel), rotate(target_ang_vel)
+ 
+ 
++def _estimate_joint_tau_peak(
++  joint_pos: torch.Tensor,
++  joint_vel: torch.Tensor,
++  prev_joint_state: torch.Tensor | None,
++  q_des: torch.Tensor,
++  joint_kp: torch.Tensor,
++  joint_kd: torch.Tensor,
++  mask: torch.Tensor,
++  dt: float = 0.02,
++) -> torch.Tensor:
++  """Compile-safe peak PD torque estimate across prev, next, and Hermite mid states."""
++  tau_next = (joint_kp * (q_des - joint_pos) - joint_kd * joint_vel) * mask
++  if prev_joint_state is not None:
++    prev_q, prev_v = prev_joint_state.chunk(2, dim=-1)
++    tau_prev = (joint_kp * (q_des - prev_q) - joint_kd * prev_v) * mask
++    q_mid = 0.5 * (prev_q + joint_pos)
++    v_mid = (1.5 * (joint_pos - prev_q) / dt - 0.25 * (prev_v + joint_vel)).clamp(-25.0, 25.0)
++    tau_mid = (joint_kp * (q_des - q_mid) - joint_kd * v_mid) * mask
++    return torch.maximum(torch.maximum(tau_prev.abs(), tau_next.abs()), tau_mid.abs())
++  return tau_next.abs()
++
++
++def _joint_torque_penalty(
++  joint_pos: torch.Tensor,
++  joint_vel: torch.Tensor,
++  prev_joint_state: torch.Tensor | None,
++  q_des: torch.Tensor,
++  joint_kp: torch.Tensor,
++  joint_kd: torch.Tensor,
++  mask: torch.Tensor,
++  soft_limit: float,
++  excess_scale: float,
++  excess_weight: float,
++  l2_weight: float,
++  dt: float = 0.02,
++) -> torch.Tensor:
++  """Compile-safe torque excess and L2 penalty for a static float joint mask."""
++  tau_peak = _estimate_joint_tau_peak(
++    joint_pos, joint_vel, prev_joint_state, q_des, joint_kp, joint_kd, mask, dt
++  )
++  tau_ex = ((tau_peak - soft_limit).clamp(min=0.0) / excess_scale) * mask
++  return excess_weight * (tau_ex**2).sum(-1) + l2_weight * (tau_peak**2).sum(-1)
++
++
+ def tracking_reward(
+   aux_state: torch.Tensor,
+   pred_pos: torch.Tensor,
+@@ -53,12 +190,36 @@ def tracking_reward(
+   target_ang_vel: torch.Tensor,
+   soft_joint_pos_limits: torch.Tensor,
+   dt: float,
++  *,
++  cfg: TrackingRewardCfg | None = None,
++  prev_joint_state: torch.Tensor | None = None,
++  prev_base_vz: torch.Tensor | None = None,
++  leg_mask: torch.Tensor | None = None,
++  action_scale: torch.Tensor | None = None,
++  action_offset: torch.Tensor | None = None,
++  joint_kp: torch.Tensor | None = None,
++  joint_kd: torch.Tensor | None = None,
++  calf_body_mask: torch.Tensor | None = None,
++  foot_body_mask: torch.Tensor | None = None,
++  thigh_body_mask: torch.Tensor | None = None,
++  calf_body_ids: torch.Tensor | None = None,
++  foot_body_ids: torch.Tensor | None = None,
++  front_foot_ids: torch.Tensor | None = None,
++  rear_foot_ids: torch.Tensor | None = None,
++  front_calf_ids: torch.Tensor | None = None,
++  rear_calf_ids: torch.Tensor | None = None,
++  chassis_pts_local: torch.Tensor | None = None,
++  chassis_pts_min_z: torch.Tensor | None = None,
++  lr_left_leg_ids: torch.Tensor | None = None,
++  lr_right_leg_ids: torch.Tensor | None = None,
++  hip_mask: torch.Tensor | None = None,
+ ) -> torch.Tensor:
+   """Gaussian-kernel reward matching the motion-tracking env.
+ 
+   ``pred_*`` are the predicted bodies in the world frame and ``aux_state`` the
+   predicted root pose the targets are re-anchored to.
+   """
++  c = cfg or TrackingRewardCfg()
+   tgt_pos, tgt_mat, tgt_lin_vel, tgt_ang_vel = _reanchor_targets(
+     target_pos, target_quat, target_lin_vel, target_ang_vel, aux_state
+   )
+@@ -70,7 +231,7 @@ def tracking_reward(
+         pred_rot_mat[..., 0, :, :], matrix_from_quat(target_quat[..., 0, :])
+       )
+       ** 2,
+-      0.5,
++      c.global_root_ori_weight,
+       0.4,
+     ),
+     (torch.sum((pred_pos - tgt_pos) ** 2, dim=-1).mean(-1), 1.0, 0.3),
+@@ -78,9 +239,403 @@ def tracking_reward(
+     (torch.sum((pred_lin_vel - tgt_lin_vel) ** 2, dim=-1).mean(-1), 1.0, 1.0),
+     (torch.sum((pred_ang_vel - tgt_ang_vel) ** 2, dim=-1).mean(-1), 1.0, 3.14),
+   ]
++  if c.root_ang_vel_weight > 0.0:
++    terms.append((
++      torch.sum((pred_ang_vel[..., 0, :] - target_ang_vel[..., 0, :]) ** 2, dim=-1),
++      c.root_ang_vel_weight,
++      c.root_ang_vel_std,
++    ))
+   reward = sum(w * torch.exp(-err / std**2) for err, w, std in terms)
+   action_rate = torch.sum((action - last_action) ** 2, dim=-1)
+-  joint_pos, _ = joint_state.chunk(2, dim=-1)
++  joint_pos, joint_vel = joint_state.chunk(2, dim=-1)
++  if prev_joint_state is not None:
++    _, prev_joint_vel = prev_joint_state.chunk(2, dim=-1)
++    vel_peak = torch.maximum(prev_joint_vel.abs(), joint_vel.abs())
++  else:
++    vel_peak = joint_vel.abs()
+   lo, hi = soft_joint_pos_limits.unbind(-1)
+   joint_limit = ((lo - joint_pos).clamp(min=0) + (joint_pos - hi).clamp(min=0)).sum(-1)
+-  return dt * (reward - 0.1 * action_rate - 2.0 * joint_limit)
++  pen = c.action_rate_weight * action_rate + c.joint_limit_weight * joint_limit
++
++  if c.leg_abs_q_weight > 0.0 and leg_mask is not None:
++    q_abs_ex = (joint_pos.abs() - c.leg_abs_q_soft_limit).clamp(min=0.0, max=0.8) * leg_mask
++    pen = pen + c.leg_abs_q_weight * (q_abs_ex**2).sum(-1)
++
++  if c.max_base_z_weight > 0.0:
++    z_hi_ex = (pred_pos[..., 0, 2] - c.max_base_z_soft_limit).clamp(min=0.0, max=0.4)
++    pen = pen + c.max_base_z_weight * (z_hi_ex**2)
++
++  if leg_mask is not None and (
++    c.leg_vel_excess_weight > 0.0 or c.leg_vel_l2_weight > 0.0 or c.leg_vel_hard_weight > 0.0
++  ):
++    vel_abs = vel_peak * leg_mask
++    vel_excess = (vel_abs - c.leg_vel_soft_limit).clamp(min=0.0) * leg_mask
++    pen = (
++      pen
++      + c.leg_vel_excess_weight * (vel_excess**2).sum(-1)
++      + c.leg_vel_l2_weight * (vel_abs**2).sum(-1)
++    )
++    if c.leg_vel_hard_weight > 0.0:
++      vel_wall = (vel_abs - c.leg_vel_hard_limit).clamp(min=0.0, max=8.0) * leg_mask
++      pen = pen + c.leg_vel_hard_weight * (vel_wall**2).sum(-1)
++
++  has_torque_terms = (
++    c.leg_torque_excess_weight > 0.0
++    or c.leg_torque_l2_weight > 0.0
++    or c.leg_torque_hard_weight > 0.0
++    or c.wheel_torque_excess_weight > 0.0
++    or c.wheel_torque_l2_weight > 0.0
++    or c.wheel_torque_hard_weight > 0.0
++    or c.leg_power_excess_weight > 0.0
++    or c.leg_power_l2_weight > 0.0
++    or c.leg_power_hard_weight > 0.0
++    or c.total_power_hard_weight > 0.0
++    or c.hold_torque_weight > 0.0
++    or c.net_regen_excess_weight > 0.0
++    or c.net_regen_hard_weight > 0.0
++    or c.net_regen_l2_weight > 0.0
++    or c.sum_regen_excess_weight > 0.0
++    or c.sum_regen_hard_weight > 0.0
++    or c.air_net_regen_weight > 0.0
++    or c.joint_regen_hard_weight > 0.0
++    or c.landing_leg_power_hard_weight > 0.0
++    or c.landing_total_power_hard_weight > 0.0
++    or c.leg_abs_q_weight > 0.0
++  )
++  if (
++    leg_mask is not None
++    and joint_kp is not None
++    and joint_kd is not None
++    and action_scale is not None
++    and action_offset is not None
++    and has_torque_terms
++  ):
++    q_des = action * action_scale + action_offset
++    if c.leg_torque_excess_weight > 0.0 or c.leg_torque_l2_weight > 0.0:
++      pen = pen + _joint_torque_penalty(
++        joint_pos,
++        joint_vel,
++        prev_joint_state,
++        q_des,
++        joint_kp,
++        joint_kd,
++        leg_mask,
++        c.leg_torque_soft_limit,
++        c.leg_torque_excess_scale,
++        c.leg_torque_excess_weight,
++        c.leg_torque_l2_weight,
++        dt,
++      )
++    if c.wheel_torque_excess_weight > 0.0 or c.wheel_torque_l2_weight > 0.0:
++      pen = pen + _joint_torque_penalty(
++        joint_pos,
++        joint_vel,
++        prev_joint_state,
++        q_des,
++        joint_kp,
++        joint_kd,
++        1.0 - leg_mask,
++        c.wheel_torque_soft_limit,
++        c.wheel_torque_excess_scale,
++        c.wheel_torque_excess_weight,
++        c.wheel_torque_l2_weight,
++        dt,
++      )
++    if c.wheel_torque_hard_weight > 0.0:
++      wheel_mask = 1.0 - leg_mask
++      tau_wheel_peak = _estimate_joint_tau_peak(
++        joint_pos, joint_vel, prev_joint_state, q_des, joint_kp, joint_kd, wheel_mask, dt
++      )
++      w_wall = ((tau_wheel_peak - c.wheel_torque_hard_limit).clamp(min=0.0, max=8.0) / 2.5) * wheel_mask
++      pen = pen + c.wheel_torque_hard_weight * (w_wall**2).sum(-1)
++    if (
++      c.leg_torque_hard_weight > 0.0
++      or c.leg_power_excess_weight > 0.0
++      or c.leg_power_l2_weight > 0.0
++      or c.leg_power_hard_weight > 0.0
++      or c.total_power_hard_weight > 0.0
++      or c.landing_leg_power_hard_weight > 0.0
++      or c.landing_total_power_hard_weight > 0.0
++      or c.hold_torque_weight > 0.0
++    ):
++      tau_leg_peak = _estimate_joint_tau_peak(
++        joint_pos, joint_vel, prev_joint_state, q_des, joint_kp, joint_kd, leg_mask, dt
++      )
++      if c.leg_torque_hard_weight > 0.0:
++        tau_wall = ((tau_leg_peak - c.leg_torque_hard_limit).clamp(min=0.0, max=25.0) / 10.0) * leg_mask
++        pen = pen + c.leg_torque_hard_weight * (tau_wall**2).sum(-1)
++      if (
++        c.leg_power_excess_weight > 0.0
++        or c.leg_power_l2_weight > 0.0
++        or c.leg_power_hard_weight > 0.0
++        or c.total_power_hard_weight > 0.0
++        or c.landing_leg_power_hard_weight > 0.0
++        or c.landing_total_power_hard_weight > 0.0
++      ):
++        power_abs = (tau_leg_peak * vel_peak) * leg_mask
++        power_ex = ((power_abs - c.leg_power_soft_limit).clamp(min=0.0) / 400.0) * leg_mask
++        pen = (
++          pen
++          + c.leg_power_excess_weight * (power_ex**2).sum(-1)
++          + c.leg_power_l2_weight * ((power_abs / 1000.0) ** 2).sum(-1)
++        )
++        if c.leg_power_hard_weight > 0.0:
++          p_wall = ((power_abs - c.leg_power_hard_limit).clamp(min=0.0, max=1200.0) / 300.0) * leg_mask
++          pen = pen + c.leg_power_hard_weight * (p_wall**2).sum(-1)
++        if c.total_power_hard_weight > 0.0:
++          tot_p_wall = (power_abs.sum(-1) - c.total_power_hard_limit).clamp(min=0.0, max=2500.0) / 600.0
++          pen = pen + c.total_power_hard_weight * (tot_p_wall**2)
++        if c.landing_leg_power_hard_weight > 0.0 or c.landing_total_power_hard_weight > 0.0:
++          desc_gate = ((0.10 - pred_lin_vel[..., 0, 2]) / 0.25).clamp(0.0, 1.0)
++          if c.landing_leg_power_hard_weight > 0.0:
++            lp_wall = ((power_abs - c.landing_leg_power_hard_limit).clamp(min=0.0, max=1200.0) / 250.0) * leg_mask
++            pen = pen + desc_gate * c.landing_leg_power_hard_weight * (lp_wall**2).sum(-1)
++          if c.landing_total_power_hard_weight > 0.0:
++            ltp_wall = (power_abs.sum(-1) - c.landing_total_power_hard_limit).clamp(min=0.0, max=2500.0) / 500.0
++            pen = pen + desc_gate * c.landing_total_power_hard_weight * (ltp_wall**2)
++      if c.hold_torque_weight > 0.0:
++        static_gate = (
++          (1.0 - (target_ang_vel[..., 0, :].norm(dim=-1) / 0.5).clamp(0.0, 1.0))
++          * (1.0 - (target_lin_vel[..., 0, :].norm(dim=-1) / 0.2).clamp(0.0, 1.0))
++        )
++        tau_hold_ex = ((tau_leg_peak - c.hold_torque_soft_limit).clamp(min=0.0) / 10.0) * leg_mask
++        pen = pen + c.hold_torque_weight * static_gate * (tau_hold_ex**2).sum(-1)
++    if (
++      c.net_regen_excess_weight > 0.0
++      or c.net_regen_hard_weight > 0.0
++      or c.net_regen_l2_weight > 0.0
++      or c.sum_regen_excess_weight > 0.0
++      or c.sum_regen_hard_weight > 0.0
++      or c.air_net_regen_weight > 0.0
++      or c.joint_regen_hard_weight > 0.0
++    ):
++      tau_lim = 120.0 * leg_mask + 17.0 * (1.0 - leg_mask)
++      tau_next_raw = joint_kp * (q_des - joint_pos) - joint_kd * joint_vel
++      tau_next_s = torch.maximum(torch.minimum(tau_next_raw, tau_lim), -tau_lim)
++      p_next_s = tau_next_s * joint_vel
++      net_regen = (-p_next_s.sum(dim=-1)).clamp(min=0.0)
++      sum_regen = (-p_next_s).clamp(min=0.0).sum(dim=-1)
++      if prev_joint_state is not None:
++        prev_q, prev_v = prev_joint_state.chunk(2, dim=-1)
++        tau_prev_raw = joint_kp * (q_des - prev_q) - joint_kd * prev_v
++        tau_prev_s = torch.maximum(torch.minimum(tau_prev_raw, tau_lim), -tau_lim)
++        p_prev_s = tau_prev_s * prev_v
++        q_mid = 0.5 * (prev_q + joint_pos)
++        v_mid = (1.5 * (joint_pos - prev_q) / dt - 0.25 * (prev_v + joint_vel)).clamp(-25.0, 25.0)
++        tau_mid_raw = joint_kp * (q_des - q_mid) - joint_kd * v_mid
++        tau_mid_s = torch.maximum(torch.minimum(tau_mid_raw, tau_lim), -tau_lim)
++        p_mid_s = tau_mid_s * v_mid
++        net_regen = torch.maximum(
++          torch.maximum(net_regen, (-p_prev_s.sum(dim=-1)).clamp(min=0.0)),
++          (-p_mid_s.sum(dim=-1)).clamp(min=0.0),
++        )
++        sum_regen = torch.maximum(
++          torch.maximum(sum_regen, (-p_prev_s).clamp(min=0.0).sum(dim=-1)),
++          (-p_mid_s).clamp(min=0.0).sum(dim=-1),
++        )
++      if c.net_regen_excess_weight > 0.0:
++        nr_ex = (net_regen - c.net_regen_soft_limit).clamp(min=0.0, max=2500.0) / c.net_regen_excess_scale
++        pen = pen + c.net_regen_excess_weight * (nr_ex + 0.5 * (nr_ex**2))
++      if c.net_regen_hard_weight > 0.0:
++        ground_gate = 1.0 - ((target_pos[..., 0, 2] - 0.495) / 0.025).clamp(0.0, 1.0)
++        nr_wall = (net_regen - c.net_regen_hard_limit).clamp(min=0.0, max=900.0) / c.net_regen_hard_scale
++        pen = pen + ground_gate * c.net_regen_hard_weight * (nr_wall**2)
++      if c.net_regen_l2_weight > 0.0:
++        pen = pen + c.net_regen_l2_weight * ((net_regen.clamp(max=3000.0) / 500.0) ** 2)
++      if c.sum_regen_excess_weight > 0.0:
++        sr_ex = (sum_regen - c.sum_regen_soft_limit).clamp(min=0.0, max=3000.0) / c.sum_regen_excess_scale
++        pen = pen + c.sum_regen_excess_weight * (sr_ex + 0.5 * (sr_ex**2))
++      if c.sum_regen_hard_weight > 0.0:
++        sr_wall = (sum_regen - c.sum_regen_hard_limit).clamp(min=0.0, max=3000.0) / 700.0
++        pen = pen + c.sum_regen_hard_weight * (sr_wall**2)
++      if c.air_net_regen_weight > 0.0:
++        air_gate = ((target_pos[..., 0, 2] - 0.52) / 0.06).clamp(0.0, 1.0)
++        anr_ex = (
++          (net_regen - c.air_net_regen_limit).clamp(min=0.0, max=900.0)
++          / c.air_net_regen_scale
++        )
++        pen = pen + air_gate * c.air_net_regen_weight * (0.5 * (anr_ex**2))
++      if c.joint_regen_hard_weight > 0.0:
++        j_brake = (-p_next_s).clamp(min=0.0) * leg_mask
++        if prev_joint_state is not None:
++          j_brake = torch.maximum(
++            torch.maximum(j_brake, (-p_prev_s).clamp(min=0.0) * leg_mask),
++            (-p_mid_s).clamp(min=0.0) * leg_mask,
++          )
++        jr_wall = ((j_brake - c.joint_regen_hard_limit).clamp(min=0.0, max=600.0) / 250.0) * leg_mask
++        pen = pen + c.joint_regen_hard_weight * (jr_wall**2).sum(-1)
++
++  if c.clearance_weight > 0.0:
++    base_low = (c.min_base_z - pred_pos[..., 0, 2]).clamp(min=0.0)
++    clr_pen = base_low**2
++    if calf_body_mask is not None:
++      knee_low = (c.min_knee_z - pred_pos[..., :, 2]).clamp(min=0.0) * calf_body_mask
++      clr_pen = clr_pen + (knee_low**2).sum(-1)
++    if thigh_body_mask is not None:
++      thigh_low = (c.min_knee_z - pred_pos[..., :, 2]).clamp(min=0.0) * thigh_body_mask
++      clr_pen = clr_pen + (thigh_low**2).sum(-1)
++    if calf_body_ids is not None and foot_body_ids is not None:
++      mid_calf_z = 0.5 * (pred_pos[..., calf_body_ids, 2] + pred_pos[..., foot_body_ids, 2])
++      shin_low = (0.115 - mid_calf_z).clamp(min=0.0)
++      desc_shin_gate = ((-pred_lin_vel[..., 0, 2] - 0.22) / 0.25).clamp(0.0, 1.0)
++      shin_land_low = (0.140 - mid_calf_z).clamp(min=0.0) * desc_shin_gate.unsqueeze(-1)
++      clr_pen = clr_pen + 2.0 * (shin_low**2).sum(-1) + 3.0 * (shin_land_low**2).sum(-1)
++    pen = pen + c.clearance_weight * clr_pen
++
++  if (
++    c.chassis_clearance_weight > 0.0
++    and chassis_pts_local is not None
++    and chassis_pts_min_z is not None
++  ):
++    z_pts = pred_pos[..., 0, 2:3] + (
++      pred_rot_mat[..., 0, 2, :] @ chassis_pts_local.T
++    )
++    pt_low = (chassis_pts_min_z - z_pts).clamp(min=0.0)
++    pt_fence = (0.065 - z_pts).clamp(min=0.0)
++    pen = pen + c.chassis_clearance_weight * (
++      (pt_low**2).sum(-1) + 3.0 * (pt_fence**2).sum(-1)
++    )
++
++  if (
++    prev_joint_state is not None
++    and leg_mask is not None
++    and (c.leg_dv_excess_weight > 0.0 or c.leg_dv_l2_weight > 0.0)
++  ):
++    _, prev_v = prev_joint_state.chunk(2, dim=-1)
++    dv_abs = (joint_vel - prev_v).abs() * leg_mask
++    dv_ex = (dv_abs - c.leg_dv_soft_limit).clamp(min=0.0) * leg_mask
++    descending = (-pred_lin_vel[..., 0, 2]).clamp(0.0, 1.0)
++    pen = pen + descending * (
++      c.leg_dv_excess_weight * (dv_ex**2).sum(-1)
++      + c.leg_dv_l2_weight * (dv_abs**2).sum(-1)
++    )
++
++  if c.touchdown_vel_weight > 0.0 and foot_body_mask is not None:
++    foot_z = pred_pos[..., :, 2]
++    foot_vz = pred_lin_vel[..., :, 2]
++    near_ground = ((0.18 - foot_z) / 0.08).clamp(0.0, 1.0)
++    vz_down = (-foot_vz - c.touchdown_vel_threshold).clamp(min=0.0)
++    pen = pen + c.touchdown_vel_weight * (
++      ((near_ground * vz_down) ** 2) * foot_body_mask
++    ).sum(-1)
++    land_vz_gate = 1.0 - ((target_pos[..., 0, 2] - 0.44) / 0.06).clamp(0.0, 1.0)
++    near_land = ((0.40 - foot_z) / 0.26).clamp(0.0, 1.0)
++    vz_slam = (-foot_vz - 1.2).clamp(min=0.0, max=3.8)
++    pen = pen + (1.40 * c.touchdown_vel_weight) * land_vz_gate * (
++      ((near_land * vz_slam) ** 2) * foot_body_mask
++    ).sum(-1)
++
++  if prev_base_vz is not None and c.landing_grf_excess_weight > 0.0:
++    az_up = (pred_lin_vel[..., 0, 2] - prev_base_vz) / dt
++    grf_bw = ((az_up + 9.81) / 9.81).clamp(min=0.0)
++    landing_gate = ((-prev_base_vz - 0.10) / 0.35).clamp(0.0, 1.0)
++    grf_ex = (grf_bw - c.landing_grf_soft_bw).clamp(min=0.0) * landing_gate
++    pen = pen + c.landing_grf_excess_weight * (grf_ex**2)
++
++  if c.off_plane_weight > 0.0:
++    cos_lim = math.cos(math.radians(c.off_plane_soft_deg))
++    off_ex = (cos_lim - pred_rot_mat[..., 0, 1, 1]).clamp(min=0.0, max=0.40)
++    roll_gate = 1.0 - ((target_pos[..., 0, 2] - 0.56) / 0.08).clamp(0.0, 1.0)
++    roll_ex = (pred_rot_mat[..., 0, 2, 1].abs() - 0.025).clamp(min=0.0, max=0.35)
++    wx_b = (pred_rot_mat[..., 0, :, 0] * pred_ang_vel[..., 0, :]).sum(dim=-1)
++    wz_b = (pred_rot_mat[..., 0, :, 2] * pred_ang_vel[..., 0, :]).sum(dim=-1)
++    w_lat_ex = (torch.sqrt(wx_b**2 + wz_b**2 + 1e-6) - 0.50).clamp(min=0.0, max=5.0)
++    pen = pen + c.off_plane_weight * (
++      off_ex + 4.0 * (off_ex**2) + 8.0 * roll_gate * (roll_ex**2) + 0.006 * (w_lat_ex**2)
++    )
++
++  if (
++    c.self_col_weight > 0.0
++    and front_foot_ids is not None
++    and rear_foot_ids is not None
++    and front_calf_ids is not None
++    and rear_calf_ids is not None
++  ):
++    ff_p = pred_pos[..., front_foot_ids, :]
++    rf_p = pred_pos[..., rear_foot_ids, :]
++    fc_p = pred_pos[..., front_calf_ids, :]
++    rc_p = pred_pos[..., rear_calf_ids, :]
++    fm_p = 0.5 * (fc_p + ff_p)
++    rm_p = 0.5 * (rc_p + rf_p)
++
++    def _sep_viol(a: torch.Tensor, b: torch.Tensor, min_d: float | torch.Tensor) -> torch.Tensor:
++      dist = torch.sqrt(((a - b) ** 2).sum(dim=-1) + 1e-6)
++      return (min_d - dist).clamp(min=0.0)
++
++    tgt_rzz = 1.0 - 2.0 * (target_quat[..., 0, 1] ** 2 + target_quat[..., 0, 2] ** 2)
++    flip_gate = torch.maximum(
++      ((target_pos[..., 0, 2] - 0.48) / 0.05).clamp(0.0, 1.0),
++      ((0.80 - tgt_rzz) / 0.25).clamp(0.0, 1.0),
++    )
++    eff_wheel_sep = (c.min_wheel_sep + 0.056 * flip_gate).unsqueeze(-1)
++    rc_ff_min = c.min_rc_ff_sep if c.min_rc_ff_sep > 0.0 else c.min_limb_sep
++    sc_pen = (
++      2.0 * (_sep_viol(ff_p, rf_p, eff_wheel_sep) ** 2).sum(-1)
++      + (_sep_viol(fc_p, rf_p, c.min_limb_sep) ** 2).sum(-1)
++      + 2.0 * (_sep_viol(rc_p, ff_p, rc_ff_min) ** 2).sum(-1)
++      + (_sep_viol(fm_p, rf_p, c.min_shin_wheel_sep) ** 2).sum(-1)
++      + (_sep_viol(rm_p, ff_p, c.min_shin_wheel_sep) ** 2).sum(-1)
++      + (_sep_viol(fc_p, rc_p, c.min_knee_sep) ** 2).sum(-1)
++      + (_sep_viol(fc_p, rm_p, c.min_knee_shin_sep) ** 2).sum(-1)
++      + (_sep_viol(rc_p, fm_p, c.min_knee_shin_sep) ** 2).sum(-1)
++    )
++    pen = pen + c.self_col_weight * sc_pen
++
++  if (
++    c.landing_wheel_sep_weight > 0.0
++    and front_foot_ids is not None
++    and rear_foot_ids is not None
++  ):
++    ff_p = pred_pos[..., front_foot_ids, :]
++    rf_p = pred_pos[..., rear_foot_ids, :]
++    ww_dist = torch.sqrt(((ff_p - rf_p) ** 2).sum(dim=-1) + 1e-6)
++    ww_viol = (c.landing_min_wheel_sep - ww_dist).clamp(min=0.0)
++    land_sep_gate = (
++      ((0.40 - pred_lin_vel[..., 0, 2]) / 0.35).clamp(0.0, 1.0)
++      * ((0.58 - pred_pos[..., 0, 2]) / 0.12).clamp(0.0, 1.0)
++      * ((pred_rot_mat[..., 0, 2, 2] - 0.50) / 0.35).clamp(0.0, 1.0)
++    )
++    pen = pen + c.landing_wheel_sep_weight * land_sep_gate * (ww_viol**2).sum(-1)
++    if ff_p.shape[-2] == 2 and rf_p.shape[-2] == 2:
++      lvl_gate = 1.0 - ((target_pos[..., 0, 2] - 0.50) / 0.08).clamp(0.0, 1.0)
++      fz_diff = (ff_p[..., 0, 2] - ff_p[..., 1, 2]).clamp(-0.15, 0.15)
++      rz_diff = (rf_p[..., 0, 2] - rf_p[..., 1, 2]).clamp(-0.15, 0.15)
++      pen = pen + (0.25 * c.landing_wheel_sep_weight) * lvl_gate * (fz_diff**2 + rz_diff**2)
++
++  if leg_mask is not None and (
++    c.wheel_vel_excess_weight > 0.0 or c.wheel_landing_vel_weight > 0.0
++  ):
++    wheel_mask = 1.0 - leg_mask
++    w_vel_abs = vel_peak * wheel_mask
++    if c.wheel_vel_excess_weight > 0.0:
++      w_vel_ex = (w_vel_abs - c.wheel_vel_soft_limit).clamp(min=0.0) * wheel_mask
++      pen = pen + c.wheel_vel_excess_weight * (w_vel_ex**2).sum(-1)
++    if c.wheel_landing_vel_weight > 0.0:
++      descending = (-pred_lin_vel[..., 0, 2]).clamp(0.0, 1.0)
++      w_land_ex = (w_vel_abs - c.wheel_landing_vel_soft_limit).clamp(min=0.0) * wheel_mask
++      pen = pen + descending * c.wheel_landing_vel_weight * (w_land_ex**2).sum(-1)
++
++  if (
++    c.lr_sym_weight > 0.0
++    and lr_left_leg_ids is not None
++    and lr_right_leg_ids is not None
++  ):
++    q_asym = (joint_pos[..., lr_left_leg_ids] + joint_pos[..., lr_right_leg_ids]).abs()
++    q_asym_ex = (q_asym - c.lr_sym_soft_rad).clamp(min=0.0)
++    v_asym = (joint_vel[..., lr_left_leg_ids] + joint_vel[..., lr_right_leg_ids]).abs()
++    v_asym_ex = (v_asym - 1.5).clamp(min=0.0)
++    pen = pen + c.lr_sym_weight * (
++      (q_asym_ex**2).sum(-1) + 0.02 * (v_asym_ex**2).sum(-1)
++    )
++
++  if c.hip_abs_weight > 0.0 and hip_mask is not None:
++    hip_ex = (joint_pos.abs() - c.hip_abs_soft_rad).clamp(min=0.0) * hip_mask
++    hip_v_gate = 1.0 - ((target_pos[..., 0, 2] - 0.495) / 0.025).clamp(0.0, 1.0)
++    hip_v_ex = (vel_peak - 2.5).clamp(min=0.0, max=10.0) * hip_mask
++    pen = (
++      pen
++      + c.hip_abs_weight * (hip_ex**2).sum(-1)
++      + (0.010 * c.hip_abs_weight) * hip_v_gate * (hip_v_ex**2).sum(-1)
++    )
++
++  return dt * (reward - pen)
