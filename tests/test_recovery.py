@@ -363,6 +363,41 @@ class TestRecoveryConfigAndSafety(unittest.TestCase):
         self.assertEqual(float(w_pen[1]), 0.0)
         self.assertGreater(float(w_pen[2]), 10.0)
 
+    def test_standing_joint_freeze_and_tight_stillness_only_engage_when_standing(self):
+        from thunder_lab3.tasks.recovery.mdp.rewards import standing_joint_freeze_l2, upright_stillness_hold
+
+        class _FakeAM:
+            action = torch.tensor([[1.0] * 16, [0.0] * 16, [0.3] * 16])
+            prev_action = torch.tensor([[0.0] * 16, [0.0] * 16, [0.0] * 16])
+
+        class _MockFreezeEnv:
+            common_step_counter = 300
+            action_manager = _FakeAM()
+            _recovery_reward_step_cache = (
+                300,
+                {
+                    "state": {
+                        "cw": 1.0,
+                        "h_rel": torch.tensor([0.20, 0.45, 0.45]),      # row 0 fallen, row 1 still, row 2 twitching
+                        "neg_gz": torch.tensor([0.10, 0.99, 0.99]),
+                        "ugate": torch.tensor([0.0, 1.0, 1.0]),
+                        "ang_vel": torch.tensor([[2.0, 0.0, 0.0], [0.0, 0.0, 0.0], [0.02, 0.0, 0.0]]),
+                        "lin_vel": torch.tensor([[0.5, 0.0, 0.0], [0.0, 0.0, 0.0], [0.01, 0.0, 0.0]]),
+                        "dq_leg": torch.tensor([[4.0] * 12, [0.0] * 12, [0.25] * 12]),
+                        "dq_whl": torch.tensor([[3.0] * 4, [0.0] * 4, [0.40] * 4]),
+                    }
+                },
+            )
+
+        env = _MockFreezeEnv()
+        frz = standing_joint_freeze_l2(env)
+        stl = upright_stillness_hold(env, w_var=0.04, v_var=0.04, dw_var=0.06, dq_leg_var=0.015)
+        self.assertEqual(float(frz[0]), 0.0)     # Zero penalty during rollover
+        self.assertEqual(float(frz[1]), 0.0)     # Zero penalty when dead-still
+        self.assertGreater(float(frz[2]), 1.5)   # Strong freeze penalty on standing joint twitching/creeping
+        self.assertAlmostEqual(float(stl[1]), 1.0, places=5)
+        self.assertLess(float(stl[2]), 0.05)     # Sharp drop when leg/wheel wiggle while standing
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -258,14 +258,38 @@ def four_wheel_support(env) -> torch.Tensor:
     return s["ugate"] * (s["w_count"] / 4.0)
 
 
-def upright_stillness_hold(env) -> torch.Tensor:
-    """Direct alignment with BrainStem RecoveryRuntime handover: ||omega||->0, v_xy->0, dq_w->0 when standing."""
+def upright_stillness_hold(
+    env,
+    w_var: float = 0.15,
+    v_var: float = 0.12,
+    dw_var: float = 2.0,
+    dq_leg_var: float | None = None,
+) -> torch.Tensor:
+    """Direct alignment with BrainStem RecoveryRuntime handover: ||omega||->0, v_xy->0, dq_w->0, dq_leg->0 when standing."""
     s = _shared_state(env)
     standing = (s["h_rel"] > 0.32).float() * s["ugate"]
     w2 = s["ang_vel"].square().sum(dim=1)
     v2 = s["lin_vel"][:, :2].square().sum(dim=1)
     dw2 = s["dq_whl"].square().mean(dim=1)
-    return standing * torch.exp(-w2 / 0.15) * torch.exp(-v2 / 0.12) * torch.exp(-dw2 / 2.0)
+    rew = standing * torch.exp(-w2 / float(w_var)) * torch.exp(-v2 / float(v_var)) * torch.exp(-dw2 / float(dw_var))
+    if dq_leg_var is not None:
+        dq2 = s["dq_leg"].square().mean(dim=1)
+        rew = rew * torch.exp(-dq2 / float(dq_leg_var))
+    return rew
+
+
+def standing_joint_freeze_l2(env, min_height: float = 0.36, min_neg_gz: float = 0.94) -> torch.Tensor:
+    """Strictly standing-gated freeze penalty killing leg creeping, wheel drift & action jitter once upright."""
+    s = _shared_state(env)
+    standing = ((s["h_rel"] > float(min_height)) & (s["neg_gz"] > float(min_neg_gz))).float()
+    dq_leg2 = s["dq_leg"].square().clamp(max=25.0).sum(dim=1)
+    dq_whl2 = s["dq_whl"].square().clamp(max=25.0).sum(dim=1)
+    am = getattr(env, "action_manager", None)
+    if am is not None and hasattr(am, "action") and hasattr(am, "prev_action"):
+        act_diff2 = (am.action - am.prev_action).square().clamp(max=16.0).sum(dim=1)
+    else:
+        act_diff2 = torch.zeros_like(dq_leg2)
+    return s["cw"] * standing * (dq_leg2 + 0.50 * dq_whl2 + 0.50 * act_diff2)
 
 
 # ---------------------------------------------------------------------------
