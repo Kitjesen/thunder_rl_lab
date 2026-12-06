@@ -568,18 +568,67 @@ def smooth_leg_symmetry_l2(env, asset_cfg, command_name='base_velocity', lateral
     return terrain_scale * lat_gate * asym_sq
 
 
+def _local_flat_mask(
+    env,
+    sensor_name: str | None,
+    z_span_threshold: float = 0.04,
+    x_range: tuple[float, float] = (-0.50, 0.50),
+    y_range: tuple[float, float] = (-0.35, 0.35),
+) -> torch.Tensor | None:
+    """Detect locally flat ground directly under/ahead of the robot via height-scanner z-span.
+
+    Returns ``True`` on flat terrain AND on flat pits/top landings inside stair/box tiles,
+    while returning ``False`` as soon as any >=4 cm step or slope enters the 1.0 m x 0.7 m crop.
+    """
+    if not sensor_name:
+        return None
+    sensors = getattr(env.scene, 'sensors', None)
+    if sensors is None or sensor_name not in sensors:
+        return None
+    sensor = sensors[sensor_name]
+    hits_w = tensor(sensor.data.ray_hits_w)
+    cache = getattr(sensor, '_thunder_local_flat_cache', None)
+    if cache is None:
+        cache = {}
+        try:
+            sensor._thunder_local_flat_cache = cache
+        except Exception:
+            pass
+    ckey = (tuple(x_range), tuple(y_range), hits_w.device)
+    crop = cache.get(ckey)
+    if crop is None:
+        local = tensor(sensor.ray_starts)[0, :, :2]
+        tol = 1.0e-4
+        crop = (
+            (local[:, 0] >= float(x_range[0]) - tol)
+            & (local[:, 0] <= float(x_range[1]) + tol)
+            & (local[:, 1] >= float(y_range[0]) - tol)
+            & (local[:, 1] <= float(y_range[1]) + tol)
+        ).to(device=hits_w.device)
+        cache[ckey] = crop
+    if not bool(crop.any()):
+        return None
+    hz = hits_w[:, crop, 2]
+    finite = torch.isfinite(hz)
+    enough = finite.sum(dim=1) >= max(3, int(0.8 * hz.shape[1]))
+    z_hi = torch.where(finite, hz, torch.full_like(hz, -1.0e9)).amax(dim=1)
+    z_lo = torch.where(finite, hz, torch.full_like(hz, 1.0e9)).amin(dim=1)
+    return enough & ((z_hi - z_lo) < float(z_span_threshold))
+
+
 def smooth_terrain_wheel_airborne(env, sensor_cfg, force_threshold=10.0,
                                   smooth_terrains=SMOOTH_ROLLING_TERRAINS, slope_scale=1.0,
                                   stairs_down_scale=0.0, crossfall_scale=0.0,
                                   crossfall_terrains=CROSSFALL_TERRAINS,
                                   command_name='base_velocity', lateral_cmd_idxs=(1, 2), lateral_std=None,
-                                  yaw_weight=0.5):
-    """Count airborne wheels (< force_threshold) on flat (gated by vy/wz maneuvers), slopes, crossfall, and stairs_down."""
+                                  yaw_weight=0.5, height_sensor_name=None, flat_z_span_threshold=0.04):
+    """Count airborne wheels (< force_threshold) on flat/locally-flat ground, slopes, crossfall, and stairs_down."""
     forces = tensor(env.scene.sensors[sensor_cfg.name].data.net_normal_forces_w)[:, sensor_cfg.body_ids].norm(dim=-1)
     airborne = (forces < float(force_threshold)).float().sum(dim=1)
     on_smooth = _terrain_type_mask(env, smooth_terrains)
     on_slope = on_smooth & _terrain_type_mask(env, SLOPE_TERRAINS)
     on_stairs_down = _terrain_type_mask(env, STAIRS_DOWN_TERRAINS)
+    locally_flat = _local_flat_mask(env, height_sensor_name, z_span_threshold=flat_z_span_threshold)
     if float(crossfall_scale) != 0.0:
         on_crossfall = _terrain_type_mask(env, crossfall_terrains)
     else:
@@ -599,6 +648,8 @@ def smooth_terrain_wheel_airborne(env, sensor_cfg, force_threshold=10.0,
             ),
         ),
     )
+    if locally_flat is not None:
+        scale = torch.where(locally_flat, flat_eff if isinstance(flat_eff, torch.Tensor) else torch.full_like(scale, float(flat_eff)), scale)
     return scale * airborne
 
 
@@ -1225,7 +1276,7 @@ def knee_over_chassis_penalty(
     env,
     asset_cfg,
     max_knee_z_b: float = -0.02,
-    l1_scale: float = 0.20,
+    l1_scale: float = 0.25,
     max_penalty: float = 0.25,
 ) -> torch.Tensor:
     """Unilateral soft wall when any knee (``*_calf_Link`` origin) rises above ``max_knee_z_b`` in body frame."""
@@ -1240,6 +1291,64 @@ def knee_over_chassis_penalty(
     per_knee = excess.square() + float(l1_scale) * excess
     total = per_knee.sum(dim=1).clamp(max=float(max_penalty))
     if getattr(data, 'projected_gravity_b', None) is not None:
+        total = total * upright_scale(env)
+    return total
+
+
+def calf_forward_elbow_guard(
+    env,
+    calf_cfg,
+    foot_cfg,
+    min_forward_x: float = 0.0,
+    l1_scale: float = 0.25,
+    max_penalty: float = 1.5,
+) -> torch.Tensor:
+    """Unilateral guard forbidding backward calf inversion (``calf_v_b.x < min_forward_x``) in all-elbow ``>>`` stance.
+
+    In Thunder V5's parallel all-elbow stance, every clean posture (flat, lateral, slopes, and
+    22 cm L9 stair lifting) keeps the calf vector ``foot_pos_b - knee_pos_b`` pointing forward
+    (``dir_x > 0``). Returns exact 0.0 for all forward-elbow postures and penalizes backward
+    knee collapse/inversion (``c_ang < 0``), with exact L/R mirror invariance.
+    """
+    robot = env.scene[calf_cfg.name]
+    data = robot.data
+    body_pos_w = tensor(data.body_pos_w)
+    calf_pos_w = body_pos_w[:, calf_cfg.body_ids, :]
+    foot_pos_w = body_pos_w[:, foot_cfg.body_ids, :]
+    root_q = tensor(data.root_quat_w)[:, None, :].expand(-1, calf_pos_w.shape[1], -1)
+    vec_w = foot_pos_w - calf_pos_w
+    vec_b = quat_apply_inverse(root_q.reshape(-1, 4), vec_w.reshape(-1, 3)).reshape(vec_w.shape)
+    dir_x = vec_b[:, :, 0] / torch.linalg.vector_norm(vec_b, dim=-1).clamp_min(1.0e-4)
+    deficit = (float(min_forward_x) - dir_x).clamp_min(0.0)
+    per_leg = deficit.square() + float(l1_scale) * deficit
+    total = per_leg.sum(dim=1).clamp(max=float(max_penalty))
+    if getattr(data, 'projected_gravity_b', None) is not None:
+        total = total * upright_scale(env)
+    return total
+
+
+def excess_air_time_penalty(
+    env,
+    sensor_cfg,
+    max_air_time: float = 0.30,
+    max_penalty: float = 2.0,
+) -> torch.Tensor:
+    """Penalize keeping any wheel continuously suspended in mid-air longer than ``max_air_time``.
+
+    Returns exact 0.0 during 4-wheel rolling and crisp <=300 ms stair/lateral steps, while
+    paying a continuous per-step penalty on dangling legs (>300 ms) across all terrains.
+    """
+    sensor = env.scene.sensors[sensor_cfg.name]
+    cur_air = tensor(sensor.data.current_air_time)[:, sensor_cfg.body_ids]
+    excess = (cur_air - float(max_air_time)).clamp_min(0.0)
+    total = excess.sum(dim=1).clamp(max=float(max_penalty))
+    robot = env.scene['robot'] if isinstance(env.scene, dict) else getattr(env.scene, 'robot', None)
+    if robot is None and hasattr(env.scene, '__getitem__'):
+        try:
+            robot = env.scene['robot']
+        except Exception:
+            robot = None
+    if robot is not None and getattr(getattr(robot, 'data', None), 'projected_gravity_b', None) is not None:
         total = total * upright_scale(env)
     return total
 

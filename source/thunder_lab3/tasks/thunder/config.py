@@ -13,11 +13,11 @@ import numpy as np
 import torch
 
 # Release version, task & schema identifiers
-VERSION = "0.4.3"
+VERSION = "0.4.4"
 LOCOMOTION_TASK_ID = "Thunder-Locomotion-v0"
 LEGACY_TASK_ID = "Thunder-Newpose-Newton3-v0"
 EXPERIMENT_NAME = "thunder_locomotion"
-TERRAIN_SCHEMA = "thunder_elbow_clean_v0_4_3"
+TERRAIN_SCHEMA = "thunder_elbow_clean_v0_4_4"
 PHYSICS_SCHEMA = "newton_mjwarp_triangle_v1"
 
 # PPO / MoE-CTS anti-divergence, annealing, symmetry lock & blind-student balance
@@ -40,12 +40,12 @@ WARMSTART_STAIR_HIGH_LEVEL_RANGE = (6, 9)
 # Clean Stage-1 Sim2Real DR & hardware fidelity (no 40% permanent ice; physically climbable 40-deg slope traction)
 TERRAIN_BASE_FRICTION = 0.01               # Static terrain floor mu so MJWarp wp.max(mu_robot, mu_terrain) == mu_robot
 DEFAULT_ROBOT_FRICTION = 0.85              # Nominal dry concrete friction used in eval/play when material DR is off
-FRICTION_RANGE = (0.55, 1.50)              # Clean concrete/asphalt/rubber/stone range without permanent low-grip ice
+FRICTION_RANGE = (0.55, 1.05)              # Realistic concrete/asphalt/rubber range (4-wheel grounded turning stays within 17 Nm wheel torque)
 CERAMIC_TILE_FRICTION_RANGE = (0.55, 0.75) # Unused in Stage-1 (low_prob=0.0); retained for helper compatibility
 CERAMIC_TILE_FRICTION_PROB = 0.0           # Disabled in Stage-1 clean from-scratch training
-NORMAL_FLOOR_FRICTION_RANGE = (0.55, 1.50) # Realistic grip across flat, stairs, boxes, rough, and wave
+NORMAL_FLOOR_FRICTION_RANGE = (0.55, 1.05) # Enables clean 4-wheel grounded flat S-turns & spot-turns without torque saturation
 UPHILL_SLOPE_LOW_FRICTION_RANGE = (0.90, 1.15)   # Slope floor >= 0.90*0.95 = 0.855 > tan(40 deg) = 0.839
-UPHILL_SLOPE_HIGH_FRICTION_RANGE = (0.90, 1.50)  # Full-grip 40-deg uphill & downhill ramp traction
+UPHILL_SLOPE_HIGH_FRICTION_RANGE = (0.90, 1.35)  # Full-grip 40-deg uphill & downhill ramp traction
 PER_SHAPE_FRICTION_JITTER_RANGE = (0.95, 1.05)  # Subtle per-tire wear jitter around shared per-env floor mu
 BASE_MASS_ADD_RANGE_KG = (-3.0, 8.0)       # Clean Stage-1 payload/battery mass variation around 18.7 kg chassis
 OTHER_MASS_SCALE_RANGE = (0.90, 1.10)      # Link mass uncertainty
@@ -94,10 +94,10 @@ FRESH_LIN_VEL_Z_END_IT = 1000              # Non-climbing vertical bounce suppre
 
 # Braking, anti-flip & downhill anti-collapse stability rewards (v0.0.3 / v0.4.3 wheel slip)
 BRAKING_PITCH_ROLL_RATE_L2_WEIGHT = -0.15  # Suppresses sudden pitch-down/rearing angular velocity spikes on hard stops
-WHEEL_SLIP_L2_WEIGHT = -0.08               # Grounded wheel longitudinal spin + lateral scrub penalty beyond deadband
+WHEEL_SLIP_L2_WEIGHT = -0.08               # Grounded wheel longitudinal rim spin vs hub speed penalty beyond deadband
 WHEEL_SLIP_DEADBAND_MPS = 0.25             # Allows modest wheel spin during rapid acceleration without fighting traction
-WHEEL_SLIP_LAT_DEADBAND_MPS = 0.15         # Allows gentle curve slip; penalizes sideways tire dragging on sharp turns
-WHEEL_SLIP_LAT_SCALE = 1.5                 # Lateral hub scrub weight relative to longitudinal slip
+WHEEL_SLIP_LAT_DEADBAND_MPS = 0.15         # Retained constant (disabled via lat_scale=0.0 so 4-wheel grounded spot-turns aren't penalized)
+WHEEL_SLIP_LAT_SCALE = 0.0                 # Disabled in v0.4.4 so 4-wheel grounded S-turns & spot-turns roll freely
 WHEEL_SLIP_MAX_PENALTY = 16.0              # Caps slip cost on violent impacts so critic stays well-conditioned
 WHEEL_ACTION_RATE_L2_WEIGHT = -0.005       # Smooths wheel velocity command reversals during hard braking
 KNEE_COLLAPSE_MIN_CALF_RAD = 1.45          # Front-leg downhill/braking knee floor (all-elbow POSE FR:+1.76 -> 1.45 rad)
@@ -133,9 +133,9 @@ FRESH_HIP_OUTWARD_L1_SCALE = 1.0
 FRESH_HIP_OUTWARD_L2_SCALE = 0.0
 FRESH_HIP_OVER_INWARD_RAD = 0.14
 FRESH_HIP_OVER_INWARD_L2_SCALE = 0.0
-FRESH_EXCESS_TILT_WEIGHT = -15.0         # Stronger quadratic guard beyond 42 deg pitch / 10 deg roll (suppresses 46-49 deg wheelies)
+FRESH_EXCESS_TILT_WEIGHT = -20.0         # Stronger quadratic guard beyond 42 deg pitch / 6 deg roll (stops stair roll wobble & wheelies)
 FRESH_MAX_PITCH_DEG = 42.0               # Clears 40-deg ramps & parallel L9 stairs straight-on
-FRESH_MAX_ROLL_DEG = 10.0                # Headroom for lateral stairs & 20 cm boxes while guarding against roll
+FRESH_MAX_ROLL_DEG = 6.0                 # Eliminates +-12..16 deg drunk stair rolling while allowing crisp lateral trot
 FRESH_FLAT_ORIENTATION_L2_WEIGHT = -5.0  # Retained constant (disabled in clean v0.4.x FreshRewardsCfg)
 FRESH_TRACK_LIN_VEL_XY_WEIGHT = 3.5      # Intended-heading XY tracking (turning 90/180 deg drops reward to 0)
 FRESH_TRACK_ANG_VEL_Z_WEIGHT = 1.5       # Stronger yaw tracking alongside intended-heading velocity
@@ -151,33 +151,41 @@ FRESH_VELOCITY_STALL_MAX_DEFICIT = 1.5   # Bounded penalty even under backward p
 FRESH_VELOCITY_STALL_GRACE_STEPS = 20    # 0.40 s post-reset settle grace @ 50 Hz
 FRESH_BASE_CONTACT_TERM_THRESHOLD_N = 150.0  # Terminate real belly slams (~31% of 482 N weight), not 1 N exploratory stair grazes
 
-# Clean v0.4.1 rolling suspension discipline (flat straight + calm wheel turns; relaxed on vy strafing & free on slopes/climbs)
-FRESH_JOINT_POS_PENALTY_WEIGHT = -0.01       # 1x moving baseline on stairs/slopes/boxes/rough/wave
-FRESH_FLAT_POSTURE_SCALE = 15.0              # -0.15 on flat straight to hold 0.43 m POSE (eliminates 0.505 m high-speed stilt stretch)
-FRESH_STAND_STILL_POSTURE_SCALE = 15.0       # -0.15 on flat while standing
-FRESH_SLOPE_POSTURE_SCALE = 1.0              # Free 1x posture on slopes (no 15x locking on 40-deg ramps)
-FRESH_STAIRS_DOWN_POSTURE_SCALE = 1.0        # Free 1x posture on stairs_down
+# v0.4.4 rolling suspension discipline (4-wheel grounded on ALL flat/turn/landing zones; free only on pure lateral vy & stair steps)
+FRESH_JOINT_POS_PENALTY_WEIGHT = -0.06       # 6x cleaner parallel-elbow posture anchor on stairs/slopes/boxes (was -0.01)
+FRESH_FLAT_POSTURE_SCALE = 2.5               # -0.15 on flat straight/turns to hold crisp 0.43 m POSE
+FRESH_STAND_STILL_POSTURE_SCALE = 3.0        # -0.18 on flat while standing
+FRESH_SLOPE_POSTURE_SCALE = 1.0              # Clean -0.06 posture anchor on slopes
+FRESH_STAIRS_DOWN_POSTURE_SCALE = 1.0        # Clean -0.06 posture anchor on stairs_down
 FRESH_POSTURE_L2_SCALE = 0.0                 # Pure L1 matching original a1882c2
 FRESH_SMOOTH_SYMMETRY_WEIGHT = -0.80         # Retained constant (disabled; mirror_loss_coef=2.0 enforces L/R symmetry)
 FRESH_SMOOTH_SYMMETRY_LAT_STD = 0.35
-FRESH_FLAT_MANEUVER_LAT_STD = 0.25           # vy=0.5 -> 0.018; wz=0.8 with yaw_weight=0.55 -> 0.045 (crisp stepping turn, no 3-wheel drag)
-FRESH_FLAT_MANEUVER_YAW_WEIGHT = 0.55        # Straight & gentle curves (|wz|<=0.2) stay 4-wheel grounded; sharp/spot turns step cleanly
-FRESH_FLAT_WHEEL_AIRBORNE_WEIGHT = -0.50     # Flat straight/gentle-curve grounding (-0.50/wheel) + 0.30x slope anti-wheelie (-0.15/wheel)
+FRESH_FLAT_MANEUVER_LAT_STD = 0.25           # vy=0.5 -> 0.018 (free pure lateral trot); yaw_weight=0.0 keeps straight/S-turn/spot-turn 100% grounded
+FRESH_FLAT_MANEUVER_YAW_WEIGHT = 0.0         # Turning on flat stays 4-wheel grounded; only pure lateral vy lifts wheels
+FRESH_FLAT_WHEEL_AIRBORNE_WEIGHT = -1.50     # Strong 4-wheel grounding on flat & locally-flat stair landings (-1.50/wheel)
+FRESH_FLAT_LOCAL_Z_SPAN_M = 0.04             # Height-scanner footprint z-span < 4 cm triggers flat-ground 4-wheel lock even on stair landings
 FRESH_LEG_JOINT_VEL_L2_WEIGHT = -2.5e-3      # 2.5x smoother climb/slope leg damping (eliminates frantic stair leg chatter)
-FRESH_SMOOTH_LEG_VEL_SCALE = 8.0             # Keeps exact -0.020 damping on straight flat while giving -0.0025 on climbs/slopes
+FRESH_SMOOTH_LEG_VEL_SCALE = 8.0             # Keeps exact -0.020 damping on straight/turning flat while giving -0.0025 on climbs/slopes
 
-# v0.4.3 posture, cadence & airborne wheel discipline (strictly non-positive, L/R mirror invariant, 0.0 on clean motion)
-FRESH_KNEE_OVER_CHASSIS_WEIGHT = -25.0       # Unilateral guard preventing spider-fold knees above chassis midline on L7/L9 stairs
+# v0.4.4 stair posture, anti-dangling & airborne wheel discipline (strictly non-positive, L/R mirror invariant, 0.0 on clean motion)
+FRESH_KNEE_OVER_CHASSIS_WEIGHT = -35.0       # Unilateral guard preventing spider-fold knees above chassis midline on L7/L9 stairs
 FRESH_KNEE_OVER_CHASSIS_MAX_Z_M = -0.02      # Free up to -2 cm body-z (11.6 cm above POSE -13.6 cm; clears 23 cm step cleanly)
-FRESH_KNEE_OVER_CHASSIS_L1_SCALE = 0.20      # Crisp linear restoring gradient immediately above -2 cm
-FRESH_KNEE_OVER_CHASSIS_MAX_PENALTY = 0.25   # Bounded per-step cost (-6.25 max)
+FRESH_KNEE_OVER_CHASSIS_L1_SCALE = 0.25      # Crisp linear restoring gradient immediately above -2 cm
+FRESH_KNEE_OVER_CHASSIS_MAX_PENALTY = 0.25   # Bounded per-step cost (-8.75 max)
+FRESH_CALF_FORWARD_ELBOW_WEIGHT = -3.0       # Unilateral guard forbidding backward calf inversion (c_ang < 0 deg; 0.0 for all clean forward-elbow poses)
+FRESH_CALF_FORWARD_MIN_X = 0.0               # Body-frame unit calf_v.x >= 0.0 (c_ang >= 0 deg) pays exact 0.0
+FRESH_CALF_FORWARD_L1_SCALE = 0.25           # Crisp gradient immediately past vertical into backward fold
+FRESH_CALF_FORWARD_MAX_PENALTY = 1.5         # Bounded per-step cost (-4.50 max)
+FRESH_EXCESS_AIR_TIME_WEIGHT = -4.0          # Kills 0.5-1.36 s dangling legs on all terrains (0.0 for rolling & crisp <=0.30 s steps)
+FRESH_EXCESS_AIR_TIME_MAX_S = 0.30           # Free up to 300 ms swing duration; continuous penalty every step above 300 ms
+FRESH_EXCESS_AIR_TIME_MAX_PENALTY = 2.0      # Bounded per-step cost (-8.0 max)
 FRESH_AIRBORNE_WHEEL_VEL_WEIGHT = -0.15      # Matches airborne wheel rim speed to vx_cmd +- y_w*wz_cmd (stops 3 m/s air scream & slope flip)
 FRESH_AIRBORNE_WHEEL_VEL_DEADBAND_MPS = 0.25 # Free within +-0.25 m/s of commanded wheel speed
 FRESH_AIRBORNE_WHEEL_TRACK_HALF_WIDTH_M = 0.24  # Nominal half-track y_w (m) for differential left/right turn wheel speed
 FRESH_AIRBORNE_WHEEL_VEL_MAX_PENALTY = 16.0  # Bounded per-step cost
-FRESH_SHORT_SWING_DRAG_WEIGHT = -1.5         # Penalizes 20-80 ms ground-scuff micro-skips at touchdown (0.0 for rolling or >=100 ms steps)
-FRESH_SHORT_SWING_MIN_AIR_S = 0.10           # Minimum clean step air duration (100 ms); continuous rolling & >=100 ms steps pay exact 0.0
-FRESH_SHORT_SWING_GRACE_STEPS = 10           # Skip post-reset spawn-drop settling (0.20 s)
+FRESH_SHORT_SWING_DRAG_WEIGHT = -1.5         # Retained constant (disabled in v0.4.4; replaced by excess_air_time to prevent dangling legs)
+FRESH_SHORT_SWING_MIN_AIR_S = 0.10
+FRESH_SHORT_SWING_GRACE_STEPS = 10
 
 # Clean original smoothness & surface-normal height reference
 FRESH_ACTION_SMOOTHNESS_L2_WEIGHT = -0.01    # Original Go2 / a1882c2 2nd-order action smoothing
@@ -185,9 +193,9 @@ FRESH_SMOOTH_WHEEL_AIR_INIT_WEIGHT = -0.05   # Retained constants for helper com
 FRESH_SMOOTH_WHEEL_AIR_WEIGHT = -1.00
 FRESH_SMOOTH_WHEEL_AIR_START_IT = 1000
 FRESH_SMOOTH_WHEEL_AIR_END_IT = 2500
-FRESH_SLOPE_WHEEL_AIR_SCALE = 0.30           # Keeps front wheels planted on 40-deg ramps (-0.15/wheel) to prevent rearing backflips
+FRESH_SLOPE_WHEEL_AIR_SCALE = 0.35           # Keeps all 4 wheels planted on 40-deg ramps (-0.525/wheel) to prevent rearing backflips
 FRESH_CROSSFALL_WHEEL_AIR_SCALE = 0.15
-FRESH_STAIRS_DOWN_WHEEL_AIR_SCALE = 0.20
+FRESH_STAIRS_DOWN_WHEEL_AIR_SCALE = 0.25     # Keeps downhill stair descent smoothly rolling (-0.375/wheel) instead of dangling legs
 FRESH_WHEEL_CONTACT_THRESHOLD_N = 10.0
 FRESH_TARGET_HEIGHT = 0.430                  # Exact all-elbow static POSE_CONTACT_HEIGHT (0.4300 m)
 FRESH_HEIGHT_TOLERANCE = 0.015               # Tight deadband [0.415, 0.445] m centered on POSE
