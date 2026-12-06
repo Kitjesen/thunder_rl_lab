@@ -1130,8 +1130,11 @@ def wheel_slip_l2(
     axis_signs: tuple[float, ...] = URDF_WHEEL_AXIS_SIGNS,
     deadband: float = WHEEL_SLIP_DEADBAND_MPS,
     force_threshold: float = 10.0,
+    lat_deadband: float = 0.0,
+    lat_scale: float = 0.0,
+    max_penalty: float | None = None,
 ) -> torch.Tensor:
-    """Penalize grounded wheel rim speed vs hub ground speed excess beyond deadband."""
+    """Penalize grounded wheel rim speed vs hub ground speed excess (plus optional lateral hub scrub)."""
     robot = env.scene[asset_cfg.name]
     wheel_vel = tensor(robot.data.joint_vel)[:, asset_cfg.joint_ids]
     cache = _robot_cache(robot)
@@ -1143,23 +1146,135 @@ def wheel_slip_l2(
     rim_vel_x = wheel_vel * signs * float(wheel_radius)
     body_ids = getattr(asset_cfg, "body_ids", None)
     has_body_ids = body_ids is not None and not isinstance(body_ids, slice) and len(body_ids) == wheel_vel.shape[1]
+    hub_vel_y = None
     if has_body_ids and hasattr(robot.data, "body_lin_vel_w") and hasattr(robot.data, "root_quat_w"):
         wheel_vel_w = tensor(robot.data.body_lin_vel_w)[:, body_ids, :]
         root_q = tensor(robot.data.root_quat_w)[:, None, :].expand(-1, wheel_vel_w.shape[1], -1)
-        hub_vel_x = quat_apply_inverse(root_q.reshape(-1, 4), wheel_vel_w.reshape(-1, 3)).reshape(
-            wheel_vel_w.shape
-        )[:, :, 0]
+        hub_vel_b = quat_apply_inverse(root_q.reshape(-1, 4), wheel_vel_w.reshape(-1, 3)).reshape(wheel_vel_w.shape)
+        hub_vel_x = hub_vel_b[:, :, 0]
+        hub_vel_y = hub_vel_b[:, :, 1]
     else:
         hub_vel_x = tensor(robot.data.root_lin_vel_b)[:, 0:1].expand_as(rim_vel_x)
     slip = (rim_vel_x - hub_vel_x).abs() - float(deadband)
     excess_slip_sq = slip.clamp_min(0.0).square()
+    if hub_vel_y is not None and float(lat_scale) > 0.0:
+        lat_slip = (hub_vel_y.abs() - float(lat_deadband)).clamp_min(0.0)
+        excess_slip_sq = excess_slip_sq + float(lat_scale) * lat_slip.square()
     sensor_data = env.scene.sensors[sensor_cfg.name].data
     raw_forces = getattr(sensor_data, "net_normal_forces_w", None)
     if raw_forces is None:
         raw_forces = sensor_data.net_forces_w
     forces = tensor(raw_forces)[:, sensor_cfg.body_ids, :].norm(dim=-1)
     in_contact = (forces > float(force_threshold)).to(excess_slip_sq.dtype)
-    return torch.sum(excess_slip_sq * in_contact, dim=1)
+    total = torch.sum(excess_slip_sq * in_contact, dim=1)
+    if max_penalty is not None:
+        total = total.clamp(max=float(max_penalty))
+    return total
+
+
+def airborne_wheel_vel_l2(
+    env,
+    asset_cfg,
+    sensor_cfg,
+    command_name: str = 'base_velocity',
+    wheel_radius: float = THUNDER_WHEEL_RADIUS_M,
+    axis_signs: tuple[float, ...] = URDF_WHEEL_AXIS_SIGNS,
+    track_half_width: float = 0.24,
+    deadband: float = 0.25,
+    force_threshold: float = 10.0,
+    max_penalty: float = 16.0,
+) -> torch.Tensor:
+    """Penalize airborne wheel rim speed deviating from commanded differential speed ``vx +- y_w*wz``."""
+    robot = env.scene[asset_cfg.name]
+    wheel_vel = tensor(robot.data.joint_vel)[:, asset_cfg.joint_ids]
+    ids = tuple(asset_cfg.joint_ids)
+    joint_names = getattr(robot, 'joint_names', None)
+    cache = _robot_cache(robot)
+    skey = ('air_wheel_signs', ids, tuple(axis_signs), tuple(joint_names) if joint_names is not None else None,
+            wheel_vel.device, wheel_vel.dtype)
+    cached = cache.get(skey)
+    if cached is None:
+        a_signs = wheel_vel.new_tensor(axis_signs[:len(ids)])
+        if joint_names is not None and all(joint_names[idx].startswith(('fr_', 'fl_', 'rr_', 'rl_')) for idx in ids):
+            # Right wheels (y < 0) accelerate on +wz (CCW left turn); left wheels (y > 0) decelerate.
+            y_signs = wheel_vel.new_tensor([
+                1.0 if joint_names[idx].startswith(('fr_', 'rr_')) else -1.0 for idx in ids
+            ])
+        else:
+            y_signs = wheel_vel.new_tensor((1.0, -1.0, 1.0, -1.0)[:len(ids)])
+        cached = (a_signs, y_signs)
+        cache[skey] = cached
+    a_signs, y_signs = cached
+    rim_vel_x = wheel_vel * a_signs * float(wheel_radius)
+    cmd = env.command_manager.get_command(command_name)
+    v_ref = cmd[:, 0:1] + float(track_half_width) * cmd[:, 2:3] * y_signs.unsqueeze(0)
+    err = ((rim_vel_x - v_ref).abs() - float(deadband)).clamp_min(0.0)
+    sensor_data = env.scene.sensors[sensor_cfg.name].data
+    raw_forces = getattr(sensor_data, 'net_normal_forces_w', None)
+    if raw_forces is None:
+        raw_forces = sensor_data.net_forces_w
+    forces = tensor(raw_forces)[:, sensor_cfg.body_ids, :].norm(dim=-1)
+    is_airborne = (forces < float(force_threshold)).to(err.dtype)
+    total = (err.square() * is_airborne).sum(dim=1).clamp(max=float(max_penalty))
+    if getattr(robot.data, 'projected_gravity_b', None) is not None:
+        total = total * upright_scale(env)
+    return total
+
+
+def knee_over_chassis_penalty(
+    env,
+    asset_cfg,
+    max_knee_z_b: float = -0.02,
+    l1_scale: float = 0.20,
+    max_penalty: float = 0.25,
+) -> torch.Tensor:
+    """Unilateral soft wall when any knee (``*_calf_Link`` origin) rises above ``max_knee_z_b`` in body frame."""
+    robot = env.scene[asset_cfg.name]
+    data = robot.data
+    body_pos_w = tensor(data.body_pos_w)[:, asset_cfg.body_ids, :]
+    root_pos_w = tensor(data.root_pos_w)[:, None, :]
+    root_q = tensor(data.root_quat_w)[:, None, :].expand(-1, body_pos_w.shape[1], -1)
+    rel_w = body_pos_w - root_pos_w
+    knee_z_b = quat_apply_inverse(root_q.reshape(-1, 4), rel_w.reshape(-1, 3)).reshape(rel_w.shape)[:, :, 2]
+    excess = (knee_z_b - float(max_knee_z_b)).clamp_min(0.0)
+    per_knee = excess.square() + float(l1_scale) * excess
+    total = per_knee.sum(dim=1).clamp(max=float(max_penalty))
+    if getattr(data, 'projected_gravity_b', None) is not None:
+        total = total * upright_scale(env)
+    return total
+
+
+def short_swing_drag_penalty(
+    env,
+    sensor_cfg,
+    min_air_time: float = 0.10,
+    grace_steps: int = 10,
+) -> torch.Tensor:
+    """Penalize micro-skip/ground-scraping touchdowns (``0 < last_air_time < min_air_time``).
+
+    Returns exact 0.0 during continuous 4-wheel rolling (``first_contact == False``) and for
+    clean stepping (``last_air_time >= min_air_time``), eliminating 20-80 ms floor scuffing
+    without adding any positive hop-farmable bonus.
+    """
+    sensor = env.scene.sensors[sensor_cfg.name]
+    first_contact = tensor(sensor.compute_first_contact(env.step_dt))[:, sensor_cfg.body_ids].bool()
+    last_air = tensor(sensor.data.last_air_time)[:, sensor_cfg.body_ids]
+    min_t = max(float(min_air_time), 1.0e-3)
+    short_ratio = ((min_t - last_air).clamp_min(0.0) / min_t)
+    valid = first_contact & (last_air > 1.0e-6)
+    total = torch.where(valid, short_ratio, 0.0).sum(dim=1)
+    ep_buf = getattr(env, 'episode_length_buf', None)
+    if ep_buf is not None and int(grace_steps) > 0:
+        total = torch.where(ep_buf >= int(grace_steps), total, 0.0)
+    robot = env.scene['robot'] if isinstance(env.scene, dict) else getattr(env.scene, 'robot', None)
+    if robot is None and hasattr(env.scene, '__getitem__'):
+        try:
+            robot = env.scene['robot']
+        except Exception:
+            robot = None
+    if robot is not None and getattr(getattr(robot, 'data', None), 'projected_gravity_b', None) is not None:
+        total = total * upright_scale(env)
+    return total
 
 
 def wheel_action_rate_l2(env) -> torch.Tensor:

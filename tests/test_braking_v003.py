@@ -400,8 +400,9 @@ class BrakingV003IsaacLabTests(unittest.TestCase):
         self.assertEqual(play.actions.joint_vel.max_delay_steps, 0)
         self.assertTrue(play.actions.joint_vel.enable_back_emf_clip)
         self.assertFalse(play.commands.base_velocity.enable_aggressive_bursts)
-        for removed in ("wheel_slip_l2", "knee_collapse_guard_l2", "braking_pitch_roll_rate_l2", "wheel_action_rate_l2"):
+        for removed in ("knee_collapse_guard_l2", "braking_pitch_roll_rate_l2", "wheel_action_rate_l2"):
             self.assertFalse(hasattr(train.rewards, removed), removed)
+        self.assertTrue(hasattr(train.rewards, "wheel_slip_l2"))
         self.assertIsNone(play.events.randomize_leg_joint_friction)
         self.assertIsNone(play.events.randomize_wheel_joint_friction)
         # 1:1 wheel margin compensation stays active in both train and play (both use Newton margin=0.01).

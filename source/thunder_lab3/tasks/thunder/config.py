@@ -13,11 +13,11 @@ import numpy as np
 import torch
 
 # Release version, task & schema identifiers
-VERSION = "0.4.2"
+VERSION = "0.4.3"
 LOCOMOTION_TASK_ID = "Thunder-Locomotion-v0"
 LEGACY_TASK_ID = "Thunder-Newpose-Newton3-v0"
 EXPERIMENT_NAME = "thunder_locomotion"
-TERRAIN_SCHEMA = "thunder_elbow_clean_v0_4_2"
+TERRAIN_SCHEMA = "thunder_elbow_clean_v0_4_3"
 PHYSICS_SCHEMA = "newton_mjwarp_triangle_v1"
 
 # PPO / MoE-CTS anti-divergence, annealing, symmetry lock & blind-student balance
@@ -92,10 +92,13 @@ FRESH_COMMAND_RANGE_CURRICULUM = [
 ]
 FRESH_LIN_VEL_Z_END_IT = 1000              # Non-climbing vertical bounce suppression anneals -2 -> 0 over 0..1000 iters
 
-# Braking, anti-flip & downhill anti-collapse stability rewards (v0.0.3)
+# Braking, anti-flip & downhill anti-collapse stability rewards (v0.0.3 / v0.4.3 wheel slip)
 BRAKING_PITCH_ROLL_RATE_L2_WEIGHT = -0.15  # Suppresses sudden pitch-down/rearing angular velocity spikes on hard stops
-WHEEL_SLIP_L2_WEIGHT = -0.12               # Wheel rim speed (r * w) vs projected chassis ground speed excess penalty
+WHEEL_SLIP_L2_WEIGHT = -0.08               # Grounded wheel longitudinal spin + lateral scrub penalty beyond deadband
 WHEEL_SLIP_DEADBAND_MPS = 0.25             # Allows modest wheel spin during rapid acceleration without fighting traction
+WHEEL_SLIP_LAT_DEADBAND_MPS = 0.15         # Allows gentle curve slip; penalizes sideways tire dragging on sharp turns
+WHEEL_SLIP_LAT_SCALE = 1.5                 # Lateral hub scrub weight relative to longitudinal slip
+WHEEL_SLIP_MAX_PENALTY = 16.0              # Caps slip cost on violent impacts so critic stays well-conditioned
 WHEEL_ACTION_RATE_L2_WEIGHT = -0.005       # Smooths wheel velocity command reversals during hard braking
 KNEE_COLLAPSE_MIN_CALF_RAD = 1.45          # Front-leg downhill/braking knee floor (all-elbow POSE FR:+1.76 -> 1.45 rad)
 KNEE_COLLAPSE_MAX_FLEX_RAD = 0.31          # Relative knee collapse margin from all-elbow POSE (FR:+1.76/FL:-1.76/RR:-4.44/RL:+4.44)
@@ -157,19 +160,32 @@ FRESH_STAIRS_DOWN_POSTURE_SCALE = 1.0        # Free 1x posture on stairs_down
 FRESH_POSTURE_L2_SCALE = 0.0                 # Pure L1 matching original a1882c2
 FRESH_SMOOTH_SYMMETRY_WEIGHT = -0.80         # Retained constant (disabled; mirror_loss_coef=2.0 enforces L/R symmetry)
 FRESH_SMOOTH_SYMMETRY_LAT_STD = 0.35
-FRESH_FLAT_MANEUVER_LAT_STD = 0.25           # vy=0.5 -> 0.018 (free lateral trot); wz=0.8 with yaw_weight=0.15 -> 0.79 (grounded turn)
-FRESH_FLAT_MANEUVER_YAW_WEIGHT = 0.15        # Keeps 79% flat rolling discipline on wz=0.8 turns while keeping vy=0.5 98% free
-FRESH_FLAT_WHEEL_AIRBORNE_WEIGHT = -0.30     # Flat-only wheel lift guard (gated by lat_std=0.25, yaw_weight=0.15; exact 0 on climbs/slopes)
-FRESH_LEG_JOINT_VEL_L2_WEIGHT = -1.0e-3      # 1x light global damping on slopes/stairs/boxes/rough/wave
-FRESH_SMOOTH_LEG_VEL_SCALE = 20.0            # -0.02 on flat only (unlocked on 40-deg slopes in v0.4.1)
+FRESH_FLAT_MANEUVER_LAT_STD = 0.25           # vy=0.5 -> 0.018; wz=0.8 with yaw_weight=0.55 -> 0.045 (crisp stepping turn, no 3-wheel drag)
+FRESH_FLAT_MANEUVER_YAW_WEIGHT = 0.55        # Straight & gentle curves (|wz|<=0.2) stay 4-wheel grounded; sharp/spot turns step cleanly
+FRESH_FLAT_WHEEL_AIRBORNE_WEIGHT = -0.50     # Flat straight/gentle-curve grounding (-0.50/wheel) + 0.30x slope anti-wheelie (-0.15/wheel)
+FRESH_LEG_JOINT_VEL_L2_WEIGHT = -2.5e-3      # 2.5x smoother climb/slope leg damping (eliminates frantic stair leg chatter)
+FRESH_SMOOTH_LEG_VEL_SCALE = 8.0             # Keeps exact -0.020 damping on straight flat while giving -0.0025 on climbs/slopes
 
-# Clean original smoothness & surface-normal height reference (no gait/airborne/stumble hacks)
+# v0.4.3 posture, cadence & airborne wheel discipline (strictly non-positive, L/R mirror invariant, 0.0 on clean motion)
+FRESH_KNEE_OVER_CHASSIS_WEIGHT = -25.0       # Unilateral guard preventing spider-fold knees above chassis midline on L7/L9 stairs
+FRESH_KNEE_OVER_CHASSIS_MAX_Z_M = -0.02      # Free up to -2 cm body-z (11.6 cm above POSE -13.6 cm; clears 23 cm step cleanly)
+FRESH_KNEE_OVER_CHASSIS_L1_SCALE = 0.20      # Crisp linear restoring gradient immediately above -2 cm
+FRESH_KNEE_OVER_CHASSIS_MAX_PENALTY = 0.25   # Bounded per-step cost (-6.25 max)
+FRESH_AIRBORNE_WHEEL_VEL_WEIGHT = -0.15      # Matches airborne wheel rim speed to vx_cmd +- y_w*wz_cmd (stops 3 m/s air scream & slope flip)
+FRESH_AIRBORNE_WHEEL_VEL_DEADBAND_MPS = 0.25 # Free within +-0.25 m/s of commanded wheel speed
+FRESH_AIRBORNE_WHEEL_TRACK_HALF_WIDTH_M = 0.24  # Nominal half-track y_w (m) for differential left/right turn wheel speed
+FRESH_AIRBORNE_WHEEL_VEL_MAX_PENALTY = 16.0  # Bounded per-step cost
+FRESH_SHORT_SWING_DRAG_WEIGHT = -1.5         # Penalizes 20-80 ms ground-scuff micro-skips at touchdown (0.0 for rolling or >=100 ms steps)
+FRESH_SHORT_SWING_MIN_AIR_S = 0.10           # Minimum clean step air duration (100 ms); continuous rolling & >=100 ms steps pay exact 0.0
+FRESH_SHORT_SWING_GRACE_STEPS = 10           # Skip post-reset spawn-drop settling (0.20 s)
+
+# Clean original smoothness & surface-normal height reference
 FRESH_ACTION_SMOOTHNESS_L2_WEIGHT = -0.01    # Original Go2 / a1882c2 2nd-order action smoothing
 FRESH_SMOOTH_WHEEL_AIR_INIT_WEIGHT = -0.05   # Retained constants for helper compatibility (unused in v0.4.x)
 FRESH_SMOOTH_WHEEL_AIR_WEIGHT = -1.00
 FRESH_SMOOTH_WHEEL_AIR_START_IT = 1000
 FRESH_SMOOTH_WHEEL_AIR_END_IT = 2500
-FRESH_SLOPE_WHEEL_AIR_SCALE = 0.15
+FRESH_SLOPE_WHEEL_AIR_SCALE = 0.30           # Keeps front wheels planted on 40-deg ramps (-0.15/wheel) to prevent rearing backflips
 FRESH_CROSSFALL_WHEEL_AIR_SCALE = 0.15
 FRESH_STAIRS_DOWN_WHEEL_AIR_SCALE = 0.20
 FRESH_WHEEL_CONTACT_THRESHOLD_N = 10.0
@@ -189,7 +205,7 @@ FRESH_OBSTACLE_BOOTSTRAP_START_IT = 500
 FRESH_OBSTACLE_BOOTSTRAP_END_IT = 2500
 FRESH_OBSTACLE_STRIDE_MIN_S = 0.08
 FRESH_OBSTACLE_STRIDE_MAX_S = 0.30
-FRESH_WHEEL_RISER_STUMBLE_WEIGHT = -0.50
+FRESH_WHEEL_RISER_STUMBLE_WEIGHT = -0.25     # Moderate stair riser bash guard (exact 0 on flat/slopes/treads; preserves 100% L9 climb)
 FRESH_WHEEL_RISER_STUMBLE_RATIO = 0.80
 FRESH_WHEEL_RISER_STUMBLE_THRESHOLD_N = 25.0
 FRESH_WHEEL_RISER_STUMBLE_FORCE_SCALE_N = 150.0

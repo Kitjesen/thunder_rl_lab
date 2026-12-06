@@ -28,6 +28,10 @@ from .config import (
     CONTACT_FORCE_THRESHOLD_N,
     EVAL_TERRAIN_MAP,
     FRESH_ACTION_SMOOTHNESS_L2_WEIGHT,
+    FRESH_AIRBORNE_WHEEL_TRACK_HALF_WIDTH_M,
+    FRESH_AIRBORNE_WHEEL_VEL_DEADBAND_MPS,
+    FRESH_AIRBORNE_WHEEL_VEL_MAX_PENALTY,
+    FRESH_AIRBORNE_WHEEL_VEL_WEIGHT,
     FRESH_ANG_VEL_Z_ERR_L2_MAX,
     FRESH_ANG_VEL_Z_ERR_L2_WEIGHT,
     FRESH_BASE_CONTACT_TERM_THRESHOLD_N,
@@ -56,6 +60,10 @@ from .config import (
     FRESH_HIP_TUCK_TARGET_RAD,
     FRESH_JOINT_POS_PENALTY_WEIGHT,
     FRESH_JOINT_TORQUES_L2_WEIGHT,
+    FRESH_KNEE_OVER_CHASSIS_L1_SCALE,
+    FRESH_KNEE_OVER_CHASSIS_MAX_PENALTY,
+    FRESH_KNEE_OVER_CHASSIS_MAX_Z_M,
+    FRESH_KNEE_OVER_CHASSIS_WEIGHT,
     FRESH_LEG_JOINT_VEL_L2_WEIGHT,
     FRESH_LIN_VEL_Z_END_IT,
     FRESH_MAX_PITCH_DEG,
@@ -69,6 +77,9 @@ from .config import (
     FRESH_OBSTACLE_TROT_INIT_WEIGHT,
     FRESH_OBSTACLE_TROT_WEIGHT,
     FRESH_POSTURE_L2_SCALE,
+    FRESH_SHORT_SWING_DRAG_WEIGHT,
+    FRESH_SHORT_SWING_GRACE_STEPS,
+    FRESH_SHORT_SWING_MIN_AIR_S,
     FRESH_SLOPE_POSTURE_SCALE,
     FRESH_SLOPE_WHEEL_AIR_SCALE,
     FRESH_SMOOTH_LEG_VEL_SCALE,
@@ -124,11 +135,14 @@ from .config import (
     WHEEL_ACTION_RATE_L2_WEIGHT,
     WHEEL_SLIP_DEADBAND_MPS,
     WHEEL_SLIP_L2_WEIGHT,
+    WHEEL_SLIP_LAT_DEADBAND_MPS,
+    WHEEL_SLIP_LAT_SCALE,
+    WHEEL_SLIP_MAX_PENALTY,
 )
 from .scene_cfg import SceneCfg,ActionsCfg,fresh_actions_cfg
 from thunder_lab3.tasks.thunder.mdp.observations import policy_frame,critic_frame,NoisyPolicyFrame
 from .mdp.randomization import configure_randomization
-from thunder_lab3.tasks.thunder.mdp.privileged import LEG_JOINTS,JOINTS,WHEEL_BODIES
+from thunder_lab3.tasks.thunder.mdp.privileged import CALF_BODIES,LEG_JOINTS,JOINTS,WHEEL_BODIES
 from .terrain import (
     ThunderTerrainImporterCfg,
     bounded_boxes_terrain,
@@ -144,6 +158,7 @@ HIPS=SceneEntityCfg('robot',joint_names=['fr_hip_joint','fl_hip_joint','rr_hip_j
 CALVES=SceneEntityCfg('robot',joint_names=['fr_calf_joint','fl_calf_joint','rr_calf_joint','rl_calf_joint'],preserve_order=True)
 THIGH_CALF=SceneEntityCfg('robot',joint_names=[j for j in LEG_JOINTS if not j.endswith('_hip_joint')],preserve_order=True)
 WHEELS=SceneEntityCfg('robot',joint_names=list(JOINTS[12:]),preserve_order=True)
+CALF_LINKS=SceneEntityCfg('robot',body_names=list(CALF_BODIES),preserve_order=True)
 WHEEL_SLIP_ROBOT=SceneEntityCfg('robot',joint_names=list(JOINTS[12:]),body_names=list(WHEEL_BODIES),preserve_order=True)
 WHEEL_CONTACTS=SceneEntityCfg('contact_forces',body_names=list(WHEEL_BODIES),preserve_order=True)
 LEG_CONTACTS=SceneEntityCfg('contact_forces',body_names=['.*_(thigh|calf)_Link'])
@@ -283,12 +298,39 @@ class FreshRewardsCfg(RewardsCfg):
         params={'command_name':'base_velocity','asset_cfg':LEGS,'smooth_scale':FRESH_SMOOTH_LEG_VEL_SCALE,
                 'smooth_terrains':('flat',),'lateral_std':FRESH_FLAT_MANEUVER_LAT_STD,
                 'yaw_weight':FRESH_FLAT_MANEUVER_YAW_WEIGHT})
-    # Flat-only wheel grounding guard (79% active on wz=0.8 turns, 98% free on vy=0.5 lateral trot, exact 0 on all slopes/stairs/obstacles).
+    # Flat straight/gentle-curve grounding (-0.50/wheel) + 0.30x smooth-slope anti-wheelie (-0.15/wheel); sharp flat turns & stairs stay free.
     flat_wheel_airborne=RewardTermCfg(func=mdp.smooth_terrain_wheel_airborne,weight=FRESH_FLAT_WHEEL_AIRBORNE_WEIGHT,
         params={'sensor_cfg':WHEEL_CONTACTS,'force_threshold':FRESH_WHEEL_CONTACT_THRESHOLD_N,
-                'smooth_terrains':('flat',),'slope_scale':0.,'stairs_down_scale':0.,'crossfall_scale':0.,
+                'smooth_terrains':mdp.SMOOTH_ROLLING_TERRAINS,'slope_scale':FRESH_SLOPE_WHEEL_AIR_SCALE,
+                'stairs_down_scale':0.,'crossfall_scale':0.,
                 'command_name':'base_velocity','lateral_std':FRESH_FLAT_MANEUVER_LAT_STD,
                 'yaw_weight':FRESH_FLAT_MANEUVER_YAW_WEIGHT})
+    # v0.4.3 posture, cadence & wheel discipline (strictly non-positive, L/R mirror invariant, 0.0 on clean motion).
+    knee_over_chassis=RewardTermCfg(func=mdp.knee_over_chassis_penalty,weight=FRESH_KNEE_OVER_CHASSIS_WEIGHT,
+        params={'asset_cfg':CALF_LINKS,'max_knee_z_b':FRESH_KNEE_OVER_CHASSIS_MAX_Z_M,
+                'l1_scale':FRESH_KNEE_OVER_CHASSIS_L1_SCALE,'max_penalty':FRESH_KNEE_OVER_CHASSIS_MAX_PENALTY})
+    airborne_wheel_vel_l2=RewardTermCfg(func=mdp.airborne_wheel_vel_l2,weight=FRESH_AIRBORNE_WHEEL_VEL_WEIGHT,
+        params={'asset_cfg':WHEELS,'sensor_cfg':WHEEL_CONTACTS,'command_name':'base_velocity',
+                'wheel_radius':THUNDER_WHEEL_RADIUS_M,'axis_signs':URDF_WHEEL_AXIS_SIGNS,
+                'track_half_width':FRESH_AIRBORNE_WHEEL_TRACK_HALF_WIDTH_M,
+                'deadband':FRESH_AIRBORNE_WHEEL_VEL_DEADBAND_MPS,
+                'force_threshold':FRESH_WHEEL_CONTACT_THRESHOLD_N,
+                'max_penalty':FRESH_AIRBORNE_WHEEL_VEL_MAX_PENALTY})
+    wheel_slip_l2=RewardTermCfg(func=mdp.wheel_slip_l2,weight=WHEEL_SLIP_L2_WEIGHT,
+        params={'asset_cfg':WHEEL_SLIP_ROBOT,'sensor_cfg':WHEEL_CONTACTS,
+                'wheel_radius':THUNDER_WHEEL_RADIUS_M,'axis_signs':URDF_WHEEL_AXIS_SIGNS,
+                'deadband':WHEEL_SLIP_DEADBAND_MPS,'force_threshold':FRESH_WHEEL_CONTACT_THRESHOLD_N,
+                'lat_deadband':WHEEL_SLIP_LAT_DEADBAND_MPS,'lat_scale':WHEEL_SLIP_LAT_SCALE,
+                'max_penalty':WHEEL_SLIP_MAX_PENALTY})
+    short_swing_drag=RewardTermCfg(func=mdp.short_swing_drag_penalty,weight=FRESH_SHORT_SWING_DRAG_WEIGHT,
+        params={'sensor_cfg':WHEEL_CONTACTS,'min_air_time':FRESH_SHORT_SWING_MIN_AIR_S,
+                'grace_steps':FRESH_SHORT_SWING_GRACE_STEPS})
+    wheel_riser_stumble=RewardTermCfg(func=mdp.wheel_riser_stumble,weight=FRESH_WHEEL_RISER_STUMBLE_WEIGHT,
+        params={'sensor_cfg':WHEEL_CONTACTS,'ratio':FRESH_WHEEL_RISER_STUMBLE_RATIO,
+                'threshold':FRESH_WHEEL_RISER_STUMBLE_THRESHOLD_N,
+                'force_scale':FRESH_WHEEL_RISER_STUMBLE_FORCE_SCALE_N,
+                'max_force_penalty':FRESH_WHEEL_RISER_STUMBLE_MAX_FORCE_PENALTY,
+                'max_total_penalty':FRESH_WHEEL_RISER_STUMBLE_MAX_TOTAL})
 
 
 @configclass
