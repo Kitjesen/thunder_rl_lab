@@ -52,6 +52,7 @@ def _indices(env):
         s_names = list(sensor.body_names)
         s_wheels = [s_names.index(n) for n in WHEEL_BODIES]
         s_nonwheel = [s_names.index(n) for n in RECOVERY_BODY_CONTACT_NAMES]
+        s_limbs = [s_names.index(n) for n in RECOVERY_BODY_CONTACT_NAMES[1:]]
         s_tc = [s_names.index(n) for n in RECOVERY_THIGH_CALF_BODY_NAMES]
         s_base = s_names.index("base_link")
         cached = {
@@ -61,6 +62,7 @@ def _indices(env):
             "r_wheels": torch.tensor(r_wheels, dtype=torch.long, device=dev),
             "s_wheels": torch.tensor(s_wheels, dtype=torch.long, device=dev),
             "s_nonwheel": torch.tensor(s_nonwheel, dtype=torch.long, device=dev),
+            "s_limbs": torch.tensor(s_limbs, dtype=torch.long, device=dev),
             "s_tc": torch.tensor(s_tc, dtype=torch.long, device=dev),
             "s_base": s_base,
         }
@@ -137,6 +139,14 @@ def _shared_state(env) -> dict[str, torch.Tensor]:
     h_rel = (root_pos[:, 2] - ground_z) * normal_cos
 
     forces_w = torch.nan_to_num(sensor.data.net_normal_forces_w.torch, nan=0.0, posinf=0.0, neginf=0.0)
+    forces_hist_raw = getattr(sensor.data, "net_normal_forces_w_history", None)
+    if forces_hist_raw is not None:
+        fh = getattr(forces_hist_raw, "torch", forces_hist_raw)
+        peak_forces_norm = torch.linalg.vector_norm(
+            torch.nan_to_num(fh, nan=0.0, posinf=0.0, neginf=0.0), dim=-1
+        ).amax(dim=1)
+    else:
+        peak_forces_norm = torch.linalg.vector_norm(forces_w, dim=-1)
     w_forces = forces_w[:, idx["s_wheels"], :]
     w_force_norm = torch.linalg.vector_norm(w_forces, dim=-1)
     w_contact = w_force_norm > RECOVERY_WHEEL_CONTACT_THRESHOLD_N
@@ -178,6 +188,7 @@ def _shared_state(env) -> dict[str, torch.Tensor]:
         "motion_gate": cw * (0.10 + 0.90 * ds * ugate),
         "h_rel": h_rel,
         "forces_w": forces_w,
+        "peak_forces_norm": peak_forces_norm,
         "w_contact": w_contact,
         "w_count": w_count,
         "xy_disp": xy_disp,
@@ -275,16 +286,24 @@ def grounded_wheel_vel(env) -> torch.Tensor:
     return s["motion_gate"] * (grounded * s["dq_whl"].square().clamp(max=36.0)).sum(dim=1)
 
 
-def lidar_and_base_impact(env, inv_scale_val: float = 0.20) -> torch.Tensor:
-    """Protects base_link & top lidar2_Link from slamming/grinding without penalizing supine push-off."""
+def lidar_and_base_impact(
+    env,
+    inv_scale_val: float = 0.20,
+    max_excess_n: float = 1000.0,
+    use_peak_history: bool = False,
+) -> torch.Tensor:
+    """Protects base_link & top lidar2_Link from slamming/grinding without penalizing gentle supine push-off."""
     s = _shared_state(env)
     idx = _indices(env)
-    active = (env.episode_length_buf >= 20).float()  # Exclude uncontrollable spawn drop landing
-    f_base = s["forces_w"][:, idx["s_base"], :]
-    f_norm = torch.linalg.vector_norm(f_base, dim=-1)
-    # 1) Bounded high-force base/LiDAR impact penalty
+    active = (env.episode_length_buf >= 25).float()  # Exclude uncontrollable spawn drop landing
+    if use_peak_history and "peak_forces_norm" in s:
+        f_norm = s["peak_forces_norm"][:, idx["s_base"]]
+    else:
+        f_base = s["forces_w"][:, idx["s_base"], :]
+        f_norm = torch.linalg.vector_norm(f_base, dim=-1)
+    # 1) High-force base/LiDAR impact penalty (unclamped up to max_excess_n in polish so 4000N slams hurt far more than 1200N)
     inv_scale = torch.where(s["neg_gz"] < 0.0, float(inv_scale_val), 1.00)
-    excess_force = inv_scale * ((f_norm - RECOVERY_BASE_IMPACT_THRESHOLD_N).clamp(0.0, 1000.0) / 500.0).square()
+    excess_force = inv_scale * ((f_norm - RECOVERY_BASE_IMPACT_THRESHOLD_N).clamp(0.0, float(max_excess_n)) / 500.0).square()
     # 2) Nose/tail pitch-grinding penalty (always active: protects lidar1 at nose and lidar2 on top-rear -> prefer side roll)
     base_in_contact = (f_norm > RECOVERY_BODY_CONTACT_THRESHOLD_N).float()
     pitch_grind = base_in_contact * (s["grav"][:, 0].abs() - 0.65).clamp_min(0.0).square()
@@ -292,6 +311,44 @@ def lidar_and_base_impact(env, inv_scale_val: float = 0.20) -> torch.Tensor:
     v_down = (-torch.nan_to_num(env.scene["robot"].data.root_lin_vel_w.torch[:, 2], nan=0.0, posinf=0.0, neginf=0.0)).clamp(0.0, 3.0)
     slam = inv_scale * base_in_contact * v_down.square()
     return active * s["cw"] * (excess_force + 1.5 * pitch_grind + 0.5 * slam)
+
+
+def limb_impact_excess(
+    env,
+    threshold_n: float = 450.0,
+    scale_n: float = 450.0,
+    max_excess_n: float = 3500.0,
+    active_after_step: int = 25,
+) -> torch.Tensor:
+    """Suppresses violent non-wheel limb (hip/thigh/calf) ground-slam and self-collision force spikes above 1G."""
+    s = _shared_state(env)
+    idx = _indices(env)
+    active = (env.episode_length_buf >= int(active_after_step)).float()
+    if "peak_forces_norm" in s:
+        f_limbs = s["peak_forces_norm"][:, idx["s_limbs"]]
+    else:
+        f_limbs = torch.linalg.vector_norm(s["forces_w"][:, idx["s_limbs"], :], dim=-1)
+    excess = ((f_limbs - float(threshold_n)).clamp(0.0, float(max_excess_n)) / float(scale_n)).square().sum(dim=1)
+    return active * s["cw"] * excess
+
+
+def wheel_touchdown_impact(
+    env,
+    threshold_n: float = 600.0,
+    scale_n: float = 500.0,
+    max_excess_n: float = 3000.0,
+    active_after_step: int = 25,
+) -> torch.Tensor:
+    """Encourages compliant soft-knee landing by penalizing hard single-wheel touchdown spikes above threshold_n."""
+    s = _shared_state(env)
+    idx = _indices(env)
+    active = (env.episode_length_buf >= int(active_after_step)).float()
+    if "peak_forces_norm" in s:
+        f_whls = s["peak_forces_norm"][:, idx["s_wheels"]]
+    else:
+        f_whls = torch.linalg.vector_norm(s["forces_w"][:, idx["s_wheels"], :], dim=-1)
+    excess = ((f_whls - float(threshold_n)).clamp(0.0, float(max_excess_n)) / float(scale_n)).square().sum(dim=1)
+    return active * s["cw"] * excess
 
 
 def nonwheel_contact_upright(env) -> torch.Tensor:

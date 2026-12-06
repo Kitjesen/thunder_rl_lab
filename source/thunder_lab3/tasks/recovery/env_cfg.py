@@ -101,7 +101,7 @@ class RecoverySceneCfg(InteractiveSceneCfg):
         ),
     )
     robot = None
-    contact_forces = ContactSensorCfg(prim_path="{ENV_REGEX_NS}/Robot/.*", update_period=0.005, history_length=3)
+    contact_forces = ContactSensorCfg(prim_path="{ENV_REGEX_NS}/Robot/.*", update_period=0.005, history_length=4)
     height_scanner = RayCasterCfg(
         prim_path="{ENV_REGEX_NS}/Robot/.*base_link",
         offset=RayCasterCfg.OffsetCfg(pos=(0.0, 0.0, 20.0)),
@@ -326,7 +326,19 @@ class RecoveryPolishRewardsCfg(RecoveryRewardsCfg):
     upright_stillness_hold = RewardTermCfg(func=rec_mdp.upright_stillness_hold, weight=4.5)
     airborne_wheel_spin = RewardTermCfg(func=rec_mdp.airborne_wheel_spin, weight=-0.30)
     lidar_and_base_impact = RewardTermCfg(
-        func=rec_mdp.lidar_and_base_impact, weight=-1.50, params={"inv_scale_val": 0.40}
+        func=rec_mdp.lidar_and_base_impact,
+        weight=-1.80,
+        params={"inv_scale_val": 0.70, "max_excess_n": 3500.0, "use_peak_history": True},
+    )
+    limb_impact_excess = RewardTermCfg(
+        func=rec_mdp.limb_impact_excess,
+        weight=-1.20,
+        params={"threshold_n": 450.0, "scale_n": 450.0, "max_excess_n": 3500.0, "active_after_step": 25},
+    )
+    wheel_touchdown_impact = RewardTermCfg(
+        func=rec_mdp.wheel_touchdown_impact,
+        weight=-0.80,
+        params={"threshold_n": 600.0, "scale_n": 500.0, "max_excess_n": 3000.0, "active_after_step": 25},
     )
     wheel_self_collision = RewardTermCfg(
         func=rec_mdp.wheel_self_collision_guard, weight=-15.0, params={"min_gap_m": 0.08}

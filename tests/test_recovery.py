@@ -328,6 +328,41 @@ class TestRecoveryConfigAndSafety(unittest.TestCase):
         self.assertEqual(b.shape_margin, [0.01, 0.0, 0.0, 0.0])
         self.assertEqual(b.shape_gap, [0.01, 0.005, 0.01, 0.005])
 
+    def test_soft_impact_and_landing_penalties_have_clean_deadband_and_unclamped_slam_gradient(self):
+        from thunder_lab3.tasks.recovery.mdp.rewards import limb_impact_excess, wheel_touchdown_impact
+
+        class _MockImpactEnv:
+            common_step_counter = 200
+            episode_length_buf = torch.tensor([10, 60, 60])  # row 0: spawn drop (<25), row 1: gentle, row 2: hard slam
+            _recovery_reward_indices = {
+                "s_base": 0,
+                "s_limbs": torch.tensor([1, 2, 3, 4], dtype=torch.long),
+                "s_wheels": torch.tensor([5, 6, 7, 8], dtype=torch.long),
+            }
+            _recovery_reward_step_cache = (
+                200,
+                {
+                    "state": {
+                        "cw": 1.0,
+                        "peak_forces_norm": torch.tensor([
+                            [4000.0, 4000.0, 0.0, 0.0, 0.0, 2500.0, 0.0, 0.0, 0.0],  # spawn drop -> masked 0
+                            [300.0,  400.0,  200.0, 0.0, 0.0, 500.0, 400.0, 0.0, 0.0],  # gentle -> inside deadband -> 0
+                            [3500.0, 3900.0, 100.0, 0.0, 0.0, 2200.0, 300.0, 0.0, 0.0],  # violent slam -> strong penalty
+                        ]),
+                    }
+                },
+            )
+
+        env = _MockImpactEnv()
+        l_pen = limb_impact_excess(env, threshold_n=450.0, scale_n=450.0, max_excess_n=3500.0, active_after_step=25)
+        w_pen = wheel_touchdown_impact(env, threshold_n=600.0, scale_n=500.0, max_excess_n=3000.0, active_after_step=25)
+        self.assertEqual(float(l_pen[0]), 0.0)
+        self.assertEqual(float(l_pen[1]), 0.0)
+        self.assertGreater(float(l_pen[2]), 50.0)
+        self.assertEqual(float(w_pen[0]), 0.0)
+        self.assertEqual(float(w_pen[1]), 0.0)
+        self.assertGreater(float(w_pen[2]), 10.0)
+
 
 if __name__ == "__main__":
     unittest.main()
