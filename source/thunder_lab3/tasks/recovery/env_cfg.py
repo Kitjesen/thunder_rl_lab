@@ -332,13 +332,13 @@ class RecoveryPolishRewardsCfg(RecoveryRewardsCfg):
     )
     limb_impact_excess = RewardTermCfg(
         func=rec_mdp.limb_impact_excess,
-        weight=-1.20,
-        params={"threshold_n": 450.0, "scale_n": 450.0, "max_excess_n": 3500.0, "active_after_step": 25},
+        weight=-0.30,
+        params={"threshold_n": 550.0, "scale_n": 600.0, "max_excess_n": 2500.0, "active_after_step": 25},
     )
     wheel_touchdown_impact = RewardTermCfg(
         func=rec_mdp.wheel_touchdown_impact,
-        weight=-0.80,
-        params={"threshold_n": 600.0, "scale_n": 500.0, "max_excess_n": 3000.0, "active_after_step": 25},
+        weight=-0.45,
+        params={"threshold_n": 650.0, "scale_n": 600.0, "max_excess_n": 2500.0, "active_after_step": 25},
     )
     wheel_self_collision = RewardTermCfg(
         func=rec_mdp.wheel_self_collision_guard, weight=-15.0, params={"min_gap_m": 0.08}
