@@ -335,21 +335,21 @@ class RecoveryPolishRewardsCfg(RecoveryRewardsCfg):
         weight=-0.80,
         params={"base_cap": 4.0, "leg_cap": 8.0, "unbounded": True},
     )
-    leg_torque_l2 = RewardTermCfg(func=rec_mdp.leg_torque_l2, weight=-6.5e-5)
+    leg_torque_l2 = RewardTermCfg(func=rec_mdp.leg_torque_l2, weight=-8.0e-5)
     leg_torque_soft_excess = RewardTermCfg(
         func=rec_mdp.leg_torque_soft_excess,
         weight=-6.0,
-        params={"threshold_nm": 68.0, "scale_nm": 20.0},
+        params={"threshold_nm": 42.0, "scale_nm": 12.0},
     )
     leg_peak_torque_excess = RewardTermCfg(
         func=rec_mdp.leg_peak_torque_excess,
         weight=-6.0,
-        params={"threshold_nm": 65.0, "scale_nm": 20.0},
+        params={"threshold_nm": 45.0, "scale_nm": 12.0},
     )
     leg_mech_power_l2 = RewardTermCfg(
         func=rec_mdp.leg_mech_power_l2,
-        weight=-0.60,
-        params={"scale_w": 400.0},
+        weight=-0.80,
+        params={"scale_w": 350.0},
     )
 
 
@@ -443,16 +443,20 @@ class ThunderRecoveryPolishEnvCfg(ThunderRecoveryEnvCfg):
         # Continue directly across mid-to-high terrain levels (L0..L5 -> L9)
         self.scene.terrain.max_init_terrain_level = 5
 
-        # Harsh control latency & jitter (0..60 ms + 25% +1-frame spike) + smoother 10 rad/s slew cap to cut pinned-leg torque spikes
+        # Compliant low-torque PD gains (Kp=60, Kd=5.5 — native BrainStem policy.yaml gains) to eliminate 100+ Nm PD spikes & halve peak power!
+        self.scene.robot.actuators["legs"].stiffness = 60.0
+        self.scene.robot.actuators["legs"].damping = 5.5
+
+        # Harsh control latency & jitter (0..60 ms + 25% +1-frame spike) + gentle 7.5 rad/s slew cap to stop pinned-leg spikes
         self.actions.joint_pos.min_delay = 0
         self.actions.joint_pos.max_delay = 3
         self.actions.joint_pos.jitter_prob = 0.25
-        self.actions.joint_pos.max_target_rate_rad_s = 10.0
+        self.actions.joint_pos.max_target_rate_rad_s = 7.5
         self.actions.joint_vel.min_delay = 0
         self.actions.joint_vel.max_delay = 3
         self.actions.joint_vel.jitter_prob = 0.25
 
-        # Harsh Sim2Real DR: 68% low-battery/thermal torque derating (~82 Nm ceiling physically forces low-torque rollover!),
+        # Harsh Sim2Real DR + 50-70 Nm physical actuator ceiling (0.42-0.58 x 120 Nm -> mathematically forces <=60 Nm rollover!),
         # wet/icy mu=0.15..1.80, heavier payloads +-25%, wider CoM, PD/gearbox mismatch, stronger pushes.
         self.events.randomize_rigid_body_mass_base.params["mass_distribution_params"] = (0.80, 1.25)
         self.events.randomize_rigid_body_mass_others.params["mass_distribution_params"] = (0.80, 1.25)
@@ -460,10 +464,10 @@ class ThunderRecoveryPolishEnvCfg(ThunderRecoveryEnvCfg):
         self.events.randomize_rigid_body_material.params["high_friction_range"] = (0.45, 1.80)
         self.events.randomize_rigid_body_material.params["low_friction_prob"] = 0.50
         self.events.randomize_rigid_body_material.params["clamp_range"] = (0.15, 1.80)
-        self.events.randomize_actuator_gains.params["stiffness_distribution_params"] = (0.72, 1.28)
-        self.events.randomize_actuator_gains.params["damping_distribution_params"] = (0.72, 1.28)
+        self.events.randomize_actuator_gains.params["stiffness_distribution_params"] = (0.75, 1.25)
+        self.events.randomize_actuator_gains.params["damping_distribution_params"] = (0.75, 1.25)
         self.events.randomize_wheel_gains.params["damping_distribution_params"] = (1.00, 3.80)
-        self.events.randomize_effort_limits.params["leg_scale_range"] = (0.68, 1.05)
+        self.events.randomize_effort_limits.params["leg_scale_range"] = (0.42, 0.58)
         self.events.randomize_effort_limits.params["wheel_scale_range"] = (0.78, 1.05)
         self.events.randomize_joint_params_legs.params["friction_distribution_params"] = (0.0, 3.5)
         self.events.randomize_joint_params_legs.params["armature_distribution_params"] = (0.0, 0.10)
