@@ -268,6 +268,12 @@ class TestRecoveryConfigAndSafety(unittest.TestCase):
         self.assertEqual(float(spd_unb[0]), 0.0)
         self.assertGreater(float(spd_unb[1]), float(spd_bnd[1]) * 3.0)
 
+    def test_recovery_checkpoint_signature_allowed_for_warmstart_and_resume(self):
+        from thunder_lab3.training.checkpoint import fresh_signature, validate_signature
+
+        sig = fresh_signature(critic_dim=RECOVERY_CRITIC_DIM, frame_dim=RECOVERY_FRAME_DIM)
+        validate_signature(sig, RECOVERY_CRITIC_DIM, frame_dim=RECOVERY_FRAME_DIM)
+
 
 if __name__ == "__main__":
     unittest.main()
