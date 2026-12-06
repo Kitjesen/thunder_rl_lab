@@ -313,6 +313,21 @@ class TestRecoveryConfigAndSafety(unittest.TestCase):
         sig = fresh_signature(critic_dim=RECOVERY_CRITIC_DIM, frame_dim=RECOVERY_FRAME_DIM)
         validate_signature(sig, RECOVERY_CRITIC_DIM, frame_dim=RECOVERY_FRAME_DIM)
 
+    def test_robot_self_collision_margin_preserves_terrain_and_zeroes_robot(self):
+        from thunder_lab3.tasks.thunder.mdp.friction_floor import apply_robot_self_collision_margin
+
+        class _MockBuilder:
+            shape_flags = [1, 1, 0, 1]
+            shape_body = [-1, 0, 0, 3]
+            shape_margin = [0.01, 0.01, 0.0, 0.01]
+            shape_gap = [0.01, 0.01, 0.01, 0.01]
+
+        b = _MockBuilder()
+        rc, tc = apply_robot_self_collision_margin(b, robot_margin=0.0, robot_gap=0.005, collide_flag=1)
+        self.assertEqual((rc, tc), (2, 1))
+        self.assertEqual(b.shape_margin, [0.01, 0.0, 0.0, 0.0])
+        self.assertEqual(b.shape_gap, [0.01, 0.005, 0.01, 0.005])
+
 
 if __name__ == "__main__":
     unittest.main()

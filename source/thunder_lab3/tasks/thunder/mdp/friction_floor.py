@@ -107,6 +107,61 @@ def apply_terrain_friction_floor(
     return report
 
 
+def apply_robot_self_collision_margin(
+    builder,
+    *,
+    robot_margin: float = 0.0,
+    robot_gap: float | None = 0.005,
+    collide_flag: int | None = None,
+) -> tuple[int, int]:
+    """Set exact CAD margin/gap on robot bodies (body>=0) while preserving terrain mesh margin (body<0).
+
+    NewtonShapeCfg(margin=0.01) is required on static triangle-mesh terrain, but applying 0.01m to every
+    robot link inflates pairwise self-collision boundaries by +2 cm (welding thighs into base_link even at POSE).
+    Zeroing robot shape_margin keeps 1 cm robot-vs-terrain safety while making self-collision match CAD/MuJoCo.
+    """
+    r_margin = float(robot_margin)
+    if not math.isfinite(r_margin) or r_margin < 0.0:
+        raise ValueError(f"robot_margin must be finite and non-negative, got {robot_margin!r}")
+    r_gap = None if robot_gap is None else float(robot_gap)
+    if r_gap is not None and (not math.isfinite(r_gap) or r_gap < 0.0):
+        raise ValueError(f"robot_gap must be finite and non-negative, got {robot_gap!r}")
+
+    if collide_flag is None:
+        from newton import ShapeFlags
+
+        c_flag = int(ShapeFlags.COLLIDE_SHAPES)
+    else:
+        c_flag = int(collide_flag)
+
+    sf_arr = np.asarray(builder.shape_flags, dtype=np.int32)
+    sb_arr = np.asarray(builder.shape_body, dtype=np.int32)
+    colliding = np.flatnonzero((sf_arr & c_flag) != 0)
+    robot_count = 0
+    terrain_count = 0
+    orig_margins: list[float] = []
+    for idx_np in colliding:
+        s_idx = int(idx_np)
+        if int(sb_arr[s_idx]) >= 0:
+            orig_margins.append(float(builder.shape_margin[s_idx]))
+            builder.shape_margin[s_idx] = r_margin
+            if r_gap is not None:
+                builder.shape_gap[s_idx] = r_gap
+            robot_count += 1
+        else:
+            terrain_count += 1
+
+    orig_hi = max(orig_margins) if orig_margins else 0.0
+    msg = (
+        f"Applied exact CAD self-collision margin before finalize: "
+        f"robot_shapes={robot_count} (margin max {orig_hi:.4f} -> {r_margin:.4f}, gap={r_gap}), "
+        f"terrain_shapes={terrain_count} unchanged"
+    )
+    logger.info(msg)
+    print(f"[INFO] {msg}", flush=True)
+    return robot_count, terrain_count
+
+
 def sample_shared_floor_friction(
     num_envs: int,
     num_shapes: int,

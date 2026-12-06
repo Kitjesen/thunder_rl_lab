@@ -27,7 +27,11 @@ from ..config import (
     SOLVER_NJMAX,
     TERRAIN_BASE_FRICTION,
 )
-from .friction_floor import apply_terrain_friction_floor, sample_shared_floor_friction
+from .friction_floor import (
+    apply_robot_self_collision_margin,
+    apply_terrain_friction_floor,
+    sample_shared_floor_friction,
+)
 from .privileged import LEG_JOINTS, JOINTS
 
 
@@ -41,13 +45,15 @@ class TerrainFrictionFloorCfg:
 
 @configclass
 class ThunderMJWarpSolverCfg(RandomizedMJWarpSolverCfg):
-    """MuJoCo Warp solver cfg with CoM buckets and MJWarp terrain friction floor."""
+    """MuJoCo Warp solver cfg with CoM buckets, MJWarp terrain friction floor, and optional robot CAD margin."""
 
     terrain_friction_floor: TerrainFrictionFloorCfg | None = None
+    robot_shape_margin: float | None = None
+    robot_shape_gap: float | None = None
 
 
 class NewtonThunderMJWarpManager(NewtonMJWarpResettableManager):
-    """Newton/MJWarp manager applying CoM buckets and terrain friction floor before finalize.
+    """Newton/MJWarp manager applying CoM buckets, terrain friction floor, and robot CAD margin before finalize.
 
     Class name intentionally starts with ``Newton`` for Isaac Lab backend dispatch.
     """
@@ -62,6 +68,13 @@ class NewtonThunderMJWarpManager(NewtonMJWarpResettableManager):
                 builder,
                 terrain_mu=fric_cfg.terrain_mu,
                 default_robot_mu=fric_cfg.default_robot_mu,
+            )
+        r_margin = getattr(solver_cfg, "robot_shape_margin", None)
+        if r_margin is not None:
+            apply_robot_self_collision_margin(
+                builder,
+                robot_margin=r_margin,
+                robot_gap=getattr(solver_cfg, "robot_shape_gap", None),
             )
 
 

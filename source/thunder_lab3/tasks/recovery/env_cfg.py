@@ -433,6 +433,8 @@ class ThunderRecoveryEnvCfg(ManagerBasedRLEnvCfg):
                 seed=42,
             ),
             terrain_friction_floor=TerrainFrictionFloorCfg(),
+            robot_shape_margin=0.0,
+            robot_shape_gap=0.005,
         )
         self.sim.physics = replace(self.sim.physics, class_type=None, solver_cfg=solver)
 
@@ -540,5 +542,7 @@ class ThunderRecoveryPlayEnvCfg(ThunderRecoveryEnvCfg):
             sensor_bvh_shape_flags=int(ShapeFlags.COLLIDE_SHAPES),
             body_com_buckets=None,
             terrain_friction_floor=TerrainFrictionFloorCfg(),
+            robot_shape_margin=0.0,
+            robot_shape_gap=0.005,
         )
         self.sim.physics = replace(self.sim.physics, class_type=None, solver_cfg=solver)
