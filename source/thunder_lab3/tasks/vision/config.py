@@ -184,15 +184,15 @@ VISION_EVAL_TERRAIN_MAP: dict[str, str] = {
     name: name for name in VISION_TERRAIN_COL_COUNTS
 }
 
-# Velocity command bounds & progressive speed curriculum (balanced momentum for gap crossing & parkour)
+# Velocity command bounds & progressive speed curriculum (balanced momentum for gap leaping & parkour)
 VISION_INITIAL_CMD_RANGES = {
-    "lin_vel_x": (-0.50, 0.95),
+    "lin_vel_x": (-0.50, 1.20),
     "lin_vel_y": (-0.35, 0.35),
     "ang_vel_yaw": (-0.70, 0.70),
 }
 VISION_CMD_CURRICULUM_STAGES = (
-    {"iter": 800, "lin_vel_x": (-1.00, 1.50), "lin_vel_y": (-0.60, 0.60), "ang_vel_yaw": (-1.10, 1.10)},
-    {"iter": 3000, "lin_vel_x": (-1.50, 2.40), "lin_vel_y": (-0.80, 0.80), "ang_vel_yaw": (-1.50, 1.50)},
+    {"iter": 800, "lin_vel_x": (-1.00, 1.75), "lin_vel_y": (-0.60, 0.60), "ang_vel_yaw": (-1.10, 1.10)},
+    {"iter": 2500, "lin_vel_x": (-1.50, 2.40), "lin_vel_y": (-0.80, 0.80), "ang_vel_yaw": (-1.50, 1.50)},
 )
 # Parkour/high-platform/chasm/stair tiles enforce forward-only lin_vel_x, ZERO lateral lin_vel_y, and small ang_vel_yaw
 VISION_TERRAIN_MAX_COMMANDS = {
@@ -201,13 +201,13 @@ VISION_TERRAIN_MAX_COMMANDS = {
     "stairs_up": {"lin_vel_x": (0.35, 1.1), "lin_vel_y": (0.0, 0.0), "ang_vel_yaw": (-0.80, 0.80)},
     "stairs_down": {"lin_vel_x": (0.35, 1.2), "lin_vel_y": (0.0, 0.0), "ang_vel_yaw": (-0.80, 0.80)},
     "single_curb_step": {"lin_vel_x": (0.25, 1.4), "lin_vel_y": (-0.30, 0.30), "ang_vel_yaw": (-0.6, 0.6)},
-    "high_platform": {"lin_vel_x": (0.35, 1.3), "lin_vel_y": (0.0, 0.0), "ang_vel_yaw": (-0.80, 0.80)},
-    "box_up_down": {"lin_vel_x": (0.35, 1.3), "lin_vel_y": (0.0, 0.0), "ang_vel_yaw": (-0.80, 0.80)},
-    "consecutive_walls": {"lin_vel_x": (0.35, 1.3), "lin_vel_y": (0.0, 0.0), "ang_vel_yaw": (-0.80, 0.80)},
-    "climb_down": {"lin_vel_x": (0.35, 1.3), "lin_vel_y": (0.0, 0.0), "ang_vel_yaw": (-0.80, 0.80)},
-    "gap": {"lin_vel_x": (0.60, 1.8), "lin_vel_y": (0.0, 0.0), "ang_vel_yaw": (-0.80, 0.80)},
-    "stepping_stones": {"lin_vel_x": (0.30, 1.1), "lin_vel_y": (0.0, 0.0), "ang_vel_yaw": (-0.80, 0.80)},
-    "pallets": {"lin_vel_x": (0.30, 1.1), "lin_vel_y": (0.0, 0.0), "ang_vel_yaw": (-0.80, 0.80)},
+    "high_platform": {"lin_vel_x": (0.45, 1.3), "lin_vel_y": (0.0, 0.0), "ang_vel_yaw": (-0.80, 0.80)},
+    "box_up_down": {"lin_vel_x": (0.45, 1.3), "lin_vel_y": (0.0, 0.0), "ang_vel_yaw": (-0.80, 0.80)},
+    "consecutive_walls": {"lin_vel_x": (0.45, 1.3), "lin_vel_y": (0.0, 0.0), "ang_vel_yaw": (-0.80, 0.80)},
+    "climb_down": {"lin_vel_x": (0.45, 1.3), "lin_vel_y": (0.0, 0.0), "ang_vel_yaw": (-0.80, 0.80)},
+    "gap": {"lin_vel_x": (1.10, 2.2), "lin_vel_y": (0.0, 0.0), "ang_vel_yaw": (-0.80, 0.80)},
+    "stepping_stones": {"lin_vel_x": (0.35, 1.1), "lin_vel_y": (0.0, 0.0), "ang_vel_yaw": (-0.80, 0.80)},
+    "pallets": {"lin_vel_x": (0.35, 1.1), "lin_vel_y": (0.0, 0.0), "ang_vel_yaw": (-0.80, 0.80)},
     "balance_beam": {"lin_vel_x": (0.35, 1.3), "lin_vel_y": (0.0, 0.0), "ang_vel_yaw": (-0.80, 0.80)},
     "discrete_boxes": {"lin_vel_x": (0.25, 1.3), "lin_vel_y": (-0.25, 0.25), "ang_vel_yaw": (-0.5, 0.5)},
 }
@@ -286,25 +286,49 @@ VISION_CLIMB_CONTACT_THRESHOLD_N = 10.0
 VISION_GAP_NEAR_CHASM_DROP_M = 0.25
 VISION_BOX_DROP_ZONE_M = 0.16
 VISION_VOID_DROP_THRESHOLD_M = 0.25
-VISION_VOID_CLEARANCE_GAP_M = 0.10
+VISION_VOID_CLEARANCE_GAP_M = 0.05
 VISION_VOID_CLEARANCE_STONES_M = 0.08
-VISION_CALF_MAX_RAD_GENERAL = 2.30
-VISION_CALF_MAX_RAD_PARKOUR = 2.50
+# Full URDF calf range unlocked on ascent/leaps/stairs (v0.4.2 verified: zero artificial calf cap!)
+VISION_CALF_MAX_RAD_GENERAL = math.pi
+VISION_CALF_MAX_RAD_PARKOUR = math.pi
 
-# Vision + parkour wheel-leg reward weights
+# Vision + parkour wheel-leg reward weights (ported v0.4.2 climb core + anti-hop stairs + ballistic gap leap)
 VISION_TRACK_LIN_WEIGHT = 2.4
 VISION_TRACK_YAW_WEIGHT = 1.2
-VISION_CLIMB_PROGRESS_WEIGHT = 2.5
+VISION_CLIMB_PROGRESS_WEIGHT = 1.5          # v0.4.2 continuous convex per-step climb progress (ref_m=0.50)
+VISION_CLIMB_PROGRESS_REF_M = 0.50
 VISION_CLIMB_SUMMIT_SUCCESS_WEIGHT = 260.0
+VISION_CLIMB_SUMMIT_AIRBORNE_DECAY_S = 0.025
+VISION_CLIMB_SUMMIT_AIRBORNE_MIN_SCALE = 0.05
 VISION_CLIMB_ON_SUMMIT_CLEAN_WEIGHT = 1.8
+VISION_CLIMB_WHEEL_HEIGHT_SYNC_WEIGHT = -16.0
+VISION_CLIMB_WHEEL_HEIGHT_SYNC_DEADBAND_M = 0.03
+VISION_CLIMB_WHEEL_HEIGHT_SYNC_REAR_SCALE = 0.85
+VISION_CLIMB_BILATERAL_SYNC_WEIGHT = -2.2
+VISION_CLIMB_BILATERAL_SYNC_DEADBAND_RAD = 0.12
+VISION_CLIMB_BILATERAL_SYNC_REAR_SCALE = 0.75
+VISION_CLIMB_FRONT_OVERSHOOT_WEIGHT = -55.0
+VISION_CLIMB_FRONT_OVERSHOOT_MARGIN_M = 0.03
+VISION_CLIMB_FRONT_OVERSHOOT_L1_SCALE = 0.50
+VISION_CLIMB_BRIDGING_KICK_WEIGHT = -6.0
+VISION_CLIMB_AIRBORNE_WEIGHT = -5.0
+VISION_CLIMB_AIRBORNE_FLIGHT_BASE = 16.0
+VISION_CLIMB_AIRBORNE_SINGLE_WHEEL = 3.5
+VISION_CLIMB_VZ_EXCESS_WEIGHT = -26.0
+VISION_CLIMB_REAR_TRAILING_WEIGHT = -12.0
+VISION_DESCENT_KNEE_LOCK_WEIGHT = -4.0
+VISION_DESCENT_KNEE_LOCK_DEADBAND_RAD = 2.55
 VISION_WHEEL_EDGE_PENALTY_WEIGHT = -1.8
-VISION_PARKOUR_STALL_WEIGHT = -1.5
-VISION_PARKOUR_REBOUND_WEIGHT = -1.5
+VISION_PARKOUR_STALL_WEIGHT = -2.0          # 1.0x general parkour, 7.0x (-14.0) inside active wall climb (matches v0.4.2)
+VISION_PARKOUR_REBOUND_WEIGHT = -1.8
 VISION_BASE_HEIGHT_WEIGHT = -6.0
 VISION_LIN_VEL_Z_WEIGHT = -1.0
 VISION_OBSTACLE_STRIDE_WEIGHT = 6.5
-VISION_OBSTACLE_TROT_WEIGHT = 0.50
-VISION_CALF_OVEREXT_WEIGHT = -6.0
+VISION_OBSTACLE_TROT_WEIGHT = 1.50
+VISION_STAIRS_SYNC_HOP_WEIGHT = -3.0
+VISION_GAP_LEAP_WEIGHT = 3.5
+VISION_GAP_BRIDGE_WEIGHT = -4.0
+VISION_CALF_OVEREXT_WEIGHT = 0.0
 VISION_UNDESIRED_CONTACT_WEIGHT = -2.0
 
 # Curriculum thresholds
@@ -676,6 +700,311 @@ def compute_calf_overextension_penalty(
     """Quadratic barrier preventing straight-leg stilt over-extension (|q_calf| > max_calf_rad; POSE is 1.96 rad)."""
     excess = (calf_pos.abs() - max_calf_rad.unsqueeze(1)).clamp_min(0.0)
     return excess.square().sum(dim=1).clamp(max=4.0)
+
+
+def _linear_height_ramp(
+    step_h: torch.Tensor,
+    low_h_m: float,
+    high_h_m: float,
+    low_val: float,
+    high_val: float,
+) -> torch.Tensor:
+    span = max(float(high_h_m) - float(low_h_m), 1.0e-6)
+    frac = ((step_h - float(low_h_m)) / span).clamp(0.0, 1.0)
+    return float(low_val) + frac * (float(high_val) - float(low_val))
+
+
+def compute_climb_convex_height_progress(
+    dz: torch.Tensor,
+    wall_height: torch.Tensor,
+    is_climb: torch.Tensor,
+    upright: torch.Tensor,
+    has_ground_support: torch.Tensor,
+    on_summit: torch.Tensor,
+    *,
+    exclude_summit_hold: torch.Tensor | None = None,
+    vel_gate: torch.Tensor | None = None,
+    ref_m: float = VISION_CLIMB_PROGRESS_REF_M,
+    summit_vel_floor: float = 0.20,
+) -> torch.Tensor:
+    """Ported v0.4.2 convex per-step height progress blocking low wall-leaning & airborne pogoing."""
+    pos_h = wall_height.clamp_min(0.0)
+    clamped = torch.minimum(dz.clamp_min(0.0), pos_h)
+    linear_score = clamped / max(float(ref_m), 1.0e-6)
+    ascent_frac = (clamped / pos_h.clamp_min(0.05)).clamp(0.0, 1.0)
+    ascent_score = torch.where(has_ground_support, linear_score * ascent_frac, torch.zeros_like(linear_score))
+    if vel_gate is not None:
+        floor = float(summit_vel_floor)
+        summit_score = linear_score * (floor + (1.0 - floor) * vel_gate)
+    else:
+        summit_score = linear_score
+    if exclude_summit_hold is not None:
+        summit_score = torch.where(exclude_summit_hold, torch.zeros_like(summit_score), summit_score)
+    score = torch.where(on_summit, summit_score, ascent_score)
+    return torch.where(is_climb & upright & (wall_height > float(VISION_CLIMB_MIN_DECK_Z_M)), score, torch.zeros_like(score))
+
+
+def compute_climb_wheel_height_sync_l2(
+    wheel_z: torch.Tensor,
+    in_climb_zone: torch.Tensor,
+    *,
+    deadband_m: float = VISION_CLIMB_WHEEL_HEIGHT_SYNC_DEADBAND_M,
+    rear_scale: float = VISION_CLIMB_WHEEL_HEIGHT_SYNC_REAR_SCALE,
+) -> torch.Tensor:
+    """Ported v0.4.2 L/R wheel height sync (FR-FL and RR-RL) killing crooked 1-wheel wall clawing."""
+    ex_f = ((wheel_z[:, 0] - wheel_z[:, 1]).abs() - float(deadband_m)).clamp_min(0.0)
+    ex_r = ((wheel_z[:, 2] - wheel_z[:, 3]).abs() - float(deadband_m)).clamp_min(0.0)
+    pen = ex_f.square() + float(rear_scale) * ex_r.square()
+    return torch.where(in_climb_zone, pen, torch.zeros_like(pen))
+
+
+def compute_climb_bilateral_leg_sync_l2(
+    tc_pos: torch.Tensor,
+    in_climb_zone: torch.Tensor,
+    *,
+    deadband_rad: float = VISION_CLIMB_BILATERAL_SYNC_DEADBAND_RAD,
+    rear_scale: float = VISION_CLIMB_BILATERAL_SYNC_REAR_SCALE,
+) -> torch.Tensor:
+    """Ported v0.4.2 bilateral front & rear L/R thigh/calf mirror sync (|q_R + q_L|) during wall climb.
+
+    Column order: ``[fr_t, fl_t, rr_t, rl_t, fr_c, fl_c, rr_c, rl_c]``.
+    """
+    ex_ft = ((tc_pos[:, 0] + tc_pos[:, 1]).abs() - float(deadband_rad)).clamp_min(0.0)
+    ex_rt = ((tc_pos[:, 2] + tc_pos[:, 3]).abs() - float(deadband_rad)).clamp_min(0.0)
+    ex_fc = ((tc_pos[:, 4] + tc_pos[:, 5]).abs() - float(deadband_rad)).clamp_min(0.0)
+    ex_rc = ((tc_pos[:, 6] + tc_pos[:, 7]).abs() - float(deadband_rad)).clamp_min(0.0)
+    pen = ex_ft.square() + ex_fc.square() + float(rear_scale) * (ex_rt.square() + ex_rc.square())
+    return torch.where(in_climb_zone, pen, torch.zeros_like(pen))
+
+
+def compute_climb_front_wheel_overshoot_l2(
+    front_wheel_z: torch.Tensor,
+    origin_z: torch.Tensor,
+    wall_top_h: torch.Tensor,
+    in_up_zone: torch.Tensor,
+    *,
+    wheel_radius_m: float = VISION_WHEEL_RADIUS_M,
+    margin_m: float = VISION_CLIMB_FRONT_OVERSHOOT_MARGIN_M,
+    l1_scale: float = VISION_CLIMB_FRONT_OVERSHOOT_L1_SCALE,
+) -> torch.Tensor:
+    """Ported v0.4.2 front-wheel wall-hugging penalty curbing overshoot past ``wall_top_h + margin_m``."""
+    fw_bot_rel_z = front_wheel_z - origin_z.unsqueeze(1) - float(wheel_radius_m)
+    excess = (fw_bot_rel_z - (wall_top_h.unsqueeze(1) + float(margin_m))).clamp_min(0.0)
+    pen = (float(l1_scale) * excess + excess.square()).sum(dim=1)
+    return torch.where(in_up_zone, pen, torch.zeros_like(pen))
+
+
+def compute_climb_bridging_kick_penalty(
+    front_wheel_z: torch.Tensor,
+    wheel_forces_n: torch.Tensor,
+    origin_z: torch.Tensor,
+    wall_top_h: torch.Tensor,
+    active_step_h: torch.Tensor,
+    lin_vel_z: torch.Tensor,
+    rear_leg_vel: torch.Tensor,
+    in_up_zone: torch.Tensor,
+    *,
+    wheel_radius_m: float = VISION_WHEEL_RADIUS_M,
+    force_threshold_n: float = VISION_CLIMB_CONTACT_THRESHOLD_N,
+    lip_margin_m: float = -0.02,
+    hover_base: float = 1.0,
+    hover_vz_scale: float = 4.0,
+    low_step_max_h_m: float = 0.80,
+    rear_air_vz_deadband: float = 0.20,
+    rear_air_dq_deadband: float = 5.5,
+    rear_air_vz_scale: float = 3.0,
+    rear_air_dq_scale: float = 0.15,
+) -> torch.Tensor:
+    """Ported v0.4.2 front-touchdown then 4-wheel grounded bridging penalty (no hover or rear kick-pop)."""
+    front_grounded = (wheel_forces_n[:, :2] >= float(force_threshold_n)).any(dim=1)
+    rear_grounded = (wheel_forces_n[:, 2:] >= float(force_threshold_n)).any(dim=1)
+    fw_bot_max = (front_wheel_z - origin_z.unsqueeze(1) - float(wheel_radius_m)).amax(dim=1)
+    front_hover = (~front_grounded) & (fw_bot_max >= wall_top_h + float(lip_margin_m))
+    hover_pen = torch.where(
+        front_hover,
+        float(hover_base) + float(hover_vz_scale) * lin_vel_z.clamp_min(0.0),
+        torch.zeros_like(lin_vel_z),
+    )
+    rear_pop = (active_step_h <= float(low_step_max_h_m)) & front_grounded & (~rear_grounded)
+    vz_ex = (lin_vel_z - float(rear_air_vz_deadband)).clamp_min(0.0)
+    dq_ex = (rear_leg_vel.abs() - float(rear_air_dq_deadband)).clamp_min(0.0)
+    rear_pen = torch.where(
+        rear_pop,
+        float(rear_air_vz_scale) * (0.5 * vz_ex + vz_ex.square())
+        + float(rear_air_dq_scale) * dq_ex.square().sum(dim=1).clamp(max=40.0),
+        torch.zeros_like(lin_vel_z),
+    )
+    return torch.where(in_up_zone, hover_pen + rear_pen, torch.zeros_like(hover_pen))
+
+
+def compute_climb_airborne_misbehavior(
+    wheel_forces_n: torch.Tensor,
+    lin_vel_z: torch.Tensor,
+    vel_x: torch.Tensor,
+    cmd_x: torch.Tensor,
+    leg_joint_vel: torch.Tensor,
+    in_up_zone: torch.Tensor,
+    *,
+    force_threshold_n: float = VISION_CLIMB_CONTACT_THRESHOLD_N,
+    flight_base_penalty: float = VISION_CLIMB_AIRBORNE_FLIGHT_BASE,
+    single_wheel_penalty: float = VISION_CLIMB_AIRBORNE_SINGLE_WHEEL,
+    down_deadband_mps: float = 0.05,
+    back_deadband_mps: float = 0.05,
+    leg_vel_deadband_rad_s: float = 5.0,
+    down_scale: float = 8.0,
+    back_scale: float = 8.0,
+    leg_vel_scale: float = 0.06,
+) -> torch.Tensor:
+    """Ported v0.4.2 0-wheel/1-wheel airborne hopping penalty inside active wall climbs."""
+    grounded = (wheel_forces_n >= float(force_threshold_n)).sum(dim=1)
+    down_ex = (-lin_vel_z - float(down_deadband_mps)).clamp_min(0.0)
+    down_pen = float(down_scale) * (0.5 * down_ex + down_ex.square())
+    back_ex = (-vel_x - float(back_deadband_mps)).clamp_min(0.0)
+    back_pen = torch.where(
+        cmd_x > 0.20,
+        float(back_scale) * (0.5 * back_ex + back_ex.square()),
+        torch.zeros_like(back_ex),
+    )
+    flail_ex = (leg_joint_vel.abs() - float(leg_vel_deadband_rad_s)).clamp_min(0.0)
+    flail_pen = float(leg_vel_scale) * flail_ex.square().sum(dim=1).clamp(max=150.0)
+    raw_zero = float(flight_base_penalty) + down_pen + back_pen + flail_pen
+    raw = torch.where(
+        grounded == 0,
+        raw_zero,
+        torch.where(grounded == 1, torch.full_like(raw_zero, float(single_wheel_penalty)), torch.zeros_like(raw_zero)),
+    )
+    return torch.where(in_up_zone, raw, torch.zeros_like(raw))
+
+
+def compute_climb_vertical_vel_excess_l2(
+    lin_vel_z: torch.Tensor,
+    active_step_h: torch.Tensor,
+    in_up_zone: torch.Tensor,
+    *,
+    low_h_m: float = 0.30,
+    high_h_m: float = 1.20,
+    low_vz_mps: float = 0.32,
+    high_vz_mps: float = 1.15,
+    max_descent_vz: float = 0.15,
+    descent_scale: float = 4.0,
+    up_l1_scale: float = 0.50,
+) -> torch.Tensor:
+    """Ported v0.4.2 height-adaptive upward velocity ceiling & descent slam guard during wall climbs."""
+    up_cap = _linear_height_ramp(active_step_h, low_h_m, high_h_m, low_vz_mps, high_vz_mps)
+    up_ex = (lin_vel_z - up_cap).clamp_min(0.0)
+    dn_ex = ((-lin_vel_z) - float(max_descent_vz)).clamp_min(0.0)
+    raw = float(up_l1_scale) * up_ex + up_ex.square() + float(descent_scale) * dn_ex.square()
+    return torch.where(in_up_zone, raw, torch.zeros_like(raw))
+
+
+def compute_climb_rear_leg_trailing_l2(
+    rear_thigh_pos: torch.Tensor,
+    rear_thigh_default: torch.Tensor,
+    apply_scale: torch.Tensor,
+    *,
+    deadband_rad: float = 0.08,
+    l1_scale: float = 0.15,
+) -> torch.Tensor:
+    """Ported v0.4.2 penalty preventing rear thighs from trailing backward past nominal X-stance."""
+    backward_sweep = (rear_thigh_pos - rear_thigh_default) * torch.sign(rear_thigh_default)
+    excess = (backward_sweep - float(deadband_rad)).clamp_min(0.0)
+    pen = (float(l1_scale) * excess + excess.square()).sum(dim=1)
+    return pen * apply_scale
+
+
+def compute_descent_knee_lock_l2(
+    calf_pos: torch.Tensor,
+    wheel_forces_n: torch.Tensor,
+    is_descent: torch.Tensor,
+    in_drop_zone: torch.Tensor,
+    *,
+    deadband_rad: float = VISION_DESCENT_KNEE_LOCK_DEADBAND_RAD,
+    l1_scale: float = 0.20,
+    force_threshold_n: float = 600.0,
+    force_scale_n: float = 1000.0,
+    load_amp: float = 3.0,
+    load_max: float = 2.0,
+) -> torch.Tensor:
+    """Ported v0.4.2 straight-knee guard strictly on drop-down descents and heavy landing loads."""
+    excess = (calf_pos.abs() - float(deadband_rad)).clamp_min(0.0)
+    force_ex = ((wheel_forces_n - float(force_threshold_n)) / max(float(force_scale_n), 1.0e-6)).clamp(0.0, float(load_max))
+    leg_active = is_descent.unsqueeze(1) & (in_drop_zone.unsqueeze(1) | (wheel_forces_n >= float(force_threshold_n)))
+    load_mult = 1.0 + float(load_amp) * force_ex
+    per_leg = torch.where(
+        leg_active,
+        load_mult * (float(l1_scale) * excess + excess.square()),
+        torch.zeros_like(excess),
+    )
+    return per_leg.sum(dim=1)
+
+
+def compute_stairs_sync_hop_penalty(
+    wheel_grounded: torch.Tensor,
+    active_mask: torch.Tensor,
+) -> torch.Tensor:
+    """Penalize synchronous front-pair/rear-pair hopping and <2-wheel flight on stairs while leaving trot/rolling at 0."""
+    g = wheel_grounded.bool()
+    front_both_air = (~g[:, 0]) & (~g[:, 1])
+    rear_both_air = (~g[:, 2]) & (~g[:, 3])
+    low_support = g.sum(dim=1) < 2
+    pen = front_both_air.float() + rear_both_air.float() + 2.0 * low_support.float()
+    return torch.where(active_mask, pen, torch.zeros_like(pen))
+
+
+def compute_gap_leap_and_bridge(
+    root_z: torch.Tensor,
+    origin_z: torch.Tensor,
+    vel_x: torch.Tensor,
+    lin_vel_z: torch.Tensor,
+    wheel_z: torch.Tensor,
+    wheel_grounded: torch.Tensor,
+    belly_over_chasm: torch.Tensor,
+    near_chasm: torch.Tensor,
+    is_gap: torch.Tensor,
+    upright: torch.Tensor,
+    cmd_x: torch.Tensor,
+    *,
+    wheel_radius_m: float = VISION_WHEEL_RADIUS_M,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Return ``(leap_reward, bridge_penalty)`` promoting direct 4-wheel ballistic gap leaps over flat straddling."""
+    g = wheel_grounded.bool()
+    n_grounded = g.sum(dim=1)
+    front_grounded = g[:, :2].any(dim=1)
+    rear_grounded = g[:, 2:].any(dim=1)
+    front_air = ~front_grounded
+    rel_root_z = root_z - origin_z
+    min_wheel_bot_rel = (wheel_z - float(wheel_radius_m) - origin_z.unsqueeze(1)).amin(dim=1)
+
+    active_gap = is_gap & (cmd_x > 0.30)
+    # 1. Anti-bridge penalty: straddling across chasm (front on far deck + rear on near deck) or low belly crawl
+    straddle = front_grounded & rear_grounded
+    low_one_end = (front_grounded ^ rear_grounded) & (rel_root_z < 0.45)
+    raw_bridge = torch.where(straddle, 2.5, torch.where(low_one_end, 1.0, 0.0))
+    bridge_pen = torch.where(active_gap & belly_over_chasm, raw_bridge, torch.zeros_like(raw_bridge))
+
+    # 2. Ballistic 4-wheel leap reward: full airborne flight over chasm with tucked wheels + dynamic takeoff push
+    clean_flight = (
+        active_gap
+        & upright
+        & belly_over_chasm
+        & (n_grounded == 0)
+        & (vel_x > 0.80)
+        & (min_wheel_bot_rel >= 0.04)
+    )
+    flight_rew = 1.0 + 2.0 * (rel_root_z - 0.45).clamp(0.0, 0.25)
+
+    takeoff_launch = (
+        active_gap
+        & upright
+        & near_chasm
+        & (~belly_over_chasm)
+        & front_air
+        & (vel_x > 0.80)
+        & (lin_vel_z > 0.35)
+    )
+    launch_rew = 0.35 * ((lin_vel_z - 0.35) / 1.0).clamp(0.0, 1.0)
+    leap_rew = torch.where(clean_flight, flight_rew, torch.where(takeoff_launch, launch_rew, torch.zeros_like(flight_rew)))
+    return leap_rew, bridge_pen
 
 
 def snap_cardinal_yaw(

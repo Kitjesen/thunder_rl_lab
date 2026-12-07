@@ -631,9 +631,9 @@ class TestThunderVisionAme2(unittest.TestCase):
         ang_err = torch.atan2(torch.sin(snapped - nearest_cardinal), torch.cos(snapped - nearest_cardinal)).abs()
         self.assertLessEqual(float(ang_err.max()), jitter + 1e-5)
 
-        # Balanced progressive initial speed (enough forward momentum for gap crossing without reckless launch)
-        self.assertLessEqual(VISION_INITIAL_CMD_RANGES["lin_vel_x"][1], 1.00)
-        self.assertGreaterEqual(VISION_TERRAIN_MAX_COMMANDS["gap"]["lin_vel_x"][0], 0.55)
+        # Balanced progressive initial speed (enough forward momentum for ballistic gap leaping from iter 0)
+        self.assertLessEqual(VISION_INITIAL_CMD_RANGES["lin_vel_x"][1], 1.25)
+        self.assertGreaterEqual(VISION_TERRAIN_MAX_COMMANDS["gap"]["lin_vel_x"][0], 1.05)
 
     def test_teacher_map_drift_and_noise_curriculum(self):
         from thunder_lab3.tasks.vision.config import apply_teacher_map_drift_and_noise
@@ -693,10 +693,11 @@ class TestThunderVisionAme2(unittest.TestCase):
             src = (_ROOT / "source" / "thunder_lab3" / "tasks" / "vision" / "mdp" / "rewards.py").read_text(encoding="utf-8")
             self.assertNotIn("+ float(off[0])", src)
             self.assertNotIn("+ float(off[1])", src)
-            under_body = (xs >= -0.36) & (xs <= 0.36) & (ys.abs() <= 0.28)
-            belly_core = (xs.abs() <= 0.24) & (ys.abs() <= 0.20)
-            forward_wall = (xs >= -0.32) & (xs <= 1.04) & (ys.abs() <= 0.40)
-            forward_drop = (xs >= -0.75) & (xs <= 1.12) & (ys.abs() <= 0.40)
+            eps = 1.0e-4
+            under_body = (xs >= -0.36 - eps) & (xs <= 0.36 + eps) & (ys.abs() <= 0.28 + eps)
+            belly_core = (xs.abs() <= 0.24 + eps) & (ys.abs() <= 0.20 + eps)
+            forward_wall = (xs >= -0.32 - eps) & (xs <= 1.04 + eps) & (ys.abs() <= 0.40 + eps)
+            forward_drop = (xs >= -0.75 - eps) & (xs <= 1.12 + eps) & (ys.abs() <= 0.40 + eps)
         # Symmetry around x=0 for under_body & belly_core (old +0.60 bug shifted both to [-0.80, -0.32])
         self.assertAlmostEqual(float(xs[under_body].min()), -0.32, delta=0.05)
         self.assertAlmostEqual(float(xs[under_body].max()), 0.32, delta=0.05)
@@ -823,26 +824,237 @@ class TestThunderVisionAme2(unittest.TestCase):
         pen, _ = compute_chasm_wheel_wall_penalty(
             wheel_z, origin_z, contact, margins, over_void=over_void, void_clearance_m=void_clr
         )
-        self.assertGreater(float(pen[0]), 2.0)
+        # With VISION_VOID_CLEARANCE_GAP_M = 0.05 m, 2 wheels at 0.00 m give 2*(0.30 + 0.16) = 0.92
+        self.assertGreater(float(pen[0]), 0.8)
         self.assertAlmostEqual(float(pen[1]), 0.0, places=5)
         self.assertAlmostEqual(float(pen[2]), 0.0, places=5)
 
-        # Anti-stilt calf overextension guard:
-        # Env 0: natural bent POSE (+/-1.96 rad) on stairs -> 0 penalty
-        # Env 1: straight-stilt poke (+/-2.85 rad) on stairs/stones -> sharp quadratic penalty
-        # Env 2: athletic 2.45 rad reach on gap/climb -> 0 penalty (<= 2.50 rad cap)
+        # Full URDF calf range unlocked (v0.4.2 verified: zero artificial 2.30/2.50 rad calf cap!)
+        self.assertAlmostEqual(VISION_CALF_MAX_RAD_GENERAL, math.pi, places=5)
+        self.assertAlmostEqual(VISION_CALF_MAX_RAD_PARKOUR, math.pi, places=5)
         calves = torch.tensor(
             [
                 [1.96, -1.96, -1.96, 1.96],
                 [2.85, -2.85, -2.40, 2.40],
-                [2.45, -2.45, -2.45, 2.45],
+                [3.05, -3.05, -3.05, 3.05],
             ]
         )
-        max_rad = torch.tensor([VISION_CALF_MAX_RAD_GENERAL, VISION_CALF_MAX_RAD_GENERAL, VISION_CALF_MAX_RAD_PARKOUR])
-        stilt_pen = compute_calf_overextension_penalty(calves, max_rad)
+        # Helper still computes exact quadratic barrier if ever passed an explicit tighter limit
+        stilt_pen = compute_calf_overextension_penalty(calves, torch.tensor([2.30, 2.30, math.pi]))
         self.assertAlmostEqual(float(stilt_pen[0]), 0.0, places=5)
         self.assertGreater(float(stilt_pen[1]), 0.5)
         self.assertAlmostEqual(float(stilt_pen[2]), 0.0, places=5)
+
+    def test_v8_climb_042_stairs_antihop_gap_leap_and_warmstart(self):
+        import os
+        from thunder_lab3.tasks.vision.config import (
+            VISION_CALF_OVEREXT_WEIGHT,
+            VISION_CLIMB_PROGRESS_WEIGHT,
+            VISION_CLIMB_WHEEL_HEIGHT_SYNC_WEIGHT,
+            VISION_GAP_BRIDGE_WEIGHT,
+            VISION_GAP_LEAP_WEIGHT,
+            VISION_STAIRS_SYNC_HOP_WEIGHT,
+            compute_climb_airborne_misbehavior,
+            compute_climb_bilateral_leg_sync_l2,
+            compute_climb_bridging_kick_penalty,
+            compute_climb_convex_height_progress,
+            compute_climb_front_wheel_overshoot_l2,
+            compute_climb_rear_leg_trailing_l2,
+            compute_climb_vertical_vel_excess_l2,
+            compute_climb_wheel_height_sync_l2,
+            compute_descent_knee_lock_l2,
+            compute_gap_leap_and_bridge,
+            compute_stairs_sync_hop_penalty,
+        )
+
+        # 1. Weight contracts: calf cap disabled, v0.4.2 climb/stairs/gap weights active
+        self.assertEqual(VISION_CALF_OVEREXT_WEIGHT, 0.0)
+        self.assertAlmostEqual(VISION_CLIMB_PROGRESS_WEIGHT, 1.5, places=5)
+        self.assertAlmostEqual(VISION_CLIMB_WHEEL_HEIGHT_SYNC_WEIGHT, -16.0, places=5)
+        self.assertLess(VISION_STAIRS_SYNC_HOP_WEIGHT, 0.0)
+        self.assertGreater(VISION_GAP_LEAP_WEIGHT, 0.0)
+        self.assertLess(VISION_GAP_BRIDGE_WEIGHT, 0.0)
+
+        # 2. v0.4.2 climb wheel-height sync & bilateral leg sync: symmetric climb=0, crooked 1-wheel clawing > 0
+        wz = torch.tensor([[0.40, 0.41, 0.10, 0.11], [0.55, 0.15, 0.10, 0.12]])
+        in_climb = torch.tensor([True, True])
+        wh_pen = compute_climb_wheel_height_sync_l2(wz, in_climb)
+        self.assertAlmostEqual(float(wh_pen[0]), 0.0, places=6)
+        self.assertGreater(float(wh_pen[1]), 0.10)
+
+        tc = torch.tensor([
+            [0.80, -0.82, -0.70, 0.72, 1.90, -1.92, -2.10, 2.08],
+            [1.40, -0.30, -0.70, 0.70, 2.40, -1.60, -2.10, 2.10],
+        ])
+        bl_pen = compute_climb_bilateral_leg_sync_l2(tc, in_climb)
+        self.assertAlmostEqual(float(bl_pen[0]), 0.0, places=6)
+        self.assertGreater(float(bl_pen[1]), 1.0)
+
+        # 3. v0.4.2 front-wheel overshoot (<= wall_h + 3 cm) & bridging kick & airborne & vz cap & convex progress
+        fw_z = torch.tensor([[0.72, 0.71], [0.95, 0.94]])  # hub z; bottom = hub - 0.10 -> 0.62 vs 0.85 over 0.60 wall
+        ov_pen = compute_climb_front_wheel_overshoot_l2(fw_z, torch.zeros(2), torch.tensor([0.60, 0.60]), in_climb)
+        self.assertAlmostEqual(float(ov_pen[0]), 0.0, places=6)
+        self.assertGreater(float(ov_pen[1]), 0.25)
+
+        wf_bridge = torch.tensor([[120.0, 120.0, 120.0, 120.0], [0.0, 0.0, 150.0, 150.0], [120.0, 120.0, 0.0, 0.0]])
+        bk_pen = compute_climb_bridging_kick_penalty(
+            front_wheel_z=torch.tensor([[0.70, 0.70], [0.72, 0.72], [0.70, 0.70]]),
+            wheel_forces_n=wf_bridge,
+            origin_z=torch.zeros(3),
+            wall_top_h=torch.full((3,), 0.60),
+            active_step_h=torch.full((3,), 0.60),
+            lin_vel_z=torch.tensor([0.1, 0.8, 0.9]),
+            rear_leg_vel=torch.tensor([[1.0]*4, [1.0]*4, [10.0]*4]),
+            in_up_zone=torch.ones(3, dtype=torch.bool),
+        )
+        self.assertAlmostEqual(float(bk_pen[0]), 0.0, places=6)  # 4-wheel grounded bridge = 0
+        self.assertGreater(float(bk_pen[1]), 3.0)                # front hovering above lip = penalized
+        self.assertGreater(float(bk_pen[2]), 3.0)                # rear kick-pop on <=80 cm wall = penalized
+
+        air_pen = compute_climb_airborne_misbehavior(
+            wheel_forces_n=torch.tensor([[120.0, 120.0, 0.0, 0.0], [0.0, 0.0, 0.0, 0.0]]),
+            lin_vel_z=torch.tensor([0.3, -0.3]),
+            vel_x=torch.tensor([0.5, 0.5]),
+            cmd_x=torch.tensor([0.7, 0.7]),
+            leg_joint_vel=torch.zeros(2, 12),
+            in_up_zone=in_climb,
+        )
+        self.assertAlmostEqual(float(air_pen[0]), 0.0, places=6)
+        self.assertGreater(float(air_pen[1]), 15.0)
+
+        vz_pen = compute_climb_vertical_vel_excess_l2(
+            lin_vel_z=torch.tensor([0.25, 0.90]),
+            active_step_h=torch.tensor([0.30, 0.30]),
+            in_up_zone=in_climb,
+        )
+        self.assertAlmostEqual(float(vz_pen[0]), 0.0, places=6)
+        self.assertGreater(float(vz_pen[1]), 0.5)
+
+        c_prog = compute_climb_convex_height_progress(
+            dz=torch.tensor([0.0, 0.30, 0.60, 0.60]),
+            wall_height=torch.full((4,), 0.60),
+            is_climb=torch.ones(4, dtype=torch.bool),
+            upright=torch.ones(4, dtype=torch.bool),
+            has_ground_support=torch.tensor([True, True, True, False]),
+            on_summit=torch.tensor([False, False, False, False]),
+        )
+        self.assertAlmostEqual(float(c_prog[0]), 0.0, places=6)
+        self.assertAlmostEqual(float(c_prog[1]), 0.30, places=5)  # (0.3/0.5)*(0.3/0.6) = 0.30
+        self.assertAlmostEqual(float(c_prog[2]), 1.20, places=5)  # (0.6/0.5)*1.0 = 1.20
+        self.assertAlmostEqual(float(c_prog[3]), 0.0, places=6)   # airborne pogo = 0
+
+        rt_pen = compute_climb_rear_leg_trailing_l2(
+            rear_thigh_pos=torch.tensor([[-0.98, 0.98], [-1.45, 1.45]]),
+            rear_thigh_default=torch.tensor([[-0.98, 0.98], [-0.98, 0.98]]),
+            apply_scale=torch.ones(2),
+        )
+        self.assertAlmostEqual(float(rt_pen[0]), 0.0, places=6)
+        self.assertGreater(float(rt_pen[1]), 0.25)
+
+        dk_pen = compute_descent_knee_lock_l2(
+            calf_pos=torch.tensor([[2.10]*4, [2.95]*4]),
+            wheel_forces_n=torch.tensor([[800.0]*4, [800.0]*4]),
+            is_descent=torch.tensor([True, True]),
+            in_drop_zone=torch.tensor([True, True]),
+        )
+        self.assertAlmostEqual(float(dk_pen[0]), 0.0, places=6)
+        self.assertGreater(float(dk_pen[1]), 1.0)
+
+        # 4. Stairs anti-hop: 4-wheel rolling & diagonal trot = 0; front-pair / rear-pair / 4-wheel hop > 0
+        g_stairs = torch.tensor([
+            [True, True, True, True],    # rolling
+            [True, False, False, True],  # diagonal trot FR+RL
+            [False, True, True, False],  # diagonal trot FL+RR
+            [False, False, True, True],  # front-pair hop
+            [False, False, False, False],# 4-wheel flight
+        ])
+        sh_pen = compute_stairs_sync_hop_penalty(g_stairs, torch.ones(5, dtype=torch.bool))
+        self.assertEqual(float(sh_pen[0]), 0.0)
+        self.assertEqual(float(sh_pen[1]), 0.0)
+        self.assertEqual(float(sh_pen[2]), 0.0)
+        self.assertEqual(float(sh_pen[3]), 1.0)
+        self.assertEqual(float(sh_pen[4]), 4.0)
+
+        # 5. Gap ballistic leap vs flat straddle-bridge
+        leap_r, br_p = compute_gap_leap_and_bridge(
+            root_z=torch.tensor([0.40, 0.58, 0.48]),
+            origin_z=torch.zeros(3),
+            vel_x=torch.tensor([1.0, 1.8, 1.5]),
+            lin_vel_z=torch.tensor([0.0, 0.2, 0.85]),
+            wheel_z=torch.tensor([[0.10]*4, [0.22]*4, [0.18, 0.18, 0.10, 0.10]]),
+            wheel_grounded=torch.tensor([
+                [True, True, True, True],     # env 0: straddling across chasm -> bridge penalty!
+                [False, False, False, False], # env 1: 4-wheel clean flight over chasm -> leap reward!
+                [False, False, True, True],   # env 2: takeoff push right before chasm -> launch shaping!
+            ]),
+            belly_over_chasm=torch.tensor([True, True, False]),
+            near_chasm=torch.tensor([True, True, True]),
+            is_gap=torch.ones(3, dtype=torch.bool),
+            upright=torch.ones(3, dtype=torch.bool),
+            cmd_x=torch.full((3,), 1.4),
+        )
+        self.assertEqual(float(leap_r[0]), 0.0)
+        self.assertEqual(float(br_p[0]), 2.5)
+        self.assertGreater(float(leap_r[1]), 1.2)
+        self.assertEqual(float(br_p[1]), 0.0)
+        self.assertGreater(float(leap_r[2]), 0.1)
+        self.assertEqual(float(br_p[2]), 0.0)
+
+        # 6. Shape-safe Actor warmstart when multi-head Critic expands (K=6 -> K=10) + std floor
+        with tempfile.TemporaryDirectory() as tmp:
+            fast_dims = (32, 32)
+            base_cfg = {
+                "num_steps_per_env": 4,
+                "max_iterations": 1,
+                "save_interval": 10,
+                "log_interval": 1,
+                "experiment_name": "test_warm",
+                "run_name": "",
+                "logger": "tensorboard",
+                "obs_groups": {
+                    "policy": ["teacher_prop", "teacher_mapping"],
+                    "critic": ["critic_prop", "critic_contacts", "critic_mapping"],
+                },
+                "policy": {
+                    "is_student": False,
+                    "num_heads": 8,
+                    "critic_num_experts": 4,
+                    "noise_std_type": "log",
+                    "prop_hidden_dims": fast_dims,
+                    "query_hidden_dims": fast_dims,
+                    "decoder_hidden_dims": fast_dims,
+                    "critic_hidden_dims": fast_dims,
+                },
+                "algorithm": {
+                    "num_learning_epochs": 1,
+                    "num_mini_batches": 2,
+                    "optimizer": "muon",
+                    "learning_rate": 1e-3,
+                    "max_learning_rate": 1e-3,
+                    "use_bf16": False,
+                },
+            }
+            env6 = _DummyVecEnv(num_envs=4, num_reward_terms=6)
+            r6 = Ame2Runner(env6, base_cfg, log_dir=None, device="cpu")
+            with torch.no_grad():
+                r6.alg.policy.log_std.fill_(math.log(0.25))
+            ckpt = str(Path(tmp) / "k6.pt")
+            r6.save(ckpt)
+
+            env10 = _DummyVecEnv(num_envs=4, num_reward_terms=10)
+            r10 = Ame2Runner(env10, base_cfg, log_dir=None, device="cpu")
+            os.environ["THUNDER_WARMSTART_STD_FLOOR"] = "0.55"
+            try:
+                r10.load(ckpt, load_optimizer=False)
+            finally:
+                os.environ.pop("THUNDER_WARMSTART_STD_FLOOR", None)
+            # Actor weights copied bit-for-bit, expanded Critic evaluates (4, 10), std floored to >= 0.55
+            torch.testing.assert_close(
+                r10.alg.policy.action_head[-1].weight,
+                r6.alg.policy.action_head[-1].weight,
+            )
+            self.assertEqual(r10.alg.policy.evaluate(env10.get_observations()).shape, (4, 10))
+            self.assertGreaterEqual(float(r10.alg.policy.log_std.exp().min()), 0.549)
 
     def test_stepping_stones_zero_perimeter_moat_and_brick_stagger(self):
         from thunder_lab3.tasks.vision.config import (

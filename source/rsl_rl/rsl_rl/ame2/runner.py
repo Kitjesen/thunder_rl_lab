@@ -125,7 +125,30 @@ class Ame2Runner(BaseRunner):
         return state
 
     def _load_checkpoint_state(self, loaded_dict: dict[str, Any], load_optimizer: bool) -> dict | None:
-        infos = super()._load_checkpoint_state(loaded_dict, load_optimizer)
+        state_dict = loaded_dict["model_state_dict"]
+        cur_sd = self.alg.policy.state_dict()
+        mismatched = [
+            k for k, v in state_dict.items() if k in cur_sd and tuple(v.shape) != tuple(cur_sd[k].shape)
+        ]
+        if mismatched and not load_optimizer:
+            bad_non_critic = [k for k in mismatched if not k.startswith("critic.")]
+            if bad_non_critic:
+                raise RuntimeError(
+                    f"[AME-2] Cannot warmstart with mismatched non-critic shapes: {bad_non_critic}"
+                )
+            filtered = {
+                k: v for k, v in state_dict.items() if k in cur_sd and tuple(v.shape) == tuple(cur_sd[k].shape)
+            }
+            self.alg.policy.load_state_dict(filtered, strict=False)
+            self.current_learning_iteration = loaded_dict["iter"]
+            infos = loaded_dict.get("infos")
+            print(
+                f"[AME-2] Shape-safe warmstart loaded {len(filtered)}/{len(cur_sd)} tensors "
+                f"(re-initialized {len(mismatched)} expanded critic head tensors).",
+                flush=True,
+            )
+        else:
+            infos = super()._load_checkpoint_state(loaded_dict, load_optimizer)
         if "update_cnt" in loaded_dict:
             self.alg.update_cnt = int(loaded_dict["update_cnt"])
         if load_optimizer and "learning_rate" in loaded_dict:
@@ -135,12 +158,20 @@ class Ame2Runner(BaseRunner):
         # Keep resumed action noise within max_noise_std (or explicit THUNDER_RESUME_STD_CAP) and clear stale std momentum
         std_cap_env = os.environ.get("THUNDER_RESUME_STD_CAP")
         std_cap = float(std_cap_env) if std_cap_env is not None else float(self.alg.policy.max_noise_std)
+        std_floor_env = os.environ.get("THUNDER_WARMSTART_STD_FLOOR") if not load_optimizer else None
         if self.alg.policy.noise_std_type == "log" and hasattr(self.alg.policy, "log_std"):
             import math
             log_cap = math.log(max(std_cap, self.alg.policy.min_noise_std))
             with torch.no_grad():
                 clipped = bool((self.alg.policy.log_std > log_cap).any().item())
                 self.alg.policy.log_std.clamp_(max=log_cap)
+                if std_floor_env is not None:
+                    std_floor = min(float(std_floor_env), std_cap)
+                    log_floor = math.log(max(std_floor, self.alg.policy.min_noise_std))
+                    raised = bool((self.alg.policy.log_std < log_floor).any().item())
+                    self.alg.policy.log_std.clamp_(min=log_floor)
+                    if raised:
+                        print(f"[AME-2] Raised warmstart action noise std floor to >= {std_floor:.2f}.", flush=True)
             if clipped:
                 self.alg.optimizer.state.pop(self.alg.policy.log_std, None)
                 print(f"[AME-2] Clamped resumed action noise std to <= {std_cap:.2f} and cleared stale log_std optimizer state.", flush=True)

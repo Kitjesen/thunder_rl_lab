@@ -93,14 +93,28 @@ from .config import (
     TEACHER_MAP_NOISE_STD_M,
     VISION_BASE_HEIGHT_WEIGHT,
     VISION_BASE_ILLEGAL_CONTACT_N,
-    VISION_CALF_MAX_RAD_GENERAL,
-    VISION_CALF_MAX_RAD_PARKOUR,
-    VISION_CALF_OVEREXT_WEIGHT,
+    VISION_CLIMB_AIRBORNE_WEIGHT,
+    VISION_CLIMB_BILATERAL_SYNC_DEADBAND_RAD,
+    VISION_CLIMB_BILATERAL_SYNC_REAR_SCALE,
+    VISION_CLIMB_BILATERAL_SYNC_WEIGHT,
+    VISION_CLIMB_BRIDGING_KICK_WEIGHT,
+    VISION_CLIMB_FRONT_OVERSHOOT_L1_SCALE,
+    VISION_CLIMB_FRONT_OVERSHOOT_MARGIN_M,
+    VISION_CLIMB_FRONT_OVERSHOOT_WEIGHT,
     VISION_CLIMB_ON_SUMMIT_CLEAN_WEIGHT,
     VISION_CLIMB_PROGRESS_WEIGHT,
+    VISION_CLIMB_REAR_TRAILING_WEIGHT,
     VISION_CLIMB_SUMMIT_SUCCESS_WEIGHT,
+    VISION_CLIMB_VZ_EXCESS_WEIGHT,
+    VISION_CLIMB_WHEEL_HEIGHT_SYNC_DEADBAND_M,
+    VISION_CLIMB_WHEEL_HEIGHT_SYNC_REAR_SCALE,
+    VISION_CLIMB_WHEEL_HEIGHT_SYNC_WEIGHT,
+    VISION_DESCENT_KNEE_LOCK_DEADBAND_RAD,
+    VISION_DESCENT_KNEE_LOCK_WEIGHT,
     VISION_EPISODE_LENGTH_S,
     VISION_EVAL_TERRAIN_MAP,
+    VISION_GAP_BRIDGE_WEIGHT,
+    VISION_GAP_LEAP_WEIGHT,
     VISION_LIN_VEL_Z_WEIGHT,
     VISION_MAX_INIT_TERRAIN_LEVEL,
     VISION_NUM_ROWS,
@@ -108,6 +122,7 @@ from .config import (
     VISION_OBSTACLE_TROT_WEIGHT,
     VISION_PARKOUR_REBOUND_WEIGHT,
     VISION_PARKOUR_STALL_WEIGHT,
+    VISION_STAIRS_SYNC_HOP_WEIGHT,
     VISION_STUDENT_HIST_LEN,
     VISION_STUDENT_NUM_ENVS,
     VISION_TEACHER_NUM_ENVS,
@@ -148,7 +163,16 @@ from .mdp.rewards import (
     parkour_stall_penalty,
     vision_action_smoothness_l2,
     vision_base_height_l2,
-    vision_calf_overextension_l2,
+    vision_climb_airborne_misbehavior,
+    vision_climb_bilateral_leg_sync_l2,
+    vision_climb_bridging_kick_penalty,
+    vision_climb_front_wheel_overshoot_l2,
+    vision_climb_rear_leg_trailing_l2,
+    vision_climb_vertical_vel_excess_l2,
+    vision_climb_wheel_height_sync_l2,
+    vision_descent_knee_lock_l2,
+    vision_gap_ballistic_leap,
+    vision_gap_bridge_penalty,
     vision_hip_deviation_l1,
     vision_knee_collapse_guard_l2,
     vision_lin_vel_z_l2,
@@ -157,6 +181,8 @@ from .mdp.rewards import (
     vision_posture_l1,
     vision_smooth_symmetry_l2,
     vision_smooth_wheel_air_penalty,
+    vision_stairs_sync_hop_penalty,
+    vision_track_lin_vel_xy_exp,
     vision_undesired_contacts,
     wheel_edge_penalty,
 )
@@ -167,8 +193,29 @@ LEGS = SceneEntityCfg("robot", joint_names=list(LEG_JOINTS), preserve_order=True
 HIPS = SceneEntityCfg("robot", joint_names=["fr_hip_joint", "fl_hip_joint", "rr_hip_joint", "rl_hip_joint"], preserve_order=True)
 CALVES = SceneEntityCfg("robot", joint_names=["fr_calf_joint", "fl_calf_joint", "rr_calf_joint", "rl_calf_joint"], preserve_order=True)
 THIGH_CALF = SceneEntityCfg("robot", joint_names=[j for j in LEG_JOINTS if not j.endswith("_hip_joint")], preserve_order=True)
+THIGH_CALF_PAIRS = SceneEntityCfg(
+    "robot",
+    joint_names=[
+        "fr_thigh_joint",
+        "fl_thigh_joint",
+        "rr_thigh_joint",
+        "rl_thigh_joint",
+        "fr_calf_joint",
+        "fl_calf_joint",
+        "rr_calf_joint",
+        "rl_calf_joint",
+    ],
+    preserve_order=True,
+)
+REAR_THIGHS = SceneEntityCfg("robot", joint_names=["rr_thigh_joint", "rl_thigh_joint"], preserve_order=True)
+REAR_LEGS = SceneEntityCfg(
+    "robot",
+    joint_names=["rr_thigh_joint", "rl_thigh_joint", "rr_calf_joint", "rl_calf_joint"],
+    preserve_order=True,
+)
 WHEELS = SceneEntityCfg("robot", joint_names=list(JOINTS[12:]), preserve_order=True)
 WHEEL_BODIES_CFG = SceneEntityCfg("robot", body_names=list(WHEEL_BODIES), preserve_order=True)
+FRONT_WHEEL_BODIES_CFG = SceneEntityCfg("robot", body_names=["fr_foot_Link", "fl_foot_Link"], preserve_order=True)
 WHEEL_SLIP_ROBOT = SceneEntityCfg("robot", joint_names=list(JOINTS[12:]), body_names=list(WHEEL_BODIES), preserve_order=True)
 WHEEL_CONTACTS = SceneEntityCfg("contact_forces", body_names=list(WHEEL_BODIES), preserve_order=True)
 NONWHEEL_CONTACTS = SceneEntityCfg("contact_forces", body_names=["^(?!.*_foot_Link).*"])
@@ -330,11 +377,11 @@ class VisionEventsCfg:
 
 @configclass
 class VisionRewardsCfg:
-    # Command tracking
+    # Command tracking (allows voluntary forward takeoff sprint near gap chasms)
     track_lin_vel_xy_exp = RewardTermCfg(
-        func=go2_rewards.track_lin_vel_xy_exp,
+        func=vision_track_lin_vel_xy_exp,
         weight=VISION_TRACK_LIN_WEIGHT,
-        params={"command_name": "base_velocity", "std": 0.50},
+        params={"command_name": "base_velocity", "std": 0.50, "gap_sprint_margin_mps": 1.00},
     )
     track_ang_vel_z_exp = RewardTermCfg(
         func=go2_rewards.track_ang_vel_z_exp,
@@ -342,7 +389,7 @@ class VisionRewardsCfg:
         params={"command_name": "base_velocity", "std": FRESH_TRACK_YAW_STD},
     )
 
-    # Parkour grounded climbing, cliff-edge foothold guard, and anti-stall
+    # Ported v0.4.2 grounded symmetric high-platform climb & controlled drop-down core
     climb_progress = RewardTermCfg(
         func=VisionClimbProgress,
         weight=VISION_CLIMB_PROGRESS_WEIGHT,
@@ -358,6 +405,65 @@ class VisionRewardsCfg:
         weight=VISION_CLIMB_ON_SUMMIT_CLEAN_WEIGHT,
         params={"sensor_cfg": WHEEL_CONTACTS, "asset_cfg": WHEEL_BODIES_CFG, "mode": "on_summit_clean"},
     )
+    climb_wheel_height_sync_l2 = RewardTermCfg(
+        func=vision_climb_wheel_height_sync_l2,
+        weight=VISION_CLIMB_WHEEL_HEIGHT_SYNC_WEIGHT,
+        params={
+            "asset_cfg": WHEEL_BODIES_CFG,
+            "deadband_m": VISION_CLIMB_WHEEL_HEIGHT_SYNC_DEADBAND_M,
+            "rear_scale": VISION_CLIMB_WHEEL_HEIGHT_SYNC_REAR_SCALE,
+        },
+    )
+    climb_bilateral_leg_sync_l2 = RewardTermCfg(
+        func=vision_climb_bilateral_leg_sync_l2,
+        weight=VISION_CLIMB_BILATERAL_SYNC_WEIGHT,
+        params={
+            "asset_cfg": THIGH_CALF_PAIRS,
+            "deadband_rad": VISION_CLIMB_BILATERAL_SYNC_DEADBAND_RAD,
+            "rear_scale": VISION_CLIMB_BILATERAL_SYNC_REAR_SCALE,
+        },
+    )
+    climb_front_wheel_overshoot_l2 = RewardTermCfg(
+        func=vision_climb_front_wheel_overshoot_l2,
+        weight=VISION_CLIMB_FRONT_OVERSHOOT_WEIGHT,
+        params={
+            "asset_cfg": FRONT_WHEEL_BODIES_CFG,
+            "margin_m": VISION_CLIMB_FRONT_OVERSHOOT_MARGIN_M,
+            "l1_scale": VISION_CLIMB_FRONT_OVERSHOOT_L1_SCALE,
+        },
+    )
+    climb_bridging_kick_penalty = RewardTermCfg(
+        func=vision_climb_bridging_kick_penalty,
+        weight=VISION_CLIMB_BRIDGING_KICK_WEIGHT,
+        params={
+            "front_wheels_cfg": FRONT_WHEEL_BODIES_CFG,
+            "wheel_sensor_cfg": WHEEL_CONTACTS,
+            "rear_legs_cfg": REAR_LEGS,
+        },
+    )
+    climb_airborne_misbehavior = RewardTermCfg(
+        func=vision_climb_airborne_misbehavior,
+        weight=VISION_CLIMB_AIRBORNE_WEIGHT,
+        params={"sensor_cfg": WHEEL_CONTACTS, "asset_cfg": LEGS},
+    )
+    climb_vertical_vel_excess_l2 = RewardTermCfg(
+        func=vision_climb_vertical_vel_excess_l2,
+        weight=VISION_CLIMB_VZ_EXCESS_WEIGHT,
+    )
+    climb_rear_leg_trailing_l2 = RewardTermCfg(
+        func=vision_climb_rear_leg_trailing_l2,
+        weight=VISION_CLIMB_REAR_TRAILING_WEIGHT,
+        params={"asset_cfg": REAR_THIGHS},
+    )
+    descent_knee_lock_l2 = RewardTermCfg(
+        func=vision_descent_knee_lock_l2,
+        weight=VISION_DESCENT_KNEE_LOCK_WEIGHT,
+        params={
+            "asset_cfg": CALVES,
+            "sensor_cfg": WHEEL_CONTACTS,
+            "deadband_rad": VISION_DESCENT_KNEE_LOCK_DEADBAND_RAD,
+        },
+    )
     wheel_edge_penalty = RewardTermCfg(
         func=wheel_edge_penalty,
         weight=VISION_WHEEL_EDGE_PENALTY_WEIGHT,
@@ -366,7 +472,19 @@ class VisionRewardsCfg:
     parkour_stall = RewardTermCfg(func=parkour_stall_penalty, weight=VISION_PARKOUR_STALL_WEIGHT)
     parkour_rebound = RewardTermCfg(func=parkour_rebound_penalty, weight=VISION_PARKOUR_REBOUND_WEIGHT)
 
-    # Wheel-leg rolling vs stepping discipline
+    # Gap ballistic leap vs flat straddle-bridge discipline
+    gap_ballistic_leap = RewardTermCfg(
+        func=vision_gap_ballistic_leap,
+        weight=VISION_GAP_LEAP_WEIGHT,
+        params={"sensor_cfg": WHEEL_CONTACTS, "asset_cfg": WHEEL_BODIES_CFG},
+    )
+    gap_bridge_penalty = RewardTermCfg(
+        func=vision_gap_bridge_penalty,
+        weight=VISION_GAP_BRIDGE_WEIGHT,
+        params={"sensor_cfg": WHEEL_CONTACTS, "asset_cfg": WHEEL_BODIES_CFG},
+    )
+
+    # Wheel-leg rolling vs alternating stepping discipline (blocks stair rabbit-hopping)
     smooth_wheel_air = RewardTermCfg(
         func=vision_smooth_wheel_air_penalty,
         weight=-1.0,
@@ -385,6 +503,11 @@ class VisionRewardsCfg:
     obstacle_trot = RewardTermCfg(
         func=vision_obstacle_trot_cadence,
         weight=VISION_OBSTACLE_TROT_WEIGHT,
+        params={"sensor_cfg": WHEEL_CONTACTS},
+    )
+    stairs_sync_hop_penalty = RewardTermCfg(
+        func=vision_stairs_sync_hop_penalty,
+        weight=VISION_STAIRS_SYNC_HOP_WEIGHT,
         params={"sensor_cfg": WHEEL_CONTACTS},
     )
     wheel_slip_l2 = RewardTermCfg(
@@ -436,14 +559,14 @@ class VisionRewardsCfg:
         func=vision_orientation_l2,
         weight=FRESH_FLAT_ORIENTATION_L2_WEIGHT,
         params={
-            "chasm_max_pitch_deg": 30.0,
-            "chasm_roll_scale": 0.50,
-            "chasm_pitch_scale": 0.30,
+            "chasm_max_pitch_deg": 38.0,
+            "chasm_roll_scale": 1.50,
+            "chasm_pitch_scale": 0.25,
             "inclined_max_pitch_deg": 36.0,
             "inclined_max_roll_deg": 10.0,
             "inclined_scale": 0.70,
-            "climb_max_roll_deg": 14.0,
-            "climb_roll_scale": 0.50,
+            "climb_roll_scale": 2.00,
+            "climb_over_pitch_scale": 3.20,
             "drop_max_pitch_deg": 48.0,
             "drop_pitch_scale": 0.40,
         },
@@ -460,11 +583,11 @@ class VisionRewardsCfg:
             "stairs_down_scale": FRESH_STAIRS_DOWN_POSTURE_SCALE,
             "stairs_up_scale": 1.0,
             "l2_scale": FRESH_POSTURE_L2_SCALE,
-            "leap_deadband_rad": 1.00,
-            "leap_excess_scale": 1.2,
+            "leap_deadband_rad": 1.25,
+            "leap_excess_scale": 0.50,
             "climb_flat_scale": 0.60,
             "climb_deadband_rad": 1.05,
-            "climb_excess_scale": 1.5,
+            "climb_excess_scale": 1.0,
         },
     )
     smooth_symmetry_l2 = RewardTermCfg(
@@ -478,7 +601,7 @@ class VisionRewardsCfg:
             "leap_terrains": ("gap", "balance_beam", "climb_down"),
             "leap_scale": 0.18,
             "climb_flat_scale": 0.50,
-            "climb_active_scale": 0.30,
+            "climb_active_scale": 0.0,
         },
     )
     knee_collapse_guard_l2 = RewardTermCfg(
@@ -488,15 +611,6 @@ class VisionRewardsCfg:
             "asset_cfg": CALVES,
             "min_calf_rad": KNEE_COLLAPSE_MIN_CALF_RAD,
             "smooth_terrains": SMOOTH_ROLLING_VISION_TERRAINS,
-        },
-    )
-    calf_overextension_l2 = RewardTermCfg(
-        func=vision_calf_overextension_l2,
-        weight=VISION_CALF_OVEREXT_WEIGHT,
-        params={
-            "asset_cfg": CALVES,
-            "general_max_rad": VISION_CALF_MAX_RAD_GENERAL,
-            "parkour_max_rad": VISION_CALF_MAX_RAD_PARKOUR,
         },
     )
     lin_vel_z_l2 = RewardTermCfg(func=vision_lin_vel_z_l2, weight=VISION_LIN_VEL_Z_WEIGHT)
