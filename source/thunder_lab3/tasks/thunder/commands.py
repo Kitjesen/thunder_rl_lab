@@ -39,7 +39,15 @@ from .config import (
     interpolate_command_ranges,
     sample_aggressive_maneuver_commands,
 )
-from .mdp.terms import TerrainProgress, _terrain_type_mask, env_indices, ramp_stairs, stairs
+from .mdp.terms import (
+    CROSSFALL_TERRAINS,
+    SLOPE_TERRAINS,
+    TerrainProgress,
+    _terrain_type_mask,
+    env_indices,
+    ramp_stairs,
+    stairs,
+)
 
 _AXES = ("lin_vel_x", "lin_vel_y", "ang_vel_yaw")
 
@@ -343,7 +351,8 @@ class ThunderRLGymVelocityCommand(TerrainProgress, RLGymVelCommand):
 
         straight_prob = float(getattr(self.cfg, "stair_straight_cmd_prob", STAIR_STRAIGHT_CMD_PROB))
         if straight_prob > 0.0:
-            straight_elig = stair_mask & (self.velocity_command_b[ids, 0].abs() > 0.20)
+            course_mask = stair_mask | _terrain_type_mask(self._env, CROSSFALL_TERRAINS + SLOPE_TERRAINS)[ids]
+            straight_elig = course_mask & (~burst_mask) & (self.velocity_command_b[ids, 0].abs() > 0.20)
             straight_mask = straight_elig & (torch.rand(len(ids), device=self.device) < straight_prob)
             if bool(straight_mask.any()):
                 s_ids = ids[straight_mask]

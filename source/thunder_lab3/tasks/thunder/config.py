@@ -13,11 +13,11 @@ import numpy as np
 import torch
 
 # Release version, task & schema identifiers
-VERSION = "0.0.11b"
+VERSION = "0.0.11c"
 LOCOMOTION_TASK_ID = "Thunder-Locomotion-v0"
 LEGACY_TASK_ID = "Thunder-Newpose-Newton3-v0"
 EXPERIMENT_NAME = "thunder_locomotion"
-TERRAIN_SCHEMA = "thunder_locomotion_v0_0_11b"
+TERRAIN_SCHEMA = "thunder_locomotion_v0_0_11c"
 PHYSICS_SCHEMA = "newton_mjwarp_triangle_v1"
 
 # PPO / MoE-CTS anti-divergence, annealing & blind-student balance
@@ -32,7 +32,7 @@ DESIRED_KL_FINAL = 0.006
 STUDENT_ENC_LR_INIT = 1.0e-3
 STUDENT_ENC_LR_FINAL = 3.0e-4
 TEACHER_ENV_RATIO = 0.35              # 35/65 split boosts blind Student contact rollouts by +30%
-SYMMETRY_MIRROR_LOSS_COEF = 0.25      # Planar-gated L/R mirror loss (flat/slopes/crossfall/yaw only; 0 on stairs to preserve alternating stepping)
+SYMMETRY_MIRROR_LOSS_COEF = 0.0       # Disabled (0.25-0.50 locked shared blind actor at symmetric stair Step-1; use data aug + physical rewards)
 SYMMETRY_MIRROR_PLANAR_TOL_M = 0.03   # Max height-scan least-squares plane residual (m) qualifying as planar terrain for mirror loss
 WARMSTART_STAIR_HIGH_LEVEL_FRACTION = 0.50  # Stratified L5-L9 stair init preventing steep-stair forgetting on warmstart
 WARMSTART_STAIR_HIGH_LEVEL_RANGE = (5, 9)
@@ -73,7 +73,7 @@ AGGRESSIVE_BURST_PROB = 0.35               # Fraction of non-stair transitions u
 AGGRESSIVE_BURST_MIN_S = 1.2               # Fast hold window (s) so policy experiences frequent transient jerks
 AGGRESSIVE_BURST_MAX_S = 2.5
 AGGRESSIVE_BURST_MIN_SPEED_ITER = 15000.0  # Enabled after initial high-speed curriculum matures (active on m5000+ warmstart)
-PURE_YAW_SPIN_PROB = 0.40                  # High-density stationary yaw-spin share (1.6x boost) covering micro-turn (0.25) to full-stick (2.2)
+PURE_YAW_SPIN_PROB = 0.35                  # Balanced stationary yaw-spin share preserving snappy 20-60 ms pure-yaw without diluting stairs/crossfall
 PURE_YAW_SPIN_MIN_RAD_S = 0.25
 PURE_YAW_SPIN_MAX_RAD_S = 2.2
 STANDSTILL_TO_YAW_SNAP_PROB = 0.50         # Direct (0,0,0) -> (0,0,+-wz) step-snap chance on burst terrains
@@ -107,11 +107,11 @@ STAIRS_DOWN_IMPACT_THRESHOLD_N = 650.0     # Zero penalty on soft <=650 N step-d
 STAIRS_DOWN_IMPACT_SCALE_N = 350.0         # Normalized excess scale for per-wheel landing impact on stairs_down
 STAIRS_DOWN_MAX_VZ_MPS = 0.55              # Clears smooth steady descent (up to 1 m/s on L9) while curbing free-fall plunges & bounces
 STAIRS_DOWN_SOFT_DESCENT_MAX_PENALTY = 12.0
-STAIR_STRAIGHT_COURSE_WEIGHT = -0.60       # Speed-neutral straight-stair heading hold (zero std shock, preserves crisp tracking)
+STAIR_STRAIGHT_COURSE_WEIGHT = -0.80       # Speed-neutral straight heading hold on stairs, crossfall & slopes (paired with 55% straight cmd sampling)
 STAIR_STRAIGHT_YAW_DEADBAND_RAD = 0.052    # +-3.0 deg heading deadband letting alternating front wheels climb stairs freely
 STAIR_STRAIGHT_MAX_PENALTY = 4.0
 HIP_TORQUE_DEADBAND_NM = 10.0              # Free below 10 Nm static gravity cantilever load (never induces inward hip pinching)
-HIP_TORQUE_DEADBAND_WEIGHT = -1.2e-4       # Gated strictly to straight flat/standing (locks hip heat <200 permanently; zero turn/stair drag)
+HIP_TORQUE_DEADBAND_WEIGHT = -3.0e-4       # 2.5x stronger straight-flat hip deadband crushing v0.0.10b rear-hip fighting without touching stairs/turns
 HIP_TORQUE_DEADBAND_MAX_PENALTY = 5000.0   # Per-env cap bounding extreme collision torque spikes
 FRESH_JOINT_POWER_WEIGHT = -5.0e-5         # Gentle real-motor power discipline trimming negative fighting work without hurting climb
 FRESH_JOINT_NEG_POWER_SCALE = 1.5          # 1.5x penalty on dissipative/fighting negative work while preserving climbing lift
@@ -123,7 +123,7 @@ REGEN_POWER_BARRIER_WEIGHT = -1.35         # Strong DC-bus overvoltage barrier (
 REGEN_POWER_BARRIER_MAX_PENALTY = 16.0     # Per-env cap keeping critic value loss bounded under extreme collision impacts
 LEG_TORQUE_BARRIER_NM = 85.0               # Unilateral ceiling keeping ~29% RS04 headroom below 120 Nm limit without slowing steep stairs
 LEG_TORQUE_BARRIER_SCALE_NM = 20.0         # Normalized excess scale ((105 - 85)/20 = 1.0)
-LEG_TORQUE_BARRIER_WEIGHT = -0.12          # Trims 85-120 Nm stair/landing torque spikes with zero <=85 Nm climb drag
+LEG_TORQUE_BARRIER_WEIGHT = -0.15          # Trims 85-120 Nm slick-stair/landing spikes with zero <=85 Nm climb drag
 LEG_TORQUE_BARRIER_MAX_PENALTY = 16.0      # Per-env cap preventing fallen-robot value-function spikes
 KNEE_COLLAPSE_MIN_CALF_RAD = 1.65          # Safe downhill/braking knee floor (~0.40 m stance; POSE is 1.96 rad / 0.456 m)
 KNEE_COLLAPSE_PURE_YAW_MIN_CALF_RAD = 1.30 # Unlocks 5-8 cm swing-leg knee flexion during flat pure yaw while still blocking collapse

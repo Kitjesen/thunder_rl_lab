@@ -104,8 +104,8 @@ except ImportError:
 
 class CeramicTileV006OfflineTests(unittest.TestCase):
     def test_v006_constants_target_ceramic_tile_and_bidirectional_stairs(self):
-        self.assertEqual(VERSION, "0.0.11b")
-        self.assertEqual(TERRAIN_SCHEMA, "thunder_locomotion_v0_0_11b")
+        self.assertEqual(VERSION, "0.0.11c")
+        self.assertEqual(TERRAIN_SCHEMA, "thunder_locomotion_v0_0_11c")
         self.assertEqual(TERRAIN_BASE_FRICTION, 0.01)
         self.assertEqual(DEFAULT_ROBOT_FRICTION, 0.85)
         self.assertEqual(CERAMIC_TILE_FRICTION_RANGE, (0.35, 0.65))
@@ -120,7 +120,7 @@ class CeramicTileV006OfflineTests(unittest.TestCase):
         self.assertEqual(STAIR_STALL_PENALTY_WEIGHT, -2.5)
         self.assertEqual(STAIR_STALL_MIN_CMD_MPS, 0.25)
         self.assertEqual(STAIR_STALL_TARGET_PROGRESS_RATIO, 0.50)
-        self.assertEqual(PURE_YAW_SPIN_PROB, 0.40)
+        self.assertEqual(PURE_YAW_SPIN_PROB, 0.35)
         self.assertEqual(PURE_YAW_SPIN_MIN_RAD_S, 0.25)
         self.assertEqual(PURE_YAW_SPIN_MAX_RAD_S, 2.2)
         self.assertEqual(STANDSTILL_TO_YAW_SNAP_PROB, 0.50)
@@ -142,11 +142,11 @@ class CeramicTileV006OfflineTests(unittest.TestCase):
         self.assertEqual(AIRBORNE_WHEEL_SPIN_L2_WEIGHT, -0.05)
         self.assertEqual(AIRBORNE_WHEEL_SPIN_MARGIN_MPS, 0.45)
         self.assertEqual(HIP_TORQUE_DEADBAND_NM, 10.0)
-        self.assertEqual(HIP_TORQUE_DEADBAND_WEIGHT, -1.2e-4)
+        self.assertEqual(HIP_TORQUE_DEADBAND_WEIGHT, -3.0e-4)
         self.assertEqual(FRESH_JOINT_POWER_WEIGHT, -5.0e-5)
         self.assertEqual(FRESH_JOINT_NEG_POWER_SCALE, 1.5)
         self.assertEqual(LEG_TORQUE_BARRIER_NM, 85.0)
-        self.assertEqual(LEG_TORQUE_BARRIER_WEIGHT, -0.12)
+        self.assertEqual(LEG_TORQUE_BARRIER_WEIGHT, -0.15)
         self.assertEqual(FRESH_ACTION_RATE_L2_WEIGHT, -0.010)
         self.assertEqual(FRESH_ACTION_SMOOTHNESS_L2_WEIGHT, -0.018)
         self.assertEqual(WHEEL_ACTION_RATE_L2_WEIGHT, -0.005)
@@ -164,7 +164,7 @@ class CeramicTileV006OfflineTests(unittest.TestCase):
         self.assertEqual(FRESH_TRACK_YAW_WIDE_MIN_CMD_RAD_S, 0.15)
         self.assertEqual(FRESH_HIP_DEADBAND_RAD, 0.035)
         self.assertEqual(STAIR_STRAIGHT_CMD_PROB, 0.55)
-        self.assertEqual(STAIR_STRAIGHT_COURSE_WEIGHT, -0.60)
+        self.assertEqual(STAIR_STRAIGHT_COURSE_WEIGHT, -0.80)
         self.assertEqual(STAIR_STRAIGHT_YAW_DEADBAND_RAD, 0.052)
         self.assertEqual(STAIR_STRAIGHT_MAX_PENALTY, 4.0)
         self.assertEqual(BRAKING_PITCH_ROLL_RATE_L2_WEIGHT, -0.22)
@@ -771,16 +771,18 @@ class CeramicTileV006IsaacLabTests(unittest.TestCase):
         torch.testing.assert_close(h_loss[0], torch.tensor(0.0), atol=1e-6, rtol=0)
         self.assertGreater(float(h_loss[1]), 1.0)
 
-        # 4. STAIR_STRAIGHT_CMD_PROB forces moving stair commands to pure straight (vx, 0, 0).
+        # 4. STAIR_STRAIGHT_CMD_PROB forces moving stair & crossfall commands to pure straight (vx, 0, 0).
         scfg = fixture()[2]
         scfg.stair_mid_stop_prob = 0.0
         scfg.stair_straight_cmd_prob = 1.0
-        sterm, senv, _ = fixture(("pyramid_stairs_inv",) * 16, counter=2400, cfg=scfg)
-        senv.episode_length_buf[:] = 30
-        sterm._resample(list(range(16)))
-        moving_x = sterm.velocity_command_b[:, 0].abs() > 0.20
-        if bool(moving_x.any()):
-            torch.testing.assert_close(sterm.velocity_command_b[moving_x, 1:], torch.zeros(int(moving_x.sum()), 2))
+        for terr in ("pyramid_stairs_inv", "crossfall"):
+            sterm, senv, _ = fixture((terr,) * 16, counter=2400, cfg=scfg)
+            senv.scene.terrain.terrain_types = torch.zeros(16, dtype=torch.long)
+            senv.episode_length_buf[:] = 30
+            sterm._resample(list(range(16)))
+            moving_x = sterm.velocity_command_b[:, 0].abs() > 0.20
+            if bool(moving_x.any()):
+                torch.testing.assert_close(sterm.velocity_command_b[moving_x, 1:], torch.zeros(int(moving_x.sum()), 2))
 
     def test_v0010_regen_bus_power_barrier_and_pure_yaw_trot_rhythm(self):
         from isaaclab.managers import SceneEntityCfg
