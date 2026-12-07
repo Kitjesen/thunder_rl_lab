@@ -207,6 +207,11 @@ THIGH_CALF_PAIRS = SceneEntityCfg(
     ],
     preserve_order=True,
 )
+ALL_THIGHS = SceneEntityCfg(
+    "robot",
+    joint_names=["fr_thigh_joint", "fl_thigh_joint", "rr_thigh_joint", "rl_thigh_joint"],
+    preserve_order=True,
+)
 REAR_THIGHS = SceneEntityCfg("robot", joint_names=["rr_thigh_joint", "rl_thigh_joint"], preserve_order=True)
 REAR_LEGS = SceneEntityCfg(
     "robot",
@@ -453,7 +458,7 @@ class VisionRewardsCfg:
     climb_rear_leg_trailing_l2 = RewardTermCfg(
         func=vision_climb_rear_leg_trailing_l2,
         weight=VISION_CLIMB_REAR_TRAILING_WEIGHT,
-        params={"asset_cfg": REAR_THIGHS},
+        params={"asset_cfg": ALL_THIGHS},
     )
     descent_knee_lock_l2 = RewardTermCfg(
         func=vision_descent_knee_lock_l2,
@@ -505,12 +510,12 @@ class VisionRewardsCfg:
     obstacle_trot = RewardTermCfg(
         func=vision_obstacle_trot_cadence,
         weight=VISION_OBSTACLE_TROT_WEIGHT,
-        params={"sensor_cfg": WHEEL_CONTACTS},
+        params={"sensor_cfg": WHEEL_CONTACTS, "asset_cfg": WHEEL_BODIES_CFG},
     )
     stairs_sync_hop_penalty = RewardTermCfg(
         func=vision_stairs_sync_hop_penalty,
         weight=VISION_STAIRS_SYNC_HOP_WEIGHT,
-        params={"sensor_cfg": WHEEL_CONTACTS},
+        params={"sensor_cfg": WHEEL_CONTACTS, "asset_cfg": WHEEL_BODIES_CFG},
     )
     wheel_slip_l2 = RewardTermCfg(
         func=thunder_mdp.wheel_slip_l2,
@@ -583,7 +588,7 @@ class VisionRewardsCfg:
             "stand_still_scale": FRESH_STAND_STILL_POSTURE_SCALE,
             "slope_scale": 10.0,
             "stairs_down_scale": FRESH_STAIRS_DOWN_POSTURE_SCALE,
-            "stairs_up_scale": 1.0,
+            "stairs_up_scale": 3.5,
             "l2_scale": FRESH_POSTURE_L2_SCALE,
             "leap_deadband_rad": 1.25,
             "leap_excess_scale": 0.50,

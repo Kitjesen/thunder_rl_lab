@@ -960,7 +960,13 @@ class TestThunderVisionAme2(unittest.TestCase):
         self.assertAlmostEqual(float(dk_pen[0]), 0.0, places=6)
         self.assertGreater(float(dk_pen[1]), 1.0)
 
-        # 4. Stairs anti-hop: 4-wheel rolling & diagonal trot = 0; front-pair / rear-pair / 4-wheel hop > 0
+        # 4. Stairs anti-hop (vertical support + sync-lift kinematics) & alternating/trot bridge
+        from thunder_lab3.tasks.vision.config import (
+            compute_climb_front_wheel_lead_l2,
+            compute_front_knee_inversion_l2,
+            compute_obstacle_alternating_gait_reward,
+        )
+
         g_stairs = torch.tensor([
             [True, True, True, True],    # rolling
             [True, False, False, True],  # diagonal trot FR+RL
@@ -974,6 +980,56 @@ class TestThunderVisionAme2(unittest.TestCase):
         self.assertEqual(float(sh_pen[2]), 0.0)
         self.assertEqual(float(sh_pen[3]), 1.0)
         self.assertEqual(float(sh_pen[4]), 4.0)
+
+        # Kinematic sync-lift catches FR+FL launching up together even while grounded=True, yet gives 0 for alternating lift
+        vz_rel = torch.tensor([
+            [0.60, -0.20, -0.20, 0.55],  # diagonal trot lift -> 0
+            [0.65, 0.60, -0.10, -0.10],  # synchronous front-pair rabbit-hop launch -> > 0.5
+        ])
+        sh_kin = compute_stairs_sync_hop_penalty(torch.ones((2, 4), dtype=torch.bool), torch.ones(2, dtype=torch.bool), wheel_vz_rel=vz_rel)
+        self.assertAlmostEqual(float(sh_kin[0]), 0.0, places=6)
+        self.assertGreater(float(sh_kin[1]), 0.5)
+
+        # Alternating/trot bridge: diagonal trot = 1.0, 3-grounded/1-swinging (>4cm) = 0.45, lockstep/rabbit-hop = 0.0
+        g_alt = torch.tensor([
+            [True, False, False, True],  # diagonal trot -> 1.0
+            [False, True, True, True],   # 1 front wheel lifted -> 0.45
+            [True, True, True, True],    # 4-wheel lockstep -> 0.0
+            [False, False, True, True],  # rabbit-hop -> 0.0
+        ])
+        wz_alt = torch.tensor([
+            [0.10, 0.22, 0.22, 0.10],
+            [0.20, 0.10, 0.10, 0.10],
+            [0.10, 0.10, 0.10, 0.10],
+            [0.22, 0.22, 0.10, 0.10],
+        ])
+        alt_r = compute_obstacle_alternating_gait_reward(g_alt, wz_alt, torch.ones(4, dtype=torch.bool))
+        self.assertAlmostEqual(float(alt_r[0]), 1.0, places=5)
+        self.assertAlmostEqual(float(alt_r[1]), 0.45, places=5)
+        self.assertEqual(float(alt_r[2]), 0.0)
+        self.assertEqual(float(alt_r[3]), 0.0)
+
+        # 4b. Front-knee forward-elbow inversion ("push-up arms") guard & v0.4.2 front-wheel lead
+        ft_def = torch.tensor([[-0.93, 0.93]] * 4)
+        ft_pos = torch.tensor([
+            [-0.93, 0.93],   # POSE -> 0
+            [-0.20, 0.20],   # high wall reach -> 0
+            [-1.30, 1.30],   # deep X-stance -> 0
+            [-1.95, 1.95],   # inverted forward-elbow push-up arms -> > 1.0
+        ])
+        fi_pen = compute_front_knee_inversion_l2(ft_pos, ft_def)
+        self.assertAlmostEqual(float(fi_pen[0]), 0.0, places=6)
+        self.assertAlmostEqual(float(fi_pen[1]), 0.0, places=6)
+        self.assertAlmostEqual(float(fi_pen[2]), 0.0, places=6)
+        self.assertGreater(float(fi_pen[3]), 1.0)
+
+        fw_rel_xy = torch.tensor([
+            [[0.44, -0.24], [0.44, 0.24]],  # tip_x = 0.54 >= 0.506 -> 0
+            [[0.22, -0.24], [0.22, 0.24]],  # tucked under shoulders tip_x = 0.32 -> > 0.15
+        ])
+        lead_pen = compute_climb_front_wheel_lead_l2(fw_rel_xy, torch.zeros(2), torch.ones(2, dtype=torch.bool))
+        self.assertAlmostEqual(float(lead_pen[0]), 0.0, places=6)
+        self.assertGreater(float(lead_pen[1]), 0.15)
 
         # 5. Gap ballistic leap vs flat straddle-bridge
         leap_r, br_p = compute_gap_leap_and_bridge(

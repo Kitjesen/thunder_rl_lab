@@ -36,6 +36,7 @@ from ..config import (
     VISION_CLIMB_FRONT_OVERSHOOT_L1_SCALE,
     VISION_CLIMB_FRONT_OVERSHOOT_MARGIN_M,
     VISION_CLIMB_MIN_DECK_Z_M,
+    VISION_CLIMB_NOSE_TIP_X_M,
     VISION_CLIMB_PROGRESS_REF_M,
     VISION_CLIMB_SUMMIT_AIRBORNE_DECAY_S,
     VISION_CLIMB_SUMMIT_AIRBORNE_GRACE_S,
@@ -43,8 +44,14 @@ from ..config import (
     VISION_CLIMB_SUMMIT_HEIGHT_BONUS_SLOPE,
     VISION_CLIMB_WHEEL_HEIGHT_SYNC_DEADBAND_M,
     VISION_CLIMB_WHEEL_HEIGHT_SYNC_REAR_SCALE,
+    VISION_CLIMB_WHEEL_LEAD_MARGIN_M,
+    VISION_CLIMB_WHEEL_LEAD_SCALE,
     VISION_DESCENT_KNEE_LOCK_DEADBAND_RAD,
+    VISION_FRONT_KNEE_INVERSION_SCALE,
+    VISION_FRONT_KNEE_MAX_SWEEP_RAD,
     VISION_GAP_NEAR_CHASM_DROP_M,
+    VISION_STAIRS_KNEE_LOCK_DEADBAND_RAD,
+    VISION_STAIRS_VERTICAL_SUPPORT_N,
     VISION_VOID_CLEARANCE_GAP_M,
     VISION_VOID_CLEARANCE_STONES_M,
     VISION_VOID_DROP_THRESHOLD_M,
@@ -56,13 +63,16 @@ from ..config import (
     compute_climb_bilateral_leg_sync_l2,
     compute_climb_bridging_kick_penalty,
     compute_climb_convex_height_progress,
+    compute_climb_front_wheel_lead_l2,
     compute_climb_front_wheel_overshoot_l2,
     compute_climb_rear_leg_trailing_l2,
     compute_climb_vertical_vel_excess_l2,
     compute_climb_wheel_height_sync_l2,
     compute_descent_knee_lock_l2,
+    compute_front_knee_inversion_l2,
     compute_gap_leap_and_bridge,
     compute_grounded_climb_rewards,
+    compute_obstacle_alternating_gait_reward,
     compute_stairs_sync_hop_penalty,
 )
 
@@ -421,7 +431,7 @@ def vision_base_height_l2(
     err = ((rel_h - float(target_height)).abs() - float(tolerance)).clamp_min(0.0).square()
 
     scale = torch.ones_like(err)
-    scale = torch.where(_mask_union(env, ("stairs_up",)), torch.full_like(scale, 1.00), scale)
+    scale = torch.where(_mask_union(env, ("stairs_up",)), torch.full_like(scale, 2.00), scale)
     scale = torch.where(_mask_union(env, ("stepping_stones", "pallets")), torch.full_like(scale, 0.80), scale)
     scale = torch.where(_mask_union(env, ("stairs_down", "rough_slope", "single_curb_step")), torch.full_like(scale, 0.70), scale)
     scale = torch.where(_mask_union(env, ("discrete_boxes", "balance_beam")), torch.full_like(scale, 0.60), scale)
@@ -685,8 +695,9 @@ class VisionObstacleStrideClearance(ManagerTermBase):
         robot = env.scene[asset_cfg.name]
 
         wheel_pos_w = tensor(robot.data.body_pos_w)[:, asset_cfg.body_ids, :]
-        wheel_f = torch.linalg.norm(tensor(sensor.data.net_normal_forces_w)[:, sensor_cfg.body_ids], dim=-1)
-        grounded = wheel_f > float(contact_threshold_n)
+        # Use vertical |Fz| support so horizontal stair-riser scraping never disguises airborne/sync-hop wheels
+        wheel_fz = tensor(sensor.data.net_normal_forces_w)[:, sensor_cfg.body_ids, 2].abs()
+        grounded = wheel_fz > float(VISION_STAIRS_VERTICAL_SUPPORT_N)
         first_contact = tensor(sensor.compute_first_contact(env.step_dt))[:, sensor_cfg.body_ids].bool()
         last_air = tensor(sensor.data.last_air_time)[:, sensor_cfg.body_ids]
 
@@ -728,15 +739,19 @@ class VisionObstacleStrideClearance(ManagerTermBase):
 def vision_obstacle_trot_cadence(
     env,
     sensor_cfg: SceneEntityCfg,
-    contact_threshold_n: float = VISION_CLIMB_CONTACT_THRESHOLD_N,
+    asset_cfg: SceneEntityCfg | None = None,
+    contact_threshold_n: float = VISION_STAIRS_VERTICAL_SUPPORT_N,
 ) -> torch.Tensor:
-    """Dedicated 2-beat diagonal trot cadence reward (FR+RL vs FL+RR) on stairs, curbs, boxes, stones, pallets."""
+    """Reward crisp 2-beat diagonal trot (+1.0) & clean 3-grounded/1-swinging alternating steps (+0.45) using vertical |Fz|."""
     on_trot = _mask_union(env, ("stairs_up", "single_curb_step", "discrete_boxes", "stepping_stones", "pallets"))
     cmd_norm = torch.linalg.norm(env.command_manager.get_command("base_velocity")[:, :2], dim=1)
     moving = cmd_norm > 0.15
     sensor = env.scene.sensors[sensor_cfg.name]
-    forces = torch.linalg.norm(tensor(sensor.data.net_normal_forces_w)[:, sensor_cfg.body_ids], dim=-1)
-    grounded = forces > float(contact_threshold_n)
+    fz = tensor(sensor.data.net_normal_forces_w)[:, sensor_cfg.body_ids, 2].abs()
+    grounded = fz > float(contact_threshold_n)
+    if asset_cfg is not None:
+        wheel_z = tensor(env.scene[asset_cfg.name].data.body_pos_w)[:, asset_cfg.body_ids, 2]
+        return compute_obstacle_alternating_gait_reward(grounded, wheel_z, on_trot & moving)
     trot = (grounded[:, 0] == grounded[:, 3]) & (grounded[:, 1] == grounded[:, 2]) & (grounded[:, 0] != grounded[:, 1])
     return (trot & on_trot & moving).float()
 
@@ -1075,18 +1090,39 @@ def vision_climb_front_wheel_overshoot_l2(
     margin_m: float = VISION_CLIMB_FRONT_OVERSHOOT_MARGIN_M,
     l1_scale: float = VISION_CLIMB_FRONT_OVERSHOOT_L1_SCALE,
 ) -> torch.Tensor:
-    """Ported v0.4.2 wall-hugging front-wheel overshoot penalty (<= wall_top_h + 3 cm)."""
-    fw_z = tensor(env.scene[asset_cfg.name].data.body_pos_w)[:, asset_cfg.body_ids, 2]
+    """Ported v0.4.2 wall-hugging front-wheel overshoot (<= wall_top_h + 3.5 cm) + level-approach front-wheel lead."""
+    robot = env.scene[asset_cfg.name]
+    fw_pos_w = tensor(robot.data.body_pos_w)[:, asset_cfg.body_ids, :]
+    fw_z = fw_pos_w[..., 2]
+    origin_z = env.scene.env_origins[:, 2]
     _, _, active_wall_top_h = _tile_climb_heights(env)
-    return compute_climb_front_wheel_overshoot_l2(
+    overshoot = compute_climb_front_wheel_overshoot_l2(
         front_wheel_z=fw_z,
-        origin_z=env.scene.env_origins[:, 2],
+        origin_z=origin_z,
         wall_top_h=active_wall_top_h,
         in_up_zone=is_active_climb_zone(env),
         wheel_radius_m=VISION_WHEEL_RADIUS_M,
         margin_m=margin_m,
         l1_scale=l1_scale,
     )
+    # Ported v0.4.2 front-wheel lead during level wall approach (blocks tucking front wheels under chest like push-up arms)
+    on_climb = _mask_union(env, CLIMB_VISION_TERRAINS)
+    tracker = getattr(env, "_thunder_vision_climb_tracker", None)
+    summit = tracker.summit_reached if tracker is not None else torch.zeros_like(on_climb)
+    root_pos_w = tensor(robot.data.root_pos_w)
+    dz = root_pos_w[:, 2] - (origin_z + float(POSE_CONTACT_HEIGHT))
+    cmd_x = env.command_manager.get_command("base_velocity")[:, 0]
+    g_b_x = tensor(robot.data.projected_gravity_b)[:, 0]
+    active_approach = on_climb & (~summit) & (dz < 0.05) & (cmd_x > 0.12) & (g_b_x >= -0.05)
+    lead_pen = compute_climb_front_wheel_lead_l2(
+        wheel_rel_xy=fw_pos_w[..., :2] - root_pos_w[:, :2].unsqueeze(1),
+        heading_w=tensor(robot.data.heading_w),
+        active_approach=active_approach,
+        nose_tip_x_m=VISION_CLIMB_NOSE_TIP_X_M,
+        wheel_radius_m=VISION_WHEEL_RADIUS_M,
+        lead_margin_m=VISION_CLIMB_WHEEL_LEAD_MARGIN_M,
+    )
+    return overshoot + float(VISION_CLIMB_WHEEL_LEAD_SCALE) * lead_pen
 
 
 def vision_climb_bridging_kick_penalty(
@@ -1157,21 +1193,41 @@ def vision_climb_rear_leg_trailing_l2(
     env,
     asset_cfg: SceneEntityCfg,
     deadband_rad: float = 0.08,
+    stairs_deadband_rad: float = 0.22,
     l1_scale: float = 0.15,
     ascent_scale: float = 0.25,
+    stairs_scale: float = 0.60,
 ) -> torch.Tensor:
-    """Ported v0.4.2 anti-rear-drag guard on climb & climb_down approach/summit (0.25x during active wall lift)."""
+    """Anti-knee-inversion & anti-rear-drag guard: kills forward-elbow push-up arms everywhere + trailing rear poles on climb/stairs."""
     data = env.scene[asset_cfg.name].data
     q = tensor(data.joint_pos)[:, asset_cfg.joint_ids]
     q0 = tensor(data.default_joint_pos)[:, asset_cfg.joint_ids]
+    if q.shape[1] == 4:
+        # Canonical ALL_THIGHS order: [fr_thigh, fl_thigh, rr_thigh, rl_thigh]
+        q_front, q0_front = q[:, :2], q0[:, :2]
+        q_rear, q0_rear = q[:, 2:], q0[:, 2:]
+        front_inv = float(VISION_FRONT_KNEE_INVERSION_SCALE) * compute_front_knee_inversion_l2(
+            q_front,
+            q0_front,
+            max_sweep_rad=VISION_FRONT_KNEE_MAX_SWEEP_RAD,
+        )
+    else:
+        q_rear, q0_rear = q, q0
+        front_inv = torch.zeros(env.num_envs, device=env.device, dtype=q.dtype)
+
     on_climb_or_down = _mask_union(env, CLIMB_VISION_TERRAINS + ("climb_down",))
     in_active = is_active_climb_zone(env) | is_drop_zone(env)
-    scale = torch.where(
+    climb_scale = torch.where(
         on_climb_or_down,
         torch.where(in_active, torch.full((env.num_envs,), float(ascent_scale), device=env.device), torch.ones(env.num_envs, device=env.device)),
         torch.zeros(env.num_envs, device=env.device),
     )
-    return compute_climb_rear_leg_trailing_l2(q, q0, scale, deadband_rad=deadband_rad, l1_scale=l1_scale)
+    rear_climb = compute_climb_rear_leg_trailing_l2(q_rear, q0_rear, climb_scale, deadband_rad=deadband_rad, l1_scale=l1_scale)
+
+    on_step = _mask_union(env, OBSTACLE_STEP_VISION_TERRAINS)
+    step_scale = torch.where(on_step, torch.full((env.num_envs,), float(stairs_scale), device=env.device), torch.zeros(env.num_envs, device=env.device))
+    rear_step = compute_climb_rear_leg_trailing_l2(q_rear, q0_rear, step_scale, deadband_rad=stairs_deadband_rad, l1_scale=l1_scale)
+    return front_inv + rear_climb + rear_step
 
 
 def vision_descent_knee_lock_l2(
@@ -1179,8 +1235,9 @@ def vision_descent_knee_lock_l2(
     asset_cfg: SceneEntityCfg,
     sensor_cfg: SceneEntityCfg,
     deadband_rad: float = VISION_DESCENT_KNEE_LOCK_DEADBAND_RAD,
+    stairs_deadband_rad: float = VISION_STAIRS_KNEE_LOCK_DEADBAND_RAD,
 ) -> torch.Tensor:
-    """Ported v0.4.2 straight-knee landing guard strictly on drop-downs (climb_down & box_up_down post-summit)."""
+    """Straight-knee guard on drop-down descents AND stairs (keeps full 3.14 rad calf reach unlocked on walls & gaps)."""
     calf_pos = tensor(env.scene[asset_cfg.name].data.joint_pos)[:, asset_cfg.joint_ids]
     sensor = env.scene.sensors[sensor_cfg.name]
     wf_hist = tensor(sensor.data.net_normal_forces_w_history)[:, :, sensor_cfg.body_ids, :]
@@ -1189,28 +1246,39 @@ def vision_descent_knee_lock_l2(
     box_summit = tracker.summit_reached if tracker is not None else torch.zeros(env.num_envs, dtype=torch.bool, device=env.device)
     settled = env.episode_length_buf >= 5
     is_descent = (_mask_union(env, ("climb_down",)) | (_mask_union(env, ("box_up_down",)) & box_summit)) & settled
-    return compute_descent_knee_lock_l2(
+    drop_pen = compute_descent_knee_lock_l2(
         calf_pos=calf_pos,
         wheel_forces_n=wheel_forces,
         is_descent=is_descent,
         in_drop_zone=is_drop_zone(env) & settled,
         deadband_rad=deadband_rad,
     )
+    on_stairs = _mask_union(env, ("stairs_up", "stairs_down")) & settled
+    stairs_ex = (calf_pos.abs() - float(stairs_deadband_rad)).clamp_min(0.0)
+    stairs_pen = torch.where(on_stairs, (0.20 * stairs_ex + stairs_ex.square()).sum(dim=1), torch.zeros_like(drop_pen))
+    return drop_pen + stairs_pen
 
 
 def vision_stairs_sync_hop_penalty(
     env,
     sensor_cfg: SceneEntityCfg,
-    contact_threshold_n: float = VISION_CLIMB_CONTACT_THRESHOLD_N,
+    asset_cfg: SceneEntityCfg | None = None,
+    contact_threshold_n: float = VISION_STAIRS_VERTICAL_SUPPORT_N,
 ) -> torch.Tensor:
-    """Penalize synchronous front-pair/rear-pair rabbit-hopping & <2-wheel flight on stairs (0 for trot/rolling)."""
+    """Penalize same-axle vertical unloading & synchronized upward launch on stairs (immune to horizontal riser scraping)."""
     on_stairs = _mask_union(env, ("stairs_up", "stairs_down"))
     cmd_norm = torch.linalg.norm(env.command_manager.get_command("base_velocity")[:, :2], dim=1)
     active = on_stairs & (cmd_norm > 0.15)
     sensor = env.scene.sensors[sensor_cfg.name]
-    wf = torch.linalg.norm(tensor(sensor.data.net_normal_forces_w)[:, sensor_cfg.body_ids], dim=-1)
-    grounded = wf > float(contact_threshold_n)
-    return compute_stairs_sync_hop_penalty(grounded, active)
+    fz = tensor(sensor.data.net_normal_forces_w)[:, sensor_cfg.body_ids, 2].abs()
+    grounded = fz > float(contact_threshold_n)
+    wheel_vz_rel = None
+    if asset_cfg is not None:
+        robot = env.scene[asset_cfg.name]
+        wheel_vz = tensor(robot.data.body_lin_vel_w)[:, asset_cfg.body_ids, 2]
+        base_vz = tensor(robot.data.root_lin_vel_w)[:, 2:3]
+        wheel_vz_rel = wheel_vz - base_vz
+    return compute_stairs_sync_hop_penalty(grounded, active, wheel_vz_rel=wheel_vz_rel)
 
 
 def _gap_leap_bridge_pair(

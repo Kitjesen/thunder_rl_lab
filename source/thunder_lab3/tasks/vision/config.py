@@ -318,16 +318,23 @@ VISION_CLIMB_AIRBORNE_FLIGHT_BASE = 16.0
 VISION_CLIMB_AIRBORNE_SINGLE_WHEEL = 3.5
 VISION_CLIMB_VZ_EXCESS_WEIGHT = -22.0
 VISION_CLIMB_REAR_TRAILING_WEIGHT = -12.0
+VISION_FRONT_KNEE_MAX_SWEEP_RAD = 1.32      # Exact URDF FK: >1.40 rad inverts front knee forward ("push-up arms"); POSE=0.93, wall reach<=0.93
+VISION_FRONT_KNEE_INVERSION_SCALE = 2.5     # -30.0 effective weight against forward-elbow inversion on all terrains
+VISION_CLIMB_NOSE_TIP_X_M = 0.441
+VISION_CLIMB_WHEEL_LEAD_MARGIN_M = 0.065
+VISION_CLIMB_WHEEL_LEAD_SCALE = 0.50        # -25.0 effective weight inside climb_front_wheel_overshoot_l2 (matches v0.4.2 -30.0)
 VISION_DESCENT_KNEE_LOCK_WEIGHT = -4.0
 VISION_DESCENT_KNEE_LOCK_DEADBAND_RAD = 2.55
+VISION_STAIRS_KNEE_LOCK_DEADBAND_RAD = 2.40
 VISION_WHEEL_EDGE_PENALTY_WEIGHT = -1.8
 VISION_PARKOUR_STALL_WEIGHT = -2.0          # 1.0x general parkour, 7.0x (-14.0) pre-summit climb (matches v0.4.2)
 VISION_PARKOUR_REBOUND_WEIGHT = -1.8
 VISION_BASE_HEIGHT_WEIGHT = -6.0
 VISION_LIN_VEL_Z_WEIGHT = -1.0
 VISION_OBSTACLE_STRIDE_WEIGHT = 6.5
-VISION_OBSTACLE_TROT_WEIGHT = 2.20
-VISION_STAIRS_SYNC_HOP_WEIGHT = -3.0
+VISION_OBSTACLE_TROT_WEIGHT = 3.20
+VISION_STAIRS_SYNC_HOP_WEIGHT = -8.0
+VISION_STAIRS_VERTICAL_SUPPORT_N = 25.0     # Vertical |Fz| threshold immune to horizontal stair-riser scraping
 VISION_GAP_LEAP_WEIGHT = 3.5
 VISION_GAP_BRIDGE_WEIGHT = -4.0
 VISION_CALF_OVEREXT_WEIGHT = 0.0
@@ -914,6 +921,40 @@ def compute_climb_rear_leg_trailing_l2(
     return pen * apply_scale
 
 
+def compute_front_knee_inversion_l2(
+    front_thigh_pos: torch.Tensor,
+    front_thigh_default: torch.Tensor,
+    *,
+    max_sweep_rad: float = VISION_FRONT_KNEE_MAX_SWEEP_RAD,
+    l1_scale: float = 0.25,
+) -> torch.Tensor:
+    """Block forward-elbow front-knee inversion (push-up arms: q_fr < -1.32 / q_fl > +1.32) while leaving wall reach free."""
+    outward_sweep = front_thigh_pos * torch.sign(front_thigh_default)
+    excess = (outward_sweep - float(max_sweep_rad)).clamp_min(0.0)
+    return (float(l1_scale) * excess + excess.square()).sum(dim=1)
+
+
+def compute_climb_front_wheel_lead_l2(
+    wheel_rel_xy: torch.Tensor,
+    heading_w: torch.Tensor,
+    active_approach: torch.Tensor,
+    *,
+    nose_tip_x_m: float = VISION_CLIMB_NOSE_TIP_X_M,
+    wheel_radius_m: float = VISION_WHEEL_RADIUS_M,
+    lead_margin_m: float = VISION_CLIMB_WHEEL_LEAD_MARGIN_M,
+    l1_scale: float = 0.25,
+) -> torch.Tensor:
+    """Ported v0.4.2 front-wheel lead guard requiring wheel tips ahead of nose during level wall approach."""
+    ch = torch.cos(heading_w).unsqueeze(1)
+    sh = torch.sin(heading_w).unsqueeze(1)
+    wheel_fwd_x = wheel_rel_xy[..., 0] * ch + wheel_rel_xy[..., 1] * sh
+    wheel_tip_x = wheel_fwd_x + float(wheel_radius_m)
+    required_tip_x = float(nose_tip_x_m) + float(lead_margin_m)
+    deficit = (required_tip_x - wheel_tip_x).clamp_min(0.0)
+    pen = (float(l1_scale) * deficit + deficit.square()).sum(dim=1)
+    return torch.where(active_approach, pen, torch.zeros_like(pen))
+
+
 def compute_descent_knee_lock_l2(
     calf_pos: torch.Tensor,
     wheel_forces_n: torch.Tensor,
@@ -943,14 +984,45 @@ def compute_descent_knee_lock_l2(
 def compute_stairs_sync_hop_penalty(
     wheel_grounded: torch.Tensor,
     active_mask: torch.Tensor,
+    wheel_vz_rel: torch.Tensor | None = None,
+    *,
+    sync_lift_deadband_mps: float = 0.10,
+    sync_lift_scale: float = 4.0,
 ) -> torch.Tensor:
-    """Penalize synchronous front-pair/rear-pair hopping and <2-wheel flight on stairs while leaving trot/rolling at 0."""
+    """Penalize same-axle vertical unloading & synchronized upward leg launch on stairs (0 for diagonal trot/alternating)."""
     g = wheel_grounded.bool()
     front_both_air = (~g[:, 0]) & (~g[:, 1])
     rear_both_air = (~g[:, 2]) & (~g[:, 3])
     low_support = g.sum(dim=1) < 2
     pen = front_both_air.float() + rear_both_air.float() + 2.0 * low_support.float()
+    if wheel_vz_rel is not None:
+        # Penalize FR+FL or RR+RL launching upward relative to base simultaneously (rabbit-hop launch)
+        f_sync_up = (torch.minimum(wheel_vz_rel[:, 0], wheel_vz_rel[:, 1]) - float(sync_lift_deadband_mps)).clamp_min(0.0)
+        r_sync_up = (torch.minimum(wheel_vz_rel[:, 2], wheel_vz_rel[:, 3]) - float(sync_lift_deadband_mps)).clamp_min(0.0)
+        pen = pen + float(sync_lift_scale) * (f_sync_up.square() + r_sync_up.square()).clamp(max=2.0)
     return torch.where(active_mask, pen, torch.zeros_like(pen))
+
+
+def compute_obstacle_alternating_gait_reward(
+    wheel_grounded: torch.Tensor,
+    wheel_z: torch.Tensor,
+    active_mask: torch.Tensor,
+    *,
+    alt_bridge_scale: float = 0.45,
+    min_lr_dz_m: float = 0.04,
+) -> torch.Tensor:
+    """Reward 2-beat diagonal trot (+1.0) and clean 3-grounded/1-swinging alternating steps (+0.45); 0 for rabbit-hop/lockstep."""
+    g = wheel_grounded.bool()
+    n_grd = g.sum(dim=1)
+    trot = (g[:, 0] == g[:, 3]) & (g[:, 1] == g[:, 2]) & (g[:, 0] != g[:, 1])
+    front_alt = (n_grd == 3) & (g[:, 0] != g[:, 1]) & ((wheel_z[:, 0] - wheel_z[:, 1]).abs() >= float(min_lr_dz_m))
+    rear_alt = (n_grd == 3) & (g[:, 2] != g[:, 3]) & ((wheel_z[:, 2] - wheel_z[:, 3]).abs() >= float(min_lr_dz_m))
+    raw = torch.where(
+        trot,
+        torch.ones(g.shape[0], device=g.device, dtype=wheel_z.dtype),
+        torch.where(front_alt | rear_alt, torch.full((g.shape[0],), float(alt_bridge_scale), device=g.device, dtype=wheel_z.dtype), torch.zeros(g.shape[0], device=g.device, dtype=wheel_z.dtype)),
+    )
+    return torch.where(active_mask, raw, torch.zeros_like(raw))
 
 
 def compute_gap_leap_and_bridge(
