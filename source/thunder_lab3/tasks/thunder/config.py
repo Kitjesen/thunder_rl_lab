@@ -13,7 +13,7 @@ import numpy as np
 import torch
 
 # Release version, task & schema identifiers
-VERSION = "0.5.3"
+VERSION = "0.5.4"
 LOCOMOTION_TASK_ID = "Thunder-Locomotion-v0"
 LEGACY_TASK_ID = "Thunder-Newpose-Newton3-v0"
 EXPERIMENT_NAME = "thunder_locomotion"
@@ -122,7 +122,7 @@ UNDESIRED_CONTACT_SMOOTH_SCALE = 1.0
 UNDESIRED_CONTACT_WEIGHT = -1.0
 UNDESIRED_CONTACT_FINAL_WEIGHT = -2.0
 UNDESIRED_CONTACT_FINAL_UPDATE = 5000
-FRESH_JOINT_TORQUES_L2_WEIGHT = -3.0e-5  # v0.5.3: covers all 12 leg joints incl. hips to cut static rear-leg copper heat
+FRESH_JOINT_TORQUES_L2_WEIGHT = -3.0e-5  # v0.5.4: thigh+calf only (excludes hips so anti-splay inward hold isn't penalized)
 FRESH_WHEEL_TORQUES_L2_WEIGHT = -2.5e-4  # v0.5.3: 5x stronger to eliminate front-vs-rear wheel braking tug-of-war on flat/stand
 FRESH_JOINT_POWER_WEIGHT = -8.0e-5       # v0.5.3: 5.3x leg mechanical power |tau*qd| cost (shaves stair/maneuver waste without laziness)
 FRESH_WHEEL_POWER_WEIGHT = -3.0e-4       # v0.5.3: re-enabled wheel |tau*qd| cost (kills 59W -> ~10W flat 1 m/s internal wheel fight)
@@ -138,11 +138,11 @@ FRESH_HIP_TUCK_TARGET_RAD = 0.08         # Retained for offline helper/test comp
 FRESH_HIP_STRAIGHT_SCALE = 4.0           # 4x straight hip centering
 FRESH_HIP_LATERAL_STD = 0.35             # Retained for helper/test compatibility
 FRESH_HIP_L2_SCALE = 0.0
-FRESH_HIP_OUTWARD_L1_SCALE = 1.5         # Extra L1 slope whenever splayed outward past vertical 0.0 rad
-FRESH_HIP_OUTWARD_L2_SCALE = 8.0         # Steep quadratic wall past vertical 0.0 rad (kills +23 deg front-hip stair splay)
+FRESH_HIP_OUTWARD_L1_SCALE = 2.5         # v0.5.4: firmer L1 outward slope past vertical 0.0 rad (keeps stair front hips near 0 deg)
+FRESH_HIP_OUTWARD_L2_SCALE = 20.0        # v0.5.4: 2.5x stiffer quadratic wall past vertical 0.0 rad (caps stair flare <= +4..5 deg)
 FRESH_HIP_OVER_INWARD_RAD = 0.175        # 10.0 deg inward cap (clears 6.9 deg standing pose, blocks 22 deg downstairs pinch)
 FRESH_HIP_OVER_INWARD_L2_SCALE = 6.0     # Steep quadratic wall past 10.0 deg inward adduction
-FRESH_HIP_SPLAY_L2_WEIGHT = -2.0         # v0.2.5 quadratic hip centering (-2.0 straight/standing, -0.50 turning -> zero hip twist!)
+FRESH_HIP_SPLAY_L2_WEIGHT = -3.0         # v0.5.4: 1.5x straight hip centering (-3.0 straight, smoothly relaxes on lateral/yaw via lateral_std)
 FRESH_HIP_LATERAL_L2_SCALE = 0.25
 FRESH_HIP_SYM_L2_SCALE = 1.0             # Extra straight-motion L/R hip centering (blocks same-sign pelvis shift)
 FRESH_HIP_VEL_L2_WEIGHT = -0.015         # Straight-motion hip damping on stairs/slopes without stiffening balance recovery
