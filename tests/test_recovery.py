@@ -723,6 +723,81 @@ class TestRecoveryConfigAndSafety(unittest.TestCase):
         v_new = leg_joint_vel_l2(env, fallen_floor=0.40)
         self.assertAlmostEqual(float(v_new[0]), float(v_old[0]) * 4.0, places=4)
 
+    def test_v006_fallen_reversal_and_zero_deadband_airborne_l1(self):
+        from thunder_lab3.tasks.recovery.mdp.rewards import (
+            airborne_leg_flail_penalty,
+            fallen_reversal_penalty,
+        )
+
+        class _FakeAM:
+            action = torch.zeros(4, 16)
+            prev_action = torch.zeros(4, 16)
+
+        class _MockV006Env:
+            common_step_counter = 800
+            step_dt = 0.02
+            # row 0: monotonic smooth roll (fallen), row 1: slow 2.0 rad/s air-wave + tiny noise (fallen),
+            # row 2: leg + torso roll reversal (fallen), row 3: upright
+            episode_length_buf = torch.tensor([50, 50, 50, 150])
+            action_manager = _FakeAM()
+            _recovery_reward_indices = {
+                "s_wheels": torch.tensor([0, 1, 2, 3], dtype=torch.long),
+                "s_tc": torch.tensor([4, 5, 6, 7, 8, 9, 10, 11], dtype=torch.long),
+            }
+            _recovery_reward_step_cache = (
+                800,
+                {
+                    "state": {
+                        "cw": 1.0,
+                        "ugate": torch.tensor([0.0, 0.0, 0.0, 1.0]),
+                        "neg_gz": torch.tensor([-0.6, -0.8, -0.7, 0.99]),
+                        "dq_leg": torch.tensor([
+                            [+2.5] * 12,   # monotonic forward sweep
+                            [+2.0] * 12,   # slow aimless mid-air wave (below 2.4 quad threshold)
+                            [-3.0] * 12,   # reversed from +3.0 -> -3.0!
+                            [-3.0] * 12,   # upright -> masked 0
+                        ]),
+                        "prev_dq_leg": torch.tensor([
+                            [+2.0] * 12,
+                            [+2.0] * 12,
+                            [+3.0] * 12,
+                            [+3.0] * 12,
+                        ]),
+                        "ang_vel": torch.tensor([
+                            [+1.8, 0.0, 0.0],
+                            [+0.1, 0.0, 0.0],
+                            [-1.8, 0.0, 0.0],
+                            [-1.8, 0.0, 0.0],
+                        ]),
+                        "prev_ang_vel": torch.tensor([
+                            [+1.5, 0.0, 0.0],
+                            [-0.1, 0.0, 0.0],  # tiny noise < 0.30 deadband -> 0
+                            [+1.8, 0.0, 0.0],  # roll reversed +1.8 -> -1.8!
+                            [+1.8, 0.0, 0.0],
+                        ]),
+                        "peak_forces_norm": torch.tensor([
+                            [120.0] * 4 + [0.0] * 8,  # grounded
+                            [0.0] * 12,               # airborne
+                            [0.0] * 12,               # airborne
+                            [120.0] * 4 + [0.0] * 8,
+                        ]),
+                    }
+                },
+            )
+
+        env = _MockV006Env()
+        rev = fallen_reversal_penalty(env, active_after_step=10, joint_deadband=0.25, roll_deadband=0.30, roll_weight=1.5)
+        self.assertEqual(float(rev[0]), 0.0)   # Smooth monotonic roll -> zero reversal penalty
+        self.assertEqual(float(rev[1]), 0.0)   # Tiny noise < deadband -> zero reversal penalty
+        self.assertGreater(float(rev[2]), 3.0) # Joint + torso roll reversal heavily penalized
+        self.assertEqual(float(rev[3]), 0.0)   # Upright -> zero
+
+        # Zero-deadband airborne L1 catches slow 2.0 rad/s aimless waving (row 1 > 0) while grounded row 0 stays 0!
+        air_l1 = airborne_leg_flail_penalty(env, dq_threshold=2.4, contact_threshold_n=15.0, active_after_step=8, l1_weight=1.2)
+        self.assertEqual(float(air_l1[0]), 0.0)
+        self.assertGreater(float(air_l1[1]), 1.5)
+        self.assertEqual(float(air_l1[3]), 0.0)
+
 
 if __name__ == "__main__":
     unittest.main()

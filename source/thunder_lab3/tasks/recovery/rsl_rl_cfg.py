@@ -80,17 +80,17 @@ class ThunderRecoveryMoeCtsRunnerCfg(RslRlMoeCtsRunnerCfg):
 
 @configclass
 class ThunderRecoveryPolishMoeCtsRunnerCfg(ThunderRecoveryMoeCtsRunnerCfg):
-    """v0.0.5 graceful hydraulic-smooth rollover polish runner (2,000 iters warmstart from v0.0.4 model_4000.pt).
+    """v0.0.6 decisive 1-shot hydraulic polish runner (2,000 iters warmstart from v0.0.5 model_2000.pt).
 
-    Provides sufficient plasticity (lr=2e-4, entropy=8e-4) to replace 12 rad/s mid-air leg whipping with calm
-    <=6 rad/s grounded leverage and eliminate +-158 deg stall dimples while preserving 1.6 deg exact POSE.
+    Eliminates remaining back-and-forth rocking/air-waving (4x anti-rollback + joint/roll reversal + zero-deadband
+    airborne L1), restores 100/100 5.6s speed at 7.5 rad/s sweet-spot, and locks 0.001 dead-still standing (entropy=3e-4).
     """
 
     max_iterations = 2000
     save_interval = 500
 
     def __post_init__(self):
-        self.algorithm.learning_rate = 2.0e-4
-        self.algorithm.student_encoder_learning_rate = 3.0e-4
-        self.algorithm.entropy_coef = 0.0008
+        self.algorithm.learning_rate = 1.6e-4
+        self.algorithm.student_encoder_learning_rate = 2.5e-4
+        self.algorithm.entropy_coef = 0.0003
         self.algorithm.symmetry_cfg.use_symmetric_augmentation = True

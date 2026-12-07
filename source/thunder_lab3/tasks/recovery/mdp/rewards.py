@@ -180,17 +180,36 @@ def _shared_state(env) -> dict[str, torch.Tensor]:
         theta_delta = torch.where(env.episode_length_buf <= 1, torch.zeros_like(theta), theta - prev_theta)
         prev_theta.copy_(theta)
 
+    dq_leg = torch.nan_to_num(robot.data.joint_vel.torch[:, idx["j_leg"]], nan=0.0, posinf=0.0, neginf=0.0)
     dq_whl = torch.nan_to_num(robot.data.joint_vel.torch[:, idx["j_whl"]], nan=0.0, posinf=0.0, neginf=0.0)
     q_leg = torch.nan_to_num(robot.data.joint_pos.torch[:, idx["j_leg"]], nan=0.0, posinf=0.0, neginf=0.0)
     q_leg_def = robot.data.default_joint_pos.torch[:, idx["j_leg"]]
     pose_abs = (q_leg - q_leg_def).abs()
     pose_gate = torch.exp(-(pose_abs.mean(dim=1) / 0.14).square() - (pose_abs.amax(dim=1) / 0.30).square())
+
+    # Track previous-step leg velocity & torso angular velocity safely across episode resets (once per step)
+    ep_reset = (env.episode_length_buf <= 1).unsqueeze(-1)
+    prev_dq_buf = getattr(env, "_recovery_prev_dq_leg", None)
+    if prev_dq_buf is None or prev_dq_buf.shape != dq_leg.shape or prev_dq_buf.device != dq_leg.device:
+        prev_dq_buf = dq_leg.clone()
+        env._recovery_prev_dq_leg = prev_dq_buf
+    prev_dq_leg = torch.where(ep_reset, dq_leg, prev_dq_buf)
+    prev_dq_buf.copy_(dq_leg)
+
+    prev_w_buf = getattr(env, "_recovery_prev_ang_vel", None)
+    if prev_w_buf is None or prev_w_buf.shape != ang_vel.shape or prev_w_buf.device != ang_vel.device:
+        prev_w_buf = ang_vel.clone()
+        env._recovery_prev_ang_vel = prev_w_buf
+    prev_ang_vel = torch.where(ep_reset, ang_vel, prev_w_buf)
+    prev_w_buf.copy_(ang_vel)
+
     state = {
         "grav": grav,
         "neg_gz": neg_gz,
         "theta": theta,
         "theta_delta": theta_delta,
         "ang_vel": ang_vel,
+        "prev_ang_vel": prev_ang_vel,
         "lin_vel": lin_vel,
         "root_pos": root_pos,
         "ugate": ugate,
@@ -206,7 +225,8 @@ def _shared_state(env) -> dict[str, torch.Tensor]:
         "xy_disp": xy_disp,
         "q_leg": q_leg,
         "q_leg_def": q_leg_def,
-        "dq_leg": torch.nan_to_num(robot.data.joint_vel.torch[:, idx["j_leg"]], nan=0.0, posinf=0.0, neginf=0.0),
+        "dq_leg": dq_leg,
+        "prev_dq_leg": prev_dq_leg,
         "dq_whl": dq_whl,
         "ddq_all": torch.nan_to_num(robot.data.joint_acc.torch[:, idx["j_all"]], nan=0.0, posinf=0.0, neginf=0.0),
         "tau_leg": torch.nan_to_num(robot.actuators.applied_effort.torch[:, idx["j_leg"]], nan=0.0, posinf=0.0, neginf=0.0),
@@ -342,8 +362,9 @@ def airborne_leg_flail_penalty(
     dq_threshold: float = 2.6,
     contact_threshold_n: float = 15.0,
     active_after_step: int = 8,
+    l1_weight: float = 0.0,
 ) -> torch.Tensor:
-    """Specifically kills frantic mid-air leg whipping while fallen; grounded support legs stay free to push smoothly."""
+    """Kills both fast air-whipping and slow aimless mid-air leg waving (l1_weight>0); grounded legs stay free to push."""
     s = _shared_state(env)
     idx = _indices(env)
     active = (env.episode_length_buf >= int(active_after_step)).float()
@@ -361,11 +382,42 @@ def airborne_leg_flail_penalty(
 
     vel_ex = ((s["dq_leg"].abs() - float(dq_threshold)).clamp_min(0.0) / 2.5).square().clamp(max=8.0)
     pen = (j_air * vel_ex).sum(dim=1) / 4.0
+    if float(l1_weight) > 0.0:
+        eps = 0.05
+        air_l1 = (torch.sqrt(s["dq_leg"].square() + eps * eps) - eps).clamp(max=8.0) / 3.0
+        pen = pen + float(l1_weight) * (j_air * air_l1).sum(dim=1) / 4.0
     am = getattr(env, "action_manager", None)
     if am is not None and hasattr(am, "action") and hasattr(am, "prev_action"):
         act_diff = (am.action[:, :12] - am.prev_action[:, :12]).square().clamp(max=9.0)
         pen = pen + 0.35 * (j_air * act_diff).sum(dim=1) / 4.0
     return active * s["cw"] * fallen * pen.clamp(max=10.0)
+
+
+def fallen_reversal_penalty(
+    env,
+    active_after_step: int = 10,
+    joint_deadband: float = 0.25,
+    roll_deadband: float = 0.30,
+    roll_weight: float = 1.5,
+) -> torch.Tensor:
+    """Directly penalizes back-and-forth leg sign reversals (dq(t)*dq(t-1)<0) and torso roll-axis rocking while fallen."""
+    s = _shared_state(env)
+    active = (env.episode_length_buf >= int(active_after_step)).float()
+    fallen = (1.0 - s["ugate"]).clamp(0.0, 1.0)
+    prev_dq = s.get("prev_dq_leg", s["dq_leg"])
+    prev_w = s.get("prev_ang_vel", s["ang_vel"])
+
+    j_prod = -(s["dq_leg"] * prev_dq)
+    j_rev_spd = torch.sqrt((j_prod - float(joint_deadband) ** 2).clamp_min(0.0))
+    j_rev = (j_rev_spd / 2.0).clamp(max=3.0).mean(dim=1)
+
+    wx = s["ang_vel"][:, 0]
+    p_wx = prev_w[:, 0]
+    r_prod = -(wx * p_wx)
+    r_rev_spd = torch.sqrt((r_prod - float(roll_deadband) ** 2).clamp_min(0.0))
+    r_mask = (s["neg_gz"] < 0.82).float()  # Only while tilted > ~35 deg (never penalizes upright roll damping)
+    r_rev = r_mask * (r_rev_spd / 1.5).clamp(max=3.0)
+    return active * s["cw"] * fallen * (j_rev + float(roll_weight) * r_rev).clamp(max=8.0)
 
 
 def fallen_stall_penalty(
@@ -794,14 +846,14 @@ def leg_action_rate_l2(env, fallen_floor: float = 0.10) -> torch.Tensor:
     return _smooth_gate(s, fallen_floor) * diff.square().sum(dim=1)
 
 
-def leg_target_rate_l2(env, fallen_floor: float = 0.10) -> torch.Tensor:
+def leg_target_rate_l2(env, fallen_floor: float = 0.10, rate_scale: float = 7.5) -> torch.Tensor:
     s = _shared_state(env)
     term = env.action_manager.get_term("joint_pos")
     delta = getattr(term, "target_step_delta", None)
     if delta is None:
         return torch.zeros(env.num_envs, device=env.device)
     rate = delta / max(float(getattr(env, "step_dt", 0.02)), 1.0e-6)
-    return _smooth_gate(s, fallen_floor) * (rate / 6.0).square().sum(dim=1)
+    return _smooth_gate(s, fallen_floor) * (rate / float(rate_scale)).square().sum(dim=1)
 
 
 def leg_pos_soft_limits(

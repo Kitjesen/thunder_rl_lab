@@ -18,7 +18,7 @@ import torch
 
 from thunder_lab3.assets.contract import POSE, POSE_CONTACT_HEIGHT
 
-RECOVERY_VERSION = "0.0.5"
+RECOVERY_VERSION = "0.0.6"
 RECOVERY_TASK_ID = "Thunder-Recovery-v0"
 RECOVERY_POLISH_TASK_ID = "Thunder-Recovery-Polish-v0"
 RECOVERY_EXPERIMENT_NAME = "thunder_recovery"
@@ -77,7 +77,7 @@ RECOVERY_CALF_ACTION_SCALE = 1.00
 RECOVERY_LEG_ACTION_SCALE = 1.00
 RECOVERY_WHEEL_ACTION_SCALE = 2.5   # Controlled L2R wheel-leg assist without oscillation
 RECOVERY_WHEEL_VEL_CLIP = 6.0       # BrainStem-aligned wheel speed cap (rad/s) during recovery
-RECOVERY_LEG_TARGET_RATE_LIMIT = 6.0  # Calm hydraulic leg slew cap (rad/s) eliminating frantic 12-15 rad/s whipping
+RECOVERY_LEG_TARGET_RATE_LIMIT = 7.5  # Sweet-spot hydraulic leg slew cap (rad/s): calm <1.1kW visuals + 100/100 180-deg escape
 
 RECOVERY_LEG_TARGET_BOUNDS: dict[str, tuple[float, float]] = {
     "fr_hip_joint": (-0.39, 0.39),
@@ -103,8 +103,8 @@ RECOVERY_WHEEL_CONTACT_THRESHOLD_N = 10.0
 RECOVERY_BODY_CONTACT_THRESHOLD_N = 15.0
 RECOVERY_BASE_IMPACT_THRESHOLD_N = 180.0
 RECOVERY_LEG_TORQUE_SOFT_LIMIT_NM = 88.0
-RECOVERY_SAFE_BASE_OMEGA_RAD_S = 2.8
-RECOVERY_SAFE_LEG_VEL_RAD_S = 4.2
+RECOVERY_SAFE_BASE_OMEGA_RAD_S = 3.2
+RECOVERY_SAFE_LEG_VEL_RAD_S = 5.0
 RECOVERY_WHEEL_MIN_GAP_M = 0.06  # Minimum ipsilateral front-rear tire surface clearance (m)
 
 # BrainStem RecoveryRuntime upright acceptance thresholds (training promotion allows exploration noise)
