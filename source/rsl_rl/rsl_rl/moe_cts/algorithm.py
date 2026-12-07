@@ -319,14 +319,20 @@ class MoECTS(BaseAlgorithm):
                 t_half = teacher_samples // 2
                 s_half = student_samples // 2
                 rev = self.symmetry.mapper.reverse_joints
-                t_mir = (mu_batch[:t_half] - rev(mu_batch[t_half:teacher_samples])).pow(2).mean()
-                s_mir = (
+                t_sq = (mu_batch[:t_half] - rev(mu_batch[t_half:teacher_samples])).pow(2).mean(dim=-1)
+                s_sq = (
                     mu_batch[teacher_samples : teacher_samples + s_half]
                     - rev(mu_batch[teacher_samples + s_half : student_stop])
-                ).pow(2).mean()
+                ).pow(2).mean(dim=-1)
+                t_mask = self._mirror_planar_mask(obs_batch, 0, t_half, t_sq)
+                s_mask = self._mirror_planar_mask(obs_batch, teacher_samples, s_half, s_sq)
+                t_mir = (t_sq * t_mask).mean()
+                s_mir = (s_sq * s_mask).mean()
                 mirror_loss = 0.5 * (t_mir + s_mir)
                 loss = loss + self.mirror_loss_coef * mirror_loss
-                totals["mirror"] += mirror_loss.item()
+                t_log = (t_sq * t_mask).sum() / t_mask.sum().clamp_min(1.0)
+                s_log = (s_sq * s_mask).sum() / s_mask.sum().clamp_min(1.0)
+                totals["mirror"] += 0.5 * (t_log.item() + s_log.item())
             self.optimizer.zero_grad()
             loss.backward()
             if self.is_multi_gpu:
@@ -373,11 +379,15 @@ class MoECTS(BaseAlgorithm):
                 stu_out = self.policy.actor(torch.cat([student_latent, single_obs_s], dim=-1))
                 stu_mu = stu_out[:, 0, :] if self.policy.state_dependent_std else stu_out
                 s_half = stu_mu.shape[0] // 2
-                stu_mirror_loss = (
+                stu_sq = (
                     stu_mu[:s_half] - self.symmetry.mapper.reverse_joints(stu_mu[s_half:])
-                ).pow(2).mean()
+                ).pow(2).mean(dim=-1)
+                stu_mask = self._mirror_planar_mask(obs_batch, teacher_samples, s_half, stu_sq)
+                stu_mirror_loss = (stu_sq * stu_mask).mean()
                 student_loss = student_loss + self.mirror_loss_coef * stu_mirror_loss
-                totals["mean_student_mirror_loss"] += stu_mirror_loss.item()
+                totals["mean_student_mirror_loss"] += (
+                    (stu_sq * stu_mask).sum() / stu_mask.sum().clamp_min(1.0)
+                ).item()
 
             self.optimizer_stu_enc.zero_grad()
             student_loss.backward()
@@ -389,6 +399,22 @@ class MoECTS(BaseAlgorithm):
             totals["mean_load_balance_loss"] += load_balance_loss.item()
             student_updates += 1
         return totals, student_updates
+
+    def _mirror_planar_mask(
+        self,
+        obs_batch: TensorDict,
+        start: int,
+        count: int,
+        ref: torch.Tensor,
+    ) -> torch.Tensor:
+        """Apply mirror consistency only on planar terrain (flat/slopes/crossfall), never on stairs/boxes."""
+        mapper = getattr(self.symmetry, "mapper", None)
+        if mapper is not None and hasattr(mapper, "planar_mask") and "critic" in obs_batch.keys():
+            critic_slice = obs_batch["critic"][start : start + count]
+            if critic_slice.shape[-1] == 309:
+                with torch.no_grad():
+                    return mapper.planar_mask(critic_slice).to(device=ref.device, dtype=ref.dtype)
+        return torch.ones_like(ref)
 
     def _mini_batch_generator(
         self,

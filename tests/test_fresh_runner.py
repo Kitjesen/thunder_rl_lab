@@ -78,10 +78,13 @@ class FreshRunnerTests(unittest.TestCase):
         env.scene=Scene(terrain=env.scene.terrain,**mirror_env.scene)
         cfg=runner_config()
         cfg['newpose_compat']['cumulative_target']=100000
-        cfg['algorithm']['mirror_loss_coef']=0.5
+        cfg['algorithm']['mirror_loss_coef']=0.25
         cfg['algorithm']['symmetry_cfg']={
             'use_symmetric_augmentation':True,
             'symmetry_class':'thunder_lab3.tasks.thunder.mdp.symmetry:ThunderSymmetry'}
+        # Mix planar height scans (even envs) and non-planar stair height scans (odd envs)
+        env.critic[:,56:243]=0.0
+        env.critic[1::2,56:150]=-0.17
         with tempfile.TemporaryDirectory(prefix='thunder_mirror_cpu_') as directory:
             runner=ThunderMoeCtsRunner(env,cfg,directory,'cpu')
             losses=[]

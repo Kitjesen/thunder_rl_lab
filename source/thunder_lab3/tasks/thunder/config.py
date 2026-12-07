@@ -13,11 +13,11 @@ import numpy as np
 import torch
 
 # Release version, task & schema identifiers
-VERSION = "0.0.11"
+VERSION = "0.0.11b"
 LOCOMOTION_TASK_ID = "Thunder-Locomotion-v0"
 LEGACY_TASK_ID = "Thunder-Newpose-Newton3-v0"
 EXPERIMENT_NAME = "thunder_locomotion"
-TERRAIN_SCHEMA = "thunder_locomotion_v0_0_11"
+TERRAIN_SCHEMA = "thunder_locomotion_v0_0_11b"
 PHYSICS_SCHEMA = "newton_mjwarp_triangle_v1"
 
 # PPO / MoE-CTS anti-divergence, annealing & blind-student balance
@@ -32,7 +32,8 @@ DESIRED_KL_FINAL = 0.006
 STUDENT_ENC_LR_INIT = 1.0e-3
 STUDENT_ENC_LR_FINAL = 3.0e-4
 TEACHER_ENV_RATIO = 0.35              # 35/65 split boosts blind Student contact rollouts by +30%
-SYMMETRY_MIRROR_LOSS_COEF = 0.50      # Explicit L/R mirror-consistency loss on both PPO actor & deployed Student MoE encoder
+SYMMETRY_MIRROR_LOSS_COEF = 0.25      # Planar-gated L/R mirror loss (flat/slopes/crossfall/yaw only; 0 on stairs to preserve alternating stepping)
+SYMMETRY_MIRROR_PLANAR_TOL_M = 0.03   # Max height-scan least-squares plane residual (m) qualifying as planar terrain for mirror loss
 WARMSTART_STAIR_HIGH_LEVEL_FRACTION = 0.50  # Stratified L5-L9 stair init preventing steep-stair forgetting on warmstart
 WARMSTART_STAIR_HIGH_LEVEL_RANGE = (5, 9)
 
@@ -114,15 +115,15 @@ HIP_TORQUE_DEADBAND_WEIGHT = -1.2e-4       # Gated strictly to straight flat/sta
 HIP_TORQUE_DEADBAND_MAX_PENALTY = 5000.0   # Per-env cap bounding extreme collision torque spikes
 FRESH_JOINT_POWER_WEIGHT = -5.0e-5         # Gentle real-motor power discipline trimming negative fighting work without hurting climb
 FRESH_JOINT_NEG_POWER_SCALE = 1.5          # 1.5x penalty on dissipative/fighting negative work while preserving climbing lift
-REGEN_BUS_POWER_THRESHOLD_W = 240.0        # Free <=240 W total 16-motor regen; curbs >600-1600 W landing/e-stop bus slams without slowing flat 2 m/s
-REGEN_BUS_POWER_SCALE_W = 170.0            # Balanced total bus regen excess scale
-REGEN_JOINT_POWER_THRESHOLD_W = 100.0      # Free <=100 W single-motor regen; curbs >300 W calf/wheel back-EMF spikes
-REGEN_JOINT_POWER_SCALE_W = 85.0           # Balanced per-joint regen excess scale
-REGEN_POWER_BARRIER_WEIGHT = -0.95         # Strong yet agile DC-bus overVoltage barrier (zero on climbs/accel, preserves full 2 m/s tracking)
+REGEN_BUS_POWER_THRESHOLD_W = 200.0        # Free <=200 W total 16-motor regen; sharply curbs 500-1600 W landing/e-stop bus slams
+REGEN_BUS_POWER_SCALE_W = 150.0            # Tight total bus regen excess scale ((350 - 200)/150 = 1.0)
+REGEN_JOINT_POWER_THRESHOLD_W = 80.0       # Free <=80 W single-motor regen; curbs 250-1000 W calf/wheel back-EMF spikes
+REGEN_JOINT_POWER_SCALE_W = 75.0           # Tight per-joint regen excess scale
+REGEN_POWER_BARRIER_WEIGHT = -1.35         # Strong DC-bus overvoltage barrier (proven 395 W stairs_down & 520-570 W e-stop)
 REGEN_POWER_BARRIER_MAX_PENALTY = 16.0     # Per-env cap keeping critic value loss bounded under extreme collision impacts
-LEG_TORQUE_BARRIER_NM = 75.0               # Unilateral ceiling keeping ~38% RS04 headroom below 120 Nm limit (effortless 60-68 Nm stairs)
-LEG_TORQUE_BARRIER_SCALE_NM = 25.0         # Normalized excess scale ((100 - 75)/25 = 1.0)
-LEG_TORQUE_BARRIER_WEIGHT = -0.25          # Trims 75-120 Nm stair/landing torque spikes with zero <=75 Nm drag
+LEG_TORQUE_BARRIER_NM = 85.0               # Unilateral ceiling keeping ~29% RS04 headroom below 120 Nm limit without slowing steep stairs
+LEG_TORQUE_BARRIER_SCALE_NM = 20.0         # Normalized excess scale ((105 - 85)/20 = 1.0)
+LEG_TORQUE_BARRIER_WEIGHT = -0.12          # Trims 85-120 Nm stair/landing torque spikes with zero <=85 Nm climb drag
 LEG_TORQUE_BARRIER_MAX_PENALTY = 16.0      # Per-env cap preventing fallen-robot value-function spikes
 KNEE_COLLAPSE_MIN_CALF_RAD = 1.65          # Safe downhill/braking knee floor (~0.40 m stance; POSE is 1.96 rad / 0.456 m)
 KNEE_COLLAPSE_PURE_YAW_MIN_CALF_RAD = 1.30 # Unlocks 5-8 cm swing-leg knee flexion during flat pure yaw while still blocking collapse

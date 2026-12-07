@@ -8,6 +8,7 @@ mirror-symmetric. Mirrored PPO samples therefore impose an approximate prior.
 import torch
 
 from go2_rl_lab.utils.symmetry import Go2Symmetry
+from ..config import SYMMETRY_MIRROR_PLANAR_TOL_M
 from .privileged import JOINTS, tensor
 
 
@@ -50,6 +51,9 @@ class ThunderSymmetryMapper:
         if len(starts) != 187:
             raise ValueError("Thunder 309-value critic requires its 187-ray height scan")
         self.height_perm = reflected_ray_indices(starts, directions)
+        xy = starts[:, :2].detach().to("cpu", dtype=torch.float32)
+        design = torch.cat([xy, torch.ones((xy.shape[0], 1), dtype=torch.float32)], dim=-1)
+        self._plane_basis_cpu, _ = torch.linalg.qr(design, mode="reduced")
         self._frame_perm_cpu = torch.tensor(
             [0, 1, 2, 3, 4, 5, 6, 7, 8]
             + [9 + i for i in JOINT_PERM[:12]]
@@ -96,9 +100,19 @@ class ThunderSymmetryMapper:
                 self._frame_sign_cpu.to(device=device, dtype=dtype),
                 self._critic_perm_cpu.to(device=device),
                 self._critic_sign_cpu.to(device=device, dtype=dtype),
+                self._plane_basis_cpu.to(device=device, dtype=dtype),
             )
             self._cache[key] = cached
         return cached
+
+    def planar_mask(self, critic_obs: torch.Tensor, tol_m: float = SYMMETRY_MIRROR_PLANAR_TOL_M) -> torch.Tensor:
+        """Return 1.0 on planar terrain (flat/slopes/crossfall) and 0.0 on steps/stairs/boxes."""
+        if critic_obs.shape[-1] != 309:
+            raise ValueError("Thunder planar_mask requires 309-value critic observations")
+        height = critic_obs[..., 56:243]
+        q_basis = self._tensors(height.device, height.dtype)[5]
+        residual = height - (height @ q_basis) @ q_basis.transpose(0, 1)
+        return (residual.abs().max(dim=-1).values <= float(tol_m)).to(dtype=height.dtype)
 
     def reverse_joints(self, value):
         if value.shape[-1] != 16:
@@ -117,13 +131,13 @@ class ThunderSymmetryMapper:
     def reverse_frame(self, value):
         if value.shape[-1] != 53:
             raise ValueError("Thunder actor frame must contain 53 values")
-        _, f_perm, f_sign, _, _ = self._tensors(value.device, value.dtype)
+        _, f_perm, f_sign, _, _, _ = self._tensors(value.device, value.dtype)
         return value.index_select(-1, f_perm) * f_sign
 
     def reverse_critic(self, value):
         if value.shape[-1] != 309:
             raise ValueError("Thunder critic must contain 309 values")
-        _, _, _, c_perm, c_sign = self._tensors(value.device, value.dtype)
+        _, _, _, c_perm, c_sign, _ = self._tensors(value.device, value.dtype)
         return value.index_select(-1, c_perm) * c_sign
 
     def reverse_obs(self, obs):

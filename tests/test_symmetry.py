@@ -129,6 +129,22 @@ class SymmetryTests(unittest.TestCase):
         self.assertTrue(bool((out[7]>0).all()))
         self.assertEqual(symmetry.get_original_mask(2,1,'cpu').tolist(),[True,True,False,False,True,False])
 
+    def test_planar_mask_selects_flat_slopes_crossfall_and_excludes_stairs(self):
+        env,starts=make_env();mapper=ThunderSymmetryMapper(env)
+        x,y=starts[:,0],starts[:,1]
+        critic=torch.zeros(7,309)
+        critic[0,56:243]=-0.03                                                 # flat
+        critic[1,56:243]=(-0.03 + x*np.tan(np.radians(20.0))).clamp(-1.,1.)    # 20 deg slope
+        critic[2,56:243]=(-0.03 + y*np.tan(np.radians(13.0))).clamp(-1.,1.)    # +13 deg crossfall
+        critic[3,56:243]=(-0.03 - y*np.tan(np.radians(13.0))).clamp(-1.,1.)    # -13 deg crossfall
+        critic[4,56:243]=torch.where(x>=0.0,torch.full_like(x,-0.13),torch.full_like(x,-0.03))  # 10 cm stair step
+        critic[5,56:243]=torch.where(x>=0.1,torch.full_like(x,0.14),torch.full_like(x,-0.03))   # 17 cm stair drop
+        critic[6,56:243]=torch.where((x.abs()<0.3)&(y.abs()<0.2),torch.full_like(x,-0.15),torch.full_like(x,-0.03)) # 12 cm box
+        mask=mapper.planar_mask(critic)
+        self.assertEqual(mask.tolist(),[1.,1.,1.,1.,0.,0.,0.])
+        # Sagittal reflection preserves planar classification identically.
+        self.assertEqual(mapper.planar_mask(mapper.reverse_critic(critic)).tolist(),[1.,1.,1.,1.,0.,0.,0.])
+
     def test_rejects_incompatible_scan_pose_and_observation_width(self):
         env,starts=make_env();mapper=ThunderSymmetryMapper(env)
         invalid=starts.clone();invalid[0,1]=.333
