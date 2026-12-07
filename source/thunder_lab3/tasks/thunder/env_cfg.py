@@ -91,6 +91,7 @@ from .config import (
     HIP_TORQUE_DEADBAND_WEIGHT,
     KNEE_COLLAPSE_GUARD_L2_WEIGHT,
     KNEE_COLLAPSE_MIN_CALF_RAD,
+    KNEE_COLLAPSE_PURE_YAW_MIN_CALF_RAD,
     LEG_ACTUATOR_VELOCITY_LIMIT_RAD_S,
     LEG_TORQUE_BARRIER_MAX_PENALTY,
     LEG_TORQUE_BARRIER_NM,
@@ -325,7 +326,7 @@ class FreshRewardsCfg(RewardsCfg):
                 'slope_scale':FRESH_SLOPE_WHEEL_AIR_SCALE,'stairs_down_scale':FRESH_STAIRS_DOWN_WHEEL_AIR_SCALE,
                 'crossfall_scale':FRESH_CROSSFALL_WHEEL_AIR_SCALE,
                 'command_name':'base_velocity','pure_yaw_allow_air_wheels':FRESH_PURE_YAW_ALLOW_AIR_WHEELS})
-    pure_yaw_trot_rhythm=RewardTermCfg(func=mdp.pure_yaw_trot_rhythm,weight=PURE_YAW_TROT_RHYTHM_WEIGHT,
+    pure_yaw_trot_rhythm=RewardTermCfg(func=mdp.PureYawTrotRhythm,weight=PURE_YAW_TROT_RHYTHM_WEIGHT,
         params={'asset_cfg':WHEEL_SLIP_ROBOT,'sensor_cfg':WHEEL_CONTACTS,'command_name':'base_velocity',
                 'force_threshold':FRESH_WHEEL_CONTACT_THRESHOLD_N,'min_yaw_cmd':PURE_YAW_MIN_CMD_RAD_S,
                 'max_lin_cmd':PURE_YAW_MAX_LIN_CMD_MPS,'target_air_time_s':PURE_YAW_TARGET_AIR_TIME_S,
@@ -364,7 +365,8 @@ class FreshRewardsCfg(RewardsCfg):
                 'joint_scale_w':REGEN_JOINT_POWER_SCALE_W,'max_penalty':REGEN_POWER_BARRIER_MAX_PENALTY})
     knee_collapse_guard_l2=RewardTermCfg(func=mdp.knee_collapse_guard_l2,weight=KNEE_COLLAPSE_GUARD_L2_WEIGHT,
         params={'asset_cfg':CALVES,'min_calf_rad':KNEE_COLLAPSE_MIN_CALF_RAD,
-                'smooth_terrains':mdp.SMOOTH_ROLLING_TERRAINS + mdp.CROSSFALL_TERRAINS})
+                'smooth_terrains':mdp.SMOOTH_ROLLING_TERRAINS + mdp.CROSSFALL_TERRAINS,
+                'command_name':'base_velocity','pure_yaw_min_calf_rad':KNEE_COLLAPSE_PURE_YAW_MIN_CALF_RAD})
 
 
 @configclass

@@ -347,7 +347,7 @@ class FullContractTest(unittest.TestCase):
         self.assertEqual(fresh.smooth_wheel_airborne.params['slope_scale'],FRESH_SLOPE_WHEEL_AIR_SCALE)
         self.assertEqual(fresh.smooth_wheel_airborne.params['stairs_down_scale'],FRESH_STAIRS_DOWN_WHEEL_AIR_SCALE)
         self.assertEqual(fresh.smooth_wheel_airborne.params['pure_yaw_allow_air_wheels'],FRESH_PURE_YAW_ALLOW_AIR_WHEELS)
-        self.assertIs(fresh.pure_yaw_trot_rhythm.func,mdp.pure_yaw_trot_rhythm)
+        self.assertIs(fresh.pure_yaw_trot_rhythm.func,mdp.PureYawTrotRhythm)
         self.assertEqual(fresh.pure_yaw_trot_rhythm.weight,PURE_YAW_TROT_RHYTHM_WEIGHT)
         self.assertFalse(hasattr(old,'pure_yaw_trot_rhythm'))
         self.assertIs(fresh.regen_bus_power_barrier_l2.func,mdp.regen_bus_power_barrier_l2)

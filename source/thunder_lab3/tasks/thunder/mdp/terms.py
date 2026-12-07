@@ -24,6 +24,7 @@ from ..config import (
     HIP_TORQUE_DEADBAND_MAX_PENALTY,
     HIP_TORQUE_DEADBAND_NM,
     KNEE_COLLAPSE_MIN_CALF_RAD,
+    KNEE_COLLAPSE_PURE_YAW_MIN_CALF_RAD,
     LEG_TORQUE_BARRIER_MAX_PENALTY,
     LEG_TORQUE_BARRIER_NM,
     LEG_TORQUE_BARRIER_SCALE_NM,
@@ -608,66 +609,105 @@ def smooth_terrain_wheel_airborne(env, sensor_cfg, force_threshold=10.0,
     return scale * airborne
 
 
-def pure_yaw_trot_rhythm(
-    env,
-    asset_cfg,
-    sensor_cfg,
-    command_name: str = "base_velocity",
-    force_threshold: float = 10.0,
-    min_yaw_cmd: float = PURE_YAW_MIN_CMD_RAD_S,
-    max_lin_cmd: float = PURE_YAW_MAX_LIN_CMD_MPS,
-    target_air_time_s: float = PURE_YAW_TARGET_AIR_TIME_S,
-    air_time_half_width_s: float = PURE_YAW_AIR_TIME_HALF_WIDTH_S,
-    target_lift_m: float = PURE_YAW_TARGET_LIFT_M,
-    smooth_terrains: tuple[str, ...] = ("flat",),
-) -> torch.Tensor:
-    """Reward crisp 2-beat diagonal trot cadence, ~200 ms rhythmic swing, and 5-7 cm wheel lift on flat pure yaw.
+class PureYawTrotRhythm(ManagerTermBase):
+    """Stateful flat pure-yaw diagonal trot rhythm, 4-6.5 cm lift clearance, and 50:50 CW/CCW balance reward.
 
-    Strictly zero on stairs, slopes, standing, straight rolling, and running turns, and gated on actual
-    in-direction rotation (``wz * sign(cmd_wz) > 0.15``) so the policy cannot farm lift rewards while stalled.
+    Tracks per-env EMA diagonal duty cycle (FR+RL vs FL+RR) to eliminate one-sided limping, plus
+    per-wheel peak swing clearance during each air bout so touchdown rhythm bonuses require real
+    wheel lift rather than <1 cm skimming. Strictly zero on stairs, slopes, standing, straight
+    cruise, and running turns, and scaled by in-direction yaw tracking quality.
     """
-    cmd = env.command_manager.get_command(command_name)
-    pure_yaw = _pure_yaw_cmd_mask(env, command_name, max_lin_cmd=max_lin_cmd, min_yaw_cmd=min_yaw_cmd)
-    on_flat = _terrain_type_mask(env, smooth_terrains)
-    robot_data = env.scene[asset_cfg.name].data
-    wz = tensor(robot_data.root_ang_vel_b)[:, 2]
-    spinning = (wz * torch.sign(cmd[:, 2])) > 0.15
-    active = on_flat & pure_yaw & spinning
 
-    sensor = env.scene.sensors[sensor_cfg.name]
-    raw_forces = getattr(sensor.data, "net_normal_forces_w", None)
-    if raw_forces is None:
-        raw_forces = sensor.data.net_forces_w
-    forces = tensor(raw_forces)[:, sensor_cfg.body_ids, :].norm(dim=-1)
-    grounded = forces > float(force_threshold)
-    # Canonical WHEEL_CONTACTS order [0:FR, 1:FL, 2:RR, 3:RL]: crisp 2-beat diagonal trot
-    trot = (grounded[:, 0] == grounded[:, 3]) & (grounded[:, 1] == grounded[:, 2]) & (grounded[:, 0] != grounded[:, 1])
-    trot_f = trot.float()
+    def __init__(self, cfg, env):
+        super().__init__(cfg, env)
+        self.diag_ema = torch.full((env.num_envs,), 0.5, device=env.device, dtype=torch.float32)
+        self.peak_lift = torch.zeros((env.num_envs, 4), device=env.device, dtype=torch.float32)
 
-    # Relative wheel clearance above grounded stance wheels (terrain-z-invariant, capped at 8 cm)
-    pos_attr = getattr(robot_data, "body_pos_w", None)
-    if pos_attr is None:
-        pos_attr = getattr(robot_data, "body_link_pos_w", None)
-    if pos_attr is not None:
-        wheel_z = tensor(pos_attr)[:, asset_cfg.body_ids, 2]
-        z_gnd = torch.where(grounded, wheel_z, torch.full_like(wheel_z, 1.0e6)).amin(dim=1, keepdim=True)
-        z_lift = (wheel_z - z_gnd).clamp(min=0.0, max=0.08)
-        lift_norm = (z_lift / max(float(target_lift_m), 1.0e-3)).clamp(max=1.0)
-        lift_score = ((lift_norm * (~grounded).float()).sum(dim=1) * 0.5) * trot_f
-    else:
-        lift_score = torch.zeros_like(trot_f)
+    def reset(self, env_ids=None):
+        ids = env_indices(env_ids, self.diag_ema.shape[0], self.diag_ema.device)
+        self.diag_ema[ids] = 0.5
+        self.peak_lift[ids] = 0.0
 
-    # Rhythmic touchdown bonus peaking at target_air_time_s (0.20 s -> ~2.5 Hz crisp beat, not 3.5 Hz shuffle)
-    first_contact = tensor(sensor.compute_first_contact(env.step_dt))[:, sensor_cfg.body_ids].float()
-    last_air = tensor(sensor.data.last_air_time)[:, sensor_cfg.body_ids]
-    hw = max(float(air_time_half_width_s), 1.0e-3)
-    beat = (1.0 - (last_air - float(target_air_time_s)).abs() / hw).clamp_min(0.0)
-    rhythm_bonus = 3.0 * (beat * first_contact).sum(dim=1)
+    def __call__(
+        self,
+        env,
+        asset_cfg,
+        sensor_cfg,
+        command_name: str = "base_velocity",
+        force_threshold: float = 10.0,
+        min_yaw_cmd: float = PURE_YAW_MIN_CMD_RAD_S,
+        max_lin_cmd: float = PURE_YAW_MAX_LIN_CMD_MPS,
+        target_air_time_s: float = PURE_YAW_TARGET_AIR_TIME_S,
+        air_time_half_width_s: float = PURE_YAW_AIR_TIME_HALF_WIDTH_S,
+        target_lift_m: float = PURE_YAW_TARGET_LIFT_M,
+        smooth_terrains: tuple[str, ...] = ("flat",),
+    ) -> torch.Tensor:
+        cmd = env.command_manager.get_command(command_name)
+        pure_yaw = _pure_yaw_cmd_mask(env, command_name, max_lin_cmd=max_lin_cmd, min_yaw_cmd=min_yaw_cmd)
+        on_flat = _terrain_type_mask(env, smooth_terrains)
+        robot_data = env.scene[asset_cfg.name].data
+        wz = tensor(robot_data.root_ang_vel_b)[:, 2]
+        cmd_mag = cmd[:, 2].abs()
+        signed_wz = wz * torch.sign(cmd[:, 2])
+        spinning = signed_wz > 0.12
+        active = on_flat & pure_yaw & spinning
+        track_quality = (signed_wz / cmd_mag.clamp_min(0.20)).clamp(0.0, 1.0)
 
-    total = 0.45 * trot_f + 0.55 * lift_score + rhythm_bonus
-    if getattr(robot_data, "projected_gravity_b", None) is not None:
-        total = total * (-tensor(robot_data.projected_gravity_b)[:, 2]).clamp(0.0, 0.7) / 0.7
-    return torch.where(active, total, 0.0)
+        sensor = env.scene.sensors[sensor_cfg.name]
+        raw_forces = getattr(sensor.data, "net_normal_forces_w", None)
+        if raw_forces is None:
+            raw_forces = sensor.data.net_forces_w
+        forces = tensor(raw_forces)[:, sensor_cfg.body_ids, :].norm(dim=-1)
+        grounded = forces > float(force_threshold)
+        # Canonical WHEEL_CONTACTS order [0:FR, 1:FL, 2:RR, 3:RL]: crisp 2-beat diagonal trot
+        diag_a = grounded[:, 0] & grounded[:, 3] & (~grounded[:, 1]) & (~grounded[:, 2])  # FL+RR airborne
+        diag_b = grounded[:, 1] & grounded[:, 2] & (~grounded[:, 0]) & (~grounded[:, 3])  # FR+RL airborne
+        trot = diag_a | diag_b
+        trot_f = trot.float()
+
+        # Stateful EMA of diagonal duty-cycle share (0.5 = perfectly symmetric 50:50 stepping)
+        self.diag_ema = torch.where(
+            active & trot,
+            0.96 * self.diag_ema + 0.04 * diag_a.float(),
+            torch.where(active, self.diag_ema, 0.90 * self.diag_ema + 0.05),
+        )
+        balance = (1.0 - 2.0 * (self.diag_ema - 0.5).abs()).clamp(0.25, 1.0)
+
+        # Speed-adaptive target lift: 3.8 cm @ 0.3 rad/s -> 5.5 cm @ 1.0 -> 6.5 cm @ >=1.4 rad/s
+        eff_target_lift = (0.030 + 0.025 * cmd_mag).clamp(min=0.035, max=max(float(target_lift_m), 0.035))
+        pos_attr = getattr(robot_data, "body_pos_w", None)
+        if pos_attr is None:
+            pos_attr = getattr(robot_data, "body_link_pos_w", None)
+        if pos_attr is not None:
+            wheel_z = tensor(pos_attr)[:, asset_cfg.body_ids, 2]
+            z_gnd = torch.where(grounded, wheel_z, torch.full_like(wheel_z, 1.0e6)).amin(dim=1, keepdim=True)
+            z_lift = (wheel_z - z_gnd).clamp(min=0.0, max=0.09)
+            lift_norm = (z_lift / eff_target_lift.unsqueeze(1)).clamp(0.0, 1.0)
+            # Both airborne diagonal wheels must lift together (60% pair mean + 40% pair min)
+            lift_a = 0.60 * (0.5 * (lift_norm[:, 1] + lift_norm[:, 2])) + 0.40 * torch.minimum(lift_norm[:, 1], lift_norm[:, 2])
+            lift_b = 0.60 * (0.5 * (lift_norm[:, 0] + lift_norm[:, 3])) + 0.40 * torch.minimum(lift_norm[:, 0], lift_norm[:, 3])
+            lift_score = torch.where(diag_a, lift_a, torch.where(diag_b, lift_b, torch.zeros_like(trot_f)))
+            prev_peak = self.peak_lift
+            self.peak_lift = torch.where(
+                (~grounded) & active.unsqueeze(1),
+                torch.maximum(self.peak_lift, lift_norm),
+                torch.zeros_like(self.peak_lift),
+            )
+            td_lift_scale = 0.20 + 0.80 * torch.maximum(prev_peak, lift_norm)
+        else:
+            lift_score = torch.zeros_like(trot_f)
+            td_lift_scale = torch.ones_like(forces)
+
+        first_contact = tensor(sensor.compute_first_contact(env.step_dt))[:, sensor_cfg.body_ids].float()
+        last_air = tensor(sensor.data.last_air_time)[:, sensor_cfg.body_ids]
+        hw = max(float(air_time_half_width_s), 1.0e-3)
+        beat = (1.0 - (last_air - float(target_air_time_s)).abs() / hw).clamp_min(0.0)
+        rhythm_bonus = 2.5 * (beat * td_lift_scale * first_contact).sum(dim=1)
+
+        total = (0.15 * trot_f + 1.00 * lift_score + 0.65 * rhythm_bonus) * balance * track_quality
+        if getattr(robot_data, "projected_gravity_b", None) is not None:
+            total = total * (-tensor(robot_data.projected_gravity_b)[:, 2]).clamp(0.0, 0.7) / 0.7
+        return torch.where(active, total, 0.0)
 
 
 def obstacle_trot_cadence(env, sensor_cfg, command_name='base_velocity', force_threshold=10.0,
@@ -1516,13 +1556,16 @@ def knee_collapse_guard_l2(
     smooth_terrains=SMOOTH_ROLLING_TERRAINS,
     calf_signs: tuple[float, ...] = (1.0, -1.0, -1.0, 1.0),
     max_penalty: float = 4.0,
+    command_name: str = 'base_velocity',
+    pure_yaw_min_calf_rad: float | None = None,
 ) -> torch.Tensor:
     """Unilateral quadratic penalty when any knee collapses below ``min_calf_rad`` on flat/slopes.
 
     Signed knee angle follows Thunder V5 URDF POSE (FR:+1.96, FL:-1.96, RR:-1.96, RL:+1.96),
     where smaller magnitude means collapsing/buckling toward the chassis. Zero on stairs/boxes
-    so climbing retains full leg-tuck clearance, clamped & upright-gated to prevent fallen-robot
-    value-function spikes, and exactly L/R sagittal mirror invariant.
+    so climbing retains full leg-tuck clearance; optionally relaxes to ``pure_yaw_min_calf_rad``
+    strictly on flat pure-yaw commands to unlock 5-8 cm swing-leg flexion without compromising
+    straight flat/braking/slope knee stiffness.
     """
     robot = env.scene[asset_cfg.name]
     data = robot.data
@@ -1541,7 +1584,12 @@ def knee_collapse_guard_l2(
         signs = q.new_tensor(sign_list)
         cache[ckey] = signs
     signed_calf = q * signs
-    deficit = (float(min_calf_rad) - signed_calf).clamp_min(0.0)
+    if pure_yaw_min_calf_rad is not None and getattr(env, 'command_manager', None) is not None:
+        pure_yaw_flat = _terrain_type_mask(env, ('flat',)) & _pure_yaw_cmd_mask(env, command_name)
+        min_calf = torch.where(pure_yaw_flat, float(pure_yaw_min_calf_rad), float(min_calf_rad)).unsqueeze(1)
+    else:
+        min_calf = float(min_calf_rad)
+    deficit = (min_calf - signed_calf).clamp_min(0.0)
     cost = deficit.square().sum(dim=1).clamp(max=float(max_penalty))
     if getattr(data, 'projected_gravity_b', None) is not None:
         cost = cost * (-tensor(data.projected_gravity_b)[:, 2]).clamp(0.0, 0.7) / 0.7

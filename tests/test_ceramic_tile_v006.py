@@ -104,8 +104,8 @@ except ImportError:
 
 class CeramicTileV006OfflineTests(unittest.TestCase):
     def test_v006_constants_target_ceramic_tile_and_bidirectional_stairs(self):
-        self.assertEqual(VERSION, "0.0.10")
-        self.assertEqual(TERRAIN_SCHEMA, "thunder_locomotion_v0_0_10")
+        self.assertEqual(VERSION, "0.0.10b")
+        self.assertEqual(TERRAIN_SCHEMA, "thunder_locomotion_v0_0_10b")
         self.assertEqual(TERRAIN_BASE_FRICTION, 0.01)
         self.assertEqual(DEFAULT_ROBOT_FRICTION, 0.85)
         self.assertEqual(CERAMIC_TILE_FRICTION_RANGE, (0.35, 0.65))
@@ -168,15 +168,15 @@ class CeramicTileV006OfflineTests(unittest.TestCase):
         self.assertEqual(STAIR_STRAIGHT_YAW_DEADBAND_RAD, 0.052)
         self.assertEqual(STAIR_STRAIGHT_MAX_PENALTY, 4.0)
         self.assertEqual(BRAKING_PITCH_ROLL_RATE_L2_WEIGHT, -0.22)
-        self.assertEqual(REGEN_BUS_POWER_THRESHOLD_W, 280.0)
-        self.assertEqual(REGEN_JOINT_POWER_THRESHOLD_W, 110.0)
-        self.assertEqual(REGEN_POWER_BARRIER_WEIGHT, -0.35)
-        self.assertEqual(FRESH_PURE_YAW_POSTURE_SCALE, 5.0)
-        self.assertEqual(FRESH_PURE_YAW_LEG_VEL_SCALE, 5.0)
+        self.assertEqual(REGEN_BUS_POWER_THRESHOLD_W, 220.0)
+        self.assertEqual(REGEN_JOINT_POWER_THRESHOLD_W, 90.0)
+        self.assertEqual(REGEN_POWER_BARRIER_WEIGHT, -1.20)
+        self.assertEqual(FRESH_PURE_YAW_POSTURE_SCALE, 1.5)
+        self.assertEqual(FRESH_PURE_YAW_LEG_VEL_SCALE, 1.0)
         self.assertEqual(FRESH_PURE_YAW_ALLOW_AIR_WHEELS, 2.0)
-        self.assertEqual(PURE_YAW_TROT_RHYTHM_WEIGHT, 1.0)
-        self.assertEqual(PURE_YAW_TARGET_AIR_TIME_S, 0.20)
-        self.assertEqual(PURE_YAW_TARGET_LIFT_M, 0.06)
+        self.assertEqual(PURE_YAW_TROT_RHYTHM_WEIGHT, 2.4)
+        self.assertEqual(PURE_YAW_TARGET_AIR_TIME_S, 0.18)
+        self.assertEqual(PURE_YAW_TARGET_LIFT_M, 0.065)
         self.assertEqual(FRESH_OBSTACLE_TROT_WEIGHT, 0.45)
 
     def test_stair_stall_progress_ratio_supports_custom_threshold(self):
@@ -786,13 +786,13 @@ class CeramicTileV006IsaacLabTests(unittest.TestCase):
         from isaaclab.managers import SceneEntityCfg
         from thunder_lab3.tasks.thunder.mdp import terms as mdp_terms
 
-        # 1. regen_bus_power_barrier_l2: zero on motoring (+power) and mild regen (<=280W tot, <=110W/joint),
-        #    steep quadratic penalty on bus-killing regen slams, capped at 12.0.
+        # 1. regen_bus_power_barrier_l2: zero on motoring (+power) and mild regen (<=220W tot, <=90W/joint),
+        #    steep quadratic penalty on bus-killing regen slams, capped at 16.0.
         tau = torch.tensor([
             [50.0, 50.0, 10.0, 10.0],     # env 0: positive motoring (+500W) -> 0.0
-            [-20.0, -20.0, -5.0, -5.0],   # env 1: gentle braking (80+80+50+50=260W <=280, max 80<=110) -> 0.0
-            [-60.0, -60.0, -15.0, -15.0], # env 2: 240+240+150+150=780W tot (>280 by 500) + joint excess
-            [-120.0, -120.0, -17.0, -17.0],  # env 3: massive slam -> clamped at 12.0
+            [-15.0, -15.0, -4.0, -4.0],   # env 1: gentle braking (60+60+40+40=200W <=220, max 60<=90) -> 0.0
+            [-40.0, -40.0, -12.0, -12.0], # env 2: 160+160+120+120=560W tot (>220 by 340) + joint excess
+            [-120.0, -120.0, -17.0, -17.0],  # env 3: massive slam -> clamped at 16.0
         ])
         vel = torch.tensor([
             [4.0, 4.0, 10.0, 10.0],
@@ -805,56 +805,71 @@ class CeramicTileV006IsaacLabTests(unittest.TestCase):
         r_cfg.joint_ids = [0, 1, 2, 3]
         reg = mdp_terms.regen_bus_power_barrier_l2(r_env, r_cfg)
         torch.testing.assert_close(reg[:2], torch.zeros(2), atol=1e-6, rtol=0)
-        exp2 = ((780.0 - 280.0) / 250.0) ** 2 + 2.0 * ((240.0 - 110.0) / 120.0) ** 2 + 2.0 * ((150.0 - 110.0) / 120.0) ** 2
+        exp2 = ((560.0 - 220.0) / 160.0) ** 2 + 2.0 * ((160.0 - 90.0) / 80.0) ** 2 + 2.0 * ((120.0 - 90.0) / 80.0) ** 2
         torch.testing.assert_close(reg[2], torch.tensor(exp2), atol=1e-4, rtol=0)
-        torch.testing.assert_close(reg[3], torch.tensor(12.0), atol=1e-5, rtol=0)
+        torch.testing.assert_close(reg[3], torch.tensor(16.0), atol=1e-5, rtol=0)
 
-        # 2. pure_yaw_trot_rhythm + pure_yaw_allow_air_wheels:
-        #    env 0: flat pure yaw +1.5, spinning +1.4, diagonal FR+RL lifted 6cm + FL touchdown at 0.20s -> high bonus, 0 air penalty
-        #    env 1: flat pure yaw +1.5, stalled wz=0.0 -> 0.0 rhythm bonus
-        #    env 2: flat pure yaw +1.5, 3 wheels airborne (hop!) -> 0.0 trot/lift, 1.0 air penalty
-        #    env 3: flat straight cruise (1.5, 0, 0), 2 wheels airborne -> 0.0 rhythm, 2.0 air penalty
-        #    env 4: stairs pure yaw -> 0.0 rhythm
-        n = 5
+        # 2. PureYawTrotRhythm stateful 4-6.5 cm lift + 50:50 EMA balance + pure_yaw_allow_air_wheels + knee_collapse relaxation:
+        #    env 0: flat pure yaw +1.5, spinning +1.5, FR+RL lifted 6.5 cm (high-step trot)
+        #    env 1: flat pure yaw +1.5, spinning +1.5, FR+RL lifted only 1.0 cm (low skim) -> much lower than env 0
+        #    env 2: flat pure yaw +1.5, stalled wz=0.0 -> 0.0 rhythm
+        #    env 3: flat pure yaw +1.5, 3 wheels airborne (hop!) -> 0.0 trot/lift, 1.0 air penalty
+        #    env 4: flat straight cruise (1.5, 0, 0), 2 wheels airborne -> 0.0 rhythm, 2.0 air penalty
+        #    env 5: stairs pure yaw -> 0.0 rhythm
+        n = 6
         forces = torch.zeros(n, 4, 3)
         forces[:, :, 2] = 100.0
-        forces[0, 0, 2] = 0.0; forces[0, 3, 2] = 0.0  # env 0: FR+RL air, FL+RR grounded (2-beat trot)
-        forces[1, 0, 2] = 0.0; forces[1, 3, 2] = 0.0  # env 1: same, but stalled
-        forces[2, 0, 2] = 0.0; forces[2, 1, 2] = 0.0; forces[2, 3, 2] = 0.0  # env 2: 3 wheels air
-        forces[3, 0, 2] = 0.0; forces[3, 3, 2] = 0.0  # env 3: straight cruise 2 wheels air
-        forces[4, 0, 2] = 0.0; forces[4, 3, 2] = 0.0  # env 4: stairs
+        for ei in (0, 1, 2, 4, 5):
+            forces[ei, 0, 2] = 0.0; forces[ei, 3, 2] = 0.0  # FR+RL airborne (diag_b)
+        forces[3, 0, 2] = 0.0; forces[3, 1, 2] = 0.0; forces[3, 3, 2] = 0.0  # 3 wheels airborne
 
         body_pos = torch.zeros(n, 4, 3)
         body_pos[:, :, 2] = 0.10
-        body_pos[0, 0, 2] = 0.16; body_pos[0, 3, 2] = 0.16  # 6 cm lift on FR+RL
+        body_pos[0, 0, 2] = 0.165; body_pos[0, 3, 2] = 0.165  # 6.5 cm clean diagonal lift
+        body_pos[1, 0, 2] = 0.110; body_pos[1, 3, 2] = 0.110  # 1.0 cm skim
 
         first_c = torch.zeros(n, 4, dtype=torch.bool)
-        first_c[0, 1] = True  # FL just landed after ideal 0.20s swing
         last_air = torch.zeros(n, 4)
-        last_air[0, 1] = 0.20
 
-        ang = torch.tensor([[0, 0, 1.4], [0, 0, 0.0], [0, 0, 1.4], [0, 0, 0.0], [0, 0, 1.4]], dtype=torch.float32)
-        cmds = torch.tensor([[0, 0, 1.5], [0, 0, 1.5], [0, 0, 1.5], [1.5, 0, 0.0], [0, 0, 1.5]], dtype=torch.float32)
+        ang = torch.tensor([[0, 0, 1.5], [0, 0, 1.5], [0, 0, 0.0], [0, 0, 1.5], [0, 0, 0.0], [0, 0, 1.5]], dtype=torch.float32)
+        cmds = torch.tensor([[0, 0, 1.5], [0, 0, 1.5], [0, 0, 1.5], [0, 0, 1.5], [1.5, 0, 0.0], [0, 0, 1.5]], dtype=torch.float32)
         grav = torch.tensor([[0, 0, -1.0]] * n, dtype=torch.float32)
+        q_calves = torch.tensor([[1.50, -1.96, -1.96, 1.50]] * n, dtype=torch.float32)  # FR/RL flexed to 1.50 (<1.65, >1.30)
         sensor = NS(
             data=NS(net_normal_forces_w=NS(torch=forces), last_air_time=NS(torch=last_air)),
             compute_first_contact=lambda dt: first_c,
         )
-        robot = NS(data=NS(root_ang_vel_b=NS(torch=ang), body_pos_w=NS(torch=body_pos), projected_gravity_b=NS(torch=grav)))
+        robot = NS(
+            joint_names=["fr_calf_joint", "fl_calf_joint", "rr_calf_joint", "rl_calf_joint"],
+            data=NS(root_ang_vel_b=NS(torch=ang), body_pos_w=NS(torch=body_pos), projected_gravity_b=NS(torch=grav), joint_pos=NS(torch=q_calves)),
+        )
         class Scene(dict):
             sensors = {"contact_forces": sensor}
         sc_obj = Scene(robot=robot)
         p_env = NS(num_envs=n, device="cpu", step_dt=0.02, scene=sc_obj, command_manager=NS(get_command=lambda _: cmds))
-        acfg = NS(name="robot", body_ids=[0, 1, 2, 3])
+        acfg = NS(name="robot", body_ids=[0, 1, 2, 3], joint_ids=[0, 1, 2, 3])
         scfg = NS(name="contact_forces", body_ids=[0, 1, 2, 3])
-        flat_mask = torch.tensor([True, True, True, True, False])
+        flat_mask = torch.tensor([True, True, True, True, True, False])
+        term = mdp_terms.PureYawTrotRhythm(NS(params={}), p_env)
         with patch.object(mdp_terms, "_terrain_type_mask", side_effect=lambda _e, ts: flat_mask if "flat" in ts else torch.zeros(n, dtype=torch.bool)):
-            rhythm = mdp_terms.pure_yaw_trot_rhythm(p_env, acfg, scfg)
+            rhythm_1 = term(p_env, acfg, scfg)
             air_pen = mdp_terms.smooth_terrain_wheel_airborne(p_env, scfg, pure_yaw_allow_air_wheels=2.0)
-        # env 0: 0.45*1 + 0.55*1 + 3.0*1 = 4.0; envs 1..4 = 0.0
-        torch.testing.assert_close(rhythm, torch.tensor([4.0, 0.0, 0.0, 0.0, 0.0]), atol=1e-5, rtol=0)
-        # air penalty: env 0 (2 air, allowed 2) = 0; env 2 (3 air, allowed 2) = 1; env 3 (straight, 2 air) = 2
-        torch.testing.assert_close(air_pen, torch.tensor([0.0, 0.0, 1.0, 2.0, 0.0]), atol=1e-5, rtol=0)
+            knee_pen = mdp_terms.knee_collapse_guard_l2(p_env, acfg, pure_yaw_min_calf_rad=1.30)
+            # High 6.5 cm lift beats 1.0 cm skim by >3x; envs 2..5 are strictly 0.0
+            self.assertGreater(float(rhythm_1[0]), 3.0 * float(rhythm_1[1]))
+            torch.testing.assert_close(rhythm_1[2:], torch.zeros(4), atol=1e-6, rtol=0)
+            # 1-sided limp over 35 steps drops balance multiplier significantly vs reset
+            for _ in range(35):
+                rhythm_limp = term(p_env, acfg, scfg)
+            self.assertLess(float(rhythm_limp[0]), 0.55 * float(rhythm_1[0]))
+            term.reset(torch.tensor([0]))
+            torch.testing.assert_close(term.diag_ema[0], torch.tensor(0.5), atol=1e-6, rtol=0)
+        # air penalty: env 0 (2 air, allowed 2) = 0; env 3 (3 air, allowed 2) = 1; env 4 (straight, 2 air) = 2
+        torch.testing.assert_close(air_pen, torch.tensor([0.0, 0.0, 0.0, 1.0, 2.0, 0.0]), atol=1e-5, rtol=0)
+        # knee guard: 1.50 rad is FREE on flat pure yaw (envs 0..3), PENALIZED on flat straight (env 4), FREE on stairs (env 5)
+        torch.testing.assert_close(knee_pen[:4], torch.zeros(4), atol=1e-6, rtol=0)
+        self.assertGreater(float(knee_pen[4]), 0.04)
+        torch.testing.assert_close(knee_pen[5], torch.tensor(0.0), atol=1e-6, rtol=0)
 
 
 if __name__ == "__main__":

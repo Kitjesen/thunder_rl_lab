@@ -13,11 +13,11 @@ import numpy as np
 import torch
 
 # Release version, task & schema identifiers
-VERSION = "0.0.10"
+VERSION = "0.0.10b"
 LOCOMOTION_TASK_ID = "Thunder-Locomotion-v0"
 LEGACY_TASK_ID = "Thunder-Newpose-Newton3-v0"
 EXPERIMENT_NAME = "thunder_locomotion"
-TERRAIN_SCHEMA = "thunder_locomotion_v0_0_10"
+TERRAIN_SCHEMA = "thunder_locomotion_v0_0_10b"
 PHYSICS_SCHEMA = "newton_mjwarp_triangle_v1"
 
 # PPO / MoE-CTS anti-divergence, annealing & blind-student balance
@@ -113,17 +113,18 @@ HIP_TORQUE_DEADBAND_WEIGHT = -1.2e-4       # Gated strictly to straight flat/sta
 HIP_TORQUE_DEADBAND_MAX_PENALTY = 5000.0   # Per-env cap bounding extreme collision torque spikes
 FRESH_JOINT_POWER_WEIGHT = -5.0e-5         # Gentle real-motor power discipline trimming negative fighting work without hurting climb
 FRESH_JOINT_NEG_POWER_SCALE = 1.5          # 1.5x penalty on dissipative/fighting negative work while preserving climbing lift
-REGEN_BUS_POWER_THRESHOLD_W = 280.0        # Free <=280 W total 16-motor regen (gentle decel/climbing); curbs 900-1900 W bus overVoltage slams
-REGEN_BUS_POWER_SCALE_W = 250.0            # Normalized total bus regen excess scale
-REGEN_JOINT_POWER_THRESHOLD_W = 110.0      # Free <=110 W single-motor regen; curbs 400-1370 W calf/wheel back-EMF spikes
-REGEN_JOINT_POWER_SCALE_W = 120.0          # Normalized per-joint regen excess scale
-REGEN_POWER_BARRIER_WEIGHT = -0.35         # Hardware DC-bus overVoltage protection trained directly into policy deceleration & landings
-REGEN_POWER_BARRIER_MAX_PENALTY = 12.0     # Per-env cap keeping critic value loss bounded under extreme collision impacts
+REGEN_BUS_POWER_THRESHOLD_W = 220.0        # Free <=220 W total 16-motor regen; sharply curbs >600-1600 W landing/e-stop bus slams
+REGEN_BUS_POWER_SCALE_W = 160.0            # Tighter total bus regen excess scale (700 W -> 9.0x excess)
+REGEN_JOINT_POWER_THRESHOLD_W = 90.0       # Free <=90 W single-motor regen; curbs >300 W calf/wheel back-EMF spikes
+REGEN_JOINT_POWER_SCALE_W = 80.0           # Tighter per-joint regen excess scale (330 W -> 9.0x excess)
+REGEN_POWER_BARRIER_WEIGHT = -1.20         # Strong hardware DC-bus overVoltage protection on descents, drops & e-stops (zero on climbs/accel)
+REGEN_POWER_BARRIER_MAX_PENALTY = 16.0     # Per-env cap keeping critic value loss bounded under extreme collision impacts
 LEG_TORQUE_BARRIER_NM = 90.0               # Gentle unilateral ceiling preserving 25% RS04 headroom below 120 Nm limit
 LEG_TORQUE_BARRIER_SCALE_NM = 30.0         # Normalized excess scale ((120 - 90)/30 = 1.0)
 LEG_TORQUE_BARRIER_WEIGHT = -0.20          # Trims 109-120 Nm landing/stair slams back to 85-90 Nm with zero <=90 Nm drag
 LEG_TORQUE_BARRIER_MAX_PENALTY = 16.0      # Per-env cap preventing fallen-robot value-function spikes
 KNEE_COLLAPSE_MIN_CALF_RAD = 1.65          # Safe downhill/braking knee floor (~0.40 m stance; POSE is 1.96 rad / 0.456 m)
+KNEE_COLLAPSE_PURE_YAW_MIN_CALF_RAD = 1.30 # Unlocks 5-8 cm swing-leg knee flexion during flat pure yaw while still blocking collapse
 KNEE_COLLAPSE_GUARD_L2_WEIGHT = -15.0      # Steep unilateral wall below 1.65 rad on flat/slopes (leaves stairs/boxes free)
 THUNDER_WHEEL_RADIUS_M = 0.10              # Thunder V5 rubber wheel radius (m) from thunder_v5.urdf
 WHEEL_RADIUS_MARGIN_COMPENSATION_M = 0.01  # Offsets Newton 0.01 m shape margin so R_eff == 0.100 m (1:1 speed vs real/MuJoCo)
@@ -175,15 +176,15 @@ FRESH_SMOOTH_SYMMETRY_WEIGHT = -0.80         # Explicit L/R sagittal mirror symm
 FRESH_SMOOTH_SYMMETRY_LAT_STD = 0.35         # Smooth Gaussian relaxation during lateral strafing / high-G cornering
 FRESH_SMOOTH_SYMMETRY_PURE_YAW_FLOOR = 0.0   # Unlocks alternating FR+RL <-> FL+RR diagonal wheel lift during pure yaw (0 L/R lock)
 FRESH_SMOOTH_SYMMETRY_PURE_YAW_DIAG_SCALE = 2.0  # Pure-yaw diagonal pair equality ((FR-RL)^2 + (FL-RR)^2): crushes single-leg/front crouch while allowing crisp diagonal trot lift
-FRESH_PURE_YAW_POSTURE_SCALE = 5.0           # Relaxes flat thigh/calf posture lock (20x -> 5x) during pure yaw for clean 5-7 cm wheel lift
-FRESH_PURE_YAW_LEG_VEL_SCALE = 5.0           # Relaxes flat leg-vel damping (20x -> 5x) during pure yaw for rhythmic diagonal stepping
+FRESH_PURE_YAW_POSTURE_SCALE = 1.5           # Relaxes flat thigh/calf posture lock (20x -> 1.5x) during pure yaw so wheels reach 5-6 cm lift
+FRESH_PURE_YAW_LEG_VEL_SCALE = 1.0           # Relaxes flat leg-vel damping (20x -> 1x) during pure yaw so swing legs lift freely without drag
 FRESH_PURE_YAW_ALLOW_AIR_WHEELS = 2.0        # Exempts up to 2 airborne wheels (diagonal trot) during flat pure yaw while curbing >=3 wheel hops
-PURE_YAW_TROT_RHYTHM_WEIGHT = 1.0            # Rewards clean 2-beat diagonal cadence, ~200 ms rhythmic swing, and 5-7 cm wheel lift during flat pure yaw
+PURE_YAW_TROT_RHYTHM_WEIGHT = 2.4            # Drives crisp 50:50 symmetric 2-beat diagonal trot with 4-6.5 cm wheel lift & ~180 ms swing
 PURE_YAW_MIN_CMD_RAD_S = 0.20                # Pure-yaw rhythm gate lower yaw command bound (covers +-0.3..+-2.2 rad/s)
 PURE_YAW_MAX_LIN_CMD_MPS = 0.20              # Pure-yaw rhythm gate upper linear speed bound (exempts running turns)
-PURE_YAW_TARGET_AIR_TIME_S = 0.20            # Target rhythmic swing duration (200 ms -> ~2.5 Hz crisp cadence instead of 120 ms micro-shuffles)
-PURE_YAW_AIR_TIME_HALF_WIDTH_S = 0.08        # Triangular air-time reward window [0.12, 0.28] s peaking at 0.20 s
-PURE_YAW_TARGET_LIFT_M = 0.06                # Target wheel clearance (6 cm above stance plane; capped at 8 cm to prevent wild kicks)
+PURE_YAW_TARGET_AIR_TIME_S = 0.18            # Target rhythmic swing duration (180 ms -> ~2.5 Hz crisp cadence)
+PURE_YAW_AIR_TIME_HALF_WIDTH_S = 0.08        # Triangular air-time reward window [0.10, 0.26] s peaking at 0.18 s
+PURE_YAW_TARGET_LIFT_M = 0.065               # Max speed-adaptive wheel lift target (3.8 cm @ 0.3 rad/s -> 6.5 cm @ >=1.4 rad/s)
 FRESH_LEG_JOINT_VEL_L2_WEIGHT = -1.0e-3      # 1x light global damping on stairs/boxes/rough/wave (~-0.05/s on L9 stairs)
 FRESH_SMOOTH_LEG_VEL_SCALE = 20.0            # -0.02 on flat & smooth slopes (allows static slope lean, kills 1.75 Hz pumping)
 
