@@ -496,8 +496,10 @@ class VisionRewardsCfg:
         params={
             "sensor_cfg": WHEEL_CONTACTS,
             "asset_cfg": WHEEL_BODIES_CFG,
+            "min_air_s": 0.05,
+            "max_air_s": 0.26,
             "min_clear_m": 0.03,
-            "full_clear_m": 0.10,
+            "full_clear_m": 0.09,
         },
     )
     obstacle_trot = RewardTermCfg(

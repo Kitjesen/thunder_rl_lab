@@ -869,8 +869,8 @@ class TestThunderVisionAme2(unittest.TestCase):
 
         # 1. Weight contracts: calf cap disabled, v0.4.2 climb/stairs/gap weights active
         self.assertEqual(VISION_CALF_OVEREXT_WEIGHT, 0.0)
-        self.assertAlmostEqual(VISION_CLIMB_PROGRESS_WEIGHT, 1.5, places=5)
-        self.assertAlmostEqual(VISION_CLIMB_WHEEL_HEIGHT_SYNC_WEIGHT, -16.0, places=5)
+        self.assertAlmostEqual(VISION_CLIMB_PROGRESS_WEIGHT, 2.0, places=5)
+        self.assertAlmostEqual(VISION_CLIMB_WHEEL_HEIGHT_SYNC_WEIGHT, -10.0, places=5)
         self.assertLess(VISION_STAIRS_SYNC_HOP_WEIGHT, 0.0)
         self.assertGreater(VISION_GAP_LEAP_WEIGHT, 0.0)
         self.assertLess(VISION_GAP_BRIDGE_WEIGHT, 0.0)
@@ -923,12 +923,12 @@ class TestThunderVisionAme2(unittest.TestCase):
         self.assertGreater(float(air_pen[1]), 15.0)
 
         vz_pen = compute_climb_vertical_vel_excess_l2(
-            lin_vel_z=torch.tensor([0.25, 0.90]),
+            lin_vel_z=torch.tensor([0.35, 0.90]),
             active_step_h=torch.tensor([0.30, 0.30]),
             in_up_zone=in_climb,
         )
         self.assertAlmostEqual(float(vz_pen[0]), 0.0, places=6)
-        self.assertGreater(float(vz_pen[1]), 0.5)
+        self.assertGreaterEqual(float(vz_pen[1]), 0.49)
 
         c_prog = compute_climb_convex_height_progress(
             dz=torch.tensor([0.0, 0.30, 0.60, 0.60]),

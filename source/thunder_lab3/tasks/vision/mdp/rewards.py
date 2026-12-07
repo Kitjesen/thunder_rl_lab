@@ -38,7 +38,9 @@ from ..config import (
     VISION_CLIMB_MIN_DECK_Z_M,
     VISION_CLIMB_PROGRESS_REF_M,
     VISION_CLIMB_SUMMIT_AIRBORNE_DECAY_S,
+    VISION_CLIMB_SUMMIT_AIRBORNE_GRACE_S,
     VISION_CLIMB_SUMMIT_AIRBORNE_MIN_SCALE,
+    VISION_CLIMB_SUMMIT_HEIGHT_BONUS_SLOPE,
     VISION_CLIMB_WHEEL_HEIGHT_SYNC_DEADBAND_M,
     VISION_CLIMB_WHEEL_HEIGHT_SYNC_REAR_SCALE,
     VISION_DESCENT_KNEE_LOCK_DEADBAND_RAD,
@@ -308,7 +310,9 @@ class _SharedClimbTracker:
         root_z = tensor(robot.data.root_pos_w)[:, 2]
         origin_z = env.scene.env_origins[:, 2]
         wheel_z = tensor(robot.data.body_pos_w)[:, asset_cfg.body_ids, 2]
-        wheel_f = torch.linalg.norm(tensor(sensor.data.net_normal_forces_w)[:, sensor_cfg.body_ids], dim=-1)
+        # Use 4-substep (20 ms) peak contact history matching v0.4.2 so 5 ms substep bounce chatter never nukes summit bonus
+        wf_hist = tensor(sensor.data.net_normal_forces_w_history)[:, :, sensor_cfg.body_ids, :]
+        wheel_f = torch.linalg.norm(wf_hist, dim=-1).amax(dim=1)
         wheel_contact = wheel_f > float(VISION_CLIMB_CONTACT_THRESHOLD_N)
         n_grounded = wheel_contact.sum(dim=1)
 
@@ -328,11 +332,13 @@ class _SharedClimbTracker:
             max_achieved_z=self.max_achieved_z,
             summit_reached=self.summit_reached,
         )
-        # v0.4.2 airborne discount on summit bonus: grounded bridging keeps 100%, 4-wheel jumping drops down to 5%
+        # v0.4.2 height-scaled summit bonus with airborne discount: grounded bridging keeps 100%, jumping drops to 5%
+        air_ex = (self.climb_airborne_s - float(VISION_CLIMB_SUMMIT_AIRBORNE_GRACE_S)).clamp_min(0.0)
         air_scale = torch.exp(
-            -self.climb_airborne_s / max(float(VISION_CLIMB_SUMMIT_AIRBORNE_DECAY_S), 1.0e-6)
+            -air_ex / max(float(VISION_CLIMB_SUMMIT_AIRBORNE_DECAY_S), 1.0e-6)
         ).clamp(min=float(VISION_CLIMB_SUMMIT_AIRBORNE_MIN_SCALE))
-        bonus = bonus_raw * air_scale
+        height_scale = 1.0 + float(VISION_CLIMB_SUMMIT_HEIGHT_BONUS_SLOPE) * wall_h.clamp_min(0.0)
+        bonus = bonus_raw * height_scale * air_scale
 
         # v0.4.2 per-step convex height progress (dense shaping that blocks low leaning & mid-air pogoing)
         dz = root_z - (origin_z + float(POSE_CONTACT_HEIGHT))
@@ -562,8 +568,8 @@ def wheel_edge_penalty(
         cols = terrain.terrain_types.unsqueeze(1).expand_as(iy)
         on_edge = edge_masks[rows, cols, ix, iy] & in_bounds
         edge_pen = (on_edge & grounded).float().sum(dim=1)
-        # Never punish front wheels for grabbing the top 5 cm lip of a wall they are actively climbing up
-        edge_pen = torch.where(is_active_climb_zone(env), torch.zeros_like(edge_pen), edge_pen)
+        # Never punish climb tiles for touching wall lips on approach, climb, or summit transition
+        edge_pen = torch.where(_mask_union(env, CLIMB_VISION_TERRAINS), torch.zeros_like(edge_pen), edge_pen)
 
     dip_margins = _pit_dip_margins(env, wheel_pos_w.dtype)
     void_clr = _pit_void_clearances(env, wheel_pos_w.dtype)
@@ -583,20 +589,25 @@ def wheel_edge_penalty(
 
 
 def parkour_stall_penalty(env, min_cmd_x: float = 0.12) -> torch.Tensor:
-    """Penalize stalling at walls/gaps/stones/stairs_up (7x = -14.0 effective inside active climb matching v0.4.2)."""
+    """Penalize stalling at walls/gaps/stones/stairs_up (7x = -14.0 effective across pre-summit climb approach & ascent)."""
     is_parkour = _mask_union(env, PARKOUR_VISION_TERRAINS + ("stairs_up",))
     cmd_x = env.command_manager.get_command("base_velocity")[:, 0]
     vel_x = tensor(env.scene["robot"].data.root_lin_vel_b)[:, 0]
     vz = tensor(env.scene["robot"].data.root_lin_vel_w)[:, 2].clamp_min(0.0)
 
+    on_climb = _mask_union(env, CLIMB_VISION_TERRAINS)
+    tracker = getattr(env, "_thunder_vision_climb_tracker", None)
+    summit = tracker.summit_reached if tracker is not None else torch.zeros_like(on_climb)
     in_climb = is_active_climb_zone(env)
     allow_vz = is_near_chasm(env) | _mask_union(env, ("stairs_up",))
-    # v0.4.2 wall stall: v_eff = vx+ + 1.6 * vz+, req = clamp(0.65 * cmd_x, max=0.35), active until wall_h - 5 cm
+    # v0.4.2 wall stall: v_eff = vx+ + 1.6 * vz+, req = clamp(0.65 * cmd_x, max=0.35), active across ENTIRE pre-summit climb
+    # (blocks vision policy from parking at ~0.85 m outside +0.72 m climb_near_mask to dodge -14.0!)
     wall_h, _, _ = _tile_climb_heights(env)
     origin_z = env.scene.env_origins[:, 2]
     dz = tensor(env.scene["robot"].data.root_pos_w)[:, 2] - (origin_z + float(POSE_CONTACT_HEIGHT))
     not_at_top = dz < (wall_h - 0.05).clamp_min(0.12)
-    climb_stall_active = in_climb & not_at_top
+    settled = env.episode_length_buf >= 15
+    climb_stall_active = on_climb & (~summit) & not_at_top & (in_climb | settled)
 
     climb_flow = vel_x.clamp_min(0.0) + 1.6 * vz
     climb_req = (0.65 * cmd_x).clamp(min=0.18, max=0.35)
@@ -617,7 +628,10 @@ def parkour_rebound_penalty(env, min_cmd_x: float = 0.20) -> torch.Tensor:
     vel_x = tensor(env.scene["robot"].data.root_lin_vel_b)[:, 0]
     back = (-vel_x - 0.06).clamp(0.0, 1.0)
     pen = back + 2.0 * back.square()
-    scale = torch.where(is_active_climb_zone(env), torch.full_like(pen, 2.5), torch.ones_like(pen))
+    on_climb = _mask_union(env, CLIMB_VISION_TERRAINS)
+    tracker = getattr(env, "_thunder_vision_climb_tracker", None)
+    summit = tracker.summit_reached if tracker is not None else torch.zeros_like(on_climb)
+    scale = torch.where(on_climb & (~summit), torch.full_like(pen, 2.5), torch.ones_like(pen))
     return torch.where(is_parkour & (cmd_x > float(min_cmd_x)), pen * scale, torch.zeros_like(pen))
 
 
@@ -658,10 +672,10 @@ class VisionObstacleStrideClearance(ManagerTermBase):
         env,
         sensor_cfg: SceneEntityCfg,
         asset_cfg: SceneEntityCfg,
-        min_air_s: float = 0.10,
-        max_air_s: float = 0.30,
+        min_air_s: float = 0.05,
+        max_air_s: float = 0.26,
         min_clear_m: float = 0.03,
-        full_clear_m: float = 0.10,
+        full_clear_m: float = 0.09,
         contact_threshold_n: float = VISION_CLIMB_CONTACT_THRESHOLD_N,
     ) -> torch.Tensor:
         active = _mask_union(env, OBSTACLE_STEP_VISION_TERRAINS)
