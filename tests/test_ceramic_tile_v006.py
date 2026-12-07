@@ -104,8 +104,8 @@ except ImportError:
 
 class CeramicTileV006OfflineTests(unittest.TestCase):
     def test_v006_constants_target_ceramic_tile_and_bidirectional_stairs(self):
-        self.assertEqual(VERSION, "0.0.10b")
-        self.assertEqual(TERRAIN_SCHEMA, "thunder_locomotion_v0_0_10b")
+        self.assertEqual(VERSION, "0.0.11")
+        self.assertEqual(TERRAIN_SCHEMA, "thunder_locomotion_v0_0_11")
         self.assertEqual(TERRAIN_BASE_FRICTION, 0.01)
         self.assertEqual(DEFAULT_ROBOT_FRICTION, 0.85)
         self.assertEqual(CERAMIC_TILE_FRICTION_RANGE, (0.35, 0.65))
@@ -120,7 +120,7 @@ class CeramicTileV006OfflineTests(unittest.TestCase):
         self.assertEqual(STAIR_STALL_PENALTY_WEIGHT, -2.5)
         self.assertEqual(STAIR_STALL_MIN_CMD_MPS, 0.25)
         self.assertEqual(STAIR_STALL_TARGET_PROGRESS_RATIO, 0.50)
-        self.assertEqual(PURE_YAW_SPIN_PROB, 0.25)
+        self.assertEqual(PURE_YAW_SPIN_PROB, 0.40)
         self.assertEqual(PURE_YAW_SPIN_MIN_RAD_S, 0.25)
         self.assertEqual(PURE_YAW_SPIN_MAX_RAD_S, 2.2)
         self.assertEqual(STANDSTILL_TO_YAW_SNAP_PROB, 0.50)
@@ -145,8 +145,8 @@ class CeramicTileV006OfflineTests(unittest.TestCase):
         self.assertEqual(HIP_TORQUE_DEADBAND_WEIGHT, -1.2e-4)
         self.assertEqual(FRESH_JOINT_POWER_WEIGHT, -5.0e-5)
         self.assertEqual(FRESH_JOINT_NEG_POWER_SCALE, 1.5)
-        self.assertEqual(LEG_TORQUE_BARRIER_NM, 90.0)
-        self.assertEqual(LEG_TORQUE_BARRIER_WEIGHT, -0.20)
+        self.assertEqual(LEG_TORQUE_BARRIER_NM, 75.0)
+        self.assertEqual(LEG_TORQUE_BARRIER_WEIGHT, -0.25)
         self.assertEqual(FRESH_ACTION_RATE_L2_WEIGHT, -0.010)
         self.assertEqual(FRESH_ACTION_SMOOTHNESS_L2_WEIGHT, -0.018)
         self.assertEqual(WHEEL_ACTION_RATE_L2_WEIGHT, -0.005)
@@ -168,9 +168,9 @@ class CeramicTileV006OfflineTests(unittest.TestCase):
         self.assertEqual(STAIR_STRAIGHT_YAW_DEADBAND_RAD, 0.052)
         self.assertEqual(STAIR_STRAIGHT_MAX_PENALTY, 4.0)
         self.assertEqual(BRAKING_PITCH_ROLL_RATE_L2_WEIGHT, -0.22)
-        self.assertEqual(REGEN_BUS_POWER_THRESHOLD_W, 220.0)
-        self.assertEqual(REGEN_JOINT_POWER_THRESHOLD_W, 90.0)
-        self.assertEqual(REGEN_POWER_BARRIER_WEIGHT, -1.20)
+        self.assertEqual(REGEN_BUS_POWER_THRESHOLD_W, 240.0)
+        self.assertEqual(REGEN_JOINT_POWER_THRESHOLD_W, 100.0)
+        self.assertEqual(REGEN_POWER_BARRIER_WEIGHT, -0.95)
         self.assertEqual(FRESH_PURE_YAW_POSTURE_SCALE, 1.5)
         self.assertEqual(FRESH_PURE_YAW_LEG_VEL_SCALE, 1.0)
         self.assertEqual(FRESH_PURE_YAW_ALLOW_AIR_WHEELS, 2.0)
@@ -477,8 +477,8 @@ class CeramicTileV006IsaacLabTests(unittest.TestCase):
         from thunder_lab3.tasks.thunder.mdp.terms import leg_torque_barrier_l2
 
         tau = torch.tensor([
-            [50.0, -90.0, 85.0, -40.0],    # all <= 90 Nm -> 0
-            [120.0, -120.0, 50.0, 0.0],    # two joints at 120 Nm -> 2 * ((120-90)/30)^2 = 2.0
+            [50.0, -75.0, 70.0, -40.0],    # all <= 75 Nm -> 0
+            [100.0, -100.0, 50.0, 0.0],    # two joints at 100 Nm -> 2 * ((100-75)/25)^2 = 2.0
             [250.0, -250.0, 250.0, 250.0], # huge slam -> clamped to 16.0
         ])
         env = NS(scene={"robot": NS(data=NS(applied_torque=NS(torch=tau)))})
@@ -786,12 +786,12 @@ class CeramicTileV006IsaacLabTests(unittest.TestCase):
         from isaaclab.managers import SceneEntityCfg
         from thunder_lab3.tasks.thunder.mdp import terms as mdp_terms
 
-        # 1. regen_bus_power_barrier_l2: zero on motoring (+power) and mild regen (<=220W tot, <=90W/joint),
+        # 1. regen_bus_power_barrier_l2: zero on motoring (+power) and mild regen (<=240W tot, <=100W/joint),
         #    steep quadratic penalty on bus-killing regen slams, capped at 16.0.
         tau = torch.tensor([
             [50.0, 50.0, 10.0, 10.0],     # env 0: positive motoring (+500W) -> 0.0
-            [-15.0, -15.0, -4.0, -4.0],   # env 1: gentle braking (60+60+40+40=200W <=220, max 60<=90) -> 0.0
-            [-40.0, -40.0, -12.0, -12.0], # env 2: 160+160+120+120=560W tot (>220 by 340) + joint excess
+            [-15.0, -15.0, -5.0, -5.0],   # env 1: gentle braking (60+60+50+50=220W <=240, max 60<=100) -> 0.0
+            [-40.0, -40.0, -12.0, -12.0], # env 2: 160+160+120+120=560W tot (>240 by 320) + joint excess
             [-120.0, -120.0, -17.0, -17.0],  # env 3: massive slam -> clamped at 16.0
         ])
         vel = torch.tensor([
@@ -805,7 +805,7 @@ class CeramicTileV006IsaacLabTests(unittest.TestCase):
         r_cfg.joint_ids = [0, 1, 2, 3]
         reg = mdp_terms.regen_bus_power_barrier_l2(r_env, r_cfg)
         torch.testing.assert_close(reg[:2], torch.zeros(2), atol=1e-6, rtol=0)
-        exp2 = ((560.0 - 220.0) / 160.0) ** 2 + 2.0 * ((160.0 - 90.0) / 80.0) ** 2 + 2.0 * ((120.0 - 90.0) / 80.0) ** 2
+        exp2 = ((560.0 - 240.0) / 170.0) ** 2 + 2.0 * ((160.0 - 100.0) / 85.0) ** 2 + 2.0 * ((120.0 - 100.0) / 85.0) ** 2
         torch.testing.assert_close(reg[2], torch.tensor(exp2), atol=1e-4, rtol=0)
         torch.testing.assert_close(reg[3], torch.tensor(16.0), atol=1e-5, rtol=0)
 

@@ -49,6 +49,7 @@ class MoECTS(BaseAlgorithm):
         normalize_advantage_per_mini_batch: bool = False,
         device: str = "cpu",
         symmetry: Any | None = None,
+        mirror_loss_coef: float = 0.0,
         multi_gpu_cfg: dict[str, int] | None = None,
     ) -> None:
         if not isinstance(policy, ActorCriticMoECTS):
@@ -111,6 +112,7 @@ class MoECTS(BaseAlgorithm):
         self.desired_kl = desired_kl
         self.schedule = schedule
         self.normalize_advantage_per_mini_batch = normalize_advantage_per_mini_batch
+        self.mirror_loss_coef = float(mirror_loss_coef)
 
     def act(self, obs: TensorDict) -> torch.Tensor:
         teacher_results = self._policy_results(obs[self.teacher_env_idxs], is_teacher=True)
@@ -242,6 +244,14 @@ class MoECTS(BaseAlgorithm):
         original_mask: torch.Tensor,
     ) -> tuple[dict[str, float], int]:
         totals = {"value": 0.0, "surrogate": 0.0, "entropy": 0.0}
+        use_mirror = (
+            self.mirror_loss_coef > 0.0
+            and self.symmetry is not None
+            and int(getattr(self.symmetry, "num_aug", 1)) == 2
+            and hasattr(self.symmetry, "mapper")
+        )
+        if use_mirror:
+            totals["mirror"] = 0.0
         num_updates = 0
         for batch in generator:
             (
@@ -305,6 +315,18 @@ class MoECTS(BaseAlgorithm):
                 + self.value_loss_coef * value_loss
                 - self.entropy_coef * entropy_batch[original_mask].mean()
             )
+            if use_mirror:
+                t_half = teacher_samples // 2
+                s_half = student_samples // 2
+                rev = self.symmetry.mapper.reverse_joints
+                t_mir = (mu_batch[:t_half] - rev(mu_batch[t_half:teacher_samples])).pow(2).mean()
+                s_mir = (
+                    mu_batch[teacher_samples : teacher_samples + s_half]
+                    - rev(mu_batch[teacher_samples + s_half : student_stop])
+                ).pow(2).mean()
+                mirror_loss = 0.5 * (t_mir + s_mir)
+                loss = loss + self.mirror_loss_coef * mirror_loss
+                totals["mirror"] += mirror_loss.item()
             self.optimizer.zero_grad()
             loss.backward()
             if self.is_multi_gpu:
@@ -325,6 +347,14 @@ class MoECTS(BaseAlgorithm):
         teacher_samples: int,
     ) -> tuple[dict[str, float], int]:
         totals = {"mean_latent_loss": 0.0, "mean_load_balance_loss": 0.0}
+        use_mirror = (
+            self.mirror_loss_coef > 0.0
+            and self.symmetry is not None
+            and int(getattr(self.symmetry, "num_aug", 1)) == 2
+            and hasattr(self.symmetry, "mapper")
+        )
+        if use_mirror:
+            totals["mean_student_mirror_loss"] = 0.0
         student_updates = 0
         for batch in generator:
             obs_batch = batch[0]
@@ -338,6 +368,16 @@ class MoECTS(BaseAlgorithm):
             target_usage = torch.full_like(mean_usage, 1.0 / gating_weights.shape[1])
             load_balance_loss = (mean_usage - target_usage).pow(2).mean()
             student_loss = latent_loss + self.load_balance_coef * load_balance_loss
+            if use_mirror and student_latent.shape[0] >= 2 and student_latent.shape[0] % 2 == 0:
+                single_obs_s = self.policy.single_obs_normalizer(obs_batch["single_obs"][teacher_samples:])
+                stu_out = self.policy.actor(torch.cat([student_latent, single_obs_s], dim=-1))
+                stu_mu = stu_out[:, 0, :] if self.policy.state_dependent_std else stu_out
+                s_half = stu_mu.shape[0] // 2
+                stu_mirror_loss = (
+                    stu_mu[:s_half] - self.symmetry.mapper.reverse_joints(stu_mu[s_half:])
+                ).pow(2).mean()
+                student_loss = student_loss + self.mirror_loss_coef * stu_mirror_loss
+                totals["mean_student_mirror_loss"] += stu_mirror_loss.item()
 
             self.optimizer_stu_enc.zero_grad()
             student_loss.backward()

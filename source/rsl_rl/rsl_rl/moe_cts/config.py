@@ -63,6 +63,7 @@ class RslRlMoeCtsAlgorithmCfg:
     betas: tuple[float, float] = (0.9, 0.999)
     weight_decay: float = 0.0
     normalize_advantage_per_mini_batch: bool = False
+    mirror_loss_coef: float = 0.0
     symmetry_cfg: MoeCtsSymmetryCfg | None = None
 
 

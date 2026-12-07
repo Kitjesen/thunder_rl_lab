@@ -78,14 +78,22 @@ class FreshRunnerTests(unittest.TestCase):
         env.scene=Scene(terrain=env.scene.terrain,**mirror_env.scene)
         cfg=runner_config()
         cfg['newpose_compat']['cumulative_target']=100000
+        cfg['algorithm']['mirror_loss_coef']=0.5
         cfg['algorithm']['symmetry_cfg']={
             'use_symmetric_augmentation':True,
             'symmetry_class':'thunder_lab3.tasks.thunder.mdp.symmetry:ThunderSymmetry'}
         with tempfile.TemporaryDirectory(prefix='thunder_mirror_cpu_') as directory:
             runner=ThunderMoeCtsRunner(env,cfg,directory,'cpu')
+            losses=[]
+            orig_log=runner.logger.log
+            runner.logger.log=lambda **kw:(losses.append(kw['loss_dict']),orig_log(**kw))[1]
             before={key:value.clone() for key,value in runner.alg.policy.state_dict().items()}
             runner.learn(1)
             self.assertEqual(runner.completed_updates,1)
+            self.assertIn('mirror',losses[-1])
+            self.assertIn('mean_student_mirror_loss',losses[-1])
+            self.assertTrue(math.isfinite(losses[-1]['mirror']) and losses[-1]['mirror']>=0.0)
+            self.assertTrue(math.isfinite(losses[-1]['mean_student_mirror_loss']) and losses[-1]['mean_student_mirror_loss']>=0.0)
             after=runner.alg.policy.state_dict()
             self.assertTrue(all(torch.isfinite(value).all() for value in after.values()))
             for prefix in ('teacher_encoder.','student_moe_encoder.','actor.','critic.'):

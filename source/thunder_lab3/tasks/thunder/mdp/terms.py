@@ -1029,11 +1029,12 @@ class StairStraightCourse(ManagerTermBase):
         max_wz_rad_s: float = 0.05,
         yaw_deadband_rad: float = STAIR_STRAIGHT_YAW_DEADBAND_RAD,
         max_penalty: float = STAIR_STRAIGHT_MAX_PENALTY,
+        terrains: tuple[str, ...] = STAIRS_UP_TERRAINS + STAIRS_DOWN_TERRAINS + CROSSFALL_TERRAINS + SLOPE_TERRAINS,
     ) -> torch.Tensor:
         cmd = env.command_manager.get_command(command_name)
-        on_stairs = _terrain_type_mask(env, STAIRS_UP_TERRAINS + STAIRS_DOWN_TERRAINS)
+        on_course = _terrain_type_mask(env, terrains)
         straight_cmd = (
-            on_stairs
+            on_course
             & (cmd[:, 0].abs() > float(min_vx_mps))
             & (cmd[:, 1].abs() < float(max_vy_mps))
             & (cmd[:, 2].abs() < float(max_wz_rad_s))
