@@ -426,12 +426,12 @@ def fallen_stall_penalty(
     max_neg_gz: float = 0.35,
     active_after_s: float = 0.35,
 ) -> torch.Tensor:
-    """Eliminates static hesitation dimples (e.g. pausing at +-158 deg) while keeping smooth steady rolls cost-free."""
+    """Eliminates static hesitation dimples (e.g. +-158..167 deg ridge) using roll/pitch rate ||omega_xy|| (ignores yaw spin)."""
     s = _shared_state(env)
     ep_time_s = env.episode_length_buf.float() * float(getattr(env, "step_dt", 0.02))
     active = ((ep_time_s >= float(active_after_s)) & (s["neg_gz"] < float(max_neg_gz))).float()
-    w_norm = torch.linalg.vector_norm(s["ang_vel"], dim=-1)
-    stall = ((float(min_omega) - w_norm) / max(float(min_omega), 1.0e-6)).clamp(0.0, 1.0).square()
+    w_xy = torch.linalg.vector_norm(s["ang_vel"][:, :2], dim=-1)
+    stall = ((float(min_omega) - w_xy) / max(float(min_omega), 1.0e-6)).clamp(0.0, 1.0).square()
     return active * stall
 
 

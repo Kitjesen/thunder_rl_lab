@@ -540,14 +540,16 @@ class TestRecoveryConfigAndSafety(unittest.TestCase):
         self.assertGreater(float(red[1]), 0.5)
         self.assertAlmostEqual(float(red[2]), 25.0, places=4)
 
-        # Conditional mirror mask: False ONLY at dead-center supine (g_z > 0.50 & |g_y| < 0.12)
+        # Conditional mirror mask: legacy narrow-deadband mode + v0.0.7 full-supine (g_z > 0.35) mode
         critic = torch.zeros(4, 335)
-        critic[0, 6:9] = torch.tensor([0.0, 0.02, 0.99])   # dead-center supine -> False (no deadlock)
-        critic[1, 6:9] = torch.tensor([0.0, 0.98, 0.10])   # side fall -> True (mirrored!)
-        critic[2, 6:9] = torch.tensor([0.0, -0.45, 0.89])  # tilted supine -> True (mirrored!)
+        critic[0, 6:9] = torch.tensor([0.0, 0.02, 0.99])   # dead-center supine (180 deg) -> False
+        critic[1, 6:9] = torch.tensor([0.0, 0.98, 0.10])   # side fall (~96 deg) -> True (mirrored!)
+        critic[2, 6:9] = torch.tensor([0.0, -0.28, 0.96])  # +-164 deg back-shell ridge -> False in v0.0.7!
         critic[3, 6:9] = torch.tensor([0.0, 0.01, -0.99])  # upright standing -> True (mirrored!)
-        mask = compute_conditional_mirror_mask({"critic": critic})
-        self.assertEqual(mask.tolist(), [False, True, True, True])
+        mask_legacy = compute_conditional_mirror_mask({"critic": critic}, supine_gz_threshold=0.50, supine_gy_deadband=0.12)
+        self.assertEqual(mask_legacy.tolist(), [False, True, True, True])
+        mask_v007 = compute_conditional_mirror_mask({"critic": critic})
+        self.assertEqual(mask_v007.tolist(), [False, True, False, True])
 
     def test_v004_antiflail_antiroback_pose_gate_and_standing_symmetry(self):
         from thunder_lab3.tasks.recovery.mdp.rewards import (
@@ -797,6 +799,68 @@ class TestRecoveryConfigAndSafety(unittest.TestCase):
         self.assertEqual(float(air_l1[0]), 0.0)
         self.assertGreater(float(air_l1[1]), 1.5)
         self.assertEqual(float(air_l1[3]), 0.0)
+
+    def test_v007_student_unmirror_delay_qinit_and_yawproof_stall(self):
+        from thunder_lab3.tasks.handstand.mdp.actions import ActionDelayBuffer
+        from thunder_lab3.tasks.recovery.mdp.rewards import fallen_stall_penalty
+        from thunder_lab3.tasks.recovery.mdp.symmetry import ThunderRecoverySymmetry
+
+        # 1. ActionDelayBuffer step-0 init_value holds real q_init across delay slots (no step-0 teleport kick!)
+        buf = ActionDelayBuffer(num_envs=2, action_dim=4, min_delay=2, max_delay=2, device="cpu")
+        q_init = torch.tensor([[1.0, -1.0, 2.0, -2.0], [0.5, 0.5, -0.5, -0.5]])
+        step0_rl = torch.tensor([[1.15, -0.85, 1.85, -1.85], [0.65, 0.35, -0.35, -0.65]])
+        out0, _ = buf.push_and_select(step0_rl, init_value=q_init)
+        torch.testing.assert_close(out0, q_init)
+        step1_rl = step0_rl + 0.15
+        out1, _ = buf.push_and_select(step1_rl)
+        torch.testing.assert_close(out1, q_init)
+        step2_rl = step1_rl + 0.15
+        out2, _ = buf.push_and_select(step2_rl)
+        torch.testing.assert_close(out2, step0_rl)
+
+        # 2. fallen_stall_penalty ignores yaw spin (omega_z=2.0) and only rewards true roll/pitch (omega_xy)
+        class _MockYawEnv:
+            common_step_counter = 900
+            step_dt = 0.02
+            episode_length_buf = torch.tensor([50, 50])
+            _recovery_reward_step_cache = (
+                900,
+                {
+                    "state": {
+                        "neg_gz": torch.tensor([-0.96, -0.96]),
+                        "ang_vel": torch.tensor([
+                            [0.0, 0.0, 2.5],  # spinning in place on back -> STILL a full stall!
+                            [1.2, 0.0, 0.0],  # true roll -> 0 stall
+                        ]),
+                    }
+                },
+            )
+
+        stl = fallen_stall_penalty(_MockYawEnv(), min_omega=0.70, max_neg_gz=0.35, active_after_s=0.25)
+        self.assertAlmostEqual(float(stl[0]), 1.0, places=5)
+        self.assertAlmostEqual(float(stl[1]), 0.0, places=5)
+
+        # 3. ThunderRecoverySymmetry.augment_student_pair masks supine (g_z > 0.35) identically to PPO
+        class _StubMapper:
+            def reverse_policy_history(self, x):
+                return -x
+
+            def reverse_critic(self, x):
+                return -x
+
+        sym = object.__new__(ThunderRecoverySymmetry)
+        sym.mapper = _StubMapper()
+        sym.supine_gz_threshold = 0.35
+        sym.supine_gy_deadband = None
+        critic = torch.ones(2, 335)
+        critic[0, 6:9] = torch.tensor([0.0, -0.28, 0.96])  # +-164 deg supine -> NOT mirrored
+        critic[1, 6:9] = torch.tensor([0.0, 0.98, 0.10])   # side fall -> mirrored
+        actor = torch.ones(2, 500) * 3.0
+        aug_a, aug_c = sym.augment_student_pair({"critic": critic}, actor, critic)
+        torch.testing.assert_close(aug_a[2], actor[0])   # row 0 un-mirrored!
+        torch.testing.assert_close(aug_a[3], -actor[1])  # row 1 mirrored!
+        torch.testing.assert_close(aug_c[2], critic[0])
+        torch.testing.assert_close(aug_c[3], -critic[1])
 
 
 if __name__ == "__main__":

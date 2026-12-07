@@ -194,17 +194,30 @@ def reset_recovery_full_pose(
     pitch = torch.where(m2, (torch.rand(n, device=dev, dtype=dtype) * 2.0 - 1.0) * math.radians(24.0), pitch)
     clearance = torch.where(m2, 0.36 + torch.rand(n, device=dev, dtype=dtype) * 0.10, clearance)
 
-    # Cat 3: Supine (|roll| in [115, 180 deg], incl. 25% dead-center |roll - 180| < 5 deg)
+    # Cat 3: Supine (|roll| in [115, 180 deg], incl. 40% static flat-on-back [150..180 deg] zero-vel ridge starts!)
     m3 = cat == 3
-    dead_center = torch.rand(n, device=dev) < 0.25
+    static_flat = m3 & (torch.rand(n, device=dev) < 0.40)
+    dead_center = (~static_flat) & (torch.rand(n, device=dev) < 0.25)
     sup_mag = torch.where(
-        dead_center,
-        math.pi - torch.rand(n, device=dev, dtype=dtype) * math.radians(5.0),
-        math.radians(115.0) + torch.rand(n, device=dev, dtype=dtype) * math.radians(65.0),
+        static_flat,
+        math.radians(150.0) + torch.rand(n, device=dev, dtype=dtype) * math.radians(30.0),
+        torch.where(
+            dead_center,
+            math.pi - torch.rand(n, device=dev, dtype=dtype) * math.radians(5.0),
+            math.radians(115.0) + torch.rand(n, device=dev, dtype=dtype) * math.radians(65.0),
+        ),
     )
     roll = torch.where(m3, side_sign * sup_mag, roll)
-    pitch = torch.where(m3, (torch.rand(n, device=dev, dtype=dtype) * 2.0 - 1.0) * math.radians(22.0), pitch)
-    clearance = torch.where(m3, 0.38 + torch.rand(n, device=dev, dtype=dtype) * 0.10, clearance)
+    pitch = torch.where(
+        static_flat,
+        (torch.rand(n, device=dev, dtype=dtype) * 2.0 - 1.0) * math.radians(12.0),
+        torch.where(m3, (torch.rand(n, device=dev, dtype=dtype) * 2.0 - 1.0) * math.radians(22.0), pitch),
+    )
+    clearance = torch.where(
+        static_flat,
+        0.23 + torch.rand(n, device=dev, dtype=dtype) * 0.05,  # Resting flat on back shell (zero drop-bounce!)
+        torch.where(m3, 0.38 + torch.rand(n, device=dev, dtype=dtype) * 0.10, clearance),
+    )
 
     # Cat 4: Extreme pitch / nose-down / tail-down / full SO(3) tumble
     m4 = cat == 4
@@ -213,8 +226,8 @@ def reset_recovery_full_pose(
     pitch = torch.where(m4, pitch_sign * (math.radians(38.0) + torch.rand(n, device=dev, dtype=dtype) * math.radians(40.0)), pitch)
     clearance = torch.where(m4, 0.52 + torch.rand(n, device=dev, dtype=dtype) * 0.16, clearance)
 
-    # 3. Dynamic drop / residual tumble velocity for 30% of episodes (or all Cat 4)
-    is_dynamic = m4 | (torch.rand(n, device=dev) < 0.30)
+    # 3. Dynamic drop / residual tumble velocity for 30% of episodes (or all Cat 4; NEVER on static_flat!)
+    is_dynamic = (m4 | (torch.rand(n, device=dev) < 0.30)) & (~static_flat)
     extra_drop = torch.where(is_dynamic & (~m4), 0.14 + torch.rand(n, device=dev, dtype=dtype) * 0.24, torch.zeros_like(clearance))
     pos_z = z_ground + clearance + extra_drop
 

@@ -300,8 +300,8 @@ class RecoveryRewardsCfg:
     )
     fallen_stall_penalty = RewardTermCfg(
         func=rec_mdp.fallen_stall_penalty,
-        weight=-6.0,
-        params={"min_omega": 0.65, "max_neg_gz": 0.35, "active_after_s": 0.30},
+        weight=-7.5,
+        params={"min_omega": 0.70, "max_neg_gz": 0.35, "active_after_s": 0.25},
     )
     fallen_leg_flail = RewardTermCfg(
         func=rec_mdp.fallen_leg_flail_penalty,

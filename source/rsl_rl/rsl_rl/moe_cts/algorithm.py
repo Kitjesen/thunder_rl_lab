@@ -345,7 +345,9 @@ class MoECTS(BaseAlgorithm):
         for obs_batch in generator:
             actor_raw = self.policy.get_actor_obs(obs_batch)
             critic_raw = self.policy.get_critic_obs(obs_batch)
-            if mapper is not None:
+            if self.symmetry is not None and hasattr(self.symmetry, "augment_student_pair"):
+                actor_raw, critic_raw = self.symmetry.augment_student_pair(obs_batch, actor_raw, critic_raw)
+            elif mapper is not None:
                 if hasattr(mapper, "reverse_policy_history") and hasattr(mapper, "reverse_critic"):
                     actor_raw = torch.cat((actor_raw, mapper.reverse_policy_history(actor_raw)), dim=0)
                     critic_raw = torch.cat((critic_raw, mapper.reverse_critic(critic_raw)), dim=0)

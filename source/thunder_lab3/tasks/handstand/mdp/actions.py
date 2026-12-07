@@ -76,6 +76,7 @@ class ActionDelayBuffer:
         self,
         actions: torch.Tensor,
         step_jitter_override: torch.Tensor | None = None,
+        init_value: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor]:
         if self.max_delay == 0:
             return actions, self.delay_steps
@@ -87,7 +88,14 @@ class ActionDelayBuffer:
         self.history[:, 0, :].copy_(actions)
         if self._has_uninitialized:
             uninit_mask = (~self.initialized).unsqueeze(1).unsqueeze(2)
-            self.history = torch.where(uninit_mask, actions.unsqueeze(1), self.history)
+            if init_value is not None:
+                # Backfill past delay slots (1..max_delay) with real initial state q_init (no step-0 teleport shock!)
+                if self.max_delay > 0:
+                    self.history[:, 1:, :] = torch.where(
+                        uninit_mask, init_value.unsqueeze(1), self.history[:, 1:, :]
+                    )
+            else:
+                self.history = torch.where(uninit_mask, actions.unsqueeze(1), self.history)
             self.initialized.fill_(True)
             self._has_uninitialized = False
         if step_jitter_override is not None:
@@ -201,10 +209,22 @@ if lab_mdp is not None and configclass is not None:
         def process_actions(self, actions: torch.Tensor):
             super().process_actions(actions)
             curr = self._processed_actions
+            q_init_fill = None
             if self._has_uninit_rate:
+                # Initialize step-0 rate limiter & delay history from robot's REAL current joint position q_init
+                # (matches BrainStem & MuJoCo; fixes step-0 teleport-kick Sim2Real bypass!).
+                q_seed = curr
+                asset_data = getattr(self._asset, "data", None)
+                jp_raw = getattr(asset_data, "joint_pos", None) if asset_data is not None else None
+                if jp_raw is not None:
+                    jp = jp_raw.torch if hasattr(jp_raw, "torch") else jp_raw
+                    q_seed = jp[:, self._joint_ids].to(device=curr.device, dtype=curr.dtype)
+                    if getattr(self, "_clip", None) is not None:
+                        q_seed = torch.clamp(q_seed, min=self._clip[:, :, 0], max=self._clip[:, :, 1])
+                q_init_fill = q_seed
                 uninit = (~self._target_rate_initialized).unsqueeze(-1)
                 self._prev_processed_actions = torch.where(uninit, curr, self._prev_processed_actions)
-                self._prev_rate_limited_actions = torch.where(uninit, curr, self._prev_rate_limited_actions)
+                self._prev_rate_limited_actions = torch.where(uninit, q_seed, self._prev_rate_limited_actions)
                 self._target_rate_initialized.fill_(True)
                 self._has_uninit_rate = False
             self._target_step_delta = (curr - self._prev_processed_actions).abs()
@@ -215,7 +235,7 @@ if lab_mdp is not None and configclass is not None:
                 curr, self._prev_rate_limited_actions, self._max_target_rate_rad_s, dt
             )
             self._prev_rate_limited_actions.copy_(rate_limited)
-            self._delayed_actions, eff_delay = self._delay_buf.push_and_select(rate_limited)
+            self._delayed_actions, eff_delay = self._delay_buf.push_and_select(rate_limited, init_value=q_init_fill)
             self._env._handstand_step_eff_delay = eff_delay
 
         def apply_actions(self):

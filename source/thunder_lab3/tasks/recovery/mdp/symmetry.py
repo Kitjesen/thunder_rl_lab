@@ -184,12 +184,13 @@ class ThunderRecoverySymmetryMapper:
 def compute_conditional_mirror_mask(
     obs_batch,
     *,
-    supine_gz_threshold: float = 0.50,
-    supine_gy_deadband: float = 0.12,
+    supine_gz_threshold: float = 0.35,
+    supine_gy_deadband: float | None = None,
 ) -> torch.Tensor:
-    """Return True for states safe to sagittal-mirror, False near dead-center supine (roll ~ 180 deg, |g_y| < deadband).
+    """Return True for states safe to sagittal-mirror (side/bridge/prone/standing), False for supine (g_z > 0.35).
 
-    Eliminates left/right side-roll asymmetry while preventing Buridan's-ass deadlock at dead-center supine!
+    Disabling mirroring across the entire supine back-shell band (>110 deg, incl. the +-158..167 deg resting ridge)
+    eliminates mirror-averaged zero-torque deadlocks while keeping 100% L/R symmetry for side/bridge/prone/standing!
     """
     if "critic" in obs_batch:
         critic = obs_batch["critic"]
@@ -203,23 +204,47 @@ def compute_conditional_mirror_mask(
         single = obs_batch["single_obs"]
         g_y = single[:, 4]
         g_z = single[:, 5]
-    dead_center_supine = (g_z > float(supine_gz_threshold)) & (g_y.abs() < float(supine_gy_deadband))
-    return ~dead_center_supine
+    supine_block = g_z > float(supine_gz_threshold)
+    if supine_gy_deadband is not None:
+        supine_block = supine_block & (g_y.abs() < float(supine_gy_deadband))
+    return ~supine_block
 
 
 class ThunderRecoverySymmetry(Go2Symmetry):
-    """Conditional sagittal mirror augmentation (num_aug=2, exact_equivariance=False).
+    """Conditional sagittal mirror augmentation (num_aug=2, exact_equivariance=False) for BOTH PPO & Student MoE.
 
-    Mirrors side/bridge/prone/tilted-supine states to equalize left/right rollover speed while keeping
-    dead-center supine (g_z > 0.50 & |g_y| < 0.12) un-mirrored so symmetry-breaking stays decisive.
+    Mirrors side/bridge/prone/standing states (g_z <= 0.35) to keep L/R direct side stand-up & exact POSE symmetry,
+    while keeping all supine states (g_z > 0.35, incl. +-158..180 deg) un-mirrored so rollover never deadlocks.
     """
 
-    def __init__(self, env, *, supine_gz_threshold: float = 0.50, supine_gy_deadband: float = 0.12):
+    def __init__(self, env, *, supine_gz_threshold: float = 0.35, supine_gy_deadband: float | None = None):
         self.mapper = ThunderRecoverySymmetryMapper(env)
         self.num_aug = 2
         self.exact_equivariance = False
         self.supine_gz_threshold = float(supine_gz_threshold)
-        self.supine_gy_deadband = float(supine_gy_deadband)
+        self.supine_gy_deadband = None if supine_gy_deadband is None else float(supine_gy_deadband)
+
+    def augment_student_pair(
+        self,
+        obs_batch,
+        actor_raw: torch.Tensor,
+        critic_raw: torch.Tensor,
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        """Apply identical conditional supine mask to Student MoE latent distillation (no supine mirror leak!)."""
+        mirror_mask = compute_conditional_mirror_mask(
+            obs_batch,
+            supine_gz_threshold=self.supine_gz_threshold,
+            supine_gy_deadband=self.supine_gy_deadband,
+        )
+        m_col = mirror_mask.unsqueeze(-1)
+        rev_actor = self.mapper.reverse_policy_history(actor_raw)
+        rev_critic = self.mapper.reverse_critic(critic_raw)
+        sel_actor = torch.where(m_col, rev_actor, actor_raw)
+        sel_critic = torch.where(m_col, rev_critic, critic_raw)
+        return (
+            torch.cat((actor_raw, sel_actor), dim=0),
+            torch.cat((critic_raw, sel_critic), dim=0),
+        )
 
     def augment_segment(
         self,

@@ -80,17 +80,17 @@ class ThunderRecoveryMoeCtsRunnerCfg(RslRlMoeCtsRunnerCfg):
 
 @configclass
 class ThunderRecoveryPolishMoeCtsRunnerCfg(ThunderRecoveryMoeCtsRunnerCfg):
-    """v0.0.6 decisive 1-shot hydraulic polish runner (2,000 iters warmstart from v0.0.5 model_2000.pt).
+    """v0.0.7 deadlock-free 1,500-iter polish runner (warmstart from v0.0.6 model_501.pt).
 
-    Eliminates remaining back-and-forth rocking/air-waving (4x anti-rollback + joint/roll reversal + zero-deadband
-    airborne L1), restores 100/100 5.6s speed at 7.5 rad/s sweet-spot, and locks 0.001 dead-still standing (entropy=3e-4).
+    Fixes all 4 audited bugs: full-supine un-mirroring (g_z>0.35) in BOTH PPO & Student MoE distillation,
+    real-q_init step-0 rate-limiter/delay init, 40% static flat-on-back [150..180 deg] resets, and yaw-proof stall penalty.
     """
 
-    max_iterations = 2000
+    max_iterations = 1500
     save_interval = 500
 
     def __post_init__(self):
-        self.algorithm.learning_rate = 1.6e-4
-        self.algorithm.student_encoder_learning_rate = 2.5e-4
-        self.algorithm.entropy_coef = 0.0003
+        self.algorithm.learning_rate = 1.8e-4
+        self.algorithm.student_encoder_learning_rate = 2.8e-4
+        self.algorithm.entropy_coef = 0.0004
         self.algorithm.symmetry_cfg.use_symmetric_augmentation = True
