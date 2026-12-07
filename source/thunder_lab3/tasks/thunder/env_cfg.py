@@ -36,6 +36,8 @@ from .config import (
     FRESH_EXCESS_TILT_WEIGHT,
     FRESH_FLAT_POSTURE_SCALE,
     FRESH_FLAT_TURN_LEG_VEL_SCALE,
+    FRESH_FLAT_TURN_SWING_CLEARANCE_SCALE,
+    FRESH_FLAT_TURN_SWING_CLEARANCE_TARGET_M,
     FRESH_GAIT_CONTACT_THRESHOLD_N,
     FRESH_GAIT_MIN_CMD_SPEED,
     FRESH_HEIGHT_FINAL_SCALE,
@@ -147,6 +149,8 @@ from .config import (
     FRESH_VELOCITY_STALL_TARGET_RATIO,
     FRESH_VELOCITY_STALL_WEIGHT,
     FRESH_WHEEL_AIR_SPEED_MARGIN,
+    FRESH_WHEEL_GND_LAT_DEADBAND,
+    FRESH_WHEEL_GND_LAT_SCALE,
     FRESH_WHEEL_GND_SLIP_DEADBAND,
     FRESH_WHEEL_GND_YAW_DEADBAND_SCALE,
     FRESH_WHEEL_POWER_WEIGHT,
@@ -431,7 +435,10 @@ class FreshRewardsCfg(RewardsCfg):
                 'wheel_radius_m':FRESH_WHEEL_RADIUS_M,
                 'ahead_look_m':FRESH_ROUGH_SWING_CLEARANCE_AHEAD_M,
                 'over_tread_margin_m':FRESH_ROUGH_SWING_CLEARANCE_OVER_TREAD_M,
-                'allow_single_swing':FRESH_ROUGH_SWING_CLEARANCE_ALLOW_SINGLE})
+                'allow_single_swing':FRESH_ROUGH_SWING_CLEARANCE_ALLOW_SINGLE,
+                'flat_turn_cmd_threshold':FRESH_SMOOTH_WHEEL_AIRBORNE_TURN_CMD,
+                'flat_turn_target_clearance_m':FRESH_FLAT_TURN_SWING_CLEARANCE_TARGET_M,
+                'flat_turn_scale':FRESH_FLAT_TURN_SWING_CLEARANCE_SCALE})
     rough_leg_overhang_penalty=RewardTermCfg(func=mdp.rough_leg_overhang_penalty,
         weight=FRESH_ROUGH_OVERHANG_PENALTY_WEIGHT,
         params={'sensor_cfg':WHEEL_CONTACTS,'command_name':'base_velocity',
@@ -507,6 +514,8 @@ class FreshRewardsCfg(RewardsCfg):
                 'contact_threshold_n':FRESH_GAIT_CONTACT_THRESHOLD_N,
                 'gnd_slip_deadband':FRESH_WHEEL_GND_SLIP_DEADBAND,
                 'gnd_yaw_deadband_scale':FRESH_WHEEL_GND_YAW_DEADBAND_SCALE,
+                'gnd_lat_deadband':FRESH_WHEEL_GND_LAT_DEADBAND,
+                'gnd_lat_scale':FRESH_WHEEL_GND_LAT_SCALE,
                 'air_margin':FRESH_WHEEL_AIR_SPEED_MARGIN,'yaw_margin_scale':FRESH_WHEEL_YAW_MARGIN_SCALE,
                 'reverse_scale':FRESH_WHEEL_REVERSE_SCALE,
                 'reverse_yaw_scale':FRESH_WHEEL_REVERSE_YAW_SCALE})

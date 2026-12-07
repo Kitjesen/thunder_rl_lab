@@ -1957,8 +1957,11 @@ def rough_swing_clearance_reward(env, sensor_cfg, thigh_cfg, wheel_cfg, command_
                                  max_air_s=None, max_down_pitch_deg=None,
                                  exclude_terrains=(), tent_decay=False,
                                  wheel_radius_m=0.10, ahead_look_m=0.18,
-                                 over_tread_margin_m=0.05, allow_single_swing=True):
-    """Reward terrain-accurate 2.5 cm exact stair-riser swing clearance on non-downhill uneven terrain."""
+                                 over_tread_margin_m=0.05, allow_single_swing=True,
+                                 flat_turn_cmd_threshold=None,
+                                 flat_turn_target_clearance_m=0.075,
+                                 flat_turn_scale=1.0):
+    """Reward terrain-accurate stair-riser swing clearance and optional flat spot-yaw/lateral wheel lift."""
     c = _wheel_contact_mask(env, sensor_cfg, contact_threshold_n)
     diag_a = c[:, 0] * c[:, 3] * (1.0 - c[:, 1]) * (1.0 - c[:, 2])
     diag_b = c[:, 1] * c[:, 2] * (1.0 - c[:, 0]) * (1.0 - c[:, 3])
@@ -1988,11 +1991,11 @@ def rough_swing_clearance_reward(env, sensor_cfg, thigh_cfg, wheel_cfg, command_
     rel_z = _body_frame_link_vectors(env, thigh_cfg, wheel_cfg)[..., 2]
     cap = float(target_clearance_m)
 
-    def _lift_shape(dz):
+    def _lift_shape(dz, cap_m=cap):
         h = dz.clamp_min(0.0)
         if tent_decay:
-            return (cap - (h - cap).abs()).clamp_min(0.0)
-        return h.clamp(max=cap)
+            return (cap_m - (h - cap_m).abs()).clamp_min(0.0)
+        return h.clamp(max=cap_m)
 
     contra_dz = torch.stack((
         rel_z[:, 0] - rel_z[:, 1],
@@ -2051,7 +2054,20 @@ def rough_swing_clearance_reward(env, sensor_cfg, thigh_cfg, wheel_cfg, command_
         active = active & (~_terrain_type_mask(env, exclude_terrains))
     if max_down_pitch_deg is not None:
         active = active & (pitch_signed <= math.radians(float(max_down_pitch_deg)))
-    return torch.where(active, score, 0.0)
+    result = torch.where(active, score, 0.0)
+    if flat_turn_cmd_threshold is not None and float(flat_turn_scale) > 0.0:
+        on_smooth = _terrain_type_mask(env, smooth_terrains) | _local_flat_mask_cfg(
+            env, height_sensor_cfg, local_flat_x, local_flat_y, local_flat_max_ptp_m
+        )
+        on_slope_or_crossfall = _terrain_type_mask(env, SLOPE_TERRAINS + CROSSFALL_TERRAINS)
+        cmd = env.command_manager.get_command(command_name)
+        turning = torch.hypot(cmd[:, 1], cmd[:, 2]) >= float(flat_turn_cmd_threshold)
+        flat_turn_active = on_smooth & (~on_slope_or_crossfall) & turning & (~active)
+        ft_score = float(flat_turn_scale) * (
+            allowed_swing * _lift_shape(contra_dz, float(flat_turn_target_clearance_m))
+        ).sum(dim=1)
+        result = torch.where(flat_turn_active, ft_score, result)
+    return result
 
 
 def rough_leg_overhang_penalty(env, sensor_cfg, command_name='base_velocity',
@@ -2272,11 +2288,12 @@ def wheel_slip_and_overspin_l2(env, wheel_joint_cfg, wheel_body_cfg, sensor_cfg,
                                command_name='base_velocity', wheel_radius_m=0.10,
                                contact_threshold_n=10.0, gnd_slip_deadband=0.15,
                                gnd_yaw_deadband_scale=0.55,
+                               gnd_lat_deadband=0.08, gnd_lat_scale=0.0,
                                air_margin=0.35, yaw_margin_scale=0.35,
                                reverse_scale=2.5, reverse_cmd_threshold=0.2,
                                reverse_yaw_scale=1.0,
                                reverse_deadband=0.05, max_per_wheel=25.0):
-    """Penalize grounded wheel skid/reverse-roll and airborne wheel overspin (100% mirror invariant)."""
+    """Penalize grounded wheel longitudinal/lateral scrub, reverse-roll, and airborne overspin (100% mirror invariant)."""
     data = env.scene[wheel_joint_cfg.name].data
     w_vel = tensor(data.joint_vel)[:, wheel_joint_cfg.joint_ids]
     v_foot_w = tensor(data.body_lin_vel_w)[:, wheel_body_cfg.body_ids, :]
@@ -2288,13 +2305,17 @@ def wheel_slip_and_overspin_l2(env, wheel_joint_cfg, wheel_body_cfg, sensor_cfg,
 
     n = v_foot_w.shape[0]
     quat_flat = root_quat_w[:, None, :].expand(n, 4, 4).reshape(-1, 4)
-    v_foot_b_x = quat_apply_inverse(quat_flat, v_foot_w.reshape(-1, 3)).reshape(n, 4, 3)[..., 0]
+    v_foot_b = quat_apply_inverse(quat_flat, v_foot_w.reshape(-1, 3)).reshape(n, 4, 3)
+    v_foot_b_x = v_foot_b[..., 0]
 
     cmd = env.command_manager.get_command(command_name)
     c = _wheel_contact_mask(env, sensor_cfg, contact_threshold_n)
     gnd_db = float(gnd_slip_deadband) + float(gnd_yaw_deadband_scale) * cmd[:, 2:3].abs()
     gnd_err = ((v_rim - v_foot_b_x).abs() - gnd_db).clamp_min(0.0)
     gnd_cost = c * gnd_err.square()
+    if float(gnd_lat_scale) > 0.0:
+        gnd_lat_err = (v_foot_b[..., 1].abs() - float(gnd_lat_deadband)).clamp_min(0.0)
+        gnd_cost = gnd_cost + float(gnd_lat_scale) * c * gnd_lat_err.square()
 
     if float(reverse_scale) > 0.0:
         cmd_vx = cmd[:, 0:1]

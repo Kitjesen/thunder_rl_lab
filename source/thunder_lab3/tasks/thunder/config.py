@@ -13,7 +13,7 @@ import numpy as np
 import torch
 
 # Release version, task & schema identifiers
-VERSION = "0.5.4"
+VERSION = "0.5.5"
 LOCOMOTION_TASK_ID = "Thunder-Locomotion-v0"
 LEGACY_TASK_ID = "Thunder-Newpose-Newton3-v0"
 EXPERIMENT_NAME = "thunder_locomotion"
@@ -136,12 +136,12 @@ FRESH_ANG_VEL_XY_L2_WEIGHT = -0.20       # v0.5.3: 4x roll-rate & pitch-rate dam
 FRESH_HIP_POS_PENALTY_WEIGHT = -0.15     # v0.2.5 balanced anti-splay (4x = -0.60/rad straight, 1x turning/lateral)
 FRESH_HIP_TUCK_TARGET_RAD = 0.08         # Retained for offline helper/test compatibility
 FRESH_HIP_STRAIGHT_SCALE = 4.0           # 4x straight hip centering
-FRESH_HIP_LATERAL_STD = 0.35             # Retained for helper/test compatibility
+FRESH_HIP_LATERAL_STD = 0.22             # v0.5.5: unlocks smooth hip swing on low-speed vy>=0.2/wz>=0.3 while holding 100% straight lock
 FRESH_HIP_L2_SCALE = 0.0
 FRESH_HIP_OUTWARD_L1_SCALE = 2.5         # v0.5.4: firmer L1 outward slope past vertical 0.0 rad (keeps stair front hips near 0 deg)
-FRESH_HIP_OUTWARD_L2_SCALE = 20.0        # v0.5.4: 2.5x stiffer quadratic wall past vertical 0.0 rad (caps stair flare <= +4..5 deg)
+FRESH_HIP_OUTWARD_L2_SCALE = 20.0        # v0.5.4: 2.5x stiffer quadratic wall past vertical 0.0 rad (caps stair flare <= +2..4 deg)
 FRESH_HIP_OVER_INWARD_RAD = 0.175        # 10.0 deg inward cap (clears 6.9 deg standing pose, blocks 22 deg downstairs pinch)
-FRESH_HIP_OVER_INWARD_L2_SCALE = 6.0     # Steep quadratic wall past 10.0 deg inward adduction
+FRESH_HIP_OVER_INWARD_L2_SCALE = 18.0    # v0.5.5: balanced with outward_l2_scale=20.0 to eliminate 20-24 deg downstairs knock-kneed collapse
 FRESH_HIP_SPLAY_L2_WEIGHT = -3.0         # v0.5.4: 1.5x straight hip centering (-3.0 straight, smoothly relaxes on lateral/yaw via lateral_std)
 FRESH_HIP_LATERAL_L2_SCALE = 0.25
 FRESH_HIP_SYM_L2_SCALE = 1.0             # Extra straight-motion L/R hip centering (blocks same-sign pelvis shift)
@@ -209,7 +209,7 @@ FRESH_SMOOTH_WHEEL_AIRBORNE_FLAT_TURN_SCALE = 0.0         # Release flat active 
 FRESH_SMOOTH_WHEEL_AIRBORNE_FLAT_TURN_MULTI_SCALE = 0.0   # Unified with flat_turn_scale (double-flight + trot rhythm enforce clean 1-2 stepping)
 FRESH_SMOOTH_WHEEL_AIRBORNE_FLAT_LATERAL_SCALE = 0.0      # On flat deliberate lateral strafing (|vy|>=0.25), allow clean diagonal stepping
 FRESH_SMOOTH_WHEEL_AIRBORNE_SLOPE_SCALE = 2.5             # 2.5x (-2.00/wheel) on slopes (any cmd) to keep 40-deg ramps 4-wheel planted
-FRESH_SMOOTH_WHEEL_AIRBORNE_TURN_CMD = 0.25  # ||(vy, wz)|| threshold switching non-slope flat from 4-wheel rolling to clean diagonal stepping
+FRESH_SMOOTH_WHEEL_AIRBORNE_TURN_CMD = 0.15  # v0.5.5: ||(vy, wz)|| >= 0.15 switches flat ground to crisp diagonal stepping (no 0.2-0.3 drag/stall)
 FRESH_ROUGH_DOUBLE_FLIGHT_WEIGHT = -1.2      # Suppresses simultaneous front-pair/rear-pair leaping (kills 15% L9 front hops)
 FRESH_ROUGH_DOUBLE_FLIGHT_DOWN_PITCH_DEG = 8.0   # Nose-down pitch threshold amplifying downstairs double-flight (also active across pyramid_stairs)
 FRESH_ROUGH_DOUBLE_FLIGHT_DOWN_SCALE = 2.0   # 2.0x (-2.4/s) on downstairs pair-drops (kills ledge free-fall off stair steps)
@@ -224,6 +224,8 @@ FRESH_ROUGH_SWING_CLEARANCE_OVER_TREAD_M = 0.05  # Target tire-bottom clearance 
 FRESH_ROUGH_SWING_CLEARANCE_ALLOW_SINGLE = True  # Rewards adaptive single-leg Step-1 lift as well as clean diagonal trot (still bans hops/pace)
 FRESH_ROUGH_SWING_CLEARANCE_MAX_DOWN_PITCH_DEG = 5.0  # Disables swing-lift bonus whenever descending (pitch > +5 deg) or on pyramid_stairs
 FRESH_ROUGH_SWING_CLEARANCE_ENTRY_SCALE = 0.0
+FRESH_FLAT_TURN_SWING_CLEARANCE_TARGET_M = 0.075  # v0.5.5: crisp 7.5 cm wheel lift during flat spot-yaw & lateral strafe (eliminates floor scraping)
+FRESH_FLAT_TURN_SWING_CLEARANCE_SCALE = 1.5       # v0.5.5: outweighs joint_power so spot-yaw/lateral steps cleanly instead of skimming 1-3 cm
 FRESH_ROUGH_OVERHANG_PENALTY_WEIGHT = -4.0   # Continuous penalty for any leg staying airborne > max_air_s (kills hanging legs)
 FRESH_ROUGH_OVERHANG_MAX_AIR_S = 0.28        # Maximum single-leg continuous air duration (s) before trot/clearance cut off and overhang penalty fires
 FRESH_ROUGH_STRIDE_RHYTHM_WEIGHT = 2.5       # Positive touchdown stride-duration reward (100-280 ms, 2x rear) with anti-rebound stutter guard
@@ -274,6 +276,8 @@ FRESH_WHEEL_RADIUS_M = 0.10                  # Exact thunder_v5.urdf wheel colli
 FRESH_WHEEL_SLIP_WEIGHT = -0.60              # Unified grounded skid + airborne overspin + anti-backroll across all terrains
 FRESH_WHEEL_GND_SLIP_DEADBAND = 0.15
 FRESH_WHEEL_GND_YAW_DEADBAND_SCALE = 0.55
+FRESH_WHEEL_GND_LAT_DEADBAND = 0.08          # v0.5.5: grounded wheel lateral drag deadband (m/s); clears gentle curves & tire flex
+FRESH_WHEEL_GND_LAT_SCALE = 2.5              # v0.5.5: penalizes grounded wheel sideways scuffing/dragging during spot-yaw, lateral & crossfall
 FRESH_WHEEL_AIR_SPEED_MARGIN = 0.35
 FRESH_WHEEL_YAW_MARGIN_SCALE = 0.35
 FRESH_WHEEL_REVERSE_SCALE = 2.5

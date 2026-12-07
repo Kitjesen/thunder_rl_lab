@@ -1,3 +1,3 @@
 """Thunder wheel-leg locomotion package for Isaac Lab 3; import tasks.thunder to register Gym IDs."""
 
-__version__ = "0.5.4"
+__version__ = "0.5.5"

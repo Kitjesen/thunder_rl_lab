@@ -432,8 +432,13 @@ class FullContractTest(unittest.TestCase):
         # 41 non-zero initial terms (+ stair_drop_edge_penalty starting at 0.0 -> -1.0 via curriculum)
         self.assertEqual(len(weights(fresh)),41)
         self.assertEqual(fresh.hip_pos_penalty_l1.params['outward_l2_scale'],20.0)
-        self.assertEqual(fresh.hip_pos_penalty_l1.params['over_inward_l2_scale'],6.0)
-        self.assertEqual(fresh.hip_splay_l2.params['lateral_std'],0.35)
+        self.assertEqual(fresh.hip_pos_penalty_l1.params['over_inward_l2_scale'],18.0)
+        self.assertEqual(fresh.hip_splay_l2.params['lateral_std'],0.22)
+        self.assertEqual(fresh.rough_swing_clearance_reward.params['flat_turn_cmd_threshold'],0.15)
+        self.assertEqual(fresh.rough_swing_clearance_reward.params['flat_turn_target_clearance_m'],0.075)
+        self.assertEqual(fresh.rough_swing_clearance_reward.params['flat_turn_scale'],1.5)
+        self.assertEqual(fresh.wheel_slip_and_overspin_l2.params['gnd_lat_deadband'],0.08)
+        self.assertEqual(fresh.wheel_slip_and_overspin_l2.params['gnd_lat_scale'],2.5)
         self.assertEqual(fresh.uneven_wheel_stumble_penalty.params['reverse_scrub_scale'],2.0)
         self.assertIs(fresh.stairs_down_soft_descent.func,mdp.stairs_down_soft_descent)
         self.assertIs(fresh.stair_straight_course_l2.func,mdp.StairStraightCourse)
@@ -1711,6 +1716,97 @@ class FullContractTest(unittest.TestCase):
         self.assertAlmostEqual(float(tilt[1]), 0.0, places=6)
         self.assertAlmostEqual(float(tilt[2]), 2.5 * math.radians(4.0) ** 2, places=4)
         self.assertAlmostEqual(float(tilt[2]), float(tilt[3]), places=6)
+
+    def test_v055_flat_turn_clearance_lat_slip_and_balanced_inward_wall(self):
+        class _MockScene(dict):
+            pass
+
+        # 1) rough_swing_clearance_reward flat-turn/lateral branch: 0 on flat straight & crossfall,
+        #    peaks at 7.5 cm on flat spot-yaw/lateral, penalizes low 3 cm scuffing, exact L/R mirror invariant.
+        # Bodies: 0..3 thighs (z=0), 4..7 feet (z=-0.43 grounded, raised by lift when airborne).
+        n = 5
+        body_pos = torch.zeros(n, 8, 3)
+        body_pos[:, 4:8, 2] = -0.43
+        # Env 0: flat straight, FL+RR lifted 7.5cm (must stay 0.0!)
+        body_pos[0, 5, 2] = -0.355; body_pos[0, 6, 2] = -0.355
+        # Env 1: flat spot yaw +0.8, FL+RR lifted 7.5cm
+        body_pos[1, 5, 2] = -0.355; body_pos[1, 6, 2] = -0.355
+        # Env 2: flat slow lateral vy=+0.20, FR+RL lifted only 3.0cm
+        body_pos[2, 4, 2] = -0.400; body_pos[2, 7, 2] = -0.400
+        # Env 3: exact L/R mirror of Env 1 (wz=-0.8, FR+RL lifted 7.5cm)
+        body_pos[3, 4, 2] = -0.355; body_pos[3, 7, 2] = -0.355
+        # Env 4: crossfall with vy=+0.50, FL+RR lifted 7.5cm (must stay 0.0!)
+        body_pos[4, 5, 2] = -0.355; body_pos[4, 6, 2] = -0.355
+
+        forces = torch.zeros(n, 4, 3)
+        for ei, gnd_ids in ((0, (0, 3)), (1, (0, 3)), (2, (1, 2)), (3, (1, 2)), (4, (0, 3))):
+            for wi in gnd_ids:
+                forces[ei, wi, 2] = 120.0
+        q_id = torch.tensor([0.0, 0.0, 0.0, 1.0]).expand(n, -1)
+        g_up = torch.tensor([0.0, 0.0, -1.0]).expand(n, -1)
+        cmds = torch.tensor([
+            [1.0, 0.0, 0.0],
+            [0.0, 0.0, 0.8],
+            [0.0, 0.20, 0.0],
+            [0.0, 0.0, -0.8],
+            [0.0, 0.50, 0.0],
+        ])
+        sc = _MockScene(robot=NS(data=NS(
+            body_pos_w=body_pos, root_quat_w=q_id, projected_gravity_b=NS(torch=g_up),
+        )))
+        sc.sensors = {'contact_forces': NS(data=NS(net_normal_forces_w=forces, current_air_time=torch.full((n, 4), 0.12)))}
+        sc.terrain = NS(
+            cfg=NS(terrain_type='generator', terrain_generator=NS(sub_terrains={'flat': None, 'crossfall': None})),
+            terrain_types=torch.tensor([0, 0, 0, 0, 1]),
+        )
+        env = NS(num_envs=n, device=torch.device('cpu'), scene=sc, command_manager=NS(get_command=lambda _: cmds))
+        masks = {
+            'flat': torch.tensor([True, True, True, True, False]),
+            'crossfall': torch.tensor([False, False, False, False, True]),
+        }
+        with patch.object(mdp, 'get_terrain_masks', return_value=masks):
+            cl = mdp.rough_swing_clearance_reward(
+                env, NS(name='contact_forces', body_ids=[0, 1, 2, 3]),
+                NS(name='robot', body_ids=[0, 1, 2, 3]), NS(name='robot', body_ids=[4, 5, 6, 7]),
+                smooth_terrains=('flat', 'crossfall'), tent_decay=True,
+                max_air_s=0.28, max_down_pitch_deg=5.0,
+                flat_turn_cmd_threshold=0.15, flat_turn_target_clearance_m=0.075, flat_turn_scale=1.5,
+            )
+        self.assertAlmostEqual(float(cl[0]), 0.0, places=6)
+        self.assertAlmostEqual(float(cl[1]), 1.5 * 2.0 * 0.075, places=5)
+        self.assertAlmostEqual(float(cl[2]), 1.5 * 2.0 * 0.030, places=5)
+        self.assertAlmostEqual(float(cl[1]), float(cl[3]), places=6)
+        self.assertAlmostEqual(float(cl[4]), 0.0, places=6)
+
+        # 2) wheel_slip_and_overspin_l2 grounded lateral drag penalty: 0 inside 0.08 deadband & airborne,
+        #    quadratic on grounded lateral drag, exact L/R mirror invariant.
+        m = 4
+        w_vel = torch.zeros(m, 4)
+        v_foot = torch.zeros(m, 4, 3)
+        f_lat = torch.zeros(m, 4, 3)
+        # Env 0: all 4 grounded, small vy=0.04 < 0.08 -> 0.0
+        f_lat[0, :, 2] = 120.0; v_foot[0, :, 1] = 0.04
+        # Env 1: FR+RL grounded dragging sideways at +0.28 m/s (excess 0.20)
+        f_lat[1, [0, 3], 2] = 120.0; v_foot[1, [0, 3], 1] = 0.28
+        # Env 2: airborne wheels moving sideways at +0.40 m/s -> 0.0
+        v_foot[2, :, 1] = 0.40
+        # Env 3: exact L/R mirror of Env 1 (FL+RR grounded dragging at -0.28 m/s)
+        f_lat[3, [1, 2], 2] = 120.0; v_foot[3, [1, 2], 1] = -0.28
+        sc2 = _MockScene(robot=NS(data=NS(
+            joint_vel=w_vel, body_lin_vel_w=v_foot, root_quat_w=torch.tensor([0.0, 0.0, 0.0, 1.0]).expand(m, -1),
+        )))
+        sc2.sensors = {'contact_forces': NS(data=NS(net_normal_forces_w=f_lat))}
+        env2 = NS(num_envs=m, device=torch.device('cpu'), scene=sc2,
+                  command_manager=NS(get_command=lambda _: torch.tensor([[0.0, 0.5, 0.0]] * m)))
+        sl = mdp.wheel_slip_and_overspin_l2(
+            env2, NS(name='robot', joint_ids=[0, 1, 2, 3]), NS(name='robot', body_ids=[0, 1, 2, 3]),
+            NS(name='contact_forces', body_ids=[0, 1, 2, 3]),
+            gnd_lat_deadband=0.08, gnd_lat_scale=2.5,
+        )
+        self.assertAlmostEqual(float(sl[0]), 0.0, places=6)
+        self.assertAlmostEqual(float(sl[1]), 2.0 * 2.5 * (0.20 ** 2), places=5)
+        self.assertAlmostEqual(float(sl[2]), 0.0, places=6)
+        self.assertAlmostEqual(float(sl[1]), float(sl[3]), places=6)
 
 
 if __name__=='__main__':unittest.main()
