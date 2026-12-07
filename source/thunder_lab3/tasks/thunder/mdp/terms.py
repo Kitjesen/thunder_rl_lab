@@ -259,7 +259,20 @@ def upward(env):
 
 def power(env,asset_cfg):
     data=env.scene[asset_cfg.name].data;ids=asset_cfg.joint_ids
-    return (data.joint_vel.torch[:,ids]*data.applied_torque.torch[:,ids]).abs().sum(1)
+    return (tensor(data.joint_vel)[:,ids]*tensor(data.applied_torque)[:,ids]).abs().sum(1)
+
+
+def total_power_cap_l2(env, asset_cfg, cap_w=550.0, scale_w=300.0, max_penalty=4.0):
+    """Soft quadratic wall on whole-robot positive mechanical power above ``cap_w`` Watts.
+
+    Leaves steady cruising, slopes, and normal stair climbs (<= cap_w) completely unpenalized
+    while suppressing violent impulsive push-off spikes (> 750-1100 W). L/R mirror-invariant.
+    """
+    data = env.scene[asset_cfg.name].data
+    ids = asset_cfg.joint_ids
+    p_pos = (tensor(data.joint_vel)[:, ids] * tensor(data.applied_torque)[:, ids]).clamp_min(0.0).sum(dim=1)
+    excess = ((p_pos - float(cap_w)) / max(float(scale_w), 1.0)).clamp_min(0.0)
+    return excess.square().clamp(max=float(max_penalty))
 
 
 def stand_still(env,asset_cfg,command_name='base_velocity',command_threshold=.1):
@@ -296,6 +309,14 @@ NON_CLIMBING_VERTICAL_TERRAINS = (
     'hf_pyramid_slope',
     'pyramid_stairs',
     'ramp_stair_split_down',
+    'crossfall',
+)
+LEVEL_PITCH_TERRAINS = (
+    'flat',
+    'boxes',
+    'offset_pavers',
+    'shallow_gutter',
+    'random_rough',
     'crossfall',
 )
 CLIMBING_OBSTACLE_TERRAINS = (
@@ -835,7 +856,17 @@ def terrain_aware_undesired_contacts(
     return total
 
 
-def excess_tilt_l2(env, max_pitch_deg=42.0, max_roll_deg=10.0, max_pitch_down_deg=None, pitch_down_scale=1.0):
+def excess_tilt_l2(
+    env,
+    max_pitch_deg=42.0,
+    max_roll_deg=10.0,
+    max_pitch_down_deg=None,
+    pitch_down_scale=1.0,
+    roll_scale=1.0,
+    level_pitch_deg=None,
+    level_pitch_scale=1.0,
+    level_terrains=LEVEL_PITCH_TERRAINS,
+):
     """Quadratic penalty for pitch/roll exceeding comfortable stair/slope deadbands.
 
     Uses decoupled pitch/roll elevation angles from projected gravity so a 40-deg pitch
@@ -843,20 +874,31 @@ def excess_tilt_l2(env, max_pitch_deg=42.0, max_roll_deg=10.0, max_pitch_down_de
     unpenalized, and strongly penalizes 50-69 deg rearing. When ``max_pitch_down_deg`` is
     provided, applies a separate tighter nose-down deadband (``g_x > 0``) weighted by
     ``pitch_down_scale`` so L9 downstairs stays level while 40-deg uphill ramps remain free.
+    When ``level_pitch_deg`` is provided, macro-level terrains in ``level_terrains`` use a
+    tight symmetric horizontal pitch deadband ``+-level_pitch_deg`` weighted by
+    ``level_pitch_scale`` so bumps/pavers/flat/crossfall stay level without restricting stairs/slopes.
     """
-    g = env.scene['robot'].data.projected_gravity_b.torch
+    g = tensor(env.scene['robot'].data.projected_gravity_b)
     down = (-g[:, 2]).clamp_min(1.0e-6)
     roll = torch.atan2(g[:, 1].abs(), torch.hypot(g[:, 0], down))
     roll_excess = (roll - math.radians(max_roll_deg)).clamp_min(0.0)
+    roll_cost = float(roll_scale) * roll_excess.square()
     if max_pitch_down_deg is None:
         pitch = torch.atan2(g[:, 0].abs(), torch.hypot(g[:, 1], down))
-        pitch_excess = (pitch - math.radians(max_pitch_deg)).clamp_min(0.0)
-        return pitch_excess.square() + roll_excess.square()
-    # In FLU body frame, g_x = +sin(pitch): positive is nose-down, negative is nose-up.
-    pitch_signed = torch.atan2(g[:, 0], torch.hypot(g[:, 1], down))
-    pitch_up_excess = (-pitch_signed - math.radians(max_pitch_deg)).clamp_min(0.0)
-    pitch_down_excess = (pitch_signed - math.radians(max_pitch_down_deg)).clamp_min(0.0)
-    return pitch_up_excess.square() + float(pitch_down_scale) * pitch_down_excess.square() + roll_excess.square()
+        pitch_cost = (pitch - math.radians(max_pitch_deg)).clamp_min(0.0).square()
+    else:
+        # In FLU body frame, g_x = +sin(pitch): positive is nose-down, negative is nose-up.
+        pitch_signed = torch.atan2(g[:, 0], torch.hypot(g[:, 1], down))
+        pitch_up_excess = (-pitch_signed - math.radians(max_pitch_deg)).clamp_min(0.0)
+        pitch_down_excess = (pitch_signed - math.radians(max_pitch_down_deg)).clamp_min(0.0)
+        pitch_cost = pitch_up_excess.square() + float(pitch_down_scale) * pitch_down_excess.square()
+    if level_pitch_deg is not None:
+        on_level = _terrain_type_mask(env, level_terrains)
+        pitch_abs = torch.atan2(g[:, 0].abs(), torch.hypot(g[:, 1], down))
+        level_excess = (pitch_abs - math.radians(level_pitch_deg)).clamp_min(0.0)
+        level_cost = float(level_pitch_scale) * level_excess.square()
+        pitch_cost = torch.where(on_level, level_cost, pitch_cost)
+    return pitch_cost + roll_cost
 
 
 def nonwheel_contact_cost(env,threshold,sensor_cfg):

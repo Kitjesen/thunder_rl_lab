@@ -13,7 +13,7 @@ import numpy as np
 import torch
 
 # Release version, task & schema identifiers
-VERSION = "0.5.2"
+VERSION = "0.5.3"
 LOCOMOTION_TASK_ID = "Thunder-Locomotion-v0"
 LEGACY_TASK_ID = "Thunder-Newpose-Newton3-v0"
 EXPERIMENT_NAME = "thunder_locomotion"
@@ -91,7 +91,8 @@ FRESH_COMMAND_RANGE_CURRICULUM = [
     {"iter": 4000, "lin_vel_x": [-1.5, 2.0], "lin_vel_y": [-1.0, 1.0], "ang_vel_yaw": [-2.0, 2.0]},
     {"iter": 7000, "lin_vel_x": [-2.0, 2.5], "lin_vel_y": [-1.0, 1.0], "ang_vel_yaw": [-2.0, 2.0]},
 ]
-FRESH_LIN_VEL_Z_END_IT = 1000              # Non-climbing vertical bounce suppression anneals -2 -> 0 over 0..1000 iters
+FRESH_LIN_VEL_Z_END_IT = 1000              # Non-climbing vertical bounce suppression anneals -2.0 -> -0.8 over 0..1000 iters
+FRESH_LIN_VEL_Z_FINAL_WEIGHT = -0.8        # Permanent vertical heave damping floor on non-climbing terrains (flat/turns/downstairs/crossfall)
 
 # Braking, anti-flip & downhill anti-collapse stability rewards (v0.0.3 / v0.4.3 wheel slip)
 BRAKING_PITCH_ROLL_RATE_L2_WEIGHT = -0.15  # Suppresses sudden pitch-down/rearing angular velocity spikes on hard stops
@@ -121,8 +122,15 @@ UNDESIRED_CONTACT_SMOOTH_SCALE = 1.0
 UNDESIRED_CONTACT_WEIGHT = -1.0
 UNDESIRED_CONTACT_FINAL_WEIGHT = -2.0
 UNDESIRED_CONTACT_FINAL_UPDATE = 5000
-FRESH_JOINT_TORQUES_L2_WEIGHT = -2.0e-5  # Scaled for 49.15 kg / 120 Nm legs (was -6e-5 copied from 15 kg Go2)
-FRESH_WHEEL_TORQUES_L2_WEIGHT = -5.0e-5  # v0.2.5 value: keeps flat launch & 40-deg slopes preferring pure wheels over leg kicks
+FRESH_JOINT_TORQUES_L2_WEIGHT = -3.0e-5  # v0.5.3: covers all 12 leg joints incl. hips to cut static rear-leg copper heat
+FRESH_WHEEL_TORQUES_L2_WEIGHT = -2.5e-4  # v0.5.3: 5x stronger to eliminate front-vs-rear wheel braking tug-of-war on flat/stand
+FRESH_JOINT_POWER_WEIGHT = -8.0e-5       # v0.5.3: 5.3x leg mechanical power |tau*qd| cost (shaves stair/maneuver waste without laziness)
+FRESH_WHEEL_POWER_WEIGHT = -3.0e-4       # v0.5.3: re-enabled wheel |tau*qd| cost (kills 59W -> ~10W flat 1 m/s internal wheel fight)
+FRESH_TOTAL_POWER_CAP_WEIGHT = -0.40     # v0.5.3: soft quadratic cap on whole-robot positive mechanical power spikes > 550 W
+FRESH_TOTAL_POWER_CAP_W = 550.0          # Clears steady flat/slope/stair draw (0..360 W), suppresses 750-1100 W BMS spikes
+FRESH_TOTAL_POWER_SCALE_W = 300.0
+FRESH_TOTAL_POWER_MAX_PENALTY = 4.0
+FRESH_ANG_VEL_XY_L2_WEIGHT = -0.20       # v0.5.3: 4x roll-rate & pitch-rate damping (calms 20-36 deg/s chassis oscillation)
 
 # All-terrain hip anti-splay (v0.2.5 zero-twist lock), deadbanded tilt guard, and intended-heading tracking (v0.4.2 anti-U-turn)
 FRESH_HIP_POS_PENALTY_WEIGHT = -0.15     # v0.2.5 balanced anti-splay (4x = -0.60/rad straight, 1x turning/lateral)
@@ -144,7 +152,10 @@ FRESH_EXCESS_TILT_WEIGHT = -10.0         # v0.2.5 quadratic guard beyond 42 deg 
 FRESH_MAX_PITCH_DEG = 42.0               # Clears 40-deg ramps & parallel L9 stairs straight-on
 FRESH_MAX_PITCH_DOWN_DEG = 26.0          # Curbs L9 downstairs pitch peaks while keeping 40-deg downhill ramps composed
 FRESH_PITCH_DOWN_SCALE = 5.0             # 5.0x (-50.0) on nose-down pitch > 26 deg so L9 stairs_down stays level and cushioned
-FRESH_MAX_ROLL_DEG = 3.0                 # Tight 3.0 deg roll deadband (v0.2.5 achieved 0.0 deg flat turns & <=6.6 deg L9 stairs)
+FRESH_MAX_ROLL_DEG = 2.0                 # v0.5.3: tight 2.0 deg roll deadband with 2.5x roll_scale (cuts 7-9 deg roll peaks toward 4-5 deg)
+FRESH_ROLL_TILT_SCALE = 2.5              # 2.5x quadratic roll stiffness beyond 2.0 deg across all terrains
+FRESH_LEVEL_PITCH_DEG = 4.0              # v0.5.3: tight +-4 deg horizontal pitch guard on macro-level terrains (flat/bumps/pavers/gutter/crossfall)
+FRESH_LEVEL_PITCH_SCALE = 2.0            # 2.0x pitch stiffness on macro-level terrains while keeping stairs/slopes free in [-42, +26] deg
 FRESH_FLAT_ORIENTATION_L2_WEIGHT = -5.0  # Retained constant (unused in v0.5.0 FreshRewardsCfg)
 FRESH_TRACK_LIN_VEL_XY_WEIGHT = 3.0      # Intended-heading XY tracking (turning 90/180 deg drops reward to 0)
 FRESH_TRACK_ANG_VEL_Z_WEIGHT = 1.5       # Stronger yaw tracking alongside intended-heading velocity

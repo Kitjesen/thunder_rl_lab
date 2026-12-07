@@ -10,10 +10,10 @@ import yaml
 
 from thunder_lab3.tasks.thunder.env_cfg import (RewardsCfg,FreshRewardsCfg,CommandsCfg,ObservationsCfg,
     ThunderNewposeEnvCfg,ThunderNewposePlayEnvCfg,ThunderFreshEnvCfg,ThunderFreshPlayEnvCfg,
-    CALF_LINKS,FOOT_LINKS,HIPS,THIGH_CALF,THIGH_LINKS)
+    ALL_JOINTS,CALF_LINKS,FOOT_LINKS,HIPS,LEGS,THIGH_CALF,THIGH_LINKS,WHEELS)
 from thunder_lab3.tasks.thunder.config import (
     BOXES_MAX_ADJACENT_DROP_M,BOXES_PROPORTION,CLIMB_TILE_EXIT_MARGIN_M,CONTACT_FORCE_THRESHOLD_N,EVAL_TERRAIN_MAP,FLAT_PROPORTION,
-    FRESH_ACTION_SMOOTHNESS_L2_WEIGHT,
+    FRESH_ACTION_SMOOTHNESS_L2_WEIGHT,FRESH_ANG_VEL_XY_L2_WEIGHT,
     FRESH_ANG_VEL_Z_ERR_L2_MAX,FRESH_ANG_VEL_Z_ERR_L2_WEIGHT,
     FRESH_BASE_CONTACT_TERM_THRESHOLD_N,
     FRESH_CALF_OVEREXT_SCALE,FRESH_CALF_SPLAY_WEIGHT,
@@ -23,12 +23,12 @@ from thunder_lab3.tasks.thunder.config import (
     FRESH_HEIGHT_TOLERANCE,FRESH_HIP_LATERAL_L2_SCALE,FRESH_HIP_POS_PENALTY_WEIGHT,
     FRESH_HIP_SPLAY_L2_WEIGHT,FRESH_HIP_STRAIGHT_SCALE,FRESH_HIP_SYM_L2_SCALE,
     FRESH_HIP_VEL_L2_WEIGHT,FRESH_HIP_VEL_LATERAL_SCALE,
-    FRESH_JOINT_POS_PENALTY_WEIGHT,FRESH_JOINT_TORQUES_L2_WEIGHT,
+    FRESH_JOINT_POS_PENALTY_WEIGHT,FRESH_JOINT_POWER_WEIGHT,FRESH_JOINT_TORQUES_L2_WEIGHT,
     FRESH_KNEE_ABOVE_CHASSIS_WEIGHT,
-    FRESH_LEG_JOINT_VEL_L2_WEIGHT,FRESH_LIN_VEL_Z_END_IT,
+    FRESH_LEG_JOINT_VEL_L2_WEIGHT,FRESH_LEVEL_PITCH_DEG,FRESH_LEVEL_PITCH_SCALE,FRESH_LIN_VEL_Z_END_IT,FRESH_LIN_VEL_Z_FINAL_WEIGHT,
     FRESH_LOCAL_FLAT_LEG_LOCK_L2_WEIGHT,FRESH_LOCAL_FLAT_MAX_PTP_M,FRESH_LOCAL_FLAT_SYM_SCALE,FRESH_LOCAL_FLAT_TURN_SCALE,FRESH_LOCAL_FLAT_X,
     FRESH_MAX_CALF_FWD_DEG,FRESH_MAX_KNEE_ABOVE_HIP_M,FRESH_MAX_PITCH_DEG,FRESH_MAX_PITCH_DOWN_DEG,FRESH_MAX_ROLL_DEG,FRESH_MAX_WHEEL_BEHIND_HIP_M,
-    FRESH_MIN_CALF_FWD_DEG,FRESH_PITCH_DOWN_SCALE,
+    FRESH_MIN_CALF_FWD_DEG,FRESH_PITCH_DOWN_SCALE,FRESH_ROLL_TILT_SCALE,
     FRESH_ROUGH_DOUBLE_FLIGHT_DOWN_PITCH_DEG,FRESH_ROUGH_DOUBLE_FLIGHT_DOWN_SCALE,FRESH_ROUGH_DOUBLE_FLIGHT_MULTI_AIR_SCALE,FRESH_ROUGH_DOUBLE_FLIGHT_WEIGHT,
     FRESH_ROUGH_OVERHANG_MAX_AIR_S,FRESH_ROUGH_OVERHANG_PENALTY_WEIGHT,
     FRESH_ROUGH_STRIDE_MAX_AIR_S,FRESH_ROUGH_STRIDE_MIN_AIR_S,FRESH_ROUGH_STRIDE_REAR_SCALE,FRESH_ROUGH_STRIDE_RHYTHM_WEIGHT,FRESH_ROUGH_STRIDE_STUTTER_SCALE,
@@ -41,11 +41,12 @@ from thunder_lab3.tasks.thunder.config import (
     FRESH_STAIR_EDGE_SLIP_MIN_CONTACT_S,FRESH_STAIR_EDGE_SLIP_WEIGHT,
     FRESH_STAIR_WHEEL_LOCK_AIR_DEADBAND_MPS,FRESH_STAIR_WHEEL_LOCK_DEADBAND_MPS,FRESH_STAIR_WHEEL_LOCK_REVERSE_SCALE,FRESH_STAIR_WHEEL_LOCK_WEIGHT,
     FRESH_STAND_STILL_POSTURE_SCALE,FRESH_STRAIGHT_VY_L2_WEIGHT,FRESH_TARGET_HEIGHT,
+    FRESH_TOTAL_POWER_CAP_W,FRESH_TOTAL_POWER_CAP_WEIGHT,FRESH_TOTAL_POWER_MAX_PENALTY,FRESH_TOTAL_POWER_SCALE_W,
     FRESH_TRACK_ANG_VEL_Z_WEIGHT,FRESH_TRACK_LIN_VEL_XY_WEIGHT,FRESH_TRACK_YAW_STD,
     FRESH_UNEVEN_STUMBLE_FINAL_UPDATE,FRESH_UNEVEN_STUMBLE_FINAL_WEIGHT,FRESH_UNEVEN_STUMBLE_ORTHO_GRACE_STEPS,FRESH_UNEVEN_STUMBLE_WEIGHT,
     FRESH_VELOCITY_STALL_GRACE_STEPS,FRESH_VELOCITY_STALL_MAX_DEFICIT,FRESH_VELOCITY_STALL_MIN_CMD,
     FRESH_VELOCITY_STALL_TARGET_RATIO,FRESH_VELOCITY_STALL_WEIGHT,
-    FRESH_WHEEL_RETREAT_WEIGHT,FRESH_WHEEL_RISER_STUMBLE_FORCE_SCALE_N,FRESH_WHEEL_RISER_STUMBLE_MAX_FORCE_PENALTY,
+    FRESH_WHEEL_POWER_WEIGHT,FRESH_WHEEL_RETREAT_WEIGHT,FRESH_WHEEL_RISER_STUMBLE_FORCE_SCALE_N,FRESH_WHEEL_RISER_STUMBLE_MAX_FORCE_PENALTY,
     FRESH_WHEEL_RISER_STUMBLE_MAX_TOTAL,FRESH_WHEEL_RISER_STUMBLE_RATIO,FRESH_WHEEL_RISER_STUMBLE_THRESHOLD_N,
     FRESH_WHEEL_SLIP_WEIGHT,FRESH_WHEEL_TORQUES_L2_WEIGHT,
     MAX_INIT_TERRAIN_LEVEL,RANDOM_ROUGH_PROPORTION,SLOPE_DOWN_PROPORTION,SOLVER_NJMAX,
@@ -259,7 +260,7 @@ class FullContractTest(unittest.TestCase):
         self.assertEqual(fresh.rewards.cropped_ground_height.weight,FRESH_HEIGHT_INIT_WEIGHT)
         self.assertFalse(hasattr(legacy.rewards,'cropped_ground_height'))
         self.assertEqual(fresh.curriculum.base_linear_velocity_z.params,
-            dict(term_name='lin_vel_z_l2',initial_weight=-2.,final_weight=0.,start_it=0,end_it=FRESH_LIN_VEL_Z_END_IT))
+            dict(term_name='lin_vel_z_l2',initial_weight=-2.,final_weight=FRESH_LIN_VEL_Z_FINAL_WEIGHT,start_it=0,end_it=FRESH_LIN_VEL_Z_END_IT))
         self.assertEqual(fresh.curriculum.base_height.params,
             dict(term_name='cropped_ground_height',initial_weight=FRESH_HEIGHT_INIT_WEIGHT,
                  final_weight=FRESH_HEIGHT_INIT_WEIGHT*FRESH_HEIGHT_FINAL_SCALE,start_it=0,end_it=5000))
@@ -303,10 +304,19 @@ class FullContractTest(unittest.TestCase):
         def weights(cfg):return {k:v.weight for k,v in vars(cfg).items() if hasattr(v,'weight') and v.weight}
         from go2_rl_lab.tasks.mixed.env_cfg import RewardsCfg as Go2RewardsCfg
         official=Go2RewardsCfg()
-        for name in ('joint_acc_l2','joint_power',
+        for name in ('joint_acc_l2',
                 'joint_pos_limits','action_rate_l2'):
             expected=getattr(official,name).weight
             self.assertEqual(getattr(fresh,name).weight,getattr(expected,'newton_mjwarp',expected),name)
+        self.assertEqual(fresh.joint_power.weight,FRESH_JOINT_POWER_WEIGHT)
+        self.assertEqual(fresh.wheel_power.weight,FRESH_WHEEL_POWER_WEIGHT)
+        self.assertIs(fresh.wheel_power.func,mdp.power)
+        self.assertEqual(fresh.wheel_power.params['asset_cfg'].joint_names,WHEELS.joint_names)
+        self.assertIs(fresh.total_power_cap_l2.func,mdp.total_power_cap_l2)
+        self.assertEqual(fresh.total_power_cap_l2.weight,FRESH_TOTAL_POWER_CAP_WEIGHT)
+        self.assertEqual(fresh.total_power_cap_l2.params['asset_cfg'].joint_names,ALL_JOINTS.joint_names)
+        self.assertEqual(fresh.total_power_cap_l2.params['cap_w'],FRESH_TOTAL_POWER_CAP_W)
+        self.assertEqual(fresh.ang_vel_xy_l2.weight,FRESH_ANG_VEL_XY_L2_WEIGHT)
         self.assertIs(fresh.track_lin_vel_xy_exp.func,mdp.intended_track_lin_vel_xy_exp)
         self.assertEqual(fresh.track_lin_vel_xy_exp.weight,FRESH_TRACK_LIN_VEL_XY_WEIGHT)
         self.assertEqual(fresh.track_ang_vel_z_exp.weight,FRESH_TRACK_ANG_VEL_Z_WEIGHT)
@@ -323,7 +333,7 @@ class FullContractTest(unittest.TestCase):
         self.assertFalse(hasattr(old,'velocity_stall_penalty'))
         self.assertEqual(fresh.action_smoothness_l2.weight,FRESH_ACTION_SMOOTHNESS_L2_WEIGHT)
         self.assertEqual(fresh.joint_torques_l2.weight,FRESH_JOINT_TORQUES_L2_WEIGHT)
-        self.assertEqual(fresh.joint_torques_l2.params['asset_cfg'].joint_names,THIGH_CALF.joint_names)
+        self.assertEqual(fresh.joint_torques_l2.params['asset_cfg'].joint_names,LEGS.joint_names)
         self.assertEqual(old.joint_torques_l2.weight,-3.e-5)
         self.assertEqual(fresh.wheel_torques_l2.weight,FRESH_WHEEL_TORQUES_L2_WEIGHT)
         self.assertEqual(old.wheel_torques_l2.weight,-.0015)
@@ -346,7 +356,9 @@ class FullContractTest(unittest.TestCase):
         self.assertEqual(fresh.excess_tilt_l2.weight,FRESH_EXCESS_TILT_WEIGHT)
         self.assertEqual(fresh.excess_tilt_l2.params,{
             'max_pitch_deg':FRESH_MAX_PITCH_DEG,'max_roll_deg':FRESH_MAX_ROLL_DEG,
-            'max_pitch_down_deg':FRESH_MAX_PITCH_DOWN_DEG,'pitch_down_scale':FRESH_PITCH_DOWN_SCALE})
+            'max_pitch_down_deg':FRESH_MAX_PITCH_DOWN_DEG,'pitch_down_scale':FRESH_PITCH_DOWN_SCALE,
+            'roll_scale':FRESH_ROLL_TILT_SCALE,'level_pitch_deg':FRESH_LEVEL_PITCH_DEG,
+            'level_pitch_scale':FRESH_LEVEL_PITCH_SCALE,'level_terrains':mdp.LEVEL_PITCH_TERRAINS})
         self.assertFalse(hasattr(old,'excess_tilt_l2'))
         self.assertIs(fresh.lin_vel_z_l2.func,mdp.non_climbing_lin_vel_z_l2)
         self.assertEqual(fresh.lin_vel_z_l2.weight,-2.)
@@ -409,7 +421,7 @@ class FullContractTest(unittest.TestCase):
             self.assertFalse(hasattr(old,removed),removed)
         for name in (
             'feet_contact_without_cmd','joint_mirror','upward','stand_still','joint_pos_penalty',
-            'flat_lateral_ang_vel_l2','joint_acc_wheel_l2','wheel_power',
+            'flat_lateral_ang_vel_l2','joint_acc_wheel_l2',
         ):
             self.assertIsNone(getattr(fresh,name),name)
         self.assertEqual(fresh.track_lin_vel_xy_exp.params,{'command_name':'base_velocity','std':.5})
@@ -417,8 +429,8 @@ class FullContractTest(unittest.TestCase):
         self.assertEqual(fresh.action_rate_l2.params,{'max_penalty':20.})
         self.assertEqual(fresh.action_smoothness_l2.params,{'max_penalty':50.})
         self.assertEqual(old.touchdown_velocity_l2.weight,fresh.touchdown_velocity_l2.weight)
-        # 39 non-zero initial terms (+ stair_drop_edge_penalty starting at 0.0 -> -1.0 via curriculum)
-        self.assertEqual(len(weights(fresh)),39)
+        # 41 non-zero initial terms (+ stair_drop_edge_penalty starting at 0.0 -> -1.0 via curriculum)
+        self.assertEqual(len(weights(fresh)),41)
         self.assertEqual(fresh.hip_pos_penalty_l1.params['outward_l2_scale'],8.0)
         self.assertEqual(fresh.hip_pos_penalty_l1.params['over_inward_l2_scale'],6.0)
         self.assertEqual(fresh.hip_splay_l2.params['lateral_std'],0.35)
@@ -1174,7 +1186,7 @@ class FullContractTest(unittest.TestCase):
         cenv.common_step_counter = 500 * 24
         self.assertAlmostEqual(
             thunder_gradual_reward_weight_modification(cenv, None, **fresh_cfg.curriculum.base_linear_velocity_z.params),
-            -1.0, places=6,
+            0.5 * (-2.0 + FRESH_LIN_VEL_Z_FINAL_WEIGHT), places=6,
         )
         cenv.common_step_counter = 2500 * 24
         self.assertAlmostEqual(
@@ -1646,6 +1658,59 @@ class FullContractTest(unittest.TestCase):
             out = course(c_env)
         self.assertGreater(float(out[0]), 0.03)
         self.assertEqual(float(out[1]), 0.0)
+
+    def test_v053_power_cap_and_terrain_aware_roll_pitch_stability(self):
+        class _MockScene(dict):
+            pass
+
+        # 1) total_power_cap_l2: zero below cap_w=550W (incl. regenerative negative power), quadratic above, bounded at max_penalty
+        qd = torch.tensor([
+            [5.0, -5.0, 2.0, 0.0],    # env 0: +100W + -100W (clamped 0) + +40W = 140W -> 0.0
+            [10.0, 10.0, 10.0, 10.0], # env 1: 4*200 = 800W -> ((250/300)^2) = 0.6944
+            [20.0, 20.0, 20.0, 20.0], # env 2: 4*800 = 3200W -> capped at 4.0
+        ])
+        tau = torch.tensor([
+            [20.0, 20.0, 20.0, 0.0],
+            [20.0, 20.0, 20.0, 20.0],
+            [40.0, 40.0, 40.0, 40.0],
+        ])
+        p_env = NS(scene=_MockScene(robot=NS(data=NS(joint_vel=qd, applied_torque=tau))))
+        cap = mdp.total_power_cap_l2(p_env, NS(name='robot', joint_ids=[0, 1, 2, 3]), cap_w=550.0, scale_w=300.0, max_penalty=4.0)
+        self.assertAlmostEqual(float(cap[0]), 0.0, places=6)
+        self.assertAlmostEqual(float(cap[1]), (250.0 / 300.0) ** 2, places=5)
+        self.assertAlmostEqual(float(cap[2]), 4.0, places=6)
+
+        # 2) excess_tilt_l2: level_pitch_deg=4 deg applies on flat/crossfall/boxes, while stairs/slopes stay free up to 42/-26 deg
+        def _g_from_pr(pitch_deg, roll_deg):
+            p, r = math.radians(pitch_deg), math.radians(roll_deg)
+            return [math.sin(p), math.sin(r) * math.cos(p), -math.cos(p) * math.cos(r)]
+
+        g = torch.tensor([
+            _g_from_pr(10.0, 0.0),   # env 0: flat, 10 deg pitch -> penalized beyond 4 deg!
+            _g_from_pr(10.0, 0.0),   # env 1: stairs_up, 10 deg pitch -> 0.0 (within 42 deg)!
+            _g_from_pr(0.0, 6.0),    # env 2: flat, 6 deg roll -> 2.5x beyond 2 deg!
+            _g_from_pr(0.0, -6.0),   # env 3: mirrored -6 deg roll -> exact mirror invariance!
+        ])
+        t_scene = _MockScene(robot=NS(data=NS(projected_gravity_b=g)))
+        t_scene.terrain = NS(
+            cfg=NS(terrain_type='generator', terrain_generator=NS(sub_terrains={'flat': None, 'pyramid_stairs_inv': None})),
+            terrain_types=torch.tensor([0, 1, 0, 0]),
+        )
+        t_env = NS(num_envs=4, device=torch.device('cpu'), scene=t_scene)
+        masks = {
+            'flat': torch.tensor([True, False, True, True]),
+            'pyramid_stairs_inv': torch.tensor([False, True, False, False]),
+        }
+        with patch.object(mdp, 'get_terrain_masks', return_value=masks):
+            tilt = mdp.excess_tilt_l2(
+                t_env, max_pitch_deg=42.0, max_roll_deg=2.0, max_pitch_down_deg=26.0,
+                pitch_down_scale=5.0, roll_scale=2.5, level_pitch_deg=4.0, level_pitch_scale=2.0,
+                level_terrains=('flat',),
+            )
+        self.assertAlmostEqual(float(tilt[0]), 2.0 * math.radians(6.0) ** 2, places=4)
+        self.assertAlmostEqual(float(tilt[1]), 0.0, places=6)
+        self.assertAlmostEqual(float(tilt[2]), 2.5 * math.radians(4.0) ** 2, places=4)
+        self.assertAlmostEqual(float(tilt[2]), float(tilt[3]), places=6)
 
 
 if __name__=='__main__':unittest.main()

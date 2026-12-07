@@ -27,6 +27,7 @@ from .config import (
     CONTACT_FORCE_THRESHOLD_N,
     EVAL_TERRAIN_MAP,
     FRESH_ACTION_SMOOTHNESS_L2_WEIGHT,
+    FRESH_ANG_VEL_XY_L2_WEIGHT,
     FRESH_ANG_VEL_Z_ERR_L2_MAX,
     FRESH_ANG_VEL_Z_ERR_L2_WEIGHT,
     FRESH_BASE_CONTACT_TERM_THRESHOLD_N,
@@ -57,10 +58,14 @@ from .config import (
     FRESH_HIP_VEL_L2_WEIGHT,
     FRESH_HIP_VEL_LATERAL_SCALE,
     FRESH_JOINT_POS_PENALTY_WEIGHT,
+    FRESH_JOINT_POWER_WEIGHT,
     FRESH_JOINT_TORQUES_L2_WEIGHT,
     FRESH_KNEE_ABOVE_CHASSIS_WEIGHT,
     FRESH_LEG_JOINT_VEL_L2_WEIGHT,
+    FRESH_LEVEL_PITCH_DEG,
+    FRESH_LEVEL_PITCH_SCALE,
     FRESH_LIN_VEL_Z_END_IT,
+    FRESH_LIN_VEL_Z_FINAL_WEIGHT,
     FRESH_LOCAL_FLAT_LEG_LOCK_L2_WEIGHT,
     FRESH_LOCAL_FLAT_MAX_PTP_M,
     FRESH_LOCAL_FLAT_SYM_SCALE,
@@ -74,6 +79,7 @@ from .config import (
     FRESH_MAX_WHEEL_BEHIND_HIP_M,
     FRESH_MIN_CALF_FWD_DEG,
     FRESH_PITCH_DOWN_SCALE,
+    FRESH_ROLL_TILT_SCALE,
     FRESH_ROUGH_DOUBLE_FLIGHT_DOWN_PITCH_DEG,
     FRESH_ROUGH_DOUBLE_FLIGHT_DOWN_SCALE,
     FRESH_ROUGH_DOUBLE_FLIGHT_ENTRY_FRONT_SCALE,
@@ -118,6 +124,10 @@ from .config import (
     FRESH_STAND_STILL_POSTURE_SCALE,
     FRESH_STRAIGHT_VY_L2_WEIGHT,
     FRESH_TARGET_HEIGHT,
+    FRESH_TOTAL_POWER_CAP_W,
+    FRESH_TOTAL_POWER_CAP_WEIGHT,
+    FRESH_TOTAL_POWER_MAX_PENALTY,
+    FRESH_TOTAL_POWER_SCALE_W,
     FRESH_TRACK_ANG_VEL_Z_WEIGHT,
     FRESH_TRACK_LIN_VEL_XY_WEIGHT,
     FRESH_TRACK_YAW_STD,
@@ -139,6 +149,7 @@ from .config import (
     FRESH_WHEEL_AIR_SPEED_MARGIN,
     FRESH_WHEEL_GND_SLIP_DEADBAND,
     FRESH_WHEEL_GND_YAW_DEADBAND_SCALE,
+    FRESH_WHEEL_POWER_WEIGHT,
     FRESH_WHEEL_RADIUS_M,
     FRESH_WHEEL_RETREAT_WEIGHT,
     FRESH_WHEEL_REVERSE_SCALE,
@@ -192,6 +203,7 @@ HIPS=SceneEntityCfg('robot',joint_names=['fr_hip_joint','fl_hip_joint','rr_hip_j
 CALVES=SceneEntityCfg('robot',joint_names=['fr_calf_joint','fl_calf_joint','rr_calf_joint','rl_calf_joint'],preserve_order=True)
 THIGH_CALF=SceneEntityCfg('robot',joint_names=[j for j in LEG_JOINTS if not j.endswith('_hip_joint')],preserve_order=True)
 WHEELS=SceneEntityCfg('robot',joint_names=list(JOINTS[12:]),preserve_order=True)
+ALL_JOINTS=SceneEntityCfg('robot',joint_names=list(JOINTS),preserve_order=True)
 THIGH_LINKS=SceneEntityCfg('robot',body_names=list(THIGH_BODIES),preserve_order=True)
 CALF_LINKS=SceneEntityCfg('robot',body_names=list(CALF_BODIES),preserve_order=True)
 FOOT_LINKS=SceneEntityCfg('robot',body_names=list(WHEEL_BODIES),preserve_order=True)
@@ -281,7 +293,6 @@ class FreshRewardsCfg(RewardsCfg):
     joint_pos_penalty=None
     flat_lateral_ang_vel_l2=None
     joint_acc_wheel_l2=None
-    wheel_power=None
     # Heading-locked intended-frame XY tracking + yaw disobedience guard (kills 90/180-deg stair U-turn cheat).
     track_lin_vel_xy_exp=RewardTermCfg(func=mdp.intended_track_lin_vel_xy_exp,weight=FRESH_TRACK_LIN_VEL_XY_WEIGHT,
         params={'command_name':'base_velocity','std':.5})
@@ -295,12 +306,17 @@ class FreshRewardsCfg(RewardsCfg):
                 'target_ratio':FRESH_VELOCITY_STALL_TARGET_RATIO,'max_deficit':FRESH_VELOCITY_STALL_MAX_DEFICIT,
                 'grace_steps':FRESH_VELOCITY_STALL_GRACE_STEPS})
     lin_vel_z_l2=RewardTermCfg(func=mdp.non_climbing_lin_vel_z_l2,weight=-2.)
-    # Scaled for 49.15 kg Thunder V5 (120 Nm legs, 17 Nm wheels); exclude hip joints from torque cost.
-    joint_torques_l2=RewardTermCfg(func=lab_mdp.joint_torques_l2,weight=FRESH_JOINT_TORQUES_L2_WEIGHT,params={'asset_cfg':THIGH_CALF})
+    ang_vel_xy_l2=RewardTermCfg(func=mdp.angular_xy,weight=FRESH_ANG_VEL_XY_L2_WEIGHT)
+    # v0.5.3 whole-robot power, copper-loss & wheel tug-of-war suppression (49.15 kg Thunder V5).
+    joint_torques_l2=RewardTermCfg(func=lab_mdp.joint_torques_l2,weight=FRESH_JOINT_TORQUES_L2_WEIGHT,params={'asset_cfg':LEGS})
     wheel_torques_l2=RewardTermCfg(func=lab_mdp.joint_torques_l2,weight=FRESH_WHEEL_TORQUES_L2_WEIGHT,params={'asset_cfg':WHEELS})
     joint_acc_l2=RewardTermCfg(func=go2_rewards.clipped_joint_acc_l2,weight=-3.e-7,
         params={'asset_cfg':LEGS,'max_penalty':1.e8})
-    joint_power=RewardTermCfg(func=go2_rewards.joint_power,weight=-1.5e-5,params={'asset_cfg':LEGS})
+    joint_power=RewardTermCfg(func=go2_rewards.joint_power,weight=FRESH_JOINT_POWER_WEIGHT,params={'asset_cfg':LEGS})
+    wheel_power=RewardTermCfg(func=mdp.power,weight=FRESH_WHEEL_POWER_WEIGHT,params={'asset_cfg':WHEELS})
+    total_power_cap_l2=RewardTermCfg(func=mdp.total_power_cap_l2,weight=FRESH_TOTAL_POWER_CAP_WEIGHT,
+        params={'asset_cfg':ALL_JOINTS,'cap_w':FRESH_TOTAL_POWER_CAP_W,
+                'scale_w':FRESH_TOTAL_POWER_SCALE_W,'max_penalty':FRESH_TOTAL_POWER_MAX_PENALTY})
     joint_pos_limits=RewardTermCfg(func=lab_mdp.joint_pos_limits,weight=-2.,params={'asset_cfg':LEGS})
     action_rate_l2=RewardTermCfg(func=go2_rewards.clipped_action_rate_l2,weight=-.01,
         params={'max_penalty':20.})
@@ -333,10 +349,12 @@ class FreshRewardsCfg(RewardsCfg):
                 'lateral_scale':FRESH_HIP_VEL_LATERAL_SCALE})
     straight_lateral_vel_l2=RewardTermCfg(func=mdp.straight_lateral_vel_l2,weight=FRESH_STRAIGHT_VY_L2_WEIGHT,
         params={'command_name':'base_velocity'})
-    # Deadbanded anti-rearing, anti-nosedive & tight 3-deg roll guard (5x on nose-down > 26 deg).
+    # v0.5.3 terrain-aware roll/pitch guard: 2.0 deg roll (2.5x), +-4 deg pitch on macro-level terrains, [-42,+26] deg on stairs/slopes.
     excess_tilt_l2=RewardTermCfg(func=mdp.excess_tilt_l2,weight=FRESH_EXCESS_TILT_WEIGHT,
         params={'max_pitch_deg':FRESH_MAX_PITCH_DEG,'max_roll_deg':FRESH_MAX_ROLL_DEG,
-                'max_pitch_down_deg':FRESH_MAX_PITCH_DOWN_DEG,'pitch_down_scale':FRESH_PITCH_DOWN_SCALE})
+                'max_pitch_down_deg':FRESH_MAX_PITCH_DOWN_DEG,'pitch_down_scale':FRESH_PITCH_DOWN_SCALE,
+                'roll_scale':FRESH_ROLL_TILT_SCALE,'level_pitch_deg':FRESH_LEVEL_PITCH_DEG,
+                'level_pitch_scale':FRESH_LEVEL_PITCH_SCALE,'level_terrains':mdp.LEVEL_PITCH_TERRAINS})
     # Flat & local-flat rolling suspension discipline (straight flat/pit/slopes 4-wheel locked; flat turns/strafe diagonal stepping).
     joint_pos_penalty_l1=RewardTermCfg(func=mdp.flat_rolling_posture_l1,weight=FRESH_JOINT_POS_PENALTY_WEIGHT,
         params={'command_name':'base_velocity','asset_cfg':THIGH_CALF,
@@ -525,7 +543,7 @@ class CurriculumCfg:
 class FreshCurriculumCfg(CurriculumCfg):
     terrain_levels=CurriculumTermCfg(func=ThunderTerrainLevels)
     base_linear_velocity_z=CurriculumTermCfg(func=thunder_gradual_reward_weight_modification,
-        params={'term_name':'lin_vel_z_l2','initial_weight':-2.,'final_weight':0.,
+        params={'term_name':'lin_vel_z_l2','initial_weight':-2.,'final_weight':FRESH_LIN_VEL_Z_FINAL_WEIGHT,
                 'start_it':0,'end_it':FRESH_LIN_VEL_Z_END_IT})
     base_height=CurriculumTermCfg(func=thunder_gradual_reward_weight_modification,
         params={'term_name':'cropped_ground_height','initial_weight':FRESH_HEIGHT_INIT_WEIGHT,
