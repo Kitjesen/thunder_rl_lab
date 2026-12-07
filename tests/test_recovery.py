@@ -653,6 +653,76 @@ class TestRecoveryConfigAndSafety(unittest.TestCase):
         self.assertAlmostEqual(float(bh[2]), 1.0, places=5)
         self.assertLess(float(bh[1]), 0.80)
 
+    def test_v005_airborne_leg_flail_fallen_stall_and_smooth_gate(self):
+        from thunder_lab3.tasks.recovery.mdp.rewards import (
+            airborne_leg_flail_penalty,
+            fallen_stall_penalty,
+            leg_joint_vel_l2,
+        )
+
+        class _FakeAM:
+            action = torch.tensor([[0.0] * 16, [0.0] * 16, [2.0] * 16, [2.0] * 16])
+            prev_action = torch.tensor([[0.0] * 16, [0.0] * 16, [-2.0] * 16, [2.0] * 16])
+
+        class _MockV005Env:
+            common_step_counter = 700
+            step_dt = 0.02
+            # row 0: grounded fast push (fallen), row 1: airborne calm glide (fallen),
+            # row 2: airborne frantic whipping + stalled torso at 158 deg (fallen), row 3: upright dead-still
+            episode_length_buf = torch.tensor([50, 50, 50, 150])
+            action_manager = _FakeAM()
+            _recovery_reward_indices = {
+                "s_wheels": torch.tensor([0, 1, 2, 3], dtype=torch.long),
+                "s_tc": torch.tensor([4, 5, 6, 7, 8, 9, 10, 11], dtype=torch.long),
+            }
+            _recovery_reward_step_cache = (
+                700,
+                {
+                    "state": {
+                        "cw": 1.0,
+                        "ds": torch.tensor([0.3, 0.3, 0.3, 1.0]),
+                        "ugate": torch.tensor([0.0, 0.0, 0.0, 1.0]),
+                        "motion_gate": torch.tensor([0.1, 0.1, 0.1, 1.0]),
+                        "neg_gz": torch.tensor([-0.8, -0.8, -0.93, 0.99]),
+                        "ang_vel": torch.tensor([
+                            [1.5, 0.0, 0.0],   # steady roll -> 0 stall
+                            [1.2, 0.0, 0.0],   # steady roll -> 0 stall
+                            [0.01, 0.0, 0.0],  # stalled at 158 deg -> ~1.0 stall!
+                            [0.0, 0.0, 0.0],   # upright dead-still -> 0 stall!
+                        ]),
+                        "dq_leg": torch.tensor([
+                            [5.5] * 12,  # grounded support push
+                            [2.0] * 12,  # airborne calm glide (<= 2.6)
+                            [8.0] * 12,  # airborne frantic whipping
+                            [0.0] * 12,
+                        ]),
+                        "peak_forces_norm": torch.tensor([
+                            [120.0] * 4 + [0.0] * 8,  # all 4 legs grounded
+                            [0.0] * 12,               # all 4 legs airborne
+                            [0.0] * 12,               # all 4 legs airborne
+                            [120.0] * 4 + [0.0] * 8,
+                        ]),
+                    }
+                },
+            )
+
+        env = _MockV005Env()
+        air = airborne_leg_flail_penalty(env, dq_threshold=2.6, contact_threshold_n=15.0, active_after_step=8)
+        self.assertEqual(float(air[0]), 0.0)   # Grounded legs free to push
+        self.assertEqual(float(air[1]), 0.0)   # Calm airborne glide <= 2.6 rad/s free
+        self.assertGreater(float(air[2]), 5.0) # Frantic airborne 8 rad/s whipping heavily penalized
+        self.assertEqual(float(air[3]), 0.0)   # Zero once upright
+
+        stl = fallen_stall_penalty(env, min_omega=0.50, max_neg_gz=0.35, active_after_s=0.35)
+        self.assertEqual(float(stl[0]), 0.0)
+        self.assertEqual(float(stl[1]), 0.0)
+        self.assertGreater(float(stl[2]), 0.95)
+        self.assertEqual(float(stl[3]), 0.0)
+
+        v_old = leg_joint_vel_l2(env, fallen_floor=0.10)
+        v_new = leg_joint_vel_l2(env, fallen_floor=0.40)
+        self.assertAlmostEqual(float(v_new[0]), float(v_old[0]) * 4.0, places=4)
+
 
 if __name__ == "__main__":
     unittest.main()

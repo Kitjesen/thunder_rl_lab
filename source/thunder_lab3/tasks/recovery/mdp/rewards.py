@@ -321,20 +321,66 @@ def standing_lr_symmetry_penalty(env) -> torch.Tensor:
     return s["cw"] * s["ugate"] * (lr_err + 0.5 * x_err).clamp(max=2.0)
 
 
-def fallen_leg_flail_penalty(env, active_after_step: int = 10) -> torch.Tensor:
-    """Penalizes chaotic back-and-forth leg thrashing while fallen without blocking a smooth 1-shot tuck-and-roll."""
+def fallen_leg_flail_penalty(env, active_after_step: int = 8, dq_threshold: float = 3.5) -> torch.Tensor:
+    """Penalizes frantic back-and-forth leg thrashing while fallen without blocking a calm 1-shot tuck-and-push."""
     s = _shared_state(env)
     active = (env.episode_length_buf >= int(active_after_step)).float()
     fallen = (1.0 - s["ugate"]).clamp(0.0, 1.0)
     ddq_leg = s["ddq_all"][:, :12]
-    acc_term = (ddq_leg / 40.0).square().clamp(max=4.0).mean(dim=1)
-    vel_term = 0.25 * (s["dq_leg"] / 6.0).square().clamp(max=4.0).mean(dim=1)
+    acc_term = (ddq_leg / 30.0).square().clamp(max=6.0).mean(dim=1)
+    vel_ex = ((s["dq_leg"].abs() - float(dq_threshold)).clamp_min(0.0) / 2.5).square().clamp(max=6.0).mean(dim=1)
     act_term = torch.zeros_like(acc_term)
     am = getattr(env, "action_manager", None)
     if am is not None and hasattr(am, "action") and hasattr(am, "prev_action"):
         act_diff = am.action[:, :12] - am.prev_action[:, :12]
-        act_term = (act_diff.square().clamp(max=16.0).mean(dim=1)) * 0.5
-    return active * s["cw"] * fallen * (act_term + acc_term + vel_term).clamp(max=8.0)
+        act_term = act_diff.square().clamp(max=16.0).mean(dim=1)
+    return active * s["cw"] * fallen * (act_term + 0.8 * acc_term + 1.5 * vel_ex).clamp(max=10.0)
+
+
+def airborne_leg_flail_penalty(
+    env,
+    dq_threshold: float = 2.6,
+    contact_threshold_n: float = 15.0,
+    active_after_step: int = 8,
+) -> torch.Tensor:
+    """Specifically kills frantic mid-air leg whipping while fallen; grounded support legs stay free to push smoothly."""
+    s = _shared_state(env)
+    idx = _indices(env)
+    active = (env.episode_length_buf >= int(active_after_step)).float()
+    fallen = (1.0 - s["ugate"]).clamp(0.0, 1.0)
+    if "peak_forces_norm" in s:
+        fn = s["peak_forces_norm"]
+    else:
+        fn = torch.linalg.vector_norm(s["forces_w"], dim=-1)
+    # Per-leg max ground/contact force across [wheel, thigh, calf] -> (N, 4) for [FR, FL, RR, RL]
+    f_whl = fn[:, idx["s_wheels"]]          # (N, 4)
+    f_tc = fn[:, idx["s_tc"]]               # (N, 8): 4 thighs + 4 calves
+    f_leg_max = torch.maximum(f_whl, torch.maximum(f_tc[:, :4], f_tc[:, 4:]))
+    leg_airborne = (f_leg_max < float(contact_threshold_n)).float()  # (N, 4)
+    j_air = leg_airborne.repeat_interleave(3, dim=1)                 # (N, 12)
+
+    vel_ex = ((s["dq_leg"].abs() - float(dq_threshold)).clamp_min(0.0) / 2.5).square().clamp(max=8.0)
+    pen = (j_air * vel_ex).sum(dim=1) / 4.0
+    am = getattr(env, "action_manager", None)
+    if am is not None and hasattr(am, "action") and hasattr(am, "prev_action"):
+        act_diff = (am.action[:, :12] - am.prev_action[:, :12]).square().clamp(max=9.0)
+        pen = pen + 0.35 * (j_air * act_diff).sum(dim=1) / 4.0
+    return active * s["cw"] * fallen * pen.clamp(max=10.0)
+
+
+def fallen_stall_penalty(
+    env,
+    min_omega: float = 0.50,
+    max_neg_gz: float = 0.35,
+    active_after_s: float = 0.35,
+) -> torch.Tensor:
+    """Eliminates static hesitation dimples (e.g. pausing at +-158 deg) while keeping smooth steady rolls cost-free."""
+    s = _shared_state(env)
+    ep_time_s = env.episode_length_buf.float() * float(getattr(env, "step_dt", 0.02))
+    active = ((ep_time_s >= float(active_after_s)) & (s["neg_gz"] < float(max_neg_gz))).float()
+    w_norm = torch.linalg.vector_norm(s["ang_vel"], dim=-1)
+    stall = ((float(min_omega) - w_norm) / max(float(min_omega), 1.0e-6)).clamp(0.0, 1.0).square()
+    return active * stall
 
 
 def fallen_time_penalty(env, active_after_s: float = 0.30) -> torch.Tensor:
@@ -724,31 +770,38 @@ def wheel_torque_soft_excess(env, threshold_nm: float = 4.5, scale_nm: float = 2
     return s["cw"] * excess
 
 
-def joint_acc_l2(env) -> torch.Tensor:
+def _smooth_gate(s: dict[str, torch.Tensor], fallen_floor: float) -> torch.Tensor:
+    if abs(float(fallen_floor) - 0.10) < 1e-6:
+        return s["motion_gate"]
+    fl = float(fallen_floor)
+    return s["cw"] * (fl + (1.0 - fl) * s["ds"] * s["ugate"])
+
+
+def joint_acc_l2(env, fallen_floor: float = 0.10) -> torch.Tensor:
     s = _shared_state(env)
-    return s["motion_gate"] * s["ddq_all"].square().clamp(max=1.0e6).sum(dim=1)
+    return _smooth_gate(s, fallen_floor) * s["ddq_all"].square().clamp(max=1.0e6).sum(dim=1)
 
 
-def leg_joint_vel_l2(env) -> torch.Tensor:
+def leg_joint_vel_l2(env, fallen_floor: float = 0.10) -> torch.Tensor:
     s = _shared_state(env)
-    return s["motion_gate"] * s["dq_leg"].square().sum(dim=1)
+    return _smooth_gate(s, fallen_floor) * s["dq_leg"].square().sum(dim=1)
 
 
-def leg_action_rate_l2(env) -> torch.Tensor:
-    """L2R Sec. III-E: penalizes leg action jumps while keeping wheels & fallen rollover kicks responsive."""
+def leg_action_rate_l2(env, fallen_floor: float = 0.10) -> torch.Tensor:
+    """Penalizes leg action jumps while keeping smooth hydraulic rollover responsive."""
     s = _shared_state(env)
     diff = env.action_manager.action[:, :12] - env.action_manager.prev_action[:, :12]
-    return s["motion_gate"] * diff.square().sum(dim=1)
+    return _smooth_gate(s, fallen_floor) * diff.square().sum(dim=1)
 
 
-def leg_target_rate_l2(env) -> torch.Tensor:
+def leg_target_rate_l2(env, fallen_floor: float = 0.10) -> torch.Tensor:
     s = _shared_state(env)
     term = env.action_manager.get_term("joint_pos")
     delta = getattr(term, "target_step_delta", None)
     if delta is None:
         return torch.zeros(env.num_envs, device=env.device)
     rate = delta / max(float(getattr(env, "step_dt", 0.02)), 1.0e-6)
-    return s["motion_gate"] * (rate / 12.0).square().sum(dim=1)
+    return _smooth_gate(s, fallen_floor) * (rate / 6.0).square().sum(dim=1)
 
 
 def leg_pos_soft_limits(
