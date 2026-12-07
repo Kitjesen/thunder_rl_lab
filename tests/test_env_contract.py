@@ -22,7 +22,8 @@ from thunder_lab3.tasks.thunder.config import (
     FRESH_JOINT_NEG_POWER_SCALE,FRESH_JOINT_POS_PENALTY_WEIGHT,FRESH_JOINT_POWER_WEIGHT,FRESH_JOINT_TORQUES_L2_WEIGHT,
     FRESH_LEG_JOINT_VEL_L2_WEIGHT,FRESH_MAX_PITCH_DEG,FRESH_MAX_ROLL_DEG,
     FRESH_OBSTACLE_STRIDE_MAX_S,FRESH_OBSTACLE_STRIDE_MIN_S,FRESH_OBSTACLE_STRIDE_WEIGHT,
-    FRESH_OBSTACLE_TROT_WEIGHT,FRESH_POSTURE_L2_SCALE,
+    FRESH_OBSTACLE_TROT_WEIGHT,FRESH_POSTURE_L2_SCALE,FRESH_PURE_YAW_ALLOW_AIR_WHEELS,
+    FRESH_PURE_YAW_LEG_VEL_SCALE,FRESH_PURE_YAW_POSTURE_SCALE,
     FRESH_SLOPE_POSTURE_SCALE,FRESH_SLOPE_WHEEL_AIR_SCALE,FRESH_SMOOTH_LEG_VEL_SCALE,
     FRESH_SMOOTH_SYMMETRY_LAT_STD,FRESH_SMOOTH_SYMMETRY_PURE_YAW_DIAG_SCALE,FRESH_SMOOTH_SYMMETRY_PURE_YAW_FLOOR,FRESH_SMOOTH_SYMMETRY_WEIGHT,
     FRESH_SMOOTH_WHEEL_AIR_WEIGHT,FRESH_STAIRS_DOWN_POSTURE_SCALE,
@@ -30,7 +31,7 @@ from thunder_lab3.tasks.thunder.config import (
     FRESH_TOUCHDOWN_STAIRS_DOWN_SCALE,FRESH_TOUCHDOWN_VEL_WEIGHT,
     FRESH_TRACK_YAW_STD,FRESH_TRACK_YAW_WIDE_MIN_CMD_RAD_S,FRESH_TRACK_YAW_WIDE_STD,FRESH_TRACK_YAW_WIDE_WEIGHT,FRESH_WHEEL_CONTACT_THRESHOLD_N,FRESH_WHEEL_TORQUES_L2_WEIGHT,
     HIP_TORQUE_DEADBAND_NM,HIP_TORQUE_DEADBAND_WEIGHT,LEG_TORQUE_BARRIER_NM,LEG_TORQUE_BARRIER_WEIGHT,
-    MAX_INIT_TERRAIN_LEVEL,RANDOM_ROUGH_PROPORTION,SLOPE_DOWN_PROPORTION,SOLVER_NJMAX,
+    MAX_INIT_TERRAIN_LEVEL,PURE_YAW_TROT_RHYTHM_WEIGHT,RANDOM_ROUGH_PROPORTION,REGEN_BUS_POWER_THRESHOLD_W,REGEN_POWER_BARRIER_WEIGHT,SLOPE_DOWN_PROPORTION,SOLVER_NJMAX,
     STAIR_STEP_WIDTH_RANGE,STAIR_STRAIGHT_COURSE_WEIGHT,STAIR_STRAIGHT_YAW_DEADBAND_RAD,STAIRS_DOWN_IMPACT_THRESHOLD_N,STAIRS_DOWN_SOFT_DESCENT_WEIGHT,STAIRS_UP_PROPORTION,TERRAIN_SCHEMA,
     UNDESIRED_CONTACT_FINAL_UPDATE,UNDESIRED_CONTACT_FINAL_WEIGHT,
     UNDESIRED_CONTACT_FORCE_SCALE_N,UNDESIRED_CONTACT_MAX_FORCE_PENALTY,UNDESIRED_CONTACT_MAX_TOTAL,
@@ -328,6 +329,7 @@ class FullContractTest(unittest.TestCase):
         self.assertEqual(fresh.joint_pos_penalty_l1.params['slope_scale'],FRESH_SLOPE_POSTURE_SCALE)
         self.assertEqual(fresh.joint_pos_penalty_l1.params['stairs_down_scale'],FRESH_STAIRS_DOWN_POSTURE_SCALE)
         self.assertEqual(fresh.joint_pos_penalty_l1.params['l2_scale'],FRESH_POSTURE_L2_SCALE)
+        self.assertEqual(fresh.joint_pos_penalty_l1.params['pure_yaw_scale'],FRESH_PURE_YAW_POSTURE_SCALE)
         self.assertIs(fresh.smooth_leg_symmetry_l2.func,mdp.smooth_leg_symmetry_l2)
         self.assertEqual(fresh.smooth_leg_symmetry_l2.weight,FRESH_SMOOTH_SYMMETRY_WEIGHT)
         self.assertEqual(fresh.smooth_leg_symmetry_l2.params['lateral_std'],FRESH_SMOOTH_SYMMETRY_LAT_STD)
@@ -337,12 +339,21 @@ class FullContractTest(unittest.TestCase):
         self.assertIs(fresh.leg_joint_vel_l2.func,mdp.smooth_terrain_leg_vel_l2)
         self.assertEqual(fresh.leg_joint_vel_l2.weight,FRESH_LEG_JOINT_VEL_L2_WEIGHT)
         self.assertEqual(fresh.leg_joint_vel_l2.params['smooth_scale'],FRESH_SMOOTH_LEG_VEL_SCALE)
+        self.assertEqual(fresh.leg_joint_vel_l2.params['pure_yaw_scale'],FRESH_PURE_YAW_LEG_VEL_SCALE)
         self.assertFalse(hasattr(old,'leg_joint_vel_l2'))
         self.assertIs(fresh.smooth_wheel_airborne.func,mdp.smooth_terrain_wheel_airborne)
         self.assertEqual(fresh.smooth_wheel_airborne.weight,FRESH_SMOOTH_WHEEL_AIR_WEIGHT)
         self.assertEqual(fresh.smooth_wheel_airborne.params['force_threshold'],FRESH_WHEEL_CONTACT_THRESHOLD_N)
         self.assertEqual(fresh.smooth_wheel_airborne.params['slope_scale'],FRESH_SLOPE_WHEEL_AIR_SCALE)
         self.assertEqual(fresh.smooth_wheel_airborne.params['stairs_down_scale'],FRESH_STAIRS_DOWN_WHEEL_AIR_SCALE)
+        self.assertEqual(fresh.smooth_wheel_airborne.params['pure_yaw_allow_air_wheels'],FRESH_PURE_YAW_ALLOW_AIR_WHEELS)
+        self.assertIs(fresh.pure_yaw_trot_rhythm.func,mdp.pure_yaw_trot_rhythm)
+        self.assertEqual(fresh.pure_yaw_trot_rhythm.weight,PURE_YAW_TROT_RHYTHM_WEIGHT)
+        self.assertFalse(hasattr(old,'pure_yaw_trot_rhythm'))
+        self.assertIs(fresh.regen_bus_power_barrier_l2.func,mdp.regen_bus_power_barrier_l2)
+        self.assertEqual(fresh.regen_bus_power_barrier_l2.weight,REGEN_POWER_BARRIER_WEIGHT)
+        self.assertEqual(fresh.regen_bus_power_barrier_l2.params['total_threshold_w'],REGEN_BUS_POWER_THRESHOLD_W)
+        self.assertFalse(hasattr(old,'regen_bus_power_barrier_l2'))
         self.assertIs(fresh.obstacle_trot_cadence.func,mdp.obstacle_trot_cadence)
         self.assertEqual(fresh.obstacle_trot_cadence.weight,FRESH_OBSTACLE_TROT_WEIGHT)
         self.assertEqual(fresh.obstacle_trot_cadence.params['force_threshold'],FRESH_WHEEL_CONTACT_THRESHOLD_N)

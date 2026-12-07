@@ -13,11 +13,11 @@ import numpy as np
 import torch
 
 # Release version, task & schema identifiers
-VERSION = "0.0.9"
+VERSION = "0.0.10"
 LOCOMOTION_TASK_ID = "Thunder-Locomotion-v0"
 LEGACY_TASK_ID = "Thunder-Newpose-Newton3-v0"
 EXPERIMENT_NAME = "thunder_locomotion"
-TERRAIN_SCHEMA = "thunder_locomotion_v0_0_9"
+TERRAIN_SCHEMA = "thunder_locomotion_v0_0_10"
 PHYSICS_SCHEMA = "newton_mjwarp_triangle_v1"
 
 # PPO / MoE-CTS anti-divergence, annealing & blind-student balance
@@ -83,7 +83,7 @@ STAIR_MID_STOP_MAX_S = 2.5
 STAIR_STRAIGHT_CMD_PROB = 0.55             # Share of moving stair commands forced to pure straight (vx, 0, 0) matching real stick driving
 
 # Braking, anti-flip, anti-stall stair climb, & gentle air-spin hygiene (v0.0.6e holistic)
-BRAKING_PITCH_ROLL_RATE_L2_WEIGHT = -0.15  # Suppresses sudden pitch-down/rearing angular velocity spikes on hard stops
+BRAKING_PITCH_ROLL_RATE_L2_WEIGHT = -0.22  # Stronger pitch-dive/roll damping during deceleration transients (1.46->1.19 & e-stops)
 WHEEL_SLIP_L2_WEIGHT = -0.12               # Restored v0.0.5 baseline; real MJWarp friction drives slip control naturally
 WHEEL_SLIP_DEADBAND_MPS = 0.25             # Preserves natural step-up micro-slip allowance while curbing burnouts
 AIRBORNE_WHEEL_SPIN_L2_WEIGHT = -0.05      # Gentle trim on 30-35 rad/s airborne wheel free-spin without suppressing stair lift
@@ -113,6 +113,12 @@ HIP_TORQUE_DEADBAND_WEIGHT = -1.2e-4       # Gated strictly to straight flat/sta
 HIP_TORQUE_DEADBAND_MAX_PENALTY = 5000.0   # Per-env cap bounding extreme collision torque spikes
 FRESH_JOINT_POWER_WEIGHT = -5.0e-5         # Gentle real-motor power discipline trimming negative fighting work without hurting climb
 FRESH_JOINT_NEG_POWER_SCALE = 1.5          # 1.5x penalty on dissipative/fighting negative work while preserving climbing lift
+REGEN_BUS_POWER_THRESHOLD_W = 280.0        # Free <=280 W total 16-motor regen (gentle decel/climbing); curbs 900-1900 W bus overVoltage slams
+REGEN_BUS_POWER_SCALE_W = 250.0            # Normalized total bus regen excess scale
+REGEN_JOINT_POWER_THRESHOLD_W = 110.0      # Free <=110 W single-motor regen; curbs 400-1370 W calf/wheel back-EMF spikes
+REGEN_JOINT_POWER_SCALE_W = 120.0          # Normalized per-joint regen excess scale
+REGEN_POWER_BARRIER_WEIGHT = -0.35         # Hardware DC-bus overVoltage protection trained directly into policy deceleration & landings
+REGEN_POWER_BARRIER_MAX_PENALTY = 12.0     # Per-env cap keeping critic value loss bounded under extreme collision impacts
 LEG_TORQUE_BARRIER_NM = 90.0               # Gentle unilateral ceiling preserving 25% RS04 headroom below 120 Nm limit
 LEG_TORQUE_BARRIER_SCALE_NM = 30.0         # Normalized excess scale ((120 - 90)/30 = 1.0)
 LEG_TORQUE_BARRIER_WEIGHT = -0.20          # Trims 109-120 Nm landing/stair slams back to 85-90 Nm with zero <=90 Nm drag
@@ -156,7 +162,7 @@ FRESH_FLAT_ORIENTATION_L2_WEIGHT = -5.0  # Keeps chassis flat/level at high spee
 FRESH_TRACK_YAW_STD = 0.35               # Sharp narrow core (100% active on straight/micro-yaw) for crisp stair heading hold
 FRESH_TRACK_YAW_WIDE_STD = 1.60          # Wide startup basin keeping strong pull across +-1.5..2.2 rad/s step snaps
 FRESH_TRACK_YAW_WIDE_WEIGHT = 0.30       # Dual-scale blend active only above wide_min_cmd (60 ms snap + razor-straight climb)
-FRESH_TRACK_YAW_WIDE_MIN_CMD_RAD_S = 0.35  # Below 0.35 rad/s uses 100% narrow core; ramps to 0.30 wide basin by 0.70 rad/s
+FRESH_TRACK_YAW_WIDE_MIN_CMD_RAD_S = 0.15  # Straight cmd_wz=0 keeps 100% narrow core; micro-yaw +-0.30 recovers wide startup basin
 
 # Wheeled-legged rolling suspension discipline (hold tight posture on flat/slopes/stairs_down without restricting climb)
 FRESH_JOINT_POS_PENALTY_WEIGHT = -0.01       # 1x moving baseline on stairs_up/boxes/rough/wave
@@ -167,8 +173,17 @@ FRESH_STAIRS_DOWN_POSTURE_SCALE = 1.0        # Compliant leg reach on stairs_dow
 FRESH_POSTURE_L2_SCALE = 3.0                 # Quadratic thigh/calf posture term breaking asymmetric multi-frame lock-in
 FRESH_SMOOTH_SYMMETRY_WEIGHT = -0.80         # Explicit L/R sagittal mirror symmetry on flat & smooth slopes
 FRESH_SMOOTH_SYMMETRY_LAT_STD = 0.35         # Smooth Gaussian relaxation during lateral strafing / high-G cornering
-FRESH_SMOOTH_SYMMETRY_PURE_YAW_FLOOR = 0.75  # Strong L/R symmetry floor during pure yaw spin (eliminates lopsided limping leg)
-FRESH_SMOOTH_SYMMETRY_PURE_YAW_DIAG_SCALE = 2.0  # Pure-yaw diagonal pair equality ((FR-RL)^2 + (FL-RR)^2): crushes single-leg/front crouch while allowing clean diagonal pivots on mu=1.6
+FRESH_SMOOTH_SYMMETRY_PURE_YAW_FLOOR = 0.0   # Unlocks alternating FR+RL <-> FL+RR diagonal wheel lift during pure yaw (0 L/R lock)
+FRESH_SMOOTH_SYMMETRY_PURE_YAW_DIAG_SCALE = 2.0  # Pure-yaw diagonal pair equality ((FR-RL)^2 + (FL-RR)^2): crushes single-leg/front crouch while allowing crisp diagonal trot lift
+FRESH_PURE_YAW_POSTURE_SCALE = 5.0           # Relaxes flat thigh/calf posture lock (20x -> 5x) during pure yaw for clean 5-7 cm wheel lift
+FRESH_PURE_YAW_LEG_VEL_SCALE = 5.0           # Relaxes flat leg-vel damping (20x -> 5x) during pure yaw for rhythmic diagonal stepping
+FRESH_PURE_YAW_ALLOW_AIR_WHEELS = 2.0        # Exempts up to 2 airborne wheels (diagonal trot) during flat pure yaw while curbing >=3 wheel hops
+PURE_YAW_TROT_RHYTHM_WEIGHT = 1.0            # Rewards clean 2-beat diagonal cadence, ~200 ms rhythmic swing, and 5-7 cm wheel lift during flat pure yaw
+PURE_YAW_MIN_CMD_RAD_S = 0.20                # Pure-yaw rhythm gate lower yaw command bound (covers +-0.3..+-2.2 rad/s)
+PURE_YAW_MAX_LIN_CMD_MPS = 0.20              # Pure-yaw rhythm gate upper linear speed bound (exempts running turns)
+PURE_YAW_TARGET_AIR_TIME_S = 0.20            # Target rhythmic swing duration (200 ms -> ~2.5 Hz crisp cadence instead of 120 ms micro-shuffles)
+PURE_YAW_AIR_TIME_HALF_WIDTH_S = 0.08        # Triangular air-time reward window [0.12, 0.28] s peaking at 0.20 s
+PURE_YAW_TARGET_LIFT_M = 0.06                # Target wheel clearance (6 cm above stance plane; capped at 8 cm to prevent wild kicks)
 FRESH_LEG_JOINT_VEL_L2_WEIGHT = -1.0e-3      # 1x light global damping on stairs/boxes/rough/wave (~-0.05/s on L9 stairs)
 FRESH_SMOOTH_LEG_VEL_SCALE = 20.0            # -0.02 on flat & smooth slopes (allows static slope lean, kills 1.75 Hz pumping)
 
@@ -186,7 +201,7 @@ FRESH_HEIGHT_FINAL_SCALE = 15.0              # Base-height curriculum ramps from
 FRESH_HEIGHT_MAX_REF_SPEED = 2.0             # Clears 1.29 m/s vertical rate at 2.0 m/s on 40-deg downslopes without lag dropout
 FRESH_HEIGHT_MAX_REF_LAG = 0.15
 FRESH_HEIGHT_MIN_NORMAL_COS = math.cos(math.radians(45.0))
-FRESH_OBSTACLE_TROT_WEIGHT = 0.35            # Restored v0.0.5 baseline (+0.35) avoiding calf joint-limit slamming
+FRESH_OBSTACLE_TROT_WEIGHT = 0.45            # Snappier diagonal step cadence on stairs/obstacles (faster Step-1 & continuous stair lift)
 FRESH_OBSTACLE_STRIDE_WEIGHT = 5.5           # Restored v0.0.5 baseline (+5.5) eliminating 12x joint_pos_limits spikes
 FRESH_OBSTACLE_STRIDE_MIN_S = 0.12           # Filters <120 ms riser-scuffing micro-hops
 FRESH_OBSTACLE_STRIDE_MAX_S = 0.32           # Caps bonus at 0.20 s above min to prevent exaggerated leaping

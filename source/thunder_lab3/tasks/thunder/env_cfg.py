@@ -63,6 +63,9 @@ from .config import (
     FRESH_OBSTACLE_STRIDE_WEIGHT,
     FRESH_OBSTACLE_TROT_WEIGHT,
     FRESH_POSTURE_L2_SCALE,
+    FRESH_PURE_YAW_ALLOW_AIR_WHEELS,
+    FRESH_PURE_YAW_LEG_VEL_SCALE,
+    FRESH_PURE_YAW_POSTURE_SCALE,
     FRESH_SLOPE_POSTURE_SCALE,
     FRESH_SLOPE_WHEEL_AIR_SCALE,
     FRESH_SMOOTH_LEG_VEL_SCALE,
@@ -96,7 +99,19 @@ from .config import (
     MAX_INIT_TERRAIN_LEVEL,
     OBS_DELAY_MAX_STEPS,
     PHYSICS_SCHEMA,
+    PURE_YAW_AIR_TIME_HALF_WIDTH_S,
+    PURE_YAW_MAX_LIN_CMD_MPS,
+    PURE_YAW_MIN_CMD_RAD_S,
+    PURE_YAW_TARGET_AIR_TIME_S,
+    PURE_YAW_TARGET_LIFT_M,
+    PURE_YAW_TROT_RHYTHM_WEIGHT,
     RAMP_STAIR_OBLIQUE_MAX_RAD,
+    REGEN_BUS_POWER_SCALE_W,
+    REGEN_BUS_POWER_THRESHOLD_W,
+    REGEN_JOINT_POWER_SCALE_W,
+    REGEN_JOINT_POWER_THRESHOLD_W,
+    REGEN_POWER_BARRIER_MAX_PENALTY,
+    REGEN_POWER_BARRIER_WEIGHT,
     STAIR_OBLIQUE_MAX_RAD,
     STAIR_OBLIQUE_SPAWN_PROB,
     STAIR_STALL_MIN_CMD_MPS,
@@ -146,6 +161,7 @@ from .mdp import terms as mdp
 
 
 LEGS=SceneEntityCfg('robot',joint_names=list(LEG_JOINTS),preserve_order=True)
+ALL_ACTUATED=SceneEntityCfg('robot',joint_names=list(JOINTS),preserve_order=True)
 HIPS=SceneEntityCfg('robot',joint_names=['fr_hip_joint','fl_hip_joint','rr_hip_joint','rl_hip_joint'],preserve_order=True)
 CALVES=SceneEntityCfg('robot',joint_names=['fr_calf_joint','fl_calf_joint','rr_calf_joint','rl_calf_joint'],preserve_order=True)
 THIGH_CALF=SceneEntityCfg('robot',joint_names=[j for j in LEG_JOINTS if not j.endswith('_hip_joint')],preserve_order=True)
@@ -296,24 +312,31 @@ class FreshRewardsCfg(RewardsCfg):
         params={'command_name':'base_velocity','asset_cfg':SceneEntityCfg('robot',joint_names=['.*_(thigh|calf)_joint']),
                 'flat_moving_scale':FRESH_FLAT_POSTURE_SCALE,'stand_still_scale':FRESH_STAND_STILL_POSTURE_SCALE,
                 'slope_scale':FRESH_SLOPE_POSTURE_SCALE,'stairs_down_scale':FRESH_STAIRS_DOWN_POSTURE_SCALE,
-                'l2_scale':FRESH_POSTURE_L2_SCALE})
+                'l2_scale':FRESH_POSTURE_L2_SCALE,'pure_yaw_scale':FRESH_PURE_YAW_POSTURE_SCALE})
     smooth_leg_symmetry_l2=RewardTermCfg(func=mdp.smooth_leg_symmetry_l2,weight=FRESH_SMOOTH_SYMMETRY_WEIGHT,
         params={'command_name':'base_velocity','asset_cfg':LEGS,'lateral_std':FRESH_SMOOTH_SYMMETRY_LAT_STD,
                 'pure_yaw_min_gate':FRESH_SMOOTH_SYMMETRY_PURE_YAW_FLOOR,
                 'pure_yaw_diag_scale':FRESH_SMOOTH_SYMMETRY_PURE_YAW_DIAG_SCALE})
     leg_joint_vel_l2=RewardTermCfg(func=mdp.smooth_terrain_leg_vel_l2,weight=FRESH_LEG_JOINT_VEL_L2_WEIGHT,
-        params={'asset_cfg':LEGS,'smooth_scale':FRESH_SMOOTH_LEG_VEL_SCALE})
+        params={'asset_cfg':LEGS,'smooth_scale':FRESH_SMOOTH_LEG_VEL_SCALE,
+                'command_name':'base_velocity','pure_yaw_scale':FRESH_PURE_YAW_LEG_VEL_SCALE})
     smooth_wheel_airborne=RewardTermCfg(func=mdp.smooth_terrain_wheel_airborne,weight=FRESH_SMOOTH_WHEEL_AIR_WEIGHT,
         params={'sensor_cfg':WHEEL_CONTACTS,'force_threshold':FRESH_WHEEL_CONTACT_THRESHOLD_N,
                 'slope_scale':FRESH_SLOPE_WHEEL_AIR_SCALE,'stairs_down_scale':FRESH_STAIRS_DOWN_WHEEL_AIR_SCALE,
-                'crossfall_scale':FRESH_CROSSFALL_WHEEL_AIR_SCALE})
+                'crossfall_scale':FRESH_CROSSFALL_WHEEL_AIR_SCALE,
+                'command_name':'base_velocity','pure_yaw_allow_air_wheels':FRESH_PURE_YAW_ALLOW_AIR_WHEELS})
+    pure_yaw_trot_rhythm=RewardTermCfg(func=mdp.pure_yaw_trot_rhythm,weight=PURE_YAW_TROT_RHYTHM_WEIGHT,
+        params={'asset_cfg':WHEEL_SLIP_ROBOT,'sensor_cfg':WHEEL_CONTACTS,'command_name':'base_velocity',
+                'force_threshold':FRESH_WHEEL_CONTACT_THRESHOLD_N,'min_yaw_cmd':PURE_YAW_MIN_CMD_RAD_S,
+                'max_lin_cmd':PURE_YAW_MAX_LIN_CMD_MPS,'target_air_time_s':PURE_YAW_TARGET_AIR_TIME_S,
+                'air_time_half_width_s':PURE_YAW_AIR_TIME_HALF_WIDTH_S,'target_lift_m':PURE_YAW_TARGET_LIFT_M})
     obstacle_trot_cadence=RewardTermCfg(func=mdp.obstacle_trot_cadence,weight=FRESH_OBSTACLE_TROT_WEIGHT,
         params={'command_name':'base_velocity','sensor_cfg':WHEEL_CONTACTS,'force_threshold':FRESH_WHEEL_CONTACT_THRESHOLD_N})
     obstacle_stride_clearance=RewardTermCfg(func=mdp.obstacle_stride_clearance,weight=FRESH_OBSTACLE_STRIDE_WEIGHT,
         params={'command_name':'base_velocity','sensor_cfg':WHEEL_CONTACTS,
                 'min_air_time':FRESH_OBSTACLE_STRIDE_MIN_S,'max_air_time':FRESH_OBSTACLE_STRIDE_MAX_S})
     braking_pitch_roll_rate_l2=RewardTermCfg(func=mdp.braking_pitch_roll_rate_l2,weight=BRAKING_PITCH_ROLL_RATE_L2_WEIGHT,
-        params={'command_name':'base_velocity','transient_boost':1.0})
+        params={'command_name':'base_velocity','transient_boost':1.5})
     wheel_slip_l2=RewardTermCfg(func=mdp.wheel_slip_l2,weight=WHEEL_SLIP_L2_WEIGHT,
         params={'asset_cfg':WHEEL_SLIP_ROBOT,'sensor_cfg':WHEEL_CONTACTS,
                 'wheel_radius':THUNDER_WHEEL_RADIUS_M,'axis_signs':URDF_WHEEL_AXIS_SIGNS,
@@ -335,6 +358,10 @@ class FreshRewardsCfg(RewardsCfg):
         params={'asset_cfg':LEGS,'torque_threshold_nm':LEG_TORQUE_BARRIER_NM,
                 'scale_nm':LEG_TORQUE_BARRIER_SCALE_NM,
                 'max_penalty':LEG_TORQUE_BARRIER_MAX_PENALTY})
+    regen_bus_power_barrier_l2=RewardTermCfg(func=mdp.regen_bus_power_barrier_l2,weight=REGEN_POWER_BARRIER_WEIGHT,
+        params={'asset_cfg':ALL_ACTUATED,'total_threshold_w':REGEN_BUS_POWER_THRESHOLD_W,
+                'total_scale_w':REGEN_BUS_POWER_SCALE_W,'joint_threshold_w':REGEN_JOINT_POWER_THRESHOLD_W,
+                'joint_scale_w':REGEN_JOINT_POWER_SCALE_W,'max_penalty':REGEN_POWER_BARRIER_MAX_PENALTY})
     knee_collapse_guard_l2=RewardTermCfg(func=mdp.knee_collapse_guard_l2,weight=KNEE_COLLAPSE_GUARD_L2_WEIGHT,
         params={'asset_cfg':CALVES,'min_calf_rad':KNEE_COLLAPSE_MIN_CALF_RAD,
                 'smooth_terrains':mdp.SMOOTH_ROLLING_TERRAINS + mdp.CROSSFALL_TERRAINS})
