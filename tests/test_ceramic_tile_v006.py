@@ -60,6 +60,10 @@ from thunder_lab3.tasks.thunder.config import (
     STAIR_COMMAND_RANGES,
     STAIR_MID_STOP_PROB,
     STAIR_OBLIQUE_SPAWN_PROB,
+    STAIR_RISER_IMPACT_MAX_PENALTY,
+    STAIR_RISER_IMPACT_SCALE_N,
+    STAIR_RISER_IMPACT_THRESHOLD_N,
+    STAIR_RISER_IMPACT_WEIGHT,
     STAIR_STALL_MIN_CMD_MPS,
     STAIR_STALL_PENALTY_WEIGHT,
     STAIR_STALL_PROGRESS_RATIO,
@@ -67,6 +71,7 @@ from thunder_lab3.tasks.thunder.config import (
     STAIR_STRAIGHT_CMD_PROB,
     STAIR_STRAIGHT_COURSE_WEIGHT,
     STAIR_STRAIGHT_MAX_PENALTY,
+    STAIR_STRAIGHT_ROLL_DEADBAND,
     STAIR_STRAIGHT_YAW_DEADBAND_RAD,
     STAIRS_DOWN_IMPACT_SCALE_N,
     STAIRS_DOWN_IMPACT_THRESHOLD_N,
@@ -104,8 +109,8 @@ except ImportError:
 
 class CeramicTileV006OfflineTests(unittest.TestCase):
     def test_v006_constants_target_ceramic_tile_and_bidirectional_stairs(self):
-        self.assertEqual(VERSION, "0.0.12")
-        self.assertEqual(TERRAIN_SCHEMA, "thunder_locomotion_v0_0_12")
+        self.assertEqual(VERSION, "0.0.12b")
+        self.assertEqual(TERRAIN_SCHEMA, "thunder_locomotion_v0_0_12b")
         self.assertEqual(TERRAIN_BASE_FRICTION, 0.01)
         self.assertEqual(DEFAULT_ROBOT_FRICTION, 0.85)
         self.assertEqual(CERAMIC_TILE_FRICTION_RANGE, (0.35, 0.65))
@@ -133,10 +138,10 @@ class CeramicTileV006OfflineTests(unittest.TestCase):
         self.assertEqual(FRESH_TRACK_YAW_STD, 0.35)
         self.assertEqual(FRESH_TRACK_YAW_WIDE_STD, 1.60)
         self.assertEqual(FRESH_TRACK_YAW_WIDE_WEIGHT, 0.30)
-        self.assertEqual(WARMSTART_STAIR_HIGH_LEVEL_FRACTION, 0.50)
-        self.assertEqual(WARMSTART_STAIR_HIGH_LEVEL_RANGE, (5, 9))
-        self.assertEqual(ENTROPY_ANNEAL_START_LOCAL_ITER, 500)
-        self.assertEqual(ENTROPY_ANNEAL_END_LOCAL_ITER, 1500)
+        self.assertEqual(WARMSTART_STAIR_HIGH_LEVEL_FRACTION, 0.75)
+        self.assertEqual(WARMSTART_STAIR_HIGH_LEVEL_RANGE, (7, 9))
+        self.assertEqual(ENTROPY_ANNEAL_START_LOCAL_ITER, 200)
+        self.assertEqual(ENTROPY_ANNEAL_END_LOCAL_ITER, 1200)
         self.assertEqual(WHEEL_SLIP_L2_WEIGHT, -0.12)
         self.assertEqual(WHEEL_SLIP_DEADBAND_MPS, 0.25)
         self.assertEqual(AIRBORNE_WHEEL_SPIN_L2_WEIGHT, -0.05)
@@ -164,9 +169,14 @@ class CeramicTileV006OfflineTests(unittest.TestCase):
         self.assertEqual(FRESH_TRACK_YAW_WIDE_MIN_CMD_RAD_S, 0.15)
         self.assertEqual(FRESH_HIP_DEADBAND_RAD, 0.035)
         self.assertEqual(STAIR_STRAIGHT_CMD_PROB, 0.75)
-        self.assertEqual(STAIR_STRAIGHT_COURSE_WEIGHT, -3.0)
-        self.assertEqual(STAIR_STRAIGHT_YAW_DEADBAND_RAD, 0.017)
+        self.assertEqual(STAIR_STRAIGHT_COURSE_WEIGHT, -1.35)
+        self.assertEqual(STAIR_STRAIGHT_YAW_DEADBAND_RAD, 0.026)
+        self.assertEqual(STAIR_STRAIGHT_ROLL_DEADBAND, 0.060)
         self.assertEqual(STAIR_STRAIGHT_MAX_PENALTY, 4.0)
+        self.assertEqual(STAIR_RISER_IMPACT_THRESHOLD_N, 220.0)
+        self.assertEqual(STAIR_RISER_IMPACT_SCALE_N, 300.0)
+        self.assertEqual(STAIR_RISER_IMPACT_WEIGHT, -0.35)
+        self.assertEqual(STAIR_RISER_IMPACT_MAX_PENALTY, 8.0)
         self.assertEqual(BRAKING_PITCH_ROLL_RATE_L2_WEIGHT, -0.22)
         self.assertEqual(REGEN_BUS_POWER_THRESHOLD_W, 200.0)
         self.assertEqual(REGEN_JOINT_POWER_THRESHOLD_W, 80.0)
@@ -729,17 +739,17 @@ class CeramicTileV006IsaacLabTests(unittest.TestCase):
             # Step 1: snapshot refs -> all zero
             loss1 = term(env)
             torch.testing.assert_close(loss1, torch.zeros(4), atol=1e-6, rtol=0)
-            # Step 2: env 1 tiny staggered step (+0.8 deg = 0.014 rad within +-0.017 deadband, |g_y|=0.02<=0.035) at fast vx=1.0 -> 0.0;
+            # Step 2: env 1 tiny staggered step (+1.0 deg = 0.017 rad within +-0.026 deadband, |g_y|=0.05<=0.060) at fast vx=1.0 -> 0.0;
             #         env 2 moves straight along its +20 deg oblique heading even with g_y=0.12 -> 0.0 (no oblique roll conflict)
             env.episode_length_buf[:] = 20
             lin[1, 0] = 1.0
             lin[2, 0] = 0.8
-            grav[1, 1] = 0.02
+            grav[1, 1] = 0.05
             grav[2, 1] = 0.12
-            quat[:] = quat_from_euler_xyz(torch.zeros(4), torch.zeros(4), torch.tensor([0.0, 0.014, 0.35, 0.5]))
+            quat[:] = quat_from_euler_xyz(torch.zeros(4), torch.zeros(4), torch.tensor([0.0, 0.017, 0.35, 0.5]))
             loss2 = term(env)
             torch.testing.assert_close(loss2, torch.zeros(4), atol=1e-5, rtol=0)
-            # Step 3: env 1 crabs +17 deg (0.297 rad) with vy=0.20, wz=0.40, crab roll g_y=0.12 -> sharp penalty; env 0/2/3 stay 0.0
+            # Step 3: env 1 crabs +17 deg (0.297 rad) with vy=0.20, wz=0.40, crab roll g_y=0.12 -> smooth quadratic penalty; env 0/2/3 stay 0.0
             lin[1, 1] = 0.20
             ang[1, 2] = 0.40
             grav[1, 1] = 0.12
@@ -748,10 +758,26 @@ class CeramicTileV006IsaacLabTests(unittest.TestCase):
             self.assertEqual(float(loss3[0]), 0.0)
             self.assertEqual(float(loss3[2]), 0.0)
             self.assertEqual(float(loss3[3]), 0.0)
-            ye = 0.297 - 0.017
-            ge = 0.12 - 0.035
-            expected_1 = 4.0 * ye**2 + 1.5 * ye + 1.0 * (0.20**2) + 0.6 * (0.40**2) + 12.0 * ge**2 + 1.5 * ge
+            ye = 0.297 - 0.026
+            ge = 0.12 - 0.060
+            expected_1 = 4.0 * ye**2 + 1.0 * (0.20**2) + 0.5 * (0.40**2) + 8.0 * ge**2
             torch.testing.assert_close(loss3[1], torch.tensor(expected_1), atol=1e-4, rtol=0)
+
+        # 2b. stair_riser_impact_l2: free <=220 N tactile feel & purely vertical weight, quadratic above 220 N on stairs_up only.
+        hist = torch.zeros(4, 4, 4, 3)
+        hist[0, :, :, 2] = 600.0              # env 0: flat/stairs vertical weight only -> 0
+        hist[1, 2, 0, 0] = 200.0              # env 1: gentle 200 N blind Step-1 touch (<=220 N) -> 0
+        hist[2, 1, 0, 0] = 520.0              # env 2: 520 N riser slam on FR wheel -> ((520-220)/300)^2 = 1.0
+        hist[3, 1, 0, 0] = 520.0              # env 3: flat/non-stair terrain -> 0
+        ri_sensor = NS(data=NS(net_normal_forces_w_history=NS(torch=hist)))
+        ri_robot = NS(data=NS(projected_gravity_b=NS(torch=torch.tensor([[0.0, 0.0, -1.0]] * 4))))
+        class _RiScene(dict):
+            sensors = {"contact_forces": ri_sensor}
+        ri_env = NS(num_envs=4, device="cpu", scene=_RiScene(robot=ri_robot))
+        ri_scfg = NS(name="contact_forces", body_ids=[0, 1, 2, 3])
+        with patch.object(mdp_terms, "_terrain_type_mask", return_value=torch.tensor([True, True, True, False])):
+            ri_loss = mdp_terms.stair_riser_impact_l2(ri_env, ri_scfg)
+        torch.testing.assert_close(ri_loss, torch.tensor([0.0, 0.0, 1.0, 0.0]), atol=1e-5, rtol=0)
 
         # 3. hip_deviation_l1 deadband_rad=0.035 gives exact zero inside [0.045, 0.115] rad inward adduction
         #    while still penalizing outward splay past 0.0 and over-inward past 0.14.

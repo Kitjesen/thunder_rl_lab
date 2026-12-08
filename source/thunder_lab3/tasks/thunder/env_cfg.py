@@ -115,11 +115,16 @@ from .config import (
     REGEN_POWER_BARRIER_WEIGHT,
     STAIR_OBLIQUE_MAX_RAD,
     STAIR_OBLIQUE_SPAWN_PROB,
+    STAIR_RISER_IMPACT_MAX_PENALTY,
+    STAIR_RISER_IMPACT_SCALE_N,
+    STAIR_RISER_IMPACT_THRESHOLD_N,
+    STAIR_RISER_IMPACT_WEIGHT,
     STAIR_STALL_MIN_CMD_MPS,
     STAIR_STALL_PENALTY_WEIGHT,
     STAIR_STALL_TARGET_PROGRESS_RATIO,
     STAIR_STRAIGHT_COURSE_WEIGHT,
     STAIR_STRAIGHT_MAX_PENALTY,
+    STAIR_STRAIGHT_ROLL_DEADBAND,
     STAIR_STRAIGHT_YAW_DEADBAND_RAD,
     STAIRS_DOWN_IMPACT_SCALE_N,
     STAIRS_DOWN_IMPACT_THRESHOLD_N,
@@ -285,7 +290,10 @@ class FreshRewardsCfg(RewardsCfg):
                 'max_vz_mps':STAIRS_DOWN_MAX_VZ_MPS,'max_penalty':STAIRS_DOWN_SOFT_DESCENT_MAX_PENALTY})
     stair_straight_course_l2=RewardTermCfg(func=mdp.StairStraightCourse,weight=STAIR_STRAIGHT_COURSE_WEIGHT,
         params={'command_name':'base_velocity','yaw_deadband_rad':STAIR_STRAIGHT_YAW_DEADBAND_RAD,
-                'max_penalty':STAIR_STRAIGHT_MAX_PENALTY})
+                'roll_deadband':STAIR_STRAIGHT_ROLL_DEADBAND,'max_penalty':STAIR_STRAIGHT_MAX_PENALTY})
+    stair_riser_impact_l2=RewardTermCfg(func=mdp.stair_riser_impact_l2,weight=STAIR_RISER_IMPACT_WEIGHT,
+        params={'sensor_cfg':WHEEL_CONTACTS,'threshold_n':STAIR_RISER_IMPACT_THRESHOLD_N,
+                'scale_n':STAIR_RISER_IMPACT_SCALE_N,'max_penalty':STAIR_RISER_IMPACT_MAX_PENALTY})
     # 25 N threshold + bounded force-proportional impulse on stairs/rough/curbs; tightened 10 N x 2x on flat/slopes/crossfall.
     undesired_contacts=RewardTermCfg(func=mdp.terrain_aware_undesired_contacts,weight=UNDESIRED_CONTACT_WEIGHT,
         params={'threshold':UNDESIRED_CONTACT_THRESHOLD_N,'sensor_cfg':NONWHEEL_CONTACTS,

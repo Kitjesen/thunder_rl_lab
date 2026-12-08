@@ -257,6 +257,90 @@ def build_ramp_stair_split_mesh(
     return mesh, origin
 
 
+def build_corridor_stairs_mesh(
+    size: tuple[float, float],
+    difficulty: float,
+    *,
+    step_height_range: tuple[float, float] = (0.06, 0.25),
+    step_width: float = 0.30,
+    max_stair_run: float = 4.80,
+    back_ramp_x: float = 0.40,
+    pad_length_x: float = 1.60,
+    corridor_half_y: float = 2.40,
+    cheek_width_y: float = 1.20,
+    base_thickness: float = 0.10,
+):
+    """Build a watertight one-way depressed-start staircase climbing along +X to z = 0.0.
+
+    Supports both long continuous standard flights (15-19 steps at step_width=0.25-0.32 m)
+    and multi-step outdoor wide-tread plaza stairs (4-11 steps at step_width=0.42-1.15 m)
+    inside an 8x8 m tile with all four outer borders flush at z = 0.0.
+    """
+    d = _clamp01(difficulty)
+    sx, sy = float(size[0]), float(size[1])
+    hx, hy = 0.5 * sx, 0.5 * sy
+    w = float(step_width)
+    if w <= 0.0:
+        raise ValueError(f"step_width must be positive, got {step_width!r}")
+    step_h = _lerp(step_height_range[0], step_height_range[1], d)
+    n_steps = max(2, int(math.floor(float(max_stair_run) / w)))
+    run = n_steps * w
+
+    x_pad0 = -hx + float(back_ramp_x)
+    x_pad1 = x_pad0 + float(pad_length_x)
+    x_end = x_pad1 + run
+    cy = float(corridor_half_y)
+    y_outer = cy + float(cheek_width_y)
+    if x_end >= hx - 0.5 or y_outer >= hy - 0.1:
+        raise ValueError(
+            f"Corridor stairs exceed tile dimensions: x_end={x_end:.3f} vs hx={hx:.3f}, y_outer={y_outer:.3f} vs hy={hy:.3f}"
+        )
+
+    total_h = n_steps * step_h
+    z_start = -total_h
+    bottom_z = z_start - float(base_thickness)
+    prisms: list[tuple[float, float, float, float, float, float, float, float]] = []
+
+    def add_box(x0: float, x1: float, y0: float, y1: float, z: float) -> None:
+        if x1 - x0 > 1.0e-9 and y1 - y0 > 1.0e-9:
+            prisms.append((x0 + hx, x1 + hx, y0 + hy, y1 + hy, z, z, z, z))
+
+    def add_prism(
+        x0: float, x1: float, y0: float, y1: float,
+        z00: float, z10: float, z11: float, z01: float,
+    ) -> None:
+        if x1 - x0 > 1.0e-9 and y1 - y0 > 1.0e-9:
+            prisms.append((x0 + hx, x1 + hx, y0 + hy, y1 + hy, z00, z10, z11, z01))
+
+    # 1. Outer flat side strips (|y| >= y_outer) and flat top exit landing [x_end, +hx] at z = 0.0.
+    add_box(-hx, hx, -hy, -y_outer, 0.0)
+    add_box(-hx, hx, y_outer, hy, 0.0)
+    add_box(x_end, hx, -y_outer, y_outer, 0.0)
+
+    # 2. Smooth back transition ramp [-hx, x_pad0] keeping x = -hx strictly flush at z = 0.0.
+    add_prism(-hx, x_pad0, -cy, cy, 0.0, z_start, z_start, 0.0)
+    add_prism(-hx, x_pad0, cy, y_outer, 0.0, z_start, 0.0, 0.0)
+    add_prism(-hx, x_pad0, -y_outer, -cy, 0.0, 0.0, z_start, 0.0)
+
+    # 3. Flat depressed approach/spawn pad [x_pad0, x_pad1] at z = z_start with side cheeks.
+    add_box(x_pad0, x_pad1, -cy, cy, z_start)
+    add_prism(x_pad0, x_pad1, cy, y_outer, z_start, z_start, 0.0, 0.0)
+    add_prism(x_pad0, x_pad1, -y_outer, -cy, 0.0, 0.0, z_start, z_start)
+
+    # 4. Exact 90-deg ascending steps [x_pad1, x_end] climbing to z = 0.0 on the final step.
+    for k in range(n_steps):
+        sx0 = x_pad1 + k * w
+        sx1 = sx0 + w
+        zk = 0.0 if k == n_steps - 1 else (z_start + (k + 1) * step_h)
+        add_box(sx0, sx1, -cy, cy, zk)
+        add_prism(sx0, sx1, cy, y_outer, zk, zk, 0.0, 0.0)
+        add_prism(sx0, sx1, -y_outer, -cy, 0.0, 0.0, zk, zk)
+
+    mesh = build_hex_prisms_mesh(prisms, bottom_z=bottom_z)
+    origin = np.array((0.5 * (x_pad0 + x_pad1) + hx, hy, z_start), dtype=np.float64)
+    return mesh, origin
+
+
 def build_single_curb_step_mesh(
     size: tuple[float, float],
     difficulty: float,

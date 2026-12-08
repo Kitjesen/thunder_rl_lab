@@ -27,18 +27,24 @@ from thunder_lab3.tasks.thunder.config import (
     FRESH_TERRAIN_PROPORTIONS,
     LEG_DAMPING_SCALE_RANGE,
     LEG_STIFFNESS_SCALE_RANGE,
+    LONG_STAIR_STEP_WIDTH_RANGE,
     STAIR_OBLIQUE_SPAWN_PROB,
+    STAIR_PYRAMID_BORDER_WIDTH_M,
+    STAIR_PYRAMID_PLATFORM_WIDTH_M,
     STAIR_STEP_WIDTH_RANGE,
     STUDENT_ENC_LR_FINAL,
     STUDENT_ENC_LR_INIT,
     TEACHER_ENV_RATIO,
     TERRAIN_SCHEMA,
     VERSION,
+    WARMSTART_ENTROPY_COEF,
     WHEEL_DAMPING_SCALE_RANGE,
+    WIDE_STAIR_STEP_WIDTH_RANGE,
     scheduled_ppo_hyperparams,
 )
 from thunder_lab3.tasks.thunder.terrain_builders import (
     build_bounded_boxes_mesh,
+    build_corridor_stairs_mesh,
     build_crossfall_mesh,
     build_moguls_wave_mesh,
     build_multiscale_rough_mesh,
@@ -51,7 +57,9 @@ from thunder_lab3.tasks.thunder.terrain_builders import (
 )
 
 
-def _assert_tile_mesh_valid(testcase: unittest.TestCase, mesh, origin, size=(8.0, 8.0), expect_z0_border=True):
+def _assert_tile_mesh_valid(
+    testcase: unittest.TestCase, mesh, origin, size=(8.0, 8.0), expect_z0_border=True, expect_center_origin=True
+):
     testcase.assertTrue(mesh.is_watertight, "Mesh must be watertight")
     testcase.assertTrue(mesh.is_volume, "Mesh must form a valid oriented closed volume")
     testcase.assertGreater(float(mesh.volume), 0.0, "Mesh volume must be strictly positive")
@@ -59,7 +67,11 @@ def _assert_tile_mesh_valid(testcase: unittest.TestCase, mesh, origin, size=(8.0
     testcase.assertTrue(np.all(np.isfinite(origin)), "Non-finite origin")
     np.testing.assert_allclose(mesh.bounds[0, :2], [0.0, 0.0], atol=1.0e-9)
     np.testing.assert_allclose(mesh.bounds[1, :2], [size[0], size[1]], atol=1.0e-9)
-    np.testing.assert_allclose(origin[:2], [0.5 * size[0], 0.5 * size[1]], atol=1.0e-9)
+    if expect_center_origin:
+        np.testing.assert_allclose(origin[:2], [0.5 * size[0], 0.5 * size[1]], atol=1.0e-9)
+    else:
+        testcase.assertTrue(0.5 < float(origin[0]) < size[0] - 0.5)
+        np.testing.assert_allclose(origin[1], 0.5 * size[1], atol=1.0e-9)
     if expect_z0_border:
         v = mesh.vertices
         top_border = (
@@ -72,10 +84,10 @@ def _assert_tile_mesh_valid(testcase: unittest.TestCase, mesh, origin, size=(8.0
 
 class TerrainsV005OfflineTests(unittest.TestCase):
     def test_v005_30col_layout_and_training_constants(self):
-        self.assertEqual(VERSION, "0.0.12")
-        self.assertEqual(TERRAIN_SCHEMA, "thunder_locomotion_v0_0_12")
+        self.assertEqual(VERSION, "0.0.12b")
+        self.assertEqual(TERRAIN_SCHEMA, "thunder_locomotion_v0_0_12b")
         self.assertEqual(FRESH_TERRAIN_NUM_COLS, 30)
-        self.assertEqual(len(FRESH_TERRAIN_COL_COUNTS), 15)
+        self.assertEqual(len(FRESH_TERRAIN_COL_COUNTS), 17)
         self.assertEqual(sum(FRESH_TERRAIN_COL_COUNTS.values()), 30)
         self.assertAlmostEqual(sum(FRESH_TERRAIN_PROPORTIONS.values()), 1.0, places=12)
         self.assertEqual(set(FRESH_TERRAIN_COL_COUNTS.keys()), set(EVAL_TERRAIN_MAP.values()))
@@ -85,6 +97,10 @@ class TerrainsV005OfflineTests(unittest.TestCase):
         self.assertEqual(WHEEL_DAMPING_SCALE_RANGE, (0.65, 1.35))
         self.assertEqual(FRESH_ACTION_SMOOTHNESS_L2_WEIGHT, -0.018)
         self.assertEqual(STAIR_STEP_WIDTH_RANGE, (0.25, 0.34))
+        self.assertEqual(LONG_STAIR_STEP_WIDTH_RANGE, (0.25, 0.32))
+        self.assertEqual(WIDE_STAIR_STEP_WIDTH_RANGE, (0.42, 1.15))
+        self.assertEqual(STAIR_PYRAMID_BORDER_WIDTH_M, 0.50)
+        self.assertEqual(STAIR_PYRAMID_PLATFORM_WIDTH_M, 2.20)
         self.assertEqual(STAIR_OBLIQUE_SPAWN_PROB, 0.15)
 
     def test_all_new_and_upgraded_meshes_watertight_across_l0_to_l9(self):
@@ -110,6 +126,20 @@ class TerrainsV005OfflineTests(unittest.TestCase):
                 with self.subTest(terrain=name, level=idx):
                     mesh, origin = fn(d)
                     _assert_tile_mesh_valid(self, mesh, origin, size=size)
+        for name, sw, sh_rng in (
+            ("long_stairs_up_25", 0.25, (0.06, 0.25)),
+            ("long_stairs_up_30", 0.30, (0.06, 0.25)),
+            ("wide_stairs_up_42", 0.42, (0.06, 0.24)),
+            ("wide_stairs_up_60", 0.60, (0.06, 0.24)),
+            ("wide_stairs_up_90", 0.90, (0.06, 0.24)),
+            ("wide_stairs_up_115", 1.15, (0.06, 0.24)),
+        ):
+            for idx, d in enumerate(difficulties):
+                with self.subTest(terrain=name, level=idx):
+                    mesh, origin = build_corridor_stairs_mesh(size, d, step_height_range=sh_rng, step_width=sw)
+                    _assert_tile_mesh_valid(self, mesh, origin, size=size, expect_center_origin=False)
+                    self.assertAlmostEqual(float(origin[0]), 1.20, places=9)
+                    self.assertAlmostEqual(float(mesh.bounds[1, 2]), 0.0, places=9)
 
     def test_ramp_stair_split_exact_rise_and_left_right_asymmetry(self):
         mesh_up, origin_up = build_ramp_stair_split_mesh((8.0, 8.0), 1.0, inverted=True)
@@ -141,8 +171,10 @@ class TerrainsV005OfflineTests(unittest.TestCase):
         d = 1.0
         per_tile_tris = {
             "flat": 12,
-            "pyramid_stairs": 400,
-            "pyramid_stairs_inv": 400,
+            "pyramid_stairs": 560,
+            "pyramid_stairs_inv": 560,
+            "long_stairs_up": len(build_corridor_stairs_mesh(size, d, step_width=0.25)[0].faces),
+            "wide_stairs_up": len(build_corridor_stairs_mesh(size, d, step_width=0.42)[0].faces),
             "ramp_stair_split_up": len(build_ramp_stair_split_mesh(size, d, inverted=True)[0].faces),
             "ramp_stair_split_down": len(build_ramp_stair_split_mesh(size, d, inverted=False)[0].faces),
             "single_curb_step": len(build_single_curb_step_mesh(size, d)[0].faces),
@@ -165,21 +197,21 @@ class TerrainsV005OfflineTests(unittest.TestCase):
         self.assertLess(total_v005_tris, 320_000, f"Unexpectedly high static tri count: {total_v005_tris}")
 
     def test_scheduled_ppo_hyperparams_warmstart_and_fresh_windows(self):
-        # Warmstart: hold full exploration [0, 500], linearly anneal [500, 1500], hold floor > 1500.
+        # Warmstart: start at WARMSTART_ENTROPY_COEF [0, 200], linearly anneal [200, 1200], hold floor > 1200.
         self.assertEqual(
             scheduled_ppo_hyperparams(0, prior_updates=35013),
-            (ENTROPY_COEF, DESIRED_KL_INIT, STUDENT_ENC_LR_INIT),
+            (WARMSTART_ENTROPY_COEF, DESIRED_KL_INIT, STUDENT_ENC_LR_INIT),
         )
         self.assertEqual(
-            scheduled_ppo_hyperparams(500, prior_updates=35013),
-            (ENTROPY_COEF, DESIRED_KL_INIT, STUDENT_ENC_LR_INIT),
+            scheduled_ppo_hyperparams(200, prior_updates=35013),
+            (WARMSTART_ENTROPY_COEF, DESIRED_KL_INIT, STUDENT_ENC_LR_INIT),
         )
-        mid_e, mid_kl, mid_lr = scheduled_ppo_hyperparams(1000, prior_updates=35013)
-        self.assertAlmostEqual(mid_e, 0.5 * (ENTROPY_COEF + ENTROPY_COEF_FINAL), places=9)
+        mid_e, mid_kl, mid_lr = scheduled_ppo_hyperparams(700, prior_updates=35013)
+        self.assertAlmostEqual(mid_e, 0.5 * (WARMSTART_ENTROPY_COEF + ENTROPY_COEF_FINAL), places=9)
         self.assertAlmostEqual(mid_kl, 0.5 * (DESIRED_KL_INIT + DESIRED_KL_FINAL), places=9)
         self.assertAlmostEqual(mid_lr, 0.5 * (STUDENT_ENC_LR_INIT + STUDENT_ENC_LR_FINAL), places=9)
         self.assertEqual(
-            scheduled_ppo_hyperparams(1500, prior_updates=35013),
+            scheduled_ppo_hyperparams(1200, prior_updates=35013),
             (ENTROPY_COEF_FINAL, DESIRED_KL_FINAL, STUDENT_ENC_LR_FINAL),
         )
         self.assertEqual(

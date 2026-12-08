@@ -38,6 +38,9 @@ from ..config import (
     REGEN_JOINT_POWER_SCALE_W,
     REGEN_JOINT_POWER_THRESHOLD_W,
     REGEN_POWER_BARRIER_MAX_PENALTY,
+    STAIR_RISER_IMPACT_MAX_PENALTY,
+    STAIR_RISER_IMPACT_SCALE_N,
+    STAIR_RISER_IMPACT_THRESHOLD_N,
     STAIR_STALL_MIN_CMD_MPS,
     STAIR_STALL_TARGET_PROGRESS_RATIO,
     STAIR_STRAIGHT_MAX_PENALTY,
@@ -241,6 +244,12 @@ def ramp_stairs(env,assigned=False):
     return masks.get('ramp_stair_split_up',zero)|masks.get('ramp_stair_split_down',zero)
 
 
+def corridor_stairs(env,assigned=False):
+    masks=(get_assigned_terrain_masks if assigned else get_terrain_masks)(env)
+    zero=torch.zeros(env.num_envs,device=env.device,dtype=torch.bool)
+    return masks.get('long_stairs_up',zero)|masks.get('wide_stairs_up',zero)
+
+
 def upright_scale(env):
     return (-env.scene['robot'].data.projected_gravity_b.torch[:,2]).clamp(0,.7)/.7
 
@@ -342,11 +351,14 @@ def diagonal_mirror(env):
 SMOOTH_ROLLING_TERRAINS = ('flat', 'hf_pyramid_slope', 'hf_pyramid_slope_inv')
 CROSSFALL_TERRAINS = ('crossfall',)
 SLOPE_TERRAINS = ('hf_pyramid_slope', 'hf_pyramid_slope_inv')
-STAIRS_UP_TERRAINS = ('pyramid_stairs_inv', 'ramp_stair_split_up')
+STAIRS_UP_TERRAINS = ('pyramid_stairs_inv', 'long_stairs_up', 'wide_stairs_up', 'ramp_stair_split_up')
 STAIRS_DOWN_TERRAINS = ('pyramid_stairs', 'ramp_stair_split_down')
 RAMP_STAIR_TERRAINS = ('ramp_stair_split_up', 'ramp_stair_split_down')
+CORRIDOR_STAIR_TERRAINS = ('long_stairs_up', 'wide_stairs_up')
 CLIMBING_OBSTACLE_TERRAINS = (
     'pyramid_stairs_inv',
+    'long_stairs_up',
+    'wide_stairs_up',
     'ramp_stair_split_up',
     'single_curb_step',
     'boxes',
@@ -919,7 +931,7 @@ def fresh_leg_contact_failure(env, sensor_cfg):
 
 
 def base_contact(env,sensor_cfg,threshold=1.):
-    return stairs(env)&lab_mdp.illegal_contact(env,threshold,sensor_cfg)
+    return (stairs(env)|corridor_stairs(env))&lab_mdp.illegal_contact(env,threshold,sensor_cfg)
 
 
 def feet_contact_without_cmd(env,sensor_cfg,command_name='base_velocity'):
@@ -1064,16 +1076,17 @@ class StairStraightCourse(ManagerTermBase):
         vy = tensor(data.root_lin_vel_b)[:, 1] if getattr(data, "root_lin_vel_b", None) is not None else torch.zeros_like(yaw)
         wz = tensor(data.root_ang_vel_b)[:, 2]
 
-        yaw_cost = 4.0 * yaw_excess.square() + 1.5 * yaw_excess
-        lat_cost = 1.0 * vy.square() + 0.6 * wz.square()
+        yaw_cost = 4.0 * yaw_excess.square()
+        lat_cost = 1.0 * vy.square() + 0.5 * wz.square()
         roll_cost = torch.zeros_like(yaw_cost)
         if getattr(data, "projected_gravity_b", None) is not None:
             g = tensor(data.projected_gravity_b)
-            on_stairs_only = _terrain_type_mask(env, STAIRS_UP_TERRAINS + STAIRS_DOWN_TERRAINS)
+            # Restrict roll anti-crab feedback to upward stairs only so stairs_down keeps free alternating step roll.
+            on_stairs_up = _terrain_type_mask(env, STAIRS_UP_TERRAINS)
             gy_excess = (g[:, 1].abs() - float(roll_deadband)).clamp_min(0.0)
             roll_cost = torch.where(
-                on_stairs_only & self.is_square_stair,
-                12.0 * gy_excess.square() + 1.5 * gy_excess,
+                on_stairs_up & self.is_square_stair,
+                8.0 * gy_excess.square(),
                 0.0,
             )
 
@@ -1081,6 +1094,46 @@ class StairStraightCourse(ManagerTermBase):
         if getattr(data, "projected_gravity_b", None) is not None:
             cost = cost * (-tensor(data.projected_gravity_b)[:, 2]).clamp(0.0, 0.7) / 0.7
         return torch.where(straight_cmd, cost, 0.0)
+
+
+def stair_riser_impact_l2(
+    env,
+    sensor_cfg,
+    threshold_n: float = STAIR_RISER_IMPACT_THRESHOLD_N,
+    scale_n: float = STAIR_RISER_IMPACT_SCALE_N,
+    max_penalty: float = STAIR_RISER_IMPACT_MAX_PENALTY,
+    terrains: tuple[str, ...] = STAIRS_UP_TERRAINS + ("single_curb_step",),
+) -> torch.Tensor:
+    """Penalize violent horizontal wheel-into-riser impacts on upward stairs and wide-tread steps.
+
+    Uses the horizontal component (Fx, Fy) of wheel contact normal forces across physics substeps:
+    flat treads carry purely vertical (+Z) normal force (~0 horizontal), light blind Step-1 riser
+    probing (<= threshold_n) is 100% free (zero stall risk), while 500-1500 N riser ramming pays
+    a smooth bounded quadratic penalty teaching immediate compliant wheel lift.
+    """
+    sensor_data = env.scene.sensors[sensor_cfg.name].data
+    raw_hist = getattr(sensor_data, "net_normal_forces_w_history", None)
+    if raw_hist is not None:
+        horiz_hist = tensor(raw_hist)[:, :, sensor_cfg.body_ids, :2]
+        peak_fxy = torch.linalg.norm(horiz_hist, dim=-1).amax(dim=1)
+    else:
+        raw_forces = getattr(sensor_data, "net_normal_forces_w", None)
+        if raw_forces is None:
+            raw_forces = sensor_data.net_forces_w
+        peak_fxy = torch.linalg.norm(tensor(raw_forces)[:, sensor_cfg.body_ids, :2], dim=-1)
+    excess = ((peak_fxy - float(threshold_n)).clamp_min(0.0) / max(float(scale_n), 1.0)).square()
+    cost = excess.sum(dim=1).clamp(max=float(max_penalty))
+    robot = env.scene.get("robot") if isinstance(env.scene, dict) else getattr(env.scene, "robot", None)
+    if robot is None:
+        try:
+            robot = env.scene["robot"]
+        except Exception:
+            robot = None
+    data = getattr(robot, "data", None)
+    if data is not None and getattr(data, "projected_gravity_b", None) is not None:
+        cost = cost * (-tensor(data.projected_gravity_b)[:, 2]).clamp(0.0, 0.7) / 0.7
+    on_climb = _terrain_type_mask(env, terrains)
+    return torch.where(on_climb, cost, 0.0)
 
 
 def tilt_flags(gravity):
@@ -1133,6 +1186,25 @@ def reset_stair_aligned(
                     yaw = torch.where(oblique_mask, yaw + jitter, yaw)
             pose[:, 3:7] = quat_from_euler_xyz(roll, pitch, yaw)
             robot.write_root_pose_to_sim_index(root_pose=pose, env_ids=rs_ids)
+    # One-way corridor stairs (long_stairs_up / wide_stairs_up) climb along +X from a 1.6 m depressed approach pad.
+    cs_ids = ids[corridor_stairs(env, assigned=True)[ids]]
+    if len(cs_ids):
+        pose = robot.data.root_pose_w.torch[cs_ids].clone()
+        origins = getattr(env.scene, "env_origins", None)
+        if origins is not None:
+            ox = origins[cs_ids, 0]
+            pose[:, 0] = pose[:, 0].clamp(ox - 0.25, ox + 0.25)
+        roll, pitch, yaw = euler_xyz_from_quat(pose[:, 3:7])
+        yaw = torch.zeros_like(yaw)
+        if float(oblique_prob) > 0.0 and float(oblique_max_rad) > 0.0:
+            oblique_mask = torch.rand(len(cs_ids), device=env.device) < float(oblique_prob)
+            if bool(oblique_mask.any()):
+                jitter = torch.empty(len(cs_ids), device=env.device, dtype=yaw.dtype).uniform_(
+                    -float(oblique_max_rad), float(oblique_max_rad)
+                )
+                yaw = torch.where(oblique_mask, jitter, yaw)
+        pose[:, 3:7] = quat_from_euler_xyz(roll, pitch, yaw)
+        robot.write_root_pose_to_sim_index(root_pose=pose, env_ids=cs_ids)
 
 
 class TerrainProgress:

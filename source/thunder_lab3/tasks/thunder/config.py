@@ -13,18 +13,19 @@ import numpy as np
 import torch
 
 # Release version, task & schema identifiers
-VERSION = "0.0.12"
+VERSION = "0.0.12b"
 LOCOMOTION_TASK_ID = "Thunder-Locomotion-v0"
 LEGACY_TASK_ID = "Thunder-Newpose-Newton3-v0"
 EXPERIMENT_NAME = "thunder_locomotion"
-TERRAIN_SCHEMA = "thunder_locomotion_v0_0_12"
+TERRAIN_SCHEMA = "thunder_locomotion_v0_0_12b"
 PHYSICS_SCHEMA = "newton_mjwarp_triangle_v1"
 
 # PPO / MoE-CTS anti-divergence, annealing & blind-student balance
-ENTROPY_COEF = 0.005                  # Initial entropy coef for exploration on new terrains
-ENTROPY_COEF_FINAL = 0.0015           # Late fine-tuning floor eliminating post-peak policy buzz
-ENTROPY_ANNEAL_START_LOCAL_ITER = 500
-ENTROPY_ANNEAL_END_LOCAL_ITER = 1500
+ENTROPY_COEF = 0.005                  # Initial entropy coef for fresh from-scratch exploration
+WARMSTART_ENTROPY_COEF = 0.003        # Bounded warmstart entropy preventing action-std runaway under tight course penalties
+ENTROPY_COEF_FINAL = 0.0012           # Late fine-tuning floor eliminating post-peak policy buzz
+ENTROPY_ANNEAL_START_LOCAL_ITER = 200
+ENTROPY_ANNEAL_END_LOCAL_ITER = 1200
 ENTROPY_ANNEAL_FRESH_START_ITER = 15000
 ENTROPY_ANNEAL_FRESH_END_ITER = 35000
 DESIRED_KL_INIT = 0.01
@@ -34,8 +35,8 @@ STUDENT_ENC_LR_FINAL = 3.0e-4
 TEACHER_ENV_RATIO = 0.35              # 35/65 split boosts blind Student contact rollouts by +30%
 SYMMETRY_MIRROR_LOSS_COEF = 0.0       # Disabled (0.25-0.50 locked shared blind actor at symmetric stair Step-1; use data aug + physical rewards)
 SYMMETRY_MIRROR_PLANAR_TOL_M = 0.03   # Max height-scan least-squares plane residual (m) qualifying as planar terrain for mirror loss
-WARMSTART_STAIR_HIGH_LEVEL_FRACTION = 0.50  # Stratified L5-L9 stair init preventing steep-stair forgetting on warmstart
-WARMSTART_STAIR_HIGH_LEVEL_RANGE = (5, 9)
+WARMSTART_STAIR_HIGH_LEVEL_FRACTION = 0.75  # Heavy L7-L9 (20-25 cm) steep-stair init boosting 24 cm exposure ~4x on warmstart
+WARMSTART_STAIR_HIGH_LEVEL_RANGE = (7, 9)
 
 # Sim2Real domain randomization, hardware latency, & solver headroom (v0.0.6e holistic normal-grip DR + wide PD)
 TERRAIN_BASE_FRICTION = 0.01               # Static terrain floor mu so MJWarp wp.max(mu_robot, mu_terrain) == mu_robot
@@ -107,10 +108,14 @@ STAIRS_DOWN_IMPACT_THRESHOLD_N = 650.0     # Zero penalty on soft <=650 N step-d
 STAIRS_DOWN_IMPACT_SCALE_N = 350.0         # Normalized excess scale for per-wheel landing impact on stairs_down
 STAIRS_DOWN_MAX_VZ_MPS = 0.55              # Clears smooth steady descent (up to 1 m/s on L9) while curbing free-fall plunges & bounces
 STAIRS_DOWN_SOFT_DESCENT_MAX_PENALTY = 12.0
-STAIR_STRAIGHT_COURSE_WEIGHT = -3.0        # Strong speed-neutral anti-crab heading + lateral + yaw-rate + square-stair roll hold
-STAIR_STRAIGHT_YAW_DEADBAND_RAD = 0.017    # +-1.0 deg tight deadband blocking +10-15 deg stair crabbing while allowing single-foot-first lift
-STAIR_STRAIGHT_ROLL_DEADBAND = 0.035       # +-2.0 deg IMU g_y deadband on square stairs giving blind Student closed-loop anti-crab feedback
+STAIR_STRAIGHT_COURSE_WEIGHT = -1.35       # Smooth anti-crab heading + lateral + yaw-rate + stairs_up roll hold (bounded so std never explodes)
+STAIR_STRAIGHT_YAW_DEADBAND_RAD = 0.026    # +-1.5 deg heading deadband blocking 10-15 deg crabbing while freeing single-foot lift
+STAIR_STRAIGHT_ROLL_DEADBAND = 0.060       # +-3.4 deg g_y deadband (>2.3 deg IMU bias) on square stairs_up only (zero false noise penalty)
 STAIR_STRAIGHT_MAX_PENALTY = 4.0
+STAIR_RISER_IMPACT_THRESHOLD_N = 220.0     # Free <=220 N horizontal wheel touch for blind Step-1 / wide-tread tactile sensing
+STAIR_RISER_IMPACT_SCALE_N = 300.0         # Smooth quadratic excess scale curbing 500-1500 N riser ramming on long/wide stairs
+STAIR_RISER_IMPACT_WEIGHT = -0.35          # Teaches immediate compliant wheel lift on light riser contact without causing stalls
+STAIR_RISER_IMPACT_MAX_PENALTY = 8.0
 HIP_TORQUE_DEADBAND_NM = 10.0              # Free below 10 Nm static gravity cantilever load (never induces inward hip pinching)
 HIP_TORQUE_DEADBAND_WEIGHT = -3.0e-4       # 2.5x stronger straight-flat hip deadband crushing v0.0.10b rear-hip fighting without touching stairs/turns
 HIP_TORQUE_DEADBAND_MAX_PENALTY = 5000.0   # Per-env cap bounding extreme collision torque spikes
@@ -159,8 +164,8 @@ FRESH_HIP_OUTWARD_L1_SCALE = 1.5         # Extra L1 slope whenever splayed outwa
 FRESH_HIP_OUTWARD_L2_SCALE = 6.0         # Steep quadratic wall past vertical 0.0 rad (suppresses outward leg splay on stairs)
 FRESH_HIP_OVER_INWARD_RAD = 0.14         # Guard threshold (8.0 deg) above which further inward pinching is quadratic-penalized
 FRESH_HIP_OVER_INWARD_L2_SCALE = 4.0     # Quadratic wall past 0.14 rad inward adduction to prevent knee-knocking/over-pinching
-FRESH_EXCESS_TILT_WEIGHT = -8.0          # Quadratic penalty only beyond pitch > 42 deg or roll > 10 deg
-FRESH_MAX_PITCH_DEG = 42.0               # Clears 40-deg ramps & parallel L9 stairs straight-on (38 deg caused ramp crabbing)
+FRESH_EXCESS_TILT_WEIGHT = -8.0          # Quadratic penalty only beyond pitch > 48 deg or roll > 10 deg
+FRESH_MAX_PITCH_DEG = 48.0               # Clears straight 24 cm narrow-tread stairs (40.6-43.8 deg slope + 45-48 deg descent) without forcing sideways crabbing
 FRESH_MAX_ROLL_DEG = 10.0                # Headroom for lateral stairs & 20 cm boxes while guarding against roll
 FRESH_FLAT_ORIENTATION_L2_WEIGHT = -5.0  # Keeps chassis flat/level at high speed on flat without resisting 40-deg slopes
 FRESH_TRACK_YAW_STD = 0.35               # Sharp narrow core (100% active on straight/micro-yaw) for crisp stair heading hold
@@ -210,9 +215,13 @@ FRESH_OBSTACLE_STRIDE_WEIGHT = 5.5           # Restored v0.0.5 baseline (+5.5) e
 FRESH_OBSTACLE_STRIDE_MIN_S = 0.12           # Filters <120 ms riser-scuffing micro-hops
 FRESH_OBSTACLE_STRIDE_MAX_S = 0.32           # Caps bonus at 0.20 s above min to prevent exaggerated leaping
 
-# Exact outdoor/GB randomized stair treads (m), oblique entry, and bounded boxes drop
+# Exact outdoor/GB randomized stair treads (m), long/wide corridors, oblique entry, and bounded boxes drop
 STAIR_STEP_WIDTH_DEFAULT = 0.30
 STAIR_STEP_WIDTH_RANGE = (0.25, 0.34)
+LONG_STAIR_STEP_WIDTH_RANGE = (0.25, 0.32)
+WIDE_STAIR_STEP_WIDTH_RANGE = (0.42, 1.15)
+STAIR_PYRAMID_BORDER_WIDTH_M = 0.50
+STAIR_PYRAMID_PLATFORM_WIDTH_M = 2.20
 STAIR_OBLIQUE_SPAWN_PROB = 0.15
 STAIR_OBLIQUE_MAX_RAD = math.radians(12.0)
 RAMP_STAIR_OBLIQUE_MAX_RAD = math.radians(12.0)
@@ -229,12 +238,14 @@ STAIR_STALL_PROGRESS_RATIO = 0.50  # Strict 50% progress gate preventing 3 m pit
 
 FRESH_TERRAIN_NUM_COLS = 30
 FRESH_TERRAIN_COL_COUNTS: dict[str, int] = {
-    "flat": 4,
-    "pyramid_stairs": 3,
+    "flat": 3,
+    "pyramid_stairs": 4,
     "pyramid_stairs_inv": 5,
-    "ramp_stair_split_up": 2,
-    "ramp_stair_split_down": 2,
-    "single_curb_step": 2,
+    "long_stairs_up": 1,
+    "wide_stairs_up": 2,
+    "ramp_stair_split_up": 1,
+    "ramp_stair_split_down": 1,
+    "single_curb_step": 1,
     "boxes": 1,
     "random_rough": 1,
     "hf_pyramid_slope": 2,
@@ -260,6 +271,8 @@ EVAL_TERRAIN_MAP = {
     "flat": "flat",
     "stairs_up": "pyramid_stairs_inv",
     "stairs_down": "pyramid_stairs",
+    "long_stairs_up": "long_stairs_up",
+    "wide_stairs_up": "wide_stairs_up",
     "ramp_stair_split_up": "ramp_stair_split_up",
     "ramp_stair_split_down": "ramp_stair_split_down",
     "single_curb_step": "single_curb_step",
@@ -284,7 +297,7 @@ def scheduled_ppo_hyperparams(
     local_iteration: int | float,
     prior_updates: int = 0,
     *,
-    entropy_init: float = ENTROPY_COEF,
+    entropy_init: float | None = None,
     entropy_final: float = ENTROPY_COEF_FINAL,
     desired_kl_init: float = DESIRED_KL_INIT,
     desired_kl_final: float = DESIRED_KL_FINAL,
@@ -293,25 +306,27 @@ def scheduled_ppo_hyperparams(
 ) -> tuple[float, float, float]:
     """Linearly anneal PPO entropy_coef, desired_kl, and student encoder LR in late fine-tuning.
 
-    On warmstart runs (``prior_updates > 0``), keeps full exploration across local updates
-    ``[0, 1000]`` while absorbing new terrains, then smoothly anneals across ``[1000, 3000]``
-    to eliminate late-training noise drift. Fresh runs anneal only past ``[15000, 35000]``.
+    On warmstart runs (``prior_updates > 0``), uses ``WARMSTART_ENTROPY_COEF`` (0.003) and anneals
+    across ``[200, 1200]`` to prevent action-std runaway while adapting to new terrains/rewards.
+    Fresh runs start at ``ENTROPY_COEF`` (0.005) and anneal past ``[15000, 35000]``.
     """
     it = max(0.0, float(local_iteration))
     if not math.isfinite(it):
         raise ValueError(f"local_iteration must be finite, got {local_iteration!r}")
     if int(prior_updates) > 0:
+        ent_start = float(WARMSTART_ENTROPY_COEF if entropy_init is None else entropy_init)
         start = float(ENTROPY_ANNEAL_START_LOCAL_ITER)
         end = float(ENTROPY_ANNEAL_END_LOCAL_ITER)
     else:
+        ent_start = float(ENTROPY_COEF if entropy_init is None else entropy_init)
         start = float(ENTROPY_ANNEAL_FRESH_START_ITER)
         end = float(ENTROPY_ANNEAL_FRESH_END_ITER)
     alpha = max(0.0, min(1.0, (it - start) / max(end - start, 1.0)))
     if alpha <= 0.0:
-        return float(entropy_init), float(desired_kl_init), float(student_lr_init)
+        return ent_start, float(desired_kl_init), float(student_lr_init)
     if alpha >= 1.0:
         return float(entropy_final), float(desired_kl_final), float(student_lr_final)
-    ent = float(entropy_init) + alpha * (float(entropy_final) - float(entropy_init))
+    ent = ent_start + alpha * (float(entropy_final) - ent_start)
     kl = float(desired_kl_init) + alpha * (float(desired_kl_final) - float(desired_kl_init))
     stu_lr = float(student_lr_init) + alpha * (float(student_lr_final) - float(student_lr_init))
     return ent, kl, stu_lr

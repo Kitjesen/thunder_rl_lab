@@ -14,12 +14,17 @@ from .config import (
     BOXES_MAX_ADJACENT_DROP_M,
     FRESH_TERRAIN_NUM_COLS,
     FRESH_TERRAIN_PROPORTIONS,
+    LONG_STAIR_STEP_WIDTH_RANGE,
+    STAIR_PYRAMID_BORDER_WIDTH_M,
+    STAIR_PYRAMID_PLATFORM_WIDTH_M,
     STAIR_STEP_WIDTH_RANGE,
+    WIDE_STAIR_STEP_WIDTH_RANGE,
     build_exact_stairs_mesh,
 )
 from .terrain_builders import (
     boxes_amplitude,
     build_bounded_boxes_mesh,
+    build_corridor_stairs_mesh,
     build_crossfall_mesh,
     build_moguls_wave_mesh,
     build_multiscale_rough_mesh,
@@ -62,6 +67,8 @@ class ThunderMeshTerrainCfg(terrain_gen.SubTerrainBaseCfg):
     inverted: bool = False
     step_height_range: tuple[float, float] = (0.04, 0.20)
     step_width: float = 0.30
+    step_width_range: tuple[float, float] | None = None
+    max_stair_run: float = 4.80
     num_steps: int = 6
     curb_height_range: tuple[float, float] = (0.05, 0.22)
     angle_deg_range: tuple[float, float] = (2.0, 14.0)
@@ -85,6 +92,26 @@ def ramp_stair_split_terrain(difficulty, cfg):
         step_height_range=tuple(float(v) for v in cfg.step_height_range),
         step_width=float(cfg.step_width),
         num_steps=int(cfg.num_steps),
+    )
+    return [mesh], origin
+
+
+def corridor_stairs_terrain(difficulty, cfg):
+    rng = getattr(cfg, "_thunder_rng", None)
+    width_range = getattr(cfg, "step_width_range", None)
+    if width_range is not None and len(width_range) == 2 and float(width_range[1]) > float(width_range[0]):
+        if rng is not None:
+            step_width = float(rng.uniform(float(width_range[0]), float(width_range[1])))
+        else:
+            step_width = 0.5 * (float(width_range[0]) + float(width_range[1]))
+    else:
+        step_width = float(cfg.step_width)
+    mesh, origin = build_corridor_stairs_mesh(
+        size=tuple(float(v) for v in cfg.size),
+        difficulty=difficulty,
+        step_height_range=tuple(float(v) for v in cfg.step_height_range),
+        step_width=step_width,
+        max_stair_run=float(getattr(cfg, "max_stair_run", 4.80)),
     )
     return [mesh], origin
 
@@ -227,7 +254,7 @@ class ThunderExactStairsGenerator(PerSubTerrainSlopeThresholdGenerator):
                 mesh.apply_transform(transform)
                 return mesh, np.asarray(origin, dtype=np.float64) + transform[:3, 3]
 
-        if getattr(cfg, "function", None) in (bounded_boxes_terrain, multiscale_rough_terrain):
+        if getattr(cfg, "function", None) in (bounded_boxes_terrain, multiscale_rough_terrain, corridor_stairs_terrain):
             local_cfg = copy.copy(cfg)
             local_cfg._thunder_rng = np.random.default_rng(int(self.np_rng.integers(0, 2**31 - 1)))
             return super()._get_terrain_mesh(difficulty, local_cfg)
@@ -333,21 +360,37 @@ def fresh_terrain_cfg():
             "flat": MeshFlatSlabTerrainCfg(proportion=p["flat"]),
             "pyramid_stairs": ThunderPyramidStairsTerrainCfg(
                 proportion=p["pyramid_stairs"],
-                border_width=1.0,
+                border_width=STAIR_PYRAMID_BORDER_WIDTH_M,
                 step_height_range=(0.05, 0.25),
                 step_width=0.30,
                 step_width_range=STAIR_STEP_WIDTH_RANGE,
-                platform_width=3.0,
+                platform_width=STAIR_PYRAMID_PLATFORM_WIDTH_M,
                 holes=False,
             ),
             "pyramid_stairs_inv": ThunderInvertedPyramidStairsTerrainCfg(
                 proportion=p["pyramid_stairs_inv"],
-                border_width=1.0,
+                border_width=STAIR_PYRAMID_BORDER_WIDTH_M,
                 step_height_range=(0.05, 0.25),
                 step_width=0.30,
                 step_width_range=STAIR_STEP_WIDTH_RANGE,
-                platform_width=3.0,
+                platform_width=STAIR_PYRAMID_PLATFORM_WIDTH_M,
                 holes=False,
+            ),
+            "long_stairs_up": ThunderMeshTerrainCfg(
+                proportion=p["long_stairs_up"],
+                function=corridor_stairs_terrain,
+                step_height_range=(0.06, 0.25),
+                step_width=0.30,
+                step_width_range=LONG_STAIR_STEP_WIDTH_RANGE,
+                max_stair_run=4.80,
+            ),
+            "wide_stairs_up": ThunderMeshTerrainCfg(
+                proportion=p["wide_stairs_up"],
+                function=corridor_stairs_terrain,
+                step_height_range=(0.06, 0.24),
+                step_width=0.60,
+                step_width_range=WIDE_STAIR_STEP_WIDTH_RANGE,
+                max_stair_run=4.80,
             ),
             "ramp_stair_split_up": ThunderMeshTerrainCfg(
                 proportion=p["ramp_stair_split_up"],

@@ -44,6 +44,7 @@ from .mdp.terms import (
     SLOPE_TERRAINS,
     TerrainProgress,
     _terrain_type_mask,
+    corridor_stairs,
     env_indices,
     ramp_stairs,
     stairs,
@@ -57,6 +58,8 @@ TERRAIN_COMMAND_SOURCE = {
     "flat": "flat",
     "pyramid_stairs": "stairs_down",
     "pyramid_stairs_inv": "stairs_up",
+    "long_stairs_up": "stairs_up",
+    "wide_stairs_up": "stairs_up",
     "ramp_stair_split_up": "stairs_up",
     "ramp_stair_split_down": "stairs_down",
     "single_curb_step": "small_squares",
@@ -85,6 +88,8 @@ AGGRESSIVE_BURST_TERRAINS = (
 TERRAIN_COMMAND_OVERRIDES = {
     "pyramid_stairs": STAIR_COMMAND_RANGES,
     "pyramid_stairs_inv": STAIR_COMMAND_RANGES,
+    "long_stairs_up": {"lin_vel_x": (0.0, 1.0), "lin_vel_y": (-0.25, 0.25), "ang_vel_yaw": (-0.6, 0.6)},
+    "wide_stairs_up": {"lin_vel_x": (0.0, 1.0), "lin_vel_y": (-0.25, 0.25), "ang_vel_yaw": (-0.6, 0.6)},
     "ramp_stair_split_up": {"lin_vel_x": (-0.75, 1.0), "lin_vel_y": (-0.4, 0.4), "ang_vel_yaw": (-0.8, 0.8)},
     "ramp_stair_split_down": {"lin_vel_x": (-0.75, 1.0), "lin_vel_y": (-0.4, 0.4), "ang_vel_yaw": (-0.8, 0.8)},
     "single_curb_step": {"lin_vel_x": (-1.2, 1.5), "lin_vel_y": (-0.5, 0.5), "ang_vel_yaw": (-1.0, 1.0)},
@@ -99,6 +104,8 @@ TERRAIN_COMMAND_OVERRIDES = {
 STAIR_STALL_RELAXED_TERRAINS = (
     "pyramid_stairs",
     "pyramid_stairs_inv",
+    "long_stairs_up",
+    "wide_stairs_up",
     "ramp_stair_split_up",
     "ramp_stair_split_down",
     "hf_pyramid_slope_inv",
@@ -262,7 +269,7 @@ class ThunderRLGymVelocityCommand(TerrainProgress, RLGymVelCommand):
             # control intervals instead, including short stops and tile changes.
             self.commands_xy_accumulation[ids] = elapsed_budget
 
-        stair_mask = (stairs(self._env) | ramp_stairs(self._env))[ids]
+        stair_mask = (stairs(self._env) | ramp_stairs(self._env) | corridor_stairs(self._env))[ids]
         burst_eligible = _terrain_type_mask(self._env, AGGRESSIVE_BURST_TERRAINS)[ids] & (~stair_mask)
         burst_mask = torch.zeros(len(ids), dtype=torch.bool, device=self.device)
         _, speed_iter = curriculum_progress(self._env, self.cfg.num_steps_per_iter)

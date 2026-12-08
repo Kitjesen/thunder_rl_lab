@@ -63,7 +63,12 @@ def apply_warmstart_stair_stratification(
     except Exception:
         return 0
     zero = torch.zeros_like(terrain.terrain_levels, dtype=torch.bool)
-    stair_mask = masks.get("pyramid_stairs", zero) | masks.get("pyramid_stairs_inv", zero)
+    stair_mask = (
+        masks.get("pyramid_stairs", zero)
+        | masks.get("pyramid_stairs_inv", zero)
+        | masks.get("long_stairs_up", zero)
+        | masks.get("wide_stairs_up", zero)
+    )
     if not bool(stair_mask.any()):
         return 0
 
