@@ -105,3 +105,19 @@ PYTHONPATH=source python -m unittest discover -s tests -v
 
 - Architecture & config alignment: [docs/alignment.md](docs/alignment.md) · [docs/height.md](docs/height.md) · [docs/migration.md](docs/migration.md) · [docs/validation.md](docs/validation.md)
 - Pinned provenance: [PROVENANCE.json](PROVENANCE.json)
+
+## TODO · 地形训练增强标记
+
+### [待增强] 35–80 cm 连续长踏面台阶（宽踏面慢步梯）
+
+- **当前已覆盖区间**：
+  - 常规连续楼梯（`pyramid_stairs_inv` / `pyramid_stairs`）：踏面 `26–30 cm`，踏高 `5–25 cm`。
+  - 宽双阶与单级路缘台（`single_curb_step`）：`95 cm` 两级宽台阶、`1.70 m` 单级路缘石台（高 `5–22 cm`）。
+  - 错台方格（`boxes`）：`45 cm × 45 cm` 高低网格（相邻落差 ≤ `20 cm`）。
+- **当前缺失区间**：
+  - **35–80 cm 连续长踏面台阶**（如广场宽石阶、公园缓步梯、45–70 cm 连续 3–5 级台阶）尚未专门训练。
+  - 该区间刚好接近车身前后轮距（约 `0.62 m`），前后轮容易落入“单级踏面上先滚行一段、再撞下一级立面”的间歇节奏，与 `26–30 cm` 连续楼梯的步态衔接明显不同。
+- **后续专项增强方向**：
+  1. 在下一版地形课程中新增宽踏面连续台阶子地形（或将部分楼梯列拆分为 `step_width_range = (0.35, 0.80) m`，覆盖上行/下行，踏高 `5–22 cm`）。
+  2. 核对 `local_flat` 锁腿与盲爬踏步切换在 `45–75 cm` 踏面上的触发边界，避免中途反复切换导致卡顿或蹭底。
+  3. 补充 `40 / 50 / 60 / 80 / 100 cm` 五档长踏面 MuJoCo 专项回归评测。
