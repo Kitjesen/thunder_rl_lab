@@ -84,15 +84,18 @@ class ThunderMeshTerrainCfg(terrain_gen.SubTerrainBaseCfg):
     platform_width: float = 2.0
     slope_deg_range: tuple[float, float] = (8.0, 30.0)
     crossfall_deg_range: tuple[float, float] = (0.0, 12.0)
-    width_range: tuple[float, float] = (0.10, 0.22)
-    depth_m: float = 0.14
+    width_range: tuple[float, float] = (0.06, 0.24)
+    depth_m: float | None = None
+    max_tilt_deg: float = 14.0
 
 
 def irregular_stairs_terrain(difficulty, cfg):
+    rng = getattr(cfg, "_thunder_rng", None)
     mesh, origin = build_irregular_stairs_mesh(
         size=tuple(float(v) for v in cfg.size),
         difficulty=difficulty,
         step_height_range=tuple(float(v) for v in cfg.step_height_range),
+        rng=rng,
     )
     return [mesh], origin
 
@@ -108,20 +111,25 @@ def slope_bridge_terrain(difficulty, cfg):
 
 
 def deep_trench_terrain(difficulty, cfg):
+    depth_m = getattr(cfg, "depth_m", None)
     mesh, origin = build_deep_trench_mesh(
         size=tuple(float(v) for v in cfg.size),
         difficulty=difficulty,
         width_range=tuple(float(v) for v in cfg.width_range),
-        depth_m=float(cfg.depth_m),
+        depth_range=tuple(float(v) for v in cfg.depth_range),
+        depth_m=None if depth_m is None else float(depth_m),
     )
     return [mesh], origin
 
 
 def split_curb_rubble_terrain(difficulty, cfg):
+    rng = getattr(cfg, "_thunder_rng", None)
     mesh, origin = build_split_curb_rubble_mesh(
         size=tuple(float(v) for v in cfg.size),
         difficulty=difficulty,
         curb_height_range=tuple(float(v) for v in cfg.curb_height_range),
+        max_tilt_deg=float(getattr(cfg, "max_tilt_deg", 14.0)),
+        rng=rng,
     )
     return [mesh], origin
 
@@ -316,7 +324,12 @@ class ThunderExactStairsGenerator(PerSubTerrainSlopeThresholdGenerator):
                 mesh.apply_transform(transform)
                 return mesh, np.asarray(origin, dtype=np.float64) + transform[:3, 3]
 
-        if getattr(cfg, "function", None) in (bounded_boxes_terrain, multiscale_rough_terrain):
+        if getattr(cfg, "function", None) in (
+            bounded_boxes_terrain,
+            multiscale_rough_terrain,
+            irregular_stairs_terrain,
+            split_curb_rubble_terrain,
+        ):
             local_cfg = copy.copy(cfg)
             local_cfg._thunder_rng = np.random.default_rng(int(self.np_rng.integers(0, 2**31 - 1)))
             return super()._get_terrain_mesh(difficulty, local_cfg)
@@ -452,18 +465,18 @@ def fresh_terrain_cfg():
             ),
             "wide_stairs_up": ThunderInvertedPyramidStairsTerrainCfg(
                 proportion=p["wide_stairs_up"],
-                border_width=0.6,
-                step_height_range=(0.06, 0.22),
-                step_width=0.52,
+                border_width=0.5,
+                step_height_range=(0.06, 0.25),
+                step_width=0.58,
                 step_width_range=WIDE_STAIR_STEP_WIDTH_RANGE,
                 platform_width=2.0,
                 holes=False,
             ),
             "wide_stairs_down": ThunderPyramidStairsTerrainCfg(
                 proportion=p["wide_stairs_down"],
-                border_width=0.6,
-                step_height_range=(0.06, 0.22),
-                step_width=0.52,
+                border_width=0.5,
+                step_height_range=(0.06, 0.25),
+                step_width=0.58,
                 step_width_range=WIDE_STAIR_STEP_WIDTH_RANGE,
                 platform_width=2.0,
                 holes=False,
@@ -471,7 +484,7 @@ def fresh_terrain_cfg():
             "irregular_stairs": ThunderMeshTerrainCfg(
                 proportion=p["irregular_stairs"],
                 function=irregular_stairs_terrain,
-                step_height_range=(0.06, 0.21),
+                step_height_range=(0.06, 0.23),
             ),
             "ramp_stair_split_up": ThunderMeshTerrainCfg(
                 proportion=p["ramp_stair_split_up"],
@@ -492,7 +505,7 @@ def fresh_terrain_cfg():
             "single_curb_step": ThunderMeshTerrainCfg(
                 proportion=p["single_curb_step"],
                 function=single_curb_step_terrain,
-                curb_height_range=(0.05, 0.22),
+                curb_height_range=(0.05, 0.24),
             ),
             "slope_bridge": ThunderMeshTerrainCfg(
                 proportion=p["slope_bridge"],
@@ -523,24 +536,26 @@ def fresh_terrain_cfg():
             "crossfall": ThunderMeshTerrainCfg(
                 proportion=p["crossfall"],
                 function=crossfall_terrain,
-                angle_deg_range=(2.0, 14.0),
+                angle_deg_range=(2.0, 15.0),
             ),
             "skew_threshold": ThunderMeshTerrainCfg(
                 proportion=p["skew_threshold"],
                 function=skew_threshold_terrain,
                 height_range=(0.025, 0.10),
-                skew_deg_range=(0.0, 24.0),
+                skew_deg_range=(0.0, 25.0),
             ),
             "deep_trench": ThunderMeshTerrainCfg(
                 proportion=p["deep_trench"],
                 function=deep_trench_terrain,
-                width_range=(0.10, 0.22),
-                depth_m=0.14,
+                width_range=(0.06, 0.24),
+                depth_range=(0.06, 0.15),
+                depth_m=None,
             ),
             "split_curb_rubble": ThunderMeshTerrainCfg(
                 proportion=p["split_curb_rubble"],
                 function=split_curb_rubble_terrain,
                 curb_height_range=(0.05, 0.18),
+                max_tilt_deg=14.0,
             ),
             "boxes": ThunderMeshTerrainCfg(
                 proportion=p["boxes"],
@@ -548,17 +563,6 @@ def fresh_terrain_cfg():
                 grid_width=0.45,
                 platform_width=2.0,
                 max_adjacent_drop=BOXES_MAX_ADJACENT_DROP_M,
-            ),
-            "offset_pavers": ThunderMeshTerrainCfg(
-                proportion=p["offset_pavers"],
-                function=offset_pavers_terrain,
-                height_range=(0.02, 0.09),
-            ),
-            "shallow_gutter": ThunderMeshTerrainCfg(
-                proportion=p["shallow_gutter"],
-                function=shallow_gutter_terrain,
-                depth_range=(0.02, 0.07),
-                skew_deg_range=(0.0, 20.0),
             ),
             "random_rough": ThunderMeshTerrainCfg(
                 proportion=p["random_rough"],

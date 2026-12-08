@@ -18,6 +18,8 @@ from thunder_lab3.tasks.thunder.config import (
     BOXES_MAX_ADJACENT_DROP_M,
     DESIRED_KL_FINAL,
     DESIRED_KL_INIT,
+    ENTROPY_ANNEAL_END_LOCAL_ITER,
+    ENTROPY_ANNEAL_START_LOCAL_ITER,
     ENTROPY_COEF,
     ENTROPY_COEF_FINAL,
     EVAL_TERRAIN_MAP,
@@ -39,6 +41,7 @@ from thunder_lab3.tasks.thunder.config import (
     WARMSTART_MAX_LEARNING_RATE,
     WARMSTART_STUDENT_ENC_LR_FINAL,
     WHEEL_DAMPING_SCALE_RANGE,
+    WIDE_STAIR_STEP_WIDTH_RANGE,
     scheduled_ppo_hyperparams,
 )
 from thunder_lab3.tasks.thunder.terrain_builders import (
@@ -80,10 +83,10 @@ def _assert_tile_mesh_valid(testcase: unittest.TestCase, mesh, origin, size=(8.0
 
 class TerrainsV005OfflineTests(unittest.TestCase):
     def test_v005_30col_layout_and_training_constants(self):
-        self.assertEqual(VERSION, "0.5.8")
-        self.assertEqual(TERRAIN_SCHEMA, "thunder_elbow_v0_5_8")
+        self.assertEqual(VERSION, "0.6.0")
+        self.assertEqual(TERRAIN_SCHEMA, "thunder_elbow_v0_6_0")
         self.assertEqual(FRESH_TERRAIN_NUM_COLS, 32)
-        self.assertEqual(len(FRESH_TERRAIN_COL_COUNTS), 21)
+        self.assertEqual(len(FRESH_TERRAIN_COL_COUNTS), 19)
         self.assertEqual(sum(FRESH_TERRAIN_COL_COUNTS.values()), 32)
         self.assertAlmostEqual(sum(FRESH_TERRAIN_PROPORTIONS.values()), 1.0, places=12)
         self.assertEqual(set(FRESH_TERRAIN_COL_COUNTS.keys()), set(EVAL_TERRAIN_MAP.values()))
@@ -93,7 +96,8 @@ class TerrainsV005OfflineTests(unittest.TestCase):
         self.assertEqual(WHEEL_DAMPING_SCALE_RANGE, (0.85, 1.15))
         self.assertEqual(FRESH_ACTION_SMOOTHNESS_L2_WEIGHT, -0.01)
         self.assertEqual(STAIR_STEP_WIDTH_RANGE, (0.26, 0.30))
-        self.assertEqual(STAIR_OBLIQUE_SPAWN_PROB, 0.20)
+        self.assertEqual(WIDE_STAIR_STEP_WIDTH_RANGE, (0.35, 0.95))
+        self.assertEqual(STAIR_OBLIQUE_SPAWN_PROB, 0.18)
 
     def test_all_new_and_upgraded_meshes_watertight_across_l0_to_l9(self):
         size = (8.0, 8.0)
@@ -181,31 +185,76 @@ class TerrainsV005OfflineTests(unittest.TestCase):
         # Clean v0.4.0 8-terrain 20-col static mesh budget stays below original a1882c2 (~512k tris).
         self.assertLess(total_v005_tris, 500_000, f"Unexpectedly high static tri count: {total_v005_tris}")
 
+    def test_v060_enriched_terrains_geometry_and_randomization(self):
+        size = (8.0, 8.0)
+        # 1. split_curb_rubble: -X rock garden has genuinely inclined 3D faceted top faces & varies across rng seeds.
+        rock_a, orig_a = build_split_curb_rubble_mesh(size, 1.0, max_tilt_deg=14.0, rng=np.random.default_rng(1))
+        rock_b, orig_b = build_split_curb_rubble_mesh(size, 1.0, max_tilt_deg=14.0, rng=np.random.default_rng(2))
+        _assert_tile_mesh_valid(self, rock_a, orig_a, size=size)
+        _assert_tile_mesh_valid(self, rock_b, orig_b, size=size)
+        nz = np.abs(rock_a.face_normals[:, 2])
+        tilted_tops = (nz > 0.70) & (nz < 0.998)
+        self.assertGreater(int(tilted_tops.sum()), 20)
+        self.assertFalse(np.allclose(rock_a.vertices, rock_b.vertices))
+
+        # 2. irregular_stairs: per-tile rng yields distinct variable tread layouts while staying watertight.
+        irr_a, orig_ia = build_irregular_stairs_mesh(size, 1.0, rng=np.random.default_rng(11))
+        irr_b, orig_ib = build_irregular_stairs_mesh(size, 1.0, rng=np.random.default_rng(22))
+        _assert_tile_mesh_valid(self, irr_a, orig_ia, size=size)
+        _assert_tile_mesh_valid(self, irr_b, orig_ib, size=size)
+        self.assertLess(float(orig_ia[2]), -0.85)
+        self.assertAlmostEqual(float(irr_a.bounds[1, 2]), 0.0, places=9)
+        self.assertFalse(np.allclose(irr_a.vertices, irr_b.vertices))
+
+        # 3. slope_bridge: -X garage V-crest rises above +0.35 m and V-valley drops below -0.10 m at L9.
+        sb, orig_sb = build_slope_bridge_mesh(size, 1.0)
+        _assert_tile_mesh_valid(self, sb, orig_sb, size=size)
+        neg_x = sb.vertices[(sb.vertices[:, 0] < 3.6) & (sb.vertices[:, 2] > sb.bounds[0, 2] + 0.05)]
+        self.assertGreater(float(neg_x[:, 2].max()), 0.35)
+        self.assertLess(float(neg_x[:, 2].min()), -0.10)
+
+        # 4. skew_threshold: -X washboard ripples & +X skewed speed bumps both rise above 0.05 m at L9.
+        sk, orig_sk = build_skew_threshold_mesh(size, 1.0)
+        _assert_tile_mesh_valid(self, sk, orig_sk, size=size)
+        self.assertGreater(float(sk.vertices[sk.vertices[:, 0] > 4.5, 2].max()), 0.08)
+        self.assertGreater(float(sk.vertices[sk.vertices[:, 0] < 3.5, 2].max()), 0.04)
+
+        # 5. deep_trench: unified 6-24 cm width & 6-15 cm depth across L0..L9.
+        tr_lo, _ = build_deep_trench_mesh(size, 0.0)
+        tr_hi, _ = build_deep_trench_mesh(size, 1.0)
+        top_lo = tr_lo.vertices[tr_lo.vertices[:, 2] > tr_lo.bounds[0, 2] + 0.02, 2]
+        top_hi = tr_hi.vertices[tr_hi.vertices[:, 2] > tr_hi.bounds[0, 2] + 0.02, 2]
+        self.assertAlmostEqual(float(top_lo.min()), -0.06, places=4)
+        self.assertAlmostEqual(float(top_hi.min()), -0.15, places=4)
+
     def test_scheduled_ppo_hyperparams_warmstart_and_fresh_windows(self):
-        # Warmstart: low-jitter polish schedule (entropy 0.0025->0.0012, KL 0.008->0.006,
-        # student encoder LR 2e-4->1e-4); holds briefly [0, 300], anneals [300, 1500].
+        # Warmstart: v0.6.0 exploration window (entropy 0.0035->0.0012, KL 0.008->0.006,
+        # student encoder LR 2.5e-4->1e-4); holds [0, 500], anneals [500, 2200].
         warm_ent_init = min(ENTROPY_COEF, WARMSTART_ENTROPY_COEF_INIT)
         warm_kl_init = min(DESIRED_KL_INIT, WARMSTART_DESIRED_KL_INIT)
         warm_stu_lr = min(STUDENT_ENC_LR_INIT, WARMSTART_MAX_LEARNING_RATE)
         warm_stu_final = min(STUDENT_ENC_LR_FINAL, WARMSTART_STUDENT_ENC_LR_FINAL, warm_stu_lr)
+        start_it = ENTROPY_ANNEAL_START_LOCAL_ITER
+        end_it = ENTROPY_ANNEAL_END_LOCAL_ITER
+        mid_it = 0.5 * (start_it + end_it)
         self.assertEqual(
             scheduled_ppo_hyperparams(0, prior_updates=35013),
             (warm_ent_init, warm_kl_init, warm_stu_lr),
         )
         self.assertEqual(
-            scheduled_ppo_hyperparams(300, prior_updates=35013),
+            scheduled_ppo_hyperparams(start_it, prior_updates=35013),
             (warm_ent_init, warm_kl_init, warm_stu_lr),
         )
-        mid_e, mid_kl, mid_lr = scheduled_ppo_hyperparams(900, prior_updates=35013)
+        mid_e, mid_kl, mid_lr = scheduled_ppo_hyperparams(mid_it, prior_updates=35013)
         self.assertAlmostEqual(mid_e, 0.5 * (warm_ent_init + ENTROPY_COEF_FINAL), places=9)
         self.assertAlmostEqual(mid_kl, 0.5 * (warm_kl_init + DESIRED_KL_FINAL), places=9)
         self.assertAlmostEqual(mid_lr, 0.5 * (warm_stu_lr + warm_stu_final), places=9)
         self.assertEqual(
-            scheduled_ppo_hyperparams(1500, prior_updates=35013),
+            scheduled_ppo_hyperparams(end_it, prior_updates=35013),
             (ENTROPY_COEF_FINAL, DESIRED_KL_FINAL, warm_stu_final),
         )
         self.assertEqual(
-            scheduled_ppo_hyperparams(3000, prior_updates=35013),
+            scheduled_ppo_hyperparams(end_it + 1000, prior_updates=35013),
             (ENTROPY_COEF_FINAL, DESIRED_KL_FINAL, warm_stu_final),
         )
         # Fresh from-scratch (10k budget): holds full exploration until 5,000, anneals [5000, 9000].

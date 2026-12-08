@@ -325,38 +325,47 @@ def build_skew_threshold_mesh(
     size: tuple[float, float],
     difficulty: float,
     *,
-    height_range: tuple[float, float] = (0.025, 0.085),
-    skew_deg_range: tuple[float, float] = (0.0, 24.0),
+    height_range: tuple[float, float] = (0.025, 0.10),
+    skew_deg_range: tuple[float, float] = (0.0, 25.0),
     base_thickness: float = 0.10,
 ):
-    """Build four non-equidistant skewed trapezoidal speed-bump / cable-ramp bars."""
+    """Build skewed speed-bump / cable-ramp bars (+X) and 44 cm washboard resonance ripples (-X)."""
     d = _clamp01(difficulty)
     sx, sy = float(size[0]), float(size[1])
     hx, hy = 0.5 * sx, 0.5 * sy
     h = _lerp(height_range[0], height_range[1], d)
+    h_wash = _lerp(0.015, 0.055, d)
     tan_skew = math.tan(math.radians(_lerp(skew_deg_range[0], skew_deg_range[1], d)))
 
     ys_c = np.array([-4.0, -3.5, -2.5, -1.2, 1.2, 2.5, 3.5, 4.0], dtype=np.float64)
     y_fade = np.array([0.0, 0.0, 1.0, 1.0, 1.0, 1.0, 0.0, 0.0], dtype=np.float64)
-    y_clip = np.clip(ys_c, -1.0, 1.0)
+    y_clip = np.clip(ys_c, -0.85, 0.85)
     ny = len(ys_c)
 
-    # Bar centers & alternating skew signs (4 bars total: 2 on -x, 2 on +x).
-    # 1.50 m pair spacing guarantees >= 0.23 m flat gap between opposite-skewed bars even at 24 deg.
-    # Top width = 0.14 m (half 0.07), ramp width = 0.12 m each side (half base 0.19).
-    bar_specs = [(-3.00, -1.0), (-1.50, 1.0), (1.50, 1.0), (3.00, -1.0)]
-    nx = 2 + 4 * len(bar_specs) + 1  # left border + 4*4 bar nodes + center x=0 + right border
+    # -X corridor: 5 washboard resonance ridges (wavelength 0.44 m, mild 6 deg skew) from -3.32 to -1.56 m.
+    wash_centers = (-3.32, -2.88, -2.44, -2.00, -1.56)
+    tan_wash = math.tan(math.radians(_lerp(0.0, 6.0, d)))
+    # +X corridor: 2 opposite-skewed trapezoidal speed-bump bars at +1.55 and +3.00 m.
+    bar_specs = [(1.55, 1.0), (3.00, -1.0)]
+
+    nx = 1 + 3 * len(wash_centers) + 1 + 4 * len(bar_specs) + 1
     X = np.empty((nx, ny), dtype=np.float64)
     Y = np.broadcast_to((ys_c + hy)[None, :], (nx, ny)).copy()
     Z = np.zeros((nx, ny), dtype=np.float64)
 
     X[0, :] = 0.0
     row = 1
-    for idx, (cx0, sgn) in enumerate(bar_specs):
-        if idx == 2:
-            X[row, :] = hx
-            Z[row, :] = 0.0
-            row += 1
+    for cx0 in wash_centers:
+        cx = cx0 + y_clip * tan_wash + hx
+        X[row + 0, :] = cx - 0.14
+        X[row + 1, :] = cx
+        X[row + 2, :] = cx + 0.14
+        Z[row + 1, :] = h_wash * y_fade
+        row += 3
+    X[row, :] = hx
+    Z[row, :] = 0.0
+    row += 1
+    for cx0, sgn in bar_specs:
         cx = cx0 + sgn * y_clip * tan_skew + hx
         X[row + 0, :] = cx - 0.19
         X[row + 1, :] = cx - 0.07
@@ -683,31 +692,46 @@ def build_irregular_stairs_mesh(
     size: tuple[float, float],
     difficulty: float,
     *,
-    step_height_range: tuple[float, float] = (0.06, 0.21),
+    step_height_range: tuple[float, float] = (0.06, 0.23),
+    rng: np.random.Generator | None = None,
     base_thickness: float = 0.10,
 ):
-    """Build variable-tread stairs with mid-landing along +-X (outer border flush at z=0).
+    """Build per-tile randomized variable-tread stairs with mid-landing along +-X (outer border flush at z=0).
 
-    +X climbs out with treads [0.28, 0.52, 0.92(landing), 0.30, 0.48] m;
-    -X climbs out with treads [0.45, 0.30, 0.85(landing), 0.58, 0.32] m.
-    Forces per-step tactile adaptation rather than fixed periodic stair memorization.
+    Each side draws 5 steps mixing narrow (26-34 cm), wheelbase-resonance (38-65 cm), and one wide
+    landing tread (70-96 cm) plus +-12% per-step height variation summing to exactly 5 * h_nom.
+    Forces true step-by-step tactile adaptation rather than fixed periodic stair memorization.
     """
     d = _clamp01(difficulty)
     sx, sy = float(size[0]), float(size[1])
     hx, hy = 0.5 * sx, 0.5 * sy
     h_nom = _lerp(step_height_range[0], step_height_range[1], d)
-    # 5 steps per side with mild per-step height variation summing exactly to 5.0 * h_nom.
-    pos_treads = (0.28, 0.52, 0.92, 0.30, 0.48)
-    pos_h_mult = (0.95, 1.05, 0.90, 1.05, 1.05)  # sum = 5.00
-    neg_treads = (0.45, 0.30, 0.85, 0.58, 0.32)
-    neg_h_mult = (1.05, 0.95, 0.95, 1.00, 1.05)  # sum = 5.00
+    gen = np.random.default_rng(2026 + int(round(d * 1000))) if rng is None else rng
+
+    def _sample_side(target_run: float = 2.50):
+        # 1 wide landing/pause tread + 2 mid-wide resonance treads + 2 standard treads, shuffled
+        raw = np.array([
+            float(gen.uniform(0.72, 0.96)),
+            float(gen.uniform(0.42, 0.64)),
+            float(gen.uniform(0.36, 0.56)),
+            float(gen.uniform(0.26, 0.34)),
+            float(gen.uniform(0.26, 0.34)),
+        ], dtype=np.float64)
+        raw = raw * (target_run / float(raw.sum()))
+        gen.shuffle(raw)
+        hm = gen.uniform(0.88, 1.12, size=5)
+        hm = hm * (5.0 / float(hm.sum()))
+        return tuple(float(v) for v in raw), tuple(float(v) for v in hm)
+
+    pos_treads, pos_h_mult = _sample_side(2.50)
+    neg_treads, neg_h_mult = _sample_side(2.50)
     z_center = -5.0 * h_nom
     bottom_z = z_center - float(base_thickness)
 
     cx = 1.00
     cy = 2.00
     y_outer = min(hy - 0.35, 3.20)
-    x_end = cx + sum(pos_treads)  # 3.50 m -> 0.50 m flat z=0 border
+    x_end = cx + 2.50  # 3.50 m -> 0.50 m flat z=0 border
 
     prisms: list[tuple[float, float, float, float, float, float, float, float]] = []
 
@@ -732,9 +756,9 @@ def build_irregular_stairs_mesh(
     # +X variable-tread staircase rising from z_center back to 0.0
     x_cur = cx
     z_cur = z_center
-    for tw, hm in zip(pos_treads, pos_h_mult):
-        z_cur = min(0.0, z_cur + hm * h_nom)
-        x_next = x_cur + tw
+    for idx_s, (tw, hm) in enumerate(zip(pos_treads, pos_h_mult)):
+        z_cur = 0.0 if idx_s == len(pos_treads) - 1 else min(0.0, z_cur + hm * h_nom)
+        x_next = x_end if idx_s == len(pos_treads) - 1 else (x_cur + tw)
         add_box(x_cur, x_next, -cy, cy, z_cur)
         add_prism(x_cur, x_next, -y_outer, -cy, 0.0, 0.0, z_cur, z_cur)
         add_prism(x_cur, x_next, cy, y_outer, z_cur, z_cur, 0.0, 0.0)
@@ -743,9 +767,9 @@ def build_irregular_stairs_mesh(
     # -X variable-tread staircase rising from z_center back to 0.0
     x_cur = -cx
     z_cur = z_center
-    for tw, hm in zip(neg_treads, neg_h_mult):
-        z_cur = min(0.0, z_cur + hm * h_nom)
-        x_next = x_cur - tw
+    for idx_s, (tw, hm) in enumerate(zip(neg_treads, neg_h_mult)):
+        z_cur = 0.0 if idx_s == len(neg_treads) - 1 else min(0.0, z_cur + hm * h_nom)
+        x_next = -x_end if idx_s == len(neg_treads) - 1 else (x_cur - tw)
         add_box(x_next, x_cur, -cy, cy, z_cur)
         add_prism(x_next, x_cur, -y_outer, -cy, 0.0, 0.0, z_cur, z_cur)
         add_prism(x_next, x_cur, cy, y_outer, z_cur, z_cur, 0.0, 0.0)
@@ -764,25 +788,28 @@ def build_slope_bridge_mesh(
     crossfall_deg_range: tuple[float, float] = (0.0, 12.0),
     base_thickness: float = 0.10,
 ):
-    """Build flat-launch -> sharp uphill ramp crease -> banked crossfall bridge -> downhill exit along +-X."""
+    """Build banked steep slope-bridge (+X) and sharp garage V-crest / V-valley transitions (-X)."""
     d = _clamp01(difficulty)
     sx, sy = float(size[0]), float(size[1])
     hx, hy = 0.5 * sx, 0.5 * sy
     up_deg = _lerp(slope_deg_range[0], slope_deg_range[1], d)
+    v_deg = _lerp(8.0, 28.0, d)
     cf_rad = math.radians(_lerp(crossfall_deg_range[0], crossfall_deg_range[1], d))
 
-    # Flat spawn [-1.05, 1.05] -> sharp ramp up [1.05, 2.35] (dx=1.30m) -> banked deck [2.35, 3.05] -> downhill [3.05, 3.85]
+    # +X: flat launch [0, 1.05] -> steep ramp [1.05, 2.35] -> banked deck [2.35, 3.05] -> downhill [3.05, 3.85]
+    # -X: flat launch [0, -1.00] -> sharp uphill to razor V-crest @ -1.85 -> downhill to V-valley @ -2.65 -> recovery to 0 @ -3.70
     z_peak = 1.30 * math.tan(math.radians(up_deg))
-    xs_c = np.array([-4.0, -3.85, -3.05, -2.35, -1.05, 0.0, 1.05, 2.35, 3.05, 3.85, 4.0], dtype=np.float64)
+    z_vcrest = 0.85 * math.tan(math.radians(v_deg))
+    z_vvalley = -0.35 * z_vcrest
+    xs_c = np.array([-4.0, -3.70, -2.65, -1.85, -1.00, 0.0, 1.05, 2.35, 3.05, 3.85, 4.0], dtype=np.float64)
     ys_c = np.array([-4.0, -3.40, -2.20, -1.05, 0.0, 1.05, 2.20, 3.40, 4.0], dtype=np.float64)
-    z_prof = np.array([0.0, 0.0, z_peak, z_peak, 0.0, 0.0, 0.0, z_peak, z_peak, 0.0, 0.0], dtype=np.float64)
-    cf_prof = np.array([0.0, 0.0, -1.0, -1.0, 0.0, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0], dtype=np.float64)
+    z_prof = np.array([0.0, 0.0, z_vvalley, z_vcrest, 0.0, 0.0, 0.0, z_peak, z_peak, 0.0, 0.0], dtype=np.float64)
+    cf_prof = np.array([0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0], dtype=np.float64)
     y_env = np.array([0.0, 0.0, 1.0, 1.0, 1.0, 1.0, 1.0, 0.0, 0.0], dtype=np.float64)
     y_bank = np.array([0.0, 0.0, -1.05, -1.05, 0.0, 1.05, 1.05, 0.0, 0.0], dtype=np.float64)
 
     X, Y = np.meshgrid(xs_c + hx, ys_c + hy, indexing="ij")
     Z = np.outer(z_prof, y_env) + np.outer(cf_prof, y_bank) * math.tan(cf_rad)
-    # Clamp banked side drop so deck stays well above z=0 on ramps
     Z[0, :] = 0.0; Z[-1, :] = 0.0; Z[:, 0] = 0.0; Z[:, -1] = 0.0
 
     mesh = build_closed_surface_mesh(X, Y, Z, base_thickness=base_thickness)
@@ -794,21 +821,23 @@ def build_deep_trench_mesh(
     size: tuple[float, float],
     difficulty: float,
     *,
-    width_range: tuple[float, float] = (0.10, 0.22),
-    depth_m: float = 0.14,
+    width_range: tuple[float, float] = (0.06, 0.24),
+    depth_range: tuple[float, float] = (0.06, 0.15),
+    depth_m: float | None = None,
     base_thickness: float = 0.10,
 ):
-    """Build true vertical-walled recessed drainage trenches (10-22 cm wide, 14 cm deep) along +-X."""
+    """Build vertical-walled urban drainage trenches spanning shallow 6 cm gutters to 24 cm deep gaps along +-X."""
     d = _clamp01(difficulty)
     sx, sy = float(size[0]), float(size[1])
     hx, hy = 0.5 * sx, 0.5 * sy
     gap_w = _lerp(width_range[0], width_range[1], d)
     half_g = 0.5 * gap_w
-    z_bot_trench = -float(depth_m)
+    eff_depth = float(depth_m) if depth_m is not None else _lerp(depth_range[0], depth_range[1], d)
+    z_bot_trench = -eff_depth
     bottom_z = z_bot_trench - float(base_thickness)
 
     y_tr = 2.80
-    # Four trench centers at x = -2.85, -1.65, +1.65, +2.85 (flat spawn in [-1.54, +1.54])
+    # Four trench centers at x = -2.85, -1.65, +1.65, +2.85 (flat spawn in [-1.53, +1.53])
     x_splits = [
         (-hx, -2.85 - half_g, 0.0),
         (-2.85 - half_g, -2.85 + half_g, z_bot_trench),
@@ -841,21 +870,28 @@ def build_split_curb_rubble_mesh(
     difficulty: float,
     *,
     curb_height_range: tuple[float, float] = (0.05, 0.18),
+    max_tilt_deg: float = 14.0,
+    rng: np.random.Generator | None = None,
     base_thickness: float = 0.10,
 ):
-    """Build half-on-curb split-level ledge (+X) and mirrored split curb + asymmetric stone rubble (-X)."""
+    """Build half-on-curb split-level ledge (+X) and true 3D tilted faceted rock garden (-X)."""
     d = _clamp01(difficulty)
     sx, sy = float(size[0]), float(size[1])
     hx, hy = 0.5 * sx, 0.5 * sy
     h = _lerp(curb_height_range[0], curb_height_range[1], d)
-    bottom_z = -float(base_thickness)
+    max_slope = math.tan(math.radians(_lerp(2.0, float(max_tilt_deg), d)))
+    gen = np.random.default_rng(7070 + int(round(d * 1000))) if rng is None else rng
+    bottom_z = -float(base_thickness) - 0.06
 
     y_edge = 2.80
     prisms: list[tuple[float, float, float, float, float, float, float, float]] = []
 
-    def add_box(x0: float, x1: float, y0: float, y1: float, z: float) -> None:
+    def add_prism(x0: float, x1: float, y0: float, y1: float, z00: float, z10: float, z11: float, z01: float) -> None:
         if x1 - x0 > 1.0e-9 and y1 - y0 > 1.0e-9:
-            prisms.append((x0 + hx, x1 + hx, y0 + hy, y1 + hy, z, z, z, z))
+            prisms.append((x0 + hx, x1 + hx, y0 + hy, y1 + hy, z00, z10, z11, z01))
+
+    def add_box(x0: float, x1: float, y0: float, y1: float, z: float) -> None:
+        add_prism(x0, x1, y0, y1, z, z, z, z)
 
     # Flat perimeter & center spawn pad x in [-1.15, +1.15]
     add_box(-hx, hx, -hy, -y_edge, 0.0)
@@ -868,19 +904,24 @@ def build_split_curb_rubble_mesh(
     add_box(1.15, 3.55, -y_edge, 0.0, h)
     add_box(1.15, 3.55, 0.0, y_edge, 0.0)
 
-    # -X corridor [-3.55, -1.15]: left half (y>0) raised by h, right half (y<0) asymmetric staggered rubble blocks
-    add_box(-3.55, -1.15, 0.0, y_edge, h)
-    rubble_x = (-3.55, -2.95, -2.40, -1.75, -1.15)
-    rubble_y = (-y_edge, -1.70, -0.85, 0.0)
-    heights = (
-        (0.0, 0.55 * h, 0.30 * h),
-        (0.70 * h, 0.0, 0.85 * h),
-        (0.35 * h, 0.80 * h, 0.0),
-        (0.60 * h, 0.25 * h, 0.65 * h),
-    )
-    for i in range(4):
-        for j in range(3):
-            add_box(rubble_x[i], rubble_x[i + 1], rubble_y[j], rubble_y[j + 1], heights[i][j])
+    # -X corridor [-3.55, -1.15]: full-width 5x6 3D tilted faceted stone rubble garden (inclined top facets!)
+    rubble_x = np.linspace(-3.55, -1.15, 6)
+    rubble_y = np.linspace(-y_edge, y_edge, 7)
+    z_floor = bottom_z + 0.03
+    for i in range(5):
+        x0, x1 = float(rubble_x[i]), float(rubble_x[i + 1])
+        dx = 0.5 * (x1 - x0)
+        for j in range(6):
+            y0, y1 = float(rubble_y[j]), float(rubble_y[j + 1])
+            dy = 0.5 * (y1 - y0)
+            zc = float(gen.uniform(0.0, 0.90)) * h
+            sx_t = float(gen.uniform(-max_slope, max_slope))
+            sy_t = float(gen.uniform(-max_slope, max_slope))
+            z00 = max(z_floor, zc - sx_t * dx - sy_t * dy)
+            z10 = max(z_floor, zc + sx_t * dx - sy_t * dy)
+            z11 = max(z_floor, zc + sx_t * dx + sy_t * dy)
+            z01 = max(z_floor, zc - sx_t * dx + sy_t * dy)
+            add_prism(x0, x1, y0, y1, z00, z10, z11, z01)
 
     mesh = build_hex_prisms_mesh(prisms, bottom_z=bottom_z)
     origin = np.array((hx, hy, 0.0), dtype=np.float64)

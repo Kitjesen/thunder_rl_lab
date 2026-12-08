@@ -353,12 +353,12 @@ class RandomizationTest(unittest.TestCase):
         self.assertTrue(len(changed) == 1)
         other_mu = mu_buf[:200]
         uphill_mu = mu_buf[200:]
-        # Clean Stage-1 normal floor friction [0.55, 1.50] (with +-5% jitter, zero low-grip ice regime)
-        self.assertGreaterEqual(float(other_mu.min()), NORMAL_FLOOR_FRICTION_RANGE[0] * 0.95 - 1.0e-5)
-        self.assertLessEqual(float(other_mu.max()), NORMAL_FLOOR_FRICTION_RANGE[1] * 1.05 + 1.0e-5)
-        # Slope envs use physically climbable [0.90, 1.50] floor (with 0.95x jitter >= 0.855 > tan(40 deg))
-        self.assertGreaterEqual(float(uphill_mu.min()), UPHILL_SLOPE_LOW_FRICTION_RANGE[0] * 0.95 - 1.0e-5)
-        self.assertLessEqual(float(uphill_mu.max()), UPHILL_SLOPE_HIGH_FRICTION_RANGE[1] * 1.05 + 1.0e-5)
+        # Clean Stage-1 normal floor friction [0.35, 1.50] with +-15% per-wheel jitter
+        self.assertGreaterEqual(float(other_mu.min()), NORMAL_FLOOR_FRICTION_RANGE[0] * PER_SHAPE_FRICTION_JITTER_RANGE[0] - 1.0e-5)
+        self.assertLessEqual(float(other_mu.max()), min(1.80, NORMAL_FLOOR_FRICTION_RANGE[1] * PER_SHAPE_FRICTION_JITTER_RANGE[1]) + 1.0e-5)
+        # Slope envs use physically climbable [1.00, 1.50] floor (with 0.85x jitter >= 0.850 > tan(40 deg))
+        self.assertGreaterEqual(float(uphill_mu.min()), UPHILL_SLOPE_LOW_FRICTION_RANGE[0] * PER_SHAPE_FRICTION_JITTER_RANGE[0] - 1.0e-5)
+        self.assertLessEqual(float(uphill_mu.max()), min(1.80, UPHILL_SLOPE_HIGH_FRICTION_RANGE[1] * PER_SHAPE_FRICTION_JITTER_RANGE[1]) + 1.0e-5)
 
 
 if __name__ == "__main__":

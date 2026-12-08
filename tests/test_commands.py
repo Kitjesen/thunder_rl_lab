@@ -408,6 +408,47 @@ class CommandTests(unittest.TestCase):
         self.assertAlmostEqual(float(term.metrics["speed_curriculum_iter"][0]), 25000.0 + 1.0 / 24.0, places=2)
         self.assertAlmostEqual(float(term.metrics["cumulative_updates"][0]), 25000.0 + 1.0 / 24.0, places=2)
 
+    def test_v060_upstairs_forward_start_and_disruptive_burst_demote_exemption(self):
+        torch.manual_seed(123)
+        cfg = ThunderRLGymVelocityCommandCfg(debug_vis=False)
+        cfg.stair_transient_burst_prob = 0.0
+        term, env, _ = fixture(("pyramid_stairs_inv",) * 32 + ("pyramid_stairs",) * 32, counter=5000 * 24, cfg=cfg)
+        names = list(TERRAIN_COMMAND_SOURCE)
+        env.scene.terrain.terrain_types = torch.tensor(
+            [names.index("pyramid_stairs_inv")] * 32 + [names.index("pyramid_stairs")] * 32, dtype=torch.long
+        )
+        term.reset()
+        # Upstairs reset resamples never assign backward pit-start commands (vx >= 0),
+        # while downstairs preserves full bidirectional (-0.75, 0.85) sampling.
+        self.assertTrue(bool((term.command[:32, 0] >= -1.0e-6).all()))
+        self.assertTrue(bool((term.command[32:, 0] < -0.15).any()))
+        self.assertTrue(bool((term.command[32:, 0] > 0.15).any()))
+
+        # Burst-exempt stalled episode holds level, while terminated burst episode still demotes!
+        term2, env2, _ = fixture(("pyramid_stairs_inv",) * 3, counter=5000 * 24)
+        env2.scene["robot"].data.root_lin_vel_b = NS(torch=torch.zeros(3, 3))
+        term2.reset()
+        terrain = env2.scene.terrain
+        terrain.terrain_types = torch.full((3,), list(TERRAIN_COMMAND_SOURCE).index("pyramid_stairs_inv"), dtype=torch.long)
+        terrain.terrain_levels = torch.full((3,), 9, dtype=torch.long)
+        decisions = []
+        terrain.update_env_origins = lambda ids, up, down: decisions.append((up.clone(), down.clone()))
+        env2.command_manager = NS(get_term=lambda _: term2)
+        course = ThunderTerrainLevels(CurriculumTermCfg(func=ThunderTerrainLevels), env2)
+        term2._requested_velocity_command_b[:] = torch.tensor([[0.6, 0.0, 0.0]] * 3)
+        term2._update_command()
+        term2.max_move_distance[:] = torch.tensor([1.0, 1.0, 1.0])
+        term2.projected_move_distance[:] = torch.tensor([0.5, 0.5, 0.5])
+        term2.commanded_move_distance[:] = torch.tensor([5.0, 5.0, 5.0])
+        # Env 0: normal stall -> demotes; Env 1: mid-stair burst stall -> holds L9!; Env 2: mid-stair burst + fell -> demotes!
+        term2.had_disruptive_burst[:] = torch.tensor([False, True, True])
+        env2.reset_terminated = torch.tensor([False, False, True])
+        env2.episode_length_buf[:] = 250
+        env2.common_step_counter += 1
+        course(env2, torch.arange(3))
+        self.assertEqual(decisions[-1][0].tolist(), [False, False, False])
+        self.assertEqual(decisions[-1][1].tolist(), [True, False, True])
+
 
 if __name__ == "__main__":
     unittest.main()

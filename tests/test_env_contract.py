@@ -22,12 +22,13 @@ from thunder_lab3.tasks.thunder.config import (
     FRESH_GAIT_CONTACT_THRESHOLD_N,FRESH_GAIT_MIN_CMD_SPEED,
     FRESH_HEIGHT_FINAL_SCALE,FRESH_HEIGHT_INIT_WEIGHT,FRESH_HEIGHT_L1_SCALE,FRESH_HEIGHT_MAX_REF_LAG,FRESH_HEIGHT_MAX_REF_SPEED,FRESH_HEIGHT_MIN_NORMAL_COS,
     FRESH_HEIGHT_TOLERANCE,FRESH_HILL_HOLD_CMD_MAX,FRESH_HILL_HOLD_DEADBAND_MPS,FRESH_HILL_HOLD_DRIFT_SCALE,
-    FRESH_HIP_LATERAL_L2_SCALE,FRESH_HIP_POS_PENALTY_WEIGHT,
+    FRESH_HIP_LATERAL_L2_SCALE,FRESH_HIP_POS_PENALTY_WEIGHT,FRESH_HIP_SMOOTH_DEADBAND_RAD,
     FRESH_HIP_SPLAY_L2_WEIGHT,FRESH_HIP_STRAIGHT_SCALE,FRESH_HIP_SYM_L2_SCALE,
     FRESH_HIP_VEL_L2_WEIGHT,FRESH_HIP_VEL_LATERAL_SCALE,
     FRESH_JOINT_POS_PENALTY_WEIGHT,FRESH_JOINT_POWER_WEIGHT,FRESH_JOINT_TORQUES_L2_WEIGHT,
     FRESH_KNEE_ABOVE_CHASSIS_WEIGHT,
-    FRESH_LEG_JOINT_VEL_L2_WEIGHT,FRESH_LEVEL_PITCH_DEG,FRESH_LEVEL_PITCH_SCALE,FRESH_LIN_VEL_Z_END_IT,FRESH_LIN_VEL_Z_FINAL_WEIGHT,
+    FRESH_LEG_JOINT_VEL_L2_WEIGHT,FRESH_LEG_TORQUE_EXCESS_THRESHOLD_NM,FRESH_LEG_TORQUE_EXCESS_WEIGHT,
+    FRESH_LEVEL_PITCH_DEG,FRESH_LEVEL_PITCH_SCALE,FRESH_LIN_VEL_Z_END_IT,FRESH_LIN_VEL_Z_FINAL_WEIGHT,
     FRESH_LOCAL_FLAT_LEG_LOCK_L2_WEIGHT,FRESH_LOCAL_FLAT_MAX_PTP_M,FRESH_LOCAL_FLAT_SYM_SCALE,FRESH_LOCAL_FLAT_TURN_SCALE,FRESH_LOCAL_FLAT_X,
     FRESH_MAX_CALF_FWD_DEG,FRESH_MAX_KNEE_ABOVE_HIP_M,FRESH_MAX_PITCH_DEG,FRESH_MAX_PITCH_DOWN_DEG,FRESH_MAX_ROLL_DEG,FRESH_MAX_WHEEL_BEHIND_HIP_M,
     FRESH_MIN_CALF_FWD_DEG,FRESH_PITCH_DOWN_SCALE,FRESH_ROLL_TILT_SCALE,
@@ -36,21 +37,21 @@ from thunder_lab3.tasks.thunder.config import (
     FRESH_ROUGH_STRIDE_MAX_AIR_S,FRESH_ROUGH_STRIDE_MIN_AIR_S,FRESH_ROUGH_STRIDE_REAR_SCALE,FRESH_ROUGH_STRIDE_RHYTHM_WEIGHT,FRESH_ROUGH_STRIDE_STUTTER_SCALE,
     FRESH_ROUGH_SWING_CLEARANCE_AHEAD_M,FRESH_ROUGH_SWING_CLEARANCE_ALLOW_SINGLE,FRESH_ROUGH_SWING_CLEARANCE_OVER_TREAD_M,FRESH_ROUGH_SWING_CLEARANCE_TARGET_M,FRESH_ROUGH_SWING_CLEARANCE_WEIGHT,
     FRESH_ROUGH_TROT_GAIT_WEIGHT,
-    FRESH_SMOOTH_LEG_VEL_SCALE,
+    FRESH_SMOOTH_HIP_TORQUE_SCALE,FRESH_SMOOTH_LEG_VEL_SCALE,
     FRESH_SMOOTH_WHEEL_AIRBORNE_FLAT_LATERAL_SCALE,FRESH_SMOOTH_WHEEL_AIRBORNE_FLAT_TURN_MULTI_SCALE,FRESH_SMOOTH_WHEEL_AIRBORNE_FLAT_TURN_SCALE,
     FRESH_SMOOTH_WHEEL_AIRBORNE_SLOPE_SCALE,FRESH_SMOOTH_WHEEL_AIRBORNE_TURN_CMD,FRESH_SMOOTH_WHEEL_AIRBORNE_WEIGHT,
     FRESH_STAIR_DROP_EDGE_FINAL_UPDATE,FRESH_STAIR_DROP_EDGE_FINAL_WEIGHT,FRESH_STAIR_DROP_EDGE_START_UPDATE,FRESH_STAIR_DROP_EDGE_WEIGHT,
     FRESH_STAIR_EDGE_SLIP_MIN_CONTACT_S,FRESH_STAIR_EDGE_SLIP_WEIGHT,
-    FRESH_STAIR_WHEEL_LOCK_AIR_DEADBAND_MPS,FRESH_STAIR_WHEEL_LOCK_DEADBAND_MPS,FRESH_STAIR_WHEEL_LOCK_REVERSE_SCALE,FRESH_STAIR_WHEEL_LOCK_WEIGHT,
-    FRESH_STAND_STILL_POSTURE_SCALE,FRESH_STRAIGHT_VY_L2_WEIGHT,FRESH_TARGET_HEIGHT,
+    FRESH_STAIR_WHEEL_LOCK_AIR_DEADBAND_MPS,FRESH_STAIR_WHEEL_LOCK_DEADBAND_MPS,FRESH_STAIR_WHEEL_LOCK_HILL_HOLD_SCALE,FRESH_STAIR_WHEEL_LOCK_REVERSE_SCALE,FRESH_STAIR_WHEEL_LOCK_WEIGHT,
+    FRESH_STAND_HIP_TORQUE_SCALE,FRESH_STAND_STILL_POSTURE_SCALE,FRESH_STRAIGHT_VY_L2_WEIGHT,FRESH_TARGET_HEIGHT,
     FRESH_TOTAL_POWER_CAP_W,FRESH_TOTAL_POWER_CAP_WEIGHT,FRESH_TOTAL_POWER_MAX_PENALTY,FRESH_TOTAL_POWER_SCALE_W,
     FRESH_TRACK_ANG_VEL_Z_WEIGHT,FRESH_TRACK_LIN_VEL_XY_WEIGHT,FRESH_TRACK_YAW_STD,
     FRESH_UNEVEN_STUMBLE_FINAL_UPDATE,FRESH_UNEVEN_STUMBLE_FINAL_WEIGHT,FRESH_UNEVEN_STUMBLE_ORTHO_GRACE_STEPS,FRESH_UNEVEN_STUMBLE_WEIGHT,
     FRESH_VELOCITY_STALL_GRACE_STEPS,FRESH_VELOCITY_STALL_MAX_DEFICIT,FRESH_VELOCITY_STALL_MIN_CMD,
     FRESH_VELOCITY_STALL_SMOOTH_TARGET_RATIO,FRESH_VELOCITY_STALL_TARGET_RATIO,FRESH_VELOCITY_STALL_WEIGHT,
-    FRESH_WHEEL_OPPOSING_BRAKE_SCALE,FRESH_WHEEL_POWER_WEIGHT,FRESH_WHEEL_RETREAT_WEIGHT,FRESH_WHEEL_RISER_STUMBLE_FORCE_SCALE_N,FRESH_WHEEL_RISER_STUMBLE_MAX_FORCE_PENALTY,
+    FRESH_WHEEL_OPPOSING_BRAKE_POWER_SCALE,FRESH_WHEEL_OPPOSING_BRAKE_SCALE,FRESH_WHEEL_POWER_WEIGHT,FRESH_WHEEL_RETREAT_WEIGHT,FRESH_WHEEL_RISER_STUMBLE_FORCE_SCALE_N,FRESH_WHEEL_RISER_STUMBLE_MAX_FORCE_PENALTY,
     FRESH_WHEEL_RISER_STUMBLE_MAX_TOTAL,FRESH_WHEEL_RISER_STUMBLE_RATIO,FRESH_WHEEL_RISER_STUMBLE_THRESHOLD_N,
-    FRESH_WHEEL_SLIP_WEIGHT,FRESH_WHEEL_TORQUES_L2_WEIGHT,
+    FRESH_WHEEL_SLIP_WEIGHT,FRESH_WHEEL_STAND_TORQUE_SCALE,FRESH_WHEEL_TORQUES_L2_WEIGHT,
     MAX_INIT_TERRAIN_LEVEL,RANDOM_ROUGH_PROPORTION,SLOPE_DOWN_PROPORTION,SOLVER_NJMAX,
     STAIR_STEP_WIDTH_RANGE,STAIRS_UP_PROPORTION,TERRAIN_SCHEMA,
     UNDESIRED_CONTACT_FINAL_UPDATE,UNDESIRED_CONTACT_FINAL_WEIGHT,
@@ -441,16 +442,26 @@ class FullContractTest(unittest.TestCase):
         self.assertEqual(fresh.action_rate_l2.params,{'max_penalty':20.})
         self.assertEqual(fresh.action_smoothness_l2.params,{'max_penalty':50.})
         self.assertEqual(old.touchdown_velocity_l2.weight,fresh.touchdown_velocity_l2.weight)
-        # 41 non-zero initial terms (+ stair_drop_edge_penalty starting at 0.0 -> -1.0 via curriculum)
-        self.assertEqual(len(weights(fresh)),41)
+        # 42 non-zero initial terms (+ stair_drop_edge_penalty starting at 0.0 -> -1.0 via curriculum)
+        self.assertEqual(len(weights(fresh)),42)
         self.assertIs(fresh.joint_torques_l2.func,mdp.terrain_aware_joint_torques_l2)
-        self.assertEqual(fresh.joint_torques_l2.params['smooth_hip_scale'],2.0)
+        self.assertEqual(fresh.joint_torques_l2.params['smooth_hip_scale'],FRESH_SMOOTH_HIP_TORQUE_SCALE)
+        self.assertEqual(fresh.joint_torques_l2.params['stand_hip_scale'],FRESH_STAND_HIP_TORQUE_SCALE)
+        self.assertIs(fresh.leg_torque_excess_l2.func,mdp.leg_torque_excess_l2)
+        self.assertEqual(fresh.leg_torque_excess_l2.weight,FRESH_LEG_TORQUE_EXCESS_WEIGHT)
+        self.assertEqual(fresh.leg_torque_excess_l2.params['threshold_nm'],FRESH_LEG_TORQUE_EXCESS_THRESHOLD_NM)
         self.assertIs(fresh.wheel_torques_l2.func,mdp.terrain_aware_wheel_torques_l2)
         self.assertEqual(fresh.wheel_torques_l2.params['opposing_brake_scale'],FRESH_WHEEL_OPPOSING_BRAKE_SCALE)
+        self.assertEqual(fresh.wheel_torques_l2.params['opposing_brake_power_scale'],FRESH_WHEEL_OPPOSING_BRAKE_POWER_SCALE)
+        self.assertEqual(fresh.wheel_torques_l2.params['stand_wheel_scale'],FRESH_WHEEL_STAND_TORQUE_SCALE)
+        self.assertEqual(fresh.hip_pos_penalty_l1.params['smooth_deadband_rad'],FRESH_HIP_SMOOTH_DEADBAND_RAD)
+        self.assertEqual(fresh.hip_splay_l2.params['smooth_deadband_rad'],FRESH_HIP_SMOOTH_DEADBAND_RAD)
+        self.assertEqual(fresh.stair_wheel_lock_l2.params['hill_hold_scale'],FRESH_STAIR_WHEEL_LOCK_HILL_HOLD_SCALE)
+        self.assertEqual(fresh.stair_wheel_lock_l2.params['hill_hold_terrains'],mdp.HILL_HOLD_TERRAINS)
         self.assertEqual(fresh.stair_straight_course_l2.params['wz_l2_scale'],1.0)
         self.assertEqual(fresh.hip_pos_penalty_l1.params['outward_l2_scale'],20.0)
         self.assertEqual(fresh.hip_pos_penalty_l1.params['over_inward_l2_scale'],14.0)
-        self.assertEqual(fresh.hip_pos_penalty_l1.params['wall_lateral_floor'],0.15)
+        self.assertEqual(fresh.hip_pos_penalty_l1.params['wall_lateral_floor'],0.06)
         self.assertEqual(fresh.hip_splay_l2.params['lateral_std'],0.22)
         self.assertEqual(fresh.stair_wheel_lock_l2.params['reverse_yaw_scale'],0.8)
         self.assertEqual(fresh.stair_straight_course_l2.params['yaw_l2_scale'],16.0)
@@ -468,8 +479,8 @@ class FullContractTest(unittest.TestCase):
         self.assertIs(fresh.stairs_down_soft_descent.func,mdp.stairs_down_soft_descent)
         self.assertIs(fresh.stair_straight_course_l2.func,mdp.StairStraightCourse)
         self.assertIn('crossfall',fresh.stair_straight_course_l2.params['terrains'])
-        self.assertIn('offset_pavers',fresh.stair_straight_course_l2.params['terrains'])
-        self.assertIn('shallow_gutter',fresh.stair_straight_course_l2.params['terrains'])
+        self.assertIn('deep_trench',fresh.stair_straight_course_l2.params['terrains'])
+        self.assertIn('split_curb_rubble',fresh.stair_straight_course_l2.params['terrains'])
         self.assertNotIn('flat',fresh.stair_straight_course_l2.params['terrains'])
 
     def test_velocity_stall_penalty_semantics_and_mirror_invariance(self):
@@ -2070,6 +2081,139 @@ class FullContractTest(unittest.TestCase):
         self.assertGreater(float(tr[0]), 0.5)   # forward climb nose-dipping +20 deg -> heavily penalized
         self.assertAlmostEqual(float(tr[1]), 0.0, places=6)  # reverse climb nose-down +20 deg -> 100% FREE!
         self.assertGreater(float(tr[2]), 0.03)  # reverse climb tail-dipping -5 deg -> guarded!
+
+    def test_v060_torque_wall_hip_thermal_wheel_power_and_hill_hold_lock(self):
+        class _MockScene(dict):
+            pass
+
+        # 1) leg_torque_excess_l2: 0 below 80 Nm, quadratic above, L/R mirror invariant, clamped at 8.0.
+        tau_leg = torch.tensor([
+            [10.0, -10.0, 50.0, -50.0, 79.9, -79.9],     # env 0: all <= 80 Nm -> 0.0
+            [ 0.0,   0.0, 120.0,  0.0,  0.0,   0.0],     # env 1: single 120 Nm slam -> ((40)/20)^2 = 4.0
+            [ 0.0,   0.0,  0.0, -120.0, 0.0,   0.0],     # env 2: exact L/R mirror -> 4.0
+            [120.0, -120.0, 120.0, -120.0, 0.0, 0.0],    # env 3: 4 joints at 120 Nm -> 16.0 clamped to 8.0
+        ])
+        env_t = NS(scene={'robot': NS(data=NS(applied_torque=tau_leg))})
+        t_exc = mdp.leg_torque_excess_l2(
+            env_t, NS(name='robot', joint_ids=list(range(6))),
+            threshold_nm=80.0, scale_nm=20.0, max_penalty=8.0,
+        )
+        torch.testing.assert_close(t_exc, torch.tensor([0.0, 4.0, 4.0, 8.0]), atol=1e-5, rtol=0.0)
+
+        # 2) terrain_aware_joint_torques_l2 stand_hip_scale + hip_deviation_l1/l2 smooth_deadband_rad:
+        #    Standing on flat gets 25x hip torque relief & +-0.045 rad deadband; stairs get 0 extra relief & 0 deadband.
+        tau_j = torch.zeros(3, 12)
+        tau_j[:, :4] = 10.0  # 4 hips at 10 Nm -> sum(tau^2) = 400
+        q_def = torch.tensor([[-0.12, 0.12, 0.12, -0.12]] * 3)
+        q_rel = torch.tensor([[-0.085, 0.085, 0.085, -0.085]] * 3)  # relaxed 0.035 rad (< 0.045 deadband), symmetric!
+        cmds_j = torch.tensor([[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 0.0]])
+        vels_j = torch.tensor([[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 0.0]])
+        sc_j = _MockScene(robot=NS(
+            joint_names=['fr_hip_joint', 'fl_hip_joint', 'rr_hip_joint', 'rl_hip_joint'],
+            data=NS(
+                applied_torque=tau_j,
+                root_lin_vel_b=vels_j,
+                joint_pos=NS(torch=q_rel),
+                default_joint_pos=NS(torch=q_def),
+            ),
+        ))
+        sc_j.terrain = NS(
+            cfg=NS(terrain_type='generator', terrain_generator=NS(sub_terrains={'flat': None, 'pyramid_stairs_inv': None})),
+            terrain_types=torch.tensor([0, 0, 1]),
+        )
+        env_j = NS(num_envs=3, device=torch.device('cpu'), scene=sc_j, command_manager=NS(get_command=lambda _: cmds_j))
+        jm = {'flat': torch.tensor([True, True, False]), 'pyramid_stairs_inv': torch.tensor([False, False, True])}
+        with patch.object(mdp, 'get_terrain_masks', return_value=jm):
+            jt = mdp.terrain_aware_joint_torques_l2(
+                env_j, NS(name='robot', joint_ids=list(range(4, 12))),
+                hip_cfg=NS(name='robot', joint_ids=[0, 1, 2, 3]),
+                smooth_hip_scale=12.0, stand_hip_scale=25.0, smooth_terrains=('flat',),
+            )
+            hl1 = mdp.hip_deviation_l1(
+                env_j, NS(name='robot', joint_ids=[0, 1, 2, 3]),
+                straight_scale=4.0, lateral_std=0.22,
+                outward_l1_scale=2.5, outward_l2_scale=20.0, over_inward_rad=0.175, over_inward_l2_scale=14.0,
+                smooth_deadband_rad=0.045, smooth_terrains=('flat',),
+            )
+            hl2 = mdp.hip_deviation_l2(
+                env_j, NS(name='robot', joint_ids=[0, 1, 2, 3]),
+                lateral_scale=0.12, sym_scale=1.0, lateral_std=0.22,
+                smooth_deadband_rad=0.045, smooth_terrains=('flat',),
+            )
+        torch.testing.assert_close(jt, torch.tensor([25.0 * 400.0, 12.0 * 400.0, 0.0]), atol=1e-4, rtol=0.0)
+        self.assertAlmostEqual(float(hl1[0]), 0.0, places=6)  # flat inside +-0.045 deadband -> 0!
+        self.assertAlmostEqual(float(hl2[0]), 0.0, places=6)  # flat symmetric inside deadband -> 0!
+        self.assertGreater(float(hl1[2]), 0.5)               # stair outside flat -> full anti-splay!
+        self.assertGreater(float(hl2[2]), 0.004)             # stair outside flat -> full quadratic lock!
+
+        # 3) terrain_aware_wheel_torques_l2: linear opposing-brake power kills flat wheel fight,
+        #    while clean 4-wheel downhill gravity braking pays 0 opposing-power penalty, and standing wheel fight is taxed!
+        #    URDF wheel signs (+1, -1, +1, -1). At vx=1.0, w_vel = (+10, -10, +10, -10) rad/s.
+        w_vel = torch.tensor([
+            [10.0, -10.0, 10.0, -10.0],  # env 0: flat cruise fighting (front drives +2Nm=+40W, rear brakes -2Nm=-40W)
+            [10.0, -10.0, 10.0, -10.0],  # env 1: 30-deg downhill clean 4-wheel gravity braking (-4Nm all -> pos=0, fight=0!)
+            [ 0.0,   0.0,  0.0,   0.0],  # env 2: flat standing wheel tug-of-war (+1,-1,-1,+1 Nm) -> stand_wheel_scale=15x
+            [ 0.0,   0.0,  0.0,   0.0],  # env 3: 30-deg slope standing hill-hold (+5,-5,+5,-5 Nm) -> level_pitch=False -> 1x only
+        ])
+        tau_w = torch.tensor([
+            [ 2.0, -2.0, -2.0,  2.0],
+            [-4.0,  4.0, -4.0,  4.0],
+            [ 1.0, -1.0, -1.0,  1.0],
+            [ 5.0, -5.0,  5.0, -5.0],
+        ])
+        g_w = torch.tensor([
+            [0.0, 0.0, -1.0],      # level flat
+            [0.5, 0.0, -0.866],    # 30-deg nose-down downhill!
+            [0.0, 0.0, -1.0],      # level flat
+            [-0.5, 0.0, -0.866],   # 30-deg nose-up slope hill-hold
+        ])
+        vels_w = torch.tensor([[1.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 0.0], [0.0, 0.0, 0.0]])
+        cmds_w = torch.tensor([[1.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 0.0], [0.0, 0.0, 0.0]])
+        sc_w = _MockScene(robot=NS(data=NS(applied_torque=tau_w, joint_vel=w_vel, root_lin_vel_b=vels_w, projected_gravity_b=g_w)))
+        sc_w.terrain = NS(
+            cfg=NS(terrain_type='generator', terrain_generator=NS(sub_terrains={'flat': None, 'hf_pyramid_slope': None})),
+            terrain_types=torch.tensor([0, 1, 0, 1]),
+        )
+        env_w = NS(num_envs=4, device=torch.device('cpu'), scene=sc_w, command_manager=NS(get_command=lambda _: cmds_w))
+        wm = {'flat': torch.tensor([True, False, True, False]), 'hf_pyramid_slope': torch.tensor([False, True, False, True])}
+        with patch.object(mdp, 'get_terrain_masks', return_value=wm):
+            wt = mdp.terrain_aware_wheel_torques_l2(
+                env_w, NS(name='robot', joint_ids=[0, 1, 2, 3]),
+                opposing_brake_scale=8.0, opposing_brake_power_scale=100.0, max_opposing_power_w=80.0,
+                stand_wheel_scale=15.0, smooth_terrains=('flat', 'hf_pyramid_slope'),
+            )
+        # env 0: base 16 + quad 8*(4+4)=64 + linear power 100*(40W) = 4080
+        self.assertAlmostEqual(float(wt[0]), 16.0 + 64.0 + 4000.0, places=3)
+        # env 1: clean downhill braking -> base 64 only (ZERO opposing-brake penalty!)
+        self.assertAlmostEqual(float(wt[1]), 64.0, places=3)
+        # env 2: flat standing tug-of-war -> (1 + 15) * 4 = 64
+        self.assertAlmostEqual(float(wt[2]), 64.0, places=3)
+        # env 3: sloped standing hill-hold -> base 100 only (ZERO stand_wheel_scale conflict!)
+        self.assertAlmostEqual(float(wt[3]), 100.0, places=3)
+
+        # 4) stair_wheel_lock_l2 zero-cmd hill-hold wheel lock across slopes & stairs (both directions!).
+        w_hh = torch.tensor([[3.0, -3.0, 3.0, -3.0], [-3.0, 3.0, -3.0, 3.0], [0.1, -0.1, 0.1, -0.1]])  # +0.3, -0.3, +0.01 m/s
+        f_hh = torch.zeros(3, 4, 3); f_hh[:, :, 2] = 120.0
+        sc_hh = _MockScene(robot=NS(data=NS(joint_vel=w_hh)))
+        sc_hh.sensors = {'contact_forces': NS(data=NS(net_normal_forces_w=f_hh))}
+        sc_hh.terrain = NS(
+            cfg=NS(terrain_type='generator', terrain_generator=NS(sub_terrains={'hf_pyramid_slope_inv': None})),
+            terrain_types=torch.tensor([0, 0, 0]),
+        )
+        env_hh = NS(
+            num_envs=3, device=torch.device('cpu'), scene=sc_hh,
+            command_manager=NS(get_command=lambda _: torch.zeros(3, 3)),
+        )
+        with patch.object(mdp, 'get_terrain_masks', return_value={'hf_pyramid_slope_inv': torch.tensor([True, True, True])}):
+            hh = mdp.stair_wheel_lock_l2(
+                env_hh, NS(name='robot', joint_ids=[0, 1, 2, 3]), NS(name='contact_forces', body_ids=[0, 1, 2, 3]),
+                hill_hold_terrains=mdp.HILL_HOLD_TERRAINS, hill_hold_cmd_max=0.05,
+                hill_hold_deadband_mps=0.02, hill_hold_scale=8.0,
+            )
+        # env 0 (+0.3 m/s) and env 1 (-0.3 m/s) both penalized symmetrically; env 2 (0.01 <= 0.02 deadband) -> 0!
+        self.assertAlmostEqual(float(hh[0]), float(hh[1]), places=5)
+        self.assertAlmostEqual(float(hh[0]), 4.0 * 8.0 * (0.28 ** 2), places=4)
+        self.assertAlmostEqual(float(hh[2]), 0.0, places=6)
 
 
 if __name__=='__main__':unittest.main()

@@ -487,7 +487,7 @@ class randomize_floor_material(ManagerTermBase):
         shape_jitter_range: tuple[float, float] = PER_SHAPE_FRICTION_JITTER_RANGE,
         restitution_range: tuple[float, float] = (0.0, 0.5),
         clamp_range: tuple[float, float] = (0.18, 1.80),
-        uphill_slope_terrains: tuple[str, ...] = ("hf_pyramid_slope", "hf_pyramid_slope_inv"),
+        uphill_slope_terrains: tuple[str, ...] = ("hf_pyramid_slope", "hf_pyramid_slope_inv", "slope_bridge"),
         uphill_slope_low_range: tuple[float, float] = UPHILL_SLOPE_LOW_FRICTION_RANGE,
         uphill_slope_high_range: tuple[float, float] = UPHILL_SLOPE_HIGH_FRICTION_RANGE,
     ):
@@ -607,7 +607,7 @@ def configure_randomization(cfg):
             "low_friction_prob": CERAMIC_TILE_FRICTION_PROB,
             "shape_jitter_range": PER_SHAPE_FRICTION_JITTER_RANGE,
             "restitution_range": (0.0, 0.5),
-            "uphill_slope_terrains": ("hf_pyramid_slope", "hf_pyramid_slope_inv"),
+            "uphill_slope_terrains": ("hf_pyramid_slope", "hf_pyramid_slope_inv", "slope_bridge"),
             "uphill_slope_low_range": UPHILL_SLOPE_LOW_FRICTION_RANGE,
             "uphill_slope_high_range": UPHILL_SLOPE_HIGH_FRICTION_RANGE,
         },

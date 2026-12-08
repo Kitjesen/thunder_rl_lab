@@ -41,8 +41,6 @@ EVAL_TERRAINS = (
     "deep_trench",
     "split_curb_rubble",
     "boxes",
-    "offset_pavers",
-    "shallow_gutter",
     "random_rough",
     "wave",
 )

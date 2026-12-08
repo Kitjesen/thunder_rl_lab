@@ -93,6 +93,7 @@ class BrakingV003OfflineTests(unittest.TestCase):
         n = 600
         prev_cmd = torch.zeros(n, 3)
         prev_cmd[:, 0] = 2.5
+        prev_cmd[:, 1] = 0.8
         prev_cmd[:, 2] = 1.2
         ranges = torch.tensor([[[-3.0, 3.0], [-1.0, 1.0], [-2.5, 2.5]]]).repeat(n, 1, 1)
         sampled = sample_aggressive_maneuver_commands(prev_cmd, ranges, pure_yaw_spin_prob=0.10)
@@ -103,11 +104,13 @@ class BrakingV003OfflineTests(unittest.TestCase):
         is_rev = sampled[:, 0] < -1.0
         is_launch = (sampled[:, 0] > 2.2) & (sampled[:, 2].abs() <= 0.76)
         is_corner = (sampled[:, 0].abs() >= 1.6) & (sampled[:, 2] < -1.5)
+        is_latrev = (sampled[:, 1] <= -0.65) & (sampled[:, 0].abs() <= 1.25)
         is_spin = (sampled[:, 0] == 0.0) & (sampled[:, 1] == 0.0) & (sampled[:, 2].abs() >= 0.6) & (sampled[:, 2].abs() <= 1.5001)
-        self.assertGreater(int(is_stop.sum()), 120)
+        self.assertGreater(int(is_stop.sum()), 110)
         self.assertGreater(int(is_rev.sum()), 100)
-        self.assertGreater(int(is_launch.sum()), 50)
+        self.assertGreater(int(is_launch.sum()), 45)
         self.assertGreater(int(is_corner.sum()), 60)
+        self.assertGreater(int(is_latrev.sum()), 50)
         self.assertGreater(int(is_spin.sum()), 30)
 
     def test_shared_action_delay_schedule_keeps_legs_and_wheels_synchronized(self):
@@ -386,7 +389,7 @@ class BrakingV003IsaacLabTests(unittest.TestCase):
         self.assertEqual(train.actions.joint_pos.max_delay_steps, ACTION_DELAY_MAX_STEPS)
         self.assertEqual(train.actions.joint_vel.max_delay_steps, ACTION_DELAY_MAX_STEPS)
         self.assertTrue(train.actions.joint_vel.enable_back_emf_clip)
-        self.assertFalse(train.commands.base_velocity.enable_aggressive_bursts)
+        self.assertTrue(train.commands.base_velocity.enable_aggressive_bursts)
         # super().__post_init__() calls legacy robot_cfg() first; ThunderFreshEnvCfg overrides with RS04 15.0 rad/s.
         self.assertEqual(captured_robot_kwargs[1]["leg_velocity_limit"], LEG_ACTUATOR_VELOCITY_LIMIT_RAD_S)
         self.assertEqual(captured_robot_kwargs[-1]["leg_velocity_limit"], LEG_ACTUATOR_VELOCITY_LIMIT_RAD_S)

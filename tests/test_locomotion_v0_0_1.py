@@ -120,17 +120,17 @@ from thunder_lab3.tasks.thunder.config import (
 
 class LocomotionV001OfflineTests(unittest.TestCase):
     def test_release_version_identifiers_and_cli_terrain_parity(self):
-        self.assertEqual(thunder_lab3.__version__, "0.5.8")
-        self.assertEqual(VERSION, "0.5.8")
+        self.assertEqual(thunder_lab3.__version__, "0.6.0")
+        self.assertEqual(VERSION, "0.6.0")
         self.assertEqual(LOCOMOTION_TASK_ID, "Thunder-Locomotion-v0")
         self.assertEqual(FRESH_TASK_ID, "Thunder-Locomotion-v0")
         self.assertEqual(LEGACY_TASK_ID, "Thunder-Newpose-Newton3-v0")
         self.assertEqual(EXPERIMENT_NAME, "thunder_locomotion")
-        self.assertEqual(TERRAIN_SCHEMA, "thunder_elbow_v0_5_8")
+        self.assertEqual(TERRAIN_SCHEMA, "thunder_elbow_v0_6_0")
         self.assertEqual(ENTROPY_COEF, 0.005)
         self.assertEqual(TEACHER_ENV_RATIO, 0.40)
         self.assertEqual(STUDENT_PPO_GRAD_COEF, 0.30)
-        self.assertEqual(WARMSTART_MAX_LEARNING_RATE, 2.0e-4)
+        self.assertEqual(WARMSTART_MAX_LEARNING_RATE, 2.5e-4)
         self.assertEqual(FRICTION_RANGE, (0.35, 1.50))
         self.assertEqual(IMU_TILT_BIAS_RAD, 0.04)
         self.assertEqual(SOLVER_NJMAX, 512)
@@ -142,9 +142,9 @@ class LocomotionV001OfflineTests(unittest.TestCase):
         self.assertEqual(STAIR_EXACT_GRID_RES_M, 0.025)
         self.assertEqual(STAIR_DROP_EDGE_MARGIN_M, 0.055)
         self.assertEqual(STAIR_DROP_EDGE_MIN_DROP_M, 0.08)
-        self.assertAlmostEqual(FLAT_PROPORTION, 2.0 / 32.0)
+        self.assertAlmostEqual(FLAT_PROPORTION, 3.0 / 32.0)
         self.assertAlmostEqual(BOXES_PROPORTION, 1.0 / 32.0)
-        self.assertAlmostEqual(STAIRS_UP_PROPORTION, 4.0 / 32.0)
+        self.assertAlmostEqual(STAIRS_UP_PROPORTION, 6.0 / 32.0)
         self.assertAlmostEqual(RANDOM_ROUGH_PROPORTION, 1.0 / 32.0)
         self.assertAlmostEqual(SLOPE_DOWN_PROPORTION, 1.0 / 32.0)
         self.assertAlmostEqual(WAVE_PROPORTION, 1.0 / 32.0)
@@ -303,6 +303,26 @@ class LocomotionV001OfflineTests(unittest.TestCase):
         )
         self.assertEqual(up.tolist(), [False, True, False, True])
         self.assertEqual(down.tolist(), [False, False, True, False])
+
+        # v0.6.0 demote_exempt_mask: burst-exempt stalled env holds level (does NOT demote),
+        # while a terminated fall STILL demotes even if exempt!
+        exempt = torch.tensor([True, True, True, False])
+        term2 = torch.tensor([False, False, False, True])
+        up_e, down_e = compute_terrain_level_updates(
+            max_dist, 8.0, term2, projected, commanded,
+            axis_distance=axis_dist, axis_promotion_mask=stair_mask,
+            axis_promotion_threshold=STAIR_PROMOTION_AXIS_MIN_M,
+            demote_exempt_mask=exempt,
+        )
+        self.assertEqual(up_e.tolist(), [False, True, True, False])
+        self.assertEqual(down_e.tolist(), [False, False, False, True])
+        # Terminated + exempt still demotes:
+        up_t, down_t = compute_terrain_level_updates(
+            torch.tensor([1.0]), 8.0, torch.tensor([True]), torch.tensor([0.5]), torch.tensor([5.0]),
+            demote_exempt_mask=torch.tensor([True]),
+        )
+        self.assertEqual(up_t.tolist(), [False])
+        self.assertEqual(down_t.tolist(), [True])
 
     def test_apply_gravity_tilt_bias_preserves_unit_norm_and_direction(self):
         g = torch.tensor([[0.0, 0.0, -1.0]] * 5, dtype=torch.float64)
