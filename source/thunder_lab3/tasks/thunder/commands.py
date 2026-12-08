@@ -30,6 +30,7 @@ from .config import (
     PURE_YAW_SPIN_PROB,
     STAIR_COMMAND_RANGES,
     STAIR_COMMAND_RESAMPLING_TIME_S,
+    STAIR_OMNI_CMD_PROB,
     STAIR_PROMOTION_AXIS_MIN_M,
     STAIR_STRAIGHT_CMD_PROB,
     WARMSTART_SPEED_CATCHUP_RATE,
@@ -307,12 +308,16 @@ class ThunderRLGymVelocityCommand(TerrainProgress, RLGymVelCommand):
                         len(burst_ids), device=self.device, dtype=self.time_left.dtype
                     ).uniform_(min_s, max_s)
 
-        # Sample 50% pure-straight (vy=wz=0) commands on stairs & single curbs so straight-climb
-        # heading hold and bidirectional hip centering receive strong direct supervision.
+        # Sample pure-straight (vy=wz=0) commands on stairs & single curbs for zero-crab climbing,
+        # plus dedicated omnidirectional stair drills (pure lateral, pure yaw spin, climb+omni)
+        # on a disjoint slice so the policy masters both laser-straight climbs and full stair omni.
         straight_prob = float(getattr(self.cfg, "stair_straight_cmd_prob", STAIR_STRAIGHT_CMD_PROB))
+        omni_prob = float(getattr(self.cfg, "stair_omni_cmd_prob", STAIR_OMNI_CMD_PROB))
+        curb_mask = _terrain_type_mask(self._env, ("single_curb_step",))[ids]
+        stair_or_curb = stair_mask | curb_mask
+        straight_mask = torch.zeros(len(ids), dtype=torch.bool, device=self.device)
         if straight_prob > 0.0:
-            curb_mask = _terrain_type_mask(self._env, ("single_curb_step",))[ids]
-            straight_elig = (stair_mask | curb_mask) & (self.velocity_command_b[ids, 0].abs() > 0.20)
+            straight_elig = stair_or_curb & (self.velocity_command_b[ids, 0].abs() > 0.20)
             straight_mask = straight_elig & (torch.rand(len(ids), device=self.device) < straight_prob)
             if bool(straight_mask.any()):
                 s_ids = ids[straight_mask]
@@ -320,12 +325,39 @@ class ThunderRLGymVelocityCommand(TerrainProgress, RLGymVelCommand):
                 self.velocity_command_b[s_ids, 2] = 0.0
                 self._requested_velocity_command_b[s_ids, 1] = 0.0
                 self._requested_velocity_command_b[s_ids, 2] = 0.0
+        if omni_prob > 0.0:
+            omni_elig = stair_or_curb & (~straight_mask)
+            omni_mask = omni_elig & (torch.rand(len(ids), device=self.device) < omni_prob)
+            if bool(omni_mask.any()):
+                o_ids = ids[omni_mask]
+                n_o = len(o_ids)
+                dev = self.device
+                dtp = self.velocity_command_b.dtype
+                mode = torch.randint(0, 3, (n_o,), device=dev)
+                sgn_y = torch.where(torch.rand(n_o, device=dev) < 0.5, -1.0, 1.0).to(dtp)
+                sgn_w = torch.where(torch.rand(n_o, device=dev) < 0.5, -1.0, 1.0).to(dtp)
+                vy_pure = sgn_y * torch.empty(n_o, device=dev, dtype=dtp).uniform_(0.25, 0.50)
+                wz_pure = sgn_w * torch.empty(n_o, device=dev, dtype=dtp).uniform_(0.40, 0.80)
+                vx_diag = torch.empty(n_o, device=dev, dtype=dtp).uniform_(0.35, 0.70)
+                vy_diag = sgn_y * torch.empty(n_o, device=dev, dtype=dtp).uniform_(0.20, 0.45)
+                wz_diag = sgn_w * torch.empty(n_o, device=dev, dtype=dtp).uniform_(0.35, 0.75)
+                use_lat = torch.rand(n_o, device=dev) < 0.5
+                zeros = torch.zeros(n_o, device=dev, dtype=dtp)
+                o_vx = torch.where(mode == 2, vx_diag, zeros)
+                o_vy = torch.where(mode == 0, vy_pure, torch.where((mode == 2) & use_lat, vy_diag, zeros))
+                o_wz = torch.where(mode == 1, wz_pure, torch.where((mode == 2) & (~use_lat), wz_diag, zeros))
+                o_cmd = torch.stack((o_vx, o_vy, o_wz), dim=1)
+                self.velocity_command_b[o_ids] = o_cmd
+                self._requested_velocity_command_b[o_ids] = o_cmd
 
-        # Hold moving stair commands long enough to climb out of the 8 m pit
+        # Hold moving & turning stair commands long enough to climb or execute full stair omni maneuvers
         # without reversing mid-flight; standing/zero commands keep their budget reservation.
         stair_hold = float(getattr(self.cfg, "stair_resampling_time", 0.0) or 0.0)
         if stair_hold > float(self.cfg.resampling_time):
-            moving_mask = torch.linalg.vector_norm(self.velocity_command_b[ids, :2], dim=1) > 0.1
+            moving_mask = (
+                (torch.linalg.vector_norm(self.velocity_command_b[ids, :2], dim=1) > 0.1)
+                | (self.velocity_command_b[ids, 2].abs() > 0.1)
+            )
             hold_ids = ids[stair_mask & moving_mask]
             if len(hold_ids) > 0:
                 self.time_left[hold_ids] = torch.maximum(
@@ -554,6 +586,7 @@ class ThunderRLGymVelocityCommandCfg(RLGymVelCommandCfg):
     terrain_max_command_ranges: dict = terrain_command_ranges()
     stair_resampling_time: float = STAIR_COMMAND_RESAMPLING_TIME_S
     stair_straight_cmd_prob: float = STAIR_STRAIGHT_CMD_PROB
+    stair_omni_cmd_prob: float = STAIR_OMNI_CMD_PROB
     enable_aggressive_bursts: bool = False
     aggressive_burst_prob: float = AGGRESSIVE_BURST_PROB
     aggressive_burst_min_s: float = AGGRESSIVE_BURST_MIN_S

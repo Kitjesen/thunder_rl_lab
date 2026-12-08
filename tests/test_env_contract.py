@@ -17,6 +17,7 @@ from thunder_lab3.tasks.thunder.config import (
     FRESH_ANG_VEL_Z_ERR_L2_MAX,FRESH_ANG_VEL_Z_ERR_L2_WEIGHT,
     FRESH_BASE_CONTACT_TERM_THRESHOLD_N,
     FRESH_CALF_OVEREXT_SCALE,FRESH_CALF_SPLAY_WEIGHT,
+    FRESH_CLIMB_MAX_PITCH_DOWN_DEG,FRESH_CLIMB_PITCH_DOWN_SCALE,
     FRESH_EXCESS_TILT_WEIGHT,FRESH_FLAT_MANEUVER_LAT_STD,FRESH_FLAT_POSTURE_SCALE,FRESH_FLAT_TURN_LEG_VEL_SCALE,
     FRESH_GAIT_CONTACT_THRESHOLD_N,FRESH_GAIT_MIN_CMD_SPEED,
     FRESH_HEIGHT_FINAL_SCALE,FRESH_HEIGHT_INIT_WEIGHT,FRESH_HEIGHT_L1_SCALE,FRESH_HEIGHT_MAX_REF_LAG,FRESH_HEIGHT_MAX_REF_SPEED,FRESH_HEIGHT_MIN_NORMAL_COS,
@@ -358,7 +359,10 @@ class FullContractTest(unittest.TestCase):
             'max_pitch_deg':FRESH_MAX_PITCH_DEG,'max_roll_deg':FRESH_MAX_ROLL_DEG,
             'max_pitch_down_deg':FRESH_MAX_PITCH_DOWN_DEG,'pitch_down_scale':FRESH_PITCH_DOWN_SCALE,
             'roll_scale':FRESH_ROLL_TILT_SCALE,'level_pitch_deg':FRESH_LEVEL_PITCH_DEG,
-            'level_pitch_scale':FRESH_LEVEL_PITCH_SCALE,'level_terrains':mdp.LEVEL_PITCH_TERRAINS})
+            'level_pitch_scale':FRESH_LEVEL_PITCH_SCALE,'level_terrains':mdp.LEVEL_PITCH_TERRAINS,
+            'climb_max_pitch_down_deg':FRESH_CLIMB_MAX_PITCH_DOWN_DEG,
+            'climb_pitch_down_scale':FRESH_CLIMB_PITCH_DOWN_SCALE,
+            'climb_terrains':('pyramid_stairs_inv',)})
         self.assertFalse(hasattr(old,'excess_tilt_l2'))
         self.assertIs(fresh.lin_vel_z_l2.func,mdp.non_climbing_lin_vel_z_l2)
         self.assertEqual(fresh.lin_vel_z_l2.weight,-2.)
@@ -431,9 +435,15 @@ class FullContractTest(unittest.TestCase):
         self.assertEqual(old.touchdown_velocity_l2.weight,fresh.touchdown_velocity_l2.weight)
         # 41 non-zero initial terms (+ stair_drop_edge_penalty starting at 0.0 -> -1.0 via curriculum)
         self.assertEqual(len(weights(fresh)),41)
+        self.assertIs(fresh.joint_torques_l2.func,mdp.terrain_aware_joint_torques_l2)
+        self.assertEqual(fresh.joint_torques_l2.params['smooth_hip_scale'],2.0)
         self.assertEqual(fresh.hip_pos_penalty_l1.params['outward_l2_scale'],20.0)
         self.assertEqual(fresh.hip_pos_penalty_l1.params['over_inward_l2_scale'],14.0)
+        self.assertEqual(fresh.hip_pos_penalty_l1.params['wall_lateral_floor'],0.15)
         self.assertEqual(fresh.hip_splay_l2.params['lateral_std'],0.22)
+        self.assertEqual(fresh.stair_wheel_lock_l2.params['reverse_yaw_scale'],0.8)
+        self.assertEqual(fresh.stair_straight_course_l2.params['yaw_l2_scale'],16.0)
+        self.assertEqual(fresh.stair_straight_course_l2.params['yaw_l1_scale'],1.5)
         self.assertEqual(fresh.rough_swing_clearance_reward.params['flat_turn_cmd_threshold'],0.15)
         self.assertEqual(fresh.rough_swing_clearance_reward.params['flat_turn_target_clearance_m'],0.075)
         self.assertEqual(fresh.rough_swing_clearance_reward.params['flat_turn_scale'],1.5)
@@ -1851,6 +1861,114 @@ class FullContractTest(unittest.TestCase):
         self.assertAlmostEqual(float(sl_smooth[1]), expected_lat, places=5)
         self.assertAlmostEqual(float(sl_smooth[2]), 0.0, places=6)
         self.assertAlmostEqual(float(sl_smooth[3]), expected_lat, places=5)
+
+    def test_v057_climb_nose_dip_smooth_hip_torque_and_stair_omni_freedom(self):
+        class _MockScene(dict):
+            pass
+
+        # 1) terrain_aware_joint_torques_l2: penalizes smooth-straight hip torque (kills 20Nm stand/flat heat),
+        #    leaves stairs 100% exempt, relaxes on lateral/yaw maneuvers, exact L/R mirror invariant.
+        tau = torch.zeros(4, 12)
+        tau[:, 0:4] = torch.tensor([
+            [-5.0, 5.0, 20.0, -20.0],   # env 0: flat straight -> hip_sq = 850 * 2.0
+            [ 5.0,-5.0,-20.0,  20.0],   # env 1: flat straight mirrored -> exact match
+            [-5.0, 5.0, 20.0, -20.0],   # env 2: pyramid_stairs_inv -> hip term 0.0
+            [-5.0, 5.0, 20.0, -20.0],   # env 3: flat lateral vy=0.5 -> hip term strongly relaxed
+        ])
+        tau[:, 4:12] = 10.0  # thigh+calf = 8 * 100 = 800 everywhere
+        sc = _MockScene(robot=NS(data=NS(applied_torque=tau)))
+        sc.terrain = NS(
+            cfg=NS(terrain_type='generator', terrain_generator=NS(sub_terrains={'flat': None, 'pyramid_stairs_inv': None})),
+            terrain_types=torch.tensor([0, 0, 1, 0]),
+        )
+        cmds = torch.tensor([
+            [1.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [0.8, 0.0, 0.0],
+            [0.0, 0.5, 0.0],
+        ])
+        env = NS(num_envs=4, device=torch.device('cpu'), scene=sc, command_manager=NS(get_command=lambda _: cmds))
+        t_masks = {'flat': torch.tensor([True, True, False, True]), 'pyramid_stairs_inv': torch.tensor([False, False, True, False])}
+        with patch.object(mdp, 'get_terrain_masks', return_value=t_masks):
+            jt = mdp.terrain_aware_joint_torques_l2(
+                env, NS(name='robot', joint_ids=list(range(4, 12))),
+                hip_cfg=NS(name='robot', joint_ids=[0, 1, 2, 3]),
+                smooth_hip_scale=2.0, smooth_terrains=('flat',), lateral_std=0.22,
+            )
+        self.assertAlmostEqual(float(jt[0]), 800.0 + 2.0 * 850.0, places=4)
+        self.assertAlmostEqual(float(jt[0]), float(jt[1]), places=5)
+        self.assertAlmostEqual(float(jt[2]), 800.0, places=4)
+        self.assertLess(float(jt[3]), 820.0)
+
+        # 2) excess_tilt_l2 climbing nose-dip guard: blocks +3.8 deg nose-down on pyramid_stairs_inv,
+        #    stays 0.0 on -25 deg nose-up climb and +20 deg nose-down stairs_down.
+        def _g_pr(p_deg, r_deg=0.0):
+            p, r = math.radians(p_deg), math.radians(r_deg)
+            return [math.sin(p), math.sin(r) * math.cos(p), -math.cos(p) * math.cos(r)]
+
+        g = torch.tensor([_g_pr(3.8), _g_pr(-25.0), _g_pr(20.0)])
+        sc_t = _MockScene(robot=NS(data=NS(projected_gravity_b=g)))
+        sc_t.terrain = NS(
+            cfg=NS(terrain_type='generator', terrain_generator=NS(sub_terrains={'pyramid_stairs_inv': None, 'pyramid_stairs': None})),
+            terrain_types=torch.tensor([0, 0, 1]),
+        )
+        env_t = NS(num_envs=3, device=torch.device('cpu'), scene=sc_t)
+        c_masks = {'pyramid_stairs_inv': torch.tensor([True, True, False]), 'pyramid_stairs': torch.tensor([False, False, True])}
+        with patch.object(mdp, 'get_terrain_masks', return_value=c_masks):
+            tl = mdp.excess_tilt_l2(
+                env_t, max_pitch_deg=42.0, max_roll_deg=1.5, max_pitch_down_deg=26.0,
+                pitch_down_scale=5.0, roll_scale=4.5,
+                climb_max_pitch_down_deg=1.0, climb_pitch_down_scale=8.0,
+                climb_terrains=('pyramid_stairs_inv',),
+            )
+        self.assertAlmostEqual(float(tl[0]), 8.0 * math.radians(2.8) ** 2, places=4)
+        self.assertAlmostEqual(float(tl[1]), 0.0, places=6)
+        self.assertAlmostEqual(float(tl[2]), 0.0, places=6)
+
+        # 3) hip_deviation_l1 wall_lateral_floor=0.15: 100% wall on straight, relaxed on vy=0.45 omni.
+        jnames = ['fr_hip_joint', 'fl_hip_joint', 'rr_hip_joint', 'rl_hip_joint']
+        def_q = torch.tensor([[-0.12, 0.12, 0.12, -0.12]])
+        q_out = torch.tensor([[0.25, -0.25, 0.12, -0.12], [0.25, -0.25, 0.12, -0.12]])
+        h_env = NS(
+            num_envs=2, device=torch.device('cpu'),
+            scene={'robot': NS(joint_names=jnames, data=NS(
+                joint_pos=NS(torch=q_out), default_joint_pos=NS(torch=def_q.expand(2, -1))))},
+            command_manager=NS(get_command=lambda _: torch.tensor([[0.8, 0.0, 0.0], [0.5, 0.45, 0.0]])),
+        )
+        hips = NS(name='robot', joint_ids=[0, 1, 2, 3])
+        c_fixed = mdp.hip_deviation_l1(
+            h_env, hips, straight_scale=4.0, lateral_std=0.22,
+            outward_l1_scale=2.5, outward_l2_scale=20.0, over_inward_rad=0.175, over_inward_l2_scale=14.0,
+            wall_lateral_floor=1.0,
+        )
+        c_omni = mdp.hip_deviation_l1(
+            h_env, hips, straight_scale=4.0, lateral_std=0.22,
+            outward_l1_scale=2.5, outward_l2_scale=20.0, over_inward_rad=0.175, over_inward_l2_scale=14.0,
+            wall_lateral_floor=0.15,
+        )
+        self.assertAlmostEqual(float(c_omni[0]), float(c_fixed[0]), places=6)
+        self.assertLess(float(c_omni[1]), float(c_fixed[1]) * 0.45)
+
+        # 4) stair_wheel_lock_l2 reverse_yaw_scale=0.8: locks backroll on straight climb, frees inner wheels on Climb+Yaw.
+        w_vel = torch.tensor([[-3.0, 3.0, -3.0, 3.0], [-3.0, 3.0, -3.0, 3.0]])  # v_rim = -0.3 m/s on all 4 wheels
+        f_gnd = torch.zeros(2, 4, 3); f_gnd[:, :, 2] = 120.0
+        sc_w = _MockScene(robot=NS(data=NS(joint_vel=w_vel)))
+        sc_w.sensors = {'contact_forces': NS(data=NS(net_normal_forces_w=f_gnd))}
+        sc_w.terrain = NS(
+            cfg=NS(terrain_type='generator', terrain_generator=NS(sub_terrains={'pyramid_stairs_inv': None})),
+            terrain_types=torch.tensor([0, 0]),
+        )
+        env_w = NS(
+            num_envs=2, device=torch.device('cpu'), scene=sc_w,
+            command_manager=NS(get_command=lambda _: torch.tensor([[0.5, 0.0, 0.0], [0.5, 0.0, 0.5]])),
+        )
+        with patch.object(mdp, 'get_terrain_masks', return_value={'pyramid_stairs_inv': torch.tensor([True, True])}):
+            wl = mdp.stair_wheel_lock_l2(
+                env_w, NS(name='robot', joint_ids=[0, 1, 2, 3]), NS(name='contact_forces', body_ids=[0, 1, 2, 3]),
+                reverse_scale=5.0, reverse_deadband_mps=0.02, reverse_cmd_threshold=0.15, reverse_yaw_scale=0.8,
+            )
+        self.assertGreater(float(wl[0]), 1.0)
+        self.assertAlmostEqual(float(wl[1]), 0.0, places=6)
 
 
 if __name__=='__main__':unittest.main()

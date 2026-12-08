@@ -262,6 +262,41 @@ def power(env,asset_cfg):
     return (tensor(data.joint_vel)[:,ids]*tensor(data.applied_torque)[:,ids]).abs().sum(1)
 
 
+def terrain_aware_joint_torques_l2(
+    env,
+    asset_cfg,
+    hip_cfg=None,
+    smooth_hip_scale=0.0,
+    smooth_terrains=None,
+    height_sensor_cfg=None,
+    local_flat_x=(-0.5, 0.55),
+    local_flat_y=(-0.4, 0.4),
+    local_flat_max_ptp_m=0.03,
+    command_name='base_velocity',
+    lateral_cmd_idxs=(1, 2),
+    lateral_std=0.22,
+):
+    """L2 torque cost on thigh+calf everywhere plus smooth-straight hip relief (kills 20Nm stand/flat rear-hip heat).
+
+    Stairs, boxes, pavers, rough, and active lateral/yaw maneuvers keep hips 100% exempt so stair
+    anti-splay stiffness and omnidirectional swing torque are completely unaffected. L/R mirror invariant.
+    """
+    data = env.scene[asset_cfg.name].data
+    tau = tensor(data.applied_torque)
+    cost = tau[:, asset_cfg.joint_ids].square().sum(dim=1)
+    if hip_cfg is not None and float(smooth_hip_scale) > 0.0:
+        hip_tau_sq = tau[:, hip_cfg.joint_ids].square().sum(dim=1)
+        s_terrains = SMOOTH_ROLLING_TERRAINS if smooth_terrains is None else smooth_terrains
+        on_smooth = _terrain_type_mask(env, s_terrains) | _local_flat_mask_cfg(
+            env, height_sensor_cfg, local_flat_x, local_flat_y, local_flat_max_ptp_m
+        )
+        gate = _lateral_maneuver_gate(env, command_name, lateral_cmd_idxs, lateral_std=lateral_std)
+        if gate is None:
+            gate = torch.ones_like(hip_tau_sq)
+        cost = cost + torch.where(on_smooth, float(smooth_hip_scale) * gate * hip_tau_sq, 0.0)
+    return cost
+
+
 def total_power_cap_l2(env, asset_cfg, cap_w=550.0, scale_w=300.0, max_penalty=4.0):
     """Soft quadratic wall on whole-robot positive mechanical power above ``cap_w`` Watts.
 
@@ -758,12 +793,15 @@ def hip_deviation_l1(env, asset_cfg, command_name='base_velocity', lateral_cmd_i
                      straight_scale=4.0, lateral_threshold=0.05, target_pos=None,
                      lateral_std=None, inward_scale=1.0, inward_signs=(-1.0, 1.0, 1.0, -1.0),
                      tuck_target_rad=None, l2_scale=0.0, outward_l1_scale=1.0,
-                     outward_l2_scale=0.0, over_inward_rad=None, over_inward_l2_scale=0.0):
+                     outward_l2_scale=0.0, over_inward_rad=None, over_inward_l2_scale=0.0,
+                     wall_lateral_floor=1.0):
     """Penalize hip abduction deviation across all terrains, with stronger inward anti-pinch.
 
     Defaults preserve historical behavior; setting ``target_pos=0.0``, ``inward_scale=1.5``,
     and ``lateral_std=0.35`` holds legs near vertical on straight runs & slopes while relaxing
-    smoothly during lateral/yaw maneuvering.
+    smoothly during lateral/yaw maneuvering. Setting ``wall_lateral_floor < 1.0`` (with
+    ``lateral_std``) additionally relaxes the directional outward/over-inward walls during
+    active lateral/yaw commands while keeping 100% wall strength on straight runs.
     """
     data = env.scene[asset_cfg.name].data
     ids = asset_cfg.joint_ids
@@ -804,26 +842,35 @@ def hip_deviation_l1(env, asset_cfg, command_name='base_velocity', lateral_cmd_i
     per_joint = mag
     if float(l2_scale) != 0.0:
         per_joint = per_joint + float(l2_scale) * err.square()
-    if signs is not None:
-        q_in = q * signs
-        if float(outward_l1_scale) != 1.0 or float(outward_l2_scale) != 0.0:
-            out = (-q_in).clamp(min=0.0)
-            if float(outward_l1_scale) != 1.0:
-                per_joint = per_joint + (float(outward_l1_scale) - 1.0) * out
-            if float(outward_l2_scale) != 0.0:
-                per_joint = per_joint + float(outward_l2_scale) * out.square()
-        if over_inward_rad is not None and float(over_inward_l2_scale) != 0.0:
-            over_in = (q_in - float(over_inward_rad)).clamp(min=0.0)
-            per_joint = per_joint + float(over_inward_l2_scale) * over_in.square()
-    dev = per_joint.sum(dim=1)
     cmd = env.command_manager.get_command(command_name)[:, list(lateral_cmd_idxs)]
+    lat_gate = None
     if lateral_std is not None:
         lat_sq = (
             cmd[:, 0].square() + (0.5 * cmd[:, 1]).square()
             if cmd.shape[1] == 2
             else cmd.square().sum(dim=1)
         )
-        scale = 1.0 + (float(straight_scale) - 1.0) * torch.exp(-lat_sq / (float(lateral_std) ** 2))
+        lat_gate = torch.exp(-lat_sq / (float(lateral_std) ** 2))
+    if signs is not None:
+        q_in = q * signs
+        wall_extra = torch.zeros_like(per_joint)
+        if float(outward_l1_scale) != 1.0 or float(outward_l2_scale) != 0.0:
+            out = (-q_in).clamp(min=0.0)
+            if float(outward_l1_scale) != 1.0:
+                wall_extra = wall_extra + (float(outward_l1_scale) - 1.0) * out
+            if float(outward_l2_scale) != 0.0:
+                wall_extra = wall_extra + float(outward_l2_scale) * out.square()
+        if over_inward_rad is not None and float(over_inward_l2_scale) != 0.0:
+            over_in = (q_in - float(over_inward_rad)).clamp(min=0.0)
+            wall_extra = wall_extra + float(over_inward_l2_scale) * over_in.square()
+        if lat_gate is not None and float(wall_lateral_floor) < 1.0:
+            wf = float(wall_lateral_floor)
+            wall_scale = (wf + (1.0 - wf) * lat_gate)[:, None]
+            wall_extra = wall_scale * wall_extra
+        per_joint = per_joint + wall_extra
+    dev = per_joint.sum(dim=1)
+    if lat_gate is not None:
+        scale = 1.0 + (float(straight_scale) - 1.0) * lat_gate
         return scale * dev
     straight = torch.linalg.vector_norm(cmd, dim=1) < lateral_threshold
     return torch.where(straight, straight_scale * dev, dev)
@@ -866,6 +913,9 @@ def excess_tilt_l2(
     level_pitch_deg=None,
     level_pitch_scale=1.0,
     level_terrains=LEVEL_PITCH_TERRAINS,
+    climb_max_pitch_down_deg=None,
+    climb_pitch_down_scale=1.0,
+    climb_terrains=('pyramid_stairs_inv',),
 ):
     """Quadratic penalty for pitch/roll exceeding comfortable stair/slope deadbands.
 
@@ -874,6 +924,9 @@ def excess_tilt_l2(
     unpenalized, and strongly penalizes 50-69 deg rearing. When ``max_pitch_down_deg`` is
     provided, applies a separate tighter nose-down deadband (``g_x > 0``) weighted by
     ``pitch_down_scale`` so L9 downstairs stays level while 40-deg uphill ramps remain free.
+    When ``climb_max_pitch_down_deg`` is provided, applies a tight nose-down guard strictly
+    on ``climb_terrains`` (e.g. ``pyramid_stairs_inv``) to eliminate Step 1-2 nose-dipping
+    belly contacts while leaving nose-up climbing (up to ``max_pitch_deg``) completely free.
     When ``level_pitch_deg`` is provided, macro-level terrains in ``level_terrains`` use a
     tight symmetric horizontal pitch deadband ``+-level_pitch_deg`` weighted by
     ``level_pitch_scale`` so bumps/pavers/flat/crossfall stay level without restricting stairs/slopes.
@@ -883,6 +936,7 @@ def excess_tilt_l2(
     roll = torch.atan2(g[:, 1].abs(), torch.hypot(g[:, 0], down))
     roll_excess = (roll - math.radians(max_roll_deg)).clamp_min(0.0)
     roll_cost = float(roll_scale) * roll_excess.square()
+    pitch_signed = None
     if max_pitch_down_deg is None:
         pitch = torch.atan2(g[:, 0].abs(), torch.hypot(g[:, 1], down))
         pitch_cost = (pitch - math.radians(max_pitch_deg)).clamp_min(0.0).square()
@@ -892,6 +946,14 @@ def excess_tilt_l2(
         pitch_up_excess = (-pitch_signed - math.radians(max_pitch_deg)).clamp_min(0.0)
         pitch_down_excess = (pitch_signed - math.radians(max_pitch_down_deg)).clamp_min(0.0)
         pitch_cost = pitch_up_excess.square() + float(pitch_down_scale) * pitch_down_excess.square()
+    if climb_max_pitch_down_deg is not None and climb_terrains:
+        if pitch_signed is None:
+            pitch_signed = torch.atan2(g[:, 0], torch.hypot(g[:, 1], down))
+        on_climb = _terrain_type_mask(env, climb_terrains)
+        climb_up_excess = (-pitch_signed - math.radians(max_pitch_deg)).clamp_min(0.0)
+        climb_dn_excess = (pitch_signed - math.radians(climb_max_pitch_down_deg)).clamp_min(0.0)
+        climb_cost = climb_up_excess.square() + float(climb_pitch_down_scale) * climb_dn_excess.square()
+        pitch_cost = torch.where(on_climb, climb_cost, pitch_cost)
     if level_pitch_deg is not None:
         on_level = _terrain_type_mask(env, level_terrains)
         pitch_abs = torch.atan2(g[:, 0].abs(), torch.hypot(g[:, 1], down))
@@ -2010,8 +2072,9 @@ def rough_swing_clearance_reward(env, sensor_cfg, thigh_cfg, wheel_cfg, command_
     has_any_exact, valid_exact, z_under, _ = _sample_exact_stair_grid(env, wheel_pos_w[..., :2])
     if has_any_exact:
         cmd_xy = env.command_manager.get_command(command_name)[:, :2]
-        cmd_norm = torch.linalg.vector_norm(cmd_xy, dim=1, keepdim=True).clamp_min(1.0e-6)
-        dir_b = cmd_xy / cmd_norm
+        cmd_xy_norm = torch.linalg.vector_norm(cmd_xy, dim=1, keepdim=True)
+        has_xy_dir = cmd_xy_norm.squeeze(1) > float(min_cmd_speed)
+        dir_b = cmd_xy / cmd_xy_norm.clamp_min(1.0e-6)
         yaw = euler_xyz_from_quat(tensor(robot_data.root_quat_w))[2]
         cy, sy = torch.cos(yaw), torch.sin(yaw)
         dir_w = torch.stack((cy * dir_b[:, 0] - sy * dir_b[:, 1], sy * dir_b[:, 0] + cy * dir_b[:, 1]), dim=-1)
@@ -2027,7 +2090,8 @@ def rough_swing_clearance_reward(env, sensor_cfg, thigh_cfg, wheel_cfg, command_
         h_above = (wheel_bottom_z - z_under).clamp_min(0.0)
         lift_exact = (target_h - (h_above - target_h).abs()).clamp_min(0.0)
         score_exact = (allowed_swing * lift_exact).sum(dim=1)
-        score = torch.where(valid_exact, score_exact, score_body)
+        # Pure-yaw spins on stairs have no linear XY lookahead direction; use body-frame clearance target.
+        score = torch.where(valid_exact & has_xy_dir, score_exact, score_body)
     else:
         score = score_body
 
@@ -2045,23 +2109,24 @@ def rough_swing_clearance_reward(env, sensor_cfg, thigh_cfg, wheel_cfg, command_
         front_mount = (1.0 - c[:, 0]) * (1.0 - c[:, 1]) * c[:, 2] * c[:, 3]
         entry_lift = _lift_shape(rel_z[:, 0] - rel_z[:, 2]) + _lift_shape(rel_z[:, 1] - rel_z[:, 3])
         score = score + torch.where(level_rising_entry, float(entry_scale) * front_mount * entry_lift, 0.0)
-    active = _uneven_moving_mask(
-        env, command_name, height_sensor_cfg, smooth_terrains,
-        local_flat_x, local_flat_y, local_flat_max_ptp_m, min_cmd_speed,
-        flat_turn_cmd_threshold=None,
+    on_smooth = _terrain_type_mask(env, smooth_terrains) | _local_flat_mask_cfg(
+        env, height_sensor_cfg, local_flat_x, local_flat_y, local_flat_max_ptp_m
     )
+    cmd = env.command_manager.get_command(command_name)
+    moving_xy = torch.linalg.vector_norm(cmd[:, :2], dim=1) > float(min_cmd_speed)
+    if flat_turn_cmd_threshold is not None:
+        turning = torch.hypot(cmd[:, 1], cmd[:, 2]) >= float(flat_turn_cmd_threshold)
+        active = (~on_smooth) & (moving_xy | turning)
+    else:
+        turning = None
+        active = (~on_smooth) & moving_xy
     if exclude_terrains:
         active = active & (~_terrain_type_mask(env, exclude_terrains))
     if max_down_pitch_deg is not None:
         active = active & (pitch_signed <= math.radians(float(max_down_pitch_deg)))
     result = torch.where(active, score, 0.0)
     if flat_turn_cmd_threshold is not None and float(flat_turn_scale) > 0.0:
-        on_smooth = _terrain_type_mask(env, smooth_terrains) | _local_flat_mask_cfg(
-            env, height_sensor_cfg, local_flat_x, local_flat_y, local_flat_max_ptp_m
-        )
         on_slope_or_crossfall = _terrain_type_mask(env, SLOPE_TERRAINS + CROSSFALL_TERRAINS)
-        cmd = env.command_manager.get_command(command_name)
-        turning = torch.hypot(cmd[:, 1], cmd[:, 2]) >= float(flat_turn_cmd_threshold)
         flat_turn_active = on_smooth & (~on_slope_or_crossfall) & turning & (~active)
         ft_score = float(flat_turn_scale) * (
             allowed_swing * _lift_shape(contra_dz, float(flat_turn_target_clearance_m))
@@ -2133,7 +2198,8 @@ def stair_wheel_lock_l2(env, wheel_joint_cfg, sensor_cfg,
                         airborne_deadband_mps=0.15,
                         grounded_scale=1.0, airborne_scale=1.0,
                         reverse_scale=5.0, reverse_deadband_mps=0.02,
-                        reverse_cmd_threshold=0.15, max_per_wheel=2.0):
+                        reverse_cmd_threshold=0.15, reverse_yaw_scale=0.0,
+                        max_per_wheel=2.0):
     """Directional wheel speed & anti-backroll brake strictly on sharp step/box terrains."""
     data = env.scene[wheel_joint_cfg.name].data
     w_vel = tensor(data.joint_vel)[:, wheel_joint_cfg.joint_ids]
@@ -2147,9 +2213,11 @@ def stair_wheel_lock_l2(env, wheel_joint_cfg, sensor_cfg,
     air_err_sq = (v_rim_abs - air_db).clamp_min(0.0).square()
     gnd_cost = float(grounded_scale) * gnd_err_sq
     if float(reverse_scale) > 0.0:
-        cmd_vx = env.command_manager.get_command(command_name)[:, 0:1]
-        fwd = cmd_vx > float(reverse_cmd_threshold)
-        bwd = cmd_vx < -float(reverse_cmd_threshold)
+        cmd = env.command_manager.get_command(command_name)
+        cmd_vx = cmd[:, 0:1]
+        thresh = float(reverse_cmd_threshold) + float(reverse_yaw_scale) * cmd[:, 2:3].abs()
+        fwd = cmd_vx > thresh
+        bwd = cmd_vx < -thresh
         rev_err = torch.where(
             fwd,
             (-v_rim - float(reverse_deadband_mps)).clamp_min(0.0),
@@ -2409,6 +2477,8 @@ class StairStraightCourse(ManagerTermBase):
         max_vy_mps: float = 0.05,
         max_wz_rad_s: float = 0.05,
         yaw_deadband_rad: float = STAIR_STRAIGHT_YAW_DEADBAND_RAD,
+        yaw_l2_scale: float = 2.5,
+        yaw_l1_scale: float = 0.0,
         max_penalty: float = STAIR_STRAIGHT_MAX_PENALTY,
     ) -> torch.Tensor:
         cmd = env.command_manager.get_command(command_name)
@@ -2434,7 +2504,12 @@ class StairStraightCourse(ManagerTermBase):
         vy = tensor(data.root_lin_vel_b)[:, 1] if getattr(data, "root_lin_vel_b", None) is not None else torch.zeros_like(yaw)
         wz = tensor(data.root_ang_vel_b)[:, 2]
 
-        cost = (2.5 * yaw_excess.square() + 0.5 * vy.square() + 0.25 * wz.square()).clamp(max=float(max_penalty))
+        cost = (
+            float(yaw_l2_scale) * yaw_excess.square()
+            + float(yaw_l1_scale) * yaw_excess
+            + 0.5 * vy.square()
+            + 0.25 * wz.square()
+        ).clamp(max=float(max_penalty))
         if getattr(data, "projected_gravity_b", None) is not None:
             cost = cost * (-tensor(data.projected_gravity_b)[:, 2]).clamp(0.0, 0.7) / 0.7
         return torch.where(straight_cmd, cost, 0.0)

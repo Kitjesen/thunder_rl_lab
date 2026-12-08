@@ -120,8 +120,8 @@ from thunder_lab3.tasks.thunder.config import (
 
 class LocomotionV001OfflineTests(unittest.TestCase):
     def test_release_version_identifiers_and_cli_terrain_parity(self):
-        self.assertEqual(thunder_lab3.__version__, "0.5.6")
-        self.assertEqual(VERSION, "0.5.6")
+        self.assertEqual(thunder_lab3.__version__, "0.5.7")
+        self.assertEqual(VERSION, "0.5.7")
         self.assertEqual(LOCOMOTION_TASK_ID, "Thunder-Locomotion-v0")
         self.assertEqual(FRESH_TASK_ID, "Thunder-Locomotion-v0")
         self.assertEqual(LEGACY_TASK_ID, "Thunder-Newpose-Newton3-v0")
@@ -136,7 +136,7 @@ class LocomotionV001OfflineTests(unittest.TestCase):
         self.assertEqual(SOLVER_NJMAX, 512)
         self.assertEqual(MAX_INIT_TERRAIN_LEVEL, 5)
         self.assertEqual(STAIR_STEP_WIDTH_RANGE, (0.26, 0.30))
-        self.assertEqual(STAIR_COMMAND_RANGES, {"lin_vel_x": (-0.5, 0.85), "lin_vel_y": (-0.4, 0.4), "ang_vel_yaw": (-0.8, 0.8)})
+        self.assertEqual(STAIR_COMMAND_RANGES, {"lin_vel_x": (-0.5, 0.85), "lin_vel_y": (-0.5, 0.5), "ang_vel_yaw": (-0.8, 0.8)})
         self.assertEqual(STAIR_COMMAND_RESAMPLING_TIME_S, 10.0)
         self.assertEqual(STAIR_PROMOTION_AXIS_MIN_M, 3.3)
         self.assertEqual(STAIR_EXACT_GRID_RES_M, 0.025)
@@ -169,7 +169,7 @@ class LocomotionV001OfflineTests(unittest.TestCase):
         self.assertEqual(UNDESIRED_CONTACT_FINAL_WEIGHT, -2.0)
         self.assertEqual(UNDESIRED_CONTACT_FINAL_UPDATE, 5000)
         self.assertEqual(FRESH_JOINT_TORQUES_L2_WEIGHT, -3.0e-5)
-        self.assertEqual(FRESH_WHEEL_TORQUES_L2_WEIGHT, -2.5e-4)
+        self.assertEqual(FRESH_WHEEL_TORQUES_L2_WEIGHT, -6.0e-4)
         self.assertEqual(FRESH_HIP_POS_PENALTY_WEIGHT, -0.15)
         self.assertEqual(FRESH_HIP_TUCK_TARGET_RAD, 0.08)
         self.assertEqual(FRESH_HIP_STRAIGHT_SCALE, 4.0)
@@ -181,7 +181,7 @@ class LocomotionV001OfflineTests(unittest.TestCase):
         self.assertEqual(FRESH_HIP_OVER_INWARD_L2_SCALE, 14.0)
         self.assertEqual(FRESH_EXCESS_TILT_WEIGHT, -10.0)
         self.assertEqual(FRESH_MAX_PITCH_DEG, 42.0)
-        self.assertEqual(FRESH_MAX_ROLL_DEG, 2.0)
+        self.assertEqual(FRESH_MAX_ROLL_DEG, 1.5)
         self.assertEqual(FRESH_FLAT_ORIENTATION_L2_WEIGHT, -5.0)
         self.assertEqual(FRESH_TRACK_YAW_STD, 0.35)
         self.assertEqual(FRESH_JOINT_POS_PENALTY_WEIGHT, -0.016)

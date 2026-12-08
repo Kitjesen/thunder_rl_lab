@@ -13,7 +13,7 @@ import numpy as np
 import torch
 
 # Release version, task & schema identifiers
-VERSION = "0.5.6"
+VERSION = "0.5.7"
 LOCOMOTION_TASK_ID = "Thunder-Locomotion-v0"
 LEGACY_TASK_ID = "Thunder-Newpose-Newton3-v0"
 EXPERIMENT_NAME = "thunder_locomotion"
@@ -22,10 +22,10 @@ PHYSICS_SCHEMA = "newton_mjwarp_triangle_v1"
 
 # PPO / MoE-CTS anti-divergence, annealing, symmetry lock & blind-student tactile reflex balance
 ENTROPY_COEF = 0.005                  # Initial entropy coef for exploration on fresh runs
-WARMSTART_ENTROPY_COEF_INIT = 0.0025  # v0.5.6: low-jitter polish entropy for converged warmstarts (no shock to m3000 poise)
+WARMSTART_ENTROPY_COEF_INIT = 0.0025  # v0.5.6+: low-jitter polish entropy for converged warmstarts
 ENTROPY_COEF_FINAL = 0.0012           # Late fine-tuning floor eliminating post-peak policy buzz
-ENTROPY_ANNEAL_START_LOCAL_ITER = 200
-ENTROPY_ANNEAL_END_LOCAL_ITER = 1200
+ENTROPY_ANNEAL_START_LOCAL_ITER = 300
+ENTROPY_ANNEAL_END_LOCAL_ITER = 1500
 ENTROPY_ANNEAL_FRESH_START_ITER = 5000
 ENTROPY_ANNEAL_FRESH_END_ITER = 9000
 DESIRED_KL_INIT = 0.01
@@ -125,15 +125,16 @@ UNDESIRED_CONTACT_SMOOTH_SCALE = 1.0
 UNDESIRED_CONTACT_WEIGHT = -1.0
 UNDESIRED_CONTACT_FINAL_WEIGHT = -2.0
 UNDESIRED_CONTACT_FINAL_UPDATE = 5000
-FRESH_JOINT_TORQUES_L2_WEIGHT = -3.0e-5  # v0.5.4: thigh+calf only (excludes hips so anti-splay inward hold isn't penalized)
-FRESH_WHEEL_TORQUES_L2_WEIGHT = -2.5e-4  # v0.5.3: 5x stronger to eliminate front-vs-rear wheel braking tug-of-war on flat/stand
-FRESH_JOINT_POWER_WEIGHT = -8.0e-5       # v0.5.3: 5.3x leg mechanical power |tau*qd| cost (shaves stair/maneuver waste without laziness)
-FRESH_WHEEL_POWER_WEIGHT = -3.0e-4       # v0.5.3: re-enabled wheel |tau*qd| cost (kills 59W -> ~10W flat 1 m/s internal wheel fight)
-FRESH_TOTAL_POWER_CAP_WEIGHT = -0.40     # v0.5.3: soft quadratic cap on whole-robot positive mechanical power spikes > 550 W
-FRESH_TOTAL_POWER_CAP_W = 550.0          # Clears steady flat/slope/stair draw (0..360 W), suppresses 750-1100 W BMS spikes
-FRESH_TOTAL_POWER_SCALE_W = 300.0
+FRESH_JOINT_TORQUES_L2_WEIGHT = -3.0e-5  # v0.5.7: thigh+calf everywhere + smooth-straight hip relief (kills 20Nm stand/flat rear-hip heat)
+FRESH_SMOOTH_HIP_TORQUE_SCALE = 2.0      # v0.5.7: -6.0e-5 on straight flat/smooth hip torque only (stairs & omni turns 100% exempt)
+FRESH_WHEEL_TORQUES_L2_WEIGHT = -6.0e-4  # v0.5.7: 2.4x firmer to kill residual flat 1.0/2.0 m/s front-vs-rear wheel braking tug-of-war
+FRESH_JOINT_POWER_WEIGHT = -1.8e-4       # v0.5.7: 2.25x leg |tau*qd| cost (shaves -132W stair recoil & cuts 22cm climb 355W -> ~270W)
+FRESH_WHEEL_POWER_WEIGHT = -8.0e-4       # v0.5.7: 2.7x wheel |tau*qd| cost (eliminates 17W@1m/s & 54W@2m/s front/rear wheel fight)
+FRESH_TOTAL_POWER_CAP_WEIGHT = -1.20     # v0.5.7: 3x firmer quadratic cap on BMS power spikes above 450 W (cuts 1136W calf slams <= 750W)
+FRESH_TOTAL_POWER_CAP_W = 450.0          # Clears steady flat/slope/stair draw (0..320 W), catches dual-calf impulsive push-off spikes
+FRESH_TOTAL_POWER_SCALE_W = 200.0
 FRESH_TOTAL_POWER_MAX_PENALTY = 4.0
-FRESH_ANG_VEL_XY_L2_WEIGHT = -0.20       # v0.5.3: 4x roll-rate & pitch-rate damping (calms 20-36 deg/s chassis oscillation)
+FRESH_ANG_VEL_XY_L2_WEIGHT = -0.28       # v0.5.7: calmer roll/pitch rate damping (cuts 20-24 deg/s stair & paver jitter)
 
 # All-terrain hip anti-splay (v0.2.5 zero-twist lock), deadbanded tilt guard, and intended-heading tracking (v0.4.2 anti-U-turn)
 FRESH_HIP_POS_PENALTY_WEIGHT = -0.15     # v0.2.5 balanced anti-splay (4x = -0.60/rad straight, 1x turning/lateral)
@@ -145,18 +146,21 @@ FRESH_HIP_OUTWARD_L1_SCALE = 2.5         # v0.5.4: firmer L1 outward slope past 
 FRESH_HIP_OUTWARD_L2_SCALE = 20.0        # v0.5.4: 2.5x stiffer quadratic wall past vertical 0.0 rad (caps stair flare <= +2..4 deg)
 FRESH_HIP_OVER_INWARD_RAD = 0.175        # 10.0 deg inward cap (clears 6.9 deg standing pose, blocks 22 deg downstairs pinch)
 FRESH_HIP_OVER_INWARD_L2_SCALE = 14.0    # v0.5.6: preserves 0% >15 deg downstairs pinch while restoring L9 Step 1-2 stance-hip CoM compliance
+FRESH_HIP_WALL_LATERAL_FLOOR = 0.15      # v0.5.7: relaxes directional hip walls during lateral/yaw omni commands (1.0x locked when straight)
 FRESH_HIP_SPLAY_L2_WEIGHT = -3.0         # v0.5.4: 1.5x straight hip centering (-3.0 straight, smoothly relaxes on lateral/yaw via lateral_std)
-FRESH_HIP_LATERAL_L2_SCALE = 0.25
+FRESH_HIP_LATERAL_L2_SCALE = 0.12        # v0.5.7: unlocks responsive omnidirectional lateral/yaw stepping on stairs & flat
 FRESH_HIP_SYM_L2_SCALE = 1.0             # Extra straight-motion L/R hip centering (blocks same-sign pelvis shift)
 FRESH_HIP_VEL_L2_WEIGHT = -0.015         # Straight-motion hip damping on stairs/slopes without stiffening balance recovery
 FRESH_HIP_VEL_LATERAL_SCALE = 0.15
 FRESH_STRAIGHT_VY_L2_WEIGHT = -0.30      # Gentle sideways sway damping during straight climbing (0 on turns/strafe)
-FRESH_EXCESS_TILT_WEIGHT = -10.0         # v0.2.5 quadratic guard beyond 42 deg pitch-up, 26 deg pitch-down (5x), or 3.0 deg roll
+FRESH_EXCESS_TILT_WEIGHT = -10.0         # v0.2.5 quadratic guard beyond 42 deg pitch-up, 26 deg pitch-down (5x), or roll deadband
 FRESH_MAX_PITCH_DEG = 42.0               # Clears 40-deg ramps & parallel L9 stairs straight-on
 FRESH_MAX_PITCH_DOWN_DEG = 26.0          # Curbs L9 downstairs pitch peaks while keeping 40-deg downhill ramps composed
 FRESH_PITCH_DOWN_SCALE = 5.0             # 5.0x (-50.0) on nose-down pitch > 26 deg so L9 stairs_down stays level and cushioned
-FRESH_MAX_ROLL_DEG = 2.0                 # v0.5.3: tight 2.0 deg roll deadband with 2.5x roll_scale (cuts 7-9 deg roll peaks toward 4-5 deg)
-FRESH_ROLL_TILT_SCALE = 2.5              # 2.5x quadratic roll stiffness beyond 2.0 deg across all terrains
+FRESH_CLIMB_MAX_PITCH_DOWN_DEG = 1.0     # v0.5.7: blocks +3.8 deg nose-dip on pyramid_stairs_inv Step 1-2 (raises L9 chin +4.5 cm -> 8/8!)
+FRESH_CLIMB_PITCH_DOWN_SCALE = 8.0       # v0.5.7: crisp nose-up poise when climbing stairs (nose-up -42 deg stays 100% free)
+FRESH_MAX_ROLL_DEG = 1.5                 # v0.5.7: gimbal-calm 1.5 deg roll deadband with 4.5x stiffness (cuts 6-7 deg Step-1/curb peaks <= 4.5 deg)
+FRESH_ROLL_TILT_SCALE = 4.5              # v0.5.7: firmer quadratic roll poise across all 9 terrains
 FRESH_LEVEL_PITCH_DEG = 2.5              # v0.5.6: razor-level +-2.5 deg horizontal pitch poise on macro-level terrains (flat/bumps/pavers/gutter/crossfall)
 FRESH_LEVEL_PITCH_SCALE = 2.0            # 2.0x pitch stiffness on macro-level terrains while keeping stairs/slopes free in [-42, +26] deg
 FRESH_FLAT_ORIENTATION_L2_WEIGHT = -5.0  # Retained constant (unused in v0.5.0 FreshRewardsCfg)
@@ -243,6 +247,7 @@ FRESH_STAIR_WHEEL_LOCK_GND_SCALE = 1.0
 FRESH_STAIR_WHEEL_LOCK_AIR_SCALE = 1.0
 FRESH_STAIR_WHEEL_LOCK_REVERSE_SCALE = 5.0   # 5.0x (-4.0) lock on grounded stair backward roll-off against commanded vx
 FRESH_STAIR_WHEEL_LOCK_REVERSE_DEADBAND_MPS = 0.02  # Tight 2 cm/s reverse-roll deadband on grounded stair wheels
+FRESH_STAIR_WHEEL_LOCK_REVERSE_YAW_SCALE = 0.8      # v0.5.7: lets inner wheels pivot smoothly during Climb+Yaw on stairs (straight stays 100% locked)
 FRESH_STAIR_DROP_EDGE_WEIGHT = 0.0           # Delayed cliff-edge guard: ramps 0.0 -> -1.0 over 100..1000 cumulative updates
 FRESH_STAIR_DROP_EDGE_FINAL_WEIGHT = -1.0    # Full centered-tread guard on 26-30 cm treads
 FRESH_STAIR_DROP_EDGE_START_UPDATE = 100
@@ -269,8 +274,9 @@ STAIRS_DOWN_IMPACT_THRESHOLD_N = 750.0
 STAIRS_DOWN_IMPACT_SCALE_N = 300.0
 STAIRS_DOWN_MAX_VZ_MPS = 0.85
 STAIRS_DOWN_SOFT_DESCENT_MAX_PENALTY = 6.0
-STAIR_STRAIGHT_CMD_PROB = 0.50               # 50% pure straight (vy=wz=0) commands on stairs & curbs
-STAIR_STRAIGHT_COURSE_WEIGHT = -0.60         # v0.5.6: firmer +-3 deg deadband heading hold across stairs, crossfall, slopes & obstacles
+STAIR_STRAIGHT_CMD_PROB = 0.45               # v0.5.7: 45% pure straight (vy=wz=0) commands on stairs & curbs
+STAIR_OMNI_CMD_PROB = 0.25                   # v0.5.7: 25% dedicated omnidirectional stair drills (pure lateral, pure yaw, climb+omni)
+STAIR_STRAIGHT_COURSE_WEIGHT = -1.50         # v0.5.7: firm +-1 deg deadband zero-crab heading hold on straight commands (0 on omni turns/strafe)
 STAIR_STRAIGHT_COURSE_TERRAINS = (
     "pyramid_stairs_inv",
     "pyramid_stairs",
@@ -282,7 +288,9 @@ STAIR_STRAIGHT_COURSE_TERRAINS = (
     "offset_pavers",
     "boxes",
 )
-STAIR_STRAIGHT_YAW_DEADBAND_RAD = math.radians(3.0)
+STAIR_STRAIGHT_YAW_DEADBAND_RAD = math.radians(1.0)
+STAIR_STRAIGHT_YAW_L2_SCALE = 16.0
+STAIR_STRAIGHT_YAW_L1_SCALE = 1.5
 STAIR_STRAIGHT_MAX_PENALTY = 6.0
 FRESH_GAIT_CONTACT_THRESHOLD_N = 10.0        # Wheel normal-contact threshold (~8% of 120 N static per-wheel load)
 FRESH_GAIT_MIN_CMD_SPEED = 0.1               # Planar XY command speed threshold (m/s) enabling uneven gait shaping
@@ -361,7 +369,7 @@ BOXES_MAX_ADJACENT_DROP_M = 0.20
 # Stair command bounds, hold time, and clean 8-terrain 20-column allocation (20% stairs_up)
 STAIR_COMMAND_RANGES = {
     "lin_vel_x": (-0.5, 0.85),
-    "lin_vel_y": (-0.4, 0.4),
+    "lin_vel_y": (-0.5, 0.5),
     "ang_vel_yaw": (-0.8, 0.8),
 }
 STAIR_COMMAND_RESAMPLING_TIME_S = 10.0
