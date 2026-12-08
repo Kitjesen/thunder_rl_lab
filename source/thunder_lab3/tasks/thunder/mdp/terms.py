@@ -609,6 +609,7 @@ def velocity_stall_penalty(
     smooth_target_ratio: float | None = None,
     smooth_terrains=None,
     hold_drift_scale: float = 0.0,
+    hold_l1_scale: float = 0.0,
     hold_cmd_max: float = 0.05,
     hold_deadband_mps: float = 0.04,
     hold_terrains=None,
@@ -636,13 +637,14 @@ def velocity_stall_penalty(
     ep_buf = getattr(env, 'episode_length_buf', None)
     past_grace = (ep_buf >= int(grace_steps)) if (ep_buf is not None and int(grace_steps) > 0) else torch.ones_like(active)
     cost = torch.where(active & past_grace, deficit, 0.0)
-    if float(hold_drift_scale) > 0.0:
+    if float(hold_drift_scale) > 0.0 or float(hold_l1_scale) > 0.0:
         h_terrains = HILL_HOLD_TERRAINS if hold_terrains is None else hold_terrains
         on_hold = _terrain_type_mask(env, h_terrains)
         holding = (cmd_speed <= float(hold_cmd_max)) & (cmd[:, 2].abs() <= float(hold_cmd_max))
         vel_mag = torch.linalg.vector_norm(vel_xy, dim=1)
-        drift = ((vel_mag - float(hold_deadband_mps)).clamp_min(0.0) / 0.25).square()
-        hold_pen = (float(hold_drift_scale) * drift).clamp(max=float(max_deficit))
+        excess_v = (vel_mag - float(hold_deadband_mps)).clamp_min(0.0) / 0.25
+        drift = float(hold_drift_scale) * excess_v.square() + float(hold_l1_scale) * excess_v
+        hold_pen = drift.clamp(max=float(max_deficit))
         cost = cost + torch.where(on_hold & holding & past_grace, hold_pen, 0.0)
     return cost
 
@@ -2475,6 +2477,7 @@ def stair_wheel_lock_l2(env, wheel_joint_cfg, sensor_cfg,
                         reverse_cmd_threshold=0.15, reverse_yaw_scale=0.0,
                         hill_hold_terrains=None, hill_hold_cmd_max=0.05,
                         hill_hold_deadband_mps=0.02, hill_hold_scale=0.0,
+                        hill_hold_l1_scale=0.0,
                         max_per_wheel=2.0):
     """Directional wheel speed, anti-backroll brake on steps, plus zero-cmd hill-hold wheel lock on stairs/slopes."""
     data = env.scene[wheel_joint_cfg.name].data
@@ -2489,7 +2492,8 @@ def stair_wheel_lock_l2(env, wheel_joint_cfg, sensor_cfg,
     air_err_sq = (v_rim_abs - air_db).clamp_min(0.0).square()
     gnd_cost = float(grounded_scale) * gnd_err_sq
     cmd = None
-    if float(reverse_scale) > 0.0 or (float(hill_hold_scale) > 0.0 and hill_hold_terrains is not None):
+    need_hill_hold = (float(hill_hold_scale) > 0.0 or float(hill_hold_l1_scale) > 0.0) and hill_hold_terrains is not None
+    if float(reverse_scale) > 0.0 or need_hill_hold:
         cmd = env.command_manager.get_command(command_name)
     if float(reverse_scale) > 0.0:
         cmd_vx = cmd[:, 0:1]
@@ -2509,10 +2513,11 @@ def stair_wheel_lock_l2(env, wheel_joint_cfg, sensor_cfg,
         ~_local_flat_mask_cfg(env, height_sensor_cfg, local_flat_x, local_flat_y, local_flat_max_ptp_m)
     )
     out = torch.where(on_steps, step_cost, 0.0)
-    if float(hill_hold_scale) > 0.0 and hill_hold_terrains is not None:
+    if need_hill_hold:
         is_hold = torch.linalg.vector_norm(cmd, dim=1) < float(hill_hold_cmd_max)
         on_hold = _terrain_type_mask(env, hill_hold_terrains) & is_hold
-        hold_gnd = float(hill_hold_scale) * (v_rim_abs - float(hill_hold_deadband_mps)).clamp_min(0.0).square()
+        hold_err = (v_rim_abs - float(hill_hold_deadband_mps)).clamp_min(0.0)
+        hold_gnd = float(hill_hold_scale) * hold_err.square() + float(hill_hold_l1_scale) * hold_err
         hold_pw = torch.where(c > 0.5, hold_gnd, float(airborne_scale) * air_err_sq)
         hold_cost = hold_pw.clamp(max=float(max_per_wheel)).sum(dim=1)
         out = torch.where(on_hold, hold_cost, out)

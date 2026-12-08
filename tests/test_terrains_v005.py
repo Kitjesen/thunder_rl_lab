@@ -83,7 +83,7 @@ def _assert_tile_mesh_valid(testcase: unittest.TestCase, mesh, origin, size=(8.0
 
 class TerrainsV005OfflineTests(unittest.TestCase):
     def test_v005_30col_layout_and_training_constants(self):
-        self.assertEqual(VERSION, "0.6.0")
+        self.assertEqual(VERSION, "0.6.1")
         self.assertEqual(TERRAIN_SCHEMA, "thunder_elbow_v0_6_0")
         self.assertEqual(FRESH_TERRAIN_NUM_COLS, 32)
         self.assertEqual(len(FRESH_TERRAIN_COL_COUNTS), 19)
@@ -228,8 +228,8 @@ class TerrainsV005OfflineTests(unittest.TestCase):
         self.assertAlmostEqual(float(top_hi.min()), -0.15, places=4)
 
     def test_scheduled_ppo_hyperparams_warmstart_and_fresh_windows(self):
-        # Warmstart: v0.6.0 exploration window (entropy 0.0035->0.0012, KL 0.008->0.006,
-        # student encoder LR 2.5e-4->1e-4); holds [0, 500], anneals [500, 2200].
+        # Warmstart: v0.6.1 calm polish window (entropy 0.0020->0.0012, KL 0.008->0.006,
+        # student encoder LR 2.0e-4->1e-4); holds [0, 200], anneals [200, 1800].
         warm_ent_init = min(ENTROPY_COEF, WARMSTART_ENTROPY_COEF_INIT)
         warm_kl_init = min(DESIRED_KL_INIT, WARMSTART_DESIRED_KL_INIT)
         warm_stu_lr = min(STUDENT_ENC_LR_INIT, WARMSTART_MAX_LEARNING_RATE)

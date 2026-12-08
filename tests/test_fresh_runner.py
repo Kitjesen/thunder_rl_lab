@@ -408,6 +408,19 @@ class FreshRunnerTests(unittest.TestCase):
             expected_log_std[-1] = 1.1
             self.assertTrue(torch.allclose(s_log_min.alg.policy.log_std.detach().exp(), expected_log_std, atol=1e-6))
 
+            # Warmstart max-std ceiling caps inflated std while preserving smaller dims intact
+            s_max = ThunderMoeCtsRunner(NativeSyntheticEnv(), runner_config(), str(Path(directory) / "s_max"), "cpu")
+            with patch.dict(os.environ, {
+                "NEWPOSE_WARMSTART_WEIGHTS_ONLY": "1",
+                "NEWPOSE_WARMSTART_MAX_STD": "0.50",
+            }):
+                s_max.load(ckpt_min)
+            expected_capped = torch.full_like(s_max.alg.policy.std, 0.35)
+            expected_capped[-1] = 0.50
+            self.assertTrue(torch.allclose(s_max.alg.policy.std.detach(), expected_capped, atol=1e-6))
+            self.assertAlmostEqual(s_max.environment_resume_status["warmstart_max_std"], 0.50)
+            self.assertAlmostEqual(s_max._compat_provenance["warmstart_max_std"], 0.50)
+
 
 if __name__ == "__main__":
     unittest.main()

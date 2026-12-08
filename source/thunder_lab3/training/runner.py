@@ -259,6 +259,26 @@ class ThunderMoeCtsRunner(MoeCtsRunner):
                 if not clamped:
                     raise ValueError("Policy exposes neither std nor log_std for NEWPOSE_WARMSTART_MIN_STD")
 
+            max_std_env = os.environ.get("NEWPOSE_WARMSTART_MAX_STD")
+            warmstart_max_std = None
+            if max_std_env:
+                warmstart_max_std = float(max_std_env)
+                if not math.isfinite(warmstart_max_std) or warmstart_max_std <= 0.0:
+                    raise ValueError("NEWPOSE_WARMSTART_MAX_STD must be finite and positive")
+                if warmstart_min_std is not None and warmstart_max_std < warmstart_min_std:
+                    raise ValueError("NEWPOSE_WARMSTART_MAX_STD must be >= NEWPOSE_WARMSTART_MIN_STD")
+                policy = self.alg.policy
+                clamped = False
+                with torch.no_grad():
+                    if getattr(policy, "std", None) is not None:
+                        policy.std.clamp_max_(warmstart_max_std)
+                        clamped = True
+                    if getattr(policy, "log_std", None) is not None:
+                        policy.log_std.clamp_max_(math.log(warmstart_max_std))
+                        clamped = True
+                if not clamped:
+                    raise ValueError("Policy exposes neither std nor log_std for NEWPOSE_WARMSTART_MAX_STD")
+
             self._prior_cumulative_updates = int(prior_updates)
             self._curriculum_schedule = {
                 "prior_updates": int(prior_updates),
@@ -278,6 +298,7 @@ class ThunderMoeCtsRunner(MoeCtsRunner):
                 warmstart_allow_urdf_change=allow_urdf_change,
                 warmstart_source_run_id=saved_prov.get("run_id"),
                 warmstart_min_std=warmstart_min_std,
+                warmstart_max_std=warmstart_max_std,
                 warmstart_initial_lr=warm_lr,
                 prior_cumulative_updates=int(prior_updates),
                 cumulative_updates=int(prior_updates),
@@ -293,6 +314,7 @@ class ThunderMoeCtsRunner(MoeCtsRunner):
                 "speed_start_iter": float(speed_start_iter),
                 "speed_catchup_rate": float(speed_catchup_rate),
                 "warmstart_min_std": warmstart_min_std,
+                "warmstart_max_std": warmstart_max_std,
                 "warmstart_initial_lr": warm_lr,
                 "allow_urdf_change": allow_urdf_change,
                 "course_restored": False,

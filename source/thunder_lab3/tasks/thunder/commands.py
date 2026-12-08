@@ -40,6 +40,9 @@ from .config import (
     STAIR_TRANSIENT_MIN_S,
     STAIR_UP_COMMAND_RANGES,
     STAIR_UP_MIN_FWD_VX,
+    STAIR_UP_REVERSE_CLIMB_PROB,
+    STAIR_UP_REVERSE_MAX_LEVEL,
+    STAIR_UP_REVERSE_VX_RANGE,
     WARMSTART_SPEED_CATCHUP_RATE,
     compute_terrain_level_updates,
     effective_speed_curriculum_iter,
@@ -301,19 +304,48 @@ class ThunderRLGymVelocityCommand(TerrainProgress, RLGymVelCommand):
         ep_buf = getattr(self._env, "episode_length_buf", None)
         mid_ep = (ep_buf[ids] > 0) if ep_buf is not None else torch.ones(len(ids), dtype=torch.bool, device=self.device)
 
-        # Keep normal upstairs climbs forward-moving (vx >= STAIR_UP_MIN_FWD_VX) so blind L9 students
-        # aren't stalled at Step 1 by backward pit-start commands; mid-episode bursts still drill reverse retreat
-        # and downstairs tiles sample full bidirectional (-0.75, 0.85) m/s.
+        # Keep L7-L9 upstairs climbs 100% forward-moving (vx >= STAIR_UP_MIN_FWD_VX) so blind L9 mastery
+        # is never drained by backward pit starts, while retaining a controlled demotion-exempt pure-reverse
+        # climb slice on L0-L6 upstairs tiles (D5/D6/E15). Downstairs tiles keep full bidirectional sampling.
         up_bwd = stairs_up_mask & (self.velocity_command_b[ids, 0] < -1.0e-6)
+        rev_climb_mask = torch.zeros(len(ids), dtype=torch.bool, device=self.device)
         if bool(up_bwd.any()):
-            ub_ids = ids[up_bwd]
-            raw_vx = self.velocity_command_b[ub_ids, 0]
-            hi_vx = self._env_command_ranges[ub_ids, 0, 1]
-            min_vx = torch.minimum(torch.full_like(hi_vx, float(STAIR_UP_MIN_FWD_VX)), hi_vx)
-            abs_vx = raw_vx.abs()
-            fwd_vx = torch.where(raw_vx < -0.10, abs_vx.clamp(min=min_vx, max=hi_vx), abs_vx.clamp(max=hi_vx))
-            self.velocity_command_b[ub_ids, 0] = fwd_vx
-            self._requested_velocity_command_b[ub_ids, 0] = fwd_vx
+            rev_prob = float(getattr(self.cfg, "stair_up_reverse_climb_prob", STAIR_UP_REVERSE_CLIMB_PROB))
+            rev_max_lvl = int(getattr(self.cfg, "stair_up_reverse_max_level", STAIR_UP_REVERSE_MAX_LEVEL))
+            terrain_obj = getattr(getattr(self._env, "scene", None), "terrain", None)
+            t_levels = getattr(terrain_obj, "terrain_levels", None) if terrain_obj is not None else None
+            if rev_prob > 0.0 and t_levels is not None:
+                low_lvl = t_levels[ids] <= rev_max_lvl
+                rev_elig = up_bwd & low_lvl & (self.velocity_command_b[ids, 0] < -0.10)
+                rev_climb_mask = rev_elig & (torch.rand(len(ids), device=self.device) < rev_prob)
+                if bool(rev_climb_mask.any()):
+                    rc_ids = ids[rev_climb_mask]
+                    lo_r, hi_r = STAIR_UP_REVERSE_VX_RANGE
+                    rc_vx = torch.empty(
+                        len(rc_ids), device=self.device, dtype=self.velocity_command_b.dtype
+                    ).uniform_(float(lo_r), float(hi_r))
+                    rc_vx = torch.clamp(
+                        rc_vx,
+                        min=self._env_command_ranges[rc_ids, 0, 0],
+                        max=self._env_command_ranges[rc_ids, 0, 1],
+                    )
+                    rc_cmd = torch.zeros(
+                        (len(rc_ids), 3), device=self.device, dtype=self.velocity_command_b.dtype
+                    )
+                    rc_cmd[:, 0] = rc_vx
+                    self.velocity_command_b[rc_ids] = rc_cmd
+                    self._requested_velocity_command_b[rc_ids] = rc_cmd
+                    self.had_disruptive_burst[rc_ids] = True
+            flip_bwd = up_bwd & (~rev_climb_mask)
+            if bool(flip_bwd.any()):
+                ub_ids = ids[flip_bwd]
+                raw_vx = self.velocity_command_b[ub_ids, 0]
+                hi_vx = self._env_command_ranges[ub_ids, 0, 1]
+                min_vx = torch.minimum(torch.full_like(hi_vx, float(STAIR_UP_MIN_FWD_VX)), hi_vx)
+                abs_vx = raw_vx.abs()
+                fwd_vx = torch.where(raw_vx < -0.10, abs_vx.clamp(min=min_vx, max=hi_vx), abs_vx.clamp(max=hi_vx))
+                self.velocity_command_b[ub_ids, 0] = fwd_vx
+                self._requested_velocity_command_b[ub_ids, 0] = fwd_vx
 
         burst_eligible = _terrain_type_mask(self._env, AGGRESSIVE_BURST_TERRAINS)[ids] & (~stair_mask)
         burst_mask = torch.zeros(len(ids), dtype=torch.bool, device=self.device)
@@ -359,7 +391,7 @@ class ThunderRLGymVelocityCommand(TerrainProgress, RLGymVelCommand):
         stair_trans_fired = torch.zeros(len(ids), dtype=torch.bool, device=self.device)
         stair_trans_mask = torch.zeros(len(ids), dtype=torch.bool, device=self.device)
         if straight_prob > 0.0:
-            straight_elig = stair_or_curb & (self.velocity_command_b[ids, 0].abs() > 0.20)
+            straight_elig = stair_or_curb & (~rev_climb_mask) & (self.velocity_command_b[ids, 0].abs() > 0.20)
             straight_mask = straight_elig & (torch.rand(len(ids), device=self.device) < straight_prob)
             if bool(straight_mask.any()):
                 s_ids = ids[straight_mask]
@@ -368,7 +400,7 @@ class ThunderRLGymVelocityCommand(TerrainProgress, RLGymVelCommand):
                 self._requested_velocity_command_b[s_ids, 1] = 0.0
                 self._requested_velocity_command_b[s_ids, 2] = 0.0
         if omni_prob > 0.0:
-            omni_elig = stair_or_curb & (~straight_mask)
+            omni_elig = stair_or_curb & (~straight_mask) & (~rev_climb_mask)
             omni_mask = omni_elig & (torch.rand(len(ids), device=self.device) < omni_prob)
             if bool(omni_mask.any()):
                 o_ids = ids[omni_mask]
@@ -403,7 +435,7 @@ class ThunderRLGymVelocityCommand(TerrainProgress, RLGymVelCommand):
             # instant reversal/retreat, and brisk spot-yaw; at episode reset (ep_len==0), schedule a
             # short 2.5-4.0s climb-in window on stair_trans_prob fraction so envs actually reach the
             # stairs/slope before receiving their mid-climb transient!
-            trans_base = (stair_mask | slope_mask) & (~burst_mask)
+            trans_base = (stair_mask | slope_mask) & (~burst_mask) & (~rev_climb_mask)
             new_moving = torch.linalg.vector_norm(self.velocity_command_b[ids, :2], dim=1) > 0.1
             reset_short_window = trans_base & (~mid_ep) & new_moving & (torch.rand(len(ids), device=self.device) < stair_trans_prob)
             if bool(reset_short_window.any()):
@@ -540,6 +572,7 @@ class ThunderRLGymVelocityCommand(TerrainProgress, RLGymVelCommand):
 
     def reset(self, env_ids=None):
         ids = env_indices(env_ids, self.num_envs, self.device)
+        self.had_disruptive_burst[ids] = False
         previous_lengths = self._env.episode_length_buf[ids].clone()
         self._env.episode_length_buf[ids] = 0
         try:
@@ -551,7 +584,6 @@ class ThunderRLGymVelocityCommand(TerrainProgress, RLGymVelCommand):
         self.commanded_move_distance[ids] = 0.0
         self.max_axis_distance[ids] = 0.0
         self.transient_timer[ids] = 0.0
-        self.had_disruptive_burst[ids] = False
         self._prev_command_b[ids] = 0.0
         self._anchor_heading(ids)
         return result
@@ -698,6 +730,8 @@ class ThunderRLGymVelocityCommandCfg(RLGymVelCommandCfg):
     limit_vel_curriculum: list[dict] = deepcopy(Go2CommandsCfg().base_velocity.limit_vel_curriculum)
     terrain_max_command_ranges: dict = terrain_command_ranges()
     stair_resampling_time: float = STAIR_COMMAND_RESAMPLING_TIME_S
+    stair_up_reverse_climb_prob: float = STAIR_UP_REVERSE_CLIMB_PROB
+    stair_up_reverse_max_level: int = STAIR_UP_REVERSE_MAX_LEVEL
     stair_straight_cmd_prob: float = STAIR_STRAIGHT_CMD_PROB
     stair_omni_cmd_prob: float = STAIR_OMNI_CMD_PROB
     stair_transient_burst_prob: float = STAIR_TRANSIENT_BURST_PROB

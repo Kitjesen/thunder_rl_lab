@@ -449,6 +449,29 @@ class CommandTests(unittest.TestCase):
         self.assertEqual(decisions[-1][0].tolist(), [False, False, False])
         self.assertEqual(decisions[-1][1].tolist(), [True, False, True])
 
+    def test_v061_controlled_reverse_climb_on_low_levels_only(self):
+        torch.manual_seed(42)
+        cfg = ThunderRLGymVelocityCommandCfg(debug_vis=False)
+        cfg.stair_transient_burst_prob = 0.0
+        n_lo, n_hi = 128, 64
+        term, env, _ = fixture(("pyramid_stairs_inv",) * (n_lo + n_hi), counter=5000 * 24, cfg=cfg)
+        names = list(TERRAIN_COMMAND_SOURCE)
+        env.scene.terrain.terrain_types = torch.full((n_lo + n_hi,), names.index("pyramid_stairs_inv"), dtype=torch.long)
+        env.scene.terrain.terrain_levels = torch.tensor(
+            [i % 7 for i in range(n_lo)] + [7 + (i % 3) for i in range(n_hi)], dtype=torch.long
+        )
+        term.reset()
+        # L7-L9 upstairs envs stay 100% forward (vx >= 0).
+        self.assertTrue(bool((term.command[n_lo:, 0] >= -1.0e-6).all()))
+        # L0-L6 upstairs envs retain pure straight reverse-climb drills (-0.65..-0.35, vy=wz=0)
+        # with had_disruptive_burst preserved across reset() so they never falsely demote!
+        lo_cmd = term.command[:n_lo]
+        rev = lo_cmd[:, 0] < -0.10
+        self.assertGreater(int(rev.sum()), 3)
+        self.assertTrue(bool(((lo_cmd[rev, 0] >= -0.651) & (lo_cmd[rev, 0] <= -0.349)).all()))
+        torch.testing.assert_close(lo_cmd[rev, 1:], torch.zeros_like(lo_cmd[rev, 1:]))
+        self.assertTrue(bool(term.had_disruptive_burst[:n_lo][rev].all()))
+
 
 if __name__ == "__main__":
     unittest.main()

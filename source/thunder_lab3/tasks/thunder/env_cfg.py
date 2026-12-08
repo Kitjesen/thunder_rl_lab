@@ -52,6 +52,7 @@ from .config import (
     FRESH_HILL_HOLD_CMD_MAX,
     FRESH_HILL_HOLD_DEADBAND_MPS,
     FRESH_HILL_HOLD_DRIFT_SCALE,
+    FRESH_HILL_HOLD_L1_SCALE,
     FRESH_HIP_LATERAL_L2_SCALE,
     FRESH_HIP_LATERAL_STD,
     FRESH_HIP_OUTWARD_L1_SCALE,
@@ -136,6 +137,7 @@ from .config import (
     FRESH_STAIR_WHEEL_LOCK_GND_SCALE,
     FRESH_STAIR_WHEEL_LOCK_HILL_HOLD_CMD_MAX,
     FRESH_STAIR_WHEEL_LOCK_HILL_HOLD_DEADBAND_MPS,
+    FRESH_STAIR_WHEEL_LOCK_HILL_HOLD_L1_SCALE,
     FRESH_STAIR_WHEEL_LOCK_HILL_HOLD_SCALE,
     FRESH_STAIR_WHEEL_LOCK_REVERSE_DEADBAND_MPS,
     FRESH_STAIR_WHEEL_LOCK_REVERSE_SCALE,
@@ -340,6 +342,7 @@ class FreshRewardsCfg(RewardsCfg):
                 'smooth_target_ratio':FRESH_VELOCITY_STALL_SMOOTH_TARGET_RATIO,
                 'smooth_terrains':mdp.SMOOTH_ROLLING_TERRAINS,
                 'hold_drift_scale':FRESH_HILL_HOLD_DRIFT_SCALE,
+                'hold_l1_scale':FRESH_HILL_HOLD_L1_SCALE,
                 'hold_cmd_max':FRESH_HILL_HOLD_CMD_MAX,
                 'hold_deadband_mps':FRESH_HILL_HOLD_DEADBAND_MPS,
                 'hold_terrains':mdp.HILL_HOLD_TERRAINS})
@@ -541,7 +544,8 @@ class FreshRewardsCfg(RewardsCfg):
                 'hill_hold_terrains':mdp.HILL_HOLD_TERRAINS,
                 'hill_hold_cmd_max':FRESH_STAIR_WHEEL_LOCK_HILL_HOLD_CMD_MAX,
                 'hill_hold_deadband_mps':FRESH_STAIR_WHEEL_LOCK_HILL_HOLD_DEADBAND_MPS,
-                'hill_hold_scale':FRESH_STAIR_WHEEL_LOCK_HILL_HOLD_SCALE})
+                'hill_hold_scale':FRESH_STAIR_WHEEL_LOCK_HILL_HOLD_SCALE,
+                'hill_hold_l1_scale':FRESH_STAIR_WHEEL_LOCK_HILL_HOLD_L1_SCALE})
     stair_drop_edge_penalty=RewardTermCfg(func=mdp.stair_drop_edge_penalty,
         weight=FRESH_STAIR_DROP_EDGE_WEIGHT,
         params={'wheel_cfg':FOOT_LINKS,'sensor_cfg':WHEEL_CONTACTS,'command_name':'base_velocity',
