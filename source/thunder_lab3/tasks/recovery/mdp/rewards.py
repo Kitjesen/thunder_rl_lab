@@ -49,6 +49,7 @@ def _indices(env):
         dev = robot.data.joint_pos.torch.device
         j_all = [robot.joint_names.index(n) for n in JOINTS]
         r_wheels = [robot.body_names.index(n) for n in WHEEL_BODIES]
+        r_calves = [robot.body_names.index(n) for n in RECOVERY_THIGH_CALF_BODY_NAMES[4:]]
         s_names = list(sensor.body_names)
         s_wheels = [s_names.index(n) for n in WHEEL_BODIES]
         s_nonwheel = [s_names.index(n) for n in RECOVERY_BODY_CONTACT_NAMES]
@@ -64,6 +65,7 @@ def _indices(env):
             "j_whl": torch.tensor(j_all[12:], dtype=torch.long, device=dev),
             "j_all": torch.tensor(j_all, dtype=torch.long, device=dev),
             "r_wheels": torch.tensor(r_wheels, dtype=torch.long, device=dev),
+            "r_calves": torch.tensor(r_calves, dtype=torch.long, device=dev),
             "r_scrape": torch.tensor(r_scrape, dtype=torch.long, device=dev),
             "s_wheels": torch.tensor(s_wheels, dtype=torch.long, device=dev),
             "s_nonwheel": torch.tensor(s_nonwheel, dtype=torch.long, device=dev),
@@ -745,15 +747,84 @@ def body_xy_anchor(env, deadband_m: float = 0.35, max_clip_m: float = 4.0) -> to
     return max(0.20, s["cw"]) * (s["xy_disp"] - float(deadband_m)).clamp(0.0, float(max_clip_m))
 
 
-def wheel_self_collision_guard(env, min_gap_m: float = RECOVERY_WHEEL_MIN_GAP_M) -> torch.Tensor:
-    """Penalizes ipsilateral front-rear wheel overlap (guards self-collision since Newton self_collision=False)."""
+def _point_segment_dist(pt: torch.Tensor, s0: torch.Tensor, s1: torch.Tensor) -> torch.Tensor:
+    """Exact 3D point-to-segment distance for batched tensors (..., 3)."""
+    v = s1 - s0
+    v2 = (v * v).sum(dim=-1, keepdim=True).clamp_min(1.0e-8)
+    t = ((pt - s0) * v).sum(dim=-1, keepdim=True) / v2
+    closest = s0 + t.clamp(0.0, 1.0) * v
+    return torch.linalg.vector_norm(pt - closest, dim=-1)
+
+
+def _segment_segment_dist(a0: torch.Tensor, a1: torch.Tensor, b0: torch.Tensor, b1: torch.Tensor) -> torch.Tensor:
+    """Exact batched 3D segment-segment distance (interior stationary point + 4 exact boundary edges)."""
+    u = a1 - a0
+    v = b1 - b0
+    w = a0 - b0
+    a = (u * u).sum(dim=-1, keepdim=True)
+    b = (u * v).sum(dim=-1, keepdim=True)
+    c = (v * v).sum(dim=-1, keepdim=True)
+    d = (u * w).sum(dim=-1, keepdim=True)
+    e = (v * w).sum(dim=-1, keepdim=True)
+    denom = (a * c - b * b).clamp_min(1.0e-8)
+    s_int = ((b * e - c * d) / denom).clamp(0.0, 1.0)
+    t_int = ((a * e - b * d) / denom).clamp(0.0, 1.0)
+    best = torch.linalg.vector_norm((a0 + s_int * u) - (b0 + t_int * v), dim=-1)
+    best = torch.minimum(best, _point_segment_dist(a0, b0, b1))
+    best = torch.minimum(best, _point_segment_dist(a1, b0, b1))
+    best = torch.minimum(best, _point_segment_dist(b0, a0, a1))
+    best = torch.minimum(best, _point_segment_dist(b1, a0, a1))
+    return best
+
+
+def wheel_self_collision_guard(
+    env,
+    min_gap_m: float = RECOVERY_WHEEL_MIN_GAP_M,
+    min_calf_gap_m: float = 0.17,
+    min_wheel_calf_gap_m: float = 0.20,
+) -> torch.Tensor:
+    """Penalizes ipsilateral front-rear wheel-wheel, wheel-shin, and shin-shin scissor crossing/self-collision."""
     idx = _indices(env)
-    wpos = torch.nan_to_num(env.scene["robot"].data.body_pos_w.torch[:, idx["r_wheels"], :], nan=0.0, posinf=0.0, neginf=0.0)  # [FR, FL, RR, RL]
+    bpos = torch.nan_to_num(env.scene["robot"].data.body_pos_w.torch, nan=0.0, posinf=0.0, neginf=0.0)
+    wpos = bpos[:, idx["r_wheels"], :]  # [FR, FL, RR, RL] wheel centers
     gap_r = torch.linalg.vector_norm(wpos[:, 0] - wpos[:, 2], dim=-1) - 2.0 * RECOVERY_WHEEL_RADIUS_M
     gap_l = torch.linalg.vector_norm(wpos[:, 1] - wpos[:, 3], dim=-1) - 2.0 * RECOVERY_WHEEL_RADIUS_M
-    pen_r = ((float(min_gap_m) - gap_r).clamp_min(0.0) / float(min_gap_m)).square()
-    pen_l = ((float(min_gap_m) - gap_l).clamp_min(0.0) / float(min_gap_m)).square()
-    return pen_r + pen_l
+    pen = (
+        ((float(min_gap_m) - gap_r).clamp_min(0.0) / float(min_gap_m)).square().clamp(max=6.0)
+        + ((float(min_gap_m) - gap_l).clamp_min(0.0) / float(min_gap_m)).square().clamp(max=6.0)
+    )
+    if "r_calves" in idx:
+        cpos = bpos[:, idx["r_calves"], :]  # [FR, FL, RR, RL] knee/calf origins
+        for f_i, r_i in ((0, 2), (1, 3)):  # Right pair (FR, RR) and Left pair (FL, RL)
+            d_cc = _segment_segment_dist(cpos[:, f_i], wpos[:, f_i], cpos[:, r_i], wpos[:, r_i])
+            d_fw_rc = _point_segment_dist(wpos[:, f_i], cpos[:, r_i], wpos[:, r_i])
+            d_rw_fc = _point_segment_dist(wpos[:, r_i], cpos[:, f_i], wpos[:, f_i])
+            if float(min_calf_gap_m) > 0.0:
+                pen = pen + ((float(min_calf_gap_m) - d_cc).clamp_min(0.0) / 0.06).square().clamp(max=6.0)
+            if float(min_wheel_calf_gap_m) > 0.0:
+                pen = pen + ((float(min_wheel_calf_gap_m) - d_fw_rc).clamp_min(0.0) / 0.06).square().clamp(max=6.0)
+                pen = pen + ((float(min_wheel_calf_gap_m) - d_rw_fc).clamp_min(0.0) / 0.06).square().clamp(max=6.0)
+    return pen
+
+
+def leg_torque_jam_penalty(
+    env,
+    torque_threshold_nm: float = 45.0,
+    torque_scale_nm: float = 25.0,
+    dq_scale: float = 0.35,
+    min_omega: float = 0.80,
+    max_neg_gz: float = 0.45,
+    active_after_s: float = 0.35,
+) -> torch.Tensor:
+    """Breaks mechanical leg scissor-jams: penalizes high-torque zero-velocity leg stalls while fallen & not rolling."""
+    s = _shared_state(env)
+    ep_time_s = env.episode_length_buf.float() * float(getattr(env, "step_dt", 0.02))
+    active = ((ep_time_s >= float(active_after_s)) & (s["neg_gz"] < float(max_neg_gz))).float()
+    w_xy = torch.linalg.vector_norm(s["ang_vel"][:, :2], dim=-1)
+    torso_stall = ((float(min_omega) - w_xy) / max(float(min_omega), 1.0e-6)).clamp(0.0, 1.0)
+    tau_ex = ((s["tau_leg"].abs() - float(torque_threshold_nm)).clamp_min(0.0) / float(torque_scale_nm)).square().clamp(max=4.0)
+    joint_stuck = torch.exp(-(s["dq_leg"] / float(dq_scale)).square())
+    return active * torso_stall * (tau_ex * joint_stuck).sum(dim=1).clamp(max=8.0)
 
 
 def safe_flip_speed_cap(

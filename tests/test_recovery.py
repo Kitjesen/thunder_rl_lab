@@ -862,6 +862,78 @@ class TestRecoveryConfigAndSafety(unittest.TestCase):
         torch.testing.assert_close(aug_c[2], critic[0])
         torch.testing.assert_close(aug_c[3], -critic[1])
 
+    def test_v008_calf_scissor_guard_and_torque_jam_breaker(self):
+        from thunder_lab3.tasks.recovery.mdp.rewards import leg_torque_jam_penalty, wheel_self_collision_guard
+
+        # 1. Full ipsilateral wheel+shin clearance: standing=0, crossed shins (wheels apart!) heavily penalized
+        bpos = torch.zeros(2, 8, 3)  # [0..3]=wheels FR,FL,RR,RL ; [4..7]=calves FR,FL,RR,RL
+        # Row 0: normal standing POSE (front x=+0.36, rear x=-0.36, wheel z=0.10, knee z=0.35)
+        bpos[0, 0] = torch.tensor([0.36, -0.25, 0.10])
+        bpos[0, 1] = torch.tensor([0.36, 0.25, 0.10])
+        bpos[0, 2] = torch.tensor([-0.36, -0.25, 0.10])
+        bpos[0, 3] = torch.tensor([-0.36, 0.25, 0.10])
+        bpos[0, 4] = torch.tensor([0.25, -0.25, 0.35])
+        bpos[0, 5] = torch.tensor([0.25, 0.25, 0.35])
+        bpos[0, 6] = torch.tensor([-0.25, -0.25, 0.35])
+        bpos[0, 7] = torch.tensor([-0.25, 0.25, 0.35])
+        # Row 1: X-scissor crossed right shins (wheels 0.32 m apart so wheel-wheel gap=0.12 > 0.08 -> 0,
+        # yet FR shin & RR shin literally intersect at x=0, y=-0.25, z=0.22!)
+        bpos[1] = bpos[0].clone()
+        bpos[1, 4] = torch.tensor([0.10, -0.25, 0.12])   # FR knee
+        bpos[1, 0] = torch.tensor([-0.16, -0.25, 0.32])  # FR wheel swung back
+        bpos[1, 6] = torch.tensor([-0.10, -0.25, 0.12])  # RR knee
+        bpos[1, 2] = torch.tensor([0.16, -0.25, 0.32])   # RR wheel swung forward (d_ww=0.32m!)
+
+        class _WrapTensor:
+            def __init__(self, t):
+                self.torch = t
+
+        class _FakeRobot:
+            class _Data:
+                body_pos_w = _WrapTensor(bpos)
+            data = _Data()
+
+        class _MockScissorEnv:
+            scene = {"robot": _FakeRobot()}
+            _recovery_reward_indices = {
+                "r_wheels": torch.tensor([0, 1, 2, 3], dtype=torch.long),
+                "r_calves": torch.tensor([4, 5, 6, 7], dtype=torch.long),
+            }
+
+        sc = wheel_self_collision_guard(_MockScissorEnv(), min_gap_m=0.08, min_calf_gap_m=0.17, min_wheel_calf_gap_m=0.20)
+        self.assertEqual(float(sc[0]), 0.0)
+        self.assertGreaterEqual(float(sc[1]), 6.0)  # Exact d_cc=0.0 catches X-crossed calves even when wheel-wheel gap > 0.08!
+
+        # 2. leg_torque_jam_penalty: 0 when upright or actively moving; strong when fallen + stalled + 80 Nm zero-vel jam
+        class _MockJamEnv:
+            common_step_counter = 1000
+            step_dt = 0.02
+            episode_length_buf = torch.tensor([60, 60, 60])
+            _recovery_reward_step_cache = (
+                1000,
+                {
+                    "state": {
+                        "neg_gz": torch.tensor([0.99, -0.92, -0.92]),  # row 0 upright, row 1 rolling, row 2 jammed
+                        "ang_vel": torch.tensor([[0.0, 0.0, 0.0], [1.5, 0.0, 0.0], [0.01, 0.0, 0.0]]),
+                        "tau_leg": torch.tensor([
+                            [80.0] + [0.0] * 11,
+                            [80.0] + [0.0] * 11,
+                            [-80.0, -50.0] + [0.0] * 10,
+                        ]),
+                        "dq_leg": torch.tensor([
+                            [0.0] * 12,
+                            [0.0] * 12,
+                            [0.01, 0.02] + [0.0] * 10,
+                        ]),
+                    }
+                },
+            )
+
+        jam = leg_torque_jam_penalty(_MockJamEnv())
+        self.assertEqual(float(jam[0]), 0.0)    # Upright -> zero
+        self.assertEqual(float(jam[1]), 0.0)    # Actively rolling -> zero
+        self.assertGreater(float(jam[2]), 1.8)  # Fallen + stalled + 80 Nm zero-vel -> strong unjam signal
+
 
 if __name__ == "__main__":
     unittest.main()

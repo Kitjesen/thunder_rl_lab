@@ -395,7 +395,21 @@ class RecoveryRewardsCfg:
     )
     body_xy_anchor = RewardTermCfg(func=rec_mdp.body_xy_anchor, weight=-0.60)
     wheel_self_collision = RewardTermCfg(
-        func=rec_mdp.wheel_self_collision_guard, weight=-15.0, params={"min_gap_m": 0.08}
+        func=rec_mdp.wheel_self_collision_guard,
+        weight=-15.0,
+        params={"min_gap_m": 0.08, "min_calf_gap_m": 0.17, "min_wheel_calf_gap_m": 0.20},
+    )
+    leg_torque_jam = RewardTermCfg(
+        func=rec_mdp.leg_torque_jam_penalty,
+        weight=-4.0,
+        params={
+            "torque_threshold_nm": 45.0,
+            "torque_scale_nm": 25.0,
+            "dq_scale": 0.35,
+            "min_omega": 0.80,
+            "max_neg_gz": 0.45,
+            "active_after_s": 0.35,
+        },
     )
     safe_flip_speed_cap = RewardTermCfg(
         func=rec_mdp.safe_flip_speed_cap,
