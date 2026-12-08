@@ -681,7 +681,7 @@ def configure_randomization(cfg):
     cfg.events.randomize_motor_zero_offset = EventTermCfg(
         func=randomize_action_joint_pos_offset,
         mode="reset",
-        params={"action_term_name": "joint_pos", "offset_range": (-0.035, 0.035)},
+        params={"action_term_name": "joint_pos", "offset_range": (-0.025, 0.025)},
     )
     cfg.events.randomize_push_robot = EventTermCfg(
         func=mdp.push_by_setting_velocity,

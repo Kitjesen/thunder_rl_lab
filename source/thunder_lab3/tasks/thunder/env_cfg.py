@@ -30,6 +30,8 @@ from .config import (
     BRAKING_PITCH_ROLL_RATE_L2_WEIGHT,
     CONTACT_FORCE_THRESHOLD_N,
     EVAL_TERRAIN_MAP,
+    FLAT_LEG_TORQUE_STRAIGHT_SCALE,
+    FLAT_WHEEL_TORQUE_FIGHT_WEIGHT,
     FRESH_ACTION_RATE_L2_WEIGHT,
     FRESH_ACTION_SMOOTHNESS_L2_WEIGHT,
     FRESH_CROSSFALL_WHEEL_AIR_SCALE,
@@ -89,6 +91,7 @@ from .config import (
     HIP_TORQUE_DEADBAND_MAX_PENALTY,
     HIP_TORQUE_DEADBAND_NM,
     HIP_TORQUE_DEADBAND_WEIGHT,
+    HIP_TORQUE_FLAT_SCALE,
     KNEE_COLLAPSE_GUARD_L2_WEIGHT,
     KNEE_COLLAPSE_MIN_CALF_RAD,
     KNEE_COLLAPSE_PURE_YAW_MIN_CALF_RAD,
@@ -111,6 +114,7 @@ from .config import (
     REGEN_BUS_POWER_THRESHOLD_W,
     REGEN_JOINT_POWER_SCALE_W,
     REGEN_JOINT_POWER_THRESHOLD_W,
+    REGEN_POWER_BARRIER_LINEAR_KNEE,
     REGEN_POWER_BARRIER_MAX_PENALTY,
     REGEN_POWER_BARRIER_WEIGHT,
     STAIR_OBLIQUE_MAX_RAD,
@@ -126,6 +130,7 @@ from .config import (
     STAIR_STRAIGHT_MAX_PENALTY,
     STAIR_STRAIGHT_ROLL_DEADBAND,
     STAIR_STRAIGHT_VY_WEIGHT,
+    STAIR_STRAIGHT_WZ_DEADBAND_RAD_S,
     STAIR_STRAIGHT_WZ_WEIGHT,
     STAIR_STRAIGHT_YAW_DEADBAND_RAD,
     STAIR_STRAIGHT_YAW_WEIGHT,
@@ -266,13 +271,19 @@ class FreshRewardsCfg(RewardsCfg):
                 'wide_std':FRESH_TRACK_YAW_WIDE_STD,'wide_weight':FRESH_TRACK_YAW_WIDE_WEIGHT,
                 'wide_min_cmd':FRESH_TRACK_YAW_WIDE_MIN_CMD_RAD_S})
     lin_vel_z_l2=RewardTermCfg(func=go2_rewards.lin_vel_z_l2,weight=-2.)
-    # Scaled for 49.15 kg Thunder V5 (120 Nm legs, 17 Nm wheels); thigh/calf use full L2 while hips
-    # use a 10 Nm deadband (zero below static gravity load) to kill 16-28 Nm internal cruise squeeze.
-    joint_torques_l2=RewardTermCfg(func=lab_mdp.joint_torques_l2,weight=FRESH_JOINT_TORQUES_L2_WEIGHT,params={'asset_cfg':THIGH_CALF})
+    # Scaled for 49.15 kg Thunder V5 (120 Nm legs, 17 Nm wheels); thigh/calf add 4x straight flat cruise
+    # discipline, hips use 8 Nm deadband + 2x flat scale, and flat wheels penalize opposing torque fight.
+    joint_torques_l2=RewardTermCfg(func=mdp.terrain_aware_leg_torques_l2,weight=FRESH_JOINT_TORQUES_L2_WEIGHT,
+        params={'asset_cfg':THIGH_CALF,'command_name':'base_velocity',
+                'flat_straight_scale':FLAT_LEG_TORQUE_STRAIGHT_SCALE,'lateral_std':FRESH_HIP_LATERAL_STD})
     hip_torque_deadband_l2=RewardTermCfg(func=mdp.hip_torque_deadband_l2,weight=HIP_TORQUE_DEADBAND_WEIGHT,
         params={'asset_cfg':HIPS,'command_name':'base_velocity','deadband_nm':HIP_TORQUE_DEADBAND_NM,
-                'lateral_std':FRESH_HIP_LATERAL_STD,'max_penalty':HIP_TORQUE_DEADBAND_MAX_PENALTY})
+                'lateral_std':FRESH_HIP_LATERAL_STD,'flat_scale':HIP_TORQUE_FLAT_SCALE,
+                'max_penalty':HIP_TORQUE_DEADBAND_MAX_PENALTY})
     wheel_torques_l2=RewardTermCfg(func=lab_mdp.joint_torques_l2,weight=FRESH_WHEEL_TORQUES_L2_WEIGHT,params={'asset_cfg':WHEELS})
+    flat_wheel_torque_fight_l2=RewardTermCfg(func=mdp.flat_wheel_torque_fight_l2,weight=FLAT_WHEEL_TORQUE_FIGHT_WEIGHT,
+        params={'asset_cfg':WHEELS,'command_name':'base_velocity','axis_signs':URDF_WHEEL_AXIS_SIGNS,
+                'lateral_std':FRESH_HIP_LATERAL_STD})
     joint_acc_l2=RewardTermCfg(func=go2_rewards.clipped_joint_acc_l2,weight=-3.e-7,
         params={'asset_cfg':LEGS,'max_penalty':1.e8})
     joint_power=RewardTermCfg(func=mdp.asymmetric_joint_power,weight=FRESH_JOINT_POWER_WEIGHT,
@@ -296,8 +307,8 @@ class FreshRewardsCfg(RewardsCfg):
     stair_straight_course_l2=RewardTermCfg(func=mdp.StairStraightCourse,weight=STAIR_STRAIGHT_COURSE_WEIGHT,
         params={'command_name':'base_velocity','yaw_deadband_rad':STAIR_STRAIGHT_YAW_DEADBAND_RAD,
                 'roll_deadband':STAIR_STRAIGHT_ROLL_DEADBAND,'yaw_weight':STAIR_STRAIGHT_YAW_WEIGHT,
-                'vy_weight':STAIR_STRAIGHT_VY_WEIGHT,'wz_weight':STAIR_STRAIGHT_WZ_WEIGHT,
-                'max_penalty':STAIR_STRAIGHT_MAX_PENALTY})
+                'vy_weight':STAIR_STRAIGHT_VY_WEIGHT,'wz_deadband_rad_s':STAIR_STRAIGHT_WZ_DEADBAND_RAD_S,
+                'wz_weight':STAIR_STRAIGHT_WZ_WEIGHT,'max_penalty':STAIR_STRAIGHT_MAX_PENALTY})
     stair_riser_impact_l2=RewardTermCfg(func=mdp.stair_riser_impact_l2,weight=STAIR_RISER_IMPACT_WEIGHT,
         params={'sensor_cfg':WHEEL_CONTACTS,'threshold_n':STAIR_RISER_IMPACT_THRESHOLD_N,
                 'scale_n':STAIR_RISER_IMPACT_SCALE_N,'max_penalty':STAIR_RISER_IMPACT_MAX_PENALTY})
@@ -379,7 +390,8 @@ class FreshRewardsCfg(RewardsCfg):
     regen_bus_power_barrier_l2=RewardTermCfg(func=mdp.regen_bus_power_barrier_l2,weight=REGEN_POWER_BARRIER_WEIGHT,
         params={'asset_cfg':ALL_ACTUATED,'total_threshold_w':REGEN_BUS_POWER_THRESHOLD_W,
                 'total_scale_w':REGEN_BUS_POWER_SCALE_W,'joint_threshold_w':REGEN_JOINT_POWER_THRESHOLD_W,
-                'joint_scale_w':REGEN_JOINT_POWER_SCALE_W,'max_penalty':REGEN_POWER_BARRIER_MAX_PENALTY})
+                'joint_scale_w':REGEN_JOINT_POWER_SCALE_W,'linear_knee':REGEN_POWER_BARRIER_LINEAR_KNEE,
+                'max_penalty':REGEN_POWER_BARRIER_MAX_PENALTY})
     knee_collapse_guard_l2=RewardTermCfg(func=mdp.knee_collapse_guard_l2,weight=KNEE_COLLAPSE_GUARD_L2_WEIGHT,
         params={'asset_cfg':CALVES,'min_calf_rad':KNEE_COLLAPSE_MIN_CALF_RAD,
                 'smooth_terrains':mdp.SMOOTH_ROLLING_TERRAINS + mdp.CROSSFALL_TERRAINS,

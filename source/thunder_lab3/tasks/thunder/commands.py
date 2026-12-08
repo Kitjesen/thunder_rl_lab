@@ -27,9 +27,14 @@ from .config import (
     STAIR_COMMAND_RESAMPLING_TIME_S,
     STAIR_MANEUVER_APPROACH_MAX_S,
     STAIR_MANEUVER_APPROACH_MIN_S,
+    STAIR_MANEUVER_CORRIDOR_REV_MAX_S,
+    STAIR_MANEUVER_CORRIDOR_REV_MIN_X_M,
     STAIR_MANEUVER_HOLD_MAX_S,
     STAIR_MANEUVER_HOLD_MIN_S,
     STAIR_MANEUVER_PROB,
+    STAIR_MANEUVER_PROMOTE_PROGRESS_RATIO,
+    STAIR_MANEUVER_YAW_HOLD_MAX_S,
+    STAIR_MANEUVER_YAW_HOLD_MIN_S,
     STAIR_MID_STOP_MAX_S,
     STAIR_MID_STOP_MIN_S,
     STAIR_MID_STOP_PROB,
@@ -97,9 +102,9 @@ AGGRESSIVE_BURST_TERRAINS = (
 TERRAIN_COMMAND_OVERRIDES = {
     "pyramid_stairs": STAIR_COMMAND_RANGES,
     "pyramid_stairs_inv": STAIR_COMMAND_RANGES,
-    "long_stairs_up": {"lin_vel_x": (-0.75, 1.0), "lin_vel_y": (-0.35, 0.35), "ang_vel_yaw": (-1.0, 1.0)},
-    "wide_stairs_up": {"lin_vel_x": (-0.75, 1.0), "lin_vel_y": (-0.35, 0.35), "ang_vel_yaw": (-1.0, 1.0)},
-    "wide_stairs_down": {"lin_vel_x": (-0.75, 1.0), "lin_vel_y": (-0.35, 0.35), "ang_vel_yaw": (-1.0, 1.0)},
+    "long_stairs_up": {"lin_vel_x": (-0.75, 1.0), "lin_vel_y": (-0.35, 0.35), "ang_vel_yaw": (-1.4, 1.4)},
+    "wide_stairs_up": {"lin_vel_x": (-0.75, 1.0), "lin_vel_y": (-0.35, 0.35), "ang_vel_yaw": (-1.4, 1.4)},
+    "wide_stairs_down": {"lin_vel_x": (-0.75, 1.0), "lin_vel_y": (-0.35, 0.35), "ang_vel_yaw": (-1.4, 1.4)},
     "ramp_stair_split_up": {"lin_vel_x": (-0.75, 1.0), "lin_vel_y": (-0.4, 0.4), "ang_vel_yaw": (-0.8, 0.8)},
     "ramp_stair_split_down": {"lin_vel_x": (-0.75, 1.0), "lin_vel_y": (-0.4, 0.4), "ang_vel_yaw": (-0.8, 0.8)},
     "single_curb_step": {"lin_vel_x": (-1.2, 1.5), "lin_vel_y": (-0.5, 0.5), "ang_vel_yaw": (-1.0, 1.0)},
@@ -195,6 +200,7 @@ class ThunderRLGymVelocityCommand(TerrainProgress, RLGymVelCommand):
         self.cumulative_updates_metric = torch.zeros(self.num_envs, dtype=torch.float, device=self.device)
         self.transient_timer = torch.zeros(self.num_envs, dtype=torch.float, device=self.device)
         self._prev_command_b = torch.zeros(self.num_envs, 3, dtype=torch.float, device=self.device)
+        self.had_stair_maneuver = torch.zeros(self.num_envs, dtype=torch.bool, device=self.device)
 
     def _update_command_range_curriculum(self):
         if self._curriculum_stages:
@@ -282,10 +288,19 @@ class ThunderRLGymVelocityCommand(TerrainProgress, RLGymVelCommand):
 
         corridor_mask = corridor_stairs(self._env)[ids]
         stair_mask = (stairs(self._env) | ramp_stairs(self._env))[ids] | corridor_mask
-        # On one-way corridor stairs, initial starts (ep_len < 80) always enter +X onto the stairs
-        # rather than reversing off the short 0.4 m back ramp; once on stairs (ep_len >= 80), -vx reversal is free.
+        # On one-way corridor stairs, initial starts (ep_len < 80) or positions still near the
+        # spawn pad (rel_x < STAIR_MANEUVER_CORRIDOR_REV_MIN_X_M) always enter +X onto the stairs
+        # rather than reversing off the short 0.4 m rear transition wall.
         ep_len = self._env.episode_length_buf[ids]
-        corridor_start = corridor_mask & (ep_len < 80) & (self.velocity_command_b[ids, 0] < 0.0)
+        origins = getattr(getattr(self._env, "scene", None), "env_origins", None)
+        pos_attr = getattr(getattr(self.robot, "data", None), "root_pos_w", None)
+        if origins is not None and pos_attr is not None:
+            pos_t = pos_attr.torch if hasattr(pos_attr, "torch") else pos_attr
+            corridor_rel_x = pos_t[ids, 0] - origins[ids, 0]
+            corridor_near_back = corridor_mask & ((ep_len < 80) | (corridor_rel_x < float(STAIR_MANEUVER_CORRIDOR_REV_MIN_X_M)))
+        else:
+            corridor_near_back = corridor_mask & (ep_len < 80)
+        corridor_start = corridor_near_back & (self.velocity_command_b[ids, 0] < 0.0)
         if bool(corridor_start.any()):
             cs_ids = ids[corridor_start]
             self.velocity_command_b[cs_ids, 0] = self.velocity_command_b[cs_ids, 0].abs().clamp(
@@ -380,6 +395,7 @@ class ThunderRLGymVelocityCommand(TerrainProgress, RLGymVelCommand):
                     self.time_left[stop_ids] = torch.empty(
                         len(stop_ids), device=self.device, dtype=self.time_left.dtype
                     ).uniform_(float(STAIR_MID_STOP_MIN_S), float(STAIR_MID_STOP_MAX_S))
+                    self.had_stair_maneuver[stop_ids] = True
                     burst_mask = burst_mask | mid_stop_mask
             elif stair_maneuver_prob > 0.0:
                 mid_maneuver_eligible = stair_mask & (ep_len >= 80)
@@ -392,11 +408,26 @@ class ThunderRLGymVelocityCommand(TerrainProgress, RLGymVelCommand):
                         prev_cmd[mid_maneuver_mask],
                         self._env_command_ranges[m_ids],
                     )
+                    # Prevent corridor stairs near the rear boundary from reversing into the back cliff wall.
+                    near_back_rev = corridor_near_back[mid_maneuver_mask] & (m_cmd[:, 0] < 0.0)
+                    if bool(near_back_rev.any()):
+                        m_cmd[near_back_rev] = 0.0
                     self.velocity_command_b[m_ids] = m_cmd
                     self._requested_velocity_command_b[m_ids] = m_cmd
-                    self.time_left[m_ids] = torch.empty(
+                    hold = torch.empty(
                         len(m_ids), device=self.device, dtype=self.time_left.dtype
                     ).uniform_(float(STAIR_MANEUVER_HOLD_MIN_S), float(STAIR_MANEUVER_HOLD_MAX_S))
+                    is_spot_yaw = (m_cmd[:, 0].abs() < 0.05) & (m_cmd[:, 2].abs() > 0.30)
+                    if bool(is_spot_yaw.any()):
+                        yaw_hold = torch.empty(
+                            len(m_ids), device=self.device, dtype=self.time_left.dtype
+                        ).uniform_(float(STAIR_MANEUVER_YAW_HOLD_MIN_S), float(STAIR_MANEUVER_YAW_HOLD_MAX_S))
+                        hold = torch.where(is_spot_yaw, yaw_hold, hold)
+                    corr_rev = corridor_mask[mid_maneuver_mask] & (m_cmd[:, 0] < 0.0)
+                    if bool(corr_rev.any()):
+                        hold = torch.where(corr_rev, hold.clamp(max=float(STAIR_MANEUVER_CORRIDOR_REV_MAX_S)), hold)
+                    self.time_left[m_ids] = hold
+                    self.had_stair_maneuver[m_ids] = True
                     burst_mask = burst_mask | mid_maneuver_mask
 
                 # Schedule a short 2.2-4.2 s approach window on stair_maneuver_prob of early stair starts
@@ -439,6 +470,7 @@ class ThunderRLGymVelocityCommand(TerrainProgress, RLGymVelCommand):
                     self.velocity_command_b[c_ids, 1] = 0.0
                     self.velocity_command_b[c_ids, 2] = 0.0
                     self._requested_velocity_command_b[c_ids] = self.velocity_command_b[c_ids]
+                    self.had_stair_maneuver[c_ids] = True
 
         straight_prob = float(getattr(self.cfg, "stair_straight_cmd_prob", STAIR_STRAIGHT_CMD_PROB))
         if straight_prob > 0.0:
@@ -537,6 +569,7 @@ class ThunderRLGymVelocityCommand(TerrainProgress, RLGymVelCommand):
         self.commanded_move_distance[ids] = 0.0
         self.transient_timer[ids] = 0.0
         self._prev_command_b[ids] = 0.0
+        self.had_stair_maneuver[ids] = False
         return result
 
 
@@ -593,6 +626,8 @@ class ThunderTerrainLevels(TerrainLevelsVelGym):
             torch.full((len(ids),), 0.5, dtype=projected.dtype, device=env.device),
         )
 
+        maneuver_buf = getattr(command, "had_stair_maneuver", None)
+        maneuver_mask = maneuver_buf[ids] if maneuver_buf is not None else None
         move_up, move_down = compute_terrain_level_updates(
             maximum_distance=command.max_move_distance[ids],
             terrain_length=terrain_length,
@@ -600,6 +635,8 @@ class ThunderTerrainLevels(TerrainLevelsVelGym):
             projected_move_distance=projected,
             commanded_move_distance=commanded,
             stall_progress_ratio=stall_ratio,
+            maneuver_mask=maneuver_mask,
+            maneuver_promote_ratio=STAIR_MANEUVER_PROMOTE_PROGRESS_RATIO,
         )
         terrain.update_env_origins(ids, move_up, move_down)
 

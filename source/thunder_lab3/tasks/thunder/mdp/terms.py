@@ -16,6 +16,8 @@ from ..config import (
     AIRBORNE_WHEEL_SPIN_MARGIN_MPS,
     AIRBORNE_WHEEL_SPIN_MAX_PENALTY,
     AIRBORNE_WHEEL_SPIN_YAW_LEVER_M,
+    BASE_CONTACT_NON_PYRAMID_THRESHOLD_N,
+    FLAT_LEG_TORQUE_STRAIGHT_SCALE,
     FRESH_JOINT_NEG_POWER_SCALE,
     FRESH_TRACK_YAW_STD,
     FRESH_TRACK_YAW_WIDE_MIN_CMD_RAD_S,
@@ -23,6 +25,7 @@ from ..config import (
     FRESH_TRACK_YAW_WIDE_WEIGHT,
     HIP_TORQUE_DEADBAND_MAX_PENALTY,
     HIP_TORQUE_DEADBAND_NM,
+    HIP_TORQUE_FLAT_SCALE,
     KNEE_COLLAPSE_MIN_CALF_RAD,
     KNEE_COLLAPSE_PURE_YAW_MIN_CALF_RAD,
     LEG_TORQUE_BARRIER_MAX_PENALTY,
@@ -37,6 +40,7 @@ from ..config import (
     REGEN_BUS_POWER_THRESHOLD_W,
     REGEN_JOINT_POWER_SCALE_W,
     REGEN_JOINT_POWER_THRESHOLD_W,
+    REGEN_POWER_BARRIER_LINEAR_KNEE,
     REGEN_POWER_BARRIER_MAX_PENALTY,
     STAIR_RISER_IMPACT_MAX_PENALTY,
     STAIR_RISER_IMPACT_SCALE_N,
@@ -46,6 +50,7 @@ from ..config import (
     STAIR_STRAIGHT_MAX_PENALTY,
     STAIR_STRAIGHT_ROLL_DEADBAND,
     STAIR_STRAIGHT_VY_WEIGHT,
+    STAIR_STRAIGHT_WZ_DEADBAND_RAD_S,
     STAIR_STRAIGHT_WZ_WEIGHT,
     STAIR_STRAIGHT_YAW_DEADBAND_RAD,
     STAIR_STRAIGHT_YAW_WEIGHT,
@@ -729,29 +734,37 @@ class PureYawTrotRhythm(ManagerTermBase):
 
 
 def obstacle_trot_cadence(env, sensor_cfg, command_name='base_velocity', force_threshold=10.0,
-                          cmd_threshold=0.1, obstacle_terrains=CLIMBING_OBSTACLE_TERRAINS):
-    """Reward crisp 2-beat diagonal trot contact (FR+RL vs FL+RR) on climbing obstacles (excludes stairs_down)."""
+                          cmd_threshold=0.1, yaw_cmd_threshold=0.30, obstacle_terrains=CLIMBING_OBSTACLE_TERRAINS):
+    """Reward crisp 2-beat diagonal trot contact (FR+RL vs FL+RR) on climbing obstacles and mid-stair spot yaw."""
     forces = tensor(env.scene.sensors[sensor_cfg.name].data.net_normal_forces_w)[:, sensor_cfg.body_ids].norm(dim=-1)
     grounded = forces > float(force_threshold)
     # Canonical WHEEL_CONTACTS order (preserve_order=True): [0:FR, 1:FL, 2:RR, 3:RL].
     trot = (grounded[:, 0] == grounded[:, 3]) & (grounded[:, 1] == grounded[:, 2]) & (grounded[:, 0] != grounded[:, 1])
-    moving = torch.linalg.vector_norm(env.command_manager.get_command(command_name)[:, :2], dim=1) > float(cmd_threshold)
+    cmd = env.command_manager.get_command(command_name)
+    moving_xy = torch.linalg.vector_norm(cmd[:, :2], dim=1) > float(cmd_threshold)
+    turning_yaw = cmd[:, 2].abs() > float(yaw_cmd_threshold)
     on_obstacle = _terrain_type_mask(env, obstacle_terrains)
-    return (trot & moving & on_obstacle).float()
+    on_stairs_down = _terrain_type_mask(env, STAIRS_DOWN_TERRAINS)
+    active = (on_obstacle & (moving_xy | turning_yaw)) | (on_stairs_down & turning_yaw)
+    return (trot & active).float()
 
 
 def obstacle_stride_clearance(env, sensor_cfg, command_name='base_velocity', min_air_time=0.12,
-                              max_air_time=0.32, cmd_threshold=0.1,
+                              max_air_time=0.32, cmd_threshold=0.1, yaw_cmd_threshold=0.30,
                               obstacle_terrains=CLIMBING_OBSTACLE_TERRAINS):
-    """Reward deliberate stair/obstacle foot swing clearance (0.12-0.32 s) on climbing obstacles (excludes stairs_down)."""
+    """Reward deliberate stair/obstacle foot swing clearance (0.12-0.32 s) on climbing obstacles and mid-stair spot yaw."""
     sensor = env.scene.sensors[sensor_cfg.name]
     first_contact = tensor(sensor.compute_first_contact(env.step_dt))[:, sensor_cfg.body_ids].float()
     last_air = tensor(sensor.data.last_air_time)[:, sensor_cfg.body_ids]
     max_span = max(float(max_air_time) - float(min_air_time), 0.0)
     bonus = (last_air - float(min_air_time)).clamp(min=0.0, max=max_span)
-    moving = torch.linalg.vector_norm(env.command_manager.get_command(command_name)[:, :2], dim=1) > float(cmd_threshold)
+    cmd = env.command_manager.get_command(command_name)
+    moving_xy = torch.linalg.vector_norm(cmd[:, :2], dim=1) > float(cmd_threshold)
+    turning_yaw = cmd[:, 2].abs() > float(yaw_cmd_threshold)
     on_obstacle = _terrain_type_mask(env, obstacle_terrains)
-    return (bonus * first_contact).sum(dim=1) * (moving & on_obstacle).float()
+    on_stairs_down = _terrain_type_mask(env, STAIRS_DOWN_TERRAINS)
+    active = (on_obstacle & (moving_xy | turning_yaw)) | (on_stairs_down & turning_yaw)
+    return (bonus * first_contact).sum(dim=1) * active.float()
 
 
 def hip_deviation_l1(env, asset_cfg, command_name='base_velocity', lateral_cmd_idxs=(1, 2),
@@ -935,14 +948,22 @@ def fresh_leg_contact_failure(env, sensor_cfg):
     return state['failed']
 
 
-def base_contact(env,sensor_cfg,threshold=1.):
-    guarded = (
-        stairs(env)
-        | corridor_stairs(env)
+def base_contact(env, sensor_cfg, threshold=1., non_pyramid_threshold=BASE_CONTACT_NON_PYRAMID_THRESHOLD_N):
+    """Terminate on any pyramid-stair chassis contact (>=1 N) and real hard crashes (>=200 N) elsewhere.
+
+    Preserves the proven 1.5% v0.0.10b/11c pyramid-stair termination profile without triggering
+    14% false-death terror from 1 N crest/riser grazes on 40-deg slopes or corridor stairs
+    (where soft undesired_contacts already penalizes all >10-25 N grazes).
+    """
+    on_pyramid = stairs(env)
+    on_other_guarded = (
+        corridor_stairs(env)
         | ramp_stairs(env)
         | _terrain_type_mask(env, ('flat', 'single_curb_step', 'crossfall', 'hf_pyramid_slope', 'hf_pyramid_slope_inv'))
-    )
-    return guarded & lab_mdp.illegal_contact(env,threshold,sensor_cfg)
+    ) & (~on_pyramid)
+    hit_pyramid = on_pyramid & lab_mdp.illegal_contact(env, float(threshold), sensor_cfg)
+    hit_hard = on_other_guarded & lab_mdp.illegal_contact(env, float(non_pyramid_threshold), sensor_cfg)
+    return hit_pyramid | hit_hard
 
 
 def feet_contact_without_cmd(env,sensor_cfg,command_name='base_velocity'):
@@ -1058,6 +1079,7 @@ class StairStraightCourse(ManagerTermBase):
         roll_deadband: float = STAIR_STRAIGHT_ROLL_DEADBAND,
         yaw_weight: float = STAIR_STRAIGHT_YAW_WEIGHT,
         vy_weight: float = STAIR_STRAIGHT_VY_WEIGHT,
+        wz_deadband_rad_s: float = STAIR_STRAIGHT_WZ_DEADBAND_RAD_S,
         wz_weight: float = STAIR_STRAIGHT_WZ_WEIGHT,
         max_penalty: float = STAIR_STRAIGHT_MAX_PENALTY,
         terrains: tuple[str, ...] = STAIRS_UP_TERRAINS + STAIRS_DOWN_TERRAINS + CROSSFALL_TERRAINS + SLOPE_TERRAINS,
@@ -1089,9 +1111,10 @@ class StairStraightCourse(ManagerTermBase):
         yaw_excess = (dyaw.abs() - float(yaw_deadband_rad)).clamp_min(0.0)
         vy = tensor(data.root_lin_vel_b)[:, 1] if getattr(data, "root_lin_vel_b", None) is not None else torch.zeros_like(yaw)
         wz = tensor(data.root_ang_vel_b)[:, 2]
+        wz_excess = (wz.abs() - float(wz_deadband_rad_s)).clamp_min(0.0)
 
         yaw_cost = float(yaw_weight) * yaw_excess.square()
-        lat_cost = float(vy_weight) * vy.square() + float(wz_weight) * wz.square()
+        lat_cost = float(vy_weight) * vy.square() + float(wz_weight) * wz_excess.square()
         roll_cost = torch.zeros_like(yaw_cost)
         if getattr(data, "projected_gravity_b", None) is not None:
             g = tensor(data.projected_gravity_b)
@@ -1492,6 +1515,76 @@ def airborne_wheel_spin_l2(
     return torch.sum(excess.square() * airborne, dim=1).clamp(max=float(max_penalty))
 
 
+def _flat_steady_straight_gate(env, command_name: str, lateral_std: float, dtype: torch.dtype) -> torch.Tensor:
+    """Return [0, 1] gate active strictly on flat straight steady cruising (0 on stairs/slopes/turns/braking)."""
+    cmd = env.command_manager.get_command(command_name)
+    lat_sq = cmd[:, 1].square() + (0.5 * cmd[:, 2]).square()
+    straight_gate = torch.exp(-lat_sq / (float(lateral_std) ** 2)).to(dtype)
+    on_flat = _terrain_type_mask(env, ('flat',)).to(dtype)
+    not_transient = torch.ones_like(straight_gate)
+    cmd_manager = getattr(env, "command_manager", None)
+    if cmd_manager is not None:
+        try:
+            cmd_term = cmd_manager.get_term(command_name)
+        except Exception:
+            cmd_term = None
+        timer = getattr(cmd_term, "transient_timer", None)
+        if timer is not None:
+            not_transient = (timer <= 0.0).to(dtype)
+    return on_flat * straight_gate * not_transient
+
+
+def terrain_aware_leg_torques_l2(
+    env,
+    asset_cfg,
+    command_name: str = "base_velocity",
+    flat_straight_scale: float = FLAT_LEG_TORQUE_STRAIGHT_SCALE,
+    lateral_std: float = 0.35,
+) -> torch.Tensor:
+    """Squared thigh/calf torque with extra discipline strictly on steady straight flat cruising.
+
+    Leaves stairs, slopes, cornering, pure-yaw spins, and hard braking at 1.0x baseline torque cost
+    while multiplying steady straight flat cruising by ``flat_straight_scale`` to eliminate static
+    diagonal leg fighting and keep 2.0 m/s copper heat low.
+    """
+    tau = tensor(env.scene[asset_cfg.name].data.applied_torque)[:, asset_cfg.joint_ids]
+    raw = tau.square().sum(dim=1)
+    if float(flat_straight_scale) <= 1.0:
+        return raw
+    gate = _flat_steady_straight_gate(env, command_name, lateral_std, raw.dtype)
+    return raw * (1.0 + (float(flat_straight_scale) - 1.0) * gate)
+
+
+def flat_wheel_torque_fight_l2(
+    env,
+    asset_cfg,
+    command_name: str = "base_velocity",
+    axis_signs: tuple[float, ...] = URDF_WHEEL_AXIS_SIGNS,
+    lateral_std: float = 0.35,
+    max_penalty: float = 200.0,
+) -> torch.Tensor:
+    """Penalize opposing front/rear or left/right wheel torque fighting on straight steady flat cruise.
+
+    Transforms applied wheel torques into forward-drive signs ``tau_fwd = tau * axis_signs`` and
+    penalizes variance across the 4 wheels. Equal forward drive ``[+T, -T, +T, -T]`` pays exactly
+    zero (zero speed drag), while internal wheel opposition (e.g. RL braking against RR driving)
+    pays a smooth quadratic cost that eliminates diagonal chassis twist and thigh/calf fighting.
+    """
+    robot = env.scene[asset_cfg.name]
+    tau = tensor(robot.data.applied_torque)[:, asset_cfg.joint_ids]
+    cache = _robot_cache(robot)
+    skey = ('wheel_fight_signs', tuple(axis_signs), tau.device, tau.dtype)
+    signs = cache.get(skey)
+    if signs is None:
+        signs = tau.new_tensor(axis_signs)
+        cache[skey] = signs
+    tau_fwd = tau * signs
+    mean_fwd = tau_fwd.mean(dim=1, keepdim=True)
+    var_cost = (tau_fwd - mean_fwd).square().sum(dim=1).clamp(max=float(max_penalty))
+    gate = _flat_steady_straight_gate(env, command_name, lateral_std, var_cost.dtype)
+    return gate * var_cost
+
+
 def hip_torque_deadband_l2(
     env,
     asset_cfg,
@@ -1499,12 +1592,13 @@ def hip_torque_deadband_l2(
     deadband_nm: float = HIP_TORQUE_DEADBAND_NM,
     lateral_std: float = 0.35,
     smooth_terrains: tuple[str, ...] = SMOOTH_ROLLING_TERRAINS,
+    flat_scale: float = HIP_TORQUE_FLAT_SCALE,
     max_penalty: float = HIP_TORQUE_DEADBAND_MAX_PENALTY,
 ) -> torch.Tensor:
-    """Penalize excessive hip torque (>10 Nm) on straight smooth rolling/standing only.
+    """Penalize excessive hip torque (>deadband_nm) on straight smooth rolling/standing only.
 
-    Eliminates wasteful 16-28 Nm internal L/R hip squeezing during flat cruising and standing
-    (cutting cruise copper heat ~65%) while relaxing smoothly to zero during high-speed cornering,
+    Eliminates wasteful internal L/R hip squeezing during flat cruising and standing
+    (extra ``flat_scale`` on flat) while relaxing smoothly to zero during high-speed cornering,
     pure yaw spins, lateral strafing, and stair/obstacle climbing so lateral bracing is never damped.
     """
     tau = tensor(env.scene[asset_cfg.name].data.applied_torque)[:, asset_cfg.joint_ids]
@@ -1514,7 +1608,12 @@ def hip_torque_deadband_l2(
     lat_sq = cmd[:, 1].square() + (0.5 * cmd[:, 2]).square()
     straight_gate = torch.exp(-lat_sq / (float(lateral_std) ** 2))
     on_smooth = _terrain_type_mask(env, smooth_terrains).to(raw.dtype)
-    return on_smooth * straight_gate * raw
+    if float(flat_scale) != 1.0:
+        on_flat = _terrain_type_mask(env, ('flat',))
+        t_scale = torch.where(on_flat, float(flat_scale), 1.0)
+    else:
+        t_scale = 1.0
+    return on_smooth * t_scale * straight_gate * raw
 
 
 def asymmetric_joint_power(
@@ -1556,21 +1655,31 @@ def regen_bus_power_barrier_l2(
     total_scale_w: float = REGEN_BUS_POWER_SCALE_W,
     joint_threshold_w: float = REGEN_JOINT_POWER_THRESHOLD_W,
     joint_scale_w: float = REGEN_JOINT_POWER_SCALE_W,
+    linear_knee: float = REGEN_POWER_BARRIER_LINEAR_KNEE,
     max_penalty: float = REGEN_POWER_BARRIER_MAX_PENALTY,
 ) -> torch.Tensor:
-    """Unilateral quadratic DC-bus regenerative power barrier across all actuated motors (legs + wheels).
+    """Unilateral C1 quadratic-to-linear DC-bus regenerative power barrier across all 16 motors.
 
-    Strictly zero during acceleration, steady climbing, and smooth deceleration (``p_tot <= 280 W`` and
-    per-joint ``p_reg <= 110 W``). Sharply penalizes 500-1900 W regenerative back-EMF slams during abrupt
-    braking, floor-lip impacts, and stair descents that otherwise trip 14S shared-bus overVoltage in <10 ms.
+    Strictly zero during acceleration, steady climbing, and gentle braking (``p_tot <= 200 W`` and
+    per-joint ``p_reg <= 80 W``). Quadratic up to ``linear_knee`` normalized excess (500 W total /
+    230 W per joint), then transitions smoothly (C1 continuous value & slope ``2*knee``) to linear
+    growth up to ``max_penalty`` (60.0), preserving live gradient all the way through 2500 W joint /
+    4500 W bus shove & OVP slams instead of saturating flat at 380 W.
     """
     data = env.scene[asset_cfg.name].data
     tau = tensor(data.applied_torque)[:, asset_cfg.joint_ids]
     vel = tensor(data.joint_vel)[:, asset_cfg.joint_ids]
     p_reg = (-tau * vel).clamp_min(0.0)
     p_tot = p_reg.sum(dim=1)
-    tot_excess = ((p_tot - float(total_threshold_w)).clamp_min(0.0) / max(float(total_scale_w), 1.0)).square()
-    jnt_excess = ((p_reg - float(joint_threshold_w)).clamp_min(0.0) / max(float(joint_scale_w), 1.0)).square().sum(dim=1)
+    x_tot = (p_tot - float(total_threshold_w)).clamp_min(0.0) / max(float(total_scale_w), 1.0)
+    x_jnt = (p_reg - float(joint_threshold_w)).clamp_min(0.0) / max(float(joint_scale_w), 1.0)
+    k = float(linear_knee)
+    if k > 0.0:
+        tot_excess = torch.where(x_tot <= k, x_tot.square(), 2.0 * k * x_tot - k * k)
+        jnt_excess = torch.where(x_jnt <= k, x_jnt.square(), 2.0 * k * x_jnt - k * k).sum(dim=1)
+    else:
+        tot_excess = x_tot.square()
+        jnt_excess = x_jnt.square().sum(dim=1)
     return (tot_excess + jnt_excess).clamp(max=float(max_penalty))
 
 

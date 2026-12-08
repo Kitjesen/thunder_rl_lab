@@ -84,11 +84,11 @@ def _assert_tile_mesh_valid(
 
 class TerrainsV005OfflineTests(unittest.TestCase):
     def test_v005_30col_layout_and_training_constants(self):
-        self.assertEqual(VERSION, "0.0.13")
-        self.assertEqual(TERRAIN_SCHEMA, "thunder_locomotion_v0_0_13")
-        self.assertEqual(FRESH_TERRAIN_NUM_COLS, 30)
+        self.assertEqual(VERSION, "0.0.13b")
+        self.assertEqual(TERRAIN_SCHEMA, "thunder_locomotion_v0_0_13b")
+        self.assertEqual(FRESH_TERRAIN_NUM_COLS, 32)
         self.assertEqual(len(FRESH_TERRAIN_COL_COUNTS), 18)
-        self.assertEqual(sum(FRESH_TERRAIN_COL_COUNTS.values()), 30)
+        self.assertEqual(sum(FRESH_TERRAIN_COL_COUNTS.values()), 32)
         self.assertAlmostEqual(sum(FRESH_TERRAIN_PROPORTIONS.values()), 1.0, places=12)
         self.assertEqual(set(FRESH_TERRAIN_COL_COUNTS.keys()), set(EVAL_TERRAIN_MAP.values()))
         self.assertEqual(TEACHER_ENV_RATIO, 0.35)
@@ -204,8 +204,8 @@ class TerrainsV005OfflineTests(unittest.TestCase):
         per_tile_tris["hf_pyramid_slope_inv"] //= 2
         total_v005_tris = sum(cols * 10 * per_tile_tris[k] for k, cols in FRESH_TERRAIN_COL_COUNTS.items())
         # v0.0.4 had 2 cols random_rough (2*10*12800=256k) + 1 col wave (10*12800=128k) = 384k+ tris.
-        # v0.0.5 spans 15 terrains across 30 cols while staying ~25% below v0.0.4's static triangle count.
-        self.assertLess(total_v005_tris, 320_000, f"Unexpectedly high static tri count: {total_v005_tris}")
+        # v0.0.13b spans 18 terrains across 32 cols while staying cleanly below v0.0.4's static triangle count.
+        self.assertLess(total_v005_tris, 340_000, f"Unexpectedly high static tri count: {total_v005_tris}")
 
     def test_scheduled_ppo_hyperparams_warmstart_and_fresh_windows(self):
         # Warmstart: start at WARMSTART_ENTROPY_COEF [0, 200], linearly anneal [200, 1200], hold floor > 1200.

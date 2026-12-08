@@ -13,11 +13,11 @@ import numpy as np
 import torch
 
 # Release version, task & schema identifiers
-VERSION = "0.0.13"
+VERSION = "0.0.13b"
 LOCOMOTION_TASK_ID = "Thunder-Locomotion-v0"
 LEGACY_TASK_ID = "Thunder-Newpose-Newton3-v0"
 EXPERIMENT_NAME = "thunder_locomotion"
-TERRAIN_SCHEMA = "thunder_locomotion_v0_0_13"
+TERRAIN_SCHEMA = "thunder_locomotion_v0_0_13b"
 PHYSICS_SCHEMA = "newton_mjwarp_triangle_v1"
 
 # PPO / MoE-CTS anti-divergence, annealing & blind-student balance
@@ -88,14 +88,19 @@ STANDSTILL_TO_YAW_SNAP_MAX_RAD_S = 2.2
 STAIR_MID_STOP_PROB = 0.12                 # Legacy mid-stair stop-and-go probability retained for CLI/unit compatibility
 STAIR_MID_STOP_MIN_S = 1.5
 STAIR_MID_STOP_MAX_S = 2.5
-STAIR_MANEUVER_PROB = 0.40                 # Share of stair episodes using short 2.2-4.2 s approach + real mid-stair stop/reverse/yaw/creep maneuvers
+STAIR_MANEUVER_PROB = 0.30                 # Share of stair episodes using short 2.2-4.2 s approach + real mid-stair stop/reverse/yaw/creep maneuvers (70% full-flight climbs)
 STAIR_MANEUVER_APPROACH_MIN_S = 2.2        # Short initial climb/descent window so mid-stair resample fires on steps 3-9 instead of after 10 s
 STAIR_MANEUVER_APPROACH_MAX_S = 4.2
-STAIR_MANEUVER_HOLD_MIN_S = 1.5            # Duration of each mid-stair e-stop, reversal, spot-yaw, or creep segment
-STAIR_MANEUVER_HOLD_MAX_S = 3.0
-STAIR_SLOW_CREEP_PROB = 0.12               # Share of steady stair starts sampling slow 0.12-0.25 m/s creep traversal
+STAIR_MANEUVER_HOLD_MIN_S = 1.5            # Duration of each mid-stair e-stop, reversal, or creep segment
+STAIR_MANEUVER_HOLD_MAX_S = 3.2
+STAIR_MANEUVER_YAW_HOLD_MIN_S = 2.2        # Full multi-step hold window for 120-180 deg mid-stair spot-yaw turns
+STAIR_MANEUVER_YAW_HOLD_MAX_S = 3.5
+STAIR_MANEUVER_CORRIDOR_REV_MIN_X_M = 1.8  # Min +X climb distance on corridor stairs before allowing -vx reversal (prevents backing into rear cliff wall)
+STAIR_MANEUVER_CORRIDOR_REV_MAX_S = 1.6    # Max reversal duration on corridor stairs so robot reverses cleanly on steps without hitting back border
+STAIR_MANEUVER_PROMOTE_PROGRESS_RATIO = 0.65  # Curriculum promotion threshold when a mid-stair stop/reversal prevented net origin displacement
+STAIR_SLOW_CREEP_PROB = 0.08               # Share of steady stair starts sampling slow 0.12-0.25 m/s creep traversal
 STAIR_SLOW_CREEP_RANGE_MPS = (0.12, 0.25)  # Slow stair creep command band eliminating 0.15 m/s climb stall
-STAIR_STRAIGHT_CMD_PROB = 0.70             # High pure-straight (vx, 0, 0) share on steady stairs/crossfall/slopes for dead-straight climbing
+STAIR_STRAIGHT_CMD_PROB = 0.72             # High pure-straight (vx, 0, 0) share on steady stairs/crossfall/slopes for dead-straight climbing
 
 # Braking, anti-flip, anti-stall stair climb/descent, & gentle air-spin hygiene (v0.0.13)
 BRAKING_PITCH_ROLL_RATE_L2_WEIGHT = -0.22  # Stronger pitch-dive/roll damping during deceleration transients (1.46->1.19 & e-stops)
@@ -112,8 +117,8 @@ YAW_STALL_PENALTY_WEIGHT = -1.5            # Breaks stationary +-0.25..2.2 rad/s
 YAW_STALL_MIN_CMD_RAD_S = 0.25             # Covers gentle micro-turns (+-0.3 rad/s) through full-stick (+-2.2 rad/s)
 YAW_STALL_MAX_LIN_CMD_MPS = 0.25           # Exempts walking/running turns & stair climbs
 YAW_STALL_TARGET_PROGRESS_RATIO = 0.45     # Zero penalty once spinning at >= 45% of commanded yaw rate in right sign
-YAW_STALL_STAIR_SCALE = 0.50               # Gentle 0.5x (-0.75) stair spot-yaw unlock breaking 31 deg stair yaw lock without reckless flips
-YAW_STALL_STAIR_PROGRESS_RATIO = 0.30      # Cautious >=30% yaw progress on stairs pays zero stall penalty
+YAW_STALL_STAIR_SCALE = 1.0                # Full 1.0x (-1.5) stair spot-yaw unlock paired with trot leg-lift rewards breaking 31 deg stair yaw lock
+YAW_STALL_STAIR_PROGRESS_RATIO = 0.45      # Require >=45% commanded yaw rate on stairs to eliminate mid-stair yaw freeze
 WHEEL_ACTION_RATE_L2_WEIGHT = -0.005       # Restored v0.0.7b baseline preserving 60-80 ms instant zero-ramp yaw snap
 FRESH_TOUCHDOWN_VEL_WEIGHT = -1.2          # 6x stronger foot-slam guard eliminating flat-spin stomping & stair bounce
 FRESH_TOUCHDOWN_STAIRS_DOWN_SCALE = 2.5    # -3.0 effective weight on stairs_down forcing soft wheel placement
@@ -122,28 +127,34 @@ STAIRS_DOWN_IMPACT_THRESHOLD_N = 650.0     # Zero penalty on soft <=650 N step-d
 STAIRS_DOWN_IMPACT_SCALE_N = 350.0         # Normalized excess scale for per-wheel landing impact on stairs_down
 STAIRS_DOWN_MAX_VZ_MPS = 0.55              # Clears smooth steady descent (up to 1 m/s on L9) while curbing free-fall plunges & bounces
 STAIRS_DOWN_SOFT_DESCENT_MAX_PENALTY = 12.0
-STAIR_STRAIGHT_COURSE_WEIGHT = -1.35       # Smooth anti-crab heading + lateral + sharp yaw-rate + stairs_up roll hold (bounded so std never explodes)
-STAIR_STRAIGHT_YAW_DEADBAND_RAD = 0.020    # +-1.15 deg heading deadband curbing long-flight yaw creep while freeing single-foot lift
+STAIR_STRAIGHT_COURSE_WEIGHT = -1.10       # Razor-straight cumulative heading + lateral hold with free alternating-step wz deadband (preserves 0.87 m/s speed)
+STAIR_STRAIGHT_YAW_DEADBAND_RAD = 0.015    # +-0.86 deg heading deadband locking strict straight line on 25-step & wide-tread flights
 STAIR_STRAIGHT_ROLL_DEADBAND = 0.060       # +-3.4 deg g_y deadband (>2.3 deg IMU bias) on square stairs_up only (zero false noise penalty)
-STAIR_STRAIGHT_YAW_WEIGHT = 6.0            # Heading-error quadratic weight inside StairStraightCourse
-STAIR_STRAIGHT_VY_WEIGHT = 2.0             # Lateral slip quadratic weight inside StairStraightCourse (2x v0.0.12b)
-STAIR_STRAIGHT_WZ_WEIGHT = 3.5             # Instantaneous yaw-rate suppression (7x v0.0.12b) cancelling per-step CCW yaw kick
+STAIR_STRAIGHT_YAW_WEIGHT = 10.0           # Strong cumulative heading-error weight crushing sustained wide/long-stair drift with zero step-speed drag
+STAIR_STRAIGHT_VY_WEIGHT = 3.0             # Strong lateral slip suppression eliminating crabbing on wide/wet treads
+STAIR_STRAIGHT_WZ_DEADBAND_RAD_S = 0.15    # +-0.15 rad/s free band so brisk alternating stair steps pay zero penalty while yaw kicks are damped
+STAIR_STRAIGHT_WZ_WEIGHT = 1.5             # Excess yaw-rate damping above +-0.15 rad/s deadband
 STAIR_STRAIGHT_MAX_PENALTY = 4.0
-STAIR_RISER_IMPACT_THRESHOLD_N = 380.0     # Free <=380 N brisk climbing touches (preserves 0.87 m/s speed) while smashing 600-2181 N slams
-STAIR_RISER_IMPACT_SCALE_N = 320.0         # Smooth quadratic excess scale curbing heavy riser ramming on long/wide stairs
-STAIR_RISER_IMPACT_WEIGHT = -0.35          # Teaches immediate compliant wheel lift on hard riser contact without slowing standard climbs
+STAIR_RISER_IMPACT_THRESHOLD_N = 300.0     # Free <=300 N brisk climbing touches while actively trimming 600-1500 N riser slams
+STAIR_RISER_IMPACT_SCALE_N = 250.0         # Smooth quadratic excess scale curbing heavy riser ramming on long/wide stairs
+STAIR_RISER_IMPACT_WEIGHT = -0.25          # Balanced riser anti-slam weight preserving brisk 0.85+ m/s climb speed
 STAIR_RISER_IMPACT_MAX_PENALTY = 8.0
-HIP_TORQUE_DEADBAND_NM = 10.0              # Free below 10 Nm static gravity cantilever load (never induces inward hip pinching)
-HIP_TORQUE_DEADBAND_WEIGHT = -3.0e-4       # 2.5x stronger straight-flat hip deadband crushing v0.0.10b rear-hip fighting without touching stairs/turns
+HIP_TORQUE_DEADBAND_NM = 8.0               # Tighter 8 Nm hip deadband crushing rear-hip fighting on flat cruise without pinching
+HIP_TORQUE_DEADBAND_WEIGHT = -4.0e-4       # Strong straight smooth-rolling hip deadband (-8e-4 effective on flat via HIP_TORQUE_FLAT_SCALE)
+HIP_TORQUE_FLAT_SCALE = 2.0                # Extra 2x hip relaxation on flat straight cruising (zero effect on stairs/turns)
 HIP_TORQUE_DEADBAND_MAX_PENALTY = 5000.0   # Per-env cap bounding extreme collision torque spikes
+FLAT_LEG_TORQUE_STRAIGHT_SCALE = 4.0       # 4x thigh/calf torque L2 strictly on steady straight flat cruising (crushes 2.0 m/s copper heat without slowing stairs)
+FLAT_WHEEL_TORQUE_FIGHT_WEIGHT = -0.015    # Crushes internal L/R & front/rear wheel torque fighting on straight flat cruise (0 cost on equal drive)
 FRESH_JOINT_POWER_WEIGHT = -5.0e-5         # Gentle real-motor power discipline trimming negative fighting work without hurting climb
 FRESH_JOINT_NEG_POWER_SCALE = 1.5          # 1.5x penalty on dissipative/fighting negative work while preserving climbing lift
-REGEN_BUS_POWER_THRESHOLD_W = 200.0        # Free <=200 W total 16-motor regen; sharply curbs 500-1600 W landing/e-stop bus slams
+REGEN_BUS_POWER_THRESHOLD_W = 200.0        # Free <=200 W total 16-motor regen; sharply curbs 500-4500 W landing/shove/e-stop bus slams
 REGEN_BUS_POWER_SCALE_W = 150.0            # Tight total bus regen excess scale ((350 - 200)/150 = 1.0)
-REGEN_JOINT_POWER_THRESHOLD_W = 80.0       # Free <=80 W single-motor regen; curbs 250-1000 W calf/wheel back-EMF spikes
+REGEN_JOINT_POWER_THRESHOLD_W = 80.0       # Free <=80 W single-motor regen; curbs 250-2600 W calf/wheel back-EMF spikes
 REGEN_JOINT_POWER_SCALE_W = 75.0           # Tight per-joint regen excess scale
-REGEN_POWER_BARRIER_WEIGHT = -1.35         # Strong DC-bus overvoltage barrier (proven 395 W stairs_down & 520-570 W e-stop)
-REGEN_POWER_BARRIER_MAX_PENALTY = 16.0     # Per-env cap keeping critic value loss bounded under extreme collision impacts
+REGEN_POWER_BARRIER_WEIGHT = -1.35         # Strong DC-bus overvoltage barrier with C1 quadratic-to-linear tail eliminating 380 W saturation blindspot
+REGEN_POWER_BARRIER_LINEAR_KNEE = 1.0      # Quadratic for x <= 1 (<=350 W bus / <=155 W joint), continuous linear slope 2*x-1 above
+REGEN_POWER_BARRIER_MAX_PENALTY = 120.0    # High cap preserving live gradient past 2000 W single-joint / 3500+ W bus slams
+BASE_CONTACT_NON_PYRAMID_THRESHOLD_N = 200.0  # Real belly-crash guard on non-pyramid terrains (eliminates 14% 1 N crest-graze deaths)
 LEG_TORQUE_BARRIER_NM = 85.0               # Unilateral ceiling keeping ~29% RS04 headroom below 120 Nm limit without slowing steep stairs
 LEG_TORQUE_BARRIER_SCALE_NM = 20.0         # Normalized excess scale ((105 - 85)/20 = 1.0)
 LEG_TORQUE_BARRIER_WEIGHT = -0.15          # Trims 85-120 Nm slick-stair/landing spikes with zero <=85 Nm climb drag
@@ -245,21 +256,21 @@ STAIR_OBLIQUE_MAX_RAD = math.radians(12.0)
 RAMP_STAIR_OBLIQUE_MAX_RAD = math.radians(12.0)
 BOXES_MAX_ADJACENT_DROP_M = 0.20
 
-# Stair command bounds, hold time, and 18-terrain 30-column allocation (v0.0.13 flat=4 restored + wide_stairs_down)
+# Stair command bounds, hold time, and 18-terrain 32-column allocation (v0.0.13b flat=5 + long_stairs_up=2; 16384/32=512 exact)
 STAIR_COMMAND_RANGES = {
     "lin_vel_x": (-0.75, 1.0),
     "lin_vel_y": (-0.5, 0.5),
-    "ang_vel_yaw": (-1.0, 1.0),
+    "ang_vel_yaw": (-1.4, 1.4),
 }
 STAIR_COMMAND_RESAMPLING_TIME_S = 10.0
 STAIR_STALL_PROGRESS_RATIO = 0.42  # Allows steady wet-tile (mu=0.30-0.45) climbing without false curriculum demotion
 
-FRESH_TERRAIN_NUM_COLS = 30
+FRESH_TERRAIN_NUM_COLS = 32
 FRESH_TERRAIN_COL_COUNTS: dict[str, int] = {
-    "flat": 4,
+    "flat": 5,
     "pyramid_stairs": 3,
     "pyramid_stairs_inv": 4,
-    "long_stairs_up": 1,
+    "long_stairs_up": 2,
     "wide_stairs_up": 2,
     "wide_stairs_down": 1,
     "ramp_stair_split_up": 1,
@@ -420,15 +431,28 @@ def compute_terrain_level_updates(
     commanded_move_distance: torch.Tensor,
     min_commanded_distance: float = 1.0,
     stall_progress_ratio: float | torch.Tensor = 0.5,
+    maneuver_mask: torch.Tensor | None = None,
+    maneuver_promote_ratio: float = STAIR_MANEUVER_PROMOTE_PROGRESS_RATIO,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """Yaw-aware clean-climb curriculum rule (ported from lope_rl_lab).
 
-    Promotion requires crossing half the usable tile length without early termination.
-    Demotion triggers on early termination (falls/leg-contact failure) or genuine
-    stalling along the commanded XY direction, preventing false demotions on curved yaw paths
-    or steady ceramic-tile stair climbing (via per-env ``stall_progress_ratio``).
+    Promotion requires crossing half the usable tile length without early termination, OR (when a
+    mid-stair stop/reversal/spot-yaw maneuver deliberately prevented net origin displacement)
+    faithfully tracking at least ``maneuver_promote_ratio`` of commanded XY distance without falling.
+    Demotion triggers on early termination (falls/leg-contact failure) or genuine stalling along the
+    commanded XY direction, preventing false demotions on curved yaw paths, mid-stair reversals, or
+    steady wet-tile climbing.
     """
     move_up = (maximum_distance > (terrain_length / 2.0)) & (~terminated)
+    if maneuver_mask is not None:
+        m_mask = maneuver_mask.to(device=move_up.device, dtype=torch.bool)
+        maneuver_up = (
+            m_mask
+            & (~terminated)
+            & (commanded_move_distance >= min_commanded_distance)
+            & (projected_move_distance >= commanded_move_distance * float(maneuver_promote_ratio))
+        )
+        move_up = move_up | maneuver_up
     stalled = (commanded_move_distance >= min_commanded_distance) & (
         projected_move_distance < commanded_move_distance * stall_progress_ratio
     )
@@ -856,8 +880,8 @@ def sample_stair_maneuver_commands(
 ) -> torch.Tensor:
     """Sample real mid-stair operator maneuvers directly from ``prev_cmd`` (bypassing upstream invert bug).
 
-    Mix: 30% hard mid-stair e-stop (0, 0, 0), 35% true instant reversal (+vx <-> -vx),
-    20% controllable mid-stair spot yaw turn (+-0.6..1.2 rad/s), and 15% slow creep / S-turn.
+    Mix: 25% hard mid-stair e-stop (0, 0, 0), 30% true instant reversal (+vx <-> -vx),
+    30% controllable mid-stair spot yaw turn (+-0.8..1.4 rad/s), and 15% slow creep / S-turn.
     """
     n = prev_cmd.shape[0]
     if n == 0:
@@ -869,9 +893,9 @@ def sample_stair_maneuver_commands(
     vx_lo, vx_hi = ranges[:, 0, 0], ranges[:, 0, 1]
     wz_lo, wz_hi = ranges[:, 2, 0], ranges[:, 2, 1]
 
-    stop_mask = u < 0.30
-    rev_mask = (u >= 0.30) & (u < 0.65)
-    yaw_mask = (u >= 0.65) & (u < 0.85)
+    stop_mask = u < 0.25
+    rev_mask = (u >= 0.25) & (u < 0.55)
+    yaw_mask = (u >= 0.55) & (u < 0.85)
     creep_mask = ~(stop_mask | rev_mask | yaw_mask)
 
     # 1. Hard mid-stair e-stop
@@ -887,11 +911,11 @@ def sample_stair_maneuver_commands(
         cap = torch.where(opp_sign >= 0.0, vx_hi[rev_mask], -vx_lo[rev_mask]).clamp(min=0.0)
         out[rev_mask, 0] = (opp_sign * mag_frac * cap).clamp(vx_lo[rev_mask], vx_hi[rev_mask])
 
-    # 3. Controllable mid-stair spot yaw turn (vx=0, vy=0, wz in +-[0.6, 1.2] rad/s clamped to range)
+    # 3. Controllable mid-stair spot yaw turn (vx=0, vy=0, wz in +-[0.8, 1.4] rad/s clamped to range)
     if yaw_mask.any():
         k = int(yaw_mask.sum())
         y_dir = torch.where(torch.rand(k, device=device, dtype=dtype) < 0.5, -1.0, 1.0)
-        y_mag = 0.60 + 0.60 * torch.rand(k, device=device, dtype=dtype)
+        y_mag = 0.80 + 0.60 * torch.rand(k, device=device, dtype=dtype)
         out[yaw_mask, 2] = (y_dir * y_mag).clamp(wz_lo[yaw_mask], wz_hi[yaw_mask])
 
     # 4. Mid-stair slow creep (0.12-0.35 m/s) with optional gentle S-turn yaw
