@@ -18,7 +18,7 @@ import torch
 
 from thunder_lab3.assets.contract import POSE, POSE_CONTACT_HEIGHT
 
-RECOVERY_VERSION = "0.0.13"
+RECOVERY_VERSION = "0.0.14"
 RECOVERY_TASK_ID = "Thunder-Recovery-v0"
 RECOVERY_POLISH_TASK_ID = "Thunder-Recovery-Polish-v0"
 RECOVERY_EXPERIMENT_NAME = "thunder_recovery"
@@ -153,6 +153,7 @@ RECOVERY_ACTION_DELAY_JITTER_PROB = 0.20
 RECOVERY_WHEEL_PASSIVE_ZERO_PROB = 0.10           # 10% passive-wheel episodes (with strong kd=4.5 brake -> zero downhill runaway)
 RECOVERY_SINGLE_LEG_FAULT_PROB = 0.06             # 6% realistic single-leg thermal derating (18-45% = 22-54 Nm, no infeasible 0 Nm drag)
 RECOVERY_LOCKED_WHEEL_PROB = 0.10                 # 10% locked/high-drag wheel brake envs (kd_wheel = 6.75..9.9)
+RECOVERY_ASYM_WHEEL_PROB = 0.08                   # 8% asymmetric muddy left-vs-right wheel drag DR (kd = 10.8..18.9 vs normal)
 RECOVERY_COMPACT_ROLLOVER_HEIGHT_M = 0.60         # Target compact rollover envelope (m) for low-ceiling/under-table escape
 RECOVERY_WALL_RAY_JUMP_M = 0.50                   # Vertical jump threshold identifying 0.75 m walls vs <=0.22 m curbs/stairs/slopes
 RECOVERY_IMU_TILT_BIAS_RAD = 0.04                 # +-2.3 deg 3D IMU mounting bias

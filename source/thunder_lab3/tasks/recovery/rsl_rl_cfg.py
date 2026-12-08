@@ -80,12 +80,12 @@ class ThunderRecoveryMoeCtsRunnerCfg(RslRlMoeCtsRunnerCfg):
 
 @configclass
 class ThunderRecoveryPolishMoeCtsRunnerCfg(ThunderRecoveryMoeCtsRunnerCfg):
-    """v0.0.13 3,000-iter brake-locked, smooth-leveling all-terrain recovery runner (warmstart from clean v0.0.11 m1001).
+    """v0.0.14 3,000-iter breakaway-unstick, tight-creep-brake & narrow-corridor/muddy-wheel polish runner.
 
-    Aligns wheel braking with BrainStem stand_kd=4.5..5.0 & 12.8-17.0 Nm hardware torque, removes slope braking
-    reward contradictions, adds slope_slide_brake_penalty + tight 1.20 m in-place terrain promotion, replaces the
-    jittery 0-deg L1 cusp with a smooth C-infinity Gaussian leveling cone, removes the thigh-pinching height cap,
-    and retains watertight curbs/walled-corridors/L-corners + single-leg thermal derating DR.
+    Warmstarts from verified 0 N self-collision v0.0.13-m3000 (Ready=88.3): frees 45-68 Nm static breakaway torque
+    against walls/curbs/stairs/rubble (leg_torque_jam 68 Nm @ 0.85 s, leg_pd_tracking_excess 0.52 rad w/ fallen_floor=0.40,
+    fallen_reversal uneven_floor=0.25), closes the 0.03-0.08 m/s wet-slope slow-creep deadband, sharpens canonical X-stance
+    pose convergence for smoother Loco handovers, tightens narrow corridors to 1.04 m, and adds 8% asymmetric muddy-wheel DR.
     """
 
     max_iterations = 3000

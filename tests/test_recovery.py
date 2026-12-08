@@ -1276,7 +1276,7 @@ class TestRecoveryConfigAndSafety(unittest.TestCase):
             wheel_torque_l2,
         )
 
-        self.assertEqual(RECOVERY_VERSION, "0.0.13")
+        self.assertGreaterEqual(RECOVERY_VERSION, "0.0.13")
         self.assertGreaterEqual(RECOVERY_WHEEL_KD_NOMINAL, 4.0)
         self.assertGreaterEqual(RECOVERY_EFFORT_SCALE_WHEEL_RANGE[0], 0.70)
 
@@ -1350,6 +1350,146 @@ class TestRecoveryConfigAndSafety(unittest.TestCase):
         sld = slope_slide_brake_penalty(benv)
         self.assertEqual(float(sld[0]), 0.0)
         self.assertGreater(float(sld[1]), 0.90)
+
+    def test_v014_breakaway_unstick_narrow_corridor_asym_wheel_and_tight_brake(self):
+        from thunder_lab3.tasks.recovery.config import (
+            RECOVERY_ASYM_WHEEL_PROB,
+            RECOVERY_VERSION,
+            build_walled_corridor_corners_mesh,
+        )
+        from thunder_lab3.tasks.recovery.mdp.resets import randomize_recovery_wheel_gains
+        from thunder_lab3.tasks.recovery.mdp.rewards import (
+            fallen_reversal_penalty,
+            leg_pd_tracking_excess,
+            slope_slide_brake_penalty,
+        )
+        from thunder_lab3.tasks.thunder.mdp.privileged import JOINTS
+
+        self.assertEqual(RECOVERY_VERSION, "0.0.14")
+        self.assertGreater(RECOVERY_ASYM_WHEEL_PROB, 0.0)
+
+        # 1. 1.04 m narrow elevator-doorway corridor mesh is watertight and clear of +-0.32 m center rays
+        try:
+            import trimesh  # noqa: F401
+
+            wall_m, wall_orig = build_walled_corridor_corners_mesh(size=(8.0, 8.0), aisle_width=1.04, wall_height=0.75)
+            self.assertTrue(wall_m.is_watertight)
+            self.assertAlmostEqual(float(wall_m.bounds[1, 2]), 0.75, places=5)
+            self.assertAlmostEqual(float(wall_orig[2]), 0.0, places=5)
+        except ModuleNotFoundError:
+            pass
+
+        # 2. fallen_reversal uneven_floor=0.25 keeps 100% penalty on flat (fg=1) & relaxes 4x on walls/stairs (fg=0)
+        class _MockV14RevEnv:
+            common_step_counter = 1500
+            episode_length_buf = torch.tensor([40, 40])
+            _recovery_reward_step_cache = (
+                1500,
+                {
+                    "state": {
+                        "cw": 1.0,
+                        "ugate": torch.tensor([0.0, 0.0]),
+                        "neg_gz": torch.tensor([-0.7, -0.7]),
+                        "flat_gate": torch.tensor([1.0, 0.0]),
+                        "dq_leg": torch.tensor([[-3.0] * 12, [-3.0] * 12]),
+                        "prev_dq_leg": torch.tensor([[+3.0] * 12, [+3.0] * 12]),
+                        "ang_vel": torch.tensor([[-1.8, 0.0, 0.0], [-1.8, 0.0, 0.0]]),
+                        "prev_ang_vel": torch.tensor([[+1.8, 0.0, 0.0], [+1.8, 0.0, 0.0]]),
+                    }
+                },
+            )
+
+        rev = fallen_reversal_penalty(_MockV14RevEnv(), uneven_floor=0.25)
+        self.assertGreater(float(rev[0]), 3.0)
+        self.assertAlmostEqual(float(rev[1]), float(rev[0]) * 0.25, places=5)
+
+        # 3. leg_pd_tracking_excess fallen_floor=0.40 frees static breakaway leverage when fallen while preserving upright anti-snap
+        class _FakePosTerm14:
+            _delayed_actions = torch.tensor([[1.12] + [0.0] * 11, [1.12] + [0.0] * 11])
+
+        class _FakeAM14:
+            def get_term(self, name):
+                assert name == "joint_pos"
+                return _FakePosTerm14()
+
+        class _MockV14PdEnv:
+            common_step_counter = 1510
+            action_manager = _FakeAM14()
+            _recovery_reward_step_cache = (
+                1510,
+                {
+                    "state": {
+                        "cw": 1.0,
+                        "ugate": torch.tensor([1.0, 0.0]),  # row 0 upright, row 1 pinned fallen
+                        "q_leg": torch.zeros(2, 12),
+                    }
+                },
+            )
+
+        pd_p = leg_pd_tracking_excess(_MockV14PdEnv(), max_err_rad=0.52, scale_rad=0.30, fallen_floor=0.40)
+        self.assertAlmostEqual(float(pd_p[0]), 4.0, places=4)
+        self.assertAlmostEqual(float(pd_p[1]), 1.6, places=4)
+
+        # 4. Tight v_deadband=0.03 catches slow 0.06 m/s wet-slope creep that escaped v0.0.13's 0.08 m/s deadband!
+        class _MockV14CreepEnv:
+            common_step_counter = 1520
+            episode_length_buf = torch.tensor([60, 60])
+            _recovery_reward_step_cache = (
+                1520,
+                {
+                    "state": {
+                        "cw": 1.0,
+                        "ugate": torch.tensor([1.0, 1.0]),
+                        "flat_gate": torch.tensor([0.0, 0.0]),
+                        "root_lin_vel_w": torch.tensor([
+                            [0.01, 0.0, 0.0],    # dead-still -> 0
+                            [-0.06, 0.0, -0.02], # slow 0.06 m/s wet-slope creep -> strictly penalized!
+                        ]),
+                    }
+                },
+            )
+
+        creep_old = slope_slide_brake_penalty(_MockV14CreepEnv(), v_deadband=0.08, v_scale=0.35)
+        creep_new = slope_slide_brake_penalty(_MockV14CreepEnv(), v_deadband=0.03, v_scale=0.28, l1_weight=0.60)
+        self.assertEqual(float(creep_old[1]), 0.0)
+        self.assertEqual(float(creep_new[0]), 0.0)
+        self.assertGreater(float(creep_new[1]), 0.07)
+
+        # 5. Asymmetric muddy-wheel DR applies high kd strictly to one side (L=[1,3] or R=[0,2]) while opposite stays normal!
+        torch.manual_seed(14)
+        n_envs = 300
+
+        class _FakeWAct14:
+            joint_names = list(JOINTS[12:])
+            joint_indices = [12, 13, 14, 15]
+            damping = torch.full((n_envs, 4), 4.5)
+
+        class _FakeWRobot14:
+            actuators = {"wheels": _FakeWAct14()}
+
+        class _FakeWEnv14:
+            num_envs = n_envs
+            device = torch.device("cpu")
+            scene = {"robot": _FakeWRobot14()}
+
+        wenv = _FakeWEnv14()
+        randomize_recovery_wheel_gains(
+            wenv,
+            None,
+            normal_damping_scale_range=(0.67, 1.45),
+            locked_wheel_prob=0.10,
+            locked_damping_scale_range=(1.50, 2.20),
+            asym_wheel_prob=0.30,
+            asym_damping_scale_range=(2.40, 4.20),
+        )
+        wd = wenv.scene["robot"].actuators["wheels"].damping
+        left_muddy = (wd[:, 1] > 10.5) & (wd[:, 3] > 10.5) & (wd[:, 0] < 7.0) & (wd[:, 2] < 7.0)
+        right_muddy = (wd[:, 0] > 10.5) & (wd[:, 2] > 10.5) & (wd[:, 1] < 7.0) & (wd[:, 3] < 7.0)
+        self.assertGreater(int(left_muddy.sum().item()), 20)
+        self.assertGreater(int(right_muddy.sum().item()), 20)
+        # Same-side wheels always stay paired (FR==RR and FL==RL)
+        torch.testing.assert_close(wd[:, 0], wd[:, 2])
+        torch.testing.assert_close(wd[:, 1], wd[:, 3])
 
 
 if __name__ == "__main__":

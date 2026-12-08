@@ -58,10 +58,10 @@ class MeshCurbStepLedgesTerrainCfg(SubTerrainBaseCfg):
 
 @configclass
 class MeshWalledCorridorCornersTerrainCfg(SubTerrainBaseCfg):
-    """Watertight narrow cross-corridor (1.65..1.15 m) & 4x 90-deg L-corners with 0.75 m vertical walls."""
+    """Watertight narrow cross-corridor (1.55..1.04 m) & 4x 90-deg L-corners with 0.75 m vertical walls."""
 
     function = walled_corridor_corners_terrain
-    aisle_width_range: tuple[float, float] = (1.65, 1.15)
+    aisle_width_range: tuple[float, float] = (1.55, 1.04)
     wall_height: float = 0.75
     wall_thickness: float = 0.22
     border_margin: float = 0.80
@@ -78,7 +78,7 @@ def recovery_terrain_cfg() -> TerrainGeneratorCfg:
       - 15% discrete random boxes/steps (gradual 1..20 cm)
       - 20% exact box-ring stairs (up & down, 5..20 cm risers, 26..30 cm GB treads)
       - 10% unilateral sidewalk curb ledges (8..22 cm vertical drop lips)
-      - 10% walled narrow corridors (1.65..1.15 m) & 90-deg L-corners (0.75 m vertical walls)
+      - 10% walled narrow corridors (1.55..1.04 m) & 90-deg L-corners (0.75 m vertical walls)
     """
     return TerrainGeneratorCfg(
         class_type=ThunderExactStairsGenerator,
@@ -150,7 +150,7 @@ def recovery_terrain_cfg() -> TerrainGeneratorCfg:
             ),
             "walled_corridor_corners": MeshWalledCorridorCornersTerrainCfg(
                 proportion=0.10,
-                aisle_width_range=(1.65, 1.15),
+                aisle_width_range=(1.55, 1.04),
                 wall_height=0.75,
                 wall_thickness=0.22,
                 border_margin=0.80,

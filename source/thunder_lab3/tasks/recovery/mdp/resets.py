@@ -22,6 +22,7 @@ except ModuleNotFoundError:  # pragma: no cover - local CPU unit tests without I
 from thunder_lab3.assets.contract import POSE
 from thunder_lab3.tasks.thunder.mdp.privileged import JOINTS
 from ..config import (
+    RECOVERY_ASYM_WHEEL_PROB,
     RECOVERY_EFFORT_SCALE_LEG_RANGE,
     RECOVERY_EFFORT_SCALE_WHEEL_RANGE,
     RECOVERY_LEG_TARGET_BOUNDS,
@@ -585,8 +586,10 @@ def randomize_recovery_wheel_gains(
     normal_damping_scale_range: tuple[float, float] = RECOVERY_WHEEL_KD_RANGE,
     locked_wheel_prob: float = RECOVERY_LOCKED_WHEEL_PROB,
     locked_damping_scale_range: tuple[float, float] = (1.50, 2.20),
+    asym_wheel_prob: float = 0.0,
+    asym_damping_scale_range: tuple[float, float] = (2.40, 4.20),
 ):
-    """Startup wheel damping DR: 90% gentle BrainStem wheel damping + 10% locked/high-drag wheel brakes."""
+    """Startup wheel damping DR: normal slope-braking kd, locked-brake kd, plus optional asymmetric left/right muddy drag."""
     ids = env_indices(env_ids, env.num_envs, env.device)
     if not len(ids):
         return
@@ -607,8 +610,17 @@ def randomize_recovery_wheel_gains(
     l_lo, l_hi = float(locked_damping_scale_range[0]), float(locked_damping_scale_range[1])
     norm_s = n_lo + torch.rand((n, 1), device=env.device, dtype=damp.dtype) * (n_hi - n_lo)
     lock_s = l_lo + torch.rand((n, 1), device=env.device, dtype=damp.dtype) * (l_hi - l_lo)
-    is_locked = (torch.rand((n, 1), device=env.device) < float(locked_wheel_prob))
-    scale = torch.where(is_locked, lock_s, norm_s)
+    u = torch.rand((n, 1), device=env.device)
+    is_locked = u < float(locked_wheel_prob)
+    scale = torch.where(is_locked, lock_s, norm_s).expand(n, damp.shape[1]).clone()
+    if float(asym_wheel_prob) > 0.0 and damp.shape[1] == 4:
+        a_lo, a_hi = float(asym_damping_scale_range[0]), float(asym_damping_scale_range[1])
+        is_asym = (~is_locked) & (u < float(locked_wheel_prob) + float(asym_wheel_prob))
+        asym_s = a_lo + torch.rand((n, 1), device=env.device, dtype=damp.dtype) * (a_hi - a_lo)
+        muddy_left = torch.rand((n, 1), device=env.device) < 0.5
+        # Wheel order in JOINTS[12:]: [FR(0), FL(1), RR(2), RL(3)] -> right=[0,2], left=[1,3]
+        side_mask = torch.cat((~muddy_left, muddy_left, ~muddy_left, muddy_left), dim=1)
+        scale = torch.where(is_asym & side_mask, asym_s.expand(n, 4), scale)
     damp[ids] = default[ids] * scale
     if hasattr(robot, "write_joint_damping_to_sim"):
         robot.write_joint_damping_to_sim(damp[ids], joint_ids=whl_act.joint_indices, env_ids=ids)

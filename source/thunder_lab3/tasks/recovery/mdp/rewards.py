@@ -463,8 +463,9 @@ def fallen_reversal_penalty(
     joint_deadband: float = 0.25,
     roll_deadband: float = 0.30,
     roll_weight: float = 1.5,
+    uneven_floor: float = 1.0,
 ) -> torch.Tensor:
-    """Directly penalizes back-and-forth leg sign reversals (dq(t)*dq(t-1)<0) and torso roll-axis rocking while fallen."""
+    """Penalizes back-and-forth leg sign reversals and roll rocking on flat while relaxing on walls/stairs/rubble for escape."""
     s = _shared_state(env)
     active = (env.episode_length_buf >= int(active_after_step)).float()
     fallen = (1.0 - s["ugate"]).clamp(0.0, 1.0)
@@ -481,7 +482,9 @@ def fallen_reversal_penalty(
     r_rev_spd = torch.sqrt((r_prod - float(roll_deadband) ** 2).clamp_min(0.0))
     r_mask = (s["neg_gz"] < 0.82).float()  # Only while tilted > ~35 deg (never penalizes upright roll damping)
     r_rev = r_mask * (r_rev_spd / 1.5).clamp(max=3.0)
-    return active * s["cw"] * fallen * (j_rev + float(roll_weight) * r_rev).clamp(max=8.0)
+    uf = float(uneven_floor)
+    terrain_gate = (uf + (1.0 - uf) * s.get("flat_gate", 1.0)) if uf < 1.0 else 1.0
+    return active * s["cw"] * terrain_gate * fallen * (j_rev + float(roll_weight) * r_rev).clamp(max=8.0)
 
 
 def fallen_stall_penalty(
@@ -825,8 +828,9 @@ def slope_slide_brake_penalty(
     down_z_weight: float = 1.5,
     fallen_scale: float = 0.65,
     active_after_step: int = 12,
+    l1_weight: float = 0.0,
 ) -> torch.Tensor:
-    """Arrests downhill sliding & stair tumbling on slopes/stairs (both during rollover and once standing)."""
+    """Arrests downhill sliding & slow wet-slope creep on slopes/stairs (both during rollover and once standing)."""
     s = _shared_state(env)
     active = (env.episode_length_buf >= int(active_after_step)).float()
     fg = s.get("flat_gate", 1.0)
@@ -834,7 +838,10 @@ def slope_slide_brake_penalty(
     v_w = s["root_lin_vel_w"]
     v_xy = torch.linalg.vector_norm(v_w[:, :2], dim=-1)
     v_down = (-v_w[:, 2]).clamp_min(0.0)
-    xy_ex = ((v_xy - float(v_deadband)).clamp(0.0, 2.5) / float(v_scale)).square()
+    xy_lin = (v_xy - float(v_deadband)).clamp(0.0, 2.5) / float(v_scale)
+    xy_ex = xy_lin.square()
+    if float(l1_weight) > 0.0:
+        xy_ex = xy_ex + float(l1_weight) * xy_lin
     down_ex = ((v_down - 0.05).clamp(0.0, 2.5) / float(v_scale)).square()
     phase = float(fallen_scale) * uneven + (1.0 - float(fallen_scale)) * s["ugate"] * (0.30 + 0.70 * uneven)
     return active * s["cw"] * phase * (xy_ex + float(down_z_weight) * uneven * down_ex).clamp(max=12.0)
@@ -981,8 +988,9 @@ def leg_pd_tracking_excess(
     max_err_rad: float = 0.55,
     scale_rad: float = 0.30,
     max_excess: float = 2.0,
+    fallen_floor: float = 1.0,
 ) -> torch.Tensor:
-    """Prevents elastic PD windup (|q_tgt - q| >> 0.55 rad) against the ground so unloading legs cannot snap loose at 10-12 rad/s."""
+    """Prevents elastic PD windup snaps while relaxing static breakaway leverage when pinned fallen (fallen_floor < 1.0)."""
     s = _shared_state(env)
     am = getattr(env, "action_manager", None)
     q_tgt = None
@@ -1001,7 +1009,9 @@ def leg_pd_tracking_excess(
     q_tgt = torch.nan_to_num(q_tgt.to(device=s["q_leg"].device, dtype=s["q_leg"].dtype), nan=0.0, posinf=0.0, neginf=0.0)
     err = (q_tgt - s["q_leg"]).abs()
     ex = ((err - float(max_err_rad)).clamp(0.0, float(max_excess)) / float(scale_rad)).square().sum(dim=1)
-    return s["cw"] * ex
+    fl = float(fallen_floor)
+    gate = (fl + (1.0 - fl) * s.get("ugate", 1.0)) if fl < 1.0 else 1.0
+    return s["cw"] * gate * ex
 
 
 # ---------------------------------------------------------------------------

@@ -40,6 +40,7 @@ from thunder_lab3.tasks.thunder.terrain import ThunderTerrainImporterCfg
 from .config import (
     RECOVERY_ACTION_DELAY_JITTER_PROB,
     RECOVERY_ACTION_DELAY_MAX_STEPS,
+    RECOVERY_ASYM_WHEEL_PROB,
     RECOVERY_BASE_COM_BUCKETS,
     RECOVERY_BASE_COM_RANGE,
     RECOVERY_CALF_ACTION_SCALE,
@@ -242,6 +243,8 @@ class RecoveryEventsCfg:
             "normal_damping_scale_range": RECOVERY_WHEEL_KD_RANGE,
             "locked_wheel_prob": RECOVERY_LOCKED_WHEEL_PROB,
             "locked_damping_scale_range": (1.50, 2.20),
+            "asym_wheel_prob": RECOVERY_ASYM_WHEEL_PROB,
+            "asym_damping_scale_range": (2.40, 4.20),
         },
     )
     randomize_effort_limits = EventTermCfg(
@@ -320,7 +323,13 @@ class RecoveryRewardsCfg:
     fallen_reversal = RewardTermCfg(
         func=rec_mdp.fallen_reversal_penalty,
         weight=-3.0,
-        params={"active_after_step": 10, "joint_deadband": 0.25, "roll_deadband": 0.30, "roll_weight": 1.5},
+        params={
+            "active_after_step": 10,
+            "joint_deadband": 0.25,
+            "roll_deadband": 0.30,
+            "roll_weight": 1.5,
+            "uneven_floor": 0.25,
+        },
     )
     airborne_leg_flail = RewardTermCfg(
         func=rec_mdp.airborne_leg_flail_penalty,
@@ -339,12 +348,12 @@ class RecoveryRewardsCfg:
     # Exact canonical X-stance POSE convergence BEFORE razor-sharp 0.001 dead-still lock
     target_pose_gated = RewardTermCfg(
         func=rec_mdp.target_pose_gated,
-        weight=6.0,
+        weight=6.8,
         params={"sigma_sq": 0.04, "sharp_l1_scale": 0.06, "use_ds": False},
     )
     standing_pose_error = RewardTermCfg(
         func=rec_mdp.standing_pose_error_penalty,
-        weight=-2.5,
+        weight=-3.4,
         params={"uneven_floor": 0.25, "hip_uneven_floor": 0.45},
     )
     standing_lr_symmetry = RewardTermCfg(func=rec_mdp.standing_lr_symmetry_penalty, weight=-1.5)
@@ -416,8 +425,15 @@ class RecoveryRewardsCfg:
     )
     slope_slide_brake = RewardTermCfg(
         func=rec_mdp.slope_slide_brake_penalty,
-        weight=-2.20,
-        params={"v_deadband": 0.08, "v_scale": 0.35, "down_z_weight": 1.5, "fallen_scale": 0.65, "active_after_step": 12},
+        weight=-2.80,
+        params={
+            "v_deadband": 0.03,
+            "v_scale": 0.28,
+            "down_z_weight": 1.5,
+            "fallen_scale": 0.65,
+            "active_after_step": 12,
+            "l1_weight": 0.60,
+        },
     )
     wheel_self_collision = RewardTermCfg(
         func=rec_mdp.wheel_self_collision_guard,
@@ -426,14 +442,14 @@ class RecoveryRewardsCfg:
     )
     leg_torque_jam = RewardTermCfg(
         func=rec_mdp.leg_torque_jam_penalty,
-        weight=-4.0,
+        weight=-2.2,
         params={
-            "torque_threshold_nm": 45.0,
+            "torque_threshold_nm": 68.0,
             "torque_scale_nm": 25.0,
             "dq_scale": 0.35,
             "min_omega": 0.80,
             "max_neg_gz": 0.45,
-            "active_after_s": 0.35,
+            "active_after_s": 0.85,
         },
     )
     safe_flip_speed_cap = RewardTermCfg(
@@ -449,7 +465,7 @@ class RecoveryRewardsCfg:
     leg_pd_tracking_excess = RewardTermCfg(
         func=rec_mdp.leg_pd_tracking_excess,
         weight=-1.50,
-        params={"max_err_rad": 0.40, "scale_rad": 0.30, "max_excess": 2.0},
+        params={"max_err_rad": 0.52, "scale_rad": 0.30, "max_excess": 2.0, "fallen_floor": 0.40},
     )
 
     # 3. Hardware thermal, hydraulic smoothness, unclipped raw actions & joint limits
@@ -637,6 +653,8 @@ class ThunderRecoveryPolishEnvCfg(ThunderRecoveryEnvCfg):
         self.events.randomize_wheel_gains.params["normal_damping_scale_range"] = RECOVERY_WHEEL_KD_RANGE
         self.events.randomize_wheel_gains.params["locked_wheel_prob"] = RECOVERY_LOCKED_WHEEL_PROB
         self.events.randomize_wheel_gains.params["locked_damping_scale_range"] = (1.50, 2.20)
+        self.events.randomize_wheel_gains.params["asym_wheel_prob"] = RECOVERY_ASYM_WHEEL_PROB
+        self.events.randomize_wheel_gains.params["asym_damping_scale_range"] = (2.40, 4.20)
         self.events.randomize_effort_limits.params["leg_scale_range"] = (0.60, 0.85)
         self.events.randomize_effort_limits.params["wheel_scale_range"] = RECOVERY_EFFORT_SCALE_WHEEL_RANGE
         self.events.randomize_effort_limits.params["single_leg_fault_prob"] = RECOVERY_SINGLE_LEG_FAULT_PROB
