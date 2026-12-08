@@ -430,16 +430,25 @@ class ThunderRLGymVelocityCommand(TerrainProgress, RLGymVelCommand):
                         self._env_command_ranges[m_ids],
                         submix_probs=stair_submix_probs,
                     )
-                    # Prevent corridor stairs near the rear boundary from reversing into the back cliff wall.
+                    # Prevent corridor stairs near the rear boundary from reversing into the back cliff wall,
+                    # and remap mid-stair spot_yaw on 1-way corridors (73-deg side cheek walls) to clean
+                    # e-stop / slow-creep so spot_yaw trains 100% on open 360-deg pyramid_stairs* instead.
                     near_back_rev = corridor_near_back[mid_maneuver_mask] & (m_cmd[:, 0] < 0.0)
                     if bool(near_back_rev.any()):
                         m_cmd[near_back_rev] = 0.0
+                    is_spot_yaw = (m_cmd[:, 0].abs() < 0.05) & (m_cmd[:, 2].abs() > 0.30)
+                    corr_yaw = corridor_mask[mid_maneuver_mask] & is_spot_yaw
+                    if bool(corr_yaw.any()):
+                        m_cmd[corr_yaw] = 0.0
+                        c_creep = corr_yaw & (torch.rand(len(m_ids), device=self.device) < 0.5)
+                        if bool(c_creep.any()):
+                            m_cmd[c_creep, 0] = 0.20
+                        is_spot_yaw = is_spot_yaw & (~corr_yaw)
                     self.velocity_command_b[m_ids] = m_cmd
                     self._requested_velocity_command_b[m_ids] = m_cmd
                     hold = torch.empty(
                         len(m_ids), device=self.device, dtype=self.time_left.dtype
                     ).uniform_(float(STAIR_MANEUVER_HOLD_MIN_S), float(STAIR_MANEUVER_HOLD_MAX_S))
-                    is_spot_yaw = (m_cmd[:, 0].abs() < 0.05) & (m_cmd[:, 2].abs() > 0.30)
                     if bool(is_spot_yaw.any()):
                         yaw_hold = torch.empty(
                             len(m_ids), device=self.device, dtype=self.time_left.dtype

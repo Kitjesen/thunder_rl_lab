@@ -171,6 +171,21 @@ class DynamicSamplerOfflineTests(unittest.TestCase):
             self.assertTrue(bool((terrain.terrain_levels[flat_mask] == 9).all()))
             torch.testing.assert_close(terrain.env_origins, origins[terrain.terrain_levels, terrain.terrain_types])
 
+            # Surplus-only equilibrium check: once shares match targets, ZERO envs migrate and 100% of
+            # promoted L9 levels are preserved (regression guard against Wright-Fisher curriculum extinction).
+            eq_types = torch.cat([torch.zeros(35, dtype=torch.long), torch.ones(165, dtype=torch.long)])
+            eq_levels = torch.cat([torch.full((35,), 9, dtype=torch.long), torch.full((165,), 8, dtype=torch.long)])
+            terrain.terrain_types = eq_types.clone()
+            terrain.terrain_levels = eq_levels.clone()
+            terrain.env_origins = origins[eq_levels, eq_types].clone()
+            eq_changed = rebalance_reset_env_terrains(env, torch.arange(num_envs), ("flat", "long_stairs_up"))
+            # At most 1 boundary env can be within rounding; no mass churn out of long_stairs_up!
+            self.assertGreaterEqual(int((terrain.terrain_types == 1).sum().item()), 165)
+            self.assertTrue(bool((terrain.terrain_levels[terrain.terrain_types == 1] == 8).all()))
+            self.assertTrue(bool((terrain.terrain_levels[terrain.terrain_types == 0] == 9).all()))
+            if not eq_changed:
+                torch.testing.assert_close(terrain.terrain_types, eq_types)
+
     def test_compute_dynamic_weights_from_eval_targets_weaknesses_and_ema_smooths(self):
         # Simulate v0.0.13b m1001 weaknesses: +y drift, C3_05 yaw=9 deg, C2_03 fail, flat 1.0 heat=2937
         w1 = compute_dynamic_weights_from_eval(
@@ -273,13 +288,13 @@ class V0013cRewardTermsTests(unittest.TestCase):
             self.assertLess(float(b2[1]), 0.005)
             torch.testing.assert_close(b2[2], torch.tensor(0.0), atol=1e-6, rtol=0)
 
-        # 2. regen_bus_power_barrier_l2: measured 280W/105W gravity headroom on stairs_down (240W -> 0!),
-        #    1.50x boost on reversal transient (>220W) and on stairs_down single-calf slams (>280W/105W).
+        # 2. regen_bus_power_barrier_l2: measured 240W/85W gravity headroom on stairs_down (240W/60W -> 0!),
+        #    1.80x boost on reversal transient (>220W) and on stairs_down single-calf slams (>240W/85W).
         tau = torch.tensor([
             [-19.0, -19.0, -19.0, -19.0],  # env 0 (up): 380W tot (95W/jnt) -> penalized (>220W)
-            [-12.0, -12.0, -12.0, -12.0],  # env 1 (stairs_down): 240W tot (60W/jnt) -> 0.0 (steady descent <=280/105W!)
-            [-19.0, -19.0, -19.0, -19.0],  # env 2 (up + transient): 380W -> 1.50x env 0
-            [-140.0, -10.0, -10.0, -10.0], # env 3 (stairs_down single-calf slam 700W): strongly penalized (>15.0)
+            [-12.0, -12.0, -12.0, -12.0],  # env 1 (stairs_down): 240W tot (60W/jnt) -> 0.0 (steady descent <=240/85W!)
+            [-19.0, -19.0, -19.0, -19.0],  # env 2 (up + transient): 380W -> 1.80x env 0
+            [-140.0, -10.0, -10.0, -10.0], # env 3 (stairs_down single-calf slam 700W): strongly penalized (>25.0)
         ])
         vel = torch.tensor([[5.0, 5.0, 5.0, 5.0]] * 4)
         r_env = NS(
@@ -294,8 +309,40 @@ class V0013cRewardTermsTests(unittest.TestCase):
             reg = mdp_terms.regen_bus_power_barrier_l2(r_env, rcfg)
         self.assertGreater(float(reg[0]), 1.0)
         torch.testing.assert_close(reg[1], torch.tensor(0.0), atol=1e-6, rtol=0)
-        torch.testing.assert_close(reg[2], reg[0] * 1.50, atol=1e-4, rtol=0)
-        self.assertGreater(float(reg[3]), 15.0)
+        torch.testing.assert_close(reg[2], reg[0] * 1.80, atol=1e-4, rtol=0)
+        self.assertGreater(float(reg[3]), 25.0)
+
+        # 2b. v0.0.13f stairs_down_soft_descent leg compression velocity guard + stair pure-yaw 2.5x boost
+        #     + stair_riser_impact_l2 pure-yaw exemption.
+        sd_forces = torch.zeros(2, 4, 3)
+        sd_forces[:, :, 2] = 300.0
+        sd_dq = torch.tensor([[3.5, -4.5, 2.0, -1.0], [10.5, -4.5, 0.0, 0.0]])  # env1: (10.5-4.5)/3 = 2 -> +4.0
+        sd_env = NS(
+            num_envs=2,
+            device="cpu",
+            scene=type("S", (dict,), {"sensors": {"contact_forces": NS(data=NS(net_normal_forces_w=NS(torch=sd_forces)))}})({
+                "robot": NS(data=NS(
+                    root_lin_vel_b=NS(torch=torch.tensor([[0.6, 0.0, -0.3], [0.6, 0.0, -0.3]])),
+                    root_ang_vel_b=NS(torch=torch.zeros(2, 3)),
+                    projected_gravity_b=NS(torch=torch.tensor([[0.0, 0.0, -1.0]] * 2)),
+                    joint_vel=NS(torch=sd_dq),
+                ))
+            }),
+            command_manager=NS(get_command=lambda _: torch.tensor([[0.0, 0.0, 1.2], [0.6, 0.0, 0.0]])),
+        )
+        lcfg = SceneEntityCfg("robot"); lcfg.joint_ids = [0, 1, 2, 3]
+        wscfg = SceneEntityCfg("contact_forces"); wscfg.body_ids = [0, 1, 2, 3]
+        with patch.object(mdp_terms, "_terrain_type_mask", return_value=torch.tensor([True, True])):
+            sd_v = mdp_terms.stairs_down_soft_descent(sd_env, wscfg, asset_cfg=lcfg)
+            yaw_r = mdp_terms.track_ang_vel_z_dual_exp(sd_env, stair_pure_yaw_scale=2.5)
+            # Riser impact: 800 N horizontal force -> 0.0 during pure yaw (env 0), >0 during straight climb (env 1)
+            ris_f = torch.zeros(2, 4, 3); ris_f[:, 0, 0] = 800.0
+            sd_env.scene.sensors["contact_forces"].data.net_normal_forces_w = NS(torch=ris_f)
+            ris_v = mdp_terms.stair_riser_impact_l2(sd_env, wscfg)
+        torch.testing.assert_close(sd_v, torch.tensor([0.0, 4.0]), atol=1e-5, rtol=0)
+        self.assertGreater(float(yaw_r[0]), 0.15)  # 2.5x stair spot-yaw boost active at wz=0 vs cmd=1.2
+        torch.testing.assert_close(ris_v[0], torch.tensor(0.0), atol=1e-6, rtol=0)
+        self.assertGreater(float(ris_v[1]), 3.5)
 
         # 3. excess_tilt_l2: relaxes roll deadband to 38 deg on stairs during active yaw (C3_05 31 deg sideways roll -> 0.0)
         #    while strictly keeping 10 deg roll guard on straight stair climbs.

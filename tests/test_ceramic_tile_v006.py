@@ -132,8 +132,8 @@ except ImportError:
 
 class CeramicTileV006OfflineTests(unittest.TestCase):
     def test_v006_constants_target_ceramic_tile_and_bidirectional_stairs(self):
-        self.assertEqual(VERSION, "0.0.13e")
-        self.assertEqual(TERRAIN_SCHEMA, "thunder_locomotion_v0_0_13e")
+        self.assertEqual(VERSION, "0.0.13f")
+        self.assertEqual(TERRAIN_SCHEMA, "thunder_locomotion_v0_0_13f")
         self.assertEqual(TERRAIN_BASE_FRICTION, 0.01)
         self.assertEqual(DEFAULT_ROBOT_FRICTION, 0.85)
         self.assertEqual(CERAMIC_TILE_FRICTION_RANGE, (0.28, 0.58))
@@ -180,13 +180,13 @@ class CeramicTileV006OfflineTests(unittest.TestCase):
         self.assertEqual(WHEEL_SLIP_DEADBAND_MPS, 0.25)
         self.assertEqual(AIRBORNE_WHEEL_SPIN_L2_WEIGHT, -0.05)
         self.assertEqual(AIRBORNE_WHEEL_SPIN_MARGIN_MPS, 0.45)
-        self.assertEqual(HIP_TORQUE_DEADBAND_NM, 6.0)
-        self.assertEqual(HIP_TORQUE_DEADBAND_WEIGHT, -1.6e-3)
-        self.assertEqual(HIP_TORQUE_FLAT_SCALE, 2.0)
+        self.assertEqual(HIP_TORQUE_DEADBAND_NM, 5.0)
+        self.assertEqual(HIP_TORQUE_DEADBAND_WEIGHT, -2.2e-3)
+        self.assertEqual(HIP_TORQUE_FLAT_SCALE, 2.5)
         self.assertEqual(FLAT_LEG_TORQUE_STRAIGHT_SCALE, 3.0)
         self.assertEqual(FLAT_WHEEL_TORQUE_FIGHT_WEIGHT, -0.025)
-        self.assertEqual(BASE_CONTACT_PYRAMID_THRESHOLD_N, 180.0)
-        self.assertEqual(BASE_CONTACT_NON_PYRAMID_THRESHOLD_N, 250.0)
+        self.assertEqual(BASE_CONTACT_PYRAMID_THRESHOLD_N, 320.0)
+        self.assertEqual(BASE_CONTACT_NON_PYRAMID_THRESHOLD_N, 360.0)
         self.assertEqual(FRESH_JOINT_POWER_WEIGHT, -5.0e-5)
         self.assertEqual(FRESH_JOINT_NEG_POWER_SCALE, 1.5)
         self.assertEqual(LEG_TORQUE_BARRIER_NM, 85.0)
@@ -224,9 +224,9 @@ class CeramicTileV006OfflineTests(unittest.TestCase):
         self.assertEqual(BRAKING_PITCH_ROLL_RATE_L2_WEIGHT, -0.22)
         self.assertEqual(REGEN_BUS_POWER_THRESHOLD_W, 220.0)
         self.assertEqual(REGEN_JOINT_POWER_THRESHOLD_W, 90.0)
-        self.assertEqual(REGEN_POWER_BARRIER_WEIGHT, -1.55)
+        self.assertEqual(REGEN_POWER_BARRIER_WEIGHT, -2.10)
         self.assertEqual(REGEN_POWER_BARRIER_LINEAR_KNEE, 1.0)
-        self.assertEqual(REGEN_POWER_BARRIER_MAX_PENALTY, 120.0)
+        self.assertEqual(REGEN_POWER_BARRIER_MAX_PENALTY, 180.0)
         self.assertEqual(FRESH_PURE_YAW_POSTURE_SCALE, 1.5)
         self.assertEqual(FRESH_PURE_YAW_LEG_VEL_SCALE, 1.0)
         self.assertEqual(FRESH_PURE_YAW_ALLOW_AIR_WHEELS, 2.0)
@@ -497,18 +497,21 @@ class CeramicTileV006IsaacLabTests(unittest.TestCase):
         from thunder_lab3.tasks.thunder.mdp.terms import asymmetric_joint_power, hip_torque_deadband_l2
         from tests.test_commands import fixture
 
-        # 1. hip_torque_deadband_l2: zero <=6 Nm, quadratic above 6 Nm on straight smooth (2x on flat),
-        #    relaxed during high-speed cornering/yaw spins and zero on stairs.
+        # 1. hip_torque_deadband_l2: zero <=5 Nm, 2.5x quadratic above 5 Nm on straight flat,
+        #    relaxed during high-speed cornering/yaw spins, zero <=10 Nm on straight stairs,
+        #    and gentle 0.25x above 10 Nm on straight stairs to stop 20-24 Nm static tire clamping.
         tau = torch.tensor([
-            [5.0, -6.0, 6.0, -5.0],        # env 0: flat straight <=6 Nm -> 0
-            [16.0, -11.0, 6.0, 0.0],       # env 1: flat straight -> 2x * ((10)^2 + (5)^2) = 250
-            [100.0, -100.0, 100.0, 100.0], # env 2: flat straight -> 2x * clamped 5000 = 10000
+            [5.0, -5.0, 4.0, -3.0],        # env 0: flat straight <=5 Nm -> 0
+            [15.0, -10.0, 5.0, 0.0],       # env 1: flat straight -> 2.5x * ((10)^2 + (5)^2) = 312.5
+            [100.0, -100.0, 100.0, 100.0], # env 2: flat straight -> 2.5x * clamped 5000 = 12500
             [25.0, -25.0, 25.0, -25.0],    # env 3: flat cornering (vx=2, wz=1.5) -> gated down strongly
-            [25.0, -25.0, 25.0, -25.0],    # env 4: stairs -> 0 (exempt)
+            [25.0, -25.0, 25.0, -25.0],    # env 4: stairs straight 25 Nm clamping -> 0.25x * 4 * 15^2 = 225
+            [10.0, -9.0, 8.0, -10.0],      # env 5: stairs straight <=10 Nm bracing -> 0
         ])
         vel = torch.tensor([
-            [2.0, 2.0, 0.0, 0.0],          # pos=10, neg=12 -> 10 + 1.5*12 = 28
-            [1.0, 1.0, 0.0, 0.0],          # pos=16, neg=11 -> 16 + 1.5*11 = 32.5
+            [2.0, 2.0, 0.0, 0.0],          # pos=10, neg=10 -> 10 + 1.5*10 = 25
+            [1.0, 1.0, 0.0, 0.0],          # pos=15, neg=10 -> 15 + 1.5*10 = 30
+            [0.0, 0.0, 0.0, 0.0],
             [0.0, 0.0, 0.0, 0.0],
             [0.0, 0.0, 0.0, 0.0],
             [0.0, 0.0, 0.0, 0.0],
@@ -519,23 +522,24 @@ class CeramicTileV006IsaacLabTests(unittest.TestCase):
             [0.0, 0.0, 0.0],
             [2.0, 0.0, 1.5],
             [0.75, 0.0, 0.0],
+            [0.75, 0.0, 0.0],
         ])
         env = NS(
-            num_envs=5,
+            num_envs=6,
             device="cpu",
             scene={"robot": NS(data=NS(applied_torque=NS(torch=tau), joint_vel=NS(torch=vel)))},
             command_manager=NS(get_command=lambda _: cmd),
         )
         cfg = SceneEntityCfg("robot")
         cfg.joint_ids = [0, 1, 2, 3]
-        smooth_mask = torch.tensor([True, True, True, True, False])
+        smooth_mask = torch.tensor([True, True, True, True, False, False])
         from thunder_lab3.tasks.thunder.mdp import terms as mdp_terms
         with patch.object(mdp_terms, "_terrain_type_mask", return_value=smooth_mask):
             hip_loss = hip_torque_deadband_l2(env, cfg)
-        torch.testing.assert_close(hip_loss[:3], torch.tensor([0.0, 250.0, 10000.0]), atol=1e-5, rtol=0)
-        self.assertLess(float(hip_loss[3]), 40.0)
-        torch.testing.assert_close(hip_loss[4], torch.tensor(0.0), atol=1e-6, rtol=0)
-        torch.testing.assert_close(asymmetric_joint_power(env, cfg)[:3], torch.tensor([28.0, 32.5, 0.0]), atol=1e-5, rtol=0)
+        torch.testing.assert_close(hip_loss[:3], torch.tensor([0.0, 312.5, 12500.0]), atol=1e-5, rtol=0)
+        self.assertLess(float(hip_loss[3]), 60.0)
+        torch.testing.assert_close(hip_loss[4:], torch.tensor([225.0, 0.0]), atol=1e-5, rtol=0)
+        torch.testing.assert_close(asymmetric_joint_power(env, cfg)[:3], torch.tensor([25.0, 30.0, 0.0]), atol=1e-5, rtol=0)
 
         # 2. Mid-stair stop only fires on stairs after ep_len >= 100 while moving.
         tcfg = fixture()[2]
@@ -952,13 +956,13 @@ class CeramicTileV006IsaacLabTests(unittest.TestCase):
         reg = mdp_terms.regen_bus_power_barrier_l2(r_env, r_cfg)
         torch.testing.assert_close(reg[:2], torch.zeros(2), atol=1e-6, rtol=0)
         x_tot2 = (560.0 - 220.0) / 150.0
-        x_j160 = (160.0 - 90.0) / 75.0
-        x_j120 = (120.0 - 90.0) / 75.0
-        exp2 = (2.0 * x_tot2 - 1.0) + 2.0 * (x_j160 ** 2) + 2.0 * (x_j120 ** 2)
+        x_j160 = (160.0 - 90.0) / 55.0
+        x_j120 = (120.0 - 90.0) / 55.0
+        exp2 = (2.0 * x_tot2 - 1.0) + 2.0 * (2.0 * x_j160 - 1.0) + 2.0 * (x_j120 ** 2)
         torch.testing.assert_close(reg[2], torch.tensor(exp2), atol=1e-4, rtol=0)
         self.assertGreater(float(reg[4]), float(reg[3]) + 30.0)
-        self.assertLess(float(reg[4]), 120.0)
-        torch.testing.assert_close(reg[5], torch.tensor(120.0), atol=1e-5, rtol=0)
+        self.assertLess(float(reg[4]), 180.0)
+        torch.testing.assert_close(reg[5], torch.tensor(180.0), atol=1e-5, rtol=0)
 
         # 2. PureYawTrotRhythm stateful 4-6.5 cm lift + 50:50 EMA balance + pure_yaw_allow_air_wheels + knee_collapse relaxation:
         #    env 0: flat pure yaw +1.5, spinning +1.5, FR+RL lifted 6.5 cm (high-step trot)
@@ -1187,10 +1191,10 @@ class CeramicTileV006IsaacLabTests(unittest.TestCase):
             trot = mdp_terms.obstacle_trot_cadence(t_env, scfg)
         torch.testing.assert_close(trot, torch.tensor([1.0, 1.0, 0.0]), atol=1e-6, rtol=0)
 
-        # 4. base_contact: 120 N graze does NOT kill on pyramid_stairs (threshold=180 N) or slopes/corridors (250 N),
-        #    while 210 N kills on pyramid_stairs and 280 N kills on slopes.
+        # 4. base_contact: 280 N stair-corner kiss does NOT kill on pyramid_stairs (threshold=320 N) or
+        #    corridors/slopes (360 N), while 350 N kills on pyramid_stairs and 400 N kills on slopes.
         def fake_illegal(_e, thresh, _scfg):
-            forces_n = torch.tensor([210.0, 120.0, 280.0, 120.0])
+            forces_n = torch.tensor([350.0, 280.0, 400.0, 280.0])
             return forces_n > float(thresh)
 
         b_env = NS(num_envs=4, device="cpu")

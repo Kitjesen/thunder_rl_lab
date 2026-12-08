@@ -33,6 +33,8 @@ from ..config import (
     HIP_TORQUE_DEADBAND_MAX_PENALTY,
     HIP_TORQUE_DEADBAND_NM,
     HIP_TORQUE_FLAT_SCALE,
+    HIP_TORQUE_NON_SMOOTH_DEADBAND_NM,
+    HIP_TORQUE_NON_SMOOTH_SCALE,
     KNEE_COLLAPSE_MIN_CALF_RAD,
     KNEE_COLLAPSE_PURE_YAW_MIN_CALF_RAD,
     LEG_TORQUE_BARRIER_MAX_PENALTY,
@@ -72,9 +74,12 @@ from ..config import (
     STAIR_STRAIGHT_YAW_WEIGHT,
     STAIRS_DOWN_IMPACT_SCALE_N,
     STAIRS_DOWN_IMPACT_THRESHOLD_N,
+    STAIRS_DOWN_LEG_VEL_SCALE_RAD_S,
+    STAIRS_DOWN_MAX_LEG_VEL_RAD_S,
     STAIRS_DOWN_MAX_VZ_MPS,
     STAIRS_DOWN_SOFT_DESCENT_MAX_PENALTY,
     THUNDER_WHEEL_RADIUS_M,
+    TRACK_YAW_STAIR_PURE_SCALE,
     URDF_WHEEL_AXIS_SIGNS,
     WHEEL_SLIP_DEADBAND_MPS,
     YAW_STALL_MAX_LIN_CMD_MPS,
@@ -331,15 +336,17 @@ def track_ang_vel_z_dual_exp(
     wide_std: float = FRESH_TRACK_YAW_WIDE_STD,
     wide_weight: float = FRESH_TRACK_YAW_WIDE_WEIGHT,
     wide_min_cmd: float = 0.0,
+    stair_pure_yaw_scale: float = TRACK_YAW_STAIR_PURE_SCALE,
     command_name: str = "base_velocity",
     asset_cfg: SceneEntityCfg = SceneEntityCfg("robot"),
 ) -> torch.Tensor:
     """Dual-scale yaw tracking: sharp steady-state core plus conditional wide step-jump startup basin.
 
-    When ``wide_min_cmd > 0`` (e.g. 0.35 rad/s), straight walking/climbing (``cmd_wz == 0``) and
-    micro-turns retain 100% pure narrow Gaussian stiffness (preventing slow stair heading drift),
-    while large step-jump yaw commands (``|cmd_wz| >= 2 * wide_min_cmd``) blend ``wide_weight`` of
-    the wide basin for instant 60-80 ms standstill launch.
+    When ``wide_min_cmd > 0`` (e.g. 0.15 rad/s), straight walking/climbing (``cmd_wz == 0``) retains
+    100% pure narrow Gaussian stiffness, while large step-jump yaw commands blend ``wide_weight``
+    of the wide basin for instant 60-80 ms standstill launch. On stairs during pure in-place yaw
+    turns (C3_05), multiplies tracking reward by ``stair_pure_yaw_scale`` (2.5x) to overcome the
+    30-deg cross-slope riser resistance without affecting flat or straight stair climbing.
     """
     asset = env.scene[asset_cfg.name]
     cmd_wz = env.command_manager.get_command(command_name)[:, 2]
@@ -353,7 +360,17 @@ def track_ang_vel_z_dual_exp(
         w_wide = float(wide_weight)
     narrow = torch.exp(-err_sq / (float(std) ** 2))
     wide = torch.exp(-err_sq / (float(wide_std) ** 2))
-    return (1.0 - w_wide) * narrow + w_wide * wide
+    rew = (1.0 - w_wide) * narrow + w_wide * wide
+    if (
+        float(stair_pure_yaw_scale) != 1.0
+        and hasattr(env, "num_envs")
+        and hasattr(env, "device")
+    ):
+        on_stair_yaw = _terrain_type_mask(env, STAIRS_UP_TERRAINS + STAIRS_DOWN_TERRAINS) & _pure_yaw_cmd_mask(
+            env, command_name
+        )
+        rew = torch.where(on_stair_yaw, rew * float(stair_pure_yaw_scale), rew)
+    return rew
 
 
 def vertical(env):
@@ -1107,13 +1124,19 @@ def stairs_down_soft_descent(
     impact_scale_n: float = STAIRS_DOWN_IMPACT_SCALE_N,
     max_vz_mps: float = STAIRS_DOWN_MAX_VZ_MPS,
     max_penalty: float = STAIRS_DOWN_SOFT_DESCENT_MAX_PENALTY,
+    asset_cfg=None,
+    max_leg_vel_rad_s: float = STAIRS_DOWN_MAX_LEG_VEL_RAD_S,
+    leg_vel_scale_rad_s: float = STAIRS_DOWN_LEG_VEL_SCALE_RAD_S,
 ) -> torch.Tensor:
-    """Eliminate stiff skateboard-drop bouncing on stairs_down without restricting compliant stepping.
+    """Eliminate stiff skateboard-drop bouncing & single-calf landing snaps on stairs_down.
 
-    Strictly zero on all non-stairs-down terrains. On ``pyramid_stairs`` and ``ramp_stair_split_down``,
-    penalizes: (1) >=3 wheels launching airborne simultaneously (0 penalty for 1-2 wheel walk steps),
-    (2) peak single-wheel impact forces above ``impact_threshold_n`` (curbing 2800-3250 N slams),
-    (3) sudden vertical plunges/bounces above ``max_vz_mps``, and (4) pitch-rate whipping (``wy^2``).
+    Strictly zero on all non-stairs-down terrains. On ``STAIRS_DOWN_TERRAINS``, penalizes:
+    (1) >=3 wheels launching airborne simultaneously (0 penalty for 1-2 wheel walk steps),
+    (2) peak single-wheel impact forces above ``impact_threshold_n``,
+    (3) sudden vertical plunges/bounces above ``max_vz_mps``,
+    (4) pitch-rate whipping (``wy^2``), and
+    (5) high-speed thigh/calf flexion snaps above ``max_leg_vel_rad_s`` (4.5 rad/s deadband:
+        0 for smooth stepping, steep cost for 8-13.5 rad/s rear-calf touchdown regen spikes).
     """
     sensor_data = env.scene.sensors[sensor_cfg.name].data
     raw_forces = getattr(sensor_data, "net_normal_forces_w", None)
@@ -1140,7 +1163,17 @@ def stairs_down_soft_descent(
     vz_cost = down_excess.square() + up_excess.square()
     wy_cost = 0.25 * tensor(data.root_ang_vel_b)[:, 1].square()
 
-    total = (full_air_cost + impact_cost + vz_cost + wy_cost).clamp(max=float(max_penalty))
+    leg_vel_cost = torch.zeros_like(wy_cost)
+    if (
+        asset_cfg is not None
+        and float(max_leg_vel_rad_s) > 0.0
+        and getattr(data, "joint_vel", None) is not None
+    ):
+        leg_dq = tensor(data.joint_vel)[:, asset_cfg.joint_ids]
+        dq_exc = (leg_dq.abs() - float(max_leg_vel_rad_s)).clamp_min(0.0) / max(float(leg_vel_scale_rad_s), 0.1)
+        leg_vel_cost = dq_exc.square().sum(dim=1)
+
+    total = (full_air_cost + impact_cost + vz_cost + wy_cost + leg_vel_cost).clamp(max=float(max_penalty))
     if getattr(data, "projected_gravity_b", None) is not None:
         total = total * (-tensor(data.projected_gravity_b)[:, 2]).clamp(0.0, 0.7) / 0.7
     on_sd = _terrain_type_mask(env, STAIRS_DOWN_TERRAINS)
@@ -1336,13 +1369,14 @@ def stair_riser_impact_l2(
     scale_n: float = STAIR_RISER_IMPACT_SCALE_N,
     max_penalty: float = STAIR_RISER_IMPACT_MAX_PENALTY,
     terrains: tuple[str, ...] = STAIRS_UP_TERRAINS + ("single_curb_step",),
+    command_name: str = "base_velocity",
 ) -> torch.Tensor:
     """Penalize violent horizontal wheel-into-riser impacts on upward stairs and wide-tread steps.
 
     Uses the horizontal component (Fx, Fy) of wheel contact normal forces across physics substeps:
     flat treads carry purely vertical (+Z) normal force (~0 horizontal), light blind Step-1 riser
-    probing (<= threshold_n) is 100% free (zero stall risk), while 500-1500 N riser ramming pays
-    a smooth bounded quadratic penalty teaching immediate compliant wheel lift.
+    probing (<= threshold_n) is 100% free (zero stall risk), and pure spot-yaw turns on stairs are
+    exempt so lateral wheel sweeping across risers during 180-deg turns (C3_05) is never damped.
     """
     sensor_data = env.scene.sensors[sensor_cfg.name].data
     raw_hist = getattr(sensor_data, "net_normal_forces_w_history", None)
@@ -1366,6 +1400,8 @@ def stair_riser_impact_l2(
     if data is not None and getattr(data, "projected_gravity_b", None) is not None:
         cost = cost * (-tensor(data.projected_gravity_b)[:, 2]).clamp(0.0, 0.7) / 0.7
     on_climb = _terrain_type_mask(env, terrains)
+    if getattr(env, "command_manager", None) is not None:
+        on_climb = on_climb & (~_pure_yaw_cmd_mask(env, command_name))
     return torch.where(on_climb, cost, 0.0)
 
 
@@ -1807,27 +1843,38 @@ def hip_torque_deadband_l2(
     lateral_std: float = 0.35,
     smooth_terrains: tuple[str, ...] = SMOOTH_ROLLING_TERRAINS,
     flat_scale: float = HIP_TORQUE_FLAT_SCALE,
+    non_smooth_scale: float = HIP_TORQUE_NON_SMOOTH_SCALE,
+    non_smooth_deadband_nm: float = HIP_TORQUE_NON_SMOOTH_DEADBAND_NM,
     max_penalty: float = HIP_TORQUE_DEADBAND_MAX_PENALTY,
 ) -> torch.Tensor:
-    """Penalize excessive hip torque (>deadband_nm) on straight smooth rolling/standing only.
+    """Penalize wasteful inward hip squeezing on straight cruising & stairs without damping turns.
 
-    Eliminates wasteful internal L/R hip squeezing during flat cruising and standing
-    (extra ``flat_scale`` on flat) while relaxing smoothly to zero during high-speed cornering,
-    pure yaw spins, lateral strafing, and stair/obstacle climbing so lateral bracing is never damped.
+    Uses a tight ``deadband_nm`` (5 Nm) with ``flat_scale`` (2.5x) on straight flat cruising,
+    and a gentler ``non_smooth_scale`` (0.25x) above ``non_smooth_deadband_nm`` (10 Nm) on straight
+    stairs/obstacles so the blind Student stops pre-loading 20-24 Nm static inward hip clamping at
+    vx = 0.6-1.0 m/s while keeping <=10 Nm lateral bracing and all cornering/strafe/yaw free.
     """
     tau = tensor(env.scene[asset_cfg.name].data.applied_torque)[:, asset_cfg.joint_ids]
-    excess = (tau.abs() - float(deadband_nm)).clamp_min(0.0)
-    raw = excess.square().sum(dim=1).clamp(max=float(max_penalty))
     cmd = env.command_manager.get_command(command_name)
     lat_sq = cmd[:, 1].square() + (0.5 * cmd[:, 2]).square()
     straight_gate = torch.exp(-lat_sq / (float(lateral_std) ** 2))
-    on_smooth = _terrain_type_mask(env, smooth_terrains).to(raw.dtype)
+    on_smooth = _terrain_type_mask(env, smooth_terrains)
+
+    smooth_excess = (tau.abs() - float(deadband_nm)).clamp_min(0.0)
+    smooth_raw = smooth_excess.square().sum(dim=1).clamp(max=float(max_penalty))
     if float(flat_scale) != 1.0:
         on_flat = _terrain_type_mask(env, ('flat',))
-        t_scale = torch.where(on_flat, float(flat_scale), 1.0)
+        smooth_scale = torch.where(on_flat, float(flat_scale), 1.0)
     else:
-        t_scale = 1.0
-    return on_smooth * t_scale * straight_gate * raw
+        smooth_scale = torch.ones_like(smooth_raw)
+
+    if float(non_smooth_scale) > 0.0:
+        ns_excess = (tau.abs() - float(non_smooth_deadband_nm)).clamp_min(0.0)
+        ns_raw = ns_excess.square().sum(dim=1).clamp(max=float(max_penalty))
+        cost = torch.where(on_smooth, smooth_scale * smooth_raw, float(non_smooth_scale) * ns_raw)
+    else:
+        cost = torch.where(on_smooth, smooth_scale * smooth_raw, torch.zeros_like(smooth_raw))
+    return straight_gate * cost
 
 
 def asymmetric_joint_power(
