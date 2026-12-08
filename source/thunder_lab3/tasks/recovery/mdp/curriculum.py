@@ -30,9 +30,9 @@ def recovery_terrain_levels(env, env_ids) -> dict[str, torch.Tensor]:
         max_promote_xy = torch.where(lvl_ids > 1, 2.40, 1.40).to(dtype=xy_disp.dtype)
         max_demote_xy = torch.where(lvl_ids > 1, 3.00, float(RECOVERY_DEMOTE_MAX_XY_DISP)).to(dtype=xy_disp.dtype)
         if ever_ok is not None and streak is not None:
-            # Promote only when the robot held BrainStem upright >= 0.5 s AND ended upright within terrain-aware XY window
-            move_up = ever_ok[ids] & (neg_gz >= 0.92) & (xy_disp <= max_promote_xy)
-            move_down = (~ever_ok[ids]) | (neg_gz < 0.85) | (xy_disp > max_demote_xy)
+            # Promote only when the robot held BrainStem upright >= 0.4 s AND leveled cleanly (<=18.2 deg) inside XY window
+            move_up = ever_ok[ids] & (neg_gz >= 0.95) & (xy_disp <= max_promote_xy)
+            move_down = (~ever_ok[ids]) | (neg_gz < 0.88) | (xy_disp > max_demote_xy)
             env._recovery_last_success[ids] = move_up
         else:
             move_up = (neg_gz >= 0.94) & (xy_disp <= 1.25)

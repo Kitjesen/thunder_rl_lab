@@ -18,11 +18,11 @@ import torch
 
 from thunder_lab3.assets.contract import POSE, POSE_CONTACT_HEIGHT
 
-RECOVERY_VERSION = "0.0.11"
+RECOVERY_VERSION = "0.0.12"
 RECOVERY_TASK_ID = "Thunder-Recovery-v0"
 RECOVERY_POLISH_TASK_ID = "Thunder-Recovery-Polish-v0"
 RECOVERY_EXPERIMENT_NAME = "thunder_recovery"
-RECOVERY_TERRAIN_SCHEMA = "thunder_recovery_allterrain_v1"
+RECOVERY_TERRAIN_SCHEMA = "thunder_recovery_allterrain_v2"
 RECOVERY_PHYSICS_SCHEMA = "newton_mjwarp_recovery_v1"
 
 # Native BrainStem PolicyPackage v2 observation schema:
@@ -151,6 +151,10 @@ RECOVERY_JOINT_FRICTION_WHEEL_RANGE = (0.0, 0.60) # Safe upper bound learned fro
 RECOVERY_ACTION_DELAY_MAX_STEPS = 3               # 0..60 ms CAN/IMU control latency
 RECOVERY_ACTION_DELAY_JITTER_PROB = 0.20
 RECOVERY_WHEEL_PASSIVE_ZERO_PROB = 0.20           # 20% passive-wheel episodes matching BrainStem discard_wheels()
+RECOVERY_SINGLE_LEG_FAULT_PROB = 0.08             # 8% single-leg emergency fault (4% true 0 Nm dead leg, 4% 8-30% crippled)
+RECOVERY_LOCKED_WHEEL_PROB = 0.10                 # 10% locked/high-drag wheel brake envs (kd_wheel = 4.5..8.5)
+RECOVERY_COMPACT_ROLLOVER_HEIGHT_M = 0.60         # Target compact rollover envelope (m) for low-ceiling/under-table escape
+RECOVERY_WALL_RAY_JUMP_M = 0.50                   # Vertical jump threshold identifying 0.75 m walls vs <=0.22 m curbs/stairs/slopes
 RECOVERY_IMU_TILT_BIAS_RAD = 0.04                 # +-2.3 deg 3D IMU mounting bias
 RECOVERY_GYRO_BIAS_RAD_S = 0.10                   # +-0.10 rad/s gyro drift
 RECOVERY_ENCODER_ZERO_BIAS_RAD = 0.035            # +-2.0 deg encoder calibration zero drift
@@ -299,3 +303,107 @@ def default_pose_height() -> float:
 
 def default_pose_dict() -> dict[str, float]:
     return dict(POSE)
+
+
+def build_curb_step_ledges_mesh(
+    size: tuple[float, float] = (8.0, 8.0),
+    step_height: float = 0.18,
+    border_width: float = 0.60,
+    base_thickness: float = 0.10,
+):
+    """Build a watertight 7x7 alternating sidewalk-curb terrace tile (1.3-1.4 m shelves, 90-deg drop lips).
+
+    Every column extrudes cleanly from -base_thickness to top_z (0.0 or +step_height) with zero coplanar
+    overlaps, placing sharp unilateral curb ledges right across the Chebyshev [1.10, 2.75] m spawn ring.
+    """
+    import numpy as np
+    import trimesh
+
+    size_x, size_y = float(size[0]), float(size[1])
+    h = max(0.0, float(step_height))
+    b = float(border_width)
+    bottom_z = -float(base_thickness)
+    # 7 non-overlapping strips along X and Y: outer border + 5 wide (~1.36 m) curb terraces
+    inner_x = size_x - 2.0 * b
+    inner_y = size_y - 2.0 * b
+    if inner_x <= 1.0 or inner_y <= 1.0:
+        raise ValueError(f"Curb tile too small for border_width={b}: size={size}")
+    xs = [0.0, b] + [b + inner_x * k / 5.0 for k in range(1, 5)] + [size_x - b, size_x]
+    ys = [0.0, b] + [b + inner_y * k / 5.0 for k in range(1, 5)] + [size_y - b, size_y]
+
+    boxes = []
+    for ix in range(len(xs) - 1):
+        x0, x1 = xs[ix], xs[ix + 1]
+        for iy in range(len(ys) - 1):
+            y0, y1 = ys[iy], ys[iy + 1]
+            is_inner = (1 <= ix <= 5) and (1 <= iy <= 5)
+            # Center cell (3, 3) stays at z=0.0; adjacent shelves alternate +h / 0.0 for crisp unilateral drops
+            top_z = h if (is_inner and ((ix + iy) % 2 == 1)) else 0.0
+            extents = (x1 - x0, y1 - y0, top_z - bottom_z)
+            center = (0.5 * (x0 + x1), 0.5 * (y0 + y1), 0.5 * (top_z + bottom_z))
+            boxes.append(
+                trimesh.creation.box(
+                    extents=extents,
+                    transform=trimesh.transformations.translation_matrix(center),
+                )
+            )
+    mesh = trimesh.util.concatenate(boxes)
+    origin = np.array((0.5 * size_x, 0.5 * size_y, 0.0), dtype=np.float64)
+    return mesh, origin
+
+
+def build_walled_corridor_corners_mesh(
+    size: tuple[float, float] = (8.0, 8.0),
+    aisle_width: float = 1.35,
+    wall_height: float = 0.75,
+    wall_thickness: float = 0.22,
+    border_margin: float = 0.80,
+    base_thickness: float = 0.10,
+):
+    """Build a watertight '+' narrow corridor + 4x 90-deg L-corner walled tile on a solid floor slab.
+
+    Creates perpendicular narrow aisles of width aisle_width (1.65 m -> 1.15 m across L0..L9) and four
+    outer 90-deg L-corner alcoves bounded by 0.75 m vertical concrete walls, with open center origin (4, 4, 0).
+    """
+    import numpy as np
+    import trimesh
+
+    size_x, size_y = float(size[0]), float(size[1])
+    cx, cy = 0.5 * size_x, 0.5 * size_y
+    half_a = 0.5 * float(aisle_width)
+    wt = float(wall_thickness)
+    wh = float(wall_height)
+    r_out = min(cx, cy) - float(border_margin)
+    if half_a + wt >= r_out - 0.20:
+        raise ValueError(f"Walled corridor aisle_width={aisle_width} too wide for tile size={size}")
+
+    boxes = [
+        # Solid watertight floor slab at z = 0.0
+        trimesh.creation.box(
+            extents=(size_x, size_y, float(base_thickness)),
+            transform=trimesh.transformations.translation_matrix((cx, cy, -0.5 * float(base_thickness))),
+        )
+    ]
+
+    def add_wall(x0: float, x1: float, y0: float, y1: float) -> None:
+        lx0, lx1 = min(x0, x1), max(x0, x1)
+        ly0, ly1 = min(y0, y1), max(y0, y1)
+        if lx1 - lx0 <= 1e-6 or ly1 - ly0 <= 1e-6 or wh <= 1e-6:
+            return
+        boxes.append(
+            trimesh.creation.box(
+                extents=(lx1 - lx0, ly1 - ly0, wh),
+                transform=trimesh.transformations.translation_matrix((0.5 * (lx0 + lx1), 0.5 * (ly0 + ly1), 0.5 * wh)),
+            )
+        )
+
+    for sx in (-1.0, 1.0):
+        for sy in (-1.0, 1.0):
+            # X-running wall rib forming the horizontal corridor & corner X-wall
+            add_wall(cx + sx * half_a, cx + sx * r_out, cy + sy * half_a, cy + sy * (half_a + wt))
+            # Y-running wall rib (non-overlapping beyond half_a + wt) forming the vertical corridor & corner Y-wall
+            add_wall(cx + sx * half_a, cx + sx * (half_a + wt), cy + sy * (half_a + wt), cy + sy * r_out)
+
+    mesh = trimesh.util.concatenate(boxes)
+    origin = np.array((cx, cy, 0.0), dtype=np.float64)
+    return mesh, origin

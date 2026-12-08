@@ -28,7 +28,6 @@ from go2_rl_lab.tasks.mixed.mdp.events import randomize_action_joint_pos_offset
 from thunder_lab3.assets.contract import POSE, POSE_SPAWN_HEIGHT
 from thunder_lab3.assets.robot import robot_cfg
 from thunder_lab3.tasks.handstand.mdp.actions import DelayedJointPositionActionCfg, DelayedJointVelocityActionCfg
-from thunder_lab3.tasks.handstand.mdp.resets import randomize_actuator_effort_limits
 from thunder_lab3.tasks.thunder.config import PER_SHAPE_FRICTION_JITTER_RANGE, TERRAIN_BASE_FRICTION
 from thunder_lab3.tasks.thunder.mdp.privileged import JOINTS, LEG_JOINTS
 from thunder_lab3.tasks.thunder.mdp.randomization import (
@@ -44,6 +43,7 @@ from .config import (
     RECOVERY_BASE_COM_BUCKETS,
     RECOVERY_BASE_COM_RANGE,
     RECOVERY_CALF_ACTION_SCALE,
+    RECOVERY_COMPACT_ROLLOVER_HEIGHT_M,
     RECOVERY_DEFAULT_NUM_ENVS,
     RECOVERY_EFFORT_SCALE_LEG_RANGE,
     RECOVERY_EFFORT_SCALE_WHEEL_RANGE,
@@ -62,6 +62,7 @@ from .config import (
     RECOVERY_LEG_KP_NOMINAL,
     RECOVERY_LEG_TARGET_BOUNDS,
     RECOVERY_LEG_TARGET_RATE_LIMIT,
+    RECOVERY_LOCKED_WHEEL_PROB,
     RECOVERY_LOW_FRICTION_PROB,
     RECOVERY_LOW_FRICTION_RANGE,
     RECOVERY_MASS_SCALE_RANGE,
@@ -70,6 +71,7 @@ from .config import (
     RECOVERY_PUSH_ANG_VEL_RANGE,
     RECOVERY_PUSH_INTERVAL_RANGE_S,
     RECOVERY_PUSH_LIN_VEL_RANGE,
+    RECOVERY_SINGLE_LEG_FAULT_PROB,
     RECOVERY_SOLVER_NJMAX,
     RECOVERY_TERRAIN_SCHEMA,
     RECOVERY_THIGH_ACTION_SCALE,
@@ -82,7 +84,12 @@ from .config import (
 from .mdp import curriculum as rec_curr
 from .mdp import rewards as rec_mdp
 from .mdp.observations import NoisyRecoveryFrame, recovery_critic_frame
-from .mdp.resets import push_upright_recovery_robots, reset_recovery_full_pose
+from .mdp.resets import (
+    push_upright_recovery_robots,
+    randomize_recovery_effort_and_faults,
+    randomize_recovery_wheel_gains,
+    reset_recovery_full_pose,
+)
 from .terrain import recovery_terrain_cfg
 
 
@@ -228,23 +235,25 @@ class RecoveryEventsCfg:
         },
     )
     randomize_wheel_gains = EventTermCfg(
-        func=lab_mdp.randomize_actuator_gains,
+        func=randomize_recovery_wheel_gains,
         mode="startup",
         params={
-            "asset_cfg": SceneEntityCfg("robot", joint_names=list(JOINTS[12:]), preserve_order=True),
-            "stiffness_distribution_params": None,
-            "damping_distribution_params": RECOVERY_WHEEL_KD_RANGE,
-            "operation": "scale",
-            "distribution": "uniform",
+            "asset_cfg": SceneEntityCfg("robot"),
+            "normal_damping_scale_range": RECOVERY_WHEEL_KD_RANGE,
+            "locked_wheel_prob": RECOVERY_LOCKED_WHEEL_PROB,
+            "locked_damping_scale_range": (4.0, 7.5),
         },
     )
     randomize_effort_limits = EventTermCfg(
-        func=randomize_actuator_effort_limits,
+        func=randomize_recovery_effort_and_faults,
         mode="reset",
         params={
             "asset_cfg": SceneEntityCfg("robot"),
             "leg_scale_range": RECOVERY_EFFORT_SCALE_LEG_RANGE,
             "wheel_scale_range": RECOVERY_EFFORT_SCALE_WHEEL_RANGE,
+            "single_leg_fault_prob": RECOVERY_SINGLE_LEG_FAULT_PROB,
+            "dead_leg_fraction": 0.50,
+            "crippled_scale_range": (0.08, 0.30),
         },
     )
     randomize_joint_params_legs = EventTermCfg(
@@ -318,7 +327,11 @@ class RecoveryRewardsCfg:
         weight=-2.2,
         params={"dq_threshold": 2.4, "contact_threshold_n": 15.0, "active_after_step": 8, "l1_weight": 1.2},
     )
-    upright_sharp = RewardTermCfg(func=rec_mdp.upright_sharp, weight=4.0, params={"sigma": 0.35})
+    upright_sharp = RewardTermCfg(
+        func=rec_mdp.upright_sharp,
+        weight=4.0,
+        params={"sigma": 0.22, "level_l1_weight": 0.80, "level_l1_scale": 0.15, "uneven_boost": 0.80},
+    )
     flat_xy_tilt = RewardTermCfg(func=rec_mdp.flat_xy_tilt, weight=-3.8)
     base_height_gated = RewardTermCfg(
         func=rec_mdp.base_height_gated, weight=5.0, params={"sigma": 0.10, "symmetric": True}
@@ -329,9 +342,13 @@ class RecoveryRewardsCfg:
         weight=6.0,
         params={"sigma_sq": 0.04, "sharp_l1_scale": 0.06, "use_ds": False},
     )
-    standing_pose_error = RewardTermCfg(func=rec_mdp.standing_pose_error_penalty, weight=-2.5)
+    standing_pose_error = RewardTermCfg(
+        func=rec_mdp.standing_pose_error_penalty,
+        weight=-2.5,
+        params={"uneven_floor": 0.18, "hip_uneven_floor": 0.40},
+    )
     standing_lr_symmetry = RewardTermCfg(func=rec_mdp.standing_lr_symmetry_penalty, weight=-1.5)
-    four_wheel_support = RewardTermCfg(func=rec_mdp.four_wheel_support, weight=2.5)
+    four_wheel_support = RewardTermCfg(func=rec_mdp.four_wheel_support, weight=3.0)
     upright_stillness_hold = RewardTermCfg(
         func=rec_mdp.upright_stillness_hold,
         weight=9.0,
@@ -418,13 +435,18 @@ class RecoveryRewardsCfg:
     )
     leg_peak_vel_redline = RewardTermCfg(
         func=rec_mdp.leg_peak_vel_redline,
-        weight=-2.20,
-        params={"threshold_rad_s": 5.8, "scale_rad_s": 1.5, "max_excess": 12.0, "sum_weight": 0.35},
+        weight=-2.60,
+        params={"threshold_rad_s": 5.4, "scale_rad_s": 1.5, "max_excess": 12.0, "sum_weight": 0.35},
+    )
+    compact_rollover_height_cap = RewardTermCfg(
+        func=rec_mdp.compact_rollover_height_cap,
+        weight=-2.50,
+        params={"max_height_m": RECOVERY_COMPACT_ROLLOVER_HEIGHT_M, "scale_m": 0.15, "active_after_step": 10},
     )
     leg_pd_tracking_excess = RewardTermCfg(
         func=rec_mdp.leg_pd_tracking_excess,
-        weight=-1.20,
-        params={"max_err_rad": 0.55, "scale_rad": 0.30, "max_excess": 2.0},
+        weight=-1.50,
+        params={"max_err_rad": 0.40, "scale_rad": 0.30, "max_excess": 2.0},
     )
 
     # 3. Hardware thermal, hydraulic smoothness, unclipped raw actions & joint limits
@@ -609,9 +631,11 @@ class ThunderRecoveryPolishEnvCfg(ThunderRecoveryEnvCfg):
         self.events.randomize_rigid_body_material.params["clamp_range"] = (0.15, 1.80)
         self.events.randomize_actuator_gains.params["stiffness_distribution_params"] = (0.78, 1.22)
         self.events.randomize_actuator_gains.params["damping_distribution_params"] = (0.78, 1.22)
-        self.events.randomize_wheel_gains.params["damping_distribution_params"] = (0.85, 1.60)
+        self.events.randomize_wheel_gains.params["normal_damping_scale_range"] = (0.85, 1.60)
+        self.events.randomize_wheel_gains.params["locked_wheel_prob"] = RECOVERY_LOCKED_WHEEL_PROB
         self.events.randomize_effort_limits.params["leg_scale_range"] = (0.60, 0.85)
         self.events.randomize_effort_limits.params["wheel_scale_range"] = (0.35, 0.55)
+        self.events.randomize_effort_limits.params["single_leg_fault_prob"] = RECOVERY_SINGLE_LEG_FAULT_PROB
         self.events.randomize_joint_params_legs.params["friction_distribution_params"] = (0.0, 3.5)
         self.events.randomize_joint_params_legs.params["armature_distribution_params"] = (0.0, 0.10)
         self.events.randomize_joint_params_wheels.params["friction_distribution_params"] = (0.0, 0.65)

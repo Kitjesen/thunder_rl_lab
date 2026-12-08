@@ -1076,6 +1076,191 @@ class TestRecoveryConfigAndSafety(unittest.TestCase):
         )
         self.assertEqual(ok.tolist(), [False, True])
 
+    def test_v012_adversarial_terrains_wall_filter_compact_cap_monotonic_level_and_fault_dr(self):
+        from thunder_lab3.tasks.recovery.config import (
+            RECOVERY_VERSION,
+            build_curb_step_ledges_mesh,
+            build_walled_corridor_corners_mesh,
+        )
+        from thunder_lab3.tasks.recovery.mdp.resets import (
+            _filter_wall_rays_from_hits,
+            randomize_recovery_effort_and_faults,
+            randomize_recovery_wheel_gains,
+        )
+        from thunder_lab3.tasks.recovery.mdp.rewards import (
+            compact_rollover_height_cap,
+            standing_pose_error_penalty,
+            upright_sharp,
+        )
+        from thunder_lab3.tasks.thunder.mdp.privileged import JOINTS
+
+        self.assertEqual(RECOVERY_VERSION, "0.0.12")
+
+        # 1. Watertightness & finite bounds of curb_step_ledges and walled_corridor_corners meshes
+        try:
+            import trimesh  # noqa: F401
+
+            curb_m, curb_orig = build_curb_step_ledges_mesh(size=(8.0, 8.0), step_height=0.20)
+            self.assertTrue(curb_m.is_watertight)
+            self.assertAlmostEqual(float(curb_m.bounds[1, 2]), 0.20, places=5)
+            self.assertAlmostEqual(float(curb_orig[2]), 0.0, places=5)
+
+            wall_m, wall_orig = build_walled_corridor_corners_mesh(size=(8.0, 8.0), aisle_width=1.15, wall_height=0.75)
+            self.assertTrue(wall_m.is_watertight)
+            self.assertAlmostEqual(float(wall_m.bounds[1, 2]), 0.75, places=5)
+            self.assertAlmostEqual(float(wall_orig[2]), 0.0, places=5)
+        except ModuleNotFoundError:
+            pass
+
+        # 2. Wall-ray filter excludes 0.75 m vertical wall tops while keeping 0.22 m curbs/stairs intact!
+        hits = torch.tensor([
+            # row 0: robot on floor next to 0.75 m wall on outer ray (index 5) -> z_ground=0.0, wall_clip=False!
+            [0.0, 0.0, 0.0, 0.0, 0.0, 0.75, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+            # row 1: robot inner ray (index 1) clipping 0.75 m wall -> wall_clip=True, z_ground still 0.0!
+            [0.0, 0.75, 0.0, 0.0, 0.0, 0.75, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+            # row 2: robot straddling 0.22 m curb ledge (inner & outer hits at +0.22) -> z_ground=0.22, wall_clip=False!
+            [0.0, 0.22, 0.0, 0.22, 0.0, 0.22, 0.0, 0.22, 0.0, 0.22, 0.0, 0.0, 0.0],
+        ])
+        valid = torch.ones_like(hits, dtype=torch.bool)
+        z_g, z_sp, w_clip = _filter_wall_rays_from_hits(hits, valid, torch.zeros(3))
+        torch.testing.assert_close(z_g, torch.tensor([0.0, 0.0, 0.22]))
+        torch.testing.assert_close(z_sp, torch.tensor([0.0, 0.0, 0.22]))
+        self.assertEqual(w_clip.tolist(), [False, True, False])
+
+        # 3. Strictly monotonic v0.0.12 orientation reward from 180 deg -> 0 deg on BOTH flat AND steep stairs!
+        degs = torch.linspace(180.0, 0.0, 181)
+        rads = degs * (math.pi / 180.0)
+        grav = torch.stack((torch.zeros_like(rads), torch.sin(rads), -torch.cos(rads)), dim=-1)
+        ug = upright_gate(grav)
+        for fg_val in (1.0, 0.0):
+            class _MonoEnv:
+                common_step_counter = 1300
+                _recovery_reward_step_cache = (
+                    1300,
+                    {
+                        "state": {
+                            "grav": grav,
+                            "neg_gz": -grav[:, 2],
+                            "flat_gate": torch.full((181,), fg_val),
+                        }
+                    },
+                )
+
+            r_prog = 7.5 * (1.0 - rads / math.pi)
+            r_sharp = 4.0 * upright_sharp(_MonoEnv(), sigma=0.22, level_l1_weight=0.80, level_l1_scale=0.15, uneven_boost=0.80)
+            r_flat = -3.8 * ug * (grav[:, 0].square() + grav[:, 1].square())
+            r_tot = r_prog + r_sharp + r_flat
+            diffs = r_tot[1:] - r_tot[:-1]
+            self.assertTrue((diffs > 0.0).all(), f"Non-monotonic v0.0.12 orientation reward (fg={fg_val}) min={float(diffs.min()):.6f}")
+            # Verify strong leveling pull between 22 deg and 4 deg on steep stairs!
+            if fg_val == 0.0:
+                self.assertGreater(float(r_tot[176] - r_tot[158]), 3.5)
+
+        # 4. compact_rollover_height_cap: 0 when tucked (<=0.60m) or upright; strong penalty when flailing at 0.85m
+        bpos = torch.zeros(3, 8, 3)
+        bpos[0, :4, 2] = 0.45  # tucked wheels: 0.45+0.10=0.55 <= 0.60 -> 0
+        bpos[1, 0, 2] = 0.78   # high sky-kick wheel: 0.78+0.10=0.88 > 0.60 -> strong penalty
+        bpos[2, 0, 2] = 0.78   # upright -> masked 0!
+
+        class _WT:
+            def __init__(self, t):
+                self.torch = t
+
+        class _CapRobot:
+            class _D:
+                body_pos_w = _WT(bpos)
+            data = _D()
+
+        class _CapEnv:
+            common_step_counter = 1310
+            episode_length_buf = torch.tensor([40, 40, 100])
+            scene = {"robot": _CapRobot()}
+            _recovery_reward_indices = {
+                "r_wheels": torch.tensor([0, 1, 2, 3], dtype=torch.long),
+                "r_calves": torch.tensor([4, 5, 6, 7], dtype=torch.long),
+            }
+            _recovery_reward_step_cache = (
+                1310,
+                {
+                    "state": {
+                        "cw": 1.0,
+                        "ugate": torch.tensor([0.0, 0.0, 1.0]),
+                        "ground_z": torch.zeros(3),
+                        "root_pos": torch.tensor([[0.0, 0.0, 0.25], [0.0, 0.0, 0.25], [0.0, 0.0, 0.46]]),
+                    }
+                },
+            )
+
+        cap = compact_rollover_height_cap(_CapEnv(), max_height_m=0.60, scale_m=0.15)
+        self.assertEqual(float(cap[0]), 0.0)
+        self.assertGreater(float(cap[1]), 3.0)
+        self.assertEqual(float(cap[2]), 0.0)
+
+        # 5. Handover-friendly uneven pose floor keeps modest slope pose gravity without locking legs
+        pose_vec = torch.tensor([-0.12, -0.93, 1.96, 0.12, 0.93, -1.96, 0.12, 0.93, -1.96, -0.12, -0.93, 1.96])
+        splayed = pose_vec.clone()
+        splayed[0] += 0.25
+        splayed[1] += 0.45
+
+        class _PoseFloorEnv:
+            common_step_counter = 1320
+            _recovery_reward_step_cache = (
+                1320,
+                {
+                    "state": {
+                        "cw": 1.0,
+                        "ugate": torch.tensor([1.0, 1.0]),
+                        "flat_gate": torch.tensor([1.0, 0.0]),
+                        "q_leg": torch.stack([splayed, splayed]),
+                        "q_leg_def": pose_vec.unsqueeze(0).expand(2, -1),
+                    }
+                },
+            )
+
+        pf = standing_pose_error_penalty(_PoseFloorEnv(), uneven_floor=0.18, hip_uneven_floor=0.40)
+        self.assertGreater(float(pf[1]), 0.10)        # gentle slope handover gravity
+        self.assertLess(float(pf[1]), float(pf[0]) * 0.45)  # still much freer than flat floor!
+
+        # 6. Single-leg 0 Nm emergency fault DR zeroes EXACTLY 3 joints of 1 leg, and locked wheel DR boosts kd!
+        torch.manual_seed(12)
+        n_envs = 200
+
+        class _FakeAct:
+            def __init__(self, jnames, init_lim, init_damp=None):
+                self.joint_names = list(jnames)
+                self.joint_indices = list(range(len(jnames)))
+                self.effort_limit = torch.full((n_envs, len(jnames)), init_lim)
+                self.saturation_effort = torch.full((n_envs, len(jnames)), init_lim)
+                if init_damp is not None:
+                    self.damping = torch.full((n_envs, len(jnames)), init_damp)
+
+        class _FakeFaultRobot:
+            joint_names = list(JOINTS)
+            actuators = {
+                "legs": _FakeAct(JOINTS[:12], 120.0),
+                "wheels": _FakeAct(JOINTS[12:], 17.0, init_damp=1.2),
+            }
+
+        class _FakeFaultEnv:
+            num_envs = n_envs
+            device = torch.device("cpu")
+            scene = {"robot": _FakeFaultRobot()}
+
+        fenv = _FakeFaultEnv()
+        randomize_recovery_effort_and_faults(
+            fenv, None, single_leg_fault_prob=0.50, dead_leg_fraction=0.50
+        )
+        lim = fenv.scene["robot"].actuators["legs"].effort_limit
+        zero_per_env = (lim == 0.0).sum(dim=1)
+        # Every dead-leg env MUST have EXACTLY 3 zeroed joints (one full leg!), never 1, 2, or 12!
+        self.assertTrue(((zero_per_env == 0) | (zero_per_env == 3)).all())
+        self.assertGreater(int((zero_per_env == 3).sum().item()), 20)
+
+        randomize_recovery_wheel_gains(fenv, None, locked_wheel_prob=0.25)
+        wd = fenv.scene["robot"].actuators["wheels"].damping
+        self.assertGreater(int((wd[:, 0] > 4.0).sum().item()), 25)
+        self.assertGreater(int((wd[:, 0] < 2.2).sum().item()), 100)
+
 
 if __name__ == "__main__":
     unittest.main()

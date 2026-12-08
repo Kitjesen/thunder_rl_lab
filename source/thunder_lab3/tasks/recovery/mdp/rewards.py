@@ -14,6 +14,7 @@ from ..config import (
     RECOVERY_BASE_IMPACT_THRESHOLD_N,
     RECOVERY_BODY_CONTACT_NAMES,
     RECOVERY_BODY_CONTACT_THRESHOLD_N,
+    RECOVERY_COMPACT_ROLLOVER_HEIGHT_M,
     RECOVERY_HEIGHT_SCAN_DIM,
     RECOVERY_LEG_TORQUE_SOFT_LIMIT_NM,
     RECOVERY_SAFE_BASE_OMEGA_RAD_S,
@@ -130,7 +131,7 @@ def _shared_state(env) -> dict[str, torch.Tensor]:
     cw_override = getattr(getattr(env, "cfg", None), "recovery_cw_override", None)
     cw = float(cw_override) if cw_override is not None else auxiliary_curriculum_weight(cur_iter)
 
-    # Terrain-relative perpendicular base clearance using RayCaster center patch + surface normal cosine
+    # Terrain-relative perpendicular base clearance using wall-proof RayCaster center patch + surface normal cosine
     scanner = env.scene["height_scanner"]
     hits_w = scanner.data.ray_hits_w.torch
     hits_z = hits_w[..., 2]
@@ -141,15 +142,23 @@ def _shared_state(env) -> dict[str, torch.Tensor]:
     local_hits = hits_w[:, local_slice, :]
     local_z = hits_z[:, local_slice]
     local_fin = finite[:, local_slice]
-    ground_z = torch.where(local_fin, local_z, 0.0).sum(dim=1) / local_fin.sum(dim=1).clamp_min(1)
+    # Exclude adjacent vertical wall tops (> center_z + 0.35 m) from ground_z so standing beside a 0.75 m wall
+    # reports true floor clearance (~0.46 m), while <=0.22 m stairs/curbs/slopes remain 100% included!
+    center_z = torch.where(finite[:, center], hits_z[:, center], env.scene.env_origins[:, 2])
+    floor_fin = local_fin & ((local_z - center_z.unsqueeze(1)) <= 0.35)
+    use_fin = torch.where(floor_fin.any(dim=1, keepdim=True), floor_fin, local_fin)
+    ground_z = torch.where(use_fin, local_z, 0.0).sum(dim=1) / use_fin.sum(dim=1).clamp_min(1)
     any_fin = local_fin.any(dim=1)
     ground_z = torch.where(any_fin, ground_z, env.scene.env_origins[:, 2])
     z_hi = torch.where(local_fin, local_z, torch.full_like(local_z, -1.0e6)).amax(dim=1)
     z_lo = torch.where(local_fin, local_z, torch.full_like(local_z, 1.0e6)).amin(dim=1)
-    terrain_span = torch.where(any_fin, (z_hi - z_lo).clamp_min(0.0), torch.zeros_like(ground_z))
-    # Smooth terrain flatness gate: 1.0 on flat floor (span<=3cm), -> 0.0 on slopes/stairs/curbs/boxes (span>=14cm)
+    terrain_span = torch.where(any_fin, (z_hi - z_lo).clamp(0.0, 0.35), torch.zeros_like(ground_z))
+    # Smooth terrain flatness gate: 1.0 on open flat floor (span<=3cm), -> 0.0 on slopes/stairs/curbs/boxes/walls
     flat_gate = torch.exp(-((terrain_span - 0.03).clamp_min(0.0) / 0.06).square())
-    normal_cos = _surface_normal_cos(local_hits, min_cos=math.cos(math.radians(40.0)))
+    # Clamp wall-top rays down to ground_z when fitting local surface normal so vertical walls don't distort normal_cos
+    floor_hits_z = torch.where(use_fin, local_z, ground_z.unsqueeze(1))
+    floor_hits = torch.cat((local_hits[..., :2], floor_hits_z.unsqueeze(-1)), dim=-1)
+    normal_cos = _surface_normal_cos(floor_hits, min_cos=math.cos(math.radians(40.0)))
     h_rel = (root_pos[:, 2] - ground_z) * normal_cos
 
     forces_w = torch.nan_to_num(sensor.data.net_normal_forces_w.torch, nan=0.0, posinf=0.0, neginf=0.0)
@@ -227,6 +236,7 @@ def _shared_state(env) -> dict[str, torch.Tensor]:
         "ds": ds,
         "cw": cw,
         "motion_gate": cw * (0.10 + 0.90 * ds * ugate),
+        "ground_z": ground_z,
         "h_rel": h_rel,
         "forces_w": forces_w,
         "peak_forces_norm": peak_forces_norm,
@@ -285,11 +295,24 @@ def upright_rate_progress(
     return active * rate
 
 
-def upright_sharp(env, sigma: float = 0.35) -> torch.Tensor:
-    """FR-Net Eq. 8 Gaussian orientation lock peaking sharply at g_z = -1.0."""
+def upright_sharp(
+    env,
+    sigma: float = 0.35,
+    level_l1_weight: float = 0.0,
+    level_l1_scale: float = 0.15,
+    uneven_boost: float = 0.8,
+) -> torch.Tensor:
+    """Strictly monotonic orientation lock peaking sharply at g_z = -1.0 (optional L1 cone for steep-stair leveling)."""
     s = _shared_state(env)
     err = s["grav"][:, 2] + 1.0
-    return torch.exp(-(err * err) / (2.0 * sigma * sigma))
+    rew = torch.exp(-(err * err) / (2.0 * float(sigma) * float(sigma)))
+    if float(level_l1_weight) > 0.0:
+        fg = s.get("flat_gate", 1.0)
+        boost = 1.0 + float(uneven_boost) * (1.0 - fg)
+        tilt_xy = torch.sqrt(s["grav"][:, 0].square() + s["grav"][:, 1].square() + 1.0e-8)
+        hemi = s["neg_gz"].clamp(0.0, 1.0).square()
+        rew = rew + float(level_l1_weight) * boost * hemi * torch.exp(-tilt_xy / float(level_l1_scale))
+    return rew
 
 
 def flat_xy_tilt(env) -> torch.Tensor:
@@ -335,8 +358,12 @@ def target_pose_gated(
     return gate * (0.15 + 0.85 * fg) * coarse
 
 
-def standing_pose_error_penalty(env) -> torch.Tensor:
-    """Flat-ground canonical POSE penalty (relaxes smoothly on slopes/stairs/boxes so legs adapt to terrain)."""
+def standing_pose_error_penalty(
+    env,
+    uneven_floor: float = 0.0,
+    hip_uneven_floor: float = 0.0,
+) -> torch.Tensor:
+    """Standing canonical POSE penalty (relaxes on slopes/stairs while keeping optional floor for clean Loco handover)."""
     s = _shared_state(env)
     diff = (s["q_leg"] - s["q_leg_def"]).abs()
     eps = 0.01
@@ -344,7 +371,14 @@ def standing_pose_error_penalty(env) -> torch.Tensor:
     l1_max = torch.sqrt(diff.amax(dim=1).square() + eps * eps) - eps
     l2_mean = diff.square().mean(dim=1)
     fg = s.get("flat_gate", 1.0)
-    return s["cw"] * fg * s["ugate"] * (1.5 * l1_mean + 1.2 * l1_max + 2.0 * l2_mean).clamp(max=2.5)
+    uf = float(uneven_floor)
+    gate = uf + (1.0 - uf) * fg if uf > 0.0 else fg
+    pen = gate * (1.5 * l1_mean + 1.2 * l1_max + 2.0 * l2_mean)
+    if float(hip_uneven_floor) > 0.0:
+        hip_diff = diff[:, [0, 3, 6, 9]]
+        hip_l1 = (torch.sqrt(hip_diff.square() + eps * eps) - eps).mean(dim=1)
+        pen = pen + float(hip_uneven_floor) * (1.0 - fg) * (1.5 * hip_l1 + 2.0 * hip_diff.square().mean(dim=1))
+    return s["cw"] * s["ugate"] * pen.clamp(max=2.5)
 
 
 def standing_lr_symmetry_penalty(env) -> torch.Tensor:
@@ -875,6 +909,28 @@ def leg_peak_vel_redline(
     peak_ex = ((dq_abs.amax(dim=1) - float(threshold_rad_s)).clamp(0.0, float(max_excess)) / float(scale_rad_s)).square()
     sum_ex = ((dq_abs - float(threshold_rad_s)).clamp(0.0, float(max_excess)) / float(scale_rad_s)).square().sum(dim=1)
     return s["cw"] * (peak_ex + float(sum_weight) * sum_ex)
+
+
+def compact_rollover_height_cap(
+    env,
+    max_height_m: float = RECOVERY_COMPACT_ROLLOVER_HEIGHT_M,
+    scale_m: float = 0.15,
+    active_after_step: int = 10,
+) -> torch.Tensor:
+    """Teaches a low-profile tucked rollover (<=0.60 m vertical clearance) for under-table / low-ceiling recovery."""
+    s = _shared_state(env)
+    idx = _indices(env)
+    active = (env.episode_length_buf >= int(active_after_step)).float()
+    fallen = (1.0 - s["ugate"]).clamp(0.0, 1.0)
+    bpos = torch.nan_to_num(env.scene["robot"].data.body_pos_w.torch, nan=0.0, posinf=0.0, neginf=0.0)
+    gz = s["ground_z"].unsqueeze(1)
+    w_top = bpos[:, idx["r_wheels"], 2] + RECOVERY_WHEEL_RADIUS_M - gz
+    c_top = bpos[:, idx["r_calves"], 2] + 0.06 - gz
+    b_top = s["root_pos"][:, 2:3] + 0.14 - gz
+    all_top = torch.cat((w_top, c_top, b_top), dim=1)
+    ex = ((all_top - float(max_height_m)).clamp(0.0, 0.80) / float(scale_m)).square()
+    pen = ex.amax(dim=1) + 0.25 * ex.mean(dim=1)
+    return active * s["cw"] * fallen * pen.clamp(max=10.0)
 
 
 def leg_pd_tracking_excess(

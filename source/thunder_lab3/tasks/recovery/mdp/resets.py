@@ -3,33 +3,87 @@ from __future__ import annotations
 
 import math
 import torch
-from isaaclab.managers import SceneEntityCfg
-from isaaclab.utils.math import quat_from_euler_xyz
+try:
+    from isaaclab.managers import SceneEntityCfg
+    from isaaclab.utils.math import quat_from_euler_xyz
+    from thunder_lab3.tasks.thunder.mdp.terms import env_indices
+except ModuleNotFoundError:  # pragma: no cover - local CPU unit tests without Isaac Lab
+    class SceneEntityCfg:  # type: ignore[no-redef]
+        def __init__(self, name: str = "robot", **kwargs):
+            self.name = name
+
+    quat_from_euler_xyz = None
+
+    def env_indices(env_ids, num_envs: int, device):  # type: ignore[no-redef]
+        if env_ids is None:
+            return torch.arange(num_envs, device=device, dtype=torch.long)
+        return torch.as_tensor(env_ids, device=device, dtype=torch.long)
 
 from thunder_lab3.assets.contract import POSE
 from thunder_lab3.tasks.thunder.mdp.privileged import JOINTS
-from thunder_lab3.tasks.thunder.mdp.terms import env_indices
 from ..config import (
+    RECOVERY_EFFORT_SCALE_LEG_RANGE,
+    RECOVERY_EFFORT_SCALE_WHEEL_RANGE,
     RECOVERY_LEG_TARGET_BOUNDS,
+    RECOVERY_LOCKED_WHEEL_PROB,
     RECOVERY_PRONE_COLLAPSE_POSE,
     RECOVERY_PUSH_ANG_VEL_RANGE,
     RECOVERY_PUSH_LIN_VEL_RANGE,
     RECOVERY_SCISSOR_LEFT_POSE,
     RECOVERY_SCISSOR_RIGHT_POSE,
+    RECOVERY_SINGLE_LEG_FAULT_PROB,
+    RECOVERY_WALL_RAY_JUMP_M,
+    RECOVERY_WHEEL_KD_RANGE,
     hard_pose_probability,
 )
 
 
+def _filter_wall_rays_from_hits(
+    hits_z: torch.Tensor,
+    valid: torch.Tensor,
+    fallback_z: torch.Tensor,
+    *,
+    wall_jump_m: float = RECOVERY_WALL_RAY_JUMP_M,
+    inner_count: int = 5,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Filter vertical wall tops (> z_min + wall_jump_m) from footprint rays while preserving stairs/curbs/slopes.
+
+    Returns (z_ground, z_span, inner_wall_clip):
+      - z_ground: max finite floor hit strictly excluding vertical wall tops (>= 0.50 m jump).
+      - z_span: floor elevation span (z_ground - z_min_all) across valid floor rays.
+      - inner_wall_clip: True if center or any inner torso-clearance ray (first inner_count rays) hits a wall top.
+    """
+    safe_lo = torch.where(valid, hits_z, torch.full_like(hits_z, 1.0e6))
+    any_fin = valid.any(dim=1)
+    z_min = torch.where(any_fin, safe_lo.amin(dim=1), fallback_z)
+
+    is_wall = valid & ((hits_z - z_min.unsqueeze(1)) > float(wall_jump_m))
+    floor_valid = valid & (~is_wall)
+    any_floor = floor_valid.any(dim=1)
+
+    safe_floor_hi = torch.where(floor_valid, hits_z, torch.full_like(hits_z, -1.0e6))
+    safe_all_hi = torch.where(valid, hits_z, torch.full_like(hits_z, -1.0e6))
+    z_max = torch.where(any_floor, safe_floor_hi.amax(dim=1), torch.where(any_fin, safe_all_hi.amax(dim=1), fallback_z))
+    z_span = torch.where(any_fin, (z_max - z_min).clamp_min(0.0), torch.zeros_like(fallback_z))
+    k_in = min(int(inner_count), hits_z.shape[1])
+    inner_wall_clip = is_wall[:, :k_in].any(dim=1)
+    return z_max, z_span, inner_wall_clip
+
+
 def _query_footprint_ground_stats(
     env, xy: torch.Tensor, fallback_z: torch.Tensor
-) -> tuple[torch.Tensor, torch.Tensor, str]:
-    """Query exact 9-point footprint max terrain height & height span on GPU (Newton BVH primary, Warp mesh fallback)."""
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, str]:
+    """Query exact 13-point wall-proof footprint ground height, floor span & inner wall-clip flag on GPU."""
     n = xy.shape[0]
     dev = xy.device
     dtype = xy.dtype
+    # First 5 rays = center + inner +-0.32 m torso-clearance ring (must stay clear of 0.75 m vertical walls);
+    # Remaining 8 rays = full +-0.50 x +-0.42 m outer leg/wheel footprint.
     offsets = torch.tensor(
         [
             [0.0, 0.0],
+            [0.32, 0.0], [-0.32, 0.0],
+            [0.0, 0.32], [0.0, -0.32],
             [0.50, 0.0], [-0.50, 0.0],
             [0.0, 0.42], [0.0, -0.42],
             [0.44, 0.34], [0.44, -0.34],
@@ -38,10 +92,11 @@ def _query_footprint_ground_stats(
         device=dev,
         dtype=dtype,
     )
-    pts_xy = xy.unsqueeze(1) + offsets.unsqueeze(0)  # (N, 9, 2)
+    num_rays = offsets.shape[0]
+    pts_xy = xy.unsqueeze(1) + offsets.unsqueeze(0)  # (N, 13, 2)
     z_start = 20.0
-    starts = torch.cat((pts_xy, torch.full((n, 9, 1), z_start, device=dev, dtype=dtype)), dim=-1)
-    dirs = torch.tensor([0.0, 0.0, -1.0], device=dev, dtype=dtype).view(1, 1, 3).expand(n, 9, 3).contiguous()
+    starts = torch.cat((pts_xy, torch.full((n, num_rays, 1), z_start, device=dev, dtype=dtype)), dim=-1)
+    dirs = torch.tensor([0.0, 0.0, -1.0], device=dev, dtype=dtype).view(1, 1, 3).expand(n, num_rays, 3).contiguous()
 
     hits_z = None
     valid = None
@@ -76,7 +131,7 @@ def _query_footprint_ground_stats(
                     out_dist=out_dist,
                     out_normal=out_norm,
                 )
-                dist_t = wp.to_torch(out_dist).reshape(n, 9).to(dtype=dtype)
+                dist_t = wp.to_torch(out_dist).reshape(n, num_rays).to(dtype=dtype)
                 valid = torch.isfinite(dist_t) & (dist_t >= 0.0) & (dist_t <= 100.0)
                 hits_z = z_start - dist_t
                 method = "newton_bvh"
@@ -94,26 +149,21 @@ def _query_footprint_ground_stats(
             mesh = BaseRayCaster.meshes.get((scanner.cfg.mesh_prim_paths[0], scanner._device))
             if mesh is not None:
                 hits, _, _, _ = raycast_mesh(starts.reshape(-1, 3), dirs.reshape(-1, 3), mesh, max_dist=100.0)
-                hits_z = hits.reshape(n, 9, 3)[..., 2]
+                hits_z = hits.reshape(n, num_rays, 3)[..., 2]
                 valid = torch.isfinite(hits_z)
                 method = "warp_mesh"
         except Exception:
             pass
 
     if hits_z is None or valid is None:
-        return fallback_z, torch.zeros_like(fallback_z), "fallback"
+        return fallback_z, torch.zeros_like(fallback_z), torch.zeros(n, dtype=torch.bool, device=dev), "fallback"
 
-    safe_hi = torch.where(valid, hits_z, torch.full_like(hits_z, -1.0e6))
-    safe_lo = torch.where(valid, hits_z, torch.full_like(hits_z, 1.0e6))
-    any_fin = valid.any(dim=1)
-    z_max = torch.where(any_fin, safe_hi.amax(dim=1), fallback_z)
-    z_min = torch.where(any_fin, safe_lo.amin(dim=1), fallback_z)
-    z_span = torch.where(any_fin, (z_max - z_min).clamp_min(0.0), torch.zeros_like(fallback_z))
-    return z_max, z_span, method
+    z_max, z_span, inner_wall_clip = _filter_wall_rays_from_hits(hits_z, valid, fallback_z, inner_count=5)
+    return z_max, z_span, inner_wall_clip, method
 
 
 def _query_footprint_max_ground_z(env, xy: torch.Tensor, fallback_z: torch.Tensor) -> torch.Tensor:
-    z_max, _, _ = _query_footprint_ground_stats(env, xy, fallback_z)
+    z_max, _, _, _ = _query_footprint_ground_stats(env, xy, fallback_z)
     return z_max
 
 
@@ -197,32 +247,54 @@ def reset_recovery_full_pose(
     p_hard = hard_pose_probability(current_it)
 
     # 1. Sample XY using Chebyshev square-ring [1.10, 2.75] m (80%) so robots land STRICTLY on
-    #    actual stairs, slope faces, discrete boxes & rough rocks (outside the 1.6-2.0 m flat center
-    #    platform and inside the 3.0 m outer border), plus 20% inner/platform-edge transitions.
+    #    actual stairs, slope faces, curbs, walled corridors/L-corners, discrete boxes & rough rocks,
+    #    with vectorized wall-clip rejection so ZERO robots ever spawn on top of or intersecting 0.75 m walls!
     origins = env.scene.env_origins[ids].to(device=dev, dtype=dtype)
-    on_feature = torch.rand(n, device=dev) < 0.80
-    major = 1.10 + torch.rand(n, device=dev, dtype=dtype) * 1.65  # [1.10, 2.75] m on real features
-    minor = (torch.rand(n, device=dev, dtype=dtype) * 2.0 - 1.0) * major
-    sgn = torch.where(torch.rand(n, device=dev) < 0.5, 1.0, -1.0).to(dtype=dtype)
-    swap_xy = torch.rand(n, device=dev) < 0.5
-    dx_out = torch.where(swap_xy, minor, sgn * major)
-    dy_out = torch.where(swap_xy, sgn * major, minor)
-    dx_in = (torch.rand(n, device=dev, dtype=dtype) * 2.0 - 1.0) * 1.10
-    dy_in = (torch.rand(n, device=dev, dtype=dtype) * 2.0 - 1.0) * 1.10
-    dx = torch.where(on_feature, dx_out, dx_in)
-    dy = torch.where(on_feature, dy_out, dy_in)
-    xy = origins[:, :2] + torch.stack((dx, dy), dim=-1)
-    z_ground, z_span, ray_method = _query_footprint_ground_stats(env, xy, origins[:, 2])
 
-    # Loud one-time reset coordinate audit so silent fallback to origin_z can NEVER go unnoticed again!
+    def _sample_tile_xy(count: int) -> torch.Tensor:
+        on_feat = torch.rand(count, device=dev) < 0.80
+        maj = 1.10 + torch.rand(count, device=dev, dtype=dtype) * 1.65
+        minr = (torch.rand(count, device=dev, dtype=dtype) * 2.0 - 1.0) * maj
+        sgn_v = torch.where(torch.rand(count, device=dev) < 0.5, 1.0, -1.0).to(dtype=dtype)
+        swap = torch.rand(count, device=dev) < 0.5
+        dx_o = torch.where(swap, minr, sgn_v * maj)
+        dy_o = torch.where(swap, sgn_v * maj, minr)
+        dx_i = (torch.rand(count, device=dev, dtype=dtype) * 2.0 - 1.0) * 1.10
+        dy_i = (torch.rand(count, device=dev, dtype=dtype) * 2.0 - 1.0) * 1.10
+        return torch.stack((torch.where(on_feat, dx_o, dx_i), torch.where(on_feat, dy_o, dy_i)), dim=-1)
+
+    xy = origins[:, :2] + _sample_tile_xy(n)
+    z_ground, z_span, wall_clip, ray_method = _query_footprint_ground_stats(env, xy, origins[:, 2])
+    wall_resamples = int(wall_clip.sum().item()) if wall_clip.any() else 0
+    for _pass in range(3):
+        if not wall_clip.any():
+            break
+        bad_idx = torch.nonzero(wall_clip, as_tuple=False).squeeze(-1)
+        xy_try = origins[bad_idx, :2] + _sample_tile_xy(len(bad_idx))
+        zg_t, zs_t, wc_t, _ = _query_footprint_ground_stats(env, xy_try, origins[bad_idx, 2])
+        xy[bad_idx] = xy_try
+        z_ground[bad_idx] = zg_t
+        z_span[bad_idx] = zs_t
+        wall_clip[bad_idx] = wc_t
+    if wall_clip.any():
+        # Final guarantee: snap any remaining wall-clipping env cleanly to open cross-corridor center (origin)
+        bad_idx = torch.nonzero(wall_clip, as_tuple=False).squeeze(-1)
+        xy[bad_idx] = origins[bad_idx, :2]
+        zg_t, zs_t, wc_t, _ = _query_footprint_ground_stats(env, xy[bad_idx], origins[bad_idx, 2])
+        z_ground[bad_idx] = zg_t
+        z_span[bad_idx] = zs_t
+        wall_clip[bad_idx] = wc_t
+
+    # Loud one-time reset coordinate audit so silent fallback or wall-top spawns can NEVER go unnoticed!
     if n >= 64 and not getattr(env, "_recovery_reset_audited", False):
         dz = z_ground - origins[:, 2]
         moved_pct = float((dz.abs() > 0.05).float().mean().item()) * 100.0
         uneven_pct = float((z_span > 0.05).float().mean().item()) * 100.0
+        rem_wall = int(wall_clip.sum().item())
         print(
             f"[RECOVERY RESET AUDIT] method={ray_method} n={n} "
             f"|z_ground-orig_z|>5cm={moved_pct:.1f}% dz=[{float(dz.min().item()):+.2f},{float(dz.max().item()):+.2f}]m "
-            f"footprint_span>5cm={uneven_pct:.1f}%",
+            f"footprint_span>5cm={uneven_pct:.1f}% wall_resampled={wall_resamples} wall_rem={rem_wall}",
             flush=True,
         )
         env._recovery_reset_audited = True
@@ -406,3 +478,136 @@ def push_upright_recovery_robots(
     vel[:, :2] += lo_l + torch.rand((len(active), 2), device=env.device, dtype=vel.dtype) * (hi_l - lo_l)
     vel[:, 3:6] += lo_a + torch.rand((len(active), 3), device=env.device, dtype=vel.dtype) * (hi_a - lo_a)
     robot.write_root_velocity_to_sim_index(root_velocity=vel, env_ids=active)
+
+
+def _actuator_leg_groups(robot, act) -> list[list[int]]:
+    """Map actuator local column indices into [FR, FL, RR, RL] 3-joint groups regardless of USD joint ordering."""
+    names = getattr(act, "joint_names", None)
+    if names is None:
+        j_idx = getattr(act, "joint_indices", None)
+        if isinstance(j_idx, slice):
+            names = list(robot.joint_names[j_idx])
+        elif j_idx is not None:
+            names = [robot.joint_names[int(i)] for i in j_idx]
+        else:
+            names = [n for n in robot.joint_names if not n.endswith("_foot_joint")]
+    groups: list[list[int]] = []
+    for prefix in ("fr_", "fl_", "rr_", "rl_"):
+        cols = [col for col, name in enumerate(names) if str(name).startswith(prefix)]
+        if cols:
+            groups.append(cols)
+    return groups
+
+
+def randomize_recovery_effort_and_faults(
+    env,
+    env_ids,
+    asset_cfg: SceneEntityCfg = SceneEntityCfg("robot"),
+    leg_scale_range: tuple[float, float] = RECOVERY_EFFORT_SCALE_LEG_RANGE,
+    wheel_scale_range: tuple[float, float] = RECOVERY_EFFORT_SCALE_WHEEL_RANGE,
+    single_leg_fault_prob: float = RECOVERY_SINGLE_LEG_FAULT_PROB,
+    dead_leg_fraction: float = 0.50,
+    crippled_scale_range: tuple[float, float] = (0.08, 0.30),
+):
+    """Per-episode battery sag + emergency single-leg fault DR (0 Nm dead leg & 8-30% crippled leg)."""
+    ids = env_indices(env_ids, env.num_envs, env.device)
+    if not len(ids):
+        return
+    robot = env.scene[asset_cfg.name]
+    n = len(ids)
+
+    # 1. Leg actuators: uniform voltage-sag scale + occasional single-leg emergency power loss
+    leg_act = robot.actuators.get("legs")
+    if leg_act is not None:
+        lo, hi = float(leg_scale_range[0]), float(leg_scale_range[1])
+        base_scale = lo + torch.rand((n, 1), device=env.device) * (hi - lo)
+        # Build per-joint multiplier tensor (N, num_leg_joints)
+        num_leg_j = None
+        for attr in ("effort_limit", "saturation_effort"):
+            v = getattr(leg_act, attr, None)
+            if isinstance(v, torch.Tensor) and v.ndim == 2 and v.shape[0] == env.num_envs:
+                num_leg_j = v.shape[1]
+                break
+        if num_leg_j is not None:
+            scale_mat = base_scale.expand(n, num_leg_j).clone()
+            if float(single_leg_fault_prob) > 0.0:
+                groups = _actuator_leg_groups(robot, leg_act)
+                if groups:
+                    fault_mask = torch.rand(n, device=env.device) < float(single_leg_fault_prob)
+                    if fault_mask.any():
+                        f_rows = torch.nonzero(fault_mask, as_tuple=False).squeeze(-1)
+                        leg_pick = torch.randint(0, len(groups), (len(f_rows),), device=env.device)
+                        is_dead = torch.rand(len(f_rows), device=env.device) < float(dead_leg_fraction)
+                        c_lo, c_hi = float(crippled_scale_range[0]), float(crippled_scale_range[1])
+                        crip = c_lo + torch.rand(len(f_rows), device=env.device) * (c_hi - c_lo)
+                        f_scale = torch.where(is_dead, torch.zeros_like(crip), crip)
+                        for g_idx, cols in enumerate(groups):
+                            sel = f_rows[leg_pick == g_idx]
+                            if len(sel):
+                                sel_s = f_scale[leg_pick == g_idx].unsqueeze(-1)
+                                for c in cols:
+                                    scale_mat[sel, c] = sel_s.squeeze(-1)
+            for attr in ("effort_limit", "saturation_effort"):
+                val = getattr(leg_act, attr, None)
+                if isinstance(val, torch.Tensor) and val.ndim == 2 and val.shape[0] == env.num_envs:
+                    cache_key = f"_rec_default_legs_{attr}"
+                    default = getattr(env, cache_key, None)
+                    if default is None:
+                        default = val.clone()
+                        setattr(env, cache_key, default)
+                    val[ids] = default[ids] * scale_mat.to(dtype=val.dtype)
+
+    # 2. Wheel actuators: safe low-torque range + Newton backend sync
+    whl_act = robot.actuators.get("wheels")
+    if whl_act is not None:
+        lo, hi = float(wheel_scale_range[0]), float(wheel_scale_range[1])
+        w_scale = lo + torch.rand((n, 1), device=env.device) * (hi - lo)
+        for attr in ("effort_limit", "saturation_effort"):
+            val = getattr(whl_act, attr, None)
+            if isinstance(val, torch.Tensor) and val.ndim == 2 and val.shape[0] == env.num_envs:
+                cache_key = f"_rec_default_wheels_{attr}"
+                default = getattr(env, cache_key, None)
+                if default is None:
+                    default = val.clone()
+                    setattr(env, cache_key, default)
+                val[ids] = default[ids] * w_scale.to(dtype=val.dtype)
+        if hasattr(robot, "write_joint_effort_limit_to_sim"):
+            lim = getattr(whl_act, "effort_limit", None)
+            if isinstance(lim, torch.Tensor) and lim.ndim == 2:
+                robot.write_joint_effort_limit_to_sim(lim[ids], joint_ids=whl_act.joint_indices, env_ids=ids)
+
+
+def randomize_recovery_wheel_gains(
+    env,
+    env_ids,
+    asset_cfg: SceneEntityCfg = SceneEntityCfg("robot"),
+    normal_damping_scale_range: tuple[float, float] = RECOVERY_WHEEL_KD_RANGE,
+    locked_wheel_prob: float = RECOVERY_LOCKED_WHEEL_PROB,
+    locked_damping_scale_range: tuple[float, float] = (4.0, 7.5),
+):
+    """Startup wheel damping DR: 90% gentle BrainStem wheel damping + 10% locked/high-drag wheel brakes."""
+    ids = env_indices(env_ids, env.num_envs, env.device)
+    if not len(ids):
+        return
+    robot = env.scene[asset_cfg.name]
+    whl_act = robot.actuators.get("wheels")
+    if whl_act is None:
+        return
+    damp = getattr(whl_act, "damping", None)
+    if not isinstance(damp, torch.Tensor) or damp.ndim != 2 or damp.shape[0] != env.num_envs:
+        return
+    cache_key = "_rec_default_wheels_damping"
+    default = getattr(env, cache_key, None)
+    if default is None:
+        default = damp.clone()
+        setattr(env, cache_key, default)
+    n = len(ids)
+    n_lo, n_hi = float(normal_damping_scale_range[0]), float(normal_damping_scale_range[1])
+    l_lo, l_hi = float(locked_damping_scale_range[0]), float(locked_damping_scale_range[1])
+    norm_s = n_lo + torch.rand((n, 1), device=env.device, dtype=damp.dtype) * (n_hi - n_lo)
+    lock_s = l_lo + torch.rand((n, 1), device=env.device, dtype=damp.dtype) * (l_hi - l_lo)
+    is_locked = (torch.rand((n, 1), device=env.device) < float(locked_wheel_prob))
+    scale = torch.where(is_locked, lock_s, norm_s)
+    damp[ids] = default[ids] * scale
+    if hasattr(robot, "write_joint_damping_to_sim"):
+        robot.write_joint_damping_to_sim(damp[ids], joint_ids=whl_act.joint_indices, env_ids=ids)
