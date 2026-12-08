@@ -18,7 +18,7 @@ import torch
 
 from thunder_lab3.assets.contract import POSE, POSE_CONTACT_HEIGHT
 
-RECOVERY_VERSION = "0.0.12"
+RECOVERY_VERSION = "0.0.13"
 RECOVERY_TASK_ID = "Thunder-Recovery-v0"
 RECOVERY_POLISH_TASK_ID = "Thunder-Recovery-Polish-v0"
 RECOVERY_EXPERIMENT_NAME = "thunder_recovery"
@@ -75,8 +75,8 @@ RECOVERY_HIP_ACTION_SCALE = 0.25
 RECOVERY_THIGH_ACTION_SCALE = 1.25
 RECOVERY_CALF_ACTION_SCALE = 1.00
 RECOVERY_LEG_ACTION_SCALE = 1.00
-RECOVERY_WHEEL_ACTION_SCALE = 2.5   # Controlled L2R wheel-leg assist without oscillation
-RECOVERY_WHEEL_VEL_CLIP = 6.0       # BrainStem-aligned wheel speed cap (rad/s) during recovery
+RECOVERY_WHEEL_ACTION_SCALE = 2.5   # Controlled L2R wheel-leg assist & active slope/stair braking feedforward
+RECOVERY_WHEEL_VEL_CLIP = 8.0       # Uphill slope/stair braking feedforward headroom (clamped cleanly by wheel effort)
 RECOVERY_LEG_TARGET_RATE_LIMIT = 7.4  # Anti-snap hydraulic leg slew cap (rad/s): brisk recovery with <=8 rad/s peak dq
 
 RECOVERY_LEG_TARGET_BOUNDS: dict[str, tuple[float, float]] = {
@@ -112,8 +112,8 @@ BRAINSTEM_UPRIGHT_NEG_GZ = 0.92     # tilt <= 23 deg (stillness reward locks to 
 BRAINSTEM_UPRIGHT_MAX_OMEGA = 0.80  # rad/s during noisy PPO exploration (deterministic ONNX < 0.20 rad/s)
 BRAINSTEM_UPRIGHT_HOLD_STEPS = 20   # 20 ticks @ 50 Hz = 0.40 s continuous hold
 RECOVERY_PROMOTE_MIN_HEIGHT = 0.33
-RECOVERY_PROMOTE_MAX_XY_DISP = 1.35
-RECOVERY_DEMOTE_MAX_XY_DISP = 1.90
+RECOVERY_PROMOTE_MAX_XY_DISP = 1.20
+RECOVERY_DEMOTE_MAX_XY_DISP = 1.80
 
 # L2R dynamic shaping & auxiliary curriculum schedules
 RECOVERY_DS_FLOOR = 0.20
@@ -141,18 +141,18 @@ RECOVERY_BASE_COM_RANGE = {
 RECOVERY_BASE_COM_BUCKETS = 12
 RECOVERY_KP_SCALE_RANGE = (0.80, 1.20)
 RECOVERY_KD_SCALE_LEG_RANGE = (0.80, 1.20)
-RECOVERY_WHEEL_KD_NOMINAL = 1.2
-RECOVERY_WHEEL_KD_RANGE = (0.85, 1.60)  # Matches BrainStem gentle wheel damping (1.0..1.2)
+RECOVERY_WHEEL_KD_NOMINAL = 4.5
+RECOVERY_WHEEL_KD_RANGE = (0.67, 1.45)  # 3.0..6.5 Nm*s/rad aligned with BrainStem stand_kd.wheel=5.0 for zero-slide slope parking
 RECOVERY_EFFORT_SCALE_LEG_RANGE = (0.60, 0.85)    # 72..102 Nm crisp 1-shot rollover headroom under battery sag
-RECOVERY_EFFORT_SCALE_WHEEL_RANGE = (0.35, 0.55)  # 6.0..9.4 Nm safe low-torque wheel cap
+RECOVERY_EFFORT_SCALE_WHEEL_RANGE = (0.75, 1.00)  # 12.8..17.0 Nm real Thunder V5 wheel braking torque on 20-30 deg slopes/stairs
 RECOVERY_JOINT_FRICTION_LEG_RANGE = (0.0, 3.0)    # Gearbox friction (Nm)
 RECOVERY_JOINT_ARMATURE_LEG_RANGE = (0.0, 0.09)   # Reflected rotor inertia (kg*m^2)
 RECOVERY_JOINT_FRICTION_WHEEL_RANGE = (0.0, 0.60) # Safe upper bound learned from handstand v0.3.2
 RECOVERY_ACTION_DELAY_MAX_STEPS = 3               # 0..60 ms CAN/IMU control latency
 RECOVERY_ACTION_DELAY_JITTER_PROB = 0.20
-RECOVERY_WHEEL_PASSIVE_ZERO_PROB = 0.20           # 20% passive-wheel episodes matching BrainStem discard_wheels()
-RECOVERY_SINGLE_LEG_FAULT_PROB = 0.08             # 8% single-leg emergency fault (4% true 0 Nm dead leg, 4% 8-30% crippled)
-RECOVERY_LOCKED_WHEEL_PROB = 0.10                 # 10% locked/high-drag wheel brake envs (kd_wheel = 4.5..8.5)
+RECOVERY_WHEEL_PASSIVE_ZERO_PROB = 0.10           # 10% passive-wheel episodes (with strong kd=4.5 brake -> zero downhill runaway)
+RECOVERY_SINGLE_LEG_FAULT_PROB = 0.06             # 6% realistic single-leg thermal derating (18-45% = 22-54 Nm, no infeasible 0 Nm drag)
+RECOVERY_LOCKED_WHEEL_PROB = 0.10                 # 10% locked/high-drag wheel brake envs (kd_wheel = 6.75..9.9)
 RECOVERY_COMPACT_ROLLOVER_HEIGHT_M = 0.60         # Target compact rollover envelope (m) for low-ceiling/under-table escape
 RECOVERY_WALL_RAY_JUMP_M = 0.50                   # Vertical jump threshold identifying 0.75 m walls vs <=0.22 m curbs/stairs/slopes
 RECOVERY_IMU_TILT_BIAS_RAD = 0.04                 # +-2.3 deg 3D IMU mounting bias

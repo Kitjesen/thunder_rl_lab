@@ -363,9 +363,10 @@ def reset_recovery_full_pose(
     pitch = torch.where(m2, (torch.rand(n, device=dev, dtype=dtype) * 2.0 - 1.0) * math.radians(24.0), pitch)
     clearance = torch.where(m2, 0.36 + torch.rand(n, device=dev, dtype=dtype) * 0.10, clearance)
 
-    # Cat 3: Supine (|roll| in [115, 180 deg], incl. 40% static flat-on-back [150..180 deg] zero-vel ridge starts!)
+    # Cat 3: Supine (|roll| in [115, 180 deg], incl. 40% static flat / 55% static wedged on uneven stairs/curbs/boxes!)
     m3 = cat == 3
-    static_flat = m3 & (torch.rand(n, device=dev) < 0.40)
+    static_prob = torch.where(z_span >= 0.05, 0.55, 0.40)
+    static_flat = m3 & (torch.rand(n, device=dev) < static_prob)
     dead_center = (~static_flat) & (torch.rand(n, device=dev) < 0.25)
     sup_mag = torch.where(
         static_flat,
@@ -506,8 +507,8 @@ def randomize_recovery_effort_and_faults(
     leg_scale_range: tuple[float, float] = RECOVERY_EFFORT_SCALE_LEG_RANGE,
     wheel_scale_range: tuple[float, float] = RECOVERY_EFFORT_SCALE_WHEEL_RANGE,
     single_leg_fault_prob: float = RECOVERY_SINGLE_LEG_FAULT_PROB,
-    dead_leg_fraction: float = 0.50,
-    crippled_scale_range: tuple[float, float] = (0.08, 0.30),
+    dead_leg_fraction: float = 0.0,
+    crippled_scale_range: tuple[float, float] = (0.18, 0.45),
 ):
     """Per-episode battery sag + emergency single-leg fault DR (0 Nm dead leg & 8-30% crippled leg)."""
     ids = env_indices(env_ids, env.num_envs, env.device)
@@ -583,7 +584,7 @@ def randomize_recovery_wheel_gains(
     asset_cfg: SceneEntityCfg = SceneEntityCfg("robot"),
     normal_damping_scale_range: tuple[float, float] = RECOVERY_WHEEL_KD_RANGE,
     locked_wheel_prob: float = RECOVERY_LOCKED_WHEEL_PROB,
-    locked_damping_scale_range: tuple[float, float] = (4.0, 7.5),
+    locked_damping_scale_range: tuple[float, float] = (1.50, 2.20),
 ):
     """Startup wheel damping DR: 90% gentle BrainStem wheel damping + 10% locked/high-drag wheel brakes."""
     ids = env_indices(env_ids, env.num_envs, env.device)

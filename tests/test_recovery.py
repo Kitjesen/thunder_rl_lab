@@ -1094,7 +1094,7 @@ class TestRecoveryConfigAndSafety(unittest.TestCase):
         )
         from thunder_lab3.tasks.thunder.mdp.privileged import JOINTS
 
-        self.assertEqual(RECOVERY_VERSION, "0.0.12")
+        self.assertGreaterEqual(RECOVERY_VERSION, "0.0.12")
 
         # 1. Watertightness & finite bounds of curb_step_ledges and walled_corridor_corners meshes
         try:
@@ -1256,10 +1256,100 @@ class TestRecoveryConfigAndSafety(unittest.TestCase):
         self.assertTrue(((zero_per_env == 0) | (zero_per_env == 3)).all())
         self.assertGreater(int((zero_per_env == 3).sum().item()), 20)
 
-        randomize_recovery_wheel_gains(fenv, None, locked_wheel_prob=0.25)
+        randomize_recovery_wheel_gains(
+            fenv, None, normal_damping_scale_range=(0.85, 1.60), locked_wheel_prob=0.25, locked_damping_scale_range=(4.0, 7.5)
+        )
         wd = fenv.scene["robot"].actuators["wheels"].damping
         self.assertGreater(int((wd[:, 0] > 4.0).sum().item()), 25)
         self.assertGreater(int((wd[:, 0] < 2.2).sum().item()), 100)
+
+    def test_v013_slope_braking_smooth_gaussian_leveling_and_slide_arrest(self):
+        from thunder_lab3.tasks.recovery.config import (
+            RECOVERY_EFFORT_SCALE_WHEEL_RANGE,
+            RECOVERY_VERSION,
+            RECOVERY_WHEEL_KD_NOMINAL,
+        )
+        from thunder_lab3.tasks.recovery.mdp.rewards import (
+            slope_slide_brake_penalty,
+            standing_joint_freeze_l2,
+            upright_sharp,
+            wheel_torque_l2,
+        )
+
+        self.assertEqual(RECOVERY_VERSION, "0.0.13")
+        self.assertGreaterEqual(RECOVERY_WHEEL_KD_NOMINAL, 4.0)
+        self.assertGreaterEqual(RECOVERY_EFFORT_SCALE_WHEEL_RANGE[0], 0.70)
+
+        # 1. Smooth C-infinity Gaussian leveling cone: strictly monotonic 180->0 on flat & stairs AND zero derivative at 0 deg!
+        degs = torch.linspace(180.0, 0.0, 181)
+        rads = degs * (math.pi / 180.0)
+        grav = torch.stack((torch.zeros_like(rads), torch.sin(rads), -torch.cos(rads)), dim=-1)
+        ug = upright_gate(grav)
+        for fg_val in (1.0, 0.0):
+            class _MonoV13Env:
+                common_step_counter = 1400
+                _recovery_reward_step_cache = (
+                    1400,
+                    {"state": {"grav": grav, "neg_gz": -grav[:, 2], "flat_gate": torch.full((181,), fg_val)}},
+                )
+
+            r_prog = 7.5 * (1.0 - rads / math.pi)
+            r_sharp = 4.0 * upright_sharp(
+                _MonoV13Env(), sigma=0.25, level_gauss_weight=0.75, level_gauss_sigma=0.18, uneven_boost=0.80
+            )
+            r_flat = -3.8 * ug * (grav[:, 0].square() + grav[:, 1].square())
+            r_tot = r_prog + r_sharp + r_flat
+            diffs = r_tot[1:] - r_tot[:-1]
+            self.assertTrue((diffs > 0.0).all(), f"Non-monotonic v0.0.13 reward (fg={fg_val}) min={float(diffs.min()):.6f}")
+            if fg_val == 0.0:
+                # Massive steep-stair leveling pull from 22 deg -> 4 deg, yet ultra-gentle slope at 0->1 deg (zero jitter!)
+                self.assertGreater(float(r_tot[176] - r_tot[158]), 4.0)
+                self.assertLess(float(r_tot[180] - r_tot[179]), 0.12)
+
+        # 2. flat_gate_whl_cmd frees uphill feedforward v_tgt on slopes (fg=0) while zeroing v_tgt on flat (fg=1)!
+        class _FakeWTerm:
+            processed_actions = torch.tensor([[3.5] * 4, [3.5] * 4])
+
+        class _FakeWAM:
+            def get_term(self, name):
+                assert name == "joint_vel"
+                return _FakeWTerm()
+
+        class _MockBrakeEnv:
+            common_step_counter = 1410
+            episode_length_buf = torch.tensor([60, 60])
+            action_manager = _FakeWAM()
+            _recovery_reward_step_cache = (
+                1410,
+                {
+                    "state": {
+                        "cw": 1.0,
+                        "ugate": torch.tensor([1.0, 1.0]),
+                        "neg_gz": torch.tensor([0.99, 0.99]),
+                        "h_rel": torch.tensor([0.46, 0.46]),
+                        "flat_gate": torch.tensor([1.0, 0.0]),  # row 0 flat, row 1 steep slope
+                        "dq_leg": torch.zeros(2, 12),
+                        "dq_whl": torch.zeros(2, 4),
+                        "tau_whl": torch.tensor([[6.0] * 4, [6.0] * 4]),
+                        "root_lin_vel_w": torch.tensor([
+                            [0.0, 0.0, 0.0],     # row 0: flat standing still -> 0 slide penalty
+                            [-0.40, 0.0, -0.15], # row 1: sliding downhill on 20-deg slope -> strong slide penalty!
+                        ]),
+                    }
+                },
+            )
+
+        benv = _MockBrakeEnv()
+        frz = standing_joint_freeze_l2(benv, l1_leg_weight=1.5, l1_whl_weight=1.1, whl_cmd_weight=0.7, flat_gate_whl_cmd=True)
+        self.assertGreater(float(frz[0]), 2.0)  # Flat floor penalizes non-zero v_tgt
+        self.assertAlmostEqual(float(frz[1]), 0.0, places=5)  # Slope allows uphill v_tgt when dq_whl == 0!
+
+        wt = wheel_torque_l2(benv, uneven_floor=0.25)
+        self.assertAlmostEqual(float(wt[1]), float(wt[0]) * 0.25, places=5)
+
+        sld = slope_slide_brake_penalty(benv)
+        self.assertEqual(float(sld[0]), 0.0)
+        self.assertGreater(float(sld[1]), 0.90)
 
 
 if __name__ == "__main__":

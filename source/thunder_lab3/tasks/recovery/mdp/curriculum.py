@@ -27,8 +27,9 @@ def recovery_terrain_levels(env, env_ids) -> dict[str, torch.Tensor]:
         ever_ok = getattr(env, "_recovery_ever_succeeded", None)
         streak = getattr(env, "_recovery_upright_streak", None)
         lvl_ids = terrain.terrain_levels[ids]
-        max_promote_xy = torch.where(lvl_ids > 1, 2.40, 1.40).to(dtype=xy_disp.dtype)
-        max_demote_xy = torch.where(lvl_ids > 1, 3.00, float(RECOVERY_DEMOTE_MAX_XY_DISP)).to(dtype=xy_disp.dtype)
+        # v0.0.13: Strictly reject downhill stair/ramp sliding escape (rolling 1.6 m down to flat floor NO LONGER promotes!)
+        max_promote_xy = torch.where(lvl_ids > 1, 1.25, 1.20).to(dtype=xy_disp.dtype)
+        max_demote_xy = torch.where(lvl_ids > 1, 1.85, float(RECOVERY_DEMOTE_MAX_XY_DISP)).to(dtype=xy_disp.dtype)
         if ever_ok is not None and streak is not None:
             # Promote only when the robot held BrainStem upright >= 0.4 s AND leveled cleanly (<=18.2 deg) inside XY window
             move_up = ever_ok[ids] & (neg_gz >= 0.95) & (xy_disp <= max_promote_xy)

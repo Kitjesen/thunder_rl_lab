@@ -22,6 +22,7 @@ from ..config import (
     RECOVERY_TARGET_HEIGHT,
     RECOVERY_THIGH_CALF_BODY_NAMES,
     RECOVERY_WHEEL_CONTACT_THRESHOLD_N,
+    RECOVERY_WHEEL_KD_NOMINAL,
     RECOVERY_WHEEL_MIN_GAP_M,
     RECOVERY_WHEEL_RADIUS_M,
     auxiliary_curriculum_weight,
@@ -99,7 +100,7 @@ def _estimate_wheel_torque(env, dq_whl: torch.Tensor) -> torch.Tensor:
             v_tgt = None
     if v_tgt is None:
         v_tgt = torch.zeros_like(dq_whl)
-    kd = kd_w.to(device=dq_whl.device, dtype=dq_whl.dtype) if isinstance(kd_w, torch.Tensor) else 1.2
+    kd = kd_w.to(device=dq_whl.device, dtype=dq_whl.dtype) if isinstance(kd_w, torch.Tensor) else float(RECOVERY_WHEEL_KD_NOMINAL)
     tau = kd * (v_tgt.to(device=dq_whl.device, dtype=dq_whl.dtype) - dq_whl)
     if isinstance(lim_w, torch.Tensor):
         lim = lim_w.to(device=dq_whl.device, dtype=dq_whl.dtype).abs()
@@ -122,6 +123,7 @@ def _shared_state(env) -> dict[str, torch.Tensor]:
     grav = torch.nan_to_num(robot.data.projected_gravity_b.torch, nan=0.0, posinf=0.0, neginf=0.0)
     ang_vel = torch.nan_to_num(robot.data.root_ang_vel_b.torch, nan=0.0, posinf=0.0, neginf=0.0)
     lin_vel = torch.nan_to_num(robot.data.root_lin_vel_b.torch, nan=0.0, posinf=0.0, neginf=0.0)
+    root_lin_vel_w = torch.nan_to_num(robot.data.root_lin_vel_w.torch, nan=0.0, posinf=0.0, neginf=0.0)
     root_pos = torch.nan_to_num(robot.data.root_pos_w.torch, nan=0.0, posinf=0.0, neginf=0.0)
     ugate = upright_gate(grav)
 
@@ -181,9 +183,9 @@ def _shared_state(env) -> dict[str, torch.Tensor]:
     else:
         xy_disp = torch.linalg.vector_norm(root_pos[:, :2] - init_xy, dim=-1)
 
-    # Update continuous BrainStem-compliant upright streak tracker once per step (terrain-aware XY displacement window)
+    # Update continuous BrainStem-compliant upright streak tracker once per step (strict in-place window on slopes/stairs!)
     if hasattr(env, "_recovery_upright_streak"):
-        max_xy_ok = torch.where(flat_gate > 0.5, 1.35, 2.50).to(dtype=xy_disp.dtype)
+        max_xy_ok = torch.where(flat_gate > 0.5, 1.20, 1.35).to(dtype=xy_disp.dtype)
         ok_now = is_brainstem_upright(grav, ang_vel, h_rel, w_count, xy_disp, max_xy_disp=max_xy_ok)
         env._recovery_upright_streak = torch.where(ok_now, env._recovery_upright_streak + 1, torch.zeros_like(env._recovery_upright_streak))
         env._recovery_ever_succeeded |= env._recovery_upright_streak >= BRAINSTEM_UPRIGHT_HOLD_STEPS
@@ -228,6 +230,7 @@ def _shared_state(env) -> dict[str, torch.Tensor]:
         "ang_vel": ang_vel,
         "prev_ang_vel": prev_ang_vel,
         "lin_vel": lin_vel,
+        "root_lin_vel_w": root_lin_vel_w,
         "root_pos": root_pos,
         "ugate": ugate,
         "pose_gate": pose_gate,
@@ -300,12 +303,22 @@ def upright_sharp(
     sigma: float = 0.35,
     level_l1_weight: float = 0.0,
     level_l1_scale: float = 0.15,
+    level_gauss_weight: float = 0.0,
+    level_gauss_sigma: float = 0.18,
     uneven_boost: float = 0.8,
 ) -> torch.Tensor:
-    """Strictly monotonic orientation lock peaking sharply at g_z = -1.0 (optional L1 cone for steep-stair leveling)."""
+    """Strictly monotonic orientation lock peaking at g_z = -1.0 (smooth C-inf Gaussian cone avoids 0-deg cusp jitter!)."""
     s = _shared_state(env)
     err = s["grav"][:, 2] + 1.0
     rew = torch.exp(-(err * err) / (2.0 * float(sigma) * float(sigma)))
+    if float(level_gauss_weight) > 0.0:
+        fg = s.get("flat_gate", 1.0)
+        boost = 1.0 + float(uneven_boost) * (1.0 - fg)
+        sin2 = s["grav"][:, 0].square() + s["grav"][:, 1].square()
+        hemi = s["neg_gz"].clamp(0.0, 1.0).square()
+        rew = rew + float(level_gauss_weight) * boost * hemi * torch.exp(
+            -sin2 / (2.0 * float(level_gauss_sigma) * float(level_gauss_sigma))
+        )
     if float(level_l1_weight) > 0.0:
         fg = s.get("flat_gate", 1.0)
         boost = 1.0 + float(uneven_boost) * (1.0 - fg)
@@ -539,8 +552,9 @@ def standing_joint_freeze_l2(
     l1_whl_weight: float = 0.0,
     whl_cmd_weight: float = 0.0,
     use_pose_gate: bool = False,
+    flat_gate_whl_cmd: bool = False,
 ) -> torch.Tensor:
-    """Strictly standing-gated physical joint-velocity freeze (pose-gated so crooked feet can adjust to POSE first!)."""
+    """Strictly standing-gated physical joint-velocity freeze (flat_gate_whl_cmd lets slopes hold uphill braking v_tgt!)."""
     s = _shared_state(env)
     standing = ((s["h_rel"] > float(min_height)) & (s["neg_gz"] > float(min_neg_gz))).float()
     if use_pose_gate:
@@ -570,7 +584,8 @@ def standing_joint_freeze_l2(
         if v_tgt is not None:
             eps = 0.005
             cmd_l1 = (torch.sqrt(v_tgt.square() + eps * eps) - eps).clamp(max=6.0).mean(dim=1)
-            pen = pen + float(whl_cmd_weight) * cmd_l1
+            cmd_gate = s.get("flat_gate", 1.0) if flat_gate_whl_cmd else 1.0
+            pen = pen + float(whl_cmd_weight) * cmd_gate * cmd_l1
     return s["cw"] * standing * pen
 
 
@@ -790,11 +805,39 @@ def action_clip_excess_l1(
     return s["cw"] * boost * pen
 
 
-def body_xy_anchor(env, deadband_m: float = 0.35, max_clip_m: float = 4.0) -> torch.Tensor:
-    """FR-Net body-bias anchor: tight in-place on flat ground, relaxed on steep stairs/slopes so rollover isn't blocked."""
+def body_xy_anchor(
+    env,
+    deadband_m: float = 0.35,
+    max_clip_m: float = 4.0,
+    uneven_floor: float = 0.25,
+) -> torch.Tensor:
+    """FR-Net body-bias anchor preventing downhill slope/stair runaway while allowing short local rollover."""
     s = _shared_state(env)
     fg = s.get("flat_gate", 1.0)
-    return max(0.20, s["cw"]) * (0.25 + 0.75 * fg) * (s["xy_disp"] - float(deadband_m)).clamp(0.0, float(max_clip_m))
+    uf = float(uneven_floor)
+    return max(0.20, s["cw"]) * (uf + (1.0 - uf) * fg) * (s["xy_disp"] - float(deadband_m)).clamp(0.0, float(max_clip_m))
+
+
+def slope_slide_brake_penalty(
+    env,
+    v_deadband: float = 0.08,
+    v_scale: float = 0.35,
+    down_z_weight: float = 1.5,
+    fallen_scale: float = 0.65,
+    active_after_step: int = 12,
+) -> torch.Tensor:
+    """Arrests downhill sliding & stair tumbling on slopes/stairs (both during rollover and once standing)."""
+    s = _shared_state(env)
+    active = (env.episode_length_buf >= int(active_after_step)).float()
+    fg = s.get("flat_gate", 1.0)
+    uneven = (1.0 - fg).clamp(0.0, 1.0)
+    v_w = s["root_lin_vel_w"]
+    v_xy = torch.linalg.vector_norm(v_w[:, :2], dim=-1)
+    v_down = (-v_w[:, 2]).clamp_min(0.0)
+    xy_ex = ((v_xy - float(v_deadband)).clamp(0.0, 2.5) / float(v_scale)).square()
+    down_ex = ((v_down - 0.05).clamp(0.0, 2.5) / float(v_scale)).square()
+    phase = float(fallen_scale) * uneven + (1.0 - float(fallen_scale)) * s["ugate"] * (0.30 + 0.70 * uneven)
+    return active * s["cw"] * phase * (xy_ex + float(down_z_weight) * uneven * down_ex).clamp(max=12.0)
 
 
 def _point_segment_dist(pt: torch.Tensor, s0: torch.Tensor, s1: torch.Tensor) -> torch.Tensor:
@@ -995,10 +1038,12 @@ def leg_mech_power_l2(env, scale_w: float = 300.0) -> torch.Tensor:
     return s["cw"] * (p_mech / float(scale_w)).clamp(max=10.0).square()
 
 
-def wheel_torque_l2(env) -> torch.Tensor:
-    """Penalizes sustained wheel motor effort so wheels assist gently without thermal/current waste."""
+def wheel_torque_l2(env, uneven_floor: float = 1.0) -> torch.Tensor:
+    """Penalizes sustained wheel motor waste on flat while relaxing on slopes/stairs so 4-9 Nm parking brake is free."""
     s = _shared_state(env)
-    return s["cw"] * s["tau_whl"].square().sum(dim=1)
+    uf = float(uneven_floor)
+    gate = (uf + (1.0 - uf) * s.get("flat_gate", 1.0)) if uf < 1.0 else 1.0
+    return s["cw"] * gate * s["tau_whl"].square().sum(dim=1)
 
 
 def wheel_torque_soft_excess(env, threshold_nm: float = 4.5, scale_nm: float = 2.0) -> torch.Tensor:

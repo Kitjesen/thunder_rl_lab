@@ -80,12 +80,12 @@ class ThunderRecoveryMoeCtsRunnerCfg(RslRlMoeCtsRunnerCfg):
 
 @configclass
 class ThunderRecoveryPolishMoeCtsRunnerCfg(ThunderRecoveryMoeCtsRunnerCfg):
-    """v0.0.12 3,000-iter adversarial-hardened all-terrain recovery runner (warmstart from v0.0.11 model_1001.pt).
+    """v0.0.13 3,000-iter brake-locked, smooth-leveling all-terrain recovery runner (warmstart from clean v0.0.11 m1001).
 
-    Adds unilateral sidewalk curb ledges (8-22 cm), walled narrow corridors (1.65->1.15 m) & 90-deg L-corners with
-    wall-proof Newton BVH resets, compact <=0.60 m low-ceiling rollover cap, steep-stair levelness & handover-friendly
-    slope pose floor, 8% single-leg 0 Nm emergency fault + 10% locked-wheel DR, tighter downhill PD anti-snap, and
-    higher entropy_coef (0.0009) to sustain exploration across 3,000 iters.
+    Aligns wheel braking with BrainStem stand_kd=4.5..5.0 & 12.8-17.0 Nm hardware torque, removes slope braking
+    reward contradictions, adds slope_slide_brake_penalty + tight 1.20 m in-place terrain promotion, replaces the
+    jittery 0-deg L1 cusp with a smooth C-infinity Gaussian leveling cone, removes the thigh-pinching height cap,
+    and retains watertight curbs/walled-corridors/L-corners + single-leg thermal derating DR.
     """
 
     max_iterations = 3000
@@ -96,5 +96,5 @@ class ThunderRecoveryPolishMoeCtsRunnerCfg(ThunderRecoveryMoeCtsRunnerCfg):
         self.algorithm.student_encoder_learning_rate = 1.2e-4
         self.algorithm.desired_kl = 0.005
         self.algorithm.clip_param = 0.15
-        self.algorithm.entropy_coef = 0.0009
+        self.algorithm.entropy_coef = 0.0005
         self.algorithm.symmetry_cfg.use_symmetric_augmentation = True
