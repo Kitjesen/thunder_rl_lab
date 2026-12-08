@@ -80,11 +80,11 @@ class ThunderRecoveryMoeCtsRunnerCfg(RslRlMoeCtsRunnerCfg):
 
 @configclass
 class ThunderRecoveryPolishMoeCtsRunnerCfg(ThunderRecoveryMoeCtsRunnerCfg):
-    """v0.0.9 3,000-iter anti-forgetting speed & dead-still polish runner (warmstart from v0.0.8 model_1501.pt).
+    """v0.0.10 3,000-iter peak-velocity-capped & anti-snap polish runner (warmstart from v0.0.9 model_1001.pt).
 
-    Pairs 25% pre-crossed ipsilateral supine scissor resets with brisk grounded urgency (rl=8.8 rad/s,
-    fallen_time=-4.6, rate_progress=7.5), tighter standing brake (-2.4), and calm Student LR (1.2e-4)
-    so late checkpoints never forget #4/#5/#66 uncrossing or drift in standing tail.
+    Adds single-joint instantaneous velocity redline (max_i |dq_i| > 5.8 rad/s) and PD windup anti-snap guard
+    (|q_tgt - q| > 0.55 rad) with rl=7.4 rad/s, keeping v0.0.9's 25% pre-crossed supine resets, brisk urgency,
+    zero-drift standing brake, and calm Student distillation LR.
     """
 
     max_iterations = 3000

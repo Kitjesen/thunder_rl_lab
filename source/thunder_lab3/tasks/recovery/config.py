@@ -18,7 +18,7 @@ import torch
 
 from thunder_lab3.assets.contract import POSE, POSE_CONTACT_HEIGHT
 
-RECOVERY_VERSION = "0.0.9"
+RECOVERY_VERSION = "0.0.10"
 RECOVERY_TASK_ID = "Thunder-Recovery-v0"
 RECOVERY_POLISH_TASK_ID = "Thunder-Recovery-Polish-v0"
 RECOVERY_EXPERIMENT_NAME = "thunder_recovery"
@@ -77,7 +77,7 @@ RECOVERY_CALF_ACTION_SCALE = 1.00
 RECOVERY_LEG_ACTION_SCALE = 1.00
 RECOVERY_WHEEL_ACTION_SCALE = 2.5   # Controlled L2R wheel-leg assist without oscillation
 RECOVERY_WHEEL_VEL_CLIP = 6.0       # BrainStem-aligned wheel speed cap (rad/s) during recovery
-RECOVERY_LEG_TARGET_RATE_LIMIT = 8.8  # Decisive hydraulic leg slew cap (rad/s): brisk 2.0-2.4s supine + calm airborne legs
+RECOVERY_LEG_TARGET_RATE_LIMIT = 7.4  # Anti-snap hydraulic leg slew cap (rad/s): brisk recovery with <=8 rad/s peak dq
 
 RECOVERY_LEG_TARGET_BOUNDS: dict[str, tuple[float, float]] = {
     "fr_hip_joint": (-0.39, 0.39),

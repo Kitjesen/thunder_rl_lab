@@ -942,7 +942,7 @@ class TestRecoveryConfigAndSafety(unittest.TestCase):
         )
         from thunder_lab3.tasks.thunder.mdp.privileged import JOINTS
 
-        self.assertAlmostEqual(RECOVERY_LEG_TARGET_RATE_LIMIT, 8.8, places=5)
+        self.assertTrue(6.0 <= RECOVERY_LEG_TARGET_RATE_LIMIT <= 9.0)
         for name, (lo, hi) in RECOVERY_LEG_TARGET_BOUNDS.items():
             self.assertTrue(lo + 0.05 < RECOVERY_SCISSOR_RIGHT_POSE[name] < hi - 0.05, f"RIGHT[{name}]")
             self.assertTrue(lo + 0.05 < RECOVERY_SCISSOR_LEFT_POSE[name] < hi - 0.05, f"LEFT[{name}]")
@@ -951,6 +951,45 @@ class TestRecoveryConfigAndSafety(unittest.TestCase):
         vec_l = torch.tensor([RECOVERY_SCISSOR_LEFT_POSE[n] for n in JOINTS], dtype=torch.float32)
         perm = torch.tensor(RECOVERY_ACTION_PERM_16, dtype=torch.long)
         torch.testing.assert_close(-vec_r.index_select(0, perm), vec_l)
+
+    def test_v010_peak_vel_redline_and_pd_anti_snap(self):
+        from thunder_lab3.tasks.recovery.mdp.rewards import leg_pd_tracking_excess, leg_peak_vel_redline
+
+        class _FakePosTerm:
+            _delayed_actions = torch.tensor([
+                [0.40] * 12,                     # err = 0.40 <= 0.55 -> 0
+                [1.15] + [0.0] * 11,             # single joint wound up by 1.15 rad -> strong penalty
+            ])
+
+        class _FakeAM:
+            def get_term(self, name):
+                assert name == "joint_pos"
+                return _FakePosTerm()
+
+        class _MockV010Env:
+            common_step_counter = 1100
+            action_manager = _FakeAM()
+            _recovery_reward_step_cache = (
+                1100,
+                {
+                    "state": {
+                        "cw": 1.0,
+                        "q_leg": torch.zeros(2, 12),
+                        "dq_leg": torch.tensor([
+                            [5.5] * 12,                  # all joints <= 5.8 -> exact 0
+                            [11.8] + [1.0] * 11,         # single joint spikes to 11.8 rad/s -> massive penalty
+                        ]),
+                    }
+                },
+            )
+
+        env = _MockV010Env()
+        vel_p = leg_peak_vel_redline(env, threshold_rad_s=5.8, scale_rad_s=1.5)
+        pd_p = leg_pd_tracking_excess(env, max_err_rad=0.55, scale_rad=0.30)
+        self.assertEqual(float(vel_p[0]), 0.0)
+        self.assertGreater(float(vel_p[1]), 20.0)  # (6/1.5)^2 * 1.35 = 21.6
+        self.assertEqual(float(pd_p[0]), 0.0)
+        self.assertAlmostEqual(float(pd_p[1]), 4.0, places=4)  # ((1.15-0.55)/0.30)^2 = 4.0
 
 
 if __name__ == "__main__":

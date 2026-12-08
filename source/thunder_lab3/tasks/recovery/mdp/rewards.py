@@ -846,6 +846,49 @@ def safe_flip_speed_cap(
     return max(0.10, s["cw"]) * (base_excess + float(leg_weight) * leg_excess)
 
 
+def leg_peak_vel_redline(
+    env,
+    threshold_rad_s: float = 5.8,
+    scale_rad_s: float = 1.5,
+    max_excess: float = 12.0,
+    sum_weight: float = 0.35,
+) -> torch.Tensor:
+    """Hard single-joint instantaneous velocity redline (max_i |dq_i|) that crushes unloading whip spikes without dragging <=5.8 rad/s push-offs."""
+    s = _shared_state(env)
+    dq_abs = s["dq_leg"].abs()
+    peak_ex = ((dq_abs.amax(dim=1) - float(threshold_rad_s)).clamp(0.0, float(max_excess)) / float(scale_rad_s)).square()
+    sum_ex = ((dq_abs - float(threshold_rad_s)).clamp(0.0, float(max_excess)) / float(scale_rad_s)).square().sum(dim=1)
+    return s["cw"] * (peak_ex + float(sum_weight) * sum_ex)
+
+
+def leg_pd_tracking_excess(
+    env,
+    max_err_rad: float = 0.55,
+    scale_rad: float = 0.30,
+    max_excess: float = 2.0,
+) -> torch.Tensor:
+    """Prevents elastic PD windup (|q_tgt - q| >> 0.55 rad) against the ground so unloading legs cannot snap loose at 10-12 rad/s."""
+    s = _shared_state(env)
+    am = getattr(env, "action_manager", None)
+    q_tgt = None
+    if am is not None and hasattr(am, "get_term"):
+        try:
+            term = am.get_term("joint_pos")
+            q_tgt = getattr(term, "_delayed_actions", None)
+            if q_tgt is None:
+                q_tgt = getattr(term, "_prev_rate_limited_actions", None)
+            if q_tgt is None:
+                q_tgt = getattr(term, "processed_actions", None)
+        except Exception:
+            q_tgt = None
+    if q_tgt is None:
+        return torch.zeros(s["q_leg"].shape[0], device=s["q_leg"].device, dtype=s["q_leg"].dtype)
+    q_tgt = torch.nan_to_num(q_tgt.to(device=s["q_leg"].device, dtype=s["q_leg"].dtype), nan=0.0, posinf=0.0, neginf=0.0)
+    err = (q_tgt - s["q_leg"]).abs()
+    ex = ((err - float(max_err_rad)).clamp(0.0, float(max_excess)) / float(scale_rad)).square().sum(dim=1)
+    return s["cw"] * ex
+
+
 # ---------------------------------------------------------------------------
 # 3. Motor thermal, smoothness & joint limit protection (L2R CW curriculum-ramped)
 # ---------------------------------------------------------------------------

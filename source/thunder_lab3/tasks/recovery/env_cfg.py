@@ -293,7 +293,7 @@ class RecoveryRewardsCfg:
     upright_rate_progress = RewardTermCfg(
         func=rec_mdp.upright_rate_progress,
         weight=7.5,
-        params={"rollback_penalty_scale": 4.0, "active_after_step": 12, "max_rate": 4.0},
+        params={"rollback_penalty_scale": 4.0, "active_after_step": 12, "max_rate": 3.8},
     )
     fallen_time_penalty = RewardTermCfg(
         func=rec_mdp.fallen_time_penalty, weight=-4.6, params={"active_after_s": 0.20}
@@ -414,7 +414,17 @@ class RecoveryRewardsCfg:
     safe_flip_speed_cap = RewardTermCfg(
         func=rec_mdp.safe_flip_speed_cap,
         weight=-1.80,
-        params={"base_cap": 3.6, "leg_cap": 5.6, "leg_weight": 0.35, "unbounded": True},
+        params={"base_cap": 3.4, "leg_cap": 4.8, "leg_weight": 0.65, "unbounded": True},
+    )
+    leg_peak_vel_redline = RewardTermCfg(
+        func=rec_mdp.leg_peak_vel_redline,
+        weight=-2.20,
+        params={"threshold_rad_s": 5.8, "scale_rad_s": 1.5, "max_excess": 12.0, "sum_weight": 0.35},
+    )
+    leg_pd_tracking_excess = RewardTermCfg(
+        func=rec_mdp.leg_pd_tracking_excess,
+        weight=-1.20,
+        params={"max_err_rad": 0.55, "scale_rad": 0.30, "max_excess": 2.0},
     )
 
     # 3. Hardware thermal, hydraulic smoothness, unclipped raw actions & joint limits
@@ -449,7 +459,7 @@ class RecoveryRewardsCfg:
     leg_joint_vel_l2 = RewardTermCfg(func=rec_mdp.leg_joint_vel_l2, weight=-0.020, params={"fallen_floor": 0.35})
     leg_action_rate_l2 = RewardTermCfg(func=rec_mdp.leg_action_rate_l2, weight=-0.045, params={"fallen_floor": 0.35})
     leg_target_rate_l2 = RewardTermCfg(
-        func=rec_mdp.leg_target_rate_l2, weight=-0.025, params={"fallen_floor": 0.35, "rate_scale": 8.8}
+        func=rec_mdp.leg_target_rate_l2, weight=-0.025, params={"fallen_floor": 0.35, "rate_scale": 7.4}
     )
     leg_pos_soft_limits = RewardTermCfg(
         func=rec_mdp.leg_pos_soft_limits,
