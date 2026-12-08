@@ -13,11 +13,11 @@ import numpy as np
 import torch
 
 # Release version, task & schema identifiers
-VERSION = "0.0.12b"
+VERSION = "0.0.13"
 LOCOMOTION_TASK_ID = "Thunder-Locomotion-v0"
 LEGACY_TASK_ID = "Thunder-Newpose-Newton3-v0"
 EXPERIMENT_NAME = "thunder_locomotion"
-TERRAIN_SCHEMA = "thunder_locomotion_v0_0_12b"
+TERRAIN_SCHEMA = "thunder_locomotion_v0_0_13"
 PHYSICS_SCHEMA = "newton_mjwarp_triangle_v1"
 
 # PPO / MoE-CTS anti-divergence, annealing & blind-student balance
@@ -35,16 +35,19 @@ STUDENT_ENC_LR_FINAL = 3.0e-4
 TEACHER_ENV_RATIO = 0.35              # 35/65 split boosts blind Student contact rollouts by +30%
 SYMMETRY_MIRROR_LOSS_COEF = 0.0       # Disabled (0.25-0.50 locked shared blind actor at symmetric stair Step-1; use data aug + physical rewards)
 SYMMETRY_MIRROR_PLANAR_TOL_M = 0.03   # Max height-scan least-squares plane residual (m) qualifying as planar terrain for mirror loss
-WARMSTART_STAIR_HIGH_LEVEL_FRACTION = 0.75  # Heavy L7-L9 (20-25 cm) steep-stair init boosting 24 cm exposure ~4x on warmstart
-WARMSTART_STAIR_HIGH_LEVEL_RANGE = (7, 9)
+WARMSTART_STAIR_HIGH_LEVEL_FRACTION = 0.65  # Balanced L6-L9 (18-25 cm) steep-stair init preventing cliff-freeze while keeping high 24 cm exposure
+WARMSTART_STAIR_HIGH_LEVEL_RANGE = (6, 9)
 
-# Sim2Real domain randomization, hardware latency, & solver headroom (v0.0.6e holistic normal-grip DR + wide PD)
+# Sim2Real domain randomization, hardware latency, & solver headroom (v0.0.13 wet-tile + L/R split-mu + real IMU/encoder DR)
 TERRAIN_BASE_FRICTION = 0.01               # Static terrain floor mu so MJWarp wp.max(mu_robot, mu_terrain) == mu_robot
 DEFAULT_ROBOT_FRICTION = 0.85              # Nominal dry concrete friction used in eval/play when material DR is off
 FRICTION_RANGE = (0.70, 1.60)              # Realistic dry indoor floor (0.70) to outdoor concrete/asphalt (1.60) for rubber tires
-CERAMIC_TILE_FRICTION_RANGE = (0.35, 0.65) # Dormant slick-tile band (disabled in v0.0.6e while holistic locomotion matures)
-CERAMIC_TILE_FRICTION_PROB = 0.00          # 0% slick-tile envs in v0.0.6e; 100% realistic normal rubber-tire grip [0.70, 1.60]
-NORMAL_FLOOR_FRICTION_RANGE = (0.70, 1.60) # Covers dry indoor floor, asphalt, concrete, and rough stone without steep-stair collapse
+CERAMIC_TILE_FRICTION_RANGE = (0.28, 0.58) # Wet tile, stainless stair nosing, damp marble, and near-ice low-mu band
+CERAMIC_TILE_FRICTION_PROB = 0.18          # 18% uniform wet/low-friction envs eliminating slick-stair collapse
+SPLIT_FRICTION_PROB = 0.10                 # 10% L/R asymmetric split-mu envs (one side wet/ice, opposite side dry concrete)
+SPLIT_FRICTION_LOW_RANGE = (0.28, 0.45)    # Slick side of L/R split-mu contact surface
+SPLIT_FRICTION_HIGH_RANGE = (0.85, 1.25)   # Dry high-grip side of L/R split-mu contact surface
+NORMAL_FLOOR_FRICTION_RANGE = (0.70, 1.60) # Covers dry indoor floor, asphalt, concrete, and rough stone
 PER_SHAPE_FRICTION_JITTER_RANGE = (0.95, 1.05)  # Shared per-env floor mu across all 4 wheels + subtle per-tire wear jitter
 BASE_MASS_ADD_RANGE_KG = (-3.0, 18.0)      # Heavy payload/battery pack variation up to +18 kg around 16.87 kg chassis
 OTHER_MASS_SCALE_RANGE = (0.85, 1.15)      # Link mass uncertainty
@@ -67,6 +70,8 @@ PUSH_ANG_RANGE_RAD_S = 0.9                 # Stronger angular impulse recovery (
 ACTION_DELAY_MAX_STEPS = 2                 # 0..40 ms motor CAN TX / execution latency @ 50 Hz
 OBS_DELAY_MAX_STEPS = 1                    # 0..20 ms proprioception / IMU feedback delay @ 50 Hz
 IMU_TILT_BIAS_RAD = 0.04                   # Per-episode +-2.3 deg IMU mounting bias on projected_gravity_b
+GYRO_NOISE_XYZ_RAD_S = (0.10, 0.10, 0.04)  # Realistic 50 Hz IMU gyro white noise (low wz noise lets blind Student cancel +0.15 rad/s stair yaw kick)
+GYRO_BIAS_RAD_S = 0.015                    # Per-episode +-0.86 deg/s gyro turn-on zero-bias drift
 SOLVER_NJMAX = 512                         # Headroom for multi-link sharp-stair Newton contacts (was 300)
 
 # Aggressive braking / reversal / fast-launch command sampling (v0.0.3)
@@ -80,12 +85,19 @@ PURE_YAW_SPIN_MAX_RAD_S = 2.2
 STANDSTILL_TO_YAW_SNAP_PROB = 0.50         # Direct (0,0,0) -> (0,0,+-wz) step-snap chance on burst terrains
 STANDSTILL_TO_YAW_SNAP_MIN_RAD_S = 1.0
 STANDSTILL_TO_YAW_SNAP_MAX_RAD_S = 2.2
-STAIR_MID_STOP_PROB = 0.12                 # Mid-stair stop-and-go probability for operator stick-release safety on stairs
+STAIR_MID_STOP_PROB = 0.12                 # Legacy mid-stair stop-and-go probability retained for CLI/unit compatibility
 STAIR_MID_STOP_MIN_S = 1.5
 STAIR_MID_STOP_MAX_S = 2.5
-STAIR_STRAIGHT_CMD_PROB = 0.75             # High pure-straight (vx, 0, 0) share on stairs/crossfall/slopes for dead-straight climbing
+STAIR_MANEUVER_PROB = 0.40                 # Share of stair episodes using short 2.2-4.2 s approach + real mid-stair stop/reverse/yaw/creep maneuvers
+STAIR_MANEUVER_APPROACH_MIN_S = 2.2        # Short initial climb/descent window so mid-stair resample fires on steps 3-9 instead of after 10 s
+STAIR_MANEUVER_APPROACH_MAX_S = 4.2
+STAIR_MANEUVER_HOLD_MIN_S = 1.5            # Duration of each mid-stair e-stop, reversal, spot-yaw, or creep segment
+STAIR_MANEUVER_HOLD_MAX_S = 3.0
+STAIR_SLOW_CREEP_PROB = 0.12               # Share of steady stair starts sampling slow 0.12-0.25 m/s creep traversal
+STAIR_SLOW_CREEP_RANGE_MPS = (0.12, 0.25)  # Slow stair creep command band eliminating 0.15 m/s climb stall
+STAIR_STRAIGHT_CMD_PROB = 0.70             # High pure-straight (vx, 0, 0) share on steady stairs/crossfall/slopes for dead-straight climbing
 
-# Braking, anti-flip, anti-stall stair climb, & gentle air-spin hygiene (v0.0.6e holistic)
+# Braking, anti-flip, anti-stall stair climb/descent, & gentle air-spin hygiene (v0.0.13)
 BRAKING_PITCH_ROLL_RATE_L2_WEIGHT = -0.22  # Stronger pitch-dive/roll damping during deceleration transients (1.46->1.19 & e-stops)
 WHEEL_SLIP_L2_WEIGHT = -0.12               # Restored v0.0.5 baseline; real MJWarp friction drives slip control naturally
 WHEEL_SLIP_DEADBAND_MPS = 0.25             # Preserves natural step-up micro-slip allowance while curbing burnouts
@@ -93,13 +105,15 @@ AIRBORNE_WHEEL_SPIN_L2_WEIGHT = -0.05      # Gentle trim on 30-35 rad/s airborne
 AIRBORNE_WHEEL_SPIN_MARGIN_MPS = 0.45      # Generous headroom above |cmd_xy| + 0.35*|wz| so normal step swing pays zero penalty
 AIRBORNE_WHEEL_SPIN_YAW_LEVER_M = 0.35     # Effective wheel track half-lever (m) for yaw-spin rim speed allowance
 AIRBORNE_WHEEL_SPIN_MAX_PENALTY = 16.0     # Per-env cap on airborne wheel spin squared excess
-STAIR_STALL_PENALTY_WEIGHT = -2.5          # Eliminates Step-1 hesitation/freeze & strengthens steep/backward stair climb
-STAIR_STALL_MIN_CMD_MPS = 0.25             # Only active when commanded to traverse climbing stairs (standing exempt)
-STAIR_STALL_TARGET_PROGRESS_RATIO = 0.50   # Zero penalty whenever climbing at >= 50% of commanded speed
+STAIR_STALL_PENALTY_WEIGHT = -2.5          # Eliminates both Step-1 climb freeze AND stairs_down top-edge refusal (covers UP + DOWN)
+STAIR_STALL_MIN_CMD_MPS = 0.10             # Covers slow 0.15 m/s stair creep while keeping standing/e-stop strictly exempt
+STAIR_STALL_TARGET_PROGRESS_RATIO = 0.50   # Zero penalty whenever traversing stairs at >= 50% of commanded speed
 YAW_STALL_PENALTY_WEIGHT = -1.5            # Breaks stationary +-0.25..2.2 rad/s snap & micro-turn deadzones (>0.20 s grace)
 YAW_STALL_MIN_CMD_RAD_S = 0.25             # Covers gentle micro-turns (+-0.3 rad/s) through full-stick (+-2.2 rad/s)
 YAW_STALL_MAX_LIN_CMD_MPS = 0.25           # Exempts walking/running turns & stair climbs
 YAW_STALL_TARGET_PROGRESS_RATIO = 0.45     # Zero penalty once spinning at >= 45% of commanded yaw rate in right sign
+YAW_STALL_STAIR_SCALE = 0.50               # Gentle 0.5x (-0.75) stair spot-yaw unlock breaking 31 deg stair yaw lock without reckless flips
+YAW_STALL_STAIR_PROGRESS_RATIO = 0.30      # Cautious >=30% yaw progress on stairs pays zero stall penalty
 WHEEL_ACTION_RATE_L2_WEIGHT = -0.005       # Restored v0.0.7b baseline preserving 60-80 ms instant zero-ramp yaw snap
 FRESH_TOUCHDOWN_VEL_WEIGHT = -1.2          # 6x stronger foot-slam guard eliminating flat-spin stomping & stair bounce
 FRESH_TOUCHDOWN_STAIRS_DOWN_SCALE = 2.5    # -3.0 effective weight on stairs_down forcing soft wheel placement
@@ -108,13 +122,16 @@ STAIRS_DOWN_IMPACT_THRESHOLD_N = 650.0     # Zero penalty on soft <=650 N step-d
 STAIRS_DOWN_IMPACT_SCALE_N = 350.0         # Normalized excess scale for per-wheel landing impact on stairs_down
 STAIRS_DOWN_MAX_VZ_MPS = 0.55              # Clears smooth steady descent (up to 1 m/s on L9) while curbing free-fall plunges & bounces
 STAIRS_DOWN_SOFT_DESCENT_MAX_PENALTY = 12.0
-STAIR_STRAIGHT_COURSE_WEIGHT = -1.35       # Smooth anti-crab heading + lateral + yaw-rate + stairs_up roll hold (bounded so std never explodes)
-STAIR_STRAIGHT_YAW_DEADBAND_RAD = 0.026    # +-1.5 deg heading deadband blocking 10-15 deg crabbing while freeing single-foot lift
+STAIR_STRAIGHT_COURSE_WEIGHT = -1.35       # Smooth anti-crab heading + lateral + sharp yaw-rate + stairs_up roll hold (bounded so std never explodes)
+STAIR_STRAIGHT_YAW_DEADBAND_RAD = 0.020    # +-1.15 deg heading deadband curbing long-flight yaw creep while freeing single-foot lift
 STAIR_STRAIGHT_ROLL_DEADBAND = 0.060       # +-3.4 deg g_y deadband (>2.3 deg IMU bias) on square stairs_up only (zero false noise penalty)
+STAIR_STRAIGHT_YAW_WEIGHT = 6.0            # Heading-error quadratic weight inside StairStraightCourse
+STAIR_STRAIGHT_VY_WEIGHT = 2.0             # Lateral slip quadratic weight inside StairStraightCourse (2x v0.0.12b)
+STAIR_STRAIGHT_WZ_WEIGHT = 3.5             # Instantaneous yaw-rate suppression (7x v0.0.12b) cancelling per-step CCW yaw kick
 STAIR_STRAIGHT_MAX_PENALTY = 4.0
-STAIR_RISER_IMPACT_THRESHOLD_N = 220.0     # Free <=220 N horizontal wheel touch for blind Step-1 / wide-tread tactile sensing
-STAIR_RISER_IMPACT_SCALE_N = 300.0         # Smooth quadratic excess scale curbing 500-1500 N riser ramming on long/wide stairs
-STAIR_RISER_IMPACT_WEIGHT = -0.35          # Teaches immediate compliant wheel lift on light riser contact without causing stalls
+STAIR_RISER_IMPACT_THRESHOLD_N = 380.0     # Free <=380 N brisk climbing touches (preserves 0.87 m/s speed) while smashing 600-2181 N slams
+STAIR_RISER_IMPACT_SCALE_N = 320.0         # Smooth quadratic excess scale curbing heavy riser ramming on long/wide stairs
+STAIR_RISER_IMPACT_WEIGHT = -0.35          # Teaches immediate compliant wheel lift on hard riser contact without slowing standard climbs
 STAIR_RISER_IMPACT_MAX_PENALTY = 8.0
 HIP_TORQUE_DEADBAND_NM = 10.0              # Free below 10 Nm static gravity cantilever load (never induces inward hip pinching)
 HIP_TORQUE_DEADBAND_WEIGHT = -3.0e-4       # 2.5x stronger straight-flat hip deadband crushing v0.0.10b rear-hip fighting without touching stairs/turns
@@ -215,11 +232,12 @@ FRESH_OBSTACLE_STRIDE_WEIGHT = 5.5           # Restored v0.0.5 baseline (+5.5) e
 FRESH_OBSTACLE_STRIDE_MIN_S = 0.12           # Filters <120 ms riser-scuffing micro-hops
 FRESH_OBSTACLE_STRIDE_MAX_S = 0.32           # Caps bonus at 0.20 s above min to prevent exaggerated leaping
 
-# Exact outdoor/GB randomized stair treads (m), long/wide corridors, oblique entry, and bounded boxes drop
+# Exact outdoor/GB randomized stair treads (m), bidirectional wide corridors, oblique entry, and bounded boxes drop
 STAIR_STEP_WIDTH_DEFAULT = 0.30
-STAIR_STEP_WIDTH_RANGE = (0.25, 0.34)
-LONG_STAIR_STEP_WIDTH_RANGE = (0.25, 0.32)
-WIDE_STAIR_STEP_WIDTH_RANGE = (0.42, 1.15)
+STAIR_STEP_WIDTH_RANGE = (0.22, 0.35)
+LONG_STAIR_STEP_WIDTH_RANGE = (0.24, 0.34)
+WIDE_STAIR_STEP_WIDTH_RANGE = (0.35, 1.10)
+CORRIDOR_STAIR_HEIGHT_JITTER = 0.15
 STAIR_PYRAMID_BORDER_WIDTH_M = 0.50
 STAIR_PYRAMID_PLATFORM_WIDTH_M = 2.20
 STAIR_OBLIQUE_SPAWN_PROB = 0.15
@@ -227,22 +245,23 @@ STAIR_OBLIQUE_MAX_RAD = math.radians(12.0)
 RAMP_STAIR_OBLIQUE_MAX_RAD = math.radians(12.0)
 BOXES_MAX_ADJACENT_DROP_M = 0.20
 
-# Stair command bounds, hold time, and 15-terrain 30-column allocation (v0.0.6e (-0.75, 1.0) + strict 0.50 stall demotion)
+# Stair command bounds, hold time, and 18-terrain 30-column allocation (v0.0.13 flat=4 restored + wide_stairs_down)
 STAIR_COMMAND_RANGES = {
     "lin_vel_x": (-0.75, 1.0),
     "lin_vel_y": (-0.5, 0.5),
     "ang_vel_yaw": (-1.0, 1.0),
 }
 STAIR_COMMAND_RESAMPLING_TIME_S = 10.0
-STAIR_STALL_PROGRESS_RATIO = 0.50  # Strict 50% progress gate preventing 3 m pit-bouncing stall camps
+STAIR_STALL_PROGRESS_RATIO = 0.42  # Allows steady wet-tile (mu=0.30-0.45) climbing without false curriculum demotion
 
 FRESH_TERRAIN_NUM_COLS = 30
 FRESH_TERRAIN_COL_COUNTS: dict[str, int] = {
-    "flat": 3,
-    "pyramid_stairs": 4,
-    "pyramid_stairs_inv": 5,
+    "flat": 4,
+    "pyramid_stairs": 3,
+    "pyramid_stairs_inv": 4,
     "long_stairs_up": 1,
     "wide_stairs_up": 2,
+    "wide_stairs_down": 1,
     "ramp_stair_split_up": 1,
     "ramp_stair_split_down": 1,
     "single_curb_step": 1,
@@ -273,6 +292,7 @@ EVAL_TERRAIN_MAP = {
     "stairs_down": "pyramid_stairs",
     "long_stairs_up": "long_stairs_up",
     "wide_stairs_up": "wide_stairs_up",
+    "wide_stairs_down": "wide_stairs_down",
     "ramp_stair_split_up": "ramp_stair_split_up",
     "ramp_stair_split_down": "ramp_stair_split_down",
     "single_curb_step": "single_curb_step",
@@ -677,12 +697,15 @@ def _clamp_wheel_back_emf_kernel(
     joint_vel: torch.Tensor,
     damping: torch.Tensor,
     effort_limit: torch.Tensor,
+    nominal_effort_limit: float,
     sat_ratio: float,
     inv_vmax: float,
 ) -> torch.Tensor:
     tau_lim = effort_limit.clamp_min(0.0)
     sat = tau_lim * sat_ratio
-    v_norm = joint_vel * inv_vmax
+    # Couple battery undervoltage sag to back-EMF no-load speed (exact 1.0x at nominal effort_limit).
+    v_ratio = (tau_lim / nominal_effort_limit).clamp(0.75, 1.05)
+    v_norm = joint_vel * (inv_vmax / v_ratio)
     tau_max = (sat * (1.0 - v_norm)).clamp(-tau_lim, tau_lim)
     tau_min = (sat * (-1.0 - v_norm)).clamp(-tau_lim, tau_lim)
     inv_kd = damping.clamp_min(1.0e-6).reciprocal()
@@ -705,6 +728,8 @@ def clamp_wheel_velocity_target_back_emf(
     Only tightens the motoring velocity target when the back-EMF curve falls strictly
     below ``effort_limit``, leaving low-speed drive and braking untouched so the
     Newton/MJWarp implicit solver remains unconditionally stable for low wheel inertia.
+    Couples undervoltage effort sag to proportional no-load speed reduction while staying
+    bit-identical at nominal ``effort_limit == nominal_effort_limit``.
     """
     if nominal_effort_limit <= 0.0 or saturation_effort <= 0.0 or no_load_velocity <= 0.0:
         raise ValueError("Wheel DC-motor nominal_effort_limit, saturation_effort, and no_load_velocity must be positive")
@@ -713,6 +738,7 @@ def clamp_wheel_velocity_target_back_emf(
         joint_vel,
         damping,
         effort_limit,
+        float(nominal_effort_limit),
         float(saturation_effort) / float(nominal_effort_limit),
         1.0 / float(no_load_velocity),
     )
@@ -824,6 +850,67 @@ def sample_aggressive_maneuver_commands(
     return out
 
 
+def sample_stair_maneuver_commands(
+    prev_cmd: torch.Tensor,
+    ranges: torch.Tensor,
+) -> torch.Tensor:
+    """Sample real mid-stair operator maneuvers directly from ``prev_cmd`` (bypassing upstream invert bug).
+
+    Mix: 30% hard mid-stair e-stop (0, 0, 0), 35% true instant reversal (+vx <-> -vx),
+    20% controllable mid-stair spot yaw turn (+-0.6..1.2 rad/s), and 15% slow creep / S-turn.
+    """
+    n = prev_cmd.shape[0]
+    if n == 0:
+        return prev_cmd.clone()
+    device, dtype = prev_cmd.device, prev_cmd.dtype
+    u = torch.rand(n, device=device, dtype=dtype)
+    out = torch.zeros_like(prev_cmd)
+
+    vx_lo, vx_hi = ranges[:, 0, 0], ranges[:, 0, 1]
+    wz_lo, wz_hi = ranges[:, 2, 0], ranges[:, 2, 1]
+
+    stop_mask = u < 0.30
+    rev_mask = (u >= 0.30) & (u < 0.65)
+    yaw_mask = (u >= 0.65) & (u < 0.85)
+    creep_mask = ~(stop_mask | rev_mask | yaw_mask)
+
+    # 1. Hard mid-stair e-stop
+    out[stop_mask] = 0.0
+
+    # 2. True instant mid-stair reversal (+vx <-> -vx)
+    if rev_mask.any():
+        k = int(rev_mask.sum())
+        prev_vx = prev_cmd[rev_mask, 0]
+        rand_sign = torch.where(torch.rand(k, device=device, dtype=dtype) < 0.5, -1.0, 1.0)
+        opp_sign = torch.where(prev_vx.abs() > 0.15, -torch.sign(prev_vx), rand_sign)
+        mag_frac = 0.55 + 0.40 * torch.rand(k, device=device, dtype=dtype)
+        cap = torch.where(opp_sign >= 0.0, vx_hi[rev_mask], -vx_lo[rev_mask]).clamp(min=0.0)
+        out[rev_mask, 0] = (opp_sign * mag_frac * cap).clamp(vx_lo[rev_mask], vx_hi[rev_mask])
+
+    # 3. Controllable mid-stair spot yaw turn (vx=0, vy=0, wz in +-[0.6, 1.2] rad/s clamped to range)
+    if yaw_mask.any():
+        k = int(yaw_mask.sum())
+        y_dir = torch.where(torch.rand(k, device=device, dtype=dtype) < 0.5, -1.0, 1.0)
+        y_mag = 0.60 + 0.60 * torch.rand(k, device=device, dtype=dtype)
+        out[yaw_mask, 2] = (y_dir * y_mag).clamp(wz_lo[yaw_mask], wz_hi[yaw_mask])
+
+    # 4. Mid-stair slow creep (0.12-0.35 m/s) with optional gentle S-turn yaw
+    if creep_mask.any():
+        k = int(creep_mask.sum())
+        prev_vx = prev_cmd[creep_mask, 0]
+        rand_sign = torch.where(torch.rand(k, device=device, dtype=dtype) < 0.7, 1.0, -1.0)
+        c_sign = torch.where(prev_vx.abs() > 0.10, torch.sign(prev_vx), rand_sign)
+        c_mag = 0.12 + 0.23 * torch.rand(k, device=device, dtype=dtype)
+        out[creep_mask, 0] = (c_sign * c_mag).clamp(vx_lo[creep_mask], vx_hi[creep_mask])
+        add_s = torch.rand(k, device=device, dtype=dtype) < 0.5
+        s_wz = (2.0 * torch.rand(k, device=device, dtype=dtype) - 1.0) * 0.70
+        out[creep_mask, 2] = torch.where(add_s, s_wz, torch.zeros_like(s_wz)).clamp(
+            wz_lo[creep_mask], wz_hi[creep_mask]
+        )
+
+    return out
+
+
 def sample_ceramic_tile_floor_friction(
     num_envs: int,
     num_shapes: int,
@@ -833,34 +920,62 @@ def sample_ceramic_tile_floor_friction(
     high_range: tuple[float, float] = NORMAL_FLOOR_FRICTION_RANGE,
     shape_jitter: tuple[float, float] = PER_SHAPE_FRICTION_JITTER_RANGE,
     clamp_range: tuple[float, float] = (0.18, 1.80),
+    split_prob: float = 0.0,
+    left_shape_mask: torch.Tensor | None = None,
+    right_shape_mask: torch.Tensor | None = None,
+    split_low_range: tuple[float, float] = SPLIT_FRICTION_LOW_RANGE,
+    split_high_range: tuple[float, float] = SPLIT_FRICTION_HIGH_RANGE,
     device: str | torch.device = "cpu",
     dtype: torch.dtype = torch.float32,
 ) -> torch.Tensor:
-    """Sample a shared per-env floor friction mixture (ceramic tile + normal grip) with small per-shape jitter.
+    """Sample a shared per-env floor friction mixture (uniform low-mu + L/R split-mu + normal grip).
 
-    Every wheel/link in an environment experiences the same underlying surface regime so all 4
-    wheels feel smooth ceramic tile (``low_range``) simultaneously instead of independent random
-    grip per wheel.
+    Every wheel/link in a uniform environment experiences the same underlying surface regime so all 4
+    wheels feel wet ceramic/nosing (``low_range``) simultaneously, while ``split_prob`` environments
+    assign one side (left or right) to ``split_low_range`` and the opposite side to ``split_high_range``
+    to train real-world half-wet / tactile-strip asymmetric slip recovery.
     """
     n_env = int(num_envs)
     n_shp = int(num_shapes)
     if n_env < 0 or n_shp < 0:
         raise ValueError(f"num_envs and num_shapes must be non-negative, got {(n_env, n_shp)}")
     p_low = float(low_prob)
-    if not (0.0 <= p_low <= 1.0):
-        raise ValueError(f"low_prob must be in [0, 1], got {low_prob!r}")
+    p_split = float(split_prob)
+    if not (0.0 <= p_low <= 1.0) or not (0.0 <= p_split <= 1.0) or (p_low + p_split > 1.0 + 1.0e-9):
+        raise ValueError(f"low_prob and split_prob must be in [0, 1] with sum <= 1, got {(low_prob, split_prob)!r}")
     lo_a, lo_b = float(low_range[0]), float(low_range[1])
     hi_a, hi_b = float(high_range[0]), float(high_range[1])
+    sl_a, sl_b = float(split_low_range[0]), float(split_low_range[1])
+    sh_a, sh_b = float(split_high_range[0]), float(split_high_range[1])
     jit_a, jit_b = float(shape_jitter[0]), float(shape_jitter[1])
     c_lo, c_hi = float(clamp_range[0]), float(clamp_range[1])
-    if lo_a > lo_b or hi_a > hi_b or jit_a > jit_b or c_lo > c_hi or lo_a <= 0.0 or jit_a <= 0.0:
+    if (
+        lo_a > lo_b or hi_a > hi_b or sl_a > sl_b or sh_a > sh_b
+        or jit_a > jit_b or c_lo > c_hi or lo_a <= 0.0 or sl_a <= 0.0 or jit_a <= 0.0
+    ):
         raise ValueError("Invalid friction or jitter bounds")
     if n_env == 0 or n_shp == 0:
         return torch.empty((n_env, n_shp), device=device, dtype=dtype)
 
-    is_low = torch.rand((n_env, 1), device=device, dtype=dtype) < p_low
+    regime_u = torch.rand((n_env, 1), device=device, dtype=dtype)
+    is_low = regime_u < p_low
     low_mu = lo_a + (lo_b - lo_a) * torch.rand((n_env, 1), device=device, dtype=dtype)
     high_mu = hi_a + (hi_b - hi_a) * torch.rand((n_env, 1), device=device, dtype=dtype)
-    env_mu = torch.where(is_low, low_mu, high_mu)
+    env_mu = torch.where(is_low, low_mu, high_mu).expand(n_env, n_shp).clone()
+
+    if p_split > 0.0 and left_shape_mask is not None and right_shape_mask is not None:
+        l_mask = left_shape_mask.to(device=device, dtype=torch.bool).view(1, n_shp)
+        r_mask = right_shape_mask.to(device=device, dtype=torch.bool).view(1, n_shp)
+        if bool(l_mask.any()) and bool(r_mask.any()):
+            is_split = (regime_u >= p_low) & (regime_u < (p_low + p_split))
+            if bool(is_split.any()):
+                left_is_slick = torch.rand((n_env, 1), device=device, dtype=dtype) < 0.5
+                s_low = sl_a + (sl_b - sl_a) * torch.rand((n_env, 1), device=device, dtype=dtype)
+                s_high = sh_a + (sh_b - sh_a) * torch.rand((n_env, 1), device=device, dtype=dtype)
+                l_val = torch.where(left_is_slick, s_low, s_high)
+                r_val = torch.where(left_is_slick, s_high, s_low)
+                env_mu = torch.where(is_split & l_mask, l_val, env_mu)
+                env_mu = torch.where(is_split & r_mask, r_val, env_mu)
+
     jitter = jit_a + (jit_b - jit_a) * torch.rand((n_env, n_shp), device=device, dtype=dtype)
     return (env_mu * jitter).clamp(min=c_lo, max=c_hi)

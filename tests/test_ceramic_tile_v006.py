@@ -40,6 +40,8 @@ from thunder_lab3.tasks.thunder.config import (
     FRESH_TRACK_YAW_WIDE_MIN_CMD_RAD_S,
     FRESH_TRACK_YAW_WIDE_STD,
     FRESH_TRACK_YAW_WIDE_WEIGHT,
+    GYRO_BIAS_RAD_S,
+    GYRO_NOISE_XYZ_RAD_S,
     HIP_TORQUE_DEADBAND_NM,
     HIP_TORQUE_DEADBAND_WEIGHT,
     LEG_TORQUE_BARRIER_NM,
@@ -57,13 +59,18 @@ from thunder_lab3.tasks.thunder.config import (
     REGEN_BUS_POWER_THRESHOLD_W,
     REGEN_JOINT_POWER_THRESHOLD_W,
     REGEN_POWER_BARRIER_WEIGHT,
+    SPLIT_FRICTION_HIGH_RANGE,
+    SPLIT_FRICTION_LOW_RANGE,
+    SPLIT_FRICTION_PROB,
     STAIR_COMMAND_RANGES,
+    STAIR_MANEUVER_PROB,
     STAIR_MID_STOP_PROB,
     STAIR_OBLIQUE_SPAWN_PROB,
     STAIR_RISER_IMPACT_MAX_PENALTY,
     STAIR_RISER_IMPACT_SCALE_N,
     STAIR_RISER_IMPACT_THRESHOLD_N,
     STAIR_RISER_IMPACT_WEIGHT,
+    STAIR_SLOW_CREEP_PROB,
     STAIR_STALL_MIN_CMD_MPS,
     STAIR_STALL_PENALTY_WEIGHT,
     STAIR_STALL_PROGRESS_RATIO,
@@ -72,7 +79,10 @@ from thunder_lab3.tasks.thunder.config import (
     STAIR_STRAIGHT_COURSE_WEIGHT,
     STAIR_STRAIGHT_MAX_PENALTY,
     STAIR_STRAIGHT_ROLL_DEADBAND,
+    STAIR_STRAIGHT_VY_WEIGHT,
+    STAIR_STRAIGHT_WZ_WEIGHT,
     STAIR_STRAIGHT_YAW_DEADBAND_RAD,
+    STAIR_STRAIGHT_YAW_WEIGHT,
     STAIRS_DOWN_IMPACT_SCALE_N,
     STAIRS_DOWN_IMPACT_THRESHOLD_N,
     STAIRS_DOWN_MAX_VZ_MPS,
@@ -93,9 +103,12 @@ from thunder_lab3.tasks.thunder.config import (
     YAW_STALL_MAX_LIN_CMD_MPS,
     YAW_STALL_MIN_CMD_RAD_S,
     YAW_STALL_PENALTY_WEIGHT,
+    YAW_STALL_STAIR_PROGRESS_RATIO,
+    YAW_STALL_STAIR_SCALE,
     YAW_STALL_TARGET_PROGRESS_RATIO,
     compute_terrain_level_updates,
     sample_ceramic_tile_floor_friction,
+    sample_stair_maneuver_commands,
 )
 
 try:
@@ -109,21 +122,28 @@ except ImportError:
 
 class CeramicTileV006OfflineTests(unittest.TestCase):
     def test_v006_constants_target_ceramic_tile_and_bidirectional_stairs(self):
-        self.assertEqual(VERSION, "0.0.12b")
-        self.assertEqual(TERRAIN_SCHEMA, "thunder_locomotion_v0_0_12b")
+        self.assertEqual(VERSION, "0.0.13")
+        self.assertEqual(TERRAIN_SCHEMA, "thunder_locomotion_v0_0_13")
         self.assertEqual(TERRAIN_BASE_FRICTION, 0.01)
         self.assertEqual(DEFAULT_ROBOT_FRICTION, 0.85)
-        self.assertEqual(CERAMIC_TILE_FRICTION_RANGE, (0.35, 0.65))
-        self.assertEqual(CERAMIC_TILE_FRICTION_PROB, 0.0)
+        self.assertEqual(CERAMIC_TILE_FRICTION_RANGE, (0.28, 0.58))
+        self.assertEqual(CERAMIC_TILE_FRICTION_PROB, 0.18)
+        self.assertEqual(SPLIT_FRICTION_PROB, 0.10)
+        self.assertEqual(SPLIT_FRICTION_LOW_RANGE, (0.28, 0.45))
+        self.assertEqual(SPLIT_FRICTION_HIGH_RANGE, (0.85, 1.25))
+        self.assertEqual(GYRO_NOISE_XYZ_RAD_S, (0.10, 0.10, 0.04))
+        self.assertEqual(GYRO_BIAS_RAD_S, 0.015)
         self.assertEqual(NORMAL_FLOOR_FRICTION_RANGE, (0.70, 1.60))
         self.assertEqual(PER_SHAPE_FRICTION_JITTER_RANGE, (0.95, 1.05))
         self.assertEqual(MOTOR_STRENGTH_EFFORT_SCALE_RANGE, (0.70, 1.10))
         self.assertEqual(STAIR_COMMAND_RANGES["lin_vel_x"], (-0.75, 1.0))
         self.assertEqual(STAIR_OBLIQUE_SPAWN_PROB, 0.15)
         self.assertEqual(STAIR_MID_STOP_PROB, 0.12)
-        self.assertEqual(STAIR_STALL_PROGRESS_RATIO, 0.50)
+        self.assertEqual(STAIR_MANEUVER_PROB, 0.40)
+        self.assertEqual(STAIR_SLOW_CREEP_PROB, 0.12)
+        self.assertEqual(STAIR_STALL_PROGRESS_RATIO, 0.42)
         self.assertEqual(STAIR_STALL_PENALTY_WEIGHT, -2.5)
-        self.assertEqual(STAIR_STALL_MIN_CMD_MPS, 0.25)
+        self.assertEqual(STAIR_STALL_MIN_CMD_MPS, 0.10)
         self.assertEqual(STAIR_STALL_TARGET_PROGRESS_RATIO, 0.50)
         self.assertEqual(PURE_YAW_SPIN_PROB, 0.35)
         self.assertEqual(PURE_YAW_SPIN_MIN_RAD_S, 0.25)
@@ -135,11 +155,13 @@ class CeramicTileV006OfflineTests(unittest.TestCase):
         self.assertEqual(YAW_STALL_MIN_CMD_RAD_S, 0.25)
         self.assertEqual(YAW_STALL_MAX_LIN_CMD_MPS, 0.25)
         self.assertEqual(YAW_STALL_TARGET_PROGRESS_RATIO, 0.45)
+        self.assertEqual(YAW_STALL_STAIR_SCALE, 0.50)
+        self.assertEqual(YAW_STALL_STAIR_PROGRESS_RATIO, 0.30)
         self.assertEqual(FRESH_TRACK_YAW_STD, 0.35)
         self.assertEqual(FRESH_TRACK_YAW_WIDE_STD, 1.60)
         self.assertEqual(FRESH_TRACK_YAW_WIDE_WEIGHT, 0.30)
-        self.assertEqual(WARMSTART_STAIR_HIGH_LEVEL_FRACTION, 0.75)
-        self.assertEqual(WARMSTART_STAIR_HIGH_LEVEL_RANGE, (7, 9))
+        self.assertEqual(WARMSTART_STAIR_HIGH_LEVEL_FRACTION, 0.65)
+        self.assertEqual(WARMSTART_STAIR_HIGH_LEVEL_RANGE, (6, 9))
         self.assertEqual(ENTROPY_ANNEAL_START_LOCAL_ITER, 200)
         self.assertEqual(ENTROPY_ANNEAL_END_LOCAL_ITER, 1200)
         self.assertEqual(WHEEL_SLIP_L2_WEIGHT, -0.12)
@@ -168,13 +190,16 @@ class CeramicTileV006OfflineTests(unittest.TestCase):
         self.assertEqual(FRESH_SMOOTH_SYMMETRY_PURE_YAW_DIAG_SCALE, 2.0)
         self.assertEqual(FRESH_TRACK_YAW_WIDE_MIN_CMD_RAD_S, 0.15)
         self.assertEqual(FRESH_HIP_DEADBAND_RAD, 0.035)
-        self.assertEqual(STAIR_STRAIGHT_CMD_PROB, 0.75)
+        self.assertEqual(STAIR_STRAIGHT_CMD_PROB, 0.70)
         self.assertEqual(STAIR_STRAIGHT_COURSE_WEIGHT, -1.35)
-        self.assertEqual(STAIR_STRAIGHT_YAW_DEADBAND_RAD, 0.026)
+        self.assertEqual(STAIR_STRAIGHT_YAW_DEADBAND_RAD, 0.020)
         self.assertEqual(STAIR_STRAIGHT_ROLL_DEADBAND, 0.060)
+        self.assertEqual(STAIR_STRAIGHT_YAW_WEIGHT, 6.0)
+        self.assertEqual(STAIR_STRAIGHT_VY_WEIGHT, 2.0)
+        self.assertEqual(STAIR_STRAIGHT_WZ_WEIGHT, 3.5)
         self.assertEqual(STAIR_STRAIGHT_MAX_PENALTY, 4.0)
-        self.assertEqual(STAIR_RISER_IMPACT_THRESHOLD_N, 220.0)
-        self.assertEqual(STAIR_RISER_IMPACT_SCALE_N, 300.0)
+        self.assertEqual(STAIR_RISER_IMPACT_THRESHOLD_N, 380.0)
+        self.assertEqual(STAIR_RISER_IMPACT_SCALE_N, 320.0)
         self.assertEqual(STAIR_RISER_IMPACT_WEIGHT, -0.35)
         self.assertEqual(STAIR_RISER_IMPACT_MAX_PENALTY, 8.0)
         self.assertEqual(BRAKING_PITCH_ROLL_RATE_L2_WEIGHT, -0.22)
@@ -190,40 +215,74 @@ class CeramicTileV006OfflineTests(unittest.TestCase):
         self.assertEqual(FRESH_OBSTACLE_TROT_WEIGHT, 0.45)
 
     def test_stair_stall_progress_ratio_supports_custom_threshold(self):
-        # Climbing at 0.42x commanded speed: demoted under default 0.50, preserved under 0.35; true stall (0.20x) demotes.
+        # Climbing at 0.38x commanded speed: demoted under STAIR_STALL_PROGRESS_RATIO (0.42), preserved under 0.35; true stall (0.20x) demotes.
         max_d = torch.tensor([2.5, 2.5, 2.5])
         term = torch.tensor([False, False, False])
-        proj = torch.tensor([4.2, 4.2, 2.0])
+        proj = torch.tensor([3.8, 3.8, 2.0])
         cmd_d = torch.tensor([10.0, 10.0, 10.0])
         ratios = torch.tensor([STAIR_STALL_PROGRESS_RATIO, 0.35, 0.35])
         up, down = compute_terrain_level_updates(max_d, 8.0, term, proj, cmd_d, stall_progress_ratio=ratios)
         self.assertEqual(up.tolist(), [False, False, False])
         self.assertEqual(down.tolist(), [True, False, True])
 
-    def test_sample_ceramic_tile_floor_friction_mixture_and_shared_per_env_regime(self):
+    def test_sample_ceramic_tile_floor_friction_mixture_and_split_mu_regime(self):
         torch.manual_seed(123)
         mu = sample_ceramic_tile_floor_friction(num_envs=4000, num_shapes=16)
         self.assertEqual(mu.shape, (4000, 16))
         self.assertTrue(bool(torch.isfinite(mu).all()))
-        self.assertGreaterEqual(float(mu.min()), 0.65)
+        self.assertGreaterEqual(float(mu.min()), 0.25)
         self.assertLessEqual(float(mu.max()), 1.80 + 1e-6)
+        low_frac = (mu.amax(dim=1) <= 0.62).float().mean().item()
+        self.assertGreater(low_frac, 0.14)
+        self.assertLess(low_frac, 0.22)
 
-        # Shared floor surface per env: all 16 shapes in one env stay tightly clustered (+-5% jitter).
+        # Shared floor surface per env when split_prob=0: all 16 shapes stay tightly clustered (+-5% jitter).
         env_mean = mu.mean(dim=1, keepdim=True)
         rel_spread = ((mu - env_mean).abs() / env_mean).amax(dim=1)
         self.assertLess(float(rel_spread.max()), 0.12)
 
-        # Explicit mixture mode still yields requested low-friction fraction when enabled.
-        mix = sample_ceramic_tile_floor_friction(
-            num_envs=4000, num_shapes=16, low_prob=0.25, low_range=(0.35, 0.50), high_range=(0.70, 1.50)
+        # Left/Right split-friction regime produces asymmetric L/R wheel grip on ~split_prob of envs.
+        left_mask = torch.tensor([True, True, False, False])
+        right_mask = torch.tensor([False, False, True, True])
+        split_mu = sample_ceramic_tile_floor_friction(
+            num_envs=2000,
+            num_shapes=4,
+            low_prob=0.18,
+            split_prob=0.20,
+            left_shape_mask=left_mask,
+            right_shape_mask=right_mask,
         )
-        tile_envs = (mix.amax(dim=1) <= 0.55).float().mean().item()
-        self.assertGreater(tile_envs, 0.21)
-        self.assertLess(tile_envs, 0.29)
+        l_mean = split_mu[:, :2].mean(dim=1)
+        r_mean = split_mu[:, 2:].mean(dim=1)
+        asym = (l_mean - r_mean).abs() > 0.35
+        asym_frac = asym.float().mean().item()
+        self.assertGreater(asym_frac, 0.16)
+        self.assertLess(asym_frac, 0.24)
+        # Both left-slick and right-slick orientations appear symmetrically.
+        self.assertGreater(int((asym & (l_mean < r_mean)).sum()), 120)
+        self.assertGreater(int((asym & (r_mean < l_mean)).sum()), 120)
 
         # Zero-size edge case
         empty = sample_ceramic_tile_floor_friction(0, 4)
         self.assertEqual(empty.shape, (0, 4))
+
+    def test_sample_stair_maneuver_commands_covers_estop_true_reversal_spot_yaw_and_creep(self):
+        torch.manual_seed(77)
+        n = 1000
+        prev = torch.zeros(n, 3)
+        prev[:, 0] = 0.75
+        ranges = torch.tensor([[[-0.75, 1.0], [-0.5, 0.5], [-1.0, 1.0]]]).repeat(n, 1, 1)
+        out = sample_stair_maneuver_commands(prev, ranges)
+        self.assertEqual(out.shape, (n, 3))
+        self.assertTrue(((out >= ranges[:, :, 0]) & (out <= ranges[:, :, 1])).all())
+        is_stop = out.abs().sum(dim=1) == 0.0
+        is_rev = (out[:, 0] <= -0.35) & (out[:, 1] == 0.0) & (out[:, 2] == 0.0)
+        is_yaw = (out[:, 0] == 0.0) & (out[:, 1] == 0.0) & (out[:, 2].abs() >= 0.59)
+        is_creep = (out[:, 0] >= 0.119) & (out[:, 0] <= 0.351)
+        self.assertGreater(int(is_stop.sum()), 240)
+        self.assertGreater(int(is_rev.sum()), 280)
+        self.assertGreater(int(is_yaw.sum()), 150)
+        self.assertGreater(int(is_creep.sum()), 100)
 
 
 @unittest.skipUnless(HAS_ISAACLAB, "Requires full IsaacLab/Newton Python environment")
@@ -355,8 +414,9 @@ class CeramicTileV006IsaacLabTests(unittest.TestCase):
         # 4: flat, cmd=(1.0,0,+1.8), act_wz=0.0 (running turn, lin >= 0.25) -> 0.0
         # 5: flat, cmd=(0,0,+0.15), act_wz=0.0 (below min_yaw_cmd=0.25) -> 0.0
         # 6: flat, cmd=(0,0,+1.8), act_wz=0.0, ep_len=4 (reset grace) -> 0.0
-        # 7: stairs, cmd=(0,0,+1.8), act_wz=0.0 (exempt on stairs) -> 0.0
+        # 7: stairs, cmd=(0,0,+1.8), act_wz=0.0 (gentle 0.5x stair yaw-stall unlock!) -> 0.5
         # 8: flat, cmd=(0,0,+0.30), act_wz=0.0 (micro-yaw above 0.25 stalled!) -> 1.0
+        # 9: stairs, cmd=(0,0,+1.2), act_wz=+0.40 (>= 0.30*1.2=0.36 cautious stair spin) -> 0.0
         cmd = torch.tensor([
             [0.0, 0.0, 1.8],
             [0.0, 0.0, -1.8],
@@ -367,6 +427,7 @@ class CeramicTileV006IsaacLabTests(unittest.TestCase):
             [0.0, 0.0, 1.8],
             [0.0, 0.0, 1.8],
             [0.0, 0.0, 0.30],
+            [0.0, 0.0, 1.2],
         ])
         ang = torch.tensor([
             [0.0, 0.0, 0.0],
@@ -378,24 +439,25 @@ class CeramicTileV006IsaacLabTests(unittest.TestCase):
             [0.0, 0.0, 0.0],
             [0.0, 0.0, 0.0],
             [0.0, 0.0, 0.0],
+            [0.0, 0.0, 0.40],
         ])
-        grav = torch.tensor([[0.0, 0.0, -1.0]] * 9)
-        ep_len = torch.tensor([50, 50, 50, 50, 50, 50, 4, 50, 50], dtype=torch.long)
-        timer = torch.tensor([1.0, 0.0, 0.0, 1.40, 0.0, 0.0, 0.0, 0.0, 0.0])
+        grav = torch.tensor([[0.0, 0.0, -1.0]] * 10)
+        ep_len = torch.tensor([50, 50, 50, 50, 50, 50, 4, 50, 50, 50], dtype=torch.long)
+        timer = torch.tensor([1.0, 0.0, 0.0, 1.40, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0])
         robot = NS(data=NS(root_ang_vel_b=NS(torch=ang), projected_gravity_b=NS(torch=grav)))
         cmd_term = NS(transient_timer=timer)
         env = NS(
-            num_envs=9,
+            num_envs=10,
             device="cpu",
             episode_length_buf=ep_len,
             scene={"robot": robot},
             command_manager=NS(get_command=lambda _: cmd, get_term=lambda _: cmd_term),
         )
-        stairs_mask = torch.tensor([False, False, False, False, False, False, False, True, False])
+        stairs_mask = torch.tensor([False, False, False, False, False, False, False, True, False, True])
         with patch.object(mdp_terms, "_terrain_type_mask", return_value=stairs_mask):
             loss = mdp_terms.yaw_stall_penalty_l2(env)
         torch.testing.assert_close(
-            loss, torch.tensor([1.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0]), atol=1e-5, rtol=0
+            loss, torch.tensor([1.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.5, 1.0, 0.0]), atol=1e-5, rtol=0
         )
 
     def test_hip_torque_deadband_and_asymmetric_joint_power_and_mid_stair_stop(self):
@@ -758,17 +820,22 @@ class CeramicTileV006IsaacLabTests(unittest.TestCase):
             self.assertEqual(float(loss3[0]), 0.0)
             self.assertEqual(float(loss3[2]), 0.0)
             self.assertEqual(float(loss3[3]), 0.0)
-            ye = 0.297 - 0.026
-            ge = 0.12 - 0.060
-            expected_1 = 4.0 * ye**2 + 1.0 * (0.20**2) + 0.5 * (0.40**2) + 8.0 * ge**2
+            ye = 0.297 - STAIR_STRAIGHT_YAW_DEADBAND_RAD
+            ge = 0.12 - STAIR_STRAIGHT_ROLL_DEADBAND
+            expected_1 = (
+                STAIR_STRAIGHT_YAW_WEIGHT * ye**2
+                + STAIR_STRAIGHT_VY_WEIGHT * (0.20**2)
+                + STAIR_STRAIGHT_WZ_WEIGHT * (0.40**2)
+                + 8.0 * ge**2
+            )
             torch.testing.assert_close(loss3[1], torch.tensor(expected_1), atol=1e-4, rtol=0)
 
-        # 2b. stair_riser_impact_l2: free <=220 N tactile feel & purely vertical weight, quadratic above 220 N on stairs_up only.
+        # 2b. stair_riser_impact_l2: free <=380 N brisk climb & purely vertical weight, quadratic above 380 N on stairs_up only.
         hist = torch.zeros(4, 4, 4, 3)
         hist[0, :, :, 2] = 600.0              # env 0: flat/stairs vertical weight only -> 0
-        hist[1, 2, 0, 0] = 200.0              # env 1: gentle 200 N blind Step-1 touch (<=220 N) -> 0
-        hist[2, 1, 0, 0] = 520.0              # env 2: 520 N riser slam on FR wheel -> ((520-220)/300)^2 = 1.0
-        hist[3, 1, 0, 0] = 520.0              # env 3: flat/non-stair terrain -> 0
+        hist[1, 2, 0, 0] = 350.0              # env 1: brisk 350 N climbing touch (<=380 N) -> 0
+        hist[2, 1, 0, 0] = 700.0              # env 2: 700 N riser slam on FR wheel -> ((700-380)/320)^2 = 1.0
+        hist[3, 1, 0, 0] = 700.0              # env 3: flat/non-stair terrain -> 0
         ri_sensor = NS(data=NS(net_normal_forces_w_history=NS(torch=hist)))
         ri_robot = NS(data=NS(projected_gravity_b=NS(torch=torch.tensor([[0.0, 0.0, -1.0]] * 4))))
         class _RiScene(dict):
@@ -806,6 +873,8 @@ class CeramicTileV006IsaacLabTests(unittest.TestCase):
         # 4. STAIR_STRAIGHT_CMD_PROB forces moving stair & crossfall commands to pure straight (vx, 0, 0).
         scfg = fixture()[2]
         scfg.stair_mid_stop_prob = 0.0
+        scfg.stair_maneuver_prob = 0.0
+        scfg.stair_slow_creep_prob = 0.0
         scfg.stair_straight_cmd_prob = 1.0
         for terr in ("pyramid_stairs_inv", "crossfall"):
             sterm, senv, _ = fixture((terr,) * 16, counter=2400, cfg=scfg)
@@ -904,6 +973,86 @@ class CeramicTileV006IsaacLabTests(unittest.TestCase):
         torch.testing.assert_close(knee_pen[:4], torch.zeros(4), atol=1e-6, rtol=0)
         self.assertGreater(float(knee_pen[4]), 0.04)
         torch.testing.assert_close(knee_pen[5], torch.tensor(0.0), atol=1e-6, rtol=0)
+
+    def test_v0013_stairs_down_stall_creep_transient_grace_and_short_stair_approach(self):
+        from thunder_lab3.tasks.thunder.mdp import terms as mdp_terms
+        from thunder_lab3.tasks.thunder.mdp.randomization import randomize_motor_strength
+        from isaaclab.managers import EventTermCfg, SceneEntityCfg
+        from tests.test_commands import fixture
+
+        # 1. stair_stall_penalty_l2 covers STAIRS_DOWN + slow creep (0.15 m/s) + 0.40s post-reversal grace.
+        self.assertIn("pyramid_stairs", mdp_terms.STAIRS_DOWN_TERRAINS)
+        self.assertIn("wide_stairs_down", mdp_terms.STAIRS_DOWN_TERRAINS)
+        cmd = torch.tensor([
+            [0.65, 0.0, 0.0],  # env 0: stairs_down retreating (-0.10 m/s) -> full 1.0 penalty
+            [0.15, 0.0, 0.0],  # env 1: slow creep stalled (0.0 m/s) -> full 1.0 penalty
+            [0.15, 0.0, 0.0],  # env 2: slow creep moving (+0.10 m/s >= 0.075) -> 0.0
+            [-0.65, 0.0, 0.0], # env 3: mid-reversal turnaround (timer=1.30 -> within 0.40s grace) -> 0.0
+        ])
+        vel = torch.tensor([
+            [-0.10, 0.0, 0.0],
+            [0.0, 0.0, 0.0],
+            [0.10, 0.0, 0.0],
+            [0.50, 0.0, 0.0],
+        ])
+        grav = torch.tensor([[0.0, 0.0, -1.0]] * 4)
+        ep_len = torch.tensor([60, 60, 60, 60], dtype=torch.long)
+        timer = torch.tensor([0.0, 0.0, 0.0, 1.30])
+        robot = NS(data=NS(root_lin_vel_b=NS(torch=vel), projected_gravity_b=NS(torch=grav)))
+        cmd_term = NS(transient_timer=timer)
+        env = NS(
+            num_envs=4,
+            device="cpu",
+            episode_length_buf=ep_len,
+            scene={"robot": robot},
+            command_manager=NS(get_command=lambda _: cmd, get_term=lambda _: cmd_term),
+        )
+        with patch.object(mdp_terms, "_terrain_type_mask", return_value=torch.ones(4, dtype=torch.bool)):
+            loss = mdp_terms.stair_stall_penalty_l2(env)
+        torch.testing.assert_close(loss, torch.tensor([1.0, 1.0, 0.0, 0.0]), atol=1e-5, rtol=0)
+
+        # 2. Short approach schedule bypasses 10s lock on early stair starts & keeps corridor start vx >= 0.
+        torch.manual_seed(19)
+        tcfg = fixture()[2]
+        tcfg.enable_aggressive_bursts = True
+        tcfg.aggressive_burst_min_speed_iter = 0.0
+        tcfg.stair_maneuver_prob = 1.0
+        tcfg.stair_mid_stop_prob = 0.0
+        tcfg.stair_slow_creep_prob = 0.0
+        term, tenv, _ = fixture(("wide_stairs_down",) * 16, counter=2400, cfg=tcfg)
+        tenv.episode_length_buf[:] = 0
+        term._resample(list(range(16)))
+        self.assertTrue(bool((term.velocity_command_b[:, 0] >= 0.0).all()))
+        moving = torch.linalg.vector_norm(term.velocity_command_b[:, :2], dim=1) > 0.1
+        self.assertTrue(bool(moving.any()))
+        self.assertTrue(bool((term.time_left[moving] <= 4.21).all()))
+        self.assertTrue(bool((term.time_left[moving] >= 2.19).all()))
+
+        # 3. randomize_motor_strength couples undervoltage sag (<1.0) to leg actuator_velocity_limit.
+        act = NS(
+            is_implicit_model=False,
+            joint_indices=torch.tensor([0, 1]),
+            actuator_effort_limit=torch.full((4, 2), 120.0),
+            _saturation_effort=torch.full((4, 2), 160.0),
+            actuator_velocity_limit=torch.full((4, 2), 15.0),
+            _vel_at_effort_lim=torch.full((4, 2), 26.25),
+        )
+        class _ActDict(dict):
+            _group_joint_indices = {"legs": torch.tensor([0, 1])}
+        asset = NS(num_instances=4, num_joints=2, device="cpu", actuators=_ActDict(legs=act), data=NS())
+        renv = NS(scene={"robot": asset})
+        acfg = SceneEntityCfg("robot")
+        acfg.joint_ids = torch.tensor([0, 1])
+        ecfg = EventTermCfg(
+            func=randomize_motor_strength,
+            mode="reset",
+            params={"asset_cfg": acfg, "effort_distribution_params": (0.70, 0.80), "operation": "scale", "distribution": "uniform"},
+        )
+        rterm = randomize_motor_strength(ecfg, renv)
+        rterm(renv, torch.tensor([0, 1, 2, 3]), acfg, (0.70, 0.80))
+        self.assertTrue(bool((act.actuator_effort_limit <= 96.01).all()))
+        self.assertTrue(bool((act.actuator_velocity_limit <= 12.01).all()))
+        self.assertTrue(bool((act.actuator_velocity_limit >= 11.24).all()))
 
 
 if __name__ == "__main__":

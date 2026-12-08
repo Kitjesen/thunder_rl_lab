@@ -27,13 +27,42 @@ class ObservationNoiseTests(unittest.TestCase):
         env=make_env(2048)
         term=NoisyPolicyFrame(ObservationTermCfg(func=NoisyPolicyFrame),env)
         sample=term(env)
-        maximum=torch.tensor([.05]*3+[.05]*3+[0.]*3+[.03]*12+[.1]*16+[0.]*16)
-        self.assertTrue(bool((sample.abs()<=maximum).all()))
-        self.assertTrue(bool((sample[:,maximum>0].abs().amax(0)>.9*maximum[maximum>0]).all()))
+        # gyro: (0.10, 0.10, 0.04) white + 0.015 per-episode bias, scaled by 0.25
+        maximum=torch.tensor([.02875,.02875,.01375]+[.05]*3+[0.]*3+[.03]*12+[.1]*16+[0.]*16)
+        self.assertTrue(bool((sample.abs()<=maximum+1e-6).all()))
+        self.assertTrue(bool((sample[:,maximum>0].abs().amax(0)>.85*maximum[maximum>0]).all()))
         self.assertTrue(torch.equal(sample[:,6:9],torch.zeros(2048,3)))
         self.assertTrue(torch.equal(sample[:,37:],torch.zeros(2048,16)))
         # The clean source used by the critic is neither mutated nor made noisy.
         self.assertTrue(torch.equal(policy_frame(env),torch.zeros(2048,53)))
+
+    def test_gyro_bias_and_physical_encoder_zero_offset_coupling(self):
+        torch.manual_seed(13)
+        env = make_env(8)
+        # Action offset = default - e -> real firmware reads q_enc = q_true + e => rel_q shifts by +e.
+        delta = torch.full((8, 12), 0.03)
+        pos_term = NS(_offset=delta.clone())
+        env.action_manager.get_term = lambda name: pos_term if name == "joint_pos" else None
+        term = NoisyPolicyFrame(ObservationTermCfg(func=NoisyPolicyFrame), env)
+        term.state.imu_tilt_bias_rad = 0.0
+        out0 = term(env)
+        gb0 = term.state.gyro_bias.clone()
+        self.assertTrue(bool((gb0.abs() <= 0.015001).all()))
+        self.assertGreater(float(gb0.abs().max()), 0.002)
+        # Mean observed rel_q shifts by -0.03 (e = default(0) - offset(+0.03) = -0.03) within +-0.03 white noise.
+        self.assertLess(float(out0[:, 9:21].mean()), -0.015)
+        # Clean policy_frame ignores encoder zero offset.
+        self.assertTrue(torch.equal(policy_frame(env)[:, 9:21], torch.zeros(8, 12)))
+        # Gyro bias stays constant within episode and refreshes only on partial reset.
+        env.common_step_counter += 1
+        _out1 = term(env)
+        self.assertTrue(torch.equal(term.state.gyro_bias, gb0))
+        term.reset(torch.tensor([2, 5]))
+        env.common_step_counter += 1
+        _out2 = term(env)
+        keep = [i for i in range(8) if i not in (2, 5)]
+        self.assertTrue(torch.equal(term.state.gyro_bias[keep], gb0[keep]))
+        self.assertFalse(torch.equal(term.state.gyro_bias[[2, 5]], gb0[[2, 5]]))
 
     def test_two_manager_terms_share_sample_across_reads_steps_and_partial_reset(self):
         torch.manual_seed(9)
@@ -63,7 +92,7 @@ class ObservationNoiseTests(unittest.TestCase):
         self.assertTrue(torch.equal(term(env),policy_frame(env)))
 
     def test_noise_precedes_clip_and_scale(self):
-        state=_SharedFrameNoise()
+        state=_SharedFrameNoise(gyro_bias_rad_s=0.0)
         raw=torch.full((2,53),100.)
         state.apply(raw,0)
         # Install a deterministic valid sensor sample to expose processing order.

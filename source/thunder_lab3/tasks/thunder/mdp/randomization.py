@@ -42,6 +42,9 @@ from ..config import (
     PUSH_ANG_RANGE_RAD_S,
     PUSH_VEL_RANGE_MPS,
     SOLVER_NJMAX,
+    SPLIT_FRICTION_HIGH_RANGE,
+    SPLIT_FRICTION_LOW_RANGE,
+    SPLIT_FRICTION_PROB,
     TERRAIN_BASE_FRICTION,
     WHEEL_DAMPING_SCALE_RANGE,
     WHEEL_JOINT_FRICTION_RANGE_NM,
@@ -312,11 +315,14 @@ class randomize_motor_strength(ManagerTermBase):
         }
         self.default_actuator_effort_limit: dict[str, torch.Tensor] = {}
         self.default_saturation_effort: dict[str, torch.Tensor] = {}
+        self.default_actuator_velocity_limit: dict[str, torch.Tensor] = {}
         for name, actuator in self._effort_actuators.items():
             if hasattr(actuator, "actuator_effort_limit") and actuator.actuator_effort_limit is not None:
                 self.default_actuator_effort_limit[name] = actuator.actuator_effort_limit.clone()
             if hasattr(actuator, "_saturation_effort") and actuator._saturation_effort is not None:
                 self.default_saturation_effort[name] = actuator._saturation_effort.clone()
+            if hasattr(actuator, "actuator_velocity_limit") and actuator.actuator_velocity_limit is not None:
+                self.default_actuator_velocity_limit[name] = actuator.actuator_velocity_limit.clone()
 
         default_limits = getattr(self.asset.data, "default_joint_effort_limits", None)
         if default_limits is not None:
@@ -388,26 +394,24 @@ class randomize_motor_strength(ManagerTermBase):
                 base_effort = self.default_actuator_effort_limit.get(actuator_name)
                 if base_effort is None:
                     continue
-                randomized_effort = _randomize_prop_by_op(
-                    base_effort.clone(),
+                # Sample one coherent per-env/joint motor strength scale so torque limit, stall intercept,
+                # and undervoltage back-EMF no-load velocity drop stay physically coupled.
+                unit_scale = _randomize_prop_by_op(
+                    torch.ones_like(base_effort),
                     effort_distribution_params,
                     env_ids,
                     actuator_indices,
                     operation=operation,
                     distribution=distribution,
-                )
-                actuator.actuator_effort_limit[env_ids] = randomized_effort[env_ids].clamp(min=0.0)
+                ).clamp(min=0.0)
+                actuator.actuator_effort_limit[env_ids] = (base_effort[env_ids] * unit_scale[env_ids]).clamp(min=0.0)
+                if actuator_name in self.default_actuator_velocity_limit:
+                    base_vel = self.default_actuator_velocity_limit[actuator_name]
+                    vel_scale = unit_scale[env_ids].clamp(0.75, 1.0)
+                    actuator.actuator_velocity_limit[env_ids] = base_vel[env_ids] * vel_scale
                 if actuator_name in self.default_saturation_effort:
                     base_sat = self.default_saturation_effort[actuator_name]
-                    randomized_sat = _randomize_prop_by_op(
-                        base_sat.clone(),
-                        effort_distribution_params,
-                        env_ids,
-                        actuator_indices,
-                        operation=operation,
-                        distribution=distribution,
-                    )
-                    actuator._saturation_effort[env_ids] = randomized_sat[env_ids].clamp(min=1.0e-3)
+                    actuator._saturation_effort[env_ids] = (base_sat[env_ids] * unit_scale[env_ids]).clamp(min=1.0e-3)
                     if hasattr(actuator, "_vel_at_effort_lim") and hasattr(actuator, "actuator_velocity_limit"):
                         actuator._vel_at_effort_lim[env_ids] = actuator.actuator_velocity_limit[env_ids] * (
                             1.0 + actuator.actuator_effort_limit[env_ids] / actuator._saturation_effort[env_ids]
@@ -483,6 +487,26 @@ class randomize_floor_material(ManagerTermBase):
             n_shapes = int(self._friction_binding.shape[1])
             self._shape_indices = torch.arange(n_shapes, dtype=torch.long)
 
+        # Build left/right leg shape masks for L/R asymmetric split-mu randomization when body metadata is available.
+        self._left_shape_mask: torch.Tensor | None = None
+        self._right_shape_mask: torch.Tensor | None = None
+        body_names = getattr(self.asset, "body_names", None)
+        body_shapes = getattr(self.asset._root_view, "body_shapes", None)
+        if body_names is not None and body_shapes is not None and hasattr(self.asset, "map_body_ids_to_backend"):
+            left_set: set[int] = set()
+            right_set: set[int] = set()
+            all_b_ids = list(range(len(body_names)))
+            backend_all = self.asset.map_body_ids_to_backend(all_b_ids)
+            for b_name, backend_bid in zip(body_names, backend_all):
+                if b_name.startswith(("fl_", "rl_")):
+                    left_set.update(int(s) for s in body_shapes[backend_bid])
+                elif b_name.startswith(("fr_", "rr_")):
+                    right_set.update(int(s) for s in body_shapes[backend_bid])
+            if left_set and right_set:
+                idx_list = [int(s) for s in self._shape_indices.tolist()]
+                self._left_shape_mask = torch.tensor([s in left_set for s in idx_list], dtype=torch.bool)
+                self._right_shape_mask = torch.tensor([s in right_set for s in idx_list], dtype=torch.bool)
+
     def __call__(
         self,
         env,
@@ -491,6 +515,9 @@ class randomize_floor_material(ManagerTermBase):
         low_friction_range: tuple[float, float] = CERAMIC_TILE_FRICTION_RANGE,
         high_friction_range: tuple[float, float] = NORMAL_FLOOR_FRICTION_RANGE,
         low_friction_prob: float = CERAMIC_TILE_FRICTION_PROB,
+        split_friction_prob: float = 0.0,
+        split_low_range: tuple[float, float] = SPLIT_FRICTION_LOW_RANGE,
+        split_high_range: tuple[float, float] = SPLIT_FRICTION_HIGH_RANGE,
         shape_jitter_range: tuple[float, float] = PER_SHAPE_FRICTION_JITTER_RANGE,
         restitution_range: tuple[float, float] = (0.0, 0.5),
         clamp_range: tuple[float, float] = (0.18, 1.80),
@@ -523,6 +550,11 @@ class randomize_floor_material(ManagerTermBase):
             high_range=high_friction_range,
             shape_jitter=shape_jitter_range,
             clamp_range=clamp_range,
+            split_prob=split_friction_prob,
+            left_shape_mask=self._left_shape_mask,
+            right_shape_mask=self._right_shape_mask,
+            split_low_range=split_low_range,
+            split_high_range=split_high_range,
             device=device,
             dtype=friction_view.dtype,
         )
@@ -576,6 +608,9 @@ def configure_randomization(cfg):
             "low_friction_range": CERAMIC_TILE_FRICTION_RANGE,
             "high_friction_range": NORMAL_FLOOR_FRICTION_RANGE,
             "low_friction_prob": CERAMIC_TILE_FRICTION_PROB,
+            "split_friction_prob": SPLIT_FRICTION_PROB,
+            "split_low_range": SPLIT_FRICTION_LOW_RANGE,
+            "split_high_range": SPLIT_FRICTION_HIGH_RANGE,
             "shape_jitter_range": PER_SHAPE_FRICTION_JITTER_RANGE,
             "restitution_range": (0.0, 0.5),
         },

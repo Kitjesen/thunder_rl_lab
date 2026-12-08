@@ -25,9 +25,16 @@ from .config import (
     PURE_YAW_SPIN_PROB,
     STAIR_COMMAND_RANGES,
     STAIR_COMMAND_RESAMPLING_TIME_S,
+    STAIR_MANEUVER_APPROACH_MAX_S,
+    STAIR_MANEUVER_APPROACH_MIN_S,
+    STAIR_MANEUVER_HOLD_MAX_S,
+    STAIR_MANEUVER_HOLD_MIN_S,
+    STAIR_MANEUVER_PROB,
     STAIR_MID_STOP_MAX_S,
     STAIR_MID_STOP_MIN_S,
     STAIR_MID_STOP_PROB,
+    STAIR_SLOW_CREEP_PROB,
+    STAIR_SLOW_CREEP_RANGE_MPS,
     STAIR_STALL_PROGRESS_RATIO,
     STAIR_STRAIGHT_CMD_PROB,
     STANDSTILL_TO_YAW_SNAP_MAX_RAD_S,
@@ -38,6 +45,7 @@ from .config import (
     effective_speed_curriculum_iter,
     interpolate_command_ranges,
     sample_aggressive_maneuver_commands,
+    sample_stair_maneuver_commands,
 )
 from .mdp.terms import (
     CROSSFALL_TERRAINS,
@@ -60,6 +68,7 @@ TERRAIN_COMMAND_SOURCE = {
     "pyramid_stairs_inv": "stairs_up",
     "long_stairs_up": "stairs_up",
     "wide_stairs_up": "stairs_up",
+    "wide_stairs_down": "stairs_down",
     "ramp_stair_split_up": "stairs_up",
     "ramp_stair_split_down": "stairs_down",
     "single_curb_step": "small_squares",
@@ -88,8 +97,9 @@ AGGRESSIVE_BURST_TERRAINS = (
 TERRAIN_COMMAND_OVERRIDES = {
     "pyramid_stairs": STAIR_COMMAND_RANGES,
     "pyramid_stairs_inv": STAIR_COMMAND_RANGES,
-    "long_stairs_up": {"lin_vel_x": (0.0, 1.0), "lin_vel_y": (-0.25, 0.25), "ang_vel_yaw": (-0.6, 0.6)},
-    "wide_stairs_up": {"lin_vel_x": (0.0, 1.0), "lin_vel_y": (-0.25, 0.25), "ang_vel_yaw": (-0.6, 0.6)},
+    "long_stairs_up": {"lin_vel_x": (-0.75, 1.0), "lin_vel_y": (-0.35, 0.35), "ang_vel_yaw": (-1.0, 1.0)},
+    "wide_stairs_up": {"lin_vel_x": (-0.75, 1.0), "lin_vel_y": (-0.35, 0.35), "ang_vel_yaw": (-1.0, 1.0)},
+    "wide_stairs_down": {"lin_vel_x": (-0.75, 1.0), "lin_vel_y": (-0.35, 0.35), "ang_vel_yaw": (-1.0, 1.0)},
     "ramp_stair_split_up": {"lin_vel_x": (-0.75, 1.0), "lin_vel_y": (-0.4, 0.4), "ang_vel_yaw": (-0.8, 0.8)},
     "ramp_stair_split_down": {"lin_vel_x": (-0.75, 1.0), "lin_vel_y": (-0.4, 0.4), "ang_vel_yaw": (-0.8, 0.8)},
     "single_curb_step": {"lin_vel_x": (-1.2, 1.5), "lin_vel_y": (-0.5, 0.5), "ang_vel_yaw": (-1.0, 1.0)},
@@ -106,6 +116,7 @@ STAIR_STALL_RELAXED_TERRAINS = (
     "pyramid_stairs_inv",
     "long_stairs_up",
     "wide_stairs_up",
+    "wide_stairs_down",
     "ramp_stair_split_up",
     "ramp_stair_split_down",
     "hf_pyramid_slope_inv",
@@ -269,7 +280,19 @@ class ThunderRLGymVelocityCommand(TerrainProgress, RLGymVelCommand):
             # control intervals instead, including short stops and tile changes.
             self.commands_xy_accumulation[ids] = elapsed_budget
 
-        stair_mask = (stairs(self._env) | ramp_stairs(self._env) | corridor_stairs(self._env))[ids]
+        corridor_mask = corridor_stairs(self._env)[ids]
+        stair_mask = (stairs(self._env) | ramp_stairs(self._env))[ids] | corridor_mask
+        # On one-way corridor stairs, initial starts (ep_len < 80) always enter +X onto the stairs
+        # rather than reversing off the short 0.4 m back ramp; once on stairs (ep_len >= 80), -vx reversal is free.
+        ep_len = self._env.episode_length_buf[ids]
+        corridor_start = corridor_mask & (ep_len < 80) & (self.velocity_command_b[ids, 0] < 0.0)
+        if bool(corridor_start.any()):
+            cs_ids = ids[corridor_start]
+            self.velocity_command_b[cs_ids, 0] = self.velocity_command_b[cs_ids, 0].abs().clamp(
+                max=self._env_command_ranges[cs_ids, 0, 1]
+            )
+            self._requested_velocity_command_b[cs_ids, 0] = self.velocity_command_b[cs_ids, 0]
+
         burst_eligible = _terrain_type_mask(self._env, AGGRESSIVE_BURST_TERRAINS)[ids] & (~stair_mask)
         burst_mask = torch.zeros(len(ids), dtype=torch.bool, device=self.device)
         _, speed_iter = curriculum_progress(self._env, self.cfg.num_steps_per_iter)
@@ -332,34 +355,95 @@ class ThunderRLGymVelocityCommand(TerrainProgress, RLGymVelCommand):
                     ).uniform_(1.5, 3.0)
                     burst_mask = burst_mask | snap_mask
 
-        # Hold moving stair commands long enough to climb out of the 8 m pit
-        # without reversing mid-flight; also inject occasional mid-stair stop-and-go
-        # (after >=2 s of climbing) so operator stick-release halfway up stairs stays rock-solid.
+        # Real mid-stair operator maneuvers (e-stop, instant +vx <-> -vx reversal, spot yaw, slow creep).
+        # Short initial approach hold (2.2-4.2 s) ensures mid-stair resamples actually fire while ON steps 3-9
+        # instead of being starved until t = 10 s after exiting the stairs.
+        stair_bursts_active = getattr(self.cfg, "enable_aggressive_bursts", False) and (
+            speed_iter >= float(getattr(self.cfg, "aggressive_burst_min_speed_iter", 0.0))
+        )
         mid_stop_prob = float(getattr(self.cfg, "stair_mid_stop_prob", STAIR_MID_STOP_PROB))
-        if (
-            getattr(self.cfg, "enable_aggressive_bursts", False)
-            and speed_iter >= float(getattr(self.cfg, "aggressive_burst_min_speed_iter", 0.0))
-            and mid_stop_prob > 0.0
-        ):
-            mid_eligible = (
-                stair_mask
-                & (torch.linalg.vector_norm(prev_cmd[:, :2], dim=1) > 0.25)
-                & (self._env.episode_length_buf[ids] >= 100)
-            )
-            mid_stop_mask = mid_eligible & (torch.rand(len(ids), device=self.device) < mid_stop_prob)
-            if bool(mid_stop_mask.any()):
-                stop_ids = ids[mid_stop_mask]
-                self.velocity_command_b[stop_ids] = 0.0
-                self._requested_velocity_command_b[stop_ids] = 0.0
-                self.time_left[stop_ids] = torch.empty(
-                    len(stop_ids), device=self.device, dtype=self.time_left.dtype
-                ).uniform_(float(STAIR_MID_STOP_MIN_S), float(STAIR_MID_STOP_MAX_S))
-                burst_mask = burst_mask | mid_stop_mask
+        stair_maneuver_prob = float(getattr(self.cfg, "stair_maneuver_prob", STAIR_MANEUVER_PROB))
+        stair_short_approach = torch.zeros(len(ids), dtype=torch.bool, device=self.device)
+        if stair_bursts_active:
+            # Explicit pure mid-stop mode (e.g. deterministic unit tests setting mid_stop_prob=1.0, maneuver_prob=0.0)
+            if mid_stop_prob > 0.0 and (stair_maneuver_prob <= 0.0 or mid_stop_prob >= 0.999):
+                mid_eligible = (
+                    stair_mask
+                    & (torch.linalg.vector_norm(prev_cmd[:, :2], dim=1) > 0.25)
+                    & (ep_len >= 100)
+                )
+                mid_stop_mask = mid_eligible & (torch.rand(len(ids), device=self.device) < mid_stop_prob)
+                if bool(mid_stop_mask.any()):
+                    stop_ids = ids[mid_stop_mask]
+                    self.velocity_command_b[stop_ids] = 0.0
+                    self._requested_velocity_command_b[stop_ids] = 0.0
+                    self.time_left[stop_ids] = torch.empty(
+                        len(stop_ids), device=self.device, dtype=self.time_left.dtype
+                    ).uniform_(float(STAIR_MID_STOP_MIN_S), float(STAIR_MID_STOP_MAX_S))
+                    burst_mask = burst_mask | mid_stop_mask
+            elif stair_maneuver_prob > 0.0:
+                mid_maneuver_eligible = stair_mask & (ep_len >= 80)
+                mid_maneuver_mask = mid_maneuver_eligible & (
+                    torch.rand(len(ids), device=self.device) < stair_maneuver_prob
+                )
+                if bool(mid_maneuver_mask.any()):
+                    m_ids = ids[mid_maneuver_mask]
+                    m_cmd = sample_stair_maneuver_commands(
+                        prev_cmd[mid_maneuver_mask],
+                        self._env_command_ranges[m_ids],
+                    )
+                    self.velocity_command_b[m_ids] = m_cmd
+                    self._requested_velocity_command_b[m_ids] = m_cmd
+                    self.time_left[m_ids] = torch.empty(
+                        len(m_ids), device=self.device, dtype=self.time_left.dtype
+                    ).uniform_(float(STAIR_MANEUVER_HOLD_MIN_S), float(STAIR_MANEUVER_HOLD_MAX_S))
+                    burst_mask = burst_mask | mid_maneuver_mask
+
+                # Schedule a short 2.2-4.2 s approach window on stair_maneuver_prob of early stair starts
+                # so the mid-stair resample actually fires mid-flight instead of at t = 10 s.
+                early_moving_stair = (
+                    stair_mask
+                    & (~burst_mask)
+                    & (ep_len < 80)
+                    & (torch.linalg.vector_norm(self.velocity_command_b[ids, :2], dim=1) > 0.1)
+                )
+                stair_short_approach = early_moving_stair & (
+                    torch.rand(len(ids), device=self.device) < stair_maneuver_prob
+                )
+                if bool(stair_short_approach.any()):
+                    sa_ids = ids[stair_short_approach]
+                    self.time_left[sa_ids] = torch.empty(
+                        len(sa_ids), device=self.device, dtype=self.time_left.dtype
+                    ).uniform_(float(STAIR_MANEUVER_APPROACH_MIN_S), float(STAIR_MANEUVER_APPROACH_MAX_S))
+
+            # Inject explicit slow-creep stair climbs/descents (0.12-0.25 m/s) eliminating 0.15 m/s creep stall.
+            creep_prob = float(getattr(self.cfg, "stair_slow_creep_prob", STAIR_SLOW_CREEP_PROB))
+            if creep_prob > 0.0:
+                creep_elig = (
+                    stair_mask
+                    & (~burst_mask)
+                    & (~stair_short_approach)
+                    & (torch.linalg.vector_norm(self.velocity_command_b[ids, :2], dim=1) > 0.1)
+                )
+                creep_mask = creep_elig & (torch.rand(len(ids), device=self.device) < creep_prob)
+                if bool(creep_mask.any()):
+                    c_ids = ids[creep_mask]
+                    c_lo, c_hi = float(STAIR_SLOW_CREEP_RANGE_MPS[0]), float(STAIR_SLOW_CREEP_RANGE_MPS[1])
+                    c_mag = c_lo + (c_hi - c_lo) * torch.rand(len(c_ids), device=self.device, dtype=self.velocity_command_b.dtype)
+                    cur_vx = self.velocity_command_b[c_ids, 0]
+                    c_sign = torch.where(cur_vx < 0.0, -1.0, 1.0)
+                    c_sign = torch.where(corridor_mask[creep_mask] & (ep_len[creep_mask] < 80), torch.ones_like(c_sign), c_sign)
+                    self.velocity_command_b[c_ids, 0] = (c_sign * c_mag).clamp(
+                        self._env_command_ranges[c_ids, 0, 0], self._env_command_ranges[c_ids, 0, 1]
+                    )
+                    self.velocity_command_b[c_ids, 1] = 0.0
+                    self.velocity_command_b[c_ids, 2] = 0.0
+                    self._requested_velocity_command_b[c_ids] = self.velocity_command_b[c_ids]
 
         straight_prob = float(getattr(self.cfg, "stair_straight_cmd_prob", STAIR_STRAIGHT_CMD_PROB))
         if straight_prob > 0.0:
             course_mask = stair_mask | _terrain_type_mask(self._env, CROSSFALL_TERRAINS + SLOPE_TERRAINS)[ids]
-            straight_elig = course_mask & (~burst_mask) & (self.velocity_command_b[ids, 0].abs() > 0.20)
+            straight_elig = course_mask & (~burst_mask) & (self.velocity_command_b[ids, 0].abs() > 0.10)
             straight_mask = straight_elig & (torch.rand(len(ids), device=self.device) < straight_prob)
             if bool(straight_mask.any()):
                 s_ids = ids[straight_mask]
@@ -371,7 +455,7 @@ class ThunderRLGymVelocityCommand(TerrainProgress, RLGymVelCommand):
         stair_hold = float(getattr(self.cfg, "stair_resampling_time", 0.0) or 0.0)
         if stair_hold > float(self.cfg.resampling_time):
             moving_mask = torch.linalg.vector_norm(self.velocity_command_b[ids, :2], dim=1) > 0.1
-            hold_ids = ids[stair_mask & moving_mask]
+            hold_ids = ids[stair_mask & moving_mask & (~burst_mask) & (~stair_short_approach)]
             if len(hold_ids) > 0:
                 self.time_left[hold_ids] = torch.maximum(
                     self.time_left[hold_ids],
@@ -573,4 +657,6 @@ class ThunderRLGymVelocityCommandCfg(RLGymVelCommandCfg):
     pure_yaw_spin_prob: float = PURE_YAW_SPIN_PROB
     standstill_to_yaw_snap_prob: float = STANDSTILL_TO_YAW_SNAP_PROB
     stair_mid_stop_prob: float = STAIR_MID_STOP_PROB
+    stair_maneuver_prob: float = STAIR_MANEUVER_PROB
+    stair_slow_creep_prob: float = STAIR_SLOW_CREEP_PROB
     stair_straight_cmd_prob: float = STAIR_STRAIGHT_CMD_PROB

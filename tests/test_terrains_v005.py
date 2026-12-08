@@ -84,10 +84,10 @@ def _assert_tile_mesh_valid(
 
 class TerrainsV005OfflineTests(unittest.TestCase):
     def test_v005_30col_layout_and_training_constants(self):
-        self.assertEqual(VERSION, "0.0.12b")
-        self.assertEqual(TERRAIN_SCHEMA, "thunder_locomotion_v0_0_12b")
+        self.assertEqual(VERSION, "0.0.13")
+        self.assertEqual(TERRAIN_SCHEMA, "thunder_locomotion_v0_0_13")
         self.assertEqual(FRESH_TERRAIN_NUM_COLS, 30)
-        self.assertEqual(len(FRESH_TERRAIN_COL_COUNTS), 17)
+        self.assertEqual(len(FRESH_TERRAIN_COL_COUNTS), 18)
         self.assertEqual(sum(FRESH_TERRAIN_COL_COUNTS.values()), 30)
         self.assertAlmostEqual(sum(FRESH_TERRAIN_PROPORTIONS.values()), 1.0, places=12)
         self.assertEqual(set(FRESH_TERRAIN_COL_COUNTS.keys()), set(EVAL_TERRAIN_MAP.values()))
@@ -96,9 +96,9 @@ class TerrainsV005OfflineTests(unittest.TestCase):
         self.assertEqual(LEG_DAMPING_SCALE_RANGE, (0.55, 1.35))
         self.assertEqual(WHEEL_DAMPING_SCALE_RANGE, (0.65, 1.35))
         self.assertEqual(FRESH_ACTION_SMOOTHNESS_L2_WEIGHT, -0.018)
-        self.assertEqual(STAIR_STEP_WIDTH_RANGE, (0.25, 0.34))
-        self.assertEqual(LONG_STAIR_STEP_WIDTH_RANGE, (0.25, 0.32))
-        self.assertEqual(WIDE_STAIR_STEP_WIDTH_RANGE, (0.42, 1.15))
+        self.assertEqual(STAIR_STEP_WIDTH_RANGE, (0.22, 0.35))
+        self.assertEqual(LONG_STAIR_STEP_WIDTH_RANGE, (0.24, 0.34))
+        self.assertEqual(WIDE_STAIR_STEP_WIDTH_RANGE, (0.35, 1.10))
         self.assertEqual(STAIR_PYRAMID_BORDER_WIDTH_M, 0.50)
         self.assertEqual(STAIR_PYRAMID_PLATFORM_WIDTH_M, 2.20)
         self.assertEqual(STAIR_OBLIQUE_SPAWN_PROB, 0.15)
@@ -126,20 +126,30 @@ class TerrainsV005OfflineTests(unittest.TestCase):
                 with self.subTest(terrain=name, level=idx):
                     mesh, origin = fn(d)
                     _assert_tile_mesh_valid(self, mesh, origin, size=size)
-        for name, sw, sh_rng in (
-            ("long_stairs_up_25", 0.25, (0.06, 0.25)),
-            ("long_stairs_up_30", 0.30, (0.06, 0.25)),
-            ("wide_stairs_up_42", 0.42, (0.06, 0.24)),
-            ("wide_stairs_up_60", 0.60, (0.06, 0.24)),
-            ("wide_stairs_up_90", 0.90, (0.06, 0.24)),
-            ("wide_stairs_up_115", 1.15, (0.06, 0.24)),
+        for name, sw, sh_rng, inv in (
+            ("long_stairs_up_24", 0.24, (0.06, 0.25), True),
+            ("long_stairs_up_30", 0.30, (0.06, 0.25), True),
+            ("wide_stairs_up_35", 0.35, (0.06, 0.24), True),
+            ("wide_stairs_up_60", 0.60, (0.06, 0.24), True),
+            ("wide_stairs_up_90", 0.90, (0.06, 0.24), True),
+            ("wide_stairs_down_35", 0.35, (0.06, 0.24), False),
+            ("wide_stairs_down_65", 0.65, (0.06, 0.24), False),
+            ("wide_stairs_down_110", 1.10, (0.06, 0.24), False),
         ):
             for idx, d in enumerate(difficulties):
                 with self.subTest(terrain=name, level=idx):
-                    mesh, origin = build_corridor_stairs_mesh(size, d, step_height_range=sh_rng, step_width=sw)
+                    rng = np.random.default_rng(100 + idx)
+                    mesh, origin = build_corridor_stairs_mesh(
+                        size, d, inverted=inv, step_height_range=sh_rng, step_width=sw, step_height_jitter=0.15, rng=rng
+                    )
                     _assert_tile_mesh_valid(self, mesh, origin, size=size, expect_center_origin=False)
                     self.assertAlmostEqual(float(origin[0]), 1.20, places=9)
-                    self.assertAlmostEqual(float(mesh.bounds[1, 2]), 0.0, places=9)
+                    if inv:
+                        self.assertAlmostEqual(float(mesh.bounds[1, 2]), 0.0, places=9)
+                        self.assertLess(float(origin[2]), 0.0)
+                    else:
+                        self.assertGreater(float(origin[2]), 0.0)
+                        self.assertAlmostEqual(float(mesh.bounds[0, 2]), -0.10, places=9)
 
     def test_ramp_stair_split_exact_rise_and_left_right_asymmetry(self):
         mesh_up, origin_up = build_ramp_stair_split_mesh((8.0, 8.0), 1.0, inverted=True)
@@ -173,8 +183,9 @@ class TerrainsV005OfflineTests(unittest.TestCase):
             "flat": 12,
             "pyramid_stairs": 560,
             "pyramid_stairs_inv": 560,
-            "long_stairs_up": len(build_corridor_stairs_mesh(size, d, step_width=0.25)[0].faces),
-            "wide_stairs_up": len(build_corridor_stairs_mesh(size, d, step_width=0.42)[0].faces),
+            "long_stairs_up": len(build_corridor_stairs_mesh(size, d, inverted=True, step_width=0.24)[0].faces),
+            "wide_stairs_up": len(build_corridor_stairs_mesh(size, d, inverted=True, step_width=0.35)[0].faces),
+            "wide_stairs_down": len(build_corridor_stairs_mesh(size, d, inverted=False, step_width=0.35)[0].faces),
             "ramp_stair_split_up": len(build_ramp_stair_split_mesh(size, d, inverted=True)[0].faces),
             "ramp_stair_split_down": len(build_ramp_stair_split_mesh(size, d, inverted=False)[0].faces),
             "single_curb_step": len(build_single_curb_step_mesh(size, d)[0].faces),

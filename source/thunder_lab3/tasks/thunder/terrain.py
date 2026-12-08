@@ -12,6 +12,7 @@ from isaaclab.utils import configclass
 
 from .config import (
     BOXES_MAX_ADJACENT_DROP_M,
+    CORRIDOR_STAIR_HEIGHT_JITTER,
     FRESH_TERRAIN_NUM_COLS,
     FRESH_TERRAIN_PROPORTIONS,
     LONG_STAIR_STEP_WIDTH_RANGE,
@@ -68,6 +69,7 @@ class ThunderMeshTerrainCfg(terrain_gen.SubTerrainBaseCfg):
     step_height_range: tuple[float, float] = (0.04, 0.20)
     step_width: float = 0.30
     step_width_range: tuple[float, float] | None = None
+    step_height_jitter: float = 0.0
     max_stair_run: float = 4.80
     num_steps: int = 6
     curb_height_range: tuple[float, float] = (0.05, 0.22)
@@ -109,8 +111,11 @@ def corridor_stairs_terrain(difficulty, cfg):
     mesh, origin = build_corridor_stairs_mesh(
         size=tuple(float(v) for v in cfg.size),
         difficulty=difficulty,
+        inverted=bool(getattr(cfg, "inverted", True)),
         step_height_range=tuple(float(v) for v in cfg.step_height_range),
         step_width=step_width,
+        step_height_jitter=float(getattr(cfg, "step_height_jitter", 0.0)),
+        rng=rng,
         max_stair_run=float(getattr(cfg, "max_stair_run", 4.80)),
     )
     return [mesh], origin
@@ -379,17 +384,31 @@ def fresh_terrain_cfg():
             "long_stairs_up": ThunderMeshTerrainCfg(
                 proportion=p["long_stairs_up"],
                 function=corridor_stairs_terrain,
+                inverted=True,
                 step_height_range=(0.06, 0.25),
                 step_width=0.30,
                 step_width_range=LONG_STAIR_STEP_WIDTH_RANGE,
+                step_height_jitter=CORRIDOR_STAIR_HEIGHT_JITTER,
                 max_stair_run=4.80,
             ),
             "wide_stairs_up": ThunderMeshTerrainCfg(
                 proportion=p["wide_stairs_up"],
                 function=corridor_stairs_terrain,
+                inverted=True,
                 step_height_range=(0.06, 0.24),
                 step_width=0.60,
                 step_width_range=WIDE_STAIR_STEP_WIDTH_RANGE,
+                step_height_jitter=CORRIDOR_STAIR_HEIGHT_JITTER,
+                max_stair_run=4.80,
+            ),
+            "wide_stairs_down": ThunderMeshTerrainCfg(
+                proportion=p["wide_stairs_down"],
+                function=corridor_stairs_terrain,
+                inverted=False,
+                step_height_range=(0.06, 0.24),
+                step_width=0.60,
+                step_width_range=WIDE_STAIR_STEP_WIDTH_RANGE,
+                step_height_jitter=CORRIDOR_STAIR_HEIGHT_JITTER,
                 max_stair_run=4.80,
             ),
             "ramp_stair_split_up": ThunderMeshTerrainCfg(

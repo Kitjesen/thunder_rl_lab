@@ -45,7 +45,10 @@ from ..config import (
     STAIR_STALL_TARGET_PROGRESS_RATIO,
     STAIR_STRAIGHT_MAX_PENALTY,
     STAIR_STRAIGHT_ROLL_DEADBAND,
+    STAIR_STRAIGHT_VY_WEIGHT,
+    STAIR_STRAIGHT_WZ_WEIGHT,
     STAIR_STRAIGHT_YAW_DEADBAND_RAD,
+    STAIR_STRAIGHT_YAW_WEIGHT,
     STAIRS_DOWN_IMPACT_SCALE_N,
     STAIRS_DOWN_IMPACT_THRESHOLD_N,
     STAIRS_DOWN_MAX_VZ_MPS,
@@ -55,6 +58,8 @@ from ..config import (
     WHEEL_SLIP_DEADBAND_MPS,
     YAW_STALL_MAX_LIN_CMD_MPS,
     YAW_STALL_MIN_CMD_RAD_S,
+    YAW_STALL_STAIR_PROGRESS_RATIO,
+    YAW_STALL_STAIR_SCALE,
     YAW_STALL_TARGET_PROGRESS_RATIO,
 )
 from .privileged import tensor
@@ -247,7 +252,7 @@ def ramp_stairs(env,assigned=False):
 def corridor_stairs(env,assigned=False):
     masks=(get_assigned_terrain_masks if assigned else get_terrain_masks)(env)
     zero=torch.zeros(env.num_envs,device=env.device,dtype=torch.bool)
-    return masks.get('long_stairs_up',zero)|masks.get('wide_stairs_up',zero)
+    return masks.get('long_stairs_up',zero)|masks.get('wide_stairs_up',zero)|masks.get('wide_stairs_down',zero)
 
 
 def upright_scale(env):
@@ -352,9 +357,9 @@ SMOOTH_ROLLING_TERRAINS = ('flat', 'hf_pyramid_slope', 'hf_pyramid_slope_inv')
 CROSSFALL_TERRAINS = ('crossfall',)
 SLOPE_TERRAINS = ('hf_pyramid_slope', 'hf_pyramid_slope_inv')
 STAIRS_UP_TERRAINS = ('pyramid_stairs_inv', 'long_stairs_up', 'wide_stairs_up', 'ramp_stair_split_up')
-STAIRS_DOWN_TERRAINS = ('pyramid_stairs', 'ramp_stair_split_down')
+STAIRS_DOWN_TERRAINS = ('pyramid_stairs', 'wide_stairs_down', 'ramp_stair_split_down')
 RAMP_STAIR_TERRAINS = ('ramp_stair_split_up', 'ramp_stair_split_down')
-CORRIDOR_STAIR_TERRAINS = ('long_stairs_up', 'wide_stairs_up')
+CORRIDOR_STAIR_TERRAINS = ('long_stairs_up', 'wide_stairs_up', 'wide_stairs_down')
 CLIMBING_OBSTACLE_TERRAINS = (
     'pyramid_stairs_inv',
     'long_stairs_up',
@@ -931,7 +936,13 @@ def fresh_leg_contact_failure(env, sensor_cfg):
 
 
 def base_contact(env,sensor_cfg,threshold=1.):
-    return (stairs(env)|corridor_stairs(env))&lab_mdp.illegal_contact(env,threshold,sensor_cfg)
+    guarded = (
+        stairs(env)
+        | corridor_stairs(env)
+        | ramp_stairs(env)
+        | _terrain_type_mask(env, ('flat', 'single_curb_step', 'crossfall', 'hf_pyramid_slope', 'hf_pyramid_slope_inv'))
+    )
+    return guarded & lab_mdp.illegal_contact(env,threshold,sensor_cfg)
 
 
 def feet_contact_without_cmd(env,sensor_cfg,command_name='base_velocity'):
@@ -1040,11 +1051,14 @@ class StairStraightCourse(ManagerTermBase):
         self,
         env,
         command_name: str = "base_velocity",
-        min_vx_mps: float = 0.20,
+        min_vx_mps: float = 0.10,
         max_vy_mps: float = 0.05,
         max_wz_rad_s: float = 0.05,
         yaw_deadband_rad: float = STAIR_STRAIGHT_YAW_DEADBAND_RAD,
         roll_deadband: float = STAIR_STRAIGHT_ROLL_DEADBAND,
+        yaw_weight: float = STAIR_STRAIGHT_YAW_WEIGHT,
+        vy_weight: float = STAIR_STRAIGHT_VY_WEIGHT,
+        wz_weight: float = STAIR_STRAIGHT_WZ_WEIGHT,
         max_penalty: float = STAIR_STRAIGHT_MAX_PENALTY,
         terrains: tuple[str, ...] = STAIRS_UP_TERRAINS + STAIRS_DOWN_TERRAINS + CROSSFALL_TERRAINS + SLOPE_TERRAINS,
     ) -> torch.Tensor:
@@ -1076,8 +1090,8 @@ class StairStraightCourse(ManagerTermBase):
         vy = tensor(data.root_lin_vel_b)[:, 1] if getattr(data, "root_lin_vel_b", None) is not None else torch.zeros_like(yaw)
         wz = tensor(data.root_ang_vel_b)[:, 2]
 
-        yaw_cost = 4.0 * yaw_excess.square()
-        lat_cost = 1.0 * vy.square() + 0.5 * wz.square()
+        yaw_cost = float(yaw_weight) * yaw_excess.square()
+        lat_cost = float(vy_weight) * vy.square() + float(wz_weight) * wz.square()
         roll_cost = torch.zeros_like(yaw_cost)
         if getattr(data, "projected_gravity_b", None) is not None:
             g = tensor(data.projected_gravity_b)
@@ -1565,16 +1579,16 @@ def stair_stall_penalty_l2(
     command_name: str = "base_velocity",
     min_cmd_mps: float = STAIR_STALL_MIN_CMD_MPS,
     target_progress_ratio: float = STAIR_STALL_TARGET_PROGRESS_RATIO,
-    stair_terrains: tuple[str, ...] = STAIRS_UP_TERRAINS,
+    stair_terrains: tuple[str, ...] = STAIRS_UP_TERRAINS + STAIRS_DOWN_TERRAINS,
     grace_steps: int = 20,
+    transient_grace_s: float = 0.40,
 ) -> torch.Tensor:
-    """Penalize freezing in front of upward stairs when commanded to traverse forward or backward.
+    """Penalize freezing or retreating on BOTH upward and downward stairs when commanded to traverse.
 
-    Returns zero on all non-upward-stair terrains, zero during standing/slow commands
-    (``||cmd_xy|| <= min_cmd_mps``), zero during the initial post-reset acceleration grace window,
-    and zero whenever progress velocity along ``cmd_xy`` meets ``target_progress_ratio * ||cmd_xy||``.
-    When completely frozen (``progress <= 0``), returns ``1.0`` (scaled by uprightness), making
-    "stop dead at Step 0" strictly lower reward than climbing.
+    Returns zero on non-stair terrains, zero during standing/e-stop (``||cmd_xy|| <= min_cmd_mps``),
+    zero during post-reset or post-reversal turnaround grace windows, and zero whenever progress
+    along ``cmd_xy`` meets ``target_progress_ratio * ||cmd_xy||``. Closes the v0.0.12b stairs_down
+    cliff-refusal exploit and trains 0.12-0.25 m/s slow creep without stalls.
     """
     cmd_xy = env.command_manager.get_command(command_name)[:, :2]
     cmd_speed = torch.linalg.vector_norm(cmd_xy, dim=1)
@@ -1587,7 +1601,7 @@ def stair_stall_penalty_l2(
     data = env.scene["robot"].data
     vel_xy = tensor(data.root_lin_vel_b)[:, :2]
     progress = torch.sum(vel_xy * cmd_dir, dim=1)
-    min_target = (float(target_progress_ratio) * cmd_speed).clamp_min(0.1)
+    min_target = (float(target_progress_ratio) * cmd_speed).clamp_min(0.05)
     deficit = ((min_target - progress) / min_target).clamp(0.0, 1.0)
     cost = deficit.square()
     if getattr(data, "projected_gravity_b", None) is not None:
@@ -1595,8 +1609,16 @@ def stair_stall_penalty_l2(
     ep_len = getattr(env, "episode_length_buf", None)
     if ep_len is not None and int(grace_steps) > 0:
         active = active & (ep_len >= int(grace_steps))
-    on_stairs_up = _terrain_type_mask(env, stair_terrains)
-    return torch.where(on_stairs_up & active, cost, 0.0)
+    if float(transient_grace_s) > 0.0:
+        try:
+            cmd_term = env.command_manager.get_term(command_name)
+        except Exception:
+            cmd_term = None
+        timer = getattr(cmd_term, "transient_timer", None)
+        if timer is not None:
+            active = active & (timer <= (1.5 - float(transient_grace_s) + 1.0e-5))
+    on_stairs = _terrain_type_mask(env, stair_terrains)
+    return torch.where(on_stairs & active, cost, 0.0)
 
 
 def yaw_stall_penalty_l2(
@@ -1605,14 +1627,16 @@ def yaw_stall_penalty_l2(
     min_yaw_cmd: float = YAW_STALL_MIN_CMD_RAD_S,
     max_lin_cmd: float = YAW_STALL_MAX_LIN_CMD_MPS,
     target_progress_ratio: float = YAW_STALL_TARGET_PROGRESS_RATIO,
+    stair_scale: float = YAW_STALL_STAIR_SCALE,
+    stair_target_progress_ratio: float = YAW_STALL_STAIR_PROGRESS_RATIO,
     grace_steps: int = 10,
     transient_grace_s: float = 0.20,
 ) -> torch.Tensor:
-    """Penalize freezing or wrong-sign twitching on pure/near-pure yaw commands after a 200 ms launch grace.
+    """Penalize freezing or wrong-sign twitching on pure/near-pure yaw commands after a 200 ms grace.
 
-    Strictly zero during walking/running turns (``||cmd_xy|| >= max_lin_cmd``), standing
-    (``|cmd_wz| <= min_yaw_cmd``), stairs, the initial 0.20 s launch window after reset or a command
-    jump, and whenever yaw rate along ``sign(cmd_wz)`` reaches ``target_progress_ratio * |cmd_wz|``.
+    Uses full 1.0x weight & ``target_progress_ratio`` (0.45) on non-stair terrains and a gentler
+    ``stair_scale`` (0.50x) with ``stair_target_progress_ratio`` (0.30) on stairs to break the
+    31-deg mid-stair yaw lock without encouraging reckless fast flips.
     """
     cmd = env.command_manager.get_command(command_name)
     cmd_lin = torch.linalg.vector_norm(cmd[:, :2], dim=1)
@@ -1620,10 +1644,16 @@ def yaw_stall_penalty_l2(
     cmd_wz_abs = cmd_wz.abs()
     active = (cmd_wz_abs > float(min_yaw_cmd)) & (cmd_lin < float(max_lin_cmd))
 
+    on_stairs = _terrain_type_mask(env, STAIRS_UP_TERRAINS + STAIRS_DOWN_TERRAINS)
+    eff_ratio = torch.where(
+        on_stairs,
+        torch.full_like(cmd_wz_abs, float(stair_target_progress_ratio)),
+        torch.full_like(cmd_wz_abs, float(target_progress_ratio)),
+    )
     data = env.scene["robot"].data
     act_wz = tensor(data.root_ang_vel_b)[:, 2]
     progress = act_wz * torch.sign(cmd_wz)
-    min_target = (float(target_progress_ratio) * cmd_wz_abs).clamp_min(0.10)
+    min_target = (eff_ratio * cmd_wz_abs).clamp_min(0.10)
     deficit = ((min_target - progress) / min_target).clamp(0.0, 1.0)
     cost = deficit.square()
     if getattr(data, "projected_gravity_b", None) is not None:
@@ -1641,8 +1671,8 @@ def yaw_stall_penalty_l2(
         if timer is not None:
             # transient_timer starts at 1.5 s on step jumps; exempt only the first transient_grace_s.
             active = active & (timer <= (1.5 - float(transient_grace_s) + 1.0e-5))
-    on_stairs = _terrain_type_mask(env, STAIRS_UP_TERRAINS + STAIRS_DOWN_TERRAINS)
-    return torch.where((~on_stairs) & active, cost, 0.0)
+    terrain_scale = torch.where(on_stairs, float(stair_scale), 1.0)
+    return torch.where(active, cost * terrain_scale, 0.0)
 
 
 def knee_collapse_guard_l2(

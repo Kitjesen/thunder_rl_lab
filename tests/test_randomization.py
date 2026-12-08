@@ -174,6 +174,7 @@ class RandomizationTest(unittest.TestCase):
         self.assertEqual(mat.params["low_friction_prob"], CERAMIC_TILE_FRICTION_PROB)
         self.assertEqual(mat.params["shape_jitter_range"], PER_SHAPE_FRICTION_JITTER_RANGE)
         self.assertEqual(mat.params["restitution_range"], (0.0, 0.5))
+        self.assertGreater(mat.params["split_friction_prob"], 0.0)
         ours, reference = cfg.events.randomize_push_robot, official.randomize_push_robot
         self.assertIs(ours.func, reference.func)
         self.assertEqual(ours.mode, "interval")

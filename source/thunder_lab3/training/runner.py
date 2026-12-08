@@ -68,6 +68,7 @@ def apply_warmstart_stair_stratification(
         | masks.get("pyramid_stairs_inv", zero)
         | masks.get("long_stairs_up", zero)
         | masks.get("wide_stairs_up", zero)
+        | masks.get("wide_stairs_down", zero)
     )
     if not bool(stair_mask.any()):
         return 0

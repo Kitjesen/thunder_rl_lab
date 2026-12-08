@@ -2,7 +2,7 @@
 import torch
 from isaaclab.managers import ManagerTermBase
 
-from ..config import IMU_TILT_BIAS_RAD, apply_gravity_tilt_bias
+from ..config import GYRO_BIAS_RAD_S, GYRO_NOISE_XYZ_RAD_S, IMU_TILT_BIAS_RAD, apply_gravity_tilt_bias
 from thunder_lab3.tasks.thunder.mdp.privileged import JOINTS, LEG_JOINTS, WHEEL_BODIES, normalized_features
 
 
@@ -43,15 +43,24 @@ class _SharedFrameNoise:
     every step, while keeping host-side ``cmd_vel`` [6:9] and ``last_action`` [37:53] undelayed.
     Uses cached GPU constant tensors and branchless/dirty-flagged updates (zero CUDA syncs on normal steps).
     """
-    def __init__(self, imu_tilt_bias_rad=IMU_TILT_BIAS_RAD, max_delay_steps: int = 0):
+    def __init__(
+        self,
+        imu_tilt_bias_rad=IMU_TILT_BIAS_RAD,
+        max_delay_steps: int = 0,
+        gyro_bias_rad_s: float = GYRO_BIAS_RAD_S,
+        gyro_noise_xyz: tuple[float, float, float] = GYRO_NOISE_XYZ_RAD_S,
+    ):
         if int(max_delay_steps) < 0:
             raise ValueError(f"max_delay_steps must be non-negative, got {max_delay_steps!r}")
         self.sample = None
         self.valid = None
         self.step = None
         self.imu_tilt_bias_rad = float(imu_tilt_bias_rad)
+        self.gyro_bias_rad_s = float(gyro_bias_rad_s)
+        self.gyro_noise_xyz = tuple(float(v) for v in gyro_noise_xyz)
         self.imu_roll_bias = None
         self.imu_pitch_bias = None
+        self.gyro_bias = None
         self.bias_valid = None
         self._bias_dirty = True
         self._all_refresh = True
@@ -105,8 +114,11 @@ class _SharedFrameNoise:
             self.valid = torch.zeros(n, dtype=torch.bool, device=raw.device)
             self.imu_roll_bias = torch.zeros(n, dtype=raw.dtype, device=raw.device)
             self.imu_pitch_bias = torch.zeros(n, dtype=raw.dtype, device=raw.device)
+            self.gyro_bias = torch.zeros((n, 3), dtype=raw.dtype, device=raw.device)
             self.bias_valid = torch.zeros(n, dtype=torch.bool, device=raw.device)
-            self._amplitude = raw.new_tensor([.2]*3 + [.05]*3 + [0.]*3 + [.03]*12 + [2.]*16 + [0.]*16)
+            self._amplitude = raw.new_tensor(
+                list(self.gyro_noise_xyz) + [.05]*3 + [0.]*3 + [.03]*12 + [2.]*16 + [0.]*16
+            )
             self._scale = raw.new_tensor([.25]*3 + [1.]*18 + [.05]*16 + [1.]*16)
             self._work_buf = torch.empty_like(raw)
             self._bias_dirty = True
@@ -136,6 +148,11 @@ class _SharedFrameNoise:
             else:
                 self.imu_roll_bias.masked_fill_(refresh_bias, 0.0)
                 self.imu_pitch_bias.masked_fill_(refresh_bias, 0.0)
+            if self.gyro_bias_rad_s > 0.0:
+                new_gb = (2.0 * torch.rand((n, 3), dtype=raw.dtype, device=raw.device) - 1.0) * self.gyro_bias_rad_s
+                self.gyro_bias.copy_(torch.where(refresh_bias.unsqueeze(1), new_gb, self.gyro_bias))
+            else:
+                self.gyro_bias.masked_fill_(refresh_bias.unsqueeze(1), 0.0)
             self.bias_valid.fill_(True)
             self._bias_dirty = False
 
@@ -185,6 +202,8 @@ class _SharedFrameNoise:
             self._work_buf[:, 3:6] = apply_gravity_tilt_bias(
                 self._work_buf[:, 3:6], self.imu_roll_bias, self.imu_pitch_bias
             )
+        if self.gyro_bias_rad_s > 0.0:
+            self._work_buf[:, 0:3] = self._work_buf[:, 0:3] + self.gyro_bias
         return (self._work_buf + self.sample).clamp(-100.0, 100.0) * self._scale
 
 
@@ -226,6 +245,20 @@ class NoisyPolicyFrame(ManagerTermBase):
         if not enabled:
             return policy_frame(env)
         raw = torch.cat(_policy_inputs(env), dim=-1)
+        # Physically consistent encoder zero-offset: when action offset = q_default - e,
+        # real firmware measures q_enc = q_true + e, so rel_q_obs shifts by e = q_default - _offset.
+        get_term = getattr(env.action_manager, "get_term", None)
+        if callable(get_term):
+            try:
+                pos_term = get_term("joint_pos")
+            except Exception:
+                pos_term = None
+            offset = getattr(pos_term, "_offset", None)
+            if isinstance(offset, torch.Tensor) and offset.shape == (raw.shape[0], 12):
+                robot = env.scene["robot"]
+                leg_ids = _ids(env)[:12]
+                default_leg = robot.data.default_joint_pos.torch[:, leg_ids]
+                raw[:, 9:21] = raw[:, 9:21] + (default_leg - offset.to(device=raw.device, dtype=raw.dtype))
         return self.state.apply(raw, int(env.common_step_counter))
 
 

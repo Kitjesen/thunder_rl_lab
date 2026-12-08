@@ -29,6 +29,7 @@ EVAL_TERRAINS = (
     "stairs_down",
     "long_stairs_up",
     "wide_stairs_up",
+    "wide_stairs_down",
     "ramp_stair_split_up",
     "ramp_stair_split_down",
     "single_curb_step",
