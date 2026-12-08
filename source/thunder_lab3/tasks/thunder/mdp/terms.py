@@ -210,13 +210,41 @@ def env_indices(env_ids,num_envs,device):
 def stairs(env,assigned=False):
     masks=(get_assigned_terrain_masks if assigned else get_terrain_masks)(env)
     zero=torch.zeros(env.num_envs,device=env.device,dtype=torch.bool)
-    return masks.get('pyramid_stairs',zero)|masks.get('pyramid_stairs_inv',zero)
+    return (
+        masks.get('pyramid_stairs',zero)
+        |masks.get('pyramid_stairs_inv',zero)
+        |masks.get('wide_stairs_up',zero)
+        |masks.get('wide_stairs_down',zero)
+    )
 
 
 def ramp_stairs(env,assigned=False):
     masks=(get_assigned_terrain_masks if assigned else get_terrain_masks)(env)
     zero=torch.zeros(env.num_envs,device=env.device,dtype=torch.bool)
-    return masks.get('ramp_stair_split_up',zero)|masks.get('ramp_stair_split_down',zero)
+    return (
+        masks.get('ramp_stair_split_up',zero)
+        |masks.get('ramp_stair_split_down',zero)
+        |masks.get('irregular_stairs',zero)
+    )
+
+
+def corridor_x_terrains(env,assigned=False):
+    """Terrains whose primary travel corridor runs along +-X (align spawn yaw to 0 or pi)."""
+    masks=(get_assigned_terrain_masks if assigned else get_terrain_masks)(env)
+    zero=torch.zeros(env.num_envs,device=env.device,dtype=torch.bool)
+    out=zero
+    for name in (
+        'ramp_stair_split_up',
+        'ramp_stair_split_down',
+        'irregular_stairs',
+        'slope_bridge',
+        'single_curb_step',
+        'split_curb_rubble',
+        'deep_trench',
+        'skew_threshold',
+    ):
+        out=out|masks.get(name,zero)
+    return out
 
 
 def upright_scale(env):
@@ -297,6 +325,50 @@ def terrain_aware_joint_torques_l2(
     return cost
 
 
+def terrain_aware_wheel_torques_l2(
+    env,
+    asset_cfg,
+    opposing_brake_scale: float = 0.0,
+    smooth_terrains=None,
+    height_sensor_cfg=None,
+    local_flat_x=(-0.5, 0.55),
+    local_flat_y=(-0.4, 0.4),
+    local_flat_max_ptp_m=0.03,
+    command_name: str = 'base_velocity',
+    min_cmd_vx: float = 0.25,
+    max_lat_cmd: float = 0.05,
+):
+    """L2 wheel torque cost + smooth-straight opposing-brake guard (kills flat front/rear wheel fight).
+
+    Forward uphill thrust on 28-40 deg ramps pays only the gentle baseline wheel_torques_l2 weight,
+    while wheels braking against the commanded straight driving direction on flat/smooth terrain pay
+    ``(1 + opposing_brake_scale)x``. Exact L/R mirror invariant.
+    """
+    data = env.scene[asset_cfg.name].data
+    tau = tensor(data.applied_torque)[:, asset_cfg.joint_ids]
+    cost = tau.square().sum(dim=1)
+    if float(opposing_brake_scale) > 0.0 and tau.shape[1] == 4:
+        cmd = env.command_manager.get_command(command_name)
+        cmd_vx = cmd[:, 0]
+        straight_cruise = (
+            (cmd_vx.abs() >= float(min_cmd_vx))
+            & (cmd[:, 1].abs() < float(max_lat_cmd))
+            & (cmd[:, 2].abs() < float(max_lat_cmd))
+        )
+        vel_x = tensor(data.root_lin_vel_b)[:, 0] if getattr(data, 'root_lin_vel_b', None) is not None else cmd_vx
+        moving_with_cmd = (vel_x * cmd_vx) > 0.05
+        s_terrains = SMOOTH_ROLLING_TERRAINS if smooth_terrains is None else smooth_terrains
+        on_smooth = _terrain_type_mask(env, s_terrains) | _local_flat_mask_cfg(
+            env, height_sensor_cfg, local_flat_x, local_flat_y, local_flat_max_ptp_m
+        )
+        active = on_smooth & straight_cruise & moving_with_cmd
+        w_sign = tau.new_tensor(URDF_WHEEL_AXIS_SIGNS)
+        tau_fwd = tau * w_sign * torch.sign(cmd_vx).unsqueeze(1)
+        opp_brake = (-tau_fwd).clamp_min(0.0)
+        cost = cost + torch.where(active, float(opposing_brake_scale) * opp_brake.square().sum(dim=1), 0.0)
+    return cost
+
+
 def total_power_cap_l2(env, asset_cfg, cap_w=550.0, scale_w=300.0, max_penalty=4.0):
     """Soft quadratic wall on whole-robot positive mechanical power above ``cap_w`` Watts.
 
@@ -334,15 +406,33 @@ def diagonal_mirror(env):
     return .5*(costs[0]+costs[1])*upright_scale(env)
 
 
-SMOOTH_ROLLING_TERRAINS = ('flat', 'hf_pyramid_slope', 'hf_pyramid_slope_inv')
+SMOOTH_ROLLING_TERRAINS = ('flat', 'hf_pyramid_slope', 'hf_pyramid_slope_inv', 'slope_bridge')
 CROSSFALL_TERRAINS = ('crossfall',)
-SLOPE_TERRAINS = ('hf_pyramid_slope', 'hf_pyramid_slope_inv')
-STAIRS_DOWN_TERRAINS = ('pyramid_stairs', 'ramp_stair_split_down')
-RAMP_STAIR_TERRAINS = ('ramp_stair_split_up', 'ramp_stair_split_down')
+SLOPE_TERRAINS = ('hf_pyramid_slope', 'hf_pyramid_slope_inv', 'slope_bridge')
+STAIRS_UP_TERRAINS = ('pyramid_stairs_inv', 'wide_stairs_up', 'irregular_stairs', 'ramp_stair_split_up')
+STAIRS_DOWN_TERRAINS = ('pyramid_stairs', 'wide_stairs_down', 'ramp_stair_split_down')
+RAMP_STAIR_TERRAINS = ('ramp_stair_split_up', 'ramp_stair_split_down', 'irregular_stairs')
+HILL_HOLD_TERRAINS = STAIRS_UP_TERRAINS + STAIRS_DOWN_TERRAINS + SLOPE_TERRAINS + CROSSFALL_TERRAINS
+ORTHO_STEP_TERRAINS = (
+    'pyramid_stairs',
+    'pyramid_stairs_inv',
+    'wide_stairs_up',
+    'wide_stairs_down',
+    'irregular_stairs',
+    'ramp_stair_split_up',
+    'ramp_stair_split_down',
+    'single_curb_step',
+    'split_curb_rubble',
+    'deep_trench',
+    'boxes',
+    'offset_pavers',
+)
+EXACT_STAIR_GRID_TERRAINS = ('pyramid_stairs', 'pyramid_stairs_inv', 'wide_stairs_up', 'wide_stairs_down')
 NON_CLIMBING_VERTICAL_TERRAINS = (
     'flat',
     'hf_pyramid_slope',
     'pyramid_stairs',
+    'wide_stairs_down',
     'ramp_stair_split_down',
     'crossfall',
 )
@@ -351,13 +441,21 @@ LEVEL_PITCH_TERRAINS = (
     'boxes',
     'offset_pavers',
     'shallow_gutter',
+    'deep_trench',
+    'skew_threshold',
+    'split_curb_rubble',
     'random_rough',
     'crossfall',
 )
 CLIMBING_OBSTACLE_TERRAINS = (
     'pyramid_stairs_inv',
+    'wide_stairs_up',
+    'irregular_stairs',
     'ramp_stair_split_up',
     'single_curb_step',
+    'split_curb_rubble',
+    'deep_trench',
+    'skew_threshold',
     'boxes',
     'random_rough',
     'wave',
@@ -433,24 +531,45 @@ def velocity_stall_penalty(
     target_ratio: float = 0.50,
     max_deficit: float = 1.5,
     grace_steps: int = 20,
+    smooth_target_ratio: float | None = None,
+    smooth_terrains=None,
+    hold_drift_scale: float = 0.0,
+    hold_cmd_max: float = 0.05,
+    hold_deadband_mps: float = 0.04,
+    hold_terrains=None,
 ) -> torch.Tensor:
-    """Penalize stalling or U-turning below ``target_ratio`` of commanded XY speed.
+    """Penalize stalling/U-turning below ``target_ratio`` and optional hill-hold drift on stairs/slopes.
 
     Evaluated in the intended-heading frame (``intended_lin_vel_xy``): exact 0.0 when advancing at
-    >= ``target_ratio`` along intended heading; -1.0x weight when stalling or dodging 90 deg; up to
-    ``max_deficit`` (1.5x weight) when U-turning 180 deg back into the pit. Exact L/R mirror invariant.
+    >= ``target_ratio`` along intended heading; optionally enforces a tighter ``smooth_target_ratio``
+    on flat/slope terrains (curbing ramp-entry drops) and penalizes creeping when commanded [0,0,0]
+    on stairs/slopes (``hold_drift_scale > 0``). Exact L/R mirror invariant.
     """
-    cmd_xy = env.command_manager.get_command(command_name)[:, :2]
+    cmd = env.command_manager.get_command(command_name)
+    cmd_xy = cmd[:, :2]
     cmd_speed = torch.linalg.vector_norm(cmd_xy, dim=1)
     vel_xy = intended_lin_vel_xy(env, command_name=command_name)
     v_proj = (vel_xy[:, 0] * cmd_xy[:, 0] + vel_xy[:, 1] * cmd_xy[:, 1]) / cmd_speed.clamp_min(1.0e-6)
     ratio = v_proj / cmd_speed.clamp_min(1.0e-6)
-    deficit = (1.0 - ratio / max(float(target_ratio), 1.0e-3)).clamp(min=0.0, max=float(max_deficit))
+    eff_ratio = torch.full_like(ratio, max(float(target_ratio), 1.0e-3))
+    if smooth_target_ratio is not None:
+        s_terrains = SMOOTH_ROLLING_TERRAINS if smooth_terrains is None else smooth_terrains
+        on_smooth = _terrain_type_mask(env, s_terrains)
+        eff_ratio = torch.where(on_smooth, max(float(smooth_target_ratio), 1.0e-3), eff_ratio)
+    deficit = (1.0 - ratio / eff_ratio).clamp(min=0.0, max=float(max_deficit))
     active = cmd_speed > float(min_cmd_speed)
     ep_buf = getattr(env, 'episode_length_buf', None)
-    if ep_buf is not None and int(grace_steps) > 0:
-        active = active & (ep_buf >= int(grace_steps))
-    return torch.where(active, deficit, 0.0)
+    past_grace = (ep_buf >= int(grace_steps)) if (ep_buf is not None and int(grace_steps) > 0) else torch.ones_like(active)
+    cost = torch.where(active & past_grace, deficit, 0.0)
+    if float(hold_drift_scale) > 0.0:
+        h_terrains = HILL_HOLD_TERRAINS if hold_terrains is None else hold_terrains
+        on_hold = _terrain_type_mask(env, h_terrains)
+        holding = (cmd_speed <= float(hold_cmd_max)) & (cmd[:, 2].abs() <= float(hold_cmd_max))
+        vel_mag = torch.linalg.vector_norm(vel_xy, dim=1)
+        drift = ((vel_mag - float(hold_deadband_mps)).clamp_min(0.0) / 0.25).square()
+        hold_pen = (float(hold_drift_scale) * drift).clamp(max=float(max_deficit))
+        cost = cost + torch.where(on_hold & holding & past_grace, hold_pen, 0.0)
+    return cost
 
 
 def non_climbing_lin_vel_z_l2(env, active_terrains=NON_CLIMBING_VERTICAL_TERRAINS):
@@ -916,6 +1035,7 @@ def excess_tilt_l2(
     climb_max_pitch_down_deg=None,
     climb_pitch_down_scale=1.0,
     climb_terrains=('pyramid_stairs_inv',),
+    command_name: str | None = None,
 ):
     """Quadratic penalty for pitch/roll exceeding comfortable stair/slope deadbands.
 
@@ -924,18 +1044,22 @@ def excess_tilt_l2(
     unpenalized, and strongly penalizes 50-69 deg rearing. When ``max_pitch_down_deg`` is
     provided, applies a separate tighter nose-down deadband (``g_x > 0``) weighted by
     ``pitch_down_scale`` so L9 downstairs stays level while 40-deg uphill ramps remain free.
-    When ``climb_max_pitch_down_deg`` is provided, applies a tight nose-down guard strictly
-    on ``climb_terrains`` (e.g. ``pyramid_stairs_inv``) to eliminate Step 1-2 nose-dipping
-    belly contacts while leaving nose-up climbing (up to ``max_pitch_deg``) completely free.
-    When ``level_pitch_deg`` is provided, macro-level terrains in ``level_terrains`` use a
-    tight symmetric horizontal pitch deadband ``+-level_pitch_deg`` weighted by
-    ``level_pitch_scale`` so bumps/pavers/flat/crossfall stay level without restricting stairs/slopes.
+    When ``climb_max_pitch_down_deg`` is provided, applies a tight leading-end dip guard strictly
+    on ``climb_terrains``: nose-down guard during forward climb (``cmd_vx >= -0.05``) and flipped
+    tail-dip guard during reverse stair climbing (``cmd_vx < -0.05``, when ``command_name`` is set),
+    so reverse climbing up stairs is never choked by nose-down pitch.
     """
     g = tensor(env.scene['robot'].data.projected_gravity_b)
     down = (-g[:, 2]).clamp_min(1.0e-6)
     roll = torch.atan2(g[:, 1].abs(), torch.hypot(g[:, 0], down))
     roll_excess = (roll - math.radians(max_roll_deg)).clamp_min(0.0)
     roll_cost = float(roll_scale) * roll_excess.square()
+    reversing_cmd = None
+    if command_name is not None and getattr(env, 'command_manager', None) is not None:
+        try:
+            reversing_cmd = env.command_manager.get_command(command_name)[:, 0] < -0.05
+        except Exception:
+            reversing_cmd = None
     pitch_signed = None
     if max_pitch_down_deg is None:
         pitch = torch.atan2(g[:, 0].abs(), torch.hypot(g[:, 1], down))
@@ -944,15 +1068,32 @@ def excess_tilt_l2(
         # In FLU body frame, g_x = +sin(pitch): positive is nose-down, negative is nose-up.
         pitch_signed = torch.atan2(g[:, 0], torch.hypot(g[:, 1], down))
         pitch_up_excess = (-pitch_signed - math.radians(max_pitch_deg)).clamp_min(0.0)
-        pitch_down_excess = (pitch_signed - math.radians(max_pitch_down_deg)).clamp_min(0.0)
+        eff_dn_rad = math.radians(max_pitch_down_deg)
+        if reversing_cmd is not None:
+            # When reversing UP a stair (nose pointing downhill), allow up to 38 deg nose-down.
+            eff_dn_rad_t = torch.where(
+                reversing_cmd,
+                torch.full_like(pitch_signed, math.radians(min(float(max_pitch_deg), 38.0))),
+                torch.full_like(pitch_signed, eff_dn_rad),
+            )
+            pitch_down_excess = (pitch_signed - eff_dn_rad_t).clamp_min(0.0)
+        else:
+            pitch_down_excess = (pitch_signed - eff_dn_rad).clamp_min(0.0)
         pitch_cost = pitch_up_excess.square() + float(pitch_down_scale) * pitch_down_excess.square()
     if climb_max_pitch_down_deg is not None and climb_terrains:
         if pitch_signed is None:
             pitch_signed = torch.atan2(g[:, 0], torch.hypot(g[:, 1], down))
         on_climb = _terrain_type_mask(env, climb_terrains)
-        climb_up_excess = (-pitch_signed - math.radians(max_pitch_deg)).clamp_min(0.0)
-        climb_dn_excess = (pitch_signed - math.radians(climb_max_pitch_down_deg)).clamp_min(0.0)
-        climb_cost = climb_up_excess.square() + float(climb_pitch_down_scale) * climb_dn_excess.square()
+        # Forward climb: guard nose-down (+pitch > climb_max_pitch_down_deg);
+        # Reverse climb (cmd_vx < -0.05): guard tail-dip (-pitch > climb_max_pitch_down_deg) while nose-down is free!
+        fwd_up_ex = (-pitch_signed - math.radians(max_pitch_deg)).clamp_min(0.0)
+        fwd_dn_ex = (pitch_signed - math.radians(climb_max_pitch_down_deg)).clamp_min(0.0)
+        climb_cost = fwd_up_ex.square() + float(climb_pitch_down_scale) * fwd_dn_ex.square()
+        if reversing_cmd is not None:
+            rev_up_ex = (pitch_signed - math.radians(max_pitch_deg)).clamp_min(0.0)
+            rev_dn_ex = (-pitch_signed - math.radians(climb_max_pitch_down_deg)).clamp_min(0.0)
+            rev_cost = rev_up_ex.square() + float(climb_pitch_down_scale) * rev_dn_ex.square()
+            climb_cost = torch.where(reversing_cmd, rev_cost, climb_cost)
         pitch_cost = torch.where(on_climb, climb_cost, pitch_cost)
     if level_pitch_deg is not None:
         on_level = _terrain_type_mask(env, level_terrains)
@@ -1022,7 +1163,7 @@ def fresh_leg_contact_failure(env, sensor_cfg):
 
 
 def base_contact(env,sensor_cfg,threshold=1.):
-    return stairs(env)&lab_mdp.illegal_contact(env,threshold,sensor_cfg)
+    return (stairs(env)|ramp_stairs(env))&lab_mdp.illegal_contact(env,threshold,sensor_cfg)
 
 
 def feet_contact_without_cmd(env,sensor_cfg,command_name='base_velocity'):
@@ -1085,21 +1226,22 @@ def reset_stair_aligned(
                 yaw = torch.where(oblique_mask, yaw + jitter, yaw)
         pose[:,3:7]=quat_from_euler_xyz(roll,pitch,yaw)
         robot.write_root_pose_to_sim_index(root_pose=pose,env_ids=stair_ids)
-    # Ramp-stair split corridors run along +-X: always align to 0 or pi, with optional oblique offset.
-    rs_ids = ids[ramp_stairs(env, assigned=True)[ids]]
-    if len(rs_ids):
-        pose = robot.data.root_pose_w.torch[rs_ids].clone()
+    # Corridor terrains along +-X (ramp-stair splits, irregular stairs, slope bridges, split curbs,
+    # deep trenches, single curbs, skewed bumps): align to 0 or pi with optional oblique jitter on stairs/curbs.
+    corr_ids = ids[corridor_x_terrains(env, assigned=True)[ids]]
+    if len(corr_ids):
+        pose = robot.data.root_pose_w.torch[corr_ids].clone()
         roll, pitch, yaw = euler_xyz_from_quat(pose[:, 3:7])
         yaw = torch.where(torch.cos(yaw) >= 0.0, torch.zeros_like(yaw), torch.full_like(yaw, math.pi))
         if float(oblique_prob) > 0.0 and float(ramp_stair_oblique_max_rad) > 0.0:
-            oblique_mask = torch.rand(len(rs_ids), device=env.device) < float(oblique_prob)
+            oblique_mask = torch.rand(len(corr_ids), device=env.device) < float(oblique_prob)
             if bool(oblique_mask.any()):
-                jitter = torch.empty(len(rs_ids), device=env.device, dtype=yaw.dtype).uniform_(
+                jitter = torch.empty(len(corr_ids), device=env.device, dtype=yaw.dtype).uniform_(
                     -float(ramp_stair_oblique_max_rad), float(ramp_stair_oblique_max_rad)
                 )
                 yaw = torch.where(oblique_mask, yaw + jitter, yaw)
         pose[:, 3:7] = quat_from_euler_xyz(roll, pitch, yaw)
-        robot.write_root_pose_to_sim_index(root_pose=pose, env_ids=rs_ids)
+        robot.write_root_pose_to_sim_index(root_pose=pose, env_ids=corr_ids)
 
 
 class TerrainProgress:
@@ -2120,10 +2262,13 @@ def rough_swing_clearance_reward(env, sensor_cfg, thigh_cfg, wheel_cfg, command_
     else:
         turning = None
         active = (~on_smooth) & moving_xy
+    reversing_up = cmd[:, 0] < -float(min_cmd_speed)
     if exclude_terrains:
-        active = active & (~_terrain_type_mask(env, exclude_terrains))
+        # Suppress swing-lift bonus when descending stairs_down, but RE-ENABLE when reversing UP!
+        active = active & ((~_terrain_type_mask(env, exclude_terrains)) | reversing_up)
     if max_down_pitch_deg is not None:
-        active = active & (pitch_signed <= math.radians(float(max_down_pitch_deg)))
+        # Nose-down pitch > max_down_pitch_deg suppresses forward downhill lift, not reverse uphill climb!
+        active = active & ((pitch_signed <= math.radians(float(max_down_pitch_deg))) | reversing_up)
     result = torch.where(active, score, 0.0)
     if flat_turn_cmd_threshold is not None and float(flat_turn_scale) > 0.0:
         on_slope_or_crossfall = _terrain_type_mask(env, SLOPE_TERRAINS + CROSSFALL_TERRAINS)
@@ -2479,6 +2624,7 @@ class StairStraightCourse(ManagerTermBase):
         yaw_deadband_rad: float = STAIR_STRAIGHT_YAW_DEADBAND_RAD,
         yaw_l2_scale: float = 2.5,
         yaw_l1_scale: float = 0.0,
+        wz_l2_scale: float = 0.25,
         max_penalty: float = STAIR_STRAIGHT_MAX_PENALTY,
     ) -> torch.Tensor:
         cmd = env.command_manager.get_command(command_name)
@@ -2508,7 +2654,7 @@ class StairStraightCourse(ManagerTermBase):
             float(yaw_l2_scale) * yaw_excess.square()
             + float(yaw_l1_scale) * yaw_excess
             + 0.5 * vy.square()
-            + 0.25 * wz.square()
+            + float(wz_l2_scale) * wz.square()
         ).clamp(max=float(max_penalty))
         if getattr(data, "projected_gravity_b", None) is not None:
             cost = cost * (-tensor(data.projected_gravity_b)[:, 2]).clamp(0.0, 0.7) / 0.7

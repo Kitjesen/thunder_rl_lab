@@ -13,11 +13,11 @@ import numpy as np
 import torch
 
 # Release version, task & schema identifiers
-VERSION = "0.5.7"
+VERSION = "0.5.8"
 LOCOMOTION_TASK_ID = "Thunder-Locomotion-v0"
 LEGACY_TASK_ID = "Thunder-Newpose-Newton3-v0"
 EXPERIMENT_NAME = "thunder_locomotion"
-TERRAIN_SCHEMA = "thunder_elbow_v0_5_2"
+TERRAIN_SCHEMA = "thunder_elbow_v0_5_8"
 PHYSICS_SCHEMA = "newton_mjwarp_triangle_v1"
 
 # PPO / MoE-CTS anti-divergence, annealing, symmetry lock & blind-student tactile reflex balance
@@ -44,10 +44,10 @@ WARMSTART_STAIR_HIGH_LEVEL_RANGE = (7, 9)
 # Clean Stage-1 Sim2Real DR & hardware fidelity (no 40% permanent ice; physically climbable 40-deg slope traction)
 TERRAIN_BASE_FRICTION = 0.01               # Static terrain floor mu so MJWarp wp.max(mu_robot, mu_terrain) == mu_robot
 DEFAULT_ROBOT_FRICTION = 0.85              # Nominal dry concrete friction used in eval/play when material DR is off
-FRICTION_RANGE = (0.45, 1.50)              # Wide concrete/asphalt/rubber/indoor floor span (diagonal stepping turns cleanly across full mu)
-CERAMIC_TILE_FRICTION_RANGE = (0.45, 0.70) # Unused in Stage-1 (low_prob=0.0); retained for helper compatibility
+FRICTION_RANGE = (0.35, 1.50)              # v0.5.8: wet marble/epoxy down to 0.35 through dry concrete/rubber 1.50
+CERAMIC_TILE_FRICTION_RANGE = (0.35, 0.70) # Unused in Stage-1 (low_prob=0.0); retained for helper compatibility
 CERAMIC_TILE_FRICTION_PROB = 0.0           # Disabled in Stage-1 clean training
-NORMAL_FLOOR_FRICTION_RANGE = (0.45, 1.50) # Full dry concrete/asphalt/rubber grip spectrum
+NORMAL_FLOOR_FRICTION_RANGE = (0.35, 1.50) # v0.5.8: covers wet marble/epoxy (0.35) & mild wet ramps alongside dry concrete/rubber
 UPHILL_SLOPE_LOW_FRICTION_RANGE = (0.90, 1.20)   # Slope floor >= 0.90*0.95 = 0.855 > tan(40 deg) = 0.839
 UPHILL_SLOPE_HIGH_FRICTION_RANGE = (0.90, 1.50)  # Full-grip 40-deg uphill & downhill ramp traction
 PER_SHAPE_FRICTION_JITTER_RANGE = (0.95, 1.05)  # Subtle per-tire wear jitter around shared per-env floor mu
@@ -116,7 +116,7 @@ URDF_WHEEL_AXIS_SIGNS = (1.0, -1.0, 1.0, -1.0)  # FR(+Y), FL(-Y), RR(+Y), RL(-Y)
 # Initial curriculum & 49.15 kg Thunder V5 contact/torque scaling (v0.5.0: v0.2.5 posture/gait + v0.4.2 anti-cheat + Sim2Real DR)
 MAX_INIT_TERRAIN_LEVEL = 5    # Span L0-L5 (5-15 cm) alongside L6-L9 warmstart stratification so converged stairs stay sharp
 CONTACT_FORCE_THRESHOLD_N = 1000.0  # ~2.07x static weight (482 N): clears L7/L9 p99.5 (828-889 N), guards >100 kgf/wheel impacts
-UNDESIRED_CONTACT_THRESHOLD_N = 35.0  # v0.5.6: tighter 35 N non-wheel guard (clears 1.1% downstairs calf graze & L9 Step-2 belly brush)
+UNDESIRED_CONTACT_THRESHOLD_N = 28.0  # v0.5.8: sweeps residual 2.9% 22 cm downstairs calf graze cleanly to 0%
 UNDESIRED_CONTACT_FORCE_SCALE_N = 200.0
 UNDESIRED_CONTACT_MAX_FORCE_PENALTY = 3.0
 UNDESIRED_CONTACT_MAX_TOTAL = 10.0
@@ -125,11 +125,12 @@ UNDESIRED_CONTACT_SMOOTH_SCALE = 1.0
 UNDESIRED_CONTACT_WEIGHT = -1.0
 UNDESIRED_CONTACT_FINAL_WEIGHT = -2.0
 UNDESIRED_CONTACT_FINAL_UPDATE = 5000
-FRESH_JOINT_TORQUES_L2_WEIGHT = -3.0e-5  # v0.5.7: thigh+calf everywhere + smooth-straight hip relief (kills 20Nm stand/flat rear-hip heat)
-FRESH_SMOOTH_HIP_TORQUE_SCALE = 2.0      # v0.5.7: -6.0e-5 on straight flat/smooth hip torque only (stairs & omni turns 100% exempt)
-FRESH_WHEEL_TORQUES_L2_WEIGHT = -6.0e-4  # v0.5.7: 2.4x firmer to kill residual flat 1.0/2.0 m/s front-vs-rear wheel braking tug-of-war
-FRESH_JOINT_POWER_WEIGHT = -1.8e-4       # v0.5.7: 2.25x leg |tau*qd| cost (shaves -132W stair recoil & cuts 22cm climb 355W -> ~270W)
-FRESH_WHEEL_POWER_WEIGHT = -8.0e-4       # v0.5.7: 2.7x wheel |tau*qd| cost (eliminates 17W@1m/s & 54W@2m/s front/rear wheel fight)
+FRESH_JOINT_TORQUES_L2_WEIGHT = -3.0e-5  # v0.5.7+: thigh+calf everywhere + smooth-straight hip relief (keeps standing rear-hip ~8-9 Nm)
+FRESH_SMOOTH_HIP_TORQUE_SCALE = 2.0      # -6.0e-5 on straight flat/smooth hip torque only (stairs & omni turns 100% exempt)
+FRESH_WHEEL_TORQUES_L2_WEIGHT = -2.5e-4  # v0.5.8: restored v0.5.6 uphill thrust sweet spot (0 speed drop on 28-40 deg ramps)
+FRESH_WHEEL_OPPOSING_BRAKE_SCALE = 8.0   # v0.5.8: 8x (-2.0e-3) strictly on smooth-straight opposing brake torque (kills 41W flat wheel fight!)
+FRESH_JOINT_POWER_WEIGHT = -1.8e-4       # v0.5.7+: leg |tau*qd| cost (cuts 22cm stair peak recoil)
+FRESH_WHEEL_POWER_WEIGHT = -3.0e-4       # v0.5.8: restored v0.5.6 sweet spot (prevents steep-ramp wheel torque starvation)
 FRESH_TOTAL_POWER_CAP_WEIGHT = -1.20     # v0.5.7: 3x firmer quadratic cap on BMS power spikes above 450 W (cuts 1136W calf slams <= 750W)
 FRESH_TOTAL_POWER_CAP_W = 450.0          # Clears steady flat/slope/stair draw (0..320 W), catches dual-calf impulsive push-off spikes
 FRESH_TOTAL_POWER_SCALE_W = 200.0
@@ -173,9 +174,13 @@ FRESH_HEADING_STRAIGHT_WZ_THRESHOLD = 0.05  # Hard-lock target heading when |wz_
 FRESH_HEADING_TURN_LEAK_RATE = 0.25      # Gentle heading leak proportional to |wz_cmd| during active turns (tau ~ 5 s @ wz=0.8)
 FRESH_VELOCITY_STALL_WEIGHT = -2.0       # Intended-heading anti-stall: 0.0 when v_proj >= 50% cmd, -2.0..-3.0 when stalling or U-turning
 FRESH_VELOCITY_STALL_MIN_CMD = 0.20      # Inactive when standing or spot-turning (||cmd_xy|| <= 0.20 m/s)
-FRESH_VELOCITY_STALL_TARGET_RATIO = 0.50 # Zero penalty once projected speed reaches >= 50% of commanded XY speed
+FRESH_VELOCITY_STALL_TARGET_RATIO = 0.50 # Zero penalty once projected speed reaches >= 50% of commanded XY speed on rough/stairs
+FRESH_VELOCITY_STALL_SMOOTH_TARGET_RATIO = 0.65  # v0.5.8: tighter 65% speed floor on flat/slopes (blocks 28-35 deg ramp-entry drops)
 FRESH_VELOCITY_STALL_MAX_DEFICIT = 1.5   # Bounded penalty even under backward pushback
 FRESH_VELOCITY_STALL_GRACE_STEPS = 20    # 0.40 s post-reset settle grace @ 50 Hz
+FRESH_HILL_HOLD_DRIFT_SCALE = 2.0        # v0.5.8: active wheel-lock hill-hold on stairs & slopes when commanded [0,0,0] (kills 32-44cm creep!)
+FRESH_HILL_HOLD_CMD_MAX = 0.05           # Command speed threshold defining an E-stop / stationary hill-hold
+FRESH_HILL_HOLD_DEADBAND_MPS = 0.04      # Deadband (m/s) before hill-hold drift penalty activates
 FRESH_BASE_CONTACT_TERM_THRESHOLD_N = 150.0  # Terminate real belly slams (~31% of 482 N weight), not 1 N exploratory stair grazes
 
 # v0.5.0 rolling suspension discipline (v0.2.5 proven architecture: straight flat/landings/40-deg slopes 4-wheel locked; flat turns/strafe zero-twist diagonal stepping)
@@ -274,16 +279,28 @@ STAIRS_DOWN_IMPACT_THRESHOLD_N = 750.0
 STAIRS_DOWN_IMPACT_SCALE_N = 300.0
 STAIRS_DOWN_MAX_VZ_MPS = 0.85
 STAIRS_DOWN_SOFT_DESCENT_MAX_PENALTY = 6.0
-STAIR_STRAIGHT_CMD_PROB = 0.45               # v0.5.7: 45% pure straight (vy=wz=0) commands on stairs & curbs
-STAIR_OMNI_CMD_PROB = 0.25                   # v0.5.7: 25% dedicated omnidirectional stair drills (pure lateral, pure yaw, climb+omni)
-STAIR_STRAIGHT_COURSE_WEIGHT = -1.50         # v0.5.7: firm +-1 deg deadband zero-crab heading hold on straight commands (0 on omni turns/strafe)
+STAIR_STRAIGHT_CMD_PROB = 0.40               # v0.5.8: 40% pure straight (vy=wz=0) commands on stairs & curbs
+STAIR_OMNI_CMD_PROB = 0.22                   # v0.5.8: 22% dedicated omnidirectional stair drills (pure lateral, pure yaw, climb+omni)
+STAIR_TRANSIENT_BURST_PROB = 0.24            # v0.5.8: 24% mid-stair & mid-slope E-stop hill-hold / restart / instant reverse / 90-deg turn bursts
+STAIR_TRANSIENT_MIN_S = 1.8                  # Fast transient hold window (s) so policy experiences stop->hold->restart & instant reversal mid-climb
+STAIR_TRANSIENT_MAX_S = 3.2
+STAIR_STRAIGHT_COURSE_WEIGHT = -1.50         # v0.5.7+: firm +-1 deg deadband zero-crab heading hold on straight commands (0 on omni turns/strafe)
 STAIR_STRAIGHT_COURSE_TERRAINS = (
     "pyramid_stairs_inv",
     "pyramid_stairs",
+    "wide_stairs_up",
+    "wide_stairs_down",
+    "irregular_stairs",
+    "ramp_stair_split_up",
+    "ramp_stair_split_down",
     "single_curb_step",
+    "slope_bridge",
     "crossfall",
     "hf_pyramid_slope_inv",
     "hf_pyramid_slope",
+    "skew_threshold",
+    "deep_trench",
+    "split_curb_rubble",
     "shallow_gutter",
     "offset_pavers",
     "boxes",
@@ -291,6 +308,7 @@ STAIR_STRAIGHT_COURSE_TERRAINS = (
 STAIR_STRAIGHT_YAW_DEADBAND_RAD = math.radians(1.0)
 STAIR_STRAIGHT_YAW_L2_SCALE = 16.0
 STAIR_STRAIGHT_YAW_L1_SCALE = 1.5
+STAIR_STRAIGHT_WZ_L2_SCALE = 1.0             # v0.5.8: 4x firmer instantaneous yaw-rate damping during straight climbs (kills Step-1 kick!)
 STAIR_STRAIGHT_MAX_PENALTY = 6.0
 FRESH_GAIT_CONTACT_THRESHOLD_N = 10.0        # Wheel normal-contact threshold (~8% of 120 N static per-wheel load)
 FRESH_GAIT_MIN_CMD_SPEED = 0.1               # Planar XY command speed threshold (m/s) enabling uneven gait shaping
@@ -358,37 +376,47 @@ FRESH_WHEEL_RISER_STUMBLE_FORCE_SCALE_N = 150.0
 FRESH_WHEEL_RISER_STUMBLE_MAX_FORCE_PENALTY = 3.0
 FRESH_WHEEL_RISER_STUMBLE_MAX_TOTAL = 8.0
 
-# Exact GB randomized stair treads (m), clean aligned spawn, and bounded boxes drop
+# Exact GB & wide-tread randomized stairs (m), oblique stair entry drills, and bounded boxes drop
 STAIR_STEP_WIDTH_DEFAULT = 0.30
 STAIR_STEP_WIDTH_RANGE = (0.26, 0.30)
-STAIR_OBLIQUE_SPAWN_PROB = 0.0
-STAIR_OBLIQUE_MAX_RAD = math.radians(25.0)
-RAMP_STAIR_OBLIQUE_MAX_RAD = math.radians(20.0)
+WIDE_STAIR_STEP_WIDTH_RANGE = (0.38, 0.72)   # v0.5.8: bridges 40-65 cm wheelbase-resonance wide-tread stair gap!
+STAIR_OBLIQUE_SPAWN_PROB = 0.20              # v0.5.8: 20% oblique stair/corridor entry drills (+-20 deg) so oblique hits align cleanly
+STAIR_OBLIQUE_MAX_RAD = math.radians(20.0)
+RAMP_STAIR_OBLIQUE_MAX_RAD = math.radians(15.0)
 BOXES_MAX_ADJACENT_DROP_M = 0.20
 
-# Stair command bounds, hold time, and clean 8-terrain 20-column allocation (20% stairs_up)
+# Stair command bounds (supports full -0.75 m/s reverse climb & +-1.2 rad/s mid-stair turns) & 21-terrain 32-column suite
 STAIR_COMMAND_RANGES = {
-    "lin_vel_x": (-0.5, 0.85),
+    "lin_vel_x": (-0.75, 0.85),
     "lin_vel_y": (-0.5, 0.5),
-    "ang_vel_yaw": (-0.8, 0.8),
+    "ang_vel_yaw": (-1.2, 1.2),
 }
 STAIR_COMMAND_RESAMPLING_TIME_S = 10.0
 STAIR_PROMOTION_AXIS_MIN_M = 3.3             # Chebyshev max(|dx|,|dy|) > 3.3 m requires climbing all 5 steps onto top border (no 45-deg cut)
 CLIMB_TILE_EXIT_MARGIN_M = 0.2               # End climb episode cleanly at |offset| > 4.2 m (time_out=True) to stop neighbor-tile farming
 
-FRESH_TERRAIN_NUM_COLS = 24
+FRESH_TERRAIN_NUM_COLS = 32
 FRESH_TERRAIN_COL_COUNTS: dict[str, int] = {
     "flat": 2,
-    "pyramid_stairs": 3,
-    "pyramid_stairs_inv": 5,
+    "pyramid_stairs": 2,
+    "pyramid_stairs_inv": 4,
+    "wide_stairs_up": 2,
+    "wide_stairs_down": 1,
+    "irregular_stairs": 2,
+    "ramp_stair_split_up": 1,
+    "ramp_stair_split_down": 1,
     "single_curb_step": 2,
-    "boxes": 2,
+    "slope_bridge": 2,
+    "hf_pyramid_slope_inv": 2,
+    "hf_pyramid_slope": 1,
+    "crossfall": 1,
+    "skew_threshold": 1,
+    "deep_trench": 1,
+    "split_curb_rubble": 2,
+    "boxes": 1,
     "offset_pavers": 1,
     "shallow_gutter": 1,
-    "random_rough": 2,
-    "hf_pyramid_slope": 2,
-    "hf_pyramid_slope_inv": 2,
-    "crossfall": 1,
+    "random_rough": 1,
     "wave": 1,
 }
 FRESH_TERRAIN_PROPORTIONS: dict[str, float] = {
@@ -406,14 +434,23 @@ EVAL_TERRAIN_MAP = {
     "flat": "flat",
     "stairs_up": "pyramid_stairs_inv",
     "stairs_down": "pyramid_stairs",
+    "wide_stairs_up": "wide_stairs_up",
+    "wide_stairs_down": "wide_stairs_down",
+    "irregular_stairs": "irregular_stairs",
+    "ramp_stair_split_up": "ramp_stair_split_up",
+    "ramp_stair_split_down": "ramp_stair_split_down",
     "single_curb_step": "single_curb_step",
+    "slope_bridge": "slope_bridge",
+    "slope_up": "hf_pyramid_slope_inv",
+    "slope_down": "hf_pyramid_slope",
+    "crossfall": "crossfall",
+    "skew_threshold": "skew_threshold",
+    "deep_trench": "deep_trench",
+    "split_curb_rubble": "split_curb_rubble",
     "boxes": "boxes",
     "offset_pavers": "offset_pavers",
     "shallow_gutter": "shallow_gutter",
     "random_rough": "random_rough",
-    "slope_down": "hf_pyramid_slope",
-    "slope_up": "hf_pyramid_slope_inv",
-    "crossfall": "crossfall",
     "wave": "wave",
 }
 

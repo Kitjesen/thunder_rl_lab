@@ -33,6 +33,9 @@ from .config import (
     STAIR_OMNI_CMD_PROB,
     STAIR_PROMOTION_AXIS_MIN_M,
     STAIR_STRAIGHT_CMD_PROB,
+    STAIR_TRANSIENT_BURST_PROB,
+    STAIR_TRANSIENT_MAX_S,
+    STAIR_TRANSIENT_MIN_S,
     WARMSTART_SPEED_CATCHUP_RATE,
     compute_terrain_level_updates,
     effective_speed_curriculum_iter,
@@ -49,39 +52,51 @@ TERRAIN_COMMAND_SOURCE = {
     "flat": "flat",
     "pyramid_stairs": "stairs_down",
     "pyramid_stairs_inv": "stairs_up",
+    "wide_stairs_up": "stairs_up",
+    "wide_stairs_down": "stairs_down",
+    "irregular_stairs": "stairs_up",
     "ramp_stair_split_up": "stairs_up",
     "ramp_stair_split_down": "stairs_down",
     "single_curb_step": "small_squares",
+    "slope_bridge": "slope_up",
     "boxes": "small_squares",
     "random_rough": "rough_slope",
     "hf_pyramid_slope": "slope_down",
     "hf_pyramid_slope_inv": "slope_up",
     "crossfall": "slope_down",
     "skew_threshold": "wave",
+    "deep_trench": "wave",
+    "split_curb_rubble": "small_squares",
     "shallow_gutter": "wave",
     "offset_pavers": "small_squares",
     "wave": "wave",
 }
 
-# Only the six original non-stair terrains receive 35% aggressive braking/reversal bursts;
-# new specialized obstacle/crossfall/ramp-stair terrains stay on steady traversal commands.
+# Non-stair terrains receiving aggressive braking/reversal bursts.
 AGGRESSIVE_BURST_TERRAINS = (
     "flat",
     "boxes",
     "random_rough",
     "hf_pyramid_slope",
     "hf_pyramid_slope_inv",
+    "slope_bridge",
     "wave",
 )
 
 TERRAIN_COMMAND_OVERRIDES = {
     "pyramid_stairs": STAIR_COMMAND_RANGES,
     "pyramid_stairs_inv": STAIR_COMMAND_RANGES,
-    "ramp_stair_split_up": {"lin_vel_x": (-0.6, 1.0), "lin_vel_y": (-0.4, 0.4), "ang_vel_yaw": (-0.8, 0.8)},
-    "ramp_stair_split_down": {"lin_vel_x": (-0.6, 1.0), "lin_vel_y": (-0.4, 0.4), "ang_vel_yaw": (-0.8, 0.8)},
+    "wide_stairs_up": STAIR_COMMAND_RANGES,
+    "wide_stairs_down": STAIR_COMMAND_RANGES,
+    "irregular_stairs": STAIR_COMMAND_RANGES,
+    "ramp_stair_split_up": {"lin_vel_x": (-0.7, 0.9), "lin_vel_y": (-0.45, 0.45), "ang_vel_yaw": (-1.0, 1.0)},
+    "ramp_stair_split_down": {"lin_vel_x": (-0.7, 0.9), "lin_vel_y": (-0.45, 0.45), "ang_vel_yaw": (-1.0, 1.0)},
     "single_curb_step": {"lin_vel_x": (-0.8, 1.5), "lin_vel_y": (-0.5, 0.5), "ang_vel_yaw": (-1.0, 1.0)},
+    "slope_bridge": {"lin_vel_x": (-1.0, 1.8), "lin_vel_y": (-0.5, 0.5), "ang_vel_yaw": (-1.2, 1.2)},
     "crossfall": {"lin_vel_x": (-0.8, 1.4), "lin_vel_y": (-0.4, 0.4), "ang_vel_yaw": (-0.8, 0.8)},
     "skew_threshold": {"lin_vel_x": (-0.8, 1.4), "lin_vel_y": (-0.35, 0.35), "ang_vel_yaw": (-0.8, 0.8)},
+    "deep_trench": {"lin_vel_x": (-0.8, 1.3), "lin_vel_y": (-0.35, 0.35), "ang_vel_yaw": (-0.8, 0.8)},
+    "split_curb_rubble": {"lin_vel_x": (-0.8, 1.2), "lin_vel_y": (-0.45, 0.45), "ang_vel_yaw": (-1.0, 1.0)},
     "shallow_gutter": {"lin_vel_x": (-0.8, 1.3), "lin_vel_y": (-0.35, 0.35), "ang_vel_yaw": (-0.8, 0.8)},
     "offset_pavers": {"lin_vel_x": (-0.7, 1.2), "lin_vel_y": (-0.35, 0.35), "ang_vel_yaw": (-0.8, 0.8)},
 }
@@ -309,13 +324,18 @@ class ThunderRLGymVelocityCommand(TerrainProgress, RLGymVelCommand):
                     ).uniform_(min_s, max_s)
 
         # Sample pure-straight (vy=wz=0) commands on stairs & single curbs for zero-crab climbing,
-        # plus dedicated omnidirectional stair drills (pure lateral, pure yaw spin, climb+omni)
-        # on a disjoint slice so the policy masters both laser-straight climbs and full stair omni.
+        # dedicated omnidirectional stair drills (pure lateral, pure yaw spin, climb+omni),
+        # AND mid-stair / mid-slope transient bursts (E-stop hill-hold [0,0,0], instant reversal /
+        # reverse climb, and brisk 90-deg spot-yaw) on a disjoint slice.
         straight_prob = float(getattr(self.cfg, "stair_straight_cmd_prob", STAIR_STRAIGHT_CMD_PROB))
         omni_prob = float(getattr(self.cfg, "stair_omni_cmd_prob", STAIR_OMNI_CMD_PROB))
+        stair_trans_prob = float(getattr(self.cfg, "stair_transient_burst_prob", STAIR_TRANSIENT_BURST_PROB))
         curb_mask = _terrain_type_mask(self._env, ("single_curb_step",))[ids]
+        slope_mask = _terrain_type_mask(self._env, ("hf_pyramid_slope", "hf_pyramid_slope_inv", "slope_bridge"))[ids]
         stair_or_curb = stair_mask | curb_mask
         straight_mask = torch.zeros(len(ids), dtype=torch.bool, device=self.device)
+        omni_mask = torch.zeros(len(ids), dtype=torch.bool, device=self.device)
+        stair_trans_mask = torch.zeros(len(ids), dtype=torch.bool, device=self.device)
         if straight_prob > 0.0:
             straight_elig = stair_or_curb & (self.velocity_command_b[ids, 0].abs() > 0.20)
             straight_mask = straight_elig & (torch.rand(len(ids), device=self.device) < straight_prob)
@@ -337,28 +357,78 @@ class ThunderRLGymVelocityCommand(TerrainProgress, RLGymVelCommand):
                 sgn_y = torch.where(torch.rand(n_o, device=dev) < 0.5, -1.0, 1.0).to(dtp)
                 sgn_w = torch.where(torch.rand(n_o, device=dev) < 0.5, -1.0, 1.0).to(dtp)
                 vy_pure = sgn_y * torch.empty(n_o, device=dev, dtype=dtp).uniform_(0.25, 0.50)
-                wz_pure = sgn_w * torch.empty(n_o, device=dev, dtype=dtp).uniform_(0.40, 0.80)
+                wz_pure = sgn_w * torch.empty(n_o, device=dev, dtype=dtp).uniform_(0.50, 1.15)
                 vx_diag = torch.empty(n_o, device=dev, dtype=dtp).uniform_(0.35, 0.70)
                 vy_diag = sgn_y * torch.empty(n_o, device=dev, dtype=dtp).uniform_(0.20, 0.45)
-                wz_diag = sgn_w * torch.empty(n_o, device=dev, dtype=dtp).uniform_(0.35, 0.75)
+                wz_diag = sgn_w * torch.empty(n_o, device=dev, dtype=dtp).uniform_(0.40, 0.95)
                 use_lat = torch.rand(n_o, device=dev) < 0.5
                 zeros = torch.zeros(n_o, device=dev, dtype=dtp)
                 o_vx = torch.where(mode == 2, vx_diag, zeros)
                 o_vy = torch.where(mode == 0, vy_pure, torch.where((mode == 2) & use_lat, vy_diag, zeros))
                 o_wz = torch.where(mode == 1, wz_pure, torch.where((mode == 2) & (~use_lat), wz_diag, zeros))
                 o_cmd = torch.stack((o_vx, o_vy, o_wz), dim=1)
+                lo = self._env_command_ranges[o_ids, :, 0]
+                hi = self._env_command_ranges[o_ids, :, 1]
+                o_cmd = torch.clamp(o_cmd, min=lo, max=hi)
                 self.velocity_command_b[o_ids] = o_cmd
                 self._requested_velocity_command_b[o_ids] = o_cmd
+        if stair_trans_prob > 0.0:
+            ep_buf = getattr(self._env, "episode_length_buf", None)
+            mid_ep = (ep_buf[ids] > 0) if ep_buf is not None else torch.ones(len(ids), dtype=torch.bool, device=self.device)
+            # Mid-episode resamples on stairs/slopes trigger true on-stair/on-slope E-stop hill-hold,
+            # instant reversal, and brisk 90-deg spot-yaw; at episode reset (ep_len==0), schedule a
+            # short 2.5-4.0s climb-in window on stair_trans_prob fraction so envs actually reach the
+            # stairs/slope before receiving their mid-climb transient!
+            trans_base = (stair_mask | slope_mask) & (~burst_mask)
+            new_moving = torch.linalg.vector_norm(self.velocity_command_b[ids, :2], dim=1) > 0.1
+            reset_short_window = trans_base & (~mid_ep) & new_moving & (torch.rand(len(ids), device=self.device) < stair_trans_prob)
+            if bool(reset_short_window.any()):
+                rs_ids = ids[reset_short_window]
+                self.time_left[rs_ids] = torch.empty(
+                    len(rs_ids), device=self.device, dtype=self.time_left.dtype
+                ).uniform_(2.5, 4.0)
+            # Only override moving resamples so upstream's standing-time budget reservation stays intact.
+            trans_elig = trans_base & mid_ep & new_moving & (~straight_mask) & (~omni_mask)
+            stair_eff_p = min(0.65, stair_trans_prob / max(0.15, (1.0 - straight_prob) * (1.0 - omni_prob)))
+            trans_p = torch.where(stair_mask, torch.full((len(ids),), stair_eff_p, device=self.device),
+                                  torch.full((len(ids),), stair_trans_prob, device=self.device))
+            stair_trans_mask = trans_elig & (torch.rand(len(ids), device=self.device) < trans_p)
+            if bool(stair_trans_mask.any()):
+                t_ids = ids[stair_trans_mask]
+                n_t = len(t_ids)
+                dev = self.device
+                dtp = self.velocity_command_b.dtype
+                u = torch.rand(n_t, device=dev)
+                # 35% E-stop hill-hold [0,0,0], 35% instant reversal / pure reverse climb, 30% brisk spot-yaw
+                prev_vx = prev_cmd[stair_trans_mask, 0]
+                rev_mag = torch.empty(n_t, device=dev, dtype=dtp).uniform_(0.45, 0.75)
+                rev_vx = torch.where(prev_vx > 0.15, -rev_mag, torch.where(prev_vx < -0.15, rev_mag, -rev_mag))
+                sgn_w = torch.where(torch.rand(n_t, device=dev) < 0.5, -1.0, 1.0).to(dtp)
+                yaw_w = sgn_w * torch.empty(n_t, device=dev, dtype=dtp).uniform_(0.65, 1.20)
+                zeros = torch.zeros(n_t, device=dev, dtype=dtp)
+                t_vx = torch.where((u >= 0.35) & (u < 0.70), rev_vx, zeros)
+                t_wz = torch.where(u >= 0.70, yaw_w, zeros)
+                t_cmd = torch.stack((t_vx, zeros, t_wz), dim=1)
+                lo = self._env_command_ranges[t_ids, :, 0]
+                hi = self._env_command_ranges[t_ids, :, 1]
+                t_cmd = torch.clamp(t_cmd, min=lo, max=hi)
+                self.velocity_command_b[t_ids] = t_cmd
+                self._requested_velocity_command_b[t_ids] = t_cmd
+                tmin = float(getattr(self.cfg, "stair_transient_min_s", STAIR_TRANSIENT_MIN_S))
+                tmax = max(tmin, float(getattr(self.cfg, "stair_transient_max_s", STAIR_TRANSIENT_MAX_S)))
+                burst_dur = torch.empty(n_t, device=dev, dtype=self.time_left.dtype).uniform_(tmin, tmax)
+                self.time_left[t_ids] = torch.minimum(self.time_left[t_ids], burst_dur)
+            stair_trans_mask = stair_trans_mask | reset_short_window
 
-        # Hold moving & turning stair commands long enough to climb or execute full stair omni maneuvers
-        # without reversing mid-flight; standing/zero commands keep their budget reservation.
+        # Hold non-transient moving & turning stair commands long enough to climb or execute full stair omni
+        # maneuvers without reversing mid-flight; transient bursts keep their fast 1.8-3.2s window.
         stair_hold = float(getattr(self.cfg, "stair_resampling_time", 0.0) or 0.0)
         if stair_hold > float(self.cfg.resampling_time):
             moving_mask = (
                 (torch.linalg.vector_norm(self.velocity_command_b[ids, :2], dim=1) > 0.1)
                 | (self.velocity_command_b[ids, 2].abs() > 0.1)
             )
-            hold_ids = ids[stair_mask & moving_mask]
+            hold_ids = ids[stair_mask & moving_mask & (~stair_trans_mask)]
             if len(hold_ids) > 0:
                 self.time_left[hold_ids] = torch.maximum(
                     self.time_left[hold_ids],
@@ -367,7 +437,7 @@ class ThunderRLGymVelocityCommand(TerrainProgress, RLGymVelCommand):
 
         cmd_delta_xy = torch.linalg.vector_norm(self.velocity_command_b[ids, :2] - prev_cmd[:, :2], dim=1)
         cmd_delta_yaw = (self.velocity_command_b[ids, 2] - prev_cmd[:, 2]).abs()
-        transient_mask = (cmd_delta_xy > 0.5) | (cmd_delta_yaw > 0.8) | burst_mask
+        transient_mask = (cmd_delta_xy > 0.5) | (cmd_delta_yaw > 0.8) | burst_mask | stair_trans_mask
         if bool(transient_mask.any()):
             self.transient_timer[ids] = torch.where(
                 transient_mask,
@@ -495,6 +565,11 @@ class ThunderTerrainLevels(TerrainLevelsVelGym):
                 projected = torch.where(preseeded, command.max_move_distance[ids], projected)
 
         stairs_up_mask = self._terrain_masks.get("pyramid_stairs_inv")
+        wide_up_mask = self._terrain_masks.get("wide_stairs_up")
+        if stairs_up_mask is not None and wide_up_mask is not None:
+            stairs_up_mask = stairs_up_mask | wide_up_mask
+        elif stairs_up_mask is None:
+            stairs_up_mask = wide_up_mask
         axis_dist = getattr(command, "max_axis_distance", None)
         axis_dist_ids = axis_dist[ids] if axis_dist is not None else None
         axis_mask_ids = stairs_up_mask[ids] if (stairs_up_mask is not None and axis_dist_ids is not None) else None
@@ -549,7 +624,7 @@ class ThunderTerrainLevels(TerrainLevelsVelGym):
                     else:
                         self._up_rate[terrain_index] = 0.9 * self._up_rate[terrain_index] + 0.1 * batch_up
                         self._down_rate[terrain_index] = 0.9 * self._down_rate[terrain_index] + 0.1 * batch_down
-                if has_split and terrain_name in ("pyramid_stairs_inv", "hf_pyramid_slope_inv"):
+                if has_split and terrain_name in ("pyramid_stairs_inv", "wide_stairs_up", "hf_pyramid_slope_inv"):
                     tm_sub = terrain_mask & t_mask
                     sm_sub = terrain_mask & s_mask
                     if bool(tm_sub.any()):
@@ -587,6 +662,9 @@ class ThunderRLGymVelocityCommandCfg(RLGymVelCommandCfg):
     stair_resampling_time: float = STAIR_COMMAND_RESAMPLING_TIME_S
     stair_straight_cmd_prob: float = STAIR_STRAIGHT_CMD_PROB
     stair_omni_cmd_prob: float = STAIR_OMNI_CMD_PROB
+    stair_transient_burst_prob: float = STAIR_TRANSIENT_BURST_PROB
+    stair_transient_min_s: float = STAIR_TRANSIENT_MIN_S
+    stair_transient_max_s: float = STAIR_TRANSIENT_MAX_S
     enable_aggressive_bursts: bool = False
     aggressive_burst_prob: float = AGGRESSIVE_BURST_PROB
     aggressive_burst_min_s: float = AGGRESSIVE_BURST_MIN_S

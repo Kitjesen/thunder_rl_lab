@@ -21,7 +21,8 @@ from thunder_lab3.tasks.thunder.config import (
     FRESH_EXCESS_TILT_WEIGHT,FRESH_FLAT_MANEUVER_LAT_STD,FRESH_FLAT_POSTURE_SCALE,FRESH_FLAT_TURN_LEG_VEL_SCALE,
     FRESH_GAIT_CONTACT_THRESHOLD_N,FRESH_GAIT_MIN_CMD_SPEED,
     FRESH_HEIGHT_FINAL_SCALE,FRESH_HEIGHT_INIT_WEIGHT,FRESH_HEIGHT_L1_SCALE,FRESH_HEIGHT_MAX_REF_LAG,FRESH_HEIGHT_MAX_REF_SPEED,FRESH_HEIGHT_MIN_NORMAL_COS,
-    FRESH_HEIGHT_TOLERANCE,FRESH_HIP_LATERAL_L2_SCALE,FRESH_HIP_POS_PENALTY_WEIGHT,
+    FRESH_HEIGHT_TOLERANCE,FRESH_HILL_HOLD_CMD_MAX,FRESH_HILL_HOLD_DEADBAND_MPS,FRESH_HILL_HOLD_DRIFT_SCALE,
+    FRESH_HIP_LATERAL_L2_SCALE,FRESH_HIP_POS_PENALTY_WEIGHT,
     FRESH_HIP_SPLAY_L2_WEIGHT,FRESH_HIP_STRAIGHT_SCALE,FRESH_HIP_SYM_L2_SCALE,
     FRESH_HIP_VEL_L2_WEIGHT,FRESH_HIP_VEL_LATERAL_SCALE,
     FRESH_JOINT_POS_PENALTY_WEIGHT,FRESH_JOINT_POWER_WEIGHT,FRESH_JOINT_TORQUES_L2_WEIGHT,
@@ -46,8 +47,8 @@ from thunder_lab3.tasks.thunder.config import (
     FRESH_TRACK_ANG_VEL_Z_WEIGHT,FRESH_TRACK_LIN_VEL_XY_WEIGHT,FRESH_TRACK_YAW_STD,
     FRESH_UNEVEN_STUMBLE_FINAL_UPDATE,FRESH_UNEVEN_STUMBLE_FINAL_WEIGHT,FRESH_UNEVEN_STUMBLE_ORTHO_GRACE_STEPS,FRESH_UNEVEN_STUMBLE_WEIGHT,
     FRESH_VELOCITY_STALL_GRACE_STEPS,FRESH_VELOCITY_STALL_MAX_DEFICIT,FRESH_VELOCITY_STALL_MIN_CMD,
-    FRESH_VELOCITY_STALL_TARGET_RATIO,FRESH_VELOCITY_STALL_WEIGHT,
-    FRESH_WHEEL_POWER_WEIGHT,FRESH_WHEEL_RETREAT_WEIGHT,FRESH_WHEEL_RISER_STUMBLE_FORCE_SCALE_N,FRESH_WHEEL_RISER_STUMBLE_MAX_FORCE_PENALTY,
+    FRESH_VELOCITY_STALL_SMOOTH_TARGET_RATIO,FRESH_VELOCITY_STALL_TARGET_RATIO,FRESH_VELOCITY_STALL_WEIGHT,
+    FRESH_WHEEL_OPPOSING_BRAKE_SCALE,FRESH_WHEEL_POWER_WEIGHT,FRESH_WHEEL_RETREAT_WEIGHT,FRESH_WHEEL_RISER_STUMBLE_FORCE_SCALE_N,FRESH_WHEEL_RISER_STUMBLE_MAX_FORCE_PENALTY,
     FRESH_WHEEL_RISER_STUMBLE_MAX_TOTAL,FRESH_WHEEL_RISER_STUMBLE_RATIO,FRESH_WHEEL_RISER_STUMBLE_THRESHOLD_N,
     FRESH_WHEEL_SLIP_WEIGHT,FRESH_WHEEL_TORQUES_L2_WEIGHT,
     MAX_INIT_TERRAIN_LEVEL,RANDOM_ROUGH_PROPORTION,SLOPE_DOWN_PROPORTION,SOLVER_NJMAX,
@@ -330,7 +331,13 @@ class FullContractTest(unittest.TestCase):
         self.assertEqual(fresh.velocity_stall_penalty.params,dict(
             command_name='base_velocity',min_cmd_speed=FRESH_VELOCITY_STALL_MIN_CMD,
             target_ratio=FRESH_VELOCITY_STALL_TARGET_RATIO,max_deficit=FRESH_VELOCITY_STALL_MAX_DEFICIT,
-            grace_steps=FRESH_VELOCITY_STALL_GRACE_STEPS))
+            grace_steps=FRESH_VELOCITY_STALL_GRACE_STEPS,
+            smooth_target_ratio=FRESH_VELOCITY_STALL_SMOOTH_TARGET_RATIO,
+            smooth_terrains=mdp.SMOOTH_ROLLING_TERRAINS,
+            hold_drift_scale=FRESH_HILL_HOLD_DRIFT_SCALE,
+            hold_cmd_max=FRESH_HILL_HOLD_CMD_MAX,
+            hold_deadband_mps=FRESH_HILL_HOLD_DEADBAND_MPS,
+            hold_terrains=mdp.HILL_HOLD_TERRAINS))
         self.assertFalse(hasattr(old,'velocity_stall_penalty'))
         self.assertEqual(fresh.action_smoothness_l2.weight,FRESH_ACTION_SMOOTHNESS_L2_WEIGHT)
         self.assertEqual(fresh.joint_torques_l2.weight,FRESH_JOINT_TORQUES_L2_WEIGHT)
@@ -362,7 +369,8 @@ class FullContractTest(unittest.TestCase):
             'level_pitch_scale':FRESH_LEVEL_PITCH_SCALE,'level_terrains':mdp.LEVEL_PITCH_TERRAINS,
             'climb_max_pitch_down_deg':FRESH_CLIMB_MAX_PITCH_DOWN_DEG,
             'climb_pitch_down_scale':FRESH_CLIMB_PITCH_DOWN_SCALE,
-            'climb_terrains':('pyramid_stairs_inv',)})
+            'climb_terrains':mdp.STAIRS_UP_TERRAINS,
+            'command_name':'base_velocity'})
         self.assertFalse(hasattr(old,'excess_tilt_l2'))
         self.assertIs(fresh.lin_vel_z_l2.func,mdp.non_climbing_lin_vel_z_l2)
         self.assertEqual(fresh.lin_vel_z_l2.weight,-2.)
@@ -437,6 +445,9 @@ class FullContractTest(unittest.TestCase):
         self.assertEqual(len(weights(fresh)),41)
         self.assertIs(fresh.joint_torques_l2.func,mdp.terrain_aware_joint_torques_l2)
         self.assertEqual(fresh.joint_torques_l2.params['smooth_hip_scale'],2.0)
+        self.assertIs(fresh.wheel_torques_l2.func,mdp.terrain_aware_wheel_torques_l2)
+        self.assertEqual(fresh.wheel_torques_l2.params['opposing_brake_scale'],FRESH_WHEEL_OPPOSING_BRAKE_SCALE)
+        self.assertEqual(fresh.stair_straight_course_l2.params['wz_l2_scale'],1.0)
         self.assertEqual(fresh.hip_pos_penalty_l1.params['outward_l2_scale'],20.0)
         self.assertEqual(fresh.hip_pos_penalty_l1.params['over_inward_l2_scale'],14.0)
         self.assertEqual(fresh.hip_pos_penalty_l1.params['wall_lateral_floor'],0.15)
@@ -1969,6 +1980,96 @@ class FullContractTest(unittest.TestCase):
             )
         self.assertGreater(float(wl[0]), 1.0)
         self.assertAlmostEqual(float(wl[1]), 0.0, places=6)
+
+    def test_v058_opposing_brake_hill_hold_and_reverse_stair_climb(self):
+        class _MockScene(dict):
+            pass
+
+        # 1) terrain_aware_wheel_torques_l2: zero extra penalty on uphill forward thrust (+8 Nm),
+        #    8x extra penalty on flat front-wheel opposing brake (-2 Nm while vx_cmd=+1.0), L/R mirror invariant.
+        tau_w = torch.tensor([
+            [ 8.0, -8.0,  8.0, -8.0],  # env 0: all 4 pushing forward (+8 Nm) on slope -> base 256 only
+            [-2.0,  2.0,  3.0, -3.0],  # env 1: front braking (-2), rear pushing (+3) on flat -> base 26 + 8*(4+4)
+            [-2.0,  2.0,  3.0, -3.0],  # env 2: exact mirror check on flat -> matches env 1
+            [-2.0,  2.0,  3.0, -3.0],  # env 3: on stairs (exempt from opposing_brake) -> base 26 only
+        ])
+        vels_w = torch.tensor([[1.0, 0.0, 0.0]] * 4)
+        cmds_w = torch.tensor([[1.0, 0.0, 0.0]] * 4)
+        sc_w = _MockScene(robot=NS(data=NS(applied_torque=tau_w, root_lin_vel_b=vels_w)))
+        sc_w.terrain = NS(
+            cfg=NS(terrain_type='generator', terrain_generator=NS(sub_terrains={'flat': None, 'pyramid_stairs_inv': None})),
+            terrain_types=torch.tensor([0, 0, 0, 1]),
+        )
+        env_w = NS(num_envs=4, device=torch.device('cpu'), scene=sc_w, command_manager=NS(get_command=lambda _: cmds_w))
+        wm = {'flat': torch.tensor([True, True, True, False]), 'pyramid_stairs_inv': torch.tensor([False, False, False, True])}
+        with patch.object(mdp, 'get_terrain_masks', return_value=wm):
+            wt = mdp.terrain_aware_wheel_torques_l2(
+                env_w, NS(name='robot', joint_ids=[0, 1, 2, 3]),
+                opposing_brake_scale=8.0, smooth_terrains=('flat',),
+            )
+        self.assertAlmostEqual(float(wt[0]), 256.0, places=4)
+        self.assertAlmostEqual(float(wt[1]), 26.0 + 8.0 * 8.0, places=4)
+        self.assertAlmostEqual(float(wt[1]), float(wt[2]), places=5)
+        self.assertAlmostEqual(float(wt[3]), 26.0, places=4)
+
+        # 2) velocity_stall_penalty: smooth_target_ratio=0.65 catches 55% ramp speed drop,
+        #    and hold_drift_scale=2.0 catches backward creep during [0,0,0] hill-hold on stairs/slopes.
+        cmds_h = torch.tensor([
+            [1.0, 0.0, 0.0],  # env 0: flat at 0.55 m/s (< 0.65 smooth_target_ratio -> penalized!)
+            [1.0, 0.0, 0.0],  # env 1: stair at 0.55 m/s (>= 0.50 stair target -> 0.0)
+            [0.0, 0.0, 0.0],  # env 2: slope E-stop sliding -0.29 m/s -> hill-hold penalty!
+            [0.0, 0.0, 0.0],  # env 3: slope E-stop locked at 0.02 m/s (<= 0.04 deadband) -> 0.0
+        ])
+        vels_h = torch.tensor([
+            [ 0.55, 0.0, 0.0],
+            [ 0.55, 0.0, 0.0],
+            [-0.29, 0.0, 0.0],
+            [-0.02, 0.0, 0.0],
+        ])
+        sc_h = _MockScene(robot=NS(data=NS(root_lin_vel_b=NS(torch=vels_h))))
+        sc_h.terrain = NS(
+            cfg=NS(terrain_type='generator', terrain_generator=NS(sub_terrains={'flat': None, 'pyramid_stairs_inv': None})),
+            terrain_types=torch.tensor([0, 1, 0, 0]),
+        )
+        env_h = NS(
+            num_envs=4, device=torch.device('cpu'), scene=sc_h,
+            command_manager=NS(get_command=lambda _: cmds_h),
+            episode_length_buf=torch.full((4,), 50),
+        )
+        hm = {'flat': torch.tensor([True, False, True, True]), 'pyramid_stairs_inv': torch.tensor([False, True, False, False])}
+        with patch.object(mdp, 'get_terrain_masks', return_value=hm):
+            st = mdp.velocity_stall_penalty(
+                env_h, target_ratio=0.50, smooth_target_ratio=0.65, smooth_terrains=('flat',),
+                hold_drift_scale=2.0, hold_cmd_max=0.05, hold_deadband_mps=0.04, hold_terrains=('flat', 'pyramid_stairs_inv'),
+            )
+        self.assertGreater(float(st[0]), 0.10)
+        self.assertAlmostEqual(float(st[1]), 0.0, places=6)
+        self.assertAlmostEqual(float(st[2]), 1.5, places=5)  # clamped max_deficit
+        self.assertAlmostEqual(float(st[3]), 0.0, places=6)
+
+        # 3) excess_tilt_l2 reverse-climb symmetry: nose-down +20 deg on pyramid_stairs_inv is penalized
+        #    when climbing FORWARD (vx=+0.7), but 0.0 when climbing in REVERSE (vx=-0.7)!
+        def _g_p(p_deg):
+            p = math.radians(p_deg)
+            return [math.sin(p), 0.0, -math.cos(p)]
+
+        g_rev = torch.tensor([_g_p(20.0), _g_p(20.0), _g_p(-5.0)])
+        cmds_r = torch.tensor([[0.7, 0.0, 0.0], [-0.7, 0.0, 0.0], [-0.7, 0.0, 0.0]])
+        sc_r = _MockScene(robot=NS(data=NS(projected_gravity_b=g_rev)))
+        sc_r.terrain = NS(
+            cfg=NS(terrain_type='generator', terrain_generator=NS(sub_terrains={'pyramid_stairs_inv': None})),
+            terrain_types=torch.tensor([0, 0, 0]),
+        )
+        env_r = NS(num_envs=3, device=torch.device('cpu'), scene=sc_r, command_manager=NS(get_command=lambda _: cmds_r))
+        with patch.object(mdp, 'get_terrain_masks', return_value={'pyramid_stairs_inv': torch.tensor([True, True, True])}):
+            tr = mdp.excess_tilt_l2(
+                env_r, max_pitch_deg=42.0, max_roll_deg=1.5, max_pitch_down_deg=26.0, pitch_down_scale=5.0,
+                roll_scale=4.5, climb_max_pitch_down_deg=1.0, climb_pitch_down_scale=8.0,
+                climb_terrains=('pyramid_stairs_inv',), command_name='base_velocity',
+            )
+        self.assertGreater(float(tr[0]), 0.5)   # forward climb nose-dipping +20 deg -> heavily penalized
+        self.assertAlmostEqual(float(tr[1]), 0.0, places=6)  # reverse climb nose-down +20 deg -> 100% FREE!
+        self.assertGreater(float(tr[2]), 0.03)  # reverse climb tail-dipping -5 deg -> guarded!
 
 
 if __name__=='__main__':unittest.main()

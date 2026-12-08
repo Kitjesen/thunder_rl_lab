@@ -44,6 +44,8 @@ from thunder_lab3.tasks.thunder.config import (
 from thunder_lab3.tasks.thunder.terrain_builders import (
     build_bounded_boxes_mesh,
     build_crossfall_mesh,
+    build_deep_trench_mesh,
+    build_irregular_stairs_mesh,
     build_moguls_wave_mesh,
     build_multiscale_rough_mesh,
     build_offset_pavers_mesh,
@@ -52,6 +54,8 @@ from thunder_lab3.tasks.thunder.terrain_builders import (
     build_shallow_gutter_mesh,
     build_single_curb_step_mesh,
     build_skew_threshold_mesh,
+    build_slope_bridge_mesh,
+    build_split_curb_rubble_mesh,
 )
 
 
@@ -76,11 +80,11 @@ def _assert_tile_mesh_valid(testcase: unittest.TestCase, mesh, origin, size=(8.0
 
 class TerrainsV005OfflineTests(unittest.TestCase):
     def test_v005_30col_layout_and_training_constants(self):
-        self.assertEqual(VERSION, "0.5.7")
-        self.assertEqual(TERRAIN_SCHEMA, "thunder_elbow_v0_5_2")
-        self.assertEqual(FRESH_TERRAIN_NUM_COLS, 24)
-        self.assertEqual(len(FRESH_TERRAIN_COL_COUNTS), 12)
-        self.assertEqual(sum(FRESH_TERRAIN_COL_COUNTS.values()), 24)
+        self.assertEqual(VERSION, "0.5.8")
+        self.assertEqual(TERRAIN_SCHEMA, "thunder_elbow_v0_5_8")
+        self.assertEqual(FRESH_TERRAIN_NUM_COLS, 32)
+        self.assertEqual(len(FRESH_TERRAIN_COL_COUNTS), 21)
+        self.assertEqual(sum(FRESH_TERRAIN_COL_COUNTS.values()), 32)
         self.assertAlmostEqual(sum(FRESH_TERRAIN_PROPORTIONS.values()), 1.0, places=12)
         self.assertEqual(set(FRESH_TERRAIN_COL_COUNTS.keys()), set(EVAL_TERRAIN_MAP.values()))
         self.assertEqual(TEACHER_ENV_RATIO, 0.40)
@@ -89,7 +93,7 @@ class TerrainsV005OfflineTests(unittest.TestCase):
         self.assertEqual(WHEEL_DAMPING_SCALE_RANGE, (0.85, 1.15))
         self.assertEqual(FRESH_ACTION_SMOOTHNESS_L2_WEIGHT, -0.01)
         self.assertEqual(STAIR_STEP_WIDTH_RANGE, (0.26, 0.30))
-        self.assertEqual(STAIR_OBLIQUE_SPAWN_PROB, 0.0)
+        self.assertEqual(STAIR_OBLIQUE_SPAWN_PROB, 0.20)
 
     def test_all_new_and_upgraded_meshes_watertight_across_l0_to_l9(self):
         size = (8.0, 8.0)
@@ -108,6 +112,10 @@ class TerrainsV005OfflineTests(unittest.TestCase):
             ("rough_slope_up", lambda d: build_rough_pyramid_slope_mesh(size, d, inverted=True)),
             ("bounded_boxes", lambda d: build_bounded_boxes_mesh(size, d)),
             ("multiscale_rough", lambda d: build_multiscale_rough_mesh(size, d)),
+            ("irregular_stairs", lambda d: build_irregular_stairs_mesh(size, d)),
+            ("slope_bridge", lambda d: build_slope_bridge_mesh(size, d)),
+            ("deep_trench", lambda d: build_deep_trench_mesh(size, d)),
+            ("split_curb_rubble", lambda d: build_split_curb_rubble_mesh(size, d)),
         ]
         for name, fn in builders:
             for idx, d in enumerate(difficulties):
@@ -147,15 +155,21 @@ class TerrainsV005OfflineTests(unittest.TestCase):
             "flat": 12,
             "pyramid_stairs": 400,
             "pyramid_stairs_inv": 400,
+            "wide_stairs_up": 400,
+            "wide_stairs_down": 400,
+            "irregular_stairs": len(build_irregular_stairs_mesh(size, d)[0].faces),
             "ramp_stair_split_up": len(build_ramp_stair_split_mesh(size, d, inverted=True)[0].faces),
             "ramp_stair_split_down": len(build_ramp_stair_split_mesh(size, d, inverted=False)[0].faces),
             "single_curb_step": len(build_single_curb_step_mesh(size, d)[0].faces),
+            "slope_bridge": len(build_slope_bridge_mesh(size, d)[0].faces),
             "boxes": len(build_bounded_boxes_mesh(size, d)[0].faces),
             "random_rough": len(build_multiscale_rough_mesh(size, d)[0].faces),
             "hf_pyramid_slope": 20 + len(build_rough_pyramid_slope_mesh(size, d, inverted=False)[0].faces),
             "hf_pyramid_slope_inv": 20 + len(build_rough_pyramid_slope_mesh(size, d, inverted=True)[0].faces),
             "crossfall": len(build_crossfall_mesh(size, d)[0].faces),
             "skew_threshold": len(build_skew_threshold_mesh(size, d)[0].faces),
+            "deep_trench": len(build_deep_trench_mesh(size, d)[0].faces),
+            "split_curb_rubble": len(build_split_curb_rubble_mesh(size, d)[0].faces),
             "shallow_gutter": len(build_shallow_gutter_mesh(size, d)[0].faces),
             "offset_pavers": len(build_offset_pavers_mesh(size, d)[0].faces),
             "wave": len(build_moguls_wave_mesh(size, d)[0].faces),

@@ -315,6 +315,7 @@ class BrakingV003IsaacLabTests(unittest.TestCase):
         cfg.enable_aggressive_bursts = True
         cfg.aggressive_burst_prob = 1.0
         cfg.aggressive_burst_min_speed_iter = 100.0
+        cfg.stair_transient_burst_prob = 0.0
         term, env, _ = fixture(("flat", "pyramid_stairs_inv"), counter=2400, cfg=cfg)
         term._env_command_ranges[:] = torch.tensor([[[-3.0, 3.0], [-1.0, 1.0], [-2.5, 2.5]]])
         term.velocity_command_b[0, 0] = 2.0
