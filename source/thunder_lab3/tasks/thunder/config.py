@@ -13,11 +13,11 @@ import numpy as np
 import torch
 
 # Release version, task & schema identifiers
-VERSION = "0.0.11c"
+VERSION = "0.0.12"
 LOCOMOTION_TASK_ID = "Thunder-Locomotion-v0"
 LEGACY_TASK_ID = "Thunder-Newpose-Newton3-v0"
 EXPERIMENT_NAME = "thunder_locomotion"
-TERRAIN_SCHEMA = "thunder_locomotion_v0_0_11c"
+TERRAIN_SCHEMA = "thunder_locomotion_v0_0_12"
 PHYSICS_SCHEMA = "newton_mjwarp_triangle_v1"
 
 # PPO / MoE-CTS anti-divergence, annealing & blind-student balance
@@ -82,7 +82,7 @@ STANDSTILL_TO_YAW_SNAP_MAX_RAD_S = 2.2
 STAIR_MID_STOP_PROB = 0.12                 # Mid-stair stop-and-go probability for operator stick-release safety on stairs
 STAIR_MID_STOP_MIN_S = 1.5
 STAIR_MID_STOP_MAX_S = 2.5
-STAIR_STRAIGHT_CMD_PROB = 0.55             # Share of moving stair commands forced to pure straight (vx, 0, 0) matching real stick driving
+STAIR_STRAIGHT_CMD_PROB = 0.75             # High pure-straight (vx, 0, 0) share on stairs/crossfall/slopes for dead-straight climbing
 
 # Braking, anti-flip, anti-stall stair climb, & gentle air-spin hygiene (v0.0.6e holistic)
 BRAKING_PITCH_ROLL_RATE_L2_WEIGHT = -0.22  # Stronger pitch-dive/roll damping during deceleration transients (1.46->1.19 & e-stops)
@@ -107,8 +107,9 @@ STAIRS_DOWN_IMPACT_THRESHOLD_N = 650.0     # Zero penalty on soft <=650 N step-d
 STAIRS_DOWN_IMPACT_SCALE_N = 350.0         # Normalized excess scale for per-wheel landing impact on stairs_down
 STAIRS_DOWN_MAX_VZ_MPS = 0.55              # Clears smooth steady descent (up to 1 m/s on L9) while curbing free-fall plunges & bounces
 STAIRS_DOWN_SOFT_DESCENT_MAX_PENALTY = 12.0
-STAIR_STRAIGHT_COURSE_WEIGHT = -0.80       # Speed-neutral straight heading hold on stairs, crossfall & slopes (paired with 55% straight cmd sampling)
-STAIR_STRAIGHT_YAW_DEADBAND_RAD = 0.052    # +-3.0 deg heading deadband letting alternating front wheels climb stairs freely
+STAIR_STRAIGHT_COURSE_WEIGHT = -3.0        # Strong speed-neutral anti-crab heading + lateral + yaw-rate + square-stair roll hold
+STAIR_STRAIGHT_YAW_DEADBAND_RAD = 0.017    # +-1.0 deg tight deadband blocking +10-15 deg stair crabbing while allowing single-foot-first lift
+STAIR_STRAIGHT_ROLL_DEADBAND = 0.035       # +-2.0 deg IMU g_y deadband on square stairs giving blind Student closed-loop anti-crab feedback
 STAIR_STRAIGHT_MAX_PENALTY = 4.0
 HIP_TORQUE_DEADBAND_NM = 10.0              # Free below 10 Nm static gravity cantilever load (never induces inward hip pinching)
 HIP_TORQUE_DEADBAND_WEIGHT = -3.0e-4       # 2.5x stronger straight-flat hip deadband crushing v0.0.10b rear-hip fighting without touching stairs/turns
@@ -212,9 +213,9 @@ FRESH_OBSTACLE_STRIDE_MAX_S = 0.32           # Caps bonus at 0.20 s above min to
 # Exact outdoor/GB randomized stair treads (m), oblique entry, and bounded boxes drop
 STAIR_STEP_WIDTH_DEFAULT = 0.30
 STAIR_STEP_WIDTH_RANGE = (0.25, 0.34)
-STAIR_OBLIQUE_SPAWN_PROB = 0.45
-STAIR_OBLIQUE_MAX_RAD = math.radians(25.0)
-RAMP_STAIR_OBLIQUE_MAX_RAD = math.radians(20.0)
+STAIR_OBLIQUE_SPAWN_PROB = 0.15
+STAIR_OBLIQUE_MAX_RAD = math.radians(12.0)
+RAMP_STAIR_OBLIQUE_MAX_RAD = math.radians(12.0)
 BOXES_MAX_ADJACENT_DROP_M = 0.20
 
 # Stair command bounds, hold time, and 15-terrain 30-column allocation (v0.0.6e (-0.75, 1.0) + strict 0.50 stall demotion)

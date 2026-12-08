@@ -41,6 +41,7 @@ from ..config import (
     STAIR_STALL_MIN_CMD_MPS,
     STAIR_STALL_TARGET_PROGRESS_RATIO,
     STAIR_STRAIGHT_MAX_PENALTY,
+    STAIR_STRAIGHT_ROLL_DEADBAND,
     STAIR_STRAIGHT_YAW_DEADBAND_RAD,
     STAIRS_DOWN_IMPACT_SCALE_N,
     STAIRS_DOWN_IMPACT_THRESHOLD_N,
@@ -1015,10 +1016,13 @@ class StairStraightCourse(ManagerTermBase):
         super().__init__(cfg, env)
         self.ref_yaw = torch.zeros(env.num_envs, device=env.device)
         self.active_prev = torch.zeros(env.num_envs, device=env.device, dtype=torch.bool)
+        self.is_square_stair = torch.zeros(env.num_envs, device=env.device, dtype=torch.bool)
 
     def reset(self, env_ids=None):
         ids = env_indices(env_ids, self.ref_yaw.shape[0], self.ref_yaw.device)
         self.active_prev[ids] = False
+        if getattr(self, "is_square_stair", None) is not None:
+            self.is_square_stair[ids] = False
 
     def __call__(
         self,
@@ -1028,6 +1032,7 @@ class StairStraightCourse(ManagerTermBase):
         max_vy_mps: float = 0.05,
         max_wz_rad_s: float = 0.05,
         yaw_deadband_rad: float = STAIR_STRAIGHT_YAW_DEADBAND_RAD,
+        roll_deadband: float = STAIR_STRAIGHT_ROLL_DEADBAND,
         max_penalty: float = STAIR_STRAIGHT_MAX_PENALTY,
         terrains: tuple[str, ...] = STAIRS_UP_TERRAINS + STAIRS_DOWN_TERRAINS + CROSSFALL_TERRAINS + SLOPE_TERRAINS,
     ) -> torch.Tensor:
@@ -1047,6 +1052,11 @@ class StairStraightCourse(ManagerTermBase):
         if ep_len is not None:
             entered = entered | (straight_cmd & (ep_len <= 1))
         self.ref_yaw = torch.where(entered, yaw, self.ref_yaw)
+        if getattr(self, "is_square_stair", None) is None:
+            self.is_square_stair = torch.zeros_like(self.active_prev)
+        cardinal = torch.round(yaw / (math.pi / 2.0)) * (math.pi / 2.0)
+        square_entry = wrap_to_pi(yaw - cardinal).abs() < 0.09
+        self.is_square_stair = torch.where(entered, square_entry, self.is_square_stair)
         self.active_prev = straight_cmd
 
         dyaw = wrap_to_pi(yaw - self.ref_yaw)
@@ -1054,7 +1064,20 @@ class StairStraightCourse(ManagerTermBase):
         vy = tensor(data.root_lin_vel_b)[:, 1] if getattr(data, "root_lin_vel_b", None) is not None else torch.zeros_like(yaw)
         wz = tensor(data.root_ang_vel_b)[:, 2]
 
-        cost = (2.5 * yaw_excess.square() + 0.5 * vy.square() + 0.25 * wz.square()).clamp(max=float(max_penalty))
+        yaw_cost = 4.0 * yaw_excess.square() + 1.5 * yaw_excess
+        lat_cost = 1.0 * vy.square() + 0.6 * wz.square()
+        roll_cost = torch.zeros_like(yaw_cost)
+        if getattr(data, "projected_gravity_b", None) is not None:
+            g = tensor(data.projected_gravity_b)
+            on_stairs_only = _terrain_type_mask(env, STAIRS_UP_TERRAINS + STAIRS_DOWN_TERRAINS)
+            gy_excess = (g[:, 1].abs() - float(roll_deadband)).clamp_min(0.0)
+            roll_cost = torch.where(
+                on_stairs_only & self.is_square_stair,
+                12.0 * gy_excess.square() + 1.5 * gy_excess,
+                0.0,
+            )
+
+        cost = (yaw_cost + lat_cost + roll_cost).clamp(max=float(max_penalty))
         if getattr(data, "projected_gravity_b", None) is not None:
             cost = cost * (-tensor(data.projected_gravity_b)[:, 2]).clamp(0.0, 0.7) / 0.7
         return torch.where(straight_cmd, cost, 0.0)

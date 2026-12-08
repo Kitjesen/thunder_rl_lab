@@ -104,8 +104,8 @@ except ImportError:
 
 class CeramicTileV006OfflineTests(unittest.TestCase):
     def test_v006_constants_target_ceramic_tile_and_bidirectional_stairs(self):
-        self.assertEqual(VERSION, "0.0.11c")
-        self.assertEqual(TERRAIN_SCHEMA, "thunder_locomotion_v0_0_11c")
+        self.assertEqual(VERSION, "0.0.12")
+        self.assertEqual(TERRAIN_SCHEMA, "thunder_locomotion_v0_0_12")
         self.assertEqual(TERRAIN_BASE_FRICTION, 0.01)
         self.assertEqual(DEFAULT_ROBOT_FRICTION, 0.85)
         self.assertEqual(CERAMIC_TILE_FRICTION_RANGE, (0.35, 0.65))
@@ -114,7 +114,7 @@ class CeramicTileV006OfflineTests(unittest.TestCase):
         self.assertEqual(PER_SHAPE_FRICTION_JITTER_RANGE, (0.95, 1.05))
         self.assertEqual(MOTOR_STRENGTH_EFFORT_SCALE_RANGE, (0.70, 1.10))
         self.assertEqual(STAIR_COMMAND_RANGES["lin_vel_x"], (-0.75, 1.0))
-        self.assertEqual(STAIR_OBLIQUE_SPAWN_PROB, 0.45)
+        self.assertEqual(STAIR_OBLIQUE_SPAWN_PROB, 0.15)
         self.assertEqual(STAIR_MID_STOP_PROB, 0.12)
         self.assertEqual(STAIR_STALL_PROGRESS_RATIO, 0.50)
         self.assertEqual(STAIR_STALL_PENALTY_WEIGHT, -2.5)
@@ -163,9 +163,9 @@ class CeramicTileV006OfflineTests(unittest.TestCase):
         self.assertEqual(FRESH_SMOOTH_SYMMETRY_PURE_YAW_DIAG_SCALE, 2.0)
         self.assertEqual(FRESH_TRACK_YAW_WIDE_MIN_CMD_RAD_S, 0.15)
         self.assertEqual(FRESH_HIP_DEADBAND_RAD, 0.035)
-        self.assertEqual(STAIR_STRAIGHT_CMD_PROB, 0.55)
-        self.assertEqual(STAIR_STRAIGHT_COURSE_WEIGHT, -0.80)
-        self.assertEqual(STAIR_STRAIGHT_YAW_DEADBAND_RAD, 0.052)
+        self.assertEqual(STAIR_STRAIGHT_CMD_PROB, 0.75)
+        self.assertEqual(STAIR_STRAIGHT_COURSE_WEIGHT, -3.0)
+        self.assertEqual(STAIR_STRAIGHT_YAW_DEADBAND_RAD, 0.017)
         self.assertEqual(STAIR_STRAIGHT_MAX_PENALTY, 4.0)
         self.assertEqual(BRAKING_PITCH_ROLL_RATE_L2_WEIGHT, -0.22)
         self.assertEqual(REGEN_BUS_POWER_THRESHOLD_W, 200.0)
@@ -729,22 +729,28 @@ class CeramicTileV006IsaacLabTests(unittest.TestCase):
             # Step 1: snapshot refs -> all zero
             loss1 = term(env)
             torch.testing.assert_close(loss1, torch.zeros(4), atol=1e-6, rtol=0)
-            # Step 2: env 1 tiny staggered step (+2.5 deg = 0.044 rad within +-0.052 deadband) at fast vx=1.0 -> 0.0;
-            #         env 2 moves straight along its +20 deg heading -> 0.0
+            # Step 2: env 1 tiny staggered step (+0.8 deg = 0.014 rad within +-0.017 deadband, |g_y|=0.02<=0.035) at fast vx=1.0 -> 0.0;
+            #         env 2 moves straight along its +20 deg oblique heading even with g_y=0.12 -> 0.0 (no oblique roll conflict)
             env.episode_length_buf[:] = 20
             lin[1, 0] = 1.0
             lin[2, 0] = 0.8
-            quat[:] = quat_from_euler_xyz(torch.zeros(4), torch.zeros(4), torch.tensor([0.0, 0.044, 0.35, 0.5]))
+            grav[1, 1] = 0.02
+            grav[2, 1] = 0.12
+            quat[:] = quat_from_euler_xyz(torch.zeros(4), torch.zeros(4), torch.tensor([0.0, 0.014, 0.35, 0.5]))
             loss2 = term(env)
             torch.testing.assert_close(loss2, torch.zeros(4), atol=1e-5, rtol=0)
-            # Step 3: env 1 drifts +17 deg (0.297 rad) with vy=0.20, wz=0.40 -> speed-neutral penalty; env 0/3 stay 0.0
+            # Step 3: env 1 crabs +17 deg (0.297 rad) with vy=0.20, wz=0.40, crab roll g_y=0.12 -> sharp penalty; env 0/2/3 stay 0.0
             lin[1, 1] = 0.20
             ang[1, 2] = 0.40
+            grav[1, 1] = 0.12
             quat[:] = quat_from_euler_xyz(torch.zeros(4), torch.zeros(4), torch.tensor([0.5, 0.297, 0.35, 0.5]))
             loss3 = term(env)
             self.assertEqual(float(loss3[0]), 0.0)
+            self.assertEqual(float(loss3[2]), 0.0)
             self.assertEqual(float(loss3[3]), 0.0)
-            expected_1 = 2.5 * (0.297 - 0.052) ** 2 + 0.5 * (0.20 ** 2) + 0.25 * (0.40 ** 2)
+            ye = 0.297 - 0.017
+            ge = 0.12 - 0.035
+            expected_1 = 4.0 * ye**2 + 1.5 * ye + 1.0 * (0.20**2) + 0.6 * (0.40**2) + 12.0 * ge**2 + 1.5 * ge
             torch.testing.assert_close(loss3[1], torch.tensor(expected_1), atol=1e-4, rtol=0)
 
         # 3. hip_deviation_l1 deadband_rad=0.035 gives exact zero inside [0.045, 0.115] rad inward adduction
