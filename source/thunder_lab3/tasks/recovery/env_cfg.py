@@ -293,7 +293,7 @@ class RecoveryRewardsCfg:
     upright_rate_progress = RewardTermCfg(
         func=rec_mdp.upright_rate_progress,
         weight=7.5,
-        params={"rollback_penalty_scale": 4.0, "active_after_step": 12, "max_rate": 3.8},
+        params={"rollback_penalty_scale": 3.5, "active_after_step": 12, "max_rate": 3.8},
     )
     fallen_time_penalty = RewardTermCfg(
         func=rec_mdp.fallen_time_penalty, weight=-4.6, params={"active_after_s": 0.20}
@@ -319,7 +319,7 @@ class RecoveryRewardsCfg:
         params={"dq_threshold": 2.4, "contact_threshold_n": 15.0, "active_after_step": 8, "l1_weight": 1.2},
     )
     upright_sharp = RewardTermCfg(func=rec_mdp.upright_sharp, weight=4.0, params={"sigma": 0.35})
-    flat_xy_tilt = RewardTermCfg(func=rec_mdp.flat_xy_tilt, weight=-2.5)
+    flat_xy_tilt = RewardTermCfg(func=rec_mdp.flat_xy_tilt, weight=-3.8)
     base_height_gated = RewardTermCfg(
         func=rec_mdp.base_height_gated, weight=5.0, params={"sigma": 0.10, "symmetric": True}
     )
@@ -331,7 +331,7 @@ class RecoveryRewardsCfg:
     )
     standing_pose_error = RewardTermCfg(func=rec_mdp.standing_pose_error_penalty, weight=-2.5)
     standing_lr_symmetry = RewardTermCfg(func=rec_mdp.standing_lr_symmetry_penalty, weight=-1.5)
-    four_wheel_support = RewardTermCfg(func=rec_mdp.four_wheel_support, weight=1.5)
+    four_wheel_support = RewardTermCfg(func=rec_mdp.four_wheel_support, weight=2.5)
     upright_stillness_hold = RewardTermCfg(
         func=rec_mdp.upright_stillness_hold,
         weight=9.0,
@@ -582,8 +582,8 @@ class ThunderRecoveryPolishEnvCfg(ThunderRecoveryEnvCfg):
 
     def __post_init__(self):
         super().__post_init__()
-        # Continue directly across mid-to-high terrain levels (L0..L5 -> L9)
-        self.scene.terrain.max_init_terrain_level = 5
+        # Continue directly across mid-to-high terrain levels (L0..L6 -> L9) with verified Newton BVH resets
+        self.scene.terrain.max_init_terrain_level = 6
 
         # v0.0.5 BrainStem-aligned crisp PD gains (Kp=75, Kd=6.0) + calm 6.0 rad/s hydraulic leg slew ceiling
         self.scene.robot.actuators["legs"].stiffness = RECOVERY_LEG_KP_NOMINAL

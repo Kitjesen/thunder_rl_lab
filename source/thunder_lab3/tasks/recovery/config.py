@@ -18,7 +18,7 @@ import torch
 
 from thunder_lab3.assets.contract import POSE, POSE_CONTACT_HEIGHT
 
-RECOVERY_VERSION = "0.0.10"
+RECOVERY_VERSION = "0.0.11"
 RECOVERY_TASK_ID = "Thunder-Recovery-v0"
 RECOVERY_POLISH_TASK_ID = "Thunder-Recovery-Polish-v0"
 RECOVERY_EXPERIMENT_NAME = "thunder_recovery"
@@ -279,7 +279,7 @@ def is_brainstem_upright(
     max_omega: float = BRAINSTEM_UPRIGHT_MAX_OMEGA,
     min_height: float = RECOVERY_PROMOTE_MIN_HEIGHT,
     min_wheels: int = 3,
-    max_xy_disp: float = RECOVERY_PROMOTE_MAX_XY_DISP,
+    max_xy_disp: float | torch.Tensor = RECOVERY_PROMOTE_MAX_XY_DISP,
 ) -> torch.Tensor:
     """Per-env boolean check matching BrainStem RecoveryRuntime upright handover criteria."""
     neg_gz = -projected_gravity_b[:, 2]
@@ -289,7 +289,7 @@ def is_brainstem_upright(
         & (omega_norm <= float(max_omega))
         & (base_height_rel >= float(min_height))
         & (wheel_contact_count >= int(min_wheels))
-        & (xy_disp <= float(max_xy_disp))
+        & (xy_disp <= max_xy_disp)
     )
 
 

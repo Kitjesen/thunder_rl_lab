@@ -80,11 +80,11 @@ class ThunderRecoveryMoeCtsRunnerCfg(RslRlMoeCtsRunnerCfg):
 
 @configclass
 class ThunderRecoveryPolishMoeCtsRunnerCfg(ThunderRecoveryMoeCtsRunnerCfg):
-    """v0.0.10 3,000-iter peak-velocity-capped & anti-snap polish runner (warmstart from v0.0.9 model_1001.pt).
+    """v0.0.11 3,000-iter true all-terrain adaptive recovery + anti-snap polish runner (warmstart from v0.0.9 model_1001.pt).
 
-    Adds single-joint instantaneous velocity redline (max_i |dq_i| > 5.8 rad/s) and PD windup anti-snap guard
-    (|q_tgt - q| > 0.55 rad) with rl=7.4 rad/s, keeping v0.0.9's 25% pre-crossed supine resets, brisk urgency,
-    zero-drift standing brake, and calm Student distillation LR.
+    Fixes the Newton BVH reset-height bug (newton.intersect_ray + square-ring feature placement), adds flat_terrain_gate
+    so legs independently conform on slopes/stairs/curbs/boxes while keeping 1.3-deg flat X-stance, enables terrain
+    direction-reversal & bidirectional wedged-supine mirroring (|g_y|>=0.18), and retains v0.0.10 peak-vel redline + PD anti-snap.
     """
 
     max_iterations = 3000

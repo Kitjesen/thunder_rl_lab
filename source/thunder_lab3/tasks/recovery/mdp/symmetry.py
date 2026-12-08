@@ -213,11 +213,12 @@ def compute_conditional_mirror_mask(
 class ThunderRecoverySymmetry(Go2Symmetry):
     """Conditional sagittal mirror augmentation (num_aug=2, exact_equivariance=False) for BOTH PPO & Student MoE.
 
-    Mirrors side/bridge/prone/standing states (g_z <= 0.35) to keep L/R direct side stand-up & exact POSE symmetry,
-    while keeping all supine states (g_z > 0.35, incl. +-158..180 deg) un-mirrored so rollover never deadlocks.
+    Mirrors side/bridge/prone/standing AND tilted/wedged supine (|g_y| >= 0.18, e.g. against stairs/curbs/boxes)
+    so the policy fluently rolls BOTH left and right when blocked on either side, while keeping dead-center
+    flat supine (g_z > 0.35 & |g_y| < 0.18, ~170..180 deg) un-mirrored to prevent Buridan's-ass deadlock.
     """
 
-    def __init__(self, env, *, supine_gz_threshold: float = 0.35, supine_gy_deadband: float | None = None):
+    def __init__(self, env, *, supine_gz_threshold: float = 0.35, supine_gy_deadband: float | None = 0.18):
         self.mapper = ThunderRecoverySymmetryMapper(env)
         self.num_aug = 2
         self.exact_equivariance = False

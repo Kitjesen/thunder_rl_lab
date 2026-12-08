@@ -991,6 +991,91 @@ class TestRecoveryConfigAndSafety(unittest.TestCase):
         self.assertEqual(float(pd_p[0]), 0.0)
         self.assertAlmostEqual(float(pd_p[1]), 4.0, places=4)  # ((1.15-0.55)/0.30)^2 = 4.0
 
+    def test_v011_terrain_adaptive_flat_gate_and_bidirectional_wedged_supine(self):
+        from thunder_lab3.tasks.recovery.mdp.rewards import (
+            body_xy_anchor,
+            standing_lr_symmetry_penalty,
+            standing_pose_error_penalty,
+            upright_rate_progress,
+            upright_stillness_hold,
+        )
+        from thunder_lab3.tasks.recovery.mdp.symmetry import compute_conditional_mirror_mask
+
+        pose_vec = torch.tensor([
+            -0.12, -0.93, 1.96, 0.12, 0.93, -1.96, 0.12, 0.93, -1.96, -0.12, -0.93, 1.96,
+        ])
+        slope_adapted = pose_vec.clone()
+        slope_adapted[1] += 0.45   # uphill front leg tucked to level torso on 20-deg slope
+        slope_adapted[4] -= 0.45
+
+        class _MockTerrainEnv:
+            common_step_counter = 1200
+            step_dt = 0.02
+            episode_length_buf = torch.tensor([80, 80])
+            _recovery_reward_step_cache = (
+                1200,
+                {
+                    "state": {
+                        "cw": 1.0,
+                        "ds": torch.tensor([1.0, 1.0]),
+                        "ugate": torch.tensor([1.0, 1.0]),
+                        "flat_gate": torch.tensor([1.0, 0.0]),  # row 0 flat floor, row 1 steep slope/stairs
+                        "h_rel": torch.tensor([0.46, 0.46]),
+                        "theta_delta": torch.tensor([+0.04, +0.04]),  # rollback step (+2.0 rad/s)
+                        "xy_disp": torch.tensor([1.35, 1.35]),
+                        "q_leg": torch.stack([slope_adapted, slope_adapted]),
+                        "q_leg_def": pose_vec.unsqueeze(0).expand(2, -1),
+                        "ang_vel": torch.zeros(2, 3),
+                        "lin_vel": torch.zeros(2, 3),
+                        "dq_leg": torch.zeros(2, 12),
+                        "dq_whl": torch.zeros(2, 4),
+                    }
+                },
+            )
+
+        env = _MockTerrainEnv()
+        # 1. Flat floor penalizes asymmetric legs; steep slope/stairs (flat_gate=0) releases legs to adapt!
+        perr = standing_pose_error_penalty(env)
+        symp = standing_lr_symmetry_penalty(env)
+        self.assertGreater(float(perr[0]), 0.5)
+        self.assertEqual(float(perr[1]), 0.0)
+        self.assertGreater(float(symp[0]), 0.1)
+        self.assertEqual(float(symp[1]), 0.0)
+
+        # 2. Upright stillness hold still gives full 1.0 on uneven terrain with adapted asymmetric legs!
+        stl = upright_stillness_hold(env, use_pose_gate=True)
+        self.assertLess(float(stl[0]), 0.25)
+        self.assertAlmostEqual(float(stl[1]), 1.0, places=5)
+
+        # 3. Rollback penalty: 3.5x on flat floor (-7.0), 1.0x on uneven terrain (-2.0) to allow curb-block reversal!
+        prog = upright_rate_progress(env, rollback_penalty_scale=3.5, active_after_step=12, max_rate=3.8)
+        self.assertAlmostEqual(float(prog[0]), -7.0, places=4)
+        self.assertAlmostEqual(float(prog[1]), -2.0, places=4)
+
+        # 4. Anchor is 4x gentler on stairs/slopes than flat
+        anc = body_xy_anchor(env, deadband_m=0.35)
+        self.assertAlmostEqual(float(anc[0]), 1.0, places=4)
+        self.assertAlmostEqual(float(anc[1]), 0.25, places=4)
+
+        # 5. Symmetry with gy_deadband=0.18: dead-center 180 un-mirrored, curb-wedged 155 deg mirrored both ways!
+        critic = torch.zeros(3, 335)
+        critic[0, 6:9] = torch.tensor([0.0, 0.05, 0.99])   # 177 deg dead-center -> False
+        critic[1, 6:9] = torch.tensor([0.0, 0.40, 0.91])   # 156 deg wedged on curb/box -> True (bidirectional!)
+        critic[2, 6:9] = torch.tensor([0.0, 0.98, 0.10])   # side fall -> True
+        mask = compute_conditional_mirror_mask({"critic": critic}, supine_gz_threshold=0.35, supine_gy_deadband=0.18)
+        self.assertEqual(mask.tolist(), [False, True, True])
+
+        # 6. is_brainstem_upright accepts tensor max_xy_disp (1.35 flat vs 2.50 stairs)
+        ok = is_brainstem_upright(
+            torch.tensor([[0.0, 0.0, -0.98], [0.0, 0.0, -0.98]]),
+            torch.zeros(2, 3),
+            torch.tensor([0.44, 0.44]),
+            torch.tensor([4.0, 4.0]),
+            torch.tensor([1.80, 1.80]),
+            max_xy_disp=torch.tensor([1.35, 2.50]),
+        )
+        self.assertEqual(ok.tolist(), [False, True])
+
 
 if __name__ == "__main__":
     unittest.main()

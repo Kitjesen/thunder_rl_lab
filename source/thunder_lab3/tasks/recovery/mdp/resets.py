@@ -20,42 +20,101 @@ from ..config import (
 )
 
 
-def _query_footprint_max_ground_z(env, xy: torch.Tensor, fallback_z: torch.Tensor) -> torch.Tensor:
-    """Query exact max terrain height under the robot's 5-point footprint on GPU via Warp raycast_mesh."""
-    try:
-        from isaaclab.sensors.ray_caster import BaseRayCaster
-        from isaaclab.utils.warp import raycast_mesh
+def _query_footprint_ground_stats(
+    env, xy: torch.Tensor, fallback_z: torch.Tensor
+) -> tuple[torch.Tensor, torch.Tensor, str]:
+    """Query exact 9-point footprint max terrain height & height span on GPU (Newton BVH primary, Warp mesh fallback)."""
+    n = xy.shape[0]
+    dev = xy.device
+    dtype = xy.dtype
+    offsets = torch.tensor(
+        [
+            [0.0, 0.0],
+            [0.50, 0.0], [-0.50, 0.0],
+            [0.0, 0.42], [0.0, -0.42],
+            [0.44, 0.34], [0.44, -0.34],
+            [-0.44, 0.34], [-0.44, -0.34],
+        ],
+        device=dev,
+        dtype=dtype,
+    )
+    pts_xy = xy.unsqueeze(1) + offsets.unsqueeze(0)  # (N, 9, 2)
+    z_start = 20.0
+    starts = torch.cat((pts_xy, torch.full((n, 9, 1), z_start, device=dev, dtype=dtype)), dim=-1)
+    dirs = torch.tensor([0.0, 0.0, -1.0], device=dev, dtype=dtype).view(1, 1, 3).expand(n, 9, 3).contiguous()
 
+    hits_z = None
+    valid = None
+    method = "fallback"
+
+    try:
         scanner = env.scene["height_scanner"]
-        mesh = BaseRayCaster.meshes.get((scanner.cfg.mesh_prim_paths[0], scanner._device))
-        if mesh is None:
-            return fallback_z
-        n = xy.shape[0]
-        dev = xy.device
-        dtype = xy.dtype
-        offsets = torch.tensor(
-            [
-                [0.0, 0.0],
-                [0.50, 0.0], [-0.50, 0.0],
-                [0.0, 0.42], [0.0, -0.42],
-                [0.44, 0.34], [0.44, -0.34],
-                [-0.44, 0.34], [-0.44, -0.34],
-            ],
-            device=dev,
-            dtype=dtype,
-        )
-        pts_xy = xy.unsqueeze(1) + offsets.unsqueeze(0)  # (N, 9, 2)
-        starts = torch.cat((pts_xy, torch.full((n, 9, 1), 20.0, device=dev, dtype=dtype)), dim=-1)
-        dirs = torch.tensor([0.0, 0.0, -1.0], device=dev, dtype=dtype).view(1, 1, 3).expand(n, 9, 3).contiguous()
-        hits, _, _, _ = raycast_mesh(starts.reshape(-1, 3), dirs.reshape(-1, 3), mesh, max_dist=100.0)
-        hits_z = hits.reshape(n, 9, 3)[..., 2]
-        finite = torch.isfinite(hits_z)
-        safe_z = torch.where(finite, hits_z, torch.full_like(hits_z, -1.0e6))
-        z_max = safe_z.amax(dim=1)
-        any_fin = finite.any(dim=1)
-        return torch.where(any_fin, z_max, fallback_z)
     except Exception:
-        return fallback_z
+        scanner = None
+
+    # 1. Primary path: Newton live scene BVH (NewtonRaycastSensor does NOT populate BaseRayCaster.meshes!)
+    if scanner is not None:
+        backend = getattr(scanner, "backend", None)
+        model = getattr(backend, "model", None) if backend is not None else None
+        if model is not None:
+            try:
+                import newton
+                import warp as wp
+
+                starts_f32 = starts.reshape(-1, 3).to(dtype=torch.float32).contiguous()
+                dirs_f32 = dirs.reshape(-1, 3).to(dtype=torch.float32).contiguous()
+                k = starts_f32.shape[0]
+                wp_dev = str(starts_f32.device)
+                out_dist = wp.empty(k, dtype=wp.float32, device=wp_dev)
+                out_norm = wp.empty(k, dtype=wp.vec3f, device=wp_dev)
+                newton.intersect_ray(
+                    model,
+                    ray_origins=wp.from_torch(starts_f32, dtype=wp.vec3f),
+                    ray_directions=wp.from_torch(dirs_f32, dtype=wp.vec3f),
+                    ray_worlds=wp.full(k, -1, dtype=wp.int32, device=wp_dev),
+                    enable_global_world=False,
+                    out_dist=out_dist,
+                    out_normal=out_norm,
+                )
+                dist_t = wp.to_torch(out_dist).reshape(n, 9).to(dtype=dtype)
+                valid = torch.isfinite(dist_t) & (dist_t >= 0.0) & (dist_t <= 100.0)
+                hits_z = z_start - dist_t
+                method = "newton_bvh"
+            except Exception as exc:
+                if not getattr(env, "_recovery_newton_ray_err_logged", False):
+                    print(f"[RECOVERY RESET WARN] newton.intersect_ray failed: {exc!r}", flush=True)
+                    env._recovery_newton_ray_err_logged = True
+
+    # 2. Secondary path: PhysX BaseRayCaster.meshes
+    if hits_z is None and scanner is not None:
+        try:
+            from isaaclab.sensors.ray_caster import BaseRayCaster
+            from isaaclab.utils.warp import raycast_mesh
+
+            mesh = BaseRayCaster.meshes.get((scanner.cfg.mesh_prim_paths[0], scanner._device))
+            if mesh is not None:
+                hits, _, _, _ = raycast_mesh(starts.reshape(-1, 3), dirs.reshape(-1, 3), mesh, max_dist=100.0)
+                hits_z = hits.reshape(n, 9, 3)[..., 2]
+                valid = torch.isfinite(hits_z)
+                method = "warp_mesh"
+        except Exception:
+            pass
+
+    if hits_z is None or valid is None:
+        return fallback_z, torch.zeros_like(fallback_z), "fallback"
+
+    safe_hi = torch.where(valid, hits_z, torch.full_like(hits_z, -1.0e6))
+    safe_lo = torch.where(valid, hits_z, torch.full_like(hits_z, 1.0e6))
+    any_fin = valid.any(dim=1)
+    z_max = torch.where(any_fin, safe_hi.amax(dim=1), fallback_z)
+    z_min = torch.where(any_fin, safe_lo.amin(dim=1), fallback_z)
+    z_span = torch.where(any_fin, (z_max - z_min).clamp_min(0.0), torch.zeros_like(fallback_z))
+    return z_max, z_span, method
+
+
+def _query_footprint_max_ground_z(env, xy: torch.Tensor, fallback_z: torch.Tensor) -> torch.Tensor:
+    z_max, _, _ = _query_footprint_ground_stats(env, xy, fallback_z)
+    return z_max
 
 
 def _joint_bounds_tensors(robot, device, dtype):
@@ -137,17 +196,42 @@ def reset_recovery_full_pose(
     current_it = float(env.common_step_counter) / float(max(1, num_steps_per_iter))
     p_hard = hard_pose_probability(current_it)
 
-    # 1. Sample XY across the full 8x8 m tile so stairs & slope faces are heavily covered
+    # 1. Sample XY using Chebyshev square-ring [1.10, 2.75] m (80%) so robots land STRICTLY on
+    #    actual stairs, slope faces, discrete boxes & rough rocks (outside the 1.6-2.0 m flat center
+    #    platform and inside the 3.0 m outer border), plus 20% inner/platform-edge transitions.
     origins = env.scene.env_origins[ids].to(device=dev, dtype=dtype)
-    on_feature = torch.rand(n, device=dev) < 0.70
-    ang = (torch.rand(n, device=dev, dtype=dtype) * 2.0 - 1.0) * math.pi
-    r_outer = 1.10 + torch.rand(n, device=dev, dtype=dtype) * 1.70  # [1.1, 2.8] m (stairs/slopes/boxes)
-    r_inner = torch.rand(n, device=dev, dtype=dtype) * 1.10         # [0.0, 1.1] m (center/transitions)
-    rad = torch.where(on_feature, r_outer, r_inner)
-    dx = rad * torch.cos(ang)
-    dy = rad * torch.sin(ang)
+    on_feature = torch.rand(n, device=dev) < 0.80
+    major = 1.10 + torch.rand(n, device=dev, dtype=dtype) * 1.65  # [1.10, 2.75] m on real features
+    minor = (torch.rand(n, device=dev, dtype=dtype) * 2.0 - 1.0) * major
+    sgn = torch.where(torch.rand(n, device=dev) < 0.5, 1.0, -1.0).to(dtype=dtype)
+    swap_xy = torch.rand(n, device=dev) < 0.5
+    dx_out = torch.where(swap_xy, minor, sgn * major)
+    dy_out = torch.where(swap_xy, sgn * major, minor)
+    dx_in = (torch.rand(n, device=dev, dtype=dtype) * 2.0 - 1.0) * 1.10
+    dy_in = (torch.rand(n, device=dev, dtype=dtype) * 2.0 - 1.0) * 1.10
+    dx = torch.where(on_feature, dx_out, dx_in)
+    dy = torch.where(on_feature, dy_out, dy_in)
     xy = origins[:, :2] + torch.stack((dx, dy), dim=-1)
-    z_ground = _query_footprint_max_ground_z(env, xy, origins[:, 2])
+    z_ground, z_span, ray_method = _query_footprint_ground_stats(env, xy, origins[:, 2])
+
+    # Loud one-time reset coordinate audit so silent fallback to origin_z can NEVER go unnoticed again!
+    if n >= 64 and not getattr(env, "_recovery_reset_audited", False):
+        dz = z_ground - origins[:, 2]
+        moved_pct = float((dz.abs() > 0.05).float().mean().item()) * 100.0
+        uneven_pct = float((z_span > 0.05).float().mean().item()) * 100.0
+        print(
+            f"[RECOVERY RESET AUDIT] method={ray_method} n={n} "
+            f"|z_ground-orig_z|>5cm={moved_pct:.1f}% dz=[{float(dz.min().item()):+.2f},{float(dz.max().item()):+.2f}]m "
+            f"footprint_span>5cm={uneven_pct:.1f}%",
+            flush=True,
+        )
+        env._recovery_reset_audited = True
+        if ray_method == "fallback" and getattr(getattr(env.scene, "terrain", None), "cfg", None) is not None:
+            if getattr(env.scene.terrain.cfg, "terrain_type", None) == "generator":
+                raise RuntimeError(
+                    "Recovery reset terrain height query fell back to env_origins[:, 2] on generator terrain! "
+                    "Refusing to spawn robots underground/mid-air."
+                )
 
     # 2. Sample stratified continuous-roll fallen pose category (ZERO roll-angle gaps from 0 to 180 deg!)
     # Category indices: 0=prone (0..35 deg), 1=bridge (35..75 deg), 2=side (75..115 deg),
@@ -228,7 +312,11 @@ def reset_recovery_full_pose(
     )
     clearance = torch.where(
         static_flat,
-        0.23 + torch.rand(n, device=dev, dtype=dtype) * 0.05,  # Resting flat on back shell (zero drop-bounce!)
+        torch.where(
+            z_span >= 0.06,
+            0.28 + torch.rand(n, device=dev, dtype=dtype) * 0.06,  # Safe clear settle onto stairs/curbs/boxes
+            0.23 + torch.rand(n, device=dev, dtype=dtype) * 0.05,  # Resting flat on flat back shell (zero drop-bounce!)
+        ),
         torch.where(m3, 0.38 + torch.rand(n, device=dev, dtype=dtype) * 0.10, clearance),
     )
 

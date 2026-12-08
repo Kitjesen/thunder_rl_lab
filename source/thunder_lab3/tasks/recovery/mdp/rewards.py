@@ -144,6 +144,11 @@ def _shared_state(env) -> dict[str, torch.Tensor]:
     ground_z = torch.where(local_fin, local_z, 0.0).sum(dim=1) / local_fin.sum(dim=1).clamp_min(1)
     any_fin = local_fin.any(dim=1)
     ground_z = torch.where(any_fin, ground_z, env.scene.env_origins[:, 2])
+    z_hi = torch.where(local_fin, local_z, torch.full_like(local_z, -1.0e6)).amax(dim=1)
+    z_lo = torch.where(local_fin, local_z, torch.full_like(local_z, 1.0e6)).amin(dim=1)
+    terrain_span = torch.where(any_fin, (z_hi - z_lo).clamp_min(0.0), torch.zeros_like(ground_z))
+    # Smooth terrain flatness gate: 1.0 on flat floor (span<=3cm), -> 0.0 on slopes/stairs/curbs/boxes (span>=14cm)
+    flat_gate = torch.exp(-((terrain_span - 0.03).clamp_min(0.0) / 0.06).square())
     normal_cos = _surface_normal_cos(local_hits, min_cos=math.cos(math.radians(40.0)))
     h_rel = (root_pos[:, 2] - ground_z) * normal_cos
 
@@ -167,9 +172,10 @@ def _shared_state(env) -> dict[str, torch.Tensor]:
     else:
         xy_disp = torch.linalg.vector_norm(root_pos[:, :2] - init_xy, dim=-1)
 
-    # Update continuous BrainStem-compliant upright streak tracker once per step
+    # Update continuous BrainStem-compliant upright streak tracker once per step (terrain-aware XY displacement window)
     if hasattr(env, "_recovery_upright_streak"):
-        ok_now = is_brainstem_upright(grav, ang_vel, h_rel, w_count, xy_disp)
+        max_xy_ok = torch.where(flat_gate > 0.5, 1.35, 2.50).to(dtype=xy_disp.dtype)
+        ok_now = is_brainstem_upright(grav, ang_vel, h_rel, w_count, xy_disp, max_xy_disp=max_xy_ok)
         env._recovery_upright_streak = torch.where(ok_now, env._recovery_upright_streak + 1, torch.zeros_like(env._recovery_upright_streak))
         env._recovery_ever_succeeded |= env._recovery_upright_streak >= BRAINSTEM_UPRIGHT_HOLD_STEPS
 
@@ -216,6 +222,8 @@ def _shared_state(env) -> dict[str, torch.Tensor]:
         "root_pos": root_pos,
         "ugate": ugate,
         "pose_gate": pose_gate,
+        "terrain_span": terrain_span,
+        "flat_gate": flat_gate,
         "ds": ds,
         "cw": cw,
         "motion_gate": cw * (0.10 + 0.90 * ds * ugate),
@@ -251,10 +259,12 @@ def upright_progress(env) -> torch.Tensor:
 
 def _pose_gate(s: dict[str, torch.Tensor]) -> torch.Tensor:
     pg = s.get("pose_gate")
-    if pg is not None:
-        return pg
-    pose_abs = (s["q_leg"] - s["q_leg_def"]).abs()
-    return torch.exp(-(pose_abs.mean(dim=1) / 0.14).square() - (pose_abs.amax(dim=1) / 0.30).square())
+    if pg is None:
+        pose_abs = (s["q_leg"] - s["q_leg_def"]).abs()
+        pg = torch.exp(-(pose_abs.mean(dim=1) / 0.14).square() - (pose_abs.amax(dim=1) / 0.30).square())
+    # Flat ground demands canonical POSE before stillness reward; slopes/stairs/boxes allow adaptive leg lengths!
+    fg = s.get("flat_gate", 1.0)
+    return 1.0 - fg * (1.0 - pg)
 
 
 def upright_rate_progress(
@@ -263,13 +273,15 @@ def upright_rate_progress(
     active_after_step: int = 5,
     max_rate: float = 3.5,
 ) -> torch.Tensor:
-    """Angular progress -d(theta)/dt with optional asymmetric anti-rollback penalty (scale>1 punishes bouncing back)."""
+    """Angular progress -d(theta)/dt with terrain-aware anti-rollback (3.5x on flat, 1.0x on curbs/stairs for direction reversal)."""
     s = _shared_state(env)
     dt = max(float(getattr(env, "step_dt", 0.02)), 1.0e-6)
     active = (env.episode_length_buf >= int(active_after_step)).float()
     rate = (-s["theta_delta"] / dt).clamp(-float(max_rate), float(max_rate))
     if float(rollback_penalty_scale) != 1.0:
-        rate = torch.where(rate >= 0.0, rate, float(rollback_penalty_scale) * rate)
+        fg = s.get("flat_gate", 1.0)
+        eff_rb = 1.0 + fg * (float(rollback_penalty_scale) - 1.0)
+        rate = torch.where(rate >= 0.0, rate, eff_rb * rate)
     return active * rate
 
 
@@ -319,28 +331,31 @@ def target_pose_gated(
         mae = diff.abs().mean(dim=1)
         coarse = 0.5 * coarse + 0.5 * torch.exp(-mae / float(sharp_l1_scale))
     gate = s["ugate"] * s["ds"] if use_ds else s["ugate"]
-    return gate * coarse
+    fg = s.get("flat_gate", 1.0)
+    return gate * (0.15 + 0.85 * fg) * coarse
 
 
 def standing_pose_error_penalty(env) -> torch.Tensor:
-    """CW-ramped upright-only L1 + L2 + worst-joint POSE error penalty (zero early flip barrier, crisp final POSE)."""
+    """Flat-ground canonical POSE penalty (relaxes smoothly on slopes/stairs/boxes so legs adapt to terrain)."""
     s = _shared_state(env)
     diff = (s["q_leg"] - s["q_leg_def"]).abs()
     eps = 0.01
     l1_mean = (torch.sqrt(diff.square() + eps * eps) - eps).mean(dim=1)
     l1_max = torch.sqrt(diff.amax(dim=1).square() + eps * eps) - eps
     l2_mean = diff.square().mean(dim=1)
-    return s["cw"] * s["ugate"] * (1.5 * l1_mean + 1.2 * l1_max + 2.0 * l2_mean).clamp(max=2.5)
+    fg = s.get("flat_gate", 1.0)
+    return s["cw"] * fg * s["ugate"] * (1.5 * l1_mean + 1.2 * l1_max + 2.0 * l2_mean).clamp(max=2.5)
 
 
 def standing_lr_symmetry_penalty(env) -> torch.Tensor:
-    """CW-ramped upright-only exact sagittal L/R & X-stance symmetry penalty (FR+FL=0, RR+RL=0, FR=RL, FL=RR)."""
+    """Flat-ground sagittal L/R & X-stance symmetry penalty (relaxes smoothly on slopes/stairs/boxes)."""
     s = _shared_state(env)
     q = s["q_leg"]
     fr, fl, rr, rl = q[:, 0:3], q[:, 3:6], q[:, 6:9], q[:, 9:12]
     lr_err = (fr + fl).abs().mean(dim=1) + (rr + rl).abs().mean(dim=1)
     x_err = (fr - rl).abs().mean(dim=1) + (fl - rr).abs().mean(dim=1)
-    return s["cw"] * s["ugate"] * (lr_err + 0.5 * x_err).clamp(max=2.0)
+    fg = s.get("flat_gate", 1.0)
+    return s["cw"] * fg * s["ugate"] * (lr_err + 0.5 * x_err).clamp(max=2.0)
 
 
 def fallen_leg_flail_penalty(env, active_after_step: int = 8, dq_threshold: float = 3.5) -> torch.Tensor:
@@ -742,9 +757,10 @@ def action_clip_excess_l1(
 
 
 def body_xy_anchor(env, deadband_m: float = 0.35, max_clip_m: float = 4.0) -> torch.Tensor:
-    """FR-Net body-bias anchor: keeps recovery in-place and penalizes rolling down stairs/slopes."""
+    """FR-Net body-bias anchor: tight in-place on flat ground, relaxed on steep stairs/slopes so rollover isn't blocked."""
     s = _shared_state(env)
-    return max(0.20, s["cw"]) * (s["xy_disp"] - float(deadband_m)).clamp(0.0, float(max_clip_m))
+    fg = s.get("flat_gate", 1.0)
+    return max(0.20, s["cw"]) * (0.25 + 0.75 * fg) * (s["xy_disp"] - float(deadband_m)).clamp(0.0, float(max_clip_m))
 
 
 def _point_segment_dist(pt: torch.Tensor, s0: torch.Tensor, s1: torch.Tensor) -> torch.Tensor:
