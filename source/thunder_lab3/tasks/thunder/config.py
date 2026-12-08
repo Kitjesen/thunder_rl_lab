@@ -13,7 +13,7 @@ import numpy as np
 import torch
 
 # Release version, task & schema identifiers
-VERSION = "0.5.5"
+VERSION = "0.5.6"
 LOCOMOTION_TASK_ID = "Thunder-Locomotion-v0"
 LEGACY_TASK_ID = "Thunder-Newpose-Newton3-v0"
 EXPERIMENT_NAME = "thunder_locomotion"
@@ -21,22 +21,25 @@ TERRAIN_SCHEMA = "thunder_elbow_v0_5_2"
 PHYSICS_SCHEMA = "newton_mjwarp_triangle_v1"
 
 # PPO / MoE-CTS anti-divergence, annealing, symmetry lock & blind-student tactile reflex balance
-ENTROPY_COEF = 0.005                  # Initial entropy coef for exploration on new terrains
-ENTROPY_COEF_FINAL = 0.0015           # Late fine-tuning floor eliminating post-peak policy buzz
-ENTROPY_ANNEAL_START_LOCAL_ITER = 1000
-ENTROPY_ANNEAL_END_LOCAL_ITER = 3000
+ENTROPY_COEF = 0.005                  # Initial entropy coef for exploration on fresh runs
+WARMSTART_ENTROPY_COEF_INIT = 0.0025  # v0.5.6: low-jitter polish entropy for converged warmstarts (no shock to m3000 poise)
+ENTROPY_COEF_FINAL = 0.0012           # Late fine-tuning floor eliminating post-peak policy buzz
+ENTROPY_ANNEAL_START_LOCAL_ITER = 200
+ENTROPY_ANNEAL_END_LOCAL_ITER = 1200
 ENTROPY_ANNEAL_FRESH_START_ITER = 5000
 ENTROPY_ANNEAL_FRESH_END_ITER = 9000
 DESIRED_KL_INIT = 0.01
+WARMSTART_DESIRED_KL_INIT = 0.008
 DESIRED_KL_FINAL = 0.006
 STUDENT_ENC_LR_INIT = 1.0e-3
 STUDENT_ENC_LR_FINAL = 3.0e-4
+WARMSTART_STUDENT_ENC_LR_FINAL = 1.0e-4
 TEACHER_ENV_RATIO = 0.40              # 40% Teacher / 60% blind Student (6,554 T + 9,830 S @ 16,384 envs; v0.2.5 proven tactile ratio)
-MIRROR_LOSS_COEF = 4.0                # Explicit actor/std L/R mirror equivariance loss (v0.2.5 razor-flat symmetry)
+MIRROR_LOSS_COEF = 6.0                # v0.5.6: firmer actor/std L/R mirror equivariance lock (keeps m3000 0.0065 wheel symmetry locked)
 STUDENT_PPO_GRAD_COEF = 0.30          # Trust-scaled end-to-end PPO + mirror gradients into student_moe_encoder (safe under intended-heading anti-U-turn)
-WARMSTART_MAX_LEARNING_RATE = 3.0e-4  # Prevents cold-Adam signSGD shock on converged warmstart weights (caps both actor & student encoder LR)
-WARMSTART_STAIR_HIGH_LEVEL_FRACTION = 0.35  # Stratified L6-L9 stair init on warmstart so L7-L9 climbing stays sharp from iter 0
-WARMSTART_STAIR_HIGH_LEVEL_RANGE = (6, 9)
+WARMSTART_MAX_LEARNING_RATE = 2.0e-4  # v0.5.6: gentle polish LR cap preventing cold-Adam shock on converged m3000 weights
+WARMSTART_STAIR_HIGH_LEVEL_FRACTION = 0.50  # v0.5.6: heavy L7-L9 stair stratification so blind Student masters L9 Step 1-2 belly clearance
+WARMSTART_STAIR_HIGH_LEVEL_RANGE = (7, 9)
 
 # Clean Stage-1 Sim2Real DR & hardware fidelity (no 40% permanent ice; physically climbable 40-deg slope traction)
 TERRAIN_BASE_FRICTION = 0.01               # Static terrain floor mu so MJWarp wp.max(mu_robot, mu_terrain) == mu_robot
@@ -113,7 +116,7 @@ URDF_WHEEL_AXIS_SIGNS = (1.0, -1.0, 1.0, -1.0)  # FR(+Y), FL(-Y), RR(+Y), RL(-Y)
 # Initial curriculum & 49.15 kg Thunder V5 contact/torque scaling (v0.5.0: v0.2.5 posture/gait + v0.4.2 anti-cheat + Sim2Real DR)
 MAX_INIT_TERRAIN_LEVEL = 5    # Span L0-L5 (5-15 cm) alongside L6-L9 warmstart stratification so converged stairs stay sharp
 CONTACT_FORCE_THRESHOLD_N = 1000.0  # ~2.07x static weight (482 N): clears L7/L9 p99.5 (828-889 N), guards >100 kgf/wheel impacts
-UNDESIRED_CONTACT_THRESHOLD_N = 50.0  # Non-wheel stair/obstacle contact threshold with bounded force scaling (stops zero-cost shin grinding)
+UNDESIRED_CONTACT_THRESHOLD_N = 35.0  # v0.5.6: tighter 35 N non-wheel guard (clears 1.1% downstairs calf graze & L9 Step-2 belly brush)
 UNDESIRED_CONTACT_FORCE_SCALE_N = 200.0
 UNDESIRED_CONTACT_MAX_FORCE_PENALTY = 3.0
 UNDESIRED_CONTACT_MAX_TOTAL = 10.0
@@ -141,7 +144,7 @@ FRESH_HIP_L2_SCALE = 0.0
 FRESH_HIP_OUTWARD_L1_SCALE = 2.5         # v0.5.4: firmer L1 outward slope past vertical 0.0 rad (keeps stair front hips near 0 deg)
 FRESH_HIP_OUTWARD_L2_SCALE = 20.0        # v0.5.4: 2.5x stiffer quadratic wall past vertical 0.0 rad (caps stair flare <= +2..4 deg)
 FRESH_HIP_OVER_INWARD_RAD = 0.175        # 10.0 deg inward cap (clears 6.9 deg standing pose, blocks 22 deg downstairs pinch)
-FRESH_HIP_OVER_INWARD_L2_SCALE = 18.0    # v0.5.5: balanced with outward_l2_scale=20.0 to eliminate 20-24 deg downstairs knock-kneed collapse
+FRESH_HIP_OVER_INWARD_L2_SCALE = 14.0    # v0.5.6: preserves 0% >15 deg downstairs pinch while restoring L9 Step 1-2 stance-hip CoM compliance
 FRESH_HIP_SPLAY_L2_WEIGHT = -3.0         # v0.5.4: 1.5x straight hip centering (-3.0 straight, smoothly relaxes on lateral/yaw via lateral_std)
 FRESH_HIP_LATERAL_L2_SCALE = 0.25
 FRESH_HIP_SYM_L2_SCALE = 1.0             # Extra straight-motion L/R hip centering (blocks same-sign pelvis shift)
@@ -154,7 +157,7 @@ FRESH_MAX_PITCH_DOWN_DEG = 26.0          # Curbs L9 downstairs pitch peaks while
 FRESH_PITCH_DOWN_SCALE = 5.0             # 5.0x (-50.0) on nose-down pitch > 26 deg so L9 stairs_down stays level and cushioned
 FRESH_MAX_ROLL_DEG = 2.0                 # v0.5.3: tight 2.0 deg roll deadband with 2.5x roll_scale (cuts 7-9 deg roll peaks toward 4-5 deg)
 FRESH_ROLL_TILT_SCALE = 2.5              # 2.5x quadratic roll stiffness beyond 2.0 deg across all terrains
-FRESH_LEVEL_PITCH_DEG = 4.0              # v0.5.3: tight +-4 deg horizontal pitch guard on macro-level terrains (flat/bumps/pavers/gutter/crossfall)
+FRESH_LEVEL_PITCH_DEG = 2.5              # v0.5.6: razor-level +-2.5 deg horizontal pitch poise on macro-level terrains (flat/bumps/pavers/gutter/crossfall)
 FRESH_LEVEL_PITCH_SCALE = 2.0            # 2.0x pitch stiffness on macro-level terrains while keeping stairs/slopes free in [-42, +26] deg
 FRESH_FLAT_ORIENTATION_L2_WEIGHT = -5.0  # Retained constant (unused in v0.5.0 FreshRewardsCfg)
 FRESH_TRACK_LIN_VEL_XY_WEIGHT = 3.0      # Intended-heading XY tracking (turning 90/180 deg drops reward to 0)
@@ -267,7 +270,18 @@ STAIRS_DOWN_IMPACT_SCALE_N = 300.0
 STAIRS_DOWN_MAX_VZ_MPS = 0.85
 STAIRS_DOWN_SOFT_DESCENT_MAX_PENALTY = 6.0
 STAIR_STRAIGHT_CMD_PROB = 0.50               # 50% pure straight (vy=wz=0) commands on stairs & curbs
-STAIR_STRAIGHT_COURSE_WEIGHT = -0.50         # Velocity-independent +-3 deg deadband heading + vy/wz guard
+STAIR_STRAIGHT_COURSE_WEIGHT = -0.60         # v0.5.6: firmer +-3 deg deadband heading hold across stairs, crossfall, slopes & obstacles
+STAIR_STRAIGHT_COURSE_TERRAINS = (
+    "pyramid_stairs_inv",
+    "pyramid_stairs",
+    "single_curb_step",
+    "crossfall",
+    "hf_pyramid_slope_inv",
+    "hf_pyramid_slope",
+    "shallow_gutter",
+    "offset_pavers",
+    "boxes",
+)
 STAIR_STRAIGHT_YAW_DEADBAND_RAD = math.radians(3.0)
 STAIR_STRAIGHT_MAX_PENALTY = 6.0
 FRESH_GAIT_CONTACT_THRESHOLD_N = 10.0        # Wheel normal-contact threshold (~8% of 120 N static per-wheel load)
@@ -276,8 +290,8 @@ FRESH_WHEEL_RADIUS_M = 0.10                  # Exact thunder_v5.urdf wheel colli
 FRESH_WHEEL_SLIP_WEIGHT = -0.60              # Unified grounded skid + airborne overspin + anti-backroll across all terrains
 FRESH_WHEEL_GND_SLIP_DEADBAND = 0.15
 FRESH_WHEEL_GND_YAW_DEADBAND_SCALE = 0.55
-FRESH_WHEEL_GND_LAT_DEADBAND = 0.08          # v0.5.5: grounded wheel lateral drag deadband (m/s); clears gentle curves & tire flex
-FRESH_WHEEL_GND_LAT_SCALE = 2.5              # v0.5.5: penalizes grounded wheel sideways scuffing/dragging during spot-yaw, lateral & crossfall
+FRESH_WHEEL_GND_LAT_DEADBAND = 0.12          # v0.5.6: smooth-only lateral drag deadband (0.12 m/s keeps vy=0.8 free & stairs exempt)
+FRESH_WHEEL_GND_LAT_SCALE = 1.5              # v0.5.6: smooth-only lateral scuff guard (zero dragging on spot-yaw/lateral without choking L9 stairs)
 FRESH_WHEEL_AIR_SPEED_MARGIN = 0.35
 FRESH_WHEEL_YAW_MARGIN_SCALE = 0.35
 FRESH_WHEEL_REVERSE_SCALE = 2.5
@@ -406,19 +420,23 @@ def scheduled_ppo_hyperparams(
     prior_updates: int = 0,
     *,
     entropy_init: float = ENTROPY_COEF,
+    warmstart_entropy_init: float = WARMSTART_ENTROPY_COEF_INIT,
     entropy_final: float = ENTROPY_COEF_FINAL,
     desired_kl_init: float = DESIRED_KL_INIT,
+    warmstart_desired_kl_init: float = WARMSTART_DESIRED_KL_INIT,
     desired_kl_final: float = DESIRED_KL_FINAL,
     student_lr_init: float = STUDENT_ENC_LR_INIT,
     student_lr_final: float = STUDENT_ENC_LR_FINAL,
     warmstart_student_lr_init: float = WARMSTART_MAX_LEARNING_RATE,
+    warmstart_student_lr_final: float = WARMSTART_STUDENT_ENC_LR_FINAL,
 ) -> tuple[float, float, float]:
     """Linearly anneal PPO entropy_coef, desired_kl, and student encoder LR in late fine-tuning.
 
-    On warmstart runs (``prior_updates > 0``), caps student encoder LR at
-    ``warmstart_student_lr_init`` (3e-4) from iter 0 so cold-Adam never shocks converged
-    warmstart weights, holds exploration across local updates ``[0, 1000]``, and smoothly
-    anneals entropy/KL across ``[1000, 3000]``. Fresh runs anneal across ``[5000, 9000]``.
+    On warmstart runs (``prior_updates > 0``), uses low-jitter polish hyperparameters
+    (entropy ``warmstart_entropy_init -> entropy_final``, KL ``warmstart_desired_kl_init -> desired_kl_final``,
+    and student encoder LR ``warmstart_student_lr_init -> warmstart_student_lr_final``) holding briefly across
+    ``[0, ENTROPY_ANNEAL_START_LOCAL_ITER]`` and annealing smoothly through ``ENTROPY_ANNEAL_END_LOCAL_ITER``.
+    Fresh runs retain full exploration ``[0, 5000]`` and anneal across ``[5000, 9000]``.
     """
     it = max(0.0, float(local_iteration))
     if not math.isfinite(it):
@@ -426,20 +444,24 @@ def scheduled_ppo_hyperparams(
     if int(prior_updates) > 0:
         start = float(ENTROPY_ANNEAL_START_LOCAL_ITER)
         end = float(ENTROPY_ANNEAL_END_LOCAL_ITER)
+        eff_ent_init = min(float(entropy_init), float(warmstart_entropy_init))
+        eff_kl_init = min(float(desired_kl_init), float(warmstart_desired_kl_init))
         eff_stu_init = min(float(student_lr_init), float(warmstart_student_lr_init))
-        eff_stu_final = min(float(student_lr_final), eff_stu_init)
+        eff_stu_final = min(float(student_lr_final), float(warmstart_student_lr_final), eff_stu_init)
     else:
         start = float(ENTROPY_ANNEAL_FRESH_START_ITER)
         end = float(ENTROPY_ANNEAL_FRESH_END_ITER)
+        eff_ent_init = float(entropy_init)
+        eff_kl_init = float(desired_kl_init)
         eff_stu_init = float(student_lr_init)
         eff_stu_final = float(student_lr_final)
     alpha = max(0.0, min(1.0, (it - start) / max(end - start, 1.0)))
     if alpha <= 0.0:
-        return float(entropy_init), float(desired_kl_init), eff_stu_init
+        return eff_ent_init, eff_kl_init, eff_stu_init
     if alpha >= 1.0:
         return float(entropy_final), float(desired_kl_final), eff_stu_final
-    ent = float(entropy_init) + alpha * (float(entropy_final) - float(entropy_init))
-    kl = float(desired_kl_init) + alpha * (float(desired_kl_final) - float(desired_kl_init))
+    ent = eff_ent_init + alpha * (float(entropy_final) - eff_ent_init)
+    kl = eff_kl_init + alpha * (float(desired_kl_final) - eff_kl_init)
     stu_lr = eff_stu_init + alpha * (eff_stu_final - eff_stu_init)
     return ent, kl, stu_lr
 

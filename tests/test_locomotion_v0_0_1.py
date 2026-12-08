@@ -120,8 +120,8 @@ from thunder_lab3.tasks.thunder.config import (
 
 class LocomotionV001OfflineTests(unittest.TestCase):
     def test_release_version_identifiers_and_cli_terrain_parity(self):
-        self.assertEqual(thunder_lab3.__version__, "0.5.5")
-        self.assertEqual(VERSION, "0.5.5")
+        self.assertEqual(thunder_lab3.__version__, "0.5.6")
+        self.assertEqual(VERSION, "0.5.6")
         self.assertEqual(LOCOMOTION_TASK_ID, "Thunder-Locomotion-v0")
         self.assertEqual(FRESH_TASK_ID, "Thunder-Locomotion-v0")
         self.assertEqual(LEGACY_TASK_ID, "Thunder-Newpose-Newton3-v0")
@@ -130,7 +130,7 @@ class LocomotionV001OfflineTests(unittest.TestCase):
         self.assertEqual(ENTROPY_COEF, 0.005)
         self.assertEqual(TEACHER_ENV_RATIO, 0.40)
         self.assertEqual(STUDENT_PPO_GRAD_COEF, 0.30)
-        self.assertEqual(WARMSTART_MAX_LEARNING_RATE, 3.0e-4)
+        self.assertEqual(WARMSTART_MAX_LEARNING_RATE, 2.0e-4)
         self.assertEqual(FRICTION_RANGE, (0.45, 1.50))
         self.assertEqual(IMU_TILT_BIAS_RAD, 0.04)
         self.assertEqual(SOLVER_NJMAX, 512)
@@ -159,7 +159,7 @@ class LocomotionV001OfflineTests(unittest.TestCase):
         self.assertEqual(LEG_JOINT_FRICTION_RANGE_NM, (0.0, 1.5))
         self.assertEqual(WHEEL_JOINT_FRICTION_RANGE_NM, (0.0, 0.30))
         self.assertEqual(CONTACT_FORCE_THRESHOLD_N, 1000.0)
-        self.assertEqual(UNDESIRED_CONTACT_THRESHOLD_N, 50.0)
+        self.assertEqual(UNDESIRED_CONTACT_THRESHOLD_N, 35.0)
         self.assertEqual(UNDESIRED_CONTACT_FORCE_SCALE_N, 200.0)
         self.assertEqual(UNDESIRED_CONTACT_MAX_FORCE_PENALTY, 3.0)
         self.assertEqual(UNDESIRED_CONTACT_MAX_TOTAL, 10.0)
@@ -178,7 +178,7 @@ class LocomotionV001OfflineTests(unittest.TestCase):
         self.assertEqual(FRESH_HIP_OUTWARD_L1_SCALE, 2.5)
         self.assertEqual(FRESH_HIP_OUTWARD_L2_SCALE, 20.0)
         self.assertEqual(FRESH_HIP_OVER_INWARD_RAD, 0.175)
-        self.assertEqual(FRESH_HIP_OVER_INWARD_L2_SCALE, 18.0)
+        self.assertEqual(FRESH_HIP_OVER_INWARD_L2_SCALE, 14.0)
         self.assertEqual(FRESH_EXCESS_TILT_WEIGHT, -10.0)
         self.assertEqual(FRESH_MAX_PITCH_DEG, 42.0)
         self.assertEqual(FRESH_MAX_ROLL_DEG, 2.0)

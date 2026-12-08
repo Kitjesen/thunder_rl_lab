@@ -173,6 +173,7 @@ from .config import (
     STAIRS_DOWN_SOFT_DESCENT_WEIGHT,
     STAIR_OBLIQUE_MAX_RAD,
     STAIR_OBLIQUE_SPAWN_PROB,
+    STAIR_STRAIGHT_COURSE_TERRAINS,
     STAIR_STRAIGHT_COURSE_WEIGHT,
     STAIR_STRAIGHT_MAX_PENALTY,
     STAIR_STRAIGHT_YAW_DEADBAND_RAD,
@@ -505,6 +506,7 @@ class FreshRewardsCfg(RewardsCfg):
     stair_straight_course_l2=RewardTermCfg(func=mdp.StairStraightCourse,
         weight=STAIR_STRAIGHT_COURSE_WEIGHT,
         params={'command_name':'base_velocity',
+                'terrains':STAIR_STRAIGHT_COURSE_TERRAINS,
                 'yaw_deadband_rad':STAIR_STRAIGHT_YAW_DEADBAND_RAD,
                 'max_penalty':STAIR_STRAIGHT_MAX_PENALTY})
     wheel_slip_and_overspin_l2=RewardTermCfg(func=mdp.wheel_slip_and_overspin_l2,
@@ -516,6 +518,10 @@ class FreshRewardsCfg(RewardsCfg):
                 'gnd_yaw_deadband_scale':FRESH_WHEEL_GND_YAW_DEADBAND_SCALE,
                 'gnd_lat_deadband':FRESH_WHEEL_GND_LAT_DEADBAND,
                 'gnd_lat_scale':FRESH_WHEEL_GND_LAT_SCALE,
+                'gnd_lat_smooth_terrains':mdp.SMOOTH_ROLLING_TERRAINS+mdp.CROSSFALL_TERRAINS,
+                'height_sensor_cfg':HEIGHT_SCANNER,
+                'local_flat_x':FRESH_LOCAL_FLAT_X,
+                'local_flat_max_ptp_m':FRESH_LOCAL_FLAT_MAX_PTP_M,
                 'air_margin':FRESH_WHEEL_AIR_SPEED_MARGIN,'yaw_margin_scale':FRESH_WHEEL_YAW_MARGIN_SCALE,
                 'reverse_scale':FRESH_WHEEL_REVERSE_SCALE,
                 'reverse_yaw_scale':FRESH_WHEEL_REVERSE_YAW_SCALE})

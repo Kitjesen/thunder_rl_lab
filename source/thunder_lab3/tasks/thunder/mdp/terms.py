@@ -2289,6 +2289,10 @@ def wheel_slip_and_overspin_l2(env, wheel_joint_cfg, wheel_body_cfg, sensor_cfg,
                                contact_threshold_n=10.0, gnd_slip_deadband=0.15,
                                gnd_yaw_deadband_scale=0.55,
                                gnd_lat_deadband=0.08, gnd_lat_scale=0.0,
+                               gnd_lat_smooth_terrains=None,
+                               height_sensor_cfg=None,
+                               local_flat_x=(-0.5, 0.55), local_flat_y=(-0.4, 0.4),
+                               local_flat_max_ptp_m=0.03,
                                air_margin=0.35, yaw_margin_scale=0.35,
                                reverse_scale=2.5, reverse_cmd_threshold=0.2,
                                reverse_yaw_scale=1.0,
@@ -2315,7 +2319,13 @@ def wheel_slip_and_overspin_l2(env, wheel_joint_cfg, wheel_body_cfg, sensor_cfg,
     gnd_cost = c * gnd_err.square()
     if float(gnd_lat_scale) > 0.0:
         gnd_lat_err = (v_foot_b[..., 1].abs() - float(gnd_lat_deadband)).clamp_min(0.0)
-        gnd_cost = gnd_cost + float(gnd_lat_scale) * c * gnd_lat_err.square()
+        lat_cost = float(gnd_lat_scale) * c * gnd_lat_err.square()
+        if gnd_lat_smooth_terrains is not None:
+            on_smooth = _terrain_type_mask(env, gnd_lat_smooth_terrains) | _local_flat_mask_cfg(
+                env, height_sensor_cfg, local_flat_x, local_flat_y, local_flat_max_ptp_m
+            )
+            lat_cost = torch.where(on_smooth[:, None], lat_cost, 0.0)
+        gnd_cost = gnd_cost + lat_cost
 
     if float(reverse_scale) > 0.0:
         cmd_vx = cmd[:, 0:1]

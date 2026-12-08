@@ -432,16 +432,24 @@ class FullContractTest(unittest.TestCase):
         # 41 non-zero initial terms (+ stair_drop_edge_penalty starting at 0.0 -> -1.0 via curriculum)
         self.assertEqual(len(weights(fresh)),41)
         self.assertEqual(fresh.hip_pos_penalty_l1.params['outward_l2_scale'],20.0)
-        self.assertEqual(fresh.hip_pos_penalty_l1.params['over_inward_l2_scale'],18.0)
+        self.assertEqual(fresh.hip_pos_penalty_l1.params['over_inward_l2_scale'],14.0)
         self.assertEqual(fresh.hip_splay_l2.params['lateral_std'],0.22)
         self.assertEqual(fresh.rough_swing_clearance_reward.params['flat_turn_cmd_threshold'],0.15)
         self.assertEqual(fresh.rough_swing_clearance_reward.params['flat_turn_target_clearance_m'],0.075)
         self.assertEqual(fresh.rough_swing_clearance_reward.params['flat_turn_scale'],1.5)
-        self.assertEqual(fresh.wheel_slip_and_overspin_l2.params['gnd_lat_deadband'],0.08)
-        self.assertEqual(fresh.wheel_slip_and_overspin_l2.params['gnd_lat_scale'],2.5)
+        self.assertEqual(fresh.wheel_slip_and_overspin_l2.params['gnd_lat_deadband'],0.12)
+        self.assertEqual(fresh.wheel_slip_and_overspin_l2.params['gnd_lat_scale'],1.5)
+        self.assertEqual(
+            fresh.wheel_slip_and_overspin_l2.params['gnd_lat_smooth_terrains'],
+            mdp.SMOOTH_ROLLING_TERRAINS+mdp.CROSSFALL_TERRAINS,
+        )
         self.assertEqual(fresh.uneven_wheel_stumble_penalty.params['reverse_scrub_scale'],2.0)
         self.assertIs(fresh.stairs_down_soft_descent.func,mdp.stairs_down_soft_descent)
         self.assertIs(fresh.stair_straight_course_l2.func,mdp.StairStraightCourse)
+        self.assertIn('crossfall',fresh.stair_straight_course_l2.params['terrains'])
+        self.assertIn('offset_pavers',fresh.stair_straight_course_l2.params['terrains'])
+        self.assertIn('shallow_gutter',fresh.stair_straight_course_l2.params['terrains'])
+        self.assertNotIn('flat',fresh.stair_straight_course_l2.params['terrains'])
 
     def test_velocity_stall_penalty_semantics_and_mirror_invariance(self):
         # Envs: 0=stalled fwd, 1=moving >=50% fwd, 2=standing, 3=spot turn,
@@ -1807,6 +1815,42 @@ class FullContractTest(unittest.TestCase):
         self.assertAlmostEqual(float(sl[1]), 2.0 * 2.5 * (0.20 ** 2), places=5)
         self.assertAlmostEqual(float(sl[2]), 0.0, places=6)
         self.assertAlmostEqual(float(sl[1]), float(sl[3]), places=6)
+
+        # 3) v0.5.6: smooth-only grounded lateral drag exempts stairs (frees L9 Step 1-2 compliance)
+        #    while still penalizing flat & crossfall scuffing with exact L/R symmetry.
+        sc2.terrain = NS(
+            cfg=NS(terrain_type='generator', terrain_generator=NS(sub_terrains={'flat': None, 'pyramid_stairs_inv': None, 'crossfall': None})),
+            terrain_types=torch.tensor([0, 0, 1, 2]),
+        )
+        v_foot3 = torch.zeros(m, 4, 3)
+        f_lat3 = torch.zeros(m, 4, 3)
+        # Env 0: flat dragging +0.32 (excess 0.20 beyond 0.12 deadband)
+        f_lat3[0, [0, 3], 2] = 120.0; v_foot3[0, [0, 3], 1] = 0.32
+        # Env 1: flat exact L/R mirror (-0.32)
+        f_lat3[1, [1, 2], 2] = 120.0; v_foot3[1, [1, 2], 1] = -0.32
+        # Env 2: pyramid_stairs_inv with lateral compliance +0.32 -> MUST be 0.0 (exempt!)
+        f_lat3[2, [0, 3], 2] = 120.0; v_foot3[2, [0, 3], 1] = 0.32
+        # Env 3: crossfall dragging +0.32 -> penalized identically to flat
+        f_lat3[3, [0, 3], 2] = 120.0; v_foot3[3, [0, 3], 1] = 0.32
+        sc2['robot'].data.body_lin_vel_w = v_foot3
+        sc2.sensors['contact_forces'].data.net_normal_forces_w = f_lat3
+        lat_masks = {
+            'flat': torch.tensor([True, True, False, False]),
+            'pyramid_stairs_inv': torch.tensor([False, False, True, False]),
+            'crossfall': torch.tensor([False, False, False, True]),
+        }
+        with patch.object(mdp, 'get_terrain_masks', return_value=lat_masks):
+            sl_smooth = mdp.wheel_slip_and_overspin_l2(
+                env2, NS(name='robot', joint_ids=[0, 1, 2, 3]), NS(name='robot', body_ids=[0, 1, 2, 3]),
+                NS(name='contact_forces', body_ids=[0, 1, 2, 3]),
+                gnd_lat_deadband=0.12, gnd_lat_scale=1.5,
+                gnd_lat_smooth_terrains=('flat', 'crossfall'),
+            )
+        expected_lat = 2.0 * 1.5 * (0.20 ** 2)
+        self.assertAlmostEqual(float(sl_smooth[0]), expected_lat, places=5)
+        self.assertAlmostEqual(float(sl_smooth[1]), expected_lat, places=5)
+        self.assertAlmostEqual(float(sl_smooth[2]), 0.0, places=6)
+        self.assertAlmostEqual(float(sl_smooth[3]), expected_lat, places=5)
 
 
 if __name__=='__main__':unittest.main()
