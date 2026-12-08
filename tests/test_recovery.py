@@ -934,6 +934,24 @@ class TestRecoveryConfigAndSafety(unittest.TestCase):
         self.assertEqual(float(jam[1]), 0.0)    # Actively rolling -> zero
         self.assertGreater(float(jam[2]), 1.8)  # Fallen + stalled + 80 Nm zero-vel -> strong unjam signal
 
+    def test_v009_scissor_poses_valid_symmetric_and_rate_limit_aligned(self):
+        from thunder_lab3.tasks.recovery.config import (
+            RECOVERY_LEG_TARGET_RATE_LIMIT,
+            RECOVERY_SCISSOR_LEFT_POSE,
+            RECOVERY_SCISSOR_RIGHT_POSE,
+        )
+        from thunder_lab3.tasks.thunder.mdp.privileged import JOINTS
+
+        self.assertAlmostEqual(RECOVERY_LEG_TARGET_RATE_LIMIT, 8.8, places=5)
+        for name, (lo, hi) in RECOVERY_LEG_TARGET_BOUNDS.items():
+            self.assertTrue(lo + 0.05 < RECOVERY_SCISSOR_RIGHT_POSE[name] < hi - 0.05, f"RIGHT[{name}]")
+            self.assertTrue(lo + 0.05 < RECOVERY_SCISSOR_LEFT_POSE[name] < hi - 0.05, f"LEFT[{name}]")
+        # Exact sagittal mirror: mirror(RIGHT) == LEFT under RECOVERY_ACTION_PERM_16 with negation
+        vec_r = torch.tensor([RECOVERY_SCISSOR_RIGHT_POSE[n] for n in JOINTS], dtype=torch.float32)
+        vec_l = torch.tensor([RECOVERY_SCISSOR_LEFT_POSE[n] for n in JOINTS], dtype=torch.float32)
+        perm = torch.tensor(RECOVERY_ACTION_PERM_16, dtype=torch.long)
+        torch.testing.assert_close(-vec_r.index_select(0, perm), vec_l)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -14,6 +14,8 @@ from ..config import (
     RECOVERY_PRONE_COLLAPSE_POSE,
     RECOVERY_PUSH_ANG_VEL_RANGE,
     RECOVERY_PUSH_LIN_VEL_RANGE,
+    RECOVERY_SCISSOR_LEFT_POSE,
+    RECOVERY_SCISSOR_RIGHT_POSE,
     hard_pose_probability,
 )
 
@@ -83,6 +85,17 @@ def _joint_bounds_tensors(robot, device, dtype):
     )
     robot._recovery_joint_bounds_cache = (key, *out)
     return out
+
+
+def _scissor_pose_tensors(robot, device, dtype):
+    key = (tuple(robot.joint_names), device, dtype)
+    cache = getattr(robot, "_recovery_scissor_pose_cache", None)
+    if cache is not None and cache[0] == key:
+        return cache[1], cache[2]
+    q_r = torch.tensor([float(RECOVERY_SCISSOR_RIGHT_POSE[name]) for name in robot.joint_names], device=device, dtype=dtype)
+    q_l = torch.tensor([float(RECOVERY_SCISSOR_LEFT_POSE[name]) for name in robot.joint_names], device=device, dtype=dtype)
+    robot._recovery_scissor_pose_cache = (key, q_r, q_l)
+    return q_r, q_l
 
 
 def reset_recovery_full_pose(
@@ -249,6 +262,19 @@ def reset_recovery_full_pose(
     q_col = (q_prone.unsqueeze(0) + (torch.rand((n, len(q_lo)), device=dev, dtype=dtype) * 2.0 - 1.0) * 0.45).clamp(q_lo + 0.03, q_hi - 0.03)
     q_def = (q_default.unsqueeze(0) + (torch.rand((n, len(q_lo)), device=dev, dtype=dtype) * 2.0 - 1.0) * 0.55).clamp(q_lo + 0.03, q_hi - 0.03)
     q_init = torch.where((ju < 0.40).unsqueeze(-1), q_rand, torch.where((ju < 0.75).unsqueeze(-1), q_col, q_def))
+    # Anti-forgetting: 25% of supine resets explicitly start in pre-crossed ipsilateral shin tangles (50/50 R/L)
+    # so PPO continuously practices clean leg uncrossing through 3,000+ iters (prevents late-stage #4/#5/#66 drift).
+    scissor_mask = m3 & (torch.rand(n, device=dev) < 0.25)
+    if scissor_mask.any():
+        q_sc_r, q_sc_l = _scissor_pose_tensors(robot, dev, dtype)
+        use_r = (torch.rand(n, device=dev) < 0.50).unsqueeze(-1)
+        q_sc_base = torch.where(use_r, q_sc_r.unsqueeze(0), q_sc_l.unsqueeze(0))
+        hip_mask = torch.tensor([name.endswith("_hip_joint") for name in robot.joint_names], device=dev)
+        jitter_scale = torch.where(hip_mask, 0.12, 0.28).to(dtype=dtype).unsqueeze(0)
+        q_sc = (q_sc_base + (torch.rand((n, len(q_lo)), device=dev, dtype=dtype) * 2.0 - 1.0) * jitter_scale).clamp(
+            q_lo + 0.05, q_hi - 0.05
+        )
+        q_init = torch.where(scissor_mask.unsqueeze(-1), q_sc, q_init)
     # Zero wheel initial angles (continuous joints)
     wheel_mask = torch.tensor([name.endswith("_foot_joint") for name in robot.joint_names], device=dev)
     q_init = torch.where(wheel_mask.unsqueeze(0), torch.zeros_like(q_init), q_init)

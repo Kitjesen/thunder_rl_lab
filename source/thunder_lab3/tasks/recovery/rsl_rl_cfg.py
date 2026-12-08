@@ -80,19 +80,20 @@ class ThunderRecoveryMoeCtsRunnerCfg(RslRlMoeCtsRunnerCfg):
 
 @configclass
 class ThunderRecoveryPolishMoeCtsRunnerCfg(ThunderRecoveryMoeCtsRunnerCfg):
-    """v0.0.8 3,000-iter anti-scissor-jam polish runner (warmstart from v0.0.7 model_1001.pt).
+    """v0.0.9 3,000-iter anti-forgetting speed & dead-still polish runner (warmstart from v0.0.8 model_1501.pt).
 
-    Adds full ipsilateral shin-shin + wheel-shin segment clearance and high-torque zero-motion jam breaker,
-    with tighter KL trust region (desired_kl=0.006, clip_param=0.15) for smooth long-horizon 3,000-iter convergence.
+    Pairs 25% pre-crossed ipsilateral supine scissor resets with brisk grounded urgency (rl=8.8 rad/s,
+    fallen_time=-4.6, rate_progress=7.5), tighter standing brake (-2.4), and calm Student LR (1.2e-4)
+    so late checkpoints never forget #4/#5/#66 uncrossing or drift in standing tail.
     """
 
     max_iterations = 3000
     save_interval = 500
 
     def __post_init__(self):
-        self.algorithm.learning_rate = 1.2e-4
-        self.algorithm.student_encoder_learning_rate = 2.0e-4
-        self.algorithm.desired_kl = 0.006
+        self.algorithm.learning_rate = 1.0e-4
+        self.algorithm.student_encoder_learning_rate = 1.2e-4
+        self.algorithm.desired_kl = 0.005
         self.algorithm.clip_param = 0.15
-        self.algorithm.entropy_coef = 0.0005
+        self.algorithm.entropy_coef = 0.0004
         self.algorithm.symmetry_cfg.use_symmetric_augmentation = True

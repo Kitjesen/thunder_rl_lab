@@ -292,11 +292,11 @@ class RecoveryRewardsCfg:
     upright_progress = RewardTermCfg(func=rec_mdp.upright_progress, weight=7.5)
     upright_rate_progress = RewardTermCfg(
         func=rec_mdp.upright_rate_progress,
-        weight=6.0,
-        params={"rollback_penalty_scale": 4.0, "active_after_step": 12, "max_rate": 3.4},
+        weight=7.5,
+        params={"rollback_penalty_scale": 4.0, "active_after_step": 12, "max_rate": 4.0},
     )
     fallen_time_penalty = RewardTermCfg(
-        func=rec_mdp.fallen_time_penalty, weight=-3.2, params={"active_after_s": 0.20}
+        func=rec_mdp.fallen_time_penalty, weight=-4.6, params={"active_after_s": 0.20}
     )
     fallen_stall_penalty = RewardTermCfg(
         func=rec_mdp.fallen_stall_penalty,
@@ -334,7 +334,7 @@ class RecoveryRewardsCfg:
     four_wheel_support = RewardTermCfg(func=rec_mdp.four_wheel_support, weight=1.5)
     upright_stillness_hold = RewardTermCfg(
         func=rec_mdp.upright_stillness_hold,
-        weight=8.0,
+        weight=9.0,
         params={
             "w_var": 0.04,
             "v_var": 0.06,
@@ -347,7 +347,7 @@ class RecoveryRewardsCfg:
     )
     standing_joint_freeze = RewardTermCfg(
         func=rec_mdp.standing_joint_freeze_l2,
-        weight=-1.5,
+        weight=-2.4,
         params={
             "min_height": 0.38,
             "min_neg_gz": 0.94,
@@ -414,7 +414,7 @@ class RecoveryRewardsCfg:
     safe_flip_speed_cap = RewardTermCfg(
         func=rec_mdp.safe_flip_speed_cap,
         weight=-1.80,
-        params={"base_cap": 3.2, "leg_cap": 5.0, "leg_weight": 0.35, "unbounded": True},
+        params={"base_cap": 3.6, "leg_cap": 5.6, "leg_weight": 0.35, "unbounded": True},
     )
 
     # 3. Hardware thermal, hydraulic smoothness, unclipped raw actions & joint limits
@@ -449,7 +449,7 @@ class RecoveryRewardsCfg:
     leg_joint_vel_l2 = RewardTermCfg(func=rec_mdp.leg_joint_vel_l2, weight=-0.020, params={"fallen_floor": 0.35})
     leg_action_rate_l2 = RewardTermCfg(func=rec_mdp.leg_action_rate_l2, weight=-0.045, params={"fallen_floor": 0.35})
     leg_target_rate_l2 = RewardTermCfg(
-        func=rec_mdp.leg_target_rate_l2, weight=-0.025, params={"fallen_floor": 0.35, "rate_scale": 7.5}
+        func=rec_mdp.leg_target_rate_l2, weight=-0.025, params={"fallen_floor": 0.35, "rate_scale": 8.8}
     )
     leg_pos_soft_limits = RewardTermCfg(
         func=rec_mdp.leg_pos_soft_limits,
