@@ -72,7 +72,7 @@ class ThunderFreshMoeCtsRunnerCfg(ThunderMoeCtsRunnerCfg):
     """Thunder Locomotion v0.0.1 MoE-CTS runner defaults; legacy log-std config is unchanged."""
     experiment_name = EXPERIMENT_NAME
     clip_rewards = 10.0
-    save_interval = 500
+    save_interval = 250
     max_iterations = 100000
 
     def __post_init__(self):

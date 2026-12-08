@@ -1,0 +1,334 @@
+"""Offline and IsaacLab CPU tests for v0.0.13c straightness, dual-exp tracking, and dynamic ratio updater."""
+from __future__ import annotations
+
+import json
+import math
+import tempfile
+from pathlib import Path
+from types import SimpleNamespace as NS
+import unittest
+from unittest.mock import patch
+
+import torch
+
+from thunder_lab3.tasks.thunder.config import (
+    FRESH_TERRAIN_COL_COUNTS,
+    STAIR_STRAIGHT_ALIGN_YAW_STD_RAD,
+)
+from thunder_lab3.tasks.thunder.dynamic_sampler import (
+    DYNAMIC_REWARD_FORBIDDEN_TERMS,
+    DYNAMIC_REWARD_MAX_MULT,
+    DYNAMIC_REWARD_MIN_MULT,
+    DYNAMIC_TERRAIN_MAX_MULT,
+    DYNAMIC_TERRAIN_MIN_MULT,
+    clamp_and_normalize_terrain_shares,
+    compute_dynamic_weights_from_eval,
+    poll_dynamic_weights,
+    rebalance_reset_env_terrains,
+    sanitize_dynamic_payload,
+    terrain_shares_to_column_probs,
+)
+
+try:
+    import isaaclab  # noqa: F401
+    import isaaclab_newton  # noqa: F401
+    import go2_rl_lab.tasks  # noqa: F401
+    HAS_ISAACLAB = True
+except ImportError:
+    HAS_ISAACLAB = False
+
+
+class DynamicSamplerOfflineTests(unittest.TestCase):
+    def test_clamp_and_normalize_terrain_shares_and_column_probs(self):
+        shares = clamp_and_normalize_terrain_shares(
+            {"long_stairs_up": 99.0, "wave": 0.01, "flat": float("nan")},
+            FRESH_TERRAIN_COL_COUNTS,
+        )
+        self.assertAlmostEqual(sum(shares.values()), 1.0, places=9)
+        # long_stairs_up (3 cols * 2.5 = 7.5) vs wave (1 col * 0.4 = 0.4) -> exact ratio 18.75
+        self.assertAlmostEqual(
+            shares["long_stairs_up"] / shares["wave"],
+            (FRESH_TERRAIN_COL_COUNTS["long_stairs_up"] * DYNAMIC_TERRAIN_MAX_MULT)
+            / (FRESH_TERRAIN_COL_COUNTS["wave"] * DYNAMIC_TERRAIN_MIN_MULT),
+            places=6,
+        )
+        col_names = [k for k, c in FRESH_TERRAIN_COL_COUNTS.items() for _ in range(c)]
+        col_probs = terrain_shares_to_column_probs(shares, col_names)
+        self.assertEqual(len(col_probs), 32)
+        self.assertAlmostEqual(sum(col_probs), 1.0, places=9)
+        # Sum of column probs per family must equal family share
+        for fam in ("flat", "long_stairs_up", "wide_stairs_up", "wave"):
+            fam_sum = sum(p for p, nm in zip(col_probs, col_names) if nm == fam)
+            self.assertAlmostEqual(fam_sum, shares[fam], places=9)
+
+    def test_sanitize_dynamic_payload_bounds_and_forbids_curriculum_terms(self):
+        san = sanitize_dynamic_payload({
+            "version": 3,
+            "source_ckpt": "model_501.pt",
+            "terrain_multipliers": {"flat": 10.0, "wave": -5.0},
+            "maneuver_probs": {
+                "stair_maneuver_prob": 0.99,
+                "stair_straight_cmd_prob": 0.10,
+                "stair_submix_probs": [0.0, 2.0, 2.0, 0.0],
+            },
+            "friction_probs": {"low_friction_prob": 0.9, "split_friction_prob": 0.9},
+            "reward_multipliers": {
+                "lin_vel_z_l2": 1.4,
+                "cropped_ground_height": 1.4,
+                "undesired_contacts": 1.4,
+                "hip_torque_deadband_l2": 5.0,
+                "stair_straight_course_l2": 0.1,
+            },
+        })
+        self.assertLessEqual(san["maneuver_probs"]["stair_maneuver_prob"], 0.48)
+        self.assertGreaterEqual(san["maneuver_probs"]["stair_straight_cmd_prob"], 0.55)
+        self.assertAlmostEqual(sum(san["maneuver_probs"]["stair_submix_probs"]), 1.0, places=9)
+        self.assertLessEqual(
+            san["friction_probs"]["low_friction_prob"] + san["friction_probs"]["split_friction_prob"],
+            0.42 + 1e-6,
+        )
+        for bad in DYNAMIC_REWARD_FORBIDDEN_TERMS:
+            self.assertNotIn(bad, san["reward_multipliers"])
+        self.assertEqual(san["reward_multipliers"]["hip_torque_deadband_l2"], DYNAMIC_REWARD_MAX_MULT)
+        self.assertEqual(san["reward_multipliers"]["stair_straight_course_l2"], DYNAMIC_REWARD_MIN_MULT)
+
+    def test_poll_dynamic_weights_mtime_idempotent_rewards_and_rebalance_levels(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            wpath = Path(tmp) / "dynamic_weights.json"
+            payload = {
+                "version": 1,
+                "source_ckpt": "model_251.pt",
+                "terrain_multipliers": {"flat": 0.5, "long_stairs_up": 2.4},
+                "maneuver_probs": {
+                    "stair_maneuver_prob": 0.40,
+                    "stair_straight_cmd_prob": 0.78,
+                    "stair_submix_probs": [0.18, 0.32, 0.40, 0.10],
+                },
+                "reward_multipliers": {"hip_torque_deadband_l2": 1.30, "undesired_contacts": 1.40},
+            }
+            wpath.write_text(json.dumps(payload), encoding="utf-8")
+
+            terms = {
+                "hip_torque_deadband_l2": NS(weight=-1.6e-3),
+                "undesired_contacts": NS(weight=-2.5),
+            }
+            rm = NS(
+                get_term_cfg=lambda nm: terms[nm],
+                set_term_cfg=lambda nm, cfg: terms.__setitem__(nm, cfg),
+            )
+            # 2-terrain synthetic grid: col 0 = flat (L9), col 1 = long_stairs_up (L3)
+            num_envs = 200
+            terrain_types = torch.cat([torch.zeros(100, dtype=torch.long), torch.ones(100, dtype=torch.long)])
+            terrain_levels = torch.cat([torch.full((100,), 9, dtype=torch.long), torch.full((100,), 3, dtype=torch.long)])
+            origins = torch.zeros(10, 2, 3)
+            for r in range(10):
+                for c in range(2):
+                    origins[r, c] = torch.tensor([float(r), float(c * 10), 0.0])
+            lookup = NS(names=("flat", "long_stairs_up"), column_types=torch.tensor([0, 1], dtype=torch.long))
+            sub_terrains = {"flat": NS(proportion=0.5), "long_stairs_up": NS(proportion=0.5)}
+            terrain = NS(
+                cfg=NS(fixed_level=None, terrain_generator=NS(num_cols=2, sub_terrains=sub_terrains)),
+                _position_lookup=lookup,
+                _assigned_terrain_masks={"stale": True},
+                terrain_types=terrain_types,
+                terrain_levels=terrain_levels,
+                terrain_origins=origins,
+                env_origins=origins[terrain_levels, terrain_types].clone(),
+            )
+            env = NS(
+                num_envs=num_envs,
+                device="cpu",
+                _thunder_log_dir=tmp,
+                scene=NS(terrain=terrain),
+                reward_manager=rm,
+            )
+
+            # First poll applies cleanly; second poll with same mtime is a no-op
+            self.assertTrue(poll_dynamic_weights(env, iteration=10, poll_interval_iters=10))
+            self.assertFalse(poll_dynamic_weights(env, iteration=20, poll_interval_iters=10))
+            self.assertAlmostEqual(terms["hip_torque_deadband_l2"].weight, -1.6e-3 * 1.30, places=9)
+            self.assertEqual(terms["undesired_contacts"].weight, -2.5)
+            self.assertAlmostEqual(env._thunder_dynamic_maneuver_cfg["stair_maneuver_prob"], 0.40, places=6)
+
+            # Update file again with multiplier=1.20 -> must apply to BASELINE (-1.6e-3), NOT compound 1.30*1.20!
+            payload["version"] = 2
+            payload["reward_multipliers"]["hip_torque_deadband_l2"] = 1.20
+            wpath.write_text(json.dumps(payload) + " ", encoding="utf-8")
+            self.assertTrue(poll_dynamic_weights(env, iteration=30, poll_interval_iters=10))
+            self.assertAlmostEqual(terms["hip_torque_deadband_l2"].weight, -1.6e-3 * 1.20, places=9)
+
+            # Rebalance all envs: migrating flat->long_stairs_up must inherit L3 (not L9!), and invalidate mask cache
+            torch.manual_seed(7)
+            changed = rebalance_reset_env_terrains(env, torch.arange(num_envs), ("flat", "long_stairs_up"))
+            self.assertTrue(changed)
+            self.assertIsNone(terrain._assigned_terrain_masks)
+            long_mask = terrain.terrain_types == 1
+            flat_mask = terrain.terrain_types == 0
+            # Expected long share = 2.4 / (0.5 + 2.4) = 82.8%
+            self.assertGreater(float(long_mask.float().mean()), 0.72)
+            # Every env now on long_stairs_up must have level 3 (never shocked to L9!)
+            self.assertTrue(bool((terrain.terrain_levels[long_mask] == 3).all()))
+            self.assertTrue(bool((terrain.terrain_levels[flat_mask] == 9).all()))
+            torch.testing.assert_close(terrain.env_origins, origins[terrain.terrain_levels, terrain.terrain_types])
+
+    def test_compute_dynamic_weights_from_eval_targets_weaknesses_and_ema_smooths(self):
+        # Simulate v0.0.13b m1001 weaknesses: +y drift, C3_05 yaw=9 deg, C2_03 fail, flat 1.0 heat=2937
+        w1 = compute_dynamic_weights_from_eval(
+            {
+                "up17_080_y": 0.16,
+                "up24_080_y": 0.20,
+                "long25_17_y": 0.63,
+                "wide45_stp": 7,
+                "wide60_y": 0.75,
+                "c4_03_y": 1.11,
+                "c3_05_yaw_deg": 9.1,
+                "c2_03_status": "FAIL_STALL",
+                "dn17_095_vx": 0.44,
+                "s2_reg_w": 679.0,
+                "c8_02_reg_w": 2622.0,
+                "up17_080_vx": 0.73,
+                "up24_080_vx": 0.66,
+                "flat_heat_10": 2937.0,
+                "flat_hip_10": 2133.0,
+                "flat_heat_20": 1940.0,
+                "flat_vx30_ratio": 0.832,
+                "mu045_24cm_stp": 7,
+                "c5_05_status": "FAIL_STALL",
+            },
+            source_ckpt="model_1001.pt",
+        )
+        self.assertGreater(w1["terrain_multipliers"]["long_stairs_up"], 1.5)
+        self.assertGreater(w1["terrain_multipliers"]["wide_stairs_up"], 1.5)
+        self.assertGreater(w1["terrain_multipliers"]["pyramid_stairs"], 1.4)
+        self.assertGreater(w1["terrain_multipliers"]["flat"], 1.7)
+        self.assertLess(w1["terrain_multipliers"]["wave"], 0.8)
+        self.assertGreater(w1["maneuver_probs"]["stair_maneuver_prob"], 0.38)
+        self.assertGreater(w1["maneuver_probs"]["stair_submix_probs"][2], 0.35)  # spot_yaw boosted
+        self.assertGreater(w1["reward_multipliers"]["hip_torque_deadband_l2"], 1.25)
+        self.assertGreater(w1["reward_multipliers"]["stair_straight_course_l2"], 1.20)
+        self.assertGreaterEqual(len(w1["reasons"]), 5)
+
+        # Second step with healthy eval smoothly relaxes back via EMA (never jumps straight to 1.0)
+        w2 = compute_dynamic_weights_from_eval({}, prev_payload=w1, ema_alpha=0.45, source_ckpt="model_1251.pt")
+        self.assertEqual(w2["version"], 2)
+        self.assertLess(w2["terrain_multipliers"]["flat"], w1["terrain_multipliers"]["flat"])
+        self.assertGreater(w2["terrain_multipliers"]["flat"], 1.15)
+
+
+@unittest.skipUnless(HAS_ISAACLAB, "Requires Isaac Lab runtime")
+class V0013cRewardTermsTests(unittest.TestCase):
+    def test_track_lin_vel_xy_dual_exp_breaks_3mps_deadzone(self):
+        from thunder_lab3.tasks.thunder.mdp.terms import track_lin_vel_xy_dual_exp
+
+        cmds = torch.tensor([[3.0, 0.0, 0.0], [0.8, 0.0, 0.0], [0.0, 0.0, 0.0]])
+        vels = torch.tensor([[0.0, 0.0, 0.0], [0.7, 0.0, 0.0], [0.0, 0.0, 0.0]])
+        env = NS(
+            scene={"robot": NS(data=NS(root_lin_vel_b=NS(torch=vels)))},
+            command_manager=NS(get_command=lambda _: cmds),
+        )
+        r = track_lin_vel_xy_dual_exp(env)
+        # At 0 -> 3.0 m/s, classic exp(-9/0.25) = 2e-16; dual_exp provides >0.015 live pull!
+        self.assertGreater(float(r[0]), 0.015)
+        self.assertGreater(float(r[1]), 0.90)
+        torch.testing.assert_close(r[2], torch.tensor(1.0), atol=1e-6, rtol=0)
+
+    def test_stair_straight_alignment_bonus_and_cardinal_realign_and_regen_down_boost(self):
+        from isaaclab.managers import SceneEntityCfg
+        from isaaclab.utils.math import quat_from_euler_xyz
+        from thunder_lab3.tasks.thunder.mdp import terms as mdp_terms
+
+        # 1. Cardinal realign snaps oblique +8 deg (0.14 rad) straight entry to 0.0 rad when prob=1.0,
+        #    and StairStraightAlignmentBonus rewards fast & straight (0 deg) while zeroing +5.8 deg crooked & standstill.
+        cmd = torch.tensor([
+            [0.8, 0.0, 0.0],  # env 0: dead-straight 0 deg, fast 0.8 m/s -> bonus ~ 1.0
+            [0.8, 0.0, 0.0],  # env 1: crooked +5.8 deg (0.101 rad), fast -> bonus < 0.001
+            [0.8, 0.0, 0.0],  # env 2: dead-straight 0 deg, stalled 0.0 m/s -> bonus = 0.0
+            [0.8, 0.0, 0.0],  # env 3: oblique +8 deg spawn snapped to 0.0 -> strong course penalty
+        ])
+        quat = quat_from_euler_xyz(torch.zeros(4), torch.zeros(4), torch.tensor([0.0, 0.0, 0.0, 0.14]))
+        lin = torch.tensor([[0.8, 0.0, 0.0], [0.8, 0.0, 0.0], [0.0, 0.0, 0.0], [0.8, 0.0, 0.0]])
+        ang = torch.zeros(4, 3)
+        grav = torch.tensor([[0.0, 0.0, -1.0]] * 4)
+        env = NS(
+            num_envs=4,
+            device="cpu",
+            episode_length_buf=torch.ones(4, dtype=torch.long),
+            scene={"robot": NS(data=NS(root_quat_w=NS(torch=quat), root_lin_vel_b=NS(torch=lin),
+                                       root_ang_vel_b=NS(torch=ang), projected_gravity_b=NS(torch=grav)))},
+            command_manager=NS(get_command=lambda _: cmd),
+        )
+        course = mdp_terms.StairStraightCourse(NS(params={}), env)
+        bonus = mdp_terms.StairStraightAlignmentBonus(NS(params={}), env)
+        with patch.object(mdp_terms, "_terrain_type_mask", return_value=torch.ones(4, dtype=torch.bool)):
+            c1 = course(env, normal_realign_prob=1.0)
+            self.assertAlmostEqual(float(course.ref_yaw[3]), 0.0, places=5)
+            self.assertGreater(float(c1[3]), 0.8)  # snapped oblique spawn immediately penalized!
+            # Now step 2: env 1 drifts to +5.8 deg (0.101 rad)
+            env.episode_length_buf[:] = 20
+            quat[:] = quat_from_euler_xyz(torch.zeros(4), torch.zeros(4), torch.tensor([0.0, 0.101, 0.0, 0.0]))
+            c2 = course(env, normal_realign_prob=0.0)
+            b2 = bonus(env)
+            self.assertGreater(float(c2[1]), 0.65)  # sharp L1+L2+vy_course penalty at +5.8 deg
+            torch.testing.assert_close(b2[0], torch.tensor(1.0), atol=1e-5, rtol=0)
+            self.assertLess(float(b2[1]), 0.001)
+            torch.testing.assert_close(b2[2], torch.tensor(0.0), atol=1e-6, rtol=0)
+
+        # 2. regen_bus_power_barrier_l2 applies 1.6x boost on stairs_down & transient_timer > 0.
+        tau = torch.tensor([[-40.0, -40.0, -10.0, -10.0]] * 3)
+        vel = torch.tensor([[5.0, 5.0, 5.0, 5.0]] * 3)  # 500 W total regen
+        r_env = NS(
+            num_envs=3,
+            device="cpu",
+            scene={"robot": NS(data=NS(applied_torque=NS(torch=tau), joint_vel=NS(torch=vel)))},
+            command_manager=NS(get_term=lambda _: NS(transient_timer=torch.tensor([0.0, 0.0, 1.0]))),
+        )
+        rcfg = SceneEntityCfg("robot")
+        rcfg.joint_ids = [0, 1, 2, 3]
+        with patch.object(mdp_terms, "_terrain_type_mask", return_value=torch.tensor([False, True, False])):
+            reg = mdp_terms.regen_bus_power_barrier_l2(r_env, rcfg)
+        torch.testing.assert_close(reg[1], reg[0] * 1.60, atol=1e-4, rtol=0)
+        torch.testing.assert_close(reg[2], reg[0] * 1.60, atol=1e-4, rtol=0)
+
+        # 3. PureYawTrotRhythm uses body-frame lift on pitched stairs (zero false step-elevation lift)
+        #    and activates at low stair_min_wz=0.08 rad/s.
+        forces = torch.zeros(2, 4, 3)
+        forces[:, [1, 2], 2] = 100.0  # FL+RR grounded, FR+RL airborne (diag_b)
+        pitch = math.radians(-30.0)  # nose-up 30 deg climb
+        rq = quat_from_euler_xyz(torch.zeros(2), torch.full((2,), pitch), torch.zeros(2))
+        # Build wheel positions in body frame and rotate into world frame
+        from isaaclab.utils.math import quat_apply
+        w_body = torch.tensor([
+            [[0.30, -0.22, -0.385], [0.30, 0.22, -0.45], [-0.30, -0.22, -0.45], [-0.30, 0.22, -0.385]],  # 6.5cm lift
+            [[0.30, -0.22, -0.445], [0.30, 0.22, -0.45], [-0.30, -0.22, -0.45], [-0.30, 0.22, -0.445]],  # 0.5cm skim
+        ])
+        w_world = quat_apply(rq[:, None, :].expand(-1, 4, -1).reshape(-1, 4), w_body.reshape(-1, 3)).reshape(2, 4, 3)
+        p_sensor = NS(
+            data=NS(net_normal_forces_w=NS(torch=forces), last_air_time=NS(torch=torch.zeros(2, 4))),
+            compute_first_contact=lambda dt: torch.zeros(2, 4, dtype=torch.bool),
+        )
+        p_robot = NS(
+            data=NS(
+                root_ang_vel_b=NS(torch=torch.tensor([[0.0, 0.0, 0.10], [0.0, 0.0, 0.10]])),
+                root_pos_w=NS(torch=torch.zeros(2, 3)),
+                root_quat_w=NS(torch=rq),
+                body_pos_w=NS(torch=w_world),
+                projected_gravity_b=NS(torch=torch.tensor([[0.0, 0.0, -1.0]] * 2)),
+            )
+        )
+        p_env = NS(
+            num_envs=2,
+            device="cpu",
+            step_dt=0.02,
+            scene=type("S", (dict,), {"sensors": {"contact_forces": p_sensor}})(robot=p_robot),
+            command_manager=NS(get_command=lambda _: torch.tensor([[0.0, 0.0, 1.0], [0.0, 0.0, 1.0]])),
+        )
+        py_term = mdp_terms.PureYawTrotRhythm(NS(params={}), p_env)
+        acfg = NS(name="robot", body_ids=[0, 1, 2, 3])
+        scfg = NS(name="contact_forces", body_ids=[0, 1, 2, 3])
+        with patch.object(mdp_terms, "_terrain_type_mask", return_value=torch.ones(2, dtype=torch.bool)):
+            py = py_term(p_env, acfg, scfg)
+        self.assertGreater(float(py[0]), 2.5 * float(py[1]))
+
+
+if __name__ == "__main__":
+    unittest.main()

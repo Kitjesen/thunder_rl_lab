@@ -72,8 +72,9 @@ class ConfigurationEncodingTests(unittest.TestCase):
         self.assertEqual(FRESH_TASK_ID,LOCOMOTION_TASK_ID)
         self.assertEqual(fresh.experiment_name,EXPERIMENT_NAME)
         self.assertEqual(legacy.experiment_name,'NEWPOSE_NEWTON3_FRESH')
-        for field in ('num_steps_per_env','clip_rewards','save_interval','obs_groups'):
+        for field in ('num_steps_per_env','clip_rewards','obs_groups'):
             self.assertEqual(getattr(fresh,field),getattr(official,field),field)
+        self.assertEqual(fresh.save_interval,250)
         for field in ('init_noise_std','noise_std_type','actor_hidden_dims','critic_hidden_dims',
                 'teacher_encoder_hidden_dims','student_encoder_hidden_dims','expert_num','latent_dim',
                 'norm_type','activation'):

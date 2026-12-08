@@ -17,8 +17,14 @@ from ..config import (
     AIRBORNE_WHEEL_SPIN_MAX_PENALTY,
     AIRBORNE_WHEEL_SPIN_YAW_LEVER_M,
     BASE_CONTACT_NON_PYRAMID_THRESHOLD_N,
+    BASE_CONTACT_PYRAMID_THRESHOLD_N,
     FLAT_LEG_TORQUE_STRAIGHT_SCALE,
+    FLAT_STEADY_VEL_ERR_STD,
     FRESH_JOINT_NEG_POWER_SCALE,
+    FRESH_TRACK_LIN_STD,
+    FRESH_TRACK_LIN_WIDE_MIN_CMD_MPS,
+    FRESH_TRACK_LIN_WIDE_STD,
+    FRESH_TRACK_LIN_WIDE_WEIGHT,
     FRESH_TRACK_YAW_STD,
     FRESH_TRACK_YAW_WIDE_MIN_CMD_RAD_S,
     FRESH_TRACK_YAW_WIDE_STD,
@@ -34,6 +40,7 @@ from ..config import (
     PURE_YAW_AIR_TIME_HALF_WIDTH_S,
     PURE_YAW_MAX_LIN_CMD_MPS,
     PURE_YAW_MIN_CMD_RAD_S,
+    PURE_YAW_STAIR_MIN_WZ_RAD_S,
     PURE_YAW_TARGET_AIR_TIME_S,
     PURE_YAW_TARGET_LIFT_M,
     REGEN_BUS_POWER_SCALE_W,
@@ -42,17 +49,21 @@ from ..config import (
     REGEN_JOINT_POWER_THRESHOLD_W,
     REGEN_POWER_BARRIER_LINEAR_KNEE,
     REGEN_POWER_BARRIER_MAX_PENALTY,
+    REGEN_STAIRS_DOWN_TRANSIENT_SCALE,
+    STAIR_NORMAL_REALIGN_PROB,
     STAIR_RISER_IMPACT_MAX_PENALTY,
     STAIR_RISER_IMPACT_SCALE_N,
     STAIR_RISER_IMPACT_THRESHOLD_N,
     STAIR_STALL_MIN_CMD_MPS,
     STAIR_STALL_TARGET_PROGRESS_RATIO,
+    STAIR_STRAIGHT_ALIGN_YAW_STD_RAD,
     STAIR_STRAIGHT_MAX_PENALTY,
     STAIR_STRAIGHT_ROLL_DEADBAND,
     STAIR_STRAIGHT_VY_WEIGHT,
     STAIR_STRAIGHT_WZ_DEADBAND_RAD_S,
     STAIR_STRAIGHT_WZ_WEIGHT,
     STAIR_STRAIGHT_YAW_DEADBAND_RAD,
+    STAIR_STRAIGHT_YAW_L1_WEIGHT,
     STAIR_STRAIGHT_YAW_WEIGHT,
     STAIRS_DOWN_IMPACT_SCALE_N,
     STAIRS_DOWN_IMPACT_THRESHOLD_N,
@@ -276,6 +287,37 @@ def track_xy(env,std=.5,command_name='base_velocity',stair_std=.25):
 
 def track_yaw(env,std=.5,command_name='base_velocity'):
     return lab_mdp.track_ang_vel_z_exp(env,std,command_name)*upright_scale(env)
+
+
+def track_lin_vel_xy_dual_exp(
+    env,
+    std: float = FRESH_TRACK_LIN_STD,
+    wide_std: float = FRESH_TRACK_LIN_WIDE_STD,
+    wide_weight: float = FRESH_TRACK_LIN_WIDE_WEIGHT,
+    wide_min_cmd: float = FRESH_TRACK_LIN_WIDE_MIN_CMD_MPS,
+    command_name: str = "base_velocity",
+    asset_cfg: SceneEntityCfg = SceneEntityCfg("robot"),
+) -> torch.Tensor:
+    """Dual-scale planar velocity tracking: sharp steady core plus wide launch basin.
+
+    Eliminates the zero-gradient deadzone on 0 -> +3.0 m/s flat step jumps (exp(-9/0.25) ~ 2e-16)
+    while tightening the narrow core (std=0.40) so 17/24 cm stairs and 0.3/0.6 m/s low-speed flat
+    commands hold crisp 90-100% velocity tracking.
+    """
+    asset = env.scene[asset_cfg.name]
+    cmd_xy = env.command_manager.get_command(command_name)[:, :2]
+    act_xy = tensor(asset.data.root_lin_vel_b)[:, :2]
+    err_sq = torch.sum(torch.square(cmd_xy - act_xy), dim=1)
+    if float(wide_min_cmd) > 0.0:
+        cmd_mag = torch.linalg.vector_norm(cmd_xy, dim=1)
+        span = max(float(wide_min_cmd), 1.0e-6)
+        ramp = ((cmd_mag - float(wide_min_cmd)) / span).clamp(0.0, 1.0)
+        w_wide = float(wide_weight) * ramp
+    else:
+        w_wide = float(wide_weight)
+    narrow = torch.exp(-err_sq / (float(std) ** 2))
+    wide = torch.exp(-err_sq / (float(wide_std) ** 2))
+    return (1.0 - w_wide) * narrow + w_wide * wide
 
 
 def track_ang_vel_z_dual_exp(
@@ -610,9 +652,9 @@ def smooth_terrain_wheel_airborne(env, sensor_cfg, force_threshold=10.0,
     else:
         on_crossfall = torch.zeros_like(on_smooth)
     if float(pure_yaw_allow_air_wheels) > 0.0 and getattr(env, 'command_manager', None) is not None:
-        pure_yaw_flat = on_smooth & (~on_slope) & _pure_yaw_cmd_mask(env, command_name)
+        pure_yaw_allowed = ((on_smooth & (~on_slope)) | on_stairs_down) & _pure_yaw_cmd_mask(env, command_name)
         airborne = torch.where(
-            pure_yaw_flat,
+            pure_yaw_allowed,
             (airborne - float(pure_yaw_allow_air_wheels)).clamp_min(0.0),
             airborne,
         )
@@ -663,17 +705,20 @@ class PureYawTrotRhythm(ManagerTermBase):
         target_air_time_s: float = PURE_YAW_TARGET_AIR_TIME_S,
         air_time_half_width_s: float = PURE_YAW_AIR_TIME_HALF_WIDTH_S,
         target_lift_m: float = PURE_YAW_TARGET_LIFT_M,
-        smooth_terrains: tuple[str, ...] = ("flat",),
+        smooth_terrains: tuple[str, ...] = ("flat",) + STAIRS_UP_TERRAINS + STAIRS_DOWN_TERRAINS,
+        stair_min_wz: float = PURE_YAW_STAIR_MIN_WZ_RAD_S,
     ) -> torch.Tensor:
         cmd = env.command_manager.get_command(command_name)
         pure_yaw = _pure_yaw_cmd_mask(env, command_name, max_lin_cmd=max_lin_cmd, min_yaw_cmd=min_yaw_cmd)
-        on_flat = _terrain_type_mask(env, smooth_terrains)
+        on_allowed = _terrain_type_mask(env, smooth_terrains)
+        on_stairs = _terrain_type_mask(env, STAIRS_UP_TERRAINS + STAIRS_DOWN_TERRAINS)
         robot_data = env.scene[asset_cfg.name].data
         wz = tensor(robot_data.root_ang_vel_b)[:, 2]
         cmd_mag = cmd[:, 2].abs()
         signed_wz = wz * torch.sign(cmd[:, 2])
-        spinning = signed_wz > 0.12
-        active = on_flat & pure_yaw & spinning
+        min_spin = torch.where(on_stairs, float(stair_min_wz), 0.12)
+        spinning = signed_wz > min_spin
+        active = on_allowed & pure_yaw & spinning
         track_quality = (signed_wz / cmd_mag.clamp_min(0.20)).clamp(0.0, 1.0)
 
         sensor = env.scene.sensors[sensor_cfg.name]
@@ -702,7 +747,17 @@ class PureYawTrotRhythm(ManagerTermBase):
         if pos_attr is None:
             pos_attr = getattr(robot_data, "body_link_pos_w", None)
         if pos_attr is not None:
-            wheel_z = tensor(pos_attr)[:, asset_cfg.body_ids, 2]
+            wheel_pos_w = tensor(pos_attr)[:, asset_cfg.body_ids, :]
+            # Use body-frame vertical wheel retraction on pitched stairs when root pose is available,
+            # so step elevation differences never masquerade as wheel lift (exact match to world z on flat).
+            root_pos = getattr(robot_data, "root_pos_w", None)
+            root_quat = getattr(robot_data, "root_quat_w", None)
+            if root_pos is not None and root_quat is not None:
+                rel_w = wheel_pos_w - tensor(root_pos)[:, None, :]
+                rq = tensor(root_quat)[:, None, :].expand(-1, wheel_pos_w.shape[1], -1)
+                wheel_z = quat_apply_inverse(rq.reshape(-1, 4), rel_w.reshape(-1, 3)).reshape(rel_w.shape)[:, :, 2]
+            else:
+                wheel_z = wheel_pos_w[:, :, 2]
             z_gnd = torch.where(grounded, wheel_z, torch.full_like(wheel_z, 1.0e6)).amin(dim=1, keepdim=True)
             z_lift = (wheel_z - z_gnd).clamp(min=0.0, max=0.09)
             lift_norm = (z_lift / eff_target_lift.unsqueeze(1)).clamp(0.0, 1.0)
@@ -948,12 +1003,16 @@ def fresh_leg_contact_failure(env, sensor_cfg):
     return state['failed']
 
 
-def base_contact(env, sensor_cfg, threshold=1., non_pyramid_threshold=BASE_CONTACT_NON_PYRAMID_THRESHOLD_N):
-    """Terminate on any pyramid-stair chassis contact (>=1 N) and real hard crashes (>=200 N) elsewhere.
+def base_contact(
+    env,
+    sensor_cfg,
+    threshold=BASE_CONTACT_PYRAMID_THRESHOLD_N,
+    non_pyramid_threshold=BASE_CONTACT_NON_PYRAMID_THRESHOLD_N,
+):
+    """Terminate on real chassis belly crashes (>=80 N on pyramid stairs, >=200 N elsewhere).
 
-    Preserves the proven 1.5% v0.0.10b/11c pyramid-stair termination profile without triggering
-    14% false-death terror from 1 N crest/riser grazes on 40-deg slopes or corridor stairs
-    (where soft undesired_contacts already penalizes all >10-25 N grazes).
+    Eliminates 12.6% 1 N wet-stair/narrow-tread graze deaths that scared the policy into crawling
+    while keeping soft undesired_contacts (-2.5 @ 25 N) guarding light rubs and terminating true falls.
     """
     on_pyramid = stairs(env)
     on_other_guarded = (
@@ -1077,10 +1136,12 @@ class StairStraightCourse(ManagerTermBase):
         max_wz_rad_s: float = 0.05,
         yaw_deadband_rad: float = STAIR_STRAIGHT_YAW_DEADBAND_RAD,
         roll_deadband: float = STAIR_STRAIGHT_ROLL_DEADBAND,
+        yaw_l1_weight: float = STAIR_STRAIGHT_YAW_L1_WEIGHT,
         yaw_weight: float = STAIR_STRAIGHT_YAW_WEIGHT,
         vy_weight: float = STAIR_STRAIGHT_VY_WEIGHT,
         wz_deadband_rad_s: float = STAIR_STRAIGHT_WZ_DEADBAND_RAD_S,
         wz_weight: float = STAIR_STRAIGHT_WZ_WEIGHT,
+        normal_realign_prob: float = STAIR_NORMAL_REALIGN_PROB,
         max_penalty: float = STAIR_STRAIGHT_MAX_PENALTY,
         terrains: tuple[str, ...] = STAIRS_UP_TERRAINS + STAIRS_DOWN_TERRAINS + CROSSFALL_TERRAINS + SLOPE_TERRAINS,
     ) -> torch.Tensor:
@@ -1099,22 +1160,48 @@ class StairStraightCourse(ManagerTermBase):
         ep_len = getattr(env, "episode_length_buf", None)
         if ep_len is not None:
             entered = entered | (straight_cmd & (ep_len <= 1))
-        self.ref_yaw = torch.where(entered, yaw, self.ref_yaw)
+        cardinal = torch.round(yaw / (math.pi / 2.0)) * (math.pi / 2.0)
+        off_cardinal = wrap_to_pi(yaw - cardinal).abs()
+        on_any_stair = _terrain_type_mask(env, STAIRS_UP_TERRAINS + STAIRS_DOWN_TERRAINS)
+        realign_prob = float(normal_realign_prob)
+        if realign_prob > 0.0:
+            realign_mask = (
+                entered
+                & on_any_stair
+                & (off_cardinal > 0.02)
+                & (off_cardinal < 0.30)
+                & (torch.rand_like(yaw) < realign_prob)
+            )
+            entry_ref = torch.where(realign_mask, cardinal, yaw)
+        else:
+            entry_ref = yaw
+        self.ref_yaw = torch.where(entered, entry_ref, self.ref_yaw)
         if getattr(self, "is_square_stair", None) is None:
             self.is_square_stair = torch.zeros_like(self.active_prev)
-        cardinal = torch.round(yaw / (math.pi / 2.0)) * (math.pi / 2.0)
-        square_entry = wrap_to_pi(yaw - cardinal).abs() < 0.09
+        square_entry = wrap_to_pi(self.ref_yaw - cardinal).abs() < 0.09
         self.is_square_stair = torch.where(entered, square_entry, self.is_square_stair)
         self.active_prev = straight_cmd
 
+        # Publish current straight-course reference so stair_straight_alignment_bonus shares exact ref_yaw.
+        try:
+            env._thunder_stair_straight_ref = (self.ref_yaw, straight_cmd)
+        except Exception:
+            pass
+
         dyaw = wrap_to_pi(yaw - self.ref_yaw)
         yaw_excess = (dyaw.abs() - float(yaw_deadband_rad)).clamp_min(0.0)
-        vy = tensor(data.root_lin_vel_b)[:, 1] if getattr(data, "root_lin_vel_b", None) is not None else torch.zeros_like(yaw)
+        if getattr(data, "root_lin_vel_b", None) is not None:
+            vel_b = tensor(data.root_lin_vel_b)
+            vx_b, vy_b = vel_b[:, 0], vel_b[:, 1]
+            # Course-perpendicular drift velocity catches crooked walking (vx*sin(dyaw)) even when vy_b == 0.
+            vy_course = vx_b * torch.sin(dyaw) + vy_b * torch.cos(dyaw)
+        else:
+            vy_course = torch.zeros_like(yaw)
         wz = tensor(data.root_ang_vel_b)[:, 2]
         wz_excess = (wz.abs() - float(wz_deadband_rad_s)).clamp_min(0.0)
 
-        yaw_cost = float(yaw_weight) * yaw_excess.square()
-        lat_cost = float(vy_weight) * vy.square() + float(wz_weight) * wz_excess.square()
+        yaw_cost = float(yaw_l1_weight) * yaw_excess + float(yaw_weight) * yaw_excess.square()
+        lat_cost = float(vy_weight) * vy_course.square() + float(wz_weight) * wz_excess.square()
         roll_cost = torch.zeros_like(yaw_cost)
         if getattr(data, "projected_gravity_b", None) is not None:
             g = tensor(data.projected_gravity_b)
@@ -1131,6 +1218,67 @@ class StairStraightCourse(ManagerTermBase):
         if getattr(data, "projected_gravity_b", None) is not None:
             cost = cost * (-tensor(data.projected_gravity_b)[:, 2]).clamp(0.0, 0.7) / 0.7
         return torch.where(straight_cmd, cost, 0.0)
+
+
+class StairStraightAlignmentBonus(ManagerTermBase):
+    """Positive speed x straightness reward on straight stairs: fast & dead-straight wins, crooked or slow loses.
+
+    Shares ``ref_yaw`` with ``StairStraightCourse`` when active (or snapshots its own if standalone).
+    At dyaw = 0 deg & full commanded speed returns +1.0; at +5.8 deg crooked returns ~0.0002; standing
+    still returns 0.0 so the policy can never farm straightness by crawling.
+    """
+
+    def __init__(self, cfg, env):
+        super().__init__(cfg, env)
+        self.ref_yaw = torch.zeros(env.num_envs, device=env.device)
+        self.active_prev = torch.zeros(env.num_envs, device=env.device, dtype=torch.bool)
+
+    def reset(self, env_ids=None):
+        ids = env_indices(env_ids, self.ref_yaw.shape[0], self.ref_yaw.device)
+        self.active_prev[ids] = False
+
+    def __call__(
+        self,
+        env,
+        command_name: str = "base_velocity",
+        min_vx_mps: float = 0.10,
+        max_vy_mps: float = 0.05,
+        max_wz_rad_s: float = 0.05,
+        yaw_std_rad: float = STAIR_STRAIGHT_ALIGN_YAW_STD_RAD,
+        terrains: tuple[str, ...] = STAIRS_UP_TERRAINS + STAIRS_DOWN_TERRAINS,
+    ) -> torch.Tensor:
+        cmd = env.command_manager.get_command(command_name)
+        on_stairs = _terrain_type_mask(env, terrains)
+        straight_cmd = (
+            on_stairs
+            & (cmd[:, 0].abs() > float(min_vx_mps))
+            & (cmd[:, 1].abs() < float(max_vy_mps))
+            & (cmd[:, 2].abs() < float(max_wz_rad_s))
+        )
+        data = env.scene["robot"].data
+        _, _, yaw = euler_xyz_from_quat(tensor(data.root_quat_w))
+        shared = getattr(env, "_thunder_stair_straight_ref", None)
+        if shared is not None and shared[0].shape == yaw.shape:
+            ref_yaw = shared[0]
+        else:
+            entered = straight_cmd & (~self.active_prev)
+            ep_len = getattr(env, "episode_length_buf", None)
+            if ep_len is not None:
+                entered = entered | (straight_cmd & (ep_len <= 1))
+            self.ref_yaw = torch.where(entered, yaw, self.ref_yaw)
+            self.active_prev = straight_cmd
+            ref_yaw = self.ref_yaw
+
+        dyaw = wrap_to_pi(yaw - ref_yaw)
+        align = torch.exp(-(dyaw / max(float(yaw_std_rad), 1.0e-4)).square())
+        vel_b = tensor(data.root_lin_vel_b)
+        v_along_ref = vel_b[:, 0] * torch.cos(dyaw) - vel_b[:, 1] * torch.sin(dyaw)
+        signed_progress = v_along_ref * torch.sign(cmd[:, 0])
+        speed_frac = (signed_progress / cmd[:, 0].abs().clamp_min(0.15)).clamp(0.0, 1.0)
+        bonus = align * speed_frac
+        if getattr(data, "projected_gravity_b", None) is not None:
+            bonus = bonus * (-tensor(data.projected_gravity_b)[:, 2]).clamp(0.0, 0.7) / 0.7
+        return torch.where(straight_cmd, bonus, 0.0)
 
 
 def stair_riser_impact_l2(
@@ -1515,8 +1663,14 @@ def airborne_wheel_spin_l2(
     return torch.sum(excess.square() * airborne, dim=1).clamp(max=float(max_penalty))
 
 
-def _flat_steady_straight_gate(env, command_name: str, lateral_std: float, dtype: torch.dtype) -> torch.Tensor:
-    """Return [0, 1] gate active strictly on flat straight steady cruising (0 on stairs/slopes/turns/braking)."""
+def _flat_steady_straight_gate(
+    env,
+    command_name: str,
+    lateral_std: float,
+    dtype: torch.dtype,
+    vel_err_std: float = FLAT_STEADY_VEL_ERR_STD,
+) -> torch.Tensor:
+    """Return [0, 1] gate active strictly on flat straight steady cruising (relaxes during launches/turns/braking)."""
     cmd = env.command_manager.get_command(command_name)
     lat_sq = cmd[:, 1].square() + (0.5 * cmd[:, 2]).square()
     straight_gate = torch.exp(-lat_sq / (float(lateral_std) ** 2)).to(dtype)
@@ -1531,7 +1685,19 @@ def _flat_steady_straight_gate(env, command_name: str, lateral_std: float, dtype
         timer = getattr(cmd_term, "transient_timer", None)
         if timer is not None:
             not_transient = (timer <= 0.0).to(dtype)
-    return on_flat * straight_gate * not_transient
+    vel_gate = torch.ones_like(straight_gate)
+    if float(vel_err_std) > 0.0:
+        robot = env.scene["robot"] if isinstance(env.scene, dict) else getattr(env.scene, "robot", None)
+        if robot is None:
+            try:
+                robot = env.scene["robot"]
+            except Exception:
+                robot = None
+        data = getattr(robot, "data", None)
+        if data is not None and getattr(data, "root_lin_vel_b", None) is not None:
+            vel_err_sq = torch.sum(torch.square(cmd[:, :2] - tensor(data.root_lin_vel_b)[:, :2]), dim=1)
+            vel_gate = torch.exp(-vel_err_sq / (float(vel_err_std) ** 2)).to(dtype)
+    return on_flat * straight_gate * not_transient * vel_gate
 
 
 def terrain_aware_leg_torques_l2(
@@ -1657,14 +1823,16 @@ def regen_bus_power_barrier_l2(
     joint_scale_w: float = REGEN_JOINT_POWER_SCALE_W,
     linear_knee: float = REGEN_POWER_BARRIER_LINEAR_KNEE,
     max_penalty: float = REGEN_POWER_BARRIER_MAX_PENALTY,
+    stairs_down_transient_scale: float = REGEN_STAIRS_DOWN_TRANSIENT_SCALE,
+    command_name: str = "base_velocity",
 ) -> torch.Tensor:
     """Unilateral C1 quadratic-to-linear DC-bus regenerative power barrier across all 16 motors.
 
-    Strictly zero during acceleration, steady climbing, and gentle braking (``p_tot <= 200 W`` and
-    per-joint ``p_reg <= 80 W``). Quadratic up to ``linear_knee`` normalized excess (500 W total /
-    230 W per joint), then transitions smoothly (C1 continuous value & slope ``2*knee``) to linear
-    growth up to ``max_penalty`` (60.0), preserving live gradient all the way through 2500 W joint /
-    4500 W bus shove & OVP slams instead of saturating flat at 380 W.
+    Strictly zero during acceleration, steady climbing, and gentle braking (``p_tot <= 160 W`` and
+    per-joint ``p_reg <= 70 W``). Quadratic up to ``linear_knee`` normalized excess, then transitions
+    smoothly (C1 continuous value & slope ``2*knee``) to linear growth up to ``max_penalty`` (120.0),
+    with a ``stairs_down_transient_scale`` (1.6x) boost on stairs_down and mid-stair reversal/e-stop
+    transients to eliminate S2/C2/C8_02 bus spikes.
     """
     data = env.scene[asset_cfg.name].data
     tau = tensor(data.applied_torque)[:, asset_cfg.joint_ids]
@@ -1680,7 +1848,23 @@ def regen_bus_power_barrier_l2(
     else:
         tot_excess = x_tot.square()
         jnt_excess = x_jnt.square().sum(dim=1)
-    return (tot_excess + jnt_excess).clamp(max=float(max_penalty))
+    raw = tot_excess + jnt_excess
+    if float(stairs_down_transient_scale) != 1.0:
+        boost_mask = None
+        if hasattr(env, "num_envs") and hasattr(env, "device"):
+            boost_mask = _terrain_type_mask(env, STAIRS_DOWN_TERRAINS)
+        cmd_manager = getattr(env, "command_manager", None)
+        if cmd_manager is not None:
+            try:
+                cmd_term = cmd_manager.get_term(command_name)
+            except Exception:
+                cmd_term = None
+            timer = getattr(cmd_term, "transient_timer", None)
+            if timer is not None:
+                boost_mask = (timer > 0.0) if boost_mask is None else (boost_mask | (timer > 0.0))
+        if boost_mask is not None:
+            raw = torch.where(boost_mask, raw * float(stairs_down_transient_scale), raw)
+    return raw.clamp(max=float(max_penalty))
 
 
 def stair_stall_penalty_l2(

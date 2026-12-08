@@ -16,6 +16,12 @@ from go2_rl_lab.cmd_utils.rl_gym_cmd import (
 )
 from go2_rl_lab.tasks.mixed.env_cfg import CommandsCfg as Go2CommandsCfg
 from go2_rl_lab.tasks.mixed.mdp.curriculums import TerrainLevelsVelGym
+from go2_rl_lab.utils.terrains import get_assigned_terrain_masks
+
+from .dynamic_sampler import (
+    DEFAULT_STAIR_SUBMIX_PROBS,
+    rebalance_reset_env_terrains,
+)
 
 from .config import (
     AGGRESSIVE_BURST_MAX_S,
@@ -377,7 +383,17 @@ class ThunderRLGymVelocityCommand(TerrainProgress, RLGymVelCommand):
             speed_iter >= float(getattr(self.cfg, "aggressive_burst_min_speed_iter", 0.0))
         )
         mid_stop_prob = float(getattr(self.cfg, "stair_mid_stop_prob", STAIR_MID_STOP_PROB))
-        stair_maneuver_prob = float(getattr(self.cfg, "stair_maneuver_prob", STAIR_MANEUVER_PROB))
+        dyn_man = getattr(self._env, "_thunder_dynamic_maneuver_cfg", None)
+        stair_maneuver_prob = float(
+            dyn_man.get("stair_maneuver_prob", getattr(self.cfg, "stair_maneuver_prob", STAIR_MANEUVER_PROB))
+            if isinstance(dyn_man, dict)
+            else getattr(self.cfg, "stair_maneuver_prob", STAIR_MANEUVER_PROB)
+        )
+        stair_submix_probs = tuple(
+            dyn_man.get("stair_submix_probs", DEFAULT_STAIR_SUBMIX_PROBS)
+            if isinstance(dyn_man, dict)
+            else DEFAULT_STAIR_SUBMIX_PROBS
+        )
         stair_short_approach = torch.zeros(len(ids), dtype=torch.bool, device=self.device)
         if stair_bursts_active:
             # Explicit pure mid-stop mode (e.g. deterministic unit tests setting mid_stop_prob=1.0, maneuver_prob=0.0)
@@ -407,6 +423,7 @@ class ThunderRLGymVelocityCommand(TerrainProgress, RLGymVelCommand):
                     m_cmd = sample_stair_maneuver_commands(
                         prev_cmd[mid_maneuver_mask],
                         self._env_command_ranges[m_ids],
+                        submix_probs=stair_submix_probs,
                     )
                     # Prevent corridor stairs near the rear boundary from reversing into the back cliff wall.
                     near_back_rev = corridor_near_back[mid_maneuver_mask] & (m_cmd[:, 0] < 0.0)
@@ -472,7 +489,11 @@ class ThunderRLGymVelocityCommand(TerrainProgress, RLGymVelCommand):
                     self._requested_velocity_command_b[c_ids] = self.velocity_command_b[c_ids]
                     self.had_stair_maneuver[c_ids] = True
 
-        straight_prob = float(getattr(self.cfg, "stair_straight_cmd_prob", STAIR_STRAIGHT_CMD_PROB))
+        straight_prob = float(
+            dyn_man.get("stair_straight_cmd_prob", getattr(self.cfg, "stair_straight_cmd_prob", STAIR_STRAIGHT_CMD_PROB))
+            if isinstance(dyn_man, dict)
+            else getattr(self.cfg, "stair_straight_cmd_prob", STAIR_STRAIGHT_CMD_PROB)
+        )
         if straight_prob > 0.0:
             course_mask = stair_mask | _terrain_type_mask(self._env, CROSSFALL_TERRAINS + SLOPE_TERRAINS)[ids]
             straight_elig = course_mask & (~burst_mask) & (self.velocity_command_b[ids, 0].abs() > 0.10)
@@ -640,22 +661,13 @@ class ThunderTerrainLevels(TerrainLevelsVelGym):
         )
         terrain.update_env_origins(ids, move_up, move_down)
 
+        # Record episode up/down rates against the terrain family each env just finished, BEFORE dynamic migration.
+        pre_masks = self._terrain_masks
         active_episode = env.episode_length_buf[ids] > 0
-        levels = terrain.terrain_levels.float()
-        max_level = float(max(0, terrain_generator.num_rows - 1))
-        statistics = {"mean_level": torch.mean(levels)}
         for terrain_index, terrain_name in enumerate(self._terrain_names):
-            terrain_mask = self._terrain_masks[terrain_name]
-            if self._terrain_has_envs[terrain_name]:
-                terrain_levels = levels[terrain_mask]
-                mean_level = torch.mean(terrain_levels)
-                current_max = torch.max(terrain_levels)
-                self._max_levels_reached[terrain_index] = torch.maximum(
-                    self._max_levels_reached[terrain_index], current_max
-                )
-                l9_ratio = torch.mean((terrain_levels >= max_level - 0.5).float())
-                l7_plus_ratio = torch.mean((terrain_levels >= max(0.0, max_level - 2.5)).float())
-                reset_mask = terrain_mask[ids] & active_episode
+            pre_mask = pre_masks.get(terrain_name)
+            if pre_mask is not None and self._terrain_has_envs.get(terrain_name, False):
+                reset_mask = pre_mask[ids] & active_episode
                 if bool(reset_mask.any()):
                     batch_up = move_up[reset_mask].float().mean()
                     batch_down = move_down[reset_mask].float().mean()
@@ -666,10 +678,39 @@ class ThunderTerrainLevels(TerrainLevelsVelGym):
                     else:
                         self._up_rate[terrain_index] = 0.9 * self._up_rate[terrain_index] + 0.1 * batch_up
                         self._down_rate[terrain_index] = 0.9 * self._down_rate[terrain_index] + 0.1 * batch_down
+
+        # Rebalance resetting envs across terrain columns when live dynamic_weights.json is active.
+        if rebalance_reset_env_terrains(env, ids, self._terrain_names):
+            fresh_masks = get_assigned_terrain_masks(env)
+            if fresh_masks:
+                self._terrain_masks = fresh_masks
+                self._terrain_has_envs = {
+                    name: bool(fresh_masks[name].any().item())
+                    for name in self._terrain_names
+                    if name in fresh_masks
+                }
+
+        levels = terrain.terrain_levels.float()
+        max_level = float(max(0, terrain_generator.num_rows - 1))
+        total_envs = float(max(1, env.num_envs))
+        statistics = {"mean_level": torch.mean(levels)}
+        for terrain_index, terrain_name in enumerate(self._terrain_names):
+            terrain_mask = self._terrain_masks[terrain_name]
+            if self._terrain_has_envs.get(terrain_name, False):
+                terrain_levels = levels[terrain_mask]
+                mean_level = torch.mean(terrain_levels)
+                current_max = torch.max(terrain_levels)
+                self._max_levels_reached[terrain_index] = torch.maximum(
+                    self._max_levels_reached[terrain_index], current_max
+                )
+                l9_ratio = torch.mean((terrain_levels >= max_level - 0.5).float())
+                l7_plus_ratio = torch.mean((terrain_levels >= max(0.0, max_level - 2.5)).float())
+                env_share = terrain_mask.float().sum() / total_envs
             else:
                 mean_level = torch.tensor(-1.0, device=env.device)
                 l9_ratio = torch.tensor(0.0, device=env.device)
                 l7_plus_ratio = torch.tensor(0.0, device=env.device)
+                env_share = torch.tensor(0.0, device=env.device)
 
             statistics[f"{terrain_name}/mean_level"] = mean_level
             statistics[f"{terrain_name}/max_level_reached"] = self._max_levels_reached[terrain_index]
@@ -677,6 +718,7 @@ class ThunderTerrainLevels(TerrainLevelsVelGym):
             statistics[f"{terrain_name}/l7_plus_ratio"] = l7_plus_ratio
             statistics[f"{terrain_name}/up_rate"] = self._up_rate[terrain_index]
             statistics[f"{terrain_name}/down_rate"] = self._down_rate[terrain_index]
+            statistics[f"{terrain_name}/env_share"] = env_share
         return statistics
 
 

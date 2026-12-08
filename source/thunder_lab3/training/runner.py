@@ -16,6 +16,7 @@ from thunder_lab3.tasks.thunder.config import (
     effective_speed_curriculum_iter,
     scheduled_ppo_hyperparams,
 )
+from thunder_lab3.tasks.thunder.dynamic_sampler import poll_dynamic_weights
 
 from . import HISTORY_LAYOUT, UPSTREAM_COMMIT
 from .checkpoint import FORMAT, FRESH_FORMAT, fresh_signature, load_checkpoint, validate_for_algorithm
@@ -141,6 +142,11 @@ class ThunderMoeCtsRunner(MoeCtsRunner):
         self._compat_provenance = None
         self._environment_state = None
         raw_env = getattr(env, "unwrapped", env)
+        if log_dir is not None:
+            try:
+                raw_env._thunder_log_dir = str(log_dir)
+            except Exception:
+                pass
         self._training_contract = training_contract(raw_env) if self._native_run else None
         if self._native_run:
             self._training_contract.update(network=copy.deepcopy(train_cfg["policy"]),
@@ -371,6 +377,8 @@ class ThunderMoeCtsRunner(MoeCtsRunner):
 
         def counted_update():
             if self._native_run:
+                raw_env = getattr(self.env, "unwrapped", self.env)
+                poll_dynamic_weights(raw_env, iteration=self.completed_updates, poll_interval_iters=10)
                 ent, kl, stu_lr = scheduled_ppo_hyperparams(
                     self.completed_updates,
                     self._prior_cumulative_updates,

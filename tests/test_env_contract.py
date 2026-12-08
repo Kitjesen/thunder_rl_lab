@@ -29,10 +29,11 @@ from thunder_lab3.tasks.thunder.config import (
     FRESH_SMOOTH_WHEEL_AIR_WEIGHT,FRESH_STAIRS_DOWN_POSTURE_SCALE,
     FRESH_STAIRS_DOWN_WHEEL_AIR_SCALE,FRESH_STAND_STILL_POSTURE_SCALE,FRESH_TARGET_HEIGHT,
     FRESH_TOUCHDOWN_STAIRS_DOWN_SCALE,FRESH_TOUCHDOWN_VEL_WEIGHT,
+    FRESH_TRACK_LIN_STD,FRESH_TRACK_LIN_WEIGHT,FRESH_TRACK_LIN_WIDE_MIN_CMD_MPS,FRESH_TRACK_LIN_WIDE_STD,FRESH_TRACK_LIN_WIDE_WEIGHT,
     FRESH_TRACK_YAW_STD,FRESH_TRACK_YAW_WIDE_MIN_CMD_RAD_S,FRESH_TRACK_YAW_WIDE_STD,FRESH_TRACK_YAW_WIDE_WEIGHT,FRESH_WHEEL_CONTACT_THRESHOLD_N,FRESH_WHEEL_TORQUES_L2_WEIGHT,
     HIP_TORQUE_DEADBAND_NM,HIP_TORQUE_DEADBAND_WEIGHT,LEG_TORQUE_BARRIER_NM,LEG_TORQUE_BARRIER_WEIGHT,
     MAX_INIT_TERRAIN_LEVEL,PURE_YAW_TROT_RHYTHM_WEIGHT,RANDOM_ROUGH_PROPORTION,REGEN_BUS_POWER_THRESHOLD_W,REGEN_POWER_BARRIER_WEIGHT,SLOPE_DOWN_PROPORTION,SOLVER_NJMAX,
-    STAIR_STEP_WIDTH_RANGE,STAIR_STRAIGHT_COURSE_WEIGHT,STAIR_STRAIGHT_YAW_DEADBAND_RAD,STAIRS_DOWN_IMPACT_THRESHOLD_N,STAIRS_DOWN_SOFT_DESCENT_WEIGHT,STAIRS_UP_PROPORTION,TERRAIN_SCHEMA,
+    STAIR_STEP_WIDTH_RANGE,STAIR_STRAIGHT_ALIGN_BONUS_WEIGHT,STAIR_STRAIGHT_COURSE_WEIGHT,STAIR_STRAIGHT_YAW_DEADBAND_RAD,STAIRS_DOWN_IMPACT_THRESHOLD_N,STAIRS_DOWN_SOFT_DESCENT_WEIGHT,STAIRS_UP_PROPORTION,TERRAIN_SCHEMA,
     UNDESIRED_CONTACT_FINAL_UPDATE,UNDESIRED_CONTACT_FINAL_WEIGHT,
     UNDESIRED_CONTACT_FORCE_SCALE_N,UNDESIRED_CONTACT_MAX_FORCE_PENALTY,UNDESIRED_CONTACT_MAX_TOTAL,
     UNDESIRED_CONTACT_SMOOTH_SCALE,UNDESIRED_CONTACT_SMOOTH_THRESHOLD_N,
@@ -280,11 +281,13 @@ class FullContractTest(unittest.TestCase):
         def weights(cfg):return {k:v.weight for k,v in vars(cfg).items() if hasattr(v,'weight') and v.weight}
         from go2_rl_lab.tasks.mixed.env_cfg import RewardsCfg as Go2RewardsCfg
         official=Go2RewardsCfg()
-        for name in ('track_lin_vel_xy_exp','track_ang_vel_z_exp','joint_acc_l2',
+        for name in ('track_ang_vel_z_exp','joint_acc_l2',
                 'joint_pos_limits',
                 'joint_pos_penalty_l1'):
             expected=getattr(official,name).weight
             self.assertEqual(getattr(fresh,name).weight,getattr(expected,'newton_mjwarp',expected),name)
+        self.assertIs(fresh.track_lin_vel_xy_exp.func,mdp.track_lin_vel_xy_dual_exp)
+        self.assertEqual(fresh.track_lin_vel_xy_exp.weight,FRESH_TRACK_LIN_WEIGHT)
         self.assertIs(fresh.joint_power.func,mdp.asymmetric_joint_power)
         self.assertEqual(fresh.joint_power.weight,FRESH_JOINT_POWER_WEIGHT)
         self.assertEqual(fresh.joint_power.params['neg_power_scale'],FRESH_JOINT_NEG_POWER_SCALE)
@@ -365,7 +368,10 @@ class FullContractTest(unittest.TestCase):
             self.assertFalse(hasattr(old,name))
         for name in ('feet_contact_without_cmd','joint_mirror','upward','stand_still','joint_pos_penalty'):
             self.assertIsNone(getattr(fresh,name))
-        self.assertEqual(fresh.track_lin_vel_xy_exp.params,{'command_name':'base_velocity','std':.5})
+        self.assertEqual(fresh.track_lin_vel_xy_exp.params,{
+            'command_name':'base_velocity','std':FRESH_TRACK_LIN_STD,
+            'wide_std':FRESH_TRACK_LIN_WIDE_STD,'wide_weight':FRESH_TRACK_LIN_WIDE_WEIGHT,
+            'wide_min_cmd':FRESH_TRACK_LIN_WIDE_MIN_CMD_MPS})
         self.assertIs(fresh.track_ang_vel_z_exp.func,mdp.track_ang_vel_z_dual_exp)
         self.assertEqual(fresh.track_ang_vel_z_exp.params,{
             'command_name':'base_velocity','std':FRESH_TRACK_YAW_STD,
@@ -386,6 +392,9 @@ class FullContractTest(unittest.TestCase):
         self.assertEqual(fresh.stair_straight_course_l2.weight,STAIR_STRAIGHT_COURSE_WEIGHT)
         self.assertEqual(fresh.stair_straight_course_l2.params['yaw_deadband_rad'],STAIR_STRAIGHT_YAW_DEADBAND_RAD)
         self.assertFalse(hasattr(old,'stair_straight_course_l2'))
+        self.assertIs(fresh.stair_straight_alignment_bonus.func,mdp.StairStraightAlignmentBonus)
+        self.assertEqual(fresh.stair_straight_alignment_bonus.weight,STAIR_STRAIGHT_ALIGN_BONUS_WEIGHT)
+        self.assertFalse(hasattr(old,'stair_straight_alignment_bonus'))
         self.assertIsNone(fresh.upward)
         self.assertFalse(any('air_time' in name or 'lift' in name for name in weights(fresh)))
 
