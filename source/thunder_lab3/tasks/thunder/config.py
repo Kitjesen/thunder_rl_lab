@@ -13,11 +13,11 @@ import numpy as np
 import torch
 
 # Release version, task & schema identifiers
-VERSION = "0.0.13d"
+VERSION = "0.0.13e"
 LOCOMOTION_TASK_ID = "Thunder-Locomotion-v0"
 LEGACY_TASK_ID = "Thunder-Newpose-Newton3-v0"
 EXPERIMENT_NAME = "thunder_locomotion"
-TERRAIN_SCHEMA = "thunder_locomotion_v0_0_13d"
+TERRAIN_SCHEMA = "thunder_locomotion_v0_0_13e"
 PHYSICS_SCHEMA = "newton_mjwarp_triangle_v1"
 
 # PPO / MoE-CTS anti-divergence, annealing & blind-student balance
@@ -93,8 +93,8 @@ STAIR_MANEUVER_APPROACH_MIN_S = 2.2        # Short initial climb/descent window 
 STAIR_MANEUVER_APPROACH_MAX_S = 4.2
 STAIR_MANEUVER_HOLD_MIN_S = 1.5            # Duration of each mid-stair e-stop, reversal, or creep segment
 STAIR_MANEUVER_HOLD_MAX_S = 3.2
-STAIR_MANEUVER_YAW_HOLD_MIN_S = 2.2        # Full multi-step hold window for 120-180 deg mid-stair spot-yaw turns
-STAIR_MANEUVER_YAW_HOLD_MAX_S = 3.5
+STAIR_MANEUVER_YAW_HOLD_MIN_S = 2.8        # Full multi-step hold window for 120-180 deg mid-stair spot-yaw turns (past 15 deg barrier)
+STAIR_MANEUVER_YAW_HOLD_MAX_S = 4.5
 STAIR_MANEUVER_CORRIDOR_REV_MIN_X_M = 1.8  # Min +X climb distance on corridor stairs before allowing -vx reversal (prevents backing into rear cliff wall)
 STAIR_MANEUVER_CORRIDOR_REV_MAX_S = 1.6    # Max reversal duration on corridor stairs so robot reverses cleanly on steps without hitting back border
 STAIR_MANEUVER_PROMOTE_PROGRESS_RATIO = 0.65  # Curriculum promotion threshold when a mid-stair stop/reversal prevented net origin displacement
@@ -112,12 +112,12 @@ AIRBORNE_WHEEL_SPIN_YAW_LEVER_M = 0.35     # Effective wheel track half-lever (m
 AIRBORNE_WHEEL_SPIN_MAX_PENALTY = 16.0     # Per-env cap on airborne wheel spin squared excess
 STAIR_STALL_PENALTY_WEIGHT = -2.5          # Eliminates both Step-1 climb freeze AND stairs_down top-edge refusal (covers UP + DOWN)
 STAIR_STALL_MIN_CMD_MPS = 0.10             # Covers slow 0.15 m/s stair creep while keeping standing/e-stop strictly exempt
-STAIR_STALL_TARGET_PROGRESS_RATIO = 0.58   # Tighter 58% progress floor lifting 17cm DN 0.95 & C2_03 reverse speed without causing rush slams
+STAIR_STALL_TARGET_PROGRESS_RATIO = 0.62   # Restores brisk 17/24cm UP (>=0.84/0.74) & 17cm DN 0.95 (>=0.56) traversal without rush slams
 YAW_STALL_PENALTY_WEIGHT = -1.5            # Breaks stationary +-0.25..2.2 rad/s snap & micro-turn deadzones (>0.20 s grace)
 YAW_STALL_MIN_CMD_RAD_S = 0.25             # Covers gentle micro-turns (+-0.3 rad/s) through full-stick (+-2.2 rad/s)
 YAW_STALL_MAX_LIN_CMD_MPS = 0.25           # Exempts walking/running turns & stair climbs
 YAW_STALL_TARGET_PROGRESS_RATIO = 0.45     # Zero penalty once spinning at >= 45% of commanded yaw rate in right sign
-YAW_STALL_STAIR_SCALE = 1.0                # Full 1.0x (-1.5) stair spot-yaw unlock paired with trot leg-lift rewards breaking 31 deg stair yaw lock
+YAW_STALL_STAIR_SCALE = 2.0                # Strong 2.0x (-3.0) stair spot-yaw unlock breaking the 14 deg mid-stair freeze
 YAW_STALL_STAIR_PROGRESS_RATIO = 0.45      # Require >=45% commanded yaw rate on stairs to eliminate mid-stair yaw freeze
 WHEEL_ACTION_RATE_L2_WEIGHT = -0.005       # Restored v0.0.7b baseline preserving 60-80 ms instant zero-ramp yaw snap
 FRESH_TOUCHDOWN_VEL_WEIGHT = -1.2          # 6x stronger foot-slam guard eliminating flat-spin stomping & stair bounce
@@ -157,14 +157,14 @@ REGEN_BUS_POWER_THRESHOLD_W = 220.0        # Free <=220 W normal bus regen; shar
 REGEN_BUS_POWER_SCALE_W = 150.0            # Tight total bus regen excess scale
 REGEN_JOINT_POWER_THRESHOLD_W = 90.0       # Free <=90 W single-motor regen; curbs 250-2600 W calf/wheel back-EMF spikes
 REGEN_JOINT_POWER_SCALE_W = 75.0           # Tight per-joint regen excess scale
-REGEN_STAIRS_DOWN_BUS_THRESHOLD_W = 420.0  # Physical m*g*vz gravitational descent headroom (49.15 kg @ 0.65-0.95 m/s = 200-420 W); curbs >420 W slams without causing crawl stalls
-REGEN_STAIRS_DOWN_JOINT_THRESHOLD_W = 160.0  # Physical single-leg descent absorption headroom on stairs_down (curbs >160 W shock spikes)
-REGEN_POWER_BARRIER_WEIGHT = -1.35         # Strong DC-bus overvoltage barrier with C1 quadratic-to-linear tail + physical stairs_down headroom
+REGEN_STAIRS_DOWN_BUS_THRESHOLD_W = 280.0  # Measured brisk S2 descent steady bus regen is 85-240 W; 280 W clears steady descent while crushing 650-1005 W slams
+REGEN_STAIRS_DOWN_JOINT_THRESHOLD_W = 105.0  # Clears 40-95 W steady per-joint descent while immediately hammering 707-3063 W single-calf landing snaps
+REGEN_POWER_BARRIER_WEIGHT = -1.55         # Strong DC-bus overvoltage barrier with C1 quadratic-to-linear tail + measured stairs_down headroom
 REGEN_POWER_BARRIER_LINEAR_KNEE = 1.0      # Quadratic for x <= 1, continuous linear slope 2*x-1 above
 REGEN_POWER_BARRIER_MAX_PENALTY = 120.0    # High cap preserving live gradient past 2000 W single-joint / 3500+ W bus slams
-REGEN_STAIRS_DOWN_TRANSIENT_SCALE = 1.35   # Extra 1.35x barrier ABOVE physical 420 W stairs_down headroom & on reversal/e-stop transients
-BASE_CONTACT_PYRAMID_THRESHOLD_N = 80.0    # Real belly-crash guard on pyramid stairs (cuts 12.6% 1 N wet-graze deaths back to ~2% restoring speed)
-BASE_CONTACT_NON_PYRAMID_THRESHOLD_N = 200.0  # Real belly-crash guard on non-pyramid terrains (eliminates 14% 1 N crest-graze deaths)
+REGEN_STAIRS_DOWN_TRANSIENT_SCALE = 1.50   # Extra 1.50x barrier ABOVE 280 W/105 W stairs_down headroom & on reversal/e-stop transients
+BASE_CONTACT_PYRAMID_THRESHOLD_N = 180.0   # Real belly-crash guard (0.37x body weight) stopping 14.7% 80 N stair-edge graze deaths & L2 curriculum collapse
+BASE_CONTACT_NON_PYRAMID_THRESHOLD_N = 250.0  # Real belly-crash guard on non-pyramid terrains (keeps soft undesired_contacts -2.5 @ 25 N guarding grazes)
 LEG_TORQUE_BARRIER_NM = 85.0               # Unilateral ceiling keeping ~29% RS04 headroom below 120 Nm limit without slowing steep stairs
 LEG_TORQUE_BARRIER_SCALE_NM = 20.0         # Normalized excess scale ((105 - 85)/20 = 1.0)
 LEG_TORQUE_BARRIER_WEIGHT = -0.15          # Trims 85-120 Nm slick-stair/landing spikes with zero <=85 Nm climb drag
@@ -192,7 +192,7 @@ FRESH_JOINT_TORQUES_L2_WEIGHT = -2.0e-5  # Scaled for 49.15 kg / 120 Nm legs (wa
 FRESH_WHEEL_TORQUES_L2_WEIGHT = -1.5e-4  # Lowered 5x from -7.5e-4 so 40-deg slope traction isn't penalized 4x more than legs
 
 # All-terrain slight inward hip tuck (0.08 rad) + outward/over-inward barriers, deadbanded anti-rearing, flat levelness, and dual-scale velocity tracking
-FRESH_TRACK_LIN_WEIGHT = 2.50            # Stronger linear velocity tracking restoring 17/24cm stair speed & flat 0.3/0.6/3.0 m/s tracking
+FRESH_TRACK_LIN_WEIGHT = 2.75            # Stronger linear velocity tracking restoring brisk 17/24cm stair speed (>=0.84/0.74) & full flat band
 FRESH_TRACK_LIN_STD = 0.40               # Sharp core (std=0.40 vs 0.50) increasing 0.80->1.00 m/s tracking gradient by +80%
 FRESH_TRACK_LIN_WIDE_STD = 1.80          # Wide startup basin eliminating 0 -> +3.0 m/s flat step-launch deadzone
 FRESH_TRACK_LIN_WIDE_WEIGHT = 0.30       # Dual-scale linear blend active above wide_min_cmd
@@ -268,6 +268,7 @@ CORRIDOR_STAIR_HEIGHT_JITTER = 0.15
 STAIR_PYRAMID_BORDER_WIDTH_M = 0.50
 STAIR_PYRAMID_PLATFORM_WIDTH_M = 2.20
 PURE_YAW_STAIR_MIN_WZ_RAD_S = 0.08           # Lower spin activation gate on stairs so initial step-up yaw breaking gets immediate lift reward
+PURE_YAW_STAIR_SCALE = 1.5                   # Extra 1.5x stair spot-yaw wheel-lift & rotation incentive breaking riser wedging (flat stays 1.0x)
 STAIR_OBLIQUE_SPAWN_PROB = 0.25
 STAIR_OBLIQUE_MAX_RAD = math.radians(12.0)
 RAMP_STAIR_OBLIQUE_MAX_RAD = math.radians(12.0)
@@ -461,6 +462,9 @@ def compute_terrain_level_updates(
     steady wet-tile climbing.
     """
     move_up = (maximum_distance > (terrain_length / 2.0)) & (~terminated)
+    stalled = (commanded_move_distance >= min_commanded_distance) & (
+        projected_move_distance < commanded_move_distance * stall_progress_ratio
+    )
     if maneuver_mask is not None:
         m_mask = maneuver_mask.to(device=move_up.device, dtype=torch.bool)
         maneuver_up = (
@@ -470,9 +474,9 @@ def compute_terrain_level_updates(
             & (projected_move_distance >= commanded_move_distance * float(maneuver_promote_ratio))
         )
         move_up = move_up | maneuver_up
-    stalled = (commanded_move_distance >= min_commanded_distance) & (
-        projected_move_distance < commanded_move_distance * stall_progress_ratio
-    )
+        # Never demote a non-terminated episode whose XY distance was reduced by an injected
+        # mid-stair e-stop, reversal, or 180-deg spot-yaw maneuver (prevents L5->L2 collapse).
+        stalled = stalled & (~m_mask)
     move_down = (terminated | stalled) & (~move_up)
     return move_up, move_down
 

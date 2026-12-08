@@ -42,6 +42,7 @@ from ..config import (
     PURE_YAW_MAX_LIN_CMD_MPS,
     PURE_YAW_MIN_CMD_RAD_S,
     PURE_YAW_STAIR_MIN_WZ_RAD_S,
+    PURE_YAW_STAIR_SCALE,
     PURE_YAW_TARGET_AIR_TIME_S,
     PURE_YAW_TARGET_LIFT_M,
     REGEN_BUS_POWER_SCALE_W,
@@ -711,6 +712,7 @@ class PureYawTrotRhythm(ManagerTermBase):
         target_lift_m: float = PURE_YAW_TARGET_LIFT_M,
         smooth_terrains: tuple[str, ...] = ("flat",) + STAIRS_UP_TERRAINS + STAIRS_DOWN_TERRAINS,
         stair_min_wz: float = PURE_YAW_STAIR_MIN_WZ_RAD_S,
+        stair_scale: float = PURE_YAW_STAIR_SCALE,
     ) -> torch.Tensor:
         cmd = env.command_manager.get_command(command_name)
         pure_yaw = _pure_yaw_cmd_mask(env, command_name, max_lin_cmd=max_lin_cmd, min_yaw_cmd=min_yaw_cmd)
@@ -768,10 +770,18 @@ class PureYawTrotRhythm(ManagerTermBase):
             z_gnd = torch.where(grounded, wheel_z, torch.full_like(wheel_z, 1.0e6)).amin(dim=1, keepdim=True)
             z_lift = (wheel_z - z_gnd).clamp(min=0.0, max=0.09)
             lift_norm = (z_lift / eff_target_lift.unsqueeze(1)).clamp(0.0, 1.0)
-            # Both airborne diagonal wheels must lift together (60% pair mean + 40% pair min)
+            # Both airborne diagonal wheels must lift together (60% pair mean + 40% pair min).
+            # On pitched stairs, also credit single/2-wheel riser-clearing step lifts (0.40x) so
+            # un-wedging one wheel at a time on a 31-deg staircase gets immediate positive gradient.
             lift_a = 0.60 * (0.5 * (lift_norm[:, 1] + lift_norm[:, 2])) + 0.40 * torch.minimum(lift_norm[:, 1], lift_norm[:, 2])
             lift_b = 0.60 * (0.5 * (lift_norm[:, 0] + lift_norm[:, 3])) + 0.40 * torch.minimum(lift_norm[:, 0], lift_norm[:, 3])
-            lift_score = torch.where(diag_a, lift_a, torch.where(diag_b, lift_b, torch.zeros_like(trot_f)))
+            n_air = (~grounded).sum(dim=1)
+            stair_step_lift = torch.where(
+                on_stairs & (n_air >= 1) & (n_air <= 2),
+                0.40 * lift_norm.amax(dim=1),
+                torch.zeros_like(trot_f),
+            )
+            lift_score = torch.where(diag_a, lift_a, torch.where(diag_b, lift_b, stair_step_lift))
             prev_peak = self.peak_lift
             self.peak_lift = torch.where(
                 (~grounded) & active.unsqueeze(1),
@@ -790,6 +800,8 @@ class PureYawTrotRhythm(ManagerTermBase):
         rhythm_bonus = 2.5 * (beat * td_lift_scale * first_contact).sum(dim=1)
 
         total = (0.15 * trot_f + 1.00 * lift_score + 0.65 * rhythm_bonus) * balance * track_quality
+        if float(stair_scale) != 1.0:
+            total = torch.where(on_stairs, total * float(stair_scale), total)
         if getattr(robot_data, "projected_gravity_b", None) is not None:
             total = total * (-tensor(robot_data.projected_gravity_b)[:, 2]).clamp(0.0, 0.7) / 0.7
         return torch.where(active, total, 0.0)

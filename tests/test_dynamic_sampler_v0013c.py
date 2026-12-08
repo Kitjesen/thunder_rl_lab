@@ -273,13 +273,13 @@ class V0013cRewardTermsTests(unittest.TestCase):
             self.assertLess(float(b2[1]), 0.005)
             torch.testing.assert_close(b2[2], torch.tensor(0.0), atol=1e-6, rtol=0)
 
-        # 2. regen_bus_power_barrier_l2: physical 420W/160W gravity headroom on stairs_down (380W -> 0!),
-        #    1.35x boost on reversal transient (>220W) and on stairs_down slams (>420W).
+        # 2. regen_bus_power_barrier_l2: measured 280W/105W gravity headroom on stairs_down (240W -> 0!),
+        #    1.50x boost on reversal transient (>220W) and on stairs_down single-calf slams (>280W/105W).
         tau = torch.tensor([
             [-19.0, -19.0, -19.0, -19.0],  # env 0 (up): 380W tot (95W/jnt) -> penalized (>220W)
-            [-19.0, -19.0, -19.0, -19.0],  # env 1 (stairs_down): 380W tot (95W/jnt) -> 0.0 (free gravity headroom <=420/160W!)
-            [-19.0, -19.0, -19.0, -19.0],  # env 2 (up + transient): 380W -> 1.35x env 0
-            [-80.0, -80.0, -20.0, -20.0],  # env 3 (stairs_down slam): 1000W tot -> strongly penalized (>10.0)
+            [-12.0, -12.0, -12.0, -12.0],  # env 1 (stairs_down): 240W tot (60W/jnt) -> 0.0 (steady descent <=280/105W!)
+            [-19.0, -19.0, -19.0, -19.0],  # env 2 (up + transient): 380W -> 1.50x env 0
+            [-140.0, -10.0, -10.0, -10.0], # env 3 (stairs_down single-calf slam 700W): strongly penalized (>15.0)
         ])
         vel = torch.tensor([[5.0, 5.0, 5.0, 5.0]] * 4)
         r_env = NS(
@@ -294,8 +294,8 @@ class V0013cRewardTermsTests(unittest.TestCase):
             reg = mdp_terms.regen_bus_power_barrier_l2(r_env, rcfg)
         self.assertGreater(float(reg[0]), 1.0)
         torch.testing.assert_close(reg[1], torch.tensor(0.0), atol=1e-6, rtol=0)
-        torch.testing.assert_close(reg[2], reg[0] * 1.35, atol=1e-4, rtol=0)
-        self.assertGreater(float(reg[3]), 10.0)
+        torch.testing.assert_close(reg[2], reg[0] * 1.50, atol=1e-4, rtol=0)
+        self.assertGreater(float(reg[3]), 15.0)
 
         # 3. excess_tilt_l2: relaxes roll deadband to 38 deg on stairs during active yaw (C3_05 31 deg sideways roll -> 0.0)
         #    while strictly keeping 10 deg roll guard on straight stair climbs.

@@ -395,7 +395,7 @@ def compute_dynamic_weights_from_eval(
     c3_05_yaw = abs(_f("c3_05_yaw_deg", 180.0))
     if c3_05_yaw < 90.0:
         sev = min(1.0, (90.0 - c3_05_yaw) / 80.0)
-        stair_man_prob = max(stair_man_prob, 0.30 + 0.12 * sev)
+        stair_man_prob = max(stair_man_prob, 0.30 + 0.09 * sev)
         sub_yaw += 0.14 * sev
         r_target["pure_yaw_trot_rhythm"] = max(r_target["pure_yaw_trot_rhythm"], 1.0 + 0.35 * sev)
         reasons.append(f"mid_stair_yaw(C3_05={c3_05_yaw:.1f}deg<90)->boost spot_yaw+trot_lift")
@@ -406,13 +406,14 @@ def compute_dynamic_weights_from_eval(
     s2_reg = _f("s2_reg_w", 400.0)
     c8_02_reg = _f("c8_02_reg_w", 1500.0)
     c2_06_reg = _f("c2_06_reg_w", 800.0)
-    if c2_03_fail or dn17_095_vx < 0.56 or s2_reg > 560.0 or c8_02_reg > 1950.0 or c2_06_reg > 950.0:
+    regen_high = s2_reg > 540.0 or c8_02_reg > 1950.0 or c2_06_reg > 950.0
+    if c2_03_fail or dn17_095_vx < 0.56 or regen_high:
         sev = min(
             1.0,
             max(
                 0.85 if c2_03_fail else 0.0,
                 (0.60 - dn17_095_vx) / 0.25,
-                (s2_reg - 520.0) / 300.0,
+                (s2_reg - 500.0) / 300.0,
                 (c8_02_reg - 1900.0) / 1000.0,
                 (c2_06_reg - 900.0) / 500.0,
             ),
@@ -420,8 +421,13 @@ def compute_dynamic_weights_from_eval(
         t_target["pyramid_stairs"] = max(t_target["pyramid_stairs"], 1.0 + 0.70 * sev)
         t_target["wide_stairs_down"] = max(t_target["wide_stairs_down"], 1.0 + 0.40 * sev)
         sub_rev += 0.10 * sev
-        r_target["regen_bus_power_barrier_l2"] = max(r_target["regen_bus_power_barrier_l2"], 1.0 + 0.30 * sev)
-        reasons.append(f"downstairs(C2_03_fail={c2_03_fail},dn095={dn17_095_vx:.2f},S2={s2_reg:.0f}W,C802={c8_02_reg:.0f}W)->boost down+regen")
+        if regen_high:
+            reg_sev = min(
+                1.0,
+                max((s2_reg - 500.0) / 300.0, (c8_02_reg - 1900.0) / 1000.0, (c2_06_reg - 900.0) / 500.0),
+            )
+            r_target["regen_bus_power_barrier_l2"] = max(r_target["regen_bus_power_barrier_l2"], 1.0 + 0.30 * reg_sev)
+        reasons.append(f"downstairs(C2_03_fail={c2_03_fail},dn095={dn17_095_vx:.2f},S2={s2_reg:.0f}W,C802={c8_02_reg:.0f}W)->boost down" + ("+regen" if regen_high else ""))
 
     # 5. Upward stair velocity tracking (17/24cm)
     up17_vx = _f("up17_080_vx", 0.85)

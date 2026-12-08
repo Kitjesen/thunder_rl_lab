@@ -207,6 +207,7 @@ class ThunderRLGymVelocityCommand(TerrainProgress, RLGymVelCommand):
         self.transient_timer = torch.zeros(self.num_envs, dtype=torch.float, device=self.device)
         self._prev_command_b = torch.zeros(self.num_envs, 3, dtype=torch.float, device=self.device)
         self.had_stair_maneuver = torch.zeros(self.num_envs, dtype=torch.bool, device=self.device)
+        self.pending_stair_maneuver = torch.zeros(self.num_envs, dtype=torch.bool, device=self.device)
 
     def _update_command_range_curriculum(self):
         if self._curriculum_stages:
@@ -294,9 +295,9 @@ class ThunderRLGymVelocityCommand(TerrainProgress, RLGymVelCommand):
 
         corridor_mask = corridor_stairs(self._env)[ids]
         stair_mask = (stairs(self._env) | ramp_stairs(self._env))[ids] | corridor_mask
-        # On one-way corridor stairs, initial starts (ep_len < 80) or positions still near the
-        # spawn pad (rel_x < STAIR_MANEUVER_CORRIDOR_REV_MIN_X_M) always enter +X onto the stairs
-        # rather than reversing off the short 0.4 m rear transition wall.
+        # On one-way corridor stairs, steady non-maneuver commands always traverse +X onto the stairs
+        # rather than reversing 10 s into the 0.4 m rear transition cliff wall (only bounded <=1.6 s
+        # mid-stair maneuvers with rel_x >= STAIR_MANEUVER_CORRIDOR_REV_MIN_X_M may command -vx).
         ep_len = self._env.episode_length_buf[ids]
         origins = getattr(getattr(self._env, "scene", None), "env_origins", None)
         pos_attr = getattr(getattr(self.robot, "data", None), "root_pos_w", None)
@@ -306,9 +307,9 @@ class ThunderRLGymVelocityCommand(TerrainProgress, RLGymVelCommand):
             corridor_near_back = corridor_mask & ((ep_len < 80) | (corridor_rel_x < float(STAIR_MANEUVER_CORRIDOR_REV_MIN_X_M)))
         else:
             corridor_near_back = corridor_mask & (ep_len < 80)
-        corridor_start = corridor_near_back & (self.velocity_command_b[ids, 0] < 0.0)
-        if bool(corridor_start.any()):
-            cs_ids = ids[corridor_start]
+        corridor_neg_vx = corridor_mask & (self.velocity_command_b[ids, 0] < 0.0)
+        if bool(corridor_neg_vx.any()):
+            cs_ids = ids[corridor_neg_vx]
             self.velocity_command_b[cs_ids, 0] = self.velocity_command_b[cs_ids, 0].abs().clamp(
                 max=self._env_command_ranges[cs_ids, 0, 1]
             )
@@ -415,8 +416,12 @@ class ThunderRLGymVelocityCommand(TerrainProgress, RLGymVelCommand):
                     burst_mask = burst_mask | mid_stop_mask
             elif stair_maneuver_prob > 0.0:
                 mid_maneuver_eligible = stair_mask & (ep_len >= 80)
+                pending_here = self.pending_stair_maneuver[ids]
+                self.pending_stair_maneuver[ids] = False
+                # Fire deterministically on envs that were scheduled via stair_short_approach (eliminates
+                # double-roll p^2 starvation), while still allowing fresh mid-flight rolls on later resamples.
                 mid_maneuver_mask = mid_maneuver_eligible & (
-                    torch.rand(len(ids), device=self.device) < stair_maneuver_prob
+                    pending_here | (torch.rand(len(ids), device=self.device) < stair_maneuver_prob)
                 )
                 if bool(mid_maneuver_mask.any()):
                     m_ids = ids[mid_maneuver_mask]
@@ -463,6 +468,7 @@ class ThunderRLGymVelocityCommand(TerrainProgress, RLGymVelCommand):
                     self.time_left[sa_ids] = torch.empty(
                         len(sa_ids), device=self.device, dtype=self.time_left.dtype
                     ).uniform_(float(STAIR_MANEUVER_APPROACH_MIN_S), float(STAIR_MANEUVER_APPROACH_MAX_S))
+                    self.pending_stair_maneuver[sa_ids] = True
 
             # Inject explicit slow-creep stair climbs/descents (0.12-0.25 m/s) eliminating 0.15 m/s creep stall.
             creep_prob = float(getattr(self.cfg, "stair_slow_creep_prob", STAIR_SLOW_CREEP_PROB))
@@ -591,6 +597,7 @@ class ThunderRLGymVelocityCommand(TerrainProgress, RLGymVelCommand):
         self.transient_timer[ids] = 0.0
         self._prev_command_b[ids] = 0.0
         self.had_stair_maneuver[ids] = False
+        self.pending_stair_maneuver[ids] = False
         return result
 
 
