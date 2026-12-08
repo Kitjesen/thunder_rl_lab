@@ -132,8 +132,8 @@ except ImportError:
 
 class CeramicTileV006OfflineTests(unittest.TestCase):
     def test_v006_constants_target_ceramic_tile_and_bidirectional_stairs(self):
-        self.assertEqual(VERSION, "0.0.13c")
-        self.assertEqual(TERRAIN_SCHEMA, "thunder_locomotion_v0_0_13c")
+        self.assertEqual(VERSION, "0.0.13d")
+        self.assertEqual(TERRAIN_SCHEMA, "thunder_locomotion_v0_0_13d")
         self.assertEqual(TERRAIN_BASE_FRICTION, 0.01)
         self.assertEqual(DEFAULT_ROBOT_FRICTION, 0.85)
         self.assertEqual(CERAMIC_TILE_FRICTION_RANGE, (0.28, 0.58))
@@ -184,7 +184,7 @@ class CeramicTileV006OfflineTests(unittest.TestCase):
         self.assertEqual(HIP_TORQUE_DEADBAND_WEIGHT, -1.6e-3)
         self.assertEqual(HIP_TORQUE_FLAT_SCALE, 2.0)
         self.assertEqual(FLAT_LEG_TORQUE_STRAIGHT_SCALE, 3.0)
-        self.assertEqual(FLAT_WHEEL_TORQUE_FIGHT_WEIGHT, -0.015)
+        self.assertEqual(FLAT_WHEEL_TORQUE_FIGHT_WEIGHT, -0.025)
         self.assertEqual(BASE_CONTACT_PYRAMID_THRESHOLD_N, 80.0)
         self.assertEqual(BASE_CONTACT_NON_PYRAMID_THRESHOLD_N, 200.0)
         self.assertEqual(FRESH_JOINT_POWER_WEIGHT, -5.0e-5)
@@ -208,12 +208,12 @@ class CeramicTileV006OfflineTests(unittest.TestCase):
         self.assertEqual(FRESH_TRACK_YAW_WIDE_MIN_CMD_RAD_S, 0.15)
         self.assertEqual(FRESH_HIP_DEADBAND_RAD, 0.050)
         self.assertEqual(STAIR_STRAIGHT_CMD_PROB, 0.72)
-        self.assertEqual(STAIR_STRAIGHT_COURSE_WEIGHT, -1.20)
-        self.assertEqual(STAIR_STRAIGHT_YAW_DEADBAND_RAD, 0.005)
+        self.assertEqual(STAIR_STRAIGHT_COURSE_WEIGHT, -1.00)
+        self.assertEqual(STAIR_STRAIGHT_YAW_DEADBAND_RAD, 0.008)
         self.assertEqual(STAIR_STRAIGHT_ROLL_DEADBAND, 0.060)
-        self.assertEqual(STAIR_STRAIGHT_YAW_L1_WEIGHT, 4.5)
-        self.assertEqual(STAIR_STRAIGHT_YAW_WEIGHT, 30.0)
-        self.assertEqual(STAIR_STRAIGHT_VY_WEIGHT, 3.5)
+        self.assertEqual(STAIR_STRAIGHT_YAW_L1_WEIGHT, 2.5)
+        self.assertEqual(STAIR_STRAIGHT_YAW_WEIGHT, 18.0)
+        self.assertEqual(STAIR_STRAIGHT_VY_WEIGHT, 3.0)
         self.assertEqual(STAIR_STRAIGHT_WZ_DEADBAND_RAD_S, 0.15)
         self.assertEqual(STAIR_STRAIGHT_WZ_WEIGHT, 1.5)
         self.assertEqual(STAIR_STRAIGHT_MAX_PENALTY, 5.0)
@@ -222,9 +222,9 @@ class CeramicTileV006OfflineTests(unittest.TestCase):
         self.assertEqual(STAIR_RISER_IMPACT_WEIGHT, -0.25)
         self.assertEqual(STAIR_RISER_IMPACT_MAX_PENALTY, 8.0)
         self.assertEqual(BRAKING_PITCH_ROLL_RATE_L2_WEIGHT, -0.22)
-        self.assertEqual(REGEN_BUS_POWER_THRESHOLD_W, 160.0)
-        self.assertEqual(REGEN_JOINT_POWER_THRESHOLD_W, 70.0)
-        self.assertEqual(REGEN_POWER_BARRIER_WEIGHT, -1.45)
+        self.assertEqual(REGEN_BUS_POWER_THRESHOLD_W, 220.0)
+        self.assertEqual(REGEN_JOINT_POWER_THRESHOLD_W, 90.0)
+        self.assertEqual(REGEN_POWER_BARRIER_WEIGHT, -1.35)
         self.assertEqual(REGEN_POWER_BARRIER_LINEAR_KNEE, 1.0)
         self.assertEqual(REGEN_POWER_BARRIER_MAX_PENALTY, 120.0)
         self.assertEqual(FRESH_PURE_YAW_POSTURE_SCALE, 1.5)
@@ -841,7 +841,7 @@ class CeramicTileV006IsaacLabTests(unittest.TestCase):
             grav[1, 1] = 0.05
             grav[2, 1] = 0.12
             quat[:] = quat_from_euler_xyz(torch.zeros(4), torch.zeros(4), torch.tensor([0.0, 0.004, 0.35, 0.5]))
-            loss2 = term(env, normal_realign_prob=0.0)
+            loss2 = term(env, normal_realign_prob=0.0, stairs_down_scale=1.0)
             self.assertEqual(float(loss2[0]), 0.0)
             self.assertLess(float(loss2[1]), 1e-4)
             torch.testing.assert_close(loss2[2:], torch.zeros(2), atol=1e-5, rtol=0)
@@ -850,7 +850,7 @@ class CeramicTileV006IsaacLabTests(unittest.TestCase):
             ang[1, 2] = 0.40
             grav[1, 1] = 0.12
             quat[:] = quat_from_euler_xyz(torch.zeros(4), torch.zeros(4), torch.tensor([0.5, 0.297, 0.35, 0.5]))
-            loss3 = term(env, normal_realign_prob=0.0)
+            loss3 = term(env, normal_realign_prob=0.0, stairs_down_scale=1.0)
             self.assertEqual(float(loss3[0]), 0.0)
             self.assertEqual(float(loss3[2]), 0.0)
             self.assertEqual(float(loss3[3]), 0.0)
@@ -927,11 +927,11 @@ class CeramicTileV006IsaacLabTests(unittest.TestCase):
         from isaaclab.managers import SceneEntityCfg
         from thunder_lab3.tasks.thunder.mdp import terms as mdp_terms
 
-        # 1. regen_bus_power_barrier_l2: zero <=160W tot & <=70W/joint, C1 quadratic-to-linear above knee=1.0,
+        # 1. regen_bus_power_barrier_l2: zero <=220W tot & <=90W/joint, C1 quadratic-to-linear above knee=1.0,
         #    maintaining live gradient between 1000W and 2000W slams, capped at 120.0.
         tau = torch.tensor([
             [50.0, 50.0, 10.0, 10.0],       # env 0: positive motoring (+500W) -> 0.0
-            [-10.0, -10.0, -3.0, -3.0],     # env 1: gentle braking (140W <=160, max 40<=70) -> 0.0
+            [-15.0, -15.0, -4.0, -4.0],     # env 1: gentle braking (200W <=220, max 60<=90) -> 0.0
             [-40.0, -40.0, -12.0, -12.0],   # env 2: 560W tot + 2*160W + 2*120W
             [-100.0, 0.0, 0.0, 0.0],        # env 3: 1000W single-joint slam (unsaturated!)
             [-200.0, 0.0, 0.0, 0.0],        # env 4: 2000W single-joint slam (strictly > env 3 + 30!)
@@ -950,10 +950,10 @@ class CeramicTileV006IsaacLabTests(unittest.TestCase):
         r_cfg.joint_ids = [0, 1, 2, 3]
         reg = mdp_terms.regen_bus_power_barrier_l2(r_env, r_cfg)
         torch.testing.assert_close(reg[:2], torch.zeros(2), atol=1e-6, rtol=0)
-        x_tot2 = (560.0 - 160.0) / 150.0
-        x_j160 = (160.0 - 70.0) / 75.0
-        x_j120 = (120.0 - 70.0) / 75.0
-        exp2 = (2.0 * x_tot2 - 1.0) + 2.0 * (2.0 * x_j160 - 1.0) + 2.0 * (x_j120 ** 2)
+        x_tot2 = (560.0 - 220.0) / 150.0
+        x_j160 = (160.0 - 90.0) / 75.0
+        x_j120 = (120.0 - 90.0) / 75.0
+        exp2 = (2.0 * x_tot2 - 1.0) + 2.0 * (x_j160 ** 2) + 2.0 * (x_j120 ** 2)
         torch.testing.assert_close(reg[2], torch.tensor(exp2), atol=1e-4, rtol=0)
         self.assertGreater(float(reg[4]), float(reg[3]) + 30.0)
         self.assertLess(float(reg[4]), 120.0)

@@ -77,6 +77,7 @@ from .config import (
     FRESH_SMOOTH_SYMMETRY_PURE_YAW_FLOOR,
     FRESH_SMOOTH_SYMMETRY_WEIGHT,
     FRESH_SMOOTH_WHEEL_AIR_WEIGHT,
+    FRESH_STAIR_YAW_MAX_ROLL_DEG,
     FRESH_STAIRS_DOWN_POSTURE_SCALE,
     FRESH_STAIRS_DOWN_WHEEL_AIR_SCALE,
     FRESH_STAND_STILL_POSTURE_SCALE,
@@ -124,6 +125,8 @@ from .config import (
     REGEN_POWER_BARRIER_LINEAR_KNEE,
     REGEN_POWER_BARRIER_MAX_PENALTY,
     REGEN_POWER_BARRIER_WEIGHT,
+    REGEN_STAIRS_DOWN_BUS_THRESHOLD_W,
+    REGEN_STAIRS_DOWN_JOINT_THRESHOLD_W,
     REGEN_STAIRS_DOWN_TRANSIENT_SCALE,
     STAIR_NORMAL_REALIGN_PROB,
     STAIR_OBLIQUE_MAX_RAD,
@@ -138,6 +141,7 @@ from .config import (
     STAIR_STRAIGHT_ALIGN_BONUS_WEIGHT,
     STAIR_STRAIGHT_ALIGN_YAW_STD_RAD,
     STAIR_STRAIGHT_COURSE_WEIGHT,
+    STAIR_STRAIGHT_DOWN_SCALE,
     STAIR_STRAIGHT_MAX_PENALTY,
     STAIR_STRAIGHT_ROLL_DEADBAND,
     STAIR_STRAIGHT_VY_WEIGHT,
@@ -323,7 +327,8 @@ class FreshRewardsCfg(RewardsCfg):
                 'roll_deadband':STAIR_STRAIGHT_ROLL_DEADBAND,'yaw_l1_weight':STAIR_STRAIGHT_YAW_L1_WEIGHT,
                 'yaw_weight':STAIR_STRAIGHT_YAW_WEIGHT,'vy_weight':STAIR_STRAIGHT_VY_WEIGHT,
                 'wz_deadband_rad_s':STAIR_STRAIGHT_WZ_DEADBAND_RAD_S,'wz_weight':STAIR_STRAIGHT_WZ_WEIGHT,
-                'normal_realign_prob':STAIR_NORMAL_REALIGN_PROB,'max_penalty':STAIR_STRAIGHT_MAX_PENALTY})
+                'normal_realign_prob':STAIR_NORMAL_REALIGN_PROB,'stairs_down_scale':STAIR_STRAIGHT_DOWN_SCALE,
+                'max_penalty':STAIR_STRAIGHT_MAX_PENALTY})
     stair_straight_alignment_bonus=RewardTermCfg(func=mdp.StairStraightAlignmentBonus,
         weight=STAIR_STRAIGHT_ALIGN_BONUS_WEIGHT,
         params={'command_name':'base_velocity','yaw_std_rad':STAIR_STRAIGHT_ALIGN_YAW_STD_RAD})
@@ -348,9 +353,10 @@ class FreshRewardsCfg(RewardsCfg):
                 'lateral_std':FRESH_HIP_LATERAL_STD,'l2_scale':FRESH_HIP_L2_SCALE,
                 'outward_l1_scale':FRESH_HIP_OUTWARD_L1_SCALE,'outward_l2_scale':FRESH_HIP_OUTWARD_L2_SCALE,
                 'over_inward_rad':FRESH_HIP_OVER_INWARD_RAD,'over_inward_l2_scale':FRESH_HIP_OVER_INWARD_L2_SCALE})
-    # Deadbanded anti-rearing & roll guard: free up to 42 deg pitch / 10 deg roll, quadratic above.
+    # Deadbanded anti-rearing & roll guard: free up to 48 deg pitch / 10 deg roll (38 deg during mid-stair yaw turns).
     excess_tilt_l2=RewardTermCfg(func=mdp.excess_tilt_l2,weight=FRESH_EXCESS_TILT_WEIGHT,
-        params={'max_pitch_deg':FRESH_MAX_PITCH_DEG,'max_roll_deg':FRESH_MAX_ROLL_DEG})
+        params={'max_pitch_deg':FRESH_MAX_PITCH_DEG,'max_roll_deg':FRESH_MAX_ROLL_DEG,
+                'stair_yaw_max_roll_deg':FRESH_STAIR_YAW_MAX_ROLL_DEG,'command_name':'base_velocity'})
     # Flat-only body levelness so high-speed runs stay horizontal without resisting 40-deg slopes.
     flat_orientation_l2=RewardTermCfg(func=mdp.flat_orientation_l2,weight=FRESH_FLAT_ORIENTATION_L2_WEIGHT)
     joint_pos_penalty_l1=RewardTermCfg(func=mdp.flat_rolling_posture_l1,weight=FRESH_JOINT_POS_PENALTY_WEIGHT,
@@ -409,7 +415,10 @@ class FreshRewardsCfg(RewardsCfg):
     regen_bus_power_barrier_l2=RewardTermCfg(func=mdp.regen_bus_power_barrier_l2,weight=REGEN_POWER_BARRIER_WEIGHT,
         params={'asset_cfg':ALL_ACTUATED,'total_threshold_w':REGEN_BUS_POWER_THRESHOLD_W,
                 'total_scale_w':REGEN_BUS_POWER_SCALE_W,'joint_threshold_w':REGEN_JOINT_POWER_THRESHOLD_W,
-                'joint_scale_w':REGEN_JOINT_POWER_SCALE_W,'linear_knee':REGEN_POWER_BARRIER_LINEAR_KNEE,
+                'joint_scale_w':REGEN_JOINT_POWER_SCALE_W,
+                'stairs_down_total_threshold_w':REGEN_STAIRS_DOWN_BUS_THRESHOLD_W,
+                'stairs_down_joint_threshold_w':REGEN_STAIRS_DOWN_JOINT_THRESHOLD_W,
+                'linear_knee':REGEN_POWER_BARRIER_LINEAR_KNEE,
                 'max_penalty':REGEN_POWER_BARRIER_MAX_PENALTY,
                 'stairs_down_transient_scale':REGEN_STAIRS_DOWN_TRANSIENT_SCALE})
     knee_collapse_guard_l2=RewardTermCfg(func=mdp.knee_collapse_guard_l2,weight=KNEE_COLLAPSE_GUARD_L2_WEIGHT,

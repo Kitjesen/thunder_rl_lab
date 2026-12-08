@@ -21,6 +21,7 @@ from ..config import (
     FLAT_LEG_TORQUE_STRAIGHT_SCALE,
     FLAT_STEADY_VEL_ERR_STD,
     FRESH_JOINT_NEG_POWER_SCALE,
+    FRESH_STAIR_YAW_MAX_ROLL_DEG,
     FRESH_TRACK_LIN_STD,
     FRESH_TRACK_LIN_WIDE_MIN_CMD_MPS,
     FRESH_TRACK_LIN_WIDE_STD,
@@ -49,6 +50,8 @@ from ..config import (
     REGEN_JOINT_POWER_THRESHOLD_W,
     REGEN_POWER_BARRIER_LINEAR_KNEE,
     REGEN_POWER_BARRIER_MAX_PENALTY,
+    REGEN_STAIRS_DOWN_BUS_THRESHOLD_W,
+    REGEN_STAIRS_DOWN_JOINT_THRESHOLD_W,
     REGEN_STAIRS_DOWN_TRANSIENT_SCALE,
     STAIR_NORMAL_REALIGN_PROB,
     STAIR_RISER_IMPACT_MAX_PENALTY,
@@ -57,6 +60,7 @@ from ..config import (
     STAIR_STALL_MIN_CMD_MPS,
     STAIR_STALL_TARGET_PROGRESS_RATIO,
     STAIR_STRAIGHT_ALIGN_YAW_STD_RAD,
+    STAIR_STRAIGHT_DOWN_SCALE,
     STAIR_STRAIGHT_MAX_PENALTY,
     STAIR_STRAIGHT_ROLL_DEADBAND,
     STAIR_STRAIGHT_VY_WEIGHT,
@@ -716,10 +720,13 @@ class PureYawTrotRhythm(ManagerTermBase):
         wz = tensor(robot_data.root_ang_vel_b)[:, 2]
         cmd_mag = cmd[:, 2].abs()
         signed_wz = wz * torch.sign(cmd[:, 2])
-        min_spin = torch.where(on_stairs, float(stair_min_wz), 0.12)
-        spinning = signed_wz > min_spin
-        active = on_allowed & pure_yaw & spinning
-        track_quality = (signed_wz / cmd_mag.clamp_min(0.20)).clamp(0.0, 1.0)
+        # On flat, require spinning > 0.12 rad/s to avoid in-place stomping without turning.
+        # On stairs, wheels are mechanically trapped against risers until legs lift first:
+        # remove the chicken-and-egg spinning deadbolt and provide 0.35 base lift reward + 0.65 * track_quality.
+        spinning_flat = signed_wz > 0.12
+        active = on_allowed & pure_yaw & (on_stairs | spinning_flat)
+        raw_track = (signed_wz / cmd_mag.clamp_min(0.20)).clamp(0.0, 1.0)
+        track_quality = torch.where(on_stairs, 0.35 + 0.65 * raw_track, raw_track)
 
         sensor = env.scene.sensors[sensor_cfg.name]
         raw_forces = getattr(sensor.data, "net_normal_forces_w", None)
@@ -929,19 +936,43 @@ def terrain_aware_undesired_contacts(
     return total
 
 
-def excess_tilt_l2(env, max_pitch_deg=42.0, max_roll_deg=10.0):
+def excess_tilt_l2(
+    env,
+    max_pitch_deg=42.0,
+    max_roll_deg=10.0,
+    stair_yaw_max_roll_deg: float | None = None,
+    command_name: str = "base_velocity",
+):
     """Quadratic penalty for pitch/roll exceeding comfortable stair/slope deadbands.
 
     Uses decoupled pitch/roll elevation angles from projected gravity so a 40-deg pitch
     slope never inflates lateral roll, leaves pitch <= max_pitch_deg and roll <= max_roll_deg
-    unpenalized, and strongly penalizes 50-69 deg rearing.
+    unpenalized, and strongly penalizes 50-69 deg rearing. When ``stair_yaw_max_roll_deg`` is set,
+    relaxes roll deadband on stairs during active yaw commands (|cmd_wz| > 0.25) so rotating 90 deg
+    across a 31 deg staircase during mid-stair spot yaw (C3_05) does not hit an artificial 10 deg roll wall.
     """
     g = env.scene['robot'].data.projected_gravity_b.torch
     down = (-g[:, 2]).clamp_min(1.0e-6)
     pitch = torch.atan2(g[:, 0].abs(), torch.hypot(g[:, 1], down))
     roll = torch.atan2(g[:, 1].abs(), torch.hypot(g[:, 0], down))
     pitch_excess = (pitch - math.radians(max_pitch_deg)).clamp_min(0.0)
-    roll_excess = (roll - math.radians(max_roll_deg)).clamp_min(0.0)
+    if (
+        stair_yaw_max_roll_deg is not None
+        and float(stair_yaw_max_roll_deg) > float(max_roll_deg)
+        and getattr(env, "command_manager", None) is not None
+        and hasattr(env, "num_envs")
+        and hasattr(env, "device")
+    ):
+        cmd_wz = env.command_manager.get_command(command_name)[:, 2].abs()
+        on_stair_yaw = _terrain_type_mask(env, STAIRS_UP_TERRAINS + STAIRS_DOWN_TERRAINS) & (cmd_wz > 0.25)
+        eff_max_roll = torch.where(
+            on_stair_yaw,
+            math.radians(float(stair_yaw_max_roll_deg)),
+            math.radians(float(max_roll_deg)),
+        )
+    else:
+        eff_max_roll = math.radians(float(max_roll_deg))
+    roll_excess = (roll - eff_max_roll).clamp_min(0.0)
     return pitch_excess.square() + roll_excess.square()
 
 
@@ -1142,6 +1173,7 @@ class StairStraightCourse(ManagerTermBase):
         wz_deadband_rad_s: float = STAIR_STRAIGHT_WZ_DEADBAND_RAD_S,
         wz_weight: float = STAIR_STRAIGHT_WZ_WEIGHT,
         normal_realign_prob: float = STAIR_NORMAL_REALIGN_PROB,
+        stairs_down_scale: float = STAIR_STRAIGHT_DOWN_SCALE,
         max_penalty: float = STAIR_STRAIGHT_MAX_PENALTY,
         terrains: tuple[str, ...] = STAIRS_UP_TERRAINS + STAIRS_DOWN_TERRAINS + CROSSFALL_TERRAINS + SLOPE_TERRAINS,
     ) -> torch.Tensor:
@@ -1162,14 +1194,16 @@ class StairStraightCourse(ManagerTermBase):
             entered = entered | (straight_cmd & (ep_len <= 1))
         cardinal = torch.round(yaw / (math.pi / 2.0)) * (math.pi / 2.0)
         off_cardinal = wrap_to_pi(yaw - cardinal).abs()
-        on_any_stair = _terrain_type_mask(env, STAIRS_UP_TERRAINS + STAIRS_DOWN_TERRAINS)
+        on_stairs_up = _terrain_type_mask(env, STAIRS_UP_TERRAINS)
         realign_prob = float(normal_realign_prob)
         if realign_prob > 0.0:
+            # Snap mild oblique straight-up spawns (<=12.6 deg) back to true stair normal;
+            # never snap steep 20-35 deg oblique climbs (C3_02) or stairs_down.
             realign_mask = (
                 entered
-                & on_any_stair
+                & on_stairs_up
                 & (off_cardinal > 0.02)
-                & (off_cardinal < 0.30)
+                & (off_cardinal < 0.22)
                 & (torch.rand_like(yaw) < realign_prob)
             )
             entry_ref = torch.where(realign_mask, cardinal, yaw)
@@ -1206,7 +1240,6 @@ class StairStraightCourse(ManagerTermBase):
         if getattr(data, "projected_gravity_b", None) is not None:
             g = tensor(data.projected_gravity_b)
             # Restrict roll anti-crab feedback to upward stairs only so stairs_down keeps free alternating step roll.
-            on_stairs_up = _terrain_type_mask(env, STAIRS_UP_TERRAINS)
             gy_excess = (g[:, 1].abs() - float(roll_deadband)).clamp_min(0.0)
             roll_cost = torch.where(
                 on_stairs_up & self.is_square_stair,
@@ -1215,6 +1248,9 @@ class StairStraightCourse(ManagerTermBase):
             )
 
         cost = (yaw_cost + lat_cost + roll_cost).clamp(max=float(max_penalty))
+        if float(stairs_down_scale) != 1.0:
+            on_stairs_down = _terrain_type_mask(env, STAIRS_DOWN_TERRAINS)
+            cost = torch.where(on_stairs_down, cost * float(stairs_down_scale), cost)
         if getattr(data, "projected_gravity_b", None) is not None:
             cost = cost * (-tensor(data.projected_gravity_b)[:, 2]).clamp(0.0, 0.7) / 0.7
         return torch.where(straight_cmd, cost, 0.0)
@@ -1821,6 +1857,8 @@ def regen_bus_power_barrier_l2(
     total_scale_w: float = REGEN_BUS_POWER_SCALE_W,
     joint_threshold_w: float = REGEN_JOINT_POWER_THRESHOLD_W,
     joint_scale_w: float = REGEN_JOINT_POWER_SCALE_W,
+    stairs_down_total_threshold_w: float = REGEN_STAIRS_DOWN_BUS_THRESHOLD_W,
+    stairs_down_joint_threshold_w: float = REGEN_STAIRS_DOWN_JOINT_THRESHOLD_W,
     linear_knee: float = REGEN_POWER_BARRIER_LINEAR_KNEE,
     max_penalty: float = REGEN_POWER_BARRIER_MAX_PENALTY,
     stairs_down_transient_scale: float = REGEN_STAIRS_DOWN_TRANSIENT_SCALE,
@@ -1828,19 +1866,32 @@ def regen_bus_power_barrier_l2(
 ) -> torch.Tensor:
     """Unilateral C1 quadratic-to-linear DC-bus regenerative power barrier across all 16 motors.
 
-    Strictly zero during acceleration, steady climbing, and gentle braking (``p_tot <= 160 W`` and
-    per-joint ``p_reg <= 70 W``). Quadratic up to ``linear_knee`` normalized excess, then transitions
-    smoothly (C1 continuous value & slope ``2*knee``) to linear growth up to ``max_penalty`` (120.0),
-    with a ``stairs_down_transient_scale`` (1.6x) boost on stairs_down and mid-stair reversal/e-stop
-    transients to eliminate S2/C2/C8_02 bus spikes.
+    Uses physical gravitational descent headroom (420 W total / 160 W joint) on ``STAIRS_DOWN_TERRAINS``
+    so brisk 0.65-0.95 m/s descent (m*g*vz = 200-420 W for 49.15 kg) pays zero crawl-inducing penalty,
+    while slamming past 420 W (or >220 W elsewhere / on reversal transients) hits the steep C1 barrier.
     """
     data = env.scene[asset_cfg.name].data
     tau = tensor(data.applied_torque)[:, asset_cfg.joint_ids]
     vel = tensor(data.joint_vel)[:, asset_cfg.joint_ids]
     p_reg = (-tau * vel).clamp_min(0.0)
     p_tot = p_reg.sum(dim=1)
-    x_tot = (p_tot - float(total_threshold_w)).clamp_min(0.0) / max(float(total_scale_w), 1.0)
-    x_jnt = (p_reg - float(joint_threshold_w)).clamp_min(0.0) / max(float(joint_scale_w), 1.0)
+    on_sd = (
+        _terrain_type_mask(env, STAIRS_DOWN_TERRAINS)
+        if (hasattr(env, "num_envs") and hasattr(env, "device"))
+        else None
+    )
+    if on_sd is not None and (
+        float(stairs_down_total_threshold_w) != float(total_threshold_w)
+        or float(stairs_down_joint_threshold_w) != float(joint_threshold_w)
+    ):
+        eff_tot_th = torch.where(on_sd, float(stairs_down_total_threshold_w), float(total_threshold_w))
+        eff_jnt_th = torch.where(on_sd, float(stairs_down_joint_threshold_w), float(joint_threshold_w)).unsqueeze(1)
+    else:
+        eff_tot_th = float(total_threshold_w)
+        eff_jnt_th = float(joint_threshold_w)
+
+    x_tot = (p_tot - eff_tot_th).clamp_min(0.0) / max(float(total_scale_w), 1.0)
+    x_jnt = (p_reg - eff_jnt_th).clamp_min(0.0) / max(float(joint_scale_w), 1.0)
     k = float(linear_knee)
     if k > 0.0:
         tot_excess = torch.where(x_tot <= k, x_tot.square(), 2.0 * k * x_tot - k * k)
@@ -1850,9 +1901,7 @@ def regen_bus_power_barrier_l2(
         jnt_excess = x_jnt.square().sum(dim=1)
     raw = tot_excess + jnt_excess
     if float(stairs_down_transient_scale) != 1.0:
-        boost_mask = None
-        if hasattr(env, "num_envs") and hasattr(env, "device"):
-            boost_mask = _terrain_type_mask(env, STAIRS_DOWN_TERRAINS)
+        boost_mask = on_sd
         cmd_manager = getattr(env, "command_manager", None)
         if cmd_manager is not None:
             try:

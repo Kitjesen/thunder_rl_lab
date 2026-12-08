@@ -260,42 +260,64 @@ class V0013cRewardTermsTests(unittest.TestCase):
         course = mdp_terms.StairStraightCourse(NS(params={}), env)
         bonus = mdp_terms.StairStraightAlignmentBonus(NS(params={}), env)
         with patch.object(mdp_terms, "_terrain_type_mask", return_value=torch.ones(4, dtype=torch.bool)):
-            c1 = course(env, normal_realign_prob=1.0)
+            c1 = course(env, normal_realign_prob=1.0, stairs_down_scale=1.0)
             self.assertAlmostEqual(float(course.ref_yaw[3]), 0.0, places=5)
-            self.assertGreater(float(c1[3]), 0.8)  # snapped oblique spawn immediately penalized!
+            self.assertGreater(float(c1[3]), 0.5)  # snapped oblique spawn immediately penalized!
             # Now step 2: env 1 drifts to +5.8 deg (0.101 rad)
             env.episode_length_buf[:] = 20
             quat[:] = quat_from_euler_xyz(torch.zeros(4), torch.zeros(4), torch.tensor([0.0, 0.101, 0.0, 0.0]))
-            c2 = course(env, normal_realign_prob=0.0)
+            c2 = course(env, normal_realign_prob=0.0, stairs_down_scale=1.0)
             b2 = bonus(env)
-            self.assertGreater(float(c2[1]), 0.65)  # sharp L1+L2+vy_course penalty at +5.8 deg
+            self.assertGreater(float(c2[1]), 0.35)  # sharp L1+L2+vy_course penalty at +5.8 deg
             torch.testing.assert_close(b2[0], torch.tensor(1.0), atol=1e-5, rtol=0)
-            self.assertLess(float(b2[1]), 0.001)
+            self.assertLess(float(b2[1]), 0.005)
             torch.testing.assert_close(b2[2], torch.tensor(0.0), atol=1e-6, rtol=0)
 
-        # 2. regen_bus_power_barrier_l2 applies 1.6x boost on stairs_down & transient_timer > 0.
-        tau = torch.tensor([[-40.0, -40.0, -10.0, -10.0]] * 3)
-        vel = torch.tensor([[5.0, 5.0, 5.0, 5.0]] * 3)  # 500 W total regen
+        # 2. regen_bus_power_barrier_l2: physical 420W/160W gravity headroom on stairs_down (380W -> 0!),
+        #    1.35x boost on reversal transient (>220W) and on stairs_down slams (>420W).
+        tau = torch.tensor([
+            [-19.0, -19.0, -19.0, -19.0],  # env 0 (up): 380W tot (95W/jnt) -> penalized (>220W)
+            [-19.0, -19.0, -19.0, -19.0],  # env 1 (stairs_down): 380W tot (95W/jnt) -> 0.0 (free gravity headroom <=420/160W!)
+            [-19.0, -19.0, -19.0, -19.0],  # env 2 (up + transient): 380W -> 1.35x env 0
+            [-80.0, -80.0, -20.0, -20.0],  # env 3 (stairs_down slam): 1000W tot -> strongly penalized (>10.0)
+        ])
+        vel = torch.tensor([[5.0, 5.0, 5.0, 5.0]] * 4)
         r_env = NS(
-            num_envs=3,
+            num_envs=4,
             device="cpu",
             scene={"robot": NS(data=NS(applied_torque=NS(torch=tau), joint_vel=NS(torch=vel)))},
-            command_manager=NS(get_term=lambda _: NS(transient_timer=torch.tensor([0.0, 0.0, 1.0]))),
+            command_manager=NS(get_term=lambda _: NS(transient_timer=torch.tensor([0.0, 0.0, 1.0, 0.0]))),
         )
         rcfg = SceneEntityCfg("robot")
         rcfg.joint_ids = [0, 1, 2, 3]
-        with patch.object(mdp_terms, "_terrain_type_mask", return_value=torch.tensor([False, True, False])):
+        with patch.object(mdp_terms, "_terrain_type_mask", return_value=torch.tensor([False, True, False, True])):
             reg = mdp_terms.regen_bus_power_barrier_l2(r_env, rcfg)
-        torch.testing.assert_close(reg[1], reg[0] * 1.60, atol=1e-4, rtol=0)
-        torch.testing.assert_close(reg[2], reg[0] * 1.60, atol=1e-4, rtol=0)
+        self.assertGreater(float(reg[0]), 1.0)
+        torch.testing.assert_close(reg[1], torch.tensor(0.0), atol=1e-6, rtol=0)
+        torch.testing.assert_close(reg[2], reg[0] * 1.35, atol=1e-4, rtol=0)
+        self.assertGreater(float(reg[3]), 10.0)
 
-        # 3. PureYawTrotRhythm uses body-frame lift on pitched stairs (zero false step-elevation lift)
-        #    and activates at low stair_min_wz=0.08 rad/s.
+        # 3. excess_tilt_l2: relaxes roll deadband to 38 deg on stairs during active yaw (C3_05 31 deg sideways roll -> 0.0)
+        #    while strictly keeping 10 deg roll guard on straight stair climbs.
+        roll_31 = math.radians(31.0)
+        g_roll = torch.tensor([[0.0, math.sin(roll_31), -math.cos(roll_31)]] * 2)
+        t_env = NS(
+            num_envs=2,
+            device="cpu",
+            scene={"robot": NS(data=NS(projected_gravity_b=NS(torch=g_roll)))},
+            command_manager=NS(get_command=lambda _: torch.tensor([[0.65, 0.0, 0.0], [0.0, 0.0, 1.2]])),
+        )
+        with patch.object(mdp_terms, "_terrain_type_mask", return_value=torch.tensor([True, True])):
+            tilt = mdp_terms.excess_tilt_l2(t_env, max_pitch_deg=48.0, max_roll_deg=10.0, stair_yaw_max_roll_deg=38.0)
+        self.assertGreater(float(tilt[0]), 0.10)
+        torch.testing.assert_close(tilt[1], torch.tensor(0.0), atol=1e-6, rtol=0)
+
+        # 4. PureYawTrotRhythm unlocks wz=0.0 diagonal lifting on pitched stairs (breaks riser wedging!)
+        #    using body-frame lift (zero false step-elevation lift).
         forces = torch.zeros(2, 4, 3)
         forces[:, [1, 2], 2] = 100.0  # FL+RR grounded, FR+RL airborne (diag_b)
         pitch = math.radians(-30.0)  # nose-up 30 deg climb
         rq = quat_from_euler_xyz(torch.zeros(2), torch.full((2,), pitch), torch.zeros(2))
-        # Build wheel positions in body frame and rotate into world frame
         from isaaclab.utils.math import quat_apply
         w_body = torch.tensor([
             [[0.30, -0.22, -0.385], [0.30, 0.22, -0.45], [-0.30, -0.22, -0.45], [-0.30, 0.22, -0.385]],  # 6.5cm lift
@@ -308,7 +330,7 @@ class V0013cRewardTermsTests(unittest.TestCase):
         )
         p_robot = NS(
             data=NS(
-                root_ang_vel_b=NS(torch=torch.tensor([[0.0, 0.0, 0.10], [0.0, 0.0, 0.10]])),
+                root_ang_vel_b=NS(torch=torch.tensor([[0.0, 0.0, 0.0], [0.0, 0.0, 0.0]])),
                 root_pos_w=NS(torch=torch.zeros(2, 3)),
                 root_quat_w=NS(torch=rq),
                 body_pos_w=NS(torch=w_world),
@@ -320,13 +342,14 @@ class V0013cRewardTermsTests(unittest.TestCase):
             device="cpu",
             step_dt=0.02,
             scene=type("S", (dict,), {"sensors": {"contact_forces": p_sensor}})(robot=p_robot),
-            command_manager=NS(get_command=lambda _: torch.tensor([[0.0, 0.0, 1.0], [0.0, 0.0, 1.0]])),
+            command_manager=NS(get_command=lambda _: torch.tensor([[0.0, 0.0, 1.2], [0.0, 0.0, 1.2]])),
         )
         py_term = mdp_terms.PureYawTrotRhythm(NS(params={}), p_env)
         acfg = NS(name="robot", body_ids=[0, 1, 2, 3])
         scfg = NS(name="contact_forces", body_ids=[0, 1, 2, 3])
         with patch.object(mdp_terms, "_terrain_type_mask", return_value=torch.ones(2, dtype=torch.bool)):
             py = py_term(p_env, acfg, scfg)
+        self.assertGreater(float(py[0]), 0.30)
         self.assertGreater(float(py[0]), 2.5 * float(py[1]))
 
 

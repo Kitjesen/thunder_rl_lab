@@ -20,7 +20,7 @@ from thunder_lab3.tasks.thunder.config import (
     FRESH_HIP_OVER_INWARD_L2_SCALE,FRESH_HIP_OVER_INWARD_RAD,
     FRESH_HIP_POS_PENALTY_WEIGHT,FRESH_HIP_STRAIGHT_SCALE,FRESH_HIP_TUCK_TARGET_RAD,
     FRESH_JOINT_NEG_POWER_SCALE,FRESH_JOINT_POS_PENALTY_WEIGHT,FRESH_JOINT_POWER_WEIGHT,FRESH_JOINT_TORQUES_L2_WEIGHT,
-    FRESH_LEG_JOINT_VEL_L2_WEIGHT,FRESH_MAX_PITCH_DEG,FRESH_MAX_ROLL_DEG,
+    FRESH_LEG_JOINT_VEL_L2_WEIGHT,FRESH_MAX_PITCH_DEG,FRESH_MAX_ROLL_DEG,FRESH_STAIR_YAW_MAX_ROLL_DEG,
     FRESH_OBSTACLE_STRIDE_MAX_S,FRESH_OBSTACLE_STRIDE_MIN_S,FRESH_OBSTACLE_STRIDE_WEIGHT,
     FRESH_OBSTACLE_TROT_WEIGHT,FRESH_POSTURE_L2_SCALE,FRESH_PURE_YAW_ALLOW_AIR_WHEELS,
     FRESH_PURE_YAW_LEG_VEL_SCALE,FRESH_PURE_YAW_POSTURE_SCALE,
@@ -320,7 +320,7 @@ class FullContractTest(unittest.TestCase):
         self.assertEqual(fresh.hip_pos_penalty_l1.params['over_inward_l2_scale'],FRESH_HIP_OVER_INWARD_L2_SCALE)
         self.assertIs(fresh.excess_tilt_l2.func,mdp.excess_tilt_l2)
         self.assertEqual(fresh.excess_tilt_l2.weight,FRESH_EXCESS_TILT_WEIGHT)
-        self.assertEqual(fresh.excess_tilt_l2.params,{'max_pitch_deg':FRESH_MAX_PITCH_DEG,'max_roll_deg':FRESH_MAX_ROLL_DEG})
+        self.assertEqual(fresh.excess_tilt_l2.params,{'max_pitch_deg':FRESH_MAX_PITCH_DEG,'max_roll_deg':FRESH_MAX_ROLL_DEG,'stair_yaw_max_roll_deg':FRESH_STAIR_YAW_MAX_ROLL_DEG,'command_name':'base_velocity'})
         self.assertFalse(hasattr(old,'excess_tilt_l2'))
         self.assertIs(fresh.flat_orientation_l2.func,mdp.flat_orientation_l2)
         self.assertEqual(fresh.flat_orientation_l2.weight,FRESH_FLAT_ORIENTATION_L2_WEIGHT)

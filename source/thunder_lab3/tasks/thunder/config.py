@@ -13,11 +13,11 @@ import numpy as np
 import torch
 
 # Release version, task & schema identifiers
-VERSION = "0.0.13c"
+VERSION = "0.0.13d"
 LOCOMOTION_TASK_ID = "Thunder-Locomotion-v0"
 LEGACY_TASK_ID = "Thunder-Newpose-Newton3-v0"
 EXPERIMENT_NAME = "thunder_locomotion"
-TERRAIN_SCHEMA = "thunder_locomotion_v0_0_13c"
+TERRAIN_SCHEMA = "thunder_locomotion_v0_0_13d"
 PHYSICS_SCHEMA = "newton_mjwarp_triangle_v1"
 
 # PPO / MoE-CTS anti-divergence, annealing & blind-student balance
@@ -127,18 +127,19 @@ STAIRS_DOWN_IMPACT_THRESHOLD_N = 650.0     # Zero penalty on soft <=650 N step-d
 STAIRS_DOWN_IMPACT_SCALE_N = 350.0         # Normalized excess scale for per-wheel landing impact on stairs_down
 STAIRS_DOWN_MAX_VZ_MPS = 0.55              # Clears smooth steady descent (up to 1 m/s on L9) while curbing free-fall plunges & bounces
 STAIRS_DOWN_SOFT_DESCENT_MAX_PENALTY = 12.0
-STAIR_STRAIGHT_COURSE_WEIGHT = -1.20       # Sharp L1+L2 heading + course-normal drift lock eliminating the +5.8 deg policy attractor
-STAIR_STRAIGHT_YAW_DEADBAND_RAD = 0.005    # +-0.29 deg heading deadband keeping 25-step & wide stairs dead-straight
+STAIR_STRAIGHT_COURSE_WEIGHT = -1.00       # Clean L1+L2 heading + course-normal drift lock (0.5x on stairs_down) preserving 0.0 deg climb without Student shock
+STAIR_STRAIGHT_YAW_DEADBAND_RAD = 0.008    # +-0.46 deg heading deadband keeping 25-step & wide stairs dead-straight without step jitter noise
 STAIR_STRAIGHT_ROLL_DEADBAND = 0.060       # +-3.4 deg g_y deadband (>2.3 deg IMU bias) on square stairs_up only (zero false noise penalty)
-STAIR_STRAIGHT_YAW_L1_WEIGHT = 4.5         # Non-zero constant restoring slope down to 0.3 deg (kills quadratic flat-bottom +6 deg drift)
-STAIR_STRAIGHT_YAW_WEIGHT = 30.0           # 3x stronger cumulative heading-error quadratic crushing sustained wide/long-stair drift
-STAIR_STRAIGHT_VY_WEIGHT = 3.5             # Course-perpendicular velocity suppression (vx*sin(dyaw) + vy*cos(dyaw)) catching crooked walking
+STAIR_STRAIGHT_YAW_L1_WEIGHT = 2.5         # Smooth non-zero restoring slope down to 0.46 deg (kills +6 deg attractor without over-penalizing stairs_down)
+STAIR_STRAIGHT_YAW_WEIGHT = 18.0           # Strong cumulative heading-error quadratic crushing sustained wide/long-stair drift
+STAIR_STRAIGHT_VY_WEIGHT = 3.0             # Course-perpendicular velocity suppression (vx*sin(dyaw) + vy*cos(dyaw)) catching crooked walking
 STAIR_STRAIGHT_WZ_DEADBAND_RAD_S = 0.15    # +-0.15 rad/s free band so brisk alternating stair steps pay zero penalty while yaw kicks are damped
 STAIR_STRAIGHT_WZ_WEIGHT = 1.5             # Excess yaw-rate damping above +-0.15 rad/s deadband
+STAIR_STRAIGHT_DOWN_SCALE = 0.50           # Half straight-course stiffness on stairs_down so alternating step drops stay brisk and fluid
 STAIR_STRAIGHT_MAX_PENALTY = 5.0
-STAIR_STRAIGHT_ALIGN_BONUS_WEIGHT = 0.55   # Positive speed x straightness reward (exp(-(dyaw/2deg)^2) * progress): fast & straight wins +0.55
-STAIR_STRAIGHT_ALIGN_YAW_STD_RAD = 0.035   # 2.0 deg Gaussian width so +5.8 deg crooked loses 99.9% of the alignment bonus
-STAIR_NORMAL_REALIGN_PROB = 0.50           # 50% of oblique straight-stair spawns target true cardinal stair normal (trains blind riser self-alignment)
+STAIR_STRAIGHT_ALIGN_BONUS_WEIGHT = 0.50   # Positive speed x straightness reward (exp(-(dyaw/2.4deg)^2) * progress): fast & straight wins +0.50
+STAIR_STRAIGHT_ALIGN_YAW_STD_RAD = 0.042   # 2.4 deg Gaussian width so +5.8 deg crooked loses 99.7% of the alignment bonus while smooth 1 deg climbs score high
+STAIR_NORMAL_REALIGN_PROB = 0.25           # 25% of mild oblique (<=12.6 deg) straight stairs_up spawns target true cardinal normal (preserves 35 deg oblique C3_02)
 STAIR_RISER_IMPACT_THRESHOLD_N = 300.0     # Free <=300 N brisk climbing touches while actively trimming 600-1500 N riser slams
 STAIR_RISER_IMPACT_SCALE_N = 250.0         # Smooth quadratic excess scale curbing heavy riser ramming on long/wide stairs
 STAIR_RISER_IMPACT_WEIGHT = -0.25          # Balanced riser anti-slam weight preserving brisk 0.85+ m/s climb speed
@@ -149,17 +150,19 @@ HIP_TORQUE_FLAT_SCALE = 2.0                # Extra 2x hip relaxation on flat str
 HIP_TORQUE_DEADBAND_MAX_PENALTY = 5000.0   # Per-env cap bounding extreme collision torque spikes
 FLAT_LEG_TORQUE_STRAIGHT_SCALE = 3.0       # 3x thigh/calf torque L2 strictly on steady straight flat cruise (avoids offloading posture into hips)
 FLAT_STEADY_VEL_ERR_STD = 0.45             # Velocity-error gate relaxing flat torque/wheel-fight costs during 0->3.0 m/s launches
-FLAT_WHEEL_TORQUE_FIGHT_WEIGHT = -0.015    # Crushes internal L/R & front/rear wheel torque fighting on straight flat cruise (0 cost on equal drive)
+FLAT_WHEEL_TORQUE_FIGHT_WEIGHT = -0.025    # Stronger internal L/R & front/rear wheel torque fighting guard on straight flat cruise (0 cost on equal drive)
 FRESH_JOINT_POWER_WEIGHT = -5.0e-5         # Gentle real-motor power discipline trimming negative fighting work without hurting climb
 FRESH_JOINT_NEG_POWER_SCALE = 1.5          # 1.5x penalty on dissipative/fighting negative work while preserving climbing lift
-REGEN_BUS_POWER_THRESHOLD_W = 160.0        # Tighter 160 W total regen threshold curbing downstairs S2/C2/C8_02 bus spikes
+REGEN_BUS_POWER_THRESHOLD_W = 220.0        # Free <=220 W normal bus regen; sharply curbs 500-4500 W landing/shove/e-stop bus slams
 REGEN_BUS_POWER_SCALE_W = 150.0            # Tight total bus regen excess scale
-REGEN_JOINT_POWER_THRESHOLD_W = 70.0       # Free <=70 W single-motor regen; curbs 250-2600 W calf/wheel back-EMF spikes
+REGEN_JOINT_POWER_THRESHOLD_W = 90.0       # Free <=90 W single-motor regen; curbs 250-2600 W calf/wheel back-EMF spikes
 REGEN_JOINT_POWER_SCALE_W = 75.0           # Tight per-joint regen excess scale
-REGEN_POWER_BARRIER_WEIGHT = -1.45         # Strong DC-bus overvoltage barrier with C1 quadratic-to-linear tail + 1.6x downstairs/transient boost
+REGEN_STAIRS_DOWN_BUS_THRESHOLD_W = 420.0  # Physical m*g*vz gravitational descent headroom (49.15 kg @ 0.65-0.95 m/s = 200-420 W); curbs >420 W slams without causing crawl stalls
+REGEN_STAIRS_DOWN_JOINT_THRESHOLD_W = 160.0  # Physical single-leg descent absorption headroom on stairs_down (curbs >160 W shock spikes)
+REGEN_POWER_BARRIER_WEIGHT = -1.35         # Strong DC-bus overvoltage barrier with C1 quadratic-to-linear tail + physical stairs_down headroom
 REGEN_POWER_BARRIER_LINEAR_KNEE = 1.0      # Quadratic for x <= 1, continuous linear slope 2*x-1 above
 REGEN_POWER_BARRIER_MAX_PENALTY = 120.0    # High cap preserving live gradient past 2000 W single-joint / 3500+ W bus slams
-REGEN_STAIRS_DOWN_TRANSIENT_SCALE = 1.60   # Extra 1.6x regen protection on stairs_down & mid-stair reversal/e-stop transients
+REGEN_STAIRS_DOWN_TRANSIENT_SCALE = 1.35   # Extra 1.35x barrier ABOVE physical 420 W stairs_down headroom & on reversal/e-stop transients
 BASE_CONTACT_PYRAMID_THRESHOLD_N = 80.0    # Real belly-crash guard on pyramid stairs (cuts 12.6% 1 N wet-graze deaths back to ~2% restoring speed)
 BASE_CONTACT_NON_PYRAMID_THRESHOLD_N = 200.0  # Real belly-crash guard on non-pyramid terrains (eliminates 14% 1 N crest-graze deaths)
 LEG_TORQUE_BARRIER_NM = 85.0               # Unilateral ceiling keeping ~29% RS04 headroom below 120 Nm limit without slowing steep stairs
@@ -204,9 +207,10 @@ FRESH_HIP_OUTWARD_L1_SCALE = 1.5         # Extra L1 slope whenever splayed outwa
 FRESH_HIP_OUTWARD_L2_SCALE = 6.0         # Steep quadratic wall past vertical 0.0 rad (suppresses outward leg splay on stairs)
 FRESH_HIP_OVER_INWARD_RAD = 0.14         # Guard threshold (8.0 deg) above which further inward pinching is quadratic-penalized
 FRESH_HIP_OVER_INWARD_L2_SCALE = 4.0     # Quadratic wall past 0.14 rad inward adduction to prevent knee-knocking/over-pinching
-FRESH_EXCESS_TILT_WEIGHT = -8.0          # Quadratic penalty only beyond pitch > 48 deg or roll > 10 deg
+FRESH_EXCESS_TILT_WEIGHT = -8.0          # Quadratic penalty only beyond pitch > 48 deg or roll > 10 deg (38 deg during mid-stair yaw turns)
 FRESH_MAX_PITCH_DEG = 48.0               # Clears straight 24 cm narrow-tread stairs (40.6-43.8 deg slope + 45-48 deg descent) without forcing sideways crabbing
-FRESH_MAX_ROLL_DEG = 10.0                # Headroom for lateral stairs & 20 cm boxes while guarding against roll
+FRESH_MAX_ROLL_DEG = 10.0                # Headroom for lateral stairs & 20 cm boxes while guarding against roll on straight climbs
+FRESH_STAIR_YAW_MAX_ROLL_DEG = 38.0      # Clears 31 deg staircase cross-slope roll halfway through 180 deg mid-stair spot yaw (C3_05) without hitting a roll wall
 FRESH_FLAT_ORIENTATION_L2_WEIGHT = -5.0  # Keeps chassis flat/level at high speed on flat without resisting 40-deg slopes
 FRESH_TRACK_YAW_STD = 0.35               # Sharp narrow core (100% active on straight/micro-yaw) for crisp stair heading hold
 FRESH_TRACK_YAW_WIDE_STD = 1.60          # Wide startup basin keeping strong pull across +-1.5..2.2 rad/s step snaps
@@ -280,12 +284,12 @@ STAIR_STALL_PROGRESS_RATIO = 0.42  # Allows steady wet-tile (mu=0.30-0.45) climb
 
 FRESH_TERRAIN_NUM_COLS = 32
 FRESH_TERRAIN_COL_COUNTS: dict[str, int] = {
-    "flat": 4,
+    "flat": 5,
     "pyramid_stairs": 4,
     "pyramid_stairs_inv": 4,
     "long_stairs_up": 3,
     "wide_stairs_up": 3,
-    "wide_stairs_down": 2,
+    "wide_stairs_down": 1,
     "ramp_stair_split_up": 1,
     "ramp_stair_split_down": 1,
     "single_curb_step": 1,
