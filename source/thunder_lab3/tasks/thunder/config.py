@@ -13,17 +13,17 @@ import numpy as np
 import torch
 
 # Release version, task & schema identifiers
-VERSION = "0.6.1"
+VERSION = "0.6.2"
 LOCOMOTION_TASK_ID = "Thunder-Locomotion-v0"
 LEGACY_TASK_ID = "Thunder-Newpose-Newton3-v0"
 EXPERIMENT_NAME = "thunder_locomotion"
-TERRAIN_SCHEMA = "thunder_elbow_v0_6_0"
+TERRAIN_SCHEMA = "thunder_elbow_v0_6_2"
 PHYSICS_SCHEMA = "newton_mjwarp_triangle_v1"
 
 # PPO / MoE-CTS anti-divergence, annealing, symmetry lock & blind-student tactile reflex balance
 ENTROPY_COEF = 0.005                  # Initial entropy coef for exploration on fresh runs
-WARMSTART_ENTROPY_COEF_INIT = 0.0020  # v0.6.1: calm polish entropy preventing std inflation (>0.25) on blind narrow L7-L9 stairs
-ENTROPY_COEF_FINAL = 0.0012           # Late fine-tuning floor eliminating post-peak policy buzz
+WARMSTART_ENTROPY_COEF_INIT = 0.0015  # v0.6.2: calm tactile entropy annealing std cleanly from 0.20 -> 0.16 on blind L7-L9 stairs
+ENTROPY_COEF_FINAL = 0.0008           # Late fine-tuning floor eliminating post-peak policy buzz
 ENTROPY_ANNEAL_START_LOCAL_ITER = 200
 ENTROPY_ANNEAL_END_LOCAL_ITER = 1800
 ENTROPY_ANNEAL_FRESH_START_ITER = 5000
@@ -37,7 +37,7 @@ WARMSTART_STUDENT_ENC_LR_FINAL = 1.0e-4
 TEACHER_ENV_RATIO = 0.40              # 40% Teacher / 60% blind Student (6,554 T + 9,830 S @ 16,384 envs; v0.2.5 proven tactile ratio)
 MIRROR_LOSS_COEF = 6.0                # v0.5.6+: firmer actor/std L/R mirror equivariance lock (keeps wheel/hip symmetry tight)
 STUDENT_PPO_GRAD_COEF = 0.30          # Trust-scaled end-to-end PPO + mirror gradients into student_moe_encoder (safe under intended-heading anti-U-turn)
-WARMSTART_MAX_LEARNING_RATE = 2.0e-4  # v0.6.1: calm polish LR cap protecting blind L7-L9 tactile precision under expanded DR
+WARMSTART_MAX_LEARNING_RATE = 1.8e-4  # v0.6.2: ultra-calm polish LR cap preserving m501 peak gains without over-softening hips
 WARMSTART_STAIR_HIGH_LEVEL_FRACTION = 0.50  # v0.5.6+: heavy L7-L9 stair stratification so blind Student masters L9 Step 1-2 belly clearance
 WARMSTART_STAIR_HIGH_LEVEL_RANGE = (7, 9)
 
@@ -126,9 +126,9 @@ UNDESIRED_CONTACT_SMOOTH_SCALE = 1.0
 UNDESIRED_CONTACT_WEIGHT = -1.0
 UNDESIRED_CONTACT_FINAL_WEIGHT = -2.0
 UNDESIRED_CONTACT_FINAL_UPDATE = 5000
-FRESH_JOINT_TORQUES_L2_WEIGHT = -3.0e-5  # v0.6.0: thigh+calf everywhere + strong smooth-moving & standing hip thermal relief
-FRESH_SMOOTH_HIP_TORQUE_SCALE = 12.0     # -3.6e-4 on smooth straight hips (stairs, crossfall & omni turns 100% exempt)
-FRESH_STAND_HIP_TORQUE_SCALE = 25.0      # -7.5e-4 on smooth standing hips (restores front hip <= 3 Nm & rear hip <= 9 Nm!)
+FRESH_JOINT_TORQUES_L2_WEIGHT = -3.0e-5  # v0.6.2: thigh+calf everywhere + balanced standing/smooth hip relief without weakening lateral/yaw reflexes
+FRESH_SMOOTH_HIP_TORQUE_SCALE = 6.0      # -1.8e-4 on smooth straight hips (3x v0.5.8; keeps cruise hips cool & preserves R3/E1/E14/S2 authority)
+FRESH_STAND_HIP_TORQUE_SCALE = 12.0      # -3.6e-4 on smooth standing hips (keeps standing hips cool ~3-5 Nm without over-slackening to 1 Nm!)
 FRESH_LEG_TORQUE_EXCESS_WEIGHT = -1.5    # v0.6.1: soft quadratic wall above 95 Nm (clears +12 kg 22-25 cm climbs, keeps same -6.0 wall @ 120 Nm!)
 FRESH_LEG_TORQUE_EXCESS_THRESHOLD_NM = 95.0
 FRESH_LEG_TORQUE_EXCESS_SCALE_NM = 12.5
@@ -157,7 +157,7 @@ FRESH_HIP_OUTWARD_L1_SCALE = 2.5         # v0.5.4: firmer L1 outward slope past 
 FRESH_HIP_OUTWARD_L2_SCALE = 20.0        # v0.5.4: 2.5x stiffer quadratic wall past vertical 0.0 rad (caps stair flare <= +2..4 deg)
 FRESH_HIP_OVER_INWARD_RAD = 0.175        # 10.0 deg inward cap (clears 6.9 deg standing pose, blocks 22 deg downstairs pinch)
 FRESH_HIP_OVER_INWARD_L2_SCALE = 14.0    # v0.5.6: preserves 0% >15 deg downstairs pinch while restoring L9 Step 1-2 stance-hip CoM compliance
-FRESH_HIP_WALL_LATERAL_FLOOR = 0.06      # v0.6.0: full hip freedom on lateral crab stairs & 90-deg turns (1.0x locked when straight)
+FRESH_HIP_WALL_LATERAL_FLOOR = 0.10      # v0.6.2: balanced hip freedom (preserves D9/E12 agility while restoring S2/E4 roll-yaw stability)
 FRESH_HIP_SPLAY_L2_WEIGHT = -3.0         # v0.5.4: 1.5x straight hip centering (-3.0 straight, smoothly relaxes on lateral/yaw via lateral_std)
 FRESH_HIP_LATERAL_L2_SCALE = 0.06        # v0.6.0: unlocks responsive lateral stair ascent & brisk narrow-landing 90-deg turns
 FRESH_HIP_SYM_L2_SCALE = 1.0             # Extra straight-motion L/R hip centering (blocks same-sign pelvis shift)
@@ -395,16 +395,16 @@ FRESH_WHEEL_RISER_STUMBLE_MAX_TOTAL = 8.0
 STAIR_STEP_WIDTH_DEFAULT = 0.30
 STAIR_STEP_WIDTH_RANGE = (0.26, 0.30)
 WIDE_STAIR_STEP_WIDTH_RANGE = (0.35, 0.95)   # v0.6.0: spans wheelbase resonance (35-65 cm) through wide outdoor stone plaza steps (70-95 cm)
-STAIR_OBLIQUE_SPAWN_PROB = 0.18              # v0.6.1: 18% oblique stair/corridor entry drills up to +-25 deg (protects narrow L7-L9 entry)
-STAIR_OBLIQUE_MAX_RAD = math.radians(25.0)
+STAIR_OBLIQUE_SPAWN_PROB = 0.22              # v0.6.2: 22% oblique stair/corridor entry drills up to +-35 deg (heals E13 45-deg & S2 yaw-skewed descent)
+STAIR_OBLIQUE_MAX_RAD = math.radians(35.0)
 RAMP_STAIR_OBLIQUE_MAX_RAD = math.radians(20.0)
 BOXES_MAX_ADJACENT_DROP_M = 0.20
 
-# Stair command bounds & 19-terrain 32-column high-realism suite (v0.6.1)
+# Stair command bounds & 19-terrain 32-column high-realism suite (v0.6.2)
 # L7-L9 upstairs tiles start 100% forward (vx >= STAIR_UP_MIN_FWD_VX) so blind L9 mastery is protected,
-# while L0-L6 upstairs tiles keep a controlled pure-reverse-climb slice (demotion-exempt) to train D5/D6/E15.
+# while L0-L6 upstairs tiles keep a 35% demotion-exempt pure-reverse-climb slice to train D5/D6/E15/A6.
 STAIR_UP_MIN_FWD_VX = 0.25
-STAIR_UP_REVERSE_CLIMB_PROB = 0.22
+STAIR_UP_REVERSE_CLIMB_PROB = 0.35
 STAIR_UP_REVERSE_MAX_LEVEL = 6
 STAIR_UP_REVERSE_VX_RANGE = (-0.65, -0.35)
 STAIR_UP_COMMAND_RANGES = {
@@ -424,11 +424,11 @@ CLIMB_TILE_EXIT_MARGIN_M = 0.2               # End climb episode cleanly at |off
 
 FRESH_TERRAIN_NUM_COLS = 32
 FRESH_TERRAIN_COL_COUNTS: dict[str, int] = {
-    "flat": 3,
+    "flat": 2,
     "pyramid_stairs": 3,
     "pyramid_stairs_inv": 6,
     "wide_stairs_up": 3,
-    "wide_stairs_down": 1,
+    "wide_stairs_down": 2,
     "irregular_stairs": 2,
     "ramp_stair_split_up": 1,
     "ramp_stair_split_down": 1,

@@ -464,7 +464,7 @@ class FullContractTest(unittest.TestCase):
         self.assertEqual(fresh.stair_straight_course_l2.params['wz_l2_scale'],1.0)
         self.assertEqual(fresh.hip_pos_penalty_l1.params['outward_l2_scale'],20.0)
         self.assertEqual(fresh.hip_pos_penalty_l1.params['over_inward_l2_scale'],14.0)
-        self.assertEqual(fresh.hip_pos_penalty_l1.params['wall_lateral_floor'],0.06)
+        self.assertEqual(fresh.hip_pos_penalty_l1.params['wall_lateral_floor'],0.10)
         self.assertEqual(fresh.hip_splay_l2.params['lateral_std'],0.22)
         self.assertEqual(fresh.stair_wheel_lock_l2.params['reverse_yaw_scale'],0.8)
         self.assertEqual(fresh.stair_straight_course_l2.params['yaw_l2_scale'],16.0)
