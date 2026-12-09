@@ -134,6 +134,7 @@ from .config import (
     STAIR_NORMAL_REALIGN_PROB,
     STAIR_OBLIQUE_MAX_RAD,
     STAIR_OBLIQUE_SPAWN_PROB,
+    STAIR_CROSS_SLOPE_YAW_SPAWN_PROB,
     STAIR_RISER_IMPACT_MAX_PENALTY,
     STAIR_RISER_IMPACT_SCALE_N,
     STAIR_RISER_IMPACT_THRESHOLD_N,
@@ -632,6 +633,7 @@ class ThunderFreshEnvCfg(ThunderNewposeEnvCfg):
             'oblique_prob': STAIR_OBLIQUE_SPAWN_PROB,
             'oblique_max_rad': STAIR_OBLIQUE_MAX_RAD,
             'ramp_stair_oblique_max_rad': RAMP_STAIR_OBLIQUE_MAX_RAD,
+            'cross_slope_prob': STAIR_CROSS_SLOPE_YAW_SPAWN_PROB,
         })
         self.scene.contact_forces.update_period=self.sim.dt
         self.scene.contact_forces.history_length=self.decimation

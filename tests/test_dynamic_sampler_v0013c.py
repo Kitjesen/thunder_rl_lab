@@ -232,6 +232,16 @@ class DynamicSamplerOfflineTests(unittest.TestCase):
         )
         self.assertGreater(w_reg["reward_multipliers"]["regen_bus_power_barrier_l2"], 1.15)
 
+        # Flat low-speed stall guard (v0.0.13h): when flat vx=0.60 stalls (-0.30) with low hip heat (393),
+        # relax hip_torque_deadband_l2 -> 0.85 instead of piling extra torque penalty onto stalling flat envs.
+        w_fstall = compute_dynamic_weights_from_eval(
+            {"flat_heat_10": 2312.0, "flat_hip_10": 393.0, "flat_heat_20": 934.0, "flat_vx06_ratio": -0.30, "flat_vx30_ratio": 0.98},
+            source_ckpt="model_501.pt",
+        )
+        self.assertAlmostEqual(w_fstall["reward_multipliers"]["hip_torque_deadband_l2"], 0.85, places=6)
+        self.assertGreater(w_fstall["terrain_multipliers"]["flat"], 1.7)
+        self.assertGreater(w_fstall["reward_multipliers"]["track_lin_vel_xy_exp"], 1.15)
+
         # Second step with healthy eval smoothly relaxes back via EMA (never jumps straight to 1.0)
         w2 = compute_dynamic_weights_from_eval({}, prev_payload=w1, ema_alpha=0.45, source_ckpt="model_1251.pt")
         self.assertEqual(w2["version"], 2)
@@ -406,6 +416,73 @@ class V0013cRewardTermsTests(unittest.TestCase):
             py = py_term(p_env, acfg, scfg)
         self.assertGreater(float(py[0]), 0.30)
         self.assertGreater(float(py[0]), 2.5 * float(py[1]))
+
+    def test_v0013h_retreat_penalty_flat_low_band_and_cross_slope_spawn(self):
+        from thunder_lab3.tasks.thunder.config import (
+            FLAT_LOW_SPEED_BAND_PROB,
+            FLAT_LOW_SPEED_RANGE_MPS,
+            STAIR_CROSS_SLOPE_YAW_SPAWN_PROB,
+        )
+        from thunder_lab3.tasks.thunder.mdp import terms as mdp_terms
+        from isaaclab.utils.math import euler_xyz_from_quat, quat_from_euler_xyz
+
+        # 1. stair_stall_penalty_l2: frozen vx=0 -> 1.0, wrong-sign retreat vx=-0.60 -> 4.0 (clamped at 2.0^2)
+        cmd = torch.tensor([[0.60, 0.0, 0.0], [0.60, 0.0, 0.0], [0.60, 0.0, 0.0]])
+        vel = torch.tensor([[0.0, 0.0, 0.0], [-0.60, 0.0, 0.0], [0.45, 0.0, 0.0]])
+        grav = torch.tensor([[0.0, 0.0, -1.0]] * 3)
+        ep_len = torch.tensor([50, 50, 50], dtype=torch.long)
+        env = NS(
+            num_envs=3,
+            device="cpu",
+            episode_length_buf=ep_len,
+            scene={"robot": NS(data=NS(root_lin_vel_b=NS(torch=vel), projected_gravity_b=NS(torch=grav)))},
+            command_manager=NS(get_command=lambda _: cmd),
+        )
+        with patch.object(mdp_terms, "_terrain_type_mask", return_value=torch.tensor([True, True, True])):
+            loss = mdp_terms.stair_stall_penalty_l2(env)
+        torch.testing.assert_close(loss, torch.tensor([1.0, 4.0, 0.0]), atol=1e-5, rtol=0)
+
+        # 2. Config bounds & reset_stair_aligned cross_slope_prob=1.0 preserves full cross-slope yaw (e.g. 0.72 rad)
+        self.assertGreaterEqual(FLAT_LOW_SPEED_BAND_PROB, 0.30)
+        self.assertLessEqual(FLAT_LOW_SPEED_RANGE_MPS[0], 0.30)
+        self.assertGreaterEqual(FLAT_LOW_SPEED_RANGE_MPS[1], 1.10)
+        self.assertGreater(STAIR_CROSS_SLOPE_YAW_SPAWN_PROB, 0.0)
+
+        written = {}
+        init_q = quat_from_euler_xyz(torch.zeros(2), torch.zeros(2), torch.tensor([0.72, -1.10]))
+        init_pose = torch.cat([torch.zeros(2, 3), init_q], dim=1)
+        robot = NS(
+            data=NS(root_pose_w=NS(torch=init_pose)),
+            write_root_pose_to_sim_index=lambda root_pose, env_ids: written.update({"pose": root_pose.clone()}),
+        )
+        r_env = NS(num_envs=2, device="cpu", scene={"robot": robot})
+        with patch.object(mdp_terms, "go2_reset_root_state_uniform"), \
+             patch.object(mdp_terms, "stairs", return_value=torch.tensor([True, True])), \
+             patch.object(mdp_terms, "ramp_stairs", return_value=torch.tensor([False, False])), \
+             patch.object(mdp_terms, "corridor_stairs", return_value=torch.tensor([False, False])):
+            mdp_terms.reset_stair_aligned(
+                r_env, torch.tensor([0, 1]), {}, {}, cross_slope_prob=1.0
+            )
+        _, _, out_yaw = euler_xyz_from_quat(written["pose"][:, 3:7])
+        torch.testing.assert_close(out_yaw, torch.tensor([0.72, -1.10]), atol=1e-4, rtol=0)
+
+        # 3. Dedicated flat low-speed straight band samples |vx| in [0.25, 1.15], vy=0, wz=0 on flat.
+        from tests.test_commands import fixture
+
+        torch.manual_seed(23)
+        fcfg = fixture()[2]
+        fcfg.enable_aggressive_bursts = False
+        fcfg.flat_low_speed_band_prob = 1.0
+        term, fenv, _ = fixture(("flat",) * 32, counter=2400, cfg=fcfg)
+        fenv.episode_length_buf[:] = 0
+        term._resample(torch.arange(32))
+        moving = term.velocity_command_b[:, :2].norm(dim=1) > 0.10
+        self.assertGreater(int(moving.sum()), 10)
+        vx_abs = term.velocity_command_b[moving, 0].abs()
+        self.assertTrue(bool((vx_abs >= FLAT_LOW_SPEED_RANGE_MPS[0] - 1e-5).all()))
+        self.assertTrue(bool((vx_abs <= FLAT_LOW_SPEED_RANGE_MPS[1] + 1e-5).all()))
+        torch.testing.assert_close(term.velocity_command_b[moving, 1], torch.zeros(int(moving.sum())), atol=1e-6, rtol=0)
+        torch.testing.assert_close(term.velocity_command_b[moving, 2], torch.zeros(int(moving.sum())), atol=1e-6, rtol=0)
 
 
 if __name__ == "__main__":

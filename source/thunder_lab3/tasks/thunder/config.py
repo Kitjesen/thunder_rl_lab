@@ -13,11 +13,11 @@ import numpy as np
 import torch
 
 # Release version, task & schema identifiers
-VERSION = "0.0.13g"
+VERSION = "0.0.13h"
 LOCOMOTION_TASK_ID = "Thunder-Locomotion-v0"
 LEGACY_TASK_ID = "Thunder-Newpose-Newton3-v0"
 EXPERIMENT_NAME = "thunder_locomotion"
-TERRAIN_SCHEMA = "thunder_locomotion_v0_0_13g"
+TERRAIN_SCHEMA = "thunder_locomotion_v0_0_13h"
 PHYSICS_SCHEMA = "newton_mjwarp_triangle_v1"
 
 # PPO / MoE-CTS anti-divergence, annealing & blind-student balance
@@ -85,6 +85,8 @@ PURE_YAW_SPIN_MAX_RAD_S = 2.2
 STANDSTILL_TO_YAW_SNAP_PROB = 0.50         # Direct (0,0,0) -> (0,0,+-wz) step-snap chance on burst terrains
 STANDSTILL_TO_YAW_SNAP_MIN_RAD_S = 1.0
 STANDSTILL_TO_YAW_SNAP_MAX_RAD_S = 2.2
+FLAT_LOW_SPEED_BAND_PROB = 0.40            # 40% of flat non-burst moving resamples sample straight [0.25, 1.15] m/s, shattering 24:1 stair-only blind prior
+FLAT_LOW_SPEED_RANGE_MPS = (0.25, 1.15)    # Exact overlap band with stair commands (0.3/0.6/0.8/1.0 m/s) eliminating flat crouch & phantom-wall retreat
 STAIR_MID_STOP_PROB = 0.12                 # Legacy mid-stair stop-and-go probability retained for CLI/unit compatibility
 STAIR_MID_STOP_MIN_S = 1.5
 STAIR_MID_STOP_MAX_S = 2.5
@@ -276,6 +278,7 @@ PURE_YAW_STAIR_MIN_WZ_RAD_S = 0.08           # Lower spin activation gate on sta
 PURE_YAW_STAIR_SCALE = 2.0                   # Extra 2.0x stair spot-yaw wheel-lift & rotation incentive breaking 30-deg cross-slope riser lock (flat stays 1.0x)
 STAIR_OBLIQUE_SPAWN_PROB = 0.25
 STAIR_OBLIQUE_MAX_RAD = math.radians(12.0)
+STAIR_CROSS_SLOPE_YAW_SPAWN_PROB = 0.08      # 8% full [-pi, +pi] pyramid-stair yaw spawn bootstrapping 30-90 deg oblique climbs & C3_05 180-deg mid-stair yaw
 RAMP_STAIR_OBLIQUE_MAX_RAD = math.radians(12.0)
 BOXES_MAX_ADJACENT_DROP_M = 0.20
 

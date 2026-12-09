@@ -132,8 +132,8 @@ except ImportError:
 
 class CeramicTileV006OfflineTests(unittest.TestCase):
     def test_v006_constants_target_ceramic_tile_and_bidirectional_stairs(self):
-        self.assertEqual(VERSION, "0.0.13g")
-        self.assertEqual(TERRAIN_SCHEMA, "thunder_locomotion_v0_0_13g")
+        self.assertEqual(VERSION, "0.0.13h")
+        self.assertEqual(TERRAIN_SCHEMA, "thunder_locomotion_v0_0_13h")
         self.assertEqual(TERRAIN_BASE_FRICTION, 0.01)
         self.assertEqual(DEFAULT_ROBOT_FRICTION, 0.85)
         self.assertEqual(CERAMIC_TILE_FRICTION_RANGE, (0.28, 0.58))
@@ -1036,9 +1036,9 @@ class CeramicTileV006IsaacLabTests(unittest.TestCase):
         self.assertIn("pyramid_stairs", mdp_terms.STAIRS_DOWN_TERRAINS)
         self.assertIn("wide_stairs_down", mdp_terms.STAIRS_DOWN_TERRAINS)
         cmd = torch.tensor([
-            [0.65, 0.0, 0.0],  # env 0: stairs_down retreating (-0.10 m/s) -> full 1.0 penalty
+            [0.65, 0.0, 0.0],  # env 0: stairs_down retreating (-0.10 m/s) -> >1.0 wrong-sign retreat penalty (1.558)
             [0.15, 0.0, 0.0],  # env 1: slow creep stalled (0.0 m/s) -> full 1.0 penalty
-            [0.15, 0.0, 0.0],  # env 2: slow creep moving (+0.10 m/s >= 0.075) -> 0.0
+            [0.15, 0.0, 0.0],  # env 2: slow creep moving (+0.10 m/s >= 0.093) -> 0.0
             [-0.65, 0.0, 0.0], # env 3: mid-reversal turnaround (timer=1.30 -> within 0.40s grace) -> 0.0
         ])
         vel = torch.tensor([
@@ -1061,7 +1061,8 @@ class CeramicTileV006IsaacLabTests(unittest.TestCase):
         )
         with patch.object(mdp_terms, "_terrain_type_mask", return_value=torch.ones(4, dtype=torch.bool)):
             loss = mdp_terms.stair_stall_penalty_l2(env)
-        torch.testing.assert_close(loss, torch.tensor([1.0, 1.0, 0.0, 0.0]), atol=1e-5, rtol=0)
+        exp_retreat = ((0.62 * 0.65 + 0.10) / (0.62 * 0.65)) ** 2
+        torch.testing.assert_close(loss, torch.tensor([exp_retreat, 1.0, 0.0, 0.0]), atol=1e-5, rtol=0)
 
         # 2. Short approach schedule bypasses 10s lock on early stair starts & keeps corridor start vx >= 0.
         torch.manual_seed(19)

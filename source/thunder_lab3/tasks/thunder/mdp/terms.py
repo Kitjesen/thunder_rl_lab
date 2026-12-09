@@ -1420,6 +1420,7 @@ def reset_stair_aligned(
     oblique_prob: float = 0.0,
     oblique_max_rad: float = 0.0,
     ramp_stair_oblique_max_rad: float = 0.0,
+    cross_slope_prob: float = 0.0,
 ):
     ids=env_indices(env_ids,env.num_envs,env.device)
     # Lab 3's namesake is a manager class; Go2 supplies the reusable function.
@@ -1429,6 +1430,7 @@ def reset_stair_aligned(
     if len(stair_ids):
         pose=robot.data.root_pose_w.torch[stair_ids].clone()
         roll,pitch,yaw=euler_xyz_from_quat(pose[:,3:7])
+        orig_yaw=yaw.clone()
         yaw=torch.round(yaw/(math.pi/2))*(math.pi/2)
         if float(oblique_prob) > 0.0 and float(oblique_max_rad) > 0.0:
             oblique_mask = torch.rand(len(stair_ids), device=env.device) < float(oblique_prob)
@@ -1437,6 +1439,10 @@ def reset_stair_aligned(
                     -float(oblique_max_rad), float(oblique_max_rad)
                 )
                 yaw = torch.where(oblique_mask, yaw + jitter, yaw)
+        if float(cross_slope_prob) > 0.0:
+            cross_mask = torch.rand(len(stair_ids), device=env.device) < float(cross_slope_prob)
+            if bool(cross_mask.any()):
+                yaw = torch.where(cross_mask, orig_yaw, yaw)
         pose[:,3:7]=quat_from_euler_xyz(roll,pitch,yaw)
         robot.write_root_pose_to_sim_index(root_pose=pose,env_ids=stair_ids)
     # Ramp-stair split corridors run along +-X: align to 0 or pi with optional diagonal seam-crossing offset.
@@ -2003,7 +2009,9 @@ def stair_stall_penalty_l2(
     vel_xy = tensor(data.root_lin_vel_b)[:, :2]
     progress = torch.sum(vel_xy * cmd_dir, dim=1)
     min_target = (float(target_progress_ratio) * cmd_speed).clamp_min(0.05)
-    deficit = ((min_target - progress) / min_target).clamp(0.0, 1.0)
+    # Allow deficit up to 2.0 (4.0x quadratic penalty) for wrong-sign retreat (progress < 0),
+    # keeping frozen progress==0 at 1.0 while extinguishing -1..-2 m/s recoil/re-launch habits.
+    deficit = ((min_target - progress) / min_target).clamp(0.0, 2.0)
     cost = deficit.square()
     if getattr(data, "projected_gravity_b", None) is not None:
         cost = cost * (-tensor(data.projected_gravity_b)[:, 2]).clamp(0.0, 0.7) / 0.7

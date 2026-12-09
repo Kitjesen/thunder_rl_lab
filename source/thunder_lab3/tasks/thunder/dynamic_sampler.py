@@ -493,11 +493,17 @@ def compute_dynamic_weights_from_eval(
             ),
         )
         t_target["flat"] = max(t_target["flat"], 1.0 + 1.00 * sev)
-        if hip10 > 850.0 or h10 > 1550.0:
+        if vx06_r < 0.78:
+            # Never pile extra hip torque penalty onto a stalling/hesitant flat low-speed band.
+            r_target["hip_torque_deadband_l2"] = min(r_target["hip_torque_deadband_l2"], 0.85)
+        elif hip10 > 650.0:
             r_target["hip_torque_deadband_l2"] = max(r_target["hip_torque_deadband_l2"], 1.0 + 0.40 * sev)
         if vx30_r < 0.92 or vx06_r < 0.84:
             r_target["track_lin_vel_xy_exp"] = max(r_target["track_lin_vel_xy_exp"], 1.0 + 0.20 * sev)
-        reasons.append(f"flat(h10={h10:.0f}/hip={hip10:.0f},h20={h20:.0f},vx30={vx30_r*100:.0f}%)->boost flat+hip_deadband")
+        flat_act = "+relax_hip" if vx06_r < 0.78 else ("+hip_deadband" if hip10 > 650.0 else "")
+        reasons.append(
+            f"flat(h10={h10:.0f}/hip={hip10:.0f},h20={h20:.0f},vx06={vx06_r*100:.0f}%,vx30={vx30_r*100:.0f}%)->boost flat{flat_act}"
+        )
 
     # 7. Wet / split-mu / ice stairs
     mu045_stp = _f("mu045_24cm_stp", 8.0)

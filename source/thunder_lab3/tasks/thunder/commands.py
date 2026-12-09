@@ -28,6 +28,8 @@ from .config import (
     AGGRESSIVE_BURST_MIN_S,
     AGGRESSIVE_BURST_MIN_SPEED_ITER,
     AGGRESSIVE_BURST_PROB,
+    FLAT_LOW_SPEED_BAND_PROB,
+    FLAT_LOW_SPEED_RANGE_MPS,
     PURE_YAW_SPIN_PROB,
     STAIR_COMMAND_RANGES,
     STAIR_COMMAND_RESAMPLING_TIME_S,
@@ -376,6 +378,33 @@ class ThunderRLGymVelocityCommand(TerrainProgress, RLGymVelCommand):
                         k_snap, device=self.device, dtype=self.time_left.dtype
                     ).uniform_(1.5, 3.0)
                     burst_mask = burst_mask | snap_mask
+
+        # Dedicated flat low-speed straight cruising band ([0.25, 1.15] m/s) shattering the 24:1
+        # stair-only blind prior inside cmd_vx <= 1.0 m/s (eliminates flat 0.6/1.0 m/s crouch,
+        # hip preload, and phantom-wall retreat while preserving high-speed 1.2-4.2 m/s sprints).
+        flat_low_prob = float(getattr(self.cfg, "flat_low_speed_band_prob", FLAT_LOW_SPEED_BAND_PROB))
+        if flat_low_prob > 0.0:
+            on_flat = _terrain_type_mask(self._env, ("flat",))[ids] & (~stair_mask)
+            flat_low_elig = (
+                on_flat
+                & (~burst_mask)
+                & (torch.linalg.vector_norm(self.velocity_command_b[ids, :2], dim=1) > 0.10)
+            )
+            flat_low_mask = flat_low_elig & (torch.rand(len(ids), device=self.device) < flat_low_prob)
+            if bool(flat_low_mask.any()):
+                fl_ids = ids[flat_low_mask]
+                k_fl = len(fl_ids)
+                lo_v, hi_v = float(FLAT_LOW_SPEED_RANGE_MPS[0]), float(FLAT_LOW_SPEED_RANGE_MPS[1])
+                fl_mag = lo_v + (hi_v - lo_v) * torch.rand(
+                    k_fl, device=self.device, dtype=self.velocity_command_b.dtype
+                )
+                fl_sign = torch.where(torch.rand(k_fl, device=self.device) < 0.65, 1.0, -1.0)
+                self.velocity_command_b[fl_ids, 0] = (fl_sign * fl_mag).clamp(
+                    self._env_command_ranges[fl_ids, 0, 0], self._env_command_ranges[fl_ids, 0, 1]
+                )
+                self.velocity_command_b[fl_ids, 1] = 0.0
+                self.velocity_command_b[fl_ids, 2] = 0.0
+                self._requested_velocity_command_b[fl_ids] = self.velocity_command_b[fl_ids]
 
         # Real mid-stair operator maneuvers (e-stop, instant +vx <-> -vx reversal, spot yaw, slow creep).
         # Short initial approach hold (2.2-4.2 s) ensures mid-stair resamples actually fire while ON steps 3-9
@@ -755,3 +784,4 @@ class ThunderRLGymVelocityCommandCfg(RLGymVelCommandCfg):
     stair_maneuver_prob: float = STAIR_MANEUVER_PROB
     stair_slow_creep_prob: float = STAIR_SLOW_CREEP_PROB
     stair_straight_cmd_prob: float = STAIR_STRAIGHT_CMD_PROB
+    flat_low_speed_band_prob: float = FLAT_LOW_SPEED_BAND_PROB
