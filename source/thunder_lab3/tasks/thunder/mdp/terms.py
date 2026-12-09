@@ -820,7 +820,7 @@ class PureYawTrotRhythm(ManagerTermBase):
         stair_target_lift_m: float = PURE_YAW_STAIR_TARGET_LIFT_M,
         stair_max_lift_m: float = PURE_YAW_STAIR_MAX_LIFT_M,
         stair_moving_scale: float = PURE_YAW_STAIR_MOVING_SCALE,
-        stair_moving_min_cmd: float = 0.35,
+        stair_moving_min_cmd: float = 0.25,
     ) -> torch.Tensor:
         cmd = env.command_manager.get_command(command_name)
         pure_yaw = _pure_yaw_cmd_mask(env, command_name, max_lin_cmd=max_lin_cmd, min_yaw_cmd=min_yaw_cmd)
@@ -867,10 +867,10 @@ class PureYawTrotRhythm(ManagerTermBase):
         )
         balance = (1.0 - 2.0 * (self.diag_ema - 0.5).abs()).clamp(0.25, 1.0)
 
-        # Speed-adaptive target lift: flat stays 3.8-6.5 cm (cap 9 cm); stairs unlock 10-18 cm target
-        # (cap 26 cm) so uphill legs receive full gradient for elbow-style 20-30 cm step-over clearance.
+        # Speed-adaptive target lift: flat stays 3.8-6.5 cm (cap 9 cm); stairs unlock 14-22 cm target
+        # (cap 28 cm) so both gentle 0.5-0.6 rad/s & 24 cm steep turns clear risers without scrubbing.
         flat_target_lift = (0.030 + 0.025 * cmd_mag).clamp(min=0.035, max=max(float(target_lift_m), 0.035))
-        stair_target_lift = (0.080 + 0.100 * cmd_mag).clamp(min=0.100, max=max(float(stair_target_lift_m), 0.100))
+        stair_target_lift = (0.110 + 0.110 * cmd_mag).clamp(min=0.140, max=max(float(stair_target_lift_m), 0.140))
         eff_target_lift = torch.where(on_stairs, stair_target_lift, flat_target_lift)
         max_lift_cap = torch.where(
             on_stairs,
@@ -1308,16 +1308,19 @@ def stairs_down_soft_descent(
         leg_dq = tensor(data.joint_vel)[:, asset_cfg.joint_ids]
         dq_exc = (leg_dq.abs() - float(max_leg_vel_rad_s)).clamp_min(0.0) / max(float(leg_vel_scale_rad_s), 0.1)
         leg_vel_cost = dq_exc.square().sum(dim=1)
-        # During extreme downhill nose-dive (>42 deg pitch from a 200 N forward shove), attenuate leg-vel
-        # damping linearly to 0 at 56 deg so emergency front-leg push-back never freezes into a 70 deg flip.
-        if float(emergency_pitch_deg) > 0.0 and getattr(data, "projected_gravity_b", None) is not None:
-            g = tensor(data.projected_gravity_b)
-            down = (-g[:, 2]).clamp_min(1.0e-6)
-            pitch = torch.atan2(g[:, 0].abs(), torch.hypot(g[:, 1], down))
-            p_lo = math.radians(float(emergency_pitch_deg))
-            p_span = math.radians(14.0)
-            vel_gate = (1.0 - (pitch - p_lo).clamp_min(0.0) / p_span).clamp(0.0, 1.0)
-            leg_vel_cost = leg_vel_cost * vel_gate
+
+    # During extreme downhill nose-dive (>emergency_pitch_deg from a 200 N forward shove), attenuate
+    # BOTH leg-vel AND vertical-descent damping linearly to 0 over 14 deg so front wheels can roll
+    # forward/downward under the falling CG instead of slamming front brakes into a 70 deg endo flip.
+    if float(emergency_pitch_deg) > 0.0 and getattr(data, "projected_gravity_b", None) is not None:
+        g = tensor(data.projected_gravity_b)
+        down = (-g[:, 2]).clamp_min(1.0e-6)
+        pitch = torch.atan2(g[:, 0].abs(), torch.hypot(g[:, 1], down))
+        p_lo = math.radians(float(emergency_pitch_deg))
+        p_span = math.radians(14.0)
+        emerg_gate = (1.0 - (pitch - p_lo).clamp_min(0.0) / p_span).clamp(0.0, 1.0)
+        leg_vel_cost = leg_vel_cost * emerg_gate
+        vz_cost = vz_cost * emerg_gate
 
     total = (full_air_cost + impact_cost + vz_cost + wy_cost + leg_vel_cost).clamp(max=float(max_penalty))
     if getattr(data, "projected_gravity_b", None) is not None:
@@ -1548,7 +1551,10 @@ def stair_riser_impact_l2(
         cost = cost * (-tensor(data.projected_gravity_b)[:, 2]).clamp(0.0, 0.7) / 0.7
     on_climb = _terrain_type_mask(env, terrains)
     if getattr(env, "command_manager", None) is not None:
-        on_climb = on_climb & (~_pure_yaw_cmd_mask(env, command_name))
+        # Exempt both spot-yaw and active moving stair turns (|cmd_wz| >= 0.25) so oblique riser
+        # step-overs during moving turns never incur horizontal contact drag.
+        turning_cmd = env.command_manager.get_command(command_name)[:, 2].abs() >= 0.25
+        on_climb = on_climb & (~_pure_yaw_cmd_mask(env, command_name)) & (~turning_cmd)
     return torch.where(on_climb, cost, 0.0)
 
 
@@ -2153,7 +2159,19 @@ def regen_bus_power_barrier_l2(
             if timer is not None:
                 boost_mask = (timer > 0.0) if boost_mask is None else (boost_mask | (timer > 0.0))
         if boost_mask is not None:
-            raw = torch.where(boost_mask, raw * float(stairs_down_transient_scale), raw)
+            eff_scale = torch.full_like(raw, float(stairs_down_transient_scale))
+            if on_sd is not None and getattr(data, "projected_gravity_b", None) is not None:
+                # Release extra transient regen boost during extreme downhill nose-dive (>42 deg)
+                # so emergency shove recovery keeps full base barrier without paralyzing anti-flip catch.
+                g = tensor(data.projected_gravity_b)
+                down = (-g[:, 2]).clamp_min(1.0e-6)
+                pitch = torch.atan2(g[:, 0].abs(), torch.hypot(g[:, 1], down))
+                p_lo = math.radians(42.0)
+                p_span = math.radians(14.0)
+                emerg_gate = (1.0 - (pitch - p_lo).clamp_min(0.0) / p_span).clamp(0.0, 1.0)
+                sd_scale = 1.0 + (float(stairs_down_transient_scale) - 1.0) * emerg_gate
+                eff_scale = torch.where(on_sd, sd_scale, eff_scale)
+            raw = torch.where(boost_mask, raw * eff_scale, raw)
     return raw.clamp(max=float(max_penalty))
 
 
@@ -2295,8 +2313,10 @@ def stair_misstep_guard_l2(
     n_air = (~grounded).float().sum(dim=1)
     air3_cost = (n_air - 2.0).clamp_min(0.0).square()
 
-    # Canonical WHEEL_CONTACTS order [0:FR, 1:FL, 2:RR, 3:RL]: block simultaneous FR+FL airborne nose-dive on stairs_up.
-    front_pair_air = on_stairs_up & (~grounded[:, 0]) & (~grounded[:, 1])
+    # Canonical WHEEL_CONTACTS order [0:FR, 1:FL, 2:RR, 3:RL]: block simultaneous FR+FL airborne nose-dive on
+    # stairs_up climbs/moving turns (exempt pure spot-yaw pivots where both front wheels briefly swing over a riser).
+    is_pure_yaw = _pure_yaw_cmd_mask(env, command_name)
+    front_pair_air = on_stairs_up & (~is_pure_yaw) & (~grounded[:, 0]) & (~grounded[:, 1])
     front_pair_cost = torch.where(front_pair_air, float(front_pair_penalty), 0.0)
 
     hover_cost = torch.zeros_like(air3_cost)

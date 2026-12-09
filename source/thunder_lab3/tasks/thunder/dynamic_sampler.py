@@ -434,18 +434,19 @@ def compute_dynamic_weights_from_eval(
         r_target["pure_yaw_trot_rhythm"] = max(r_target["pure_yaw_trot_rhythm"], 1.0 + 0.35 * sev)
         reasons.append(f"mid_stair_yaw(C3_05={c3_05_yaw:.1f}deg<90)->boost spot_yaw+curve+trot_lift")
 
-    # 4. Downstairs speed, mid-reversal stall (C2_03), and regen spikes (S2/C2_06/C8_02)
+    # 4. Downstairs speed, mid-reversal stall (C2_03), shove falls (C8_02), and regen spikes (S2/C2_06/C8_02)
     c2_03_fail = str(metrics.get("c2_03_status", "PASS")).startswith("FAIL")
+    c8_02_fail = str(metrics.get("c8_02_status", "PASS")).startswith("FAIL")
     dn17_095_vx = _f("dn17_095_vx", 0.65)
     s2_reg = _f("s2_reg_w", 400.0)
     c8_02_reg = _f("c8_02_reg_w", 1500.0)
     c2_06_reg = _f("c2_06_reg_w", 800.0)
     regen_high = s2_reg > 540.0 or c8_02_reg > 1950.0 or c2_06_reg > 950.0
-    if c2_03_fail or dn17_095_vx < 0.56 or regen_high:
+    if c2_03_fail or c8_02_fail or dn17_095_vx < 0.56 or regen_high:
         sev = min(
             1.0,
             max(
-                0.85 if c2_03_fail else 0.0,
+                0.85 if (c2_03_fail or c8_02_fail) else 0.0,
                 (0.60 - dn17_095_vx) / 0.25,
                 (s2_reg - 500.0) / 300.0,
                 (c8_02_reg - 1900.0) / 1000.0,
@@ -455,10 +456,10 @@ def compute_dynamic_weights_from_eval(
         t_target["pyramid_stairs"] = max(t_target["pyramid_stairs"], 1.0 + 0.70 * sev)
         t_target["wide_stairs_down"] = max(t_target["wide_stairs_down"], 1.0 + 0.40 * sev)
         sub_rev += 0.10 * sev
-        if c2_03_fail or dn17_095_vx < 0.50:
-            # Never pile extra regen penalty onto a stalling/hesitant downstairs policy; relax regen slightly so brisk descent recovers first.
+        if c2_03_fail or c8_02_fail or dn17_095_vx < 0.50:
+            # Never pile extra regen penalty onto a stalling/shove-failing downstairs policy; relax regen slightly first.
             r_target["regen_bus_power_barrier_l2"] = min(r_target["regen_bus_power_barrier_l2"], 0.85)
-            reasons.append(f"downstairs_stall(C2_03_fail={c2_03_fail},dn095={dn17_095_vx:.2f})->boost down+relax_regen")
+            reasons.append(f"downstairs_stall(C2_03_fail={c2_03_fail},C8_02_fail={c8_02_fail},dn095={dn17_095_vx:.2f})->boost down+relax_regen")
         else:
             if regen_high:
                 reg_sev = min(
@@ -483,12 +484,12 @@ def compute_dynamic_weights_from_eval(
     hip10 = _f("flat_hip_10", 600.0)
     vx30_r = _f("flat_vx30_ratio", 0.96)
     vx06_r = _f("flat_vx06_ratio", 0.90)
-    if h10 > 1450.0 or h20 > 1800.0 or vx30_r < 0.92 or vx06_r < 0.84:
+    if h10 > 1300.0 or h20 > 1650.0 or vx30_r < 0.92 or vx06_r < 0.84:
         sev = min(
             1.0,
             max(
-                (h10 - 1350.0) / 1200.0,
-                (h20 - 1750.0) / 800.0,
+                (h10 - 1250.0) / 1000.0,
+                (h20 - 1600.0) / 700.0,
                 (0.95 - vx30_r) / 0.20,
                 (0.88 - vx06_r) / 0.15,
             ),
@@ -516,9 +517,12 @@ def compute_dynamic_weights_from_eval(
         p_split_fric = min(DYNAMIC_FRICTION_MAX_SPLIT_PROB, SPLIT_FRICTION_PROB + 0.04 * sev)
         reasons.append(f"wet_ice(mu045={mu045_stp:.0f}/10,C504_fail={c5_04_fail},C505_fail={c5_05_fail})->boost friction DR")
 
-    # Gently trim secondary mastered terrains when primary targets are boosted so budget actually shifts.
+    # Gently trim secondary mastered terrains when primary targets are boosted so budget actually shifts,
+    # and enforce a flat floor >= 1.10 so boosted stairs never dilute flat below ~17% (prevents late flat_heat_20 creep).
     primary_boosted = any(t_target[k] > 1.15 for k in ("flat", "pyramid_stairs", "pyramid_stairs_inv", "long_stairs_up", "wide_stairs_up", "wide_stairs_down"))
     if primary_boosted:
+        if "flat" in t_target:
+            t_target["flat"] = max(t_target["flat"], 1.10)
         for sec in ("boxes", "random_rough", "skew_threshold", "shallow_gutter", "offset_pavers", "wave"):
             if sec in t_target:
                 t_target[sec] = 0.65

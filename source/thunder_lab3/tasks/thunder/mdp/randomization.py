@@ -635,9 +635,10 @@ def push_stair_shove(
 
     if bool(is_dn.any()):
         n_dn = int(is_dn.sum())
-        dvx_b[is_dn] = 0.75 + 0.70 * torch.rand(n_dn, device=device, dtype=dtype)
+        # Cover full C8_02 downhill forward shove envelope (200 N * 0.4 s -> +1.63 m/s & 35 Nm -> +2.5+ rad/s pitch whip)
+        dvx_b[is_dn] = 0.80 + 1.00 * torch.rand(n_dn, device=device, dtype=dtype)
         dvy_b[is_dn] = -0.30 + 0.60 * torch.rand(n_dn, device=device, dtype=dtype)
-        dwy_b[is_dn] = 0.60 + 0.95 * torch.rand(n_dn, device=device, dtype=dtype)
+        dwy_b[is_dn] = 0.80 + 2.00 * torch.rand(n_dn, device=device, dtype=dtype)
         dwz_b[is_dn] = -0.30 + 0.60 * torch.rand(n_dn, device=device, dtype=dtype)
 
     if bool(is_up.any()):
