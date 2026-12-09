@@ -1,12 +1,12 @@
 # thunder_rl_lab
 
-[![Version](https://img.shields.io/badge/Version-v0.6.2-2EA44F)](https://github.com/Kitjesen/thunder_rl_lab)
+[![Version](https://img.shields.io/badge/Version-v0.6.3-2EA44F)](https://github.com/Kitjesen/thunder_rl_lab)
 [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/Kitjesen/thunder_rl_lab/blob/main/notebooks/colab_thunder_v0_0_1.ipynb)
 [![Python 3.12](https://img.shields.io/badge/Python-3.12-3776AB?logo=python&logoColor=white)](https://www.python.org/)
 [![Isaac Lab 3.0](https://img.shields.io/badge/Isaac%20Lab-3.0.0-76B900?logo=nvidia&logoColor=white)](https://github.com/isaac-sim/IsaacLab)
 [![Physics: Newton / MJWarp](https://img.shields.io/badge/Physics-Newton%20%2F%20MJWarp-00A8E8)](https://github.com/newton-physics/newton)
 
-Standalone Isaac Lab 3 / Newton training, evaluation, and deployment package for the **Thunder** 16-DoF wheeled-legged quadruped (`Thunder-Locomotion-v0`, release `v0.6.2`, all-elbow `>>` `0.430 m` stance), trained with **MoE-CTS** up to `100,000` updates.
+Standalone Isaac Lab 3 / Newton training, evaluation, and deployment package for the **Thunder** 16-DoF wheeled-legged quadruped (`Thunder-Locomotion-v0`, release `v0.6.3`, all-elbow `>>` `0.430 m` stance), trained with **MoE-CTS** up to `100,000` updates.
 
 > Sibling fixed-foot quadruped repo (Lope 12-DoF): [Kitjesen/lope_rl_lab](https://github.com/Kitjesen/lope_rl_lab)
 
@@ -17,7 +17,7 @@ Standalone Isaac Lab 3 / Newton training, evaluation, and deployment package for
 - **16-DoF Wheeled-Legged Control** — 12 revolute leg joints (`FR, FL, RR, RL` hip/thigh/calf position targets) + 4 continuous wheel joints (velocity targets) with exact 16-action sagittal symmetry (`ThunderSymmetry`, `mirror_loss_coef = 6.0`).
 - **Locked Asset & All-Elbow `>>` `POSE`** — Ships `thunder_v5.urdf` (`49.15 kg`, `37.70 rad/s` wheel limit) + 21 STL meshes (`POSE` all-elbow `>>` stance: contact height `0.4300 m`, spawn `0.4500 m`, four wheels coplanar `< 0.001 mm`) with SHA-256 task/URDF/course resume validation (`training/fresh_state.py`) and `--warmstart` weights-only initialization.
 - **19-Terrain 32-Column Mixed Curriculum on Newton / MJWarp (`v0.6.0`)** — Exact GB stairs (`5–25 cm × 26–30 cm`), wide plaza/resonance stairs (`6–25 cm × 35–95 cm`), per-tile randomized irregular stairs (`6–23 cm`), split ramp-stairs, single curbs (`5–24 cm`), banked slope-bridge + garage V-crest/valley (`8–28°`), smooth/rough `40°` slopes, `2–15°` crossfall, skewed speed bumps + washboard ripples, `6–24 cm` deep trenches, half-on-curb + `±14°` 3D tilted faceted rock garden, bounded boxes, multiscale rough, moguls wave, and flat ground (`16,384` envs, `40/60` teacher/student MoE-CTS).
-- **Sim2Real DR, Thermal/Torque Discipline & Aggressive Agility (`v0.6.2`)** — Floor friction `[0.35, 1.50]` with `±15%` per-wheel jitter (slope floor `≥ 1.00`), `-3..+12 kg` payload DR, `±6 cm` lateral CoM DR, `0–40 ms` shared CAN delay, `0–20 ms` obs delay, RS02 back-EMF & dry gearbox friction, `>95 Nm` heavy-payload-safe soft leg-torque wall (full `-6.0` slam guard at `120 Nm`), balanced standing/smooth hip thermal relief (`6x/12x`, keeping `3–5 Nm` standing heat while preserving full lateral/yaw authority), flat wheel-fight linear power guard, L1+L2 zero-cmd hill-hold wheel lock, `22%` `±35°` oblique stair entry & doubled `wide_stairs_down` cols, L0–L6 demotion-exempt pure reverse-climb drills, `--warmstart-max-std` noise clamping (`0.20 → 0.16`), and active high-speed zero-pause reversal / lateral-whip / S-turn burst drills.
+- **Sim2Real DR, Thermal/Torque Discipline & Aggressive Agility (`v0.6.3`)** — Floor friction `[0.35, 1.50]` with `±15%` per-wheel jitter (slope floor `≥ 1.00`), `-3..+12 kg` payload DR, `±6 cm` lateral CoM DR, `0–40 ms` shared CAN delay, `0–20 ms` obs delay, RS02 back-EMF & dry gearbox friction, `>102 Nm` heavy-payload-safe soft leg-torque wall (full `-6.0` slam guard at `120 Nm`), balanced standing/smooth hip thermal relief (`6x/12x`, keeping `3–5 Nm` standing heat while preserving full lateral/yaw authority), flat wheel-fight linear power guard, L1+L2 zero-cmd hill-hold wheel lock, `15%` `±20°` oblique stair entry & doubled `wide_stairs_down` cols, L0–L5 demotion-exempt pure reverse-climb drills (L6–L9 100% forward), `--warmstart-max-std` noise clamping (`0.20 → 0.16`), and active high-speed zero-pause reversal / lateral-whip / S-turn burst drills.
 - **Native Resume & Legacy Playback Separation** — Strict separation between `Thunder-Locomotion-v0` (100k budget, native resume & warmstart) and `Thunder-Newpose-Newton3-v0` (`--legacy` playback-only comparison).
 
 ## Architecture

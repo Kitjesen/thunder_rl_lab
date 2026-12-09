@@ -13,7 +13,7 @@ import numpy as np
 import torch
 
 # Release version, task & schema identifiers
-VERSION = "0.6.2"
+VERSION = "0.6.3"
 LOCOMOTION_TASK_ID = "Thunder-Locomotion-v0"
 LEGACY_TASK_ID = "Thunder-Newpose-Newton3-v0"
 EXPERIMENT_NAME = "thunder_locomotion"
@@ -129,9 +129,9 @@ UNDESIRED_CONTACT_FINAL_UPDATE = 5000
 FRESH_JOINT_TORQUES_L2_WEIGHT = -3.0e-5  # v0.6.2: thigh+calf everywhere + balanced standing/smooth hip relief without weakening lateral/yaw reflexes
 FRESH_SMOOTH_HIP_TORQUE_SCALE = 6.0      # -1.8e-4 on smooth straight hips (3x v0.5.8; keeps cruise hips cool & preserves R3/E1/E14/S2 authority)
 FRESH_STAND_HIP_TORQUE_SCALE = 12.0      # -3.6e-4 on smooth standing hips (keeps standing hips cool ~3-5 Nm without over-slackening to 1 Nm!)
-FRESH_LEG_TORQUE_EXCESS_WEIGHT = -1.5    # v0.6.1: soft quadratic wall above 95 Nm (clears +12 kg 22-25 cm climbs, keeps same -6.0 wall @ 120 Nm!)
-FRESH_LEG_TORQUE_EXCESS_THRESHOLD_NM = 95.0
-FRESH_LEG_TORQUE_EXCESS_SCALE_NM = 12.5
+FRESH_LEG_TORQUE_EXCESS_WEIGHT = -1.5    # v0.6.3: soft quadratic wall above 102 Nm (frees +10-12 kg heavy 22 cm climbs, keeps exact -6.0 wall @ 120 Nm!)
+FRESH_LEG_TORQUE_EXCESS_THRESHOLD_NM = 102.0
+FRESH_LEG_TORQUE_EXCESS_SCALE_NM = 9.0
 FRESH_LEG_TORQUE_EXCESS_MAX_PENALTY = 8.0
 FRESH_WHEEL_TORQUES_L2_WEIGHT = -2.5e-4  # v0.5.8+: uphill thrust sweet spot (0 speed drop on 28-40 deg ramps)
 FRESH_WHEEL_OPPOSING_BRAKE_SCALE = 8.0   # -2.0e-3 quadratic opposing-brake guard on level/uphill straight cruise
@@ -395,17 +395,17 @@ FRESH_WHEEL_RISER_STUMBLE_MAX_TOTAL = 8.0
 STAIR_STEP_WIDTH_DEFAULT = 0.30
 STAIR_STEP_WIDTH_RANGE = (0.26, 0.30)
 WIDE_STAIR_STEP_WIDTH_RANGE = (0.35, 0.95)   # v0.6.0: spans wheelbase resonance (35-65 cm) through wide outdoor stone plaza steps (70-95 cm)
-STAIR_OBLIQUE_SPAWN_PROB = 0.22              # v0.6.2: 22% oblique stair/corridor entry drills up to +-35 deg (heals E13 45-deg & S2 yaw-skewed descent)
-STAIR_OBLIQUE_MAX_RAD = math.radians(35.0)
+STAIR_OBLIQUE_SPAWN_PROB = 0.15              # v0.6.3: 15% +-20 deg oblique stair entry (v0.5.8 sweet spot: protects L7-L9 narrow-stair mastery!)
+STAIR_OBLIQUE_MAX_RAD = math.radians(20.0)
 RAMP_STAIR_OBLIQUE_MAX_RAD = math.radians(20.0)
 BOXES_MAX_ADJACENT_DROP_M = 0.20
 
-# Stair command bounds & 19-terrain 32-column high-realism suite (v0.6.2)
-# L7-L9 upstairs tiles start 100% forward (vx >= STAIR_UP_MIN_FWD_VX) so blind L9 mastery is protected,
-# while L0-L6 upstairs tiles keep a 35% demotion-exempt pure-reverse-climb slice to train D5/D6/E15/A6.
+# Stair command bounds & 19-terrain 32-column high-realism suite (v0.6.3)
+# L6-L9 upstairs tiles start 100% forward (vx >= STAIR_UP_MIN_FWD_VX) so blind L7-L9 mastery is protected,
+# while L0-L5 upstairs tiles keep a 15% demotion-exempt pure-reverse-climb slice to retain A6/E15 reverse climbs.
 STAIR_UP_MIN_FWD_VX = 0.25
-STAIR_UP_REVERSE_CLIMB_PROB = 0.35
-STAIR_UP_REVERSE_MAX_LEVEL = 6
+STAIR_UP_REVERSE_CLIMB_PROB = 0.15
+STAIR_UP_REVERSE_MAX_LEVEL = 5
 STAIR_UP_REVERSE_VX_RANGE = (-0.65, -0.35)
 STAIR_UP_COMMAND_RANGES = {
     "lin_vel_x": (-0.75, 0.85),

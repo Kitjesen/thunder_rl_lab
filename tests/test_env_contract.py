@@ -2234,16 +2234,16 @@ class FullContractTest(unittest.TestCase):
         self.assertAlmostEqual(float(hh_l1[0]), 4.0 * (8.0 * err0 ** 2 + 2.5 * err0), places=5)
         self.assertAlmostEqual(float(hh_l1[2]), 0.0, places=6)
 
-        # 6) v0.6.1 95 Nm threshold clears 90 Nm heavy climbs while preserving full -6.0 slam wall at 120 Nm.
-        tau_95 = torch.tensor([[90.0, 95.0], [120.0, 0.0]])
-        env_t95 = NS(scene={'robot': NS(data=NS(applied_torque=tau_95))})
-        ex_95 = mdp.leg_torque_excess_l2(
-            env_t95, NS(name='robot', joint_ids=[0, 1]),
+        # 6) v0.6.3 102 Nm threshold clears +12 kg heavy climbs while preserving full -6.0 slam wall at 120 Nm.
+        tau_102 = torch.tensor([[95.0, 102.0], [120.0, 0.0]])
+        env_t102 = NS(scene={'robot': NS(data=NS(applied_torque=tau_102))})
+        ex_102 = mdp.leg_torque_excess_l2(
+            env_t102, NS(name='robot', joint_ids=[0, 1]),
             threshold_nm=FRESH_LEG_TORQUE_EXCESS_THRESHOLD_NM,
             scale_nm=FRESH_LEG_TORQUE_EXCESS_SCALE_NM,
         )
-        self.assertAlmostEqual(float(ex_95[0]), 0.0, places=6)
-        self.assertAlmostEqual(float(ex_95[1]), 4.0, places=5)
+        self.assertAlmostEqual(float(ex_102[0]), 0.0, places=6)
+        self.assertAlmostEqual(float(ex_102[1]), 4.0, places=5)
 
 
 if __name__=='__main__':unittest.main()
