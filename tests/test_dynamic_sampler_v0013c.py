@@ -221,7 +221,16 @@ class DynamicSamplerOfflineTests(unittest.TestCase):
         self.assertGreater(w1["maneuver_probs"]["stair_submix_probs"][2], 0.35)  # spot_yaw boosted
         self.assertGreater(w1["reward_multipliers"]["hip_torque_deadband_l2"], 1.25)
         self.assertGreater(w1["reward_multipliers"]["stair_straight_course_l2"], 1.20)
+        # Anti-stall guard: when C2_03 stalls (dn095=0.44), never pile extra regen on top — relax toward 0.85!
+        self.assertAlmostEqual(w1["reward_multipliers"]["regen_bus_power_barrier_l2"], 0.85, places=6)
         self.assertGreaterEqual(len(w1["reasons"]), 5)
+
+        # Brisk downstairs (dn095=0.58, C2_03 healthy) with high S2/C8_02 regen DOES boost regen multiplier.
+        w_reg = compute_dynamic_weights_from_eval(
+            {"c2_03_status": "WARN_HW", "dn17_095_vx": 0.58, "s2_reg_w": 750.0, "c8_02_reg_w": 3000.0},
+            source_ckpt="model_751.pt",
+        )
+        self.assertGreater(w_reg["reward_multipliers"]["regen_bus_power_barrier_l2"], 1.15)
 
         # Second step with healthy eval smoothly relaxes back via EMA (never jumps straight to 1.0)
         w2 = compute_dynamic_weights_from_eval({}, prev_payload=w1, ema_alpha=0.45, source_ckpt="model_1251.pt")
@@ -288,13 +297,13 @@ class V0013cRewardTermsTests(unittest.TestCase):
             self.assertLess(float(b2[1]), 0.005)
             torch.testing.assert_close(b2[2], torch.tensor(0.0), atol=1e-6, rtol=0)
 
-        # 2. regen_bus_power_barrier_l2: measured 240W/85W gravity headroom on stairs_down (240W/60W -> 0!),
-        #    1.80x boost on reversal transient (>220W) and on stairs_down single-calf slams (>240W/85W).
+        # 2. regen_bus_power_barrier_l2: measured 280W/105W gravity headroom on stairs_down (240W/60W -> 0!),
+        #    1.50x boost on reversal transient (>220W) and on stairs_down single-calf slams (>280W/105W).
         tau = torch.tensor([
             [-19.0, -19.0, -19.0, -19.0],  # env 0 (up): 380W tot (95W/jnt) -> penalized (>220W)
-            [-12.0, -12.0, -12.0, -12.0],  # env 1 (stairs_down): 240W tot (60W/jnt) -> 0.0 (steady descent <=240/85W!)
-            [-19.0, -19.0, -19.0, -19.0],  # env 2 (up + transient): 380W -> 1.80x env 0
-            [-140.0, -10.0, -10.0, -10.0], # env 3 (stairs_down single-calf slam 700W): strongly penalized (>25.0)
+            [-12.0, -12.0, -12.0, -12.0],  # env 1 (stairs_down): 240W tot (60W/jnt) -> 0.0 (steady descent <=280/105W!)
+            [-19.0, -19.0, -19.0, -19.0],  # env 2 (up + transient): 380W -> 1.50x env 0
+            [-140.0, -10.0, -10.0, -10.0], # env 3 (stairs_down single-calf slam 700W): strongly penalized (>15.0)
         ])
         vel = torch.tensor([[5.0, 5.0, 5.0, 5.0]] * 4)
         r_env = NS(
@@ -309,14 +318,14 @@ class V0013cRewardTermsTests(unittest.TestCase):
             reg = mdp_terms.regen_bus_power_barrier_l2(r_env, rcfg)
         self.assertGreater(float(reg[0]), 1.0)
         torch.testing.assert_close(reg[1], torch.tensor(0.0), atol=1e-6, rtol=0)
-        torch.testing.assert_close(reg[2], reg[0] * 1.80, atol=1e-4, rtol=0)
-        self.assertGreater(float(reg[3]), 25.0)
+        torch.testing.assert_close(reg[2], reg[0] * 1.50, atol=1e-4, rtol=0)
+        self.assertGreater(float(reg[3]), 15.0)
 
-        # 2b. v0.0.13f stairs_down_soft_descent leg compression velocity guard + stair pure-yaw 2.5x boost
-        #     + stair_riser_impact_l2 pure-yaw exemption.
+        # 2b. v0.0.13g stairs_down_soft_descent leg compression velocity guard (7.5 rad/s deadband) +
+        #     stair pure-yaw 2.5x boost + stair_riser_impact_l2 pure-yaw exemption.
         sd_forces = torch.zeros(2, 4, 3)
         sd_forces[:, :, 2] = 300.0
-        sd_dq = torch.tensor([[3.5, -4.5, 2.0, -1.0], [10.5, -4.5, 0.0, 0.0]])  # env1: (10.5-4.5)/3 = 2 -> +4.0
+        sd_dq = torch.tensor([[6.5, -7.5, 4.0, -3.0], [11.5, -7.5, 0.0, 0.0]])  # env1: (11.5-7.5)/4 = 1 -> +1.0
         sd_env = NS(
             num_envs=2,
             device="cpu",
@@ -335,11 +344,10 @@ class V0013cRewardTermsTests(unittest.TestCase):
         with patch.object(mdp_terms, "_terrain_type_mask", return_value=torch.tensor([True, True])):
             sd_v = mdp_terms.stairs_down_soft_descent(sd_env, wscfg, asset_cfg=lcfg)
             yaw_r = mdp_terms.track_ang_vel_z_dual_exp(sd_env, stair_pure_yaw_scale=2.5)
-            # Riser impact: 800 N horizontal force -> 0.0 during pure yaw (env 0), >0 during straight climb (env 1)
             ris_f = torch.zeros(2, 4, 3); ris_f[:, 0, 0] = 800.0
             sd_env.scene.sensors["contact_forces"].data.net_normal_forces_w = NS(torch=ris_f)
             ris_v = mdp_terms.stair_riser_impact_l2(sd_env, wscfg)
-        torch.testing.assert_close(sd_v, torch.tensor([0.0, 4.0]), atol=1e-5, rtol=0)
+        torch.testing.assert_close(sd_v, torch.tensor([0.0, 1.0]), atol=1e-5, rtol=0)
         self.assertGreater(float(yaw_r[0]), 0.15)  # 2.5x stair spot-yaw boost active at wz=0 vs cmd=1.2
         torch.testing.assert_close(ris_v[0], torch.tensor(0.0), atol=1e-6, rtol=0)
         self.assertGreater(float(ris_v[1]), 3.5)

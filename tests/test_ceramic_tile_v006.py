@@ -132,8 +132,8 @@ except ImportError:
 
 class CeramicTileV006OfflineTests(unittest.TestCase):
     def test_v006_constants_target_ceramic_tile_and_bidirectional_stairs(self):
-        self.assertEqual(VERSION, "0.0.13f")
-        self.assertEqual(TERRAIN_SCHEMA, "thunder_locomotion_v0_0_13f")
+        self.assertEqual(VERSION, "0.0.13g")
+        self.assertEqual(TERRAIN_SCHEMA, "thunder_locomotion_v0_0_13g")
         self.assertEqual(TERRAIN_BASE_FRICTION, 0.01)
         self.assertEqual(DEFAULT_ROBOT_FRICTION, 0.85)
         self.assertEqual(CERAMIC_TILE_FRICTION_RANGE, (0.28, 0.58))
@@ -154,7 +154,7 @@ class CeramicTileV006OfflineTests(unittest.TestCase):
         self.assertEqual(STAIR_MANEUVER_PROMOTE_PROGRESS_RATIO, 0.65)
         self.assertEqual(STAIR_SLOW_CREEP_PROB, 0.08)
         self.assertEqual(STAIR_STALL_PROGRESS_RATIO, 0.42)
-        self.assertEqual(STAIR_STALL_PENALTY_WEIGHT, -2.5)
+        self.assertEqual(STAIR_STALL_PENALTY_WEIGHT, -3.2)
         self.assertEqual(STAIR_STALL_MIN_CMD_MPS, 0.10)
         self.assertEqual(STAIR_STALL_TARGET_PROGRESS_RATIO, 0.62)
         self.assertEqual(PURE_YAW_SPIN_PROB, 0.35)
@@ -180,9 +180,9 @@ class CeramicTileV006OfflineTests(unittest.TestCase):
         self.assertEqual(WHEEL_SLIP_DEADBAND_MPS, 0.25)
         self.assertEqual(AIRBORNE_WHEEL_SPIN_L2_WEIGHT, -0.05)
         self.assertEqual(AIRBORNE_WHEEL_SPIN_MARGIN_MPS, 0.45)
-        self.assertEqual(HIP_TORQUE_DEADBAND_NM, 5.0)
-        self.assertEqual(HIP_TORQUE_DEADBAND_WEIGHT, -2.2e-3)
-        self.assertEqual(HIP_TORQUE_FLAT_SCALE, 2.5)
+        self.assertEqual(HIP_TORQUE_DEADBAND_NM, 5.5)
+        self.assertEqual(HIP_TORQUE_DEADBAND_WEIGHT, -1.8e-3)
+        self.assertEqual(HIP_TORQUE_FLAT_SCALE, 2.2)
         self.assertEqual(FLAT_LEG_TORQUE_STRAIGHT_SCALE, 3.0)
         self.assertEqual(FLAT_WHEEL_TORQUE_FIGHT_WEIGHT, -0.025)
         self.assertEqual(BASE_CONTACT_PYRAMID_THRESHOLD_N, 320.0)
@@ -224,9 +224,9 @@ class CeramicTileV006OfflineTests(unittest.TestCase):
         self.assertEqual(BRAKING_PITCH_ROLL_RATE_L2_WEIGHT, -0.22)
         self.assertEqual(REGEN_BUS_POWER_THRESHOLD_W, 220.0)
         self.assertEqual(REGEN_JOINT_POWER_THRESHOLD_W, 90.0)
-        self.assertEqual(REGEN_POWER_BARRIER_WEIGHT, -2.10)
+        self.assertEqual(REGEN_POWER_BARRIER_WEIGHT, -1.60)
         self.assertEqual(REGEN_POWER_BARRIER_LINEAR_KNEE, 1.0)
-        self.assertEqual(REGEN_POWER_BARRIER_MAX_PENALTY, 180.0)
+        self.assertEqual(REGEN_POWER_BARRIER_MAX_PENALTY, 140.0)
         self.assertEqual(FRESH_PURE_YAW_POSTURE_SCALE, 1.5)
         self.assertEqual(FRESH_PURE_YAW_LEG_VEL_SCALE, 1.0)
         self.assertEqual(FRESH_PURE_YAW_ALLOW_AIR_WHEELS, 2.0)
@@ -497,20 +497,20 @@ class CeramicTileV006IsaacLabTests(unittest.TestCase):
         from thunder_lab3.tasks.thunder.mdp.terms import asymmetric_joint_power, hip_torque_deadband_l2
         from tests.test_commands import fixture
 
-        # 1. hip_torque_deadband_l2: zero <=5 Nm, 2.5x quadratic above 5 Nm on straight flat,
+        # 1. hip_torque_deadband_l2: zero <=5.5 Nm, 2.2x quadratic above 5.5 Nm on straight flat,
         #    relaxed during high-speed cornering/yaw spins, zero <=10 Nm on straight stairs,
         #    and gentle 0.25x above 10 Nm on straight stairs to stop 20-24 Nm static tire clamping.
         tau = torch.tensor([
-            [5.0, -5.0, 4.0, -3.0],        # env 0: flat straight <=5 Nm -> 0
-            [15.0, -10.0, 5.0, 0.0],       # env 1: flat straight -> 2.5x * ((10)^2 + (5)^2) = 312.5
-            [100.0, -100.0, 100.0, 100.0], # env 2: flat straight -> 2.5x * clamped 5000 = 12500
+            [5.5, -5.0, 4.0, -3.0],        # env 0: flat straight <=5.5 Nm -> 0
+            [15.5, -10.5, 5.5, 0.0],       # env 1: flat straight -> 2.2x * ((10)^2 + (5)^2) = 275.0
+            [100.0, -100.0, 100.0, 100.0], # env 2: flat straight -> 2.2x * clamped 5000 = 11000
             [25.0, -25.0, 25.0, -25.0],    # env 3: flat cornering (vx=2, wz=1.5) -> gated down strongly
             [25.0, -25.0, 25.0, -25.0],    # env 4: stairs straight 25 Nm clamping -> 0.25x * 4 * 15^2 = 225
             [10.0, -9.0, 8.0, -10.0],      # env 5: stairs straight <=10 Nm bracing -> 0
         ])
         vel = torch.tensor([
-            [2.0, 2.0, 0.0, 0.0],          # pos=10, neg=10 -> 10 + 1.5*10 = 25
-            [1.0, 1.0, 0.0, 0.0],          # pos=15, neg=10 -> 15 + 1.5*10 = 30
+            [2.0, 2.0, 0.0, 0.0],          # pos=11, neg=10 -> 11 + 1.5*10 = 26
+            [1.0, 1.0, 0.0, 0.0],          # pos=15.5, neg=10.5 -> 15.5 + 1.5*10.5 = 31.25
             [0.0, 0.0, 0.0, 0.0],
             [0.0, 0.0, 0.0, 0.0],
             [0.0, 0.0, 0.0, 0.0],
@@ -536,10 +536,10 @@ class CeramicTileV006IsaacLabTests(unittest.TestCase):
         from thunder_lab3.tasks.thunder.mdp import terms as mdp_terms
         with patch.object(mdp_terms, "_terrain_type_mask", return_value=smooth_mask):
             hip_loss = hip_torque_deadband_l2(env, cfg)
-        torch.testing.assert_close(hip_loss[:3], torch.tensor([0.0, 312.5, 12500.0]), atol=1e-5, rtol=0)
+        torch.testing.assert_close(hip_loss[:3], torch.tensor([0.0, 275.0, 11000.0]), atol=1e-5, rtol=0)
         self.assertLess(float(hip_loss[3]), 60.0)
         torch.testing.assert_close(hip_loss[4:], torch.tensor([225.0, 0.0]), atol=1e-5, rtol=0)
-        torch.testing.assert_close(asymmetric_joint_power(env, cfg)[:3], torch.tensor([25.0, 30.0, 0.0]), atol=1e-5, rtol=0)
+        torch.testing.assert_close(asymmetric_joint_power(env, cfg)[:3], torch.tensor([26.0, 31.25, 0.0]), atol=1e-5, rtol=0)
 
         # 2. Mid-stair stop only fires on stairs after ep_len >= 100 while moving.
         tcfg = fixture()[2]
@@ -956,13 +956,13 @@ class CeramicTileV006IsaacLabTests(unittest.TestCase):
         reg = mdp_terms.regen_bus_power_barrier_l2(r_env, r_cfg)
         torch.testing.assert_close(reg[:2], torch.zeros(2), atol=1e-6, rtol=0)
         x_tot2 = (560.0 - 220.0) / 150.0
-        x_j160 = (160.0 - 90.0) / 55.0
-        x_j120 = (120.0 - 90.0) / 55.0
-        exp2 = (2.0 * x_tot2 - 1.0) + 2.0 * (2.0 * x_j160 - 1.0) + 2.0 * (x_j120 ** 2)
+        x_j160 = (160.0 - 90.0) / 70.0
+        x_j120 = (120.0 - 90.0) / 70.0
+        exp2 = (2.0 * x_tot2 - 1.0) + 2.0 * (x_j160 ** 2) + 2.0 * (x_j120 ** 2)
         torch.testing.assert_close(reg[2], torch.tensor(exp2), atol=1e-4, rtol=0)
         self.assertGreater(float(reg[4]), float(reg[3]) + 30.0)
-        self.assertLess(float(reg[4]), 180.0)
-        torch.testing.assert_close(reg[5], torch.tensor(180.0), atol=1e-5, rtol=0)
+        self.assertLess(float(reg[4]), 140.0)
+        torch.testing.assert_close(reg[5], torch.tensor(140.0), atol=1e-5, rtol=0)
 
         # 2. PureYawTrotRhythm stateful 4-6.5 cm lift + 50:50 EMA balance + pure_yaw_allow_air_wheels + knee_collapse relaxation:
         #    env 0: flat pure yaw +1.5, spinning +1.5, FR+RL lifted 6.5 cm (high-step trot)
