@@ -133,8 +133,8 @@ except ImportError:
 
 class CeramicTileV006OfflineTests(unittest.TestCase):
     def test_v006_constants_target_ceramic_tile_and_bidirectional_stairs(self):
-        self.assertEqual(VERSION, "0.0.13n")
-        self.assertEqual(TERRAIN_SCHEMA, "thunder_locomotion_v0_0_13n")
+        self.assertEqual(VERSION, "0.0.13o")
+        self.assertEqual(TERRAIN_SCHEMA, "thunder_locomotion_v0_0_13o")
         self.assertEqual(TERRAIN_BASE_FRICTION, 0.01)
         self.assertEqual(DEFAULT_ROBOT_FRICTION, 0.85)
         self.assertEqual(CERAMIC_TILE_FRICTION_RANGE, (0.22, 0.58))
@@ -184,7 +184,7 @@ class CeramicTileV006OfflineTests(unittest.TestCase):
         self.assertEqual(HIP_TORQUE_DEADBAND_NM, 5.5)
         self.assertEqual(HIP_TORQUE_DEADBAND_WEIGHT, -1.8e-3)
         self.assertEqual(HIP_TORQUE_FLAT_SCALE, 2.2)
-        self.assertEqual(FLAT_LEG_TORQUE_STRAIGHT_SCALE, 3.5)
+        self.assertEqual(FLAT_LEG_TORQUE_STRAIGHT_SCALE, 4.0)
         self.assertEqual(FLAT_WHEEL_TORQUE_FIGHT_WEIGHT, -0.025)
         self.assertEqual(BASE_CONTACT_PYRAMID_THRESHOLD_N, 320.0)
         self.assertEqual(BASE_CONTACT_NON_PYRAMID_THRESHOLD_N, 360.0)
@@ -1629,16 +1629,18 @@ class CeramicTileV006IsaacLabTests(unittest.TestCase):
         self.assertGreater(float(written["v"][:, 0].max()), 1.65)
         self.assertGreater(float(written["v"][:, 4].max()), 2.50)
 
-        # 5. dynamic_sampler enforces flat >= 1.10 floor when stairs are boosted & handles c8_02_status FAIL_FALL.
+        # 5. dynamic_sampler enforces flat >= 1.18 floor when stairs are boosted & decouples c8_02_status from regen relaxation.
         dyn = compute_dynamic_weights_from_eval({
             "up17_080_y": 0.22,
             "c8_02_status": "FAIL_FALL",
+            "s2_reg_w": 730.0,
+            "dn17_095_vx": 0.52,
             "flat_heat_10": 900.0,
             "flat_heat_20": 1400.0,
         })
         self.assertGreaterEqual(dyn["terrain_multipliers"]["flat"], 1.18 - 1e-6)
         self.assertGreater(dyn["terrain_multipliers"]["pyramid_stairs"], 1.50)
-        self.assertLess(dyn["reward_multipliers"]["regen_bus_power_barrier_l2"], 1.0)
+        self.assertGreater(dyn["reward_multipliers"]["regen_bus_power_barrier_l2"], 1.0)
 
     def test_v0013n_sustained_shove_anti_endo_and_vy_crab_guard(self):
         import math
@@ -1742,6 +1744,80 @@ class CeramicTileV006IsaacLabTests(unittest.TestCase):
         exp_crab = STAIR_STRAIGHT_VY_L1_WEIGHT * (0.05 - STAIR_STRAIGHT_VY_DEADBAND_MPS) + STAIR_STRAIGHT_VY_WEIGHT * ((0.05 - STAIR_STRAIGHT_VY_DEADBAND_MPS) ** 2)
         torch.testing.assert_close(sc_c[0], torch.tensor(exp_crab), atol=1e-5, rtol=0)
         torch.testing.assert_close(sc_c[1], torch.tensor(0.0), atol=1e-6, rtol=0)
+
+    def test_v0013o_endo_cmd_guard_and_regen_decouple(self):
+        import math
+        from isaaclab.managers import SceneEntityCfg
+        from thunder_lab3.tasks.thunder.config import (
+            STAIRS_DOWN_ENDO_BRAKE_MAX_PENALTY,
+            STAIRS_DOWN_ENDO_BRAKE_MIN_WHEEL_RAD_S,
+        )
+        from thunder_lab3.tasks.thunder.mdp import randomization as mdp_rand
+        from thunder_lab3.tasks.thunder.mdp import terms as mdp_terms
+
+        self.assertEqual(STAIRS_DOWN_ENDO_BRAKE_MIN_WHEEL_RAD_S, 5.5)
+        self.assertEqual(STAIRS_DOWN_ENDO_BRAKE_MAX_PENALTY, 15.0)
+
+        # 1. Zero-lag wheel command guard penalizes FR/FL reverse-braking command [-10,+10] (raw [-2,+2])
+        #    at 34 deg nose-dive even while wheel vel is still +4 rad/s (lagged inertia!),
+        #    pays 0 for normal S2 descent (30 deg, wy=0.45), and pays 0 when FR/FL command forward [+6,-6].
+        p34 = math.radians(34.0)
+        p30 = math.radians(30.0)
+        forces = torch.zeros(3, 4, 3); forces[:, :, 2] = 120.0
+        vels = torch.tensor([[1.2, 0.0, -0.1], [1.2, 0.0, -0.1], [0.65, 0.0, -0.1]])
+        ang = torch.tensor([[0.0, 0.9, 0.0], [0.0, 0.9, 0.0], [0.0, 0.45, 0.0]])
+        dq = torch.tensor([
+            [+4.5, -4.5, 0.0, 0.0],  # env 0: wheel vel still positive, but cmd slams full reverse!
+            [+4.5, -4.5, 0.0, 0.0],  # env 1: wheel vel positive AND cmd rolls forward [+6.5, -6.5]
+            [-2.0, +2.0, 0.0, 0.0],  # env 2: normal S2 (30 deg, wy=0.45) -> must stay 0!
+        ])
+        raw_w = torch.tensor([
+            [-2.0, +2.0, -5.0, +5.0],  # FR=-10, FL=+10 (both reverse-braking!)
+            [+1.3, -1.3, -5.0, +5.0],  # FR=+6.5, FL=-6.5 (forward catch!), RR/RL rear-anchor free!
+            [-1.0, +1.0, 0.0, 0.0],
+        ])
+        grav = torch.tensor([
+            [math.sin(p34), 0.0, -math.cos(p34)],
+            [math.sin(p34), 0.0, -math.cos(p34)],
+            [math.sin(p30), 0.0, -math.cos(p30)],
+        ])
+        act_mgr = NS(get_term=lambda name: NS(raw_actions=raw_w, _scale=5.0) if name == "joint_vel" else None)
+        sd_env = NS(
+            num_envs=3, device="cpu", action_manager=act_mgr,
+            scene=type("S", (dict,), {"sensors": {"contact_forces": NS(data=NS(net_normal_forces_w=NS(torch=forces)))}})(
+                robot=NS(data=NS(root_lin_vel_b=NS(torch=vels), root_ang_vel_b=NS(torch=ang), joint_vel=NS(torch=dq), projected_gravity_b=NS(torch=grav)))
+            ),
+        )
+        wcfg = SceneEntityCfg("contact_forces"); wcfg.body_ids = [0, 1, 2, 3]
+        wh_cfg = SceneEntityCfg("robot"); wh_cfg.joint_ids = [0, 1, 2, 3]
+        with patch.object(mdp_terms, "_terrain_type_mask", return_value=torch.ones(3, dtype=torch.bool)):
+            sd_c = mdp_terms.stairs_down_soft_descent(sd_env, wcfg, wheel_asset_cfg=wh_cfg)
+        self.assertGreater(float(sd_c[0] - sd_c[1]), 14.0)  # full unclipped anti-endo penalty (~15.0)
+        self.assertLess(float(sd_c[2]), 0.1)  # normal S2 untouched
+
+        # 2. push_stair_shove skips sustained forward shove on downhill spot-yaw (cmd_vx=0) while firing on forward walk (cmd_vx=0.65).
+        torch.manual_seed(3)
+        vel_state = torch.zeros(32, 6)
+        quat_state = torch.tensor([[1.0, 0.0, 0.0, 0.0]] * 32)
+        cmds = torch.zeros(32, 3)
+        cmds[:16, 0] = 0.65  # walking forward downhill
+        cmds[16:, 2] = 1.20  # spot-yaw on downhill (cmd_vx=0)
+        p_asset = NS(
+            device="cpu",
+            data=NS(root_vel_w=NS(torch=vel_state), root_quat_w=NS(torch=quat_state)),
+            write_root_velocity_to_sim_index=lambda root_velocity, env_ids: None,
+        )
+        p_env = NS(
+            num_envs=32, device="cpu", step_dt=0.02,
+            episode_length_buf=torch.full((32,), 100, dtype=torch.long),
+            scene={"robot": p_asset},
+            command_manager=NS(get_command=lambda _: cmds),
+        )
+        with patch.object(mdp_terms, "_terrain_type_mask", side_effect=lambda _e, ts: torch.ones(32, dtype=torch.bool) if ts == mdp_terms.STAIRS_DOWN_TERRAINS else torch.zeros(32, dtype=torch.bool)):
+            mdp_rand.push_stair_shove(p_env, None, down_prob=1.0, up_prob=0.0, sustained_down_prob=1.0)
+        sus_steps = p_env._thunder_sustained_shove["steps"]
+        self.assertTrue(bool((sus_steps[:16] >= 15).all()))
+        self.assertEqual(int(sus_steps[16:].sum().item()), 0)
 
 
 if __name__ == "__main__":

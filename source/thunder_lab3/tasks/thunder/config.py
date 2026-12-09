@@ -13,17 +13,17 @@ import numpy as np
 import torch
 
 # Release version, task & schema identifiers
-VERSION = "0.0.13n"
+VERSION = "0.0.13o"
 LOCOMOTION_TASK_ID = "Thunder-Locomotion-v0"
 LEGACY_TASK_ID = "Thunder-Newpose-Newton3-v0"
 EXPERIMENT_NAME = "thunder_locomotion"
-TERRAIN_SCHEMA = "thunder_locomotion_v0_0_13n"
+TERRAIN_SCHEMA = "thunder_locomotion_v0_0_13o"
 PHYSICS_SCHEMA = "newton_mjwarp_triangle_v1"
 
 # PPO / MoE-CTS anti-divergence, annealing & blind-student balance
 ENTROPY_COEF = 0.005                  # Initial entropy coef for fresh from-scratch exploration
 WARMSTART_ENTROPY_COEF = 0.003        # Bounded warmstart entropy preventing action-std runaway under tight course penalties
-ENTROPY_COEF_FINAL = 0.0012           # Late fine-tuning floor eliminating post-peak policy buzz
+ENTROPY_COEF_FINAL = 0.0010           # Late fine-tuning floor eliminating post-peak policy buzz over 2000+ iter polish
 ENTROPY_ANNEAL_START_LOCAL_ITER = 200
 ENTROPY_ANNEAL_END_LOCAL_ITER = 1200
 ENTROPY_ANNEAL_FRESH_START_ITER = 15000
@@ -148,7 +148,8 @@ STAIRS_DOWN_MAX_LEG_VEL_RAD_S = 6.2        # Deadband for thigh/calf flexion spe
 STAIRS_DOWN_LEG_VEL_SCALE_RAD_S = 3.5      # Smooth scale for stairs_down leg compression velocity snaps (>6.2 rad/s)
 STAIRS_DOWN_EMERGENCY_PITCH_DEG = 40.0     # Attenuates leg-vel & vz penalties above 40 deg nose-dive so C8_02 downhill shove catch rolls under CG cleanly
 STAIRS_DOWN_ENDO_FLIP_TILT_DEG = 68.0      # Early downhill endo-flip termination matching MuJoCo 70 deg tilt limit with 2 deg safety margin
-STAIRS_DOWN_ENDO_BRAKE_MIN_WHEEL_RAD_S = 2.0  # Min forward front-wheel spin during downhill nose-dive (blocks reverse-brake vaulting in C8_02)
+STAIRS_DOWN_ENDO_BRAKE_MIN_WHEEL_RAD_S = 5.5  # Active forward front-wheel catch speed during downhill nose-dive (proven counterfactual >=+5 rad/s -> 51 deg survival)
+STAIRS_DOWN_ENDO_BRAKE_MAX_PENALTY = 15.0  # Unclipped anti-endo front-wheel catch headroom overpowering track_lin_vel during C8_02 shoves
 STAIRS_DOWN_SOFT_DESCENT_MAX_PENALTY = 12.0
 STAIR_STRAIGHT_COURSE_WEIGHT = -1.30       # Tightened L1+L2 straight-course lock (zero on turns!) pulling up17/24 <=0.12 m & LONG25 <=0.25 m
 STAIR_STRAIGHT_YAW_DEADBAND_RAD = 0.008    # +-0.46 deg heading deadband keeping 25-step & wide stairs dead-straight without step jitter noise
@@ -176,7 +177,7 @@ HIP_TORQUE_FLAT_SCALE = 2.2                # Extra 2.2x hip relaxation on flat s
 HIP_TORQUE_NON_SMOOTH_SCALE = 0.25         # Gentle 0.25x straight-stair hip anti-pinch above 10 Nm eliminating blind Student vx=0.6-1.0 hip preload
 HIP_TORQUE_NON_SMOOTH_DEADBAND_NM = 10.0   # Clears normal <=10 Nm stair lateral bracing while trimming 20-24 Nm static inward tire clamping
 HIP_TORQUE_DEADBAND_MAX_PENALTY = 5000.0   # Per-env cap bounding extreme collision torque spikes
-FLAT_LEG_TORQUE_STRAIGHT_SCALE = 3.5       # 3.5x thigh/calf torque L2 strictly on steady straight flat cruise locking flat 2.0 m/s heat <= 1550
+FLAT_LEG_TORQUE_STRAIGHT_SCALE = 4.0       # 4.0x thigh/calf torque L2 strictly on steady straight flat cruise locking flat heat <1050/1350/1550
 FLAT_STEADY_VEL_ERR_STD = 0.45             # Velocity-error gate relaxing flat torque/wheel-fight costs during 0->3.0 m/s launches
 FLAT_WHEEL_TORQUE_FIGHT_WEIGHT = -0.025    # Stronger internal L/R & front/rear wheel torque fighting guard on straight flat cruise (0 cost on equal drive)
 FRESH_JOINT_POWER_WEIGHT = -5.0e-5         # Gentle real-motor power discipline trimming negative fighting work without hurting climb

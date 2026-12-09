@@ -84,8 +84,8 @@ def _assert_tile_mesh_valid(
 
 class TerrainsV005OfflineTests(unittest.TestCase):
     def test_v005_30col_layout_and_training_constants(self):
-        self.assertEqual(VERSION, "0.0.13n")
-        self.assertEqual(TERRAIN_SCHEMA, "thunder_locomotion_v0_0_13n")
+        self.assertEqual(VERSION, "0.0.13o")
+        self.assertEqual(TERRAIN_SCHEMA, "thunder_locomotion_v0_0_13o")
         self.assertEqual(FRESH_TERRAIN_NUM_COLS, 32)
         self.assertEqual(len(FRESH_TERRAIN_COL_COUNTS), 18)
         self.assertEqual(sum(FRESH_TERRAIN_COL_COUNTS.values()), 32)

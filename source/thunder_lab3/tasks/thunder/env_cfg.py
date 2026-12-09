@@ -180,6 +180,7 @@ from .config import (
     STAIR_STRAIGHT_YAW_L1_WEIGHT,
     STAIR_STRAIGHT_YAW_WEIGHT,
     STAIRS_DOWN_EMERGENCY_PITCH_DEG,
+    STAIRS_DOWN_ENDO_BRAKE_MAX_PENALTY,
     STAIRS_DOWN_ENDO_BRAKE_MIN_WHEEL_RAD_S,
     STAIRS_DOWN_ENDO_FLIP_TILT_DEG,
     STAIRS_DOWN_IMPACT_SCALE_N,
@@ -369,6 +370,7 @@ class FreshRewardsCfg(RewardsCfg):
                 'leg_vel_scale_rad_s':STAIRS_DOWN_LEG_VEL_SCALE_RAD_S,
                 'emergency_pitch_deg':STAIRS_DOWN_EMERGENCY_PITCH_DEG,
                 'wheel_asset_cfg':WHEELS,'endo_min_wheel_rad_s':STAIRS_DOWN_ENDO_BRAKE_MIN_WHEEL_RAD_S,
+                'endo_max_penalty':STAIRS_DOWN_ENDO_BRAKE_MAX_PENALTY,
                 'wheel_axis_signs':URDF_WHEEL_AXIS_SIGNS})
     stair_straight_course_l2=RewardTermCfg(func=mdp.StairStraightCourse,weight=STAIR_STRAIGHT_COURSE_WEIGHT,
         params={'command_name':'base_velocity','yaw_deadband_rad':STAIR_STRAIGHT_YAW_DEADBAND_RAD,

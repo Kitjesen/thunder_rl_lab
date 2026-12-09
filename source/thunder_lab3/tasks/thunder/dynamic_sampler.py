@@ -456,8 +456,9 @@ def compute_dynamic_weights_from_eval(
         t_target["pyramid_stairs"] = max(t_target["pyramid_stairs"], 1.0 + 0.70 * sev)
         t_target["wide_stairs_down"] = max(t_target["wide_stairs_down"], 1.0 + 0.40 * sev)
         sub_rev += 0.10 * sev
-        if c2_03_fail or c8_02_fail or dn17_095_vx < 0.50:
-            # Never pile extra regen penalty onto a stalling/shove-failing downstairs policy; relax regen slightly first.
+        if c2_03_fail or dn17_095_vx < 0.45:
+            # Never pile extra regen penalty onto a genuinely stalling downstairs policy; relax regen slightly first.
+            # Decoupled from c8_02_fail so C8_02 shove flips boost pyramid_stairs without locking S2 regen at 0.85x.
             r_target["regen_bus_power_barrier_l2"] = min(r_target["regen_bus_power_barrier_l2"], 0.85)
             reasons.append(f"downstairs_stall(C2_03_fail={c2_03_fail},C8_02_fail={c8_02_fail},dn095={dn17_095_vx:.2f})->boost down+relax_regen")
         else:
@@ -467,7 +468,7 @@ def compute_dynamic_weights_from_eval(
                     max((s2_reg - 500.0) / 300.0, (c8_02_reg - 1900.0) / 1000.0, (c2_06_reg - 900.0) / 500.0),
                 )
                 r_target["regen_bus_power_barrier_l2"] = max(r_target["regen_bus_power_barrier_l2"], 1.0 + 0.25 * reg_sev)
-            reasons.append(f"downstairs(C2_03_fail={c2_03_fail},dn095={dn17_095_vx:.2f},S2={s2_reg:.0f}W,C802={c8_02_reg:.0f}W)->boost down" + ("+regen" if regen_high else ""))
+            reasons.append(f"downstairs(C2_03_fail={c2_03_fail},C8_02_fail={c8_02_fail},dn095={dn17_095_vx:.2f},S2={s2_reg:.0f}W,C802={c8_02_reg:.0f}W)->boost down" + ("+regen" if regen_high else ""))
 
     # 5. Upward stair velocity tracking (17/24cm)
     up17_vx = _f("up17_080_vx", 0.85)

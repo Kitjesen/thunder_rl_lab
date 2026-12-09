@@ -576,7 +576,7 @@ def push_stair_shove(
     down_prob: float = STAIR_SHOVE_DOWN_PROB,
     up_prob: float = STAIR_SHOVE_UP_PROB,
     min_episode_steps: int = 80,
-    sustained_down_prob: float = 0.55,
+    sustained_down_prob: float = 0.65,
     asset_cfg: SceneEntityCfg = SceneEntityCfg("robot"),
 ) -> None:
     """Apply heading-aligned external stair shoves (downhill nose-dive shove, uphill riser-snag & lateral shove).
@@ -636,9 +636,18 @@ def push_stair_shove(
 
     if bool(is_dn.any()):
         n_dn = int(is_dn.sum())
-        # sustained_down_prob (55%) real 0.30-0.46 s sustained forward+nose-down shove matching C8_02
-        # (200 N / 49.15 kg = 4.07 m/s^2 & 35 Nm / I_yy ~ 7.5 rad/s^2 over 20 consecutive policy ticks).
+        # sustained_down_prob (65%) real 0.30-0.44 s sustained forward+nose-down shove matching C8_02
+        # (200 N / 49.15 kg = 4.07 m/s^2 & 35 Nm / 2.68 kg*m^2 -> 6.5-11.5 rad/s^2 effective over 15-22 ticks),
+        # restricted to forward-walking downhill commands when command_manager is present so downhill spot-yaw
+        # (B06) and standstill holds are never hit by forward nose-dive shoves.
         is_sustained = torch.rand(n_dn, device=device) < float(sustained_down_prob)
+        cmd_mgr = getattr(env, "command_manager", None)
+        if cmd_mgr is not None:
+            try:
+                cmd_dn = cmd_mgr.get_command("base_velocity")[hit_ids[is_dn]]
+                is_sustained = is_sustained & (cmd_dn[:, 0] > 0.20)
+            except Exception:
+                pass
         inst_vx = 0.80 + 1.00 * torch.rand(n_dn, device=device, dtype=dtype)
         inst_vy = -0.30 + 0.60 * torch.rand(n_dn, device=device, dtype=dtype)
         inst_wy = 0.80 + 2.00 * torch.rand(n_dn, device=device, dtype=dtype)
@@ -660,10 +669,10 @@ def push_stair_shove(
                     "alpha_y_b": torch.zeros(env.num_envs, device=device, dtype=dtype),
                 }
                 env._thunder_sustained_shove = buf
-            buf["steps"][dn_ids] = torch.randint(15, 24, (m,), device=device, dtype=torch.long)
-            buf["ax_b"][dn_ids] = 3.4 + 1.4 * torch.rand(m, device=device, dtype=dtype)
+            buf["steps"][dn_ids] = torch.randint(15, 23, (m,), device=device, dtype=torch.long)
+            buf["ax_b"][dn_ids] = 3.4 + 1.2 * torch.rand(m, device=device, dtype=dtype)
             buf["ay_b"][dn_ids] = -0.6 + 1.2 * torch.rand(m, device=device, dtype=dtype)
-            buf["alpha_y_b"][dn_ids] = 5.5 + 4.0 * torch.rand(m, device=device, dtype=dtype)
+            buf["alpha_y_b"][dn_ids] = 6.5 + 5.0 * torch.rand(m, device=device, dtype=dtype)
 
     if bool(is_up.any()):
         n_up = int(is_up.sum())

@@ -93,6 +93,7 @@ from ..config import (
     STAIR_STRAIGHT_YAW_L1_WEIGHT,
     STAIR_STRAIGHT_YAW_WEIGHT,
     STAIRS_DOWN_EMERGENCY_PITCH_DEG,
+    STAIRS_DOWN_ENDO_BRAKE_MAX_PENALTY,
     STAIRS_DOWN_ENDO_BRAKE_MIN_WHEEL_RAD_S,
     STAIRS_DOWN_ENDO_FLIP_TILT_DEG,
     STAIRS_DOWN_IMPACT_SCALE_N,
@@ -1269,6 +1270,7 @@ def stairs_down_soft_descent(
     emergency_pitch_deg: float = STAIRS_DOWN_EMERGENCY_PITCH_DEG,
     wheel_asset_cfg=None,
     endo_min_wheel_rad_s: float = STAIRS_DOWN_ENDO_BRAKE_MIN_WHEEL_RAD_S,
+    endo_max_penalty: float = STAIRS_DOWN_ENDO_BRAKE_MAX_PENALTY,
     wheel_axis_signs: tuple[float, ...] = URDF_WHEEL_AXIS_SIGNS,
 ) -> torch.Tensor:
     """Eliminate stiff skateboard-drop bouncing & single-calf landing snaps on stairs_down.
@@ -1330,25 +1332,54 @@ def stairs_down_soft_descent(
             emerg_gate = (1.0 - (pitch - p_lo).clamp_min(0.0) / p_span).clamp(0.0, 1.0)
             leg_vel_cost = leg_vel_cost * emerg_gate
             vz_cost = vz_cost * emerg_gate
-        # Anti-endo front-wheel reverse-brake guard: during a downhill nose-dive shove (nose pitching down
-        # g_x > 0, pitch > 35 deg, wy > 0.6 rad/s, vx > 0.5 m/s), penalize reverse-locking FR/FL wheels so
-        # the robot rolls its front axle forward under the falling CG instead of vaulting over the nose.
+        # Anti-endo front-wheel forward-catch guard: during a downhill nose-dive shove (nose pitching down
+        # g_x > 0, pitch > 32 deg, wy > 0.55 rad/s, vx > 0.55 m/s; 0 false triggers on normal S2 <=31 deg),
+        # penalize BOTH reverse-braking wheel commands (zero-lag gradient directly into FR/FL action heads)
+        # AND slow/reverse wheel velocities while leaving rear wheels free to anchor the tail down.
         if wheel_asset_cfg is not None and getattr(data, "joint_vel", None) is not None:
             w_vel = tensor(data.joint_vel)[:, wheel_asset_cfg.joint_ids]
             nose_pitch = torch.atan2(g[:, 0], torch.hypot(g[:, 1], down))
             vx_b = tensor(data.root_lin_vel_b)[:, 0]
             wy_b = tensor(data.root_ang_vel_b)[:, 1]
-            nose_diving = (nose_pitch > math.radians(35.0)) & (wy_b > 0.6) & (vx_b > 0.5)
+            nose_diving = (nose_pitch > math.radians(32.0)) & (wy_b > 0.55) & (vx_b > 0.55)
             fr_fwd = w_vel[:, 0] * float(wheel_axis_signs[0])
             fl_fwd = w_vel[:, 1] * float(wheel_axis_signs[1])
-            min_w = float(endo_min_wheel_rad_s)
-            def_fr = ((min_w - fr_fwd).clamp_min(0.0) / 4.0).square()
-            def_fl = ((min_w - fl_fwd).clamp_min(0.0) / 4.0).square()
-            endo_brake_cost = torch.where(nose_diving, def_fr + def_fl, 0.0)
+            min_w_cmd = float(endo_min_wheel_rad_s)
+            min_w_vel = max(2.0, min_w_cmd - 1.5)
+            def_fr = ((min_w_vel - fr_fwd).clamp_min(0.0) / 3.5).square()
+            def_fl = ((min_w_vel - fl_fwd).clamp_min(0.0) / 3.5).square()
+            cmd_def = torch.zeros_like(def_fr)
+            act_mgr = getattr(env, "action_manager", None)
+            if act_mgr is not None:
+                w_cmd = None
+                get_term = getattr(act_mgr, "get_term", None)
+                if callable(get_term):
+                    try:
+                        w_term = get_term("joint_vel")
+                        raw_w = getattr(w_term, "raw_actions", None)
+                        if raw_w is not None and raw_w.shape[-1] >= 2:
+                            scale = getattr(w_term, "_scale", 5.0)
+                            w_cmd = tensor(raw_w)[:, :2] * (float(scale) if isinstance(scale, (int, float)) else 5.0)
+                    except Exception:
+                        w_cmd = None
+                if w_cmd is None and getattr(act_mgr, "action", None) is not None:
+                    act_t = tensor(act_mgr.action)
+                    if act_t.shape[-1] >= 14:
+                        w_cmd = act_t[:, 12:14] * 5.0
+                if w_cmd is not None:
+                    fr_cmd_fwd = w_cmd[:, 0] * float(wheel_axis_signs[0])
+                    fl_cmd_fwd = w_cmd[:, 1] * float(wheel_axis_signs[1])
+                    cmd_def = (
+                        ((min_w_cmd - fr_cmd_fwd).clamp_min(0.0) / 3.0).square()
+                        + ((min_w_cmd - fl_cmd_fwd).clamp_min(0.0) / 3.0).square()
+                    )
+            endo_brake_cost = torch.where(nose_diving, def_fr + def_fl + cmd_def, 0.0).clamp(max=float(endo_max_penalty))
 
-    total = (full_air_cost + impact_cost + vz_cost + wy_cost + leg_vel_cost + endo_brake_cost).clamp(max=float(max_penalty))
+    total = (full_air_cost + impact_cost + vz_cost + wy_cost + leg_vel_cost).clamp(max=float(max_penalty))
     if getattr(data, "projected_gravity_b", None) is not None:
         total = total * (-tensor(data.projected_gravity_b)[:, 2]).clamp(0.0, 0.7) / 0.7
+    # Add unattenuated anti-endo catch cost AFTER max_penalty & tilt scaling so 45-65 deg nose-dives keep full gradient.
+    total = total + endo_brake_cost
     on_sd = _terrain_type_mask(env, STAIRS_DOWN_TERRAINS)
     return torch.where(on_sd, total, 0.0)
 
