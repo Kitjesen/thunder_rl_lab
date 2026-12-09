@@ -472,6 +472,29 @@ class CommandTests(unittest.TestCase):
         torch.testing.assert_close(lo_cmd[rev, 1:], torch.zeros_like(lo_cmd[rev, 1:]))
         self.assertTrue(bool(term.had_disruptive_burst[:n_lo][rev].all()))
 
+    def test_v066_obstacle_straight_cmd_sampling(self):
+        torch.manual_seed(77)
+        cfg = ThunderRLGymVelocityCommandCfg(debug_vis=False)
+        cfg.stair_straight_cmd_prob = 1.0
+        cfg.enable_aggressive_bursts = False
+        cfg.stair_transient_burst_prob = 0.0
+        obs_terrains = ("offset_pavers", "deep_trench", "skew_threshold", "split_curb_rubble", "boxes", "crossfall", "random_rough", "wave")
+        per_t = 16
+        seq = tuple(t for t in obs_terrains for _ in range(per_t)) + ("flat",) * per_t
+        term, env, _ = fixture(seq, counter=5000 * 24, cfg=cfg)
+        names = list(TERRAIN_COMMAND_SOURCE)
+        env.scene.terrain.terrain_types = torch.tensor([names.index(t) for t in seq], dtype=torch.long)
+        term.reset()
+        n_obs = len(obs_terrains) * per_t
+        obs_cmd = term.command[:n_obs]
+        moving_obs = obs_cmd[:, 0].abs() > 0.20
+        self.assertGreater(int(moving_obs.sum()), n_obs // 2)
+        # Every moving non-burst obstacle env must get exact pure-straight (vy=0, wz=0) when straight_prob=1.0!
+        torch.testing.assert_close(obs_cmd[moving_obs, 1:], torch.zeros_like(obs_cmd[moving_obs, 1:]))
+        # Flat terrain stays exempt from obstacle straight-course forcing (retains full omnidirectional vy/wz).
+        flat_cmd = term.command[n_obs:]
+        self.assertTrue(bool((flat_cmd[:, 1:].abs().sum(dim=1) > 0.1).any()))
+
 
 if __name__ == "__main__":
     unittest.main()

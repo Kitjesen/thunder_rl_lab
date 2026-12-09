@@ -83,11 +83,12 @@ def _assert_tile_mesh_valid(testcase: unittest.TestCase, mesh, origin, size=(8.0
 
 class TerrainsV005OfflineTests(unittest.TestCase):
     def test_v005_30col_layout_and_training_constants(self):
-        self.assertEqual(VERSION, "0.6.5")
-        self.assertEqual(TERRAIN_SCHEMA, "thunder_elbow_v0_6_5")
+        self.assertEqual(VERSION, "0.6.6")
+        self.assertEqual(TERRAIN_SCHEMA, "thunder_elbow_v0_6_6")
         self.assertEqual(FRESH_TERRAIN_NUM_COLS, 32)
-        self.assertEqual(len(FRESH_TERRAIN_COL_COUNTS), 19)
+        self.assertEqual(len(FRESH_TERRAIN_COL_COUNTS), 20)
         self.assertEqual(sum(FRESH_TERRAIN_COL_COUNTS.values()), 32)
+        self.assertEqual(FRESH_TERRAIN_COL_COUNTS["offset_pavers"], 1)
         self.assertAlmostEqual(sum(FRESH_TERRAIN_PROPORTIONS.values()), 1.0, places=12)
         self.assertEqual(set(FRESH_TERRAIN_COL_COUNTS.keys()), set(EVAL_TERRAIN_MAP.values()))
         self.assertEqual(TEACHER_ENV_RATIO, 0.40)
@@ -187,15 +188,37 @@ class TerrainsV005OfflineTests(unittest.TestCase):
 
     def test_v060_enriched_terrains_geometry_and_randomization(self):
         size = (8.0, 8.0)
-        # 1. split_curb_rubble: -X rock garden has genuinely inclined 3D faceted top faces & varies across rng seeds.
+        # 1. split_curb_rubble: -X rock garden has genuinely inclined 3D faceted top faces, varies across rng seeds,
+        #    and +X half-on-curb alternates L/R raised side 50/50 across adjacent curriculum rows.
         rock_a, orig_a = build_split_curb_rubble_mesh(size, 1.0, max_tilt_deg=14.0, rng=np.random.default_rng(1))
         rock_b, orig_b = build_split_curb_rubble_mesh(size, 1.0, max_tilt_deg=14.0, rng=np.random.default_rng(2))
+        rock_prev, orig_prev = build_split_curb_rubble_mesh(size, 8.0 / 9.0, max_tilt_deg=14.0, rng=np.random.default_rng(1))
         _assert_tile_mesh_valid(self, rock_a, orig_a, size=size)
         _assert_tile_mesh_valid(self, rock_b, orig_b, size=size)
+        _assert_tile_mesh_valid(self, rock_prev, orig_prev, size=size)
         nz = np.abs(rock_a.face_normals[:, 2])
         tilted_tops = (nz > 0.70) & (nz < 0.998)
         self.assertGreater(int(tilted_tops.sum()), 20)
         self.assertFalse(np.allclose(rock_a.vertices, rock_b.vertices))
+        def _split_curb_lr_diff(mesh):
+            tc = mesh.triangles_center
+            top = tc[(tc[:, 0] > 5.20) & (tc[:, 0] < 7.50) & (mesh.face_normals[:, 2] > 0.99)]
+            z_left = float(top[(top[:, 1] > 4.1) & (top[:, 1] < 6.7), 2].max())
+            z_right = float(top[(top[:, 1] > 1.3) & (top[:, 1] < 3.9), 2].max())
+            return z_left - z_right
+        self.assertLess(_split_curb_lr_diff(rock_a) * _split_curb_lr_diff(rock_prev), 0.0)
+
+        # 1b. offset_pavers: sharp 15 cm staggered pavers at L9 with exact mirror_y reflection about y=4.0 m.
+        pv_pos, orig_p = build_offset_pavers_mesh(size, 1.0, mirror_y=False)
+        pv_neg, orig_n = build_offset_pavers_mesh(size, 1.0, mirror_y=True)
+        _assert_tile_mesh_valid(self, pv_pos, orig_p, size=size)
+        _assert_tile_mesh_valid(self, pv_neg, orig_n, size=size)
+        self.assertAlmostEqual(float(pv_pos.bounds[1, 2]), 0.15, places=6)
+        self.assertAlmostEqual(float(pv_neg.bounds[1, 2]), 0.15, places=6)
+        tc_p = pv_pos.triangles_center[(pv_pos.triangles_center[:, 0] > 5.2) & (pv_pos.triangles_center[:, 0] < 7.6) & (pv_pos.face_normals[:, 2] > 0.99) & (pv_pos.triangles_center[:, 2] > 0.10)]
+        tc_n = pv_neg.triangles_center[(pv_neg.triangles_center[:, 0] > 5.2) & (pv_neg.triangles_center[:, 0] < 7.6) & (pv_neg.face_normals[:, 2] > 0.99) & (pv_neg.triangles_center[:, 2] > 0.10)]
+        self.assertGreater(len(tc_p), 10)
+        self.assertAlmostEqual(float(tc_p[:, 1].mean() + tc_n[:, 1].mean()), 8.0, places=3)
 
         # 2. irregular_stairs: per-tile rng yields distinct variable tread layouts while staying watertight.
         irr_a, orig_ia = build_irregular_stairs_mesh(size, 1.0, rng=np.random.default_rng(11))

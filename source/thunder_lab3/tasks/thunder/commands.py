@@ -35,6 +35,7 @@ from .config import (
     STAIR_OMNI_CMD_PROB,
     STAIR_PROMOTION_AXIS_MIN_M,
     STAIR_STRAIGHT_CMD_PROB,
+    STAIR_STRAIGHT_COURSE_TERRAINS,
     STAIR_TRANSIENT_BURST_PROB,
     STAIR_TRANSIENT_MAX_S,
     STAIR_TRANSIENT_MIN_S,
@@ -74,6 +75,7 @@ TERRAIN_COMMAND_SOURCE = {
     "skew_threshold": "wave",
     "deep_trench": "wave",
     "split_curb_rubble": "small_squares",
+    "offset_pavers": "small_squares",
     "wave": "wave",
 }
 
@@ -104,6 +106,7 @@ TERRAIN_COMMAND_OVERRIDES = {
     "skew_threshold": {"lin_vel_x": (-0.8, 1.4), "lin_vel_y": (-0.35, 0.35), "ang_vel_yaw": (-0.8, 0.8)},
     "deep_trench": {"lin_vel_x": (-0.8, 1.3), "lin_vel_y": (-0.35, 0.35), "ang_vel_yaw": (-0.8, 0.8)},
     "split_curb_rubble": {"lin_vel_x": (-0.8, 1.2), "lin_vel_y": (-0.45, 0.45), "ang_vel_yaw": (-1.0, 1.0)},
+    "offset_pavers": {"lin_vel_x": (-0.8, 1.2), "lin_vel_y": (-0.45, 0.45), "ang_vel_yaw": (-1.0, 1.0)},
 }
 
 
@@ -376,22 +379,23 @@ class ThunderRLGymVelocityCommand(TerrainProgress, RLGymVelCommand):
                         len(burst_ids), device=self.device, dtype=self.time_left.dtype
                     ).uniform_(min_s, max_s)
 
-        # Sample pure-straight (vy=wz=0) commands on stairs & single curbs for zero-crab climbing,
-        # dedicated omnidirectional stair drills (pure lateral, pure yaw spin, climb+omni),
-        # AND mid-stair / mid-slope transient bursts (E-stop hill-hold [0,0,0], instant reversal /
-        # reverse retreat, and brisk spot-yaw) on a disjoint slice.
+        # Sample pure-straight (vy=wz=0) commands across ALL stairs, curbs, slopes, crossfalls,
+        # trenches, thresholds, pavers, rubble, boxes, rough & wave so StairStraightCourse actively
+        # trains straight-line obstacle tracking (not just stairs + single curbs!), while keeping
+        # dedicated omnidirectional stair drills and mid-stair / mid-slope transient bursts intact.
         straight_prob = float(getattr(self.cfg, "stair_straight_cmd_prob", STAIR_STRAIGHT_CMD_PROB))
         omni_prob = float(getattr(self.cfg, "stair_omni_cmd_prob", STAIR_OMNI_CMD_PROB))
         stair_trans_prob = float(getattr(self.cfg, "stair_transient_burst_prob", STAIR_TRANSIENT_BURST_PROB))
         curb_mask = _terrain_type_mask(self._env, ("single_curb_step",))[ids]
         slope_mask = _terrain_type_mask(self._env, ("hf_pyramid_slope", "hf_pyramid_slope_inv", "slope_bridge"))[ids]
+        course_mask = _terrain_type_mask(self._env, STAIR_STRAIGHT_COURSE_TERRAINS)[ids]
         stair_or_curb = stair_mask | curb_mask
         straight_mask = torch.zeros(len(ids), dtype=torch.bool, device=self.device)
         omni_mask = torch.zeros(len(ids), dtype=torch.bool, device=self.device)
         stair_trans_fired = torch.zeros(len(ids), dtype=torch.bool, device=self.device)
         stair_trans_mask = torch.zeros(len(ids), dtype=torch.bool, device=self.device)
         if straight_prob > 0.0:
-            straight_elig = stair_or_curb & (~rev_climb_mask) & (self.velocity_command_b[ids, 0].abs() > 0.20)
+            straight_elig = course_mask & (~burst_mask) & (~rev_climb_mask) & (self.velocity_command_b[ids, 0].abs() > 0.20)
             straight_mask = straight_elig & (torch.rand(len(ids), device=self.device) < straight_prob)
             if bool(straight_mask.any()):
                 s_ids = ids[straight_mask]

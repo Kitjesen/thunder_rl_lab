@@ -435,52 +435,62 @@ def build_offset_pavers_mesh(
     size: tuple[float, float],
     difficulty: float,
     *,
-    height_range: tuple[float, float] = (0.02, 0.09),
+    height_range: tuple[float, float] = (0.03, 0.15),
     mirror_y: bool = False,
     base_thickness: float = 0.10,
 ):
-    """Build six staggered beveled raised pavers / manhole blocks targeting single-side calf clearance."""
+    """Build sharp staggered alternating garden stepping stones (3-15 cm) along +-X with exact L/R mirroring."""
     d = _clamp01(difficulty)
     sx, sy = float(size[0]), float(size[1])
     hx, hy = 0.5 * sx, 0.5 * sy
     h = _lerp(height_range[0], height_range[1], d)
-    ym = -1.0 if mirror_y else 1.0
+    bottom_z = -float(base_thickness)
 
-    # (cx, cy, top_half_x, top_half_y, bevel, height_scale)
-    blocks = [
-        (1.65,  0.38 * ym, 0.23, 0.16, 0.16, 1.00),
-        (2.45, -0.38 * ym, 0.23, 0.16, 0.16, 0.85),
-        (3.15,  0.42 * ym, 0.23, 0.16, 0.16, 1.00),
-        (-1.65, -0.38 * ym, 0.23, 0.16, 0.16, 1.00),
-        (-2.45,  0.38 * ym, 0.23, 0.16, 0.16, 0.85),
-        (-3.15, -0.42 * ym, 0.23, 0.16, 0.16, 1.00),
-    ]
-    xs_list = [-hx, 0.0, hx]
-    ys_list = [-hy, 0.0, hy]
-    for cx, cy, thx, thy, bev, _ in blocks:
-        xs_list.extend([cx - thx - bev, cx - thx, cx + thx, cx + thx + bev])
-        ys_list.extend([cy - thy - bev, cy - thy, cy + thy, cy + thy + bev])
+    y_outer = 2.80
+    x_pad = 1.15
+    x_end = 3.65
+    n_rows = 5
+    dx = (x_end - x_pad) / float(n_rows)  # 0.50 m cadence matching 6/9 staggered garden pavers
+    y_strips = (-y_outer, -1.60, -0.80, 0.0, 0.80, 1.60, y_outer)
+    # Per-row (high_scale, low_scale) varying across steps like real garden stepping stones (8-15 cm @ L9)
+    row_scales = (
+        (0.75, 0.20),
+        (0.95, 0.30),
+        (1.00, 0.25),
+        (0.90, 0.35),
+        (0.85, 0.25),
+    )
 
-    def _dedup(vals):
-        arr = np.sort(np.asarray(vals, dtype=np.float64))
-        keep = [arr[0]]
-        for v in arr[1:]:
-            if v - keep[-1] > 1.0e-5:
-                keep.append(v)
-        return np.asarray(keep, dtype=np.float64)
+    prisms: list[tuple[float, float, float, float, float, float, float, float]] = []
 
-    xs_c = _dedup(xs_list)
-    ys_c = _dedup(ys_list)
-    Xc, Yc = np.meshgrid(xs_c, ys_c, indexing="ij")
-    Z = np.zeros_like(Xc)
-    for cx, cy, thx, thy, bev, sc in blocks:
-        dx = np.abs(Xc - cx)
-        dy = np.abs(Yc - cy)
-        px = np.clip(1.0 - np.maximum(dx - thx, 0.0) / bev, 0.0, 1.0)
-        py = np.clip(1.0 - np.maximum(dy - thy, 0.0) / bev, 0.0, 1.0)
-        Z = np.maximum(Z, np.minimum(px, py) * (h * sc))
+    def add_box(x0: float, x1: float, y0: float, y1: float, z: float) -> None:
+        if x1 - x0 > 1.0e-9 and y1 - y0 > 1.0e-9:
+            prisms.append((x0 + hx, x1 + hx, y0 + hy, y1 + hy, z, z, z, z))
 
-    mesh = build_closed_surface_mesh(Xc + hx, Yc + hy, Z, base_thickness=base_thickness)
+    # Flat z=0 perimeter borders and center spawn pad
+    add_box(-hx, hx, -hy, -y_outer, 0.0)
+    add_box(-hx, hx, y_outer, hy, 0.0)
+    add_box(-hx, -x_end, -y_outer, y_outer, 0.0)
+    add_box(x_end, hx, -y_outer, y_outer, 0.0)
+    add_box(-x_pad, x_pad, -y_outer, y_outer, 0.0)
+
+    phase = 1 if mirror_y else 0
+    for row in range(n_rows):
+        hi_s, lo_s = row_scales[row]
+        px0 = x_pad + row * dx
+        px1 = x_end if row == n_rows - 1 else (px0 + dx)
+        nx1 = -x_pad - row * dx
+        nx0 = -x_end if row == n_rows - 1 else (nx1 - dx)
+        for col_idx in range(len(y_strips) - 1):
+            y0, y1 = float(y_strips[col_idx]), float(y_strips[col_idx + 1])
+            is_high_pos = ((row + col_idx + phase) % 2) == 1
+            z_pos = h * (hi_s if is_high_pos else lo_s)
+            # Opposite parity on -X guarantees exact L/R parity balance even within a single tile
+            z_neg = h * (lo_s if is_high_pos else hi_s)
+            add_box(px0, px1, y0, y1, z_pos)
+            add_box(nx0, nx1, y0, y1, z_neg)
+
+    mesh = build_hex_prisms_mesh(prisms, bottom_z=bottom_z)
     origin = np.array((hx, hy, 0.0), dtype=np.float64)
     return mesh, origin
 
@@ -903,9 +913,13 @@ def build_split_curb_rubble_mesh(
     add_box(3.55, hx, -y_edge, y_edge, 0.0)
     add_box(-1.15, 1.15, -y_edge, y_edge, 0.0)
 
-    # +X corridor [1.15, 3.55]: right half (y<0) raised by h (continuous half-on-curb), left half (y>0) flat
-    add_box(1.15, 3.55, -y_edge, 0.0, h)
-    add_box(1.15, 3.55, 0.0, y_edge, 0.0)
+    # +X corridor [1.15, 3.55]: alternate raised half-on-curb side 50/50 across curriculum rows for exact L/R balance
+    if (int(round(d * 9.0)) % 2) == 0:
+        add_box(1.15, 3.55, -y_edge, 0.0, h)
+        add_box(1.15, 3.55, 0.0, y_edge, 0.0)
+    else:
+        add_box(1.15, 3.55, -y_edge, 0.0, 0.0)
+        add_box(1.15, 3.55, 0.0, y_edge, h)
 
     # -X corridor [-3.55, -1.15]: full-width 5x6 3D tilted faceted stone rubble garden (inclined top facets!)
     rubble_x = np.linspace(-3.55, -1.15, 6)

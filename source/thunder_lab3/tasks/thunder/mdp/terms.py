@@ -276,6 +276,7 @@ def corridor_x_terrains(env,assigned=False):
         'slope_bridge',
         'single_curb_step',
         'split_curb_rubble',
+        'offset_pavers',
         'deep_trench',
         'skew_threshold',
     ):
@@ -534,6 +535,7 @@ ORTHO_STEP_TERRAINS = (
     'ramp_stair_split_down',
     'single_curb_step',
     'split_curb_rubble',
+    'offset_pavers',
     'deep_trench',
     'boxes',
     'offset_pavers',
@@ -565,6 +567,7 @@ CLIMBING_OBSTACLE_TERRAINS = (
     'ramp_stair_split_up',
     'single_curb_step',
     'split_curb_rubble',
+    'offset_pavers',
     'deep_trench',
     'skew_threshold',
     'boxes',
@@ -2784,16 +2787,20 @@ def stairs_down_soft_descent(
 
 
 class StairStraightCourse(ManagerTermBase):
-    """Velocity-independent +-3 deg deadband straight-stair & curb heading hold (100% mirror invariant)."""
+    """Velocity-independent straight-course heading + cross-track lateral drift hold (100% mirror invariant)."""
 
     def __init__(self, cfg, env):
         super().__init__(cfg, env)
         self.ref_yaw = torch.zeros(env.num_envs, device=env.device)
+        self.ref_pos_xy = torch.zeros(env.num_envs, 2, device=env.device)
+        self.prev_vx_sign = torch.zeros(env.num_envs, device=env.device)
         self.active_prev = torch.zeros(env.num_envs, device=env.device, dtype=torch.bool)
 
     def reset(self, env_ids=None):
         ids = env_indices(env_ids, self.ref_yaw.shape[0], self.ref_yaw.device)
         self.active_prev[ids] = False
+        if hasattr(self, "prev_vx_sign"):
+            self.prev_vx_sign[ids] = 0.0
 
     def __call__(
         self,
@@ -2806,7 +2813,11 @@ class StairStraightCourse(ManagerTermBase):
         yaw_deadband_rad: float = STAIR_STRAIGHT_YAW_DEADBAND_RAD,
         yaw_l2_scale: float = 2.5,
         yaw_l1_scale: float = 0.0,
+        vy_l2_scale: float = 0.5,
         wz_l2_scale: float = 0.25,
+        lat_deadband_m: float = 0.0,
+        lat_l2_scale: float = 0.0,
+        lat_l1_scale: float = 0.0,
         max_penalty: float = STAIR_STRAIGHT_MAX_PENALTY,
     ) -> torch.Tensor:
         cmd = env.command_manager.get_command(command_name)
@@ -2820,11 +2831,16 @@ class StairStraightCourse(ManagerTermBase):
         data = env.scene["robot"].data
         _, _, yaw = euler_xyz_from_quat(tensor(data.root_quat_w))
 
+        vx_sign = torch.sign(cmd[:, 0])
+        if not hasattr(self, "prev_vx_sign") or self.prev_vx_sign.shape != yaw.shape:
+            self.prev_vx_sign = torch.zeros_like(yaw)
         entered = straight_cmd & (~self.active_prev)
+        entered = entered | (straight_cmd & self.active_prev & ((vx_sign * self.prev_vx_sign) < 0.0))
         ep_len = getattr(env, "episode_length_buf", None)
         if ep_len is not None:
             entered = entered | (straight_cmd & (ep_len <= 1))
         self.ref_yaw = torch.where(entered, yaw, self.ref_yaw)
+        self.prev_vx_sign = torch.where(straight_cmd, vx_sign, torch.zeros_like(vx_sign))
         self.active_prev = straight_cmd
 
         dyaw = wrap_to_pi(yaw - self.ref_yaw)
@@ -2832,11 +2848,23 @@ class StairStraightCourse(ManagerTermBase):
         vy = tensor(data.root_lin_vel_b)[:, 1] if getattr(data, "root_lin_vel_b", None) is not None else torch.zeros_like(yaw)
         wz = tensor(data.root_ang_vel_b)[:, 2]
 
+        lat_cost = torch.zeros_like(yaw)
+        if (float(lat_l2_scale) > 0.0 or float(lat_l1_scale) > 0.0) and getattr(data, "root_pos_w", None) is not None:
+            pos_xy = tensor(data.root_pos_w)[:, :2]
+            if not hasattr(self, "ref_pos_xy") or self.ref_pos_xy.shape != pos_xy.shape:
+                self.ref_pos_xy = pos_xy.clone()
+            self.ref_pos_xy = torch.where(entered.unsqueeze(1), pos_xy, self.ref_pos_xy)
+            dxy = pos_xy - self.ref_pos_xy
+            lat_disp = -dxy[:, 0] * torch.sin(self.ref_yaw) + dxy[:, 1] * torch.cos(self.ref_yaw)
+            lat_excess = (lat_disp.abs() - float(lat_deadband_m)).clamp_min(0.0)
+            lat_cost = float(lat_l2_scale) * lat_excess.square() + float(lat_l1_scale) * lat_excess
+
         cost = (
             float(yaw_l2_scale) * yaw_excess.square()
             + float(yaw_l1_scale) * yaw_excess
-            + 0.5 * vy.square()
+            + float(vy_l2_scale) * vy.square()
             + float(wz_l2_scale) * wz.square()
+            + lat_cost
         ).clamp(max=float(max_penalty))
         if getattr(data, "projected_gravity_b", None) is not None:
             cost = cost * (-tensor(data.projected_gravity_b)[:, 2]).clamp(0.0, 0.7) / 0.7

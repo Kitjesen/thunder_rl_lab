@@ -461,7 +461,11 @@ class FullContractTest(unittest.TestCase):
         self.assertEqual(fresh.stair_wheel_lock_l2.params['hill_hold_scale'],FRESH_STAIR_WHEEL_LOCK_HILL_HOLD_SCALE)
         self.assertEqual(fresh.stair_wheel_lock_l2.params['hill_hold_l1_scale'],FRESH_STAIR_WHEEL_LOCK_HILL_HOLD_L1_SCALE)
         self.assertEqual(fresh.stair_wheel_lock_l2.params['hill_hold_terrains'],mdp.HILL_HOLD_TERRAINS)
-        self.assertEqual(fresh.stair_straight_course_l2.params['wz_l2_scale'],1.5)
+        self.assertEqual(fresh.stair_straight_course_l2.params['wz_l2_scale'],2.5)
+        self.assertEqual(fresh.stair_straight_course_l2.params['vy_l2_scale'],2.0)
+        self.assertEqual(fresh.stair_straight_course_l2.params['lat_deadband_m'],0.03)
+        self.assertEqual(fresh.stair_straight_course_l2.params['lat_l2_scale'],8.0)
+        self.assertEqual(fresh.stair_straight_course_l2.params['lat_l1_scale'],1.5)
         self.assertEqual(fresh.hip_pos_penalty_l1.params['outward_l2_scale'],20.0)
         self.assertEqual(fresh.hip_pos_penalty_l1.params['over_inward_l2_scale'],14.0)
         self.assertEqual(fresh.hip_pos_penalty_l1.params['wall_lateral_floor'],0.10)
@@ -484,6 +488,9 @@ class FullContractTest(unittest.TestCase):
         self.assertIn('crossfall',fresh.stair_straight_course_l2.params['terrains'])
         self.assertIn('deep_trench',fresh.stair_straight_course_l2.params['terrains'])
         self.assertIn('split_curb_rubble',fresh.stair_straight_course_l2.params['terrains'])
+        self.assertIn('offset_pavers',fresh.stair_straight_course_l2.params['terrains'])
+        self.assertIn('random_rough',fresh.stair_straight_course_l2.params['terrains'])
+        self.assertIn('wave',fresh.stair_straight_course_l2.params['terrains'])
         self.assertNotIn('flat',fresh.stair_straight_course_l2.params['terrains'])
 
     def test_velocity_stall_penalty_semantics_and_mirror_invariance(self):
@@ -2316,7 +2323,7 @@ class FullContractTest(unittest.TestCase):
         )
         self.assertAlmostEqual(FRESH_HEIGHT_CLIMB_BOOST_M, 0.0, places=6)
         self.assertAlmostEqual(FRESH_HEIGHT_CLIMB_UPPER_TOL_M, 0.020, places=6)
-        self.assertAlmostEqual(STAIR_STRAIGHT_WZ_L2_SCALE, 1.5, places=6)
+        self.assertAlmostEqual(STAIR_STRAIGHT_WZ_L2_SCALE, 2.5, places=6)
 
         # Crossfall must keep 2.5x 4-wheel planted penalty BOTH when driving straight AND when turning/strafing,
         # and must not activate rough_trot_gait_reward on turns (prevents hanging downhill wheel -> +14 deg yaw).
@@ -2349,6 +2356,93 @@ class FullContractTest(unittest.TestCase):
             )
         torch.testing.assert_close(sv, torch.tensor([5.0, 5.0, 5.0]), atol=1e-6, rtol=0.)
         torch.testing.assert_close(tr, torch.tensor([0.0, 0.0, 0.0]), atol=1e-6, rtol=0.)
+
+    def test_v066_obstacle_straight_course_cross_track_and_mirror_invariance(self):
+        from thunder_lab3.tasks.thunder.config import (
+            MIRROR_LOSS_COEF,
+            STAIR_STRAIGHT_COURSE_TERRAINS,
+            STAIR_STRAIGHT_LAT_DEADBAND_M,
+            STAIR_STRAIGHT_LAT_L1_SCALE,
+            STAIR_STRAIGHT_LAT_L2_SCALE,
+            STAIR_STRAIGHT_VY_L2_SCALE,
+            STAIR_STRAIGHT_WZ_L2_SCALE,
+        )
+        self.assertAlmostEqual(MIRROR_LOSS_COEF, 8.0, places=6)
+        self.assertAlmostEqual(STAIR_STRAIGHT_VY_L2_SCALE, 2.0, places=6)
+        self.assertAlmostEqual(STAIR_STRAIGHT_WZ_L2_SCALE, 2.5, places=6)
+        self.assertAlmostEqual(STAIR_STRAIGHT_LAT_DEADBAND_M, 0.03, places=6)
+        self.assertAlmostEqual(STAIR_STRAIGHT_LAT_L2_SCALE, 8.0, places=6)
+        self.assertAlmostEqual(STAIR_STRAIGHT_LAT_L1_SCALE, 1.5, places=6)
+        for name in ('offset_pavers', 'deep_trench', 'skew_threshold', 'split_curb_rubble', 'boxes', 'random_rough', 'wave'):
+            self.assertIn(name, STAIR_STRAIGHT_COURSE_TERRAINS)
+        self.assertIn('offset_pavers', mdp.ORTHO_STEP_TERRAINS)
+        self.assertIn('offset_pavers', mdp.LEVEL_PITCH_TERRAINS)
+        self.assertIn('offset_pavers', mdp.CLIMBING_OBSTACLE_TERRAINS)
+
+        class _Scene(dict):
+            pass
+
+        # Envs: 0=offset_pavers (+0.25m left drift), 1=offset_pavers (-0.25m right drift, exact mirror!),
+        #       2=deep_trench (+0.02m within 3cm deadband -> 0.0), 3=flat (+0.50m drift -> 0.0 off course)
+        q0 = torch.tensor([[0.0, 0.0, 0.0, 1.0]] * 4)
+        g_up = torch.tensor([[0.0, 0.0, -1.0]] * 4)
+        pos0 = torch.tensor([[1.0, 0.0, 0.43], [1.0, 0.0, 0.43], [1.0, 0.0, 0.43], [1.0, 0.0, 0.43]])
+        sc = _Scene(robot=NS(data=NS(
+            root_quat_w=q0, root_pos_w=pos0.clone(),
+            root_lin_vel_b=torch.zeros(4, 3), root_ang_vel_b=torch.zeros(4, 3),
+            projected_gravity_b=g_up,
+        )))
+        sc.terrain = NS(
+            cfg=NS(terrain_type='generator', terrain_generator=NS(sub_terrains={
+                'offset_pavers': None, 'deep_trench': None, 'flat': None,
+            })),
+            terrain_types=torch.tensor([0, 0, 1, 2]),
+        )
+        cmd_box = [torch.tensor([[0.85, 0.0, 0.0]] * 4)]
+        env_c = NS(
+            num_envs=4, device=torch.device('cpu'), episode_length_buf=torch.tensor([1, 1, 1, 1]),
+            scene=sc, command_manager=NS(get_command=lambda name: cmd_box[0]),
+        )
+        with patch.object(mdp.ManagerTermBase, '__init__', return_value=None):
+            course = mdp.StairStraightCourse(NS(params={}), env_c)
+        course.ref_yaw = torch.zeros(4)
+        course.ref_pos_xy = torch.zeros(4, 2)
+        course.prev_vx_sign = torch.zeros(4)
+        course.active_prev = torch.zeros(4, dtype=torch.bool)
+        masks = {
+            'offset_pavers': torch.tensor([True, True, False, False]),
+            'deep_trench': torch.tensor([False, False, True, False]),
+            'flat': torch.tensor([False, False, False, True]),
+        }
+        kw = dict(
+            terrains=STAIR_STRAIGHT_COURSE_TERRAINS,
+            vy_l2_scale=STAIR_STRAIGHT_VY_L2_SCALE,
+            wz_l2_scale=STAIR_STRAIGHT_WZ_L2_SCALE,
+            lat_deadband_m=STAIR_STRAIGHT_LAT_DEADBAND_M,
+            lat_l2_scale=STAIR_STRAIGHT_LAT_L2_SCALE,
+            lat_l1_scale=STAIR_STRAIGHT_LAT_L1_SCALE,
+        )
+        with patch.object(mdp, 'get_terrain_masks', return_value=masks):
+            # Step 1: anchor ref_pos_xy & ref_yaw -> zero cost
+            self.assertEqual(course(env_c, **kw).tolist(), [0.0, 0.0, 0.0, 0.0])
+            # Step 10: env 0 drifts +0.25m left, env 1 drifts -0.25m right, env 2 +0.02m (deadband), env 3 flat
+            env_c.episode_length_buf = torch.tensor([10, 10, 10, 10])
+            sc['robot'].data.root_pos_w = torch.tensor([
+                [2.5, +0.25, 0.43],
+                [2.5, -0.25, 0.43],
+                [2.5, +0.02, 0.43],
+                [2.5, +0.50, 0.43],
+            ])
+            out = course(env_c, **kw)
+            expected_lat = 8.0 * (0.22 ** 2) + 1.5 * 0.22
+            self.assertAlmostEqual(float(out[0]), expected_lat, places=5)
+            self.assertAlmostEqual(float(out[0]), float(out[1]), places=6)  # exact L/R mirror invariance
+            self.assertAlmostEqual(float(out[2]), 0.0, places=6)            # within 3 cm deadband
+            self.assertAlmostEqual(float(out[3]), 0.0, places=6)            # flat stays zero
+            # Step 11: sign flip to reverse re-anchors cleanly without jump
+            cmd_box[0] = torch.tensor([[-0.60, 0.0, 0.0]] * 4)
+            out_rev = course(env_c, **kw)
+            self.assertEqual(out_rev.tolist(), [0.0, 0.0, 0.0, 0.0])
 
 
 if __name__=='__main__':unittest.main()

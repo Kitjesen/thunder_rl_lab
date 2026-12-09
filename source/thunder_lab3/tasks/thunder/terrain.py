@@ -185,7 +185,7 @@ def shallow_gutter_terrain(difficulty, cfg):
 
 
 def offset_pavers_terrain(difficulty, cfg):
-    mirror_y = (int(round(float(difficulty) * 10.0)) % 2) == 1
+    mirror_y = (int(round(float(difficulty) * 9.0)) % 2) == 1
     mesh, origin = build_offset_pavers_mesh(
         size=tuple(float(v) for v in cfg.size),
         difficulty=difficulty,
@@ -556,6 +556,11 @@ def fresh_terrain_cfg():
                 function=split_curb_rubble_terrain,
                 curb_height_range=(0.05, 0.18),
                 max_tilt_deg=14.0,
+            ),
+            "offset_pavers": ThunderMeshTerrainCfg(
+                proportion=p["offset_pavers"],
+                function=offset_pavers_terrain,
+                height_range=(0.03, 0.15),
             ),
             "boxes": ThunderMeshTerrainCfg(
                 proportion=p["boxes"],

@@ -13,11 +13,11 @@ import numpy as np
 import torch
 
 # Release version, task & schema identifiers
-VERSION = "0.6.5"
+VERSION = "0.6.6"
 LOCOMOTION_TASK_ID = "Thunder-Locomotion-v0"
 LEGACY_TASK_ID = "Thunder-Newpose-Newton3-v0"
 EXPERIMENT_NAME = "thunder_locomotion"
-TERRAIN_SCHEMA = "thunder_elbow_v0_6_5"
+TERRAIN_SCHEMA = "thunder_elbow_v0_6_6"
 PHYSICS_SCHEMA = "newton_mjwarp_triangle_v1"
 
 # PPO / MoE-CTS anti-divergence, annealing, symmetry lock & blind-student tactile reflex balance
@@ -35,7 +35,7 @@ STUDENT_ENC_LR_INIT = 1.0e-3
 STUDENT_ENC_LR_FINAL = 3.0e-4
 WARMSTART_STUDENT_ENC_LR_FINAL = 1.0e-4  # v0.6.5: calm blind MoE encoder polish matching v0.6.3 m2500 stability
 TEACHER_ENV_RATIO = 0.40              # 40% Teacher / 60% blind Student (6,554 T + 9,830 S @ 16,384 envs; v0.2.5 proven tactile ratio)
-MIRROR_LOSS_COEF = 6.0                # v0.5.6+: firmer actor/std L/R mirror equivariance lock (keeps wheel/hip symmetry tight)
+MIRROR_LOSS_COEF = 8.0                # v0.6.6: firmer actor/std L/R mirror equivariance lock (eliminates residual leftward obstacle drift)
 STUDENT_PPO_GRAD_COEF = 0.30          # Trust-scaled end-to-end PPO + mirror gradients into student_moe_encoder (safe under intended-heading anti-U-turn)
 WARMSTART_MAX_LEARNING_RATE = 1.8e-4  # v0.6.2: ultra-calm polish LR cap preserving m501 peak gains without over-softening hips
 WARMSTART_STAIR_HIGH_LEVEL_FRACTION = 0.50  # v0.5.6+: heavy L7-L9 stair stratification so blind Student masters L9 Step 1-2 belly clearance
@@ -318,12 +318,19 @@ STAIR_STRAIGHT_COURSE_TERRAINS = (
     "skew_threshold",
     "deep_trench",
     "split_curb_rubble",
+    "offset_pavers",
     "boxes",
+    "random_rough",
+    "wave",
 )
 STAIR_STRAIGHT_YAW_DEADBAND_RAD = math.radians(1.0)
 STAIR_STRAIGHT_YAW_L2_SCALE = 16.0
 STAIR_STRAIGHT_YAW_L1_SCALE = 1.5
-STAIR_STRAIGHT_WZ_L2_SCALE = 1.5             # v0.6.5: 1.5x firmer instantaneous yaw-rate damping on straight stairs/slopes/crossfalls/curbs
+STAIR_STRAIGHT_WZ_L2_SCALE = 2.5             # v0.6.6: stronger instantaneous yaw-impulse damping for compass-free blind obstacle tracking
+STAIR_STRAIGHT_VY_L2_SCALE = 2.0             # v0.6.6: 4x firmer instantaneous side-slip rejection when wheels hit asymmetric bumps/pavers/trenches
+STAIR_STRAIGHT_LAT_DEADBAND_M = 0.03         # v0.6.6: 3 cm cross-track lateral deadband (zero jitter; locks straight-line obstacle corridor)
+STAIR_STRAIGHT_LAT_L2_SCALE = 8.0            # v0.6.6: quadratic cross-track lateral drift guard perpendicular to initial straight heading
+STAIR_STRAIGHT_LAT_L1_SCALE = 1.5            # v0.6.6: crisp linear cross-track restoring pull past 3 cm lateral offset
 STAIR_STRAIGHT_MAX_PENALTY = 6.0
 FRESH_GAIT_CONTACT_THRESHOLD_N = 10.0        # Wheel normal-contact threshold (~8% of 120 N static per-wheel load)
 FRESH_GAIT_MIN_CMD_SPEED = 0.1               # Planar XY command speed threshold (m/s) enabling uneven gait shaping
@@ -427,7 +434,7 @@ CLIMB_TILE_EXIT_MARGIN_M = 0.2               # End climb episode cleanly at |off
 
 FRESH_TERRAIN_NUM_COLS = 32
 FRESH_TERRAIN_COL_COUNTS: dict[str, int] = {
-    "flat": 2,
+    "flat": 1,
     "pyramid_stairs": 3,
     "pyramid_stairs_inv": 6,
     "wide_stairs_up": 3,
@@ -443,6 +450,7 @@ FRESH_TERRAIN_COL_COUNTS: dict[str, int] = {
     "skew_threshold": 1,
     "deep_trench": 1,
     "split_curb_rubble": 1,
+    "offset_pavers": 1,
     "boxes": 1,
     "random_rough": 1,
     "wave": 1,
@@ -475,6 +483,7 @@ EVAL_TERRAIN_MAP = {
     "skew_threshold": "skew_threshold",
     "deep_trench": "deep_trench",
     "split_curb_rubble": "split_curb_rubble",
+    "offset_pavers": "offset_pavers",
     "boxes": "boxes",
     "random_rough": "random_rough",
     "wave": "wave",

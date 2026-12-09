@@ -120,13 +120,13 @@ from thunder_lab3.tasks.thunder.config import (
 
 class LocomotionV001OfflineTests(unittest.TestCase):
     def test_release_version_identifiers_and_cli_terrain_parity(self):
-        self.assertEqual(thunder_lab3.__version__, "0.6.5")
-        self.assertEqual(VERSION, "0.6.5")
+        self.assertEqual(thunder_lab3.__version__, "0.6.6")
+        self.assertEqual(VERSION, "0.6.6")
         self.assertEqual(LOCOMOTION_TASK_ID, "Thunder-Locomotion-v0")
         self.assertEqual(FRESH_TASK_ID, "Thunder-Locomotion-v0")
         self.assertEqual(LEGACY_TASK_ID, "Thunder-Newpose-Newton3-v0")
         self.assertEqual(EXPERIMENT_NAME, "thunder_locomotion")
-        self.assertEqual(TERRAIN_SCHEMA, "thunder_elbow_v0_6_5")
+        self.assertEqual(TERRAIN_SCHEMA, "thunder_elbow_v0_6_6")
         self.assertEqual(ENTROPY_COEF, 0.005)
         self.assertEqual(TEACHER_ENV_RATIO, 0.40)
         self.assertEqual(STUDENT_PPO_GRAD_COEF, 0.30)
@@ -142,7 +142,7 @@ class LocomotionV001OfflineTests(unittest.TestCase):
         self.assertEqual(STAIR_EXACT_GRID_RES_M, 0.025)
         self.assertEqual(STAIR_DROP_EDGE_MARGIN_M, 0.055)
         self.assertEqual(STAIR_DROP_EDGE_MIN_DROP_M, 0.08)
-        self.assertAlmostEqual(FLAT_PROPORTION, 2.0 / 32.0)
+        self.assertAlmostEqual(FLAT_PROPORTION, 1.0 / 32.0)
         self.assertAlmostEqual(BOXES_PROPORTION, 1.0 / 32.0)
         self.assertAlmostEqual(STAIRS_UP_PROPORTION, 6.0 / 32.0)
         self.assertAlmostEqual(RANDOM_ROUGH_PROPORTION, 1.0 / 32.0)

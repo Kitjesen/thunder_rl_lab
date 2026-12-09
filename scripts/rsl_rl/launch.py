@@ -40,6 +40,7 @@ EVAL_TERRAINS = (
     "skew_threshold",
     "deep_trench",
     "split_curb_rubble",
+    "offset_pavers",
     "boxes",
     "random_rough",
     "wave",
