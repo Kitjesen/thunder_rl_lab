@@ -120,8 +120,8 @@ from thunder_lab3.tasks.thunder.config import (
 
 class LocomotionV001OfflineTests(unittest.TestCase):
     def test_release_version_identifiers_and_cli_terrain_parity(self):
-        self.assertEqual(thunder_lab3.__version__, "0.6.3")
-        self.assertEqual(VERSION, "0.6.3")
+        self.assertEqual(thunder_lab3.__version__, "0.6.4")
+        self.assertEqual(VERSION, "0.6.4")
         self.assertEqual(LOCOMOTION_TASK_ID, "Thunder-Locomotion-v0")
         self.assertEqual(FRESH_TASK_ID, "Thunder-Locomotion-v0")
         self.assertEqual(LEGACY_TASK_ID, "Thunder-Newpose-Newton3-v0")

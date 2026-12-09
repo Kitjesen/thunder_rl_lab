@@ -42,6 +42,9 @@ from .config import (
     FRESH_FLAT_TURN_SWING_CLEARANCE_TARGET_M,
     FRESH_GAIT_CONTACT_THRESHOLD_N,
     FRESH_GAIT_MIN_CMD_SPEED,
+    FRESH_HEIGHT_CLIMB_BOOST_M,
+    FRESH_HEIGHT_CLIMB_MIN_PTP_M,
+    FRESH_HEIGHT_CLIMB_UPPER_TOL_M,
     FRESH_HEIGHT_FINAL_SCALE,
     FRESH_HEIGHT_INIT_WEIGHT,
     FRESH_HEIGHT_L1_SCALE,
@@ -774,7 +777,9 @@ class ThunderFreshEnvCfg(ThunderNewposeEnvCfg):
         target_height=FRESH_TARGET_HEIGHT,tolerance=FRESH_HEIGHT_TOLERANCE,
         max_reference_speed=FRESH_HEIGHT_MAX_REF_SPEED,max_reference_lag=FRESH_HEIGHT_MAX_REF_LAG,
         min_valid_fraction=.8,use_surface_normal=True,min_normal_cos=FRESH_HEIGHT_MIN_NORMAL_COS,
-        l1_scale=FRESH_HEIGHT_L1_SCALE)
+        l1_scale=FRESH_HEIGHT_L1_SCALE,climb_target_boost_m=FRESH_HEIGHT_CLIMB_BOOST_M,
+        climb_upper_tolerance_m=FRESH_HEIGHT_CLIMB_UPPER_TOL_M,
+        climb_min_ptp_m=FRESH_HEIGHT_CLIMB_MIN_PTP_M)
     newpose_terrain_schema: str=TERRAIN_SCHEMA
     newpose_physics_schema: str=PHYSICS_SCHEMA
 

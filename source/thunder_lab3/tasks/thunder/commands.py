@@ -460,7 +460,7 @@ class ThunderRLGymVelocityCommand(TerrainProgress, RLGymVelCommand):
                 rev_mag = torch.empty(n_t, device=dev, dtype=dtp).uniform_(0.45, 0.75)
                 rev_vx = torch.where(prev_vx > 0.15, -rev_mag, torch.where(prev_vx < -0.15, rev_mag, -rev_mag))
                 sgn_w = torch.where(torch.rand(n_t, device=dev) < 0.5, -1.0, 1.0).to(dtp)
-                yaw_w = sgn_w * torch.empty(n_t, device=dev, dtype=dtp).uniform_(0.75, 1.35)
+                yaw_w = sgn_w * torch.empty(n_t, device=dev, dtype=dtp).uniform_(0.90, 1.40)
                 zeros = torch.zeros(n_t, device=dev, dtype=dtp)
                 t_vx = torch.where((u >= 0.35) & (u < 0.70), rev_vx, zeros)
                 t_wz = torch.where(u >= 0.70, yaw_w, zeros)

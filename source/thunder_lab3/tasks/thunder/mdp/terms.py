@@ -39,13 +39,17 @@ class HeightOptions:
     use_surface_normal: bool = False
     min_normal_cos: float = math.cos(math.radians(45.0))
     l1_scale: float = 0.0
+    climb_target_boost_m: float = 0.0
+    climb_upper_tolerance_m: float = 0.0
+    climb_min_ptp_m: float = 0.03
 
     def __post_init__(self):
         if not isinstance(self.use_surface_normal, bool):
             raise ValueError("use_surface_normal must be a boolean")
         values = (self.target_height, self.tolerance, self.max_reference_speed,
                   self.max_reference_lag, self.min_valid_fraction, self.min_normal_cos,
-                  self.l1_scale)
+                  self.l1_scale, self.climb_target_boost_m, self.climb_upper_tolerance_m,
+                  self.climb_min_ptp_m)
         if not all(math.isfinite(x) for x in values):
             raise ValueError("height settings must be finite")
         if self.target_height <= 0 or not 0 <= self.tolerance < self.target_height:
@@ -56,8 +60,8 @@ class HeightOptions:
             raise ValueError("min_valid_fraction must be in (0, 1]")
         if not 0 < self.min_normal_cos <= 1:
             raise ValueError("min_normal_cos must be in (0, 1]")
-        if self.l1_scale < 0:
-            raise ValueError("l1_scale must be non-negative")
+        if self.l1_scale < 0 or self.climb_target_boost_m < 0 or self.climb_upper_tolerance_m < 0 or self.climb_min_ptp_m < 0:
+            raise ValueError("l1_scale and climb height boosts must be non-negative")
 
 
 def _surface_normal_cos(hits_w: torch.Tensor, min_cos: float) -> torch.Tensor:
@@ -107,7 +111,7 @@ class HeightReference:
         self.lag[ids] = 0
         self.relative_height[ids] = 0
 
-    def step(self, base_z, hits_z, normal_cos=None):
+    def step(self, base_z, hits_z, normal_cos=None, climb_mask=None):
         if base_z.shape != self.ground_z.shape or hits_z.ndim != 2:
             raise ValueError("expected base_z [N], hits_z [N, rays]")
         if hits_z.shape[0] != len(base_z) or hits_z.shape[1] == 0:
@@ -139,8 +143,29 @@ class HeightReference:
         self.active = valid & (self.lag <= self.options.max_reference_lag)
         # Missing data never produces a fabricated height penalty.
         self.relative_height = torch.where(valid, (base_z - self.ground_z) * cos_val, 0)
-        error = (torch.abs(self.relative_height - self.options.target_height)
-                 - self.options.tolerance).clamp_min(0)
+        if climb_mask is not None and (
+            self.options.climb_target_boost_m > 0.0 or self.options.climb_upper_tolerance_m > 0.0
+        ):
+            cm = climb_mask.to(device=base_z.device, dtype=torch.bool)
+            target = torch.where(
+                cm,
+                torch.full_like(self.relative_height, self.options.target_height + self.options.climb_target_boost_m),
+                torch.full_like(self.relative_height, self.options.target_height),
+            )
+            hi_tol = torch.where(
+                cm,
+                torch.full_like(self.relative_height, self.options.tolerance + self.options.climb_upper_tolerance_m),
+                torch.full_like(self.relative_height, self.options.tolerance),
+            )
+            diff = self.relative_height - target
+            error = torch.where(
+                diff >= 0.0,
+                (diff - hi_tol).clamp_min(0.0),
+                (-diff - self.options.tolerance).clamp_min(0.0),
+            )
+        else:
+            error = (torch.abs(self.relative_height - self.options.target_height)
+                     - self.options.tolerance).clamp_min(0)
         cost = error.square()
         if self.options.l1_scale > 0.0:
             cost = cost + float(self.options.l1_scale) * error
@@ -180,7 +205,18 @@ class CroppedGroundHeight(ManagerTermBase):
             if self.reference.options.use_surface_normal
             else None
         )
-        return self.reference.step(base_z, hits_z, normal_cos=normal_cos)
+        climb_mask = None
+        if self.reference.options.climb_target_boost_m > 0.0 or self.reference.options.climb_upper_tolerance_m > 0.0:
+            finite = torch.isfinite(hits_z)
+            z_hi = torch.where(finite, hits_z, torch.full_like(hits_z, -1.0e6)).max(dim=1).values
+            z_lo = torch.where(finite, hits_z, torch.full_like(hits_z, 1.0e6)).min(dim=1).values
+            non_flat = (finite.sum(dim=1) >= 2) & ((z_hi - z_lo) > float(self.reference.options.climb_min_ptp_m))
+            try:
+                on_stairs_up = _terrain_type_mask(env, STAIRS_UP_TERRAINS)
+                climb_mask = on_stairs_up & non_flat
+            except Exception:
+                climb_mask = None
+        return self.reference.step(base_z, hits_z, normal_cos=normal_cos, climb_mask=climb_mask)
 
 
 def follow_play_camera(env, env_ids, eye_offset=(2.,-2.,1.2)):

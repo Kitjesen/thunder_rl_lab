@@ -2245,5 +2245,68 @@ class FullContractTest(unittest.TestCase):
         self.assertAlmostEqual(float(ex_102[0]), 0.0, places=6)
         self.assertAlmostEqual(float(ex_102[1]), 4.0, places=5)
 
+    def test_v064_climb_height_clearance_boost_strictly_on_nonflat_stairs_up(self):
+        opts = HeightOptions(
+            target_height=0.430, tolerance=0.020, max_reference_speed=2.0, max_reference_lag=0.15,
+            l1_scale=0.10, climb_target_boost_m=0.025, climb_upper_tolerance_m=0.025, climb_min_ptp_m=0.03,
+        )
+        # 4 envs: 0=stairs_up non-flat at 0.48 m (inside [0.435,0.500] -> 0),
+        # 1=stairs_up non-flat sagging to 0.415 m (below 0.435 -> penalized!),
+        # 2=flat at 0.48 m (above 0.450 -> penalized!),
+        # 3=stairs_up local-flat landing at 0.48 m (ptp=0 -> locked at 0.430 -> penalized!).
+        ref = mdp.HeightReference(4, 'cpu', torch.float32, 0.02, opts)
+        base_z = torch.tensor([0.480, 0.415, 0.480, 0.480])
+        hits_z = torch.zeros(4, 4)
+        climb_mask = torch.tensor([True, True, False, False])
+        c = ref.step(base_z, hits_z, climb_mask=climb_mask)
+        self.assertAlmostEqual(float(c[0]), 0.0, places=6)
+        self.assertGreater(float(c[1]), 0.0)
+        self.assertGreater(float(c[2]), 0.0)
+        self.assertAlmostEqual(float(c[2]), float(c[3]), places=6)
+        # CroppedGroundHeight gates climb_mask by STAIRS_UP_TERRAINS & footprint ptp > 0.03 m.
+        ray_starts = torch.tensor([[[0.0, 0.0, 0.0], [0.2, 0.0, 0.0]]]).repeat(4, 1, 1)
+        ray_hits = torch.zeros(4, 2, 3)
+        ray_hits[0, 1, 2] = 0.22  # non-flat stairs_up (ptp=0.22 > 0.03)
+        ray_hits[1, 1, 2] = 0.22  # non-flat stairs_down (ptp=0.22, NOT stairs_up)
+        ray_hits[2, 1, 2] = 0.00  # local-flat stairs_up landing (ptp=0.00 <= 0.03)
+        ray_hits[3, 1, 2] = 0.00  # flat
+        sensor = NS(
+            cfg=NS(ray_alignment='yaw', update_period=0.02, pattern_cfg=NS(resolution=0.1)),
+            ray_starts=NS(torch=ray_starts),
+            data=NS(ray_hits_w=NS(torch=ray_hits)),
+        )
+        root_pos = torch.tensor([[0.0, 0.0, 0.590], [0.0, 0.0, 0.590], [0.0, 0.0, 0.480], [0.0, 0.0, 0.480]])
+        class _Scene(dict):
+            pass
+        scene = _Scene(robot=NS(data=NS(root_pos_w=NS(torch=root_pos))))
+        scene.sensors = {'scanner': sensor}
+        scene.terrain = NS(
+            terrain_types=torch.zeros(4, dtype=torch.long),
+            cfg=NS(terrain_type='generator', terrain_generator=NS(sub_terrains={'pyramid_stairs_inv': None})),
+        )
+        env = NS(num_envs=4, device='cpu', step_dt=0.02, scene=scene)
+        term_cfg = NS(params={
+            'options': opts,
+            'asset_cfg': NS(name='robot'),
+            'sensor_cfg': NS(name='scanner'),
+            'x_range': (-0.5, 0.5),
+            'y_range': (-0.5, 0.5),
+        })
+        term = mdp.CroppedGroundHeight(term_cfg, env)
+        masks = {
+            'pyramid_stairs_inv': torch.tensor([True, False, True, False]),
+            'pyramid_stairs': torch.tensor([False, True, False, False]),
+            'flat': torch.tensor([False, False, False, True]),
+        }
+        with patch.object(mdp, 'get_terrain_masks', return_value=masks):
+            out = term(env, **term_cfg.params)
+        # Env 0: mean hit z=0.11, base_z=0.59 -> rel=0.48 in [0.435,0.500] -> 0.0!
+        # Env 1: stairs_down at same rel=0.48 -> penalized (>0)!
+        # Env 2 & 3: flat/landing at rel=0.48 -> penalized identically (>0)!
+        self.assertAlmostEqual(float(out[0]), 0.0, places=6)
+        self.assertGreater(float(out[1]), 0.0)
+        self.assertGreater(float(out[2]), 0.0)
+        self.assertAlmostEqual(float(out[2]), float(out[3]), places=6)
+
 
 if __name__=='__main__':unittest.main()

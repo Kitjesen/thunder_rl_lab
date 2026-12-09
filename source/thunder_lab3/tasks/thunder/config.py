@@ -13,7 +13,7 @@ import numpy as np
 import torch
 
 # Release version, task & schema identifiers
-VERSION = "0.6.3"
+VERSION = "0.6.4"
 LOCOMOTION_TASK_ID = "Thunder-Locomotion-v0"
 LEGACY_TASK_ID = "Thunder-Newpose-Newton3-v0"
 EXPERIMENT_NAME = "thunder_locomotion"
@@ -22,18 +22,18 @@ PHYSICS_SCHEMA = "newton_mjwarp_triangle_v1"
 
 # PPO / MoE-CTS anti-divergence, annealing, symmetry lock & blind-student tactile reflex balance
 ENTROPY_COEF = 0.005                  # Initial entropy coef for exploration on fresh runs
-WARMSTART_ENTROPY_COEF_INIT = 0.0015  # v0.6.2: calm tactile entropy annealing std cleanly from 0.20 -> 0.16 on blind L7-L9 stairs
-ENTROPY_COEF_FINAL = 0.0008           # Late fine-tuning floor eliminating post-peak policy buzz
+WARMSTART_ENTROPY_COEF_INIT = 0.0012  # v0.6.4: ultra-clean tactile polish annealing std smoothly from 0.18 -> 0.15
+ENTROPY_COEF_FINAL = 0.0006           # Late fine-tuning floor eliminating post-peak policy buzz
 ENTROPY_ANNEAL_START_LOCAL_ITER = 200
 ENTROPY_ANNEAL_END_LOCAL_ITER = 1800
 ENTROPY_ANNEAL_FRESH_START_ITER = 5000
 ENTROPY_ANNEAL_FRESH_END_ITER = 9000
 DESIRED_KL_INIT = 0.01
-WARMSTART_DESIRED_KL_INIT = 0.008
-DESIRED_KL_FINAL = 0.006
+WARMSTART_DESIRED_KL_INIT = 0.010     # v0.6.4: prevents premature KL collapse to lr=1e-5 so blind L7-L9 stairs keep climbing
+DESIRED_KL_FINAL = 0.008
 STUDENT_ENC_LR_INIT = 1.0e-3
 STUDENT_ENC_LR_FINAL = 3.0e-4
-WARMSTART_STUDENT_ENC_LR_FINAL = 1.0e-4
+WARMSTART_STUDENT_ENC_LR_FINAL = 1.5e-4  # v0.6.4: keeps blind MoE encoder sharp on heavy-payload L7-L9 stairs
 TEACHER_ENV_RATIO = 0.40              # 40% Teacher / 60% blind Student (6,554 T + 9,830 S @ 16,384 envs; v0.2.5 proven tactile ratio)
 MIRROR_LOSS_COEF = 6.0                # v0.5.6+: firmer actor/std L/R mirror equivariance lock (keeps wheel/hip symmetry tight)
 STUDENT_PPO_GRAD_COEF = 0.30          # Trust-scaled end-to-end PPO + mirror gradients into student_moe_encoder (safe under intended-heading anti-U-turn)
@@ -370,6 +370,9 @@ FRESH_STAIRS_DOWN_WHEEL_AIR_SCALE = 0.25     # Retained for helper compatibility
 FRESH_WHEEL_CONTACT_THRESHOLD_N = 10.0
 FRESH_TARGET_HEIGHT = 0.430                  # Exact all-elbow static POSE_CONTACT_HEIGHT (0.4300 m)
 FRESH_HEIGHT_TOLERANCE = 0.02                # Balanced deadband [0.410, 0.450] m centered on POSE (matches v0.2.5 stair flexibility)
+FRESH_HEIGHT_CLIMB_BOOST_M = 0.025           # v0.6.4: +2.5 cm active belly clearance lift strictly on non-flat STAIRS_UP steps (clears +12 kg & IMU-bias L9/S1!)
+FRESH_HEIGHT_CLIMB_UPPER_TOL_M = 0.025       # v0.6.4: extra +2.5 cm upper cushion on STAIRS_UP (free [0.435, 0.500] m climbing; flat/slopes/down stay 0.430+-0.02 m)
+FRESH_HEIGHT_CLIMB_MIN_PTP_M = 0.03          # Require footprint height ptp > 3 cm so flat stair pit/landings stay strictly at 0.430 m
 FRESH_HEIGHT_L1_SCALE = 0.10                 # Gentle L1 slope outside deadband (curbs stilt drift without choking stair climb)
 FRESH_HEIGHT_INIT_WEIGHT = -1.5              # Ramps -1.5 -> -12.0 over 0..5000 (surface-normal height keeps 40-deg slopes exact)
 FRESH_HEIGHT_FINAL_SCALE = 8.0               # Final weight -12.0 (matching v0.2.5's -10.0 scale with anti-stilt discipline)
