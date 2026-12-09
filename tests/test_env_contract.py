@@ -461,11 +461,11 @@ class FullContractTest(unittest.TestCase):
         self.assertEqual(fresh.stair_wheel_lock_l2.params['hill_hold_scale'],FRESH_STAIR_WHEEL_LOCK_HILL_HOLD_SCALE)
         self.assertEqual(fresh.stair_wheel_lock_l2.params['hill_hold_l1_scale'],FRESH_STAIR_WHEEL_LOCK_HILL_HOLD_L1_SCALE)
         self.assertEqual(fresh.stair_wheel_lock_l2.params['hill_hold_terrains'],mdp.HILL_HOLD_TERRAINS)
-        self.assertEqual(fresh.stair_straight_course_l2.params['wz_l2_scale'],2.5)
-        self.assertEqual(fresh.stair_straight_course_l2.params['vy_l2_scale'],2.0)
+        self.assertEqual(fresh.stair_straight_course_l2.params['wz_l2_scale'],1.8)
+        self.assertEqual(fresh.stair_straight_course_l2.params['vy_l2_scale'],1.0)
         self.assertEqual(fresh.stair_straight_course_l2.params['lat_deadband_m'],0.03)
-        self.assertEqual(fresh.stair_straight_course_l2.params['lat_l2_scale'],8.0)
-        self.assertEqual(fresh.stair_straight_course_l2.params['lat_l1_scale'],1.5)
+        self.assertEqual(fresh.stair_straight_course_l2.params['lat_l2_scale'],0.0)
+        self.assertEqual(fresh.stair_straight_course_l2.params['lat_l1_scale'],0.0)
         self.assertEqual(fresh.hip_pos_penalty_l1.params['outward_l2_scale'],20.0)
         self.assertEqual(fresh.hip_pos_penalty_l1.params['over_inward_l2_scale'],14.0)
         self.assertEqual(fresh.hip_pos_penalty_l1.params['wall_lateral_floor'],0.10)
@@ -2323,7 +2323,7 @@ class FullContractTest(unittest.TestCase):
         )
         self.assertAlmostEqual(FRESH_HEIGHT_CLIMB_BOOST_M, 0.0, places=6)
         self.assertAlmostEqual(FRESH_HEIGHT_CLIMB_UPPER_TOL_M, 0.020, places=6)
-        self.assertAlmostEqual(STAIR_STRAIGHT_WZ_L2_SCALE, 2.5, places=6)
+        self.assertAlmostEqual(STAIR_STRAIGHT_WZ_L2_SCALE, 1.8, places=6)
 
         # Crossfall must keep 2.5x 4-wheel planted penalty BOTH when driving straight AND when turning/strafing,
         # and must not activate rough_trot_gait_reward on turns (prevents hanging downhill wheel -> +14 deg yaw).
@@ -2368,11 +2368,11 @@ class FullContractTest(unittest.TestCase):
             STAIR_STRAIGHT_WZ_L2_SCALE,
         )
         self.assertAlmostEqual(MIRROR_LOSS_COEF, 8.0, places=6)
-        self.assertAlmostEqual(STAIR_STRAIGHT_VY_L2_SCALE, 2.0, places=6)
-        self.assertAlmostEqual(STAIR_STRAIGHT_WZ_L2_SCALE, 2.5, places=6)
+        self.assertAlmostEqual(STAIR_STRAIGHT_VY_L2_SCALE, 1.0, places=6)
+        self.assertAlmostEqual(STAIR_STRAIGHT_WZ_L2_SCALE, 1.8, places=6)
         self.assertAlmostEqual(STAIR_STRAIGHT_LAT_DEADBAND_M, 0.03, places=6)
-        self.assertAlmostEqual(STAIR_STRAIGHT_LAT_L2_SCALE, 8.0, places=6)
-        self.assertAlmostEqual(STAIR_STRAIGHT_LAT_L1_SCALE, 1.5, places=6)
+        self.assertAlmostEqual(STAIR_STRAIGHT_LAT_L2_SCALE, 0.0, places=6)
+        self.assertAlmostEqual(STAIR_STRAIGHT_LAT_L1_SCALE, 0.0, places=6)
         for name in ('offset_pavers', 'deep_trench', 'skew_threshold', 'split_curb_rubble', 'boxes', 'random_rough', 'wave'):
             self.assertIn(name, STAIR_STRAIGHT_COURSE_TERRAINS)
         self.assertIn('offset_pavers', mdp.ORTHO_STEP_TERRAINS)
@@ -2419,8 +2419,8 @@ class FullContractTest(unittest.TestCase):
             vy_l2_scale=STAIR_STRAIGHT_VY_L2_SCALE,
             wz_l2_scale=STAIR_STRAIGHT_WZ_L2_SCALE,
             lat_deadband_m=STAIR_STRAIGHT_LAT_DEADBAND_M,
-            lat_l2_scale=STAIR_STRAIGHT_LAT_L2_SCALE,
-            lat_l1_scale=STAIR_STRAIGHT_LAT_L1_SCALE,
+            lat_l2_scale=8.0,
+            lat_l1_scale=1.5,
         )
         with patch.object(mdp, 'get_terrain_masks', return_value=masks):
             # Step 1: anchor ref_pos_xy & ref_yaw -> zero cost

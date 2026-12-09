@@ -13,11 +13,11 @@ import numpy as np
 import torch
 
 # Release version, task & schema identifiers
-VERSION = "0.6.6"
+VERSION = "0.6.7"
 LOCOMOTION_TASK_ID = "Thunder-Locomotion-v0"
 LEGACY_TASK_ID = "Thunder-Newpose-Newton3-v0"
 EXPERIMENT_NAME = "thunder_locomotion"
-TERRAIN_SCHEMA = "thunder_elbow_v0_6_6"
+TERRAIN_SCHEMA = "thunder_elbow_v0_6_7"
 PHYSICS_SCHEMA = "newton_mjwarp_triangle_v1"
 
 # PPO / MoE-CTS anti-divergence, annealing, symmetry lock & blind-student tactile reflex balance
@@ -326,11 +326,11 @@ STAIR_STRAIGHT_COURSE_TERRAINS = (
 STAIR_STRAIGHT_YAW_DEADBAND_RAD = math.radians(1.0)
 STAIR_STRAIGHT_YAW_L2_SCALE = 16.0
 STAIR_STRAIGHT_YAW_L1_SCALE = 1.5
-STAIR_STRAIGHT_WZ_L2_SCALE = 2.5             # v0.6.6: stronger instantaneous yaw-impulse damping for compass-free blind obstacle tracking
-STAIR_STRAIGHT_VY_L2_SCALE = 2.0             # v0.6.6: 4x firmer instantaneous side-slip rejection when wheels hit asymmetric bumps/pavers/trenches
-STAIR_STRAIGHT_LAT_DEADBAND_M = 0.03         # v0.6.6: 3 cm cross-track lateral deadband (zero jitter; locks straight-line obstacle corridor)
-STAIR_STRAIGHT_LAT_L2_SCALE = 8.0            # v0.6.6: quadratic cross-track lateral drift guard perpendicular to initial straight heading
-STAIR_STRAIGHT_LAT_L1_SCALE = 1.5            # v0.6.6: crisp linear cross-track restoring pull past 3 cm lateral offset
+STAIR_STRAIGHT_WZ_L2_SCALE = 1.8             # v0.6.7: balanced observable yaw-impulse damping (firmer than v0.6.5 1.5 without v0.6.6 stair stiffening)
+STAIR_STRAIGHT_VY_L2_SCALE = 1.0             # v0.6.7: 2x v0.6.5 observable side-slip damping (avoids v0.6.6 2.0 blind-stair stiffness)
+STAIR_STRAIGHT_LAT_DEADBAND_M = 0.03         # Retained constant (disabled via lat_l2/l1=0.0 so blind student never gets unobservable world-y value noise)
+STAIR_STRAIGHT_LAT_L2_SCALE = 0.0            # v0.6.7: disabled (unobservable world lat_disp collapsed blind upstairs upS 3.11 -> 1.83 in v0.6.6)
+STAIR_STRAIGHT_LAT_L1_SCALE = 0.0            # v0.6.7: disabled (keep StairStraightCourse 100% observable via yaw/vy/wz!)
 STAIR_STRAIGHT_MAX_PENALTY = 6.0
 FRESH_GAIT_CONTACT_THRESHOLD_N = 10.0        # Wheel normal-contact threshold (~8% of 120 N static per-wheel load)
 FRESH_GAIT_MIN_CMD_SPEED = 0.1               # Planar XY command speed threshold (m/s) enabling uneven gait shaping
