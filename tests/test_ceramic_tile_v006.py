@@ -133,8 +133,8 @@ except ImportError:
 
 class CeramicTileV006OfflineTests(unittest.TestCase):
     def test_v006_constants_target_ceramic_tile_and_bidirectional_stairs(self):
-        self.assertEqual(VERSION, "0.0.13m")
-        self.assertEqual(TERRAIN_SCHEMA, "thunder_locomotion_v0_0_13m")
+        self.assertEqual(VERSION, "0.0.13n")
+        self.assertEqual(TERRAIN_SCHEMA, "thunder_locomotion_v0_0_13n")
         self.assertEqual(TERRAIN_BASE_FRICTION, 0.01)
         self.assertEqual(DEFAULT_ROBOT_FRICTION, 0.85)
         self.assertEqual(CERAMIC_TILE_FRICTION_RANGE, (0.22, 0.58))
@@ -215,7 +215,7 @@ class CeramicTileV006OfflineTests(unittest.TestCase):
         self.assertEqual(STAIR_STRAIGHT_ROLL_WEIGHT, 10.0)
         self.assertEqual(STAIR_STRAIGHT_YAW_L1_WEIGHT, 2.5)
         self.assertEqual(STAIR_STRAIGHT_YAW_WEIGHT, 18.0)
-        self.assertEqual(STAIR_STRAIGHT_VY_WEIGHT, 3.0)
+        self.assertEqual(STAIR_STRAIGHT_VY_WEIGHT, 10.0)
         self.assertEqual(STAIR_STRAIGHT_WZ_DEADBAND_RAD_S, 0.15)
         self.assertEqual(STAIR_STRAIGHT_WZ_WEIGHT, 1.5)
         self.assertEqual(STAIR_STRAIGHT_MAX_PENALTY, 5.0)
@@ -867,11 +867,13 @@ class CeramicTileV006IsaacLabTests(unittest.TestCase):
             ge = 0.12 - STAIR_STRAIGHT_ROLL_DEADBAND
             we = 0.40 - STAIR_STRAIGHT_WZ_DEADBAND_RAD_S
             vy_c = 1.0 * math.sin(0.297) + 0.20 * math.cos(0.297)
+            vye = max(0.0, abs(vy_c) - 0.015)
             expected_1 = min(
                 STAIR_STRAIGHT_MAX_PENALTY,
                 STAIR_STRAIGHT_YAW_L1_WEIGHT * ye
                 + STAIR_STRAIGHT_YAW_WEIGHT * ye**2
-                + STAIR_STRAIGHT_VY_WEIGHT * (vy_c**2)
+                + 1.8 * vye
+                + STAIR_STRAIGHT_VY_WEIGHT * (vye**2)
                 + STAIR_STRAIGHT_WZ_WEIGHT * (we**2)
                 + STAIR_STRAIGHT_ROLL_WEIGHT * ge**2,
             )
@@ -1340,8 +1342,8 @@ class CeramicTileV006IsaacLabTests(unittest.TestCase):
         stair_mask = torch.tensor([True, True, True, True, False, True])
         with patch.object(mdp_terms, "_terrain_type_mask", return_value=stair_mask):
             hold = mdp_terms.stair_standstill_hold_l2(s_env, lcfg, scfg)
-        # env 0: creep=(0.08/0.10)^2=0.64 + air=0.50 + dq=0.015*16=0.24 -> 1.38
-        torch.testing.assert_close(hold[0], torch.tensor(1.38), atol=1e-4, rtol=0)
+        # env 0: creep=(0.08/0.10)^2=0.64 + air=0.80 + dq=0.015*16=0.24 -> 1.68
+        torch.testing.assert_close(hold[0], torch.tensor(1.68), atol=1e-4, rtol=0)
         torch.testing.assert_close(hold[1:], torch.zeros(5), atol=1e-6, rtol=0)
 
     def test_v0013l_anti_misstep_moving_stair_yaw_and_hip_lift_unlock(self):
@@ -1634,9 +1636,112 @@ class CeramicTileV006IsaacLabTests(unittest.TestCase):
             "flat_heat_10": 900.0,
             "flat_heat_20": 1400.0,
         })
-        self.assertGreaterEqual(dyn["terrain_multipliers"]["flat"], 1.10 - 1e-6)
+        self.assertGreaterEqual(dyn["terrain_multipliers"]["flat"], 1.18 - 1e-6)
         self.assertGreater(dyn["terrain_multipliers"]["pyramid_stairs"], 1.50)
         self.assertLess(dyn["reward_multipliers"]["regen_bus_power_barrier_l2"], 1.0)
+
+    def test_v0013n_sustained_shove_anti_endo_and_vy_crab_guard(self):
+        import math
+        from isaaclab.managers import SceneEntityCfg
+        from isaaclab.utils.math import quat_from_euler_xyz
+        from thunder_lab3.tasks.thunder.config import (
+            STAIR_STRAIGHT_VY_DEADBAND_MPS,
+            STAIR_STRAIGHT_VY_L1_WEIGHT,
+            STAIR_STRAIGHT_VY_WEIGHT,
+            STAIRS_DOWN_ENDO_FLIP_TILT_DEG,
+        )
+        from thunder_lab3.tasks.thunder.mdp import randomization as mdp_rand
+        from thunder_lab3.tasks.thunder.mdp import terms as mdp_terms
+
+        self.assertEqual(STAIRS_DOWN_ENDO_FLIP_TILT_DEG, 68.0)
+        self.assertEqual(STAIR_STRAIGHT_VY_L1_WEIGHT, 1.8)
+        self.assertEqual(STAIR_STRAIGHT_VY_WEIGHT, 10.0)
+
+        # 1. Sustained downhill shove schedules 15-23 steps and applies continuous dvx/dwy ticks until reset/expiry.
+        torch.manual_seed(11)
+        vel_state = torch.zeros(64, 6)
+        quat_state = torch.tensor([[1.0, 0.0, 0.0, 0.0]] * 64)
+        def _write_vel(root_velocity, env_ids):
+            vel_state[env_ids] = root_velocity
+        p_asset = NS(
+            device="cpu",
+            data=NS(root_vel_w=NS(torch=vel_state), root_quat_w=NS(torch=quat_state)),
+            write_root_velocity_to_sim_index=_write_vel,
+        )
+        p_env = NS(
+            num_envs=64, device="cpu", step_dt=0.02,
+            episode_length_buf=torch.full((64,), 100, dtype=torch.long),
+            scene={"robot": p_asset},
+        )
+        with patch.object(mdp_terms, "_terrain_type_mask", side_effect=lambda _e, ts: torch.ones(64, dtype=torch.bool) if ts == mdp_terms.STAIRS_DOWN_TERRAINS else torch.zeros(64, dtype=torch.bool)):
+            mdp_rand.push_stair_shove(p_env, None, down_prob=1.0, up_prob=0.0)
+        buf = p_env._thunder_sustained_shove
+        sus_ids = torch.nonzero(buf["steps"] > 0, as_tuple=False).flatten()
+        self.assertGreater(len(sus_ids), 10)
+        self.assertTrue(bool((buf["steps"][sus_ids] >= 15).all()))
+        before_vx = vel_state[sus_ids, 0].clone()
+        before_wy = vel_state[sus_ids, 4].clone()
+        mdp_rand.apply_sustained_stair_shove(p_env, None)
+        self.assertTrue(bool((vel_state[sus_ids, 0] > before_vx + 0.06).all()))
+        self.assertTrue(bool((vel_state[sus_ids, 4] > before_wy + 0.10).all()))
+        # Resetting episode clears sustained shove cleanly
+        p_env.episode_length_buf[:] = 0
+        mdp_rand.apply_sustained_stair_shove(p_env, None)
+        self.assertEqual(int(p_env._thunder_sustained_shove["steps"].sum().item()), 0)
+
+        # 2. stairs_down_soft_descent anti-endo front-wheel brake guard penalizes reverse lock [-6,+8]
+        #    during a 42 deg nose-dive shove while paying zero when front wheels roll forward [+8,-8].
+        p42 = math.radians(42.0)
+        forces = torch.zeros(2, 4, 3); forces[:, :, 2] = 120.0
+        vels = torch.tensor([[1.4, 0.0, -0.1], [1.4, 0.0, -0.1]])
+        ang = torch.tensor([[0.0, 1.8, 0.0], [0.0, 1.8, 0.0]])
+        # Joint layout: 0..3 wheels [FR(+1), FL(-1), RR(+1), RL(-1)]
+        dq = torch.tensor([
+            [-6.0, +8.0, 0.0, 0.0],  # env 0: FR & FL spinning BACKWARD during nose-dive -> strong penalty!
+            [+8.0, -8.0, 0.0, 0.0],  # env 1: FR & FL rolling FORWARD under CG -> 0 endo penalty!
+        ])
+        grav = torch.tensor([[math.sin(p42), 0.0, -math.cos(p42)]] * 2)
+        sd_env = NS(
+            num_envs=2, device="cpu",
+            scene=type("S", (dict,), {"sensors": {"contact_forces": NS(data=NS(net_normal_forces_w=NS(torch=forces)))}})(
+                robot=NS(data=NS(root_lin_vel_b=NS(torch=vels), root_ang_vel_b=NS(torch=ang), joint_vel=NS(torch=dq), projected_gravity_b=NS(torch=grav)))
+            ),
+        )
+        wcfg = SceneEntityCfg("contact_forces"); wcfg.body_ids = [0, 1, 2, 3]
+        wh_cfg = SceneEntityCfg("robot"); wh_cfg.joint_ids = [0, 1, 2, 3]
+        with patch.object(mdp_terms, "_terrain_type_mask", return_value=torch.ones(2, dtype=torch.bool)):
+            sd_c = mdp_terms.stairs_down_soft_descent(sd_env, wcfg, wheel_asset_cfg=wh_cfg)
+        self.assertGreater(float(sd_c[0]) - float(sd_c[1]), 8.0)
+
+        # 3. stairs_down_endo_flip terminates 70 deg tilt on stairs_down, allows 45 deg descent & 70 deg non-down.
+        g_ef = torch.tensor([
+            [math.sin(math.radians(70.0)), 0.0, -math.cos(math.radians(70.0))],  # stairs_down 70 deg -> True
+            [math.sin(math.radians(45.0)), 0.0, -math.cos(math.radians(45.0))],  # stairs_down 45 deg -> False
+            [math.sin(math.radians(70.0)), 0.0, -math.cos(math.radians(70.0))],  # stairs_up 70 deg -> False
+        ])
+        ef_env = NS(num_envs=3, device="cpu", scene={"robot": NS(data=NS(projected_gravity_b=NS(torch=g_ef)))})
+        with patch.object(mdp_terms, "_terrain_type_mask", return_value=torch.tensor([True, True, False])):
+            ef = mdp_terms.stairs_down_endo_flip(ef_env)
+        self.assertEqual(ef.tolist(), [True, False, False])
+
+        # 4. StairStraightCourse L1 vy crab guard penalizes steady -0.05 m/s crabbing while keeping <=0.015 m/s free.
+        q_zero = quat_from_euler_xyz(torch.zeros(2), torch.zeros(2), torch.zeros(2))
+        sc_env = NS(
+            num_envs=2, device="cpu", episode_length_buf=torch.tensor([1, 1], dtype=torch.long),
+            scene={"robot": NS(data=NS(
+                root_quat_w=NS(torch=q_zero),
+                root_lin_vel_b=NS(torch=torch.tensor([[0.8, -0.05, 0.0], [0.8, -0.01, 0.0]])),
+                root_ang_vel_b=NS(torch=torch.zeros(2, 3)),
+                projected_gravity_b=NS(torch=torch.tensor([[0.0, 0.0, -1.0]] * 2)),
+            ))},
+            command_manager=NS(get_command=lambda _: torch.tensor([[0.8, 0.0, 0.0], [0.8, 0.0, 0.0]])),
+        )
+        sc_term = mdp_terms.StairStraightCourse(NS(params={}), sc_env)
+        with patch.object(mdp_terms, "_terrain_type_mask", side_effect=lambda _e, ts: torch.ones(2, dtype=torch.bool) if ts != mdp_terms.STAIRS_DOWN_TERRAINS else torch.zeros(2, dtype=torch.bool)):
+            sc_c = sc_term(sc_env, normal_realign_prob=0.0, stairs_down_scale=1.0)
+        exp_crab = STAIR_STRAIGHT_VY_L1_WEIGHT * (0.05 - STAIR_STRAIGHT_VY_DEADBAND_MPS) + STAIR_STRAIGHT_VY_WEIGHT * ((0.05 - STAIR_STRAIGHT_VY_DEADBAND_MPS) ** 2)
+        torch.testing.assert_close(sc_c[0], torch.tensor(exp_crab), atol=1e-5, rtol=0)
+        torch.testing.assert_close(sc_c[1], torch.tensor(0.0), atol=1e-6, rtol=0)
 
 
 if __name__ == "__main__":

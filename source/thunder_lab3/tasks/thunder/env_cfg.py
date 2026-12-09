@@ -171,6 +171,8 @@ from .config import (
     STAIR_STRAIGHT_MAX_PENALTY,
     STAIR_STRAIGHT_ROLL_DEADBAND,
     STAIR_STRAIGHT_ROLL_WEIGHT,
+    STAIR_STRAIGHT_VY_DEADBAND_MPS,
+    STAIR_STRAIGHT_VY_L1_WEIGHT,
     STAIR_STRAIGHT_VY_WEIGHT,
     STAIR_STRAIGHT_WZ_DEADBAND_RAD_S,
     STAIR_STRAIGHT_WZ_WEIGHT,
@@ -178,6 +180,8 @@ from .config import (
     STAIR_STRAIGHT_YAW_L1_WEIGHT,
     STAIR_STRAIGHT_YAW_WEIGHT,
     STAIRS_DOWN_EMERGENCY_PITCH_DEG,
+    STAIRS_DOWN_ENDO_BRAKE_MIN_WHEEL_RAD_S,
+    STAIRS_DOWN_ENDO_FLIP_TILT_DEG,
     STAIRS_DOWN_IMPACT_SCALE_N,
     STAIRS_DOWN_IMPACT_THRESHOLD_N,
     STAIRS_DOWN_LEG_VEL_SCALE_RAD_S,
@@ -363,12 +367,16 @@ class FreshRewardsCfg(RewardsCfg):
                 'max_vz_mps':STAIRS_DOWN_MAX_VZ_MPS,'max_penalty':STAIRS_DOWN_SOFT_DESCENT_MAX_PENALTY,
                 'asset_cfg':THIGH_CALF,'max_leg_vel_rad_s':STAIRS_DOWN_MAX_LEG_VEL_RAD_S,
                 'leg_vel_scale_rad_s':STAIRS_DOWN_LEG_VEL_SCALE_RAD_S,
-                'emergency_pitch_deg':STAIRS_DOWN_EMERGENCY_PITCH_DEG})
+                'emergency_pitch_deg':STAIRS_DOWN_EMERGENCY_PITCH_DEG,
+                'wheel_asset_cfg':WHEELS,'endo_min_wheel_rad_s':STAIRS_DOWN_ENDO_BRAKE_MIN_WHEEL_RAD_S,
+                'wheel_axis_signs':URDF_WHEEL_AXIS_SIGNS})
     stair_straight_course_l2=RewardTermCfg(func=mdp.StairStraightCourse,weight=STAIR_STRAIGHT_COURSE_WEIGHT,
         params={'command_name':'base_velocity','yaw_deadband_rad':STAIR_STRAIGHT_YAW_DEADBAND_RAD,
                 'roll_deadband':STAIR_STRAIGHT_ROLL_DEADBAND,'roll_weight':STAIR_STRAIGHT_ROLL_WEIGHT,
                 'yaw_l1_weight':STAIR_STRAIGHT_YAW_L1_WEIGHT,
-                'yaw_weight':STAIR_STRAIGHT_YAW_WEIGHT,'vy_weight':STAIR_STRAIGHT_VY_WEIGHT,
+                'yaw_weight':STAIR_STRAIGHT_YAW_WEIGHT,
+                'vy_deadband_mps':STAIR_STRAIGHT_VY_DEADBAND_MPS,'vy_l1_weight':STAIR_STRAIGHT_VY_L1_WEIGHT,
+                'vy_weight':STAIR_STRAIGHT_VY_WEIGHT,
                 'wz_deadband_rad_s':STAIR_STRAIGHT_WZ_DEADBAND_RAD_S,'wz_weight':STAIR_STRAIGHT_WZ_WEIGHT,
                 'normal_realign_prob':STAIR_NORMAL_REALIGN_PROB,'stairs_down_scale':STAIR_STRAIGHT_DOWN_SCALE,
                 'max_penalty':STAIR_STRAIGHT_MAX_PENALTY})
@@ -513,6 +521,8 @@ class FreshTerminationsCfg(TerminationsCfg):
     corridor_tile_exit=TerminationTermCfg(func=mdp.corridor_tile_exit,time_out=True)
     leg_contact=None
     body_inverted=TerminationTermCfg(func=mdp.body_inverted)
+    stairs_down_endo_flip=TerminationTermCfg(func=mdp.stairs_down_endo_flip,
+        params={'max_tilt_deg':STAIRS_DOWN_ENDO_FLIP_TILT_DEG})
 
 
 @configclass

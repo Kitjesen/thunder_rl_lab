@@ -576,6 +576,7 @@ def push_stair_shove(
     down_prob: float = STAIR_SHOVE_DOWN_PROB,
     up_prob: float = STAIR_SHOVE_UP_PROB,
     min_episode_steps: int = 80,
+    sustained_down_prob: float = 0.55,
     asset_cfg: SceneEntityCfg = SceneEntityCfg("robot"),
 ) -> None:
     """Apply heading-aligned external stair shoves (downhill nose-dive shove, uphill riser-snag & lateral shove).
@@ -635,11 +636,34 @@ def push_stair_shove(
 
     if bool(is_dn.any()):
         n_dn = int(is_dn.sum())
-        # Cover full C8_02 downhill forward shove envelope (200 N * 0.4 s -> +1.63 m/s & 35 Nm -> +2.5+ rad/s pitch whip)
-        dvx_b[is_dn] = 0.80 + 1.00 * torch.rand(n_dn, device=device, dtype=dtype)
-        dvy_b[is_dn] = -0.30 + 0.60 * torch.rand(n_dn, device=device, dtype=dtype)
-        dwy_b[is_dn] = 0.80 + 2.00 * torch.rand(n_dn, device=device, dtype=dtype)
-        dwz_b[is_dn] = -0.30 + 0.60 * torch.rand(n_dn, device=device, dtype=dtype)
+        # sustained_down_prob (55%) real 0.30-0.46 s sustained forward+nose-down shove matching C8_02
+        # (200 N / 49.15 kg = 4.07 m/s^2 & 35 Nm / I_yy ~ 7.5 rad/s^2 over 20 consecutive policy ticks).
+        is_sustained = torch.rand(n_dn, device=device) < float(sustained_down_prob)
+        inst_vx = 0.80 + 1.00 * torch.rand(n_dn, device=device, dtype=dtype)
+        inst_vy = -0.30 + 0.60 * torch.rand(n_dn, device=device, dtype=dtype)
+        inst_wy = 0.80 + 2.00 * torch.rand(n_dn, device=device, dtype=dtype)
+        inst_wz = -0.30 + 0.60 * torch.rand(n_dn, device=device, dtype=dtype)
+        dvx_b[is_dn] = torch.where(is_sustained, torch.zeros_like(inst_vx), inst_vx)
+        dvy_b[is_dn] = torch.where(is_sustained, torch.zeros_like(inst_vy), inst_vy)
+        dwy_b[is_dn] = torch.where(is_sustained, torch.zeros_like(inst_wy), inst_wy)
+        dwz_b[is_dn] = torch.where(is_sustained, torch.zeros_like(inst_wz), inst_wz)
+
+        if bool(is_sustained.any()):
+            dn_ids = hit_ids[is_dn][is_sustained]
+            m = len(dn_ids)
+            buf = getattr(env, "_thunder_sustained_shove", None)
+            if buf is None or buf["steps"].shape[0] != env.num_envs:
+                buf = {
+                    "steps": torch.zeros(env.num_envs, device=device, dtype=torch.long),
+                    "ax_b": torch.zeros(env.num_envs, device=device, dtype=dtype),
+                    "ay_b": torch.zeros(env.num_envs, device=device, dtype=dtype),
+                    "alpha_y_b": torch.zeros(env.num_envs, device=device, dtype=dtype),
+                }
+                env._thunder_sustained_shove = buf
+            buf["steps"][dn_ids] = torch.randint(15, 24, (m,), device=device, dtype=torch.long)
+            buf["ax_b"][dn_ids] = 3.4 + 1.4 * torch.rand(m, device=device, dtype=dtype)
+            buf["ay_b"][dn_ids] = -0.6 + 1.2 * torch.rand(m, device=device, dtype=dtype)
+            buf["alpha_y_b"][dn_ids] = 5.5 + 4.0 * torch.rand(m, device=device, dtype=dtype)
 
     if bool(is_up.any()):
         n_up = int(is_up.sum())
@@ -663,6 +687,55 @@ def push_stair_shove(
     vel_w[:, 4] += sy * dwx_b + cy * dwy_b
     vel_w[:, 5] += dwz_b
 
+    asset.write_root_velocity_to_sim_index(root_velocity=vel_w, env_ids=hit_ids)
+
+
+def apply_sustained_stair_shove(
+    env,
+    env_ids: torch.Tensor | slice | None = None,
+    asset_cfg: SceneEntityCfg = SceneEntityCfg("robot"),
+) -> None:
+    """Apply active multi-step sustained downhill forward+pitch shoves scheduled by ``push_stair_shove``.
+
+    Runs every policy step (0.02 s) at near-zero overhead when idle; clears automatically on episode reset.
+    """
+    buf = getattr(env, "_thunder_sustained_shove", None)
+    if buf is None:
+        return
+    steps = buf["steps"]
+    ep_len = getattr(env, "episode_length_buf", None)
+    if ep_len is not None:
+        steps = torch.where(ep_len <= 1, torch.zeros_like(steps), steps)
+        buf["steps"] = steps
+    active = steps > 0
+    if not bool(active.any()):
+        return
+
+    from isaaclab.utils.math import euler_xyz_from_quat
+
+    hit_ids = torch.nonzero(active, as_tuple=False).flatten()
+    buf["steps"][hit_ids] -= 1
+
+    asset = env.scene[asset_cfg.name]
+    raw_vel = asset.data.root_vel_w
+    vel_all = raw_vel.torch if hasattr(raw_vel, "torch") else raw_vel
+    vel_w = vel_all[hit_ids].clone()
+    dtype = vel_w.dtype
+
+    raw_quat = asset.data.root_quat_w
+    quat_all = raw_quat.torch if hasattr(raw_quat, "torch") else raw_quat
+    _, _, yaw = euler_xyz_from_quat(quat_all[hit_ids])
+    cy, sy = torch.cos(yaw).to(dtype), torch.sin(yaw).to(dtype)
+
+    dt = float(getattr(env, "step_dt", 0.02))
+    dvx_b = buf["ax_b"][hit_ids].to(dtype) * dt
+    dvy_b = buf["ay_b"][hit_ids].to(dtype) * dt
+    dwy_b = buf["alpha_y_b"][hit_ids].to(dtype) * dt
+
+    vel_w[:, 0] += cy * dvx_b - sy * dvy_b
+    vel_w[:, 1] += sy * dvx_b + cy * dvy_b
+    vel_w[:, 3] += -sy * dwy_b
+    vel_w[:, 4] += cy * dwy_b
     asset.write_root_velocity_to_sim_index(root_velocity=vel_w, env_ids=hit_ids)
 
 
@@ -803,6 +876,14 @@ def configure_randomization(cfg):
             "up_prob": STAIR_SHOVE_UP_PROB,
             "min_episode_steps": 80,
         },
+    )
+    cfg.events.randomize_stair_shove_sustained = EventTermCfg(
+        func=apply_sustained_stair_shove,
+        mode="interval",
+        interval_range_s=(0.02, 0.02),
+        is_global_time=True,
+        resample_interval_on_reset=False,
+        params={"asset_cfg": SceneEntityCfg("robot")},
     )
     # CoM & wheel margin compensation must precede model finalization so MJWarp builds exact geometry & mass matrices.
     solver = ThunderMJWarpSolverCfg(

@@ -599,7 +599,7 @@ class V0013cRewardTermsTests(unittest.TestCase):
                 return torch.tensor([False, True, False, False])
             return torch.zeros(4, dtype=torch.bool)
         with patch.object(mdp_terms, "_terrain_type_mask", side_effect=fake_stair_mask):
-            push_stair_shove(shove_env, None, down_prob=1.0, up_prob=1.0, min_episode_steps=80)
+            push_stair_shove(shove_env, None, down_prob=1.0, up_prob=1.0, min_episode_steps=80, sustained_down_prob=0.0)
         self.assertEqual(written["ids"].tolist(), [0, 1])  # env 2 (flat) & env 3 (immature) untouched!
         # env 0 faces +Y (yaw=pi/2): forward shove (+vx_b) maps to +Y world vel, nose-down (+wy_b) maps to -X world ang vel!
         self.assertGreaterEqual(float(written["vel"][0, 1]), 0.75)

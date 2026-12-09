@@ -13,11 +13,11 @@ import numpy as np
 import torch
 
 # Release version, task & schema identifiers
-VERSION = "0.0.13m"
+VERSION = "0.0.13n"
 LOCOMOTION_TASK_ID = "Thunder-Locomotion-v0"
 LEGACY_TASK_ID = "Thunder-Newpose-Newton3-v0"
 EXPERIMENT_NAME = "thunder_locomotion"
-TERRAIN_SCHEMA = "thunder_locomotion_v0_0_13m"
+TERRAIN_SCHEMA = "thunder_locomotion_v0_0_13n"
 PHYSICS_SCHEMA = "newton_mjwarp_triangle_v1"
 
 # PPO / MoE-CTS anti-divergence, annealing & blind-student balance
@@ -122,7 +122,7 @@ STAIR_MISSTEP_FRONT_PAIR_PENALTY = 0.60    # Penalty when BOTH front wheels (FR 
 STAIR_MISSTEP_MAX_PENALTY = 8.0            # Per-env cap on stair misstep guard penalty
 STAIR_STANDSTILL_HOLD_WEIGHT = -1.5        # Mid-stair e-stop hold: stops continuous +0.08 m/s uphill creep & 2 s wheel hover after 0.45 s settle grace
 STAIR_STANDSTILL_VEL_SCALE_MPS = 0.10      # Tight anti-creep velocity scale on stair standstill (0.08 m/s -> 0.64, 0.00 m/s -> 0.0)
-STAIR_STANDSTILL_AIR_WHEEL_WEIGHT = 0.50   # Per-wheel hover penalty after 0.45 s settle grace so all 4 wheels plant solidly on steps
+STAIR_STANDSTILL_AIR_WHEEL_WEIGHT = 0.80   # Stronger per-wheel hover penalty after 0.45 s settle grace so all 4 wheels plant solidly on 17/24 cm steps
 STAIR_STANDSTILL_LEG_VEL_WEIGHT = 0.015    # Gentle leg-chatter damping on stair standstill (zero during movement/turns)
 STAIR_STANDSTILL_GRACE_S = 0.45            # Free post-e-stop braking & single stabilizing step grace on steep stairs
 STAIR_STANDSTILL_MAX_PENALTY = 6.0         # Per-env cap on stair standstill hold penalty
@@ -147,6 +147,8 @@ STAIRS_DOWN_MAX_VZ_MPS = 0.55              # Clears smooth steady descent (up to
 STAIRS_DOWN_MAX_LEG_VEL_RAD_S = 6.2        # Deadband for thigh/calf flexion speed on stairs_down (clears brisk 0.56+ descent; trims 10-24 rad/s calf snaps)
 STAIRS_DOWN_LEG_VEL_SCALE_RAD_S = 3.5      # Smooth scale for stairs_down leg compression velocity snaps (>6.2 rad/s)
 STAIRS_DOWN_EMERGENCY_PITCH_DEG = 40.0     # Attenuates leg-vel & vz penalties above 40 deg nose-dive so C8_02 downhill shove catch rolls under CG cleanly
+STAIRS_DOWN_ENDO_FLIP_TILT_DEG = 68.0      # Early downhill endo-flip termination matching MuJoCo 70 deg tilt limit with 2 deg safety margin
+STAIRS_DOWN_ENDO_BRAKE_MIN_WHEEL_RAD_S = 2.0  # Min forward front-wheel spin during downhill nose-dive (blocks reverse-brake vaulting in C8_02)
 STAIRS_DOWN_SOFT_DESCENT_MAX_PENALTY = 12.0
 STAIR_STRAIGHT_COURSE_WEIGHT = -1.30       # Tightened L1+L2 straight-course lock (zero on turns!) pulling up17/24 <=0.12 m & LONG25 <=0.25 m
 STAIR_STRAIGHT_YAW_DEADBAND_RAD = 0.008    # +-0.46 deg heading deadband keeping 25-step & wide stairs dead-straight without step jitter noise
@@ -154,7 +156,9 @@ STAIR_STRAIGHT_ROLL_DEADBAND = 0.055       # +-3.2 deg g_y deadband (>2.3 deg IM
 STAIR_STRAIGHT_ROLL_WEIGHT = 10.0          # Balanced roll-wobble quadratic on square stairs_up (0 effect on stairs_down/oblique/turning)
 STAIR_STRAIGHT_YAW_L1_WEIGHT = 2.5         # Smooth non-zero restoring slope down to 0.46 deg (kills +6 deg attractor without over-penalizing stairs_down)
 STAIR_STRAIGHT_YAW_WEIGHT = 18.0           # Strong cumulative heading-error quadratic crushing sustained wide/long-stair drift
-STAIR_STRAIGHT_VY_WEIGHT = 3.0             # Course-perpendicular velocity suppression (vx*sin(dyaw) + vy*cos(dyaw)) catching crooked walking
+STAIR_STRAIGHT_VY_DEADBAND_MPS = 0.015     # +-1.5 cm/s free lateral sway band so normal gait stays free while steady -0.05 m/s crabbing pays L1+L2
+STAIR_STRAIGHT_VY_L1_WEIGHT = 1.8          # Non-zero L1 slope killing steady -0.05 m/s straight-stair sideways crabbing (0 effect on turns)
+STAIR_STRAIGHT_VY_WEIGHT = 10.0            # Tightened course-perpendicular velocity quadratic suppressing lateral drift on straight stairs
 STAIR_STRAIGHT_WZ_DEADBAND_RAD_S = 0.15    # +-0.15 rad/s free band so brisk alternating stair steps pay zero penalty while yaw kicks are damped
 STAIR_STRAIGHT_WZ_WEIGHT = 1.5             # Excess yaw-rate damping above +-0.15 rad/s deadband
 STAIR_STRAIGHT_DOWN_SCALE = 0.70           # Crisp straight-course alignment on stairs_down while keeping descent fluid

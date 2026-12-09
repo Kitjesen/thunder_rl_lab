@@ -84,6 +84,8 @@ from ..config import (
     STAIR_STRAIGHT_MAX_PENALTY,
     STAIR_STRAIGHT_ROLL_DEADBAND,
     STAIR_STRAIGHT_ROLL_WEIGHT,
+    STAIR_STRAIGHT_VY_DEADBAND_MPS,
+    STAIR_STRAIGHT_VY_L1_WEIGHT,
     STAIR_STRAIGHT_VY_WEIGHT,
     STAIR_STRAIGHT_WZ_DEADBAND_RAD_S,
     STAIR_STRAIGHT_WZ_WEIGHT,
@@ -91,6 +93,8 @@ from ..config import (
     STAIR_STRAIGHT_YAW_L1_WEIGHT,
     STAIR_STRAIGHT_YAW_WEIGHT,
     STAIRS_DOWN_EMERGENCY_PITCH_DEG,
+    STAIRS_DOWN_ENDO_BRAKE_MIN_WHEEL_RAD_S,
+    STAIRS_DOWN_ENDO_FLIP_TILT_DEG,
     STAIRS_DOWN_IMPACT_SCALE_N,
     STAIRS_DOWN_IMPACT_THRESHOLD_N,
     STAIRS_DOWN_LEG_VEL_SCALE_RAD_S,
@@ -1263,6 +1267,9 @@ def stairs_down_soft_descent(
     max_leg_vel_rad_s: float = STAIRS_DOWN_MAX_LEG_VEL_RAD_S,
     leg_vel_scale_rad_s: float = STAIRS_DOWN_LEG_VEL_SCALE_RAD_S,
     emergency_pitch_deg: float = STAIRS_DOWN_EMERGENCY_PITCH_DEG,
+    wheel_asset_cfg=None,
+    endo_min_wheel_rad_s: float = STAIRS_DOWN_ENDO_BRAKE_MIN_WHEEL_RAD_S,
+    wheel_axis_signs: tuple[float, ...] = URDF_WHEEL_AXIS_SIGNS,
 ) -> torch.Tensor:
     """Eliminate stiff skateboard-drop bouncing & single-calf landing snaps on stairs_down.
 
@@ -1312,17 +1319,34 @@ def stairs_down_soft_descent(
     # During extreme downhill nose-dive (>emergency_pitch_deg from a 200 N forward shove), attenuate
     # BOTH leg-vel AND vertical-descent damping linearly to 0 over 14 deg so front wheels can roll
     # forward/downward under the falling CG instead of slamming front brakes into a 70 deg endo flip.
-    if float(emergency_pitch_deg) > 0.0 and getattr(data, "projected_gravity_b", None) is not None:
+    endo_brake_cost = torch.zeros_like(wy_cost)
+    if getattr(data, "projected_gravity_b", None) is not None:
         g = tensor(data.projected_gravity_b)
         down = (-g[:, 2]).clamp_min(1.0e-6)
         pitch = torch.atan2(g[:, 0].abs(), torch.hypot(g[:, 1], down))
-        p_lo = math.radians(float(emergency_pitch_deg))
-        p_span = math.radians(14.0)
-        emerg_gate = (1.0 - (pitch - p_lo).clamp_min(0.0) / p_span).clamp(0.0, 1.0)
-        leg_vel_cost = leg_vel_cost * emerg_gate
-        vz_cost = vz_cost * emerg_gate
+        if float(emergency_pitch_deg) > 0.0:
+            p_lo = math.radians(float(emergency_pitch_deg))
+            p_span = math.radians(14.0)
+            emerg_gate = (1.0 - (pitch - p_lo).clamp_min(0.0) / p_span).clamp(0.0, 1.0)
+            leg_vel_cost = leg_vel_cost * emerg_gate
+            vz_cost = vz_cost * emerg_gate
+        # Anti-endo front-wheel reverse-brake guard: during a downhill nose-dive shove (nose pitching down
+        # g_x > 0, pitch > 35 deg, wy > 0.6 rad/s, vx > 0.5 m/s), penalize reverse-locking FR/FL wheels so
+        # the robot rolls its front axle forward under the falling CG instead of vaulting over the nose.
+        if wheel_asset_cfg is not None and getattr(data, "joint_vel", None) is not None:
+            w_vel = tensor(data.joint_vel)[:, wheel_asset_cfg.joint_ids]
+            nose_pitch = torch.atan2(g[:, 0], torch.hypot(g[:, 1], down))
+            vx_b = tensor(data.root_lin_vel_b)[:, 0]
+            wy_b = tensor(data.root_ang_vel_b)[:, 1]
+            nose_diving = (nose_pitch > math.radians(35.0)) & (wy_b > 0.6) & (vx_b > 0.5)
+            fr_fwd = w_vel[:, 0] * float(wheel_axis_signs[0])
+            fl_fwd = w_vel[:, 1] * float(wheel_axis_signs[1])
+            min_w = float(endo_min_wheel_rad_s)
+            def_fr = ((min_w - fr_fwd).clamp_min(0.0) / 4.0).square()
+            def_fl = ((min_w - fl_fwd).clamp_min(0.0) / 4.0).square()
+            endo_brake_cost = torch.where(nose_diving, def_fr + def_fl, 0.0)
 
-    total = (full_air_cost + impact_cost + vz_cost + wy_cost + leg_vel_cost).clamp(max=float(max_penalty))
+    total = (full_air_cost + impact_cost + vz_cost + wy_cost + leg_vel_cost + endo_brake_cost).clamp(max=float(max_penalty))
     if getattr(data, "projected_gravity_b", None) is not None:
         total = total * (-tensor(data.projected_gravity_b)[:, 2]).clamp(0.0, 0.7) / 0.7
     on_sd = _terrain_type_mask(env, STAIRS_DOWN_TERRAINS)
@@ -1364,6 +1388,8 @@ class StairStraightCourse(ManagerTermBase):
         roll_weight: float = STAIR_STRAIGHT_ROLL_WEIGHT,
         yaw_l1_weight: float = STAIR_STRAIGHT_YAW_L1_WEIGHT,
         yaw_weight: float = STAIR_STRAIGHT_YAW_WEIGHT,
+        vy_deadband_mps: float = STAIR_STRAIGHT_VY_DEADBAND_MPS,
+        vy_l1_weight: float = STAIR_STRAIGHT_VY_L1_WEIGHT,
         vy_weight: float = STAIR_STRAIGHT_VY_WEIGHT,
         wz_deadband_rad_s: float = STAIR_STRAIGHT_WZ_DEADBAND_RAD_S,
         wz_weight: float = STAIR_STRAIGHT_WZ_WEIGHT,
@@ -1430,7 +1456,12 @@ class StairStraightCourse(ManagerTermBase):
         wz_excess = (wz.abs() - float(wz_deadband_rad_s)).clamp_min(0.0)
 
         yaw_cost = float(yaw_l1_weight) * yaw_excess + float(yaw_weight) * yaw_excess.square()
-        lat_cost = float(vy_weight) * vy_course.square() + float(wz_weight) * wz_excess.square()
+        vy_excess = (vy_course.abs() - float(vy_deadband_mps)).clamp_min(0.0)
+        lat_cost = (
+            float(vy_l1_weight) * vy_excess
+            + float(vy_weight) * vy_excess.square()
+            + float(wz_weight) * wz_excess.square()
+        )
         roll_cost = torch.zeros_like(yaw_cost)
         if getattr(data, "projected_gravity_b", None) is not None:
             g = tensor(data.projected_gravity_b)
@@ -1822,6 +1853,18 @@ def corridor_tile_exit(env, exit_margin_m: float = 0.50, pad_origin_x_m: float =
 def body_inverted(env):
     """A body tilted past vertical is a failure; a normal 40-degree climb is not."""
     return env.scene['robot'].data.projected_gravity_b.torch[:,2]>=0
+
+
+def stairs_down_endo_flip(env, max_tilt_deg: float = STAIRS_DOWN_ENDO_FLIP_TILT_DEG):
+    """Terminate downhill nose-dive endo flips past ``max_tilt_deg`` (68 deg) matching MuJoCo 70 deg gate.
+
+    Strictly restricted to ``STAIRS_DOWN_TERRAINS`` so uphill/flat/box climbs retain 90 deg headroom
+    while preventing training policies from tolerating 72-80 deg shove recoveries that fail on hardware/MuJoCo.
+    """
+    on_sd = _terrain_type_mask(env, STAIRS_DOWN_TERRAINS)
+    upright_cos = -tensor(env.scene["robot"].data.projected_gravity_b)[:, 2]
+    min_cos = math.cos(math.radians(float(max_tilt_deg)))
+    return on_sd & (upright_cos < min_cos)
 
 
 def braking_pitch_roll_rate_l2(env, command_name: str = "base_velocity", transient_boost: float = 1.0) -> torch.Tensor:

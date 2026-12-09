@@ -479,15 +479,17 @@ def compute_dynamic_weights_from_eval(
         reasons.append(f"stair_speed(up17={up17_vx:.2f},up24={up24_vx:.2f})->boost track_lin+up")
 
     # 6. Flat copper heat (0.6/1.0/2.0 m/s) & flat speed tracking (0.6/3.0 m/s)
+    h06 = _f("flat_heat_06", 950.0)
     h10 = _f("flat_heat_10", 1200.0)
     h20 = _f("flat_heat_20", 1600.0)
     hip10 = _f("flat_hip_10", 600.0)
     vx30_r = _f("flat_vx30_ratio", 0.96)
     vx06_r = _f("flat_vx06_ratio", 0.90)
-    if h10 > 1300.0 or h20 > 1650.0 or vx30_r < 0.92 or vx06_r < 0.84:
+    if h06 > 1150.0 or h10 > 1300.0 or h20 > 1650.0 or vx30_r < 0.92 or vx06_r < 0.84:
         sev = min(
             1.0,
             max(
+                (h06 - 1100.0) / 500.0,
                 (h10 - 1250.0) / 1000.0,
                 (h20 - 1600.0) / 700.0,
                 (0.95 - vx30_r) / 0.20,
@@ -522,7 +524,7 @@ def compute_dynamic_weights_from_eval(
     primary_boosted = any(t_target[k] > 1.15 for k in ("flat", "pyramid_stairs", "pyramid_stairs_inv", "long_stairs_up", "wide_stairs_up", "wide_stairs_down"))
     if primary_boosted:
         if "flat" in t_target:
-            t_target["flat"] = max(t_target["flat"], 1.10)
+            t_target["flat"] = max(t_target["flat"], 1.18)
         for sec in ("boxes", "random_rough", "skew_threshold", "shallow_gutter", "offset_pavers", "wave"):
             if sec in t_target:
                 t_target[sec] = 0.65
