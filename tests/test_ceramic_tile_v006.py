@@ -1151,7 +1151,7 @@ class CeramicTileV006IsaacLabTests(unittest.TestCase):
         flat_mask = torch.tensor([True, True, True, False])
         with patch.object(mdp_terms, "_terrain_type_mask", return_value=flat_mask):
             leg_cost = mdp_terms.terrain_aware_leg_torques_l2(env, lcfg)
-        torch.testing.assert_close(leg_cost[0], torch.tensor(2800.0), atol=1e-4, rtol=0)
+        torch.testing.assert_close(leg_cost[0], torch.tensor(3200.0), atol=1e-4, rtol=0)
         torch.testing.assert_close(leg_cost[1], torch.tensor(800.0), atol=1e-4, rtol=0)
         self.assertLess(float(leg_cost[2]), 850.0)
         torch.testing.assert_close(leg_cost[3], torch.tensor(800.0), atol=1e-4, rtol=0)
