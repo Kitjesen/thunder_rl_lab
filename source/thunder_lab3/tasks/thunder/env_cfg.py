@@ -30,6 +30,7 @@ from .config import (
     FRESH_ANG_VEL_XY_L2_WEIGHT,
     FRESH_ANG_VEL_Z_ERR_L2_MAX,
     FRESH_ANG_VEL_Z_ERR_L2_WEIGHT,
+    FRESH_ASYMMETRIC_MAX_ROLL_DEG,
     FRESH_BASE_CONTACT_TERM_THRESHOLD_N,
     FRESH_CALF_OVEREXT_SCALE,
     FRESH_CALF_SPLAY_WEIGHT,
@@ -88,6 +89,7 @@ from .config import (
     FRESH_LOCAL_FLAT_SYM_SCALE,
     FRESH_LOCAL_FLAT_TURN_SCALE,
     FRESH_LOCAL_FLAT_X,
+    FRESH_MANEUVER_MAX_ROLL_DEG,
     FRESH_MAX_CALF_FWD_DEG,
     FRESH_MAX_KNEE_ABOVE_HIP_M,
     FRESH_MAX_PITCH_DEG,
@@ -150,11 +152,13 @@ from .config import (
     FRESH_STAND_STILL_POSTURE_SCALE,
     FRESH_STRAIGHT_VY_L2_WEIGHT,
     FRESH_TARGET_HEIGHT,
+    FRESH_TOTAL_POWER_CAP_CLIMB_W,
     FRESH_TOTAL_POWER_CAP_W,
     FRESH_TOTAL_POWER_CAP_WEIGHT,
     FRESH_TOTAL_POWER_MAX_PENALTY,
     FRESH_TOTAL_POWER_SCALE_W,
     FRESH_TRACK_ANG_VEL_Z_WEIGHT,
+    FRESH_TRACK_LIN_VEL_XY_STD,
     FRESH_TRACK_LIN_VEL_XY_WEIGHT,
     FRESH_TRACK_YAW_STD,
     FRESH_UNEVEN_STUMBLE_FINAL_UPDATE,
@@ -336,7 +340,7 @@ class FreshRewardsCfg(RewardsCfg):
     joint_acc_wheel_l2=None
     # Heading-locked intended-frame XY tracking + yaw disobedience guard (kills 90/180-deg stair U-turn cheat).
     track_lin_vel_xy_exp=RewardTermCfg(func=mdp.intended_track_lin_vel_xy_exp,weight=FRESH_TRACK_LIN_VEL_XY_WEIGHT,
-        params={'command_name':'base_velocity','std':.5})
+        params={'command_name':'base_velocity','std':FRESH_TRACK_LIN_VEL_XY_STD})
     track_ang_vel_z_exp=RewardTermCfg(func=go2_rewards.track_ang_vel_z_exp,weight=FRESH_TRACK_ANG_VEL_Z_WEIGHT,
         params={'command_name':'base_velocity','std':FRESH_TRACK_YAW_STD})
     ang_vel_z_err_l2=RewardTermCfg(func=mdp.ang_vel_z_err_l2,weight=FRESH_ANG_VEL_Z_ERR_L2_WEIGHT,
@@ -382,7 +386,9 @@ class FreshRewardsCfg(RewardsCfg):
     wheel_power=RewardTermCfg(func=mdp.power,weight=FRESH_WHEEL_POWER_WEIGHT,params={'asset_cfg':WHEELS})
     total_power_cap_l2=RewardTermCfg(func=mdp.total_power_cap_l2,weight=FRESH_TOTAL_POWER_CAP_WEIGHT,
         params={'asset_cfg':ALL_JOINTS,'cap_w':FRESH_TOTAL_POWER_CAP_W,
-                'scale_w':FRESH_TOTAL_POWER_SCALE_W,'max_penalty':FRESH_TOTAL_POWER_MAX_PENALTY})
+                'scale_w':FRESH_TOTAL_POWER_SCALE_W,'max_penalty':FRESH_TOTAL_POWER_MAX_PENALTY,
+                'climb_cap_w':FRESH_TOTAL_POWER_CAP_CLIMB_W,
+                'climb_terrains':mdp.UPHILL_POWER_TERRAINS})
     joint_pos_limits=RewardTermCfg(func=lab_mdp.joint_pos_limits,weight=-2.,params={'asset_cfg':LEGS})
     action_rate_l2=RewardTermCfg(func=go2_rewards.clipped_action_rate_l2,weight=-.01,
         params={'max_penalty':20.})
@@ -426,7 +432,7 @@ class FreshRewardsCfg(RewardsCfg):
                 'lateral_scale':FRESH_HIP_VEL_LATERAL_SCALE})
     straight_lateral_vel_l2=RewardTermCfg(func=mdp.straight_lateral_vel_l2,weight=FRESH_STRAIGHT_VY_L2_WEIGHT,
         params={'command_name':'base_velocity'})
-    # v0.5.8 direction-aware roll/pitch guard: 1.5 deg roll (4.5x), +-2.5 deg level pitch, directional climb dip guard (reverse-climb free!).
+    # v0.7.0 direction- & maneuver-aware roll/pitch guard: 1.5 deg straight roll, 5.0 deg maneuver roll, 8.0 deg asymmetric split roll.
     excess_tilt_l2=RewardTermCfg(func=mdp.excess_tilt_l2,weight=FRESH_EXCESS_TILT_WEIGHT,
         params={'max_pitch_deg':FRESH_MAX_PITCH_DEG,'max_roll_deg':FRESH_MAX_ROLL_DEG,
                 'max_pitch_down_deg':FRESH_MAX_PITCH_DOWN_DEG,'pitch_down_scale':FRESH_PITCH_DOWN_SCALE,
@@ -435,7 +441,11 @@ class FreshRewardsCfg(RewardsCfg):
                 'climb_max_pitch_down_deg':FRESH_CLIMB_MAX_PITCH_DOWN_DEG,
                 'climb_pitch_down_scale':FRESH_CLIMB_PITCH_DOWN_SCALE,
                 'climb_terrains':mdp.STAIRS_UP_TERRAINS,
-                'command_name':'base_velocity'})
+                'command_name':'base_velocity',
+                'maneuver_max_roll_deg':FRESH_MANEUVER_MAX_ROLL_DEG,
+                'maneuver_cmd_threshold':FRESH_SMOOTH_WHEEL_AIRBORNE_TURN_CMD,
+                'asymmetric_max_roll_deg':FRESH_ASYMMETRIC_MAX_ROLL_DEG,
+                'asymmetric_terrains':mdp.ASYMMETRIC_SPLIT_TERRAINS})
     # Flat & local-flat rolling suspension discipline (straight flat/pit/slopes 4-wheel locked; flat turns/strafe diagonal stepping).
     joint_pos_penalty_l1=RewardTermCfg(func=mdp.flat_rolling_posture_l1,weight=FRESH_JOINT_POS_PENALTY_WEIGHT,
         params={'command_name':'base_velocity','asset_cfg':THIGH_CALF,

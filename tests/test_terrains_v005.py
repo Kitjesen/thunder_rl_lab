@@ -83,15 +83,16 @@ def _assert_tile_mesh_valid(testcase: unittest.TestCase, mesh, origin, size=(8.0
 
 class TerrainsV005OfflineTests(unittest.TestCase):
     def test_v005_30col_layout_and_training_constants(self):
-        self.assertEqual(VERSION, "0.6.7")
-        self.assertEqual(TERRAIN_SCHEMA, "thunder_elbow_v0_6_7")
+        self.assertEqual(VERSION, "0.7.0")
+        self.assertEqual(TERRAIN_SCHEMA, "thunder_elbow_v0_7_0")
         self.assertEqual(FRESH_TERRAIN_NUM_COLS, 32)
         self.assertEqual(len(FRESH_TERRAIN_COL_COUNTS), 20)
         self.assertEqual(sum(FRESH_TERRAIN_COL_COUNTS.values()), 32)
         self.assertEqual(FRESH_TERRAIN_COL_COUNTS["offset_pavers"], 1)
+        self.assertEqual(FRESH_TERRAIN_COL_COUNTS["ramp_stair_split_up"], 2)
         self.assertAlmostEqual(sum(FRESH_TERRAIN_PROPORTIONS.values()), 1.0, places=12)
         self.assertEqual(set(FRESH_TERRAIN_COL_COUNTS.keys()), set(EVAL_TERRAIN_MAP.values()))
-        self.assertEqual(TEACHER_ENV_RATIO, 0.40)
+        self.assertEqual(TEACHER_ENV_RATIO, 0.30)
         self.assertEqual(LEG_STIFFNESS_SCALE_RANGE, (0.85, 1.15))
         self.assertEqual(LEG_DAMPING_SCALE_RANGE, (0.80, 1.20))
         self.assertEqual(WHEEL_DAMPING_SCALE_RANGE, (0.85, 1.15))

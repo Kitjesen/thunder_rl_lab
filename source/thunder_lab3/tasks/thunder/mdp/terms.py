@@ -481,16 +481,31 @@ def leg_torque_excess_l2(
     return excess.square().sum(dim=1).clamp(max=float(max_penalty))
 
 
-def total_power_cap_l2(env, asset_cfg, cap_w=550.0, scale_w=300.0, max_penalty=4.0):
+def total_power_cap_l2(
+    env,
+    asset_cfg,
+    cap_w=550.0,
+    scale_w=300.0,
+    max_penalty=4.0,
+    climb_cap_w=None,
+    climb_terrains=None,
+):
     """Soft quadratic wall on whole-robot positive mechanical power above ``cap_w`` Watts.
 
     Leaves steady cruising, slopes, and normal stair climbs (<= cap_w) completely unpenalized
-    while suppressing violent impulsive push-off spikes (> 750-1100 W). L/R mirror-invariant.
+    while suppressing violent impulsive push-off spikes (> 750-1100 W). Optionally allows higher
+    sustained climb wattage (``climb_cap_w``) on uphill ``climb_terrains`` so brisk 49 kg stair
+    climbing is not throttled by the flat-ground power cap. L/R mirror-invariant.
     """
     data = env.scene[asset_cfg.name].data
     ids = asset_cfg.joint_ids
     p_pos = (tensor(data.joint_vel)[:, ids] * tensor(data.applied_torque)[:, ids]).clamp_min(0.0).sum(dim=1)
-    excess = ((p_pos - float(cap_w)) / max(float(scale_w), 1.0)).clamp_min(0.0)
+    if climb_cap_w is not None and climb_terrains:
+        on_climb = _terrain_type_mask(env, climb_terrains)
+        eff_cap = torch.where(on_climb, float(climb_cap_w), float(cap_w))
+    else:
+        eff_cap = float(cap_w)
+    excess = ((p_pos - eff_cap) / max(float(scale_w), 1.0)).clamp_min(0.0)
     return excess.square().clamp(max=float(max_penalty))
 
 
@@ -524,6 +539,8 @@ SLOPE_TERRAINS = ('hf_pyramid_slope', 'hf_pyramid_slope_inv', 'slope_bridge')
 STAIRS_UP_TERRAINS = ('pyramid_stairs_inv', 'wide_stairs_up', 'irregular_stairs', 'ramp_stair_split_up')
 STAIRS_DOWN_TERRAINS = ('pyramid_stairs', 'wide_stairs_down', 'ramp_stair_split_down')
 RAMP_STAIR_TERRAINS = ('ramp_stair_split_up', 'ramp_stair_split_down', 'irregular_stairs')
+ASYMMETRIC_SPLIT_TERRAINS = ('ramp_stair_split_up', 'ramp_stair_split_down')
+UPHILL_POWER_TERRAINS = STAIRS_UP_TERRAINS + ('hf_pyramid_slope_inv', 'slope_bridge')
 HILL_HOLD_TERRAINS = STAIRS_UP_TERRAINS + STAIRS_DOWN_TERRAINS + SLOPE_TERRAINS + CROSSFALL_TERRAINS
 ORTHO_STEP_TERRAINS = (
     'pyramid_stairs',
@@ -1163,6 +1180,10 @@ def excess_tilt_l2(
     climb_pitch_down_scale=1.0,
     climb_terrains=('pyramid_stairs_inv',),
     command_name: str | None = None,
+    maneuver_max_roll_deg: float | None = None,
+    maneuver_cmd_threshold: float = 0.15,
+    asymmetric_max_roll_deg: float | None = None,
+    asymmetric_terrains=None,
 ):
     """Quadratic penalty for pitch/roll exceeding comfortable stair/slope deadbands.
 
@@ -1175,18 +1196,33 @@ def excess_tilt_l2(
     on ``climb_terrains``: nose-down guard during forward climb (``cmd_vx >= -0.05``) and flipped
     tail-dip guard during reverse stair climbing (``cmd_vx < -0.05``, when ``command_name`` is set),
     so reverse climbing up stairs is never choked by nose-down pitch.
+    Optionally widens roll deadband during active lateral/yaw commands (``maneuver_max_roll_deg``)
+    and on asymmetric split ramp-stair terrains (``asymmetric_max_roll_deg``), preserving exact
+    L/R mirror invariance.
     """
     g = tensor(env.scene['robot'].data.projected_gravity_b)
     down = (-g[:, 2]).clamp_min(1.0e-6)
     roll = torch.atan2(g[:, 1].abs(), torch.hypot(g[:, 0], down))
-    roll_excess = (roll - math.radians(max_roll_deg)).clamp_min(0.0)
-    roll_cost = float(roll_scale) * roll_excess.square()
+    cmd_val = None
     reversing_cmd = None
     if command_name is not None and getattr(env, 'command_manager', None) is not None:
         try:
-            reversing_cmd = env.command_manager.get_command(command_name)[:, 0] < -0.05
+            cmd_val = env.command_manager.get_command(command_name)
+            reversing_cmd = cmd_val[:, 0] < -0.05
         except Exception:
+            cmd_val = None
             reversing_cmd = None
+    eff_roll_rad = torch.full_like(roll, math.radians(float(max_roll_deg)))
+    if maneuver_max_roll_deg is not None and cmd_val is not None:
+        maneuvering = torch.hypot(cmd_val[:, 1], cmd_val[:, 2]) >= float(maneuver_cmd_threshold)
+        maneuver_rad = math.radians(max(float(max_roll_deg), float(maneuver_max_roll_deg)))
+        eff_roll_rad = torch.where(maneuvering, torch.full_like(roll, maneuver_rad), eff_roll_rad)
+    if asymmetric_max_roll_deg is not None and asymmetric_terrains:
+        on_asym = _terrain_type_mask(env, asymmetric_terrains)
+        asym_rad = math.radians(max(float(max_roll_deg), float(asymmetric_max_roll_deg)))
+        eff_roll_rad = torch.where(on_asym, torch.maximum(eff_roll_rad, torch.full_like(roll, asym_rad)), eff_roll_rad)
+    roll_excess = (roll - eff_roll_rad).clamp_min(0.0)
+    roll_cost = float(roll_scale) * roll_excess.square()
     pitch_signed = None
     if max_pitch_down_deg is None:
         pitch = torch.atan2(g[:, 0].abs(), torch.hypot(g[:, 1], down))

@@ -364,6 +364,16 @@ class FullContractTest(unittest.TestCase):
         self.assertEqual(fresh.straight_lateral_vel_l2.weight,FRESH_STRAIGHT_VY_L2_WEIGHT)
         self.assertIs(fresh.excess_tilt_l2.func,mdp.excess_tilt_l2)
         self.assertEqual(fresh.excess_tilt_l2.weight,FRESH_EXCESS_TILT_WEIGHT)
+        from thunder_lab3.tasks.thunder.config import (
+            FRESH_ASYMMETRIC_MAX_ROLL_DEG,
+            FRESH_MANEUVER_MAX_ROLL_DEG,
+            FRESH_SMOOTH_WHEEL_AIRBORNE_TURN_CMD,
+            FRESH_TOTAL_POWER_CAP_CLIMB_W,
+            FRESH_TRACK_LIN_VEL_XY_STD,
+        )
+        self.assertEqual(fresh.track_lin_vel_xy_exp.params['std'],FRESH_TRACK_LIN_VEL_XY_STD)
+        self.assertEqual(fresh.total_power_cap_l2.params['climb_cap_w'],FRESH_TOTAL_POWER_CAP_CLIMB_W)
+        self.assertEqual(fresh.total_power_cap_l2.params['climb_terrains'],mdp.UPHILL_POWER_TERRAINS)
         self.assertEqual(fresh.excess_tilt_l2.params,{
             'max_pitch_deg':FRESH_MAX_PITCH_DEG,'max_roll_deg':FRESH_MAX_ROLL_DEG,
             'max_pitch_down_deg':FRESH_MAX_PITCH_DOWN_DEG,'pitch_down_scale':FRESH_PITCH_DOWN_SCALE,
@@ -372,7 +382,11 @@ class FullContractTest(unittest.TestCase):
             'climb_max_pitch_down_deg':FRESH_CLIMB_MAX_PITCH_DOWN_DEG,
             'climb_pitch_down_scale':FRESH_CLIMB_PITCH_DOWN_SCALE,
             'climb_terrains':mdp.STAIRS_UP_TERRAINS,
-            'command_name':'base_velocity'})
+            'command_name':'base_velocity',
+            'maneuver_max_roll_deg':FRESH_MANEUVER_MAX_ROLL_DEG,
+            'maneuver_cmd_threshold':FRESH_SMOOTH_WHEEL_AIRBORNE_TURN_CMD,
+            'asymmetric_max_roll_deg':FRESH_ASYMMETRIC_MAX_ROLL_DEG,
+            'asymmetric_terrains':mdp.ASYMMETRIC_SPLIT_TERRAINS})
         self.assertFalse(hasattr(old,'excess_tilt_l2'))
         self.assertIs(fresh.lin_vel_z_l2.func,mdp.non_climbing_lin_vel_z_l2)
         self.assertEqual(fresh.lin_vel_z_l2.weight,-2.)
@@ -438,7 +452,7 @@ class FullContractTest(unittest.TestCase):
             'flat_lateral_ang_vel_l2','joint_acc_wheel_l2',
         ):
             self.assertIsNone(getattr(fresh,name),name)
-        self.assertEqual(fresh.track_lin_vel_xy_exp.params,{'command_name':'base_velocity','std':.5})
+        self.assertEqual(fresh.track_lin_vel_xy_exp.params,{'command_name':'base_velocity','std':FRESH_TRACK_LIN_VEL_XY_STD})
         self.assertEqual(fresh.track_ang_vel_z_exp.params,{'command_name':'base_velocity','std':FRESH_TRACK_YAW_STD})
         self.assertEqual(fresh.action_rate_l2.params,{'max_penalty':20.})
         self.assertEqual(fresh.action_smoothness_l2.params,{'max_penalty':50.})
@@ -461,14 +475,14 @@ class FullContractTest(unittest.TestCase):
         self.assertEqual(fresh.stair_wheel_lock_l2.params['hill_hold_scale'],FRESH_STAIR_WHEEL_LOCK_HILL_HOLD_SCALE)
         self.assertEqual(fresh.stair_wheel_lock_l2.params['hill_hold_l1_scale'],FRESH_STAIR_WHEEL_LOCK_HILL_HOLD_L1_SCALE)
         self.assertEqual(fresh.stair_wheel_lock_l2.params['hill_hold_terrains'],mdp.HILL_HOLD_TERRAINS)
-        self.assertEqual(fresh.stair_straight_course_l2.params['wz_l2_scale'],1.8)
+        self.assertEqual(fresh.stair_straight_course_l2.params['wz_l2_scale'],1.4)
         self.assertEqual(fresh.stair_straight_course_l2.params['vy_l2_scale'],1.0)
         self.assertEqual(fresh.stair_straight_course_l2.params['lat_deadband_m'],0.03)
         self.assertEqual(fresh.stair_straight_course_l2.params['lat_l2_scale'],0.0)
         self.assertEqual(fresh.stair_straight_course_l2.params['lat_l1_scale'],0.0)
         self.assertEqual(fresh.hip_pos_penalty_l1.params['outward_l2_scale'],20.0)
         self.assertEqual(fresh.hip_pos_penalty_l1.params['over_inward_l2_scale'],14.0)
-        self.assertEqual(fresh.hip_pos_penalty_l1.params['wall_lateral_floor'],0.10)
+        self.assertEqual(fresh.hip_pos_penalty_l1.params['wall_lateral_floor'],0.05)
         self.assertEqual(fresh.hip_splay_l2.params['lateral_std'],0.22)
         self.assertEqual(fresh.stair_wheel_lock_l2.params['reverse_yaw_scale'],0.8)
         self.assertEqual(fresh.stair_straight_course_l2.params['yaw_l2_scale'],16.0)
@@ -476,7 +490,7 @@ class FullContractTest(unittest.TestCase):
         self.assertEqual(fresh.rough_swing_clearance_reward.params['flat_turn_cmd_threshold'],0.15)
         self.assertEqual(fresh.rough_swing_clearance_reward.params['flat_turn_target_clearance_m'],0.075)
         self.assertEqual(fresh.rough_swing_clearance_reward.params['flat_turn_scale'],1.5)
-        self.assertEqual(fresh.wheel_slip_and_overspin_l2.params['gnd_lat_deadband'],0.12)
+        self.assertEqual(fresh.wheel_slip_and_overspin_l2.params['gnd_lat_deadband'],0.22)
         self.assertEqual(fresh.wheel_slip_and_overspin_l2.params['gnd_lat_scale'],1.5)
         self.assertEqual(
             fresh.wheel_slip_and_overspin_l2.params['gnd_lat_smooth_terrains'],
@@ -2323,7 +2337,7 @@ class FullContractTest(unittest.TestCase):
         )
         self.assertAlmostEqual(FRESH_HEIGHT_CLIMB_BOOST_M, 0.0, places=6)
         self.assertAlmostEqual(FRESH_HEIGHT_CLIMB_UPPER_TOL_M, 0.020, places=6)
-        self.assertAlmostEqual(STAIR_STRAIGHT_WZ_L2_SCALE, 1.8, places=6)
+        self.assertAlmostEqual(STAIR_STRAIGHT_WZ_L2_SCALE, 1.4, places=6)
 
         # Crossfall must keep 2.5x 4-wheel planted penalty BOTH when driving straight AND when turning/strafing,
         # and must not activate rough_trot_gait_reward on turns (prevents hanging downhill wheel -> +14 deg yaw).
@@ -2369,7 +2383,7 @@ class FullContractTest(unittest.TestCase):
         )
         self.assertAlmostEqual(MIRROR_LOSS_COEF, 8.0, places=6)
         self.assertAlmostEqual(STAIR_STRAIGHT_VY_L2_SCALE, 1.0, places=6)
-        self.assertAlmostEqual(STAIR_STRAIGHT_WZ_L2_SCALE, 1.8, places=6)
+        self.assertAlmostEqual(STAIR_STRAIGHT_WZ_L2_SCALE, 1.4, places=6)
         self.assertAlmostEqual(STAIR_STRAIGHT_LAT_DEADBAND_M, 0.03, places=6)
         self.assertAlmostEqual(STAIR_STRAIGHT_LAT_L2_SCALE, 0.0, places=6)
         self.assertAlmostEqual(STAIR_STRAIGHT_LAT_L1_SCALE, 0.0, places=6)
@@ -2443,6 +2457,111 @@ class FullContractTest(unittest.TestCase):
             cmd_box[0] = torch.tensor([[-0.60, 0.0, 0.0]] * 4)
             out_rev = course(env_c, **kw)
             self.assertEqual(out_rev.tolist(), [0.0, 0.0, 0.0, 0.0])
+
+    def test_v070_climb_power_relief_and_maneuver_asymmetric_roll_guards(self):
+        from thunder_lab3.tasks.thunder.config import (
+            FRESH_ASYMMETRIC_MAX_ROLL_DEG,
+            FRESH_MANEUVER_MAX_ROLL_DEG,
+            FRESH_STAIR_WHEEL_LOCK_DEADBAND_MPS,
+            FRESH_TOTAL_POWER_CAP_CLIMB_W,
+            FRESH_TOTAL_POWER_CAP_W,
+            FRESH_TRACK_LIN_VEL_XY_STD,
+            FRESH_TRACK_LIN_VEL_XY_WEIGHT,
+            FRESH_VELOCITY_STALL_SMOOTH_TARGET_RATIO,
+            FRESH_VELOCITY_STALL_TARGET_RATIO,
+            FRESH_WHEEL_GND_LAT_DEADBAND,
+            STAIR_OMNI_CMD_PROB,
+            STAIR_STRAIGHT_CMD_PROB,
+            STAIR_UP_REVERSE_CLIMB_PROB,
+            STAIR_UP_REVERSE_MAX_LEVEL,
+        )
+        self.assertAlmostEqual(FRESH_TRACK_LIN_VEL_XY_WEIGHT, 3.5, places=6)
+        self.assertAlmostEqual(FRESH_TRACK_LIN_VEL_XY_STD, 0.35, places=6)
+        self.assertAlmostEqual(FRESH_VELOCITY_STALL_TARGET_RATIO, 0.68, places=6)
+        self.assertAlmostEqual(FRESH_VELOCITY_STALL_SMOOTH_TARGET_RATIO, 0.80, places=6)
+        self.assertAlmostEqual(FRESH_TOTAL_POWER_CAP_W, 450.0, places=6)
+        self.assertAlmostEqual(FRESH_TOTAL_POWER_CAP_CLIMB_W, 650.0, places=6)
+        self.assertAlmostEqual(FRESH_STAIR_WHEEL_LOCK_DEADBAND_MPS, 1.15, places=6)
+        self.assertAlmostEqual(FRESH_MANEUVER_MAX_ROLL_DEG, 5.0, places=6)
+        self.assertAlmostEqual(FRESH_ASYMMETRIC_MAX_ROLL_DEG, 8.0, places=6)
+        self.assertAlmostEqual(FRESH_WHEEL_GND_LAT_DEADBAND, 0.22, places=6)
+        self.assertAlmostEqual(STAIR_STRAIGHT_CMD_PROB, 0.30, places=6)
+        self.assertAlmostEqual(STAIR_OMNI_CMD_PROB, 0.30, places=6)
+        self.assertEqual(STAIR_UP_REVERSE_MAX_LEVEL, 8)
+        self.assertAlmostEqual(STAIR_UP_REVERSE_CLIMB_PROB, 0.25, places=6)
+
+        class _Scene(dict):
+            pass
+
+        # 1) total_power_cap_l2: 600 W positive mechanical power is penalized on flat & stairs_down,
+        #    but 0.0 on stairs_up & slope_up (climb_cap_w=650 W).
+        sc_p = _Scene(robot=NS(data=NS(
+            joint_vel=torch.full((4, 2), 6.0),
+            applied_torque=torch.full((4, 2), 50.0),  # 2 * 6 * 50 = 600 W
+        )))
+        sc_p.terrain = NS(cfg=NS(terrain_type='generator', terrain_generator=NS(sub_terrains={
+            'flat': None, 'pyramid_stairs': None, 'pyramid_stairs_inv': None, 'hf_pyramid_slope_inv': None,
+        })), terrain_types=torch.tensor([0, 1, 2, 3]))
+        env_p = NS(num_envs=4, device=torch.device('cpu'), scene=sc_p)
+        p_masks = {
+            'flat': torch.tensor([True, False, False, False]),
+            'pyramid_stairs': torch.tensor([False, True, False, False]),
+            'pyramid_stairs_inv': torch.tensor([False, False, True, False]),
+            'hf_pyramid_slope_inv': torch.tensor([False, False, False, True]),
+        }
+        with patch.object(mdp, 'get_terrain_masks', return_value=p_masks):
+            p_out = mdp.total_power_cap_l2(
+                env_p, NS(name='robot', joint_ids=[0, 1]),
+                cap_w=450.0, scale_w=200.0, max_penalty=4.0,
+                climb_cap_w=650.0, climb_terrains=mdp.UPHILL_POWER_TERRAINS,
+            )
+        self.assertAlmostEqual(float(p_out[0]), (150.0 / 200.0) ** 2, places=6)
+        self.assertAlmostEqual(float(p_out[1]), (150.0 / 200.0) ** 2, places=6)
+        self.assertAlmostEqual(float(p_out[2]), 0.0, places=6)
+        self.assertAlmostEqual(float(p_out[3]), 0.0, places=6)
+
+        # 2) excess_tilt_l2 maneuver + asymmetric roll relaxation & exact L/R mirror invariance:
+        #    Env 0: flat straight @ +4 deg roll -> penalized (>1.5 deg)
+        #    Env 1: flat lateral vy=+0.5 @ +4 deg roll -> 0.0 (<=5.0 deg maneuver deadband)
+        #    Env 2: flat lateral vy=-0.5 @ -4 deg roll -> 0.0 (exact L/R mirror)
+        #    Env 3: ramp_stair_split_up straight @ +7 deg roll -> 0.0 (<=8.0 deg asymmetric deadband)
+        #    Env 4: crossfall straight @ +7 deg roll -> penalized (>1.5 deg; crossfall stays razor-flat!)
+        def _g_roll(deg):
+            r = math.radians(deg)
+            return [0.0, math.sin(r), -math.cos(r)]
+        sc_r = _Scene(robot=NS(data=NS(
+            projected_gravity_b=torch.tensor([
+                _g_roll(+4.0), _g_roll(+4.0), _g_roll(-4.0), _g_roll(+7.0), _g_roll(+7.0),
+            ], dtype=torch.float32),
+        )))
+        sc_r.terrain = NS(cfg=NS(terrain_type='generator', terrain_generator=NS(sub_terrains={
+            'flat': None, 'ramp_stair_split_up': None, 'crossfall': None,
+        })), terrain_types=torch.tensor([0, 0, 0, 1, 2]))
+        cmds_r = torch.tensor([
+            [1.0, 0.0, 0.0],
+            [0.0, +0.5, 0.0],
+            [0.0, -0.5, 0.0],
+            [0.7, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+        ])
+        env_r = NS(num_envs=5, device=torch.device('cpu'), scene=sc_r, command_manager=NS(get_command=lambda _: cmds_r))
+        r_masks = {
+            'flat': torch.tensor([True, True, True, False, False]),
+            'ramp_stair_split_up': torch.tensor([False, False, False, True, False]),
+            'crossfall': torch.tensor([False, False, False, False, True]),
+        }
+        with patch.object(mdp, 'get_terrain_masks', return_value=r_masks):
+            r_out = mdp.excess_tilt_l2(
+                env_r, max_pitch_deg=42.0, max_roll_deg=1.5, roll_scale=4.5,
+                command_name='base_velocity',
+                maneuver_max_roll_deg=5.0, maneuver_cmd_threshold=0.15,
+                asymmetric_max_roll_deg=8.0, asymmetric_terrains=mdp.ASYMMETRIC_SPLIT_TERRAINS,
+            )
+        self.assertGreater(float(r_out[0]), 0.0)
+        self.assertAlmostEqual(float(r_out[1]), 0.0, places=6)
+        self.assertAlmostEqual(float(r_out[2]), 0.0, places=6)
+        self.assertAlmostEqual(float(r_out[3]), 0.0, places=6)
+        self.assertGreater(float(r_out[4]), 0.0)
 
 
 if __name__=='__main__':unittest.main()

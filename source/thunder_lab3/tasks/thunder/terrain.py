@@ -270,7 +270,17 @@ class ThunderExactStairsGenerator(PerSubTerrainSlopeThresholdGenerator):
                 float(cfg.step_height_range[1]) - float(cfg.step_height_range[0])
             )
             if len(width_range) == 2 and float(width_range[1]) > float(width_range[0]):
-                step_width = float(self.np_rng.uniform(float(width_range[0]), float(width_range[1])))
+                lo_w, hi_w = float(width_range[0]), float(width_range[1])
+                # v0.7.0: for wide-tread stairs spanning [0.35, 0.95] m, allocate 50% of tiles to the
+                # 0.35-0.55 m wheelbase-resonance band (40x25 cm) and 50% to 0.55-0.95 m outdoor plazas.
+                if hi_w - lo_w >= 0.40 and lo_w <= 0.40 and hi_w >= 0.80:
+                    mid_w = 0.55
+                    if float(self.np_rng.random()) < 0.5:
+                        step_width = float(self.np_rng.uniform(lo_w, mid_w))
+                    else:
+                        step_width = float(self.np_rng.uniform(mid_w, hi_w))
+                else:
+                    step_width = float(self.np_rng.uniform(lo_w, hi_w))
             else:
                 step_width = float(cfg.step_width)
             inverted = isinstance(cfg, terrain_gen.MeshInvertedPyramidStairsTerrainCfg)

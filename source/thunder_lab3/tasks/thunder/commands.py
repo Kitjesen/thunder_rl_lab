@@ -403,8 +403,10 @@ class ThunderRLGymVelocityCommand(TerrainProgress, RLGymVelCommand):
                 self.velocity_command_b[s_ids, 2] = 0.0
                 self._requested_velocity_command_b[s_ids, 1] = 0.0
                 self._requested_velocity_command_b[s_ids, 2] = 0.0
+        new_moving = torch.linalg.vector_norm(self.velocity_command_b[ids, :2], dim=1) > 0.1
         if omni_prob > 0.0:
-            omni_elig = stair_or_curb & (~straight_mask) & (~rev_climb_mask)
+            # Only convert moving resamples into omni drills so upstream's standing [0,0,0] budget stays intact!
+            omni_elig = stair_or_curb & new_moving & (~straight_mask) & (~rev_climb_mask)
             omni_mask = omni_elig & (torch.rand(len(ids), device=self.device) < omni_prob)
             if bool(omni_mask.any()):
                 o_ids = ids[omni_mask]
