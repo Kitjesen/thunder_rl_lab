@@ -87,6 +87,7 @@ from thunder_lab3.tasks.thunder.config import (
     STAIR_STRAIGHT_COURSE_WEIGHT,
     STAIR_STRAIGHT_MAX_PENALTY,
     STAIR_STRAIGHT_ROLL_DEADBAND,
+    STAIR_STRAIGHT_ROLL_WEIGHT,
     STAIR_STRAIGHT_VY_WEIGHT,
     STAIR_STRAIGHT_WZ_DEADBAND_RAD_S,
     STAIR_STRAIGHT_WZ_WEIGHT,
@@ -132,8 +133,8 @@ except ImportError:
 
 class CeramicTileV006OfflineTests(unittest.TestCase):
     def test_v006_constants_target_ceramic_tile_and_bidirectional_stairs(self):
-        self.assertEqual(VERSION, "0.0.13j")
-        self.assertEqual(TERRAIN_SCHEMA, "thunder_locomotion_v0_0_13j")
+        self.assertEqual(VERSION, "0.0.13k")
+        self.assertEqual(TERRAIN_SCHEMA, "thunder_locomotion_v0_0_13k")
         self.assertEqual(TERRAIN_BASE_FRICTION, 0.01)
         self.assertEqual(DEFAULT_ROBOT_FRICTION, 0.85)
         self.assertEqual(CERAMIC_TILE_FRICTION_RANGE, (0.22, 0.58))
@@ -178,8 +179,8 @@ class CeramicTileV006OfflineTests(unittest.TestCase):
         self.assertEqual(ENTROPY_ANNEAL_END_LOCAL_ITER, 1200)
         self.assertEqual(WHEEL_SLIP_L2_WEIGHT, -0.12)
         self.assertEqual(WHEEL_SLIP_DEADBAND_MPS, 0.25)
-        self.assertEqual(AIRBORNE_WHEEL_SPIN_L2_WEIGHT, -0.05)
-        self.assertEqual(AIRBORNE_WHEEL_SPIN_MARGIN_MPS, 0.45)
+        self.assertEqual(AIRBORNE_WHEEL_SPIN_L2_WEIGHT, -0.18)
+        self.assertEqual(AIRBORNE_WHEEL_SPIN_MARGIN_MPS, 0.35)
         self.assertEqual(HIP_TORQUE_DEADBAND_NM, 5.5)
         self.assertEqual(HIP_TORQUE_DEADBAND_WEIGHT, -1.8e-3)
         self.assertEqual(HIP_TORQUE_FLAT_SCALE, 2.2)
@@ -210,7 +211,8 @@ class CeramicTileV006OfflineTests(unittest.TestCase):
         self.assertEqual(STAIR_STRAIGHT_CMD_PROB, 0.72)
         self.assertEqual(STAIR_STRAIGHT_COURSE_WEIGHT, -1.10)
         self.assertEqual(STAIR_STRAIGHT_YAW_DEADBAND_RAD, 0.008)
-        self.assertEqual(STAIR_STRAIGHT_ROLL_DEADBAND, 0.060)
+        self.assertEqual(STAIR_STRAIGHT_ROLL_DEADBAND, 0.045)
+        self.assertEqual(STAIR_STRAIGHT_ROLL_WEIGHT, 24.0)
         self.assertEqual(STAIR_STRAIGHT_YAW_L1_WEIGHT, 2.5)
         self.assertEqual(STAIR_STRAIGHT_YAW_WEIGHT, 18.0)
         self.assertEqual(STAIR_STRAIGHT_VY_WEIGHT, 3.0)
@@ -219,7 +221,7 @@ class CeramicTileV006OfflineTests(unittest.TestCase):
         self.assertEqual(STAIR_STRAIGHT_MAX_PENALTY, 5.0)
         self.assertEqual(STAIR_RISER_IMPACT_THRESHOLD_N, 300.0)
         self.assertEqual(STAIR_RISER_IMPACT_SCALE_N, 250.0)
-        self.assertEqual(STAIR_RISER_IMPACT_WEIGHT, -0.25)
+        self.assertEqual(STAIR_RISER_IMPACT_WEIGHT, -0.40)
         self.assertEqual(STAIR_RISER_IMPACT_MAX_PENALTY, 8.0)
         self.assertEqual(BRAKING_PITCH_ROLL_RATE_L2_WEIGHT, -0.22)
         self.assertEqual(REGEN_BUS_POWER_THRESHOLD_W, 220.0)
@@ -370,7 +372,7 @@ class CeramicTileV006IsaacLabTests(unittest.TestCase):
             max_penalty=16.0,
         )
         torch.testing.assert_close(loss[0], torch.tensor(0.0), atol=1e-5, rtol=0)
-        torch.testing.assert_close(loss[1], torch.tensor((3.27 - 1.25) ** 2), atol=1e-4, rtol=0)
+        torch.testing.assert_close(loss[1], torch.tensor((3.27 - (0.8 + AIRBORNE_WHEEL_SPIN_MARGIN_MPS)) ** 2), atol=1e-4, rtol=0)
         torch.testing.assert_close(loss[2], torch.tensor(0.0), atol=1e-5, rtol=0)
         torch.testing.assert_close(loss[3], torch.tensor(0.0), atol=1e-5, rtol=0)
         torch.testing.assert_close(loss[4], torch.tensor(16.0), atol=1e-5, rtol=0)
@@ -837,13 +839,13 @@ class CeramicTileV006IsaacLabTests(unittest.TestCase):
             # Step 1: snapshot refs -> all zero
             loss1 = term(env)
             torch.testing.assert_close(loss1, torch.zeros(4), atol=1e-6, rtol=0)
-            # Step 2: env 1 tiny staggered step (+0.004 rad within +-0.005 deadband, |wz|=0.14<=0.15, |g_y|=0.05<=0.060) at fast vx=1.0 -> tiny vy_course only;
+            # Step 2: env 1 tiny staggered step (+0.004 rad within +-0.008 deadband, |wz|=0.14<=0.15, |g_y|=0.04<=0.045) at fast vx=1.0 -> tiny vy_course only;
             #         env 2 moves straight along its +20 deg oblique heading even with g_y=0.12 -> 0.0 (no oblique roll conflict)
             env.episode_length_buf[:] = 20
             lin[1, 0] = 1.0
             lin[2, 0] = 0.8
             ang[1, 2] = 0.14
-            grav[1, 1] = 0.05
+            grav[1, 1] = 0.04
             grav[2, 1] = 0.12
             quat[:] = quat_from_euler_xyz(torch.zeros(4), torch.zeros(4), torch.tensor([0.0, 0.004, 0.35, 0.5]))
             loss2 = term(env, normal_realign_prob=0.0, stairs_down_scale=1.0)
@@ -869,7 +871,7 @@ class CeramicTileV006IsaacLabTests(unittest.TestCase):
                 + STAIR_STRAIGHT_YAW_WEIGHT * ye**2
                 + STAIR_STRAIGHT_VY_WEIGHT * (vy_c**2)
                 + STAIR_STRAIGHT_WZ_WEIGHT * (we**2)
-                + 8.0 * ge**2,
+                + STAIR_STRAIGHT_ROLL_WEIGHT * ge**2,
             )
             torch.testing.assert_close(loss3[1], torch.tensor(expected_1), atol=1e-4, rtol=0)
 
@@ -1078,8 +1080,8 @@ class CeramicTileV006IsaacLabTests(unittest.TestCase):
         self.assertTrue(bool((term.velocity_command_b[:, 0] >= 0.0).all()))
         moving = torch.linalg.vector_norm(term.velocity_command_b[:, :2], dim=1) > 0.1
         self.assertTrue(bool(moving.any()))
-        self.assertTrue(bool((term.time_left[moving] <= 3.61).all()))
-        self.assertTrue(bool((term.time_left[moving] >= 1.79).all()))
+        self.assertTrue(bool((term.time_left[moving] <= 4.61).all()))
+        self.assertTrue(bool((term.time_left[moving] >= 2.59).all()))
         # Scheduled short-approach envs mark pending_stair_maneuver and fire deterministically at ep_len >= 80
         # without double-rolling p^2; steady non-maneuver corridor resamples never keep -vx into the back cliff.
         self.assertTrue(bool(term.pending_stair_maneuver[moving].all()))
@@ -1206,6 +1208,139 @@ class CeramicTileV006IsaacLabTests(unittest.TestCase):
                 patch.object(mdp_terms.lab_mdp, "illegal_contact", side_effect=fake_illegal):
             killed = mdp_terms.base_contact(b_env, scfg)
         self.assertEqual(killed.tolist(), [True, False, True, False])
+
+    def test_v0013k_flat_estop_zero_stomp_stair_hold_and_realhw_quality(self):
+        from isaaclab.managers import SceneEntityCfg
+        from thunder_lab3.tasks.thunder.config import (
+            FLAT_STAND_WHEEL_AIR_SCALE,
+            FLAT_STAND_WHEEL_AIR_VEL_STD,
+            FRESH_JOINT_POS_LIMITS_WEIGHT,
+            STAIR_STANDSTILL_HOLD_WEIGHT,
+        )
+        from thunder_lab3.tasks.thunder.mdp import terms as mdp_terms
+
+        self.assertEqual(FLAT_STAND_WHEEL_AIR_SCALE, 5.0)
+        self.assertEqual(FRESH_JOINT_POS_LIMITS_WEIGHT, -4.5)
+        self.assertEqual(STAIR_STANDSTILL_HOLD_WEIGHT, -1.5)
+
+        # 1. Flat e-stop zero-stomp: standing low-speed flat lifts get 5x (-5.0/wheel); high-speed braking
+        #    decays smoothly to ~1x; moving flat stays 1x; flat pure-yaw keeps 2-wheel trot free; stairs stay 0.
+        n = 5
+        forces = torch.zeros(n, 4, 3)
+        forces[:, [0, 3], 2] = 120.0  # 2 wheels airborne in every env
+        cmds = torch.tensor([
+            [0.0, 0.0, 0.0],   # env 0: flat standing settled (v=0) -> 2 * 5.0 = 10.0
+            [0.0, 0.0, 0.0],   # env 1: flat high-speed braking (v=3.0) -> ~2.0
+            [0.8, 0.0, 0.0],   # env 2: flat moving -> 2.0
+            [0.0, 0.0, 1.5],   # env 3: flat pure yaw -> 0.0 (2 air allowed)
+            [0.0, 0.0, 0.0],   # env 4: stairs_up standing -> 0.0 (handled by stair_standstill_hold_l2)
+        ])
+        vels = torch.tensor([
+            [0.0, 0.0, 0.0],
+            [3.0, 0.0, 0.0],
+            [0.8, 0.0, 0.0],
+            [0.0, 0.0, 0.0],
+            [0.0, 0.0, 0.0],
+        ])
+        robot = NS(data=NS(root_lin_vel_b=NS(torch=vels)))
+        sensor = NS(data=NS(net_normal_forces_w=NS(torch=forces)))
+        class _S(dict):
+            sensors = {"contact_forces": sensor}
+        env = NS(
+            num_envs=n,
+            device="cpu",
+            scene=_S(robot=robot),
+            command_manager=NS(get_command=lambda _: cmds),
+        )
+        scfg = SceneEntityCfg("contact_forces")
+        scfg.body_ids = [0, 1, 2, 3]
+        flat_mask = torch.tensor([True, True, True, True, False])
+        with patch.object(
+            mdp_terms,
+            "_terrain_type_mask",
+            side_effect=lambda _e, ts: flat_mask if "flat" in ts else torch.zeros(n, dtype=torch.bool),
+        ):
+            air = mdp_terms.smooth_terrain_wheel_airborne(
+                env, scfg,
+                pure_yaw_allow_air_wheels=2.0,
+                flat_stand_scale=FLAT_STAND_WHEEL_AIR_SCALE,
+                flat_stand_vel_std=FLAT_STAND_WHEEL_AIR_VEL_STD,
+            )
+        torch.testing.assert_close(air[0], torch.tensor(10.0), atol=1e-4, rtol=0)
+        self.assertLess(float(air[1]), 2.01)
+        self.assertGreaterEqual(float(air[1]), 1.99)
+        torch.testing.assert_close(air[2], torch.tensor(2.0), atol=1e-4, rtol=0)
+        torch.testing.assert_close(air[3], torch.tensor(0.0), atol=1e-5, rtol=0)
+        torch.testing.assert_close(air[4], torch.tensor(0.0), atol=1e-5, rtol=0)
+
+        # 2. _flat_steady_straight_gate re-enables immediately once e-stop decelerates < 0.25 m/s even while timer > 0.
+        tau_w = torch.tensor([
+            [0.35, -0.62, 1.97, 1.27],  # env 0: standing settled (v=0.05, timer=1.0) -> ACTIVE (> 4.0)
+            [0.35, -0.62, 1.97, 1.27],  # env 1: still braking fast (v=1.80, timer=1.0) -> 0.0
+        ])
+        w_cmds = torch.zeros(2, 3)
+        w_vels = torch.tensor([[0.05, 0.0, 0.0], [1.80, 0.0, 0.0]])
+        w_env = NS(
+            num_envs=2,
+            device="cpu",
+            scene={"robot": NS(data=NS(applied_torque=NS(torch=tau_w), root_lin_vel_b=NS(torch=w_vels)))},
+            command_manager=NS(
+                get_command=lambda _: w_cmds,
+                get_term=lambda _: NS(transient_timer=torch.tensor([1.0, 1.0])),
+            ),
+        )
+        wcfg = SceneEntityCfg("robot")
+        wcfg.joint_ids = [0, 1, 2, 3]
+        with patch.object(mdp_terms, "_terrain_type_mask", return_value=torch.tensor([True, True])):
+            wf = mdp_terms.flat_wheel_torque_fight_l2(w_env, wcfg)
+        self.assertGreater(float(wf[0]), 4.0)
+        torch.testing.assert_close(wf[1], torch.tensor(0.0), atol=1e-6, rtol=0)
+
+        # 3. stair_standstill_hold_l2: stops post-e-stop uphill creep & prolonged wheel hover after 0.45 s grace,
+        #    while staying strictly zero during initial 0.45 s settle step, slow creep, spot yaw, flat, and dead-still.
+        m = 6
+        s_cmds = torch.tensor([
+            [0.0, 0.0, 0.0],   # env 0: stairs standstill past grace, creeping 0.08 m/s + 1 wheel airborne -> penalized
+            [0.0, 0.0, 0.0],   # env 1: stairs standstill inside 0.45 s settle grace (timer=1.30) -> 0.0
+            [0.15, 0.0, 0.0],  # env 2: slow stair creep cmd -> 0.0
+            [0.0, 0.0, 1.2],   # env 3: mid-stair spot yaw cmd -> 0.0
+            [0.0, 0.0, 0.0],   # env 4: flat standstill -> 0.0
+            [0.0, 0.0, 0.0],   # env 5: stairs dead-still, 4 wheels grounded, dq=0 -> 0.0
+        ])
+        s_vels = torch.tensor([
+            [0.08, 0.0, 0.0],
+            [0.25, 0.0, 0.0],
+            [0.15, 0.0, 0.0],
+            [0.05, 0.0, 0.0],
+            [0.08, 0.0, 0.0],
+            [0.0, 0.0, 0.0],
+        ])
+        s_dq = torch.zeros(m, 12)
+        s_dq[0, :4] = 2.0
+        s_forces = torch.zeros(m, 4, 3)
+        s_forces[:, :, 2] = 120.0
+        s_forces[0, 1, 2] = 0.0  # 1 wheel hovering
+        s_grav = torch.tensor([[0.0, 0.0, -1.0]] * m)
+        s_timer = torch.tensor([0.80, 1.30, 0.0, 0.0, 0.0, 0.0])
+        s_robot = NS(data=NS(root_lin_vel_b=NS(torch=s_vels), joint_vel=NS(torch=s_dq), projected_gravity_b=NS(torch=s_grav)))
+        s_sensor = NS(data=NS(net_normal_forces_w=NS(torch=s_forces)))
+        class _SS(dict):
+            sensors = {"contact_forces": s_sensor}
+        s_env = NS(
+            num_envs=m,
+            device="cpu",
+            episode_length_buf=torch.full((m,), 100, dtype=torch.long),
+            scene=_SS(robot=s_robot),
+            command_manager=NS(get_command=lambda _: s_cmds, get_term=lambda _: NS(transient_timer=s_timer)),
+        )
+        lcfg = SceneEntityCfg("robot")
+        lcfg.joint_ids = list(range(12))
+        stair_mask = torch.tensor([True, True, True, True, False, True])
+        with patch.object(mdp_terms, "_terrain_type_mask", return_value=stair_mask):
+            hold = mdp_terms.stair_standstill_hold_l2(s_env, lcfg, scfg)
+        # env 0: creep=(0.08/0.10)^2=0.64 + air=0.50 + dq=0.015*16=0.24 -> 1.38
+        torch.testing.assert_close(hold[0], torch.tensor(1.38), atol=1e-4, rtol=0)
+        torch.testing.assert_close(hold[1:], torch.zeros(5), atol=1e-6, rtol=0)
 
 
 if __name__ == "__main__":

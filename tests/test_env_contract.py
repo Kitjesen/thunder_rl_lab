@@ -12,6 +12,7 @@ from thunder_lab3.tasks.thunder.env_cfg import (RewardsCfg,FreshRewardsCfg,Comma
     ThunderNewposeEnvCfg,ThunderNewposePlayEnvCfg,ThunderFreshEnvCfg,ThunderFreshPlayEnvCfg,HIPS,THIGH_CALF)
 from thunder_lab3.tasks.thunder.config import (
     BOXES_MAX_ADJACENT_DROP_M,BOXES_PROPORTION,CONTACT_FORCE_THRESHOLD_N,EVAL_TERRAIN_MAP,FLAT_PROPORTION,
+    FLAT_STAND_WHEEL_AIR_SCALE,FLAT_STAND_WHEEL_AIR_VEL_STD,
     FRESH_ACTION_RATE_L2_WEIGHT,FRESH_ACTION_SMOOTHNESS_L2_WEIGHT,
     FRESH_EXCESS_TILT_WEIGHT,FRESH_FLAT_ORIENTATION_L2_WEIGHT,FRESH_FLAT_POSTURE_SCALE,
     FRESH_HEIGHT_FINAL_SCALE,FRESH_HEIGHT_MAX_REF_LAG,FRESH_HEIGHT_MAX_REF_SPEED,FRESH_HEIGHT_MIN_NORMAL_COS,
@@ -19,7 +20,7 @@ from thunder_lab3.tasks.thunder.config import (
     FRESH_HIP_OUTWARD_L1_SCALE,FRESH_HIP_OUTWARD_L2_SCALE,
     FRESH_HIP_OVER_INWARD_L2_SCALE,FRESH_HIP_OVER_INWARD_RAD,
     FRESH_HIP_POS_PENALTY_WEIGHT,FRESH_HIP_STRAIGHT_SCALE,FRESH_HIP_TUCK_TARGET_RAD,
-    FRESH_JOINT_NEG_POWER_SCALE,FRESH_JOINT_POS_PENALTY_WEIGHT,FRESH_JOINT_POWER_WEIGHT,FRESH_JOINT_TORQUES_L2_WEIGHT,
+    FRESH_JOINT_NEG_POWER_SCALE,FRESH_JOINT_POS_LIMITS_WEIGHT,FRESH_JOINT_POS_PENALTY_WEIGHT,FRESH_JOINT_POWER_WEIGHT,FRESH_JOINT_TORQUES_L2_WEIGHT,
     FRESH_LEG_JOINT_VEL_L2_WEIGHT,FRESH_MAX_PITCH_DEG,FRESH_MAX_ROLL_DEG,FRESH_STAIR_YAW_MAX_ROLL_DEG,
     FRESH_OBSTACLE_STRIDE_MAX_S,FRESH_OBSTACLE_STRIDE_MIN_S,FRESH_OBSTACLE_STRIDE_WEIGHT,
     FRESH_OBSTACLE_TROT_WEIGHT,FRESH_POSTURE_L2_SCALE,FRESH_PURE_YAW_ALLOW_AIR_WHEELS,
@@ -33,7 +34,7 @@ from thunder_lab3.tasks.thunder.config import (
     FRESH_TRACK_YAW_STD,FRESH_TRACK_YAW_WIDE_MIN_CMD_RAD_S,FRESH_TRACK_YAW_WIDE_STD,FRESH_TRACK_YAW_WIDE_WEIGHT,FRESH_WHEEL_CONTACT_THRESHOLD_N,FRESH_WHEEL_TORQUES_L2_WEIGHT,
     HIP_TORQUE_DEADBAND_NM,HIP_TORQUE_DEADBAND_WEIGHT,LEG_TORQUE_BARRIER_NM,LEG_TORQUE_BARRIER_WEIGHT,
     MAX_INIT_TERRAIN_LEVEL,PURE_YAW_TROT_RHYTHM_WEIGHT,RANDOM_ROUGH_PROPORTION,REGEN_BUS_POWER_THRESHOLD_W,REGEN_POWER_BARRIER_WEIGHT,SLOPE_DOWN_PROPORTION,SOLVER_NJMAX,
-    STAIR_STEP_WIDTH_RANGE,STAIR_STRAIGHT_ALIGN_BONUS_WEIGHT,STAIR_STRAIGHT_COURSE_WEIGHT,STAIR_STRAIGHT_YAW_DEADBAND_RAD,STAIRS_DOWN_IMPACT_THRESHOLD_N,STAIRS_DOWN_SOFT_DESCENT_WEIGHT,STAIRS_UP_PROPORTION,TERRAIN_SCHEMA,TRACK_YAW_STAIR_PURE_SCALE,
+    STAIR_STANDSTILL_HOLD_WEIGHT,STAIR_STEP_WIDTH_RANGE,STAIR_STRAIGHT_ALIGN_BONUS_WEIGHT,STAIR_STRAIGHT_COURSE_WEIGHT,STAIR_STRAIGHT_YAW_DEADBAND_RAD,STAIRS_DOWN_IMPACT_THRESHOLD_N,STAIRS_DOWN_SOFT_DESCENT_WEIGHT,STAIRS_UP_PROPORTION,TERRAIN_SCHEMA,TRACK_YAW_STAIR_PURE_SCALE,
     UNDESIRED_CONTACT_FINAL_UPDATE,UNDESIRED_CONTACT_FINAL_WEIGHT,
     UNDESIRED_CONTACT_FORCE_SCALE_N,UNDESIRED_CONTACT_MAX_FORCE_PENALTY,UNDESIRED_CONTACT_MAX_TOTAL,
     UNDESIRED_CONTACT_SMOOTH_SCALE,UNDESIRED_CONTACT_SMOOTH_THRESHOLD_N,
@@ -282,10 +283,10 @@ class FullContractTest(unittest.TestCase):
         from go2_rl_lab.tasks.mixed.env_cfg import RewardsCfg as Go2RewardsCfg
         official=Go2RewardsCfg()
         for name in ('track_ang_vel_z_exp','joint_acc_l2',
-                'joint_pos_limits',
                 'joint_pos_penalty_l1'):
             expected=getattr(official,name).weight
             self.assertEqual(getattr(fresh,name).weight,getattr(expected,'newton_mjwarp',expected),name)
+        self.assertEqual(fresh.joint_pos_limits.weight,FRESH_JOINT_POS_LIMITS_WEIGHT)
         self.assertIs(fresh.track_lin_vel_xy_exp.func,mdp.track_lin_vel_xy_dual_exp)
         self.assertEqual(fresh.track_lin_vel_xy_exp.weight,FRESH_TRACK_LIN_WEIGHT)
         self.assertIs(fresh.joint_power.func,mdp.asymmetric_joint_power)
@@ -350,6 +351,11 @@ class FullContractTest(unittest.TestCase):
         self.assertEqual(fresh.smooth_wheel_airborne.params['slope_scale'],FRESH_SLOPE_WHEEL_AIR_SCALE)
         self.assertEqual(fresh.smooth_wheel_airborne.params['stairs_down_scale'],FRESH_STAIRS_DOWN_WHEEL_AIR_SCALE)
         self.assertEqual(fresh.smooth_wheel_airborne.params['pure_yaw_allow_air_wheels'],FRESH_PURE_YAW_ALLOW_AIR_WHEELS)
+        self.assertEqual(fresh.smooth_wheel_airborne.params['flat_stand_scale'],FLAT_STAND_WHEEL_AIR_SCALE)
+        self.assertEqual(fresh.smooth_wheel_airborne.params['flat_stand_vel_std'],FLAT_STAND_WHEEL_AIR_VEL_STD)
+        self.assertIs(fresh.stair_standstill_hold_l2.func,mdp.stair_standstill_hold_l2)
+        self.assertEqual(fresh.stair_standstill_hold_l2.weight,STAIR_STANDSTILL_HOLD_WEIGHT)
+        self.assertFalse(hasattr(old,'stair_standstill_hold_l2'))
         self.assertIs(fresh.pure_yaw_trot_rhythm.func,mdp.PureYawTrotRhythm)
         self.assertEqual(fresh.pure_yaw_trot_rhythm.weight,PURE_YAW_TROT_RHYTHM_WEIGHT)
         self.assertFalse(hasattr(old,'pure_yaw_trot_rhythm'))

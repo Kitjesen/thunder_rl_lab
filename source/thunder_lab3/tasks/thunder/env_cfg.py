@@ -32,6 +32,8 @@ from .config import (
     CONTACT_FORCE_THRESHOLD_N,
     EVAL_TERRAIN_MAP,
     FLAT_LEG_TORQUE_STRAIGHT_SCALE,
+    FLAT_STAND_WHEEL_AIR_SCALE,
+    FLAT_STAND_WHEEL_AIR_VEL_STD,
     FLAT_WHEEL_TORQUE_FIGHT_WEIGHT,
     FRESH_ACTION_RATE_L2_WEIGHT,
     FRESH_ACTION_SMOOTHNESS_L2_WEIGHT,
@@ -55,6 +57,7 @@ from .config import (
     FRESH_HIP_STRAIGHT_SCALE,
     FRESH_HIP_TUCK_TARGET_RAD,
     FRESH_JOINT_NEG_POWER_SCALE,
+    FRESH_JOINT_POS_LIMITS_WEIGHT,
     FRESH_JOINT_POS_PENALTY_WEIGHT,
     FRESH_JOINT_POWER_WEIGHT,
     FRESH_JOINT_TORQUES_L2_WEIGHT,
@@ -143,12 +146,19 @@ from .config import (
     STAIR_STALL_MIN_CMD_MPS,
     STAIR_STALL_PENALTY_WEIGHT,
     STAIR_STALL_TARGET_PROGRESS_RATIO,
+    STAIR_STANDSTILL_AIR_WHEEL_WEIGHT,
+    STAIR_STANDSTILL_GRACE_S,
+    STAIR_STANDSTILL_HOLD_WEIGHT,
+    STAIR_STANDSTILL_LEG_VEL_WEIGHT,
+    STAIR_STANDSTILL_MAX_PENALTY,
+    STAIR_STANDSTILL_VEL_SCALE_MPS,
     STAIR_STRAIGHT_ALIGN_BONUS_WEIGHT,
     STAIR_STRAIGHT_ALIGN_YAW_STD_RAD,
     STAIR_STRAIGHT_COURSE_WEIGHT,
     STAIR_STRAIGHT_DOWN_SCALE,
     STAIR_STRAIGHT_MAX_PENALTY,
     STAIR_STRAIGHT_ROLL_DEADBAND,
+    STAIR_STRAIGHT_ROLL_WEIGHT,
     STAIR_STRAIGHT_VY_WEIGHT,
     STAIR_STRAIGHT_WZ_DEADBAND_RAD_S,
     STAIR_STRAIGHT_WZ_WEIGHT,
@@ -318,7 +328,7 @@ class FreshRewardsCfg(RewardsCfg):
         params={'asset_cfg':LEGS,'max_penalty':1.e8})
     joint_power=RewardTermCfg(func=mdp.asymmetric_joint_power,weight=FRESH_JOINT_POWER_WEIGHT,
         params={'asset_cfg':LEGS,'neg_power_scale':FRESH_JOINT_NEG_POWER_SCALE})
-    joint_pos_limits=RewardTermCfg(func=lab_mdp.joint_pos_limits,weight=-2.,params={'asset_cfg':LEGS})
+    joint_pos_limits=RewardTermCfg(func=lab_mdp.joint_pos_limits,weight=FRESH_JOINT_POS_LIMITS_WEIGHT,params={'asset_cfg':LEGS})
     action_rate_l2=RewardTermCfg(func=go2_rewards.clipped_action_rate_l2,weight=FRESH_ACTION_RATE_L2_WEIGHT,
         params={'max_penalty':20.})
     action_smoothness_l2=RewardTermCfg(func=go2_rewards.clipped_action_smoothness_l2,
@@ -339,7 +349,8 @@ class FreshRewardsCfg(RewardsCfg):
                 'emergency_pitch_deg':STAIRS_DOWN_EMERGENCY_PITCH_DEG})
     stair_straight_course_l2=RewardTermCfg(func=mdp.StairStraightCourse,weight=STAIR_STRAIGHT_COURSE_WEIGHT,
         params={'command_name':'base_velocity','yaw_deadband_rad':STAIR_STRAIGHT_YAW_DEADBAND_RAD,
-                'roll_deadband':STAIR_STRAIGHT_ROLL_DEADBAND,'yaw_l1_weight':STAIR_STRAIGHT_YAW_L1_WEIGHT,
+                'roll_deadband':STAIR_STRAIGHT_ROLL_DEADBAND,'roll_weight':STAIR_STRAIGHT_ROLL_WEIGHT,
+                'yaw_l1_weight':STAIR_STRAIGHT_YAW_L1_WEIGHT,
                 'yaw_weight':STAIR_STRAIGHT_YAW_WEIGHT,'vy_weight':STAIR_STRAIGHT_VY_WEIGHT,
                 'wz_deadband_rad_s':STAIR_STRAIGHT_WZ_DEADBAND_RAD_S,'wz_weight':STAIR_STRAIGHT_WZ_WEIGHT,
                 'normal_realign_prob':STAIR_NORMAL_REALIGN_PROB,'stairs_down_scale':STAIR_STRAIGHT_DOWN_SCALE,
@@ -390,7 +401,9 @@ class FreshRewardsCfg(RewardsCfg):
         params={'sensor_cfg':WHEEL_CONTACTS,'force_threshold':FRESH_WHEEL_CONTACT_THRESHOLD_N,
                 'slope_scale':FRESH_SLOPE_WHEEL_AIR_SCALE,'stairs_down_scale':FRESH_STAIRS_DOWN_WHEEL_AIR_SCALE,
                 'crossfall_scale':FRESH_CROSSFALL_WHEEL_AIR_SCALE,
-                'command_name':'base_velocity','pure_yaw_allow_air_wheels':FRESH_PURE_YAW_ALLOW_AIR_WHEELS})
+                'command_name':'base_velocity','pure_yaw_allow_air_wheels':FRESH_PURE_YAW_ALLOW_AIR_WHEELS,
+                'flat_stand_scale':FLAT_STAND_WHEEL_AIR_SCALE,
+                'flat_stand_vel_std':FLAT_STAND_WHEEL_AIR_VEL_STD})
     pure_yaw_trot_rhythm=RewardTermCfg(func=mdp.PureYawTrotRhythm,weight=PURE_YAW_TROT_RHYTHM_WEIGHT,
         params={'asset_cfg':WHEEL_SLIP_ROBOT,'sensor_cfg':WHEEL_CONTACTS,'command_name':'base_velocity',
                 'force_threshold':FRESH_WHEEL_CONTACT_THRESHOLD_N,'min_yaw_cmd':PURE_YAW_MIN_CMD_RAD_S,
@@ -417,6 +430,14 @@ class FreshRewardsCfg(RewardsCfg):
     stair_stall_penalty_l2=RewardTermCfg(func=mdp.stair_stall_penalty_l2,weight=STAIR_STALL_PENALTY_WEIGHT,
         params={'command_name':'base_velocity','min_cmd_mps':STAIR_STALL_MIN_CMD_MPS,
                 'target_progress_ratio':STAIR_STALL_TARGET_PROGRESS_RATIO})
+    stair_standstill_hold_l2=RewardTermCfg(func=mdp.stair_standstill_hold_l2,weight=STAIR_STANDSTILL_HOLD_WEIGHT,
+        params={'asset_cfg':LEGS,'sensor_cfg':WHEEL_CONTACTS,'command_name':'base_velocity',
+                'force_threshold':FRESH_WHEEL_CONTACT_THRESHOLD_N,
+                'vel_scale_mps':STAIR_STANDSTILL_VEL_SCALE_MPS,
+                'air_wheel_weight':STAIR_STANDSTILL_AIR_WHEEL_WEIGHT,
+                'leg_vel_weight':STAIR_STANDSTILL_LEG_VEL_WEIGHT,
+                'transient_grace_s':STAIR_STANDSTILL_GRACE_S,
+                'max_penalty':STAIR_STANDSTILL_MAX_PENALTY})
     yaw_stall_penalty_l2=RewardTermCfg(func=mdp.yaw_stall_penalty_l2,weight=YAW_STALL_PENALTY_WEIGHT,
         params={'command_name':'base_velocity','min_yaw_cmd':YAW_STALL_MIN_CMD_RAD_S,
                 'max_lin_cmd':YAW_STALL_MAX_LIN_CMD_MPS,

@@ -19,6 +19,8 @@ from ..config import (
     BASE_CONTACT_NON_PYRAMID_THRESHOLD_N,
     BASE_CONTACT_PYRAMID_THRESHOLD_N,
     FLAT_LEG_TORQUE_STRAIGHT_SCALE,
+    FLAT_STAND_WHEEL_AIR_SCALE,
+    FLAT_STAND_WHEEL_AIR_VEL_STD,
     FLAT_STEADY_VEL_ERR_STD,
     FRESH_JOINT_NEG_POWER_SCALE,
     FRESH_STAIR_YAW_MAX_ROLL_DEG,
@@ -64,10 +66,16 @@ from ..config import (
     STAIR_STALL_MIN_CMD_MPS,
     STAIR_STALL_RETREAT_MAX_DEFICIT,
     STAIR_STALL_TARGET_PROGRESS_RATIO,
+    STAIR_STANDSTILL_AIR_WHEEL_WEIGHT,
+    STAIR_STANDSTILL_GRACE_S,
+    STAIR_STANDSTILL_LEG_VEL_WEIGHT,
+    STAIR_STANDSTILL_MAX_PENALTY,
+    STAIR_STANDSTILL_VEL_SCALE_MPS,
     STAIR_STRAIGHT_ALIGN_YAW_STD_RAD,
     STAIR_STRAIGHT_DOWN_SCALE,
     STAIR_STRAIGHT_MAX_PENALTY,
     STAIR_STRAIGHT_ROLL_DEADBAND,
+    STAIR_STRAIGHT_ROLL_WEIGHT,
     STAIR_STRAIGHT_VY_WEIGHT,
     STAIR_STRAIGHT_WZ_DEADBAND_RAD_S,
     STAIR_STRAIGHT_WZ_WEIGHT,
@@ -664,11 +672,16 @@ def smooth_terrain_wheel_airborne(env, sensor_cfg, force_threshold=10.0,
                                   smooth_terrains=SMOOTH_ROLLING_TERRAINS, slope_scale=1.0,
                                   stairs_down_scale=0.0, crossfall_scale=0.0,
                                   crossfall_terrains=CROSSFALL_TERRAINS,
-                                  command_name='base_velocity', pure_yaw_allow_air_wheels=0.0):
-    """Count airborne wheels (< force_threshold) on flat (1x), slopes, crossfall, and stairs_down.
+                                  command_name='base_velocity', pure_yaw_allow_air_wheels=0.0,
+                                  flat_stand_scale=1.0,
+                                  flat_stand_vel_std=FLAT_STAND_WHEEL_AIR_VEL_STD):
+    """Count airborne wheels (< force_threshold) on flat (1x, or ``flat_stand_scale`` when stopped), slopes, crossfall, and stairs_down.
 
     When ``pure_yaw_allow_air_wheels > 0``, allows up to that many lifted wheels (e.g. 2 for diagonal trot)
-    during flat pure-yaw spins while still penalizing 3-4 wheel hopping and keeping straight cruise pinned.
+    during flat/pitched pure-yaw spins while still penalizing 3-4 wheel hopping and keeping straight cruise pinned.
+    When ``flat_stand_scale > 1.0``, smoothly ramps up to ``flat_stand_scale`` on flat standing commands
+    (``||cmd|| < 0.05``) as ground speed approaches zero, forcing quiet wheel micro-roll stress relief
+    instead of post-e-stop diagonal stepping.
     """
     forces = tensor(env.scene.sensors[sensor_cfg.name].data.net_normal_forces_w)[:, sensor_cfg.body_ids].norm(dim=-1)
     airborne = (forces < float(force_threshold)).float().sum(dim=1)
@@ -688,12 +701,31 @@ def smooth_terrain_wheel_airborne(env, sensor_cfg, force_threshold=10.0,
             (airborne - float(pure_yaw_allow_air_wheels)).clamp_min(0.0),
             airborne,
         )
+    flat_scale = torch.ones_like(airborne)
+    if float(flat_stand_scale) != 1.0 and getattr(env, 'command_manager', None) is not None:
+        on_flat = on_smooth & (~on_slope) & _terrain_type_mask(env, ('flat',))
+        cmd = env.command_manager.get_command(command_name)
+        standing = torch.linalg.vector_norm(cmd, dim=1) < 0.05
+        v_gate = torch.ones_like(airborne)
+        if float(flat_stand_vel_std) > 0.0:
+            robot = env.scene["robot"] if isinstance(env.scene, dict) else getattr(env.scene, "robot", None)
+            if robot is None:
+                try:
+                    robot = env.scene["robot"]
+                except Exception:
+                    robot = None
+            rdata = getattr(robot, "data", None)
+            if rdata is not None and getattr(rdata, "root_lin_vel_b", None) is not None:
+                v_sq = tensor(rdata.root_lin_vel_b)[:, :2].square().sum(dim=1)
+                v_gate = torch.exp(-v_sq / (float(flat_stand_vel_std) ** 2)).to(airborne.dtype)
+        stand_mult = 1.0 + (float(flat_stand_scale) - 1.0) * v_gate
+        flat_scale = torch.where(on_flat & standing, stand_mult, flat_scale)
     scale = torch.where(
         on_slope,
         float(slope_scale),
         torch.where(
             on_smooth,
-            1.0,
+            flat_scale,
             torch.where(
                 on_crossfall,
                 float(crossfall_scale),
@@ -1240,6 +1272,7 @@ class StairStraightCourse(ManagerTermBase):
         max_wz_rad_s: float = 0.05,
         yaw_deadband_rad: float = STAIR_STRAIGHT_YAW_DEADBAND_RAD,
         roll_deadband: float = STAIR_STRAIGHT_ROLL_DEADBAND,
+        roll_weight: float = STAIR_STRAIGHT_ROLL_WEIGHT,
         yaw_l1_weight: float = STAIR_STRAIGHT_YAW_L1_WEIGHT,
         yaw_weight: float = STAIR_STRAIGHT_YAW_WEIGHT,
         vy_weight: float = STAIR_STRAIGHT_VY_WEIGHT,
@@ -1316,7 +1349,7 @@ class StairStraightCourse(ManagerTermBase):
             gy_excess = (g[:, 1].abs() - float(roll_deadband)).clamp_min(0.0)
             roll_cost = torch.where(
                 on_stairs_up & self.is_square_stair,
-                8.0 * gy_excess.square(),
+                float(roll_weight) * gy_excess.square(),
                 0.0,
             )
 
@@ -1825,6 +1858,7 @@ def _flat_steady_straight_gate(
         if timer is not None:
             not_transient = (timer <= 0.0).to(dtype)
     vel_gate = torch.ones_like(straight_gate)
+    standing_settled = torch.zeros(cmd.shape[0], dtype=torch.bool, device=cmd.device)
     if float(vel_err_std) > 0.0:
         robot = env.scene["robot"] if isinstance(env.scene, dict) else getattr(env.scene, "robot", None)
         if robot is None:
@@ -1834,8 +1868,15 @@ def _flat_steady_straight_gate(
                 robot = None
         data = getattr(robot, "data", None)
         if data is not None and getattr(data, "root_lin_vel_b", None) is not None:
-            vel_err_sq = torch.sum(torch.square(cmd[:, :2] - tensor(data.root_lin_vel_b)[:, :2]), dim=1)
+            vel_xy = tensor(data.root_lin_vel_b)[:, :2]
+            vel_err_sq = torch.sum(torch.square(cmd[:, :2] - vel_xy), dim=1)
             vel_gate = torch.exp(-vel_err_sq / (float(vel_err_std) ** 2)).to(dtype)
+            # Once an e-stop has already decelerated below 0.25 m/s, re-enable steady wheel/leg torque
+            # discipline immediately instead of waiting out the full 1.5 s transient window.
+            standing_settled = (torch.linalg.vector_norm(cmd, dim=1) < 0.05) & (
+                torch.linalg.vector_norm(vel_xy, dim=1) < 0.25
+            )
+    not_transient = torch.where(standing_settled, torch.ones_like(not_transient), not_transient)
     return on_flat * straight_gate * not_transient * vel_gate
 
 
@@ -2076,6 +2117,63 @@ def stair_stall_penalty_l2(
         timer = getattr(cmd_term, "transient_timer", None)
         if timer is not None:
             active = active & (timer <= (1.5 - float(transient_grace_s) + 1.0e-5))
+    on_stairs = _terrain_type_mask(env, stair_terrains)
+    return torch.where(on_stairs & active, cost, 0.0)
+
+
+def stair_standstill_hold_l2(
+    env,
+    asset_cfg,
+    sensor_cfg,
+    command_name: str = "base_velocity",
+    force_threshold: float = 10.0,
+    max_cmd_norm: float = 0.05,
+    vel_scale_mps: float = STAIR_STANDSTILL_VEL_SCALE_MPS,
+    air_wheel_weight: float = STAIR_STANDSTILL_AIR_WHEEL_WEIGHT,
+    leg_vel_weight: float = STAIR_STANDSTILL_LEG_VEL_WEIGHT,
+    grace_steps: int = 20,
+    transient_grace_s: float = STAIR_STANDSTILL_GRACE_S,
+    max_penalty: float = STAIR_STANDSTILL_MAX_PENALTY,
+    stair_terrains: tuple[str, ...] = STAIRS_UP_TERRAINS + STAIRS_DOWN_TERRAINS,
+) -> torch.Tensor:
+    """Stop continuous uphill creep and 2 s single-wheel hovering after mid-stair e-stops.
+
+    Strictly active on stairs when commanded to standstill (``||cmd|| < max_cmd_norm``) after a
+    ``transient_grace_s`` (0.45 s) braking & stabilizing-step window. Completely zero during all
+    moving climbs, descents, slow 0.15 m/s creep, spot-yaw turns, and flat/slope terrains.
+    """
+    cmd = env.command_manager.get_command(command_name)
+    active = torch.linalg.vector_norm(cmd, dim=1) < float(max_cmd_norm)
+    ep_len = getattr(env, "episode_length_buf", None)
+    if ep_len is not None and int(grace_steps) > 0:
+        active = active & (ep_len >= int(grace_steps))
+    if float(transient_grace_s) > 0.0:
+        try:
+            cmd_term = env.command_manager.get_term(command_name)
+        except Exception:
+            cmd_term = None
+        timer = getattr(cmd_term, "transient_timer", None)
+        if timer is not None:
+            active = active & (timer <= (1.5 - float(transient_grace_s) + 1.0e-5))
+
+    data = env.scene[asset_cfg.name].data
+    vel_xy_sq = tensor(data.root_lin_vel_b)[:, :2].square().sum(dim=1)
+    creep_cost = vel_xy_sq / (max(float(vel_scale_mps), 0.02) ** 2)
+
+    sensor_data = env.scene.sensors[sensor_cfg.name].data
+    raw_forces = getattr(sensor_data, "net_normal_forces_w", None)
+    if raw_forces is None:
+        raw_forces = sensor_data.net_forces_w
+    forces = tensor(raw_forces)[:, sensor_cfg.body_ids, :].norm(dim=-1)
+    air_cnt = (forces < float(force_threshold)).float().sum(dim=1)
+    air_cost = float(air_wheel_weight) * air_cnt
+
+    leg_dq_sq = tensor(data.joint_vel)[:, asset_cfg.joint_ids].square().sum(dim=1)
+    dq_cost = float(leg_vel_weight) * leg_dq_sq
+
+    cost = (creep_cost + air_cost + dq_cost).clamp(max=float(max_penalty))
+    if getattr(data, "projected_gravity_b", None) is not None:
+        cost = cost * (-tensor(data.projected_gravity_b)[:, 2]).clamp(0.0, 0.7) / 0.7
     on_stairs = _terrain_type_mask(env, stair_terrains)
     return torch.where(on_stairs & active, cost, 0.0)
 
