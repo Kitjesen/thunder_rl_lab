@@ -692,7 +692,7 @@ def push_stair_shove(
 
 def apply_sustained_stair_shove(
     env,
-    env_ids: torch.Tensor | slice | None = None,
+    env_ids: torch.Tensor | slice | None,
     asset_cfg: SceneEntityCfg = SceneEntityCfg("robot"),
 ) -> None:
     """Apply active multi-step sustained downhill forward+pitch shoves scheduled by ``push_stair_shove``.
