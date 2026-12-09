@@ -328,14 +328,14 @@ class V0013cRewardTermsTests(unittest.TestCase):
             reg = mdp_terms.regen_bus_power_barrier_l2(r_env, rcfg)
         self.assertGreater(float(reg[0]), 1.0)
         torch.testing.assert_close(reg[1], torch.tensor(0.0), atol=1e-6, rtol=0)
-        torch.testing.assert_close(reg[2], reg[0] * 1.65, atol=1e-4, rtol=0)
+        torch.testing.assert_close(reg[2], reg[0] * 1.40, atol=1e-4, rtol=0)
         self.assertGreater(float(reg[3]), 15.0)
 
-        # 2b. v0.0.13i stairs_down_soft_descent leg compression velocity guard (5.8 rad/s deadband, scale=3.5) +
+        # 2b. v0.0.13j stairs_down_soft_descent leg compression velocity guard (6.2 rad/s deadband, scale=3.5) +
         #     stair pure-yaw 2.5x boost + stair_riser_impact_l2 pure-yaw exemption.
         sd_forces = torch.zeros(2, 4, 3)
         sd_forces[:, :, 2] = 300.0
-        sd_dq = torch.tensor([[5.2, -5.8, 4.0, -3.0], [9.3, -5.8, 0.0, 0.0]])  # env1: (9.3-5.8)/3.5 = 1 -> +1.0
+        sd_dq = torch.tensor([[5.6, -6.2, 4.0, -3.0], [9.7, -6.2, 0.0, 0.0]])  # env1: (9.7-6.2)/3.5 = 1 -> +1.0
         sd_env = NS(
             num_envs=2,
             device="cpu",
@@ -500,6 +500,113 @@ class V0013cRewardTermsTests(unittest.TestCase):
         with patch.object(mdp_terms, "corridor_stairs", return_value=torch.tensor([True, True, True, False])):
             ex = mdp_terms.corridor_tile_exit(c_env)
         self.assertEqual(ex.tolist(), [False, True, True, False])
+
+    def test_v0013j_pitched_yaw_unification_emergency_pitch_and_stair_shove(self):
+        from isaaclab.managers import SceneEntityCfg
+        from isaaclab.utils.math import quat_from_euler_xyz
+        from thunder_lab3.tasks.thunder.mdp import terms as mdp_terms
+        from thunder_lab3.tasks.thunder.mdp.randomization import push_stair_shove
+
+        # 1. Pitched slope pure-yaw unification: flat_rolling_posture_l1 relaxes slope_scale -> pure_yaw_scale,
+        #    smooth_terrain_wheel_airborne allows 2 lifted wheels on slopes during pure yaw, and
+        #    knee_collapse_guard_l2 relaxes min_calf_rad to 1.30 on slopes during pure yaw.
+        n = 2
+        cmds = torch.tensor([[0.0, 0.0, 1.2], [0.8, 0.0, 0.0]])
+        q_legs = torch.tensor([[1.45, -1.96, -1.96, 1.45]] * n)
+        q_def = torch.tensor([[1.96, -1.96, -1.96, 1.96]] * n)
+        forces = torch.zeros(n, 4, 3)
+        forces[:, [1, 2], 2] = 100.0  # 2 diagonal wheels airborne
+        grav_p = torch.tensor([[math.sin(math.radians(25.0)), 0.0, -math.cos(math.radians(25.0))]] * n)
+        s_robot = NS(
+            joint_names=["fr_calf_joint", "fl_calf_joint", "rr_calf_joint", "rl_calf_joint"],
+            data=NS(
+                joint_pos=NS(torch=q_legs),
+                default_joint_pos=NS(torch=q_def),
+                projected_gravity_b=NS(torch=grav_p),
+            ),
+        )
+        s_sensor = NS(data=NS(net_normal_forces_w=NS(torch=forces)))
+        s_env = NS(
+            num_envs=n,
+            device="cpu",
+            scene=type("S", (dict,), {"sensors": {"contact_forces": s_sensor}})(robot=s_robot),
+            command_manager=NS(get_command=lambda _: cmds),
+        )
+        acfg = NS(name="robot", joint_ids=[0, 1, 2, 3])
+        scfg = NS(name="contact_forces", body_ids=[0, 1, 2, 3])
+        slope_only = lambda _e, ts: torch.ones(n, dtype=torch.bool) if any("slope" in t for t in ts) else torch.zeros(n, dtype=torch.bool)
+        with patch.object(mdp_terms, "_terrain_type_mask", side_effect=slope_only):
+            pos_pen = mdp_terms.flat_rolling_posture_l1(s_env, acfg, slope_scale=15.0, pure_yaw_scale=1.5)
+            air_pen = mdp_terms.smooth_terrain_wheel_airborne(s_env, scfg, slope_scale=0.15, pure_yaw_allow_air_wheels=2.0)
+            knee_pen = mdp_terms.knee_collapse_guard_l2(s_env, acfg, min_calf_rad=1.65, pure_yaw_min_calf_rad=1.30)
+        # Pure yaw on slope gets 1.5x posture (10x looser than 15x straight), 0 air penalty for 2 wheels, 0 knee penalty at 1.45 rad!
+        torch.testing.assert_close(pos_pen[1] / pos_pen[0], torch.tensor(10.0), atol=1e-4, rtol=0)
+        torch.testing.assert_close(air_pen[0], torch.tensor(0.0), atol=1e-6, rtol=0)
+        self.assertGreater(float(air_pen[1]), 0.25)
+        torch.testing.assert_close(knee_pen[0], torch.tensor(0.0), atol=1e-6, rtol=0)
+        self.assertGreater(float(knee_pen[1]), 0.05)
+
+        # 2. stairs_down_soft_descent emergency nose-dive attenuation: at pitch=28 deg leg_vel=9.7 pays 1.0;
+        #    at pitch=58 deg (>56 deg emergency anti-flip) leg_vel penalty attenuates to 0.0.
+        sd_f = torch.zeros(2, 4, 3); sd_f[:, :, 2] = 300.0
+        sd_dq = torch.tensor([[9.7, 0.0, 0.0, 0.0], [9.7, 0.0, 0.0, 0.0]])
+        g_em = torch.tensor([
+            [math.sin(math.radians(28.0)), 0.0, -math.cos(math.radians(28.0))],
+            [math.sin(math.radians(58.0)), 0.0, -math.cos(math.radians(58.0))],
+        ])
+        em_env = NS(
+            num_envs=2,
+            device="cpu",
+            scene=type("S", (dict,), {"sensors": {"contact_forces": NS(data=NS(net_normal_forces_w=NS(torch=sd_f)))}})({
+                "robot": NS(data=NS(
+                    root_lin_vel_b=NS(torch=torch.tensor([[0.6, 0.0, -0.3]] * 2)),
+                    root_ang_vel_b=NS(torch=torch.zeros(2, 3)),
+                    projected_gravity_b=NS(torch=g_em),
+                    joint_vel=NS(torch=sd_dq),
+                ))
+            }),
+        )
+        lcfg = SceneEntityCfg("robot"); lcfg.joint_ids = [0, 1, 2, 3]
+        wscfg = SceneEntityCfg("contact_forces"); wscfg.body_ids = [0, 1, 2, 3]
+        with patch.object(mdp_terms, "_terrain_type_mask", return_value=torch.tensor([True, True])):
+            em_v = mdp_terms.stairs_down_soft_descent(em_env, wscfg, asset_cfg=lcfg)
+        torch.testing.assert_close(em_v[0], torch.tensor(1.0), atol=1e-5, rtol=0)
+        torch.testing.assert_close(em_v[1], torch.tensor(0.0), atol=1e-5, rtol=0)
+
+        # 3. push_stair_shove: heading-aligned downhill shove on stairs_down (yaw=pi/2 -> +Y vel, -X ang_vel!),
+        #    uphill snag/lateral on stairs_up, zero effect on flat or immature ep_len < 80.
+        torch.manual_seed(7)
+        written = {}
+        init_vel = torch.zeros(4, 6)
+        init_q = quat_from_euler_xyz(torch.zeros(4), torch.zeros(4), torch.tensor([math.pi / 2.0, 0.0, 0.0, 0.0]))
+        shove_robot = NS(
+            device="cpu",
+            data=NS(root_vel_w=NS(torch=init_vel), root_quat_w=NS(torch=init_q)),
+            write_root_velocity_to_sim_index=lambda root_velocity, env_ids: written.update(
+                {"vel": root_velocity.clone(), "ids": env_ids.clone()}
+            ),
+        )
+        shove_env = NS(
+            num_envs=4,
+            device="cpu",
+            episode_length_buf=torch.tensor([120, 120, 120, 20], dtype=torch.long),
+            scene={"robot": shove_robot},
+        )
+        def fake_stair_mask(_e, ts):
+            if ts == mdp_terms.STAIRS_DOWN_TERRAINS:
+                return torch.tensor([True, False, False, True])  # env 3 immature -> must skip!
+            if ts == mdp_terms.STAIRS_UP_TERRAINS:
+                return torch.tensor([False, True, False, False])
+            return torch.zeros(4, dtype=torch.bool)
+        with patch.object(mdp_terms, "_terrain_type_mask", side_effect=fake_stair_mask):
+            push_stair_shove(shove_env, None, down_prob=1.0, up_prob=1.0, min_episode_steps=80)
+        self.assertEqual(written["ids"].tolist(), [0, 1])  # env 2 (flat) & env 3 (immature) untouched!
+        # env 0 faces +Y (yaw=pi/2): forward shove (+vx_b) maps to +Y world vel, nose-down (+wy_b) maps to -X world ang vel!
+        self.assertGreaterEqual(float(written["vel"][0, 1]), 0.75)
+        self.assertLessEqual(float(written["vel"][0, 3]), -0.60)
+        # env 1 on stairs_up receives either backward snag (vx <= -0.55) or lateral shove (|vy| >= 0.65)
+        up_vx, up_vy = float(written["vel"][1, 0]), abs(float(written["vel"][1, 1]))
+        self.assertTrue(up_vx <= -0.55 or up_vy >= 0.65)
 
 
 if __name__ == "__main__":

@@ -45,6 +45,9 @@ from ..config import (
     SPLIT_FRICTION_HIGH_RANGE,
     SPLIT_FRICTION_LOW_RANGE,
     SPLIT_FRICTION_PROB,
+    STAIR_SHOVE_DOWN_PROB,
+    STAIR_SHOVE_INTERVAL_S,
+    STAIR_SHOVE_UP_PROB,
     TERRAIN_BASE_FRICTION,
     WHEEL_DAMPING_SCALE_RANGE,
     WHEEL_JOINT_FRICTION_RANGE_NM,
@@ -567,6 +570,101 @@ class randomize_floor_material(ManagerTermBase):
         self._newton_manager.add_model_change(ModelFlags.SHAPE_PROPERTIES)
 
 
+def push_stair_shove(
+    env,
+    env_ids: torch.Tensor | slice | None,
+    down_prob: float = STAIR_SHOVE_DOWN_PROB,
+    up_prob: float = STAIR_SHOVE_UP_PROB,
+    min_episode_steps: int = 80,
+    asset_cfg: SceneEntityCfg = SceneEntityCfg("robot"),
+) -> None:
+    """Apply heading-aligned external stair shoves (downhill nose-dive shove, uphill riser-snag & lateral shove).
+
+    Directly trains recovery from strong external disturbances on stairs (C8_02 200 N downhill forward +
+    nose-down shove, C8_04 22 cm uphill riser-snag kick, and C8_01 220 N lateral shove) without disturbing
+    flat, slope, or early spawn-settle steps (``episode_length_buf < min_episode_steps``).
+    """
+    from isaaclab.utils.math import euler_xyz_from_quat
+    from .terms import STAIRS_DOWN_TERRAINS, STAIRS_UP_TERRAINS, _terrain_type_mask
+
+    asset = env.scene[asset_cfg.name]
+    device = asset.device
+    if env_ids is None:
+        ids = torch.arange(env.num_envs, device=device, dtype=torch.long)
+    elif isinstance(env_ids, slice):
+        ids = torch.arange(env.num_envs, device=device, dtype=torch.long)[env_ids]
+    else:
+        ids = torch.as_tensor(env_ids, device=device, dtype=torch.long)
+    if len(ids) == 0:
+        return
+
+    on_down = _terrain_type_mask(env, STAIRS_DOWN_TERRAINS)[ids]
+    on_up = _terrain_type_mask(env, STAIRS_UP_TERRAINS)[ids] & (~on_down)
+    ep_len = getattr(env, "episode_length_buf", None)
+    if ep_len is not None and int(min_episode_steps) > 0:
+        mature = ep_len[ids] >= int(min_episode_steps)
+        on_down = on_down & mature
+        on_up = on_up & mature
+
+    down_hit = on_down & (torch.rand(len(ids), device=device) < float(down_prob))
+    up_hit = on_up & (torch.rand(len(ids), device=device) < float(up_prob))
+    hit_mask = down_hit | up_hit
+    if not bool(hit_mask.any()):
+        return
+
+    hit_ids = ids[hit_mask]
+    is_dn = down_hit[hit_mask]
+    is_up = up_hit[hit_mask]
+    k = len(hit_ids)
+
+    raw_vel = asset.data.root_vel_w
+    vel_all = raw_vel.torch if hasattr(raw_vel, "torch") else raw_vel
+    vel_w = vel_all[hit_ids].clone()
+    dtype = vel_w.dtype
+
+    raw_quat = asset.data.root_quat_w
+    quat_all = raw_quat.torch if hasattr(raw_quat, "torch") else raw_quat
+    _, _, yaw = euler_xyz_from_quat(quat_all[hit_ids])
+    cy, sy = torch.cos(yaw).to(dtype), torch.sin(yaw).to(dtype)
+
+    dvx_b = torch.zeros(k, device=device, dtype=dtype)
+    dvy_b = torch.zeros(k, device=device, dtype=dtype)
+    dwx_b = torch.zeros(k, device=device, dtype=dtype)
+    dwy_b = torch.zeros(k, device=device, dtype=dtype)
+    dwz_b = torch.zeros(k, device=device, dtype=dtype)
+
+    if bool(is_dn.any()):
+        n_dn = int(is_dn.sum())
+        dvx_b[is_dn] = 0.75 + 0.70 * torch.rand(n_dn, device=device, dtype=dtype)
+        dvy_b[is_dn] = -0.30 + 0.60 * torch.rand(n_dn, device=device, dtype=dtype)
+        dwy_b[is_dn] = 0.60 + 0.95 * torch.rand(n_dn, device=device, dtype=dtype)
+        dwz_b[is_dn] = -0.30 + 0.60 * torch.rand(n_dn, device=device, dtype=dtype)
+
+    if bool(is_up.any()):
+        n_up = int(is_up.sum())
+        is_snag = torch.rand(n_up, device=device) < 0.5
+        snag_vx = -(0.55 + 0.55 * torch.rand(n_up, device=device, dtype=dtype))
+        snag_vy = -0.45 + 0.90 * torch.rand(n_up, device=device, dtype=dtype)
+        snag_wy = 0.50 + 0.85 * torch.rand(n_up, device=device, dtype=dtype)
+        lat_sign = torch.where(torch.rand(n_up, device=device) < 0.5, -1.0, 1.0).to(dtype)
+        lat_vx = -0.25 + 0.50 * torch.rand(n_up, device=device, dtype=dtype)
+        lat_vy = lat_sign * (0.65 + 0.50 * torch.rand(n_up, device=device, dtype=dtype))
+        lat_wx = -0.70 + 1.40 * torch.rand(n_up, device=device, dtype=dtype)
+        dvx_b[is_up] = torch.where(is_snag, snag_vx, lat_vx)
+        dvy_b[is_up] = torch.where(is_snag, snag_vy, lat_vy)
+        dwx_b[is_up] = torch.where(is_snag, torch.zeros_like(lat_wx), lat_wx)
+        dwy_b[is_up] = torch.where(is_snag, snag_wy, torch.zeros_like(snag_wy))
+        dwz_b[is_up] = -0.50 + 1.00 * torch.rand(n_up, device=device, dtype=dtype)
+
+    vel_w[:, 0] += cy * dvx_b - sy * dvy_b
+    vel_w[:, 1] += sy * dvx_b + cy * dvy_b
+    vel_w[:, 3] += cy * dwx_b - sy * dwy_b
+    vel_w[:, 4] += sy * dwx_b + cy * dwy_b
+    vel_w[:, 5] += dwz_b
+
+    asset.write_root_velocity_to_sim_index(root_velocity=vel_w, env_ids=hit_ids)
+
+
 def configure_randomization(cfg):
     """Add startup/reset/interval Sim2Real domain randomization for braking and rapid velocity changes."""
     cfg.events.randomize_rigid_body_mass_base = EventTermCfg(
@@ -694,6 +792,16 @@ def configure_randomization(cfg):
             "pitch": (-PUSH_ANG_RANGE_RAD_S, PUSH_ANG_RANGE_RAD_S),
             "yaw": (-PUSH_ANG_RANGE_RAD_S, PUSH_ANG_RANGE_RAD_S),
         }},
+    )
+    cfg.events.randomize_stair_shove = EventTermCfg(
+        func=push_stair_shove,
+        mode="interval",
+        interval_range_s=STAIR_SHOVE_INTERVAL_S,
+        params={
+            "down_prob": STAIR_SHOVE_DOWN_PROB,
+            "up_prob": STAIR_SHOVE_UP_PROB,
+            "min_episode_steps": 80,
+        },
     )
     # CoM & wheel margin compensation must precede model finalization so MJWarp builds exact geometry & mass matrices.
     solver = ThunderMJWarpSolverCfg(

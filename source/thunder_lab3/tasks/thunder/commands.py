@@ -306,9 +306,18 @@ class ThunderRLGymVelocityCommand(TerrainProgress, RLGymVelCommand):
         if origins is not None and pos_attr is not None:
             pos_t = pos_attr.torch if hasattr(pos_attr, "torch") else pos_attr
             corridor_rel_x = pos_t[ids, 0] - origins[ids, 0]
+            corridor_rel_y = pos_t[ids, 1] - origins[ids, 1]
             corridor_near_back = corridor_mask & ((ep_len < 80) | (corridor_rel_x < float(STAIR_MANEUVER_CORRIDOR_REV_MIN_X_M)))
+            corridor_safe_spot_yaw = (
+                corridor_mask
+                & (ep_len >= 80)
+                & (corridor_rel_x >= float(STAIR_MANEUVER_CORRIDOR_REV_MIN_X_M))
+                & (corridor_rel_x <= 4.4)
+                & (corridor_rel_y.abs() <= 1.3)
+            )
         else:
             corridor_near_back = corridor_mask & (ep_len < 80)
+            corridor_safe_spot_yaw = torch.zeros_like(corridor_mask)
         corridor_neg_vx = corridor_mask & (self.velocity_command_b[ids, 0] < 0.0)
         if bool(corridor_neg_vx.any()):
             cs_ids = ids[corridor_neg_vx]
@@ -459,20 +468,21 @@ class ThunderRLGymVelocityCommand(TerrainProgress, RLGymVelCommand):
                         self._env_command_ranges[m_ids],
                         submix_probs=stair_submix_probs,
                     )
-                    # Prevent corridor stairs near the rear boundary from reversing into the back cliff wall,
-                    # and remap mid-stair spot_yaw on 1-way corridors (73-deg side cheek walls) to clean
-                    # e-stop / slow-creep so spot_yaw trains 100% on open 360-deg pyramid_stairs* instead.
+                    # Prevent corridor stairs near the rear boundary from reversing into the back cliff wall.
+                    # Allow mid-stair spot_yaw on wide 4.8 m corridors whenever safely mid-flight (rel_x in [1.8, 4.4] m,
+                    # |rel_y| <= 1.3 m -> >1.1 m clearance from side cheeks), dramatically multiplying real on-step pitched
+                    # spot_yaw exposure (C3_05); only remap spot_yaw near corridor pad/cheeks to e-stop/creep.
                     near_back_rev = corridor_near_back[mid_maneuver_mask] & (m_cmd[:, 0] < 0.0)
                     if bool(near_back_rev.any()):
                         m_cmd[near_back_rev] = 0.0
                     is_spot_yaw = (m_cmd[:, 0].abs() < 0.05) & (m_cmd[:, 2].abs() > 0.30)
-                    corr_yaw = corridor_mask[mid_maneuver_mask] & is_spot_yaw
-                    if bool(corr_yaw.any()):
-                        m_cmd[corr_yaw] = 0.0
-                        c_creep = corr_yaw & (torch.rand(len(m_ids), device=self.device) < 0.5)
+                    corr_yaw_unsafe = corridor_mask[mid_maneuver_mask] & (~corridor_safe_spot_yaw[mid_maneuver_mask]) & is_spot_yaw
+                    if bool(corr_yaw_unsafe.any()):
+                        m_cmd[corr_yaw_unsafe] = 0.0
+                        c_creep = corr_yaw_unsafe & (torch.rand(len(m_ids), device=self.device) < 0.5)
                         if bool(c_creep.any()):
                             m_cmd[c_creep, 0] = 0.20
-                        is_spot_yaw = is_spot_yaw & (~corr_yaw)
+                        is_spot_yaw = is_spot_yaw & (~corr_yaw_unsafe)
                     self.velocity_command_b[m_ids] = m_cmd
                     self._requested_velocity_command_b[m_ids] = m_cmd
                     hold = torch.empty(

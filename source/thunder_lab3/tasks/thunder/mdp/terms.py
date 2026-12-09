@@ -43,6 +43,7 @@ from ..config import (
     PURE_YAW_AIR_TIME_HALF_WIDTH_S,
     PURE_YAW_MAX_LIN_CMD_MPS,
     PURE_YAW_MIN_CMD_RAD_S,
+    PURE_YAW_SLOPE_SCALE,
     PURE_YAW_STAIR_MIN_WZ_RAD_S,
     PURE_YAW_STAIR_SCALE,
     PURE_YAW_TARGET_AIR_TIME_S,
@@ -73,6 +74,7 @@ from ..config import (
     STAIR_STRAIGHT_YAW_DEADBAND_RAD,
     STAIR_STRAIGHT_YAW_L1_WEIGHT,
     STAIR_STRAIGHT_YAW_WEIGHT,
+    STAIRS_DOWN_EMERGENCY_PITCH_DEG,
     STAIRS_DOWN_IMPACT_SCALE_N,
     STAIRS_DOWN_IMPACT_THRESHOLD_N,
     STAIRS_DOWN_LEG_VEL_SCALE_RAD_S,
@@ -526,17 +528,20 @@ def flat_rolling_posture_l1(env, asset_cfg, command_name='base_velocity', flat_m
     on_slope = _terrain_type_mask(env, SLOPE_TERRAINS)
     on_stairs_down = _terrain_type_mask(env, STAIRS_DOWN_TERRAINS)
     flat_scale = float(flat_moving_scale)
+    slope_s = float(slope_scale)
     if pure_yaw_scale is not None:
         pure_yaw = _pure_yaw_cmd_mask(env, command_name)
         flat_scale_t = torch.where(pure_yaw, float(pure_yaw_scale), flat_scale)
+        slope_scale_t = torch.where(pure_yaw, float(pure_yaw_scale), slope_s)
     else:
         flat_scale_t = torch.full_like(dev, flat_scale)
+        slope_scale_t = torch.full_like(dev, slope_s)
     scale = torch.where(
         on_flat & standing, float(stand_still_scale),
         torch.where(
             on_flat, flat_scale_t,
             torch.where(
-                on_slope, float(slope_scale),
+                on_slope, slope_scale_t,
                 torch.where(on_stairs_down, float(stairs_down_scale), 1.0),
             ),
         ),
@@ -675,7 +680,9 @@ def smooth_terrain_wheel_airborne(env, sensor_cfg, force_threshold=10.0,
     else:
         on_crossfall = torch.zeros_like(on_smooth)
     if float(pure_yaw_allow_air_wheels) > 0.0 and getattr(env, 'command_manager', None) is not None:
-        pure_yaw_allowed = ((on_smooth & (~on_slope)) | on_stairs_down) & _pure_yaw_cmd_mask(env, command_name)
+        # Unify diagonal-trot pure-yaw lift allowance across flat, slopes, crossfall, and stairs_down so
+        # pitched terrain never forces the blind Student into a glued 4-wheel skid-steer lock.
+        pure_yaw_allowed = (on_smooth | on_crossfall | on_stairs_down) & _pure_yaw_cmd_mask(env, command_name)
         airborne = torch.where(
             pure_yaw_allowed,
             (airborne - float(pure_yaw_allow_air_wheels)).clamp_min(0.0),
@@ -728,25 +735,32 @@ class PureYawTrotRhythm(ManagerTermBase):
         target_air_time_s: float = PURE_YAW_TARGET_AIR_TIME_S,
         air_time_half_width_s: float = PURE_YAW_AIR_TIME_HALF_WIDTH_S,
         target_lift_m: float = PURE_YAW_TARGET_LIFT_M,
-        smooth_terrains: tuple[str, ...] = ("flat",) + STAIRS_UP_TERRAINS + STAIRS_DOWN_TERRAINS,
+        smooth_terrains: tuple[str, ...] = ("flat",) + SLOPE_TERRAINS + CROSSFALL_TERRAINS + STAIRS_UP_TERRAINS + STAIRS_DOWN_TERRAINS,
         stair_min_wz: float = PURE_YAW_STAIR_MIN_WZ_RAD_S,
         stair_scale: float = PURE_YAW_STAIR_SCALE,
+        slope_scale: float = PURE_YAW_SLOPE_SCALE,
     ) -> torch.Tensor:
         cmd = env.command_manager.get_command(command_name)
         pure_yaw = _pure_yaw_cmd_mask(env, command_name, max_lin_cmd=max_lin_cmd, min_yaw_cmd=min_yaw_cmd)
         on_allowed = _terrain_type_mask(env, smooth_terrains)
         on_stairs = _terrain_type_mask(env, STAIRS_UP_TERRAINS + STAIRS_DOWN_TERRAINS)
+        on_pitched_smooth = _terrain_type_mask(env, SLOPE_TERRAINS + CROSSFALL_TERRAINS) & (~on_stairs)
         robot_data = env.scene[asset_cfg.name].data
         wz = tensor(robot_data.root_ang_vel_b)[:, 2]
         cmd_mag = cmd[:, 2].abs()
         signed_wz = wz * torch.sign(cmd[:, 2])
         # On flat, require spinning > 0.12 rad/s to avoid in-place stomping without turning.
-        # On stairs, wheels are mechanically trapped against risers until legs lift first:
-        # remove the chicken-and-egg spinning deadbolt and provide 0.35 base lift reward + 0.65 * track_quality.
+        # On pitched stairs/slopes, wheels wedge against risers/gravity until legs lift first:
+        # remove the chicken-and-egg spinning deadbolt and provide base lift reward + track_quality
+        # so the blind Student learns one unified pitched pure-yaw diagonal-trot reflex.
         spinning_flat = signed_wz > 0.12
-        active = on_allowed & pure_yaw & (on_stairs | spinning_flat)
+        active = on_allowed & pure_yaw & (on_stairs | on_pitched_smooth | spinning_flat)
         raw_track = (signed_wz / cmd_mag.clamp_min(0.20)).clamp(0.0, 1.0)
-        track_quality = torch.where(on_stairs, 0.35 + 0.65 * raw_track, raw_track)
+        track_quality = torch.where(
+            on_stairs,
+            0.35 + 0.65 * raw_track,
+            torch.where(on_pitched_smooth, 0.25 + 0.75 * raw_track, raw_track),
+        )
 
         sensor = env.scene.sensors[sensor_cfg.name]
         raw_forces = getattr(sensor.data, "net_normal_forces_w", None)
@@ -820,6 +834,8 @@ class PureYawTrotRhythm(ManagerTermBase):
         total = (0.15 * trot_f + 1.00 * lift_score + 0.65 * rhythm_bonus) * balance * track_quality
         if float(stair_scale) != 1.0:
             total = torch.where(on_stairs, total * float(stair_scale), total)
+        if float(slope_scale) != 1.0:
+            total = torch.where(on_pitched_smooth, total * float(slope_scale), total)
         if getattr(robot_data, "projected_gravity_b", None) is not None:
             total = total * (-tensor(robot_data.projected_gravity_b)[:, 2]).clamp(0.0, 0.7) / 0.7
         return torch.where(active, total, 0.0)
@@ -1128,6 +1144,7 @@ def stairs_down_soft_descent(
     asset_cfg=None,
     max_leg_vel_rad_s: float = STAIRS_DOWN_MAX_LEG_VEL_RAD_S,
     leg_vel_scale_rad_s: float = STAIRS_DOWN_LEG_VEL_SCALE_RAD_S,
+    emergency_pitch_deg: float = STAIRS_DOWN_EMERGENCY_PITCH_DEG,
 ) -> torch.Tensor:
     """Eliminate stiff skateboard-drop bouncing & single-calf landing snaps on stairs_down.
 
@@ -1173,6 +1190,16 @@ def stairs_down_soft_descent(
         leg_dq = tensor(data.joint_vel)[:, asset_cfg.joint_ids]
         dq_exc = (leg_dq.abs() - float(max_leg_vel_rad_s)).clamp_min(0.0) / max(float(leg_vel_scale_rad_s), 0.1)
         leg_vel_cost = dq_exc.square().sum(dim=1)
+        # During extreme downhill nose-dive (>42 deg pitch from a 200 N forward shove), attenuate leg-vel
+        # damping linearly to 0 at 56 deg so emergency front-leg push-back never freezes into a 70 deg flip.
+        if float(emergency_pitch_deg) > 0.0 and getattr(data, "projected_gravity_b", None) is not None:
+            g = tensor(data.projected_gravity_b)
+            down = (-g[:, 2]).clamp_min(1.0e-6)
+            pitch = torch.atan2(g[:, 0].abs(), torch.hypot(g[:, 1], down))
+            p_lo = math.radians(float(emergency_pitch_deg))
+            p_span = math.radians(14.0)
+            vel_gate = (1.0 - (pitch - p_lo).clamp_min(0.0) / p_span).clamp(0.0, 1.0)
+            leg_vel_cost = leg_vel_cost * vel_gate
 
     total = (full_air_cost + impact_cost + vz_cost + wy_cost + leg_vel_cost).clamp(max=float(max_penalty))
     if getattr(data, "projected_gravity_b", None) is not None:
@@ -2143,8 +2170,8 @@ def knee_collapse_guard_l2(
         cache[ckey] = signs
     signed_calf = q * signs
     if pure_yaw_min_calf_rad is not None and getattr(env, 'command_manager', None) is not None:
-        pure_yaw_flat = _terrain_type_mask(env, ('flat',)) & _pure_yaw_cmd_mask(env, command_name)
-        min_calf = torch.where(pure_yaw_flat, float(pure_yaw_min_calf_rad), float(min_calf_rad)).unsqueeze(1)
+        pure_yaw_smooth = _terrain_type_mask(env, smooth_terrains) & _pure_yaw_cmd_mask(env, command_name)
+        min_calf = torch.where(pure_yaw_smooth, float(pure_yaw_min_calf_rad), float(min_calf_rad)).unsqueeze(1)
     else:
         min_calf = float(min_calf_rad)
     deficit = (min_calf - signed_calf).clamp_min(0.0)

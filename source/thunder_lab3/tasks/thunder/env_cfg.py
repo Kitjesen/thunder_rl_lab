@@ -115,6 +115,7 @@ from .config import (
     PURE_YAW_AIR_TIME_HALF_WIDTH_S,
     PURE_YAW_MAX_LIN_CMD_MPS,
     PURE_YAW_MIN_CMD_RAD_S,
+    PURE_YAW_SLOPE_SCALE,
     PURE_YAW_STAIR_MIN_WZ_RAD_S,
     PURE_YAW_STAIR_SCALE,
     PURE_YAW_TARGET_AIR_TIME_S,
@@ -154,6 +155,7 @@ from .config import (
     STAIR_STRAIGHT_YAW_DEADBAND_RAD,
     STAIR_STRAIGHT_YAW_L1_WEIGHT,
     STAIR_STRAIGHT_YAW_WEIGHT,
+    STAIRS_DOWN_EMERGENCY_PITCH_DEG,
     STAIRS_DOWN_IMPACT_SCALE_N,
     STAIRS_DOWN_IMPACT_THRESHOLD_N,
     STAIRS_DOWN_LEG_VEL_SCALE_RAD_S,
@@ -333,7 +335,8 @@ class FreshRewardsCfg(RewardsCfg):
                 'impact_threshold_n':STAIRS_DOWN_IMPACT_THRESHOLD_N,'impact_scale_n':STAIRS_DOWN_IMPACT_SCALE_N,
                 'max_vz_mps':STAIRS_DOWN_MAX_VZ_MPS,'max_penalty':STAIRS_DOWN_SOFT_DESCENT_MAX_PENALTY,
                 'asset_cfg':THIGH_CALF,'max_leg_vel_rad_s':STAIRS_DOWN_MAX_LEG_VEL_RAD_S,
-                'leg_vel_scale_rad_s':STAIRS_DOWN_LEG_VEL_SCALE_RAD_S})
+                'leg_vel_scale_rad_s':STAIRS_DOWN_LEG_VEL_SCALE_RAD_S,
+                'emergency_pitch_deg':STAIRS_DOWN_EMERGENCY_PITCH_DEG})
     stair_straight_course_l2=RewardTermCfg(func=mdp.StairStraightCourse,weight=STAIR_STRAIGHT_COURSE_WEIGHT,
         params={'command_name':'base_velocity','yaw_deadband_rad':STAIR_STRAIGHT_YAW_DEADBAND_RAD,
                 'roll_deadband':STAIR_STRAIGHT_ROLL_DEADBAND,'yaw_l1_weight':STAIR_STRAIGHT_YAW_L1_WEIGHT,
@@ -393,7 +396,8 @@ class FreshRewardsCfg(RewardsCfg):
                 'force_threshold':FRESH_WHEEL_CONTACT_THRESHOLD_N,'min_yaw_cmd':PURE_YAW_MIN_CMD_RAD_S,
                 'max_lin_cmd':PURE_YAW_MAX_LIN_CMD_MPS,'target_air_time_s':PURE_YAW_TARGET_AIR_TIME_S,
                 'air_time_half_width_s':PURE_YAW_AIR_TIME_HALF_WIDTH_S,'target_lift_m':PURE_YAW_TARGET_LIFT_M,
-                'stair_min_wz':PURE_YAW_STAIR_MIN_WZ_RAD_S,'stair_scale':PURE_YAW_STAIR_SCALE})
+                'stair_min_wz':PURE_YAW_STAIR_MIN_WZ_RAD_S,'stair_scale':PURE_YAW_STAIR_SCALE,
+                'slope_scale':PURE_YAW_SLOPE_SCALE})
     obstacle_trot_cadence=RewardTermCfg(func=mdp.obstacle_trot_cadence,weight=FRESH_OBSTACLE_TROT_WEIGHT,
         params={'command_name':'base_velocity','sensor_cfg':WHEEL_CONTACTS,'force_threshold':FRESH_WHEEL_CONTACT_THRESHOLD_N})
     obstacle_stride_clearance=RewardTermCfg(func=mdp.obstacle_stride_clearance,weight=FRESH_OBSTACLE_STRIDE_WEIGHT,
