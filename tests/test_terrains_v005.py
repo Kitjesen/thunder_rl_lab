@@ -83,8 +83,8 @@ def _assert_tile_mesh_valid(testcase: unittest.TestCase, mesh, origin, size=(8.0
 
 class TerrainsV005OfflineTests(unittest.TestCase):
     def test_v005_30col_layout_and_training_constants(self):
-        self.assertEqual(VERSION, "0.6.4")
-        self.assertEqual(TERRAIN_SCHEMA, "thunder_elbow_v0_6_2")
+        self.assertEqual(VERSION, "0.6.5")
+        self.assertEqual(TERRAIN_SCHEMA, "thunder_elbow_v0_6_5")
         self.assertEqual(FRESH_TERRAIN_NUM_COLS, 32)
         self.assertEqual(len(FRESH_TERRAIN_COL_COUNTS), 19)
         self.assertEqual(sum(FRESH_TERRAIN_COL_COUNTS.values()), 32)
@@ -206,12 +206,25 @@ class TerrainsV005OfflineTests(unittest.TestCase):
         self.assertAlmostEqual(float(irr_a.bounds[1, 2]), 0.0, places=9)
         self.assertFalse(np.allclose(irr_a.vertices, irr_b.vertices))
 
-        # 3. slope_bridge: -X garage V-crest rises above +0.35 m and V-valley drops below -0.10 m at L9.
+        # 3. slope_bridge: -X garage V-crest rises above +0.35 m and V-valley drops below -0.10 m at L9,
+        #    and +X ramp->crossfall seam alternates +-14 deg L/R bank sign across adjacent levels.
         sb, orig_sb = build_slope_bridge_mesh(size, 1.0)
+        sb_prev, orig_prev = build_slope_bridge_mesh(size, 8.0 / 9.0)
         _assert_tile_mesh_valid(self, sb, orig_sb, size=size)
+        _assert_tile_mesh_valid(self, sb_prev, orig_prev, size=size)
         neg_x = sb.vertices[(sb.vertices[:, 0] < 3.6) & (sb.vertices[:, 2] > sb.bounds[0, 2] + 0.05)]
         self.assertGreater(float(neg_x[:, 2].max()), 0.35)
         self.assertLess(float(neg_x[:, 2].min()), -0.10)
+        # Check crisp +-14 deg bank symmetry on deck x in [2.35, 3.05] (world x in [6.35, 7.05]).
+        def _deck_lr_diff(mesh):
+            top = mesh.vertices[(mesh.vertices[:, 0] > 6.30) & (mesh.vertices[:, 0] < 7.08) & (mesh.vertices[:, 2] > 0.2)]
+            z_pos_y = float(top[top[:, 1] > 4.9, 2].mean())
+            z_neg_y = float(top[top[:, 1] < 3.1, 2].mean())
+            return z_pos_y - z_neg_y
+        d_l9 = _deck_lr_diff(sb)
+        d_l8 = _deck_lr_diff(sb_prev)
+        self.assertGreater(abs(d_l9), 0.45)
+        self.assertLess(d_l9 * d_l8, 0.0)
 
         # 4. skew_threshold: -X washboard ripples & +X skewed speed bumps both rise above 0.05 m at L9.
         sk, orig_sk = build_skew_threshold_mesh(size, 1.0)

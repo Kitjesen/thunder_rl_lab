@@ -13,27 +13,27 @@ import numpy as np
 import torch
 
 # Release version, task & schema identifiers
-VERSION = "0.6.4"
+VERSION = "0.6.5"
 LOCOMOTION_TASK_ID = "Thunder-Locomotion-v0"
 LEGACY_TASK_ID = "Thunder-Newpose-Newton3-v0"
 EXPERIMENT_NAME = "thunder_locomotion"
-TERRAIN_SCHEMA = "thunder_elbow_v0_6_2"
+TERRAIN_SCHEMA = "thunder_elbow_v0_6_5"
 PHYSICS_SCHEMA = "newton_mjwarp_triangle_v1"
 
 # PPO / MoE-CTS anti-divergence, annealing, symmetry lock & blind-student tactile reflex balance
 ENTROPY_COEF = 0.005                  # Initial entropy coef for exploration on fresh runs
-WARMSTART_ENTROPY_COEF_INIT = 0.0012  # v0.6.4: ultra-clean tactile polish annealing std smoothly from 0.18 -> 0.15
+WARMSTART_ENTROPY_COEF_INIT = 0.0012  # v0.6.5: calm tactile polish annealing std cleanly from 0.18 -> 0.15 without std rebound
 ENTROPY_COEF_FINAL = 0.0006           # Late fine-tuning floor eliminating post-peak policy buzz
 ENTROPY_ANNEAL_START_LOCAL_ITER = 200
 ENTROPY_ANNEAL_END_LOCAL_ITER = 1800
 ENTROPY_ANNEAL_FRESH_START_ITER = 5000
 ENTROPY_ANNEAL_FRESH_END_ITER = 9000
 DESIRED_KL_INIT = 0.01
-WARMSTART_DESIRED_KL_INIT = 0.010     # v0.6.4: prevents premature KL collapse to lr=1e-5 so blind L7-L9 stairs keep climbing
-DESIRED_KL_FINAL = 0.008
+WARMSTART_DESIRED_KL_INIT = 0.008     # v0.6.5: restore proven v0.6.3 calm KL schedule (eliminates v0.6.4 m1501 std/blind-stair drift)
+DESIRED_KL_FINAL = 0.006
 STUDENT_ENC_LR_INIT = 1.0e-3
 STUDENT_ENC_LR_FINAL = 3.0e-4
-WARMSTART_STUDENT_ENC_LR_FINAL = 1.5e-4  # v0.6.4: keeps blind MoE encoder sharp on heavy-payload L7-L9 stairs
+WARMSTART_STUDENT_ENC_LR_FINAL = 1.0e-4  # v0.6.5: calm blind MoE encoder polish matching v0.6.3 m2500 stability
 TEACHER_ENV_RATIO = 0.40              # 40% Teacher / 60% blind Student (6,554 T + 9,830 S @ 16,384 envs; v0.2.5 proven tactile ratio)
 MIRROR_LOSS_COEF = 6.0                # v0.5.6+: firmer actor/std L/R mirror equivariance lock (keeps wheel/hip symmetry tight)
 STUDENT_PPO_GRAD_COEF = 0.30          # Trust-scaled end-to-end PPO + mirror gradients into student_moe_encoder (safe under intended-heading anti-U-turn)
@@ -323,7 +323,7 @@ STAIR_STRAIGHT_COURSE_TERRAINS = (
 STAIR_STRAIGHT_YAW_DEADBAND_RAD = math.radians(1.0)
 STAIR_STRAIGHT_YAW_L2_SCALE = 16.0
 STAIR_STRAIGHT_YAW_L1_SCALE = 1.5
-STAIR_STRAIGHT_WZ_L2_SCALE = 1.0             # v0.5.8: 4x firmer instantaneous yaw-rate damping during straight climbs (kills Step-1 kick!)
+STAIR_STRAIGHT_WZ_L2_SCALE = 1.5             # v0.6.5: 1.5x firmer instantaneous yaw-rate damping on straight stairs/slopes/crossfalls/curbs
 STAIR_STRAIGHT_MAX_PENALTY = 6.0
 FRESH_GAIT_CONTACT_THRESHOLD_N = 10.0        # Wheel normal-contact threshold (~8% of 120 N static per-wheel load)
 FRESH_GAIT_MIN_CMD_SPEED = 0.1               # Planar XY command speed threshold (m/s) enabling uneven gait shaping
@@ -370,8 +370,8 @@ FRESH_STAIRS_DOWN_WHEEL_AIR_SCALE = 0.25     # Retained for helper compatibility
 FRESH_WHEEL_CONTACT_THRESHOLD_N = 10.0
 FRESH_TARGET_HEIGHT = 0.430                  # Exact all-elbow static POSE_CONTACT_HEIGHT (0.4300 m)
 FRESH_HEIGHT_TOLERANCE = 0.02                # Balanced deadband [0.410, 0.450] m centered on POSE (matches v0.2.5 stair flexibility)
-FRESH_HEIGHT_CLIMB_BOOST_M = 0.025           # v0.6.4: +2.5 cm active belly clearance lift strictly on non-flat STAIRS_UP steps (clears +12 kg & IMU-bias L9/S1!)
-FRESH_HEIGHT_CLIMB_UPPER_TOL_M = 0.025       # v0.6.4: extra +2.5 cm upper cushion on STAIRS_UP (free [0.435, 0.500] m climbing; flat/slopes/down stay 0.430+-0.02 m)
+FRESH_HEIGHT_CLIMB_BOOST_M = 0.0             # v0.6.5: keep target continuous at 0.430 m everywhere (eliminates teacher-student height gap & crest hang)
+FRESH_HEIGHT_CLIMB_UPPER_TOL_M = 0.020       # v0.6.5: passive +2.0 cm upper cushion on non-flat STAIRS_UP ([0.410, 0.470] m free; flat/slopes/down 0.430+-0.02 m)
 FRESH_HEIGHT_CLIMB_MIN_PTP_M = 0.03          # Require footprint height ptp > 3 cm so flat stair pit/landings stay strictly at 0.430 m
 FRESH_HEIGHT_L1_SCALE = 0.10                 # Gentle L1 slope outside deadband (curbs stilt drift without choking stair climb)
 FRESH_HEIGHT_INIT_WEIGHT = -1.5              # Ramps -1.5 -> -12.0 over 0..5000 (surface-normal height keeps 40-deg slopes exact)

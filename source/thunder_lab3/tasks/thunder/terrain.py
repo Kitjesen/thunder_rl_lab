@@ -83,7 +83,7 @@ class ThunderMeshTerrainCfg(terrain_gen.SubTerrainBaseCfg):
     grid_width: float = 0.45
     platform_width: float = 2.0
     slope_deg_range: tuple[float, float] = (8.0, 30.0)
-    crossfall_deg_range: tuple[float, float] = (0.0, 12.0)
+    crossfall_deg_range: tuple[float, float] = (0.0, 14.0)
     width_range: tuple[float, float] = (0.06, 0.24)
     depth_m: float | None = None
     max_tilt_deg: float = 14.0
@@ -511,7 +511,7 @@ def fresh_terrain_cfg():
                 proportion=p["slope_bridge"],
                 function=slope_bridge_terrain,
                 slope_deg_range=(8.0, 30.0),
-                crossfall_deg_range=(0.0, 12.0),
+                crossfall_deg_range=(0.0, 14.0),
             ),
             "hf_pyramid_slope_inv": ThunderHybridInvertedPyramidSlopeTerrainCfg(
                 proportion=p["hf_pyramid_slope_inv"],

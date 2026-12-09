@@ -2080,7 +2080,7 @@ def _uneven_moving_mask(env, command_name='base_velocity', height_sensor_cfg=Non
     if flat_turn_cmd_threshold is None:
         return (~on_smooth) & moving_xy
     turning = torch.hypot(cmd[:, 1], cmd[:, 2]) >= float(flat_turn_cmd_threshold)
-    on_slope = _terrain_type_mask(env, SLOPE_TERRAINS)
+    on_slope = _terrain_type_mask(env, SLOPE_TERRAINS + CROSSFALL_TERRAINS)
     return ((~on_smooth) & (moving_xy | turning)) | (on_smooth & (~on_slope) & turning)
 
 
@@ -2103,7 +2103,7 @@ def smooth_wheel_airborne_penalty(env, sensor_cfg, height_sensor_cfg=None,
         or flat_turn_multi_scale is not None
         or flat_lateral_scale is not None
     ):
-        on_slope = _terrain_type_mask(env, SLOPE_TERRAINS)
+        on_slope = _terrain_type_mask(env, SLOPE_TERRAINS + CROSSFALL_TERRAINS)
         scale = torch.where(on_slope, float(slope_scale), 1.0)
         if float(flat_turn_scale) != 1.0 or flat_turn_multi_scale is not None or flat_lateral_scale is not None:
             cmd = env.command_manager.get_command(command_name)

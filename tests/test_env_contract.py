@@ -461,7 +461,7 @@ class FullContractTest(unittest.TestCase):
         self.assertEqual(fresh.stair_wheel_lock_l2.params['hill_hold_scale'],FRESH_STAIR_WHEEL_LOCK_HILL_HOLD_SCALE)
         self.assertEqual(fresh.stair_wheel_lock_l2.params['hill_hold_l1_scale'],FRESH_STAIR_WHEEL_LOCK_HILL_HOLD_L1_SCALE)
         self.assertEqual(fresh.stair_wheel_lock_l2.params['hill_hold_terrains'],mdp.HILL_HOLD_TERRAINS)
-        self.assertEqual(fresh.stair_straight_course_l2.params['wz_l2_scale'],1.0)
+        self.assertEqual(fresh.stair_straight_course_l2.params['wz_l2_scale'],1.5)
         self.assertEqual(fresh.hip_pos_penalty_l1.params['outward_l2_scale'],20.0)
         self.assertEqual(fresh.hip_pos_penalty_l1.params['over_inward_l2_scale'],14.0)
         self.assertEqual(fresh.hip_pos_penalty_l1.params['wall_lateral_floor'],0.10)
@@ -2307,6 +2307,48 @@ class FullContractTest(unittest.TestCase):
         self.assertGreater(float(out[1]), 0.0)
         self.assertGreater(float(out[2]), 0.0)
         self.assertAlmostEqual(float(out[2]), float(out[3]), places=6)
+
+    def test_v065_crossfall_airborne_lock_and_continuous_height_target(self):
+        from thunder_lab3.tasks.thunder.config import (
+            FRESH_HEIGHT_CLIMB_BOOST_M,
+            FRESH_HEIGHT_CLIMB_UPPER_TOL_M,
+            STAIR_STRAIGHT_WZ_L2_SCALE,
+        )
+        self.assertAlmostEqual(FRESH_HEIGHT_CLIMB_BOOST_M, 0.0, places=6)
+        self.assertAlmostEqual(FRESH_HEIGHT_CLIMB_UPPER_TOL_M, 0.020, places=6)
+        self.assertAlmostEqual(STAIR_STRAIGHT_WZ_L2_SCALE, 1.5, places=6)
+
+        # Crossfall must keep 2.5x 4-wheel planted penalty BOTH when driving straight AND when turning/strafing,
+        # and must not activate rough_trot_gait_reward on turns (prevents hanging downhill wheel -> +14 deg yaw).
+        class _Scene(dict):
+            pass
+        wforces = torch.zeros(3, 4, 3)
+        wforces[:, :, 2] = 100.0
+        wforces[:, [1, 2], :] = 0.0  # 2 airborne wheels
+        wcmds = torch.tensor([[1.0, 0.0, 0.0], [0.8, 0.0, 0.8], [0.0, 0.5, 0.0]])
+        masks_cf = {
+            'flat': torch.tensor([False, False, False]),
+            'crossfall': torch.tensor([True, True, True]),
+        }
+        sc = _Scene()
+        sc.terrain = NS(cfg=NS(terrain_type='generator', terrain_generator=NS(sub_terrains={'crossfall': None})),
+                        terrain_types=torch.zeros(3, dtype=torch.long))
+        sc.sensors = {'contact_forces': NS(data=NS(net_normal_forces_w=NS(torch=wforces)))}
+        env_cf = NS(scene=sc, num_envs=3, device='cpu', command_manager=NS(get_command=lambda _: wcmds))
+        with patch.object(mdp, 'get_terrain_masks', return_value=masks_cf):
+            sv = mdp.smooth_wheel_airborne_penalty(
+                env_cf, NS(name='contact_forces', body_ids=[0, 1, 2, 3]),
+                smooth_terrains=mdp.SMOOTH_ROLLING_TERRAINS + mdp.CROSSFALL_TERRAINS,
+                flat_turn_scale=0.0, flat_turn_multi_scale=0.0, flat_lateral_scale=0.0,
+                turn_cmd_threshold=0.15, slope_scale=2.5,
+            )
+            tr = mdp.rough_trot_gait_reward(
+                env_cf, NS(name='contact_forces', body_ids=[0, 1, 2, 3]),
+                smooth_terrains=mdp.SMOOTH_ROLLING_TERRAINS + mdp.CROSSFALL_TERRAINS,
+                flat_turn_cmd_threshold=0.15,
+            )
+        torch.testing.assert_close(sv, torch.tensor([5.0, 5.0, 5.0]), atol=1e-6, rtol=0.)
+        torch.testing.assert_close(tr, torch.tensor([0.0, 0.0, 0.0]), atol=1e-6, rtol=0.)
 
 
 if __name__=='__main__':unittest.main()
