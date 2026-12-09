@@ -133,8 +133,8 @@ except ImportError:
 
 class CeramicTileV006OfflineTests(unittest.TestCase):
     def test_v006_constants_target_ceramic_tile_and_bidirectional_stairs(self):
-        self.assertEqual(VERSION, "0.0.13o")
-        self.assertEqual(TERRAIN_SCHEMA, "thunder_locomotion_v0_0_13o")
+        self.assertEqual(VERSION, "0.0.13p")
+        self.assertEqual(TERRAIN_SCHEMA, "thunder_locomotion_v0_0_13p")
         self.assertEqual(TERRAIN_BASE_FRICTION, 0.01)
         self.assertEqual(DEFAULT_ROBOT_FRICTION, 0.85)
         self.assertEqual(CERAMIC_TILE_FRICTION_RANGE, (0.22, 0.58))
@@ -1818,6 +1818,104 @@ class CeramicTileV006IsaacLabTests(unittest.TestCase):
         sus_steps = p_env._thunder_sustained_shove["steps"]
         self.assertTrue(bool((sus_steps[:16] >= 15).all()))
         self.assertEqual(int(sus_steps[16:].sum().item()), 0)
+
+    def test_v0013p_highspeed_anti_hip_splay_and_posture_twist_guard(self):
+        from isaaclab.managers import SceneEntityCfg
+        from thunder_lab3.tasks.thunder.config import (
+            FLAT_HIGHSPEED_HIP_MIN_SCALE,
+            FLAT_MOVE_HIP_OUTWARD_L1_EXTRA,
+            FLAT_MOVE_HIP_OUTWARD_L2_EXTRA,
+            FRESH_FLAT_HIGHSPEED_POSTURE_SCALE,
+            FRESH_FLAT_ORIENTATION_L2_WEIGHT,
+            FRESH_SMOOTH_SYMMETRY_HIGHSPEED_FLOOR,
+            FRESH_SMOOTH_SYMMETRY_WEIGHT,
+        )
+        from thunder_lab3.tasks.thunder.mdp import terms as mdp_terms
+
+        self.assertEqual(FLAT_MOVE_HIP_OUTWARD_L1_EXTRA, 3.0)
+        self.assertEqual(FLAT_MOVE_HIP_OUTWARD_L2_EXTRA, 32.0)
+        self.assertEqual(FLAT_HIGHSPEED_HIP_MIN_SCALE, 2.0)
+        self.assertEqual(FRESH_FLAT_ORIENTATION_L2_WEIGHT, -12.0)
+        self.assertEqual(FRESH_FLAT_HIGHSPEED_POSTURE_SCALE, 36.0)
+        self.assertEqual(FRESH_SMOOTH_SYMMETRY_WEIGHT, -1.40)
+        self.assertEqual(FRESH_SMOOTH_SYMMETRY_HIGHSPEED_FLOOR, 0.60)
+
+        # 1. hip_deviation_l1 one-sided flat high-speed outward wall:
+        #    env 0: flat vx=3.0, hips splayed +0.20 rad outward -> strong penalty!
+        #    env 1: flat vx=3.0, hips tucked +0.08 rad inward -> 0 penalty!
+        #    env 2: stairs vx=0.8, hips splayed +0.20 rad -> no extra flat wall!
+        #    env 3: flat high-speed cornering vx=2.5, wz=1.2, splayed +0.20 -> keeps >=2.0x scale!
+        q_hip = torch.tensor([
+            [+0.20, -0.20, -0.20, +0.20],  # all 4 splayed +0.20 outward
+            [-0.08, +0.08, +0.08, -0.08],  # all 4 tucked +0.08 inward (exact target)
+            [+0.20, -0.20, -0.20, +0.20],  # stairs
+            [+0.20, -0.20, -0.20, +0.20],  # flat high-speed cornering
+        ])
+        cmd_h = torch.tensor([
+            [3.0, 0.0, 0.0],
+            [3.0, 0.0, 0.0],
+            [0.8, 0.0, 0.0],
+            [2.5, 0.0, 1.2],
+        ])
+        h_env = NS(
+            num_envs=4, device="cpu",
+            scene={"robot": NS(joint_names=["fr_hip_joint", "fl_hip_joint", "rr_hip_joint", "rl_hip_joint"],
+                               data=NS(joint_pos=NS(torch=q_hip), default_joint_pos=NS(torch=torch.zeros_like(q_hip))))},
+            command_manager=NS(get_command=lambda _: cmd_h),
+        )
+        hcfg = SceneEntityCfg("robot"); hcfg.joint_ids = [0, 1, 2, 3]
+        flat_m = torch.tensor([True, True, False, True])
+        with patch.object(mdp_terms, "_terrain_type_mask", side_effect=lambda _e, ts: flat_m if ts == ("flat",) else torch.zeros(4, dtype=torch.bool)):
+            hc = mdp_terms.hip_deviation_l1(
+                h_env, hcfg, straight_scale=2.5, tuck_target_rad=0.08, deadband_rad=0.05,
+                lateral_std=0.35, l2_scale=2.0, outward_l1_scale=1.5, outward_l2_scale=6.0,
+                flat_move_outward_l1_extra=FLAT_MOVE_HIP_OUTWARD_L1_EXTRA,
+                flat_move_outward_l2_extra=FLAT_MOVE_HIP_OUTWARD_L2_EXTRA,
+                flat_highspeed_min_scale=FLAT_HIGHSPEED_HIP_MIN_SCALE,
+            )
+        self.assertAlmostEqual(float(hc[1]), 0.0, places=6)  # tucked inward = 0 extra cost!
+        self.assertGreater(float(hc[0]), float(hc[2]) * 2.0)  # flat moving outward wall >2x stronger than stairs!
+        self.assertGreater(float(hc[3]), float(hc[0]) * 0.75)  # high-speed cornering keeps >=2.0x scale!
+
+        # 2. smooth_leg_symmetry_l2 flat_highspeed_min_gate:
+        #    env 0: flat high-speed cornering (vx=2.5, wz=1.2) -> gate >= 0.60!
+        #    env 1: flat pure in-place yaw (vx=0.0, wz=1.2) -> gate collapses cleanly (< 0.10, trot free!)
+        #    env 2: flat high-speed lateral strafe (vx=2.0, vy=0.5) -> strafe stays relaxed (< 0.25)
+        q_sym = torch.zeros(3, 12)
+        q_sym[:, 1] = 0.40  # asymmetric FR thigh vs FL thigh=0 -> (0.4+0)^2 = 0.16
+        cmd_s = torch.tensor([[2.5, 0.0, 1.2], [0.0, 0.0, 1.2], [2.0, 0.5, 0.0]])
+        s_env = NS(
+            num_envs=3, device="cpu",
+            scene={"robot": NS(joint_names=None, data=NS(joint_pos=NS(torch=q_sym)))},
+            command_manager=NS(get_command=lambda _: cmd_s),
+        )
+        scfg = SceneEntityCfg("robot"); scfg.joint_ids = list(range(12))
+        with patch.object(mdp_terms, "_terrain_type_mask", return_value=torch.ones(3, dtype=torch.bool)):
+            sc = mdp_terms.smooth_leg_symmetry_l2(
+                s_env, scfg, lateral_std=0.35, pure_yaw_min_gate=0.0,
+                flat_highspeed_min_gate=FRESH_SMOOTH_SYMMETRY_HIGHSPEED_FLOOR,
+            )
+        self.assertGreaterEqual(float(sc[0]), 0.60 * 0.16 - 1e-5)  # high-speed cornering locked!
+        self.assertLess(float(sc[1]), 0.10 * 0.16)  # pure yaw unconstrained!
+        self.assertLess(float(sc[2]), 0.25 * 0.16)  # lateral strafe relaxed!
+
+        # 3. flat_rolling_posture_l1 flat_highspeed_scale: ramps 20x (@ 0.8 m/s) -> 36x (@ 2.5 m/s), pure yaw stays 1.5x!
+        q_pos = torch.full((3, 4), 0.10)
+        cmd_p = torch.tensor([[0.8, 0.0, 0.0], [2.5, 0.0, 0.0], [0.0, 0.0, 1.5]])
+        p_env = NS(
+            num_envs=3, device="cpu",
+            scene={"robot": NS(data=NS(joint_pos=NS(torch=q_pos), default_joint_pos=NS(torch=torch.zeros_like(q_pos))))},
+            command_manager=NS(get_command=lambda _: cmd_p),
+        )
+        pcfg = SceneEntityCfg("robot"); pcfg.joint_ids = [0, 1, 2, 3]
+        with patch.object(mdp_terms, "_terrain_type_mask", side_effect=lambda _e, ts: torch.ones(3, dtype=torch.bool) if ts == ("flat",) else torch.zeros(3, dtype=torch.bool)):
+            pc = mdp_terms.flat_rolling_posture_l1(
+                p_env, pcfg, flat_moving_scale=20.0, pure_yaw_scale=1.5,
+                flat_highspeed_scale=FRESH_FLAT_HIGHSPEED_POSTURE_SCALE,
+            )
+        torch.testing.assert_close(pc[0], torch.tensor(20.0 * 0.4), atol=1e-5, rtol=0)
+        torch.testing.assert_close(pc[1], torch.tensor(36.0 * 0.4), atol=1e-5, rtol=0)
+        torch.testing.assert_close(pc[2], torch.tensor(1.5 * 0.4), atol=1e-5, rtol=0)
 
 
 if __name__ == "__main__":

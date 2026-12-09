@@ -456,7 +456,7 @@ def compute_dynamic_weights_from_eval(
         t_target["pyramid_stairs"] = max(t_target["pyramid_stairs"], 1.0 + 0.70 * sev)
         t_target["wide_stairs_down"] = max(t_target["wide_stairs_down"], 1.0 + 0.40 * sev)
         sub_rev += 0.10 * sev
-        if c2_03_fail or dn17_095_vx < 0.45:
+        if c2_03_fail or dn17_095_vx < 0.40:
             # Never pile extra regen penalty onto a genuinely stalling downstairs policy; relax regen slightly first.
             # Decoupled from c8_02_fail so C8_02 shove flips boost pyramid_stairs without locking S2 regen at 0.85x.
             r_target["regen_bus_power_barrier_l2"] = min(r_target["regen_bus_power_barrier_l2"], 0.85)

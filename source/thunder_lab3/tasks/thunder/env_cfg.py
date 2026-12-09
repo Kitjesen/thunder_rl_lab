@@ -31,7 +31,11 @@ from .config import (
     BRAKING_PITCH_ROLL_RATE_L2_WEIGHT,
     CONTACT_FORCE_THRESHOLD_N,
     EVAL_TERRAIN_MAP,
+    FLAT_HIGHSPEED_HIP_MIN_SCALE,
     FLAT_LEG_TORQUE_STRAIGHT_SCALE,
+    FLAT_MOVE_HIP_MIN_SPEED_MPS,
+    FLAT_MOVE_HIP_OUTWARD_L1_EXTRA,
+    FLAT_MOVE_HIP_OUTWARD_L2_EXTRA,
     FLAT_STAND_WHEEL_AIR_SCALE,
     FLAT_STAND_WHEEL_AIR_VEL_STD,
     FLAT_WHEEL_TORQUE_FIGHT_WEIGHT,
@@ -39,6 +43,7 @@ from .config import (
     FRESH_ACTION_SMOOTHNESS_L2_WEIGHT,
     FRESH_CROSSFALL_WHEEL_AIR_SCALE,
     FRESH_EXCESS_TILT_WEIGHT,
+    FRESH_FLAT_HIGHSPEED_POSTURE_SCALE,
     FRESH_FLAT_ORIENTATION_L2_WEIGHT,
     FRESH_FLAT_POSTURE_SCALE,
     FRESH_HEIGHT_FINAL_SCALE,
@@ -78,6 +83,7 @@ from .config import (
     FRESH_SLOPE_POSTURE_SCALE,
     FRESH_SLOPE_WHEEL_AIR_SCALE,
     FRESH_SMOOTH_LEG_VEL_SCALE,
+    FRESH_SMOOTH_SYMMETRY_HIGHSPEED_FLOOR,
     FRESH_SMOOTH_SYMMETRY_LAT_STD,
     FRESH_SMOOTH_SYMMETRY_PURE_YAW_DIAG_SCALE,
     FRESH_SMOOTH_SYMMETRY_PURE_YAW_FLOOR,
@@ -407,7 +413,11 @@ class FreshRewardsCfg(RewardsCfg):
                 'outward_l1_scale':FRESH_HIP_OUTWARD_L1_SCALE,'outward_l2_scale':FRESH_HIP_OUTWARD_L2_SCALE,
                 'over_inward_rad':FRESH_HIP_OVER_INWARD_RAD,'over_inward_l2_scale':FRESH_HIP_OVER_INWARD_L2_SCALE,
                 'stair_yaw_wall_scale':FRESH_HIP_STAIR_YAW_WALL_SCALE,
-                'stair_yaw_scale':FRESH_HIP_STAIR_YAW_SCALE})
+                'stair_yaw_scale':FRESH_HIP_STAIR_YAW_SCALE,
+                'flat_move_outward_l1_extra':FLAT_MOVE_HIP_OUTWARD_L1_EXTRA,
+                'flat_move_outward_l2_extra':FLAT_MOVE_HIP_OUTWARD_L2_EXTRA,
+                'flat_move_min_speed_mps':FLAT_MOVE_HIP_MIN_SPEED_MPS,
+                'flat_highspeed_min_scale':FLAT_HIGHSPEED_HIP_MIN_SCALE})
     # Deadbanded anti-rearing & roll guard: free up to 48 deg pitch / 10 deg roll (38 deg during mid-stair yaw turns).
     excess_tilt_l2=RewardTermCfg(func=mdp.excess_tilt_l2,weight=FRESH_EXCESS_TILT_WEIGHT,
         params={'max_pitch_deg':FRESH_MAX_PITCH_DEG,'max_roll_deg':FRESH_MAX_ROLL_DEG,
@@ -418,11 +428,13 @@ class FreshRewardsCfg(RewardsCfg):
         params={'command_name':'base_velocity','asset_cfg':SceneEntityCfg('robot',joint_names=['.*_(thigh|calf)_joint']),
                 'flat_moving_scale':FRESH_FLAT_POSTURE_SCALE,'stand_still_scale':FRESH_STAND_STILL_POSTURE_SCALE,
                 'slope_scale':FRESH_SLOPE_POSTURE_SCALE,'stairs_down_scale':FRESH_STAIRS_DOWN_POSTURE_SCALE,
-                'l2_scale':FRESH_POSTURE_L2_SCALE,'pure_yaw_scale':FRESH_PURE_YAW_POSTURE_SCALE})
+                'l2_scale':FRESH_POSTURE_L2_SCALE,'pure_yaw_scale':FRESH_PURE_YAW_POSTURE_SCALE,
+                'flat_highspeed_scale':FRESH_FLAT_HIGHSPEED_POSTURE_SCALE})
     smooth_leg_symmetry_l2=RewardTermCfg(func=mdp.smooth_leg_symmetry_l2,weight=FRESH_SMOOTH_SYMMETRY_WEIGHT,
         params={'command_name':'base_velocity','asset_cfg':LEGS,'lateral_std':FRESH_SMOOTH_SYMMETRY_LAT_STD,
                 'pure_yaw_min_gate':FRESH_SMOOTH_SYMMETRY_PURE_YAW_FLOOR,
-                'pure_yaw_diag_scale':FRESH_SMOOTH_SYMMETRY_PURE_YAW_DIAG_SCALE})
+                'pure_yaw_diag_scale':FRESH_SMOOTH_SYMMETRY_PURE_YAW_DIAG_SCALE,
+                'flat_highspeed_min_gate':FRESH_SMOOTH_SYMMETRY_HIGHSPEED_FLOOR})
     leg_joint_vel_l2=RewardTermCfg(func=mdp.smooth_terrain_leg_vel_l2,weight=FRESH_LEG_JOINT_VEL_L2_WEIGHT,
         params={'asset_cfg':LEGS,'smooth_scale':FRESH_SMOOTH_LEG_VEL_SCALE,
                 'command_name':'base_velocity','pure_yaw_scale':FRESH_PURE_YAW_LEG_VEL_SCALE})

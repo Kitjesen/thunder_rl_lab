@@ -13,11 +13,11 @@ import numpy as np
 import torch
 
 # Release version, task & schema identifiers
-VERSION = "0.0.13o"
+VERSION = "0.0.13p"
 LOCOMOTION_TASK_ID = "Thunder-Locomotion-v0"
 LEGACY_TASK_ID = "Thunder-Newpose-Newton3-v0"
 EXPERIMENT_NAME = "thunder_locomotion"
-TERRAIN_SCHEMA = "thunder_locomotion_v0_0_13o"
+TERRAIN_SCHEMA = "thunder_locomotion_v0_0_13p"
 PHYSICS_SCHEMA = "newton_mjwarp_triangle_v1"
 
 # PPO / MoE-CTS anti-divergence, annealing & blind-student balance
@@ -239,11 +239,15 @@ FRESH_HIP_OVER_INWARD_RAD = 0.14         # Guard threshold (8.0 deg) above which
 FRESH_HIP_OVER_INWARD_L2_SCALE = 4.0     # Quadratic wall past 0.14 rad inward adduction to prevent knee-knocking/over-pinching
 FRESH_HIP_STAIR_YAW_WALL_SCALE = 0.15    # Relaxes outward/over-inward hip walls to 0.15x on stair turns (|cmd_wz|>=0.25), unlocking +-0.40 rad swing
 FRESH_HIP_STAIR_YAW_SCALE = 0.35         # Relaxes overall hip deviation cost to 0.35x strictly on active stair turns (1.0x on flat & straight)
+FLAT_MOVE_HIP_OUTWARD_L1_EXTRA = 3.0     # Extra one-sided L1 slope on flat moving (>0.6 m/s) whenever hips cross 0 deg outward (0 cost on inward tuck)
+FLAT_MOVE_HIP_OUTWARD_L2_EXTRA = 32.0    # Steep one-sided quadratic wall on flat moving crushing +7..+13.5 deg high-speed hip splay on slick/dry floors
+FLAT_MOVE_HIP_MIN_SPEED_MPS = 0.60       # Speed gate activating flat anti-splay hip wall (leaves standing & pure-yaw spins 100% untouched)
+FLAT_HIGHSPEED_HIP_MIN_SCALE = 2.0       # Minimum hip_deviation_l1 scale on flat high-speed cornering (||cmd_xy||>=1.2 m/s) so turning never relaxes hip splay guard
 FRESH_EXCESS_TILT_WEIGHT = -8.0          # Quadratic penalty beyond pitch > 48 deg or roll > 10 deg (14 deg level-chassis guard on stair turns)
 FRESH_MAX_PITCH_DEG = 48.0               # Clears straight 24 cm narrow-tread stairs (40.6-43.8 deg slope + 45-48 deg descent) without forcing sideways crabbing
 FRESH_MAX_ROLL_DEG = 10.0                # Headroom for lateral stairs & 20 cm boxes while guarding against roll on straight climbs
 FRESH_STAIR_YAW_MAX_ROLL_DEG = 16.0      # Level-chassis guard (<=16 deg roll) during stair turns: keeps 17cm crisp & unlocks 24cm L9 cross-slope headroom
-FRESH_FLAT_ORIENTATION_L2_WEIGHT = -5.0  # Keeps chassis flat/level at high speed on flat without resisting 40-deg slopes
+FRESH_FLAT_ORIENTATION_L2_WEIGHT = -12.0 # Tight flat-only body levelness eliminating +2.5..3.1 deg steady roll tilt at 1.5-3.8 m/s (0 on slopes/stairs)
 FRESH_TRACK_YAW_WEIGHT = 1.50            # Lifted from 1.0 -> 1.50 fixing 3:1 lin-vs-yaw weight inversion across all terrains
 FRESH_TRACK_YAW_STD = 0.35               # Sharp narrow core (100% active on straight/micro-yaw) for crisp stair heading hold
 FRESH_TRACK_YAW_WIDE_STD = 1.60          # Wide startup basin keeping strong pull across +-1.5..2.2 rad/s step snaps
@@ -256,12 +260,14 @@ TRACK_YAW_STAIR_MOVING_MIN_CMD_RAD_S = 0.20  # Min |cmd_wz| activating stair mov
 # Wheeled-legged rolling suspension discipline (hold tight posture on flat/slopes/stairs_down without restricting climb)
 FRESH_JOINT_POS_PENALTY_WEIGHT = -0.01       # 1x moving baseline on stairs_up/boxes/rough/wave
 FRESH_FLAT_POSTURE_SCALE = 20.0              # -0.20 on flat while moving (holds symmetrical POSE even at 2+ m/s)
+FRESH_FLAT_HIGHSPEED_POSTURE_SCALE = 36.0    # Ramps 20x -> 36x (-0.36) on flat for ||cmd_xy|| in [1.0, 2.0] m/s locking crisp high-speed posture
 FRESH_STAND_STILL_POSTURE_SCALE = 16.0       # -0.16 on flat while standing: crisp upright return without snapping crouched legs airborne on e-stop
 FRESH_SLOPE_POSTURE_SCALE = 15.0             # -0.15 on slopes (holds symmetric knee clearance on 40-deg ramps)
 FRESH_STAIRS_DOWN_POSTURE_SCALE = 1.0        # Compliant leg reach on stairs_down (was 4.0 which froze legs rigid & bounced)
 FRESH_POSTURE_L2_SCALE = 3.0                 # Quadratic thigh/calf posture term breaking asymmetric multi-frame lock-in
-FRESH_SMOOTH_SYMMETRY_WEIGHT = -0.80         # Explicit L/R sagittal mirror symmetry on flat & smooth slopes
+FRESH_SMOOTH_SYMMETRY_WEIGHT = -1.40         # Stronger L/R sagittal mirror symmetry on flat & smooth slopes killing 20-29 deg high-speed twist & FR/RL diagonal torque fight
 FRESH_SMOOTH_SYMMETRY_LAT_STD = 0.35         # Smooth Gaussian relaxation during lateral strafing / high-G cornering
+FRESH_SMOOTH_SYMMETRY_HIGHSPEED_FLOOR = 0.60 # Min symmetry gate on flat high-speed cornering (||cmd_xy||>=1.0 & |vy|<0.25) forcing 4-wheel differential turns without leg twist
 FRESH_SMOOTH_SYMMETRY_PURE_YAW_FLOOR = 0.0   # Unlocks alternating FR+RL <-> FL+RR diagonal wheel lift during pure yaw (0 L/R lock)
 FRESH_SMOOTH_SYMMETRY_PURE_YAW_DIAG_SCALE = 2.0  # Pure-yaw diagonal pair equality ((FR-RL)^2 + (FL-RR)^2): crushes single-leg/front crouch while allowing crisp diagonal trot lift
 FRESH_PURE_YAW_POSTURE_SCALE = 1.5           # Relaxes flat thigh/calf posture lock (20x -> 1.5x) during pure yaw so wheels reach 5-6 cm lift
