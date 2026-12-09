@@ -455,6 +455,7 @@ class FreshTerminationsCfg(TerminationsCfg):
     stair_base_contact=TerminationTermCfg(func=mdp.base_contact,params={
         'threshold':BASE_CONTACT_PYRAMID_THRESHOLD_N,
         'sensor_cfg':SceneEntityCfg('contact_forces',body_names='base_link')})
+    corridor_tile_exit=TerminationTermCfg(func=mdp.corridor_tile_exit,time_out=True)
     leg_contact=None
     body_inverted=TerminationTermCfg(func=mdp.body_inverted)
 

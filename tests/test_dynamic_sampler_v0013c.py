@@ -328,14 +328,14 @@ class V0013cRewardTermsTests(unittest.TestCase):
             reg = mdp_terms.regen_bus_power_barrier_l2(r_env, rcfg)
         self.assertGreater(float(reg[0]), 1.0)
         torch.testing.assert_close(reg[1], torch.tensor(0.0), atol=1e-6, rtol=0)
-        torch.testing.assert_close(reg[2], reg[0] * 1.50, atol=1e-4, rtol=0)
+        torch.testing.assert_close(reg[2], reg[0] * 1.65, atol=1e-4, rtol=0)
         self.assertGreater(float(reg[3]), 15.0)
 
-        # 2b. v0.0.13g stairs_down_soft_descent leg compression velocity guard (7.5 rad/s deadband) +
+        # 2b. v0.0.13i stairs_down_soft_descent leg compression velocity guard (5.8 rad/s deadband, scale=3.5) +
         #     stair pure-yaw 2.5x boost + stair_riser_impact_l2 pure-yaw exemption.
         sd_forces = torch.zeros(2, 4, 3)
         sd_forces[:, :, 2] = 300.0
-        sd_dq = torch.tensor([[6.5, -7.5, 4.0, -3.0], [11.5, -7.5, 0.0, 0.0]])  # env1: (11.5-7.5)/4 = 1 -> +1.0
+        sd_dq = torch.tensor([[5.2, -5.8, 4.0, -3.0], [9.3, -5.8, 0.0, 0.0]])  # env1: (9.3-5.8)/3.5 = 1 -> +1.0
         sd_env = NS(
             num_envs=2,
             device="cpu",
@@ -426,7 +426,7 @@ class V0013cRewardTermsTests(unittest.TestCase):
         from thunder_lab3.tasks.thunder.mdp import terms as mdp_terms
         from isaaclab.utils.math import euler_xyz_from_quat, quat_from_euler_xyz
 
-        # 1. stair_stall_penalty_l2: frozen vx=0 -> 1.0, wrong-sign retreat vx=-0.60 -> 4.0 (clamped at 2.0^2)
+        # 1. stair_stall_penalty_l2: frozen vx=0 -> 1.0, wrong-sign retreat vx=-0.60 -> 1.35^2 (1.8225)
         cmd = torch.tensor([[0.60, 0.0, 0.0], [0.60, 0.0, 0.0], [0.60, 0.0, 0.0]])
         vel = torch.tensor([[0.0, 0.0, 0.0], [-0.60, 0.0, 0.0], [0.45, 0.0, 0.0]])
         grav = torch.tensor([[0.0, 0.0, -1.0]] * 3)
@@ -440,7 +440,7 @@ class V0013cRewardTermsTests(unittest.TestCase):
         )
         with patch.object(mdp_terms, "_terrain_type_mask", return_value=torch.tensor([True, True, True])):
             loss = mdp_terms.stair_stall_penalty_l2(env)
-        torch.testing.assert_close(loss, torch.tensor([1.0, 4.0, 0.0]), atol=1e-5, rtol=0)
+        torch.testing.assert_close(loss, torch.tensor([1.0, 1.35 ** 2, 0.0]), atol=1e-5, rtol=0)
 
         # 2. Config bounds & reset_stair_aligned cross_slope_prob=1.0 preserves full cross-slope yaw (e.g. 0.72 rad)
         self.assertGreaterEqual(FLAT_LOW_SPEED_BAND_PROB, 0.30)
@@ -483,6 +483,23 @@ class V0013cRewardTermsTests(unittest.TestCase):
         self.assertTrue(bool((vx_abs <= FLAT_LOW_SPEED_RANGE_MPS[1] + 1e-5).all()))
         torch.testing.assert_close(term.velocity_command_b[moving, 1], torch.zeros(int(moving.sum())), atol=1e-6, rtol=0)
         torch.testing.assert_close(term.velocity_command_b[moving, 2], torch.zeros(int(moving.sum())), atol=1e-6, rtol=0)
+
+        # 4. corridor_tile_exit (v0.0.13i): gracefully concludes completed corridor runs on the exit landing
+        #    (rel_x >= 6.30 m on 8m tile) BEFORE the next row's 4.75 m cliff drop, while staying False on non-corridors.
+        pos = torch.tensor([
+            [5.80, 0.0, 0.0],  # env 0: corridor, still on final step (< 6.30) -> False
+            [6.40, 0.0, 0.0],  # env 1: corridor, on flat exit landing (>= 6.30) -> True
+            [3.00, 3.60, 0.0], # env 2: corridor, exited lateral cheek (|y| >= 3.50) -> True
+            [7.50, 0.0, 0.0],  # env 3: flat/pyramid (non-corridor), far beyond 6.30 -> False
+        ])
+        c_scene = type("S", (dict,), {
+            "terrain": NS(cfg=NS(terrain_generator=NS(size=(8.0, 8.0)))),
+            "env_origins": torch.zeros(4, 3),
+        })(robot=NS(data=NS(root_pos_w=NS(torch=pos))))
+        c_env = NS(num_envs=4, device="cpu", scene=c_scene)
+        with patch.object(mdp_terms, "corridor_stairs", return_value=torch.tensor([True, True, True, False])):
+            ex = mdp_terms.corridor_tile_exit(c_env)
+        self.assertEqual(ex.tolist(), [False, True, True, False])
 
 
 if __name__ == "__main__":

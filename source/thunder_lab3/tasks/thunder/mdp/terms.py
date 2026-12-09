@@ -61,6 +61,7 @@ from ..config import (
     STAIR_RISER_IMPACT_SCALE_N,
     STAIR_RISER_IMPACT_THRESHOLD_N,
     STAIR_STALL_MIN_CMD_MPS,
+    STAIR_STALL_RETREAT_MAX_DEFICIT,
     STAIR_STALL_TARGET_PROGRESS_RATIO,
     STAIR_STRAIGHT_ALIGN_YAW_STD_RAD,
     STAIR_STRAIGHT_DOWN_SCALE,
@@ -1645,6 +1646,27 @@ def terrain_tile_exit(env):
     return (offset.abs()>half_size).any(1)
 
 
+def corridor_tile_exit(env, exit_margin_m: float = 0.50, pad_origin_x_m: float = 1.20):
+    """Gracefully conclude completed one-way corridor stair runs on the flat exit landing (time_out=True).
+
+    Prevents fast climbers (0.85 m/s finishing a 4.8 m corridor flight in 7.5 s) from driving off
+    the +X tile border into the adjacent row's 4.75 m depressed approach pit (false body_inverted
+    demotion of long_stairs_up / wide_stairs_up / wide_stairs_down), while remaining strictly False
+    on all non-corridor terrains (flat, slopes, pyramid stairs, curbs, etc.).
+    """
+    on_corr = corridor_stairs(env, assigned=True)
+    if not bool(on_corr.any()):
+        return on_corr
+    gen = env.scene.terrain.cfg.terrain_generator
+    sz_x, sz_y = float(gen.size[0]), float(gen.size[1])
+    front_limit = sz_x - float(pad_origin_x_m) - float(exit_margin_m)
+    lat_limit = 0.5 * sz_y - float(exit_margin_m)
+    xy = env.scene['robot'].data.root_pos_w.torch[:, :2]
+    offset = xy - env.scene.env_origins[:, :2]
+    exited = (offset[:, 0] >= front_limit) | (offset[:, 1].abs() >= lat_limit)
+    return on_corr & exited
+
+
 def body_inverted(env):
     """A body tilted past vertical is a failure; a normal 40-degree climb is not."""
     return env.scene['robot'].data.projected_gravity_b.torch[:,2]>=0
@@ -1986,6 +2008,7 @@ def stair_stall_penalty_l2(
     command_name: str = "base_velocity",
     min_cmd_mps: float = STAIR_STALL_MIN_CMD_MPS,
     target_progress_ratio: float = STAIR_STALL_TARGET_PROGRESS_RATIO,
+    max_deficit: float = STAIR_STALL_RETREAT_MAX_DEFICIT,
     stair_terrains: tuple[str, ...] = STAIRS_UP_TERRAINS + STAIRS_DOWN_TERRAINS,
     grace_steps: int = 20,
     transient_grace_s: float = 0.40,
@@ -2009,9 +2032,9 @@ def stair_stall_penalty_l2(
     vel_xy = tensor(data.root_lin_vel_b)[:, :2]
     progress = torch.sum(vel_xy * cmd_dir, dim=1)
     min_target = (float(target_progress_ratio) * cmd_speed).clamp_min(0.05)
-    # Allow deficit up to 2.0 (4.0x quadratic penalty) for wrong-sign retreat (progress < 0),
-    # keeping frozen progress==0 at 1.0 while extinguishing -1..-2 m/s recoil/re-launch habits.
-    deficit = ((min_target - progress) / min_target).clamp(0.0, 2.0)
+    # Bounded wrong-sign retreat guard (max_deficit=1.35 -> 1.82x vs freeze 1.0x): kills -2.1 m/s
+    # phantom-wall recoil without provoking kamikaze gap flips.
+    deficit = ((min_target - progress) / min_target).clamp(0.0, float(max_deficit))
     cost = deficit.square()
     if getattr(data, "projected_gravity_b", None) is not None:
         cost = cost * (-tensor(data.projected_gravity_b)[:, 2]).clamp(0.0, 0.7) / 0.7

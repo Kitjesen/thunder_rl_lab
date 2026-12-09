@@ -13,11 +13,11 @@ import numpy as np
 import torch
 
 # Release version, task & schema identifiers
-VERSION = "0.0.13h"
+VERSION = "0.0.13i"
 LOCOMOTION_TASK_ID = "Thunder-Locomotion-v0"
 LEGACY_TASK_ID = "Thunder-Newpose-Newton3-v0"
 EXPERIMENT_NAME = "thunder_locomotion"
-TERRAIN_SCHEMA = "thunder_locomotion_v0_0_13h"
+TERRAIN_SCHEMA = "thunder_locomotion_v0_0_13i"
 PHYSICS_SCHEMA = "newton_mjwarp_triangle_v1"
 
 # PPO / MoE-CTS anti-divergence, annealing & blind-student balance
@@ -112,9 +112,10 @@ AIRBORNE_WHEEL_SPIN_L2_WEIGHT = -0.05      # Gentle trim on 30-35 rad/s airborne
 AIRBORNE_WHEEL_SPIN_MARGIN_MPS = 0.45      # Generous headroom above |cmd_xy| + 0.35*|wz| so normal step swing pays zero penalty
 AIRBORNE_WHEEL_SPIN_YAW_LEVER_M = 0.35     # Effective wheel track half-lever (m) for yaw-spin rim speed allowance
 AIRBORNE_WHEEL_SPIN_MAX_PENALTY = 16.0     # Per-env cap on airborne wheel spin squared excess
-STAIR_STALL_PENALTY_WEIGHT = -3.2          # Stronger anti-freeze guard eliminating both Step-1 climb freeze AND stairs_down top-edge refusal
+STAIR_STALL_PENALTY_WEIGHT = -2.8          # Balanced anti-freeze & anti-retreat guard keeping brisk 0.84+/0.78+ climb without kamikaze gap flips
 STAIR_STALL_MIN_CMD_MPS = 0.10             # Covers slow 0.15 m/s stair creep while keeping standing/e-stop strictly exempt
 STAIR_STALL_TARGET_PROGRESS_RATIO = 0.62   # Restores brisk 17/24cm UP (>=0.84/0.74) & 17cm DN 0.95 (>=0.56) traversal without rush slams
+STAIR_STALL_RETREAT_MAX_DEFICIT = 1.35     # Monotonic wrong-sign retreat guard (1.82x vs freeze 1.0x) killing -2.1 m/s recoil without reckless lunges
 YAW_STALL_PENALTY_WEIGHT = -1.5            # Breaks stationary +-0.25..2.2 rad/s snap & micro-turn deadzones (>0.20 s grace)
 YAW_STALL_MIN_CMD_RAD_S = 0.25             # Covers gentle micro-turns (+-0.3 rad/s) through full-stick (+-2.2 rad/s)
 YAW_STALL_MAX_LIN_CMD_MPS = 0.25           # Exempts walking/running turns & stair climbs
@@ -128,8 +129,8 @@ STAIRS_DOWN_SOFT_DESCENT_WEIGHT = -3.0     # Strong stairs_down guard: >=3-wheel
 STAIRS_DOWN_IMPACT_THRESHOLD_N = 650.0     # Zero penalty on soft <=650 N step-downs; sharply curbs 2800-3250 N drops
 STAIRS_DOWN_IMPACT_SCALE_N = 350.0         # Normalized excess scale for per-wheel landing impact on stairs_down
 STAIRS_DOWN_MAX_VZ_MPS = 0.55              # Clears smooth steady descent (up to 1 m/s on L9) while curbing free-fall plunges & bounces
-STAIRS_DOWN_MAX_LEG_VEL_RAD_S = 7.5        # Deadband for thigh/calf flexion speed on stairs_down (clears normal 4-7 rad/s step-down; trims 9-13.5 rad/s landing snaps)
-STAIRS_DOWN_LEG_VEL_SCALE_RAD_S = 4.0      # Smooth scale for extreme stairs_down leg compression velocity snaps (>7.5 rad/s)
+STAIRS_DOWN_MAX_LEG_VEL_RAD_S = 5.8        # Deadband for thigh/calf flexion speed on stairs_down (clears smooth 3.5-5.5 rad/s stepping; trims 6.0-11.5 rad/s S2/C8_02 calf snaps)
+STAIRS_DOWN_LEG_VEL_SCALE_RAD_S = 3.5      # Smooth scale for stairs_down leg compression velocity snaps (>5.8 rad/s)
 STAIRS_DOWN_SOFT_DESCENT_MAX_PENALTY = 12.0
 STAIR_STRAIGHT_COURSE_WEIGHT = -1.00       # Clean L1+L2 heading + course-normal drift lock (0.5x on stairs_down) preserving 0.0 deg climb without Student shock
 STAIR_STRAIGHT_YAW_DEADBAND_RAD = 0.008    # +-0.46 deg heading deadband keeping 25-step & wide stairs dead-straight without step jitter noise
@@ -165,10 +166,10 @@ REGEN_JOINT_POWER_THRESHOLD_W = 90.0       # Free <=90 W single-motor regen; cur
 REGEN_JOINT_POWER_SCALE_W = 70.0           # Balanced per-joint regen excess scale curbing single-calf landing snaps without inducing stairs_down stall
 REGEN_STAIRS_DOWN_BUS_THRESHOLD_W = 280.0  # Proven v0.0.13e S2-PASS headroom: clears brisk steady descent (85-240 W) with zero top-edge stall
 REGEN_STAIRS_DOWN_JOINT_THRESHOLD_W = 105.0  # Clears normal steady joint descent while curbing >105 W single-calf landing snaps
-REGEN_POWER_BARRIER_WEIGHT = -1.60         # Proven C1 DC-bus overvoltage barrier balancing S2/C1_03/C4_02 PASS with brisk 0.57+ m/s descent
+REGEN_POWER_BARRIER_WEIGHT = -1.75         # Tightened C1 DC-bus overvoltage barrier pulling S2/C1_03/C4_02/C7_04 <=550 W & C8_02 <1900 W while keeping brisk >=0.56 m/s descent
 REGEN_POWER_BARRIER_LINEAR_KNEE = 1.0      # Quadratic for x <= 1, continuous linear slope 2*x-1 above
 REGEN_POWER_BARRIER_MAX_PENALTY = 140.0    # High cap preserving live gradient past 2000 W single-joint / 3500+ W bus slams
-REGEN_STAIRS_DOWN_TRANSIENT_SCALE = 1.50   # Extra 1.50x barrier ABOVE 280 W/105 W stairs_down headroom & on reversal/e-stop transients
+REGEN_STAIRS_DOWN_TRANSIENT_SCALE = 1.65   # Extra 1.65x barrier ABOVE 280 W/105 W stairs_down headroom & on reversal/shove/e-stop transients
 BASE_CONTACT_PYRAMID_THRESHOLD_N = 320.0   # Real belly-crash guard (0.66x body weight) stopping 14% 24 cm stair-nosing kiss deaths & C3_05 cross-slope kills
 BASE_CONTACT_NON_PYRAMID_THRESHOLD_N = 360.0  # Real belly-crash guard on non-pyramid terrains (soft undesired_contacts -2.5 @ 25 N still guards rubs)
 LEG_TORQUE_BARRIER_NM = 85.0               # Unilateral ceiling keeping ~29% RS04 headroom below 120 Nm limit without slowing steep stairs

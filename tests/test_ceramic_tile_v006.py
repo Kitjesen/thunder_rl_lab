@@ -132,8 +132,8 @@ except ImportError:
 
 class CeramicTileV006OfflineTests(unittest.TestCase):
     def test_v006_constants_target_ceramic_tile_and_bidirectional_stairs(self):
-        self.assertEqual(VERSION, "0.0.13h")
-        self.assertEqual(TERRAIN_SCHEMA, "thunder_locomotion_v0_0_13h")
+        self.assertEqual(VERSION, "0.0.13i")
+        self.assertEqual(TERRAIN_SCHEMA, "thunder_locomotion_v0_0_13i")
         self.assertEqual(TERRAIN_BASE_FRICTION, 0.01)
         self.assertEqual(DEFAULT_ROBOT_FRICTION, 0.85)
         self.assertEqual(CERAMIC_TILE_FRICTION_RANGE, (0.28, 0.58))
@@ -154,7 +154,7 @@ class CeramicTileV006OfflineTests(unittest.TestCase):
         self.assertEqual(STAIR_MANEUVER_PROMOTE_PROGRESS_RATIO, 0.65)
         self.assertEqual(STAIR_SLOW_CREEP_PROB, 0.08)
         self.assertEqual(STAIR_STALL_PROGRESS_RATIO, 0.42)
-        self.assertEqual(STAIR_STALL_PENALTY_WEIGHT, -3.2)
+        self.assertEqual(STAIR_STALL_PENALTY_WEIGHT, -2.8)
         self.assertEqual(STAIR_STALL_MIN_CMD_MPS, 0.10)
         self.assertEqual(STAIR_STALL_TARGET_PROGRESS_RATIO, 0.62)
         self.assertEqual(PURE_YAW_SPIN_PROB, 0.35)
@@ -224,7 +224,7 @@ class CeramicTileV006OfflineTests(unittest.TestCase):
         self.assertEqual(BRAKING_PITCH_ROLL_RATE_L2_WEIGHT, -0.22)
         self.assertEqual(REGEN_BUS_POWER_THRESHOLD_W, 220.0)
         self.assertEqual(REGEN_JOINT_POWER_THRESHOLD_W, 90.0)
-        self.assertEqual(REGEN_POWER_BARRIER_WEIGHT, -1.60)
+        self.assertEqual(REGEN_POWER_BARRIER_WEIGHT, -1.75)
         self.assertEqual(REGEN_POWER_BARRIER_LINEAR_KNEE, 1.0)
         self.assertEqual(REGEN_POWER_BARRIER_MAX_PENALTY, 140.0)
         self.assertEqual(FRESH_PURE_YAW_POSTURE_SCALE, 1.5)
