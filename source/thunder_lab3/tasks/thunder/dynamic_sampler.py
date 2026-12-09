@@ -35,7 +35,7 @@ DYNAMIC_REWARD_FORBIDDEN_TERMS = frozenset({
     "cropped_ground_height",
     "undesired_contacts",
 })
-DEFAULT_STAIR_SUBMIX_PROBS: tuple[float, float, float, float] = (0.22, 0.30, 0.34, 0.14)
+DEFAULT_STAIR_SUBMIX_PROBS: tuple[float, float, float, float] = (0.16, 0.22, 0.32, 0.30)
 
 
 def _clamp_finite(val: Any, lo: float, hi: float, default: float) -> float:
@@ -111,8 +111,8 @@ def sanitize_dynamic_payload(
     s_sum = sum(raw_sub)
     submix = tuple(v / s_sum for v in raw_sub)
     maneuver_cfg = {
-        "stair_maneuver_prob": _clamp_finite(m_in.get("stair_maneuver_prob", STAIR_MANEUVER_PROB), 0.15, 0.48, STAIR_MANEUVER_PROB),
-        "stair_straight_cmd_prob": _clamp_finite(m_in.get("stair_straight_cmd_prob", STAIR_STRAIGHT_CMD_PROB), 0.55, 0.85, STAIR_STRAIGHT_CMD_PROB),
+        "stair_maneuver_prob": _clamp_finite(m_in.get("stair_maneuver_prob", STAIR_MANEUVER_PROB), 0.15, 0.50, STAIR_MANEUVER_PROB),
+        "stair_straight_cmd_prob": _clamp_finite(m_in.get("stair_straight_cmd_prob", STAIR_STRAIGHT_CMD_PROB), 0.42, 0.78, STAIR_STRAIGHT_CMD_PROB),
         "stair_submix_probs": submix,
     }
 
@@ -410,7 +410,7 @@ def compute_dynamic_weights_from_eval(
         t_target["pyramid_stairs_inv"] = max(t_target["pyramid_stairs_inv"], 1.0 + 0.35 * sev)
         r_target["stair_straight_course_l2"] = max(r_target["stair_straight_course_l2"], 1.0 + 0.30 * sev)
         r_target["stair_straight_alignment_bonus"] = max(r_target["stair_straight_alignment_bonus"], 1.0 + 0.25 * sev)
-        straight_cmd_prob = max(straight_cmd_prob, 0.72 + 0.08 * sev)
+        straight_cmd_prob = max(straight_cmd_prob, float(STAIR_STRAIGHT_CMD_PROB) + 0.10 * sev)
         reasons.append(f"straight_drift(y17={y17:.2f},y24={y24:.2f},yL={y_long:.2f})->boost long/up+straight")
 
     # 2. Wide-tread stairs (0.45 / 0.60 / 0.65 / 0.90 m & shin contact)
@@ -424,14 +424,15 @@ def compute_dynamic_weights_from_eval(
         t_target["wide_stairs_down"] = max(t_target["wide_stairs_down"], 1.0 + 0.50 * sev)
         reasons.append(f"wide_stairs(w45={w45_stp:.0f}/10,w60y={w60_y:.2f},c403y={c4_03_y:.2f},shin={w90_shin:.0f})->boost wide")
 
-    # 3. Mid-stair 180 deg spot-yaw (C3_05)
+    # 3. Mid-stair 180 deg spot-yaw (C3_05) & moving stair turns
     c3_05_yaw = abs(_f("c3_05_yaw_deg", 180.0))
     if c3_05_yaw < 90.0:
         sev = min(1.0, (90.0 - c3_05_yaw) / 80.0)
-        stair_man_prob = max(stair_man_prob, 0.30 + 0.09 * sev)
-        sub_yaw += 0.14 * sev
+        stair_man_prob = max(stair_man_prob, float(STAIR_MANEUVER_PROB) + 0.08 * sev)
+        sub_yaw += 0.16 * sev
+        sub_creep += 0.06 * sev
         r_target["pure_yaw_trot_rhythm"] = max(r_target["pure_yaw_trot_rhythm"], 1.0 + 0.35 * sev)
-        reasons.append(f"mid_stair_yaw(C3_05={c3_05_yaw:.1f}deg<90)->boost spot_yaw+trot_lift")
+        reasons.append(f"mid_stair_yaw(C3_05={c3_05_yaw:.1f}deg<90)->boost spot_yaw+curve+trot_lift")
 
     # 4. Downstairs speed, mid-reversal stall (C2_03), and regen spikes (S2/C2_06/C8_02)
     c2_03_fail = str(metrics.get("c2_03_status", "PASS")).startswith("FAIL")

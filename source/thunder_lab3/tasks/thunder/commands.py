@@ -483,6 +483,19 @@ class ThunderRLGymVelocityCommand(TerrainProgress, RLGymVelCommand):
                         if bool(c_creep.any()):
                             m_cmd[c_creep, 0] = 0.20
                         is_spot_yaw = is_spot_yaw & (~corr_yaw_unsafe)
+                    # On moving curve turns near a corridor side cheek (|rel_y| > 1.1 m), steer inward
+                    # toward the centerline so corridor curves train active yaw without exiting the side border.
+                    if origins is not None and pos_attr is not None:
+                        m_rel_y = corridor_rel_y[mid_maneuver_mask]
+                        corr_curve_edge = (
+                            corridor_mask[mid_maneuver_mask]
+                            & (~is_spot_yaw)
+                            & (m_cmd[:, 2].abs() > 0.25)
+                            & (m_rel_y.abs() > 1.1)
+                        )
+                        if bool(corr_curve_edge.any()):
+                            inward_sign = -torch.sign(m_rel_y[corr_curve_edge])
+                            m_cmd[corr_curve_edge, 2] = inward_sign * m_cmd[corr_curve_edge, 2].abs()
                     self.velocity_command_b[m_ids] = m_cmd
                     self._requested_velocity_command_b[m_ids] = m_cmd
                     hold = torch.empty(

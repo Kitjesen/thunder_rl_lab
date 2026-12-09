@@ -80,8 +80,8 @@ class DynamicSamplerOfflineTests(unittest.TestCase):
                 "stair_straight_course_l2": 0.1,
             },
         })
-        self.assertLessEqual(san["maneuver_probs"]["stair_maneuver_prob"], 0.48)
-        self.assertGreaterEqual(san["maneuver_probs"]["stair_straight_cmd_prob"], 0.55)
+        self.assertLessEqual(san["maneuver_probs"]["stair_maneuver_prob"], 0.50)
+        self.assertGreaterEqual(san["maneuver_probs"]["stair_straight_cmd_prob"], 0.42)
         self.assertAlmostEqual(sum(san["maneuver_probs"]["stair_submix_probs"]), 1.0, places=9)
         self.assertLessEqual(
             san["friction_probs"]["low_friction_prob"] + san["friction_probs"]["split_friction_prob"],
@@ -328,7 +328,7 @@ class V0013cRewardTermsTests(unittest.TestCase):
             reg = mdp_terms.regen_bus_power_barrier_l2(r_env, rcfg)
         self.assertGreater(float(reg[0]), 1.0)
         torch.testing.assert_close(reg[1], torch.tensor(0.0), atol=1e-6, rtol=0)
-        torch.testing.assert_close(reg[2], reg[0] * 1.45, atol=1e-4, rtol=0)
+        torch.testing.assert_close(reg[2], reg[0] * 1.40, atol=1e-4, rtol=0)
         self.assertGreater(float(reg[3]), 15.0)
 
         # 2b. v0.0.13j stairs_down_soft_descent leg compression velocity guard (6.2 rad/s deadband, scale=3.5) +

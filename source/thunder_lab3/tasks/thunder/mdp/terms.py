@@ -22,6 +22,7 @@ from ..config import (
     FLAT_STAND_WHEEL_AIR_SCALE,
     FLAT_STAND_WHEEL_AIR_VEL_STD,
     FLAT_STEADY_VEL_ERR_STD,
+    FRESH_HEIGHT_STAIR_YAW_UP_BONUS_M,
     FRESH_JOINT_NEG_POWER_SCALE,
     FRESH_STAIR_YAW_MAX_ROLL_DEG,
     FRESH_TRACK_LIN_STD,
@@ -46,8 +47,11 @@ from ..config import (
     PURE_YAW_MAX_LIN_CMD_MPS,
     PURE_YAW_MIN_CMD_RAD_S,
     PURE_YAW_SLOPE_SCALE,
+    PURE_YAW_STAIR_MAX_LIFT_M,
     PURE_YAW_STAIR_MIN_WZ_RAD_S,
+    PURE_YAW_STAIR_MOVING_SCALE,
     PURE_YAW_STAIR_SCALE,
+    PURE_YAW_STAIR_TARGET_LIFT_M,
     PURE_YAW_TARGET_AIR_TIME_S,
     PURE_YAW_TARGET_LIFT_M,
     REGEN_BUS_POWER_SCALE_W,
@@ -59,6 +63,10 @@ from ..config import (
     REGEN_STAIRS_DOWN_BUS_THRESHOLD_W,
     REGEN_STAIRS_DOWN_JOINT_THRESHOLD_W,
     REGEN_STAIRS_DOWN_TRANSIENT_SCALE,
+    STAIR_MISSTEP_AIR_TIME_SCALE_S,
+    STAIR_MISSTEP_FRONT_PAIR_PENALTY,
+    STAIR_MISSTEP_MAX_AIR_TIME_S,
+    STAIR_MISSTEP_MAX_PENALTY,
     STAIR_NORMAL_REALIGN_PROB,
     STAIR_RISER_IMPACT_MAX_PENALTY,
     STAIR_RISER_IMPACT_SCALE_N,
@@ -90,11 +98,14 @@ from ..config import (
     STAIRS_DOWN_MAX_VZ_MPS,
     STAIRS_DOWN_SOFT_DESCENT_MAX_PENALTY,
     THUNDER_WHEEL_RADIUS_M,
+    TRACK_YAW_STAIR_MOVING_MIN_CMD_RAD_S,
+    TRACK_YAW_STAIR_MOVING_SCALE,
     TRACK_YAW_STAIR_PURE_SCALE,
     URDF_WHEEL_AXIS_SIGNS,
     WHEEL_SLIP_DEADBAND_MPS,
     YAW_STALL_MAX_LIN_CMD_MPS,
     YAW_STALL_MIN_CMD_RAD_S,
+    YAW_STALL_STAIR_MOVING_SCALE,
     YAW_STALL_STAIR_PROGRESS_RATIO,
     YAW_STALL_STAIR_SCALE,
     YAW_STALL_TARGET_PROGRESS_RATIO,
@@ -177,7 +188,7 @@ class HeightReference:
         self.lag[ids] = 0
         self.relative_height[ids] = 0
 
-    def step(self, base_z, hits_z, normal_cos=None):
+    def step(self, base_z, hits_z, normal_cos=None, up_bonus=None):
         if base_z.shape != self.ground_z.shape or hits_z.ndim != 2:
             raise ValueError("expected base_z [N], hits_z [N, rays]")
         if hits_z.shape[0] != len(base_z) or hits_z.shape[1] == 0:
@@ -209,8 +220,15 @@ class HeightReference:
         self.active = valid & (self.lag <= self.options.max_reference_lag)
         # Missing data never produces a fabricated height penalty.
         self.relative_height = torch.where(valid, (base_z - self.ground_z) * cos_val, 0)
-        error = (torch.abs(self.relative_height - self.options.target_height)
-                 - self.options.tolerance).clamp_min(0)
+        if up_bonus is None:
+            error = (torch.abs(self.relative_height - self.options.target_height)
+                     - self.options.tolerance).clamp_min(0)
+        else:
+            hi_err = (self.relative_height - self.options.target_height
+                      - (self.options.tolerance + up_bonus)).clamp_min(0)
+            lo_err = (self.options.target_height - self.relative_height
+                      - self.options.tolerance).clamp_min(0)
+            error = hi_err + lo_err
         return torch.where(self.active, error.square(), 0)
 
 
@@ -238,7 +256,8 @@ class CroppedGroundHeight(ManagerTermBase):
     def reset(self, env_ids=None):
         self.reference.reset(env_ids)
 
-    def __call__(self, env, options, asset_cfg, sensor_cfg, x_range, y_range):
+    def __call__(self, env, options, asset_cfg, sensor_cfg, x_range, y_range,
+                 stair_yaw_up_bonus_m: float = 0.0, command_name: str = 'base_velocity'):
         base_z = tensor(env.scene[asset_cfg.name].data.root_pos_w)[:, 2]
         hits_w = tensor(env.scene.sensors[sensor_cfg.name].data.ray_hits_w)[:, self.crop, :]
         hits_z = hits_w[:, :, 2]
@@ -247,7 +266,21 @@ class CroppedGroundHeight(ManagerTermBase):
             if self.reference.options.use_surface_normal
             else None
         )
-        return self.reference.step(base_z, hits_z, normal_cos=normal_cos)
+        up_bonus = None
+        if (
+            float(stair_yaw_up_bonus_m) > 0.0
+            and getattr(env, 'command_manager', None) is not None
+            and hasattr(env, 'num_envs')
+            and hasattr(env, 'device')
+        ):
+            cmd_wz = env.command_manager.get_command(command_name)[:, 2].abs()
+            on_stair_yaw = _terrain_type_mask(env, STAIRS_UP_TERRAINS + STAIRS_DOWN_TERRAINS) & (cmd_wz >= 0.25)
+            up_bonus = torch.where(
+                on_stair_yaw,
+                torch.full_like(base_z, float(stair_yaw_up_bonus_m)),
+                torch.zeros_like(base_z),
+            )
+        return self.reference.step(base_z, hits_z, normal_cos=normal_cos, up_bonus=up_bonus)
 
 
 def follow_play_camera(env, env_ids, eye_offset=(2.,-2.,1.2)):
@@ -348,6 +381,8 @@ def track_ang_vel_z_dual_exp(
     wide_weight: float = FRESH_TRACK_YAW_WIDE_WEIGHT,
     wide_min_cmd: float = 0.0,
     stair_pure_yaw_scale: float = TRACK_YAW_STAIR_PURE_SCALE,
+    stair_moving_yaw_scale: float = TRACK_YAW_STAIR_MOVING_SCALE,
+    stair_moving_min_cmd: float = TRACK_YAW_STAIR_MOVING_MIN_CMD_RAD_S,
     command_name: str = "base_velocity",
     asset_cfg: SceneEntityCfg = SceneEntityCfg("robot"),
 ) -> torch.Tensor:
@@ -355,9 +390,10 @@ def track_ang_vel_z_dual_exp(
 
     When ``wide_min_cmd > 0`` (e.g. 0.15 rad/s), straight walking/climbing (``cmd_wz == 0``) retains
     100% pure narrow Gaussian stiffness, while large step-jump yaw commands blend ``wide_weight``
-    of the wide basin for instant 60-80 ms standstill launch. On stairs during pure in-place yaw
-    turns (C3_05), multiplies tracking reward by ``stair_pure_yaw_scale`` (2.5x) to overcome the
-    30-deg cross-slope riser resistance without affecting flat or straight stair climbing.
+    of the wide basin for instant 60-80 ms standstill launch. On stairs, multiplies tracking reward by
+    ``stair_pure_yaw_scale`` (2.5x) during pure spot-yaw turns and by ``stair_moving_yaw_scale`` (2.0x)
+    during moving stair turns (``|cmd_wz| >= stair_moving_min_cmd``) to break the 5-14% lock without
+    affecting flat or straight stair climbing.
     """
     asset = env.scene[asset_cfg.name]
     cmd_wz = env.command_manager.get_command(command_name)[:, 2]
@@ -373,14 +409,20 @@ def track_ang_vel_z_dual_exp(
     wide = torch.exp(-err_sq / (float(wide_std) ** 2))
     rew = (1.0 - w_wide) * narrow + w_wide * wide
     if (
-        float(stair_pure_yaw_scale) != 1.0
+        (float(stair_pure_yaw_scale) != 1.0 or float(stair_moving_yaw_scale) != 1.0)
         and hasattr(env, "num_envs")
         and hasattr(env, "device")
     ):
-        on_stair_yaw = _terrain_type_mask(env, STAIRS_UP_TERRAINS + STAIRS_DOWN_TERRAINS) & _pure_yaw_cmd_mask(
-            env, command_name
+        on_stairs = _terrain_type_mask(env, STAIRS_UP_TERRAINS + STAIRS_DOWN_TERRAINS)
+        pure_yaw = _pure_yaw_cmd_mask(env, command_name)
+        on_stair_pure = on_stairs & pure_yaw
+        on_stair_moving = on_stairs & (~pure_yaw) & (cmd_wz.abs() >= float(stair_moving_min_cmd))
+        scale = torch.where(
+            on_stair_pure,
+            float(stair_pure_yaw_scale),
+            torch.where(on_stair_moving, float(stair_moving_yaw_scale), 1.0),
         )
-        rew = torch.where(on_stair_yaw, rew * float(stair_pure_yaw_scale), rew)
+        rew = rew * scale
     return rew
 
 
@@ -693,9 +735,13 @@ def smooth_terrain_wheel_airborne(env, sensor_cfg, force_threshold=10.0,
     else:
         on_crossfall = torch.zeros_like(on_smooth)
     if float(pure_yaw_allow_air_wheels) > 0.0 and getattr(env, 'command_manager', None) is not None:
-        # Unify diagonal-trot pure-yaw lift allowance across flat, slopes, crossfall, and stairs_down so
-        # pitched terrain never forces the blind Student into a glued 4-wheel skid-steer lock.
-        pure_yaw_allowed = (on_smooth | on_crossfall | on_stairs_down) & _pure_yaw_cmd_mask(env, command_name)
+        # Unify diagonal-trot pure-yaw lift allowance across flat, slopes, crossfall, and stairs_down
+        # (and active moving turns on stairs_down) so pitched terrain never forces 4-wheel skid-steer lock.
+        cmd_all = env.command_manager.get_command(command_name)
+        pure_yaw_allowed = (
+            ((on_smooth | on_crossfall | on_stairs_down) & _pure_yaw_cmd_mask(env, command_name))
+            | (on_stairs_down & (cmd_all[:, 2].abs() >= 0.35))
+        )
         airborne = torch.where(
             pure_yaw_allowed,
             (airborne - float(pure_yaw_allow_air_wheels)).clamp_min(0.0),
@@ -771,6 +817,10 @@ class PureYawTrotRhythm(ManagerTermBase):
         stair_min_wz: float = PURE_YAW_STAIR_MIN_WZ_RAD_S,
         stair_scale: float = PURE_YAW_STAIR_SCALE,
         slope_scale: float = PURE_YAW_SLOPE_SCALE,
+        stair_target_lift_m: float = PURE_YAW_STAIR_TARGET_LIFT_M,
+        stair_max_lift_m: float = PURE_YAW_STAIR_MAX_LIFT_M,
+        stair_moving_scale: float = PURE_YAW_STAIR_MOVING_SCALE,
+        stair_moving_min_cmd: float = 0.35,
     ) -> torch.Tensor:
         cmd = env.command_manager.get_command(command_name)
         pure_yaw = _pure_yaw_cmd_mask(env, command_name, max_lin_cmd=max_lin_cmd, min_yaw_cmd=min_yaw_cmd)
@@ -781,16 +831,19 @@ class PureYawTrotRhythm(ManagerTermBase):
         wz = tensor(robot_data.root_ang_vel_b)[:, 2]
         cmd_mag = cmd[:, 2].abs()
         signed_wz = wz * torch.sign(cmd[:, 2])
+        moving_stair_yaw = (
+            on_stairs & (~pure_yaw) & (cmd_mag >= float(stair_moving_min_cmd)) & (float(stair_moving_scale) > 0.0)
+        )
         # On flat, require spinning > 0.12 rad/s to avoid in-place stomping without turning.
         # On pitched stairs/slopes, wheels wedge against risers/gravity until legs lift first:
-        # remove the chicken-and-egg spinning deadbolt and provide base lift reward + track_quality
-        # so the blind Student learns one unified pitched pure-yaw diagonal-trot reflex.
+        # remove the chicken-and-egg spinning deadbolt and also activate diagonal high-lift trot
+        # on moving stair turns (breaking the 1111 4-wheel scrubbing lock).
         spinning_flat = signed_wz > 0.12
-        active = on_allowed & pure_yaw & (on_stairs | on_pitched_smooth | spinning_flat)
+        active = (on_allowed & pure_yaw & (on_stairs | on_pitched_smooth | spinning_flat)) | moving_stair_yaw
         raw_track = (signed_wz / cmd_mag.clamp_min(0.20)).clamp(0.0, 1.0)
         track_quality = torch.where(
             on_stairs,
-            0.35 + 0.65 * raw_track,
+            torch.where(moving_stair_yaw, 0.25 + 0.75 * raw_track, 0.35 + 0.65 * raw_track),
             torch.where(on_pitched_smooth, 0.25 + 0.75 * raw_track, raw_track),
         )
 
@@ -814,8 +867,16 @@ class PureYawTrotRhythm(ManagerTermBase):
         )
         balance = (1.0 - 2.0 * (self.diag_ema - 0.5).abs()).clamp(0.25, 1.0)
 
-        # Speed-adaptive target lift: 3.8 cm @ 0.3 rad/s -> 5.5 cm @ 1.0 -> 6.5 cm @ >=1.4 rad/s
-        eff_target_lift = (0.030 + 0.025 * cmd_mag).clamp(min=0.035, max=max(float(target_lift_m), 0.035))
+        # Speed-adaptive target lift: flat stays 3.8-6.5 cm (cap 9 cm); stairs unlock 10-18 cm target
+        # (cap 26 cm) so uphill legs receive full gradient for elbow-style 20-30 cm step-over clearance.
+        flat_target_lift = (0.030 + 0.025 * cmd_mag).clamp(min=0.035, max=max(float(target_lift_m), 0.035))
+        stair_target_lift = (0.080 + 0.100 * cmd_mag).clamp(min=0.100, max=max(float(stair_target_lift_m), 0.100))
+        eff_target_lift = torch.where(on_stairs, stair_target_lift, flat_target_lift)
+        max_lift_cap = torch.where(
+            on_stairs,
+            torch.full_like(cmd_mag, max(float(stair_max_lift_m), 0.09)),
+            torch.full_like(cmd_mag, 0.09),
+        ).unsqueeze(1)
         pos_attr = getattr(robot_data, "body_pos_w", None)
         if pos_attr is None:
             pos_attr = getattr(robot_data, "body_link_pos_w", None)
@@ -832,7 +893,7 @@ class PureYawTrotRhythm(ManagerTermBase):
             else:
                 wheel_z = wheel_pos_w[:, :, 2]
             z_gnd = torch.where(grounded, wheel_z, torch.full_like(wheel_z, 1.0e6)).amin(dim=1, keepdim=True)
-            z_lift = (wheel_z - z_gnd).clamp(min=0.0, max=0.09)
+            z_lift = (wheel_z - z_gnd).clamp(min=0.0).minimum(max_lift_cap)
             lift_norm = (z_lift / eff_target_lift.unsqueeze(1)).clamp(0.0, 1.0)
             # Both airborne diagonal wheels must lift together (60% pair mean + 40% pair min).
             # On pitched stairs, also credit single/2-wheel riser-clearing step lifts (0.40x) so
@@ -864,8 +925,12 @@ class PureYawTrotRhythm(ManagerTermBase):
         rhythm_bonus = 2.5 * (beat * td_lift_scale * first_contact).sum(dim=1)
 
         total = (0.15 * trot_f + 1.00 * lift_score + 0.65 * rhythm_bonus) * balance * track_quality
-        if float(stair_scale) != 1.0:
-            total = torch.where(on_stairs, total * float(stair_scale), total)
+        stair_eff_scale = torch.where(
+            moving_stair_yaw,
+            torch.full_like(total, float(stair_moving_scale)),
+            torch.full_like(total, float(stair_scale)),
+        )
+        total = torch.where(on_stairs, total * stair_eff_scale, total)
         if float(slope_scale) != 1.0:
             total = torch.where(on_pitched_smooth, total * float(slope_scale), total)
         if getattr(robot_data, "projected_gravity_b", None) is not None:
@@ -912,12 +977,13 @@ def hip_deviation_l1(env, asset_cfg, command_name='base_velocity', lateral_cmd_i
                      lateral_std=None, inward_scale=1.0, inward_signs=(-1.0, 1.0, 1.0, -1.0),
                      tuck_target_rad=None, l2_scale=0.0, outward_l1_scale=1.0,
                      outward_l2_scale=0.0, over_inward_rad=None, over_inward_l2_scale=0.0,
-                     deadband_rad=0.0):
+                     deadband_rad=0.0, stair_yaw_wall_scale=1.0, stair_yaw_scale=1.0,
+                     stair_yaw_min_cmd=0.25):
     """Penalize hip abduction deviation across all terrains, with stronger inward anti-pinch.
 
-    Defaults preserve historical behavior; setting ``target_pos=0.0``, ``inward_scale=1.5``,
-    and ``lateral_std=0.35`` holds legs near vertical on straight runs & slopes while relaxing
-    smoothly during lateral/yaw maneuvering.
+    Defaults preserve historical behavior; setting ``stair_yaw_wall_scale`` (0.15) and
+    ``stair_yaw_scale`` (0.35) unlocks +-0.40 rad hip abduction swing strictly during active
+    stair turns (|cmd_wz| >= stair_yaw_min_cmd) while keeping flat and straight climbing bit-identical.
     """
     data = env.scene[asset_cfg.name].data
     ids = asset_cfg.joint_ids
@@ -962,19 +1028,35 @@ def hip_deviation_l1(env, asset_cfg, command_name='base_velocity', lateral_cmd_i
     per_joint = mag
     if float(l2_scale) != 0.0:
         per_joint = per_joint + float(l2_scale) * eff_abs.square()
+    full_cmd = env.command_manager.get_command(command_name)
+    on_stair_turn = None
+    if (
+        (float(stair_yaw_wall_scale) != 1.0 or float(stair_yaw_scale) != 1.0)
+        and full_cmd.shape[1] >= 3
+        and hasattr(env, 'num_envs')
+        and hasattr(env, 'device')
+    ):
+        on_stair_turn = _terrain_type_mask(env, STAIRS_UP_TERRAINS + STAIRS_DOWN_TERRAINS) & (
+            full_cmd[:, 2].abs() >= float(stair_yaw_min_cmd)
+        )
     if signs is not None:
         q_in = q * signs
+        wall_mult = (
+            torch.where(on_stair_turn, float(stair_yaw_wall_scale), 1.0).to(dtype=q.dtype).unsqueeze(1)
+            if (on_stair_turn is not None and float(stair_yaw_wall_scale) != 1.0)
+            else 1.0
+        )
         if float(outward_l1_scale) != 1.0 or float(outward_l2_scale) != 0.0:
             out = (-q_in).clamp(min=0.0)
             if float(outward_l1_scale) != 1.0:
-                per_joint = per_joint + (float(outward_l1_scale) - 1.0) * out
+                per_joint = per_joint + wall_mult * (float(outward_l1_scale) - 1.0) * out
             if float(outward_l2_scale) != 0.0:
-                per_joint = per_joint + float(outward_l2_scale) * out.square()
+                per_joint = per_joint + wall_mult * float(outward_l2_scale) * out.square()
         if over_inward_rad is not None and float(over_inward_l2_scale) != 0.0:
             over_in = (q_in - float(over_inward_rad)).clamp(min=0.0)
-            per_joint = per_joint + float(over_inward_l2_scale) * over_in.square()
+            per_joint = per_joint + wall_mult * float(over_inward_l2_scale) * over_in.square()
     dev = per_joint.sum(dim=1)
-    cmd = env.command_manager.get_command(command_name)[:, list(lateral_cmd_idxs)]
+    cmd = full_cmd[:, list(lateral_cmd_idxs)]
     if lateral_std is not None:
         lat_sq = (
             cmd[:, 0].square() + (0.5 * cmd[:, 1]).square()
@@ -982,9 +1064,13 @@ def hip_deviation_l1(env, asset_cfg, command_name='base_velocity', lateral_cmd_i
             else cmd.square().sum(dim=1)
         )
         scale = 1.0 + (float(straight_scale) - 1.0) * torch.exp(-lat_sq / (float(lateral_std) ** 2))
-        return scale * dev
-    straight = torch.linalg.vector_norm(cmd, dim=1) < lateral_threshold
-    return torch.where(straight, straight_scale * dev, dev)
+        out = scale * dev
+    else:
+        straight = torch.linalg.vector_norm(cmd, dim=1) < lateral_threshold
+        out = torch.where(straight, straight_scale * dev, dev)
+    if on_stair_turn is not None and float(stair_yaw_scale) != 1.0:
+        out = torch.where(on_stair_turn, out * float(stair_yaw_scale), out)
+    return out
 
 
 def terrain_aware_undesired_contacts(
@@ -2178,6 +2264,61 @@ def stair_standstill_hold_l2(
     return torch.where(on_stairs & active, cost, 0.0)
 
 
+def stair_misstep_guard_l2(
+    env,
+    sensor_cfg,
+    command_name: str = "base_velocity",
+    force_threshold: float = 10.0,
+    min_cmd_norm: float = 0.05,
+    max_air_time_s: float = STAIR_MISSTEP_MAX_AIR_TIME_S,
+    air_time_scale_s: float = STAIR_MISSTEP_AIR_TIME_SCALE_S,
+    front_pair_penalty: float = STAIR_MISSTEP_FRONT_PAIR_PENALTY,
+    max_penalty: float = STAIR_MISSTEP_MAX_PENALTY,
+) -> torch.Tensor:
+    """Eliminate mid-air wheel dangling ('踩空悬脚'), >=3-wheel jumps, and 0011 double-front-air belly slams on stairs.
+
+    Strictly zero on flat/slopes/boxes, zero at standstill (guarded by ``stair_standstill_hold_l2``),
+    and zero during clean 1-wheel or 2-wheel diagonal trot (``1001``/``0110``) within ``max_air_time_s``.
+    """
+    cmd = env.command_manager.get_command(command_name)
+    moving_or_turning = torch.linalg.vector_norm(cmd, dim=1) >= float(min_cmd_norm)
+    on_stairs_up = _terrain_type_mask(env, STAIRS_UP_TERRAINS)
+    on_stairs_down = _terrain_type_mask(env, STAIRS_DOWN_TERRAINS)
+    on_stairs = on_stairs_up | on_stairs_down
+
+    sensor_data = env.scene.sensors[sensor_cfg.name].data
+    raw_forces = getattr(sensor_data, "net_normal_forces_w", None)
+    if raw_forces is None:
+        raw_forces = sensor_data.net_forces_w
+    forces = tensor(raw_forces)[:, sensor_cfg.body_ids, :].norm(dim=-1)
+    grounded = forces >= float(force_threshold)
+    n_air = (~grounded).float().sum(dim=1)
+    air3_cost = (n_air - 2.0).clamp_min(0.0).square()
+
+    # Canonical WHEEL_CONTACTS order [0:FR, 1:FL, 2:RR, 3:RL]: block simultaneous FR+FL airborne nose-dive on stairs_up.
+    front_pair_air = on_stairs_up & (~grounded[:, 0]) & (~grounded[:, 1])
+    front_pair_cost = torch.where(front_pair_air, float(front_pair_penalty), 0.0)
+
+    hover_cost = torch.zeros_like(air3_cost)
+    raw_air_time = getattr(sensor_data, "current_air_time", None)
+    if raw_air_time is not None and float(max_air_time_s) > 0.0:
+        cur_air = tensor(raw_air_time)[:, sensor_cfg.body_ids]
+        air_exc = (cur_air - float(max_air_time_s)).clamp_min(0.0) / max(float(air_time_scale_s), 0.02)
+        hover_cost = torch.where(~grounded, air_exc.square(), 0.0).sum(dim=1)
+
+    cost = (air3_cost + front_pair_cost + hover_cost).clamp(max=float(max_penalty))
+    robot = env.scene.get("robot") if isinstance(env.scene, dict) else getattr(env.scene, "robot", None)
+    if robot is None:
+        try:
+            robot = env.scene["robot"]
+        except Exception:
+            robot = None
+    data = getattr(robot, "data", None)
+    if data is not None and getattr(data, "projected_gravity_b", None) is not None:
+        cost = cost * (-tensor(data.projected_gravity_b)[:, 2]).clamp(0.0, 0.7) / 0.7
+    return torch.where(on_stairs & moving_or_turning, cost, 0.0)
+
+
 def yaw_stall_penalty_l2(
     env,
     command_name: str = "base_velocity",
@@ -2186,22 +2327,27 @@ def yaw_stall_penalty_l2(
     target_progress_ratio: float = YAW_STALL_TARGET_PROGRESS_RATIO,
     stair_scale: float = YAW_STALL_STAIR_SCALE,
     stair_target_progress_ratio: float = YAW_STALL_STAIR_PROGRESS_RATIO,
+    stair_moving_scale: float = YAW_STALL_STAIR_MOVING_SCALE,
     grace_steps: int = 10,
     transient_grace_s: float = 0.20,
 ) -> torch.Tensor:
-    """Penalize freezing or wrong-sign twitching on pure/near-pure yaw commands after a 200 ms grace.
+    """Penalize freezing or wrong-sign twitching on pure yaw commands AND moving stair turns after 200 ms grace.
 
-    Uses full 1.0x weight & ``target_progress_ratio`` (0.45) on non-stair terrains and a gentler
-    ``stair_scale`` (0.50x) with ``stair_target_progress_ratio`` (0.30) on stairs to break the
-    31-deg mid-stair yaw lock without encouraging reckless fast flips.
+    Uses full 1.0x weight on non-stair pure yaw, ``stair_scale`` (2.5x) on mid-stair pure spot yaw,
+    and ``stair_moving_scale`` (1.5x) on moving stair turns (``cmd_lin >= max_lin_cmd`` & ``|cmd_wz| > min_yaw_cmd``)
+    to break the 5-14% moving stair turn lock while leaving flat running turns exempt.
     """
     cmd = env.command_manager.get_command(command_name)
     cmd_lin = torch.linalg.vector_norm(cmd[:, :2], dim=1)
     cmd_wz = cmd[:, 2]
     cmd_wz_abs = cmd_wz.abs()
-    active = (cmd_wz_abs > float(min_yaw_cmd)) & (cmd_lin < float(max_lin_cmd))
-
     on_stairs = _terrain_type_mask(env, STAIRS_UP_TERRAINS + STAIRS_DOWN_TERRAINS)
+    pure_active = (cmd_wz_abs > float(min_yaw_cmd)) & (cmd_lin < float(max_lin_cmd))
+    moving_stair_active = (
+        on_stairs & (cmd_wz_abs > float(min_yaw_cmd)) & (cmd_lin >= float(max_lin_cmd)) & (float(stair_moving_scale) > 0.0)
+    )
+    active = pure_active | moving_stair_active
+
     eff_ratio = torch.where(
         on_stairs,
         torch.full_like(cmd_wz_abs, float(stair_target_progress_ratio)),
@@ -2228,7 +2374,11 @@ def yaw_stall_penalty_l2(
         if timer is not None:
             # transient_timer starts at 1.5 s on step jumps; exempt only the first transient_grace_s.
             active = active & (timer <= (1.5 - float(transient_grace_s) + 1.0e-5))
-    terrain_scale = torch.where(on_stairs, float(stair_scale), 1.0)
+    terrain_scale = torch.where(
+        moving_stair_active,
+        float(stair_moving_scale),
+        torch.where(on_stairs, float(stair_scale), 1.0),
+    )
     return torch.where(active, cost * terrain_scale, 0.0)
 
 

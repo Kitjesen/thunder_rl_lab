@@ -45,6 +45,7 @@ from .config import (
     FRESH_HEIGHT_MAX_REF_LAG,
     FRESH_HEIGHT_MAX_REF_SPEED,
     FRESH_HEIGHT_MIN_NORMAL_COS,
+    FRESH_HEIGHT_STAIR_YAW_UP_BONUS_M,
     FRESH_HEIGHT_TOLERANCE,
     FRESH_HIP_DEADBAND_RAD,
     FRESH_HIP_L2_SCALE,
@@ -54,6 +55,8 @@ from .config import (
     FRESH_HIP_OVER_INWARD_L2_SCALE,
     FRESH_HIP_OVER_INWARD_RAD,
     FRESH_HIP_POS_PENALTY_WEIGHT,
+    FRESH_HIP_STAIR_YAW_SCALE,
+    FRESH_HIP_STAIR_YAW_WALL_SCALE,
     FRESH_HIP_STRAIGHT_SCALE,
     FRESH_HIP_TUCK_TARGET_RAD,
     FRESH_JOINT_NEG_POWER_SCALE,
@@ -93,6 +96,7 @@ from .config import (
     FRESH_TRACK_LIN_WIDE_STD,
     FRESH_TRACK_LIN_WIDE_WEIGHT,
     FRESH_TRACK_YAW_STD,
+    FRESH_TRACK_YAW_WEIGHT,
     FRESH_TRACK_YAW_WIDE_MIN_CMD_RAD_S,
     FRESH_TRACK_YAW_WIDE_STD,
     FRESH_TRACK_YAW_WIDE_WEIGHT,
@@ -119,8 +123,11 @@ from .config import (
     PURE_YAW_MAX_LIN_CMD_MPS,
     PURE_YAW_MIN_CMD_RAD_S,
     PURE_YAW_SLOPE_SCALE,
+    PURE_YAW_STAIR_MAX_LIFT_M,
     PURE_YAW_STAIR_MIN_WZ_RAD_S,
+    PURE_YAW_STAIR_MOVING_SCALE,
     PURE_YAW_STAIR_SCALE,
+    PURE_YAW_STAIR_TARGET_LIFT_M,
     PURE_YAW_TARGET_AIR_TIME_S,
     PURE_YAW_TARGET_LIFT_M,
     PURE_YAW_TROT_RHYTHM_WEIGHT,
@@ -135,6 +142,11 @@ from .config import (
     REGEN_STAIRS_DOWN_BUS_THRESHOLD_W,
     REGEN_STAIRS_DOWN_JOINT_THRESHOLD_W,
     REGEN_STAIRS_DOWN_TRANSIENT_SCALE,
+    STAIR_MISSTEP_AIR_TIME_SCALE_S,
+    STAIR_MISSTEP_FRONT_PAIR_PENALTY,
+    STAIR_MISSTEP_GUARD_WEIGHT,
+    STAIR_MISSTEP_MAX_AIR_TIME_S,
+    STAIR_MISSTEP_MAX_PENALTY,
     STAIR_NORMAL_REALIGN_PROB,
     STAIR_OBLIQUE_MAX_RAD,
     STAIR_OBLIQUE_SPAWN_PROB,
@@ -176,6 +188,8 @@ from .config import (
     TERRAIN_BASE_FRICTION,
     TERRAIN_SCHEMA,
     THUNDER_WHEEL_RADIUS_M,
+    TRACK_YAW_STAIR_MOVING_MIN_CMD_RAD_S,
+    TRACK_YAW_STAIR_MOVING_SCALE,
     TRACK_YAW_STAIR_PURE_SCALE,
     UNDESIRED_CONTACT_FINAL_UPDATE,
     UNDESIRED_CONTACT_FINAL_WEIGHT,
@@ -193,6 +207,7 @@ from .config import (
     YAW_STALL_MAX_LIN_CMD_MPS,
     YAW_STALL_MIN_CMD_RAD_S,
     YAW_STALL_PENALTY_WEIGHT,
+    YAW_STALL_STAIR_MOVING_SCALE,
     YAW_STALL_STAIR_PROGRESS_RATIO,
     YAW_STALL_STAIR_SCALE,
     YAW_STALL_TARGET_PROGRESS_RATIO,
@@ -303,11 +318,13 @@ class FreshRewardsCfg(RewardsCfg):
         params={'command_name':'base_velocity','std':FRESH_TRACK_LIN_STD,
                 'wide_std':FRESH_TRACK_LIN_WIDE_STD,'wide_weight':FRESH_TRACK_LIN_WIDE_WEIGHT,
                 'wide_min_cmd':FRESH_TRACK_LIN_WIDE_MIN_CMD_MPS})
-    track_ang_vel_z_exp=RewardTermCfg(func=mdp.track_ang_vel_z_dual_exp,weight=1.,
+    track_ang_vel_z_exp=RewardTermCfg(func=mdp.track_ang_vel_z_dual_exp,weight=FRESH_TRACK_YAW_WEIGHT,
         params={'command_name':'base_velocity','std':FRESH_TRACK_YAW_STD,
                 'wide_std':FRESH_TRACK_YAW_WIDE_STD,'wide_weight':FRESH_TRACK_YAW_WIDE_WEIGHT,
                 'wide_min_cmd':FRESH_TRACK_YAW_WIDE_MIN_CMD_RAD_S,
-                'stair_pure_yaw_scale':TRACK_YAW_STAIR_PURE_SCALE})
+                'stair_pure_yaw_scale':TRACK_YAW_STAIR_PURE_SCALE,
+                'stair_moving_yaw_scale':TRACK_YAW_STAIR_MOVING_SCALE,
+                'stair_moving_min_cmd':TRACK_YAW_STAIR_MOVING_MIN_CMD_RAD_S})
     lin_vel_z_l2=RewardTermCfg(func=go2_rewards.lin_vel_z_l2,weight=-2.)
     # Scaled for 49.15 kg Thunder V5 (120 Nm legs, 17 Nm wheels); thigh/calf add 4x straight flat cruise
     # discipline, hips use 8 Nm deadband + 2x flat scale, and flat wheels penalize opposing torque fight.
@@ -378,7 +395,9 @@ class FreshRewardsCfg(RewardsCfg):
                 'deadband_rad':FRESH_HIP_DEADBAND_RAD,
                 'lateral_std':FRESH_HIP_LATERAL_STD,'l2_scale':FRESH_HIP_L2_SCALE,
                 'outward_l1_scale':FRESH_HIP_OUTWARD_L1_SCALE,'outward_l2_scale':FRESH_HIP_OUTWARD_L2_SCALE,
-                'over_inward_rad':FRESH_HIP_OVER_INWARD_RAD,'over_inward_l2_scale':FRESH_HIP_OVER_INWARD_L2_SCALE})
+                'over_inward_rad':FRESH_HIP_OVER_INWARD_RAD,'over_inward_l2_scale':FRESH_HIP_OVER_INWARD_L2_SCALE,
+                'stair_yaw_wall_scale':FRESH_HIP_STAIR_YAW_WALL_SCALE,
+                'stair_yaw_scale':FRESH_HIP_STAIR_YAW_SCALE})
     # Deadbanded anti-rearing & roll guard: free up to 48 deg pitch / 10 deg roll (38 deg during mid-stair yaw turns).
     excess_tilt_l2=RewardTermCfg(func=mdp.excess_tilt_l2,weight=FRESH_EXCESS_TILT_WEIGHT,
         params={'max_pitch_deg':FRESH_MAX_PITCH_DEG,'max_roll_deg':FRESH_MAX_ROLL_DEG,
@@ -410,7 +429,10 @@ class FreshRewardsCfg(RewardsCfg):
                 'max_lin_cmd':PURE_YAW_MAX_LIN_CMD_MPS,'target_air_time_s':PURE_YAW_TARGET_AIR_TIME_S,
                 'air_time_half_width_s':PURE_YAW_AIR_TIME_HALF_WIDTH_S,'target_lift_m':PURE_YAW_TARGET_LIFT_M,
                 'stair_min_wz':PURE_YAW_STAIR_MIN_WZ_RAD_S,'stair_scale':PURE_YAW_STAIR_SCALE,
-                'slope_scale':PURE_YAW_SLOPE_SCALE})
+                'slope_scale':PURE_YAW_SLOPE_SCALE,
+                'stair_target_lift_m':PURE_YAW_STAIR_TARGET_LIFT_M,
+                'stair_max_lift_m':PURE_YAW_STAIR_MAX_LIFT_M,
+                'stair_moving_scale':PURE_YAW_STAIR_MOVING_SCALE})
     obstacle_trot_cadence=RewardTermCfg(func=mdp.obstacle_trot_cadence,weight=FRESH_OBSTACLE_TROT_WEIGHT,
         params={'command_name':'base_velocity','sensor_cfg':WHEEL_CONTACTS,'force_threshold':FRESH_WHEEL_CONTACT_THRESHOLD_N})
     obstacle_stride_clearance=RewardTermCfg(func=mdp.obstacle_stride_clearance,weight=FRESH_OBSTACLE_STRIDE_WEIGHT,
@@ -438,12 +460,20 @@ class FreshRewardsCfg(RewardsCfg):
                 'leg_vel_weight':STAIR_STANDSTILL_LEG_VEL_WEIGHT,
                 'transient_grace_s':STAIR_STANDSTILL_GRACE_S,
                 'max_penalty':STAIR_STANDSTILL_MAX_PENALTY})
+    stair_misstep_guard_l2=RewardTermCfg(func=mdp.stair_misstep_guard_l2,weight=STAIR_MISSTEP_GUARD_WEIGHT,
+        params={'sensor_cfg':WHEEL_CONTACTS,'command_name':'base_velocity',
+                'force_threshold':FRESH_WHEEL_CONTACT_THRESHOLD_N,
+                'max_air_time_s':STAIR_MISSTEP_MAX_AIR_TIME_S,
+                'air_time_scale_s':STAIR_MISSTEP_AIR_TIME_SCALE_S,
+                'front_pair_penalty':STAIR_MISSTEP_FRONT_PAIR_PENALTY,
+                'max_penalty':STAIR_MISSTEP_MAX_PENALTY})
     yaw_stall_penalty_l2=RewardTermCfg(func=mdp.yaw_stall_penalty_l2,weight=YAW_STALL_PENALTY_WEIGHT,
         params={'command_name':'base_velocity','min_yaw_cmd':YAW_STALL_MIN_CMD_RAD_S,
                 'max_lin_cmd':YAW_STALL_MAX_LIN_CMD_MPS,
                 'target_progress_ratio':YAW_STALL_TARGET_PROGRESS_RATIO,
                 'stair_scale':YAW_STALL_STAIR_SCALE,
-                'stair_target_progress_ratio':YAW_STALL_STAIR_PROGRESS_RATIO})
+                'stair_target_progress_ratio':YAW_STALL_STAIR_PROGRESS_RATIO,
+                'stair_moving_scale':YAW_STALL_STAIR_MOVING_SCALE})
     wheel_action_rate_l2=RewardTermCfg(func=mdp.wheel_action_rate_l2,weight=WHEEL_ACTION_RATE_L2_WEIGHT)
     leg_torque_barrier_l2=RewardTermCfg(func=mdp.leg_torque_barrier_l2,weight=LEG_TORQUE_BARRIER_WEIGHT,
         params={'asset_cfg':LEGS,'torque_threshold_nm':LEG_TORQUE_BARRIER_NM,
@@ -521,6 +551,7 @@ class ThunderNewposeEnvCfg(ManagerBasedRLEnvCfg):
     gradual_boxes: bool=False
     height_weight: float=0.
     height_options: object=None
+    height_stair_yaw_up_bonus_m: float=0.
     hip_extra_weight: float=0.
     def __post_init__(self):
         self.scene.robot=robot_cfg()
@@ -552,10 +583,14 @@ class ThunderNewposeEnvCfg(ManagerBasedRLEnvCfg):
         boxes=generator.sub_terrains.get('boxes')
         if self.gradual_boxes and boxes is None:raise ValueError('gradual_boxes requires a boxes terrain')
         # Construct before assignment so an invalid override cannot erase the existing reward.
+        height_params={'options':options,'asset_cfg':SceneEntityCfg('robot'),
+                       'sensor_cfg':SceneEntityCfg('height_scanner'),
+                       'x_range':(-.2,.2),'y_range':(-.15,.15)}
+        if float(getattr(self, 'height_stair_yaw_up_bonus_m', 0.0)) > 0.0:
+            height_params['stair_yaw_up_bonus_m']=float(getattr(self, 'height_stair_yaw_up_bonus_m', 0.0))
+            height_params['command_name']='base_velocity'
         height_term=(RewardTermCfg(func=mdp.CroppedGroundHeight,weight=self.height_weight,
-            params={'options':options,'asset_cfg':SceneEntityCfg('robot'),
-                    'sensor_cfg':SceneEntityCfg('height_scanner'),
-                    'x_range':(-.2,.2),'y_range':(-.15,.15)}) if self.height_weight else None)
+            params=height_params) if self.height_weight else None)
         self.height_options=options
         if height_term is not None:self.rewards.cropped_ground_height=height_term
         elif hasattr(self.rewards,'cropped_ground_height'):delattr(self.rewards,'cropped_ground_height')
@@ -616,6 +651,7 @@ class ThunderFreshEnvCfg(ThunderNewposeEnvCfg):
     terminations=FreshTerminationsCfg()
     gradual_boxes: bool=True
     height_weight: float=-1.
+    height_stair_yaw_up_bonus_m: float=FRESH_HEIGHT_STAIR_YAW_UP_BONUS_M
     height_options: object=mdp.HeightOptions(
         target_height=FRESH_TARGET_HEIGHT,tolerance=FRESH_HEIGHT_TOLERANCE,
         max_reference_speed=FRESH_HEIGHT_MAX_REF_SPEED,max_reference_lag=FRESH_HEIGHT_MAX_REF_LAG,

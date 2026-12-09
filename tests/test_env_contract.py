@@ -31,10 +31,10 @@ from thunder_lab3.tasks.thunder.config import (
     FRESH_STAIRS_DOWN_WHEEL_AIR_SCALE,FRESH_STAND_STILL_POSTURE_SCALE,FRESH_TARGET_HEIGHT,
     FRESH_TOUCHDOWN_STAIRS_DOWN_SCALE,FRESH_TOUCHDOWN_VEL_WEIGHT,
     FRESH_TRACK_LIN_STD,FRESH_TRACK_LIN_WEIGHT,FRESH_TRACK_LIN_WIDE_MIN_CMD_MPS,FRESH_TRACK_LIN_WIDE_STD,FRESH_TRACK_LIN_WIDE_WEIGHT,
-    FRESH_TRACK_YAW_STD,FRESH_TRACK_YAW_WIDE_MIN_CMD_RAD_S,FRESH_TRACK_YAW_WIDE_STD,FRESH_TRACK_YAW_WIDE_WEIGHT,FRESH_WHEEL_CONTACT_THRESHOLD_N,FRESH_WHEEL_TORQUES_L2_WEIGHT,
+    FRESH_TRACK_YAW_STD,FRESH_TRACK_YAW_WEIGHT,FRESH_TRACK_YAW_WIDE_MIN_CMD_RAD_S,FRESH_TRACK_YAW_WIDE_STD,FRESH_TRACK_YAW_WIDE_WEIGHT,FRESH_WHEEL_CONTACT_THRESHOLD_N,FRESH_WHEEL_TORQUES_L2_WEIGHT,
     HIP_TORQUE_DEADBAND_NM,HIP_TORQUE_DEADBAND_WEIGHT,LEG_TORQUE_BARRIER_NM,LEG_TORQUE_BARRIER_WEIGHT,
     MAX_INIT_TERRAIN_LEVEL,PURE_YAW_TROT_RHYTHM_WEIGHT,RANDOM_ROUGH_PROPORTION,REGEN_BUS_POWER_THRESHOLD_W,REGEN_POWER_BARRIER_WEIGHT,SLOPE_DOWN_PROPORTION,SOLVER_NJMAX,
-    STAIR_STANDSTILL_HOLD_WEIGHT,STAIR_STEP_WIDTH_RANGE,STAIR_STRAIGHT_ALIGN_BONUS_WEIGHT,STAIR_STRAIGHT_COURSE_WEIGHT,STAIR_STRAIGHT_YAW_DEADBAND_RAD,STAIRS_DOWN_IMPACT_THRESHOLD_N,STAIRS_DOWN_SOFT_DESCENT_WEIGHT,STAIRS_UP_PROPORTION,TERRAIN_SCHEMA,TRACK_YAW_STAIR_PURE_SCALE,
+    STAIR_MISSTEP_GUARD_WEIGHT,STAIR_STANDSTILL_HOLD_WEIGHT,STAIR_STEP_WIDTH_RANGE,STAIR_STRAIGHT_ALIGN_BONUS_WEIGHT,STAIR_STRAIGHT_COURSE_WEIGHT,STAIR_STRAIGHT_YAW_DEADBAND_RAD,STAIRS_DOWN_IMPACT_THRESHOLD_N,STAIRS_DOWN_SOFT_DESCENT_WEIGHT,STAIRS_UP_PROPORTION,TERRAIN_SCHEMA,TRACK_YAW_STAIR_MOVING_MIN_CMD_RAD_S,TRACK_YAW_STAIR_MOVING_SCALE,TRACK_YAW_STAIR_PURE_SCALE,
     UNDESIRED_CONTACT_FINAL_UPDATE,UNDESIRED_CONTACT_FINAL_WEIGHT,
     UNDESIRED_CONTACT_FORCE_SCALE_N,UNDESIRED_CONTACT_MAX_FORCE_PENALTY,UNDESIRED_CONTACT_MAX_TOTAL,
     UNDESIRED_CONTACT_SMOOTH_SCALE,UNDESIRED_CONTACT_SMOOTH_THRESHOLD_N,
@@ -282,8 +282,7 @@ class FullContractTest(unittest.TestCase):
         def weights(cfg):return {k:v.weight for k,v in vars(cfg).items() if hasattr(v,'weight') and v.weight}
         from go2_rl_lab.tasks.mixed.env_cfg import RewardsCfg as Go2RewardsCfg
         official=Go2RewardsCfg()
-        for name in ('track_ang_vel_z_exp','joint_acc_l2',
-                'joint_pos_penalty_l1'):
+        for name in ('joint_acc_l2','joint_pos_penalty_l1'):
             expected=getattr(official,name).weight
             self.assertEqual(getattr(fresh,name).weight,getattr(expected,'newton_mjwarp',expected),name)
         self.assertEqual(fresh.joint_pos_limits.weight,FRESH_JOINT_POS_LIMITS_WEIGHT)
@@ -356,6 +355,9 @@ class FullContractTest(unittest.TestCase):
         self.assertIs(fresh.stair_standstill_hold_l2.func,mdp.stair_standstill_hold_l2)
         self.assertEqual(fresh.stair_standstill_hold_l2.weight,STAIR_STANDSTILL_HOLD_WEIGHT)
         self.assertFalse(hasattr(old,'stair_standstill_hold_l2'))
+        self.assertIs(fresh.stair_misstep_guard_l2.func,mdp.stair_misstep_guard_l2)
+        self.assertEqual(fresh.stair_misstep_guard_l2.weight,STAIR_MISSTEP_GUARD_WEIGHT)
+        self.assertFalse(hasattr(old,'stair_misstep_guard_l2'))
         self.assertIs(fresh.pure_yaw_trot_rhythm.func,mdp.PureYawTrotRhythm)
         self.assertEqual(fresh.pure_yaw_trot_rhythm.weight,PURE_YAW_TROT_RHYTHM_WEIGHT)
         self.assertFalse(hasattr(old,'pure_yaw_trot_rhythm'))
@@ -379,11 +381,14 @@ class FullContractTest(unittest.TestCase):
             'wide_std':FRESH_TRACK_LIN_WIDE_STD,'wide_weight':FRESH_TRACK_LIN_WIDE_WEIGHT,
             'wide_min_cmd':FRESH_TRACK_LIN_WIDE_MIN_CMD_MPS})
         self.assertIs(fresh.track_ang_vel_z_exp.func,mdp.track_ang_vel_z_dual_exp)
+        self.assertEqual(fresh.track_ang_vel_z_exp.weight,FRESH_TRACK_YAW_WEIGHT)
         self.assertEqual(fresh.track_ang_vel_z_exp.params,{
             'command_name':'base_velocity','std':FRESH_TRACK_YAW_STD,
             'wide_std':FRESH_TRACK_YAW_WIDE_STD,'wide_weight':FRESH_TRACK_YAW_WIDE_WEIGHT,
             'wide_min_cmd':FRESH_TRACK_YAW_WIDE_MIN_CMD_RAD_S,
-            'stair_pure_yaw_scale':TRACK_YAW_STAIR_PURE_SCALE})
+            'stair_pure_yaw_scale':TRACK_YAW_STAIR_PURE_SCALE,
+            'stair_moving_yaw_scale':TRACK_YAW_STAIR_MOVING_SCALE,
+            'stair_moving_min_cmd':TRACK_YAW_STAIR_MOVING_MIN_CMD_RAD_S})
         self.assertEqual(fresh.action_rate_l2.params,{'max_penalty':20.})
         self.assertEqual(fresh.action_smoothness_l2.params,{'max_penalty':50.})
         for name in ('wheel_power','joint_acc_wheel_l2'):
