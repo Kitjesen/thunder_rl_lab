@@ -2948,24 +2948,25 @@ def stair_upright_progress_bonus(
     dir_sign = torch.where(going_backward, -1.0, 1.0).to(dtype).unsqueeze(1)
     travel_xy = fwd_xy * dir_sign
 
-    # Dual-scale calf verticality score: sharp Gaussian core + linear wide slope all the way from -98 deg.
+    # Sharp multiplicative calf verticality & trailing-wheel lag scores: 0.90 Gaussian peak + 0.10
+    # non-vanishing linear slope so dragging (-75..-98 deg, 25-42 cm lag) receives near-zero trophy (<0.02)
+    # while keeping live uphill gradient everywhere, and upright descent (-47 deg, <=15 cm) scores 1.0.
     t_cos = float(target_down_cos)
     c_floor = float(cos_floor)
     cos_def = (t_cos - down_cos).clamp_min(0.0)
     s_cos_sharp = torch.exp(-(cos_def / max(float(cos_std), 1.0e-3)).square())
     s_cos_wide = ((down_cos - c_floor) / max(t_cos - c_floor, 1.0e-3)).clamp(0.0, 1.0)
-    s_cos = 0.65 * s_cos_sharp + 0.35 * s_cos_wide
+    s_cos = 0.90 * s_cos_sharp + 0.10 * s_cos_wide
 
-    # Dual-scale trailing wheel horizontal lag score under its hip.
     rel_xy = foot_pos[:, :, :2] - hip_pos[:, :, :2]
     lag = -(rel_xy * travel_xy.unsqueeze(1)).sum(dim=-1)
     lag_def = (lag - float(target_lag_m)).clamp_min(0.0)
     s_lag_sharp = torch.exp(-(lag_def / max(float(lag_std_m), 1.0e-3)).square())
     s_lag_wide = (1.0 - lag_def / max(float(lag_span_m), 1.0e-3)).clamp(0.0, 1.0)
-    s_lag = 0.65 * s_lag_sharp + 0.35 * s_lag_wide
+    s_lag = 0.90 * s_lag_sharp + 0.10 * s_lag_wide
 
-    # Per-leg combined score: reaches 1.0 iff both calf vertical & wheel under hip, live gradient everywhere.
-    leg_score = 0.50 * (s_cos * s_lag) + 0.30 * s_cos + 0.20 * s_lag
+    # Pure multiplicative per-leg score: BOTH upright calf AND wheel under hip are required (zero additive loophole).
+    leg_score = s_cos * s_lag
     front_pair = leg_score[:, 0:2]
     rear_pair = leg_score[:, 2:4]
     trail_pair = torch.where(going_backward.unsqueeze(1), front_pair, rear_pair)

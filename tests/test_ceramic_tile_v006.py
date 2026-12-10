@@ -134,8 +134,8 @@ except ImportError:
 
 class CeramicTileV006OfflineTests(unittest.TestCase):
     def test_v006_constants_target_ceramic_tile_and_bidirectional_stairs(self):
-        self.assertEqual(VERSION, "0.0.13w")
-        self.assertEqual(TERRAIN_SCHEMA, "thunder_locomotion_v0_0_13w")
+        self.assertEqual(VERSION, "0.0.13x")
+        self.assertEqual(TERRAIN_SCHEMA, "thunder_locomotion_v0_0_13x")
         self.assertEqual(TERRAIN_BASE_FRICTION, 0.01)
         self.assertEqual(DEFAULT_ROBOT_FRICTION, 0.85)
         self.assertEqual(CERAMIC_TILE_FRICTION_RANGE, (0.22, 0.58))
@@ -156,7 +156,7 @@ class CeramicTileV006OfflineTests(unittest.TestCase):
         self.assertEqual(STAIR_MANEUVER_PROMOTE_PROGRESS_RATIO, 0.65)
         self.assertEqual(STAIR_SLOW_CREEP_PROB, 0.08)
         self.assertEqual(STAIR_STALL_PROGRESS_RATIO, 0.42)
-        self.assertEqual(STAIR_STALL_PENALTY_WEIGHT, -3.6)
+        self.assertEqual(STAIR_STALL_PENALTY_WEIGHT, -4.2)
         self.assertEqual(STAIR_STALL_MIN_CMD_MPS, 0.10)
         self.assertEqual(STAIR_STALL_TARGET_PROGRESS_RATIO, 0.70)
         self.assertEqual(PURE_YAW_SPIN_PROB, 0.35)
@@ -199,7 +199,7 @@ class CeramicTileV006OfflineTests(unittest.TestCase):
         self.assertEqual(FRESH_STAIRS_DOWN_POSTURE_SCALE, 0.0)
         self.assertEqual(FRESH_STAIRS_DOWN_WHEEL_AIR_SCALE, 0.0)
         self.assertEqual(FRESH_TOUCHDOWN_VEL_WEIGHT, -1.2)
-        self.assertEqual(FRESH_TOUCHDOWN_STAIRS_DOWN_SCALE, 1.0)
+        self.assertEqual(FRESH_TOUCHDOWN_STAIRS_DOWN_SCALE, 1.4)
         self.assertEqual(STAIRS_DOWN_SOFT_DESCENT_WEIGHT, -3.0)
         self.assertEqual(STAIRS_DOWN_IMPACT_THRESHOLD_N, 650.0)
         self.assertEqual(STAIRS_DOWN_IMPACT_SCALE_N, 350.0)
@@ -2227,7 +2227,7 @@ class CeramicTileV006IsaacLabTests(unittest.TestCase):
 
         rew = FreshRewardsCfg()
         self.assertEqual(rew.stair_upright_progress_bonus.weight, STAIR_UPRIGHT_PROGRESS_WEIGHT)
-        self.assertEqual(STAIR_UPRIGHT_PROGRESS_WEIGHT, 2.60)
+        self.assertEqual(STAIR_UPRIGHT_PROGRESS_WEIGHT, 6.50)
         for pruned in (
             "joint_acc_l2", "joint_acc_wheel_l2", "wheel_power", "flat_lateral_ang_vel_l2",
             "obstacle_trot_cadence", "braking_pitch_roll_rate_l2", "wheel_action_rate_l2",
@@ -2296,9 +2296,9 @@ class CeramicTileV006IsaacLabTests(unittest.TestCase):
             bon = mdp_terms.stair_upright_progress_bonus(env, cfg)
         torch.testing.assert_close(bon[0], torch.tensor(1.0), atol=1e-4, rtol=0)
         torch.testing.assert_close(bon[1], torch.tensor(0.0), atol=1e-6, rtol=0)
-        self.assertGreater(float(bon[2]), 0.01)
-        self.assertLess(float(bon[2]), 0.15)
-        self.assertLess(float(bon[3]), 0.65)
+        self.assertGreater(float(bon[2]), 0.0005)
+        self.assertLess(float(bon[2]), 0.02)
+        self.assertLess(float(bon[3]), 0.35)
         torch.testing.assert_close(bon[4], bon[0], atol=1e-4, rtol=0)
         torch.testing.assert_close(bon[5], torch.tensor(0.0), atol=1e-6, rtol=0)
         torch.testing.assert_close(bon[6], torch.tensor(STAIR_UPRIGHT_PROGRESS_UP_SCALE), atol=1e-4, rtol=0)
