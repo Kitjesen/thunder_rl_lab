@@ -654,9 +654,9 @@ class ThunderRecoveryEnvCfg(ManagerBasedRLEnvCfg):
         self.scene.robot.actuators["legs"].damping = RECOVERY_LEG_KD_NOMINAL
         self.scene.robot.actuators["wheels"].damping = RECOVERY_WHEEL_KD_NOMINAL
         # Enable full physical self-collision (calf/wheel/thigh/base) for all-pose fall recovery on real flat-back URDF.
-        # Isolate USD cache ("recovery_flatback_self_col") so stale lidar2-protrusion caches are never reused.
+        # Isolate USD cache ("recovery_flatback_real_limits") so Newton rebuilds exact no-above-torso joint hard stops.
         self.scene.robot.spawn.self_collision = True
-        self.scene.robot.spawn.usd_dir = os.path.join(self.scene.robot.spawn.usd_dir, "recovery_flatback_self_col")
+        self.scene.robot.spawn.usd_dir = os.path.join(self.scene.robot.spawn.usd_dir, "recovery_flatback_real_limits")
         self.scene.robot.spawn.articulation_props = [NewtonArticulationCfg(self_collision_enabled=True)]
         self.scene.contact_forces.track_air_time = True
         self.decimation = 4

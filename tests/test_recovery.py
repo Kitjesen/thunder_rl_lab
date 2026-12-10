@@ -1504,11 +1504,19 @@ class TestRecoveryConfigAndSafety(unittest.TestCase):
         self.assertEqual(RECOVERY_VERSION, "0.0.15")
         self.assertEqual(RECOVERY_PHYSICS_SCHEMA, "newton_mjwarp_recovery_flatback_v2")
 
-        # 1. Flat-back URDF passes full asset validation and removes protruding lidar2 completely (max top z == 0.158 m)
+        # 1. Flat-back URDF passes full asset validation, removes protruding lidar2, and enforces no-above-torso thigh stops
         fb = packaged_flatback_urdf()
         self.assertTrue(fb.is_file())
         rep = validate_urdf(fb)
         self.assertEqual(len(rep["joint_names"]), 16)
+        fb_lim = rep["joint_position_limits"]
+        self.assertLessEqual(fb_lim["fr_thigh_joint"][1], 0.0)
+        self.assertGreaterEqual(fb_lim["fl_thigh_joint"][0], 0.0)
+        self.assertGreaterEqual(fb_lim["rr_thigh_joint"][0], 0.0)
+        self.assertLessEqual(fb_lim["rl_thigh_joint"][1], 0.0)
+        for name, (lo, hi) in RECOVERY_LEG_TARGET_BOUNDS.items():
+            self.assertGreaterEqual(lo, fb_lim[name][0], f"{name} lo below flatback URDF")
+            self.assertLessEqual(hi, fb_lim[name][1], f"{name} hi above flatback URDF")
         root = ET.parse(fb).getroot()
         link_names = {lk.attrib["name"] for lk in root.findall("link")}
         self.assertNotIn("lidar2_Link", link_names)

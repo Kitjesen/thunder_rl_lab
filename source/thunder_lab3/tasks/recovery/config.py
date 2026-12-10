@@ -81,16 +81,16 @@ RECOVERY_LEG_TARGET_RATE_LIMIT = 7.4  # Anti-snap hydraulic leg slew cap (rad/s)
 
 RECOVERY_LEG_TARGET_BOUNDS: dict[str, tuple[float, float]] = {
     "fr_hip_joint": (-0.39, 0.39),
-    "fr_thigh_joint": (-2.95, 2.95),
+    "fr_thigh_joint": (-2.95, -0.02),
     "fr_calf_joint": (0.05, 2.95),
     "fl_hip_joint": (-0.39, 0.39),
-    "fl_thigh_joint": (-2.95, 2.95),
+    "fl_thigh_joint": (0.02, 2.95),
     "fl_calf_joint": (-2.95, -0.05),
     "rr_hip_joint": (-0.39, 0.39),
-    "rr_thigh_joint": (-2.95, 2.95),
+    "rr_thigh_joint": (0.02, 2.95),
     "rr_calf_joint": (-2.95, -0.05),
     "rl_hip_joint": (-0.39, 0.39),
-    "rl_thigh_joint": (-2.95, 2.95),
+    "rl_thigh_joint": (-2.95, -0.02),
     "rl_calf_joint": (0.05, 2.95),
 }
 
@@ -191,19 +191,19 @@ RECOVERY_PRONE_COLLAPSE_POSE: dict[str, float] = {
     "fr_foot_joint": 0.0,  "fl_foot_joint": 0.0,    "rr_foot_joint": 0.0, "rl_foot_joint": 0.0,
 }
 
-# Pre-crossed ipsilateral shin scissor poses (exact sagittal mirror pair) for continuous supine uncrossing rehearsal
+# Pre-crossed ipsilateral shin scissor poses (exact sagittal mirror pair, strictly inside real no-above-torso thigh limits)
 RECOVERY_SCISSOR_RIGHT_POSE: dict[str, float] = {
-    "fr_hip_joint": -0.18, "fr_thigh_joint": 1.05,  "fr_calf_joint": 2.15,
+    "fr_hip_joint": -0.18, "fr_thigh_joint": -0.20, "fr_calf_joint": 2.15,
     "fl_hip_joint": 0.18,  "fl_thigh_joint": 1.15,  "fl_calf_joint": -2.45,
-    "rr_hip_joint": -0.25, "rr_thigh_joint": -0.18, "rr_calf_joint": -0.95,
+    "rr_hip_joint": -0.25, "rr_thigh_joint": 0.25,  "rr_calf_joint": -0.95,
     "rl_hip_joint": 0.08,  "rl_thigh_joint": -1.10, "rl_calf_joint": 1.55,
     "fr_foot_joint": 0.0,  "fl_foot_joint": 0.0,    "rr_foot_joint": 0.0, "rl_foot_joint": 0.0,
 }
 RECOVERY_SCISSOR_LEFT_POSE: dict[str, float] = {
     "fr_hip_joint": -0.18, "fr_thigh_joint": -1.15, "fr_calf_joint": 2.45,
-    "fl_hip_joint": 0.18,  "fl_thigh_joint": -1.05, "fl_calf_joint": -2.15,
+    "fl_hip_joint": 0.18,  "fl_thigh_joint": 0.20,  "fl_calf_joint": -2.15,
     "rr_hip_joint": -0.08, "rr_thigh_joint": 1.10,  "rr_calf_joint": -1.55,
-    "rl_hip_joint": 0.25,  "rl_thigh_joint": 0.18,  "rl_calf_joint": 0.95,
+    "rl_hip_joint": 0.25,  "rl_thigh_joint": -0.25, "rl_calf_joint": 0.95,
     "fr_foot_joint": 0.0,  "fl_foot_joint": 0.0,    "rr_foot_joint": 0.0, "rl_foot_joint": 0.0,
 }
 
