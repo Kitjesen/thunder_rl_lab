@@ -134,8 +134,8 @@ except ImportError:
 
 class CeramicTileV006OfflineTests(unittest.TestCase):
     def test_v006_constants_target_ceramic_tile_and_bidirectional_stairs(self):
-        self.assertEqual(VERSION, "0.0.13t")
-        self.assertEqual(TERRAIN_SCHEMA, "thunder_locomotion_v0_0_13t")
+        self.assertEqual(VERSION, "0.0.13u")
+        self.assertEqual(TERRAIN_SCHEMA, "thunder_locomotion_v0_0_13u")
         self.assertEqual(TERRAIN_BASE_FRICTION, 0.01)
         self.assertEqual(DEFAULT_ROBOT_FRICTION, 0.85)
         self.assertEqual(CERAMIC_TILE_FRICTION_RANGE, (0.22, 0.58))
@@ -196,7 +196,7 @@ class CeramicTileV006OfflineTests(unittest.TestCase):
         self.assertEqual(FRESH_ACTION_RATE_L2_WEIGHT, -0.010)
         self.assertEqual(FRESH_ACTION_SMOOTHNESS_L2_WEIGHT, -0.018)
         self.assertEqual(WHEEL_ACTION_RATE_L2_WEIGHT, -0.005)
-        self.assertEqual(FRESH_STAIRS_DOWN_POSTURE_SCALE, 7.0)
+        self.assertEqual(FRESH_STAIRS_DOWN_POSTURE_SCALE, 2.0)
         self.assertEqual(FRESH_STAIRS_DOWN_WHEEL_AIR_SCALE, 0.0)
         self.assertEqual(FRESH_TOUCHDOWN_VEL_WEIGHT, -1.2)
         self.assertEqual(FRESH_TOUCHDOWN_STAIRS_DOWN_SCALE, 2.5)
@@ -1950,14 +1950,14 @@ class CeramicTileV006IsaacLabTests(unittest.TestCase):
         )
         from thunder_lab3.tasks.thunder.mdp import terms as mdp_terms
 
-        self.assertEqual(KNEE_COLLAPSE_STAIRS_DOWN_TRAILING_MIN_CALF_RAD, 1.72)
+        self.assertEqual(KNEE_COLLAPSE_STAIRS_DOWN_TRAILING_MIN_CALF_RAD, 1.30)
         self.assertEqual(KNEE_COLLAPSE_STAIRS_DOWN_LEADING_MIN_CALF_RAD, 1.25)
-        self.assertEqual(KNEE_COLLAPSE_STAIRS_DOWN_TRAILING_THIGH_MARGIN_RAD, 0.30)
-        self.assertEqual(KNEE_COLLAPSE_STAIRS_DOWN_SCALE, 0.45)
+        self.assertEqual(KNEE_COLLAPSE_STAIRS_DOWN_TRAILING_THIGH_MARGIN_RAD, 0.45)
+        self.assertEqual(KNEE_COLLAPSE_STAIRS_DOWN_SCALE, 0.25)
         self.assertEqual(KNEE_COLLAPSE_STAIRS_UP_MIN_CALF_RAD, 1.15)
         self.assertEqual(KNEE_COLLAPSE_STAIRS_UP_SCALE, 0.25)
-        self.assertEqual(FRESH_STAIRS_DOWN_POSTURE_SCALE, 7.0)
-        self.assertEqual(FRESH_STAIRS_UP_POSTURE_SCALE, 6.0)
+        self.assertEqual(FRESH_STAIRS_DOWN_POSTURE_SCALE, 2.0)
+        self.assertEqual(FRESH_STAIRS_UP_POSTURE_SCALE, 2.5)
         self.assertEqual(STAIRS_POSTURE_PITCH_COMP_FRONT, 0.85)
         self.assertEqual(STAIRS_POSTURE_PITCH_COMP_REAR, 1.00)
         self.assertEqual(FRESH_STAIRS_DOWN_SYMMETRY_SCALE, 0.25)
@@ -2025,7 +2025,7 @@ class CeramicTileV006IsaacLabTests(unittest.TestCase):
                 stairs_up_scale=KNEE_COLLAPSE_STAIRS_UP_SCALE,
                 emergency_pitch_deg=STAIRS_DOWN_EMERGENCY_PITCH_DEG,
             )
-        exp_drag = 0.45 * ((1.72 - 1.25)**2 + (1.15 - (0.93 - p25 + 0.30))**2)
+        exp_drag = 0.25 * ((1.30 - 1.25)**2 + (1.15 - (0.93 - p25 + 0.45))**2)
         torch.testing.assert_close(kc[0], torch.tensor(0.0), atol=1e-6, rtol=0)
         torch.testing.assert_close(kc[1], torch.tensor(exp_drag), atol=1e-4, rtol=0)
         torch.testing.assert_close(kc[2], torch.tensor(0.0), atol=1e-6, rtol=0)
@@ -2097,11 +2097,121 @@ class CeramicTileV006IsaacLabTests(unittest.TestCase):
                 emergency_pitch_deg=STAIRS_DOWN_EMERGENCY_PITCH_DEG,
             )
         torch.testing.assert_close(pc[0], torch.tensor(0.0), atol=1e-5, rtol=0)
-        self.assertGreater(float(pc[1]), 10.0)
-        torch.testing.assert_close(pc[2], pc[1] / 7.0, atol=1e-4, rtol=0)
-        self.assertLess(float(pc[3]), float(pc[1]) * 0.30)
+        self.assertGreater(float(pc[1]), 2.5)
+        torch.testing.assert_close(pc[2], pc[1] / 2.0, atol=1e-4, rtol=0)
+        self.assertLess(float(pc[3]), float(pc[1]) * 0.75)
         torch.testing.assert_close(pc[4], torch.tensor(0.0), atol=1e-5, rtol=0)
         torch.testing.assert_close(pc[5], torch.tensor(0.0), atol=1e-5, rtol=0)
+
+    def test_v0013u_stair_world_posture_and_hyperext_guard(self):
+        import math
+        from isaaclab.managers import SceneEntityCfg
+        from isaaclab.utils.math import quat_from_euler_xyz
+        from thunder_lab3.tasks.thunder.config import (
+            FRESH_STAIRS_UP_SYMMETRY_SCALE,
+            KNEE_COLLAPSE_MAX_CALF_RAD,
+            STAIR_WORLD_POSTURE_TRAILING_MIN_DOWN_COS,
+            STAIR_WORLD_POSTURE_MAX_TRAILING_LAG_M,
+            STAIR_WORLD_POSTURE_WEIGHT,
+        )
+        from thunder_lab3.tasks.thunder.env_cfg import FreshRewardsCfg, STAIR_POSTURE_BODIES
+        from thunder_lab3.tasks.thunder.mdp import terms as mdp_terms
+
+        self.assertEqual(STAIR_WORLD_POSTURE_WEIGHT, -0.45)
+        self.assertEqual(STAIR_WORLD_POSTURE_TRAILING_MIN_DOWN_COS, 0.62)
+        self.assertEqual(STAIR_WORLD_POSTURE_MAX_TRAILING_LAG_M, 0.16)
+        self.assertEqual(KNEE_COLLAPSE_MAX_CALF_RAD, 2.82)
+        self.assertEqual(FRESH_STAIRS_UP_SYMMETRY_SCALE, 0.15)
+        self.assertEqual(len(STAIR_POSTURE_BODIES.body_names), 12)
+        self.assertEqual(STAIR_POSTURE_BODIES.body_names[0], "fr_hip_link")
+        self.assertEqual(STAIR_POSTURE_BODIES.body_names[1], "fl_hip_Link")
+        rew = FreshRewardsCfg()
+        self.assertIs(rew.stair_world_posture_l2.func, mdp_terms.stair_world_posture_l2)
+        self.assertEqual(rew.stair_world_posture_l2.weight, STAIR_WORLD_POSTURE_WEIGHT)
+        self.assertEqual(rew.knee_collapse_guard_l2.params["max_calf_rad"], KNEE_COLLAPSE_MAX_CALF_RAD)
+        self.assertEqual(rew.smooth_leg_symmetry_l2.params["stairs_up_scale"], FRESH_STAIRS_UP_SYMMETRY_SCALE)
+
+        def make_bodies(f_dx, f_ca_deg, r_dx, r_ca_deg):
+            pos = torch.zeros(12, 3)
+            pos[0] = torch.tensor([+0.25, -0.10, 1.0])
+            pos[1] = torch.tensor([+0.25, +0.10, 1.0])
+            pos[2] = torch.tensor([-0.25, -0.10, 1.0])
+            pos[3] = torch.tensor([-0.25, +0.10, 1.0])
+            for li, (dx, deg) in enumerate([(f_dx, f_ca_deg), (f_dx, f_ca_deg), (r_dx, r_ca_deg), (r_dx, r_ca_deg)]):
+                rad = math.radians(deg)
+                pos[8 + li] = pos[li] + torch.tensor([dx, 0.0, -0.40])
+                v = torch.tensor([math.sin(rad), 0.0, -math.cos(rad)]) * 0.26
+                pos[4 + li] = pos[8 + li] - v
+            return pos
+
+        bpos = torch.stack([
+            make_bodies(+0.04, +32.0, -0.08, -44.0),  # 0: clean Phase 1 -> 0
+            make_bodies(+0.02, +26.0,  0.00,  -9.0),  # 1: clean Phase 2 -> 0
+            make_bodies(+0.02, +24.0, -0.30, -95.0),  # 2: ugly drag -> >15
+            make_bodies(+0.02, +24.0, -0.30, -95.0),  # 3: active turn -> 0
+            make_bodies(+0.02, +24.0, -0.30, -95.0),  # 4: 55d emergency -> 0
+            make_bodies(+0.30, +95.0, -0.02, -24.0),  # 5: backward descent drag -> == env 2
+            make_bodies(+0.25, +70.0, -0.05, -25.0),  # 6: stairs_up FR flat fold -> >2.5
+            make_bodies(+0.02, +24.0, -0.30, -95.0),  # 7: flat -> 0
+        ])
+        cmd = torch.tensor([
+            [+0.65, 0.0, 0.0], [+0.65, 0.0, 0.0], [+0.65, 0.0, 0.0], [0.0, 0.0, 1.0],
+            [+0.65, 0.0, 0.0], [-0.65, 0.0, 0.0], [+0.80, 0.0, 0.0], [+0.65, 0.0, 0.0],
+        ])
+        p25, p55 = math.radians(25.0), math.radians(55.0)
+        grav = torch.tensor([
+            [+math.sin(p25), 0.0, -math.cos(p25)], [+math.sin(p25), 0.0, -math.cos(p25)],
+            [+math.sin(p25), 0.0, -math.cos(p25)], [+math.sin(p25), 0.0, -math.cos(p25)],
+            [+math.sin(p55), 0.0, -math.cos(p55)], [-math.sin(p25), 0.0, -math.cos(p25)],
+            [-math.sin(p25), 0.0, -math.cos(p25)], [0.0, 0.0, -1.0],
+        ])
+        quat = quat_from_euler_xyz(torch.zeros(8), torch.zeros(8), torch.zeros(8))
+        w_env = NS(
+            num_envs=8, device="cpu",
+            scene={"robot": NS(data=NS(body_link_pos_w=NS(torch=bpos), root_quat_w=NS(torch=quat), projected_gravity_b=NS(torch=grav)))},
+            command_manager=NS(get_command=lambda _: cmd),
+        )
+        wcfg = SceneEntityCfg("robot"); wcfg.body_ids = list(range(12))
+        sd_m = torch.tensor([True, True, True, True, True, True, False, False])
+        su_m = torch.tensor([False, False, False, False, False, False, True, False])
+        with patch.object(mdp_terms, "_terrain_type_mask", side_effect=lambda _e, ts: sd_m if ts == mdp_terms.STAIRS_DOWN_TERRAINS else (su_m if ts == mdp_terms.STAIRS_UP_TERRAINS else torch.zeros(8, dtype=torch.bool))):
+            wp = mdp_terms.stair_world_posture_l2(w_env, wcfg)
+        torch.testing.assert_close(wp[0], torch.tensor(0.0), atol=1e-6, rtol=0)
+        torch.testing.assert_close(wp[1], torch.tensor(0.0), atol=1e-6, rtol=0)
+        self.assertGreater(float(wp[2]), 15.0)
+        torch.testing.assert_close(wp[3], torch.tensor(0.0), atol=1e-6, rtol=0)
+        torch.testing.assert_close(wp[4], torch.tensor(0.0), atol=1e-6, rtol=0)
+        torch.testing.assert_close(wp[5], wp[2], atol=1e-4, rtol=0)
+        self.assertGreater(float(wp[6]), 2.5)
+        torch.testing.assert_close(wp[7], torch.tensor(0.0), atol=1e-6, rtol=0)
+
+        jnames = ["fr_calf_joint", "fl_calf_joint", "rr_calf_joint", "rl_calf_joint"]
+        q_h = torch.tensor([[1.96, -1.96, -2.65, +2.65], [1.96, -1.96, -3.12, +2.65]])
+        h_env = NS(
+            num_envs=2, device="cpu",
+            scene={"robot": NS(joint_names=jnames, data=NS(joint_pos=NS(torch=q_h), projected_gravity_b=NS(torch=torch.tensor([[+math.sin(p25), 0.0, -math.cos(p25)]] * 2))))},
+            command_manager=NS(get_command=lambda _: torch.tensor([[0.65, 0.0, 0.0]] * 2)),
+        )
+        hcfg = SceneEntityCfg("robot"); hcfg.joint_ids = [0, 1, 2, 3]
+        with patch.object(mdp_terms, "_terrain_type_mask", side_effect=lambda _e, ts: torch.ones(2, dtype=torch.bool) if ts == mdp_terms.STAIRS_DOWN_TERRAINS else torch.zeros(2, dtype=torch.bool)):
+            hc = mdp_terms.knee_collapse_guard_l2(
+                h_env, hcfg, max_calf_rad=KNEE_COLLAPSE_MAX_CALF_RAD,
+                stairs_down_trailing_min_calf_rad=1.30, stairs_down_leading_min_calf_rad=1.25, stairs_down_scale=0.25,
+            )
+        torch.testing.assert_close(hc[0], torch.tensor(0.0), atol=1e-6, rtol=0)
+        torch.testing.assert_close(hc[1], torch.tensor(0.25 * (0.30 ** 2)), atol=1e-5, rtol=0)
+
+        q_su = torch.zeros(2, 12); q_su[:, 7] = 0.60
+        su_env = NS(
+            num_envs=2, device="cpu",
+            scene={"robot": NS(joint_names=None, data=NS(joint_pos=NS(torch=q_su)))},
+            command_manager=NS(get_command=lambda _: torch.tensor([[0.80, 0.0, 0.0], [0.0, 0.0, 1.2]])),
+        )
+        scfg = SceneEntityCfg("robot"); scfg.joint_ids = list(range(12))
+        with patch.object(mdp_terms, "_terrain_type_mask", side_effect=lambda _e, ts: torch.ones(2, dtype=torch.bool) if ts == mdp_terms.STAIRS_UP_TERRAINS else torch.zeros(2, dtype=torch.bool)):
+            su_sym = mdp_terms.smooth_leg_symmetry_l2(su_env, scfg, lateral_std=0.35, stairs_up_scale=FRESH_STAIRS_UP_SYMMETRY_SCALE)
+        torch.testing.assert_close(su_sym[0], torch.tensor(0.15 * 0.36), atol=1e-5, rtol=0)
+        self.assertLess(float(su_sym[1]), 0.02)
 
 
 if __name__ == "__main__":

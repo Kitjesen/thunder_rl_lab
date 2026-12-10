@@ -38,6 +38,7 @@ from ..config import (
     HIP_TORQUE_FLAT_SCALE,
     HIP_TORQUE_NON_SMOOTH_DEADBAND_NM,
     HIP_TORQUE_NON_SMOOTH_SCALE,
+    KNEE_COLLAPSE_MAX_CALF_RAD,
     KNEE_COLLAPSE_MIN_CALF_RAD,
     KNEE_COLLAPSE_PURE_YAW_MIN_CALF_RAD,
     LEG_TORQUE_BARRIER_MAX_PENALTY,
@@ -93,6 +94,13 @@ from ..config import (
     STAIR_STRAIGHT_YAW_DEADBAND_RAD,
     STAIR_STRAIGHT_YAW_L1_WEIGHT,
     STAIR_STRAIGHT_YAW_WEIGHT,
+    STAIR_WORLD_POSTURE_DOWN_COS_SCALE,
+    STAIR_WORLD_POSTURE_LAG_SCALE_M,
+    STAIR_WORLD_POSTURE_LEADING_MIN_DOWN_COS,
+    STAIR_WORLD_POSTURE_MAX_PENALTY,
+    STAIR_WORLD_POSTURE_MAX_TRAILING_LAG_M,
+    STAIR_WORLD_POSTURE_TRAILING_MIN_DOWN_COS,
+    STAIR_WORLD_POSTURE_UP_MIN_DOWN_COS,
     STAIRS_DOWN_EMERGENCY_PITCH_DEG,
     STAIRS_DOWN_ENDO_BRAKE_MAX_PENALTY,
     STAIRS_DOWN_ENDO_BRAKE_MIN_WHEEL_RAD_S,
@@ -698,7 +706,7 @@ def smooth_terrain_leg_vel_l2(env, asset_cfg, smooth_scale=20.0,
 
 def smooth_leg_symmetry_l2(env, asset_cfg, command_name='base_velocity', lateral_cmd_idxs=(1, 2),
                            lateral_std=0.35, smooth_terrains=SMOOTH_ROLLING_TERRAINS,
-                           slope_scale=1.0, stairs_down_scale=0.0, max_penalty=4.0, pure_yaw_min_gate=0.0,
+                           slope_scale=1.0, stairs_down_scale=0.0, stairs_up_scale=0.0, max_penalty=4.0, pure_yaw_min_gate=0.0,
                            pure_yaw_diag_scale=0.0, flat_highspeed_min_gate=0.0,
                            flat_highspeed_min_speed_mps=1.0, flat_highspeed_max_vy_mps=0.25):
     """Penalize L/R sagittal asymmetry ((q_R + q_L)^2) on flat and smooth slopes.
@@ -795,6 +803,9 @@ def smooth_leg_symmetry_l2(env, asset_cfg, command_name='base_velocity', lateral
     if float(stairs_down_scale) > 0.0:
         on_sd = (~on_smooth) & _terrain_type_mask(env, STAIRS_DOWN_TERRAINS)
         out = torch.where(on_sd, float(stairs_down_scale) * (lat_gate * asym_sq), out)
+    if float(stairs_up_scale) > 0.0:
+        on_su = (~on_smooth) & _terrain_type_mask(env, STAIRS_UP_TERRAINS)
+        out = torch.where(on_su, float(stairs_up_scale) * (lat_gate * asym_sq), out)
     return out
 
 
@@ -1459,7 +1470,7 @@ def stairs_down_soft_descent(
             wy_b = tensor(data.root_ang_vel_b)[:, 1]
             nose_diving = (
                 ((nose_pitch > math.radians(31.5)) & (wy_b > 0.50) & (vx_b > 0.50))
-                | ((nose_pitch > math.radians(36.0)) & (vx_b > 0.45))
+                | ((nose_pitch > math.radians(36.0)) & (vx_b > 0.65))
             )
             fr_fwd = w_vel[:, 0] * float(wheel_axis_signs[0])
             fl_fwd = w_vel[:, 1] * float(wheel_axis_signs[1])
@@ -2600,6 +2611,7 @@ def knee_collapse_guard_l2(
     env,
     asset_cfg,
     min_calf_rad: float = KNEE_COLLAPSE_MIN_CALF_RAD,
+    max_calf_rad: float | None = None,
     smooth_terrains=SMOOTH_ROLLING_TERRAINS,
     calf_signs: tuple[float, ...] = (1.0, -1.0, -1.0, 1.0),
     max_penalty: float = 4.0,
@@ -2657,7 +2669,12 @@ def knee_collapse_guard_l2(
     else:
         min_calf = float(min_calf_rad)
     deficit = (min_calf - signed_calf).clamp_min(0.0)
-    cost = deficit.square().sum(dim=1).clamp(max=float(max_penalty))
+    hyper_exc = (
+        (signed_calf - float(max_calf_rad)).clamp_min(0.0)
+        if max_calf_rad is not None
+        else torch.zeros_like(deficit)
+    )
+    cost = (deficit.square() + hyper_exc.square()).sum(dim=1).clamp(max=float(max_penalty))
     grav_raw = getattr(data, 'projected_gravity_b', None)
     upright_gate = None
     pitch_signed = None
@@ -2689,7 +2706,7 @@ def knee_collapse_guard_l2(
         )
         is_trailing = torch.where(going_backward.unsqueeze(1), is_front.unsqueeze(0), ~is_front.unsqueeze(0))
         sd_min = torch.where(is_trailing, trail_min, lead_min)
-        sd_raw = (sd_min - signed_calf).clamp_min(0.0).square().sum(dim=1)
+        sd_raw = (sd_min - signed_calf).clamp_min(0.0).square().sum(dim=1) + hyper_exc.square().sum(dim=1)
         if thigh_asset_cfg is not None and stairs_down_trailing_thigh_margin_rad is not None:
             th_ids = tuple(thigh_asset_cfg.joint_ids)
             tkey = ('thigh_trail_v1', th_ids, tuple(joint_names) if joint_names is not None else None, q.device, q.dtype)
@@ -2726,10 +2743,121 @@ def knee_collapse_guard_l2(
         on_sd = (~on_smooth) & _terrain_type_mask(env, STAIRS_DOWN_TERRAINS)
         out = torch.where(on_sd, float(stairs_down_scale) * sd_cost, out)
     if float(stairs_up_scale) > 0.0 and stairs_up_min_calf_rad is not None:
-        su_cost = (float(stairs_up_min_calf_rad) - signed_calf).clamp_min(0.0).square().sum(dim=1).clamp(max=float(max_penalty))
+        su_cost = ((float(stairs_up_min_calf_rad) - signed_calf).clamp_min(0.0).square() + hyper_exc.square()).sum(dim=1).clamp(max=float(max_penalty))
         su_cost = torch.where(turning, 0.0, su_cost)
         if upright_gate is not None:
             su_cost = su_cost * upright_gate
         on_su = (~on_smooth) & _terrain_type_mask(env, STAIRS_UP_TERRAINS)
         out = torch.where(on_su, float(stairs_up_scale) * su_cost, out)
     return out
+
+
+def stair_world_posture_l2(
+    env,
+    asset_cfg,
+    command_name: str = "base_velocity",
+    trailing_min_down_cos: float = STAIR_WORLD_POSTURE_TRAILING_MIN_DOWN_COS,
+    leading_min_down_cos: float = STAIR_WORLD_POSTURE_LEADING_MIN_DOWN_COS,
+    up_min_down_cos: float = STAIR_WORLD_POSTURE_UP_MIN_DOWN_COS,
+    down_cos_scale: float = STAIR_WORLD_POSTURE_DOWN_COS_SCALE,
+    max_trailing_lag_m: float = STAIR_WORLD_POSTURE_MAX_TRAILING_LAG_M,
+    lag_scale_m: float = STAIR_WORLD_POSTURE_LAG_SCALE_M,
+    max_penalty: float = STAIR_WORLD_POSTURE_MAX_PENALTY,
+    emergency_pitch_deg: float = STAIRS_DOWN_EMERGENCY_PITCH_DEG,
+) -> torch.Tensor:
+    """Direct world-frame stair posture guard eliminating horizontal rear-leg drag & front calf fold.
+
+    Operates strictly in world geometry with a full 1-DOF vertical leg-length nullspace so the robot
+    can freely tuck on upper treads (|q_calf|~1.45-1.60) OR reach down to lower treads (|q_calf|~2.4-2.7)
+    with ZERO penalty as long as:
+      1. Every calf points predominantly downward in world coordinates (``-u_calf_z >= min_down_cos``), and
+      2. Trailing wheels on ``stairs_down`` stay under their hips (world-horizontal lag <= ``max_trailing_lag_m``).
+
+    Expects ``asset_cfg.body_ids`` in canonical 12-body order:
+      ``[0:4]`` hips ``(FR, FL, RR, RL)``, ``[4:8]`` calves ``(FR, FL, RR, RL)``, ``[8:12]`` feet ``(FR, FL, RR, RL)``.
+    Zero on non-stair terrains, zero during active stair turns (``|cmd_wz| >= 0.25``), direction-symmetric
+    for backward descent (``cmd_vx < -0.05``), and linearly attenuated above ``emergency_pitch_deg``.
+    """
+    robot = env.scene[asset_cfg.name]
+    data = robot.data
+    pos_attr = getattr(data, "body_link_pos_w", None)
+    if pos_attr is None:
+        pos_attr = getattr(data, "body_pos_w", None)
+    if pos_attr is None:
+        return torch.zeros(env.num_envs, device=env.device, dtype=torch.float32)
+    body_pos = tensor(pos_attr)
+    ids = tuple(asset_cfg.body_ids)
+    if len(ids) != 12:
+        raise ValueError(f"stair_world_posture_l2 requires 12 canonical [hips, calves, feet] body_ids, got {len(ids)}")
+    n_envs = body_pos.shape[0]
+    device, dtype = body_pos.device, body_pos.dtype
+    hip_pos = body_pos[:, ids[0:4], :]
+    calf_pos = body_pos[:, ids[4:8], :]
+    foot_pos = body_pos[:, ids[8:12], :]
+
+    calf_vec = foot_pos - calf_pos
+    calf_len = torch.linalg.vector_norm(calf_vec, dim=-1).clamp_min(1.0e-4)
+    down_cos = -calf_vec[:, :, 2] / calf_len
+
+    cmd_mgr = getattr(env, "command_manager", None)
+    cmd = cmd_mgr.get_command(command_name) if cmd_mgr is not None else None
+    going_backward = (
+        (cmd[:, 0] < -0.05)
+        if (cmd is not None and cmd.shape[1] >= 1)
+        else torch.zeros(n_envs, device=device, dtype=torch.bool)
+    )
+    turning = (
+        (cmd[:, 2].abs() >= 0.25)
+        if (cmd is not None and cmd.shape[1] >= 3)
+        else torch.zeros(n_envs, device=device, dtype=torch.bool)
+    )
+
+    root_quat = getattr(data, "root_quat_w", None)
+    if root_quat is not None:
+        _, _, yaw = euler_xyz_from_quat(tensor(root_quat))
+        fwd_xy = torch.stack((torch.cos(yaw), torch.sin(yaw)), dim=-1).to(dtype)
+    else:
+        fwd_xy = torch.zeros((n_envs, 2), device=device, dtype=dtype)
+        fwd_xy[:, 0] = 1.0
+    dir_sign = torch.where(going_backward, -1.0, 1.0).to(dtype).unsqueeze(1)
+    travel_xy = fwd_xy * dir_sign
+
+    is_front = torch.tensor([True, True, False, False], device=device, dtype=torch.bool)
+    is_trailing = torch.where(going_backward.unsqueeze(1), is_front.unsqueeze(0), ~is_front.unsqueeze(0))
+
+    cos_scale = max(float(down_cos_scale), 1.0e-3)
+    sd_min_cos = torch.where(is_trailing, float(trailing_min_down_cos), float(leading_min_down_cos))
+    u_cos_sd = (sd_min_cos - down_cos).clamp_min(0.0) / cos_scale
+    calf_cost_sd = (0.5 * u_cos_sd + u_cos_sd.square()).sum(dim=1)
+
+    rel_xy = foot_pos[:, :, :2] - hip_pos[:, :, :2]
+    lag = -(rel_xy * travel_xy.unsqueeze(1)).sum(dim=-1)
+    u_lag = torch.where(
+        is_trailing,
+        (lag - float(max_trailing_lag_m)).clamp_min(0.0) / max(float(lag_scale_m), 1.0e-3),
+        0.0,
+    )
+    lag_cost_sd = (0.5 * u_lag + u_lag.square()).sum(dim=1)
+    sd_cost = (calf_cost_sd + lag_cost_sd).clamp(max=float(max_penalty))
+    sd_cost = torch.where(turning, 0.0, sd_cost)
+
+    u_cos_su = (float(up_min_down_cos) - down_cos).clamp_min(0.0) / cos_scale
+    su_cost = (0.5 * u_cos_su + u_cos_su.square()).sum(dim=1).clamp(max=float(max_penalty))
+    su_cost = torch.where(turning, 0.0, su_cost)
+
+    grav_raw = getattr(data, "projected_gravity_b", None)
+    if grav_raw is not None:
+        g = tensor(grav_raw)
+        upright_gate = (-g[:, 2]).clamp(0.0, 0.7) / 0.7
+        if float(emergency_pitch_deg) > 0.0:
+            down = (-g[:, 2]).clamp_min(1.0e-6)
+            pitch_abs = torch.atan2(g[:, 0].abs(), torch.hypot(g[:, 1], down))
+            p_lo = math.radians(float(emergency_pitch_deg))
+            emerg_gate = (1.0 - (pitch_abs - p_lo).clamp_min(0.0) / math.radians(14.0)).clamp(0.0, 1.0)
+            sd_cost = sd_cost * emerg_gate
+        sd_cost = sd_cost * upright_gate
+        su_cost = su_cost * upright_gate
+
+    on_sd = _terrain_type_mask(env, STAIRS_DOWN_TERRAINS)
+    on_su = (~on_sd) & _terrain_type_mask(env, STAIRS_UP_TERRAINS)
+    return torch.where(on_sd, sd_cost, torch.where(on_su, su_cost, 0.0))

@@ -94,6 +94,7 @@ from .config import (
     FRESH_STAIRS_DOWN_SYMMETRY_SCALE,
     FRESH_STAIRS_DOWN_WHEEL_AIR_SCALE,
     FRESH_STAIRS_UP_POSTURE_SCALE,
+    FRESH_STAIRS_UP_SYMMETRY_SCALE,
     FRESH_STAND_STILL_POSTURE_SCALE,
     FRESH_TARGET_HEIGHT,
     FRESH_TOUCHDOWN_STAIRS_DOWN_SCALE,
@@ -117,6 +118,7 @@ from .config import (
     HIP_TORQUE_NON_SMOOTH_DEADBAND_NM,
     HIP_TORQUE_NON_SMOOTH_SCALE,
     KNEE_COLLAPSE_GUARD_L2_WEIGHT,
+    KNEE_COLLAPSE_MAX_CALF_RAD,
     KNEE_COLLAPSE_MIN_CALF_RAD,
     KNEE_COLLAPSE_PURE_YAW_MIN_CALF_RAD,
     KNEE_COLLAPSE_STAIRS_DOWN_LEADING_MIN_CALF_RAD,
@@ -194,6 +196,14 @@ from .config import (
     STAIR_STRAIGHT_YAW_DEADBAND_RAD,
     STAIR_STRAIGHT_YAW_L1_WEIGHT,
     STAIR_STRAIGHT_YAW_WEIGHT,
+    STAIR_WORLD_POSTURE_DOWN_COS_SCALE,
+    STAIR_WORLD_POSTURE_LAG_SCALE_M,
+    STAIR_WORLD_POSTURE_LEADING_MIN_DOWN_COS,
+    STAIR_WORLD_POSTURE_MAX_PENALTY,
+    STAIR_WORLD_POSTURE_MAX_TRAILING_LAG_M,
+    STAIR_WORLD_POSTURE_TRAILING_MIN_DOWN_COS,
+    STAIR_WORLD_POSTURE_UP_MIN_DOWN_COS,
+    STAIR_WORLD_POSTURE_WEIGHT,
     STAIRS_DOWN_EMERGENCY_PITCH_DEG,
     STAIRS_DOWN_ENDO_BRAKE_MAX_PENALTY,
     STAIRS_DOWN_ENDO_BRAKE_MIN_WHEEL_RAD_S,
@@ -258,6 +268,11 @@ THIGH_CALF=SceneEntityCfg('robot',joint_names=[j for j in LEG_JOINTS if not j.en
 WHEELS=SceneEntityCfg('robot',joint_names=list(JOINTS[12:]),preserve_order=True)
 WHEEL_SLIP_ROBOT=SceneEntityCfg('robot',joint_names=list(JOINTS[12:]),body_names=list(WHEEL_BODIES),preserve_order=True)
 WHEEL_CONTACTS=SceneEntityCfg('contact_forces',body_names=list(WHEEL_BODIES),preserve_order=True)
+STAIR_POSTURE_BODIES=SceneEntityCfg('robot',body_names=[
+    'fr_hip_link','fl_hip_Link','rr_hip_Link','rl_hip_Link',
+    'fr_calf_Link','fl_calf_Link','rr_calf_Link','rl_calf_Link',
+    'fr_foot_Link','fl_foot_Link','rr_foot_Link','rl_foot_Link',
+],preserve_order=True)
 LEG_CONTACTS=SceneEntityCfg('contact_forces',body_names=['.*_(thigh|calf)_Link'])
 NONWHEEL_CONTACTS=SceneEntityCfg('contact_forces',body_names=['^(?!.*_foot_Link).*'])
 
@@ -452,6 +467,7 @@ class FreshRewardsCfg(RewardsCfg):
     smooth_leg_symmetry_l2=RewardTermCfg(func=mdp.smooth_leg_symmetry_l2,weight=FRESH_SMOOTH_SYMMETRY_WEIGHT,
         params={'command_name':'base_velocity','asset_cfg':LEGS,'lateral_std':FRESH_SMOOTH_SYMMETRY_LAT_STD,
                 'stairs_down_scale':FRESH_STAIRS_DOWN_SYMMETRY_SCALE,
+                'stairs_up_scale':FRESH_STAIRS_UP_SYMMETRY_SCALE,
                 'pure_yaw_min_gate':FRESH_SMOOTH_SYMMETRY_PURE_YAW_FLOOR,
                 'pure_yaw_diag_scale':FRESH_SMOOTH_SYMMETRY_PURE_YAW_DIAG_SCALE,
                 'flat_highspeed_min_gate':FRESH_SMOOTH_SYMMETRY_HIGHSPEED_FLOOR})
@@ -532,6 +548,7 @@ class FreshRewardsCfg(RewardsCfg):
                 'stairs_down_transient_scale':REGEN_STAIRS_DOWN_TRANSIENT_SCALE})
     knee_collapse_guard_l2=RewardTermCfg(func=mdp.knee_collapse_guard_l2,weight=KNEE_COLLAPSE_GUARD_L2_WEIGHT,
         params={'asset_cfg':CALVES,'thigh_asset_cfg':THIGHS,'min_calf_rad':KNEE_COLLAPSE_MIN_CALF_RAD,
+                'max_calf_rad':KNEE_COLLAPSE_MAX_CALF_RAD,
                 'smooth_terrains':mdp.SMOOTH_ROLLING_TERRAINS + mdp.CROSSFALL_TERRAINS,
                 'command_name':'base_velocity','pure_yaw_min_calf_rad':KNEE_COLLAPSE_PURE_YAW_MIN_CALF_RAD,
                 'stairs_down_trailing_min_calf_rad':KNEE_COLLAPSE_STAIRS_DOWN_TRAILING_MIN_CALF_RAD,
@@ -540,6 +557,16 @@ class FreshRewardsCfg(RewardsCfg):
                 'stairs_down_scale':KNEE_COLLAPSE_STAIRS_DOWN_SCALE,
                 'stairs_up_min_calf_rad':KNEE_COLLAPSE_STAIRS_UP_MIN_CALF_RAD,
                 'stairs_up_scale':KNEE_COLLAPSE_STAIRS_UP_SCALE,
+                'emergency_pitch_deg':STAIRS_DOWN_EMERGENCY_PITCH_DEG})
+    stair_world_posture_l2=RewardTermCfg(func=mdp.stair_world_posture_l2,weight=STAIR_WORLD_POSTURE_WEIGHT,
+        params={'asset_cfg':STAIR_POSTURE_BODIES,'command_name':'base_velocity',
+                'trailing_min_down_cos':STAIR_WORLD_POSTURE_TRAILING_MIN_DOWN_COS,
+                'leading_min_down_cos':STAIR_WORLD_POSTURE_LEADING_MIN_DOWN_COS,
+                'up_min_down_cos':STAIR_WORLD_POSTURE_UP_MIN_DOWN_COS,
+                'down_cos_scale':STAIR_WORLD_POSTURE_DOWN_COS_SCALE,
+                'max_trailing_lag_m':STAIR_WORLD_POSTURE_MAX_TRAILING_LAG_M,
+                'lag_scale_m':STAIR_WORLD_POSTURE_LAG_SCALE_M,
+                'max_penalty':STAIR_WORLD_POSTURE_MAX_PENALTY,
                 'emergency_pitch_deg':STAIRS_DOWN_EMERGENCY_PITCH_DEG})
 
 
