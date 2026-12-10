@@ -369,9 +369,15 @@ class FullContractTest(unittest.TestCase):
             FRESH_MANEUVER_MAX_ROLL_DEG,
             FRESH_SMOOTH_WHEEL_AIRBORNE_TURN_CMD,
             FRESH_TOTAL_POWER_CAP_CLIMB_W,
+            FRESH_TRACK_LIN_VEL_XY_SMOOTH_STD,
             FRESH_TRACK_LIN_VEL_XY_STD,
+            STAIR_STRAIGHT_FIRM_TERRAINS,
+            STAIR_STRAIGHT_FIRM_VY_L2_SCALE,
+            STAIR_STRAIGHT_FIRM_WZ_L2_SCALE,
         )
         self.assertEqual(fresh.track_lin_vel_xy_exp.params['std'],FRESH_TRACK_LIN_VEL_XY_STD)
+        self.assertEqual(fresh.track_lin_vel_xy_exp.params['smooth_std'],FRESH_TRACK_LIN_VEL_XY_SMOOTH_STD)
+        self.assertEqual(fresh.track_lin_vel_xy_exp.params['smooth_terrains'],mdp.SMOOTH_ROLLING_TERRAINS+mdp.CROSSFALL_TERRAINS)
         self.assertEqual(fresh.total_power_cap_l2.params['climb_cap_w'],FRESH_TOTAL_POWER_CAP_CLIMB_W)
         self.assertEqual(fresh.total_power_cap_l2.params['climb_terrains'],mdp.UPHILL_POWER_TERRAINS)
         self.assertEqual(fresh.excess_tilt_l2.params,{
@@ -452,7 +458,10 @@ class FullContractTest(unittest.TestCase):
             'flat_lateral_ang_vel_l2','joint_acc_wheel_l2',
         ):
             self.assertIsNone(getattr(fresh,name),name)
-        self.assertEqual(fresh.track_lin_vel_xy_exp.params,{'command_name':'base_velocity','std':FRESH_TRACK_LIN_VEL_XY_STD})
+        self.assertEqual(fresh.track_lin_vel_xy_exp.params,{
+            'command_name':'base_velocity','std':FRESH_TRACK_LIN_VEL_XY_STD,
+            'smooth_std':FRESH_TRACK_LIN_VEL_XY_SMOOTH_STD,
+            'smooth_terrains':mdp.SMOOTH_ROLLING_TERRAINS+mdp.CROSSFALL_TERRAINS})
         self.assertEqual(fresh.track_ang_vel_z_exp.params,{'command_name':'base_velocity','std':FRESH_TRACK_YAW_STD})
         self.assertEqual(fresh.action_rate_l2.params,{'max_penalty':20.})
         self.assertEqual(fresh.action_smoothness_l2.params,{'max_penalty':50.})
@@ -475,8 +484,11 @@ class FullContractTest(unittest.TestCase):
         self.assertEqual(fresh.stair_wheel_lock_l2.params['hill_hold_scale'],FRESH_STAIR_WHEEL_LOCK_HILL_HOLD_SCALE)
         self.assertEqual(fresh.stair_wheel_lock_l2.params['hill_hold_l1_scale'],FRESH_STAIR_WHEEL_LOCK_HILL_HOLD_L1_SCALE)
         self.assertEqual(fresh.stair_wheel_lock_l2.params['hill_hold_terrains'],mdp.HILL_HOLD_TERRAINS)
-        self.assertEqual(fresh.stair_straight_course_l2.params['wz_l2_scale'],3.5)
-        self.assertEqual(fresh.stair_straight_course_l2.params['vy_l2_scale'],2.0)
+        self.assertEqual(fresh.stair_straight_course_l2.params['wz_l2_scale'],1.8)
+        self.assertEqual(fresh.stair_straight_course_l2.params['vy_l2_scale'],1.0)
+        self.assertEqual(fresh.stair_straight_course_l2.params['firm_terrains'],STAIR_STRAIGHT_FIRM_TERRAINS)
+        self.assertEqual(fresh.stair_straight_course_l2.params['firm_wz_l2_scale'],STAIR_STRAIGHT_FIRM_WZ_L2_SCALE)
+        self.assertEqual(fresh.stair_straight_course_l2.params['firm_vy_l2_scale'],STAIR_STRAIGHT_FIRM_VY_L2_SCALE)
         self.assertEqual(fresh.stair_straight_course_l2.params['lat_deadband_m'],0.03)
         self.assertEqual(fresh.stair_straight_course_l2.params['lat_l2_scale'],0.0)
         self.assertEqual(fresh.stair_straight_course_l2.params['lat_l1_scale'],0.0)
@@ -2338,7 +2350,7 @@ class FullContractTest(unittest.TestCase):
         )
         self.assertAlmostEqual(FRESH_HEIGHT_CLIMB_BOOST_M, 0.0, places=6)
         self.assertAlmostEqual(FRESH_HEIGHT_CLIMB_UPPER_TOL_M, 0.020, places=6)
-        self.assertAlmostEqual(STAIR_STRAIGHT_WZ_L2_SCALE, 3.5, places=6)
+        self.assertAlmostEqual(STAIR_STRAIGHT_WZ_L2_SCALE, 1.8, places=6)
 
         # Crossfall must keep 2.5x 4-wheel planted penalty BOTH when driving straight AND when turning/strafing,
         # and must not activate rough_trot_gait_reward on turns (prevents hanging downhill wheel -> +14 deg yaw).
@@ -2383,8 +2395,8 @@ class FullContractTest(unittest.TestCase):
             STAIR_STRAIGHT_WZ_L2_SCALE,
         )
         self.assertAlmostEqual(MIRROR_LOSS_COEF, 8.0, places=6)
-        self.assertAlmostEqual(STAIR_STRAIGHT_VY_L2_SCALE, 2.0, places=6)
-        self.assertAlmostEqual(STAIR_STRAIGHT_WZ_L2_SCALE, 3.5, places=6)
+        self.assertAlmostEqual(STAIR_STRAIGHT_VY_L2_SCALE, 1.0, places=6)
+        self.assertAlmostEqual(STAIR_STRAIGHT_WZ_L2_SCALE, 1.8, places=6)
         self.assertAlmostEqual(STAIR_STRAIGHT_LAT_DEADBAND_M, 0.03, places=6)
         self.assertAlmostEqual(STAIR_STRAIGHT_LAT_L2_SCALE, 0.0, places=6)
         self.assertAlmostEqual(STAIR_STRAIGHT_LAT_L1_SCALE, 0.0, places=6)
@@ -2463,39 +2475,55 @@ class FullContractTest(unittest.TestCase):
         from thunder_lab3.tasks.thunder.config import (
             FRESH_ANG_VEL_Z_ERR_L2_WEIGHT,
             FRESH_ASYMMETRIC_MAX_ROLL_DEG,
+            FRESH_HEIGHT_CLIMB_NOSE_MARGIN_M,
             FRESH_MANEUVER_MAX_ROLL_DEG,
             FRESH_STAIR_WHEEL_LOCK_DEADBAND_MPS,
             FRESH_TOTAL_POWER_CAP_CLIMB_W,
             FRESH_TOTAL_POWER_CAP_W,
             FRESH_TRACK_ANG_VEL_Z_WEIGHT,
+            FRESH_TRACK_LIN_VEL_XY_SMOOTH_STD,
             FRESH_TRACK_LIN_VEL_XY_STD,
             FRESH_TRACK_LIN_VEL_XY_WEIGHT,
             FRESH_VELOCITY_STALL_SMOOTH_TARGET_RATIO,
             FRESH_VELOCITY_STALL_TARGET_RATIO,
             FRESH_WHEEL_GND_LAT_DEADBAND,
             FRESH_WHEEL_GND_LAT_MANEUVER_DEADBAND,
+            RAMP_STAIR_SEAM_HALF_Y_M,
+            RAMP_STAIR_SEAM_SPAWN_PROB,
             STAIR_OMNI_CMD_PROB,
             STAIR_STRAIGHT_CMD_PROB,
+            STAIR_STRAIGHT_FIRM_TERRAINS,
+            STAIR_STRAIGHT_FIRM_VY_L2_SCALE,
+            STAIR_STRAIGHT_FIRM_WZ_L2_SCALE,
+            STAIR_UP_COMMAND_RANGES,
             STAIR_UP_REVERSE_CLIMB_PROB,
             STAIR_UP_REVERSE_MAX_LEVEL,
         )
-        self.assertAlmostEqual(FRESH_TRACK_LIN_VEL_XY_WEIGHT, 3.25, places=6)
-        self.assertAlmostEqual(FRESH_TRACK_LIN_VEL_XY_STD, 0.42, places=6)
+        self.assertAlmostEqual(FRESH_TRACK_LIN_VEL_XY_WEIGHT, 3.0, places=6)
+        self.assertAlmostEqual(FRESH_TRACK_LIN_VEL_XY_STD, 0.50, places=6)
+        self.assertAlmostEqual(FRESH_TRACK_LIN_VEL_XY_SMOOTH_STD, 0.40, places=6)
         self.assertAlmostEqual(FRESH_TRACK_ANG_VEL_Z_WEIGHT, 1.5, places=6)
-        self.assertAlmostEqual(FRESH_ANG_VEL_Z_ERR_L2_WEIGHT, -1.0, places=6)
+        self.assertAlmostEqual(FRESH_ANG_VEL_Z_ERR_L2_WEIGHT, -0.5, places=6)
         self.assertAlmostEqual(FRESH_VELOCITY_STALL_TARGET_RATIO, 0.50, places=6)
         self.assertAlmostEqual(FRESH_VELOCITY_STALL_SMOOTH_TARGET_RATIO, 0.78, places=6)
         self.assertAlmostEqual(FRESH_TOTAL_POWER_CAP_W, 450.0, places=6)
-        self.assertAlmostEqual(FRESH_TOTAL_POWER_CAP_CLIMB_W, 600.0, places=6)
-        self.assertAlmostEqual(FRESH_STAIR_WHEEL_LOCK_DEADBAND_MPS, 1.10, places=6)
+        self.assertAlmostEqual(FRESH_TOTAL_POWER_CAP_CLIMB_W, 550.0, places=6)
+        self.assertAlmostEqual(FRESH_STAIR_WHEEL_LOCK_DEADBAND_MPS, 0.85, places=6)
         self.assertAlmostEqual(FRESH_MANEUVER_MAX_ROLL_DEG, 5.0, places=6)
         self.assertAlmostEqual(FRESH_ASYMMETRIC_MAX_ROLL_DEG, 8.0, places=6)
         self.assertAlmostEqual(FRESH_WHEEL_GND_LAT_DEADBAND, 0.10, places=6)
         self.assertAlmostEqual(FRESH_WHEEL_GND_LAT_MANEUVER_DEADBAND, 0.22, places=6)
-        self.assertAlmostEqual(STAIR_STRAIGHT_CMD_PROB, 0.42, places=6)
-        self.assertAlmostEqual(STAIR_OMNI_CMD_PROB, 0.25, places=6)
+        self.assertAlmostEqual(STAIR_STRAIGHT_CMD_PROB, 0.40, places=6)
+        self.assertAlmostEqual(STAIR_OMNI_CMD_PROB, 0.22, places=6)
         self.assertEqual(STAIR_UP_REVERSE_MAX_LEVEL, 5)
-        self.assertAlmostEqual(STAIR_UP_REVERSE_CLIMB_PROB, 0.20, places=6)
+        self.assertAlmostEqual(STAIR_UP_REVERSE_CLIMB_PROB, 0.15, places=6)
+        self.assertEqual(STAIR_UP_COMMAND_RANGES["lin_vel_x"], (-0.75, 0.85))
+        self.assertAlmostEqual(FRESH_HEIGHT_CLIMB_NOSE_MARGIN_M, 0.06, places=6)
+        self.assertAlmostEqual(RAMP_STAIR_SEAM_SPAWN_PROB, 0.70, places=6)
+        self.assertAlmostEqual(RAMP_STAIR_SEAM_HALF_Y_M, 0.10, places=6)
+        self.assertAlmostEqual(STAIR_STRAIGHT_FIRM_WZ_L2_SCALE, 3.2, places=6)
+        self.assertAlmostEqual(STAIR_STRAIGHT_FIRM_VY_L2_SCALE, 1.8, places=6)
+        self.assertEqual(STAIR_STRAIGHT_FIRM_TERRAINS, ("offset_pavers", "crossfall", "split_curb_rubble", "skew_threshold"))
 
         class _Scene(dict):
             pass
@@ -2626,6 +2654,171 @@ class FullContractTest(unittest.TestCase):
         self.assertAlmostEqual(float(out[2]), 0.0, places=6)
         self.assertAlmostEqual(float(out[3]), 4.0 * 1.5 * (0.10 ** 2), places=5)
         self.assertAlmostEqual(float(out[3]), float(out[4]), places=6)
+
+    def test_v073_decoupled_track_firm_course_nose_floor_and_split_seam(self):
+        from thunder_lab3.tasks.thunder.config import (
+            FRESH_HEIGHT_CLIMB_NOSE_MARGIN_M,
+            RAMP_STAIR_SEAM_HALF_Y_M,
+            RAMP_STAIR_SEAM_SPAWN_PROB,
+            STAIR_STRAIGHT_COURSE_TERRAINS,
+            STAIR_STRAIGHT_FIRM_TERRAINS,
+            STAIR_STRAIGHT_FIRM_VY_L2_SCALE,
+            STAIR_STRAIGHT_FIRM_WZ_L2_SCALE,
+            STAIR_STRAIGHT_VY_L2_SCALE,
+            STAIR_STRAIGHT_WZ_L2_SCALE,
+        )
+
+        class _Scene(dict):
+            pass
+
+        # 1) Decoupled intended_track_lin_vel_xy_exp: flat/crossfall uses smooth_std=0.40 while stairs/trench keep std=0.50
+        #    and exact L/R mirror invariance holds for +-vy.
+        cmds = torch.tensor([
+            [-1.0, 0.0, 0.0],   # 0: flat reverse
+            [0.8, 0.0, 0.0],    # 1: stairs_up
+            [0.8, 0.0, 0.0],    # 2: deep_trench
+            [0.0, +0.5, 0.0],   # 3: flat lateral +y
+            [0.0, -0.5, 0.0],   # 4: flat lateral -y (mirror of 3)
+        ])
+        vels = torch.tensor([
+            [-0.7, 0.0, 0.0],
+            [0.5, 0.0, 0.0],
+            [0.5, 0.0, 0.0],
+            [0.0, +0.2, 0.0],
+            [0.0, -0.2, 0.0],
+        ])
+        sc_t = _Scene(robot=NS(data=NS(root_lin_vel_b=NS(torch=vels))))
+        sc_t.terrain = NS(cfg=NS(terrain_type='generator', terrain_generator=NS(sub_terrains={
+            'flat': None, 'pyramid_stairs_inv': None, 'deep_trench': None,
+        })), terrain_types=torch.tensor([0, 1, 2, 0, 0]))
+        env_t = NS(num_envs=5, device=torch.device('cpu'), scene=sc_t,
+                   command_manager=NS(get_command=lambda _: cmds, get_term=lambda _: None))
+        t_masks = {
+            'flat': torch.tensor([True, False, False, True, True]),
+            'pyramid_stairs_inv': torch.tensor([False, True, False, False, False]),
+            'deep_trench': torch.tensor([False, False, True, False, False]),
+        }
+        with patch.object(mdp, 'get_terrain_masks', return_value=t_masks):
+            trk = mdp.intended_track_lin_vel_xy_exp(
+                env_t, std=0.50, smooth_std=0.40,
+                smooth_terrains=mdp.SMOOTH_ROLLING_TERRAINS + mdp.CROSSFALL_TERRAINS,
+            )
+        self.assertAlmostEqual(float(trk[0]), math.exp(-0.09 / 0.16), places=6)
+        self.assertAlmostEqual(float(trk[1]), math.exp(-0.09 / 0.25), places=6)
+        self.assertAlmostEqual(float(trk[1]), float(trk[2]), places=6)
+        self.assertLess(float(trk[0]), float(trk[1]))  # sharper gradient on flat than stairs!
+        self.assertAlmostEqual(float(trk[3]), float(trk[4]), places=6)  # exact L/R mirror
+
+        # 2) Terrain-isolated StairStraightCourse: firm_terrains (offset_pavers/crossfall) use (3.2, 1.8)
+        #    while pyramid_stairs_inv & deep_trench stay at calm v0.6.7 (1.8, 1.0), mirror-invariant.
+        q0 = torch.tensor([[0.0, 0.0, 0.0, 1.0]] * 4)
+        g_up = torch.tensor([[0.0, 0.0, -1.0]] * 4)
+        sc_c = _Scene(robot=NS(data=NS(
+            root_quat_w=q0,
+            root_lin_vel_b=torch.tensor([[0.8, +0.2, 0.0], [0.8, -0.2, 0.0], [0.8, +0.2, 0.0], [0.8, +0.2, 0.0]]),
+            root_ang_vel_b=torch.tensor([[0.0, 0.0, +0.5], [0.0, 0.0, -0.5], [0.0, 0.0, +0.5], [0.0, 0.0, +0.5]]),
+            projected_gravity_b=g_up,
+        )))
+        sc_c.terrain = NS(cfg=NS(terrain_type='generator', terrain_generator=NS(sub_terrains={
+            'offset_pavers': None, 'pyramid_stairs_inv': None, 'deep_trench': None,
+        })), terrain_types=torch.tensor([0, 0, 1, 2]))
+        env_c = NS(num_envs=4, device=torch.device('cpu'), episode_length_buf=torch.tensor([1, 1, 1, 1]),
+                   scene=sc_c, command_manager=NS(get_command=lambda _: torch.tensor([[0.8, 0.0, 0.0]] * 4)))
+        with patch.object(mdp.ManagerTermBase, '__init__', return_value=None):
+            course = mdp.StairStraightCourse(NS(params={}), env_c)
+        course.ref_yaw = torch.zeros(4)
+        course.ref_pos_xy = torch.zeros(4, 2)
+        course.prev_vx_sign = torch.zeros(4)
+        course.active_prev = torch.zeros(4, dtype=torch.bool)
+        c_masks = {
+            'offset_pavers': torch.tensor([True, True, False, False]),
+            'pyramid_stairs_inv': torch.tensor([False, False, True, False]),
+            'deep_trench': torch.tensor([False, False, False, True]),
+        }
+        with patch.object(mdp, 'get_terrain_masks', return_value=c_masks):
+            c_out = course(
+                env_c,
+                terrains=STAIR_STRAIGHT_COURSE_TERRAINS,
+                vy_l2_scale=STAIR_STRAIGHT_VY_L2_SCALE,
+                wz_l2_scale=STAIR_STRAIGHT_WZ_L2_SCALE,
+                firm_terrains=STAIR_STRAIGHT_FIRM_TERRAINS,
+                firm_vy_l2_scale=STAIR_STRAIGHT_FIRM_VY_L2_SCALE,
+                firm_wz_l2_scale=STAIR_STRAIGHT_FIRM_WZ_L2_SCALE,
+            )
+        exp_firm = STAIR_STRAIGHT_FIRM_VY_L2_SCALE * (0.2 ** 2) + STAIR_STRAIGHT_FIRM_WZ_L2_SCALE * (0.5 ** 2)
+        exp_calm = STAIR_STRAIGHT_VY_L2_SCALE * (0.2 ** 2) + STAIR_STRAIGHT_WZ_L2_SCALE * (0.5 ** 2)
+        self.assertAlmostEqual(float(c_out[0]), exp_firm, places=5)
+        self.assertAlmostEqual(float(c_out[0]), float(c_out[1]), places=6)  # exact L/R mirror
+        self.assertAlmostEqual(float(c_out[2]), exp_calm, places=5)        # stairs stay calm!
+        self.assertAlmostEqual(float(c_out[3]), exp_calm, places=5)        # deep_trench stays calm!
+
+        # 3) HeightReference stair-nose floor (climb_nose_margin_m=0.06):
+        #    Env 0: 22 cm stair straddle [0.22, 0.22, 0.44, 0.44] on climb_mask=True -> ground_z = max(0.33, 0.44-0.06) = 0.38!
+        #    Env 1: 10 cm small step [0.00, 0.00, 0.10, 0.10] on climb_mask=True -> max-0.06=0.04 <= mean=0.05 -> unchanged 0.05!
+        #    Env 2: 22 cm step on stairs_down (climb_mask=False) -> unchanged mean=0.33!
+        #    Env 3: flat ground [0, 0, 0, 0] on climb_mask=False -> 0.00!
+        with self.assertRaises(ValueError):
+            HeightOptions(0.43, 0.02, 2.0, 0.15, climb_nose_margin_m=-0.01)
+        opts_nose = HeightOptions(
+            target_height=0.430, tolerance=0.020, max_reference_speed=2.0, max_reference_lag=0.15,
+            l1_scale=0.10, climb_upper_tolerance_m=0.020, climb_nose_margin_m=FRESH_HEIGHT_CLIMB_NOSE_MARGIN_M,
+        )
+        ref_n = mdp.HeightReference(4, 'cpu', torch.float64, 0.02, opts_nose)
+        hits_n = torch.tensor([
+            [0.22, 0.22, 0.44, 0.44],
+            [0.00, 0.00, 0.10, 0.10],
+            [0.22, 0.22, 0.44, 0.44],
+            [0.00, 0.00, 0.00, 0.00],
+        ], dtype=torch.float64)
+        # Belly sits at 0.33 + 0.43 = 0.76 m (zero penalty under old mean, but 0.05 m low vs 0.38 m nose floor!)
+        base_n = torch.tensor([0.76, 0.48, 0.76, 0.43], dtype=torch.float64)
+        cm_n = torch.tensor([True, True, False, False])
+        cost_n = ref_n.step(base_n, hits_n, climb_mask=cm_n)
+        torch.testing.assert_close(ref_n.ground_z, torch.tensor([0.38, 0.05, 0.33, 0.00], dtype=torch.float64), atol=1e-9, rtol=0.)
+        self.assertGreater(float(cost_n[0]), 0.0)          # fires upward lift gradient before belly hits 0.44 m nose!
+        self.assertAlmostEqual(float(cost_n[1]), 0.0, places=9)
+        self.assertAlmostEqual(float(cost_n[2]), 0.0, places=9)
+        self.assertAlmostEqual(float(cost_n[3]), 0.0, places=9)
+        # Exact vertical translation invariance (+37 m):
+        ref_shift = mdp.HeightReference(4, 'cpu', torch.float64, 0.02, opts_nose)
+        cost_shift = ref_shift.step(base_n + 37.0, hits_n + 37.0, climb_mask=cm_n)
+        torch.testing.assert_close(cost_n, cost_shift, atol=1e-12, rtol=0.)
+
+        # 4) reset_stair_aligned seam straddling: clamps ramp_stair_split_up/down y into env_origins[:, 1] +- 0.10
+        #    while leaving flat & pyramid_stairs_inv y untouched.
+        n_s = 4
+        defaults = torch.zeros(n_s, 13); defaults[:, 2] = 0.46; defaults[:, 6] = 1.0
+        pose = torch.zeros(n_s, 7); velocity = torch.zeros(n_s, 6)
+        def _w_pose(root_pose, env_ids): pose[env_ids] = root_pose
+        def _w_vel(root_velocity, env_ids): velocity[env_ids] = root_velocity
+        robot_s = NS(device='cpu', data=NS(default_root_state=NS(torch=defaults), root_pose_w=NS(torch=pose)),
+                     write_root_pose_to_sim_index=_w_pose, write_root_velocity_to_sim_index=_w_vel)
+        sc_s = _Scene(robot=robot_s); sc_s.num_envs = n_s
+        sc_s.env_origins = torch.tensor([[0.0, 10.0, 0.0], [0.0, 20.0, 0.0], [0.0, 30.0, 0.0], [0.0, 40.0, 0.0]])
+        env_s = NS(scene=sc_s, num_envs=n_s, device='cpu')
+        s_masks = {
+            'ramp_stair_split_up': torch.tensor([True, False, False, False]),
+            'ramp_stair_split_down': torch.tensor([False, True, False, False]),
+            'pyramid_stairs_inv': torch.tensor([False, False, True, False]),
+            'flat': torch.tensor([False, False, False, True]),
+        }
+        with patch.object(mdp, 'get_assigned_terrain_masks', return_value=s_masks):
+            mdp.reset_stair_aligned(
+                env_s, None, {'y': (0.45, 0.45), 'yaw': (0.0, 0.0)}, {'x': (0.0, 0.0)},
+                ramp_stair_seam_prob=1.0, ramp_stair_seam_half_y_m=RAMP_STAIR_SEAM_HALF_Y_M,
+            )
+        self.assertLessEqual(abs(float(pose[0, 1] - 10.0)), RAMP_STAIR_SEAM_HALF_Y_M + 1e-6)
+        self.assertLessEqual(abs(float(pose[1, 1] - 20.0)), RAMP_STAIR_SEAM_HALF_Y_M + 1e-6)
+        self.assertAlmostEqual(float(pose[2, 1] - 30.0), 0.45, places=5)
+        self.assertAlmostEqual(float(pose[3, 1] - 40.0), 0.45, places=5)
+
+        # 5) ThunderFreshEnvCfg wires all v0.7.3 height nose margin & seam spawn params cleanly
+        with patch('thunder_lab3.tasks.thunder.env_cfg.robot_cfg', return_value=None), \
+                patch('thunder_lab3.tasks.thunder.env_cfg.fresh_actions_cfg', return_value=None):
+            fresh_v73 = ThunderFreshEnvCfg()
+        self.assertAlmostEqual(fresh_v73.height_options.climb_nose_margin_m, FRESH_HEIGHT_CLIMB_NOSE_MARGIN_M, places=6)
+        self.assertAlmostEqual(fresh_v73.events.reset_root.params['ramp_stair_seam_prob'], RAMP_STAIR_SEAM_SPAWN_PROB, places=6)
+        self.assertAlmostEqual(fresh_v73.events.reset_root.params['ramp_stair_seam_half_y_m'], RAMP_STAIR_SEAM_HALF_Y_M, places=6)
 
 
 if __name__=='__main__':unittest.main()

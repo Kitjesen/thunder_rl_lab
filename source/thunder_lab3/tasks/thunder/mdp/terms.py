@@ -42,6 +42,7 @@ class HeightOptions:
     climb_target_boost_m: float = 0.0
     climb_upper_tolerance_m: float = 0.0
     climb_min_ptp_m: float = 0.03
+    climb_nose_margin_m: float = 0.0
 
     def __post_init__(self):
         if not isinstance(self.use_surface_normal, bool):
@@ -49,7 +50,7 @@ class HeightOptions:
         values = (self.target_height, self.tolerance, self.max_reference_speed,
                   self.max_reference_lag, self.min_valid_fraction, self.min_normal_cos,
                   self.l1_scale, self.climb_target_boost_m, self.climb_upper_tolerance_m,
-                  self.climb_min_ptp_m)
+                  self.climb_min_ptp_m, self.climb_nose_margin_m)
         if not all(math.isfinite(x) for x in values):
             raise ValueError("height settings must be finite")
         if self.target_height <= 0 or not 0 <= self.tolerance < self.target_height:
@@ -60,7 +61,8 @@ class HeightOptions:
             raise ValueError("min_valid_fraction must be in (0, 1]")
         if not 0 < self.min_normal_cos <= 1:
             raise ValueError("min_normal_cos must be in (0, 1]")
-        if self.l1_scale < 0 or self.climb_target_boost_m < 0 or self.climb_upper_tolerance_m < 0 or self.climb_min_ptp_m < 0:
+        if (self.l1_scale < 0 or self.climb_target_boost_m < 0 or self.climb_upper_tolerance_m < 0
+                or self.climb_min_ptp_m < 0 or self.climb_nose_margin_m < 0):
             raise ValueError("l1_scale and climb height boosts must be non-negative")
 
 
@@ -134,6 +136,13 @@ class HeightReference:
         enough = count >= math.ceil(hits_z.shape[1] * self.options.min_valid_fraction)
         valid = enough & torch.isfinite(base_z)
         raw = torch.where(finite, hits_z, 0).sum(dim=1) / count.clamp_min(1)
+        if climb_mask is not None and self.options.climb_nose_margin_m > 0.0:
+            cm_nose = climb_mask.to(device=base_z.device, dtype=torch.bool) & valid
+            if bool(cm_nose.any()):
+                neg_inf = torch.full_like(hits_z, -float("inf"))
+                max_z = torch.where(finite, hits_z, neg_inf).max(dim=1).values
+                nose_floor = torch.where(cm_nose, max_z - float(self.options.climb_nose_margin_m), raw)
+                raw = torch.where(cm_nose, torch.maximum(raw, nose_floor), raw)
         first = valid & ~self.initialized
         previous = self.ground_z
         limited = previous + torch.clamp(raw - previous, -self.max_step, self.max_step)
@@ -206,7 +215,11 @@ class CroppedGroundHeight(ManagerTermBase):
             else None
         )
         climb_mask = None
-        if self.reference.options.climb_target_boost_m > 0.0 or self.reference.options.climb_upper_tolerance_m > 0.0:
+        if (
+            self.reference.options.climb_target_boost_m > 0.0
+            or self.reference.options.climb_upper_tolerance_m > 0.0
+            or self.reference.options.climb_nose_margin_m > 0.0
+        ):
             finite = torch.isfinite(hits_z)
             z_hi = torch.where(finite, hits_z, torch.full_like(hits_z, -1.0e6)).max(dim=1).values
             z_lo = torch.where(finite, hits_z, torch.full_like(hits_z, 1.0e6)).min(dim=1).values
@@ -636,12 +649,27 @@ def intended_track_lin_vel_xy_exp(
     env,
     std: float = 0.5,
     command_name: str = 'base_velocity',
+    smooth_std: float | None = None,
+    smooth_terrains: tuple[str, ...] | None = None,
 ) -> torch.Tensor:
-    """Exponential XY velocity tracking evaluated in the intended-heading frame."""
+    """Exponential XY velocity tracking evaluated in the intended-heading frame.
+
+    When ``smooth_std`` and ``smooth_terrains`` are supplied, applies a sharper velocity
+    Gaussian strictly on smooth/crossfall terrains while keeping steep stairs & rough
+    obstacles on the calmer ``std``.
+    """
     cmd_xy = env.command_manager.get_command(command_name)[:, :2]
     vel_xy = intended_lin_vel_xy(env, command_name=command_name)
     err_sq = torch.sum(torch.square(cmd_xy - vel_xy), dim=1)
-    return torch.exp(-err_sq / (float(std) ** 2))
+    var = float(std) ** 2
+    if smooth_std is not None and smooth_terrains:
+        on_smooth = _terrain_type_mask(env, smooth_terrains)
+        var = torch.where(
+            on_smooth,
+            torch.full_like(err_sq, float(smooth_std) ** 2),
+            torch.full_like(err_sq, var),
+        )
+    return torch.exp(-err_sq / var)
 
 
 def ang_vel_z_err_l2(
@@ -1370,6 +1398,8 @@ def reset_stair_aligned(
     oblique_prob: float = 0.0,
     oblique_max_rad: float = 0.0,
     ramp_stair_oblique_max_rad: float = 0.0,
+    ramp_stair_seam_prob: float = 0.0,
+    ramp_stair_seam_half_y_m: float = 0.10,
 ):
     ids=env_indices(env_ids,env.num_envs,env.device)
     # Lab 3's namesake is a manager class; Go2 supplies the reusable function.
@@ -1405,6 +1435,23 @@ def reset_stair_aligned(
                 yaw = torch.where(oblique_mask, yaw + jitter, yaw)
         pose[:, 3:7] = quat_from_euler_xyz(roll, pitch, yaw)
         robot.write_root_pose_to_sim_index(root_pose=pose, env_ids=corr_ids)
+    # Center a configurable fraction of ramp_stair_split spawns near the y=0 ramp/stair seam
+    # (symmetric +-half_y around env_origins[:, 1]) so the 0.46 m wheel track trains true L/R straddling.
+    if float(ramp_stair_seam_prob) > 0.0 and float(ramp_stair_seam_half_y_m) >= 0.0:
+        masks = get_assigned_terrain_masks(env)
+        zero = torch.zeros(env.num_envs, device=env.device, dtype=torch.bool)
+        split_mask = masks.get('ramp_stair_split_up', zero) | masks.get('ramp_stair_split_down', zero)
+        split_ids = ids[split_mask[ids]]
+        if len(split_ids):
+            seam_mask = torch.rand(len(split_ids), device=env.device) < float(ramp_stair_seam_prob)
+            if bool(seam_mask.any()):
+                sel = split_ids[seam_mask]
+                pose = robot.data.root_pose_w.torch[sel].clone()
+                y_off = torch.empty(len(sel), device=env.device, dtype=pose.dtype).uniform_(
+                    -float(ramp_stair_seam_half_y_m), float(ramp_stair_seam_half_y_m)
+                )
+                pose[:, 1] = env.scene.env_origins[sel, 1].to(device=env.device, dtype=pose.dtype) + y_off
+                robot.write_root_pose_to_sim_index(root_pose=pose, env_ids=sel)
 
 
 class TerrainProgress:
@@ -2858,6 +2905,9 @@ class StairStraightCourse(ManagerTermBase):
         yaw_l1_scale: float = 0.0,
         vy_l2_scale: float = 0.5,
         wz_l2_scale: float = 0.25,
+        firm_terrains: tuple[str, ...] = (),
+        firm_vy_l2_scale: float | None = None,
+        firm_wz_l2_scale: float | None = None,
         lat_deadband_m: float = 0.0,
         lat_l2_scale: float = 0.0,
         lat_l1_scale: float = 0.0,
@@ -2891,6 +2941,23 @@ class StairStraightCourse(ManagerTermBase):
         vy = tensor(data.root_lin_vel_b)[:, 1] if getattr(data, "root_lin_vel_b", None) is not None else torch.zeros_like(yaw)
         wz = tensor(data.root_ang_vel_b)[:, 2]
 
+        vy_scale: float | torch.Tensor = float(vy_l2_scale)
+        wz_scale: float | torch.Tensor = float(wz_l2_scale)
+        if firm_terrains and (firm_vy_l2_scale is not None or firm_wz_l2_scale is not None):
+            on_firm = _terrain_type_mask(env, firm_terrains)
+            if firm_vy_l2_scale is not None:
+                vy_scale = torch.where(
+                    on_firm,
+                    torch.full_like(vy, float(firm_vy_l2_scale)),
+                    torch.full_like(vy, float(vy_l2_scale)),
+                )
+            if firm_wz_l2_scale is not None:
+                wz_scale = torch.where(
+                    on_firm,
+                    torch.full_like(wz, float(firm_wz_l2_scale)),
+                    torch.full_like(wz, float(wz_l2_scale)),
+                )
+
         lat_cost = torch.zeros_like(yaw)
         if (float(lat_l2_scale) > 0.0 or float(lat_l1_scale) > 0.0) and getattr(data, "root_pos_w", None) is not None:
             pos_xy = tensor(data.root_pos_w)[:, :2]
@@ -2905,8 +2972,8 @@ class StairStraightCourse(ManagerTermBase):
         cost = (
             float(yaw_l2_scale) * yaw_excess.square()
             + float(yaw_l1_scale) * yaw_excess
-            + float(vy_l2_scale) * vy.square()
-            + float(wz_l2_scale) * wz.square()
+            + vy_scale * vy.square()
+            + wz_scale * wz.square()
             + lat_cost
         ).clamp(max=float(max_penalty))
         if getattr(data, "projected_gravity_b", None) is not None:

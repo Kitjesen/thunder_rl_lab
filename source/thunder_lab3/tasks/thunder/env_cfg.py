@@ -45,6 +45,7 @@ from .config import (
     FRESH_GAIT_MIN_CMD_SPEED,
     FRESH_HEIGHT_CLIMB_BOOST_M,
     FRESH_HEIGHT_CLIMB_MIN_PTP_M,
+    FRESH_HEIGHT_CLIMB_NOSE_MARGIN_M,
     FRESH_HEIGHT_CLIMB_UPPER_TOL_M,
     FRESH_HEIGHT_FINAL_SCALE,
     FRESH_HEIGHT_INIT_WEIGHT,
@@ -158,6 +159,7 @@ from .config import (
     FRESH_TOTAL_POWER_MAX_PENALTY,
     FRESH_TOTAL_POWER_SCALE_W,
     FRESH_TRACK_ANG_VEL_Z_WEIGHT,
+    FRESH_TRACK_LIN_VEL_XY_SMOOTH_STD,
     FRESH_TRACK_LIN_VEL_XY_STD,
     FRESH_TRACK_LIN_VEL_XY_WEIGHT,
     FRESH_TRACK_YAW_STD,
@@ -200,6 +202,8 @@ from .config import (
     OBS_DELAY_MAX_STEPS,
     PHYSICS_SCHEMA,
     RAMP_STAIR_OBLIQUE_MAX_RAD,
+    RAMP_STAIR_SEAM_HALF_Y_M,
+    RAMP_STAIR_SEAM_SPAWN_PROB,
     STAIRS_DOWN_IMPACT_SCALE_N,
     STAIRS_DOWN_IMPACT_THRESHOLD_N,
     STAIRS_DOWN_MAX_VZ_MPS,
@@ -209,6 +213,9 @@ from .config import (
     STAIR_OBLIQUE_SPAWN_PROB,
     STAIR_STRAIGHT_COURSE_TERRAINS,
     STAIR_STRAIGHT_COURSE_WEIGHT,
+    STAIR_STRAIGHT_FIRM_TERRAINS,
+    STAIR_STRAIGHT_FIRM_VY_L2_SCALE,
+    STAIR_STRAIGHT_FIRM_WZ_L2_SCALE,
     STAIR_STRAIGHT_LAT_DEADBAND_M,
     STAIR_STRAIGHT_LAT_L1_SCALE,
     STAIR_STRAIGHT_LAT_L2_SCALE,
@@ -341,7 +348,9 @@ class FreshRewardsCfg(RewardsCfg):
     joint_acc_wheel_l2=None
     # Heading-locked intended-frame XY tracking + yaw disobedience guard (kills 90/180-deg stair U-turn cheat).
     track_lin_vel_xy_exp=RewardTermCfg(func=mdp.intended_track_lin_vel_xy_exp,weight=FRESH_TRACK_LIN_VEL_XY_WEIGHT,
-        params={'command_name':'base_velocity','std':FRESH_TRACK_LIN_VEL_XY_STD})
+        params={'command_name':'base_velocity','std':FRESH_TRACK_LIN_VEL_XY_STD,
+                'smooth_std':FRESH_TRACK_LIN_VEL_XY_SMOOTH_STD,
+                'smooth_terrains':mdp.SMOOTH_ROLLING_TERRAINS+mdp.CROSSFALL_TERRAINS})
     track_ang_vel_z_exp=RewardTermCfg(func=go2_rewards.track_ang_vel_z_exp,weight=FRESH_TRACK_ANG_VEL_Z_WEIGHT,
         params={'command_name':'base_velocity','std':FRESH_TRACK_YAW_STD})
     ang_vel_z_err_l2=RewardTermCfg(func=mdp.ang_vel_z_err_l2,weight=FRESH_ANG_VEL_Z_ERR_L2_WEIGHT,
@@ -608,6 +617,9 @@ class FreshRewardsCfg(RewardsCfg):
                 'yaw_l1_scale':STAIR_STRAIGHT_YAW_L1_SCALE,
                 'vy_l2_scale':STAIR_STRAIGHT_VY_L2_SCALE,
                 'wz_l2_scale':STAIR_STRAIGHT_WZ_L2_SCALE,
+                'firm_terrains':STAIR_STRAIGHT_FIRM_TERRAINS,
+                'firm_vy_l2_scale':STAIR_STRAIGHT_FIRM_VY_L2_SCALE,
+                'firm_wz_l2_scale':STAIR_STRAIGHT_FIRM_WZ_L2_SCALE,
                 'lat_deadband_m':STAIR_STRAIGHT_LAT_DEADBAND_M,
                 'lat_l2_scale':STAIR_STRAIGHT_LAT_L2_SCALE,
                 'lat_l1_scale':STAIR_STRAIGHT_LAT_L1_SCALE,
@@ -800,7 +812,8 @@ class ThunderFreshEnvCfg(ThunderNewposeEnvCfg):
         min_valid_fraction=.8,use_surface_normal=True,min_normal_cos=FRESH_HEIGHT_MIN_NORMAL_COS,
         l1_scale=FRESH_HEIGHT_L1_SCALE,climb_target_boost_m=FRESH_HEIGHT_CLIMB_BOOST_M,
         climb_upper_tolerance_m=FRESH_HEIGHT_CLIMB_UPPER_TOL_M,
-        climb_min_ptp_m=FRESH_HEIGHT_CLIMB_MIN_PTP_M)
+        climb_min_ptp_m=FRESH_HEIGHT_CLIMB_MIN_PTP_M,
+        climb_nose_margin_m=FRESH_HEIGHT_CLIMB_NOSE_MARGIN_M)
     newpose_terrain_schema: str=TERRAIN_SCHEMA
     newpose_physics_schema: str=PHYSICS_SCHEMA
 
@@ -840,6 +853,8 @@ class ThunderFreshEnvCfg(ThunderNewposeEnvCfg):
             'oblique_prob': STAIR_OBLIQUE_SPAWN_PROB,
             'oblique_max_rad': STAIR_OBLIQUE_MAX_RAD,
             'ramp_stair_oblique_max_rad': RAMP_STAIR_OBLIQUE_MAX_RAD,
+            'ramp_stair_seam_prob': RAMP_STAIR_SEAM_SPAWN_PROB,
+            'ramp_stair_seam_half_y_m': RAMP_STAIR_SEAM_HALF_Y_M,
         })
         self.scene.contact_forces.update_period=self.sim.dt
         self.scene.contact_forces.history_length=self.decimation

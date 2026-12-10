@@ -83,8 +83,8 @@ def _assert_tile_mesh_valid(testcase: unittest.TestCase, mesh, origin, size=(8.0
 
 class TerrainsV005OfflineTests(unittest.TestCase):
     def test_v005_30col_layout_and_training_constants(self):
-        self.assertEqual(VERSION, "0.7.2")
-        self.assertEqual(TERRAIN_SCHEMA, "thunder_elbow_v0_7_2")
+        self.assertEqual(VERSION, "0.7.3")
+        self.assertEqual(TERRAIN_SCHEMA, "thunder_elbow_v0_7_3")
         self.assertEqual(FRESH_TERRAIN_NUM_COLS, 32)
         self.assertEqual(len(FRESH_TERRAIN_COL_COUNTS), 20)
         self.assertEqual(sum(FRESH_TERRAIN_COL_COUNTS.values()), 32)
@@ -210,7 +210,7 @@ class TerrainsV005OfflineTests(unittest.TestCase):
             return z_left - z_right
         self.assertLess(_split_curb_lr_diff(rock_a) * _split_curb_lr_diff(rock_prev), 0.0)
 
-        # 1b. offset_pavers: sharp 15 cm staggered pavers at L9 with exact mirror_y reflection about y=4.0 m.
+        # 1b. offset_pavers: sharp 15 cm staggered 0.45 m narrow pavers at L9 with exact mirror_y reflection about y=4.0 m.
         pv_pos, orig_p = build_offset_pavers_mesh(size, 1.0, mirror_y=False)
         pv_neg, orig_n = build_offset_pavers_mesh(size, 1.0, mirror_y=True)
         _assert_tile_mesh_valid(self, pv_pos, orig_p, size=size)
@@ -219,8 +219,12 @@ class TerrainsV005OfflineTests(unittest.TestCase):
         self.assertAlmostEqual(float(pv_neg.bounds[1, 2]), 0.15, places=6)
         tc_p = pv_pos.triangles_center[(pv_pos.triangles_center[:, 0] > 5.2) & (pv_pos.triangles_center[:, 0] < 7.6) & (pv_pos.face_normals[:, 2] > 0.99) & (pv_pos.triangles_center[:, 2] > 0.10)]
         tc_n = pv_neg.triangles_center[(pv_neg.triangles_center[:, 0] > 5.2) & (pv_neg.triangles_center[:, 0] < 7.6) & (pv_neg.face_normals[:, 2] > 0.99) & (pv_neg.triangles_center[:, 2] > 0.10)]
-        self.assertGreater(len(tc_p), 10)
+        self.assertGreater(len(tc_p), 20)
         self.assertAlmostEqual(float(tc_p[:, 1].mean() + tc_n[:, 1].mean()), 8.0, places=3)
+        # Verify narrow 0.45 m strip spacing (< 0.46 m wheel track) guarantees seam straddling at every y.
+        ys_high = np.unique(np.round(tc_p[(tc_p[:, 0] > 5.2) & (tc_p[:, 0] < 5.65), 1], 3))
+        self.assertGreaterEqual(len(ys_high), 6)
+        self.assertLessEqual(float(np.min(np.diff(ys_high))), 0.91)
 
         # 2. irregular_stairs: per-tile rng yields distinct variable tread layouts while staying watertight.
         irr_a, orig_ia = build_irregular_stairs_mesh(size, 1.0, rng=np.random.default_rng(11))
