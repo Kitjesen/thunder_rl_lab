@@ -335,7 +335,7 @@ class V0013cRewardTermsTests(unittest.TestCase):
         #     stair pure-yaw 2.5x boost + stair_riser_impact_l2 pure-yaw exemption.
         sd_forces = torch.zeros(2, 4, 3)
         sd_forces[:, :, 2] = 300.0
-        sd_dq = torch.tensor([[5.6, -7.5, 4.0, -3.0], [11.0, -7.5, 0.0, 0.0]])  # env1: (11.0-7.5)/3.5 = 1 -> +1.0
+        sd_dq = torch.tensor([[5.6, -9.0, 4.0, -3.0], [12.5, -9.0, 0.0, 0.0]])  # env1: (12.5-9.0)/3.5 = 1 -> +1.0
         sd_env = NS(
             num_envs=2,
             device="cpu",
@@ -549,7 +549,7 @@ class V0013cRewardTermsTests(unittest.TestCase):
         # 2. stairs_down_soft_descent emergency nose-dive attenuation: at pitch=28 deg leg_vel=11.0 pays 1.0;
         #    at pitch=58 deg (>56 deg emergency anti-flip) leg_vel penalty attenuates to 0.0.
         sd_f = torch.zeros(2, 4, 3); sd_f[:, :, 2] = 300.0
-        sd_dq = torch.tensor([[11.0, 0.0, 0.0, 0.0], [11.0, 0.0, 0.0, 0.0]])
+        sd_dq = torch.tensor([[12.5, 0.0, 0.0, 0.0], [12.5, 0.0, 0.0, 0.0]])
         g_em = torch.tensor([
             [math.sin(math.radians(28.0)), 0.0, -math.cos(math.radians(28.0))],
             [math.sin(math.radians(58.0)), 0.0, -math.cos(math.radians(58.0))],

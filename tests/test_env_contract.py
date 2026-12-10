@@ -282,7 +282,7 @@ class FullContractTest(unittest.TestCase):
         def weights(cfg):return {k:v.weight for k,v in vars(cfg).items() if hasattr(v,'weight') and v.weight}
         from go2_rl_lab.tasks.mixed.env_cfg import RewardsCfg as Go2RewardsCfg
         official=Go2RewardsCfg()
-        for name in ('joint_acc_l2','joint_pos_penalty_l1'):
+        for name in ('joint_pos_penalty_l1',):
             expected=getattr(official,name).weight
             self.assertEqual(getattr(fresh,name).weight,getattr(expected,'newton_mjwarp',expected),name)
         self.assertEqual(fresh.joint_pos_limits.weight,FRESH_JOINT_POS_LIMITS_WEIGHT)
@@ -294,9 +294,11 @@ class FullContractTest(unittest.TestCase):
         self.assertIs(fresh.hip_torque_deadband_l2.func,mdp.hip_torque_deadband_l2)
         self.assertEqual(fresh.hip_torque_deadband_l2.weight,HIP_TORQUE_DEADBAND_WEIGHT)
         self.assertEqual(fresh.hip_torque_deadband_l2.params['deadband_nm'],HIP_TORQUE_DEADBAND_NM)
-        self.assertIs(fresh.leg_torque_barrier_l2.func,mdp.leg_torque_barrier_l2)
-        self.assertEqual(fresh.leg_torque_barrier_l2.weight,LEG_TORQUE_BARRIER_WEIGHT)
-        self.assertEqual(fresh.leg_torque_barrier_l2.params['torque_threshold_nm'],LEG_TORQUE_BARRIER_NM)
+        self.assertIsNone(fresh.leg_torque_barrier_l2)
+        self.assertIsNone(fresh.joint_acc_l2)
+        self.assertIsNone(fresh.braking_pitch_roll_rate_l2)
+        self.assertIsNone(fresh.wheel_action_rate_l2)
+        self.assertIsNone(fresh.flat_lateral_ang_vel_l2)
         self.assertEqual(fresh.action_rate_l2.weight,FRESH_ACTION_RATE_L2_WEIGHT)
         self.assertEqual(fresh.action_smoothness_l2.weight,FRESH_ACTION_SMOOTHNESS_L2_WEIGHT)
         self.assertEqual(fresh.joint_torques_l2.weight,FRESH_JOINT_TORQUES_L2_WEIGHT)
@@ -365,16 +367,16 @@ class FullContractTest(unittest.TestCase):
         self.assertEqual(fresh.regen_bus_power_barrier_l2.weight,REGEN_POWER_BARRIER_WEIGHT)
         self.assertEqual(fresh.regen_bus_power_barrier_l2.params['total_threshold_w'],REGEN_BUS_POWER_THRESHOLD_W)
         self.assertFalse(hasattr(old,'regen_bus_power_barrier_l2'))
-        self.assertIs(fresh.obstacle_trot_cadence.func,mdp.obstacle_trot_cadence)
-        self.assertEqual(fresh.obstacle_trot_cadence.weight,FRESH_OBSTACLE_TROT_WEIGHT)
-        self.assertEqual(fresh.obstacle_trot_cadence.params['force_threshold'],FRESH_WHEEL_CONTACT_THRESHOLD_N)
+        self.assertIsNone(fresh.obstacle_trot_cadence)
         self.assertIs(fresh.obstacle_stride_clearance.func,mdp.obstacle_stride_clearance)
         self.assertEqual(fresh.obstacle_stride_clearance.weight,FRESH_OBSTACLE_STRIDE_WEIGHT)
         self.assertEqual(fresh.obstacle_stride_clearance.params['min_air_time'],FRESH_OBSTACLE_STRIDE_MIN_S)
         self.assertEqual(fresh.obstacle_stride_clearance.params['max_air_time'],FRESH_OBSTACLE_STRIDE_MAX_S)
         for name in ('smooth_wheel_airborne','obstacle_trot_cadence','obstacle_stride_clearance'):
             self.assertFalse(hasattr(old,name))
-        for name in ('feet_contact_without_cmd','joint_mirror','upward','stand_still','joint_pos_penalty'):
+        for name in ('feet_contact_without_cmd','joint_mirror','upward','stand_still','joint_pos_penalty',
+                     'joint_acc_l2','joint_acc_wheel_l2','wheel_power','flat_lateral_ang_vel_l2',
+                     'obstacle_trot_cadence','braking_pitch_roll_rate_l2','wheel_action_rate_l2','leg_torque_barrier_l2'):
             self.assertIsNone(getattr(fresh,name))
         self.assertEqual(fresh.track_lin_vel_xy_exp.params,{
             'command_name':'base_velocity','std':FRESH_TRACK_LIN_STD,
@@ -392,7 +394,7 @@ class FullContractTest(unittest.TestCase):
         self.assertEqual(fresh.action_rate_l2.params,{'max_penalty':20.})
         self.assertEqual(fresh.action_smoothness_l2.params,{'max_penalty':50.})
         for name in ('wheel_power','joint_acc_wheel_l2'):
-            self.assertEqual(getattr(old,name).weight,getattr(fresh,name).weight)
+            self.assertIsNone(getattr(fresh,name))
         self.assertEqual(old.touchdown_velocity_l2.weight,-.2)
         self.assertEqual(fresh.touchdown_velocity_l2.weight,FRESH_TOUCHDOWN_VEL_WEIGHT)
         self.assertEqual(fresh.touchdown_velocity_l2.params['stairs_down_scale'],FRESH_TOUCHDOWN_STAIRS_DOWN_SCALE)

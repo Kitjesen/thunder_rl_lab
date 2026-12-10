@@ -94,6 +94,13 @@ from ..config import (
     STAIR_STRAIGHT_YAW_DEADBAND_RAD,
     STAIR_STRAIGHT_YAW_L1_WEIGHT,
     STAIR_STRAIGHT_YAW_WEIGHT,
+    STAIR_UPRIGHT_COS_FLOOR,
+    STAIR_UPRIGHT_COS_STD,
+    STAIR_UPRIGHT_LAG_SPAN_M,
+    STAIR_UPRIGHT_LAG_STD_M,
+    STAIR_UPRIGHT_PROGRESS_UP_SCALE,
+    STAIR_UPRIGHT_TARGET_DOWN_COS,
+    STAIR_UPRIGHT_TARGET_LAG_M,
     STAIR_WORLD_POSTURE_DOWN_COS_SCALE,
     STAIR_WORLD_POSTURE_LAG_SCALE_M,
     STAIR_WORLD_POSTURE_LEADING_MIN_DOWN_COS,
@@ -2742,6 +2749,13 @@ def knee_collapse_guard_l2(
             sd_cost = sd_cost * upright_gate
         on_sd = (~on_smooth) & _terrain_type_mask(env, STAIRS_DOWN_TERRAINS)
         out = torch.where(on_sd, float(stairs_down_scale) * sd_cost, out)
+    elif max_calf_rad is not None:
+        sd_hyper = hyper_exc.square().sum(dim=1).clamp(max=float(max_penalty))
+        sd_hyper = torch.where(turning, 0.0, sd_hyper)
+        if upright_gate is not None:
+            sd_hyper = sd_hyper * upright_gate
+        on_sd = (~on_smooth) & _terrain_type_mask(env, STAIRS_DOWN_TERRAINS)
+        out = torch.where(on_sd, 0.25 * sd_hyper, out)
     if float(stairs_up_scale) > 0.0 and stairs_up_min_calf_rad is not None:
         su_cost = ((float(stairs_up_min_calf_rad) - signed_calf).clamp_min(0.0).square() + hyper_exc.square()).sum(dim=1).clamp(max=float(max_penalty))
         su_cost = torch.where(turning, 0.0, su_cost)
@@ -2861,3 +2875,113 @@ def stair_world_posture_l2(
     on_sd = _terrain_type_mask(env, STAIRS_DOWN_TERRAINS)
     on_su = (~on_sd) & _terrain_type_mask(env, STAIRS_UP_TERRAINS)
     return torch.where(on_sd, sd_cost, torch.where(on_su, su_cost, 0.0))
+
+
+def stair_upright_progress_bonus(
+    env,
+    asset_cfg,
+    command_name: str = "base_velocity",
+    min_cmd_mps: float = 0.10,
+    max_wz_rad_s: float = 0.25,
+    up_scale: float = STAIR_UPRIGHT_PROGRESS_UP_SCALE,
+    target_down_cos: float = STAIR_UPRIGHT_TARGET_DOWN_COS,
+    cos_std: float = STAIR_UPRIGHT_COS_STD,
+    cos_floor: float = STAIR_UPRIGHT_COS_FLOOR,
+    target_lag_m: float = STAIR_UPRIGHT_TARGET_LAG_M,
+    lag_std_m: float = STAIR_UPRIGHT_LAG_STD_M,
+    lag_span_m: float = STAIR_UPRIGHT_LAG_SPAN_M,
+) -> torch.Tensor:
+    """Positive (speed_progress x world_upright_score) stair posture reward eliminating negative-cliff stalls.
+
+    Zero when parked/stalled at step edges (progress <= 0 -> 0.0), near-zero with live non-vanishing
+    linear+Gaussian gradient when dragging rear calves horizontally (-80..-98 deg, 30-42 cm lag), and
+    full +1.0 when briskly traversing stairs with both trailing wheels neatly tucked under their hips
+    (|ca_w| <= 44 deg, lag <= 14 cm). Strictly zero on non-stairs and during active turns (|cmd_wz| >= 0.25).
+    """
+    robot = env.scene[asset_cfg.name]
+    data = robot.data
+    pos_attr = getattr(data, "body_link_pos_w", None)
+    if pos_attr is None:
+        pos_attr = getattr(data, "body_pos_w", None)
+    if pos_attr is None:
+        return torch.zeros(env.num_envs, device=env.device, dtype=torch.float32)
+    body_pos = tensor(pos_attr)
+    ids = tuple(asset_cfg.body_ids)
+    if len(ids) != 12:
+        raise ValueError(f"stair_upright_progress_bonus requires 12 canonical [hips, calves, feet] body_ids, got {len(ids)}")
+    n_envs = body_pos.shape[0]
+    device, dtype = body_pos.device, body_pos.dtype
+
+    cmd_mgr = getattr(env, "command_manager", None)
+    if cmd_mgr is None:
+        return torch.zeros(n_envs, device=device, dtype=dtype)
+    cmd = cmd_mgr.get_command(command_name)
+    cmd_xy = cmd[:, :2]
+    cmd_speed = torch.linalg.vector_norm(cmd_xy, dim=1)
+    turning = (cmd[:, 2].abs() >= float(max_wz_rad_s)) if cmd.shape[1] >= 3 else torch.zeros(n_envs, device=device, dtype=torch.bool)
+    moving_straight = (cmd_speed > float(min_cmd_mps)) & (~turning)
+
+    vel_xy = tensor(data.root_lin_vel_b)[:, :2]
+    cmd_dir = torch.where(
+        moving_straight.unsqueeze(1),
+        cmd_xy / cmd_speed.clamp_min(1.0e-6).unsqueeze(1),
+        torch.zeros_like(cmd_xy),
+    )
+    v_prog = (vel_xy * cmd_dir).sum(dim=1)
+    speed_frac = (v_prog / cmd_speed.clamp_min(0.15)).clamp(0.0, 1.0)
+
+    hip_pos = body_pos[:, ids[0:4], :]
+    calf_pos = body_pos[:, ids[4:8], :]
+    foot_pos = body_pos[:, ids[8:12], :]
+    calf_vec = foot_pos - calf_pos
+    calf_len = torch.linalg.vector_norm(calf_vec, dim=-1).clamp_min(1.0e-4)
+    down_cos = -calf_vec[:, :, 2] / calf_len
+
+    root_quat = getattr(data, "root_quat_w", None)
+    if root_quat is not None:
+        _, _, yaw = euler_xyz_from_quat(tensor(root_quat))
+        fwd_xy = torch.stack((torch.cos(yaw), torch.sin(yaw)), dim=-1).to(dtype)
+    else:
+        fwd_xy = torch.zeros((n_envs, 2), device=device, dtype=dtype)
+        fwd_xy[:, 0] = 1.0
+    going_backward = cmd[:, 0] < -0.05
+    dir_sign = torch.where(going_backward, -1.0, 1.0).to(dtype).unsqueeze(1)
+    travel_xy = fwd_xy * dir_sign
+
+    # Dual-scale calf verticality score: sharp Gaussian core + linear wide slope all the way from -98 deg.
+    t_cos = float(target_down_cos)
+    c_floor = float(cos_floor)
+    cos_def = (t_cos - down_cos).clamp_min(0.0)
+    s_cos_sharp = torch.exp(-(cos_def / max(float(cos_std), 1.0e-3)).square())
+    s_cos_wide = ((down_cos - c_floor) / max(t_cos - c_floor, 1.0e-3)).clamp(0.0, 1.0)
+    s_cos = 0.65 * s_cos_sharp + 0.35 * s_cos_wide
+
+    # Dual-scale trailing wheel horizontal lag score under its hip.
+    rel_xy = foot_pos[:, :, :2] - hip_pos[:, :, :2]
+    lag = -(rel_xy * travel_xy.unsqueeze(1)).sum(dim=-1)
+    lag_def = (lag - float(target_lag_m)).clamp_min(0.0)
+    s_lag_sharp = torch.exp(-(lag_def / max(float(lag_std_m), 1.0e-3)).square())
+    s_lag_wide = (1.0 - lag_def / max(float(lag_span_m), 1.0e-3)).clamp(0.0, 1.0)
+    s_lag = 0.65 * s_lag_sharp + 0.35 * s_lag_wide
+
+    # Per-leg combined score: reaches 1.0 iff both calf vertical & wheel under hip, live gradient everywhere.
+    leg_score = 0.50 * (s_cos * s_lag) + 0.30 * s_cos + 0.20 * s_lag
+    front_pair = leg_score[:, 0:2]
+    rear_pair = leg_score[:, 2:4]
+    trail_pair = torch.where(going_backward.unsqueeze(1), front_pair, rear_pair)
+    # 50% pair mean + 50% pair min ensures BOTH trailing legs lift upright (kills single-leg limp).
+    sd_upright = 0.50 * trail_pair.mean(dim=1) + 0.50 * trail_pair.amin(dim=1)
+    su_upright = 0.50 * s_cos.mean(dim=1) + 0.50 * s_cos.amin(dim=1)
+
+    on_sd = _terrain_type_mask(env, STAIRS_DOWN_TERRAINS)
+    on_su = (~on_sd) & _terrain_type_mask(env, STAIRS_UP_TERRAINS)
+    bonus = torch.where(
+        on_sd,
+        sd_upright * speed_frac,
+        torch.where(on_su, float(up_scale) * su_upright * speed_frac, 0.0),
+    )
+    grav_raw = getattr(data, "projected_gravity_b", None)
+    if grav_raw is not None:
+        g = tensor(grav_raw)
+        bonus = bonus * (-g[:, 2]).clamp(0.0, 0.7) / 0.7
+    return torch.where(moving_straight, bonus, 0.0)

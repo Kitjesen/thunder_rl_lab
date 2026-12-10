@@ -13,11 +13,11 @@ import numpy as np
 import torch
 
 # Release version, task & schema identifiers
-VERSION = "0.0.13v"
+VERSION = "0.0.13w"
 LOCOMOTION_TASK_ID = "Thunder-Locomotion-v0"
 LEGACY_TASK_ID = "Thunder-Newpose-Newton3-v0"
 EXPERIMENT_NAME = "thunder_locomotion"
-TERRAIN_SCHEMA = "thunder_locomotion_v0_0_13v"
+TERRAIN_SCHEMA = "thunder_locomotion_v0_0_13w"
 PHYSICS_SCHEMA = "newton_mjwarp_triangle_v1"
 
 # PPO / MoE-CTS anti-divergence, annealing & blind-student balance
@@ -126,7 +126,7 @@ STAIR_STANDSTILL_AIR_WHEEL_WEIGHT = 0.80   # Stronger per-wheel hover penalty af
 STAIR_STANDSTILL_LEG_VEL_WEIGHT = 0.015    # Gentle leg-chatter damping on stair standstill (zero during movement/turns)
 STAIR_STANDSTILL_GRACE_S = 0.45            # Free post-e-stop braking & single stabilizing step grace on steep stairs
 STAIR_STANDSTILL_MAX_PENALTY = 6.0         # Per-env cap on stair standstill hold penalty
-STAIR_STALL_PENALTY_WEIGHT = -4.2          # Decisive anti-freeze guard exceeding max stair_world_posture (-2.88) so top-edge braking never pays on dn17_095/dn24
+STAIR_STALL_PENALTY_WEIGHT = -3.6          # Balanced anti-freeze guard on stairs (no negative posture cliff to fight against)
 STAIR_STALL_MIN_CMD_MPS = 0.10             # Covers slow 0.15 m/s stair creep while keeping standing/e-stop strictly exempt
 STAIR_STALL_TARGET_PROGRESS_RATIO = 0.70   # Restores brisk 17/24cm UP (>=0.80/0.75) & 17cm DN 0.95 (>=0.54) traversal without rush slams
 STAIR_STALL_RETREAT_MAX_DEFICIT = 1.35     # Monotonic wrong-sign retreat guard (1.82x vs freeze 1.0x) killing -2.1 m/s recoil without reckless lunges
@@ -139,12 +139,12 @@ YAW_STALL_STAIR_PROGRESS_RATIO = 0.65      # Require >=65% commanded yaw rate on
 YAW_STALL_STAIR_MOVING_SCALE = 1.5         # 1.5x (-2.25) stair moving-turn stall guard breaking the 5-14% moving-stair-turn lock (0 on flat)
 WHEEL_ACTION_RATE_L2_WEIGHT = -0.005       # Restored v0.0.7b baseline preserving 60-80 ms instant zero-ramp yaw snap
 FRESH_TOUCHDOWN_VEL_WEIGHT = -1.2          # 6x stronger foot-slam guard eliminating flat-spin stomping & stair bounce
-FRESH_TOUCHDOWN_STAIRS_DOWN_SCALE = 2.5    # -3.0 effective weight on stairs_down forcing soft wheel placement
+FRESH_TOUCHDOWN_STAIRS_DOWN_SCALE = 1.0    # 1.0x (-1.2) on stairs_down: stops 2.5x touchdown tax from rewarding horizontal rear-wheel edge scraping
 STAIRS_DOWN_SOFT_DESCENT_WEIGHT = -3.0     # Strong stairs_down guard: >=3-wheel air, >650 N slam, plunge/rebound & pitch whip
 STAIRS_DOWN_IMPACT_THRESHOLD_N = 650.0     # Zero penalty on soft <=650 N step-downs; sharply curbs 2800-3250 N drops
 STAIRS_DOWN_IMPACT_SCALE_N = 350.0         # Normalized excess scale for per-wheel landing impact on stairs_down
 STAIRS_DOWN_MAX_VZ_MPS = 0.55              # Clears smooth steady descent (up to 1 m/s on L9) while curbing free-fall plunges & bounces
-STAIRS_DOWN_MAX_LEG_VEL_RAD_S = 7.5        # Deadband for thigh/calf flexion speed on stairs_down (lets rear legs lift briskly over risers & clears dn17_095)
+STAIRS_DOWN_MAX_LEG_VEL_RAD_S = 9.0        # Generous leg-speed headroom on stairs_down so rear legs step briskly under hips without vel drag
 STAIRS_DOWN_LEG_VEL_SCALE_RAD_S = 3.5      # Smooth scale for stairs_down leg compression velocity snaps (>6.2 rad/s)
 STAIRS_DOWN_EMERGENCY_PITCH_DEG = 40.0     # Attenuates leg-vel & vz penalties above 40 deg nose-dive so C8_02 downhill shove catch rolls under CG cleanly
 STAIRS_DOWN_ENDO_FLIP_TILT_DEG = 68.0      # Early downhill endo-flip termination matching MuJoCo 70 deg tilt limit with 2 deg safety margin
@@ -205,11 +205,19 @@ KNEE_COLLAPSE_PURE_YAW_MIN_CALF_RAD = 1.30 # Unlocks 5-8 cm swing-leg knee flexi
 KNEE_COLLAPSE_STAIRS_DOWN_TRAILING_MIN_CALF_RAD = 1.30  # Trailing knee floor unblocking upright upper-tread tuck (~1.45-1.60 rad) under hip while blocking collapse
 KNEE_COLLAPSE_STAIRS_DOWN_LEADING_MIN_CALF_RAD = 1.25   # Leading (downhill) axle soft-absorption floor on stairs_down (clears 24 cm step-down cushion)
 KNEE_COLLAPSE_STAIRS_DOWN_TRAILING_THIGH_MARGIN_RAD = 0.45  # Generous thigh backup margin (world-frame stair_world_posture_l2 owns exact wheel-under-hip geometry)
-KNEE_COLLAPSE_STAIRS_DOWN_SCALE = 0.25     # 0.25x (-3.75 eff) safety knee guard on stairs_down (exempt on |wz|>=0.25 turns & attenuated above 40 deg pitch)
+KNEE_COLLAPSE_STAIRS_DOWN_SCALE = 0.0      # Disabled lower-calf/thigh conflict on stairs_down (keeps only >2.82 rad anti-inversion ceiling; positive upright progress owns descent posture)
 KNEE_COLLAPSE_STAIRS_UP_MIN_CALF_RAD = 1.15  # Anti-crush knee floor on straight stairs_up (clears wet/ice & 24 cm high steps while blocking -55..-75 deg FR belly crush)
 KNEE_COLLAPSE_STAIRS_UP_SCALE = 0.25       # 0.25x (-3.75 eff) stairs_up anti-crush knee floor (exempt on |wz|>=0.25 turns)
-KNEE_COLLAPSE_GUARD_L2_WEIGHT = -15.0      # Steep unilateral wall below 1.65 rad on flat/slopes (+ anti-hyperextension & stair posture safety floors)
-STAIR_WORLD_POSTURE_WEIGHT = -0.24         # Fluent world-frame stair posture reward (-2.88 on horizontal drag, <=-0.09 on steep dn24 Step-1, zero top-edge stall)
+KNEE_COLLAPSE_GUARD_L2_WEIGHT = -15.0      # Steep unilateral wall below 1.65 rad on flat/slopes (+ anti-hyperextension & stairs_up safety floor)
+STAIR_UPRIGHT_PROGRESS_WEIGHT = 2.60       # Single positive (speed_progress x world_upright_score) stair posture reward: 0 when parked, ~0 when dragging, +2.60 when striding upright
+STAIR_UPRIGHT_PROGRESS_UP_SCALE = 0.30     # Gentle 0.30x (+0.78) upright calf verticality bonus on straight stairs_up
+STAIR_UPRIGHT_TARGET_DOWN_COS = 0.72       # Full 1.0 score when world -u_calf_z >= 0.72 (|ca_w| <= 44 deg)
+STAIR_UPRIGHT_COS_STD = 0.22               # Sharp Gaussian core pulling -60..-44 deg calves crisp & upright
+STAIR_UPRIGHT_COS_FLOOR = -0.15            # Non-vanishing linear gradient floor down to -98 deg shrimp-tail fold
+STAIR_UPRIGHT_TARGET_LAG_M = 0.14          # Full 1.0 score when trailing wheel sits <= 14 cm behind its hip horizontally
+STAIR_UPRIGHT_LAG_STD_M = 0.10             # Sharp Gaussian core pulling wheels neatly under hips
+STAIR_UPRIGHT_LAG_SPAN_M = 0.30            # Non-vanishing linear gradient span out to 44 cm behind hip
+STAIR_WORLD_POSTURE_WEIGHT = -0.24         # Legacy negative posture constant (retired from FreshRewardsCfg in v0.0.13w)
 STAIR_WORLD_POSTURE_TRAILING_MIN_DOWN_COS = 0.54  # World -u_calf_z >= 0.54 (|ca_w| <= 57.3 deg) clearing dn17/dn24 step transitions while crushing -75..-115 deg drag
 STAIR_WORLD_POSTURE_LEADING_MIN_DOWN_COS = 0.52   # World -u_calf_z >= 0.52 (|ca_w| <= 58.7 deg) on stairs_down leading legs
 STAIR_WORLD_POSTURE_UP_MIN_DOWN_COS = 0.60        # World -u_calf_z >= 0.60 (|ca_w| <= 53.1 deg) on straight stairs_up crushing FR +57..+70 deg flat fold
@@ -279,12 +287,12 @@ FRESH_FLAT_POSTURE_SCALE = 20.0              # -0.20 on flat while moving (holds
 FRESH_FLAT_HIGHSPEED_POSTURE_SCALE = 36.0    # Ramps 20x -> 36x (-0.36) on flat for ||cmd_xy|| in [1.0, 2.0] m/s locking crisp high-speed posture
 FRESH_STAND_STILL_POSTURE_SCALE = 16.0       # -0.16 on flat while standing: crisp upright return without snapping crouched legs airborne on e-stop
 FRESH_SLOPE_POSTURE_SCALE = 15.0             # -0.15 on slopes (holds symmetric knee clearance on 40-deg ramps)
-FRESH_STAIRS_DOWN_POSTURE_SCALE = 2.0        # Gentle gravity-aligned X-pose bias on stairs_down (-0.02 eff) so upper-tread tuck (-1.5) & lower-tread reach (-2.6) stay unblocked
+FRESH_STAIRS_DOWN_POSTURE_SCALE = 0.0        # Zero joint-space thigh/calf conflict on stairs_down (positive stair_upright_progress_bonus owns descent posture)
 FRESH_STAIRS_UP_POSTURE_SCALE = 4.5          # Crisp level gravity-aligned X-pose bias on stairs_up (-0.045 eff) keeping roll <=1.8 deg & brisk 0.77/0.72 climb speed
 STAIRS_POSTURE_PITCH_COMP_FRONT = 0.85       # Pitch-to-thigh gravity compensation for front legs keeping wheels vertically under hips on 17-24 cm stairs
 STAIRS_POSTURE_PITCH_COMP_REAR = 1.00        # Pitch-to-thigh gravity compensation for rear legs eliminating horizontal trailing calf drag on stairs_down
 STAIRS_POSTURE_PITCH_CLAMP_RAD = 0.62        # +-35.5 deg pitch clamp for gravity-aligned stair thigh reference
-FRESH_STAIRS_DOWN_SYMMETRY_SCALE = 0.25      # 0.25x (-0.35 eff) L/R symmetry on straight stairs_down killing scissor limp without locking alternating step-downs
+FRESH_STAIRS_DOWN_SYMMETRY_SCALE = 0.0       # Zero L/R symmetry lock on stairs_down so alternating legs step cleanly under hips without tug-of-war
 FRESH_STAIRS_UP_SYMMETRY_SCALE = 0.15        # 0.15x (-0.21 eff) L/R symmetry on straight stairs_up eliminating static RR/RL scissor limp while keeping brisk step-ups
 FRESH_POSTURE_L2_SCALE = 3.0                 # Quadratic thigh/calf posture term breaking asymmetric multi-frame lock-in
 FRESH_SMOOTH_SYMMETRY_WEIGHT = -1.40         # Stronger L/R sagittal mirror symmetry on flat & smooth slopes killing 20-29 deg high-speed twist & FR/RL diagonal torque fight
