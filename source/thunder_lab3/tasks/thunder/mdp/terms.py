@@ -2828,7 +2828,7 @@ def stair_world_posture_l2(
     cos_scale = max(float(down_cos_scale), 1.0e-3)
     sd_min_cos = torch.where(is_trailing, float(trailing_min_down_cos), float(leading_min_down_cos))
     u_cos_sd = (sd_min_cos - down_cos).clamp_min(0.0) / cos_scale
-    calf_cost_sd = (0.5 * u_cos_sd + u_cos_sd.square()).sum(dim=1)
+    calf_cost_sd = (0.25 * u_cos_sd + u_cos_sd.square()).sum(dim=1)
 
     rel_xy = foot_pos[:, :, :2] - hip_pos[:, :, :2]
     lag = -(rel_xy * travel_xy.unsqueeze(1)).sum(dim=-1)
@@ -2837,12 +2837,12 @@ def stair_world_posture_l2(
         (lag - float(max_trailing_lag_m)).clamp_min(0.0) / max(float(lag_scale_m), 1.0e-3),
         0.0,
     )
-    lag_cost_sd = (0.5 * u_lag + u_lag.square()).sum(dim=1)
+    lag_cost_sd = (0.25 * u_lag + u_lag.square()).sum(dim=1)
     sd_cost = (calf_cost_sd + lag_cost_sd).clamp(max=float(max_penalty))
     sd_cost = torch.where(turning, 0.0, sd_cost)
 
     u_cos_su = (float(up_min_down_cos) - down_cos).clamp_min(0.0) / cos_scale
-    su_cost = (0.5 * u_cos_su + u_cos_su.square()).sum(dim=1).clamp(max=float(max_penalty))
+    su_cost = (0.25 * u_cos_su + u_cos_su.square()).sum(dim=1).clamp(max=float(max_penalty))
     su_cost = torch.where(turning, 0.0, su_cost)
 
     grav_raw = getattr(data, "projected_gravity_b", None)

@@ -134,8 +134,8 @@ except ImportError:
 
 class CeramicTileV006OfflineTests(unittest.TestCase):
     def test_v006_constants_target_ceramic_tile_and_bidirectional_stairs(self):
-        self.assertEqual(VERSION, "0.0.13u")
-        self.assertEqual(TERRAIN_SCHEMA, "thunder_locomotion_v0_0_13u")
+        self.assertEqual(VERSION, "0.0.13v")
+        self.assertEqual(TERRAIN_SCHEMA, "thunder_locomotion_v0_0_13v")
         self.assertEqual(TERRAIN_BASE_FRICTION, 0.01)
         self.assertEqual(DEFAULT_ROBOT_FRICTION, 0.85)
         self.assertEqual(CERAMIC_TILE_FRICTION_RANGE, (0.22, 0.58))
@@ -156,7 +156,7 @@ class CeramicTileV006OfflineTests(unittest.TestCase):
         self.assertEqual(STAIR_MANEUVER_PROMOTE_PROGRESS_RATIO, 0.65)
         self.assertEqual(STAIR_SLOW_CREEP_PROB, 0.08)
         self.assertEqual(STAIR_STALL_PROGRESS_RATIO, 0.42)
-        self.assertEqual(STAIR_STALL_PENALTY_WEIGHT, -3.6)
+        self.assertEqual(STAIR_STALL_PENALTY_WEIGHT, -4.2)
         self.assertEqual(STAIR_STALL_MIN_CMD_MPS, 0.10)
         self.assertEqual(STAIR_STALL_TARGET_PROGRESS_RATIO, 0.70)
         self.assertEqual(PURE_YAW_SPIN_PROB, 0.35)
@@ -1957,7 +1957,7 @@ class CeramicTileV006IsaacLabTests(unittest.TestCase):
         self.assertEqual(KNEE_COLLAPSE_STAIRS_UP_MIN_CALF_RAD, 1.15)
         self.assertEqual(KNEE_COLLAPSE_STAIRS_UP_SCALE, 0.25)
         self.assertEqual(FRESH_STAIRS_DOWN_POSTURE_SCALE, 2.0)
-        self.assertEqual(FRESH_STAIRS_UP_POSTURE_SCALE, 2.5)
+        self.assertEqual(FRESH_STAIRS_UP_POSTURE_SCALE, 4.5)
         self.assertEqual(STAIRS_POSTURE_PITCH_COMP_FRONT, 0.85)
         self.assertEqual(STAIRS_POSTURE_PITCH_COMP_REAR, 1.00)
         self.assertEqual(FRESH_STAIRS_DOWN_SYMMETRY_SCALE, 0.25)
@@ -2117,9 +2117,9 @@ class CeramicTileV006IsaacLabTests(unittest.TestCase):
         from thunder_lab3.tasks.thunder.env_cfg import FreshRewardsCfg, STAIR_POSTURE_BODIES
         from thunder_lab3.tasks.thunder.mdp import terms as mdp_terms
 
-        self.assertEqual(STAIR_WORLD_POSTURE_WEIGHT, -0.45)
-        self.assertEqual(STAIR_WORLD_POSTURE_TRAILING_MIN_DOWN_COS, 0.62)
-        self.assertEqual(STAIR_WORLD_POSTURE_MAX_TRAILING_LAG_M, 0.16)
+        self.assertEqual(STAIR_WORLD_POSTURE_WEIGHT, -0.24)
+        self.assertEqual(STAIR_WORLD_POSTURE_TRAILING_MIN_DOWN_COS, 0.54)
+        self.assertEqual(STAIR_WORLD_POSTURE_MAX_TRAILING_LAG_M, 0.20)
         self.assertEqual(KNEE_COLLAPSE_MAX_CALF_RAD, 2.82)
         self.assertEqual(FRESH_STAIRS_UP_SYMMETRY_SCALE, 0.15)
         self.assertEqual(len(STAIR_POSTURE_BODIES.body_names), 12)
@@ -2178,7 +2178,7 @@ class CeramicTileV006IsaacLabTests(unittest.TestCase):
             wp = mdp_terms.stair_world_posture_l2(w_env, wcfg)
         torch.testing.assert_close(wp[0], torch.tensor(0.0), atol=1e-6, rtol=0)
         torch.testing.assert_close(wp[1], torch.tensor(0.0), atol=1e-6, rtol=0)
-        self.assertGreater(float(wp[2]), 15.0)
+        self.assertGreater(float(wp[2]), 10.0)
         torch.testing.assert_close(wp[3], torch.tensor(0.0), atol=1e-6, rtol=0)
         torch.testing.assert_close(wp[4], torch.tensor(0.0), atol=1e-6, rtol=0)
         torch.testing.assert_close(wp[5], wp[2], atol=1e-4, rtol=0)

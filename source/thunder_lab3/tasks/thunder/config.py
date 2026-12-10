@@ -13,11 +13,11 @@ import numpy as np
 import torch
 
 # Release version, task & schema identifiers
-VERSION = "0.0.13u"
+VERSION = "0.0.13v"
 LOCOMOTION_TASK_ID = "Thunder-Locomotion-v0"
 LEGACY_TASK_ID = "Thunder-Newpose-Newton3-v0"
 EXPERIMENT_NAME = "thunder_locomotion"
-TERRAIN_SCHEMA = "thunder_locomotion_v0_0_13u"
+TERRAIN_SCHEMA = "thunder_locomotion_v0_0_13v"
 PHYSICS_SCHEMA = "newton_mjwarp_triangle_v1"
 
 # PPO / MoE-CTS anti-divergence, annealing & blind-student balance
@@ -126,7 +126,7 @@ STAIR_STANDSTILL_AIR_WHEEL_WEIGHT = 0.80   # Stronger per-wheel hover penalty af
 STAIR_STANDSTILL_LEG_VEL_WEIGHT = 0.015    # Gentle leg-chatter damping on stair standstill (zero during movement/turns)
 STAIR_STANDSTILL_GRACE_S = 0.45            # Free post-e-stop braking & single stabilizing step grace on steep stairs
 STAIR_STANDSTILL_MAX_PENALTY = 6.0         # Per-env cap on stair standstill hold penalty
-STAIR_STALL_PENALTY_WEIGHT = -3.6          # Strong anti-freeze guard preventing top-edge stair hesitation under gravity-aligned posture while keeping gap flips safe
+STAIR_STALL_PENALTY_WEIGHT = -4.2          # Decisive anti-freeze guard exceeding max stair_world_posture (-2.88) so top-edge braking never pays on dn17_095/dn24
 STAIR_STALL_MIN_CMD_MPS = 0.10             # Covers slow 0.15 m/s stair creep while keeping standing/e-stop strictly exempt
 STAIR_STALL_TARGET_PROGRESS_RATIO = 0.70   # Restores brisk 17/24cm UP (>=0.80/0.75) & 17cm DN 0.95 (>=0.54) traversal without rush slams
 STAIR_STALL_RETREAT_MAX_DEFICIT = 1.35     # Monotonic wrong-sign retreat guard (1.82x vs freeze 1.0x) killing -2.1 m/s recoil without reckless lunges
@@ -209,14 +209,14 @@ KNEE_COLLAPSE_STAIRS_DOWN_SCALE = 0.25     # 0.25x (-3.75 eff) safety knee guard
 KNEE_COLLAPSE_STAIRS_UP_MIN_CALF_RAD = 1.15  # Anti-crush knee floor on straight stairs_up (clears wet/ice & 24 cm high steps while blocking -55..-75 deg FR belly crush)
 KNEE_COLLAPSE_STAIRS_UP_SCALE = 0.25       # 0.25x (-3.75 eff) stairs_up anti-crush knee floor (exempt on |wz|>=0.25 turns)
 KNEE_COLLAPSE_GUARD_L2_WEIGHT = -15.0      # Steep unilateral wall below 1.65 rad on flat/slopes (+ anti-hyperextension & stair posture safety floors)
-STAIR_WORLD_POSTURE_WEIGHT = -0.45         # Direct world-frame stair posture reward eliminating horizontal rear-calf drag & front belly-crush with full vertical nullspace
-STAIR_WORLD_POSTURE_TRAILING_MIN_DOWN_COS = 0.62  # World -u_calf_z >= 0.62 (|ca_w| <= 51.7 deg) on stairs_down trailing legs (0 on upright tuck/extend, huge wall on -75..-115 deg drag)
+STAIR_WORLD_POSTURE_WEIGHT = -0.24         # Fluent world-frame stair posture reward (-2.88 on horizontal drag, <=-0.09 on steep dn24 Step-1, zero top-edge stall)
+STAIR_WORLD_POSTURE_TRAILING_MIN_DOWN_COS = 0.54  # World -u_calf_z >= 0.54 (|ca_w| <= 57.3 deg) clearing dn17/dn24 step transitions while crushing -75..-115 deg drag
 STAIR_WORLD_POSTURE_LEADING_MIN_DOWN_COS = 0.52   # World -u_calf_z >= 0.52 (|ca_w| <= 58.7 deg) on stairs_down leading legs
 STAIR_WORLD_POSTURE_UP_MIN_DOWN_COS = 0.60        # World -u_calf_z >= 0.60 (|ca_w| <= 53.1 deg) on straight stairs_up crushing FR +57..+70 deg flat fold
 STAIR_WORLD_POSTURE_DOWN_COS_SCALE = 0.25         # Normalized world calf verticality excess scale
-STAIR_WORLD_POSTURE_MAX_TRAILING_LAG_M = 0.16     # Max world-horizontal lag (m) of trailing wheel behind its hip on stairs_down (0 on clean <=0.14 m, wall on 0.27-0.43 m drag)
+STAIR_WORLD_POSTURE_MAX_TRAILING_LAG_M = 0.20     # Max world-horizontal lag (m) of trailing wheel behind hip (clears dn17/dn24 transitions, walls off 0.28-0.43 m drag)
 STAIR_WORLD_POSTURE_LAG_SCALE_M = 0.10            # Normalized trailing-wheel horizontal lag excess scale (m)
-STAIR_WORLD_POSTURE_MAX_PENALTY = 18.0            # Per-env cap preserving strong drag gradient without value-function spikes
+STAIR_WORLD_POSTURE_MAX_PENALTY = 12.0            # Per-env cap keeping max posture penalty strictly below stair_stall (-4.2) so top-edge parking never pays
 THUNDER_WHEEL_RADIUS_M = 0.10              # Thunder V5 rubber wheel radius (m) from thunder_v5.urdf
 WHEEL_RADIUS_MARGIN_COMPENSATION_M = 0.01  # Offsets Newton 0.01 m shape margin so R_eff == 0.100 m (1:1 speed vs real/MuJoCo)
 URDF_WHEEL_AXIS_SIGNS = (1.0, -1.0, 1.0, -1.0)  # FR(+Y), FL(-Y), RR(+Y), RL(-Y) -> forward +X spin signs
@@ -280,7 +280,7 @@ FRESH_FLAT_HIGHSPEED_POSTURE_SCALE = 36.0    # Ramps 20x -> 36x (-0.36) on flat 
 FRESH_STAND_STILL_POSTURE_SCALE = 16.0       # -0.16 on flat while standing: crisp upright return without snapping crouched legs airborne on e-stop
 FRESH_SLOPE_POSTURE_SCALE = 15.0             # -0.15 on slopes (holds symmetric knee clearance on 40-deg ramps)
 FRESH_STAIRS_DOWN_POSTURE_SCALE = 2.0        # Gentle gravity-aligned X-pose bias on stairs_down (-0.02 eff) so upper-tread tuck (-1.5) & lower-tread reach (-2.6) stay unblocked
-FRESH_STAIRS_UP_POSTURE_SCALE = 2.5          # Balanced gravity-aligned X-pose bias on stairs_up (-0.025 eff) restoring brisk 0.78/0.72 climb speed
+FRESH_STAIRS_UP_POSTURE_SCALE = 4.5          # Crisp level gravity-aligned X-pose bias on stairs_up (-0.045 eff) keeping roll <=1.8 deg & brisk 0.77/0.72 climb speed
 STAIRS_POSTURE_PITCH_COMP_FRONT = 0.85       # Pitch-to-thigh gravity compensation for front legs keeping wheels vertically under hips on 17-24 cm stairs
 STAIRS_POSTURE_PITCH_COMP_REAR = 1.00        # Pitch-to-thigh gravity compensation for rear legs eliminating horizontal trailing calf drag on stairs_down
 STAIRS_POSTURE_PITCH_CLAMP_RAD = 0.62        # +-35.5 deg pitch clamp for gravity-aligned stair thigh reference
