@@ -13,11 +13,11 @@ import numpy as np
 import torch
 
 # Release version, task & schema identifiers
-VERSION = "0.0.13p"
+VERSION = "0.0.13q"
 LOCOMOTION_TASK_ID = "Thunder-Locomotion-v0"
 LEGACY_TASK_ID = "Thunder-Newpose-Newton3-v0"
 EXPERIMENT_NAME = "thunder_locomotion"
-TERRAIN_SCHEMA = "thunder_locomotion_v0_0_13p"
+TERRAIN_SCHEMA = "thunder_locomotion_v0_0_13q"
 PHYSICS_SCHEMA = "newton_mjwarp_triangle_v1"
 
 # PPO / MoE-CTS anti-divergence, annealing & blind-student balance
@@ -43,7 +43,7 @@ TERRAIN_BASE_FRICTION = 0.01               # Static terrain floor mu so MJWarp w
 DEFAULT_ROBOT_FRICTION = 0.85              # Nominal dry concrete friction used in eval/play when material DR is off
 FRICTION_RANGE = (0.70, 1.60)              # Realistic dry indoor floor (0.70) to outdoor concrete/asphalt (1.60) for rubber tires
 CERAMIC_TILE_FRICTION_RANGE = (0.22, 0.58) # Wet tile, stainless stair nosing, damp marble, and ice-nosing (mu=0.25 in-distribution)
-CERAMIC_TILE_FRICTION_PROB = 0.18          # 18% uniform wet/low-friction envs eliminating slick-stair & ice collapse
+CERAMIC_TILE_FRICTION_PROB = 0.22          # 22% uniform wet/low-friction envs eliminating slick-stair & slick high-speed rear-hip splay
 SPLIT_FRICTION_PROB = 0.10                 # 10% L/R asymmetric split-mu envs (one side wet/ice, opposite side dry concrete)
 SPLIT_FRICTION_LOW_RANGE = (0.25, 0.45)    # Slick side of L/R split-mu contact surface
 SPLIT_FRICTION_HIGH_RANGE = (0.85, 1.25)   # Dry high-grip side of L/R split-mu contact surface
@@ -128,7 +128,7 @@ STAIR_STANDSTILL_GRACE_S = 0.45            # Free post-e-stop braking & single s
 STAIR_STANDSTILL_MAX_PENALTY = 6.0         # Per-env cap on stair standstill hold penalty
 STAIR_STALL_PENALTY_WEIGHT = -2.8          # Balanced anti-freeze & anti-retreat guard keeping brisk 0.84+/0.78+ climb without kamikaze gap flips
 STAIR_STALL_MIN_CMD_MPS = 0.10             # Covers slow 0.15 m/s stair creep while keeping standing/e-stop strictly exempt
-STAIR_STALL_TARGET_PROGRESS_RATIO = 0.65   # Restores brisk 17/24cm UP (>=0.84/0.78) & 17cm DN 0.95 (>=0.56) traversal without rush slams
+STAIR_STALL_TARGET_PROGRESS_RATIO = 0.70   # Restores brisk 17/24cm UP (>=0.80/0.75) & 17cm DN 0.95 (>=0.54) traversal without rush slams
 STAIR_STALL_RETREAT_MAX_DEFICIT = 1.35     # Monotonic wrong-sign retreat guard (1.82x vs freeze 1.0x) killing -2.1 m/s recoil without reckless lunges
 YAW_STALL_PENALTY_WEIGHT = -1.5            # Breaks stationary +-0.25..2.2 rad/s snap & micro-turn deadzones (>0.20 s grace)
 YAW_STALL_MIN_CMD_RAD_S = 0.25             # Covers gentle micro-turns (+-0.3 rad/s) through full-stick (+-2.2 rad/s)
@@ -148,8 +148,8 @@ STAIRS_DOWN_MAX_LEG_VEL_RAD_S = 6.2        # Deadband for thigh/calf flexion spe
 STAIRS_DOWN_LEG_VEL_SCALE_RAD_S = 3.5      # Smooth scale for stairs_down leg compression velocity snaps (>6.2 rad/s)
 STAIRS_DOWN_EMERGENCY_PITCH_DEG = 40.0     # Attenuates leg-vel & vz penalties above 40 deg nose-dive so C8_02 downhill shove catch rolls under CG cleanly
 STAIRS_DOWN_ENDO_FLIP_TILT_DEG = 68.0      # Early downhill endo-flip termination matching MuJoCo 70 deg tilt limit with 2 deg safety margin
-STAIRS_DOWN_ENDO_BRAKE_MIN_WHEEL_RAD_S = 5.5  # Active forward front-wheel catch speed during downhill nose-dive (proven counterfactual >=+5 rad/s -> 51 deg survival)
-STAIRS_DOWN_ENDO_BRAKE_MAX_PENALTY = 15.0  # Unclipped anti-endo front-wheel catch headroom overpowering track_lin_vel during C8_02 shoves
+STAIRS_DOWN_ENDO_BRAKE_MIN_WHEEL_RAD_S = 6.5  # Active forward front-wheel catch speed during downhill nose-dive (proven counterfactual >=+5 rad/s -> 51 deg survival)
+STAIRS_DOWN_ENDO_BRAKE_MAX_PENALTY = 20.0  # Unclipped anti-endo front-wheel catch headroom overpowering track_lin_vel during C8_02 shoves
 STAIRS_DOWN_SOFT_DESCENT_MAX_PENALTY = 12.0
 STAIR_STRAIGHT_COURSE_WEIGHT = -1.30       # Tightened L1+L2 straight-course lock (zero on turns!) pulling up17/24 <=0.12 m & LONG25 <=0.25 m
 STAIR_STRAIGHT_YAW_DEADBAND_RAD = 0.008    # +-0.46 deg heading deadband keeping 25-step & wide stairs dead-straight without step jitter noise
@@ -222,7 +222,7 @@ FRESH_WHEEL_TORQUES_L2_WEIGHT = -1.5e-4  # Lowered 5x from -7.5e-4 so 40-deg slo
 FRESH_JOINT_POS_LIMITS_WEIGHT = -2.4     # Balanced soft joint-limit guard keeping C8_02 anti-flip bracing & oblique Step-1 lift unblocked
 
 # All-terrain slight inward hip tuck (0.08 rad) + outward/over-inward barriers, deadbanded anti-rearing, flat levelness, and dual-scale velocity tracking
-FRESH_TRACK_LIN_WEIGHT = 3.15            # Crisp linear velocity tracking keeping 17/24cm UP >=0.80/0.78 & 17cm DN 0.95 >=0.56 m/s
+FRESH_TRACK_LIN_WEIGHT = 3.35            # Crisp linear velocity tracking keeping 17/24cm UP >=0.80/0.76 & 17cm DN 0.95 >=0.54 m/s
 FRESH_TRACK_LIN_STD = 0.40               # Proven sharp core preserving 96.8% vx=3.0 & 88.8% vx=0.60 flat tracking alongside brisk stair speed
 FRESH_TRACK_LIN_WIDE_STD = 1.80          # Wide startup basin eliminating 0 -> +3.0 m/s flat step-launch deadzone
 FRESH_TRACK_LIN_WIDE_WEIGHT = 0.30       # Dual-scale linear blend active above wide_min_cmd
@@ -239,8 +239,8 @@ FRESH_HIP_OVER_INWARD_RAD = 0.14         # Guard threshold (8.0 deg) above which
 FRESH_HIP_OVER_INWARD_L2_SCALE = 4.0     # Quadratic wall past 0.14 rad inward adduction to prevent knee-knocking/over-pinching
 FRESH_HIP_STAIR_YAW_WALL_SCALE = 0.15    # Relaxes outward/over-inward hip walls to 0.15x on stair turns (|cmd_wz|>=0.25), unlocking +-0.40 rad swing
 FRESH_HIP_STAIR_YAW_SCALE = 0.35         # Relaxes overall hip deviation cost to 0.35x strictly on active stair turns (1.0x on flat & straight)
-FLAT_MOVE_HIP_OUTWARD_L1_EXTRA = 3.0     # Extra one-sided L1 slope on flat moving (>0.6 m/s) whenever hips cross 0 deg outward (0 cost on inward tuck)
-FLAT_MOVE_HIP_OUTWARD_L2_EXTRA = 32.0    # Steep one-sided quadratic wall on flat moving crushing +7..+13.5 deg high-speed hip splay on slick/dry floors
+FLAT_MOVE_HIP_OUTWARD_L1_EXTRA = 6.0     # Extra one-sided L1 slope on flat moving (>0.6 m/s) whenever hips cross 0 deg outward (0 cost on inward tuck)
+FLAT_MOVE_HIP_OUTWARD_L2_EXTRA = 80.0    # Steep one-sided quadratic wall on flat moving crushing +10..+13.5 deg slick rear-hip splay (0 cost when <=0 deg)
 FLAT_MOVE_HIP_MIN_SPEED_MPS = 0.60       # Speed gate activating flat anti-splay hip wall (leaves standing & pure-yaw spins 100% untouched)
 FLAT_HIGHSPEED_HIP_MIN_SCALE = 2.0       # Minimum hip_deviation_l1 scale on flat high-speed cornering (||cmd_xy||>=1.2 m/s) so turning never relaxes hip splay guard
 FRESH_EXCESS_TILT_WEIGHT = -8.0          # Quadratic penalty beyond pitch > 48 deg or roll > 10 deg (14 deg level-chassis guard on stair turns)

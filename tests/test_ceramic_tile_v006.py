@@ -133,12 +133,12 @@ except ImportError:
 
 class CeramicTileV006OfflineTests(unittest.TestCase):
     def test_v006_constants_target_ceramic_tile_and_bidirectional_stairs(self):
-        self.assertEqual(VERSION, "0.0.13p")
-        self.assertEqual(TERRAIN_SCHEMA, "thunder_locomotion_v0_0_13p")
+        self.assertEqual(VERSION, "0.0.13q")
+        self.assertEqual(TERRAIN_SCHEMA, "thunder_locomotion_v0_0_13q")
         self.assertEqual(TERRAIN_BASE_FRICTION, 0.01)
         self.assertEqual(DEFAULT_ROBOT_FRICTION, 0.85)
         self.assertEqual(CERAMIC_TILE_FRICTION_RANGE, (0.22, 0.58))
-        self.assertEqual(CERAMIC_TILE_FRICTION_PROB, 0.18)
+        self.assertEqual(CERAMIC_TILE_FRICTION_PROB, 0.22)
         self.assertEqual(SPLIT_FRICTION_PROB, 0.10)
         self.assertEqual(SPLIT_FRICTION_LOW_RANGE, (0.25, 0.45))
         self.assertEqual(SPLIT_FRICTION_HIGH_RANGE, (0.85, 1.25))
@@ -157,7 +157,7 @@ class CeramicTileV006OfflineTests(unittest.TestCase):
         self.assertEqual(STAIR_STALL_PROGRESS_RATIO, 0.42)
         self.assertEqual(STAIR_STALL_PENALTY_WEIGHT, -2.8)
         self.assertEqual(STAIR_STALL_MIN_CMD_MPS, 0.10)
-        self.assertEqual(STAIR_STALL_TARGET_PROGRESS_RATIO, 0.65)
+        self.assertEqual(STAIR_STALL_TARGET_PROGRESS_RATIO, 0.70)
         self.assertEqual(PURE_YAW_SPIN_PROB, 0.35)
         self.assertEqual(PURE_YAW_SPIN_MIN_RAD_S, 0.25)
         self.assertEqual(PURE_YAW_SPIN_MAX_RAD_S, 2.2)
@@ -267,8 +267,8 @@ class CeramicTileV006OfflineTests(unittest.TestCase):
         self.assertGreaterEqual(float(mu.min()), 0.20)
         self.assertLessEqual(float(mu.max()), 1.80 + 1e-6)
         low_frac = (mu.amax(dim=1) <= 0.62).float().mean().item()
-        self.assertGreater(low_frac, 0.14)
-        self.assertLess(low_frac, 0.22)
+        self.assertGreater(low_frac, 0.18)
+        self.assertLess(low_frac, 0.26)
 
         # Shared floor surface per env when split_prob=0: all 16 shapes stay tightly clustered (+-5% jitter).
         env_mean = mu.mean(dim=1, keepdim=True)
@@ -400,7 +400,7 @@ class CeramicTileV006IsaacLabTests(unittest.TestCase):
         vel = torch.tensor([
             [0.0, 0.0, 0.0],
             [0.0, 0.0, 0.0],
-            [0.48, 0.0, 0.0],
+            [0.50, 0.0, 0.0],
             [0.0, 0.0, 0.0],
             [0.0, 0.0, 0.0],
             [0.0, 0.0, 0.0],
@@ -1044,13 +1044,13 @@ class CeramicTileV006IsaacLabTests(unittest.TestCase):
         cmd = torch.tensor([
             [0.65, 0.0, 0.0],  # env 0: stairs_down retreating (-0.10 m/s) -> >1.0 wrong-sign retreat penalty (1.558)
             [0.15, 0.0, 0.0],  # env 1: slow creep stalled (0.0 m/s) -> full 1.0 penalty
-            [0.15, 0.0, 0.0],  # env 2: slow creep moving (+0.10 m/s >= 0.093) -> 0.0
+            [0.15, 0.0, 0.0],  # env 2: slow creep moving (+0.11 m/s >= 0.105) -> 0.0
             [-0.65, 0.0, 0.0], # env 3: mid-reversal turnaround (timer=1.30 -> within 0.40s grace) -> 0.0
         ])
         vel = torch.tensor([
             [-0.10, 0.0, 0.0],
             [0.0, 0.0, 0.0],
-            [0.10, 0.0, 0.0],
+            [0.11, 0.0, 0.0],
             [0.50, 0.0, 0.0],
         ])
         grav = torch.tensor([[0.0, 0.0, -1.0]] * 4)
@@ -1755,45 +1755,50 @@ class CeramicTileV006IsaacLabTests(unittest.TestCase):
         from thunder_lab3.tasks.thunder.mdp import randomization as mdp_rand
         from thunder_lab3.tasks.thunder.mdp import terms as mdp_terms
 
-        self.assertEqual(STAIRS_DOWN_ENDO_BRAKE_MIN_WHEEL_RAD_S, 5.5)
-        self.assertEqual(STAIRS_DOWN_ENDO_BRAKE_MAX_PENALTY, 15.0)
+        self.assertEqual(STAIRS_DOWN_ENDO_BRAKE_MIN_WHEEL_RAD_S, 6.5)
+        self.assertEqual(STAIRS_DOWN_ENDO_BRAKE_MAX_PENALTY, 20.0)
 
         # 1. Zero-lag wheel command guard penalizes FR/FL reverse-braking command [-10,+10] (raw [-2,+2])
-        #    at 34 deg nose-dive even while wheel vel is still +4 rad/s (lagged inertia!),
-        #    pays 0 for normal S2 descent (30 deg, wy=0.45), and pays 0 when FR/FL command forward [+6,-6].
-        p34 = math.radians(34.0)
+        #    at 32 deg rising-edge nose-dive (wy=0.60) AND at 37 deg deep pitch even when wy=0.05,
+        #    pays 0 for normal S2 descent (30 deg, wy=0.45), and pays 0 when FR/FL command forward [+7,-7].
+        p32 = math.radians(32.0)
+        p37 = math.radians(37.0)
         p30 = math.radians(30.0)
-        forces = torch.zeros(3, 4, 3); forces[:, :, 2] = 120.0
-        vels = torch.tensor([[1.2, 0.0, -0.1], [1.2, 0.0, -0.1], [0.65, 0.0, -0.1]])
-        ang = torch.tensor([[0.0, 0.9, 0.0], [0.0, 0.9, 0.0], [0.0, 0.45, 0.0]])
+        forces = torch.zeros(4, 4, 3); forces[:, :, 2] = 120.0
+        vels = torch.tensor([[1.1, 0.0, -0.1], [1.1, 0.0, -0.1], [0.65, 0.0, -0.1], [0.9, 0.0, -0.1]])
+        ang = torch.tensor([[0.0, 0.60, 0.0], [0.0, 0.60, 0.0], [0.0, 0.45, 0.0], [0.0, 0.05, 0.0]])
         dq = torch.tensor([
-            [+4.5, -4.5, 0.0, 0.0],  # env 0: wheel vel still positive, but cmd slams full reverse!
-            [+4.5, -4.5, 0.0, 0.0],  # env 1: wheel vel positive AND cmd rolls forward [+6.5, -6.5]
+            [+5.5, -5.5, 0.0, 0.0],  # env 0: rising-edge 32 deg shove, cmd slams full reverse!
+            [+5.5, -5.5, 0.0, 0.0],  # env 1: rising-edge 32 deg shove, cmd rolls forward [+7.0, -7.0]
             [-2.0, +2.0, 0.0, 0.0],  # env 2: normal S2 (30 deg, wy=0.45) -> must stay 0!
+            [+5.5, -5.5, 0.0, 0.0],  # env 3: deep 37 deg apex (wy=0.05) with reverse cmd -> still guarded!
         ])
         raw_w = torch.tensor([
             [-2.0, +2.0, -5.0, +5.0],  # FR=-10, FL=+10 (both reverse-braking!)
-            [+1.3, -1.3, -5.0, +5.0],  # FR=+6.5, FL=-6.5 (forward catch!), RR/RL rear-anchor free!
+            [+1.4, -1.4, -5.0, +5.0],  # FR=+7.0, FL=-7.0 (forward catch!), RR/RL rear-anchor free!
             [-1.0, +1.0, 0.0, 0.0],
+            [-2.0, +2.0, -5.0, +5.0],  # FR=-10, FL=+10 at 37 deg apex!
         ])
         grav = torch.tensor([
-            [math.sin(p34), 0.0, -math.cos(p34)],
-            [math.sin(p34), 0.0, -math.cos(p34)],
+            [math.sin(p32), 0.0, -math.cos(p32)],
+            [math.sin(p32), 0.0, -math.cos(p32)],
             [math.sin(p30), 0.0, -math.cos(p30)],
+            [math.sin(p37), 0.0, -math.cos(p37)],
         ])
         act_mgr = NS(get_term=lambda name: NS(raw_actions=raw_w, _scale=5.0) if name == "joint_vel" else None)
         sd_env = NS(
-            num_envs=3, device="cpu", action_manager=act_mgr,
+            num_envs=4, device="cpu", action_manager=act_mgr,
             scene=type("S", (dict,), {"sensors": {"contact_forces": NS(data=NS(net_normal_forces_w=NS(torch=forces)))}})(
                 robot=NS(data=NS(root_lin_vel_b=NS(torch=vels), root_ang_vel_b=NS(torch=ang), joint_vel=NS(torch=dq), projected_gravity_b=NS(torch=grav)))
             ),
         )
         wcfg = SceneEntityCfg("contact_forces"); wcfg.body_ids = [0, 1, 2, 3]
         wh_cfg = SceneEntityCfg("robot"); wh_cfg.joint_ids = [0, 1, 2, 3]
-        with patch.object(mdp_terms, "_terrain_type_mask", return_value=torch.ones(3, dtype=torch.bool)):
+        with patch.object(mdp_terms, "_terrain_type_mask", return_value=torch.ones(4, dtype=torch.bool)):
             sd_c = mdp_terms.stairs_down_soft_descent(sd_env, wcfg, wheel_asset_cfg=wh_cfg)
-        self.assertGreater(float(sd_c[0] - sd_c[1]), 14.0)  # full unclipped anti-endo penalty (~15.0)
+        self.assertGreater(float(sd_c[0] - sd_c[1]), 18.0)  # full unclipped rising-edge anti-endo (~20.0)
         self.assertLess(float(sd_c[2]), 0.1)  # normal S2 untouched
+        self.assertGreater(float(sd_c[3]), 18.0)  # deep 37 deg apex guarded even when wy=0.05
 
         # 2. push_stair_shove skips sustained forward shove on downhill spot-yaw (cmd_vx=0) while firing on forward walk (cmd_vx=0.65).
         torch.manual_seed(3)
@@ -1832,8 +1837,8 @@ class CeramicTileV006IsaacLabTests(unittest.TestCase):
         )
         from thunder_lab3.tasks.thunder.mdp import terms as mdp_terms
 
-        self.assertEqual(FLAT_MOVE_HIP_OUTWARD_L1_EXTRA, 3.0)
-        self.assertEqual(FLAT_MOVE_HIP_OUTWARD_L2_EXTRA, 32.0)
+        self.assertEqual(FLAT_MOVE_HIP_OUTWARD_L1_EXTRA, 6.0)
+        self.assertEqual(FLAT_MOVE_HIP_OUTWARD_L2_EXTRA, 80.0)
         self.assertEqual(FLAT_HIGHSPEED_HIP_MIN_SCALE, 2.0)
         self.assertEqual(FRESH_FLAT_ORIENTATION_L2_WEIGHT, -12.0)
         self.assertEqual(FRESH_FLAT_HIGHSPEED_POSTURE_SCALE, 36.0)

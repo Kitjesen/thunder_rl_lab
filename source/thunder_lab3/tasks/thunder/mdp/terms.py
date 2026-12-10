@@ -1392,7 +1392,10 @@ def stairs_down_soft_descent(
             nose_pitch = torch.atan2(g[:, 0], torch.hypot(g[:, 1], down))
             vx_b = tensor(data.root_lin_vel_b)[:, 0]
             wy_b = tensor(data.root_ang_vel_b)[:, 1]
-            nose_diving = (nose_pitch > math.radians(33.5)) & (wy_b > 0.65) & (vx_b > 0.55)
+            nose_diving = (
+                ((nose_pitch > math.radians(31.5)) & (wy_b > 0.50) & (vx_b > 0.50))
+                | ((nose_pitch > math.radians(36.0)) & (vx_b > 0.45))
+            )
             fr_fwd = w_vel[:, 0] * float(wheel_axis_signs[0])
             fl_fwd = w_vel[:, 1] * float(wheel_axis_signs[1])
             min_w_cmd = float(endo_min_wheel_rad_s)
