@@ -13,11 +13,11 @@ import numpy as np
 import torch
 
 # Release version, task & schema identifiers
-VERSION = "0.0.13s"
+VERSION = "0.0.13t"
 LOCOMOTION_TASK_ID = "Thunder-Locomotion-v0"
 LEGACY_TASK_ID = "Thunder-Newpose-Newton3-v0"
 EXPERIMENT_NAME = "thunder_locomotion"
-TERRAIN_SCHEMA = "thunder_locomotion_v0_0_13s"
+TERRAIN_SCHEMA = "thunder_locomotion_v0_0_13t"
 PHYSICS_SCHEMA = "newton_mjwarp_triangle_v1"
 
 # PPO / MoE-CTS anti-divergence, annealing & blind-student balance
@@ -126,7 +126,7 @@ STAIR_STANDSTILL_AIR_WHEEL_WEIGHT = 0.80   # Stronger per-wheel hover penalty af
 STAIR_STANDSTILL_LEG_VEL_WEIGHT = 0.015    # Gentle leg-chatter damping on stair standstill (zero during movement/turns)
 STAIR_STANDSTILL_GRACE_S = 0.45            # Free post-e-stop braking & single stabilizing step grace on steep stairs
 STAIR_STANDSTILL_MAX_PENALTY = 6.0         # Per-env cap on stair standstill hold penalty
-STAIR_STALL_PENALTY_WEIGHT = -2.8          # Balanced anti-freeze & anti-retreat guard keeping brisk 0.84+/0.78+ climb without kamikaze gap flips
+STAIR_STALL_PENALTY_WEIGHT = -3.6          # Strong anti-freeze guard preventing top-edge stair hesitation under gravity-aligned posture while keeping gap flips safe
 STAIR_STALL_MIN_CMD_MPS = 0.10             # Covers slow 0.15 m/s stair creep while keeping standing/e-stop strictly exempt
 STAIR_STALL_TARGET_PROGRESS_RATIO = 0.70   # Restores brisk 17/24cm UP (>=0.80/0.75) & 17cm DN 0.95 (>=0.54) traversal without rush slams
 STAIR_STALL_RETREAT_MAX_DEFICIT = 1.35     # Monotonic wrong-sign retreat guard (1.82x vs freeze 1.0x) killing -2.1 m/s recoil without reckless lunges
@@ -201,12 +201,12 @@ LEG_TORQUE_BARRIER_WEIGHT = -0.15          # Trims 85-120 Nm slick-stair/landing
 LEG_TORQUE_BARRIER_MAX_PENALTY = 16.0      # Per-env cap preventing fallen-robot value-function spikes
 KNEE_COLLAPSE_MIN_CALF_RAD = 1.65          # Safe downhill/braking knee floor (~0.40 m stance; POSE is 1.96 rad / 0.456 m)
 KNEE_COLLAPSE_PURE_YAW_MIN_CALF_RAD = 1.30 # Unlocks 5-8 cm swing-leg knee flexion during flat pure yaw while still blocking collapse
-KNEE_COLLAPSE_STAIRS_DOWN_TRAILING_MIN_CALF_RAD = 1.85  # Trailing (uphill) axle anti-drag knee floor on stairs_down (keeps rear knees tall & upright)
+KNEE_COLLAPSE_STAIRS_DOWN_TRAILING_MIN_CALF_RAD = 1.72  # Trailing (uphill) axle anti-drag knee floor on stairs_down (14 deg edge-clearance margin; kills -28..-61 deg collapse)
 KNEE_COLLAPSE_STAIRS_DOWN_LEADING_MIN_CALF_RAD = 1.25   # Leading (downhill) axle soft-absorption floor on stairs_down (clears 24 cm step-down cushion)
-KNEE_COLLAPSE_STAIRS_DOWN_TRAILING_THIGH_MARGIN_RAD = 0.25  # Max backward trail past gravity-aligned rear thigh (0.93 - pitch + 0.25) killing horizontal rear-leg drag
-KNEE_COLLAPSE_STAIRS_DOWN_SCALE = 0.80     # 0.80x (-12.0 eff) stairs_down anti-drag knee/thigh wall (exempt on |wz|>=0.25 turns & attenuated above 40 deg pitch)
-KNEE_COLLAPSE_STAIRS_UP_MIN_CALF_RAD = 1.25  # Anti-crush knee floor on straight stairs_up (0 cost on 10b's >=1.31 rad climbs; kills -50..-75 deg FR belly crush)
-KNEE_COLLAPSE_STAIRS_UP_SCALE = 0.35       # 0.35x (-5.25 eff) stairs_up anti-crush knee floor (exempt on |wz|>=0.25 turns)
+KNEE_COLLAPSE_STAIRS_DOWN_TRAILING_THIGH_MARGIN_RAD = 0.30  # +17 deg stride margin behind gravity-aligned rear thigh (0.93 - pitch + 0.30) blocking horizontal drag without freezing step-downs
+KNEE_COLLAPSE_STAIRS_DOWN_SCALE = 0.45     # 0.45x (-6.75 eff) fluent stairs_down anti-drag knee/thigh wall (exempt on |wz|>=0.25 turns & attenuated above 40 deg pitch)
+KNEE_COLLAPSE_STAIRS_UP_MIN_CALF_RAD = 1.15  # Anti-crush knee floor on straight stairs_up (clears wet/ice & 24 cm high steps while blocking -55..-75 deg FR belly crush)
+KNEE_COLLAPSE_STAIRS_UP_SCALE = 0.25       # 0.25x (-3.75 eff) stairs_up anti-crush knee floor (exempt on |wz|>=0.25 turns)
 KNEE_COLLAPSE_GUARD_L2_WEIGHT = -15.0      # Steep unilateral wall below 1.65 rad on flat/slopes (+ gravity-aligned stair posture guards)
 THUNDER_WHEEL_RADIUS_M = 0.10              # Thunder V5 rubber wheel radius (m) from thunder_v5.urdf
 WHEEL_RADIUS_MARGIN_COMPENSATION_M = 0.01  # Offsets Newton 0.01 m shape margin so R_eff == 0.100 m (1:1 speed vs real/MuJoCo)
@@ -270,12 +270,12 @@ FRESH_FLAT_POSTURE_SCALE = 20.0              # -0.20 on flat while moving (holds
 FRESH_FLAT_HIGHSPEED_POSTURE_SCALE = 36.0    # Ramps 20x -> 36x (-0.36) on flat for ||cmd_xy|| in [1.0, 2.0] m/s locking crisp high-speed posture
 FRESH_STAND_STILL_POSTURE_SCALE = 16.0       # -0.16 on flat while standing: crisp upright return without snapping crouched legs airborne on e-stop
 FRESH_SLOPE_POSTURE_SCALE = 15.0             # -0.15 on slopes (holds symmetric knee clearance on 40-deg ramps)
-FRESH_STAIRS_DOWN_POSTURE_SCALE = 14.0       # Gravity-aligned upright X-pose tracking on straight stairs_down (-0.14 eff; relaxes to 1.0x on turns & >40 deg pitch)
+FRESH_STAIRS_DOWN_POSTURE_SCALE = 7.0        # Fluent gravity-aligned upright X-pose tracking on straight stairs_down (-0.07 eff; matches stairs_up 6.0x smoothness)
 FRESH_STAIRS_UP_POSTURE_SCALE = 6.0          # Gravity-aligned symmetric X-pose tracking on straight stairs_up (-0.06 eff; relaxes to 1.0x on turns)
 STAIRS_POSTURE_PITCH_COMP_FRONT = 0.85       # Pitch-to-thigh gravity compensation for front legs keeping wheels vertically under hips on 17-24 cm stairs
 STAIRS_POSTURE_PITCH_COMP_REAR = 1.00        # Pitch-to-thigh gravity compensation for rear legs eliminating horizontal trailing calf drag on stairs_down
 STAIRS_POSTURE_PITCH_CLAMP_RAD = 0.62        # +-35.5 deg pitch clamp for gravity-aligned stair thigh reference
-FRESH_STAIRS_DOWN_SYMMETRY_SCALE = 0.80      # 0.80x (-1.12 eff) L/R symmetry on straight stairs_down keeping both rear legs aligned (relaxes on turns)
+FRESH_STAIRS_DOWN_SYMMETRY_SCALE = 0.25      # 0.25x (-0.35 eff) L/R symmetry on straight stairs_down killing scissor limp without locking alternating step-downs
 FRESH_POSTURE_L2_SCALE = 3.0                 # Quadratic thigh/calf posture term breaking asymmetric multi-frame lock-in
 FRESH_SMOOTH_SYMMETRY_WEIGHT = -1.40         # Stronger L/R sagittal mirror symmetry on flat & smooth slopes killing 20-29 deg high-speed twist & FR/RL diagonal torque fight
 FRESH_SMOOTH_SYMMETRY_LAT_STD = 0.35         # Smooth Gaussian relaxation during lateral strafing / high-G cornering

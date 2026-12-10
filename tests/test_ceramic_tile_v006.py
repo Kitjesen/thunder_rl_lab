@@ -134,8 +134,8 @@ except ImportError:
 
 class CeramicTileV006OfflineTests(unittest.TestCase):
     def test_v006_constants_target_ceramic_tile_and_bidirectional_stairs(self):
-        self.assertEqual(VERSION, "0.0.13s")
-        self.assertEqual(TERRAIN_SCHEMA, "thunder_locomotion_v0_0_13s")
+        self.assertEqual(VERSION, "0.0.13t")
+        self.assertEqual(TERRAIN_SCHEMA, "thunder_locomotion_v0_0_13t")
         self.assertEqual(TERRAIN_BASE_FRICTION, 0.01)
         self.assertEqual(DEFAULT_ROBOT_FRICTION, 0.85)
         self.assertEqual(CERAMIC_TILE_FRICTION_RANGE, (0.22, 0.58))
@@ -156,7 +156,7 @@ class CeramicTileV006OfflineTests(unittest.TestCase):
         self.assertEqual(STAIR_MANEUVER_PROMOTE_PROGRESS_RATIO, 0.65)
         self.assertEqual(STAIR_SLOW_CREEP_PROB, 0.08)
         self.assertEqual(STAIR_STALL_PROGRESS_RATIO, 0.42)
-        self.assertEqual(STAIR_STALL_PENALTY_WEIGHT, -2.8)
+        self.assertEqual(STAIR_STALL_PENALTY_WEIGHT, -3.6)
         self.assertEqual(STAIR_STALL_MIN_CMD_MPS, 0.10)
         self.assertEqual(STAIR_STALL_TARGET_PROGRESS_RATIO, 0.70)
         self.assertEqual(PURE_YAW_SPIN_PROB, 0.35)
@@ -196,7 +196,7 @@ class CeramicTileV006OfflineTests(unittest.TestCase):
         self.assertEqual(FRESH_ACTION_RATE_L2_WEIGHT, -0.010)
         self.assertEqual(FRESH_ACTION_SMOOTHNESS_L2_WEIGHT, -0.018)
         self.assertEqual(WHEEL_ACTION_RATE_L2_WEIGHT, -0.005)
-        self.assertEqual(FRESH_STAIRS_DOWN_POSTURE_SCALE, 14.0)
+        self.assertEqual(FRESH_STAIRS_DOWN_POSTURE_SCALE, 7.0)
         self.assertEqual(FRESH_STAIRS_DOWN_WHEEL_AIR_SCALE, 0.0)
         self.assertEqual(FRESH_TOUCHDOWN_VEL_WEIGHT, -1.2)
         self.assertEqual(FRESH_TOUCHDOWN_STAIRS_DOWN_SCALE, 2.5)
@@ -1950,17 +1950,17 @@ class CeramicTileV006IsaacLabTests(unittest.TestCase):
         )
         from thunder_lab3.tasks.thunder.mdp import terms as mdp_terms
 
-        self.assertEqual(KNEE_COLLAPSE_STAIRS_DOWN_TRAILING_MIN_CALF_RAD, 1.85)
+        self.assertEqual(KNEE_COLLAPSE_STAIRS_DOWN_TRAILING_MIN_CALF_RAD, 1.72)
         self.assertEqual(KNEE_COLLAPSE_STAIRS_DOWN_LEADING_MIN_CALF_RAD, 1.25)
-        self.assertEqual(KNEE_COLLAPSE_STAIRS_DOWN_TRAILING_THIGH_MARGIN_RAD, 0.25)
-        self.assertEqual(KNEE_COLLAPSE_STAIRS_DOWN_SCALE, 0.80)
-        self.assertEqual(KNEE_COLLAPSE_STAIRS_UP_MIN_CALF_RAD, 1.25)
-        self.assertEqual(KNEE_COLLAPSE_STAIRS_UP_SCALE, 0.35)
-        self.assertEqual(FRESH_STAIRS_DOWN_POSTURE_SCALE, 14.0)
+        self.assertEqual(KNEE_COLLAPSE_STAIRS_DOWN_TRAILING_THIGH_MARGIN_RAD, 0.30)
+        self.assertEqual(KNEE_COLLAPSE_STAIRS_DOWN_SCALE, 0.45)
+        self.assertEqual(KNEE_COLLAPSE_STAIRS_UP_MIN_CALF_RAD, 1.15)
+        self.assertEqual(KNEE_COLLAPSE_STAIRS_UP_SCALE, 0.25)
+        self.assertEqual(FRESH_STAIRS_DOWN_POSTURE_SCALE, 7.0)
         self.assertEqual(FRESH_STAIRS_UP_POSTURE_SCALE, 6.0)
         self.assertEqual(STAIRS_POSTURE_PITCH_COMP_FRONT, 0.85)
         self.assertEqual(STAIRS_POSTURE_PITCH_COMP_REAR, 1.00)
-        self.assertEqual(FRESH_STAIRS_DOWN_SYMMETRY_SCALE, 0.80)
+        self.assertEqual(FRESH_STAIRS_DOWN_SYMMETRY_SCALE, 0.25)
         self.assertEqual(FRESH_STAIRS_DOWN_WHEEL_AIR_SCALE, 0.0)
         self.assertEqual(STAIRS_DOWN_MAX_LEG_VEL_RAD_S, 7.5)
         self.assertEqual(STAIR_STRAIGHT_ROLL_DEADBAND, 0.030)
@@ -2025,17 +2025,17 @@ class CeramicTileV006IsaacLabTests(unittest.TestCase):
                 stairs_up_scale=KNEE_COLLAPSE_STAIRS_UP_SCALE,
                 emergency_pitch_deg=STAIRS_DOWN_EMERGENCY_PITCH_DEG,
             )
-        exp_drag = 0.80 * (0.60**2 + (1.15 - (0.93 - p25 + 0.25))**2)
+        exp_drag = 0.45 * ((1.72 - 1.25)**2 + (1.15 - (0.93 - p25 + 0.30))**2)
         torch.testing.assert_close(kc[0], torch.tensor(0.0), atol=1e-6, rtol=0)
         torch.testing.assert_close(kc[1], torch.tensor(exp_drag), atol=1e-4, rtol=0)
         torch.testing.assert_close(kc[2], torch.tensor(0.0), atol=1e-6, rtol=0)
         torch.testing.assert_close(kc[3], torch.tensor(0.0), atol=1e-6, rtol=0)
         torch.testing.assert_close(kc[4], torch.tensor(exp_drag), atol=1e-4, rtol=0)
         torch.testing.assert_close(kc[5], torch.tensor(0.0), atol=1e-6, rtol=0)
-        torch.testing.assert_close(kc[6], torch.tensor(0.35 * (0.40**2)), atol=1e-5, rtol=0)
+        torch.testing.assert_close(kc[6], torch.tensor(0.25 * (0.30**2)), atol=1e-5, rtol=0)
         torch.testing.assert_close(kc[7], torch.tensor(0.0), atol=1e-6, rtol=0)
 
-        # 2. smooth_leg_symmetry_l2 stairs_down_scale: 0.80x on straight stairs_down, relaxed on downhill turns, 0 on stairs_up.
+        # 2. smooth_leg_symmetry_l2 stairs_down_scale: 0.25x on straight stairs_down, relaxed on downhill turns, 0 on stairs_up.
         q_s = torch.zeros(3, 12)
         q_s[:, 7] = 0.60
         cmd_s = torch.tensor([[0.65, 0.0, 0.0], [0.0, 0.0, 1.2], [0.65, 0.0, 0.0]])
@@ -2051,7 +2051,7 @@ class CeramicTileV006IsaacLabTests(unittest.TestCase):
                 s_env, scfg, lateral_std=0.35, stairs_down_scale=FRESH_STAIRS_DOWN_SYMMETRY_SCALE,
                 pure_yaw_min_gate=0.0, pure_yaw_diag_scale=2.0,
             )
-        torch.testing.assert_close(sc[0], torch.tensor(0.80 * 0.36), atol=1e-5, rtol=0)
+        torch.testing.assert_close(sc[0], torch.tensor(0.25 * 0.36), atol=1e-5, rtol=0)
         self.assertLess(float(sc[1]), 0.02)
         torch.testing.assert_close(sc[2], torch.tensor(0.0), atol=1e-6, rtol=0)
 
@@ -2097,9 +2097,9 @@ class CeramicTileV006IsaacLabTests(unittest.TestCase):
                 emergency_pitch_deg=STAIRS_DOWN_EMERGENCY_PITCH_DEG,
             )
         torch.testing.assert_close(pc[0], torch.tensor(0.0), atol=1e-5, rtol=0)
-        self.assertGreater(float(pc[1]), 20.0)
-        torch.testing.assert_close(pc[2], pc[1] / 14.0, atol=1e-4, rtol=0)
-        self.assertLess(float(pc[3]), float(pc[1]) * 0.25)
+        self.assertGreater(float(pc[1]), 10.0)
+        torch.testing.assert_close(pc[2], pc[1] / 7.0, atol=1e-4, rtol=0)
+        self.assertLess(float(pc[3]), float(pc[1]) * 0.30)
         torch.testing.assert_close(pc[4], torch.tensor(0.0), atol=1e-5, rtol=0)
         torch.testing.assert_close(pc[5], torch.tensor(0.0), atol=1e-5, rtol=0)
 
