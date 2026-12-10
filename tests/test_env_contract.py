@@ -475,7 +475,7 @@ class FullContractTest(unittest.TestCase):
         self.assertEqual(fresh.stair_wheel_lock_l2.params['hill_hold_scale'],FRESH_STAIR_WHEEL_LOCK_HILL_HOLD_SCALE)
         self.assertEqual(fresh.stair_wheel_lock_l2.params['hill_hold_l1_scale'],FRESH_STAIR_WHEEL_LOCK_HILL_HOLD_L1_SCALE)
         self.assertEqual(fresh.stair_wheel_lock_l2.params['hill_hold_terrains'],mdp.HILL_HOLD_TERRAINS)
-        self.assertEqual(fresh.stair_straight_course_l2.params['wz_l2_scale'],1.4)
+        self.assertEqual(fresh.stair_straight_course_l2.params['wz_l2_scale'],1.8)
         self.assertEqual(fresh.stair_straight_course_l2.params['vy_l2_scale'],1.0)
         self.assertEqual(fresh.stair_straight_course_l2.params['lat_deadband_m'],0.03)
         self.assertEqual(fresh.stair_straight_course_l2.params['lat_l2_scale'],0.0)
@@ -2337,7 +2337,7 @@ class FullContractTest(unittest.TestCase):
         )
         self.assertAlmostEqual(FRESH_HEIGHT_CLIMB_BOOST_M, 0.0, places=6)
         self.assertAlmostEqual(FRESH_HEIGHT_CLIMB_UPPER_TOL_M, 0.020, places=6)
-        self.assertAlmostEqual(STAIR_STRAIGHT_WZ_L2_SCALE, 1.4, places=6)
+        self.assertAlmostEqual(STAIR_STRAIGHT_WZ_L2_SCALE, 1.8, places=6)
 
         # Crossfall must keep 2.5x 4-wheel planted penalty BOTH when driving straight AND when turning/strafing,
         # and must not activate rough_trot_gait_reward on turns (prevents hanging downhill wheel -> +14 deg yaw).
@@ -2383,7 +2383,7 @@ class FullContractTest(unittest.TestCase):
         )
         self.assertAlmostEqual(MIRROR_LOSS_COEF, 8.0, places=6)
         self.assertAlmostEqual(STAIR_STRAIGHT_VY_L2_SCALE, 1.0, places=6)
-        self.assertAlmostEqual(STAIR_STRAIGHT_WZ_L2_SCALE, 1.4, places=6)
+        self.assertAlmostEqual(STAIR_STRAIGHT_WZ_L2_SCALE, 1.8, places=6)
         self.assertAlmostEqual(STAIR_STRAIGHT_LAT_DEADBAND_M, 0.03, places=6)
         self.assertAlmostEqual(STAIR_STRAIGHT_LAT_L2_SCALE, 0.0, places=6)
         self.assertAlmostEqual(STAIR_STRAIGHT_LAT_L1_SCALE, 0.0, places=6)
@@ -2477,7 +2477,7 @@ class FullContractTest(unittest.TestCase):
         )
         self.assertAlmostEqual(FRESH_TRACK_LIN_VEL_XY_WEIGHT, 3.5, places=6)
         self.assertAlmostEqual(FRESH_TRACK_LIN_VEL_XY_STD, 0.35, places=6)
-        self.assertAlmostEqual(FRESH_VELOCITY_STALL_TARGET_RATIO, 0.68, places=6)
+        self.assertAlmostEqual(FRESH_VELOCITY_STALL_TARGET_RATIO, 0.60, places=6)
         self.assertAlmostEqual(FRESH_VELOCITY_STALL_SMOOTH_TARGET_RATIO, 0.80, places=6)
         self.assertAlmostEqual(FRESH_TOTAL_POWER_CAP_W, 450.0, places=6)
         self.assertAlmostEqual(FRESH_TOTAL_POWER_CAP_CLIMB_W, 650.0, places=6)
@@ -2485,9 +2485,9 @@ class FullContractTest(unittest.TestCase):
         self.assertAlmostEqual(FRESH_MANEUVER_MAX_ROLL_DEG, 5.0, places=6)
         self.assertAlmostEqual(FRESH_ASYMMETRIC_MAX_ROLL_DEG, 8.0, places=6)
         self.assertAlmostEqual(FRESH_WHEEL_GND_LAT_DEADBAND, 0.22, places=6)
-        self.assertAlmostEqual(STAIR_STRAIGHT_CMD_PROB, 0.30, places=6)
-        self.assertAlmostEqual(STAIR_OMNI_CMD_PROB, 0.30, places=6)
-        self.assertEqual(STAIR_UP_REVERSE_MAX_LEVEL, 8)
+        self.assertAlmostEqual(STAIR_STRAIGHT_CMD_PROB, 0.35, places=6)
+        self.assertAlmostEqual(STAIR_OMNI_CMD_PROB, 0.28, places=6)
+        self.assertEqual(STAIR_UP_REVERSE_MAX_LEVEL, 5)
         self.assertAlmostEqual(STAIR_UP_REVERSE_CLIMB_PROB, 0.25, places=6)
 
         class _Scene(dict):

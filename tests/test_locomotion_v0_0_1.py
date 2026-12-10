@@ -120,17 +120,17 @@ from thunder_lab3.tasks.thunder.config import (
 
 class LocomotionV001OfflineTests(unittest.TestCase):
     def test_release_version_identifiers_and_cli_terrain_parity(self):
-        self.assertEqual(thunder_lab3.__version__, "0.7.0")
-        self.assertEqual(VERSION, "0.7.0")
+        self.assertEqual(thunder_lab3.__version__, "0.7.1")
+        self.assertEqual(VERSION, "0.7.1")
         self.assertEqual(LOCOMOTION_TASK_ID, "Thunder-Locomotion-v0")
         self.assertEqual(FRESH_TASK_ID, "Thunder-Locomotion-v0")
         self.assertEqual(LEGACY_TASK_ID, "Thunder-Newpose-Newton3-v0")
         self.assertEqual(EXPERIMENT_NAME, "thunder_locomotion")
-        self.assertEqual(TERRAIN_SCHEMA, "thunder_elbow_v0_7_0")
+        self.assertEqual(TERRAIN_SCHEMA, "thunder_elbow_v0_7_1")
         self.assertEqual(ENTROPY_COEF, 0.005)
-        self.assertEqual(TEACHER_ENV_RATIO, 0.30)
-        self.assertEqual(STUDENT_PPO_GRAD_COEF, 0.45)
-        self.assertEqual(WARMSTART_MAX_LEARNING_RATE, 3.0e-4)
+        self.assertEqual(TEACHER_ENV_RATIO, 0.35)
+        self.assertEqual(STUDENT_PPO_GRAD_COEF, 0.32)
+        self.assertEqual(WARMSTART_MAX_LEARNING_RATE, 2.0e-4)
         self.assertEqual(FRICTION_RANGE, (0.35, 1.50))
         self.assertEqual(IMU_TILT_BIAS_RAD, 0.04)
         self.assertEqual(SOLVER_NJMAX, 512)
