@@ -61,6 +61,7 @@ class ThunderMoeCtsRunner(MoeCtsRunner):
             "newton_mjwarp_triangle_v1",
             "newton_mjwarp_plane_handstand_v1",
             "newton_mjwarp_recovery_v1",
+            "newton_mjwarp_recovery_flatback_v2",
         )
         self._optimizer_loaded = self._native_run
         self._resume_course_pending = False

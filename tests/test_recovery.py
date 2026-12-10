@@ -1560,6 +1560,11 @@ class TestRecoveryConfigAndSafety(unittest.TestCase):
         self.assertEqual(float(p[0]), 0.0)
         self.assertGreater(float(p[1]), 1.0)
 
+        # 4. RECOVERY_PHYSICS_SCHEMA is registered in both native runner and fresh_state contract hashing
+        src_root = Path(__file__).resolve().parents[1] / "source" / "thunder_lab3" / "training"
+        self.assertIn(RECOVERY_PHYSICS_SCHEMA, (src_root / "runner.py").read_text(encoding="utf-8"))
+        self.assertIn(RECOVERY_PHYSICS_SCHEMA, (src_root / "fresh_state.py").read_text(encoding="utf-8"))
+
 
 if __name__ == "__main__":
     unittest.main()
