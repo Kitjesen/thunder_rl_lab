@@ -2723,6 +2723,8 @@ def wheel_slip_and_overspin_l2(env, wheel_joint_cfg, wheel_body_cfg, sensor_cfg,
                                contact_threshold_n=10.0, gnd_slip_deadband=0.15,
                                gnd_yaw_deadband_scale=0.55,
                                gnd_lat_deadband=0.08, gnd_lat_scale=0.0,
+                               gnd_lat_maneuver_deadband=None,
+                               gnd_lat_maneuver_cmd_threshold=0.15,
                                gnd_lat_smooth_terrains=None,
                                height_sensor_cfg=None,
                                local_flat_x=(-0.5, 0.55), local_flat_y=(-0.4, 0.4),
@@ -2752,7 +2754,12 @@ def wheel_slip_and_overspin_l2(env, wheel_joint_cfg, wheel_body_cfg, sensor_cfg,
     gnd_err = ((v_rim - v_foot_b_x).abs() - gnd_db).clamp_min(0.0)
     gnd_cost = c * gnd_err.square()
     if float(gnd_lat_scale) > 0.0:
-        gnd_lat_err = (v_foot_b[..., 1].abs() - float(gnd_lat_deadband)).clamp_min(0.0)
+        eff_lat_db = v_foot_b.new_full((n, 1), float(gnd_lat_deadband))
+        if gnd_lat_maneuver_deadband is not None:
+            maneuvering = torch.hypot(cmd[:, 1], cmd[:, 2]) >= float(gnd_lat_maneuver_cmd_threshold)
+            man_db = max(float(gnd_lat_deadband), float(gnd_lat_maneuver_deadband))
+            eff_lat_db = torch.where(maneuvering[:, None], v_foot_b.new_full((n, 1), man_db), eff_lat_db)
+        gnd_lat_err = (v_foot_b[..., 1].abs() - eff_lat_db).clamp_min(0.0)
         lat_cost = float(gnd_lat_scale) * c * gnd_lat_err.square()
         if gnd_lat_smooth_terrains is not None:
             on_smooth = _terrain_type_mask(env, gnd_lat_smooth_terrains) | _local_flat_mask_cfg(
