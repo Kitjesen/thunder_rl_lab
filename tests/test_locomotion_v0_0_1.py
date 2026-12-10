@@ -113,13 +113,13 @@ from thunder_lab3.tasks.thunder.config import (
 
 class LocomotionV001OfflineTests(unittest.TestCase):
     def test_release_version_identifiers_and_cli_terrain_parity(self):
-        self.assertEqual(thunder_lab3.__version__, "0.0.13r")
-        self.assertEqual(VERSION, "0.0.13r")
+        self.assertEqual(thunder_lab3.__version__, "0.0.13s")
+        self.assertEqual(VERSION, "0.0.13s")
         self.assertEqual(LOCOMOTION_TASK_ID, "Thunder-Locomotion-v0")
         self.assertEqual(FRESH_TASK_ID, "Thunder-Locomotion-v0")
         self.assertEqual(LEGACY_TASK_ID, "Thunder-Newpose-Newton3-v0")
         self.assertEqual(EXPERIMENT_NAME, "thunder_locomotion")
-        self.assertEqual(TERRAIN_SCHEMA, "thunder_locomotion_v0_0_13r")
+        self.assertEqual(TERRAIN_SCHEMA, "thunder_locomotion_v0_0_13s")
         self.assertEqual(ENTROPY_COEF, 0.005)
         self.assertEqual(TEACHER_ENV_RATIO, 0.35)
         self.assertEqual(FRICTION_RANGE, (0.70, 1.60))
@@ -175,7 +175,7 @@ class LocomotionV001OfflineTests(unittest.TestCase):
         self.assertEqual(FRESH_FLAT_POSTURE_SCALE, 20.0)
         self.assertEqual(FRESH_STAND_STILL_POSTURE_SCALE, 16.0)
         self.assertEqual(FRESH_SLOPE_POSTURE_SCALE, 15.0)
-        self.assertEqual(FRESH_STAIRS_DOWN_POSTURE_SCALE, 5.0)
+        self.assertEqual(FRESH_STAIRS_DOWN_POSTURE_SCALE, 14.0)
         self.assertEqual(FRESH_LEG_JOINT_VEL_L2_WEIGHT, -1.0e-3)
         self.assertEqual(FRESH_SMOOTH_LEG_VEL_SCALE, 20.0)
         self.assertEqual(FRESH_POSTURE_L2_SCALE, 3.0)

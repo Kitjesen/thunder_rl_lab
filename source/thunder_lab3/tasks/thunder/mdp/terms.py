@@ -83,6 +83,7 @@ from ..config import (
     STAIR_STRAIGHT_DOWN_SCALE,
     STAIR_STRAIGHT_MAX_PENALTY,
     STAIR_STRAIGHT_ROLL_DEADBAND,
+    STAIR_STRAIGHT_ROLL_L1_WEIGHT,
     STAIR_STRAIGHT_ROLL_WEIGHT,
     STAIR_STRAIGHT_VY_DEADBAND_MPS,
     STAIR_STRAIGHT_VY_L1_WEIGHT,
@@ -569,22 +570,63 @@ def _pure_yaw_cmd_mask(env, command_name: str, max_lin_cmd: float = PURE_YAW_MAX
 
 def flat_rolling_posture_l1(env, asset_cfg, command_name='base_velocity', flat_moving_scale=8.0,
                             stand_still_scale=10.0, slope_scale=1.0, stairs_down_scale=1.0,
+                            stairs_up_scale=1.0,
                             stand_cmd_idxs=(0, 1, 2), l2_scale=0.0, pure_yaw_scale=None,
                             flat_highspeed_scale=0.0, flat_highspeed_min_mps=1.0,
-                            flat_highspeed_full_mps=2.0):
-    """Hold tight POSE on flat (with optional high-speed lock), prevent slope/stairs_down leg sprawl, and relax during pure yaw & climbing."""
-    data = env.scene[asset_cfg.name].data
-    ids = asset_cfg.joint_ids
-    diff = data.joint_pos.torch[:, ids] - data.default_joint_pos.torch[:, ids]
-    dev = diff.abs().sum(dim=1)
-    if float(l2_scale) != 0.0:
-        dev = dev + float(l2_scale) * diff.square().sum(dim=1)
+                            flat_highspeed_full_mps=2.0,
+                            stairs_pitch_comp_front=0.0, stairs_pitch_comp_rear=0.0,
+                            stairs_pitch_clamp_rad=0.62,
+                            emergency_pitch_deg=STAIRS_DOWN_EMERGENCY_PITCH_DEG):
+    """Hold tight POSE on flat (with optional high-speed lock), gravity-aligned upright X-pose on stairs
+    so wheels remain vertically under hips instead of trailing horizontally behind on stairs_down, and
+    relax smoothly during pure yaw, active stair turns, and >40 deg emergency nose-dives."""
+    robot = env.scene[asset_cfg.name]
+    data = robot.data
+    ids = tuple(asset_cfg.joint_ids)
+    q = data.joint_pos.torch[:, ids]
+    target = data.default_joint_pos.torch[:, ids]
     full_cmd = env.command_manager.get_command(command_name)
     cmd = full_cmd[:, list(stand_cmd_idxs)]
     standing = torch.linalg.vector_norm(cmd, dim=1) < 1.0e-3
     on_flat = _terrain_type_mask(env, ('flat',))
     on_slope = _terrain_type_mask(env, SLOPE_TERRAINS)
     on_stairs_down = _terrain_type_mask(env, STAIRS_DOWN_TERRAINS)
+    on_stairs_up = _terrain_type_mask(env, STAIRS_UP_TERRAINS)
+    grav_raw = getattr(data, 'projected_gravity_b', None)
+    pitch = None
+    if grav_raw is not None:
+        g = tensor(grav_raw)
+        down = (-g[:, 2]).clamp_min(1.0e-6)
+        pitch = torch.atan2(g[:, 0], torch.hypot(g[:, 1], down))
+        if float(stairs_pitch_comp_front) != 0.0 or float(stairs_pitch_comp_rear) != 0.0:
+            joint_names = getattr(robot, 'joint_names', None)
+            cache = _robot_cache(robot)
+            ckey = ('stair_pitch_comp_v1', ids, tuple(joint_names) if joint_names is not None else None,
+                    float(stairs_pitch_comp_front), float(stairs_pitch_comp_rear), q.device, q.dtype)
+            comp_vec = cache.get(ckey)
+            if comp_vec is None:
+                vec = [0.0] * len(ids)
+                if joint_names is not None:
+                    for k, idx in enumerate(ids):
+                        jn = joint_names[idx]
+                        if jn == 'fr_thigh_joint':
+                            vec[k] = -float(stairs_pitch_comp_front)
+                        elif jn == 'fl_thigh_joint':
+                            vec[k] = +float(stairs_pitch_comp_front)
+                        elif jn == 'rr_thigh_joint':
+                            vec[k] = -float(stairs_pitch_comp_rear)
+                        elif jn == 'rl_thigh_joint':
+                            vec[k] = +float(stairs_pitch_comp_rear)
+                comp_vec = q.new_tensor(vec)
+                cache[ckey] = comp_vec
+            on_stairs = on_stairs_down | on_stairs_up
+            p_clamped = pitch.clamp(-float(stairs_pitch_clamp_rad), float(stairs_pitch_clamp_rad))
+            stair_target = target + p_clamped.unsqueeze(1) * comp_vec.unsqueeze(0)
+            target = torch.where(on_stairs.unsqueeze(1), stair_target, target)
+    diff = q - target
+    dev = diff.abs().sum(dim=1)
+    if float(l2_scale) != 0.0:
+        dev = dev + float(l2_scale) * diff.square().sum(dim=1)
     flat_scale = float(flat_moving_scale)
     slope_s = float(slope_scale)
     if float(flat_highspeed_scale) > flat_scale and full_cmd.shape[1] >= 2:
@@ -607,13 +649,26 @@ def flat_rolling_posture_l1(env, asset_cfg, command_name='base_velocity', flat_m
         sd_scale_t = torch.where(sd_turning, 1.0, sd_scale_val)
     else:
         sd_scale_t = torch.full_like(dev, sd_scale_val)
+    if sd_scale_val > 1.0 and pitch is not None and float(emergency_pitch_deg) > 0.0:
+        p_lo = math.radians(float(emergency_pitch_deg))
+        emerg_gate = (1.0 - (pitch.abs() - p_lo).clamp_min(0.0) / math.radians(14.0)).clamp(0.0, 1.0)
+        sd_scale_t = 1.0 + (sd_scale_t - 1.0) * emerg_gate
+    su_scale_val = float(stairs_up_scale)
+    if su_scale_val > 1.0 and full_cmd.shape[1] >= 3:
+        su_turning = full_cmd[:, 2].abs() >= 0.25
+        su_scale_t = torch.where(su_turning, 1.0, su_scale_val)
+    else:
+        su_scale_t = torch.full_like(dev, su_scale_val)
     scale = torch.where(
         on_flat & standing, float(stand_still_scale),
         torch.where(
             on_flat, flat_scale_t,
             torch.where(
                 on_slope, slope_scale_t,
-                torch.where(on_stairs_down, sd_scale_t, 1.0),
+                torch.where(
+                    on_stairs_down, sd_scale_t,
+                    torch.where(on_stairs_up, su_scale_t, 1.0),
+                ),
             ),
         ),
     )
@@ -1480,6 +1535,7 @@ class StairStraightCourse(ManagerTermBase):
         max_wz_rad_s: float = 0.05,
         yaw_deadband_rad: float = STAIR_STRAIGHT_YAW_DEADBAND_RAD,
         roll_deadband: float = STAIR_STRAIGHT_ROLL_DEADBAND,
+        roll_l1_weight: float = STAIR_STRAIGHT_ROLL_L1_WEIGHT,
         roll_weight: float = STAIR_STRAIGHT_ROLL_WEIGHT,
         yaw_l1_weight: float = STAIR_STRAIGHT_YAW_L1_WEIGHT,
         yaw_weight: float = STAIR_STRAIGHT_YAW_WEIGHT,
@@ -1564,7 +1620,7 @@ class StairStraightCourse(ManagerTermBase):
             gy_excess = (g[:, 1].abs() - float(roll_deadband)).clamp_min(0.0)
             roll_cost = torch.where(
                 on_stairs_up & self.is_square_stair,
-                float(roll_weight) * gy_excess.square(),
+                float(roll_l1_weight) * gy_excess + float(roll_weight) * gy_excess.square(),
                 0.0,
             )
 
@@ -2549,26 +2605,32 @@ def knee_collapse_guard_l2(
     max_penalty: float = 4.0,
     command_name: str = 'base_velocity',
     pure_yaw_min_calf_rad: float | None = None,
+    thigh_asset_cfg=None,
     stairs_down_trailing_min_calf_rad: float | None = None,
     stairs_down_leading_min_calf_rad: float | None = None,
+    stairs_down_trailing_thigh_margin_rad: float | None = None,
     stairs_down_scale: float = 0.0,
+    stairs_up_min_calf_rad: float | None = None,
+    stairs_up_scale: float = 0.0,
     emergency_pitch_deg: float = STAIRS_DOWN_EMERGENCY_PITCH_DEG,
 ) -> torch.Tensor:
-    """Unilateral quadratic penalty when any knee collapses below ``min_calf_rad`` on flat/slopes
-    or drags below the trailing/leading axle knee floors on straight ``stairs_down``.
+    """Unilateral quadratic penalty when any knee collapses below ``min_calf_rad`` on flat/slopes,
+    drags behind gravity-aligned upright stance on straight ``stairs_down``, or crushes flat into
+    the chassis on straight ``stairs_up``.
 
     Signed knee angle follows Thunder V5 URDF POSE (FR:+1.96, FL:-1.96, RR:-1.96, RL:+1.96),
     where smaller magnitude means collapsing/buckling toward the chassis (or trailing rear-leg drag
-    on stairs_down). Zero on stairs_up/boxes so climbing retains full leg-tuck clearance; optionally
-    relaxes to ``pure_yaw_min_calf_rad`` strictly on smooth pure-yaw commands, and on ``stairs_down``
-    applies a direction-aware trailing/leading axle knee floor (exempt on active stair turns
-    ``|cmd_wz| >= 0.25`` and linearly attenuated above ``emergency_pitch_deg`` so downhill shove
-    catches remain unrestricted).
+    on stairs_down). Signed thigh angle (FR:-1, FL:+1, RR:+1, RL:-1 -> +0.93 at X_POSE) increases
+    when trailing legs swing backward behind the hips on stairs_down; penalizing excess beyond
+    ``(0.93 - downhill_pitch + margin)`` forms an iron wall against horizontal rear-leg dragging.
+    All stair guards exempt active turns (``|cmd_wz| >= 0.25``) and downhill guards linearly
+    attenuate above ``emergency_pitch_deg`` so C8_02 shove catches remain unrestricted.
     """
     robot = env.scene[asset_cfg.name]
     data = robot.data
     ids = tuple(asset_cfg.joint_ids)
-    q = tensor(data.joint_pos)[:, ids]
+    q_all = tensor(data.joint_pos)
+    q = q_all[:, ids]
     joint_names = getattr(robot, 'joint_names', None)
     cache = _robot_cache(robot)
     ckey = ('calf_signs_v2', ids, tuple(joint_names) if joint_names is not None else None,
@@ -2598,12 +2660,21 @@ def knee_collapse_guard_l2(
     cost = deficit.square().sum(dim=1).clamp(max=float(max_penalty))
     grav_raw = getattr(data, 'projected_gravity_b', None)
     upright_gate = None
+    pitch_signed = None
     if grav_raw is not None:
         g = tensor(grav_raw)
         upright_gate = (-g[:, 2]).clamp(0.0, 0.7) / 0.7
+        down = (-g[:, 2]).clamp_min(1.0e-6)
+        pitch_signed = torch.atan2(g[:, 0], torch.hypot(g[:, 1], down))
         cost = cost * upright_gate
     on_smooth = _terrain_type_mask(env, smooth_terrains)
     out = torch.where(on_smooth, cost, 0.0)
+    cmd = cmd_mgr.get_command(command_name) if cmd_mgr is not None else None
+    turning = (
+        (cmd[:, 2].abs() >= 0.25)
+        if (cmd is not None and cmd.shape[1] >= 3)
+        else torch.zeros(q.shape[0], device=q.device, dtype=torch.bool)
+    )
     if float(stairs_down_scale) > 0.0 and stairs_down_trailing_min_calf_rad is not None:
         lead_min = (
             float(stairs_down_leading_min_calf_rad)
@@ -2611,25 +2682,54 @@ def knee_collapse_guard_l2(
             else float(stairs_down_trailing_min_calf_rad)
         )
         trail_min = float(stairs_down_trailing_min_calf_rad)
-        if cmd_mgr is not None:
-            cmd = cmd_mgr.get_command(command_name)
-            going_backward = cmd[:, 0] < -0.05
-            sd_turning = cmd[:, 2].abs() >= 0.25 if cmd.shape[1] >= 3 else torch.zeros(q.shape[0], device=q.device, dtype=torch.bool)
-        else:
-            going_backward = torch.zeros(q.shape[0], device=q.device, dtype=torch.bool)
-            sd_turning = torch.zeros(q.shape[0], device=q.device, dtype=torch.bool)
+        going_backward = (
+            (cmd[:, 0] < -0.05)
+            if cmd is not None
+            else torch.zeros(q.shape[0], device=q.device, dtype=torch.bool)
+        )
         is_trailing = torch.where(going_backward.unsqueeze(1), is_front.unsqueeze(0), ~is_front.unsqueeze(0))
         sd_min = torch.where(is_trailing, trail_min, lead_min)
-        sd_cost = (sd_min - signed_calf).clamp_min(0.0).square().sum(dim=1).clamp(max=float(max_penalty))
-        sd_cost = torch.where(sd_turning, 0.0, sd_cost)
+        sd_raw = (sd_min - signed_calf).clamp_min(0.0).square().sum(dim=1)
+        if thigh_asset_cfg is not None and stairs_down_trailing_thigh_margin_rad is not None:
+            th_ids = tuple(thigh_asset_cfg.joint_ids)
+            tkey = ('thigh_trail_v1', th_ids, tuple(joint_names) if joint_names is not None else None, q.device, q.dtype)
+            th_cached = cache.get(tkey)
+            if th_cached is None:
+                if joint_names is not None and all(joint_names[idx].startswith(('fr_', 'fl_', 'rr_', 'rl_')) for idx in th_ids):
+                    th_s = [(1.0 if joint_names[idx].startswith(('fl_', 'rr_')) else -1.0) for idx in th_ids]
+                    th_f = [joint_names[idx].startswith(('fr_', 'fl_')) for idx in th_ids]
+                else:
+                    th_s = [-1.0, 1.0, 1.0, -1.0][:len(th_ids)]
+                    half_t = len(th_ids) // 2
+                    th_f = [i < half_t for i in range(len(th_ids))]
+                th_cached = (q.new_tensor(th_s), torch.tensor(th_f, device=q.device, dtype=torch.bool))
+                cache[tkey] = th_cached
+            th_signs, th_is_front = th_cached
+            signed_thigh = q_all[:, th_ids] * th_signs
+            th_is_trailing = torch.where(going_backward.unsqueeze(1), th_is_front.unsqueeze(0), ~th_is_front.unsqueeze(0))
+            if pitch_signed is not None:
+                p_clamped = pitch_signed.clamp(-0.62, 0.62)
+                downhill_pitch = torch.where(going_backward, -p_clamped, p_clamped).clamp_min(0.0)
+            else:
+                downhill_pitch = torch.zeros(q.shape[0], device=q.device, dtype=q.dtype)
+            max_trail_thigh = (0.93 - downhill_pitch + float(stairs_down_trailing_thigh_margin_rad)).unsqueeze(1)
+            trail_exc = torch.where(th_is_trailing, (signed_thigh - max_trail_thigh).clamp_min(0.0), 0.0)
+            sd_raw = sd_raw + trail_exc.square().sum(dim=1)
+        sd_cost = sd_raw.clamp(max=float(max_penalty))
+        sd_cost = torch.where(turning, 0.0, sd_cost)
         if grav_raw is not None:
             if float(emergency_pitch_deg) > 0.0:
-                down = (-g[:, 2]).clamp_min(1.0e-6)
-                pitch = torch.atan2(g[:, 0].abs(), torch.hypot(g[:, 1], down))
                 p_lo = math.radians(float(emergency_pitch_deg))
-                emerg_gate = (1.0 - (pitch - p_lo).clamp_min(0.0) / math.radians(14.0)).clamp(0.0, 1.0)
+                emerg_gate = (1.0 - (pitch_signed.abs() - p_lo).clamp_min(0.0) / math.radians(14.0)).clamp(0.0, 1.0)
                 sd_cost = sd_cost * emerg_gate
             sd_cost = sd_cost * upright_gate
         on_sd = (~on_smooth) & _terrain_type_mask(env, STAIRS_DOWN_TERRAINS)
         out = torch.where(on_sd, float(stairs_down_scale) * sd_cost, out)
+    if float(stairs_up_scale) > 0.0 and stairs_up_min_calf_rad is not None:
+        su_cost = (float(stairs_up_min_calf_rad) - signed_calf).clamp_min(0.0).square().sum(dim=1).clamp(max=float(max_penalty))
+        su_cost = torch.where(turning, 0.0, su_cost)
+        if upright_gate is not None:
+            su_cost = su_cost * upright_gate
+        on_su = (~on_smooth) & _terrain_type_mask(env, STAIRS_UP_TERRAINS)
+        out = torch.where(on_su, float(stairs_up_scale) * su_cost, out)
     return out

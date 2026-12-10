@@ -93,6 +93,7 @@ from .config import (
     FRESH_STAIRS_DOWN_POSTURE_SCALE,
     FRESH_STAIRS_DOWN_SYMMETRY_SCALE,
     FRESH_STAIRS_DOWN_WHEEL_AIR_SCALE,
+    FRESH_STAIRS_UP_POSTURE_SCALE,
     FRESH_STAND_STILL_POSTURE_SCALE,
     FRESH_TARGET_HEIGHT,
     FRESH_TOUCHDOWN_STAIRS_DOWN_SCALE,
@@ -121,6 +122,9 @@ from .config import (
     KNEE_COLLAPSE_STAIRS_DOWN_LEADING_MIN_CALF_RAD,
     KNEE_COLLAPSE_STAIRS_DOWN_SCALE,
     KNEE_COLLAPSE_STAIRS_DOWN_TRAILING_MIN_CALF_RAD,
+    KNEE_COLLAPSE_STAIRS_DOWN_TRAILING_THIGH_MARGIN_RAD,
+    KNEE_COLLAPSE_STAIRS_UP_MIN_CALF_RAD,
+    KNEE_COLLAPSE_STAIRS_UP_SCALE,
     LEG_ACTUATOR_VELOCITY_LIMIT_RAD_S,
     LEG_TORQUE_BARRIER_MAX_PENALTY,
     LEG_TORQUE_BARRIER_NM,
@@ -180,6 +184,7 @@ from .config import (
     STAIR_STRAIGHT_DOWN_SCALE,
     STAIR_STRAIGHT_MAX_PENALTY,
     STAIR_STRAIGHT_ROLL_DEADBAND,
+    STAIR_STRAIGHT_ROLL_L1_WEIGHT,
     STAIR_STRAIGHT_ROLL_WEIGHT,
     STAIR_STRAIGHT_VY_DEADBAND_MPS,
     STAIR_STRAIGHT_VY_L1_WEIGHT,
@@ -200,6 +205,9 @@ from .config import (
     STAIRS_DOWN_MAX_VZ_MPS,
     STAIRS_DOWN_SOFT_DESCENT_MAX_PENALTY,
     STAIRS_DOWN_SOFT_DESCENT_WEIGHT,
+    STAIRS_POSTURE_PITCH_CLAMP_RAD,
+    STAIRS_POSTURE_PITCH_COMP_FRONT,
+    STAIRS_POSTURE_PITCH_COMP_REAR,
     TERRAIN_BASE_FRICTION,
     TERRAIN_SCHEMA,
     THUNDER_WHEEL_RADIUS_M,
@@ -244,6 +252,7 @@ from .mdp import terms as mdp
 LEGS=SceneEntityCfg('robot',joint_names=list(LEG_JOINTS),preserve_order=True)
 ALL_ACTUATED=SceneEntityCfg('robot',joint_names=list(JOINTS),preserve_order=True)
 HIPS=SceneEntityCfg('robot',joint_names=['fr_hip_joint','fl_hip_joint','rr_hip_joint','rl_hip_joint'],preserve_order=True)
+THIGHS=SceneEntityCfg('robot',joint_names=['fr_thigh_joint','fl_thigh_joint','rr_thigh_joint','rl_thigh_joint'],preserve_order=True)
 CALVES=SceneEntityCfg('robot',joint_names=['fr_calf_joint','fl_calf_joint','rr_calf_joint','rl_calf_joint'],preserve_order=True)
 THIGH_CALF=SceneEntityCfg('robot',joint_names=[j for j in LEG_JOINTS if not j.endswith('_hip_joint')],preserve_order=True)
 WHEELS=SceneEntityCfg('robot',joint_names=list(JOINTS[12:]),preserve_order=True)
@@ -384,7 +393,8 @@ class FreshRewardsCfg(RewardsCfg):
                 'wheel_axis_signs':URDF_WHEEL_AXIS_SIGNS})
     stair_straight_course_l2=RewardTermCfg(func=mdp.StairStraightCourse,weight=STAIR_STRAIGHT_COURSE_WEIGHT,
         params={'command_name':'base_velocity','yaw_deadband_rad':STAIR_STRAIGHT_YAW_DEADBAND_RAD,
-                'roll_deadband':STAIR_STRAIGHT_ROLL_DEADBAND,'roll_weight':STAIR_STRAIGHT_ROLL_WEIGHT,
+                'roll_deadband':STAIR_STRAIGHT_ROLL_DEADBAND,'roll_l1_weight':STAIR_STRAIGHT_ROLL_L1_WEIGHT,
+                'roll_weight':STAIR_STRAIGHT_ROLL_WEIGHT,
                 'yaw_l1_weight':STAIR_STRAIGHT_YAW_L1_WEIGHT,
                 'yaw_weight':STAIR_STRAIGHT_YAW_WEIGHT,
                 'vy_deadband_mps':STAIR_STRAIGHT_VY_DEADBAND_MPS,'vy_l1_weight':STAIR_STRAIGHT_VY_L1_WEIGHT,
@@ -432,8 +442,13 @@ class FreshRewardsCfg(RewardsCfg):
         params={'command_name':'base_velocity','asset_cfg':SceneEntityCfg('robot',joint_names=['.*_(thigh|calf)_joint']),
                 'flat_moving_scale':FRESH_FLAT_POSTURE_SCALE,'stand_still_scale':FRESH_STAND_STILL_POSTURE_SCALE,
                 'slope_scale':FRESH_SLOPE_POSTURE_SCALE,'stairs_down_scale':FRESH_STAIRS_DOWN_POSTURE_SCALE,
+                'stairs_up_scale':FRESH_STAIRS_UP_POSTURE_SCALE,
                 'l2_scale':FRESH_POSTURE_L2_SCALE,'pure_yaw_scale':FRESH_PURE_YAW_POSTURE_SCALE,
-                'flat_highspeed_scale':FRESH_FLAT_HIGHSPEED_POSTURE_SCALE})
+                'flat_highspeed_scale':FRESH_FLAT_HIGHSPEED_POSTURE_SCALE,
+                'stairs_pitch_comp_front':STAIRS_POSTURE_PITCH_COMP_FRONT,
+                'stairs_pitch_comp_rear':STAIRS_POSTURE_PITCH_COMP_REAR,
+                'stairs_pitch_clamp_rad':STAIRS_POSTURE_PITCH_CLAMP_RAD,
+                'emergency_pitch_deg':STAIRS_DOWN_EMERGENCY_PITCH_DEG})
     smooth_leg_symmetry_l2=RewardTermCfg(func=mdp.smooth_leg_symmetry_l2,weight=FRESH_SMOOTH_SYMMETRY_WEIGHT,
         params={'command_name':'base_velocity','asset_cfg':LEGS,'lateral_std':FRESH_SMOOTH_SYMMETRY_LAT_STD,
                 'stairs_down_scale':FRESH_STAIRS_DOWN_SYMMETRY_SCALE,
@@ -516,12 +531,15 @@ class FreshRewardsCfg(RewardsCfg):
                 'max_penalty':REGEN_POWER_BARRIER_MAX_PENALTY,
                 'stairs_down_transient_scale':REGEN_STAIRS_DOWN_TRANSIENT_SCALE})
     knee_collapse_guard_l2=RewardTermCfg(func=mdp.knee_collapse_guard_l2,weight=KNEE_COLLAPSE_GUARD_L2_WEIGHT,
-        params={'asset_cfg':CALVES,'min_calf_rad':KNEE_COLLAPSE_MIN_CALF_RAD,
+        params={'asset_cfg':CALVES,'thigh_asset_cfg':THIGHS,'min_calf_rad':KNEE_COLLAPSE_MIN_CALF_RAD,
                 'smooth_terrains':mdp.SMOOTH_ROLLING_TERRAINS + mdp.CROSSFALL_TERRAINS,
                 'command_name':'base_velocity','pure_yaw_min_calf_rad':KNEE_COLLAPSE_PURE_YAW_MIN_CALF_RAD,
                 'stairs_down_trailing_min_calf_rad':KNEE_COLLAPSE_STAIRS_DOWN_TRAILING_MIN_CALF_RAD,
                 'stairs_down_leading_min_calf_rad':KNEE_COLLAPSE_STAIRS_DOWN_LEADING_MIN_CALF_RAD,
+                'stairs_down_trailing_thigh_margin_rad':KNEE_COLLAPSE_STAIRS_DOWN_TRAILING_THIGH_MARGIN_RAD,
                 'stairs_down_scale':KNEE_COLLAPSE_STAIRS_DOWN_SCALE,
+                'stairs_up_min_calf_rad':KNEE_COLLAPSE_STAIRS_UP_MIN_CALF_RAD,
+                'stairs_up_scale':KNEE_COLLAPSE_STAIRS_UP_SCALE,
                 'emergency_pitch_deg':STAIRS_DOWN_EMERGENCY_PITCH_DEG})
 
 
