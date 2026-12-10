@@ -117,6 +117,7 @@ from .config import (
     FRESH_ROUGH_STRIDE_STUTTER_SCALE,
     FRESH_ROUGH_SWING_CLEARANCE_AHEAD_M,
     FRESH_ROUGH_SWING_CLEARANCE_ALLOW_SINGLE,
+    FRESH_ROUGH_SWING_CLEARANCE_SINGLE_SCALE,
     FRESH_ROUGH_SWING_CLEARANCE_ENTRY_SCALE,
     FRESH_ROUGH_SWING_CLEARANCE_MAX_DOWN_PITCH_DEG,
     FRESH_ROUGH_SWING_CLEARANCE_OVER_TREAD_M,
@@ -173,10 +174,14 @@ from .config import (
     FRESH_UNEVEN_STUMBLE_REVERSE_SCRUB_SCALE,
     FRESH_UNEVEN_STUMBLE_WALL_SCRUB_SCALE,
     FRESH_UNEVEN_STUMBLE_WEIGHT,
+    FRESH_VELOCITY_STALL_DEEP_RATIO,
+    FRESH_VELOCITY_STALL_DEEP_SCALE,
+    FRESH_VELOCITY_STALL_FLAT_TARGET_RATIO,
     FRESH_VELOCITY_STALL_GRACE_STEPS,
     FRESH_VELOCITY_STALL_MAX_DEFICIT,
     FRESH_VELOCITY_STALL_MIN_CMD,
     FRESH_VELOCITY_STALL_SMOOTH_TARGET_RATIO,
+    FRESH_VELOCITY_STALL_STAIRS_DOWN_TARGET_RATIO,
     FRESH_VELOCITY_STALL_TARGET_RATIO,
     FRESH_VELOCITY_STALL_WEIGHT,
     FRESH_WHEEL_AIR_SPEED_MARGIN,
@@ -350,18 +355,24 @@ class FreshRewardsCfg(RewardsCfg):
     track_lin_vel_xy_exp=RewardTermCfg(func=mdp.intended_track_lin_vel_xy_exp,weight=FRESH_TRACK_LIN_VEL_XY_WEIGHT,
         params={'command_name':'base_velocity','std':FRESH_TRACK_LIN_VEL_XY_STD,
                 'smooth_std':FRESH_TRACK_LIN_VEL_XY_SMOOTH_STD,
-                'smooth_terrains':mdp.SMOOTH_ROLLING_TERRAINS+mdp.CROSSFALL_TERRAINS})
+                'smooth_terrains':('flat',)})
     track_ang_vel_z_exp=RewardTermCfg(func=go2_rewards.track_ang_vel_z_exp,weight=FRESH_TRACK_ANG_VEL_Z_WEIGHT,
         params={'command_name':'base_velocity','std':FRESH_TRACK_YAW_STD})
     ang_vel_z_err_l2=RewardTermCfg(func=mdp.ang_vel_z_err_l2,weight=FRESH_ANG_VEL_Z_ERR_L2_WEIGHT,
         params={'command_name':'base_velocity','max_penalty':FRESH_ANG_VEL_Z_ERR_L2_MAX})
-    # Intended-heading anti-stall, smooth-slope 65% speed floor & active stair/slope hill-hold drift guard.
+    # Intended-heading anti-stall: exact v0.6.7 50% upstairs / 65% slope, 75% flat-only, 62% downstairs + <25% stair deep-stall kicker.
     velocity_stall_penalty=RewardTermCfg(func=mdp.velocity_stall_penalty,weight=FRESH_VELOCITY_STALL_WEIGHT,
         params={'command_name':'base_velocity','min_cmd_speed':FRESH_VELOCITY_STALL_MIN_CMD,
                 'target_ratio':FRESH_VELOCITY_STALL_TARGET_RATIO,'max_deficit':FRESH_VELOCITY_STALL_MAX_DEFICIT,
                 'grace_steps':FRESH_VELOCITY_STALL_GRACE_STEPS,
                 'smooth_target_ratio':FRESH_VELOCITY_STALL_SMOOTH_TARGET_RATIO,
                 'smooth_terrains':mdp.SMOOTH_ROLLING_TERRAINS,
+                'flat_target_ratio':FRESH_VELOCITY_STALL_FLAT_TARGET_RATIO,
+                'stairs_down_target_ratio':FRESH_VELOCITY_STALL_STAIRS_DOWN_TARGET_RATIO,
+                'stairs_down_terrains':mdp.STAIRS_DOWN_TERRAINS,
+                'deep_stall_ratio':FRESH_VELOCITY_STALL_DEEP_RATIO,
+                'deep_stall_scale':FRESH_VELOCITY_STALL_DEEP_SCALE,
+                'deep_stall_terrains':mdp.STAIRS_UP_TERRAINS+mdp.STAIRS_DOWN_TERRAINS,
                 'hold_drift_scale':FRESH_HILL_HOLD_DRIFT_SCALE,
                 'hold_l1_scale':FRESH_HILL_HOLD_L1_SCALE,
                 'hold_cmd_max':FRESH_HILL_HOLD_CMD_MAX,
@@ -535,6 +546,7 @@ class FreshRewardsCfg(RewardsCfg):
                 'ahead_look_m':FRESH_ROUGH_SWING_CLEARANCE_AHEAD_M,
                 'over_tread_margin_m':FRESH_ROUGH_SWING_CLEARANCE_OVER_TREAD_M,
                 'allow_single_swing':FRESH_ROUGH_SWING_CLEARANCE_ALLOW_SINGLE,
+                'single_swing_scale':FRESH_ROUGH_SWING_CLEARANCE_SINGLE_SCALE,
                 'flat_turn_cmd_threshold':FRESH_SMOOTH_WHEEL_AIRBORNE_TURN_CMD,
                 'flat_turn_target_clearance_m':FRESH_FLAT_TURN_SWING_CLEARANCE_TARGET_M,
                 'flat_turn_scale':FRESH_FLAT_TURN_SWING_CLEARANCE_SCALE})

@@ -446,18 +446,12 @@ def build_offset_pavers_mesh(
     h = _lerp(height_range[0], height_range[1], d)
     bottom_z = -float(base_thickness)
 
-    y_outer = 2.70
+    y_outer = 2.80
     x_pad = 1.15
     x_end = 3.65
     n_rows = 5
     dx = (x_end - x_pad) / float(n_rows)  # 0.50 m cadence matching 6/9 staggered garden pavers
-    # v0.7.3: 12 symmetric 0.45 m strips (< 0.46 m robot wheel track) so every spawn straddles a seam
-    # while keeping N=12 even so mirror_y=True stays an exact y -> -y reflection.
-    y_strips = (
-        -y_outer, -2.25, -1.80, -1.35, -0.90, -0.45,
-        0.0,
-        0.45, 0.90, 1.35, 1.80, 2.25, y_outer,
-    )
+    y_strips = (-y_outer, -1.60, -0.80, 0.0, 0.80, 1.60, y_outer)
     # Per-row (high_scale, low_scale) varying across steps like real garden stepping stones (8-15 cm @ L9)
     row_scales = (
         (0.75, 0.20),

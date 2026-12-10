@@ -692,6 +692,12 @@ def velocity_stall_penalty(
     grace_steps: int = 20,
     smooth_target_ratio: float | None = None,
     smooth_terrains=None,
+    flat_target_ratio: float | None = None,
+    stairs_down_target_ratio: float | None = None,
+    stairs_down_terrains=STAIRS_DOWN_TERRAINS,
+    deep_stall_ratio: float = 0.0,
+    deep_stall_scale: float = 0.0,
+    deep_stall_terrains=None,
     hold_drift_scale: float = 0.0,
     hold_l1_scale: float = 0.0,
     hold_cmd_max: float = 0.05,
@@ -701,9 +707,11 @@ def velocity_stall_penalty(
     """Penalize stalling/U-turning below ``target_ratio`` and optional hill-hold drift on stairs/slopes.
 
     Evaluated in the intended-heading frame (``intended_lin_vel_xy``): exact 0.0 when advancing at
-    >= ``target_ratio`` along intended heading; optionally enforces a tighter ``smooth_target_ratio``
-    on flat/slope terrains (curbing ramp-entry drops) and penalizes creeping when commanded [0,0,0]
-    on stairs/slopes (``hold_drift_scale > 0``). Exact L/R mirror invariant.
+    >= ``target_ratio`` along intended heading; optionally enforces distinct ratios on smooth slopes
+    (``smooth_target_ratio``), flat ground (``flat_target_ratio``), and descending stairs
+    (``stairs_down_target_ratio``), plus an optional convex deep-stall kicker strictly below
+    ``deep_stall_ratio`` on ``deep_stall_terrains`` to crush Step-1/lip hesitation without rushing
+    steady climbs. Exact L/R mirror invariant.
     """
     cmd = env.command_manager.get_command(command_name)
     cmd_xy = cmd[:, :2]
@@ -716,7 +724,20 @@ def velocity_stall_penalty(
         s_terrains = SMOOTH_ROLLING_TERRAINS if smooth_terrains is None else smooth_terrains
         on_smooth = _terrain_type_mask(env, s_terrains)
         eff_ratio = torch.where(on_smooth, max(float(smooth_target_ratio), 1.0e-3), eff_ratio)
+    if flat_target_ratio is not None:
+        on_flat = _terrain_type_mask(env, ('flat',))
+        eff_ratio = torch.where(on_flat, max(float(flat_target_ratio), 1.0e-3), eff_ratio)
+    if stairs_down_target_ratio is not None and stairs_down_terrains:
+        on_down = _terrain_type_mask(env, stairs_down_terrains)
+        eff_ratio = torch.where(on_down, max(float(stairs_down_target_ratio), 1.0e-3), eff_ratio)
     deficit = (1.0 - ratio / eff_ratio).clamp(min=0.0, max=float(max_deficit))
+    if float(deep_stall_ratio) > 0.0 and float(deep_stall_scale) > 0.0:
+        deep_def = (1.0 - ratio / max(float(deep_stall_ratio), 1.0e-3)).clamp(min=0.0, max=1.5)
+        deep_add = float(deep_stall_scale) * deep_def.square()
+        if deep_stall_terrains:
+            on_deep = _terrain_type_mask(env, deep_stall_terrains)
+            deep_add = torch.where(on_deep, deep_add, 0.0)
+        deficit = (deficit + deep_add).clamp(max=float(max_deficit))
     active = cmd_speed > float(min_cmd_speed)
     ep_buf = getattr(env, 'episode_length_buf', None)
     past_grace = (ep_buf >= int(grace_steps)) if (ep_buf is not None and int(grace_steps) > 0) else torch.ones_like(active)
@@ -2415,6 +2436,7 @@ def rough_swing_clearance_reward(env, sensor_cfg, thigh_cfg, wheel_cfg, command_
                                  exclude_terrains=(), tent_decay=False,
                                  wheel_radius_m=0.10, ahead_look_m=0.18,
                                  over_tread_margin_m=0.05, allow_single_swing=True,
+                                 single_swing_scale=1.0,
                                  flat_turn_cmd_threshold=None,
                                  flat_turn_target_clearance_m=0.075,
                                  flat_turn_scale=1.0):
@@ -2437,11 +2459,12 @@ def rough_swing_clearance_reward(env, sensor_cfg, thigh_cfg, wheel_cfg, command_
         single_swing = single_mask[:, None] * (1.0 - c)
         if fresh_air is not None:
             single_swing = single_swing * fresh_air
+        s_scale = max(float(single_swing_scale), 0.0)
         allowed_swing = torch.stack((
-            diag_b + single_swing[:, 0],
-            diag_a + single_swing[:, 1],
-            diag_a + single_swing[:, 2],
-            diag_b + single_swing[:, 3],
+            diag_b + s_scale * single_swing[:, 0],
+            diag_a + s_scale * single_swing[:, 1],
+            diag_a + s_scale * single_swing[:, 2],
+            diag_b + s_scale * single_swing[:, 3],
         ), dim=1).clamp(max=1.0)
     else:
         allowed_swing = torch.stack((diag_b, diag_a, diag_a, diag_b), dim=1)
