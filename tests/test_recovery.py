@@ -1619,6 +1619,56 @@ class TestRecoveryConfigAndSafety(unittest.TestCase):
         self.assertGreater(float(lift[3]), 0.55)
         self.assertAlmostEqual(float(lift[4]), 0.0, places=4)
 
+        # 6. Tight calf/thigh envelope + bus_regen_power_excess & 16-joint leg_mech_power_l2
+        from thunder_lab3.tasks.recovery.mdp.rewards import bus_regen_power_excess, leg_mech_power_l2
+
+        self.assertLessEqual(fb_lim["fr_calf_joint"][1], 2.65)
+        self.assertGreaterEqual(fb_lim["fl_calf_joint"][0], -2.65)
+        self.assertLessEqual(abs(fb_lim["fr_thigh_joint"][0]), 2.76)
+
+        class _MockRegenEnv:
+            common_step_counter = 1800
+            _recovery_reward_step_cache = (
+                1800,
+                {
+                    "state": {
+                        "cw": 1.0,
+                        # row 0: pure motoring (+600 W legs, +80 W wheels) -> 0 regen
+                        # row 1: gentle regen (120 W <= 160 W threshold) -> 0 regen excess
+                        # row 2: hard landing back-drive regen (600 W legs + 200 W wheels = 800 W) -> strong penalty
+                        "tau_leg": torch.tensor([
+                            [50.0] + [0.0] * 11,
+                            [-30.0] + [0.0] * 11,
+                            [-60.0] + [0.0] * 11,
+                        ]),
+                        "dq_leg": torch.tensor([
+                            [12.0] + [0.0] * 11,
+                            [4.0] + [0.0] * 11,
+                            [10.0] + [0.0] * 11,
+                        ]),
+                        "tau_whl": torch.tensor([
+                            [10.0, 0.0, 0.0, 0.0],
+                            [0.0, 0.0, 0.0, 0.0],
+                            [-10.0, -10.0, 0.0, 0.0],
+                        ]),
+                        "dq_whl": torch.tensor([
+                            [8.0, 0.0, 0.0, 0.0],
+                            [0.0, 0.0, 0.0, 0.0],
+                            [10.0, 10.0, 0.0, 0.0],
+                        ]),
+                    }
+                },
+            )
+
+        reg = bus_regen_power_excess(_MockRegenEnv(), threshold_w=160.0, scale_w=160.0, max_excess=15.0)
+        self.assertEqual(float(reg[0]), 0.0)
+        self.assertEqual(float(reg[1]), 0.0)
+        self.assertAlmostEqual(float(reg[2]), 15.0, places=4)  # ((800-160)/160)^2 = 16 -> clamped to 15
+        p_leg = leg_mech_power_l2(_MockRegenEnv(), scale_w=320.0, include_wheels=False)
+        p_all = leg_mech_power_l2(_MockRegenEnv(), scale_w=320.0, include_wheels=True)
+        self.assertGreater(float(p_all[0]), float(p_leg[0]))
+        self.assertGreater(float(p_all[2]), float(p_leg[2]))
+
 
 if __name__ == "__main__":
     unittest.main()

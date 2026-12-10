@@ -1076,11 +1076,28 @@ def leg_peak_torque_excess(env, threshold_nm: float = 65.0, scale_nm: float = 20
     return s["cw"] * ((peak - float(threshold_nm)).clamp_min(0.0) / float(scale_nm)).square()
 
 
-def leg_mech_power_l2(env, scale_w: float = 300.0) -> torch.Tensor:
+def leg_mech_power_l2(env, scale_w: float = 300.0, include_wheels: bool = False) -> torch.Tensor:
     """Penalizes high instantaneous mechanical power sum(|tau_i * dq_i|) to cut current spikes & battery sag."""
     s = _shared_state(env)
     p_mech = (s["tau_leg"] * s["dq_leg"]).abs().sum(dim=1)
+    if include_wheels and "tau_whl" in s and "dq_whl" in s:
+        p_mech = p_mech + (s["tau_whl"] * s["dq_whl"]).abs().sum(dim=1)
     return s["cw"] * (p_mech / float(scale_w)).clamp(max=10.0).square()
+
+
+def bus_regen_power_excess(
+    env,
+    threshold_w: float = 160.0,
+    scale_w: float = 160.0,
+    max_excess: float = 15.0,
+) -> torch.Tensor:
+    """Suppresses shared-bus regenerative back-drive spikes sum(max(-tau_i * dq_i, 0)) across all 16 motors (prevents OV trips)."""
+    s = _shared_state(env)
+    p_reg = (-(s["tau_leg"] * s["dq_leg"])).clamp_min(0.0).sum(dim=1)
+    if "tau_whl" in s and "dq_whl" in s:
+        p_reg = p_reg + (-(s["tau_whl"] * s["dq_whl"])).clamp_min(0.0).sum(dim=1)
+    ex = ((p_reg - float(threshold_w)).clamp_min(0.0) / float(scale_w)).square().clamp(max=float(max_excess))
+    return s["cw"] * ex
 
 
 def wheel_torque_l2(env, uneven_floor: float = 1.0) -> torch.Tensor:

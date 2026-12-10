@@ -77,21 +77,22 @@ RECOVERY_CALF_ACTION_SCALE = 1.00
 RECOVERY_LEG_ACTION_SCALE = 1.00
 RECOVERY_WHEEL_ACTION_SCALE = 2.5   # Controlled L2R wheel-leg assist & active slope/stair braking feedforward
 RECOVERY_WHEEL_VEL_CLIP = 8.0       # Uphill slope/stair braking feedforward headroom (clamped cleanly by wheel effort)
-RECOVERY_LEG_TARGET_RATE_LIMIT = 7.4  # Anti-snap hydraulic leg slew cap (rad/s): brisk recovery with <=8 rad/s peak dq
+RECOVERY_LEG_TARGET_RATE_LIMIT = 7.4  # Stage-1 leg slew cap (rad/s)
+RECOVERY_POLISH_LEG_TARGET_RATE_LIMIT = 5.8  # Stage-2 low-power hydraulic leg slew cap (rad/s)
 
 RECOVERY_LEG_TARGET_BOUNDS: dict[str, tuple[float, float]] = {
     "fr_hip_joint": (-0.39, 0.39),
-    "fr_thigh_joint": (-2.95, -0.02),
-    "fr_calf_joint": (0.05, 2.95),
+    "fr_thigh_joint": (-2.70, -0.02),
+    "fr_calf_joint": (0.10, 2.55),
     "fl_hip_joint": (-0.39, 0.39),
-    "fl_thigh_joint": (0.02, 2.95),
-    "fl_calf_joint": (-2.95, -0.05),
+    "fl_thigh_joint": (0.02, 2.70),
+    "fl_calf_joint": (-2.55, -0.10),
     "rr_hip_joint": (-0.39, 0.39),
-    "rr_thigh_joint": (0.02, 2.95),
-    "rr_calf_joint": (-2.95, -0.05),
+    "rr_thigh_joint": (0.02, 2.70),
+    "rr_calf_joint": (-2.55, -0.10),
     "rl_hip_joint": (-0.39, 0.39),
-    "rl_thigh_joint": (-2.95, -0.02),
-    "rl_calf_joint": (0.05, 2.95),
+    "rl_thigh_joint": (-2.70, -0.02),
+    "rl_calf_joint": (0.10, 2.55),
 }
 
 # Nominal standing target & wheel geometry (aligned exactly to canonical X-stance POSE height)
@@ -184,10 +185,10 @@ RECOVERY_NOMINAL_MASSES_KG: tuple[float, float, float, float] = (
 
 # Collapsed / prone / tucked reference leg angles for realistic resting fall initialization
 RECOVERY_PRONE_COLLAPSE_POSE: dict[str, float] = {
-    "fr_hip_joint": -0.05, "fr_thigh_joint": -1.35, "fr_calf_joint": 2.65,
-    "fl_hip_joint": 0.05,  "fl_thigh_joint": 1.35,  "fl_calf_joint": -2.65,
-    "rr_hip_joint": 0.05,  "rr_thigh_joint": 1.35,  "rr_calf_joint": -2.65,
-    "rl_hip_joint": -0.05, "rl_thigh_joint": -1.35, "rl_calf_joint": 2.65,
+    "fr_hip_joint": -0.05, "fr_thigh_joint": -1.35, "fr_calf_joint": 2.42,
+    "fl_hip_joint": 0.05,  "fl_thigh_joint": 1.35,  "fl_calf_joint": -2.42,
+    "rr_hip_joint": 0.05,  "rr_thigh_joint": 1.35,  "rr_calf_joint": -2.42,
+    "rl_hip_joint": -0.05, "rl_thigh_joint": -1.35, "rl_calf_joint": 2.42,
     "fr_foot_joint": 0.0,  "fl_foot_joint": 0.0,    "rr_foot_joint": 0.0, "rl_foot_joint": 0.0,
 }
 
