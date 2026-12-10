@@ -601,13 +601,19 @@ def flat_rolling_posture_l1(env, asset_cfg, command_name='base_velocity', flat_m
     else:
         flat_scale_t = flat_scale_base
         slope_scale_t = torch.full_like(dev, slope_s)
+    sd_scale_val = float(stairs_down_scale)
+    if sd_scale_val > 1.0 and full_cmd.shape[1] >= 3:
+        sd_turning = full_cmd[:, 2].abs() >= 0.25
+        sd_scale_t = torch.where(sd_turning, 1.0, sd_scale_val)
+    else:
+        sd_scale_t = torch.full_like(dev, sd_scale_val)
     scale = torch.where(
         on_flat & standing, float(stand_still_scale),
         torch.where(
             on_flat, flat_scale_t,
             torch.where(
                 on_slope, slope_scale_t,
-                torch.where(on_stairs_down, float(stairs_down_scale), 1.0),
+                torch.where(on_stairs_down, sd_scale_t, 1.0),
             ),
         ),
     )
@@ -637,7 +643,7 @@ def smooth_terrain_leg_vel_l2(env, asset_cfg, smooth_scale=20.0,
 
 def smooth_leg_symmetry_l2(env, asset_cfg, command_name='base_velocity', lateral_cmd_idxs=(1, 2),
                            lateral_std=0.35, smooth_terrains=SMOOTH_ROLLING_TERRAINS,
-                           slope_scale=1.0, max_penalty=4.0, pure_yaw_min_gate=0.0,
+                           slope_scale=1.0, stairs_down_scale=0.0, max_penalty=4.0, pure_yaw_min_gate=0.0,
                            pure_yaw_diag_scale=0.0, flat_highspeed_min_gate=0.0,
                            flat_highspeed_min_speed_mps=1.0, flat_highspeed_max_vy_mps=0.25):
     """Penalize L/R sagittal asymmetry ((q_R + q_L)^2) on flat and smooth slopes.
@@ -730,7 +736,11 @@ def smooth_leg_symmetry_l2(env, asset_cfg, command_name='base_velocity', lateral
         terrain_scale = torch.where(on_slope, float(slope_scale), torch.where(on_smooth, 1.0, 0.0))
     else:
         terrain_scale = on_smooth.float()
-    return terrain_scale * total_asym
+    out = terrain_scale * total_asym
+    if float(stairs_down_scale) > 0.0:
+        on_sd = (~on_smooth) & _terrain_type_mask(env, STAIRS_DOWN_TERRAINS)
+        out = torch.where(on_sd, float(stairs_down_scale) * (lat_gate * asym_sq), out)
+    return out
 
 
 def smooth_terrain_wheel_airborne(env, sensor_cfg, force_threshold=10.0,
@@ -2539,14 +2549,21 @@ def knee_collapse_guard_l2(
     max_penalty: float = 4.0,
     command_name: str = 'base_velocity',
     pure_yaw_min_calf_rad: float | None = None,
+    stairs_down_trailing_min_calf_rad: float | None = None,
+    stairs_down_leading_min_calf_rad: float | None = None,
+    stairs_down_scale: float = 0.0,
+    emergency_pitch_deg: float = STAIRS_DOWN_EMERGENCY_PITCH_DEG,
 ) -> torch.Tensor:
-    """Unilateral quadratic penalty when any knee collapses below ``min_calf_rad`` on flat/slopes.
+    """Unilateral quadratic penalty when any knee collapses below ``min_calf_rad`` on flat/slopes
+    or drags below the trailing/leading axle knee floors on straight ``stairs_down``.
 
     Signed knee angle follows Thunder V5 URDF POSE (FR:+1.96, FL:-1.96, RR:-1.96, RL:+1.96),
-    where smaller magnitude means collapsing/buckling toward the chassis. Zero on stairs/boxes
-    so climbing retains full leg-tuck clearance; optionally relaxes to ``pure_yaw_min_calf_rad``
-    strictly on flat pure-yaw commands to unlock 5-8 cm swing-leg flexion without compromising
-    straight flat/braking/slope knee stiffness.
+    where smaller magnitude means collapsing/buckling toward the chassis (or trailing rear-leg drag
+    on stairs_down). Zero on stairs_up/boxes so climbing retains full leg-tuck clearance; optionally
+    relaxes to ``pure_yaw_min_calf_rad`` strictly on smooth pure-yaw commands, and on ``stairs_down``
+    applies a direction-aware trailing/leading axle knee floor (exempt on active stair turns
+    ``|cmd_wz| >= 0.25`` and linearly attenuated above ``emergency_pitch_deg`` so downhill shove
+    catches remain unrestricted).
     """
     robot = env.scene[asset_cfg.name]
     data = robot.data
@@ -2554,25 +2571,65 @@ def knee_collapse_guard_l2(
     q = tensor(data.joint_pos)[:, ids]
     joint_names = getattr(robot, 'joint_names', None)
     cache = _robot_cache(robot)
-    ckey = ('calf_signs', ids, tuple(joint_names) if joint_names is not None else None,
+    ckey = ('calf_signs_v2', ids, tuple(joint_names) if joint_names is not None else None,
             tuple(calf_signs), q.device, q.dtype)
-    signs = cache.get(ckey)
-    if signs is None:
+    cached = cache.get(ckey)
+    if cached is None:
         if joint_names is not None and all(joint_names[idx].startswith(('fr_', 'fl_', 'rr_', 'rl_')) for idx in ids):
             sign_list = [(1.0 if joint_names[idx].startswith(('fr_', 'rl_')) else -1.0) for idx in ids]
+            front_list = [joint_names[idx].startswith(('fr_', 'fl_')) for idx in ids]
         else:
             sign_list = list(calf_signs[:len(ids)])
+            half = len(ids) // 2
+            front_list = [i < half for i in range(len(ids))]
         signs = q.new_tensor(sign_list)
-        cache[ckey] = signs
+        is_front = torch.tensor(front_list, device=q.device, dtype=torch.bool)
+        cached = (signs, is_front)
+        cache[ckey] = cached
+    signs, is_front = cached
     signed_calf = q * signs
-    if pure_yaw_min_calf_rad is not None and getattr(env, 'command_manager', None) is not None:
+    cmd_mgr = getattr(env, 'command_manager', None)
+    if pure_yaw_min_calf_rad is not None and cmd_mgr is not None:
         pure_yaw_smooth = _terrain_type_mask(env, smooth_terrains) & _pure_yaw_cmd_mask(env, command_name)
         min_calf = torch.where(pure_yaw_smooth, float(pure_yaw_min_calf_rad), float(min_calf_rad)).unsqueeze(1)
     else:
         min_calf = float(min_calf_rad)
     deficit = (min_calf - signed_calf).clamp_min(0.0)
     cost = deficit.square().sum(dim=1).clamp(max=float(max_penalty))
-    if getattr(data, 'projected_gravity_b', None) is not None:
-        cost = cost * (-tensor(data.projected_gravity_b)[:, 2]).clamp(0.0, 0.7) / 0.7
+    grav_raw = getattr(data, 'projected_gravity_b', None)
+    upright_gate = None
+    if grav_raw is not None:
+        g = tensor(grav_raw)
+        upright_gate = (-g[:, 2]).clamp(0.0, 0.7) / 0.7
+        cost = cost * upright_gate
     on_smooth = _terrain_type_mask(env, smooth_terrains)
-    return torch.where(on_smooth, cost, 0.0)
+    out = torch.where(on_smooth, cost, 0.0)
+    if float(stairs_down_scale) > 0.0 and stairs_down_trailing_min_calf_rad is not None:
+        lead_min = (
+            float(stairs_down_leading_min_calf_rad)
+            if stairs_down_leading_min_calf_rad is not None
+            else float(stairs_down_trailing_min_calf_rad)
+        )
+        trail_min = float(stairs_down_trailing_min_calf_rad)
+        if cmd_mgr is not None:
+            cmd = cmd_mgr.get_command(command_name)
+            going_backward = cmd[:, 0] < -0.05
+            sd_turning = cmd[:, 2].abs() >= 0.25 if cmd.shape[1] >= 3 else torch.zeros(q.shape[0], device=q.device, dtype=torch.bool)
+        else:
+            going_backward = torch.zeros(q.shape[0], device=q.device, dtype=torch.bool)
+            sd_turning = torch.zeros(q.shape[0], device=q.device, dtype=torch.bool)
+        is_trailing = torch.where(going_backward.unsqueeze(1), is_front.unsqueeze(0), ~is_front.unsqueeze(0))
+        sd_min = torch.where(is_trailing, trail_min, lead_min)
+        sd_cost = (sd_min - signed_calf).clamp_min(0.0).square().sum(dim=1).clamp(max=float(max_penalty))
+        sd_cost = torch.where(sd_turning, 0.0, sd_cost)
+        if grav_raw is not None:
+            if float(emergency_pitch_deg) > 0.0:
+                down = (-g[:, 2]).clamp_min(1.0e-6)
+                pitch = torch.atan2(g[:, 0].abs(), torch.hypot(g[:, 1], down))
+                p_lo = math.radians(float(emergency_pitch_deg))
+                emerg_gate = (1.0 - (pitch - p_lo).clamp_min(0.0) / math.radians(14.0)).clamp(0.0, 1.0)
+                sd_cost = sd_cost * emerg_gate
+            sd_cost = sd_cost * upright_gate
+        on_sd = (~on_smooth) & _terrain_type_mask(env, STAIRS_DOWN_TERRAINS)
+        out = torch.where(on_sd, float(stairs_down_scale) * sd_cost, out)
+    return out

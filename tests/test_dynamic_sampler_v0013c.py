@@ -331,11 +331,11 @@ class V0013cRewardTermsTests(unittest.TestCase):
         torch.testing.assert_close(reg[2], reg[0] * 1.40, atol=1e-4, rtol=0)
         self.assertGreater(float(reg[3]), 15.0)
 
-        # 2b. v0.0.13j stairs_down_soft_descent leg compression velocity guard (6.2 rad/s deadband, scale=3.5) +
+        # 2b. v0.0.13r stairs_down_soft_descent leg compression velocity guard (7.5 rad/s deadband, scale=3.5) +
         #     stair pure-yaw 2.5x boost + stair_riser_impact_l2 pure-yaw exemption.
         sd_forces = torch.zeros(2, 4, 3)
         sd_forces[:, :, 2] = 300.0
-        sd_dq = torch.tensor([[5.6, -6.2, 4.0, -3.0], [9.7, -6.2, 0.0, 0.0]])  # env1: (9.7-6.2)/3.5 = 1 -> +1.0
+        sd_dq = torch.tensor([[5.6, -7.5, 4.0, -3.0], [11.0, -7.5, 0.0, 0.0]])  # env1: (11.0-7.5)/3.5 = 1 -> +1.0
         sd_env = NS(
             num_envs=2,
             device="cpu",
@@ -546,10 +546,10 @@ class V0013cRewardTermsTests(unittest.TestCase):
         torch.testing.assert_close(knee_pen[0], torch.tensor(0.0), atol=1e-6, rtol=0)
         self.assertGreater(float(knee_pen[1]), 0.05)
 
-        # 2. stairs_down_soft_descent emergency nose-dive attenuation: at pitch=28 deg leg_vel=9.7 pays 1.0;
+        # 2. stairs_down_soft_descent emergency nose-dive attenuation: at pitch=28 deg leg_vel=11.0 pays 1.0;
         #    at pitch=58 deg (>56 deg emergency anti-flip) leg_vel penalty attenuates to 0.0.
         sd_f = torch.zeros(2, 4, 3); sd_f[:, :, 2] = 300.0
-        sd_dq = torch.tensor([[9.7, 0.0, 0.0, 0.0], [9.7, 0.0, 0.0, 0.0]])
+        sd_dq = torch.tensor([[11.0, 0.0, 0.0, 0.0], [11.0, 0.0, 0.0, 0.0]])
         g_em = torch.tensor([
             [math.sin(math.radians(28.0)), 0.0, -math.cos(math.radians(28.0))],
             [math.sin(math.radians(58.0)), 0.0, -math.cos(math.radians(58.0))],

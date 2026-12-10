@@ -91,6 +91,7 @@ from .config import (
     FRESH_SMOOTH_WHEEL_AIR_WEIGHT,
     FRESH_STAIR_YAW_MAX_ROLL_DEG,
     FRESH_STAIRS_DOWN_POSTURE_SCALE,
+    FRESH_STAIRS_DOWN_SYMMETRY_SCALE,
     FRESH_STAIRS_DOWN_WHEEL_AIR_SCALE,
     FRESH_STAND_STILL_POSTURE_SCALE,
     FRESH_TARGET_HEIGHT,
@@ -117,6 +118,9 @@ from .config import (
     KNEE_COLLAPSE_GUARD_L2_WEIGHT,
     KNEE_COLLAPSE_MIN_CALF_RAD,
     KNEE_COLLAPSE_PURE_YAW_MIN_CALF_RAD,
+    KNEE_COLLAPSE_STAIRS_DOWN_LEADING_MIN_CALF_RAD,
+    KNEE_COLLAPSE_STAIRS_DOWN_SCALE,
+    KNEE_COLLAPSE_STAIRS_DOWN_TRAILING_MIN_CALF_RAD,
     LEG_ACTUATOR_VELOCITY_LIMIT_RAD_S,
     LEG_TORQUE_BARRIER_MAX_PENALTY,
     LEG_TORQUE_BARRIER_NM,
@@ -432,6 +436,7 @@ class FreshRewardsCfg(RewardsCfg):
                 'flat_highspeed_scale':FRESH_FLAT_HIGHSPEED_POSTURE_SCALE})
     smooth_leg_symmetry_l2=RewardTermCfg(func=mdp.smooth_leg_symmetry_l2,weight=FRESH_SMOOTH_SYMMETRY_WEIGHT,
         params={'command_name':'base_velocity','asset_cfg':LEGS,'lateral_std':FRESH_SMOOTH_SYMMETRY_LAT_STD,
+                'stairs_down_scale':FRESH_STAIRS_DOWN_SYMMETRY_SCALE,
                 'pure_yaw_min_gate':FRESH_SMOOTH_SYMMETRY_PURE_YAW_FLOOR,
                 'pure_yaw_diag_scale':FRESH_SMOOTH_SYMMETRY_PURE_YAW_DIAG_SCALE,
                 'flat_highspeed_min_gate':FRESH_SMOOTH_SYMMETRY_HIGHSPEED_FLOOR})
@@ -513,7 +518,11 @@ class FreshRewardsCfg(RewardsCfg):
     knee_collapse_guard_l2=RewardTermCfg(func=mdp.knee_collapse_guard_l2,weight=KNEE_COLLAPSE_GUARD_L2_WEIGHT,
         params={'asset_cfg':CALVES,'min_calf_rad':KNEE_COLLAPSE_MIN_CALF_RAD,
                 'smooth_terrains':mdp.SMOOTH_ROLLING_TERRAINS + mdp.CROSSFALL_TERRAINS,
-                'command_name':'base_velocity','pure_yaw_min_calf_rad':KNEE_COLLAPSE_PURE_YAW_MIN_CALF_RAD})
+                'command_name':'base_velocity','pure_yaw_min_calf_rad':KNEE_COLLAPSE_PURE_YAW_MIN_CALF_RAD,
+                'stairs_down_trailing_min_calf_rad':KNEE_COLLAPSE_STAIRS_DOWN_TRAILING_MIN_CALF_RAD,
+                'stairs_down_leading_min_calf_rad':KNEE_COLLAPSE_STAIRS_DOWN_LEADING_MIN_CALF_RAD,
+                'stairs_down_scale':KNEE_COLLAPSE_STAIRS_DOWN_SCALE,
+                'emergency_pitch_deg':STAIRS_DOWN_EMERGENCY_PITCH_DEG})
 
 
 @configclass
