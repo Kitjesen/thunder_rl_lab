@@ -300,30 +300,20 @@ class RecoveryEventsCfg:
 class RecoveryRewardsCfg:
     """v0.0.15 Stage-1 from-scratch flat-back recovery: full 180->87->0 exploration headroom with BrainStem hardware safety."""
 
-    # 1. Task: Monotonic rollover + flat-back/side bridge guides (zero rocking tax, clears 180->87->0 double barrier!)
+    # 1. Task: Proven v0.0.4 monotonic rollover (zero hackable zone rewards; unbroken prone->bridge->side->supine chain)
     upright_progress = RewardTermCfg(func=rec_mdp.upright_progress, weight=7.5)
     upright_rate_progress = RewardTermCfg(
         func=rec_mdp.upright_rate_progress,
         weight=6.0,
-        params={"rollback_penalty_scale": 1.0, "active_after_step": 10, "max_rate": 4.0},
-    )
-    supine_roll_kick_guide = RewardTermCfg(
-        func=rec_mdp.supine_roll_kick_guide,
-        weight=2.5,
-        params={"max_omega": 2.4, "supine_gz_min": 0.75},
-    )
-    side_to_upright_lift_guide = RewardTermCfg(
-        func=rec_mdp.side_to_upright_lift_guide,
-        weight=3.5,
-        params={"h_lo": 0.20, "h_hi": 0.40, "max_right_rate": 2.5},
+        params={"rollback_penalty_scale": 1.6, "active_after_step": 10, "max_rate": 4.0},
     )
     fallen_time_penalty = RewardTermCfg(
-        func=rec_mdp.fallen_time_penalty, weight=-4.6, params={"active_after_s": 0.20}
+        func=rec_mdp.fallen_time_penalty, weight=-4.5, params={"active_after_s": 0.15}
     )
     fallen_stall_penalty = RewardTermCfg(
         func=rec_mdp.fallen_stall_penalty,
-        weight=-7.5,
-        params={"min_omega": 0.70, "max_neg_gz": 0.35, "active_after_s": 0.25},
+        weight=-1.5,
+        params={"min_omega": 0.60, "max_neg_gz": 0.35, "active_after_s": 0.45},
     )
     fallen_leg_flail = RewardTermCfg(
         func=rec_mdp.fallen_leg_flail_penalty,
@@ -537,8 +527,14 @@ class RecoveryPolishRewardsCfg(RecoveryRewardsCfg):
         weight=7.5,
         params={"rollback_penalty_scale": 3.5, "active_after_step": 12, "max_rate": 3.8},
     )
-    supine_roll_kick_guide = None
-    side_to_upright_lift_guide = None
+    fallen_time_penalty = RewardTermCfg(
+        func=rec_mdp.fallen_time_penalty, weight=-4.6, params={"active_after_s": 0.20}
+    )
+    fallen_stall_penalty = RewardTermCfg(
+        func=rec_mdp.fallen_stall_penalty,
+        weight=-7.5,
+        params={"min_omega": 0.70, "max_neg_gz": 0.35, "active_after_s": 0.25},
+    )
     fallen_leg_flail = RewardTermCfg(
         func=rec_mdp.fallen_leg_flail_penalty,
         weight=-1.8,
@@ -634,7 +630,7 @@ class ThunderRecoveryEnvCfg(ManagerBasedRLEnvCfg):
     newpose_timeout_bootstrap: str = "terminal_observation"
     newpose_terrain_schema: str = RECOVERY_TERRAIN_SCHEMA
     newpose_physics_schema: str = RECOVERY_PHYSICS_SCHEMA
-    recovery_supine_gy_deadband: float | None = None
+    recovery_supine_gy_deadband: float | None = 0.18
 
     scene: RecoverySceneCfg = RecoverySceneCfg(num_envs=RECOVERY_DEFAULT_NUM_ENVS, env_spacing=2.5, lazy_sensor_update=False)
     observations: RecoveryObservationsCfg = RecoveryObservationsCfg()

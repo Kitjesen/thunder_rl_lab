@@ -321,12 +321,13 @@ def reset_recovery_full_pose(
     elif fixed_pose_mode == "tumble":
         cat = torch.full((n,), 4, device=dev, dtype=torch.long)
     elif pose_profile == "stage1_supine":
-        # Stage-1 flat-back supine booster: 55% supine + 35% side + 5% bridge + 5% prone (20x dead-flat density!)
+        # Stage-1 unbroken stepping-stone chain: 15% prone (0..35) -> 20% bridge (35..75) -> 25% side (75..115) -> 40% supine (115..180)
+        # Preserves PPO's backward bootstrap (prone -> bridge -> side -> supine) while delivering ~10x flat-back dead_flat density!
         u = torch.rand(n, device=dev)
         cat = torch.where(
-            u < 0.05,
+            u < 0.15,
             0,
-            torch.where(u < 0.10, 1, torch.where(u < 0.45, 2, 3)),
+            torch.where(u < 0.35, 1, torch.where(u < 0.60, 2, 3)),
         ).to(torch.long)
     else:
         u = torch.rand(n, device=dev)
@@ -376,8 +377,8 @@ def reset_recovery_full_pose(
     # Cat 3: Supine (|roll| in [115, 180 deg], incl. real-robot dead-flat 180 deg backplate rests on flat-back URDF!)
     m3 = cat == 3
     if pose_profile == "stage1_supine":
-        static_prob = torch.where(z_span >= 0.05, 0.60, 0.75)
-        dead_flat_prob = 0.65
+        static_prob = torch.where(z_span >= 0.05, 0.55, 0.60)
+        dead_flat_prob = 0.60
         zero_leg_prob = 0.35
     else:
         static_prob = torch.where(z_span >= 0.05, 0.55, 0.45)
