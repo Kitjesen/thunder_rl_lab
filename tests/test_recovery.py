@@ -1365,7 +1365,7 @@ class TestRecoveryConfigAndSafety(unittest.TestCase):
         )
         from thunder_lab3.tasks.thunder.mdp.privileged import JOINTS
 
-        self.assertEqual(RECOVERY_VERSION, "0.0.14")
+        self.assertGreaterEqual(tuple(int(x) for x in RECOVERY_VERSION.split(".")), (0, 0, 14))
         self.assertGreater(RECOVERY_ASYM_WHEEL_PROB, 0.0)
 
         # 1. 1.04 m narrow elevator-doorway corridor mesh is watertight and clear of +-0.32 m center rays
@@ -1490,6 +1490,75 @@ class TestRecoveryConfigAndSafety(unittest.TestCase):
         # Same-side wheels always stay paired (FR==RR and FL==RL)
         torch.testing.assert_close(wd[:, 0], wd[:, 2])
         torch.testing.assert_close(wd[:, 1], wd[:, 3])
+
+    def test_v015_flatback_urdf_no_lidar2_default_launch_and_pinch_guard(self):
+        import json
+        import subprocess
+        import sys
+        import xml.etree.ElementTree as ET
+        from pathlib import Path
+        from thunder_lab3.assets.contract import packaged_flatback_urdf, validate_urdf
+        from thunder_lab3.tasks.recovery.config import RECOVERY_PHYSICS_SCHEMA, RECOVERY_VERSION
+        from thunder_lab3.tasks.recovery.mdp.rewards import thigh_chassis_pinch_guard
+
+        self.assertEqual(RECOVERY_VERSION, "0.0.15")
+        self.assertEqual(RECOVERY_PHYSICS_SCHEMA, "newton_mjwarp_recovery_flatback_v2")
+
+        # 1. Flat-back URDF passes full asset validation and removes protruding lidar2 completely (max top z == 0.158 m)
+        fb = packaged_flatback_urdf()
+        self.assertTrue(fb.is_file())
+        rep = validate_urdf(fb)
+        self.assertEqual(len(rep["joint_names"]), 16)
+        root = ET.parse(fb).getroot()
+        link_names = {lk.attrib["name"] for lk in root.findall("link")}
+        self.assertNotIn("lidar2_Link", link_names)
+        base_top_z = max(
+            float(c.find("origin").attrib["xyz"].split()[2]) + 0.5 * float(c.find("geometry/box").attrib["size"].split()[2])
+            for lk in root.findall("link")
+            if lk.attrib["name"] == "base_link"
+            for c in lk.findall("collision")
+        )
+        self.assertLessEqual(base_top_z, 0.160)
+
+        # 2. launch.py defaults Recovery tasks to thunder_v5_flatback.urdf while keeping Locomotion on thunder_v5.urdf
+        entry = Path(__file__).resolve().parents[1] / "scripts" / "rsl_rl" / "launch.py"
+        r_rec = subprocess.run(
+            [sys.executable, str(entry), "train", "--task", "Thunder-Recovery-v0", "--updates", "2"],
+            capture_output=True, text=True, check=True,
+        )
+        self.assertTrue(json.loads(r_rec.stdout)["urdf"].endswith("thunder_v5_flatback.urdf"))
+        r_loc = subprocess.run(
+            [sys.executable, str(entry), "train", "--task", "Thunder-Locomotion-v0", "--updates", "2"],
+            capture_output=True, text=True, check=True,
+        )
+        self.assertTrue(json.loads(r_loc.stdout)["urdf"].endswith("thunder_v5.urdf"))
+
+        # 3. Tightened thigh_chassis_pinch_guard (hip_threshold=0.18) stays 0 at nominal +-0.12 standing hips
+        #    and catches inward adduction at 0.24 rad under thigh load (eliminates v0.0.14 rl/rr_thigh pinch)
+        class _MockV15PinchEnv:
+            common_step_counter = 1600
+            episode_length_buf = torch.tensor([60, 60])
+            _recovery_reward_indices = {"s_thighs": torch.tensor([0, 1, 2, 3], dtype=torch.long)}
+            _recovery_reward_step_cache = (
+                1600,
+                {
+                    "state": {
+                        "cw": 1.0,
+                        "q_leg": torch.tensor([
+                            [-0.12, -0.93, 1.96, 0.12, 0.93, -1.96, 0.12, 0.93, -1.96, -0.12, -0.93, 1.96],
+                            [-0.12, -0.93, 1.96, 0.12, 0.93, -1.96, 0.24, 0.93, -1.96, -0.24, -0.93, 1.96],
+                        ]),
+                        "peak_forces_norm": torch.tensor([
+                            [500.0, 500.0, 500.0, 500.0],
+                            [0.0, 0.0, 450.0, 450.0],
+                        ]),
+                    }
+                },
+            )
+
+        p = thigh_chassis_pinch_guard(_MockV15PinchEnv(), hip_threshold_rad=0.18, hip_margin_rad=0.08, force_scale_n=450.0)
+        self.assertEqual(float(p[0]), 0.0)
+        self.assertGreater(float(p[1]), 1.0)
 
 
 if __name__ == "__main__":

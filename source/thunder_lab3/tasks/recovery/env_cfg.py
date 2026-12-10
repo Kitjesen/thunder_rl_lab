@@ -417,8 +417,8 @@ class RecoveryRewardsCfg:
     )
     thigh_chassis_pinch_guard = RewardTermCfg(
         func=rec_mdp.thigh_chassis_pinch_guard,
-        weight=-1.20,
-        params={"hip_threshold_rad": 0.30, "hip_margin_rad": 0.06, "force_scale_n": 500.0, "active_after_step": 25},
+        weight=-2.00,
+        params={"hip_threshold_rad": 0.18, "hip_margin_rad": 0.08, "force_scale_n": 450.0, "active_after_step": 25},
     )
     body_xy_anchor = RewardTermCfg(
         func=rec_mdp.body_xy_anchor, weight=-0.75, params={"deadband_m": 0.35, "uneven_floor": 0.65}
@@ -563,10 +563,10 @@ class ThunderRecoveryEnvCfg(ManagerBasedRLEnvCfg):
         self.scene.robot.actuators["legs"].stiffness = RECOVERY_LEG_KP_NOMINAL
         self.scene.robot.actuators["legs"].damping = RECOVERY_LEG_KD_NOMINAL
         self.scene.robot.actuators["wheels"].damping = RECOVERY_WHEEL_KD_NOMINAL
-        # Enable full physical self-collision (calf/wheel/thigh/base) for all-pose fall recovery.
-        # Verified zero false self-overlaps in thunder_v5.urdf at POSE (ncon=0); isolate USD cache from locomotion.
+        # Enable full physical self-collision (calf/wheel/thigh/base) for all-pose fall recovery on real flat-back URDF.
+        # Isolate USD cache ("recovery_flatback_self_col") so stale lidar2-protrusion caches are never reused.
         self.scene.robot.spawn.self_collision = True
-        self.scene.robot.spawn.usd_dir = os.path.join(self.scene.robot.spawn.usd_dir, "recovery_self_col")
+        self.scene.robot.spawn.usd_dir = os.path.join(self.scene.robot.spawn.usd_dir, "recovery_flatback_self_col")
         self.scene.robot.spawn.articulation_props = [NewtonArticulationCfg(self_collision_enabled=True)]
         self.scene.contact_forces.track_air_time = True
         self.decimation = 4

@@ -18,12 +18,12 @@ import torch
 
 from thunder_lab3.assets.contract import POSE, POSE_CONTACT_HEIGHT
 
-RECOVERY_VERSION = "0.0.14"
+RECOVERY_VERSION = "0.0.15"
 RECOVERY_TASK_ID = "Thunder-Recovery-v0"
 RECOVERY_POLISH_TASK_ID = "Thunder-Recovery-Polish-v0"
 RECOVERY_EXPERIMENT_NAME = "thunder_recovery"
 RECOVERY_TERRAIN_SCHEMA = "thunder_recovery_allterrain_v2"
-RECOVERY_PHYSICS_SCHEMA = "newton_mjwarp_recovery_v1"
+RECOVERY_PHYSICS_SCHEMA = "newton_mjwarp_recovery_flatback_v2"
 
 # Native BrainStem PolicyPackage v2 observation schema:
 #   [ang_vel*0.25 (3), gravity (3), dof_pos_12 (12), dof_vel_16*0.05 (16), last_action (16)] = 50-D x 10

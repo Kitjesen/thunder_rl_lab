@@ -364,34 +364,49 @@ def reset_recovery_full_pose(
     pitch = torch.where(m2, (torch.rand(n, device=dev, dtype=dtype) * 2.0 - 1.0) * math.radians(24.0), pitch)
     clearance = torch.where(m2, 0.36 + torch.rand(n, device=dev, dtype=dtype) * 0.10, clearance)
 
-    # Cat 3: Supine (|roll| in [115, 180 deg], incl. 40% static flat / 55% static wedged on uneven stairs/curbs/boxes!)
+    # Cat 3: Supine (|roll| in [115, 180 deg], incl. real-robot dead-flat 180 deg backplate rests on flat-back URDF!)
     m3 = cat == 3
-    static_prob = torch.where(z_span >= 0.05, 0.55, 0.40)
+    static_prob = torch.where(z_span >= 0.05, 0.55, 0.45)
     static_flat = m3 & (torch.rand(n, device=dev) < static_prob)
+    # 50% of flat-ground static supine starts strictly dead-flat (|roll| in [177, 180] deg, |pitch| <= 3 deg,
+    # flush clearance 0.175..0.205 m directly on base_link z=+0.158 m flat top, zero initial velocity!)
+    dead_flat = static_flat & (z_span < 0.05) & (torch.rand(n, device=dev) < 0.50)
     dead_center = (~static_flat) & (torch.rand(n, device=dev) < 0.25)
     sup_mag = torch.where(
-        static_flat,
-        math.radians(150.0) + torch.rand(n, device=dev, dtype=dtype) * math.radians(30.0),
+        dead_flat,
+        math.pi - torch.rand(n, device=dev, dtype=dtype) * math.radians(3.0),
         torch.where(
-            dead_center,
-            math.pi - torch.rand(n, device=dev, dtype=dtype) * math.radians(5.0),
-            math.radians(115.0) + torch.rand(n, device=dev, dtype=dtype) * math.radians(65.0),
+            static_flat,
+            math.radians(150.0) + torch.rand(n, device=dev, dtype=dtype) * math.radians(30.0),
+            torch.where(
+                dead_center,
+                math.pi - torch.rand(n, device=dev, dtype=dtype) * math.radians(5.0),
+                math.radians(115.0) + torch.rand(n, device=dev, dtype=dtype) * math.radians(65.0),
+            ),
         ),
     )
     roll = torch.where(m3, side_sign * sup_mag, roll)
     pitch = torch.where(
-        static_flat,
-        (torch.rand(n, device=dev, dtype=dtype) * 2.0 - 1.0) * math.radians(12.0),
-        torch.where(m3, (torch.rand(n, device=dev, dtype=dtype) * 2.0 - 1.0) * math.radians(22.0), pitch),
+        dead_flat,
+        (torch.rand(n, device=dev, dtype=dtype) * 2.0 - 1.0) * math.radians(3.0),
+        torch.where(
+            static_flat,
+            (torch.rand(n, device=dev, dtype=dtype) * 2.0 - 1.0) * math.radians(12.0),
+            torch.where(m3, (torch.rand(n, device=dev, dtype=dtype) * 2.0 - 1.0) * math.radians(22.0), pitch),
+        ),
     )
     clearance = torch.where(
-        static_flat,
+        dead_flat,
+        0.175 + torch.rand(n, device=dev, dtype=dtype) * 0.030,  # Flush on flat backplate (base_link top z=0.158 m)
         torch.where(
-            z_span >= 0.06,
-            0.28 + torch.rand(n, device=dev, dtype=dtype) * 0.06,  # Safe clear settle onto stairs/curbs/boxes
-            0.23 + torch.rand(n, device=dev, dtype=dtype) * 0.05,  # Resting flat on flat back shell (zero drop-bounce!)
+            static_flat,
+            torch.where(
+                z_span >= 0.06,
+                0.28 + torch.rand(n, device=dev, dtype=dtype) * 0.06,  # Safe clear settle onto stairs/curbs/boxes
+                0.20 + torch.rand(n, device=dev, dtype=dtype) * 0.04,  # Resting flush on flat back shell (no lidar2)
+            ),
+            torch.where(m3, 0.38 + torch.rand(n, device=dev, dtype=dtype) * 0.10, clearance),
         ),
-        torch.where(m3, 0.38 + torch.rand(n, device=dev, dtype=dtype) * 0.10, clearance),
     )
 
     # Cat 4: Extreme pitch / nose-down / tail-down / full SO(3) tumble
@@ -424,9 +439,17 @@ def reset_recovery_full_pose(
     q_col = (q_prone.unsqueeze(0) + (torch.rand((n, len(q_lo)), device=dev, dtype=dtype) * 2.0 - 1.0) * 0.45).clamp(q_lo + 0.03, q_hi - 0.03)
     q_def = (q_default.unsqueeze(0) + (torch.rand((n, len(q_lo)), device=dev, dtype=dtype) * 2.0 - 1.0) * 0.55).clamp(q_lo + 0.03, q_hi - 0.03)
     q_init = torch.where((ju < 0.40).unsqueeze(-1), q_rand, torch.where((ju < 0.75).unsqueeze(-1), q_col, q_def))
+    # Real-robot flat-back test coverage: 25% of dead_flat resets start with near-zero/relaxed legs (q ~ 0 +- 0.18)
+    # matching a powered-off dog3 placed flat upside-down on the floor before Recovery.Start.
+    zero_leg_mask = dead_flat & (torch.rand(n, device=dev) < 0.25)
+    if zero_leg_mask.any():
+        q_zero = ((torch.rand((n, len(q_lo)), device=dev, dtype=dtype) * 2.0 - 1.0) * 0.18).clamp(
+            q_lo + 0.03, q_hi - 0.03
+        )
+        q_init = torch.where(zero_leg_mask.unsqueeze(-1), q_zero, q_init)
     # Anti-forgetting: 25% of supine resets explicitly start in pre-crossed ipsilateral shin tangles (50/50 R/L)
     # so PPO continuously practices clean leg uncrossing through 3,000+ iters (prevents late-stage #4/#5/#66 drift).
-    scissor_mask = m3 & (torch.rand(n, device=dev) < 0.25)
+    scissor_mask = m3 & (~zero_leg_mask) & (torch.rand(n, device=dev) < 0.25)
     if scissor_mask.any():
         q_sc_r, q_sc_l = _scissor_pose_tensors(robot, dev, dtype)
         use_r = (torch.rand(n, device=dev) < 0.50).unsqueeze(-1)

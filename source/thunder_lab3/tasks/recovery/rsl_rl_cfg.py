@@ -80,13 +80,7 @@ class ThunderRecoveryMoeCtsRunnerCfg(RslRlMoeCtsRunnerCfg):
 
 @configclass
 class ThunderRecoveryPolishMoeCtsRunnerCfg(ThunderRecoveryMoeCtsRunnerCfg):
-    """v0.0.14 3,000-iter breakaway-unstick, tight-creep-brake & narrow-corridor/muddy-wheel polish runner.
-
-    Warmstarts from verified 0 N self-collision v0.0.13-m3000 (Ready=88.3): frees 45-68 Nm static breakaway torque
-    against walls/curbs/stairs/rubble (leg_torque_jam 68 Nm @ 0.85 s, leg_pd_tracking_excess 0.52 rad w/ fallen_floor=0.40,
-    fallen_reversal uneven_floor=0.25), closes the 0.03-0.08 m/s wet-slope slow-creep deadband, sharpens canonical X-stance
-    pose convergence for smoother Loco handovers, tightens narrow corridors to 1.04 m, and adds 8% asymmetric muddy-wheel DR.
-    """
+    """v0.0.15 flat-back real-robot polish runner (no protruding top lidar2, dead-flat 180 deg supine + 0.18 rad pinch guard)."""
 
     max_iterations = 3000
     save_interval = 500

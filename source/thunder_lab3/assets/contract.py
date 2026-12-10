@@ -22,6 +22,11 @@ def packaged_urdf() -> Path:
     """Return the absolute path to the packaged thunder_v5.urdf asset."""
     return (Path(__file__).resolve().parent / "thunder" / "urdf" / "thunder_v5.urdf").resolve()
 
+
+def packaged_flatback_urdf() -> Path:
+    """Return the absolute path to thunder_v5_flatback.urdf (no protruding top lidar2, matching real dog3)."""
+    return (Path(__file__).resolve().parent / "thunder" / "urdf" / "thunder_v5_flatback.urdf").resolve()
+
 # Historical thunder_v4.urdf poses kept for reference only (their positive rr_calf / negative rl_calf
 # values are outside thunder_v5.urdf's rr [-6.28, 0] / rl [0, 6.28] calf limits).
 A_POSE = {

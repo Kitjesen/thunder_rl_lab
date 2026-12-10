@@ -19,7 +19,7 @@ _SOURCE = Path(__file__).resolve().parents[2] / "source"
 if str(_SOURCE) not in sys.path:
     sys.path.insert(0, str(_SOURCE))
 
-from thunder_lab3.assets.contract import packaged_urdf
+from thunder_lab3.assets.contract import packaged_flatback_urdf, packaged_urdf
 
 HANDSTAND_TASK_ID = "Thunder-Handstand-Spin-v0"
 RECOVERY_TASK_ID = "Thunder-Recovery-v0"
@@ -55,7 +55,7 @@ def main():
     parser.add_argument("--play-mode", choices=PLAY_MODES, default=None,
                         help="Playback choreography mode for Thunder-Handstand-Spin-v0")
     parser.add_argument("--go2-root", type=Path, default=project / "upstream" / "go2_rl_lab")
-    parser.add_argument("--urdf", type=Path, default=packaged_urdf())
+    parser.add_argument("--urdf", type=Path, default=None)
     parser.add_argument("--checkpoint", type=Path)
     parser.add_argument("--resume", action="store_true", help="Resume a native fresh-run checkpoint")
     parser.add_argument("--warmstart", action="store_true",
@@ -87,6 +87,12 @@ def main():
                         help="Candidate override: gradual_boxes, height_weight, height_options, hip_extra_weight")
     parser.add_argument("--execute", action="store_true", help="Run the printed plan; omitted means no simulation or learning")
     args = parser.parse_args()
+    if args.urdf is None:
+        args.urdf = (
+            packaged_flatback_urdf()
+            if args.task in (RECOVERY_TASK_ID, RECOVERY_POLISH_TASK_ID)
+            else packaged_urdf()
+        )
     if args.num_envs is not None and (args.num_envs < 4 or args.num_envs % 4):
         parser.error("num-envs must be a positive multiple of four for the teacher/student split")
     if args.mode == "train" and (args.updates is None or not 1 <= args.updates <= 100000):
