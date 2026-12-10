@@ -91,7 +91,7 @@ from .mdp.resets import (
     randomize_recovery_wheel_gains,
     reset_recovery_full_pose,
 )
-from .terrain import recovery_terrain_cfg
+from .terrain import recovery_stage1_terrain_cfg, recovery_terrain_cfg
 
 
 @configclass
@@ -300,12 +300,22 @@ class RecoveryEventsCfg:
 class RecoveryRewardsCfg:
     """v0.0.15 Stage-1 from-scratch flat-back recovery: full 180->87->0 exploration headroom with BrainStem hardware safety."""
 
-    # 1. Task: Monotonic rollover without premature polish straitjacket (prevents 87 deg side-lying local minimum on flat-back)
+    # 1. Task: Monotonic rollover + flat-back/side bridge guides (zero rocking tax, clears 180->87->0 double barrier!)
     upright_progress = RewardTermCfg(func=rec_mdp.upright_progress, weight=7.5)
     upright_rate_progress = RewardTermCfg(
         func=rec_mdp.upright_rate_progress,
         weight=6.0,
-        params={"rollback_penalty_scale": 1.6, "active_after_step": 10, "max_rate": 4.0},
+        params={"rollback_penalty_scale": 1.0, "active_after_step": 10, "max_rate": 4.0},
+    )
+    supine_roll_kick_guide = RewardTermCfg(
+        func=rec_mdp.supine_roll_kick_guide,
+        weight=2.5,
+        params={"max_omega": 2.4, "supine_gz_min": 0.75},
+    )
+    side_to_upright_lift_guide = RewardTermCfg(
+        func=rec_mdp.side_to_upright_lift_guide,
+        weight=3.5,
+        params={"h_lo": 0.20, "h_hi": 0.40, "max_right_rate": 2.5},
     )
     fallen_time_penalty = RewardTermCfg(
         func=rec_mdp.fallen_time_penalty, weight=-4.6, params={"active_after_s": 0.20}
@@ -527,6 +537,8 @@ class RecoveryPolishRewardsCfg(RecoveryRewardsCfg):
         weight=7.5,
         params={"rollback_penalty_scale": 3.5, "active_after_step": 12, "max_rate": 3.8},
     )
+    supine_roll_kick_guide = None
+    side_to_upright_lift_guide = None
     fallen_leg_flail = RewardTermCfg(
         func=rec_mdp.fallen_leg_flail_penalty,
         weight=-1.8,
@@ -622,6 +634,7 @@ class ThunderRecoveryEnvCfg(ManagerBasedRLEnvCfg):
     newpose_timeout_bootstrap: str = "terminal_observation"
     newpose_terrain_schema: str = RECOVERY_TERRAIN_SCHEMA
     newpose_physics_schema: str = RECOVERY_PHYSICS_SCHEMA
+    recovery_supine_gy_deadband: float | None = None
 
     scene: RecoverySceneCfg = RecoverySceneCfg(num_envs=RECOVERY_DEFAULT_NUM_ENVS, env_spacing=2.5, lazy_sensor_update=False)
     observations: RecoveryObservationsCfg = RecoveryObservationsCfg()
@@ -633,6 +646,12 @@ class ThunderRecoveryEnvCfg(ManagerBasedRLEnvCfg):
     curriculum: RecoveryCurriculumCfg = RecoveryCurriculumCfg()
 
     def __post_init__(self):
+        # Stage-1 20x flat-back supine booster: 60% flat terrain, 55% supine + 35% side resets, no fault clutter
+        self.scene.terrain.terrain_generator = recovery_stage1_terrain_cfg()
+        self.events.reset_fallen.params["pose_profile"] = "stage1_supine"
+        self.events.randomize_effort_limits.params["single_leg_fault_prob"] = 0.0
+        self.events.randomize_wheel_gains.params["locked_wheel_prob"] = 0.0
+        self.events.randomize_wheel_gains.params["asym_wheel_prob"] = 0.0
         self.scene.robot = robot_cfg(pose=POSE, spawn_height=POSE_SPAWN_HEIGHT)
         # v0.0.4 BrainStem-aligned crisp PD gains (Kp=75, Kd=6.0) & gentle wheel damping (1.2)
         self.scene.robot.actuators["legs"].stiffness = RECOVERY_LEG_KP_NOMINAL
@@ -691,6 +710,7 @@ class ThunderRecoveryPolishEnvCfg(ThunderRecoveryEnvCfg):
     """v0.0.5 warmstart graceful hydraulic-smooth rollover & harsh-Sim2Real polish (from v0.0.4 model_4000.pt)."""
 
     recovery_cw_override: float = 1.0
+    recovery_supine_gy_deadband: float | None = 0.18
     recovery_imu_tilt_bias_rad: float = 0.055
     recovery_gyro_bias_rad_s: float = 0.14
     recovery_encoder_zero_bias_rad: float = 0.040
@@ -698,6 +718,9 @@ class ThunderRecoveryPolishEnvCfg(ThunderRecoveryEnvCfg):
 
     def __post_init__(self):
         super().__post_init__()
+        # Stage-2 Polish restores the full 10x20 adversarial all-terrain arena & full all-pose distribution
+        self.scene.terrain.terrain_generator = recovery_terrain_cfg()
+        self.events.reset_fallen.params["pose_profile"] = "all_pose"
         # Continue directly across mid-to-high terrain levels (L0..L6 -> L9) with verified Newton BVH resets
         self.scene.terrain.max_init_terrain_level = 6
 
@@ -762,6 +785,8 @@ class ThunderRecoveryPolishEnvCfg(ThunderRecoveryEnvCfg):
 class ThunderRecoveryPlayEnvCfg(ThunderRecoveryEnvCfg):
     def __post_init__(self):
         super().__post_init__()
+        self.scene.terrain.terrain_generator = recovery_terrain_cfg()
+        self.events.reset_fallen.params["pose_profile"] = "all_pose"
         self.scene.num_envs = 16
         self.scene.terrain.max_init_terrain_level = None
         eval_level = os.environ.get("NEWPOSE_EVAL_LEVEL")

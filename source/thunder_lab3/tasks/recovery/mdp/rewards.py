@@ -298,6 +298,41 @@ def upright_rate_progress(
     return active * rate
 
 
+def supine_roll_kick_guide(
+    env,
+    max_omega: float = 2.4,
+    supine_gz_min: float = 0.75,
+) -> torch.Tensor:
+    """Stage-1 flat-back escape guide: gentle capped |omega_x| credit strictly while inverted (g_z > 0.75, >138 deg).
+
+    Breaks the zero-gradient dead point at 180 deg on a flat backplate without rewarding yaw spin or upright motion.
+    """
+    s = _shared_state(env)
+    gate = ((s["grav"][:, 2] - float(supine_gz_min)) / 0.20).clamp(0.0, 1.0)
+    return gate * (s["ang_vel"][:, 0].abs() / max(float(max_omega), 1.0e-4)).clamp(0.0, 1.0)
+
+
+def side_to_upright_lift_guide(
+    env,
+    h_lo: float = 0.20,
+    h_hi: float = 0.40,
+    max_right_rate: float = 2.5,
+) -> torch.Tensor:
+    """Stage-1 side-to-upright bridge guide: directional righting rate (w_x*g_y - w_y*g_x > 0) + side torso lift.
+
+    Strictly active across tilt ~32..99 deg (-0.15 <= -g_z <= 0.88), zero at 180 deg or once standing upright.
+    """
+    s = _shared_state(env)
+    neg_gz = s["neg_gz"]
+    in_band = ((neg_gz + 0.15) / 0.20).clamp(0.0, 1.0) * ((0.88 - neg_gz) / 0.18).clamp(0.0, 1.0)
+    v_right = (
+        s["ang_vel"][:, 0] * s["grav"][:, 1] - s["ang_vel"][:, 1] * s["grav"][:, 0]
+    ).clamp(0.0, float(max_right_rate)) / max(float(max_right_rate), 1.0e-4)
+    lift = ((s["h_rel"] - float(h_lo)) / max(float(h_hi) - float(h_lo), 1.0e-4)).clamp(0.0, 1.0)
+    tilt_prog = ((neg_gz + 0.15) / 0.85).clamp(0.0, 1.0)
+    return in_band * (0.55 * v_right + 0.45 * lift * tilt_prog)
+
+
 def upright_sharp(
     env,
     sigma: float = 0.35,

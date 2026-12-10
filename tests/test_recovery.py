@@ -1565,6 +1565,52 @@ class TestRecoveryConfigAndSafety(unittest.TestCase):
         self.assertIn(RECOVERY_PHYSICS_SCHEMA, (src_root / "runner.py").read_text(encoding="utf-8"))
         self.assertIn(RECOVERY_PHYSICS_SCHEMA, (src_root / "fresh_state.py").read_text(encoding="utf-8"))
 
+        # 5. Stage-1 flat-back guidance rewards: unhackable, strictly gated, zero upright / yaw-spin
+        from thunder_lab3.tasks.recovery.mdp.rewards import side_to_upright_lift_guide, supine_roll_kick_guide
+
+        class _MockGuideEnv:
+            common_step_counter = 1700
+            _recovery_reward_step_cache = (
+                1700,
+                {
+                    "state": {
+                        # row 0: flat supine rolling |wx|=1.2
+                        # row 1: flat supine pure yaw spin wz=5.0 -> 0
+                        # row 2: upright standing rolling |wx|=1.2 -> 0
+                        # row 3: side 60deg rolling TOWARD upright (wx*gy > 0) & lifting h=0.36
+                        # row 4: side 87deg motionless at h=0.20 -> ~0
+                        "grav": torch.tensor([
+                            [0.0, 0.0, 1.0],
+                            [0.0, 0.0, 1.0],
+                            [0.0, 0.0, -1.0],
+                            [0.0, 0.866, -0.50],
+                            [0.0, 0.998, -0.05],
+                        ]),
+                        "neg_gz": torch.tensor([-1.0, -1.0, 1.0, 0.50, 0.05]),
+                        "ang_vel": torch.tensor([
+                            [1.2, 0.0, 0.0],
+                            [0.0, 0.0, 5.0],
+                            [1.2, 0.0, 0.0],
+                            [1.8, 0.0, 0.0],
+                            [-1.5, 0.0, 0.0],
+                        ]),
+                        "h_rel": torch.tensor([0.16, 0.16, 0.45, 0.36, 0.20]),
+                    }
+                },
+            )
+
+        kick = supine_roll_kick_guide(_MockGuideEnv())
+        self.assertAlmostEqual(float(kick[0]), 0.5, places=4)
+        self.assertEqual(float(kick[1]), 0.0)
+        self.assertEqual(float(kick[2]), 0.0)
+        self.assertEqual(float(kick[3]), 0.0)
+
+        lift = side_to_upright_lift_guide(_MockGuideEnv())
+        self.assertEqual(float(lift[0]), 0.0)
+        self.assertEqual(float(lift[2]), 0.0)
+        self.assertGreater(float(lift[3]), 0.55)
+        self.assertAlmostEqual(float(lift[4]), 0.0, places=4)
+
 
 if __name__ == "__main__":
     unittest.main()

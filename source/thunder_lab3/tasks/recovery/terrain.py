@@ -68,6 +68,70 @@ class MeshWalledCorridorCornersTerrainCfg(SubTerrainBaseCfg):
     base_thickness: float = 0.10
 
 
+def recovery_stage1_terrain_cfg() -> TerrainGeneratorCfg:
+    """Stage-1 flat-back supine booster arena (60% flat, gentle slopes/rough/stairs, zero vertical walls/curbs).
+
+    Concentrates ~20x more robots on flat-ground dead-flat 180 deg supine & side-to-standing before Stage-2 Polish
+    restores the full 10x20 adversarial all-terrain arena (walls, curbs, 28 deg slopes, 20 cm boxes/stairs).
+    """
+    return TerrainGeneratorCfg(
+        class_type=ThunderExactStairsGenerator,
+        size=(8.0, 8.0),
+        border_width=20.0,
+        num_rows=10,
+        num_cols=20,
+        horizontal_scale=0.1,
+        vertical_scale=0.005,
+        slope_threshold=0.75,
+        difficulty_range=(0.0, 1.0),
+        use_cache=False,
+        curriculum=True,
+        color_scheme="none",
+        sub_terrains={
+            "flat": MeshFlatSlabTerrainCfg(proportion=0.60),
+            "random_rough": terrain_gen.HfRandomUniformTerrainCfg(
+                proportion=0.10,
+                border_width=0.25,
+                noise_range=(0.01, 0.06),
+                noise_step=0.02,
+                function=progressive_rough,
+            ),
+            "hf_pyramid_slope": terrain_gen.HfPyramidSlopedTerrainCfg(
+                proportion=0.10,
+                border_width=0.25,
+                slope_range=(0.0, math.tan(math.radians(18.0))),
+                platform_width=1.6,
+                function=pyramid_slope,
+            ),
+            "hf_pyramid_slope_inv": terrain_gen.HfInvertedPyramidSlopedTerrainCfg(
+                proportion=0.10,
+                border_width=0.25,
+                slope_range=(0.0, math.tan(math.radians(18.0))),
+                platform_width=1.6,
+                function=pyramid_slope,
+            ),
+            "pyramid_stairs": ThunderPyramidStairsTerrainCfg(
+                proportion=0.05,
+                border_width=1.0,
+                step_height_range=(0.05, 0.14),
+                step_width=STAIR_STEP_WIDTH_DEFAULT,
+                step_width_range=STAIR_STEP_WIDTH_RANGE,
+                platform_width=2.0,
+                holes=False,
+            ),
+            "pyramid_stairs_inv": ThunderInvertedPyramidStairsTerrainCfg(
+                proportion=0.05,
+                border_width=1.0,
+                step_height_range=(0.05, 0.14),
+                step_width=STAIR_STEP_WIDTH_DEFAULT,
+                step_width_range=STAIR_STEP_WIDTH_RANGE,
+                platform_width=2.0,
+                holes=False,
+            ),
+        },
+    )
+
+
 def recovery_terrain_cfg() -> TerrainGeneratorCfg:
     """Full 10x20 adversarial all-terrain recovery arena (L0 easy -> L9 steep stairs/slopes/curbs/walls/boxes).
 

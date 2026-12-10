@@ -223,7 +223,12 @@ class ThunderRecoverySymmetry(Go2Symmetry):
         self.num_aug = 2
         self.exact_equivariance = False
         self.supine_gz_threshold = float(supine_gz_threshold)
-        self.supine_gy_deadband = None if supine_gy_deadband is None else float(supine_gy_deadband)
+        cfg = getattr(getattr(env, "unwrapped", env), "cfg", None)
+        if cfg is not None and hasattr(cfg, "recovery_supine_gy_deadband"):
+            db = getattr(cfg, "recovery_supine_gy_deadband")
+            self.supine_gy_deadband = None if db is None else float(db)
+        else:
+            self.supine_gy_deadband = None if supine_gy_deadband is None else float(supine_gy_deadband)
 
     def augment_student_pair(
         self,

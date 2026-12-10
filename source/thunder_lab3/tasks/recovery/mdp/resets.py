@@ -214,6 +214,7 @@ def reset_recovery_full_pose(
     asset_cfg: SceneEntityCfg = SceneEntityCfg("robot"),
     num_steps_per_iter: int = 24,
     fixed_pose_mode: str | None = None,
+    pose_profile: str = "all_pose",
 ):
     """Spawn physically collision-free fallen poses across ALL orientations and ALL terrains.
 
@@ -319,6 +320,14 @@ def reset_recovery_full_pose(
         cat = torch.full((n,), 3, device=dev, dtype=torch.long)
     elif fixed_pose_mode == "tumble":
         cat = torch.full((n,), 4, device=dev, dtype=torch.long)
+    elif pose_profile == "stage1_supine":
+        # Stage-1 flat-back supine booster: 55% supine + 35% side + 5% bridge + 5% prone (20x dead-flat density!)
+        u = torch.rand(n, device=dev)
+        cat = torch.where(
+            u < 0.05,
+            0,
+            torch.where(u < 0.10, 1, torch.where(u < 0.45, 2, 3)),
+        ).to(torch.long)
     else:
         u = torch.rand(n, device=dev)
         p_prone = 1.0 - p_hard
@@ -366,11 +375,18 @@ def reset_recovery_full_pose(
 
     # Cat 3: Supine (|roll| in [115, 180 deg], incl. real-robot dead-flat 180 deg backplate rests on flat-back URDF!)
     m3 = cat == 3
-    static_prob = torch.where(z_span >= 0.05, 0.55, 0.45)
+    if pose_profile == "stage1_supine":
+        static_prob = torch.where(z_span >= 0.05, 0.60, 0.75)
+        dead_flat_prob = 0.65
+        zero_leg_prob = 0.35
+    else:
+        static_prob = torch.where(z_span >= 0.05, 0.55, 0.45)
+        dead_flat_prob = 0.50
+        zero_leg_prob = 0.25
     static_flat = m3 & (torch.rand(n, device=dev) < static_prob)
-    # 50% of flat-ground static supine starts strictly dead-flat (|roll| in [177, 180] deg, |pitch| <= 3 deg,
+    # High-density flat-ground static supine strictly dead-flat (|roll| in [177, 180] deg, |pitch| <= 3 deg,
     # flush clearance 0.175..0.205 m directly on base_link z=+0.158 m flat top, zero initial velocity!)
-    dead_flat = static_flat & (z_span < 0.05) & (torch.rand(n, device=dev) < 0.50)
+    dead_flat = static_flat & (z_span < 0.05) & (torch.rand(n, device=dev) < dead_flat_prob)
     dead_center = (~static_flat) & (torch.rand(n, device=dev) < 0.25)
     sup_mag = torch.where(
         dead_flat,
@@ -439,9 +455,9 @@ def reset_recovery_full_pose(
     q_col = (q_prone.unsqueeze(0) + (torch.rand((n, len(q_lo)), device=dev, dtype=dtype) * 2.0 - 1.0) * 0.45).clamp(q_lo + 0.03, q_hi - 0.03)
     q_def = (q_default.unsqueeze(0) + (torch.rand((n, len(q_lo)), device=dev, dtype=dtype) * 2.0 - 1.0) * 0.55).clamp(q_lo + 0.03, q_hi - 0.03)
     q_init = torch.where((ju < 0.40).unsqueeze(-1), q_rand, torch.where((ju < 0.75).unsqueeze(-1), q_col, q_def))
-    # Real-robot flat-back test coverage: 25% of dead_flat resets start with near-zero/relaxed legs (q ~ 0 +- 0.18)
+    # Real-robot flat-back test coverage: 25-35% of dead_flat resets start with near-zero/relaxed legs (q ~ 0 +- 0.18)
     # matching a powered-off dog3 placed flat upside-down on the floor before Recovery.Start.
-    zero_leg_mask = dead_flat & (torch.rand(n, device=dev) < 0.25)
+    zero_leg_mask = dead_flat & (torch.rand(n, device=dev) < zero_leg_prob)
     if zero_leg_mask.any():
         q_zero = ((torch.rand((n, len(q_lo)), device=dev, dtype=dtype) * 2.0 - 1.0) * 0.18).clamp(
             q_lo + 0.03, q_hi - 0.03
