@@ -134,8 +134,8 @@ except ImportError:
 
 class CeramicTileV006OfflineTests(unittest.TestCase):
     def test_v006_constants_target_ceramic_tile_and_bidirectional_stairs(self):
-        self.assertEqual(VERSION, "0.0.13x")
-        self.assertEqual(TERRAIN_SCHEMA, "thunder_locomotion_v0_0_13x")
+        self.assertEqual(VERSION, "0.0.13y")
+        self.assertEqual(TERRAIN_SCHEMA, "thunder_locomotion_v0_0_13y")
         self.assertEqual(TERRAIN_BASE_FRICTION, 0.01)
         self.assertEqual(DEFAULT_ROBOT_FRICTION, 0.85)
         self.assertEqual(CERAMIC_TILE_FRICTION_RANGE, (0.22, 0.58))
@@ -199,7 +199,7 @@ class CeramicTileV006OfflineTests(unittest.TestCase):
         self.assertEqual(FRESH_STAIRS_DOWN_POSTURE_SCALE, 0.0)
         self.assertEqual(FRESH_STAIRS_DOWN_WHEEL_AIR_SCALE, 0.0)
         self.assertEqual(FRESH_TOUCHDOWN_VEL_WEIGHT, -1.2)
-        self.assertEqual(FRESH_TOUCHDOWN_STAIRS_DOWN_SCALE, 1.4)
+        self.assertEqual(FRESH_TOUCHDOWN_STAIRS_DOWN_SCALE, 1.6)
         self.assertEqual(STAIRS_DOWN_SOFT_DESCENT_WEIGHT, -3.0)
         self.assertEqual(STAIRS_DOWN_IMPACT_THRESHOLD_N, 650.0)
         self.assertEqual(STAIRS_DOWN_IMPACT_SCALE_N, 350.0)
@@ -210,7 +210,7 @@ class CeramicTileV006OfflineTests(unittest.TestCase):
         self.assertEqual(FRESH_TRACK_YAW_WIDE_MIN_CMD_RAD_S, 0.15)
         self.assertEqual(FRESH_HIP_DEADBAND_RAD, 0.050)
         self.assertEqual(STAIR_STRAIGHT_CMD_PROB, 0.56)
-        self.assertEqual(STAIR_STRAIGHT_COURSE_WEIGHT, -1.30)
+        self.assertEqual(STAIR_STRAIGHT_COURSE_WEIGHT, -1.65)
         self.assertEqual(STAIR_STRAIGHT_YAW_DEADBAND_RAD, 0.008)
         self.assertEqual(STAIR_STRAIGHT_ROLL_DEADBAND, 0.030)
         self.assertEqual(STAIR_STRAIGHT_ROLL_L1_WEIGHT, 4.5)
@@ -228,7 +228,7 @@ class CeramicTileV006OfflineTests(unittest.TestCase):
         self.assertEqual(BRAKING_PITCH_ROLL_RATE_L2_WEIGHT, -0.22)
         self.assertEqual(REGEN_BUS_POWER_THRESHOLD_W, 220.0)
         self.assertEqual(REGEN_JOINT_POWER_THRESHOLD_W, 90.0)
-        self.assertEqual(REGEN_POWER_BARRIER_WEIGHT, -1.55)
+        self.assertEqual(REGEN_POWER_BARRIER_WEIGHT, -2.25)
         self.assertEqual(REGEN_POWER_BARRIER_LINEAR_KNEE, 1.0)
         self.assertEqual(REGEN_POWER_BARRIER_MAX_PENALTY, 140.0)
         self.assertEqual(FRESH_PURE_YAW_POSTURE_SCALE, 1.5)
@@ -1537,7 +1537,7 @@ class CeramicTileV006IsaacLabTests(unittest.TestCase):
         from thunder_lab3.tasks.thunder.mdp import terms as mdp_terms
 
         self.assertEqual(STAIRS_DOWN_EMERGENCY_PITCH_DEG, 40.0)
-        self.assertEqual(STAIR_STRAIGHT_ALIGN_BONUS_WEIGHT, 0.65)
+        self.assertEqual(STAIR_STRAIGHT_ALIGN_BONUS_WEIGHT, 0.90)
         self.assertEqual(PURE_YAW_STAIR_TARGET_LIFT_M, 0.22)
 
         # 1. stairs_down_soft_descent attenuates BOTH vz_cost and leg_vel_cost at 54 deg nose-dive
@@ -1571,9 +1571,9 @@ class CeramicTileV006IsaacLabTests(unittest.TestCase):
         self.assertGreater(float(sd_cost[0]), 5.0)
         torch.testing.assert_close(sd_cost[1], torch.tensor(0.0), atol=1e-5, rtol=0)
 
-        # 2. regen_bus_power_barrier_l2 relaxes stairs_down_transient_scale (1.40 -> 1.00) at 56 deg nose-dive
+        # 2. regen_bus_power_barrier_l2 relaxes stairs_down_transient_scale (1.70 -> 1.00) at 56 deg nose-dive
         tau_r = torch.zeros(2, 16); vel_r = torch.zeros(2, 16)
-        tau_r[:, 2] = -50.0; vel_r[:, 2] = 8.0  # 400 W regen (> 280 W bus & > 105 W joint)
+        tau_r[:, 2] = -50.0; vel_r[:, 2] = 8.0  # 400 W regen (> 240 W bus & > 85 W joint)
         r_env = NS(
             num_envs=2, device="cpu",
             scene={"robot": NS(data=NS(applied_torque=NS(torch=tau_r), joint_vel=NS(torch=vel_r), projected_gravity_b=NS(torch=grav)))},
@@ -1582,7 +1582,7 @@ class CeramicTileV006IsaacLabTests(unittest.TestCase):
         acfg_all = SceneEntityCfg("robot"); acfg_all.joint_ids = list(range(16))
         with patch.object(mdp_terms, "_terrain_type_mask", return_value=torch.ones(2, dtype=torch.bool)):
             reg_c = mdp_terms.regen_bus_power_barrier_l2(r_env, acfg_all)
-        torch.testing.assert_close(reg_c[0] / reg_c[1], torch.tensor(1.40), atol=1e-4, rtol=0)
+        torch.testing.assert_close(reg_c[0] / reg_c[1], torch.tensor(1.70), atol=1e-4, rtol=0)
 
         # 3. stair_riser_impact_l2 exempts moving stair turns (|cmd_wz| >= 0.25), and
         #    stair_misstep_guard_l2 exempts 0011 front_pair_air ONLY on pure spot yaw (keeps straight blocked).
@@ -1962,7 +1962,7 @@ class CeramicTileV006IsaacLabTests(unittest.TestCase):
         self.assertEqual(STAIRS_POSTURE_PITCH_COMP_REAR, 1.00)
         self.assertEqual(FRESH_STAIRS_DOWN_SYMMETRY_SCALE, 0.0)
         self.assertEqual(FRESH_STAIRS_DOWN_WHEEL_AIR_SCALE, 0.0)
-        self.assertEqual(STAIRS_DOWN_MAX_LEG_VEL_RAD_S, 9.0)
+        self.assertEqual(STAIRS_DOWN_MAX_LEG_VEL_RAD_S, 4.8)
         self.assertEqual(STAIR_STRAIGHT_ROLL_DEADBAND, 0.030)
         self.assertEqual(STAIR_STRAIGHT_ROLL_L1_WEIGHT, 4.5)
         self.assertEqual(STAIR_STRAIGHT_ROLL_WEIGHT, 45.0)
