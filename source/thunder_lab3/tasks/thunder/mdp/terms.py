@@ -64,6 +64,7 @@ from ..config import (
     REGEN_STAIRS_DOWN_BUS_THRESHOLD_W,
     REGEN_STAIRS_DOWN_JOINT_THRESHOLD_W,
     REGEN_STAIRS_DOWN_TRANSIENT_SCALE,
+    REGEN_STAIR_TURN_SCALE,
     STAIR_MISSTEP_AIR_TIME_SCALE_S,
     STAIR_MISSTEP_FRONT_PAIR_PENALTY,
     STAIR_MISSTEP_MAX_AIR_TIME_S,
@@ -2321,6 +2322,7 @@ def regen_bus_power_barrier_l2(
     linear_knee: float = REGEN_POWER_BARRIER_LINEAR_KNEE,
     max_penalty: float = REGEN_POWER_BARRIER_MAX_PENALTY,
     stairs_down_transient_scale: float = REGEN_STAIRS_DOWN_TRANSIENT_SCALE,
+    stair_turn_scale: float = REGEN_STAIR_TURN_SCALE,
     command_name: str = "base_velocity",
 ) -> torch.Tensor:
     """Unilateral C1 quadratic-to-linear DC-bus regenerative power barrier across all 16 motors.
@@ -2384,6 +2386,18 @@ def regen_bus_power_barrier_l2(
                 sd_scale = 1.0 + (float(stairs_down_transient_scale) - 1.0) * emerg_gate
                 eff_scale = torch.where(on_sd, sd_scale, eff_scale)
             raw = torch.where(boost_mask, raw * eff_scale, raw)
+    if float(stair_turn_scale) != 1.0 and hasattr(env, "num_envs") and hasattr(env, "device"):
+        cmd_manager = getattr(env, "command_manager", None)
+        get_cmd = getattr(cmd_manager, "get_command", None) if cmd_manager is not None else None
+        if callable(get_cmd):
+            try:
+                cmd_wz = get_cmd(command_name)[:, 2]
+            except Exception:
+                cmd_wz = None
+            if cmd_wz is not None:
+                on_stairs = _terrain_type_mask(env, STAIRS_UP_TERRAINS + STAIRS_DOWN_TERRAINS)
+                on_stair_turn = on_stairs & (cmd_wz.abs() >= 0.25)
+                raw = torch.where(on_stair_turn, raw * float(stair_turn_scale), raw)
     return raw.clamp(max=float(max_penalty))
 
 

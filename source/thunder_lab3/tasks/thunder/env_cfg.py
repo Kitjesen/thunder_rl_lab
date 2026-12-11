@@ -158,6 +158,7 @@ from .config import (
     REGEN_STAIRS_DOWN_BUS_THRESHOLD_W,
     REGEN_STAIRS_DOWN_JOINT_THRESHOLD_W,
     REGEN_STAIRS_DOWN_TRANSIENT_SCALE,
+    REGEN_STAIR_TURN_SCALE,
     STAIR_MISSTEP_AIR_TIME_SCALE_S,
     STAIR_MISSTEP_FRONT_PAIR_PENALTY,
     STAIR_MISSTEP_GUARD_WEIGHT,
@@ -544,7 +545,8 @@ class FreshRewardsCfg(RewardsCfg):
                 'stairs_down_joint_threshold_w':REGEN_STAIRS_DOWN_JOINT_THRESHOLD_W,
                 'linear_knee':REGEN_POWER_BARRIER_LINEAR_KNEE,
                 'max_penalty':REGEN_POWER_BARRIER_MAX_PENALTY,
-                'stairs_down_transient_scale':REGEN_STAIRS_DOWN_TRANSIENT_SCALE})
+                'stairs_down_transient_scale':REGEN_STAIRS_DOWN_TRANSIENT_SCALE,
+                'stair_turn_scale':REGEN_STAIR_TURN_SCALE})
     knee_collapse_guard_l2=RewardTermCfg(func=mdp.knee_collapse_guard_l2,weight=KNEE_COLLAPSE_GUARD_L2_WEIGHT,
         params={'asset_cfg':CALVES,'thigh_asset_cfg':THIGHS,'min_calf_rad':KNEE_COLLAPSE_MIN_CALF_RAD,
                 'max_calf_rad':KNEE_COLLAPSE_MAX_CALF_RAD,
