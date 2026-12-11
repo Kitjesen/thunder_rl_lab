@@ -27,6 +27,7 @@ from thunder_lab3.tasks.bodyheight.config import (
     BODYHEIGHT_TASK_ID,
     BODYHEIGHT_TERRAIN_PROPORTIONS,
     BODYHEIGHT_BASE_MASS_ADD_RANGE_KG,
+    BODYHEIGHT_WHEEL_FRICTION_RANGE_NM,
     COHERENT_BUS_SAG_PROB,
     FLOOR_FRICTION_CLAMP_RANGE,
     HEIGHT_DOCK_M,
@@ -42,6 +43,7 @@ from thunder_lab3.tasks.bodyheight.config import (
     SLICK_FLOOR_FRICTION_RANGE,
     SPLIT_FLOOR_FRICTION_PROB,
     SYMMETRY_MIRROR_LOSS_COEF,
+    VEL_BURST_PROB,
     VERSION,
     current_flat_height_bounds,
     fk_reference_leg_pose,
@@ -154,8 +156,13 @@ def test_bodyheight_config_and_fk_symmetry():
         WHEEL_ROTOR_ARMATURE_KG_M2,
         WHEEL_VISCOUS_FRICTION_NMS_RAD,
     )
-    assert VERSION == "0.3.6"
+    assert VERSION == "0.3.7"
     assert BODYHEIGHT_BASE_MASS_ADD_RANGE_KG == (-3.0, 20.0)
+    assert BODYHEIGHT_WHEEL_FRICTION_RANGE_NM == (0.0, 2.8)
+    assert abs(VEL_BURST_PROB - 0.28) < 1e-6
+    assert "offset_pavers" in BODYHEIGHT_TERRAIN_PROPORTIONS
+    assert "shallow_gutter" in BODYHEIGHT_TERRAIN_PROPORTIONS
+    assert BODYHEIGHT_TERRAIN_PROPORTIONS["random_rough"] >= 0.149
     assert COHERENT_BUS_SAG_PROB > 0.0 and SINGLE_MOTOR_DERATE_PROB > 0.0
     assert 0.0 < OBS_PACKET_DROP_PROB <= 0.05
     db = hip_gravity_deadband_nm(torch.tensor([0.08, 0.22, 0.46, 0.52]))

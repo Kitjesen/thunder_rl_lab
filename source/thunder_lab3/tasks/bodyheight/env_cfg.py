@@ -66,6 +66,12 @@ from .config import (
     BODYHEIGHT_LEG_TORQUE_BARRIER_NM,
     BODYHEIGHT_LEG_TORQUE_BARRIER_SCALE_NM,
     BODYHEIGHT_MAX_INIT_TERRAIN_LEVEL,
+    BODYHEIGHT_REGEN_BUS_SCALE_W,
+    BODYHEIGHT_REGEN_BUS_THRESHOLD_W,
+    BODYHEIGHT_REGEN_JOINT_SCALE_W,
+    BODYHEIGHT_REGEN_JOINT_THRESHOLD_W,
+    BODYHEIGHT_REGEN_TRANSIENT_SCALE,
+    BODYHEIGHT_WHEEL_FRICTION_RANGE_NM,
     COHERENT_BUS_SAG_PROB,
     COHERENT_BUS_SAG_RANGE,
     DEFAULT_NUM_ENVS,
@@ -265,8 +271,8 @@ class BodyHeightRewardsCfg:
     ang_vel_xy_l2 = RewardTermCfg(func=lab_mdp.ang_vel_xy_l2, weight=-0.10)
     braking_pitch_roll_rate_l2 = RewardTermCfg(
         func=thunder_mdp.braking_pitch_roll_rate_l2,
-        weight=-0.18,
-        params={"command_name": "base_velocity", "transient_boost": 1.5},
+        weight=-0.28,
+        params={"command_name": "base_velocity", "transient_boost": 2.0},
     )
 
     # Height-adaptive Style A Flat 4-Leg Supercar FK posture, height-relative anti-belly-tuck guard, hard hip camber guard & dual-mode symmetry
@@ -304,16 +310,16 @@ class BodyHeightRewardsCfg:
     )
     airborne_wheel_spin_l2 = RewardTermCfg(
         func=thunder_mdp.airborne_wheel_spin_l2,
-        weight=-0.55,
+        weight=-0.80,
         params={
             "asset_cfg": WHEELS,
             "sensor_cfg": WHEEL_CONTACTS,
             "command_name": "base_velocity",
             "wheel_radius": THUNDER_WHEEL_RADIUS_M,
-            "margin_mps": 0.25,
+            "margin_mps": 0.20,
             "yaw_lever_m": AIRBORNE_WHEEL_SPIN_YAW_LEVER_M,
             "force_threshold": 10.0,
-            "max_penalty": 20.0,
+            "max_penalty": 24.0,
         },
     )
     undesired_contacts = RewardTermCfg(
@@ -356,7 +362,7 @@ class BodyHeightRewardsCfg:
     )
     flat_wheel_torque_fight_l2 = RewardTermCfg(
         func=thunder_mdp.flat_wheel_torque_fight_l2,
-        weight=-0.025,
+        weight=-0.035,
         params={
             "asset_cfg": WHEELS,
             "command_name": "base_velocity",
@@ -366,7 +372,7 @@ class BodyHeightRewardsCfg:
     )
     same_side_wheel_fight_l2 = RewardTermCfg(
         func=bodyheight_same_side_wheel_fight_l2,
-        weight=-0.012,
+        weight=-0.040,
         params={
             "asset_cfg": WHEELS,
             "sensor_cfg": WHEEL_CONTACTS,
@@ -375,21 +381,21 @@ class BodyHeightRewardsCfg:
         },
     )
 
-    # Hardware-safe eco-torque, copper-heat, power, smoothness & limits for 49.15 kg Thunder V5 (v0.3.6)
+    # Hardware-safe ultra-low power, copper-heat, torque, transient regen & limits for 49.15 kg Thunder V5 (v0.3.7)
     joint_pos_limits = RewardTermCfg(func=lab_mdp.joint_pos_limits, weight=-5.0, params={"asset_cfg": LEGS})
     leg_torques_l2 = RewardTermCfg(
         func=thunder_mdp.terrain_aware_leg_torques_l2,
-        weight=-2.2e-5,
+        weight=-2.6e-5,
         params={
             "asset_cfg": LEGS,
             "command_name": "base_velocity",
-            "flat_straight_scale": 2.6,
+            "flat_straight_scale": 3.2,
             "lateral_std": 0.35,
         },
     )
     hip_torque_deadband_l2 = RewardTermCfg(
         func=bodyheight_hip_torque_deadband_l2,
-        weight=-2.5e-3,
+        weight=-3.2e-3,
         params={
             "asset_cfg": HIPS,
             "height_command_name": "body_height",
@@ -398,7 +404,7 @@ class BodyHeightRewardsCfg:
     )
     leg_torque_barrier_l2 = RewardTermCfg(
         func=thunder_mdp.leg_torque_barrier_l2,
-        weight=-0.75,
+        weight=-0.85,
         params={
             "asset_cfg": LEGS,
             "torque_threshold_nm": BODYHEIGHT_LEG_TORQUE_BARRIER_NM,
@@ -406,10 +412,10 @@ class BodyHeightRewardsCfg:
             "max_penalty": LEG_TORQUE_BARRIER_MAX_PENALTY,
         },
     )
-    wheel_torques_l2 = RewardTermCfg(func=lab_mdp.joint_torques_l2, weight=-2.5e-4, params={"asset_cfg": WHEELS})
+    wheel_torques_l2 = RewardTermCfg(func=lab_mdp.joint_torques_l2, weight=-6.0e-4, params={"asset_cfg": WHEELS})
     leg_joint_vel_l2 = RewardTermCfg(
         func=bodyheight_leg_vel_l2,
-        weight=-0.012,
+        weight=-0.016,
         params={
             "asset_cfg": LEGS,
             "height_command_name": "body_height",
@@ -423,28 +429,28 @@ class BodyHeightRewardsCfg:
     )
     joint_power = RewardTermCfg(
         func=thunder_mdp.asymmetric_joint_power,
-        weight=-3.5e-5,
+        weight=-5.0e-5,
         params={"asset_cfg": LEGS, "neg_power_scale": 2.0},
     )
     wheel_power = RewardTermCfg(
         func=thunder_mdp.asymmetric_joint_power,
-        weight=-3.0e-5,
-        params={"asset_cfg": WHEELS, "neg_power_scale": 1.5},
+        weight=-4.5e-5,
+        params={"asset_cfg": WHEELS, "neg_power_scale": 1.8},
     )
     regen_bus_power_barrier_l2 = RewardTermCfg(
         func=thunder_mdp.regen_bus_power_barrier_l2,
-        weight=-1.80,
+        weight=-2.10,
         params={
             "asset_cfg": ALL_ACTUATED,
-            "total_threshold_w": REGEN_BUS_POWER_THRESHOLD_W,
-            "total_scale_w": REGEN_BUS_POWER_SCALE_W,
-            "joint_threshold_w": REGEN_JOINT_POWER_THRESHOLD_W,
-            "joint_scale_w": REGEN_JOINT_POWER_SCALE_W,
-            "stairs_down_total_threshold_w": REGEN_BUS_POWER_THRESHOLD_W,
-            "stairs_down_joint_threshold_w": REGEN_JOINT_POWER_THRESHOLD_W,
+            "total_threshold_w": BODYHEIGHT_REGEN_BUS_THRESHOLD_W,
+            "total_scale_w": BODYHEIGHT_REGEN_BUS_SCALE_W,
+            "joint_threshold_w": BODYHEIGHT_REGEN_JOINT_THRESHOLD_W,
+            "joint_scale_w": BODYHEIGHT_REGEN_JOINT_SCALE_W,
+            "stairs_down_total_threshold_w": BODYHEIGHT_REGEN_BUS_THRESHOLD_W,
+            "stairs_down_joint_threshold_w": BODYHEIGHT_REGEN_JOINT_THRESHOLD_W,
             "linear_knee": REGEN_POWER_BARRIER_LINEAR_KNEE,
             "max_penalty": REGEN_POWER_BARRIER_MAX_PENALTY,
-            "stairs_down_transient_scale": 1.0,
+            "stairs_down_transient_scale": BODYHEIGHT_REGEN_TRANSIENT_SCALE,
         },
     )
     action_rate_l2 = RewardTermCfg(
@@ -559,8 +565,9 @@ class ThunderBodyHeightEnvCfg(ManagerBasedRLEnvCfg):
             }
         )
         self.events.randomize_motor_zero_offset.params["offset_range"] = MOTOR_ZERO_OFFSET_RANGE_RAD
-        # v0.3.6 payload (0-20 kg), 42V coherent bus sag, and asymmetric RS04 single-motor thermal foldback DR
+        # v0.3.7 payload (0-20 kg), gravel/grass wheel drag (0-2.8 Nm), 42V bus sag & RS04 thermal foldback DR
         self.events.randomize_rigid_body_mass_base.params["mass_distribution_params"] = BODYHEIGHT_BASE_MASS_ADD_RANGE_KG
+        self.events.randomize_wheel_joint_friction.params["friction_distribution_params"] = BODYHEIGHT_WHEEL_FRICTION_RANGE_NM
         self.events.randomize_leg_motor_strength.params.update(
             {
                 "coherent_bus_sag_prob": COHERENT_BUS_SAG_PROB,

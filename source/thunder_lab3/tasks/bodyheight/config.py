@@ -11,10 +11,10 @@ import math
 import torch
 
 # Task, experiment & schema identifiers
-VERSION = "0.3.6"
+VERSION = "0.3.7"
 BODYHEIGHT_TASK_ID = "Thunder-BodyHeight-v0"
 EXPERIMENT_NAME = "thunder_bodyheight"
-TERRAIN_SCHEMA = "thunder_bodyheight_v0_3_6"
+TERRAIN_SCHEMA = "thunder_bodyheight_v0_3_7"
 PHYSICS_SCHEMA = "newton_mjwarp_bodyheight_v1"
 
 # Observation & MoE-CTS contract (100% Brainstem ObsTerm::BodyHeightCmd compatible)
@@ -106,14 +106,14 @@ LOW_HEIGHT_MIN_VX_CAP_MPS = 2.0
 LOW_HEIGHT_MIN_VY_CAP_MPS = 0.0
 LOW_HEIGHT_MIN_WZ_CAP_RAD_S = 0.90  # Strict zero-camber 0.08 m dry-ground spot-yaw cap (smoothly ramps to 2.0 rad/s at >=0.22 m)
 
-# Command mode probabilities (sum to 1.0; rich 26% spot-yaw + 24% carving + 22% straight + 16% standstill + 12% bursts)
-VEL_STANDSTILL_PROB = 0.16
-VEL_PURE_YAW_PROB = 0.26
+# Command mode probabilities (sum to 1.0; v0.3.7 boosts rapid e-stop/launch/reversal/speed-shift/yaw-reversal bursts to 28%)
+VEL_STANDSTILL_PROB = 0.12
+VEL_PURE_YAW_PROB = 0.22
 VEL_PURE_LATERAL_PROB = 0.0
-VEL_STRAIGHT_PROB = 0.22
-VEL_OMNI_PROB = 0.24
-VEL_BURST_PROB = 0.12
-VEL_BURST_MIN_ITER = 400.0
+VEL_STRAIGHT_PROB = 0.18
+VEL_OMNI_PROB = 0.20
+VEL_BURST_PROB = 0.28
+VEL_BURST_MIN_ITER = 200.0
 VEL_LOW_SPEED_BAND_PROB = 0.35
 VEL_LOW_SPEED_RANGE_MPS = (0.20, 0.80)
 
@@ -132,15 +132,17 @@ PURE_YAW_UNLOAD_REF_FORCE_N = 140.0    # Static per-wheel load (~120.5 N) refere
 OMNI_RELAX_VY_STD = 0.25
 OMNI_RELAX_WZ_STD = 0.55
 
-# Multi-terrain layout: 20 columns (48% flat + 52% real-world slopes/waves/rough/crossfall/thresholds)
+# Multi-terrain layout: 20 columns (30% flat + 70% outdoor gravel/pavers/gutters/24-deg slopes/waves/crossfall/thresholds)
 BODYHEIGHT_TERRAIN_NUM_ROWS = 10
 BODYHEIGHT_TERRAIN_NUM_COLS = 20
 BODYHEIGHT_TERRAIN_COL_COUNTS: dict[str, int] = {
-    "flat": 9,
-    "hf_pyramid_slope": 3,
-    "hf_pyramid_slope_inv": 3,
+    "flat": 6,
+    "hf_pyramid_slope": 2,
+    "hf_pyramid_slope_inv": 2,
+    "random_rough": 3,
+    "offset_pavers": 2,
+    "shallow_gutter": 1,
     "wave": 2,
-    "random_rough": 1,
     "crossfall": 1,
     "skew_threshold": 1,
 }
@@ -154,6 +156,8 @@ BODYHEIGHT_EVAL_TERRAIN_MAP: dict[str, str] = {
     "slope_up": "hf_pyramid_slope_inv",
     "wave": "wave",
     "random_rough": "random_rough",
+    "offset_pavers": "offset_pavers",
+    "shallow_gutter": "shallow_gutter",
     "crossfall": "crossfall",
     "skew_threshold": "skew_threshold",
 }
@@ -178,6 +182,7 @@ PUSH_VEL_RANGE_MPS = 0.80
 PUSH_ANG_RANGE_RAD_S = 0.85
 MOTOR_ZERO_OFFSET_RANGE_RAD = (-0.035, 0.035)
 BODYHEIGHT_BASE_MASS_ADD_RANGE_KG = (-3.0, 20.0)   # Full 0-20 kg working payload envelope
+BODYHEIGHT_WHEEL_FRICTION_RANGE_NM = (0.0, 2.8)    # Gravel / grass / thick-carpet rolling resistance drag (Nm/wheel)
 COHERENT_BUS_SAG_PROB = 0.15                       # 15% episodes with coherent 42V depleted-battery torque/speed sag
 COHERENT_BUS_SAG_RANGE = (0.68, 0.82)
 SINGLE_MOTOR_DERATE_PROB = 0.20                    # 20% episodes with asymmetric 1-2 joint RS04 thermal foldback
@@ -185,12 +190,17 @@ SINGLE_MOTOR_DERATE_RANGE = (0.48, 0.68)
 SINGLE_MOTOR_DERATE_MAX_JOINTS = 2
 OBS_PACKET_DROP_PROB = 0.02                        # 2%/step stale CAN sensor packet drop (50 Hz bus jitter hardening)
 
-# Height-adaptive pure-gravity hip torque deadband (MuJoCo 49.15 kg static Jacobian + 1.0 Nm margin)
-HIP_GRAVITY_DEADBAND_LOW_NM = 19.5                 # 18.4 Nm physical gravity floor @ 0.08 m + 1.1 Nm margin
-HIP_GRAVITY_DEADBAND_HIGH_NM = 14.5                # 13.1 Nm physical gravity floor @ 0.46 m + 1.4 Nm margin
-HIP_TORQUE_BALANCE_SCALE = 0.25                    # Penalizes unequal L/R or diagonal hip clamping on flat straight/still
-BODYHEIGHT_LEG_TORQUE_BARRIER_NM = 80.0            # Tighter RS04 ceiling keeping continuous thermal headroom under +15 kg
-BODYHEIGHT_LEG_TORQUE_BARRIER_SCALE_NM = 18.0
+# Height-adaptive pure-gravity hip torque deadband (MuJoCo 49.15 kg static Jacobian + 0.6-0.9 Nm tight margin)
+HIP_GRAVITY_DEADBAND_LOW_NM = 19.0                 # 18.4 Nm physical gravity floor @ 0.08 m + 0.6 Nm margin
+HIP_GRAVITY_DEADBAND_HIGH_NM = 14.0                # 13.1 Nm physical gravity floor @ 0.46 m + 0.9 Nm margin
+HIP_TORQUE_BALANCE_SCALE = 0.30                    # Penalizes unequal L/R or diagonal hip clamping on flat straight/still
+BODYHEIGHT_LEG_TORQUE_BARRIER_NM = 75.0            # Tighter RS04 ceiling keeping continuous thermal headroom under +15 kg
+BODYHEIGHT_LEG_TORQUE_BARRIER_SCALE_NM = 16.0
+BODYHEIGHT_REGEN_BUS_THRESHOLD_W = 180.0           # Tighter DC-bus regen threshold crushing 650-920 W e-stop/gear-shift spikes
+BODYHEIGHT_REGEN_BUS_SCALE_W = 130.0
+BODYHEIGHT_REGEN_JOINT_THRESHOLD_W = 75.0
+BODYHEIGHT_REGEN_JOINT_SCALE_W = 60.0
+BODYHEIGHT_REGEN_TRANSIENT_SCALE = 1.65            # 1.65x regen barrier strictly during e-stop / reversal / speed-shift transients
 
 # Smooth / slippery showroom floor friction DR (50% of all envs see slick uniform or L/R split-mu surfaces!)
 SLICK_FLOOR_FRICTION_PROB = 0.35          # 35% uniform polished epoxy / wet marble / smooth tile
@@ -204,7 +214,7 @@ FLOOR_FRICTION_CLAMP_RANGE = (0.10, 1.80)  # Allows true mu = 0.12 without being
 # Flat terrain-level (L0..L9) meaningful difficulty scaling
 FLAT_LEVEL_SPEED_MIN_SCALE = 0.65          # L0 = 65% speed -> L9 = 100% full 3.0 m/s showcase sprint
 FLAT_LEVEL_RAMP_MAX_LO_MPS = 0.30          # L0 max height ramp 0.30 m/s -> L9 full 0.55 m/s drop
-FLAT_LEVEL_BURST_PROB_RANGE = (0.06, 0.22) # L0 6% braking/reversal bursts -> L9 22% aggressive maneuvers
+FLAT_LEVEL_BURST_PROB_RANGE = (0.14, 0.28) # L0 14% -> L9 28% rapid e-stop/launch/reversal/speed-shift/yaw-reversal bursts
 
 _FK_CACHE: dict[tuple[torch.device, torch.dtype], tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]] = {}
 

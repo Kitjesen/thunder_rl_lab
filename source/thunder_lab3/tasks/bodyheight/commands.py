@@ -392,22 +392,51 @@ class BodyHeightVelocityCommand(CommandTerm):
             n_b = len(b_idx)
             mode = torch.rand(n_b, device=dev)
             b_cmd = torch.zeros((n_b, 3), device=dev)
-            # 45% hard e-stop -> 0, 35% vx reversal, 20% snap forward launch
-            rev = (mode >= 0.45) & (mode < 0.80)
-            launch = mode >= 0.80
+            # 5 real-world rapid-switching regimes:
+            #   0.00-0.28: Hard E-Stop -> 0
+            #   0.28-0.50: Hard vx Reversal (+vx <-> -vx)
+            #   0.50-0.68: Snap Launch (0 -> 1.4..3.0 m/s)
+            #   0.68-0.84: Gear-Shift Speed Switch (fast <-> slow creep)
+            #   0.84-1.00: Yaw Snap / Yaw Reversal (+wz <-> -wz or 0 -> +-1.0..2.0 rad/s)
+            rev = (mode >= 0.28) & (mode < 0.50)
+            launch = (mode >= 0.50) & (mode < 0.68)
+            shift = (mode >= 0.68) & (mode < 0.84)
+            yaw_burst = mode >= 0.84
+
             if bool(rev.any()):
+                n_r = int(rev.sum().item())
                 rev_vx = torch.where(
                     prev[rev, 0].abs() >= 0.4,
                     -prev[rev, 0],
-                    torch.where(torch.rand(int(rev.sum().item()), device=dev) < 0.5, -1.2, 1.2),
+                    torch.where(torch.rand(n_r, device=dev) < 0.5, -1.6, 1.6),
                 )
                 b_cmd[rev, 0] = rev_vx.clamp(vx_lo, vx_hi)
             if bool(launch.any()):
                 n_la = int(launch.sum().item())
-                b_cmd[launch, 0] = 0.8 + (vx_hi - 0.8) * torch.rand(n_la, device=dev)
+                sign_la = torch.where(torch.rand(n_la, device=dev) < 0.80, 1.0, -1.0)
+                mag_la = 1.4 + (max(vx_hi - 1.4, 0.2)) * torch.rand(n_la, device=dev)
+                b_cmd[launch, 0] = (sign_la * mag_la).clamp(vx_lo, vx_hi)
+            if bool(shift.any()):
+                n_sh = int(shift.sum().item())
+                was_fast = prev[shift, 0].abs() >= 1.3
+                slow_sign = torch.where(
+                    prev[shift, 0].abs() > 0.1,
+                    torch.sign(prev[shift, 0]),
+                    torch.ones(n_sh, device=dev, dtype=prev.dtype),
+                )
+                slow_v = slow_sign * (0.30 + 0.45 * torch.rand(n_sh, device=dev, dtype=prev.dtype))
+                fast_sign = torch.where(torch.rand(n_sh, device=dev) < 0.75, 1.0, -1.0)
+                fast_v = fast_sign * (1.8 + max(vx_hi - 1.8, 0.2) * torch.rand(n_sh, device=dev))
+                b_cmd[shift, 0] = torch.where(was_fast, slow_v, fast_v).clamp(vx_lo, vx_hi)
+            if bool(yaw_burst.any()):
+                n_yb = int(yaw_burst.sum().item())
+                has_wz = prev[yaw_burst, 2].abs() >= 0.4
+                snap_sign = torch.where(torch.rand(n_yb, device=dev) < 0.5, -1.0, 1.0)
+                snap_mag = 1.0 + max(wz_hi - 1.0, 0.2) * torch.rand(n_yb, device=dev)
+                b_cmd[yaw_burst, 2] = torch.where(has_wz, -prev[yaw_burst, 2], snap_sign * snap_mag).clamp(wz_lo, wz_hi)
             cmd[is_burst] = b_cmd
-            # Shorter hold window for braking/reversal bursts
-            self.time_left[b_idx] = 1.4 + 1.2 * torch.rand(n_b, device=dev)
+            # Brisk 1.2-2.4 s hold cadence so policy trains dense back-to-back speed & direction switches
+            self.time_left[b_idx] = 1.2 + 1.2 * torch.rand(n_b, device=dev)
 
         # Zero tiny deadband noise so standstill is cleanly zero
         tiny = (cmd[:, :2].norm(dim=1) < 0.08) & (cmd[:, 2].abs() < 0.08)
@@ -416,7 +445,9 @@ class BodyHeightVelocityCommand(CommandTerm):
         self._raw_cmd[ids] = cmd
         new_cmd = self._apply_height_and_terrain_caps(ids, cmd)
         dv = torch.linalg.vector_norm(new_cmd[:, :2] - self._cmd[ids, :2], dim=1)
-        self.transient_timer[ids] = torch.where(dv >= 0.6, torch.full_like(dv, 0.8), self.transient_timer[ids])
+        dwz = torch.abs(new_cmd[:, 2] - self._cmd[ids, 2])
+        is_transient = (dv >= 0.5) | (dwz >= 0.8)
+        self.transient_timer[ids] = torch.where(is_transient, torch.full_like(dv, 1.0), self.transient_timer[ids])
         self._prev_cmd[ids] = self._cmd[ids]
         self._cmd[ids] = new_cmd
 
