@@ -409,7 +409,7 @@ class FreshRewardsCfg(RewardsCfg):
         params={'asset_cfg':ALL_JOINTS,'cap_w':FRESH_TOTAL_POWER_CAP_W,
                 'scale_w':FRESH_TOTAL_POWER_SCALE_W,'max_penalty':FRESH_TOTAL_POWER_MAX_PENALTY,
                 'climb_cap_w':FRESH_TOTAL_POWER_CAP_CLIMB_W,
-                'climb_terrains':mdp.UPHILL_POWER_TERRAINS})
+                'climb_terrains':mdp.STAIRS_UP_TERRAINS})
     joint_pos_limits=RewardTermCfg(func=lab_mdp.joint_pos_limits,weight=-2.,params={'asset_cfg':LEGS})
     action_rate_l2=RewardTermCfg(func=go2_rewards.clipped_action_rate_l2,weight=-.01,
         params={'max_penalty':20.})

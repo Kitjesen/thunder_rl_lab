@@ -335,7 +335,7 @@ class FullContractTest(unittest.TestCase):
             grace_steps=FRESH_VELOCITY_STALL_GRACE_STEPS,
             smooth_target_ratio=FRESH_VELOCITY_STALL_SMOOTH_TARGET_RATIO,
             smooth_terrains=mdp.SMOOTH_ROLLING_TERRAINS,
-            flat_target_ratio=0.75,
+            flat_target_ratio=0.85,
             stairs_down_target_ratio=0.62,
             stairs_down_terrains=mdp.STAIRS_DOWN_TERRAINS,
             deep_stall_ratio=0.25,
@@ -385,7 +385,7 @@ class FullContractTest(unittest.TestCase):
         self.assertEqual(fresh.track_lin_vel_xy_exp.params['smooth_std'],FRESH_TRACK_LIN_VEL_XY_SMOOTH_STD)
         self.assertEqual(fresh.track_lin_vel_xy_exp.params['smooth_terrains'],('flat',))
         self.assertEqual(fresh.total_power_cap_l2.params['climb_cap_w'],FRESH_TOTAL_POWER_CAP_CLIMB_W)
-        self.assertEqual(fresh.total_power_cap_l2.params['climb_terrains'],mdp.UPHILL_POWER_TERRAINS)
+        self.assertEqual(fresh.total_power_cap_l2.params['climb_terrains'],mdp.STAIRS_UP_TERRAINS)
         self.assertEqual(fresh.excess_tilt_l2.params,{
             'max_pitch_deg':FRESH_MAX_PITCH_DEG,'max_roll_deg':FRESH_MAX_ROLL_DEG,
             'max_pitch_down_deg':FRESH_MAX_PITCH_DOWN_DEG,'pitch_down_scale':FRESH_PITCH_DOWN_SCALE,
@@ -2507,14 +2507,14 @@ class FullContractTest(unittest.TestCase):
         )
         self.assertAlmostEqual(FRESH_TRACK_LIN_VEL_XY_WEIGHT, 3.0, places=6)
         self.assertAlmostEqual(FRESH_TRACK_LIN_VEL_XY_STD, 0.50, places=6)
-        self.assertAlmostEqual(FRESH_TRACK_LIN_VEL_XY_SMOOTH_STD, 0.42, places=6)
+        self.assertAlmostEqual(FRESH_TRACK_LIN_VEL_XY_SMOOTH_STD, 0.34, places=6)
         self.assertAlmostEqual(FRESH_TRACK_ANG_VEL_Z_WEIGHT, 1.5, places=6)
         self.assertAlmostEqual(FRESH_ANG_VEL_Z_ERR_L2_WEIGHT, -0.5, places=6)
-        self.assertAlmostEqual(FRESH_VELOCITY_STALL_TARGET_RATIO, 0.50, places=6)
+        self.assertAlmostEqual(FRESH_VELOCITY_STALL_TARGET_RATIO, 0.54, places=6)
         self.assertAlmostEqual(FRESH_VELOCITY_STALL_SMOOTH_TARGET_RATIO, 0.65, places=6)
         self.assertAlmostEqual(FRESH_TOTAL_POWER_CAP_W, 450.0, places=6)
-        self.assertAlmostEqual(FRESH_TOTAL_POWER_CAP_CLIMB_W, 450.0, places=6)
-        self.assertAlmostEqual(FRESH_STAIR_WHEEL_LOCK_DEADBAND_MPS, 0.85, places=6)
+        self.assertAlmostEqual(FRESH_TOTAL_POWER_CAP_CLIMB_W, 525.0, places=6)
+        self.assertAlmostEqual(FRESH_STAIR_WHEEL_LOCK_DEADBAND_MPS, 0.95, places=6)
         self.assertAlmostEqual(FRESH_MANEUVER_MAX_ROLL_DEG, 5.0, places=6)
         self.assertAlmostEqual(FRESH_ASYMMETRIC_MAX_ROLL_DEG, 8.0, places=6)
         self.assertAlmostEqual(FRESH_WHEEL_GND_LAT_DEADBAND, 0.12, places=6)
@@ -2524,7 +2524,7 @@ class FullContractTest(unittest.TestCase):
         self.assertEqual(STAIR_UP_REVERSE_MAX_LEVEL, 5)
         self.assertAlmostEqual(STAIR_UP_REVERSE_CLIMB_PROB, 0.15, places=6)
         self.assertEqual(STAIR_UP_COMMAND_RANGES["lin_vel_x"], (-0.75, 0.85))
-        self.assertAlmostEqual(FRESH_HEIGHT_CLIMB_NOSE_MARGIN_M, 0.0, places=6)
+        self.assertAlmostEqual(FRESH_HEIGHT_CLIMB_NOSE_MARGIN_M, 0.085, places=6)
         self.assertAlmostEqual(RAMP_STAIR_SEAM_SPAWN_PROB, 0.50, places=6)
         self.assertAlmostEqual(RAMP_STAIR_SEAM_HALF_Y_M, 0.10, places=6)
         self.assertAlmostEqual(STAIR_STRAIGHT_FIRM_WZ_L2_SCALE, 1.8, places=6)
@@ -2825,8 +2825,9 @@ class FullContractTest(unittest.TestCase):
         with patch('thunder_lab3.tasks.thunder.env_cfg.robot_cfg', return_value=None), \
                 patch('thunder_lab3.tasks.thunder.env_cfg.fresh_actions_cfg', return_value=None):
             fresh_v74 = ThunderFreshEnvCfg()
-        self.assertAlmostEqual(fresh_v74.height_options.climb_nose_margin_m, 0.0, places=6)
+        self.assertAlmostEqual(fresh_v74.height_options.climb_nose_margin_m, 0.085, places=6)
         self.assertEqual(fresh_v74.rewards.track_lin_vel_xy_exp.params['smooth_terrains'], ('flat',))
+        self.assertEqual(fresh_v74.rewards.total_power_cap_l2.params['climb_terrains'], mdp.STAIRS_UP_TERRAINS)
         self.assertAlmostEqual(fresh_v74.rewards.velocity_stall_penalty.params['smooth_target_ratio'], 0.65, places=6)
         self.assertAlmostEqual(fresh_v74.rewards.velocity_stall_penalty.params['flat_target_ratio'], FRESH_VELOCITY_STALL_FLAT_TARGET_RATIO, places=6)
         self.assertAlmostEqual(fresh_v74.rewards.velocity_stall_penalty.params['stairs_down_target_ratio'], FRESH_VELOCITY_STALL_STAIRS_DOWN_TARGET_RATIO, places=6)
