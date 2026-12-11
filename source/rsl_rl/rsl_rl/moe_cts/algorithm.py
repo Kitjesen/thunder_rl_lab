@@ -411,7 +411,7 @@ class MoECTS(BaseAlgorithm):
         mapper = getattr(self.symmetry, "mapper", None)
         if mapper is not None and hasattr(mapper, "planar_mask") and "critic" in obs_batch.keys():
             critic_slice = obs_batch["critic"][start : start + count]
-            if critic_slice.shape[-1] == 309:
+            if critic_slice.shape[-1] in (309, 310):
                 with torch.no_grad():
                     return mapper.planar_mask(critic_slice).to(device=ref.device, dtype=ref.dtype)
         return torch.ones_like(ref)

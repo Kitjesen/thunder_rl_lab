@@ -59,10 +59,17 @@ LEG_STIFFNESS_SCALE_RANGE = (0.75, 1.35)   # Wide Kp DR covering stiff/high-gain
 LEG_DAMPING_SCALE_RANGE = (0.55, 1.35)     # Down to 0.55x Kd forces active virtual damping against 4-5 Hz buzz
 WHEEL_DAMPING_SCALE_RANGE = (0.65, 1.35)   # Wider wheel velocity-loop damping robustness
 MOTOR_STRENGTH_EFFORT_SCALE_RANGE = (0.70, 1.10)  # Models ~44V battery sag & per-joint RS04 thermal derating
-LEG_ACTUATOR_VELOCITY_LIMIT_RAD_S = 15.0   # Matches RoboStride RS04 MIT protocol velocity_max (15.0 rad/s)
-WHEEL_NOMINAL_EFFORT_LIMIT_NM = 17.0       # RoboStride RS02 peak torque limit (Nm)
-WHEEL_SATURATION_EFFORT_NM = 24.0          # RS02 linear DC-motor stall intercept (17 Nm peak, ~6.06 Nm @ 300 rpm)
-WHEEL_NO_LOAD_VELOCITY_RAD_S = 42.0        # RS02 ~48V no-load speed (rad/s; protocol cap 44.0)
+# Official RoboStride RS04 (12 legs, 9:1 planetary, 48V) & RS02 (4 wheels, 7.75:1 planetary, 48V) datasheet parameters
+LEG_NOMINAL_EFFORT_LIMIT_NM = 120.0        # RS04 peak torque (90 Apk, MIT T_MAX=120 Nm; rated continuous 40 Nm @ 27 Apk)
+LEG_SATURATION_EFFORT_NM = 240.0           # RS04 48V DC-motor stall intercept (120 Nm plateau to 10.5 rad/s, 0 @ 200 rpm)
+LEG_ACTUATOR_VELOCITY_LIMIT_RAD_S = 20.94  # RS04 48V true no-load speed (200 rpm = 20.94 rad/s; MIT V_MAX cmd is 15.0 rad/s)
+LEG_ROTOR_ARMATURE_KG_M2 = 0.032           # RS04 reflected rotor inertia (J_rotor * 9^2)
+LEG_VISCOUS_FRICTION_NMS_RAD = 0.05        # RS04 planetary gearbox viscous drag (Nm*s/rad)
+WHEEL_NOMINAL_EFFORT_LIMIT_NM = 17.0       # RoboStride RS02 peak torque limit (23 Apk, MIT T_MAX=17 Nm)
+WHEEL_SATURATION_EFFORT_NM = 24.0          # RS02 48V linear DC-motor stall intercept (17 Nm peak, ~6.4 Nm @ 300 rpm)
+WHEEL_NO_LOAD_VELOCITY_RAD_S = 42.93       # RS02 48V true no-load speed (410 rpm = 42.93 rad/s; MIT V_MAX cap 44.0)
+WHEEL_ROTOR_ARMATURE_KG_M2 = 0.003         # RS02 reflected rotor inertia (J_rotor * 7.75^2)
+WHEEL_VISCOUS_FRICTION_NMS_RAD = 0.01      # RS02 planetary gearbox viscous drag (Nm*s/rad)
 LEG_JOINT_FRICTION_RANGE_NM = (0.0, 1.5)   # RS04 planetary gearbox Coulomb dry friction (dof_frictionloss, Nm)
 WHEEL_JOINT_FRICTION_RANGE_NM = (0.0, 0.30)  # RS02 planetary gearbox Coulomb dry friction (dof_frictionloss, Nm)
 PUSH_VEL_RANGE_MPS = 0.8                   # Stronger linear push recovery (+-0.8 m/s)

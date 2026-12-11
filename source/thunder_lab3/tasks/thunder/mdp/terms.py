@@ -515,7 +515,8 @@ def _terrain_masks_cached(env):
     if pos_attr is None:
         return get_terrain_masks(env), None
     pos_t = tensor(pos_attr)
-    key = (int(step), id(pos_t), getattr(pos_t, "_version", -1))
+    ver = -1 if (isinstance(pos_t, torch.Tensor) and pos_t.is_inference()) else getattr(pos_t, "_version", -1)
+    key = (int(step), id(pos_t), ver)
     cache = getattr(env, "_thunder_terrain_mask_step_cache", None)
     if cache is not None and cache[0] == key:
         return cache[1], cache[2]

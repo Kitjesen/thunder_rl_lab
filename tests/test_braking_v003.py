@@ -130,16 +130,16 @@ class BrakingV003OfflineTests(unittest.TestCase):
     def test_wheel_back_emf_clamp_enforces_dc_motor_envelope_without_distorting_braking(self):
         kd = torch.full((4,), 1.0)
         eff = torch.tensor([17.0, 17.0, 12.75, 17.0])  # env 2 has 0.75x battery sag
-        # Env 0: low speed (10 rad/s < corner 12.25 rad/s) -> full 17 Nm allowed, target untouched.
-        # Env 1: high speed (30 rad/s), forward accel target 37.7 -> tau_max = 24*(1 - 30/42) = 6.857 -> v <= 36.857.
-        # Env 2: high speed (30 rad/s) with 0.75x sag -> coupled no-load v_max = 42*0.75 = 31.5 -> tau_max = 18*(1 - 30/31.5).
+        # Env 0: low speed (10 rad/s < corner 12.52 rad/s) -> full 17 Nm allowed, target untouched.
+        # Env 1: high speed (30 rad/s), forward accel target 37.7 -> tau_max = 24*(1 - 30/42.93) -> v <= 37.229.
+        # Env 2: high speed (30 rad/s) with 0.75x sag -> coupled no-load v_max = 42.93*0.75 = 32.2 -> tau_max = 18*(1 - 30/32.2).
         # Env 3: high speed (30 rad/s), hard braking target -37.7 -> untouched (-37.7) so implicit solver brakes cleanly.
         v = torch.tensor([10.0, 30.0, 30.0, 30.0])
         target = torch.tensor([37.7, 37.7, 37.7, -37.7])
         clamped = clamp_wheel_velocity_target_back_emf(target, v, kd, eff)
         torch.testing.assert_close(clamped[0], torch.tensor(37.7), atol=1e-5, rtol=0.0)
-        torch.testing.assert_close(clamped[1], torch.tensor(30.0 + 24.0 * (1.0 - 30.0 / 42.0)), atol=1e-5, rtol=0.0)
-        torch.testing.assert_close(clamped[2], torch.tensor(30.0 + 18.0 * (1.0 - 30.0 / (42.0 * 0.75))), atol=1e-5, rtol=0.0)
+        torch.testing.assert_close(clamped[1], torch.tensor(30.0 + 24.0 * (1.0 - 30.0 / 42.93)), atol=1e-5, rtol=0.0)
+        torch.testing.assert_close(clamped[2], torch.tensor(30.0 + 18.0 * (1.0 - 30.0 / (42.93 * 0.75))), atol=1e-5, rtol=0.0)
         torch.testing.assert_close(clamped[3], torch.tensor(-37.7), atol=1e-5, rtol=0.0)
 
         # Overspeed (> 42 rad/s downhill coast): upper bound drops below current v -> regen back-EMF drag.

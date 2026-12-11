@@ -96,6 +96,7 @@ if args_cli.video:
     video_utils.configure_video_writer()
 
 import thunder_lab3.tasks.thunder  # noqa: F401
+import thunder_lab3.tasks.bodyheight  # noqa: F401
 
 try:
     import go2_rl_lab.tasks  # noqa: F401

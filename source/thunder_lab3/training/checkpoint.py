@@ -21,28 +21,28 @@ FORMAT = "thunder_go2_lab3_v1"
 FRESH_FORMAT = "thunder_newton_fresh_v1"
 
 
-def fresh_signature(critic_dim=309):
-    return {"frame": 53, "history": 10, "actions": 16, "experts": 8,
+def fresh_signature(critic_dim=309, frame_dim=53):
+    return {"frame": frame_dim, "history": 10, "actions": 16, "experts": 8,
             "latent": 32, "critic": critic_dim,
             "privileged_extension": list(FEATURE_NAMES),
             "material_schema": ["newton_shared_mu", "restitution"]}
 
 
-def validate_signature(signature, critic_dim):
-    expected = {"frame": 53, "history": 10, "actions": 16, "experts": 8,
+def validate_signature(signature, critic_dim, frame_dim=53):
+    expected = {"frame": frame_dim, "history": 10, "actions": 16, "experts": 8,
                 "latent": 32, "critic": critic_dim}
     if any(signature.get(k) != v for k, v in expected.items()):
         raise ValueError("Checkpoint observation/network signature differs from Thunder")
-    if critic_dim == 309:
+    if (frame_dim, critic_dim) in ((53, 309), (54, 310)):
         if signature.get("privileged_extension") != list(FEATURE_NAMES):
             raise ValueError("Unknown privileged feature order")
         if signature.get("material_schema") != ["newton_shared_mu", "restitution"]:
             raise ValueError("Unknown Newton material schema")
     elif critic_dim != 274:
-        raise ValueError("Only the original 274 and migrated Newton 309 layouts are supported")
+        raise ValueError("Only supported Thunder critic layouts are allowed")
 
 
-def normalize_checkpoint(saved, source_sha256, critic_dim=309):
+def normalize_checkpoint(saved, source_sha256, critic_dim=309, frame_dim=53):
     """Distinguish native fresh runs from the separately verified legacy lineage."""
     native = saved.get("compat_format") == FRESH_FORMAT
     if native:
@@ -104,7 +104,7 @@ def normalize_checkpoint(saved, source_sha256, critic_dim=309):
         }
     else:
         raise ValueError("Unknown checkpoint container; do not infer counts from filenames or raw iter")
-    validate_signature(result["signature"], critic_dim)
+    validate_signature(result["signature"], critic_dim, frame_dim=frame_dim)
     completed = result.get("completed_updates")
     minimum = 0 if native else 19538
     maximum = 100000 if native else 20000
@@ -159,11 +159,11 @@ def validate_for_algorithm(saved, algorithm):
             raise ValueError(f"Unexpected/repeated optimizer IDs: {key}")
 
 
-def load_checkpoint(path, critic_dim=309, map_location="cpu"):
+def load_checkpoint(path, critic_dim=309, map_location="cpu", frame_dim=53):
     path = Path(path)
     digest = hashlib.sha256(path.read_bytes()).hexdigest()
     saved = torch.load(path, map_location=map_location, weights_only=False)
-    return normalize_checkpoint(saved, digest, critic_dim)
+    return normalize_checkpoint(saved, digest, critic_dim, frame_dim=frame_dim)
 
 
 def main():

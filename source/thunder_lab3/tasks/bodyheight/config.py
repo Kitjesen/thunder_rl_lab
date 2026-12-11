@@ -1,0 +1,376 @@
+"""Pure-Python / Torch constants and FK helpers for Thunder-BodyHeight-v0 (Thunder V5).
+
+Kept free of Isaac Lab / Newton imports so every kinematic height curve, curriculum
+schedule, command sampler helper, and observation dimension invariant can be unit-tested
+offline on CPU.
+"""
+from __future__ import annotations
+
+import math
+
+import torch
+
+# Task, experiment & schema identifiers
+VERSION = "0.3.5"
+BODYHEIGHT_TASK_ID = "Thunder-BodyHeight-v0"
+EXPERIMENT_NAME = "thunder_bodyheight"
+TERRAIN_SCHEMA = "thunder_bodyheight_v0_3_5"
+PHYSICS_SCHEMA = "newton_mjwarp_bodyheight_v1"
+
+# Observation & MoE-CTS contract (100% Brainstem ObsTerm::BodyHeightCmd compatible)
+BODYHEIGHT_FRAME_DIM = 54
+BODYHEIGHT_HISTORY_LEN = 10
+BODYHEIGHT_ACTOR_OBS_DIM = BODYHEIGHT_FRAME_DIM * BODYHEIGHT_HISTORY_LEN  # 540
+BODYHEIGHT_CRITIC_DIM = 310
+
+# PPO / MoE-CTS defaults (RTX 4090 24 GB friendly)
+DEFAULT_NUM_ENVS = 8192
+ENTROPY_COEF = 0.005
+ENTROPY_COEF_FINAL = 0.0015
+ENTROPY_ANNEAL_START_ITER = 5000
+ENTROPY_ANNEAL_END_ITER = 10000
+DESIRED_KL_INIT = 0.01
+DESIRED_KL_FINAL = 0.006
+STUDENT_ENC_LR_INIT = 1.0e-3
+STUDENT_ENC_LR_FINAL = 3.0e-4
+TEACHER_ENV_RATIO = 0.50
+SYMMETRY_MIRROR_LOSS_COEF = 0.0  # Disabled (keep 2x mirror data aug; hard mirror loss suppresses diagonal stepping & turning)
+
+# Thunder V5 (49.15 kg) Style A "Wide-Track Supercar" body-height geometry (MuJoCo-verified zero self-collision)
+# Lowest base_link belly pad is at z = -0.025 m, so raw belly_clear_m = h_m - 0.025 m (5.5 cm at h = 0.08 m).
+# At X_POSE (h = 0.46 m), hip = -0.12 -> track = 48.0 cm; at h = 0.08 m, hip = +0.10 -> track = 59.7 cm.
+HEIGHT_DOCK_M = 0.460
+HEIGHT_INIT_MIN_M = 0.160
+HEIGHT_INIT_MAX_M = 0.500
+HEIGHT_FLAT_MIN_M = 0.080
+HEIGHT_FLAT_MAX_M = 0.520
+HEIGHT_UNEVEN_MIN_M = 0.220
+HEIGHT_UNEVEN_MAX_M = 0.500
+HEIGHT_CURRICULUM_END_ITER = 400
+
+# Height command transition schedule (slow cinematic breathing 0.08 m/s -> crisp hardware-safe 0.55 m/s drop)
+HEIGHT_RESAMPLE_TIME_RANGE_S = (2.5, 6.0)
+HEIGHT_RAMP_RATE_RANGE_MPS = (0.08, 0.55)
+HEIGHT_RESET_RAMP_RATE_RANGE_MPS = (0.12, 0.50)
+HEIGHT_STEP_JUMP_PROB = 0.15
+HEIGHT_RESET_DOCK_START_PROB = 0.70
+
+# MuJoCo-verified v0.3.1 Style A Flat 4-Leg Wide-Track Supercar FK curve (0 self-collision, <=0.1 mm wheel contact error,
+# knee_z >= 14.0 cm / Newton clearance >= 6.56 cm at 0.08 m, strictly monotonic flat thighs qt <= +0.02 rad, never flipped up!).
+# Columns: (base_height_m, fr_hip_rad, fr_thigh_rad, fr_calf_rad)
+# Exact symmetric X-mirror signs:
+#   FR: (+q_h, +q_t, +q_c)   FL: (-q_h, -q_t, -q_c)
+#   RR: (-q_h, -q_t, -q_c)   RL: (+q_h, +q_t, +q_c)
+FK_HEIGHT_TABLE: tuple[tuple[float, float, float, float], ...] = (
+    (0.08, +0.1000, +0.0200, +0.3031),
+    (0.10, +0.0949, -0.0200, +0.3806),
+    (0.12, +0.0808, -0.0650, +0.4500),
+    (0.14, +0.0598, -0.1150, +0.5133),
+    (0.16, +0.0339, -0.1700, +0.5724),
+    (0.20, -0.0250, -0.2800, +0.6878),
+    (0.25, -0.0911, -0.4100, +0.8500),
+    (0.30, -0.1200, -0.5400, +1.0612),
+    (0.35, -0.1200, -0.6600, +1.3133),
+    (0.40, -0.1200, -0.7850, +1.5918),
+    (0.46, -0.1200, -0.9300, +1.9600),
+    (0.50, -0.1200, -1.0700, +2.3408),
+    (0.52, -0.1200, -1.1600, +2.6010),
+)
+HIP_NOMINAL_MAG_RAD = 0.12
+HIP_SIGNS = (-1.0, 1.0, 1.0, -1.0)
+THIGH_CALF_SIGNS = (1.0, -1.0, -1.0, 1.0)
+THIGH_ANTIFLIP_MAX_SIGNED_RAD = 0.06   # Absolute flat horizontal ceiling (never flip knees above chassis beltline)
+THIGH_HEIGHT_REL_MARGIN_RAD = 0.12     # Straight/still/low-crouch upward thigh slack above FK curve (blocks belly-tuck cheat)
+THIGH_HEIGHT_REL_YAW_MARGIN_RAD = 0.22 # Elevated spot-yaw upward thigh slack (100% clears 5.5 cm trot dqt<=0.19, blocks +0.50 collapse)
+CALF_OVERFLEX_MARGIN_RAD = 0.28        # Blocks folding wheels inward under belly (qc > qc_ref+0.28) while keeping wheel lift (qc decreases) 100% free
+
+# Showcase-grade velocity command curriculum (focused on crisp sprint, carving, & dignified spot-yaw; vy=0 for zero camber splay)
+VEL_RESAMPLE_TIME_RANGE_S = (3.5, 7.5)
+VEL_INITIAL_RANGES: dict[str, tuple[float, float]] = {
+    "lin_vel_x": (-1.2, 1.5),
+    "lin_vel_y": (0.0, 0.0),
+    "ang_vel_yaw": (-1.2, 1.2),
+}
+VEL_CURRICULUM_STAGES: tuple[dict[str, object], ...] = (
+    {"iter": 1500, "lin_vel_x": (-1.8, 2.2), "lin_vel_y": (0.0, 0.0), "ang_vel_yaw": (-1.6, 1.6)},
+    {"iter": 4000, "lin_vel_x": (-2.2, 3.0), "lin_vel_y": (0.0, 0.0), "ang_vel_yaw": (-2.0, 2.0)},
+)
+UNEVEN_VEL_CAP: dict[str, tuple[float, float]] = {
+    "lin_vel_x": (-1.5, 1.8),
+    "lin_vel_y": (0.0, 0.0),
+    "ang_vel_yaw": (-1.4, 1.4),
+}
+LOW_HEIGHT_ATTEN_START_M = 0.22
+LOW_HEIGHT_ATTEN_MIN_M = 0.08
+LOW_HEIGHT_MIN_VX_CAP_MPS = 2.0
+LOW_HEIGHT_MIN_VY_CAP_MPS = 0.0
+LOW_HEIGHT_MIN_WZ_CAP_RAD_S = 0.90  # Strict zero-camber 0.08 m dry-ground spot-yaw cap (smoothly ramps to 2.0 rad/s at >=0.22 m)
+
+# Command mode probabilities (sum to 1.0; rich 26% spot-yaw + 24% carving + 22% straight + 16% standstill + 12% bursts)
+VEL_STANDSTILL_PROB = 0.16
+VEL_PURE_YAW_PROB = 0.26
+VEL_PURE_LATERAL_PROB = 0.0
+VEL_STRAIGHT_PROB = 0.22
+VEL_OMNI_PROB = 0.24
+VEL_BURST_PROB = 0.12
+VEL_BURST_MIN_ITER = 400.0
+VEL_LOW_SPEED_BAND_PROB = 0.35
+VEL_LOW_SPEED_RANGE_MPS = (0.20, 0.80)
+
+# Clean height-adaptive diagonal-trot spot-yaw & hard hip-camber guard (v0.3.4)
+YAW_STALL_MIN_CMD_RAD_S = 0.25
+YAW_STALL_TARGET_PROGRESS_RATIO = 0.65
+STRAFE_STALL_MIN_CMD_MPS = 0.20
+STRAFE_STALL_TARGET_PROGRESS_RATIO = 0.60
+PURE_YAW_TROT_MIN_HEIGHT_M = 0.20      # Below 0.20 m stays wide-track 4-wheel flat supercar spin; >= 0.20 m uses clean diagonal trot pivot
+PURE_YAW_TROT_FULL_HEIGHT_M = 0.38     # Full 5.8 cm dignified wheel lift from 0.38 m upward
+PURE_YAW_TROT_MIN_LIFT_M = 0.030       # Crisp 3.0 cm micro-lift at 0.20 m
+PURE_YAW_TROT_MAX_LIFT_M = 0.058       # Dignified 5.8 cm lift at 0.38-0.52 m (matching thunder_locomotion v0_0_13q)
+PURE_YAW_TROT_TARGET_AIR_S = 0.18      # ~2.5 Hz crisp rhythmic cadence
+PURE_YAW_TROT_AIR_HW_S = 0.08
+PURE_YAW_UNLOAD_REF_FORCE_N = 140.0    # Static per-wheel load (~120.5 N) reference for zero-cliff diagonal unloading bridge
+OMNI_RELAX_VY_STD = 0.25
+OMNI_RELAX_WZ_STD = 0.55
+
+# Multi-terrain layout: 20 columns (48% flat + 52% real-world slopes/waves/rough/crossfall/thresholds)
+BODYHEIGHT_TERRAIN_NUM_ROWS = 10
+BODYHEIGHT_TERRAIN_NUM_COLS = 20
+BODYHEIGHT_TERRAIN_COL_COUNTS: dict[str, int] = {
+    "flat": 9,
+    "hf_pyramid_slope": 3,
+    "hf_pyramid_slope_inv": 3,
+    "wave": 2,
+    "random_rough": 1,
+    "crossfall": 1,
+    "skew_threshold": 1,
+}
+BODYHEIGHT_TERRAIN_PROPORTIONS: dict[str, float] = {
+    name: cols / float(BODYHEIGHT_TERRAIN_NUM_COLS) for name, cols in BODYHEIGHT_TERRAIN_COL_COUNTS.items()
+}
+BODYHEIGHT_MAX_INIT_TERRAIN_LEVEL = 2
+BODYHEIGHT_EVAL_TERRAIN_MAP: dict[str, str] = {
+    "flat": "flat",
+    "slope_down": "hf_pyramid_slope",
+    "slope_up": "hf_pyramid_slope_inv",
+    "wave": "wave",
+    "random_rough": "random_rough",
+    "crossfall": "crossfall",
+    "skew_threshold": "skew_threshold",
+}
+BODYHEIGHT_SMOOTH_TERRAINS = ("flat", "hf_pyramid_slope", "hf_pyramid_slope_inv", "crossfall")
+
+# Height tracker & reward hyperparameters
+HEIGHT_GROUND_MAX_REF_SPEED_MPS = 2.0
+HEIGHT_GROUND_MAX_REF_LAG_M = 0.15
+HEIGHT_GROUND_MIN_NORMAL_COS = math.cos(math.radians(35.0))
+HEIGHT_TRACK_NARROW_STD_M = 0.028
+HEIGHT_TRACK_WIDE_STD_M = 0.160
+HEIGHT_TRACK_NARROW_WEIGHT = 0.55
+HEIGHT_ERROR_L2_DEADBAND_M = 0.004
+HEIGHT_ERROR_L2_MAX_PENALTY = 0.50
+
+# Hardware, slippery-floor DR, & safety parameters (v0.3.0 smooth/polished/wet-tile & split-mu hardening)
+BASE_CONTACT_TERM_THRESHOLD_N = 120.0
+BASE_CONTACT_TERM_GRACE_STEPS = 10
+UNDESIRED_FLAT_THRESHOLD_N = 8.0
+UNDESIRED_UNEVEN_THRESHOLD_N = 15.0
+PUSH_VEL_RANGE_MPS = 0.80
+PUSH_ANG_RANGE_RAD_S = 0.85
+MOTOR_ZERO_OFFSET_RANGE_RAD = (-0.035, 0.035)
+
+# Smooth / slippery showroom floor friction DR (50% of all envs see slick uniform or L/R split-mu surfaces!)
+SLICK_FLOOR_FRICTION_PROB = 0.35          # 35% uniform polished epoxy / wet marble / smooth tile
+SLICK_FLOOR_FRICTION_RANGE = (0.12, 0.55)  # Covers ultra-slick epoxy (0.12) -> wet tile (0.25) -> smooth indoor (0.55)
+SPLIT_FLOOR_FRICTION_PROB = 0.15           # 15% L/R asymmetric split-mu (one side slick patch, opposite dry grip)
+SPLIT_FLOOR_LOW_RANGE = (0.14, 0.38)
+SPLIT_FLOOR_HIGH_RANGE = (0.85, 1.35)
+DRY_FLOOR_FRICTION_RANGE = (0.65, 1.60)    # 50% dry indoor concrete -> rough outdoor asphalt
+FLOOR_FRICTION_CLAMP_RANGE = (0.10, 1.80)  # Allows true mu = 0.12 without being clamped to 0.18
+
+# Flat terrain-level (L0..L9) meaningful difficulty scaling
+FLAT_LEVEL_SPEED_MIN_SCALE = 0.65          # L0 = 65% speed -> L9 = 100% full 3.0 m/s showcase sprint
+FLAT_LEVEL_RAMP_MAX_LO_MPS = 0.30          # L0 max height ramp 0.30 m/s -> L9 full 0.55 m/s drop
+FLAT_LEVEL_BURST_PROB_RANGE = (0.06, 0.22) # L0 6% braking/reversal bursts -> L9 22% aggressive maneuvers
+
+_FK_CACHE: dict[tuple[torch.device, torch.dtype], tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]] = {}
+
+
+def current_flat_height_bounds(iteration: float) -> tuple[float, float]:
+    """Linearly widen flat height bounds from [0.24, 0.50] to [0.14, 0.52] over curriculum."""
+    it = max(0.0, float(iteration))
+    alpha = min(1.0, it / max(float(HEIGHT_CURRICULUM_END_ITER), 1.0))
+    lo = HEIGHT_INIT_MIN_M + alpha * (HEIGHT_FLAT_MIN_M - HEIGHT_INIT_MIN_M)
+    hi = HEIGHT_INIT_MAX_M + alpha * (HEIGHT_FLAT_MAX_M - HEIGHT_INIT_MAX_M)
+    return float(lo), float(hi)
+
+
+def interpolate_velocity_ranges(iteration: float) -> dict[str, tuple[float, float]]:
+    """Piecewise-linear speed curriculum across VEL_INITIAL_RANGES -> VEL_CURRICULUM_STAGES."""
+    it = max(0.0, float(iteration))
+    prev_it = 0.0
+    prev_r = VEL_INITIAL_RANGES
+    for stage in VEL_CURRICULUM_STAGES:
+        stage_it = float(stage["iter"])
+        if it <= stage_it:
+            alpha = (it - prev_it) / max(stage_it - prev_it, 1.0)
+            out: dict[str, tuple[float, float]] = {}
+            for axis in ("lin_vel_x", "lin_vel_y", "ang_vel_yaw"):
+                lo0, hi0 = prev_r[axis]
+                lo1, hi1 = stage[axis]
+                out[axis] = (lo0 + alpha * (lo1 - lo0), hi0 + alpha * (hi1 - hi0))
+            return out
+        prev_it = stage_it
+        prev_r = {axis: tuple(stage[axis]) for axis in ("lin_vel_x", "lin_vel_y", "ang_vel_yaw")}
+    return dict(prev_r)
+
+
+def fk_reference_leg_pose(heights_m: torch.Tensor) -> torch.Tensor:
+    """Return exact symmetric 12-DoF Style A Wide-Supercar leg angles [N, 12] for target heights [N].
+
+    Joint order matches thunder_leg_major:
+      [fr_hip, fr_thigh, fr_calf, fl_hip, fl_thigh, fl_calf,
+       rr_hip, rr_thigh, rr_calf, rl_hip, rl_thigh, rl_calf]
+    """
+    h = heights_m.reshape(-1)
+    key = (h.device, h.dtype)
+    cached = _FK_CACHE.get(key)
+    if cached is None:
+        hs = torch.tensor([row[0] for row in FK_HEIGHT_TABLE], device=h.device, dtype=h.dtype)
+        qhs = torch.tensor([row[1] for row in FK_HEIGHT_TABLE], device=h.device, dtype=h.dtype)
+        qts = torch.tensor([row[2] for row in FK_HEIGHT_TABLE], device=h.device, dtype=h.dtype)
+        qcs = torch.tensor([row[3] for row in FK_HEIGHT_TABLE], device=h.device, dtype=h.dtype)
+        cached = (hs, qhs, qts, qcs)
+        _FK_CACHE[key] = cached
+    hs, qhs, qts, qcs = cached
+    h_clamped = h.clamp(min=hs[0], max=hs[-1])
+    idx_hi = torch.searchsorted(hs, h_clamped, right=False).clamp(1, len(hs) - 1)
+    idx_lo = idx_hi - 1
+    h0 = hs[idx_lo]
+    h1 = hs[idx_hi]
+    alpha = ((h_clamped - h0) / (h1 - h0).clamp_min(1.0e-6)).clamp(0.0, 1.0)
+    qh_fr = qhs[idx_lo] + alpha * (qhs[idx_hi] - qhs[idx_lo])
+    qt_fr = qts[idx_lo] + alpha * (qts[idx_hi] - qts[idx_lo])
+    qc_fr = qcs[idx_lo] + alpha * (qcs[idx_hi] - qcs[idx_lo])
+    return torch.stack(
+        (
+            qh_fr, qt_fr, qc_fr,
+            -qh_fr, -qt_fr, -qc_fr,
+            -qh_fr, -qt_fr, -qc_fr,
+            qh_fr, qt_fr, qc_fr,
+        ),
+        dim=-1,
+    )
+
+
+def thigh_antiflip_penalty(
+    q_leg_12: torch.Tensor,
+    heights_m: torch.Tensor | None = None,
+    *,
+    max_signed_rad: float = THIGH_ANTIFLIP_MAX_SIGNED_RAD,
+    rel_thigh_margin_rad: torch.Tensor | float = THIGH_HEIGHT_REL_MARGIN_RAD,
+    calf_overflex_margin_rad: float = CALF_OVERFLEX_MARGIN_RAD,
+    max_penalty: float = 8.0,
+) -> torch.Tensor:
+    """Height-relative anti-flip & anti-belly-tuck guard across all 4 legs (0.08-0.52 m).
+
+    Prevents both upward knee flipping at low crouch AND the horizontal-thigh / tucked-under-belly
+    skid-steer cheat at 0.20-0.52 m, while remaining strictly 0.0 across clean 5.5 cm diagonal trot
+    (where lifting a wheel raises signed_thigh by <=0.19 rad and *decreases* signed_calf).
+    """
+    signs = q_leg_12.new_tensor(THIGH_CALF_SIGNS)
+    thighs = q_leg_12[:, (1, 4, 7, 10)]
+    signed_thigh = thighs * signs
+    if heights_m is not None:
+        q_ref = fk_reference_leg_pose(heights_m)
+        qt_ref = q_ref[:, 1:2]  # FR signed thigh reference [N, 1] (identical across all 4 legs in signed frame)
+        qc_ref = q_ref[:, 2:3]  # FR signed calf reference [N, 1]
+        margin_t = (
+            rel_thigh_margin_rad.reshape(-1, 1)
+            if isinstance(rel_thigh_margin_rad, torch.Tensor)
+            else torch.full_like(qt_ref, float(rel_thigh_margin_rad))
+        )
+        thigh_ceil = torch.minimum(qt_ref + margin_t, torch.full_like(qt_ref, float(max_signed_rad)))
+        thigh_ex = (signed_thigh - thigh_ceil).clamp_min(0.0)
+        calves = q_leg_12[:, (2, 5, 8, 11)]
+        signed_calf = calves * signs
+        calf_ex = (signed_calf - (qc_ref + float(calf_overflex_margin_rad))).clamp_min(0.0)
+        cost = (thigh_ex + 5.0 * thigh_ex.square() + 0.75 * calf_ex + 3.0 * calf_ex.square()).sum(dim=1)
+    else:
+        excess = (signed_thigh - float(max_signed_rad)).clamp_min(0.0)
+        cost = (excess + 5.0 * excess.square()).sum(dim=1)
+    return cost.clamp(max=float(max_penalty))
+
+
+def omni_stall_deficit_sq(
+    cmd: torch.Tensor,
+    actual: torch.Tensor,
+    *,
+    min_cmd: float,
+    target_ratio: float,
+    max_deficit: float = 1.5,
+) -> torch.Tensor:
+    """Normalized squared deficit when actual motion lags commanded yaw or lateral strafe."""
+    cmd_abs = cmd.abs()
+    active = cmd_abs >= float(min_cmd)
+    progress = actual * torch.sign(cmd)
+    target = (float(target_ratio) * cmd_abs).clamp_min(1.0e-4)
+    deficit = ((target - progress) / target).clamp(0.0, float(max_deficit))
+    return torch.where(active, deficit.square(), torch.zeros_like(deficit))
+
+
+def low_height_velocity_caps(heights_m: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Return smooth per-env (max_vx, max_vy, max_wz) safety attenuation for slammed crouch heights."""
+    h = heights_m.reshape(-1)
+    span = max(LOW_HEIGHT_ATTEN_START_M - LOW_HEIGHT_ATTEN_MIN_M, 1.0e-6)
+    alpha = ((h - LOW_HEIGHT_ATTEN_MIN_M) / span).clamp(0.0, 1.0)
+    max_vx = LOW_HEIGHT_MIN_VX_CAP_MPS + alpha * (3.0 - LOW_HEIGHT_MIN_VX_CAP_MPS)
+    max_vy = torch.zeros_like(alpha)
+    max_wz = LOW_HEIGHT_MIN_WZ_CAP_RAD_S + alpha * (2.0 - LOW_HEIGHT_MIN_WZ_CAP_RAD_S)
+    return max_vx, max_vy, max_wz
+
+
+def pure_yaw_target_lift_m(heights_m: torch.Tensor, cmd_wz_abs: torch.Tensor) -> torch.Tensor:
+    """Height- and speed-adaptive wheel lift target (0 below 0.16 m, 2.5 cm @ 0.16 m -> 5.8 cm @ >=0.38 m)."""
+    h = heights_m.reshape(-1)
+    wz = cmd_wz_abs.reshape(-1)
+    h_span = max(PURE_YAW_TROT_FULL_HEIGHT_M - PURE_YAW_TROT_MIN_HEIGHT_M, 1.0e-6)
+    h_alpha = ((h - PURE_YAW_TROT_MIN_HEIGHT_M) / h_span).clamp(0.0, 1.0)
+    base_lift = PURE_YAW_TROT_MIN_LIFT_M + h_alpha * (PURE_YAW_TROT_MAX_LIFT_M - PURE_YAW_TROT_MIN_LIFT_M)
+    speed_scale = 0.75 + 0.25 * (wz / 1.5).clamp(0.0, 1.0)
+    return torch.where(h >= PURE_YAW_TROT_MIN_HEIGHT_M, base_lift * speed_scale, torch.zeros_like(base_lift))
+
+
+def flat_level_difficulty_scales(terrain_levels: torch.Tensor, max_level: int = 9) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Map flat terrain level L0..L9 -> (speed_scale, max_height_ramp_mps, burst_prob)."""
+    frac = (terrain_levels.to(dtype=torch.float32) / float(max(1, max_level))).clamp(0.0, 1.0)
+    speed_scale = FLAT_LEVEL_SPEED_MIN_SCALE + frac * (1.0 - FLAT_LEVEL_SPEED_MIN_SCALE)
+    max_ramp = FLAT_LEVEL_RAMP_MAX_LO_MPS + frac * (HEIGHT_RAMP_RATE_RANGE_MPS[1] - FLAT_LEVEL_RAMP_MAX_LO_MPS)
+    b_lo, b_hi = FLAT_LEVEL_BURST_PROB_RANGE
+    burst_prob = b_lo + frac * (b_hi - b_lo)
+    return speed_scale, max_ramp, burst_prob
+
+
+def scheduled_bodyheight_ppo_hyperparams(
+    local_iteration: int | float,
+    prior_updates: int = 0,
+) -> tuple[float, float, float]:
+    """Keep fresh exploration steady through 5k iters, then anneal smoothly to 10k; bounded on warmstart."""
+    it = max(0.0, float(local_iteration))
+    if not math.isfinite(it):
+        raise ValueError(f"local_iteration must be finite, got {local_iteration!r}")
+    if int(prior_updates) > 0:
+        # Warmstart adaptation: bounded entropy (0.003 -> 0.0012 over 1500..6000) prevents action-std blowup
+        ent_start = 0.003
+        ent_final = 0.0012
+        alpha = max(0.0, min(1.0, (it - 1500.0) / 4500.0))
+    else:
+        ent_start = ENTROPY_COEF
+        ent_final = ENTROPY_COEF_FINAL
+        alpha = max(
+            0.0,
+            min(1.0, (it - float(ENTROPY_ANNEAL_START_ITER)) / max(float(ENTROPY_ANNEAL_END_ITER - ENTROPY_ANNEAL_START_ITER), 1.0)),
+        )
+    ent = ent_start + alpha * (ent_final - ent_start)
+    kl = DESIRED_KL_INIT + alpha * (DESIRED_KL_FINAL - DESIRED_KL_INIT)
+    stu_lr = STUDENT_ENC_LR_INIT + alpha * (STUDENT_ENC_LR_FINAL - STUDENT_ENC_LR_INIT)
+    return float(ent), float(kl), float(stu_lr)

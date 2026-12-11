@@ -1,0 +1,348 @@
+"""Offline CPU unit tests for Thunder-BodyHeight-v0 (config, FK, obs, symmetry, checkpoint, exporter, CLI)."""
+from __future__ import annotations
+
+import json
+import subprocess
+import sys
+import types
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+import torch
+from tensordict import TensorDict
+
+PROJECT = Path(__file__).resolve().parents[1]
+SOURCE = PROJECT / "source"
+if str(SOURCE) not in sys.path:
+    sys.path.insert(0, str(SOURCE))
+if str(SOURCE / "rsl_rl") not in sys.path:
+    sys.path.insert(0, str(SOURCE / "rsl_rl"))
+
+from thunder_lab3.tasks.bodyheight.config import (
+    BODYHEIGHT_ACTOR_OBS_DIM,
+    BODYHEIGHT_CRITIC_DIM,
+    BODYHEIGHT_FRAME_DIM,
+    BODYHEIGHT_HISTORY_LEN,
+    BODYHEIGHT_TASK_ID,
+    BODYHEIGHT_TERRAIN_PROPORTIONS,
+    FLOOR_FRICTION_CLAMP_RANGE,
+    HEIGHT_DOCK_M,
+    HEIGHT_FLAT_MAX_M,
+    HEIGHT_FLAT_MIN_M,
+    HEIGHT_INIT_MAX_M,
+    HEIGHT_INIT_MIN_M,
+    SLICK_FLOOR_FRICTION_PROB,
+    SLICK_FLOOR_FRICTION_RANGE,
+    SPLIT_FLOOR_FRICTION_PROB,
+    SYMMETRY_MIRROR_LOSS_COEF,
+    VERSION,
+    current_flat_height_bounds,
+    fk_reference_leg_pose,
+    flat_level_difficulty_scales,
+    interpolate_velocity_ranges,
+    low_height_velocity_caps,
+    omni_stall_deficit_sq,
+    pure_yaw_target_lift_m,
+    scheduled_bodyheight_ppo_hyperparams,
+    thigh_antiflip_penalty,
+)
+from thunder_lab3.training.checkpoint import fresh_signature, validate_signature
+from thunder_lab3.training.exporter import ThunderHistoryPolicy
+from thunder_lab3.training.history import validate_observations
+
+
+def _ensure_isaaclab_stub():
+    """Minimal stub so observations/symmetry modules can be imported offline without Isaac Lab installed."""
+    if "isaaclab" in sys.modules:
+        return
+    isaaclab_mod = types.ModuleType("isaaclab")
+    managers_mod = types.ModuleType("isaaclab.managers")
+
+    class _DummyManagerTermBase:
+        def __init__(self, cfg, env):
+            self.cfg = cfg
+            self._env = env
+
+    managers_mod.ManagerTermBase = _DummyManagerTermBase
+    isaaclab_mod.managers = managers_mod
+    sys.modules["isaaclab"] = isaaclab_mod
+    sys.modules["isaaclab.managers"] = managers_mod
+
+    go2_mod = types.ModuleType("go2_rl_lab")
+    go2_utils = types.ModuleType("go2_rl_lab.utils")
+    go2_sym = types.ModuleType("go2_rl_lab.utils.symmetry")
+
+    class _DummyGo2Symmetry:
+        pass
+
+    go2_sym.Go2Symmetry = _DummyGo2Symmetry
+    sys.modules["go2_rl_lab"] = go2_mod
+    sys.modules["go2_rl_lab.utils"] = go2_utils
+    sys.modules["go2_rl_lab.utils.symmetry"] = go2_sym
+
+
+def test_bodyheight_config_and_fk_symmetry():
+    assert BODYHEIGHT_FRAME_DIM == 54
+    assert BODYHEIGHT_HISTORY_LEN == 10
+    assert BODYHEIGHT_ACTOR_OBS_DIM == 540
+    assert BODYHEIGHT_CRITIC_DIM == 310
+    assert abs(sum(BODYHEIGHT_TERRAIN_PROPORTIONS.values()) - 1.0) < 1e-9
+
+    assert current_flat_height_bounds(0) == (HEIGHT_INIT_MIN_M, HEIGHT_INIT_MAX_M)
+    assert current_flat_height_bounds(400) == (HEIGHT_FLAT_MIN_M, HEIGHT_FLAT_MAX_M)
+    assert current_flat_height_bounds(5000) == (HEIGHT_FLAT_MIN_M, HEIGHT_FLAT_MAX_M)
+    assert HEIGHT_FLAT_MIN_M == 0.08
+    assert HEIGHT_FLAT_MAX_M == 0.52
+
+    r0 = interpolate_velocity_ranges(0)
+    r1 = interpolate_velocity_ranges(1500)
+    r2 = interpolate_velocity_ranges(4000)
+    assert r0["lin_vel_x"][1] < r1["lin_vel_x"][1] < r2["lin_vel_x"][1]
+    assert r2["lin_vel_x"] == (-2.2, 3.0)
+    assert r2["ang_vel_yaw"] == (-2.0, 2.0)
+
+    vx_lo, vy_lo, wz_lo = low_height_velocity_caps(torch.tensor([0.08]))
+    vx_hi, vy_hi, wz_hi = low_height_velocity_caps(torch.tensor([0.46]))
+    assert vx_lo.item() < vx_hi.item()
+    assert vy_lo.item() == 0.0 and vy_hi.item() == 0.0
+    assert abs(wz_lo.item() - 0.90) < 1e-5 and wz_lo.item() < wz_hi.item()
+
+    hs = torch.linspace(0.08, 0.52, 23)
+    q = fk_reference_leg_pose(hs)
+    assert q.shape == (23, 12)
+    assert torch.isfinite(q).all()
+    # Exact X-pose L/R & F/R antisymmetry: FR == -FL == -RR == +RL across full 0.08-0.52 m range
+    torch.testing.assert_close(q[:, 0:3], -q[:, 3:6])
+    torch.testing.assert_close(q[:, 0:3], -q[:, 6:9])
+    torch.testing.assert_close(q[:, 0:3], q[:, 9:12])
+    # Strictly monotonic Style A supercar FR hip (widens at low h), thigh, calf
+    assert bool((q[1:, 0] <= q[:-1, 0] + 1e-6).all())
+    assert bool((q[1:, 1] <= q[:-1, 1] + 1e-6).all())
+    assert bool((q[1:, 2] >= q[:-1, 2] - 1e-6).all())
+    # Wide-track at 0.08 m (+0.10 rad) and exact X_POSE at 0.46 m (-0.12, -0.93, +1.96)
+    q_low = fk_reference_leg_pose(torch.tensor([0.08]))[0]
+    assert abs(q_low[0].item() - 0.10) < 1e-5
+    q_dock = fk_reference_leg_pose(torch.tensor([HEIGHT_DOCK_M]))[0]
+    assert abs(q_dock[0].item() - (-0.12)) < 1e-5
+    assert abs(q_dock[1].item() - (-0.93)) < 1e-5
+    assert abs(q_dock[2].item() - 1.96) < 1e-5
+
+    ent0, kl0, lr0 = scheduled_bodyheight_ppo_hyperparams(0)
+    ent1, kl1, lr1 = scheduled_bodyheight_ppo_hyperparams(10000)
+    assert ent0 > ent1 > 0.0
+    assert kl0 > kl1 > 0.0
+    assert lr0 > lr1 > 0.0
+    ent_ws0, _, _ = scheduled_bodyheight_ppo_hyperparams(0, prior_updates=2251)
+    ent_ws1, _, _ = scheduled_bodyheight_ppo_hyperparams(6000, prior_updates=2251)
+    assert 0.0 < ent_ws1 < ent_ws0 <= 0.0035
+
+    # v0.3.5 RS04/RS02 official motor datasheet parity & hardware-hardening checks
+    from thunder_lab3.tasks.thunder.config import (
+        LEG_ACTUATOR_VELOCITY_LIMIT_RAD_S,
+        LEG_ROTOR_ARMATURE_KG_M2,
+        LEG_SATURATION_EFFORT_NM,
+        LEG_VISCOUS_FRICTION_NMS_RAD,
+        WHEEL_NO_LOAD_VELOCITY_RAD_S,
+        WHEEL_ROTOR_ARMATURE_KG_M2,
+        WHEEL_VISCOUS_FRICTION_NMS_RAD,
+    )
+    assert VERSION == "0.3.5"
+    assert abs(LEG_SATURATION_EFFORT_NM - 240.0) < 1e-6
+    assert abs(LEG_ACTUATOR_VELOCITY_LIMIT_RAD_S - 20.94) < 1e-6
+    assert abs(LEG_ROTOR_ARMATURE_KG_M2 - 0.032) < 1e-6
+    assert abs(LEG_VISCOUS_FRICTION_NMS_RAD - 0.05) < 1e-6
+    assert abs(WHEEL_NO_LOAD_VELOCITY_RAD_S - 42.93) < 1e-6
+    assert abs(WHEEL_ROTOR_ARMATURE_KG_M2 - 0.003) < 1e-6
+    assert abs(WHEEL_VISCOUS_FRICTION_NMS_RAD - 0.01) < 1e-6
+    assert SYMMETRY_MIRROR_LOSS_COEF == 0.0
+    assert q[:, 1].max().item() <= 0.025  # FR thigh stays flat horizontal (never flipped upward)
+    assert thigh_antiflip_penalty(q, heights_m=hs).max().item() == 0.0
+    # Clean 5.5 cm diagonal trot lift at 0.40 m (dqt=+0.14, dqc=-0.33) pays strictly 0.0 penalty
+    q_trot = fk_reference_leg_pose(torch.tensor([0.40]))
+    q_trot[0, 1] += 0.14
+    q_trot[0, 2] -= 0.33
+    q_trot[0, 10] += 0.14
+    q_trot[0, 11] -= 0.33
+    assert thigh_antiflip_penalty(q_trot, heights_m=torch.tensor([0.40]), rel_thigh_margin_rad=0.22).item() == 0.0
+    # v0_3_3 ugly 0.40 m belly-tuck distortion (RR thigh collapsed to -0.06, FR calf +1.86) hits strong barrier
+    q_ugly = fk_reference_leg_pose(torch.tensor([0.40]))
+    q_ugly[0, 7] = +0.06  # RR signed_thigh = -0.06 (collapsed +0.72 rad horizontal!)
+    q_ugly[0, 2] = 1.95   # FR calf folded under belly (+0.36 above 1.59)
+    assert thigh_antiflip_penalty(q_ugly, heights_m=torch.tensor([0.40]), rel_thigh_margin_rad=0.22).item() > 1.5
+    # Simulated rear-leg upward flip (like old v0_2_0 rr=-0.25, rl=+0.25) triggers strong barrier
+    q_flip = q[0:1].clone()
+    q_flip[0, 7] = -0.25  # rr_thigh flipped up
+    q_flip[0, 10] = 0.25  # rl_thigh flipped up
+    assert thigh_antiflip_penalty(q_flip, heights_m=torch.tensor([0.08])).item() > 0.50
+    # Height-adaptive pure-yaw wheel lift: 0 below 0.20 m (slammed stays planted), 3.0 cm @ 0.20 m -> 5.8 cm @ 0.40 m
+    lifts = pure_yaw_target_lift_m(torch.tensor([0.08, 0.18, 0.20, 0.40]), torch.tensor([1.5, 1.5, 1.5, 1.5]))
+    assert lifts[0].item() == 0.0 and lifts[1].item() == 0.0
+    assert 0.028 <= lifts[2].item() <= 0.032
+    assert 0.055 <= lifts[3].item() <= 0.060
+    # Omni stall deficit: zero when moving >= target_ratio, 1.0 when frozen
+    d_ok = omni_stall_deficit_sq(torch.tensor([1.0, -1.0, 0.0]), torch.tensor([0.70, -0.70, 0.0]), min_cmd=0.2, target_ratio=0.65)
+    assert d_ok.max().item() == 0.0
+    d_freeze = omni_stall_deficit_sq(torch.tensor([1.0, -1.0]), torch.tensor([0.0, 0.0]), min_cmd=0.2, target_ratio=0.65)
+    assert abs(d_freeze[0].item() - 1.0) < 1e-5 and abs(d_freeze[1].item() - 1.0) < 1e-5
+
+    # v0.3.0 flat L0..L9 difficulty scales and slippery-floor DR bounds
+    sp, rm, bp = flat_level_difficulty_scales(torch.tensor([0, 9]))
+    assert abs(sp[0].item() - 0.65) < 1e-5 and abs(sp[1].item() - 1.0) < 1e-5
+    assert rm[0].item() < rm[1].item()
+    assert bp[0].item() < bp[1].item()
+    assert abs((SLICK_FLOOR_FRICTION_PROB + SPLIT_FLOOR_FRICTION_PROB) - 0.50) < 1e-6
+    assert FLOOR_FRICTION_CLAMP_RANGE[0] <= SLICK_FLOOR_FRICTION_RANGE[0] <= 0.12 + 1e-6
+
+
+def test_bodyheight_obs_layout_and_shared_noise_delay():
+    _ensure_isaaclab_stub()
+    from thunder_lab3.tasks.bodyheight.mdp.observations import (
+        _SharedBodyHeightFrameNoise,
+        bodyheight_policy_tensor_frame,
+    )
+
+    n = 8
+    ang = torch.full((n, 3), 2.0)
+    grav = torch.tensor([[0.0, 0.0, -1.0]]).repeat(n, 1)
+    cmd_v = torch.tensor([[1.0, -0.5, 0.7]]).repeat(n, 1)
+    cmd_h = torch.linspace(0.14, 0.52, n).unsqueeze(-1)
+    leg_q = torch.full((n, 12), 0.1)
+    j_dq = torch.full((n, 16), 20.0)
+    act = torch.full((n, 16), 0.25)
+
+    frame = bodyheight_policy_tensor_frame(ang, grav, cmd_v, cmd_h, leg_q, j_dq, act)
+    assert frame.shape == (n, 54)
+    torch.testing.assert_close(frame[:, 0:3], ang * 0.25)
+    torch.testing.assert_close(frame[:, 3:6], grav)
+    torch.testing.assert_close(frame[:, 6:9], cmd_v)
+    torch.testing.assert_close(frame[:, 9:10], cmd_h)  # Brainstem raw meters scale 1.0
+    torch.testing.assert_close(frame[:, 10:22], leg_q)
+    torch.testing.assert_close(frame[:, 22:38], j_dq * 0.05)
+    torch.testing.assert_close(frame[:, 38:54], act)
+
+    noise = _SharedBodyHeightFrameNoise(max_delay_steps=1)
+    raw = torch.cat((ang, grav, cmd_v, cmd_h, leg_q, j_dq, act), dim=-1)
+    out1 = noise.apply(raw, step=1)
+    out2 = noise.apply(raw, step=1)
+    # Same step must return bit-identical frame for single_obs == policy[:, -54:]
+    assert torch.equal(out1, out2)
+    # Host-side cmd_vel [6:9], cmd_height [9:10], and last_action [38:54] remain exact & undelayed
+    torch.testing.assert_close(out1[:, 6:9], cmd_v)
+    torch.testing.assert_close(out1[:, 9:10], cmd_h)
+    torch.testing.assert_close(out1[:, 38:54], act)
+
+
+def test_bodyheight_symmetry_involution_and_planar_mask():
+    _ensure_isaaclab_stub()
+    from thunder_lab3.tasks.bodyheight.mdp.symmetry import BodyHeightSymmetryMapper
+    from thunder_lab3.tasks.thunder.mdp.privileged import JOINTS
+
+    # Construct symmetric 17x11 = 187-ray grid matching SceneCfg
+    xs = torch.linspace(-0.8, 0.8, 17)
+    ys = torch.linspace(-0.5, 0.5, 11)
+    gx, gy = torch.meshgrid(xs, ys, indexing="ij")
+    starts = torch.stack((gx.reshape(-1), gy.reshape(-1), torch.full((187,), 20.0)), dim=-1)
+    dirs = torch.tensor([[0.0, 0.0, -1.0]]).repeat(187, 1)
+    x_pose = torch.tensor([[-0.12, -0.93, 1.96, 0.12, 0.93, -1.96, 0.12, 0.93, -1.96, -0.12, -0.93, 1.96, 0, 0, 0, 0]])
+    fake_env = SimpleNamespace(
+        scene={
+            "robot": SimpleNamespace(
+                joint_names=list(JOINTS),
+                data=SimpleNamespace(default_joint_pos=x_pose),
+            ),
+            "height_scanner": SimpleNamespace(ray_starts=starts, ray_directions=dirs),
+        }
+    )
+    mapper = BodyHeightSymmetryMapper(fake_env)
+
+    frame = torch.randn(4, 54)
+    rev_f = mapper.reverse_frame(frame)
+    torch.testing.assert_close(mapper.reverse_frame(rev_f), frame)
+    # Verify cmd_vel (+vx, -vy, -wz) and cmd_height (+h)
+    torch.testing.assert_close(rev_f[:, 6], frame[:, 6])
+    torch.testing.assert_close(rev_f[:, 7], -frame[:, 7])
+    torch.testing.assert_close(rev_f[:, 8], -frame[:, 8])
+    torch.testing.assert_close(rev_f[:, 9], frame[:, 9])
+
+    critic = torch.randn(4, 310)
+    rev_c = mapper.reverse_critic(critic)
+    torch.testing.assert_close(mapper.reverse_critic(rev_c), critic)
+    torch.testing.assert_close(rev_c[:, 12], critic[:, 12])
+
+    actions = torch.randn(4, 16)
+    torch.testing.assert_close(mapper.reverse_joints(mapper.reverse_joints(actions)), actions)
+
+    # Planar mask check on [57:244]
+    c_test = torch.zeros(2, 310)
+    c_test[0, 57:244] = 0.2 * starts[:, 0] - 0.1 * starts[:, 1] + 0.05  # exact tilted plane
+    c_test[1, 57:244] = torch.where(starts[:, 0] > 0.0, 0.15, 0.0)       # 15 cm step
+    mask = mapper.planar_mask(c_test)
+    assert mask[0].item() == 1.0
+    assert mask[1].item() == 0.0
+
+
+def test_history_checkpoint_and_exporter_54_310():
+    frame = torch.randn(4, 54)
+    hist = frame[:, None, :].repeat(1, 10, 1).flatten(1)
+    critic = torch.randn(4, 310)
+    obs = TensorDict({"policy": hist, "single_obs": frame, "critic": critic}, batch_size=[4])
+    validate_observations(obs, critic_dim=310, frame_dim=54)
+
+    sig = fresh_signature(critic_dim=310, frame_dim=54)
+    validate_signature(sig, critic_dim=310, frame_dim=54)
+
+    with pytest.raises(ValueError):
+        validate_signature(sig, critic_dim=309, frame_dim=53)
+
+    # Minimal mock ActorCriticMoECTS interface for ThunderHistoryPolicy JIT script check
+    class _DummyEnc(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.lin = torch.nn.Linear(540, 32)
+
+        def forward(self, x: torch.Tensor):
+            return self.lin(x), torch.tensor(0.0)
+
+    mock_policy = SimpleNamespace(
+        num_actor_obs=540,
+        num_single_obs=54,
+        num_actions=16,
+        state_dependent_std=False,
+        student_moe_encoder=_DummyEnc(),
+        actor=torch.nn.Linear(32 + 54, 16),
+        actor_obs_normalizer=torch.nn.Identity(),
+        single_obs_normalizer=torch.nn.Identity(),
+    )
+    wrapper = ThunderHistoryPolicy(mock_policy).eval()
+    scripted = torch.jit.script(wrapper)
+    out = scripted(hist)
+    assert out.shape == (4, 16)
+    assert torch.isfinite(out).all()
+
+
+def test_launch_cli_plan_bodyheight():
+    proc = subprocess.run(
+        [
+            sys.executable,
+            str(PROJECT / "scripts" / "rsl_rl" / "launch.py"),
+            "train",
+            "--task",
+            BODYHEIGHT_TASK_ID,
+            "--updates",
+            "10000",
+            "--num-envs",
+            "8192",
+            "--run-name",
+            "v0_1_0",
+        ],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    plan = json.loads(proc.stdout)
+    assert plan["execute"] is False
+    assert "--task" in plan["argv"]
+    idx = plan["argv"].index("--task")
+    assert plan["argv"][idx + 1] == BODYHEIGHT_TASK_ID
+    assert plan["training_state"] == "fresh_random_initialization_from_0"
