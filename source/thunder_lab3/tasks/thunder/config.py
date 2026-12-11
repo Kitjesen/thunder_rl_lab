@@ -13,7 +13,7 @@ import numpy as np
 import torch
 
 # Release version, task & schema identifiers
-VERSION = "0.7.4"
+VERSION = "0.7.5"
 LOCOMOTION_TASK_ID = "Thunder-Locomotion-v0"
 LEGACY_TASK_ID = "Thunder-Newpose-Newton3-v0"
 EXPERIMENT_NAME = "thunder_locomotion"
@@ -193,7 +193,7 @@ FRESH_VELOCITY_STALL_TARGET_RATIO = 0.50 # v0.7.4: exact v0.6.7 50% upstairs ste
 FRESH_VELOCITY_STALL_SMOOTH_TARGET_RATIO = 0.65  # v0.7.4: restored exact v0.6.7 65% slope/crossfall floor (eliminates 4/9 seam panic!)
 FRESH_VELOCITY_STALL_FLAT_TARGET_RATIO = 0.75    # v0.7.4: crisp 75% floor isolated strictly to flat ground (keeps flat reverse/lateral fast)
 FRESH_VELOCITY_STALL_STAIRS_DOWN_TARGET_RATIO = 0.62  # v0.7.4: eliminates downstairs lip entry hesitation while leaving stairs_up at 0.50
-FRESH_VELOCITY_STALL_DEEP_RATIO = 0.25   # v0.7.4: convex deep-stall kicker strictly below 25% cmd speed (<0.20 m/s) on stairs to crush Step-1 pause
+FRESH_VELOCITY_STALL_DEEP_RATIO = 0.25   # v0.7.5: convex deep-stall kicker below 25% cmd speed, DOWNSTAIRS ONLY (upstairs keeps exact v0.6.7 dynamics)
 FRESH_VELOCITY_STALL_DEEP_SCALE = 0.60   # v0.7.4: zero effect on steady climb (>=0.25*cmd), firm push out of Step-1/downstairs-lip hesitation
 FRESH_VELOCITY_STALL_MAX_DEFICIT = 1.5   # Bounded penalty even under backward pushback
 FRESH_VELOCITY_STALL_GRACE_STEPS = 20    # 0.40 s post-reset settle grace @ 50 Hz
@@ -256,7 +256,7 @@ FRESH_ROUGH_SWING_CLEARANCE_TARGET_M = 0.12  # Floor target swing clearance (12 
 FRESH_ROUGH_SWING_CLEARANCE_AHEAD_M = 0.18   # Forward lookahead from wheel center (8 cm ahead of R=0.10m tire face)
 FRESH_ROUGH_SWING_CLEARANCE_OVER_TREAD_M = 0.05  # Target tire-bottom clearance above next stair tread (clears 5-22 cm risers cleanly)
 FRESH_ROUGH_SWING_CLEARANCE_ALLOW_SINGLE = True  # Rewards adaptive single-leg Step-1 lift as well as clean diagonal trot (still bans hops/pace)
-FRESH_ROUGH_SWING_CLEARANCE_SINGLE_SCALE = 0.50  # v0.7.4: discounts isolated 1-leg dwell vs full diagonal trot (4x bonus when rear leg follows) while keeping L9 Step-1 touch-lift
+FRESH_ROUGH_SWING_CLEARANCE_SINGLE_SCALE = 1.0   # v0.7.5: restored full single-leg bonus (v0.7.4 0.5 starved rear-leg single lifts -> RL stuck on Step 1, belly on nose)
 FRESH_ROUGH_SWING_CLEARANCE_MAX_DOWN_PITCH_DEG = 5.0  # Disables swing-lift bonus whenever descending (pitch > +5 deg) or on pyramid_stairs
 FRESH_ROUGH_SWING_CLEARANCE_ENTRY_SCALE = 0.0
 FRESH_FLAT_TURN_SWING_CLEARANCE_TARGET_M = 0.075  # v0.5.5: crisp 7.5 cm wheel lift during flat spot-yaw & lateral strafe (eliminates floor scraping)

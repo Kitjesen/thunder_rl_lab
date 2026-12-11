@@ -372,7 +372,7 @@ class FreshRewardsCfg(RewardsCfg):
                 'stairs_down_terrains':mdp.STAIRS_DOWN_TERRAINS,
                 'deep_stall_ratio':FRESH_VELOCITY_STALL_DEEP_RATIO,
                 'deep_stall_scale':FRESH_VELOCITY_STALL_DEEP_SCALE,
-                'deep_stall_terrains':mdp.STAIRS_UP_TERRAINS+mdp.STAIRS_DOWN_TERRAINS,
+                'deep_stall_terrains':mdp.STAIRS_DOWN_TERRAINS,
                 'hold_drift_scale':FRESH_HILL_HOLD_DRIFT_SCALE,
                 'hold_l1_scale':FRESH_HILL_HOLD_L1_SCALE,
                 'hold_cmd_max':FRESH_HILL_HOLD_CMD_MAX,

@@ -340,7 +340,7 @@ class FullContractTest(unittest.TestCase):
             stairs_down_terrains=mdp.STAIRS_DOWN_TERRAINS,
             deep_stall_ratio=0.25,
             deep_stall_scale=0.60,
-            deep_stall_terrains=mdp.STAIRS_UP_TERRAINS+mdp.STAIRS_DOWN_TERRAINS,
+            deep_stall_terrains=mdp.STAIRS_DOWN_TERRAINS,
             hold_drift_scale=FRESH_HILL_HOLD_DRIFT_SCALE,
             hold_l1_scale=FRESH_HILL_HOLD_L1_SCALE,
             hold_cmd_max=FRESH_HILL_HOLD_CMD_MAX,
