@@ -345,12 +345,28 @@ class randomize_motor_strength(ManagerTermBase):
         effort_distribution_params: tuple[float, float],
         operation: str = "scale",
         distribution: str = "uniform",
+        coherent_bus_sag_prob: float = 0.0,
+        coherent_bus_sag_range: tuple[float, float] = (0.68, 0.82),
+        single_motor_derate_prob: float = 0.0,
+        single_motor_derate_range: tuple[float, float] = (0.48, 0.68),
+        single_motor_derate_max_joints: int = 2,
     ):
         del env, asset_cfg
         if env_ids is None:
             env_ids = torch.arange(self.asset.num_instances, device=self.asset.device, dtype=torch.long)
         elif isinstance(env_ids, slice):
             env_ids = torch.arange(self.asset.num_instances, device=self.asset.device, dtype=torch.long)[env_ids]
+        n_reset = len(env_ids)
+        if n_reset == 0:
+            return
+
+        # Optional coherent low-voltage bus sag shared across all actuator groups of the same env
+        bus_sag_factor: torch.Tensor | None = None
+        if float(coherent_bus_sag_prob) > 0.0:
+            sag_lo, sag_hi = float(coherent_bus_sag_range[0]), float(coherent_bus_sag_range[1])
+            sag_hit = torch.rand(n_reset, device=self.asset.device) < float(coherent_bus_sag_prob)
+            sag_val = sag_lo + (sag_hi - sag_lo) * torch.rand(n_reset, device=self.asset.device)
+            bus_sag_factor = torch.where(sag_hit, sag_val, torch.ones_like(sag_val))
 
         for actuator_name, actuator in self._effort_actuators.items():
             group_joint_indices = self._group_joint_indices[actuator_name]
@@ -388,8 +404,11 @@ class randomize_motor_strength(ManagerTermBase):
                     distribution=distribution,
                 )
                 row_slice = slice(None) if isinstance(env_ids, slice) else env_ids[:, None]
+                sel_limits = limits[row_slice, writer_joint_ids]
+                if bus_sag_factor is not None:
+                    sel_limits = sel_limits * bus_sag_factor.to(dtype=sel_limits.dtype).unsqueeze(1)
                 self.asset.write_joint_effort_limit_to_sim_index(
-                    limits=limits[row_slice, writer_joint_ids].clamp(min=0.0),
+                    limits=sel_limits.clamp(min=0.0),
                     joint_ids=writer_joint_ids,
                     env_ids=env_ids,
                 )
@@ -407,14 +426,35 @@ class randomize_motor_strength(ManagerTermBase):
                     operation=operation,
                     distribution=distribution,
                 ).clamp(min=0.0)
-                actuator.actuator_effort_limit[env_ids] = (base_effort[env_ids] * unit_scale[env_ids]).clamp(min=0.0)
+                env_scale = unit_scale[env_ids]
+                if bus_sag_factor is not None:
+                    env_scale = env_scale * bus_sag_factor.to(dtype=env_scale.dtype).unsqueeze(1)
+                if float(single_motor_derate_prob) > 0.0 and env_scale.shape[1] >= 2:
+                    d_lo, d_hi = float(single_motor_derate_range[0]), float(single_motor_derate_range[1])
+                    derate_hit = torch.rand(n_reset, device=self.asset.device) < float(single_motor_derate_prob)
+                    if bool(derate_hit.any()):
+                        max_j = max(1, min(int(single_motor_derate_max_joints), env_scale.shape[1]))
+                        n_hit = int(derate_hit.sum())
+                        hit_rows = torch.nonzero(derate_hit, as_tuple=False).flatten()
+                        k_joints = torch.randint(1, max_j + 1, (n_hit,), device=self.asset.device)
+                        for slot in range(max_j):
+                            active_slot = k_joints > slot
+                            if not bool(active_slot.any()):
+                                continue
+                            s_rows = hit_rows[active_slot]
+                            j_idx = torch.randint(0, env_scale.shape[1], (len(s_rows),), device=self.asset.device)
+                            d_val = d_lo + (d_hi - d_lo) * torch.rand(
+                                len(s_rows), device=self.asset.device, dtype=env_scale.dtype
+                            )
+                            env_scale[s_rows, j_idx] = torch.minimum(env_scale[s_rows, j_idx], d_val)
+                actuator.actuator_effort_limit[env_ids] = (base_effort[env_ids] * env_scale).clamp(min=0.0)
                 if actuator_name in self.default_actuator_velocity_limit:
                     base_vel = self.default_actuator_velocity_limit[actuator_name]
-                    vel_scale = unit_scale[env_ids].clamp(0.75, 1.0)
+                    vel_scale = env_scale.clamp(0.75, 1.0)
                     actuator.actuator_velocity_limit[env_ids] = base_vel[env_ids] * vel_scale
                 if actuator_name in self.default_saturation_effort:
                     base_sat = self.default_saturation_effort[actuator_name]
-                    actuator._saturation_effort[env_ids] = (base_sat[env_ids] * unit_scale[env_ids]).clamp(min=1.0e-3)
+                    actuator._saturation_effort[env_ids] = (base_sat[env_ids] * env_scale).clamp(min=1.0e-3)
                     if hasattr(actuator, "_vel_at_effort_lim") and hasattr(actuator, "actuator_velocity_limit"):
                         actuator._vel_at_effort_lim[env_ids] = actuator.actuator_velocity_limit[env_ids] * (
                             1.0 + actuator.actuator_effort_limit[env_ids] / actuator._saturation_effort[env_ids]

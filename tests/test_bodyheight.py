@@ -26,12 +26,18 @@ from thunder_lab3.tasks.bodyheight.config import (
     BODYHEIGHT_HISTORY_LEN,
     BODYHEIGHT_TASK_ID,
     BODYHEIGHT_TERRAIN_PROPORTIONS,
+    BODYHEIGHT_BASE_MASS_ADD_RANGE_KG,
+    COHERENT_BUS_SAG_PROB,
     FLOOR_FRICTION_CLAMP_RANGE,
     HEIGHT_DOCK_M,
     HEIGHT_FLAT_MAX_M,
     HEIGHT_FLAT_MIN_M,
     HEIGHT_INIT_MAX_M,
     HEIGHT_INIT_MIN_M,
+    HIP_GRAVITY_DEADBAND_HIGH_NM,
+    HIP_GRAVITY_DEADBAND_LOW_NM,
+    OBS_PACKET_DROP_PROB,
+    SINGLE_MOTOR_DERATE_PROB,
     SLICK_FLOOR_FRICTION_PROB,
     SLICK_FLOOR_FRICTION_RANGE,
     SPLIT_FLOOR_FRICTION_PROB,
@@ -40,6 +46,7 @@ from thunder_lab3.tasks.bodyheight.config import (
     current_flat_height_bounds,
     fk_reference_leg_pose,
     flat_level_difficulty_scales,
+    hip_gravity_deadband_nm,
     interpolate_velocity_ranges,
     low_height_velocity_caps,
     omni_stall_deficit_sq,
@@ -147,7 +154,15 @@ def test_bodyheight_config_and_fk_symmetry():
         WHEEL_ROTOR_ARMATURE_KG_M2,
         WHEEL_VISCOUS_FRICTION_NMS_RAD,
     )
-    assert VERSION == "0.3.5"
+    assert VERSION == "0.3.6"
+    assert BODYHEIGHT_BASE_MASS_ADD_RANGE_KG == (-3.0, 20.0)
+    assert COHERENT_BUS_SAG_PROB > 0.0 and SINGLE_MOTOR_DERATE_PROB > 0.0
+    assert 0.0 < OBS_PACKET_DROP_PROB <= 0.05
+    db = hip_gravity_deadband_nm(torch.tensor([0.08, 0.22, 0.46, 0.52]))
+    assert abs(db[0].item() - HIP_GRAVITY_DEADBAND_LOW_NM) < 1e-5
+    assert abs(db[2].item() - HIP_GRAVITY_DEADBAND_HIGH_NM) < 1e-5
+    assert abs(db[3].item() - HIP_GRAVITY_DEADBAND_HIGH_NM) < 1e-5
+    assert db[0].item() > db[1].item() > db[2].item()
     assert abs(LEG_SATURATION_EFFORT_NM - 240.0) < 1e-6
     assert abs(LEG_ACTUATOR_VELOCITY_LIMIT_RAD_S - 20.94) < 1e-6
     assert abs(LEG_ROTOR_ARMATURE_KG_M2 - 0.032) < 1e-6
@@ -231,6 +246,28 @@ def test_bodyheight_obs_layout_and_shared_noise_delay():
     torch.testing.assert_close(out1[:, 6:9], cmd_v)
     torch.testing.assert_close(out1[:, 9:10], cmd_h)
     torch.testing.assert_close(out1[:, 38:54], act)
+
+    # CAN packet-drop test: sensor channels can freeze 1 tick while host commands & last_action stay live
+    drop_noise = _SharedBodyHeightFrameNoise(
+        imu_tilt_bias_rad=0.0,
+        max_delay_steps=1,
+        gyro_bias_rad_s=0.0,
+        gyro_noise_xyz=(0.0, 0.0, 0.0),
+        packet_drop_prob=0.999999,
+    )
+    raw1 = raw.clone()
+    raw2 = raw.clone()
+    raw2[:, 10:22] = 0.77  # new leg positions on step 2
+    raw2[:, 9:10] = 0.25   # new host height command on step 2
+    _ = drop_noise.apply(raw1, step=0)
+    # Zero out additive white noise to inspect pure sensor-drop behavior deterministically
+    drop_noise._amplitude.zero_()
+    out_s1 = drop_noise.apply(raw1, step=1).clone()
+    out_s2 = drop_noise.apply(raw2, step=2).clone()
+    # Host cmd_height must reflect fresh 0.25 immediately even on dropped sensor frame
+    torch.testing.assert_close(out_s2[:, 9:10], raw2[:, 9:10])
+    # Dropped sensor leg_q stays stale at step 1 value (0.10), not 0.77
+    torch.testing.assert_close(out_s2[:, 10:22], out_s1[:, 10:22])
 
 
 def test_bodyheight_symmetry_involution_and_planar_mask():

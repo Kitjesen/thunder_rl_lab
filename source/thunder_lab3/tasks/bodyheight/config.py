@@ -11,10 +11,10 @@ import math
 import torch
 
 # Task, experiment & schema identifiers
-VERSION = "0.3.5"
+VERSION = "0.3.6"
 BODYHEIGHT_TASK_ID = "Thunder-BodyHeight-v0"
 EXPERIMENT_NAME = "thunder_bodyheight"
-TERRAIN_SCHEMA = "thunder_bodyheight_v0_3_5"
+TERRAIN_SCHEMA = "thunder_bodyheight_v0_3_6"
 PHYSICS_SCHEMA = "newton_mjwarp_bodyheight_v1"
 
 # Observation & MoE-CTS contract (100% Brainstem ObsTerm::BodyHeightCmd compatible)
@@ -169,7 +169,7 @@ HEIGHT_TRACK_NARROW_WEIGHT = 0.55
 HEIGHT_ERROR_L2_DEADBAND_M = 0.004
 HEIGHT_ERROR_L2_MAX_PENALTY = 0.50
 
-# Hardware, slippery-floor DR, & safety parameters (v0.3.0 smooth/polished/wet-tile & split-mu hardening)
+# Hardware, slippery-floor DR, & safety parameters (v0.3.6 eco-torque + payload/thermal-derate/CAN-jitter hardening)
 BASE_CONTACT_TERM_THRESHOLD_N = 120.0
 BASE_CONTACT_TERM_GRACE_STEPS = 10
 UNDESIRED_FLAT_THRESHOLD_N = 8.0
@@ -177,6 +177,20 @@ UNDESIRED_UNEVEN_THRESHOLD_N = 15.0
 PUSH_VEL_RANGE_MPS = 0.80
 PUSH_ANG_RANGE_RAD_S = 0.85
 MOTOR_ZERO_OFFSET_RANGE_RAD = (-0.035, 0.035)
+BODYHEIGHT_BASE_MASS_ADD_RANGE_KG = (-3.0, 20.0)   # Full 0-20 kg working payload envelope
+COHERENT_BUS_SAG_PROB = 0.15                       # 15% episodes with coherent 42V depleted-battery torque/speed sag
+COHERENT_BUS_SAG_RANGE = (0.68, 0.82)
+SINGLE_MOTOR_DERATE_PROB = 0.20                    # 20% episodes with asymmetric 1-2 joint RS04 thermal foldback
+SINGLE_MOTOR_DERATE_RANGE = (0.48, 0.68)
+SINGLE_MOTOR_DERATE_MAX_JOINTS = 2
+OBS_PACKET_DROP_PROB = 0.02                        # 2%/step stale CAN sensor packet drop (50 Hz bus jitter hardening)
+
+# Height-adaptive pure-gravity hip torque deadband (MuJoCo 49.15 kg static Jacobian + 1.0 Nm margin)
+HIP_GRAVITY_DEADBAND_LOW_NM = 19.5                 # 18.4 Nm physical gravity floor @ 0.08 m + 1.1 Nm margin
+HIP_GRAVITY_DEADBAND_HIGH_NM = 14.5                # 13.1 Nm physical gravity floor @ 0.46 m + 1.4 Nm margin
+HIP_TORQUE_BALANCE_SCALE = 0.25                    # Penalizes unequal L/R or diagonal hip clamping on flat straight/still
+BODYHEIGHT_LEG_TORQUE_BARRIER_NM = 80.0            # Tighter RS04 ceiling keeping continuous thermal headroom under +15 kg
+BODYHEIGHT_LEG_TORQUE_BARRIER_SCALE_NM = 18.0
 
 # Smooth / slippery showroom floor friction DR (50% of all envs see slick uniform or L/R split-mu surfaces!)
 SLICK_FLOOR_FRICTION_PROB = 0.35          # 35% uniform polished epoxy / wet marble / smooth tile
@@ -338,6 +352,18 @@ def pure_yaw_target_lift_m(heights_m: torch.Tensor, cmd_wz_abs: torch.Tensor) ->
     base_lift = PURE_YAW_TROT_MIN_LIFT_M + h_alpha * (PURE_YAW_TROT_MAX_LIFT_M - PURE_YAW_TROT_MIN_LIFT_M)
     speed_scale = 0.75 + 0.25 * (wz / 1.5).clamp(0.0, 1.0)
     return torch.where(h >= PURE_YAW_TROT_MIN_HEIGHT_M, base_lift * speed_scale, torch.zeros_like(base_lift))
+
+
+def hip_gravity_deadband_nm(heights_m: torch.Tensor) -> torch.Tensor:
+    """Exact height-adaptive static gravity hip torque deadband [N] (19.5 Nm @ 0.08 m -> 14.5 Nm @ >=0.46 m).
+
+    Leaves pure-gravity Style A Wide-Track Supercar holding torque strictly unpenalized (0.0 cost)
+    while applying a clean quadratic gradient to lateral tire pinching & over-clamping (22-38 Nm).
+    """
+    h = heights_m.reshape(-1)
+    span = max(HEIGHT_DOCK_M - HEIGHT_FLAT_MIN_M, 1.0e-6)
+    alpha = ((h - HEIGHT_FLAT_MIN_M) / span).clamp(0.0, 1.0)
+    return HIP_GRAVITY_DEADBAND_LOW_NM + alpha * (HIP_GRAVITY_DEADBAND_HIGH_NM - HIP_GRAVITY_DEADBAND_LOW_NM)
 
 
 def flat_level_difficulty_scales(terrain_levels: torch.Tensor, max_level: int = 9) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:

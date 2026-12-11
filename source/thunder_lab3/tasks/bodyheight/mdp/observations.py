@@ -87,15 +87,19 @@ class _SharedBodyHeightFrameNoise:
         max_delay_steps: int = 0,
         gyro_bias_rad_s: float = GYRO_BIAS_RAD_S,
         gyro_noise_xyz: tuple[float, float, float] = GYRO_NOISE_XYZ_RAD_S,
+        packet_drop_prob: float = 0.0,
     ):
         if int(max_delay_steps) < 0:
             raise ValueError(f"max_delay_steps must be non-negative, got {max_delay_steps!r}")
+        if not (0.0 <= float(packet_drop_prob) < 1.0):
+            raise ValueError(f"packet_drop_prob must be in [0, 1), got {packet_drop_prob!r}")
         self.sample = None
         self.valid = None
         self.step = None
         self.imu_tilt_bias_rad = float(imu_tilt_bias_rad)
         self.gyro_bias_rad_s = float(gyro_bias_rad_s)
         self.gyro_noise_xyz = tuple(float(v) for v in gyro_noise_xyz)
+        self.packet_drop_prob = float(packet_drop_prob)
         self.imu_roll_bias = None
         self.imu_pitch_bias = None
         self.gyro_bias = None
@@ -202,7 +206,16 @@ class _SharedBodyHeightFrameNoise:
                 self.sensor_history[:, -1] = raw.index_select(1, self._sensor_idx)
                 eff_lag = torch.minimum(self.sensor_lags, self.sensor_step_count)
                 slot = self.max_delay_steps - eff_lag
-                self.current_delayed_sensor.copy_(self.sensor_history[self._env_aranges, slot])
+                fresh_sensor = self.sensor_history[self._env_aranges, slot]
+                if self.packet_drop_prob > 0.0:
+                    drop = (self.sensor_step_count > 0) & (
+                        torch.rand(n, device=raw.device) < self.packet_drop_prob
+                    )
+                    self.current_delayed_sensor.copy_(
+                        torch.where(drop.unsqueeze(1), self.current_delayed_sensor, fresh_sensor)
+                    )
+                else:
+                    self.current_delayed_sensor.copy_(fresh_sensor)
                 self.sensor_step_count.add_(1)
             self.sample.uniform_(-1.0, 1.0).mul_(self._amplitude)
             self.valid.fill_(True)
@@ -240,21 +253,31 @@ class NoisyBodyHeightFrame(ManagerTermBase):
 
     def __init__(self, cfg, env):
         super().__init__(cfg, env)
-        raw_delay = (getattr(cfg, "params", None) or {}).get("max_delay_steps", 0)
+        params = getattr(cfg, "params", None) or {}
+        raw_delay = params.get("max_delay_steps", 0)
         max_delay_steps = 0 if raw_delay is None else int(raw_delay)
+        raw_drop = params.get("packet_drop_prob", 0.0)
+        packet_drop_prob = 0.0 if raw_drop is None else float(raw_drop)
         if not hasattr(env, "_thunder_bodyheight_frame_noise"):
-            env._thunder_bodyheight_frame_noise = _SharedBodyHeightFrameNoise(max_delay_steps=max_delay_steps)
-        elif env._thunder_bodyheight_frame_noise.max_delay_steps != max_delay_steps:
+            env._thunder_bodyheight_frame_noise = _SharedBodyHeightFrameNoise(
+                max_delay_steps=max_delay_steps,
+                packet_drop_prob=packet_drop_prob,
+            )
+        elif (
+            env._thunder_bodyheight_frame_noise.max_delay_steps != max_delay_steps
+            or abs(env._thunder_bodyheight_frame_noise.packet_drop_prob - packet_drop_prob) > 1.0e-9
+        ):
             raise ValueError(
-                "BodyHeight policy and single_obs must use identical max_delay_steps "
-                f"({env._thunder_bodyheight_frame_noise.max_delay_steps} != {max_delay_steps})"
+                "BodyHeight policy and single_obs must use identical delay/drop settings "
+                f"(delay {env._thunder_bodyheight_frame_noise.max_delay_steps} != {max_delay_steps}, "
+                f"drop {env._thunder_bodyheight_frame_noise.packet_drop_prob} != {packet_drop_prob})"
             )
         self.state = env._thunder_bodyheight_frame_noise
 
     def reset(self, env_ids=None):
         self.state.reset(env_ids)
 
-    def __call__(self, env, max_delay_steps: int | None = None):
+    def __call__(self, env, max_delay_steps: int | None = None, packet_drop_prob: float | None = None):
         observations = env.cfg.observations
         enabled = observations.policy.enable_corruption
         if enabled != observations.single_obs.enable_corruption:
@@ -262,6 +285,10 @@ class NoisyBodyHeightFrame(ManagerTermBase):
         if max_delay_steps is not None and int(max_delay_steps) != self.state.max_delay_steps:
             raise ValueError(
                 f"Observation max_delay_steps changed dynamically ({self.state.max_delay_steps} -> {max_delay_steps})"
+            )
+        if packet_drop_prob is not None and abs(float(packet_drop_prob) - self.state.packet_drop_prob) > 1.0e-9:
+            raise ValueError(
+                f"Observation packet_drop_prob changed dynamically ({self.state.packet_drop_prob} -> {packet_drop_prob})"
             )
         if not enabled:
             return bodyheight_policy_frame(env)

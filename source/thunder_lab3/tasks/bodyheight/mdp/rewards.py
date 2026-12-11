@@ -27,6 +27,7 @@ from ..config import (
     HEIGHT_TRACK_WIDE_STD_M,
     HIP_NOMINAL_MAG_RAD,
     HIP_SIGNS,
+    HIP_TORQUE_BALANCE_SCALE,
     OMNI_RELAX_VY_STD,
     OMNI_RELAX_WZ_STD,
     PURE_YAW_TROT_AIR_HW_S,
@@ -43,6 +44,7 @@ from ..config import (
     YAW_STALL_MIN_CMD_RAD_S,
     YAW_STALL_TARGET_PROGRESS_RATIO,
     fk_reference_leg_pose,
+    hip_gravity_deadband_nm,
     omni_stall_deficit_sq,
     pure_yaw_target_lift_m,
     thigh_antiflip_penalty,
@@ -323,7 +325,9 @@ def bodyheight_hip_tuck_l1(
     env,
     vel_command_name: str = "base_velocity",
     height_command_name: str = "body_height",
-    deadband_rad: float = 0.035,
+    deadband_rad: float | None = None,
+    outward_deadband_rad: float = 0.040,
+    inward_deadband_rad: float = 0.055,
     outward_l1_scale: float = 2.0,
     outward_l2_scale: float = 8.0,
     inward_l2_scale: float = 3.0,
@@ -331,8 +335,9 @@ def bodyheight_hip_tuck_l1(
 ) -> torch.Tensor:
     """Hard hip-camber guard locking all 4 wheels cleanly to Style A FK track across ALL heights & yaw spins.
 
-    Eliminates ugly 0.42 rad crab-splay during spot-yaw and low-crouch turning while permitting
-    subtle +-0.035 rad compliance for balancing on rough terrain.
+    Keeps outward splay tightly locked (<=0.040 rad / 2.3 deg) to block crab-splay while giving
+    0.055 rad (3.1 deg) inward compliance so high-grip concrete height sweeps and heavy payloads
+    release lateral tire wedging instead of burning 35 Nm static hip heat.
     """
     robot = env.scene["robot"]
     if not hasattr(env, "_bh_hip_ids_t"):
@@ -342,12 +347,14 @@ def bodyheight_hip_tuck_l1(
         env._bh_hip_local_t = torch.tensor([0, 3, 6, 9], dtype=torch.long, device=env.device)
         env._bh_hip_sign_t = torch.tensor(HIP_SIGNS, device=env.device)
 
+    out_db = float(deadband_rad) if deadband_rad is not None else float(outward_deadband_rad)
+    in_db = float(deadband_rad) if deadband_rad is not None else float(inward_deadband_rad)
     h_cmd = env.command_manager.get_command(height_command_name)[:, 0]
     q_hip_ref = fk_reference_leg_pose(h_cmd)[:, env._bh_hip_local_t]
     q_hip = tensor(robot.data.joint_pos)[:, env._bh_hip_ids_t]
     delta = q_hip - q_hip_ref
-    outward = (-delta * env._bh_hip_sign_t - float(deadband_rad)).clamp_min(0.0)
-    inward = (delta * env._bh_hip_sign_t - float(deadband_rad)).clamp_min(0.0)
+    outward = (-delta * env._bh_hip_sign_t - out_db).clamp_min(0.0)
+    inward = (delta * env._bh_hip_sign_t - in_db).clamp_min(0.0)
     cost = (
         float(outward_l1_scale) * outward
         + float(outward_l2_scale) * outward.square()
@@ -360,6 +367,114 @@ def bodyheight_hip_tuck_l1(
     is_turning = cmd_vel[:, 2].abs() >= 0.25
     gate = torch.where(is_turning, 0.78, 1.0)
     return (cost * gate).clamp(max=float(max_penalty))
+
+
+def bodyheight_hip_torque_deadband_l2(
+    env,
+    asset_cfg: SceneEntityCfg,
+    height_command_name: str = "body_height",
+    vel_command_name: str = "base_velocity",
+    balance_scale: float = HIP_TORQUE_BALANCE_SCALE,
+    flat_straight_scale: float = 1.8,
+    turning_scale: float = 0.35,
+    max_penalty: float = 2000.0,
+) -> torch.Tensor:
+    """Height-adaptive gravity-floor hip torque guard + 4-hip load balance killing lateral tire wedging.
+
+    Exact pure-gravity Style A hip torque (18.4 Nm @ 0.08 m -> 13.1 Nm @ 0.46 m) sits inside the
+    height-adaptive deadband (19.5 -> 14.5 Nm) and pays strictly 0.0, while lateral tire pinching
+    (22-38 Nm under high-grip sweeps or +12-20 kg payload) and unequal L/R/diagonal hip clamping
+    receive a crisp quadratic gradient.
+    """
+    tau = tensor(env.scene[asset_cfg.name].data.applied_torque)[:, asset_cfg.joint_ids]
+    h_cmd = env.command_manager.get_command(height_command_name)[:, 0]
+    deadband = hip_gravity_deadband_nm(h_cmd).to(dtype=tau.dtype).unsqueeze(1)
+    excess_sq = (tau.abs() - deadband).clamp_min(0.0).square().sum(dim=1)
+
+    cmd_vel = env.command_manager.get_command(vel_command_name)
+    is_flat = _bodyheight_terrain_mask(env, ("flat",))
+    is_turning = cmd_vel[:, 2].abs() >= 0.25
+    straight_gate = torch.exp(-(0.5 * cmd_vel[:, 2] / 0.35).square()).to(dtype=tau.dtype)
+
+    signs = tau.new_tensor(HIP_SIGNS)
+    tau_signed = tau * signs
+    mean_signed = tau_signed.mean(dim=1, keepdim=True)
+    balance_sq = (tau_signed - mean_signed).square().sum(dim=1)
+
+    raw = excess_sq + float(balance_scale) * is_flat.to(dtype=tau.dtype) * straight_gate * balance_sq
+    scale = torch.where(
+        is_turning,
+        float(turning_scale),
+        torch.where(is_flat, float(flat_straight_scale), 1.0),
+    )
+    return (scale * raw).clamp(max=float(max_penalty))
+
+
+def bodyheight_same_side_wheel_fight_l2(
+    env,
+    asset_cfg: SceneEntityCfg,
+    sensor_cfg: SceneEntityCfg,
+    axis_signs: tuple[float, ...] = URDF_WHEEL_AXIS_SIGNS,
+    force_threshold: float = 10.0,
+    uneven_scale: float = 0.25,
+    max_penalty: float = 200.0,
+) -> torch.Tensor:
+    """Penalize front-vs-rear wheel torque opposition on the SAME side when both wheels are grounded.
+
+    Pays strictly 0.0 for equal forward drive AND for clean left-vs-right differential yaw torque
+    (FR==RR=+T, FL==RL=-T), while ruthlessly eliminating wasteful front-vs-rear wheel tug-of-war
+    during low-crouch 4-wheel spot-yaw, carving, and standstill.
+    """
+    tau = tensor(env.scene[asset_cfg.name].data.applied_torque)[:, asset_cfg.joint_ids]
+    signs = tau.new_tensor(axis_signs)
+    tau_fwd = tau * signs  # Canonical order [0:FR, 1:FL, 2:RR, 3:RL]
+
+    forces = _contact_force_norm(env.scene.sensors[sensor_cfg.name].data, sensor_cfg.body_ids)
+    grounded = forces > float(force_threshold)
+    right_gnd = (grounded[:, 0] & grounded[:, 2]).to(dtype=tau.dtype)
+    left_gnd = (grounded[:, 1] & grounded[:, 3]).to(dtype=tau.dtype)
+
+    right_fight = (tau_fwd[:, 0] - tau_fwd[:, 2]).square() * right_gnd
+    left_fight = (tau_fwd[:, 1] - tau_fwd[:, 3]).square() * left_gnd
+    cost = (right_fight + left_fight).clamp(max=float(max_penalty))
+    is_flat = _bodyheight_terrain_mask(env, ("flat",))
+    return cost * torch.where(is_flat, 1.0, float(uneven_scale))
+
+
+def bodyheight_leg_vel_l2(
+    env,
+    asset_cfg: SceneEntityCfg,
+    height_command_name: str = "body_height",
+    vel_command_name: str = "base_velocity",
+    ramp_scale: float = 0.15,
+    yaw_scale: float = 0.15,
+    uneven_scale: float = 0.15,
+    max_penalty: float = 50.0,
+) -> torch.Tensor:
+    """Height-ramp-aware leg velocity damping cutting viscous-drag churn without slowing ramps or trot."""
+    dq = tensor(env.scene[asset_cfg.name].data.joint_vel)[:, asset_cfg.joint_ids]
+    raw = dq.square().sum(dim=1).clamp(max=float(max_penalty))
+
+    h_cmd = env.command_manager.get_command(height_command_name)[:, 0]
+    term = env.command_manager.get_term(height_command_name)
+    cmd_rate = getattr(term, "cmd_rate_mps", torch.zeros_like(h_cmd)).abs()
+    is_ramping = cmd_rate > 0.04
+
+    cmd_vel = env.command_manager.get_command(vel_command_name)
+    cmd_lin = torch.linalg.vector_norm(cmd_vel[:, :2], dim=1)
+    elev_pure_yaw = (h_cmd >= float(PURE_YAW_TROT_MIN_HEIGHT_M)) & (cmd_lin < 0.18) & (cmd_vel[:, 2].abs() >= 0.25)
+    is_flat = _bodyheight_terrain_mask(env, ("flat",))
+
+    scale = torch.where(
+        ~is_flat,
+        float(uneven_scale),
+        torch.where(
+            elev_pure_yaw,
+            float(yaw_scale),
+            torch.where(is_ramping, float(ramp_scale), 1.0),
+        ),
+    )
+    return raw * scale
 
 
 def bodyheight_leg_symmetry_l2(

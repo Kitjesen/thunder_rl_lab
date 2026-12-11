@@ -61,15 +61,24 @@ from .commands import (
 from .config import (
     BASE_CONTACT_TERM_GRACE_STEPS,
     BASE_CONTACT_TERM_THRESHOLD_N,
+    BODYHEIGHT_BASE_MASS_ADD_RANGE_KG,
     BODYHEIGHT_EVAL_TERRAIN_MAP,
+    BODYHEIGHT_LEG_TORQUE_BARRIER_NM,
+    BODYHEIGHT_LEG_TORQUE_BARRIER_SCALE_NM,
     BODYHEIGHT_MAX_INIT_TERRAIN_LEVEL,
+    COHERENT_BUS_SAG_PROB,
+    COHERENT_BUS_SAG_RANGE,
     DEFAULT_NUM_ENVS,
     DRY_FLOOR_FRICTION_RANGE,
     FLOOR_FRICTION_CLAMP_RANGE,
     MOTOR_ZERO_OFFSET_RANGE_RAD,
+    OBS_PACKET_DROP_PROB,
     PHYSICS_SCHEMA,
     PUSH_ANG_RANGE_RAD_S,
     PUSH_VEL_RANGE_MPS,
+    SINGLE_MOTOR_DERATE_MAX_JOINTS,
+    SINGLE_MOTOR_DERATE_PROB,
+    SINGLE_MOTOR_DERATE_RANGE,
     SLICK_FLOOR_FRICTION_PROB,
     SLICK_FLOOR_FRICTION_RANGE,
     SPLIT_FLOOR_FRICTION_PROB,
@@ -87,8 +96,11 @@ from .mdp.rewards import (
     bodyheight_base_contact_termination,
     bodyheight_excess_tilt_l2,
     bodyheight_flat_orientation_l2,
+    bodyheight_hip_torque_deadband_l2,
     bodyheight_hip_tuck_l1,
     bodyheight_leg_symmetry_l2,
+    bodyheight_leg_vel_l2,
+    bodyheight_same_side_wheel_fight_l2,
     bodyheight_standstill_drift_l2,
     bodyheight_thigh_antiflip_l2,
     bodyheight_undesired_contacts,
@@ -104,6 +116,7 @@ from .terrain import bodyheight_terrain_cfg
 
 
 LEGS = SceneEntityCfg("robot", joint_names=list(LEG_JOINTS), preserve_order=True)
+HIPS = SceneEntityCfg("robot", joint_names=["fr_hip_joint", "fl_hip_joint", "rr_hip_joint", "rl_hip_joint"], preserve_order=True)
 ALL_ACTUATED = SceneEntityCfg("robot", joint_names=list(JOINTS), preserve_order=True)
 WHEELS = SceneEntityCfg("robot", joint_names=list(JOINTS[12:]), preserve_order=True)
 WHEEL_SLIP_ROBOT = SceneEntityCfg(
@@ -120,7 +133,7 @@ class BodyHeightObservationsCfg:
     class Policy(ObservationGroupCfg):
         frame = ObservationTermCfg(
             func=NoisyBodyHeightFrame,
-            params={"max_delay_steps": OBS_DELAY_MAX_STEPS},
+            params={"max_delay_steps": OBS_DELAY_MAX_STEPS, "packet_drop_prob": OBS_PACKET_DROP_PROB},
             history_length=10,
             flatten_history_dim=True,
         )
@@ -131,7 +144,7 @@ class BodyHeightObservationsCfg:
     class SingleObs(ObservationGroupCfg):
         frame = ObservationTermCfg(
             func=NoisyBodyHeightFrame,
-            params={"max_delay_steps": OBS_DELAY_MAX_STEPS},
+            params={"max_delay_steps": OBS_DELAY_MAX_STEPS, "packet_drop_prob": OBS_PACKET_DROP_PROB},
         )
         enable_corruption = True
         concatenate_terms = True
@@ -291,16 +304,16 @@ class BodyHeightRewardsCfg:
     )
     airborne_wheel_spin_l2 = RewardTermCfg(
         func=thunder_mdp.airborne_wheel_spin_l2,
-        weight=-0.25,
+        weight=-0.55,
         params={
             "asset_cfg": WHEELS,
             "sensor_cfg": WHEEL_CONTACTS,
             "command_name": "base_velocity",
             "wheel_radius": THUNDER_WHEEL_RADIUS_M,
-            "margin_mps": 0.30,
+            "margin_mps": 0.25,
             "yaw_lever_m": AIRBORNE_WHEEL_SPIN_YAW_LEVER_M,
             "force_threshold": 10.0,
-            "max_penalty": AIRBORNE_WHEEL_SPIN_MAX_PENALTY,
+            "max_penalty": 20.0,
         },
     )
     undesired_contacts = RewardTermCfg(
@@ -343,7 +356,7 @@ class BodyHeightRewardsCfg:
     )
     flat_wheel_torque_fight_l2 = RewardTermCfg(
         func=thunder_mdp.flat_wheel_torque_fight_l2,
-        weight=-0.004,
+        weight=-0.025,
         params={
             "asset_cfg": WHEELS,
             "command_name": "base_velocity",
@@ -351,21 +364,58 @@ class BodyHeightRewardsCfg:
             "lateral_std": 0.35,
         },
     )
+    same_side_wheel_fight_l2 = RewardTermCfg(
+        func=bodyheight_same_side_wheel_fight_l2,
+        weight=-0.012,
+        params={
+            "asset_cfg": WHEELS,
+            "sensor_cfg": WHEEL_CONTACTS,
+            "axis_signs": URDF_WHEEL_AXIS_SIGNS,
+            "force_threshold": 10.0,
+        },
+    )
 
-    # Hardware-safe torque, power, smoothness & limits for 49.15 kg Thunder V5
+    # Hardware-safe eco-torque, copper-heat, power, smoothness & limits for 49.15 kg Thunder V5 (v0.3.6)
     joint_pos_limits = RewardTermCfg(func=lab_mdp.joint_pos_limits, weight=-5.0, params={"asset_cfg": LEGS})
-    leg_torques_l2 = RewardTermCfg(func=lab_mdp.joint_torques_l2, weight=-1.5e-5, params={"asset_cfg": LEGS})
-    leg_torque_barrier_l2 = RewardTermCfg(
-        func=thunder_mdp.leg_torque_barrier_l2,
-        weight=-0.65,
+    leg_torques_l2 = RewardTermCfg(
+        func=thunder_mdp.terrain_aware_leg_torques_l2,
+        weight=-2.2e-5,
         params={
             "asset_cfg": LEGS,
-            "torque_threshold_nm": LEG_TORQUE_BARRIER_NM,
-            "scale_nm": LEG_TORQUE_BARRIER_SCALE_NM,
+            "command_name": "base_velocity",
+            "flat_straight_scale": 2.6,
+            "lateral_std": 0.35,
+        },
+    )
+    hip_torque_deadband_l2 = RewardTermCfg(
+        func=bodyheight_hip_torque_deadband_l2,
+        weight=-2.5e-3,
+        params={
+            "asset_cfg": HIPS,
+            "height_command_name": "body_height",
+            "vel_command_name": "base_velocity",
+        },
+    )
+    leg_torque_barrier_l2 = RewardTermCfg(
+        func=thunder_mdp.leg_torque_barrier_l2,
+        weight=-0.75,
+        params={
+            "asset_cfg": LEGS,
+            "torque_threshold_nm": BODYHEIGHT_LEG_TORQUE_BARRIER_NM,
+            "scale_nm": BODYHEIGHT_LEG_TORQUE_BARRIER_SCALE_NM,
             "max_penalty": LEG_TORQUE_BARRIER_MAX_PENALTY,
         },
     )
-    wheel_torques_l2 = RewardTermCfg(func=lab_mdp.joint_torques_l2, weight=-1.5e-4, params={"asset_cfg": WHEELS})
+    wheel_torques_l2 = RewardTermCfg(func=lab_mdp.joint_torques_l2, weight=-2.5e-4, params={"asset_cfg": WHEELS})
+    leg_joint_vel_l2 = RewardTermCfg(
+        func=bodyheight_leg_vel_l2,
+        weight=-0.012,
+        params={
+            "asset_cfg": LEGS,
+            "height_command_name": "body_height",
+            "vel_command_name": "base_velocity",
+        },
+    )
     joint_acc_l2 = RewardTermCfg(
         func=go2_rewards.clipped_joint_acc_l2,
         weight=-2.5e-7,
@@ -373,12 +423,17 @@ class BodyHeightRewardsCfg:
     )
     joint_power = RewardTermCfg(
         func=thunder_mdp.asymmetric_joint_power,
-        weight=-1.2e-5,
+        weight=-3.5e-5,
         params={"asset_cfg": LEGS, "neg_power_scale": 2.0},
+    )
+    wheel_power = RewardTermCfg(
+        func=thunder_mdp.asymmetric_joint_power,
+        weight=-3.0e-5,
+        params={"asset_cfg": WHEELS, "neg_power_scale": 1.5},
     )
     regen_bus_power_barrier_l2 = RewardTermCfg(
         func=thunder_mdp.regen_bus_power_barrier_l2,
-        weight=-1.50,
+        weight=-1.80,
         params={
             "asset_cfg": ALL_ACTUATED,
             "total_threshold_w": REGEN_BUS_POWER_THRESHOLD_W,
@@ -504,6 +559,26 @@ class ThunderBodyHeightEnvCfg(ManagerBasedRLEnvCfg):
             }
         )
         self.events.randomize_motor_zero_offset.params["offset_range"] = MOTOR_ZERO_OFFSET_RANGE_RAD
+        # v0.3.6 payload (0-20 kg), 42V coherent bus sag, and asymmetric RS04 single-motor thermal foldback DR
+        self.events.randomize_rigid_body_mass_base.params["mass_distribution_params"] = BODYHEIGHT_BASE_MASS_ADD_RANGE_KG
+        self.events.randomize_leg_motor_strength.params.update(
+            {
+                "coherent_bus_sag_prob": COHERENT_BUS_SAG_PROB,
+                "coherent_bus_sag_range": COHERENT_BUS_SAG_RANGE,
+                "single_motor_derate_prob": SINGLE_MOTOR_DERATE_PROB,
+                "single_motor_derate_range": SINGLE_MOTOR_DERATE_RANGE,
+                "single_motor_derate_max_joints": SINGLE_MOTOR_DERATE_MAX_JOINTS,
+            }
+        )
+        self.events.randomize_wheel_motor_strength.params.update(
+            {
+                "coherent_bus_sag_prob": COHERENT_BUS_SAG_PROB,
+                "coherent_bus_sag_range": COHERENT_BUS_SAG_RANGE,
+                "single_motor_derate_prob": 0.12,
+                "single_motor_derate_range": (0.55, 0.75),
+                "single_motor_derate_max_joints": 1,
+            }
+        )
         # Body-height task has no stairs; replace stair shove with stronger general/slick-floor push bounds.
         self.events.randomize_stair_shove = None
         self.events.randomize_push_robot.params["velocity_range"] = {
@@ -531,8 +606,8 @@ class ThunderBodyHeightPlayEnvCfg(ThunderBodyHeightEnvCfg):
         )
         self.observations.policy.enable_corruption = False
         self.observations.single_obs.enable_corruption = False
-        self.observations.policy.frame.params = {"max_delay_steps": 0}
-        self.observations.single_obs.frame.params = {"max_delay_steps": 0}
+        self.observations.policy.frame.params = {"max_delay_steps": 0, "packet_drop_prob": 0.0}
+        self.observations.single_obs.frame.params = {"max_delay_steps": 0, "packet_drop_prob": 0.0}
         self.actions.joint_pos.max_delay_steps = 0
         self.actions.joint_vel.max_delay_steps = 0
         for name in list(vars(self.events)):
