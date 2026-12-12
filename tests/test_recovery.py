@@ -1669,6 +1669,43 @@ class TestRecoveryConfigAndSafety(unittest.TestCase):
         self.assertGreater(float(p_all[0]), float(p_leg[0]))
         self.assertGreater(float(p_all[2]), float(p_leg[2]))
 
+        # 7. Phase-gated torque/power/regen (fallen_scale) + uneven slope wheel-brake relaxation (uneven_floor)
+        from thunder_lab3.tasks.recovery.mdp.rewards import (
+            leg_peak_torque_excess,
+            leg_torque_soft_excess,
+            wheel_torque_soft_excess,
+        )
+
+        class _MockPhaseEnv:
+            common_step_counter = 1850
+            _recovery_reward_step_cache = (
+                1850,
+                {
+                    "state": {
+                        "cw": 1.0,
+                        # row 0: fallen on flat; row 1: upright on steep slope (flat_gate=0)
+                        "ugate": torch.tensor([0.0, 1.0]),
+                        "flat_gate": torch.tensor([1.0, 0.0]),
+                        "tau_leg": torch.tensor([[64.0] + [0.0] * 11, [64.0] + [0.0] * 11]),
+                        "dq_leg": torch.tensor([[8.0] + [0.0] * 11, [8.0] + [0.0] * 11]),
+                        "tau_whl": torch.tensor([[10.5, 0.0, 0.0, 0.0], [10.5, 0.0, 0.0, 0.0]]),
+                        "dq_whl": torch.tensor([[-4.0, 0.0, 0.0, 0.0], [-4.0, 0.0, 0.0, 0.0]]),
+                    }
+                },
+            )
+
+        pe = _MockPhaseEnv()
+        ts = leg_torque_soft_excess(pe, threshold_nm=46.0, scale_nm=18.0, fallen_scale=0.45)
+        tp = leg_peak_torque_excess(pe, threshold_nm=54.0, scale_nm=16.0, fallen_scale=0.45)
+        pm = leg_mech_power_l2(pe, scale_w=380.0, include_wheels=True, fallen_scale=0.50)
+        pr = bus_regen_power_excess(pe, threshold_w=20.0, scale_w=20.0, fallen_scale=0.65)
+        wt = wheel_torque_soft_excess(pe, threshold_nm=5.5, scale_nm=2.5, uneven_floor=0.15)
+        self.assertAlmostEqual(float(ts[0] / ts[1]), 0.45, places=4)
+        self.assertAlmostEqual(float(tp[0] / tp[1]), 0.45, places=4)
+        self.assertAlmostEqual(float(pm[0] / pm[1]), 0.50, places=4)
+        self.assertAlmostEqual(float(pr[0] / pr[1]), 0.65, places=4)
+        self.assertAlmostEqual(float(wt[1] / wt[0]), 0.15, places=4)
+
 
 if __name__ == "__main__":
     unittest.main()
