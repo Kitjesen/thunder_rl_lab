@@ -138,9 +138,17 @@ class Experts(nn.Module):
         )
 
     def forward(self, value: torch.Tensor) -> torch.Tensor:
-        shared_features = self.backbone(value).unsqueeze(-1)
-        expert_outputs = self.experts(shared_features).squeeze(-1)
-        return expert_outputs.reshape(-1, self.expert_num, self.output_dim)
+        shared = self.backbone(value)
+        batch_size = shared.shape[0]
+        hidden_dim = self.experts.in_channels // self.expert_num
+        # Batched GEMM matches grouped 1x1 Conv1d(groups=E) bit-closely without conv1d dispatch overhead.
+        x = shared.view(batch_size, self.expert_num, hidden_dim).transpose(0, 1)
+        w = self.experts.weight.view(self.expert_num, self.output_dim, hidden_dim).transpose(1, 2)
+        out = torch.bmm(x, w)
+        bias = self.experts.bias
+        if bias is not None:
+            out = out + bias.view(self.expert_num, 1, self.output_dim)
+        return out.transpose(0, 1).contiguous()
 
 
 class MoE(nn.Module):

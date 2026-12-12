@@ -36,6 +36,7 @@ class ThunderMoeCtsRunner(MoeCtsRunner):
         allowed_symmetries = {
             "thunder_lab3.tasks.thunder.mdp.symmetry:ThunderSymmetry",
             "thunder_lab3.tasks.handstand.mdp.symmetry:ThunderHandstandSymmetry",
+            "thunder_lab3.tasks.recovery.mdp.symmetry:ThunderRecoverySymmetry",
         }
         if symmetry.get("use_symmetric_augmentation", False) and symmetry.get("symmetry_class") not in allowed_symmetries:
             raise ValueError("Thunder requires its own 16-action symmetry mapping")
@@ -59,6 +60,8 @@ class ThunderMoeCtsRunner(MoeCtsRunner):
         self._native_run = getattr(env.cfg, "newpose_physics_schema", None) in (
             "newton_mjwarp_triangle_v1",
             "newton_mjwarp_plane_handstand_v1",
+            "newton_mjwarp_recovery_v1",
+            "newton_mjwarp_recovery_flatback_v2",
         )
         self._optimizer_loaded = self._native_run
         self._resume_course_pending = False

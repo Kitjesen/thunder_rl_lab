@@ -29,8 +29,19 @@ from go2_rl_lab.tasks.mixed.terrain import MeshFlatSlabTerrainCfg, PerSubTerrain
 
 from thunder_lab3.assets.contract import POSE, POSE_SPAWN_HEIGHT, validate_urdf
 from thunder_lab3.assets.robot import robot_cfg
+from thunder_lab3.tasks.thunder.config import (
+    CERAMIC_TILE_FRICTION_PROB,
+    PER_SHAPE_FRICTION_JITTER_RANGE,
+    TERRAIN_BASE_FRICTION,
+)
 from thunder_lab3.tasks.thunder.mdp import terms as thunder_terms
+from thunder_lab3.tasks.thunder.mdp.friction_floor import parse_eval_friction
 from thunder_lab3.tasks.thunder.mdp.privileged import JOINTS, LEG_JOINTS, WHEEL_BODIES
+from thunder_lab3.tasks.thunder.mdp.randomization import (
+    TerrainFrictionFloorCfg,
+    ThunderMJWarpSolverCfg,
+    randomize_floor_material,
+)
 
 from .commands import HandstandSpinCommandCfg
 from .config import (
@@ -51,6 +62,7 @@ from .config import (
     HANDSTAND_KD_SCALE_WHEEL_RANGE,
     HANDSTAND_KP_SCALE_RANGE,
     HANDSTAND_LEG_ACTION_SCALE,
+    HANDSTAND_LEG_TARGET_RATE_LIMIT,
     HANDSTAND_MASS_SCALE_RANGE,
     HANDSTAND_PHYSICS_SCHEMA,
     HANDSTAND_PUSH_ANG_VEL_RANGE,
@@ -133,10 +145,10 @@ class HandstandSceneCfg(InteractiveSceneCfg):
         collision_group=-1,
         visual_material=None,
         physics_material=sim_utils.RigidBodyMaterialCfg(
-            friction_combine_mode="multiply",
+            friction_combine_mode="average",
             restitution_combine_mode="average",
-            static_friction=1.0,
-            dynamic_friction=1.0,
+            static_friction=TERRAIN_BASE_FRICTION,
+            dynamic_friction=TERRAIN_BASE_FRICTION,
             restitution=0.0,
         ),
     )
@@ -156,6 +168,7 @@ class HandstandActionsCfg:
         min_delay=0,
         max_delay=HANDSTAND_ACTION_DELAY_MAX_STEPS,
         jitter_prob=HANDSTAND_ACTION_DELAY_JITTER_PROB,
+        max_target_rate_rad_s=HANDSTAND_LEG_TARGET_RATE_LIMIT,
     )
     joint_vel = DelayedJointVelocityActionCfg(
         asset_name="robot",
@@ -233,15 +246,16 @@ class HandstandEventsCfg:
         },
     )
     randomize_rigid_body_material = EventTermCfg(
-        func=lab_mdp.randomize_rigid_body_material,
+        func=randomize_floor_material,
         mode="startup",
         params={
             "asset_cfg": SceneEntityCfg("robot", body_names=".*"),
-            "static_friction_range": HANDSTAND_FRICTION_RANGE,
-            "dynamic_friction_range": HANDSTAND_FRICTION_RANGE,
+            "low_friction_range": (HANDSTAND_FRICTION_RANGE[0], 0.55),
+            "high_friction_range": (0.55, HANDSTAND_FRICTION_RANGE[1]),
+            "low_friction_prob": CERAMIC_TILE_FRICTION_PROB,
+            "shape_jitter_range": PER_SHAPE_FRICTION_JITTER_RANGE,
             "restitution_range": (0.0, 0.3),
-            "num_buckets": 64,
-            "make_consistent": True,
+            "clamp_range": HANDSTAND_FRICTION_RANGE,
         },
     )
     randomize_actuator_gains = EventTermCfg(
@@ -329,7 +343,7 @@ class HandstandRewardsCfg:
     )
     rear_wheels_height = RewardTermCfg(
         func=hs_mdp.rear_wheels_height,
-        weight=2.0,
+        weight=2.2,
         params={"min_h": 0.15, "span_b": 0.80, "span_d": 1.55},
     )
     mode_base_height = RewardTermCfg(
@@ -341,18 +355,36 @@ class HandstandRewardsCfg:
     # Singularity-free horizontal locomotion & high-speed vertical spin tracking
     track_lin_vel_horiz = RewardTermCfg(
         func=hs_mdp.track_lin_vel_horiz_exp,
-        weight=3.0,
+        weight=3.6,
         params={"std": 0.5, "inplace_fine_std": 0.12, "inplace_fine_weight": 0.35},
     )
     handstand_standstill_precision = RewardTermCfg(
         func=hs_mdp.handstand_standstill_precision_exp,
-        weight=3.5,
-        params={"asset_cfg": FRONT_WHEELS, "vel_std": 0.05, "wheel_std": 0.45},
+        weight=4.5,
+        params={
+            "asset_cfg": FRONT_WHEELS,
+            "vel_std": 0.04,
+            "wheel_std": 0.35,
+            "broad_vel_std": 0.25,
+            "broad_wheel_std": 2.5,
+            "broad_weight": 0.40,
+        },
     )
     handstand_standstill_brake = RewardTermCfg(
         func=hs_mdp.handstand_standstill_brake_l2,
-        weight=-2.0,
-        params={"asset_cfg": FRONT_WHEELS, "wheel_weight": 0.06, "vel_weight": 3.0},
+        weight=-3.5,
+        params={"asset_cfg": FRONT_WHEELS, "wheel_weight": 0.08, "vel_weight": 5.0},
+    )
+    handstand_standstill_zero_wheel_torque = RewardTermCfg(
+        func=hs_mdp.handstand_standstill_zero_wheel_torque_l2,
+        weight=-0.45,
+        params={
+            "asset_cfg": FRONT_WHEELS,
+            "torque_scale_nm": 2.0,
+            "cmd_vel_scale_rad_s": 2.0,
+            "cmd_weight": 0.25,
+            "max_penalty": 16.0,
+        },
     )
     handstand_inplace_anchor = RewardTermCfg(
         func=hs_mdp.handstand_inplace_anchor_l2,
@@ -360,10 +392,11 @@ class HandstandRewardsCfg:
         params={
             "lin_deadband": 0.05,
             "grace_s": 1.2,
-            "ema_tau_s": 1.2,
-            "deadband_m": 0.025,
+            "ema_tau_s": 2.0,
+            "deadband_m": 0.02,
             "scale_m": 0.10,
             "max_penalty": 3.0,
+            "standstill_boost": 2.0,
         },
     )
     track_spin_vel = RewardTermCfg(
@@ -375,8 +408,8 @@ class HandstandRewardsCfg:
     # Mode-specific clean postures: Pose B (84 deg) -> zero-splay Pose D' (89 deg), and 4-wheel POSE -> low tuck spin
     handstand_rear_posture = RewardTermCfg(
         func=hs_mdp.handstand_rear_posture_exp,
-        weight=2.8,
-        params={"broad_sigma": 14.0, "fine_sigma": 1.2},
+        weight=3.0,
+        params={"broad_sigma": 14.0, "fine_sigma": 0.85},
     )
     four_wheel_posture = RewardTermCfg(
         func=hs_mdp.four_wheel_posture_exp,
@@ -393,15 +426,15 @@ class HandstandRewardsCfg:
         weight=-2.0,
         params={"front_rear_weight": 0.6, "hip_weight": 2.0},
     )
-    front_hip_splay = RewardTermCfg(func=hs_mdp.front_hip_splay_l1, weight=-0.50)
+    front_hip_splay = RewardTermCfg(func=hs_mdp.front_hip_splay_l1, weight=-0.80)
     rear_hip_splay = RewardTermCfg(func=hs_mdp.rear_hip_splay_l1, weight=-0.80)
 
-    # Hard two-zone geometric wheel anti-collision barrier matched to T2 (+9 cm static: soft <+7cm, 10x wall <+4cm)
+    # Hard two-zone geometric wheel anti-collision barrier matched to T2 (+9 cm static: soft <+7.5cm, 10x wall <+4cm)
     wheel_self_clearance = RewardTermCfg(
         func=hs_mdp.wheel_self_clearance_l2,
         weight=-25.0,
         params={
-            "min_same_side_dist": 0.27,
+            "min_same_side_dist": 0.275,
             "min_lr_dist": 0.24,
             "scale": 0.06,
             "hard_same_side_dist": 0.24,
@@ -455,8 +488,8 @@ class HandstandRewardsCfg:
     )
     landing_leg_torque_excess = RewardTermCfg(
         func=hs_mdp.landing_leg_torque_excess_l2,
-        weight=-0.025,
-        params={"asset_cfg": LEGS, "threshold": 78.0, "window_s": 1.5, "max_penalty": 2500.0},
+        weight=-0.045,
+        params={"asset_cfg": LEGS, "threshold": 75.0, "window_s": 1.5, "max_penalty": 2500.0},
     )
     landing_front_leg_symmetry = RewardTermCfg(
         func=hs_mdp.landing_front_leg_symmetry_l2,
@@ -470,8 +503,8 @@ class HandstandRewardsCfg:
     )
     leg_torque_redline = RewardTermCfg(
         func=hs_mdp.leg_torque_excess_l2,
-        weight=-0.08,
-        params={"asset_cfg": LEGS, "threshold": 95.0},
+        weight=-0.12,
+        params={"asset_cfg": LEGS, "threshold": 92.0},
     )
     leg_target_rate_excess = RewardTermCfg(
         func=hs_mdp.leg_target_rate_excess_l2,
@@ -553,8 +586,8 @@ class ThunderHandstandEnvCfg(ManagerBasedRLEnvCfg):
                 default_shape_cfg=NewtonShapeCfg(margin=0.01),
             ),
         )
-        solver = RandomizedMJWarpSolverCfg(
-            class_type="go2_rl_lab.physics.resettable_mjwarp_manager:NewtonMJWarpResettableManager",
+        solver = ThunderMJWarpSolverCfg(
+            class_type="thunder_lab3.tasks.thunder.mdp.randomization:NewtonThunderMJWarpManager",
             njmax=HANDSTAND_SOLVER_NJMAX,
             nconmax=128,
             cone="pyramidal",
@@ -571,6 +604,7 @@ class ThunderHandstandEnvCfg(ManagerBasedRLEnvCfg):
                 num_buckets=HANDSTAND_BASE_COM_BUCKETS,
                 seed=42,
             ),
+            terrain_friction_floor=TerrainFrictionFloorCfg(),
         )
         self.sim.physics = replace(self.sim.physics, class_type=None, solver_cfg=solver)
         self.actions = handstand_actions_cfg()
@@ -590,6 +624,9 @@ class ThunderHandstandPlayEnvCfg(ThunderHandstandEnvCfg):
             if name.startswith("randomize_"):
                 setattr(self.events, name, None)
         self.sim.physics.solver_cfg.body_com_buckets = None
+        eval_mu = parse_eval_friction()
+        if eval_mu is not None and self.sim.physics.solver_cfg.terrain_friction_floor is not None:
+            self.sim.physics.solver_cfg.terrain_friction_floor.default_robot_mu = eval_mu
         self.scene.terrain.terrain_generator = flat_arena_terrain_cfg()
         self.actions.joint_pos.max_delay = 0
         self.actions.joint_pos.jitter_prob = 0.0

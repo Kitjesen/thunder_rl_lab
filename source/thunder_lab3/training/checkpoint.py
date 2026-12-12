@@ -33,7 +33,7 @@ def validate_signature(signature, critic_dim, frame_dim=53):
                 "latent": 32, "critic": critic_dim}
     if any(signature.get(k) != v for k, v in expected.items()):
         raise ValueError("Checkpoint observation/network signature differs from Thunder")
-    if critic_dim == 309 or (frame_dim, critic_dim) in ((54, 132), (57, 135)):
+    if critic_dim == 309 or (frame_dim, critic_dim) in ((54, 132), (57, 135), (50, 335)):
         if signature.get("privileged_extension") != list(FEATURE_NAMES):
             raise ValueError("Unknown privileged feature order")
         if signature.get("material_schema") != ["newton_shared_mu", "restitution"]:

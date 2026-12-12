@@ -82,6 +82,17 @@ def training_contract(env):
             "tasks/handstand/mdp/observations.py", "tasks/handstand/mdp/rewards.py",
             "tasks/handstand/mdp/resets.py", "tasks/handstand/mdp/symmetry.py",
         )
+    elif getattr(cfg, "newpose_physics_schema", None) in (
+        "newton_mjwarp_recovery_v1",
+        "newton_mjwarp_recovery_flatback_v2",
+    ):
+        source_files = source_files + (
+            "tasks/recovery/config.py", "tasks/recovery/terrain.py", "tasks/recovery/env_cfg.py",
+            "tasks/recovery/rsl_rl_cfg.py", "tasks/recovery/mdp/observations.py",
+            "tasks/recovery/mdp/rewards.py", "tasks/recovery/mdp/resets.py",
+            "tasks/recovery/mdp/symmetry.py", "tasks/recovery/mdp/curriculum.py",
+            "tasks/handstand/mdp/actions.py", "tasks/handstand/mdp/resets.py",
+        )
     selected["task_source_sha256"] = {name: hashlib.sha256((project / name).read_bytes()).hexdigest()
         for name in source_files}
 

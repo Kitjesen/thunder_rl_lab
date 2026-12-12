@@ -123,21 +123,38 @@ class NoisyPolicyFrame(ManagerTermBase):
 
 def actuator_ratios(robot, canonical):
     # Explicit PD stores gains in its actuator, while implicit gains belong to the articulation.
-    kp = torch.zeros_like(robot.data.joint_pos.torch)
+    kp_src = robot.data.joint_pos.torch
+    cache = getattr(robot, "_newpose_actuator_order_cache", None)
+    if cache is None or cache[0] != (kp_src.device, kp_src.dtype):
+        gain_order = [robot.joint_names.index(f"{leg}_{kind}_joint")
+                      for kind in ("hip", "thigh", "calf", "foot") for leg in ("fr", "fl", "rr", "rl")]
+        leg_order_t = torch.tensor(gain_order[:12], dtype=torch.long, device=kp_src.device)
+        all_order_t = torch.tensor(gain_order, dtype=torch.long, device=kp_src.device)
+        normalizer = torch.tensor([6.93] * 12 + [1.0] * 4, device=kp_src.device, dtype=kp_src.dtype)
+        act_list = [
+            (
+                act.joint_indices
+                if isinstance(act.joint_indices, slice)
+                else torch.as_tensor(act.joint_indices, dtype=torch.long, device=kp_src.device),
+                act,
+            )
+            for act in robot.actuators.values()
+        ]
+        cache = ((kp_src.device, kp_src.dtype), leg_order_t, all_order_t, normalizer, act_list)
+        robot._newpose_actuator_order_cache = cache
+    _, leg_order_t, all_order_t, normalizer, act_list = cache
+    kp = torch.zeros_like(kp_src)
     kd = torch.zeros_like(kp)
-    for actuator in robot.actuators.values():
-        kp[:, actuator.joint_indices] = actuator.stiffness
-        kd[:, actuator.joint_indices] = actuator.damping
-    # Historical critic slots concatenate hip, thigh, calf groups, unlike the leg-major actor.
-    gain_order = [robot.joint_names.index(f"{leg}_{kind}_joint")
-                  for kind in ("hip", "thigh", "calf", "foot") for leg in ("fr", "fl", "rr", "rl")]
-    normalizer = torch.tensor([6.93] * 12 + [1.0] * 4, device=kp.device, dtype=kp.dtype)
-    return (kp[:, gain_order[:12]] / 90.).clamp(0,3), (kd[:, gain_order] / normalizer).clamp(0,3)
+    for j_idx, actuator in act_list:
+        kp[:, j_idx] = actuator.stiffness
+        kd[:, j_idx] = actuator.damping
+    return (kp[:, leg_order_t] / 90.).clamp(0, 3), (kd[:, all_order_t] / normalizer).clamp(0, 3)
 
 
 class NewtonWheelMaterial:
     """Read actual live wheel-shape mu/restitution; no PhysX dynamic-friction placeholder."""
     def __init__(self, env):
+        import warp as wp
         robot = env.scene["robot"]
         model = env.sim.physics_manager.get_model()
         view = robot._root_view
@@ -149,14 +166,15 @@ class NewtonWheelMaterial:
         if not shapes:
             raise ValueError("Wheel material observation has no collision shapes")
         self.shapes = torch.tensor(shapes, device=env.device, dtype=torch.long)
+        self._mu_torch = wp.to_torch(self.mu)
+        self._rest_torch = wp.to_torch(self.restitution)
 
-    def read(self):
-        import warp as wp
-        values = torch.stack((wp.to_torch(self.mu)[:, self.shapes].mean(dim=1),
-                              wp.to_torch(self.restitution)[:, self.shapes].mean(dim=1)), dim=-1)
-        if not torch.isfinite(values).all():
+    def read(self, check_finite: bool = True):
+        values = torch.stack((self._mu_torch[:, self.shapes].mean(dim=1),
+                              self._rest_torch[:, self.shapes].mean(dim=1)), dim=-1)
+        if check_finite and not torch.isfinite(values).all():
             raise RuntimeError("Nonfinite Newton wheel materials")
-        return values.clamp(0,2)
+        return values.clamp(0, 2)
 
 
 def critic_frame(env):
