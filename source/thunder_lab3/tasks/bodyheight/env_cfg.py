@@ -284,7 +284,7 @@ class BodyHeightRewardsCfg:
     )
     low_yaw_wheel_drive_bonus = RewardTermCfg(
         func=bodyheight_low_yaw_wheel_drive_bonus,
-        weight=2.00,
+        weight=1.60,
         params={
             "asset_cfg": WHEELS,
             "vel_command_name": "base_velocity",

@@ -906,13 +906,16 @@ def bodyheight_low_yaw_wheel_drive_bonus(
     height_command_name: str = "body_height",
     axis_signs: tuple[float, ...] = URDF_WHEEL_AXIS_SIGNS,
     side_signs: tuple[float, float, float, float] = (1.0, -1.0, 1.0, -1.0),
-    ref_torque_nm: float = 12.0,
+    ref_torque_nm: float = 6.0,
+    ref_vel_rad_s: float = 22.0,
 ) -> torch.Tensor:
-    """Zero-cliff Stage-1 differential wheel-torque bridge breaking dry static friction at h < 0.20 m.
+    """Zero-cliff Stage-1 differential wheel velocity + torque bridge breaking dry static friction at h < 0.20 m.
 
-    While actual yaw lags the height-capped target (deficit > 0) during low-stance near-spot yaw,
-    gives a smooth linear gradient as all 4 wheels push yaw-aligned differential torque toward 12 Nm.
-    Vanishes strictly to 0.0 once target yaw speed is achieved (zero over-torquing on slick floors).
+    In MuJoCo/Newton skid-steer physics, wheel torque plateaus near 2-5 Nm once slip starts while
+    yaw-aligned wheel spin velocity ramps linearly 0 -> 22 rad/s (driving smooth 0.90 rad/s rotation
+    with z_p2p ~ 1.3-1.8 mm and locked legs across mu=0.35..1.15). Blending 0.30*tau + 0.70*vel
+    gives a strictly monotonic gradient all the way from rest to target wz, and vanishes to 0.0
+    strictly once target yaw speed is achieved (zero over-spinning on slick floors).
     """
     h_cmd = env.command_manager.get_command(height_command_name)[:, 0]
     cmd_vel = env.command_manager.get_command(vel_command_name)
@@ -920,17 +923,21 @@ def bodyheight_low_yaw_wheel_drive_bonus(
     gate = low_stance_yaw_gate(h_cmd, cmd_vel) * is_flat.to(dtype=h_cmd.dtype)
 
     eff_wz = _effective_yaw_cmd(env, vel_command_name, height_command_name)
-    act_wz = tensor(env.scene[asset_cfg.name].data.root_ang_vel_b)[:, 2]
+    robot_data = env.scene[asset_cfg.name].data
+    act_wz = tensor(robot_data.root_ang_vel_b)[:, 2]
     wz_sign = torch.sign(eff_wz)
     progress = ((act_wz * wz_sign) / eff_wz.abs().clamp_min(0.25)).clamp(0.0, 1.0)
     deficit = 1.0 - progress
 
-    tau_wh = tensor(env.scene[asset_cfg.name].data.applied_torque)[:, asset_cfg.joint_ids]
+    tau_wh = tensor(robot_data.applied_torque)[:, asset_cfg.joint_ids]
+    dq_wh = tensor(robot_data.joint_vel)[:, asset_cfg.joint_ids]
     # Canonical order [0:FR, 1:FL, 2:RR, 3:RL]: right forward (+1) & left backward (-1) drive +wz (CCW)
     yaw_signs = tau_wh.new_tensor(axis_signs) * tau_wh.new_tensor(side_signs)
-    tau_yaw_each = tau_wh * yaw_signs * wz_sign.unsqueeze(1)
-    drive_frac = (tau_yaw_each / float(ref_torque_nm)).clamp(0.0, 1.0).mean(dim=1)
-    return gate * deficit * drive_frac * _upright_gate(env)
+    dir_signs = yaw_signs * wz_sign.unsqueeze(1)
+    tau_frac = ((tau_wh * dir_signs) / float(ref_torque_nm)).clamp(0.0, 1.0).mean(dim=1)
+    vel_frac = ((dq_wh * dir_signs) / float(ref_vel_rad_s)).clamp(0.0, 1.0).mean(dim=1)
+    drive_score = 0.30 * tau_frac + 0.70 * vel_frac
+    return gate * deficit * drive_score * _upright_gate(env)
 
 
 def bodyheight_wheel_torques_l2(
