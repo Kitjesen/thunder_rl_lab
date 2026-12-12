@@ -867,6 +867,40 @@ class BodyHeightLowYawAntiVibration(ManagerTermBase):
         return (gate * raw).clamp(max=float(max_penalty))
 
 
+def bodyheight_low_yaw_wheel_drive_bonus(
+    env,
+    asset_cfg: SceneEntityCfg,
+    vel_command_name: str = "base_velocity",
+    height_command_name: str = "body_height",
+    axis_signs: tuple[float, ...] = URDF_WHEEL_AXIS_SIGNS,
+    side_signs: tuple[float, float, float, float] = (1.0, -1.0, 1.0, -1.0),
+    ref_torque_nm: float = 12.0,
+) -> torch.Tensor:
+    """Zero-cliff Stage-1 differential wheel-torque bridge breaking dry static friction at h < 0.20 m.
+
+    While actual yaw lags the height-capped target (deficit > 0) during low-stance near-spot yaw,
+    gives a smooth linear gradient as all 4 wheels push yaw-aligned differential torque toward 12 Nm.
+    Vanishes strictly to 0.0 once target yaw speed is achieved (zero over-torquing on slick floors).
+    """
+    h_cmd = env.command_manager.get_command(height_command_name)[:, 0]
+    cmd_vel = env.command_manager.get_command(vel_command_name)
+    is_flat = _bodyheight_terrain_mask(env, ("flat",))
+    gate = low_stance_yaw_gate(h_cmd, cmd_vel) * is_flat.to(dtype=h_cmd.dtype)
+
+    eff_wz = _effective_yaw_cmd(env, vel_command_name, height_command_name)
+    act_wz = tensor(env.scene[asset_cfg.name].data.root_ang_vel_b)[:, 2]
+    wz_sign = torch.sign(eff_wz)
+    progress = ((act_wz * wz_sign) / eff_wz.abs().clamp_min(0.25)).clamp(0.0, 1.0)
+    deficit = 1.0 - progress
+
+    tau_wh = tensor(env.scene[asset_cfg.name].data.applied_torque)[:, asset_cfg.joint_ids]
+    # Canonical order [0:FR, 1:FL, 2:RR, 3:RL]: right forward (+1) & left backward (-1) drive +wz (CCW)
+    yaw_signs = tau_wh.new_tensor(axis_signs) * tau_wh.new_tensor(side_signs)
+    tau_yaw_each = tau_wh * yaw_signs * wz_sign.unsqueeze(1)
+    drive_frac = (tau_yaw_each / float(ref_torque_nm)).clamp(0.0, 1.0).mean(dim=1)
+    return gate * deficit * drive_frac * _upright_gate(env)
+
+
 def bodyheight_wheel_torques_l2(
     env,
     asset_cfg: SceneEntityCfg,
@@ -953,7 +987,7 @@ def bodyheight_yaw_stall_penalty_l2(
     height_command_name: str = "body_height",
     min_yaw_cmd: float = YAW_STALL_MIN_CMD_RAD_S,
     target_ratio: float = YAW_STALL_TARGET_PROGRESS_RATIO,
-    low_yaw_scale: float = 0.30,
+    low_yaw_scale: float = 0.85,
     grace_steps: int = 25,
 ) -> torch.Tensor:
     """Break zero-yaw freeze against height-capped physical yaw target; soften on low-stance ultra-sticky floors."""
