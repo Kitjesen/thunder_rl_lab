@@ -27,8 +27,8 @@ class ObservationNoiseTests(unittest.TestCase):
         env=make_env(2048)
         term=NoisyPolicyFrame(ObservationTermCfg(func=NoisyPolicyFrame),env)
         sample=term(env)
-        # gyro: (0.10, 0.10, 0.04) white + 0.025 per-episode bias, scaled by 0.25
-        maximum=torch.tensor([.03125,.03125,.01625]+[.05]*3+[0.]*3+[.03]*12+[.1]*16+[0.]*16)
+        # gyro: (0.10, 0.10, 0.04) white + 0.015 per-episode bias, scaled by 0.25
+        maximum=torch.tensor([.02875,.02875,.01375]+[.05]*3+[0.]*3+[.03]*12+[.1]*16+[0.]*16)
         self.assertTrue(bool((sample.abs()<=maximum+1e-6).all()))
         self.assertTrue(bool((sample[:,maximum>0].abs().amax(0)>.85*maximum[maximum>0]).all()))
         self.assertTrue(torch.equal(sample[:,6:9],torch.zeros(2048,3)))
@@ -47,7 +47,7 @@ class ObservationNoiseTests(unittest.TestCase):
         term.state.imu_tilt_bias_rad = 0.0
         out0 = term(env)
         gb0 = term.state.gyro_bias.clone()
-        self.assertTrue(bool((gb0.abs() <= 0.025001).all()))
+        self.assertTrue(bool((gb0.abs() <= 0.015001).all()))
         self.assertGreater(float(gb0.abs().max()), 0.002)
         # Mean observed rel_q shifts by -0.03 (e = default(0) - offset(+0.03) = -0.03) within +-0.03 white noise.
         self.assertLess(float(out0[:, 9:21].mean()), -0.015)

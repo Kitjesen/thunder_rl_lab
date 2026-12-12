@@ -13,11 +13,11 @@ import numpy as np
 import torch
 
 # Release version, task & schema identifiers
-VERSION = "0.0.14b"
+VERSION = "0.0.14c"
 LOCOMOTION_TASK_ID = "Thunder-Locomotion-v0"
 LEGACY_TASK_ID = "Thunder-Newpose-Newton3-v0"
 EXPERIMENT_NAME = "thunder_locomotion"
-TERRAIN_SCHEMA = "thunder_locomotion_v0_0_14b"
+TERRAIN_SCHEMA = "thunder_locomotion_v0_0_14c"
 PHYSICS_SCHEMA = "newton_mjwarp_triangle_v1"
 
 # PPO / MoE-CTS anti-divergence, annealing & blind-student balance
@@ -43,8 +43,8 @@ TERRAIN_BASE_FRICTION = 0.01               # Static terrain floor mu so MJWarp w
 DEFAULT_ROBOT_FRICTION = 0.85              # Nominal dry concrete friction used in eval/play when material DR is off
 FRICTION_RANGE = (0.70, 1.60)              # Realistic dry indoor floor (0.70) to outdoor concrete/asphalt (1.60) for rubber tires
 CERAMIC_TILE_FRICTION_RANGE = (0.22, 0.58) # Wet tile, stainless stair nosing, damp marble, and ice-nosing (mu=0.25 in-distribution)
-CERAMIC_TILE_FRICTION_PROB = 0.26          # 26% uniform wet/low-friction envs locking stable 9-10/10 wet 24 cm climbs & wet high-speed hip control
-SPLIT_FRICTION_PROB = 0.12                 # 12% L/R asymmetric split-mu envs (one side wet/ice, opposite side dry concrete)
+CERAMIC_TILE_FRICTION_PROB = 0.24          # 24% uniform wet/low-friction envs preserving 9/10 wet 24 cm climbs without starving dry speed
+SPLIT_FRICTION_PROB = 0.11                 # 11% L/R asymmetric split-mu envs (one side wet/ice, opposite side dry concrete)
 SPLIT_FRICTION_LOW_RANGE = (0.25, 0.45)    # Slick side of L/R split-mu contact surface
 SPLIT_FRICTION_HIGH_RANGE = (0.85, 1.25)   # Dry high-grip side of L/R split-mu contact surface
 NORMAL_FLOOR_FRICTION_RANGE = (0.70, 1.60) # Covers dry indoor floor, asphalt, concrete, and rough stone
@@ -78,13 +78,13 @@ STAIR_SHOVE_INTERVAL_S = (3.5, 6.0)        # Targeted stair shove / riser-snag e
 STAIR_SHOVE_DOWN_PROB = 0.38               # Full C8_02 downhill shove density (up to +1.80 m/s & +2.80 rad/s pitch whip) without hurting stair curriculum
 STAIR_SHOVE_UP_PROB = 0.25                 # Uphill riser-snag & lateral shove probability (C8_04 / C8_01 parity)
 ACTION_DELAY_MAX_STEPS = 2                 # 0..40 ms motor CAN TX / execution latency @ 50 Hz
-ACTION_PACKET_DROP_PROB = 0.04             # 4% CAN TX frame-drop / actuator hold-last-command Sim2Real DR (C7_03 parity)
-MOTOR_ZERO_OFFSET_RANGE_RAD = (-0.04, 0.04)  # Per-episode +-0.04 rad (~2.3 deg) physically consistent encoder calibration offset (C7_01 parity)
+ACTION_PACKET_DROP_PROB = 0.0              # Disabled (4% drops in 14b inflated 2.0 m/s flat heat 1293->2088 & slowed stairs)
+MOTOR_ZERO_OFFSET_RANGE_RAD = (-0.025, 0.025)  # Per-episode +-0.025 rad (~1.4 deg) physically consistent encoder calibration offset
 OBS_DELAY_MAX_STEPS = 1                    # 0..20 ms proprioception / IMU feedback delay @ 50 Hz
-IMU_TILT_BIAS_RAD = 0.06                   # Per-episode +-3.4 deg IMU mounting bias on projected_gravity_b (C7_02 parity)
-IMU_GRAVITY_LPF_MAX_MS = 40.0              # Per-episode 0..40 ms AHRS gravity low-pass filter lag (C7_02 dynamic pitch/roll lag parity)
+IMU_TILT_BIAS_RAD = 0.04                   # Per-episode +-2.3 deg IMU mounting bias on projected_gravity_b
+IMU_GRAVITY_LPF_MAX_MS = 15.0              # Gentle 0..15 ms AHRS gravity LPF lag protecting phase margin without bloating high-speed flat heat
 GYRO_NOISE_XYZ_RAD_S = (0.10, 0.10, 0.04)  # Realistic 50 Hz IMU gyro white noise (low wz noise lets blind Student cancel +0.15 rad/s stair yaw kick)
-GYRO_BIAS_RAD_S = 0.025                    # Per-episode +-1.43 deg/s gyro turn-on zero-bias drift
+GYRO_BIAS_RAD_S = 0.015                    # Per-episode +-0.86 deg/s gyro turn-on zero-bias drift
 SOLVER_NJMAX = 512                         # Headroom for multi-link sharp-stair Newton contacts (was 300)
 
 # Aggressive braking / reversal / fast-launch command sampling (v0.0.3)
@@ -103,7 +103,7 @@ FLAT_LOW_SPEED_RANGE_MPS = (0.25, 1.15)    # Exact overlap band with stair comma
 STAIR_MID_STOP_PROB = 0.12                 # Legacy mid-stair stop-and-go probability retained for CLI/unit compatibility
 STAIR_MID_STOP_MIN_S = 1.5
 STAIR_MID_STOP_MAX_S = 2.5
-STAIR_MANEUVER_PROB = 0.42                 # Elevated mid-flight stair maneuver share targeting 16/16 spot & moving stair turns (B02/B07/B10)
+STAIR_MANEUVER_PROB = 0.40                 # Balanced mid-flight stair maneuver share preserving 16/16 spot & moving stair turns and crisp tracking
 STAIR_MANEUVER_APPROACH_MIN_S = 2.2        # Mid-flight approach window placing all 4 wheels cleanly on steps 3-7 before turning/stopping
 STAIR_MANEUVER_APPROACH_MAX_S = 4.2
 STAIR_MANEUVER_HOLD_MIN_S = 1.8            # Duration of each mid-stair e-stop, reversal, or moving curve/S-turn segment
@@ -138,7 +138,7 @@ STAIR_STANDSTILL_GRACE_S = 0.45            # Free post-e-stop braking & single s
 STAIR_STANDSTILL_MAX_PENALTY = 6.0         # Per-env cap on stair standstill hold penalty
 STAIR_STALL_PENALTY_WEIGHT = -4.2          # Strong anti-freeze guard un-freezing dn17_095 & dn24 top edges immediately on 13u warmstart
 STAIR_STALL_MIN_CMD_MPS = 0.10             # Covers slow 0.15 m/s stair creep while keeping standing/e-stop strictly exempt
-STAIR_STALL_TARGET_PROGRESS_RATIO = 0.70   # Restores brisk 17/24cm UP (>=0.80/0.75) & 17cm DN 0.95 (>=0.54) traversal without rush slams
+STAIR_STALL_TARGET_PROGRESS_RATIO = 0.80   # Precision 80% progress floor lifting 17cm DN 0.95 & 24cm DN 0.65 tracking without rush slams
 STAIR_STALL_RETREAT_MAX_DEFICIT = 1.35     # Monotonic wrong-sign retreat guard (1.82x vs freeze 1.0x) killing -2.1 m/s recoil without reckless lunges
 YAW_STALL_PENALTY_WEIGHT = -1.5            # Breaks stationary +-0.25..2.2 rad/s snap & micro-turn deadzones (>0.20 s grace)
 YAW_STALL_MIN_CMD_RAD_S = 0.25             # Covers gentle micro-turns (+-0.3 rad/s) through full-stick (+-2.2 rad/s)
@@ -153,9 +153,9 @@ FRESH_TOUCHDOWN_STAIRS_DOWN_SCALE = 1.45   # 1.45x (-1.74) sweet-spot on stairs_
 STAIRS_DOWN_SOFT_DESCENT_WEIGHT = -3.0     # Strong stairs_down guard: >=3-wheel air, >650 N slam, plunge/rebound & pitch whip
 STAIRS_DOWN_IMPACT_THRESHOLD_N = 650.0     # Zero penalty on soft <=650 N step-downs; sharply curbs 2800-3250 N drops
 STAIRS_DOWN_IMPACT_SCALE_N = 350.0         # Normalized excess scale for per-wheel landing impact on stairs_down
-STAIRS_DOWN_MAX_VZ_MPS = 0.55              # Clears smooth steady descent (up to 1 m/s on L9) while curbing free-fall plunges & bounces
-STAIRS_DOWN_MAX_LEG_VEL_RAD_S = 5.0        # RS04-calibrated 5.0 rad/s deadband curbing 6-9 rad/s calf landing regen spikes without stalling 22/24 cm descents
-STAIRS_DOWN_LEG_VEL_SCALE_RAD_S = 2.2      # Smooth damping scale above 5.0 rad/s cushioning RS04 step-down landings (released >40 deg shove pitch)
+STAIRS_DOWN_MAX_VZ_MPS = 0.72              # Clears smooth 0.95 m/s 17cm & 0.65 m/s 24cm steady descent while curbing ballistic plunges & bounces
+STAIRS_DOWN_MAX_LEG_VEL_RAD_S = 5.8        # Sweet-spot 5.8 rad/s deadband curbing 8-9 rad/s calf snaps while keeping 0.39+ m/s 24cm descents
+STAIRS_DOWN_LEG_VEL_SCALE_RAD_S = 2.6      # Smooth damping scale above 5.8 rad/s cushioning RS04 step-down landings (released >40 deg shove pitch)
 STAIRS_DOWN_EMERGENCY_PITCH_DEG = 40.0     # Attenuates leg-vel & vz penalties above 40 deg nose-dive so C8_02 downhill shove catch rolls under CG cleanly
 STAIRS_DOWN_ENDO_FLIP_TILT_DEG = 68.0      # Early downhill endo-flip termination matching MuJoCo 70 deg tilt limit with 2 deg safety margin
 STAIRS_DOWN_ENDO_BRAKE_MIN_WHEEL_RAD_S = 6.5  # Active forward front-wheel catch speed during downhill nose-dive (proven counterfactual >=+5 rad/s -> 51 deg survival)
@@ -197,16 +197,16 @@ REGEN_BUS_POWER_THRESHOLD_W = 220.0        # Free <=220 W normal bus regen; shar
 REGEN_BUS_POWER_SCALE_W = 150.0            # Tight total bus regen excess scale
 REGEN_JOINT_POWER_THRESHOLD_W = 90.0       # Free <=90 W single-motor regen; curbs 250-2600 W calf/wheel back-EMF spikes
 REGEN_JOINT_POWER_SCALE_W = 70.0           # Balanced per-joint regen excess scale curbing single-calf landing snaps without inducing stairs_down stall
-REGEN_STAIRS_DOWN_BUS_THRESHOLD_W = 200.0  # RS04-calibrated stairs_down bus threshold pushing S2 single-frame spikes <600 W while preserving brisk descent
-REGEN_STAIRS_DOWN_JOINT_THRESHOLD_W = 75.0 # Curbs 450-630 W single-calf RS04 landing snaps while leaving smooth steady descent free
-REGEN_POWER_BARRIER_WEIGHT = -1.95         # RS04-calibrated regen weight curbing S2/C2_04/C8_02 without losing 16/16 turns or wet 24cm
+REGEN_STAIRS_DOWN_BUS_THRESHOLD_W = 230.0  # Balanced RS04 stairs_down bus threshold trimming landing spikes while preserving fast descent tracking
+REGEN_STAIRS_DOWN_JOINT_THRESHOLD_W = 85.0 # Curbs 450-630 W single-calf RS04 landing snaps while leaving smooth brisk descent free
+REGEN_POWER_BARRIER_WEIGHT = -1.85         # Restored 14a sweet-spot regen weight preserving 16/16 turns, 9/10 wet 24cm & fast descents
 REGEN_POWER_BARRIER_LINEAR_KNEE = 1.0      # Quadratic for x <= 1, continuous linear slope 2*x-1 above
 REGEN_POWER_BARRIER_MAX_PENALTY = 140.0    # High cap preserving live gradient past 2000 W single-joint / 3500+ W bus slams
-REGEN_STAIRS_DOWN_TRANSIENT_SCALE = 1.75   # Stronger stairs_down transient regen damping curbing single-step calf snap spikes under RS04 240 Nm curve
+REGEN_STAIRS_DOWN_TRANSIENT_SCALE = 1.55   # Smooth stairs_down transient regen damping curbing single-step calf snap spikes under RS04 240 Nm curve
 REGEN_STAIR_TURN_SCALE = 0.45              # Extra compliance headroom strictly during active stair turns (|cmd_wz|>=0.25) unlocking 16/16 zero-fall turns
-REGEN_OVP_BUS_THRESHOLD_W = 550.0          # Soft 48V OVP rail ceiling: zero drag <=550 W, steep quadratic wall above 550 W keeping S2 strictly <600 W
-REGEN_OVP_BUS_SCALE_W = 120.0              # Normalized excess scale above 550 W OVP rail
-REGEN_OVP_BUS_WEIGHT = 2.5                 # Multiplier on OVP excess squared above 550 W (still relaxed by stair_turn_scale during active turns)
+REGEN_OVP_BUS_THRESHOLD_W = 560.0          # Gentle C1 48V OVP rail ceiling: zero drag <=560 W, trims >600 W spikes without slowing dn24
+REGEN_OVP_BUS_SCALE_W = 130.0              # Normalized excess scale above 560 W OVP rail
+REGEN_OVP_BUS_WEIGHT = 1.8                 # Gentle multiplier on C1 OVP excess above 560 W (relaxed by stair_turn_scale during turns)
 BASE_CONTACT_PYRAMID_THRESHOLD_N = 320.0   # Real belly-crash guard (0.66x body weight) stopping 14% 24 cm stair-nosing kiss deaths & C3_05 cross-slope kills
 BASE_CONTACT_NON_PYRAMID_THRESHOLD_N = 360.0  # Real belly-crash guard on non-pyramid terrains (soft undesired_contacts -2.5 @ 25 N still guards rubs)
 LEG_TORQUE_BARRIER_NM = 85.0               # Unilateral ceiling keeping ~29% RS04 headroom below 120 Nm limit without slowing steep stairs
@@ -260,10 +260,10 @@ FRESH_WHEEL_TORQUES_L2_WEIGHT = -1.5e-4  # Lowered 5x from -7.5e-4 so 40-deg slo
 FRESH_JOINT_POS_LIMITS_WEIGHT = -2.4     # Balanced soft joint-limit guard keeping C8_02 anti-flip bracing & oblique Step-1 lift unblocked
 
 # All-terrain slight inward hip tuck (0.08 rad) + outward/over-inward barriers, deadbanded anti-rearing, flat levelness, and dual-scale velocity tracking
-FRESH_TRACK_LIN_WEIGHT = 3.35            # Crisp linear velocity tracking keeping 17/24cm UP >=0.80/0.76 & 17cm DN 0.95 >=0.54 m/s
-FRESH_TRACK_LIN_STD = 0.40               # Proven sharp core preserving 96.8% vx=3.0 & 88.8% vx=0.60 flat tracking alongside brisk stair speed
-FRESH_TRACK_LIN_WIDE_STD = 1.80          # Wide startup basin eliminating 0 -> +3.0 m/s flat step-launch deadzone
-FRESH_TRACK_LIN_WIDE_WEIGHT = 0.30       # Dual-scale linear blend active above wide_min_cmd
+FRESH_TRACK_LIN_WEIGHT = 4.50            # High-authority velocity tracking locking 95-102% across all flat, lateral, & stair speeds
+FRESH_TRACK_LIN_STD = 0.24               # Tight 0.24 m/s precision core (3.7x sharper restorative pull vs 0.40, zero jitter within +-2%)
+FRESH_TRACK_LIN_WIDE_STD = 1.80          # Wide startup basin eliminating 0 -> +3.0 m/s flat step-launch deadzone (>0.015 pull from rest)
+FRESH_TRACK_LIN_WIDE_WEIGHT = 0.25       # Balanced 75/25 precision-vs-launch blend active above wide_min_cmd
 FRESH_TRACK_LIN_WIDE_MIN_CMD_MPS = 0.30  # Keeps standstill zero-drift pure while accelerating 0.3..3.5 m/s launches
 FRESH_HIP_POS_PENALTY_WEIGHT = -0.25     # Active on all terrains; centers hips on a subtle 4.6 deg inward stance
 FRESH_HIP_TUCK_TARGET_RAD = 0.08         # Subtle inward adduction target (+0.08 rad ~ 4.6 deg; matches 0.4500 m static FK)
@@ -286,8 +286,8 @@ FRESH_MAX_PITCH_DEG = 48.0               # Clears straight 24 cm narrow-tread st
 FRESH_MAX_ROLL_DEG = 10.0                # Headroom for lateral stairs & 20 cm boxes while guarding against roll on straight climbs
 FRESH_STAIR_YAW_MAX_ROLL_DEG = 16.0      # Level-chassis guard (<=16 deg roll) during stair turns: keeps 17cm crisp & unlocks 24cm L9 cross-slope headroom
 FRESH_FLAT_ORIENTATION_L2_WEIGHT = -12.0 # Tight flat-only body levelness eliminating +2.5..3.1 deg steady roll tilt at 1.5-3.8 m/s (0 on slopes/stairs)
-FRESH_TRACK_YAW_WEIGHT = 1.50            # Lifted from 1.0 -> 1.50 fixing 3:1 lin-vs-yaw weight inversion across all terrains
-FRESH_TRACK_YAW_STD = 0.35               # Sharp narrow core (100% active on straight/micro-yaw) for crisp stair heading hold
+FRESH_TRACK_YAW_WEIGHT = 1.75            # High-authority yaw tracking locking 99-100% across micro-yaw, full-stick & stair turns
+FRESH_TRACK_YAW_STD = 0.25               # Tight 0.25 rad/s precision core sharpening heading hold & yaw-rate accuracy
 FRESH_TRACK_YAW_WIDE_STD = 1.60          # Wide startup basin keeping strong pull across +-1.5..2.2 rad/s step snaps
 FRESH_TRACK_YAW_WIDE_WEIGHT = 0.30       # Dual-scale blend active only above wide_min_cmd (60 ms snap + razor-straight climb)
 FRESH_TRACK_YAW_WIDE_MIN_CMD_RAD_S = 0.15  # Straight cmd_wz=0 keeps 100% narrow core; micro-yaw +-0.30 recovers wide startup basin

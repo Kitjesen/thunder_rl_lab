@@ -1709,7 +1709,11 @@ class StairStraightAlignmentBonus(ManagerTermBase):
         vel_b = tensor(data.root_lin_vel_b)
         v_along_ref = vel_b[:, 0] * torch.cos(dyaw) - vel_b[:, 1] * torch.sin(dyaw)
         signed_progress = v_along_ref * torch.sign(cmd[:, 0])
-        speed_frac = (signed_progress / cmd[:, 0].abs().clamp_min(0.15)).clamp(0.0, 1.0)
+        cmd_abs = cmd[:, 0].abs().clamp_min(0.15)
+        speed_frac = (signed_progress / cmd_abs).clamp(0.0, 1.0)
+        # Gentle overspeed taper past 1.10x cmd_speed kills +15-27% slow-stair runaway without hurting normal stepping.
+        overspeed = (signed_progress - 1.10 * cmd_abs).clamp_min(0.0)
+        speed_frac = speed_frac * torch.exp(-(overspeed / 0.30).square())
         bonus = align * speed_frac
         if getattr(data, "projected_gravity_b", None) is not None:
             bonus = bonus * (-tensor(data.projected_gravity_b)[:, 2]).clamp(0.0, 0.7) / 0.7
@@ -2954,7 +2958,11 @@ def stair_upright_progress_bonus(
         torch.zeros_like(cmd_xy),
     )
     v_prog = (vel_xy * cmd_dir).sum(dim=1)
-    speed_frac = (v_prog / cmd_speed.clamp_min(0.15)).clamp(0.0, 1.0)
+    cmd_ref = cmd_speed.clamp_min(0.15)
+    speed_frac = (v_prog / cmd_ref).clamp(0.0, 1.0)
+    # Gentle overspeed taper past 1.10x cmd_speed eliminates slow-stair (+15-20%) speed creep while keeping 0..1.10x full reward.
+    overspeed = (v_prog - 1.10 * cmd_ref).clamp_min(0.0)
+    speed_frac = speed_frac * torch.exp(-(overspeed / 0.30).square())
 
     hip_pos = body_pos[:, ids[0:4], :]
     calf_pos = body_pos[:, ids[4:8], :]
