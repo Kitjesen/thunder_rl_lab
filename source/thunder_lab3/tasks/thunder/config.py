@@ -13,7 +13,7 @@ import numpy as np
 import torch
 
 # Release version, task & schema identifiers
-VERSION = "0.7.9"
+VERSION = "0.7.10"
 LOCOMOTION_TASK_ID = "Thunder-Locomotion-v0"
 LEGACY_TASK_ID = "Thunder-Newpose-Newton3-v0"
 EXPERIMENT_NAME = "thunder_locomotion"
@@ -35,8 +35,8 @@ STUDENT_ENC_LR_INIT = 1.0e-3
 STUDENT_ENC_LR_FINAL = 3.0e-4
 WARMSTART_STUDENT_ENC_LR_FINAL = 1.0e-4  # v0.7.4: gentle blind MoE encoder polish (1.6e-4 -> 1.0e-4 over 200..1800)
 TEACHER_ENV_RATIO = 0.40              # v0.7.4: proven 40% full-radar L9 Teacher + 60% blind Student tactile ratio
-MIRROR_LOSS_COEF = 12.0               # v0.7.8: stronger actor/std L/R mirror equivariance lock (crushes residual leftward stair/paver bias)
-MIRROR_LOSS_L1_SCALE = 0.15           # v0.7.8: Charbonnier L1 term killing 0.01-0.02 residual zero-offset bias where pure L2 vanishes
+MIRROR_LOSS_COEF = 8.0                # v0.7.10: restored exact v0.7.7 L2 mirror weight (v0.7.8/7.9 12.0+0.15 L1 drowned late-anneal PPO gradients)
+MIRROR_LOSS_L1_SCALE = 0.04           # v0.7.10: gentle mu-only Charbonnier L1 (slope 0.32 vs 1.80: kills static bias without slowing L9/flat/4/9)
 STUDENT_PPO_GRAD_COEF = 0.30          # v0.7.4: proven calm tactile PPO gradient into student_moe_encoder (matches v0.6.7 stability)
 WARMSTART_MAX_LEARNING_RATE = 1.6e-4  # v0.7.4: gentle polish LR cap preserving v0.6.7 L7 8/8, L9 4/8 & 4/9-5/9 4-wheel rolling
 WARMSTART_STAIR_HIGH_LEVEL_FRACTION = 0.50  # v0.5.6+: heavy L7-L9 stair stratification so blind Student masters L9 Step 1-2 belly clearance
@@ -158,7 +158,7 @@ FRESH_HIP_SMOOTH_DEADBAND_RAD = 0.045    # v0.6.0: +-2.58 deg smooth-ground hip 
 FRESH_HIP_OUTWARD_L1_SCALE = 2.5         # v0.5.4: firmer L1 outward slope past vertical 0.0 rad (keeps stair front hips near 0 deg)
 FRESH_HIP_OUTWARD_L2_SCALE = 20.0        # v0.5.4: 2.5x stiffer quadratic wall past vertical 0.0 rad (caps stair flare <= +2..4 deg)
 FRESH_HIP_OVER_INWARD_RAD = 0.175        # 10.0 deg inward cap (clears 6.9 deg standing pose, blocks 22 deg downstairs pinch)
-FRESH_HIP_OVER_INWARD_L2_SCALE = 16.0    # v0.7.8: balanced wall above 10 deg inward (preserves 9/9 0% >20 deg while restoring 6/9 0% nw & C3 +12kg)
+FRESH_HIP_OVER_INWARD_L2_SCALE = 17.0    # v0.7.10: sweet spot eliminating v0.7.9 m2000 0.9%/1.7% >20 deg blips while keeping C3 +12kg & 6/9 0% nw
 FRESH_HIP_WALL_LATERAL_FLOOR = 0.05      # v0.7.0: freer lateral/yaw hip swing (unlocks brisk flat & on-stair vy/wz; straight hip lock unchanged)
 FRESH_HIP_SPLAY_L2_WEIGHT = -3.0         # v0.5.4: 1.5x straight hip centering (-3.0 straight, smoothly relaxes on lateral/yaw via lateral_std)
 FRESH_HIP_LATERAL_L2_SCALE = 0.06        # v0.6.0: unlocks responsive lateral stair ascent & brisk narrow-landing 90-deg turns
@@ -339,9 +339,29 @@ STAIR_STRAIGHT_YAW_L2_SCALE = 16.0
 STAIR_STRAIGHT_YAW_L1_SCALE = 1.5
 STAIR_STRAIGHT_WZ_L2_SCALE = 1.8             # v0.7.9: restored exact v0.6.7/v0.7.7 stair yaw-rate damping (v0.7.8 2.3/1.3/0.5 deg choked blind L9 6/8->0/8)
 STAIR_STRAIGHT_VY_L2_SCALE = 1.0             # v0.7.9: restored exact v0.6.7/v0.7.7 side-slip damping (preserves 9.6 cm L9 leg lift; symmetry comes from L1+L2 mirror lock)
-STAIR_STRAIGHT_FIRM_TERRAINS = ()            # v0.7.4: disabled (v0.7.3 firm 3.2/1.8 induced nervous stepping & -13.7 deg bump kicks on 5/9)
-STAIR_STRAIGHT_FIRM_WZ_L2_SCALE = 1.8        # Retained constant aligned with calm uniform v0.6.7 scale
-STAIR_STRAIGHT_FIRM_VY_L2_SCALE = 1.0        # Retained constant aligned with calm uniform v0.6.7 scale
+STAIR_STRAIGHT_FIRM_TERRAINS = (
+    "pyramid_stairs",
+    "wide_stairs_down",
+    "single_curb_step",
+    "slope_bridge",
+    "crossfall",
+    "offset_pavers",
+    "split_curb_rubble",
+    "boxes",
+    "random_rough",
+    "wave",
+)
+STAIR_STRAIGHT_FIRM_LEVEL_GATED_TERRAINS = (
+    "pyramid_stairs_inv",
+    "wide_stairs_up",
+    "irregular_stairs",
+    "ramp_stair_split_up",
+)
+STAIR_STRAIGHT_FIRM_MAX_LEVEL = 6            # v0.7.10: firm straight heading on L0-L6 stairs (12-22 cm, 1/9 & 2/9), 100% calm v0.7.7 on L7-L9 (23-25 cm)
+STAIR_STRAIGHT_FIRM_YAW_DEADBAND_RAD = math.radians(0.6)
+STAIR_STRAIGHT_FIRM_YAW_L1_SCALE = 2.2
+STAIR_STRAIGHT_FIRM_WZ_L2_SCALE = 2.1
+STAIR_STRAIGHT_FIRM_VY_L2_SCALE = 1.15
 STAIR_STRAIGHT_LAT_DEADBAND_M = 0.03         # Retained constant (disabled via lat_l2/l1=0.0 so blind student never gets unobservable world-y value noise)
 STAIR_STRAIGHT_LAT_L2_SCALE = 0.0            # v0.6.7+: disabled (unobservable world lat_disp collapsed blind upstairs upS 3.11 -> 1.83 in v0.6.6)
 STAIR_STRAIGHT_LAT_L1_SCALE = 0.0            # v0.6.7+: disabled (keep StairStraightCourse 100% observable via yaw/vy/wz!)

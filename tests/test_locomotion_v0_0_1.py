@@ -120,8 +120,8 @@ from thunder_lab3.tasks.thunder.config import (
 
 class LocomotionV001OfflineTests(unittest.TestCase):
     def test_release_version_identifiers_and_cli_terrain_parity(self):
-        self.assertEqual(thunder_lab3.__version__, "0.7.9")
-        self.assertEqual(VERSION, "0.7.9")
+        self.assertEqual(thunder_lab3.__version__, "0.7.10")
+        self.assertEqual(VERSION, "0.7.10")
         self.assertEqual(LOCOMOTION_TASK_ID, "Thunder-Locomotion-v0")
         self.assertEqual(FRESH_TASK_ID, "Thunder-Locomotion-v0")
         self.assertEqual(LEGACY_TASK_ID, "Thunder-Newpose-Newton3-v0")
@@ -178,7 +178,7 @@ class LocomotionV001OfflineTests(unittest.TestCase):
         self.assertEqual(FRESH_HIP_OUTWARD_L1_SCALE, 2.5)
         self.assertEqual(FRESH_HIP_OUTWARD_L2_SCALE, 20.0)
         self.assertEqual(FRESH_HIP_OVER_INWARD_RAD, 0.175)
-        self.assertEqual(FRESH_HIP_OVER_INWARD_L2_SCALE, 16.0)
+        self.assertEqual(FRESH_HIP_OVER_INWARD_L2_SCALE, 17.0)
         self.assertEqual(FRESH_EXCESS_TILT_WEIGHT, -10.0)
         self.assertEqual(FRESH_MAX_PITCH_DEG, 42.0)
         self.assertEqual(FRESH_MAX_ROLL_DEG, 1.5)

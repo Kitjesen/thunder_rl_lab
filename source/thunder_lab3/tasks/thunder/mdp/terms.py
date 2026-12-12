@@ -2940,6 +2940,10 @@ class StairStraightCourse(ManagerTermBase):
         vy_l2_scale: float = 0.5,
         wz_l2_scale: float = 0.25,
         firm_terrains: tuple[str, ...] = (),
+        firm_level_gated_terrains: tuple[str, ...] = (),
+        firm_max_level: int | None = None,
+        firm_yaw_deadband_rad: float | None = None,
+        firm_yaw_l1_scale: float | None = None,
         firm_vy_l2_scale: float | None = None,
         firm_wz_l2_scale: float | None = None,
         lat_deadband_m: float = 0.0,
@@ -2971,14 +2975,49 @@ class StairStraightCourse(ManagerTermBase):
         self.active_prev = straight_cmd
 
         dyaw = wrap_to_pi(yaw - self.ref_yaw)
-        yaw_excess = (dyaw.abs() - float(yaw_deadband_rad)).clamp_min(0.0)
         vy = tensor(data.root_lin_vel_b)[:, 1] if getattr(data, "root_lin_vel_b", None) is not None else torch.zeros_like(yaw)
         wz = tensor(data.root_ang_vel_b)[:, 2]
 
+        has_firm_override = (
+            firm_yaw_deadband_rad is not None
+            or firm_yaw_l1_scale is not None
+            or firm_vy_l2_scale is not None
+            or firm_wz_l2_scale is not None
+        )
+        on_firm = None
+        if (firm_terrains or firm_level_gated_terrains) and has_firm_override:
+            on_firm = (
+                _terrain_type_mask(env, firm_terrains)
+                if firm_terrains
+                else torch.zeros(yaw.shape, dtype=torch.bool, device=yaw.device)
+            )
+            if firm_level_gated_terrains:
+                on_gated = _terrain_type_mask(env, firm_level_gated_terrains)
+                if firm_max_level is not None:
+                    terrain = getattr(env.scene, "terrain", None)
+                    t_levels = getattr(terrain, "terrain_levels", None) if terrain is not None else None
+                    if t_levels is not None:
+                        lv = tensor(t_levels).to(device=yaw.device, dtype=torch.long)
+                        on_gated = on_gated & (lv <= int(firm_max_level))
+                on_firm = on_firm | on_gated
+
+        eff_yaw_db: float | torch.Tensor = float(yaw_deadband_rad)
+        eff_yaw_l1: float | torch.Tensor = float(yaw_l1_scale)
         vy_scale: float | torch.Tensor = float(vy_l2_scale)
         wz_scale: float | torch.Tensor = float(wz_l2_scale)
-        if firm_terrains and (firm_vy_l2_scale is not None or firm_wz_l2_scale is not None):
-            on_firm = _terrain_type_mask(env, firm_terrains)
+        if on_firm is not None:
+            if firm_yaw_deadband_rad is not None:
+                eff_yaw_db = torch.where(
+                    on_firm,
+                    torch.full_like(yaw, float(firm_yaw_deadband_rad)),
+                    torch.full_like(yaw, float(yaw_deadband_rad)),
+                )
+            if firm_yaw_l1_scale is not None:
+                eff_yaw_l1 = torch.where(
+                    on_firm,
+                    torch.full_like(yaw, float(firm_yaw_l1_scale)),
+                    torch.full_like(yaw, float(yaw_l1_scale)),
+                )
             if firm_vy_l2_scale is not None:
                 vy_scale = torch.where(
                     on_firm,
@@ -2991,6 +3030,8 @@ class StairStraightCourse(ManagerTermBase):
                     torch.full_like(wz, float(firm_wz_l2_scale)),
                     torch.full_like(wz, float(wz_l2_scale)),
                 )
+
+        yaw_excess = (dyaw.abs() - eff_yaw_db).clamp_min(0.0)
 
         lat_cost = torch.zeros_like(yaw)
         if (float(lat_l2_scale) > 0.0 or float(lat_l1_scale) > 0.0) and getattr(data, "root_pos_w", None) is not None:
@@ -3005,7 +3046,7 @@ class StairStraightCourse(ManagerTermBase):
 
         cost = (
             float(yaw_l2_scale) * yaw_excess.square()
-            + float(yaw_l1_scale) * yaw_excess
+            + eff_yaw_l1 * yaw_excess
             + vy_scale * vy.square()
             + wz_scale * wz.square()
             + lat_cost

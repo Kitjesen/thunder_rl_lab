@@ -340,7 +340,7 @@ class FullContractTest(unittest.TestCase):
             stairs_down_terrains=mdp.STAIRS_DOWN_TERRAINS,
             deep_stall_ratio=0.25,
             deep_stall_scale=0.60,
-            deep_stall_terrains=mdp.STAIRS_DOWN_TERRAINS,
+            deep_stall_terrains=mdp.STAIRS_DOWN_TERRAINS + ('slope_bridge', 'crossfall'),
             hold_drift_scale=FRESH_HILL_HOLD_DRIFT_SCALE,
             hold_l1_scale=FRESH_HILL_HOLD_L1_SCALE,
             hold_cmd_max=FRESH_HILL_HOLD_CMD_MAX,
@@ -499,7 +499,7 @@ class FullContractTest(unittest.TestCase):
         self.assertEqual(fresh.stair_straight_course_l2.params['lat_l2_scale'],0.0)
         self.assertEqual(fresh.stair_straight_course_l2.params['lat_l1_scale'],0.0)
         self.assertEqual(fresh.hip_pos_penalty_l1.params['outward_l2_scale'],20.0)
-        self.assertEqual(fresh.hip_pos_penalty_l1.params['over_inward_l2_scale'],16.0)
+        self.assertEqual(fresh.hip_pos_penalty_l1.params['over_inward_l2_scale'],17.0)
         self.assertEqual(fresh.hip_pos_penalty_l1.params['wall_lateral_floor'],0.05)
         self.assertEqual(fresh.hip_splay_l2.params['lateral_std'],0.22)
         self.assertEqual(fresh.stair_wheel_lock_l2.params['reverse_yaw_scale'],0.8)
@@ -2400,7 +2400,7 @@ class FullContractTest(unittest.TestCase):
             STAIR_STRAIGHT_VY_L2_SCALE,
             STAIR_STRAIGHT_WZ_L2_SCALE,
         )
-        self.assertAlmostEqual(MIRROR_LOSS_COEF, 12.0, places=6)
+        self.assertAlmostEqual(MIRROR_LOSS_COEF, 8.0, places=6)
         self.assertAlmostEqual(STAIR_STRAIGHT_VY_L2_SCALE, 1.0, places=6)
         self.assertAlmostEqual(STAIR_STRAIGHT_WZ_L2_SCALE, 1.8, places=6)
         self.assertAlmostEqual(STAIR_STRAIGHT_LAT_DEADBAND_M, 0.03, places=6)
@@ -2527,9 +2527,11 @@ class FullContractTest(unittest.TestCase):
         self.assertAlmostEqual(FRESH_HEIGHT_CLIMB_NOSE_MARGIN_M, 0.0, places=6)
         self.assertAlmostEqual(RAMP_STAIR_SEAM_SPAWN_PROB, 0.50, places=6)
         self.assertAlmostEqual(RAMP_STAIR_SEAM_HALF_Y_M, 0.10, places=6)
-        self.assertAlmostEqual(STAIR_STRAIGHT_FIRM_WZ_L2_SCALE, 1.8, places=6)
-        self.assertAlmostEqual(STAIR_STRAIGHT_FIRM_VY_L2_SCALE, 1.0, places=6)
-        self.assertEqual(STAIR_STRAIGHT_FIRM_TERRAINS, ())
+        self.assertAlmostEqual(STAIR_STRAIGHT_FIRM_WZ_L2_SCALE, 2.1, places=6)
+        self.assertAlmostEqual(STAIR_STRAIGHT_FIRM_VY_L2_SCALE, 1.15, places=6)
+        self.assertIn('offset_pavers', STAIR_STRAIGHT_FIRM_TERRAINS)
+        self.assertIn('slope_bridge', STAIR_STRAIGHT_FIRM_TERRAINS)
+        self.assertNotIn('pyramid_stairs_inv', STAIR_STRAIGHT_FIRM_TERRAINS)
 
         class _Scene(dict):
             pass
@@ -2944,9 +2946,9 @@ class FullContractTest(unittest.TestCase):
         )
         from thunder_lab3.tasks.thunder.rsl_rl_cfg import ThunderFreshMoeCtsRunnerCfg
 
-        self.assertAlmostEqual(MIRROR_LOSS_COEF, 12.0, places=6)
-        self.assertAlmostEqual(MIRROR_LOSS_L1_SCALE, 0.15, places=6)
-        self.assertAlmostEqual(FRESH_HIP_OVER_INWARD_L2_SCALE, 16.0, places=6)
+        self.assertAlmostEqual(MIRROR_LOSS_COEF, 8.0, places=6)
+        self.assertAlmostEqual(MIRROR_LOSS_L1_SCALE, 0.04, places=6)
+        self.assertAlmostEqual(FRESH_HIP_OVER_INWARD_L2_SCALE, 17.0, places=6)
         self.assertAlmostEqual(FRESH_WHEEL_GND_LAT_DEADBAND, 0.12, places=6)
         self.assertAlmostEqual(STAIR_STRAIGHT_YAW_DEADBAND_RAD, math.radians(1.0), places=6)
         self.assertAlmostEqual(STAIR_STRAIGHT_YAW_L1_SCALE, 1.5, places=6)
@@ -2956,8 +2958,8 @@ class FullContractTest(unittest.TestCase):
         self.assertEqual(STAIR_LOW_LEVEL_OBLIQUE_MAX_LEVEL, 5)
 
         runner_cfg = ThunderFreshMoeCtsRunnerCfg()
-        self.assertAlmostEqual(runner_cfg.algorithm.mirror_loss_coef, 12.0, places=6)
-        self.assertAlmostEqual(runner_cfg.algorithm.mirror_loss_l1_scale, 0.15, places=6)
+        self.assertAlmostEqual(runner_cfg.algorithm.mirror_loss_coef, 8.0, places=6)
+        self.assertAlmostEqual(runner_cfg.algorithm.mirror_loss_l1_scale, 0.04, places=6)
 
         with patch('thunder_lab3.tasks.thunder.env_cfg.robot_cfg', return_value=None), \
                 patch('thunder_lab3.tasks.thunder.env_cfg.fresh_actions_cfg', return_value=None):
@@ -3002,6 +3004,125 @@ class FullContractTest(unittest.TestCase):
         self.assertGreater(low_max, math.radians(24.0))
         self.assertLessEqual(low_max, math.radians(32.0) + 1e-4)
         self.assertLessEqual(high_max, math.radians(20.0) + 1e-4)
+
+    def test_v0710_level_gated_firm_straight_course_and_slope_deep_stall(self):
+        from thunder_lab3.tasks.thunder.config import (
+            STAIR_STRAIGHT_COURSE_TERRAINS,
+            STAIR_STRAIGHT_FIRM_LEVEL_GATED_TERRAINS,
+            STAIR_STRAIGHT_FIRM_MAX_LEVEL,
+            STAIR_STRAIGHT_FIRM_TERRAINS,
+            STAIR_STRAIGHT_FIRM_VY_L2_SCALE,
+            STAIR_STRAIGHT_FIRM_WZ_L2_SCALE,
+            STAIR_STRAIGHT_FIRM_YAW_DEADBAND_RAD,
+            STAIR_STRAIGHT_FIRM_YAW_L1_SCALE,
+            STAIR_STRAIGHT_VY_L2_SCALE,
+            STAIR_STRAIGHT_WZ_L2_SCALE,
+            STAIR_STRAIGHT_YAW_DEADBAND_RAD,
+            STAIR_STRAIGHT_YAW_L1_SCALE,
+            STAIR_STRAIGHT_YAW_L2_SCALE,
+        )
+
+        self.assertEqual(STAIR_STRAIGHT_FIRM_MAX_LEVEL, 6)
+        self.assertAlmostEqual(STAIR_STRAIGHT_FIRM_YAW_DEADBAND_RAD, math.radians(0.6), places=6)
+        self.assertAlmostEqual(STAIR_STRAIGHT_FIRM_YAW_L1_SCALE, 2.2, places=6)
+        self.assertIn('pyramid_stairs_inv', STAIR_STRAIGHT_FIRM_LEVEL_GATED_TERRAINS)
+        self.assertIn('offset_pavers', STAIR_STRAIGHT_FIRM_TERRAINS)
+        self.assertIn('slope_bridge', STAIR_STRAIGHT_FIRM_TERRAINS)
+        self.assertIn('crossfall', STAIR_STRAIGHT_FIRM_TERRAINS)
+
+        with patch('thunder_lab3.tasks.thunder.env_cfg.robot_cfg', return_value=None), \
+                patch('thunder_lab3.tasks.thunder.env_cfg.fresh_actions_cfg', return_value=None):
+            fresh_v710 = ThunderFreshEnvCfg()
+        sc_params = fresh_v710.rewards.stair_straight_course_l2.params
+        self.assertEqual(sc_params['firm_level_gated_terrains'], STAIR_STRAIGHT_FIRM_LEVEL_GATED_TERRAINS)
+        self.assertEqual(sc_params['firm_max_level'], 6)
+        self.assertAlmostEqual(sc_params['firm_yaw_deadband_rad'], STAIR_STRAIGHT_FIRM_YAW_DEADBAND_RAD, places=6)
+        self.assertAlmostEqual(sc_params['firm_yaw_l1_scale'], STAIR_STRAIGHT_FIRM_YAW_L1_SCALE, places=6)
+        deep_terr = fresh_v710.rewards.velocity_stall_penalty.params['deep_stall_terrains']
+        self.assertIn('slope_bridge', deep_terr)
+        self.assertIn('crossfall', deep_terr)
+        self.assertNotIn('pyramid_stairs_inv', deep_terr)
+
+        # Verify level-gating:
+        # env0: pyramid_stairs_inv @ L6 (+3 deg, mirror of env1) -> FIRM (0.6 deg, 2.2, 2.1, 1.15)
+        # env1: pyramid_stairs_inv @ L6 (-3 deg, exact mirror!)  -> FIRM (exact same cost as env0)
+        # env2: pyramid_stairs_inv @ L7 (+3 deg)                 -> CALM v0.7.7 (1.0 deg, 1.5, 1.8, 1.0)
+        # env3: offset_pavers      @ L9 (+3 deg)                 -> FIRM even at L9!
+        class _Scene(dict):
+            pass
+
+        q_step1 = mdp.quat_from_euler_xyz(torch.zeros(4), torch.zeros(4), torch.zeros(4))
+        q_step2 = mdp.quat_from_euler_xyz(
+            torch.zeros(4),
+            torch.zeros(4),
+            torch.tensor([math.radians(+3.0), math.radians(-3.0), math.radians(+3.0), math.radians(+3.0)]),
+        )
+        g_up = torch.tensor([[0.0, 0.0, -1.0]] * 4)
+        sc = _Scene(robot=NS(data=NS(
+            root_quat_w=q_step1,
+            root_lin_vel_b=torch.tensor([[0.8, +0.2, 0.0], [0.8, -0.2, 0.0], [0.8, +0.2, 0.0], [0.8, +0.2, 0.0]]),
+            root_ang_vel_b=torch.tensor([[0.0, 0.0, +0.4], [0.0, 0.0, -0.4], [0.0, 0.0, +0.4], [0.0, 0.0, +0.4]]),
+            projected_gravity_b=g_up,
+        )))
+        sc.terrain = NS(
+            cfg=NS(terrain_type='generator', terrain_generator=NS(sub_terrains={
+                'pyramid_stairs_inv': None, 'offset_pavers': None,
+            })),
+            terrain_types=torch.tensor([0, 0, 0, 1]),
+            terrain_levels=torch.tensor([6, 6, 7, 9]),
+        )
+        env_c = NS(num_envs=4, device=torch.device('cpu'), episode_length_buf=torch.tensor([1, 1, 1, 1]),
+                   scene=sc, command_manager=NS(get_command=lambda _: torch.tensor([[0.8, 0.0, 0.0]] * 4)))
+        with patch.object(mdp.ManagerTermBase, '__init__', return_value=None):
+            course = mdp.StairStraightCourse(NS(params={}), env_c)
+        course.ref_yaw = torch.zeros(4)
+        course.ref_pos_xy = torch.zeros(4, 2)
+        course.prev_vx_sign = torch.zeros(4)
+        course.active_prev = torch.zeros(4, dtype=torch.bool)
+        masks = {
+            'pyramid_stairs_inv': torch.tensor([True, True, True, False]),
+            'offset_pavers': torch.tensor([False, False, False, True]),
+        }
+        kw = dict(
+            terrains=STAIR_STRAIGHT_COURSE_TERRAINS,
+            yaw_deadband_rad=STAIR_STRAIGHT_YAW_DEADBAND_RAD,
+            yaw_l2_scale=STAIR_STRAIGHT_YAW_L2_SCALE,
+            yaw_l1_scale=STAIR_STRAIGHT_YAW_L1_SCALE,
+            vy_l2_scale=STAIR_STRAIGHT_VY_L2_SCALE,
+            wz_l2_scale=STAIR_STRAIGHT_WZ_L2_SCALE,
+            firm_terrains=STAIR_STRAIGHT_FIRM_TERRAINS,
+            firm_level_gated_terrains=STAIR_STRAIGHT_FIRM_LEVEL_GATED_TERRAINS,
+            firm_max_level=STAIR_STRAIGHT_FIRM_MAX_LEVEL,
+            firm_yaw_deadband_rad=STAIR_STRAIGHT_FIRM_YAW_DEADBAND_RAD,
+            firm_yaw_l1_scale=STAIR_STRAIGHT_FIRM_YAW_L1_SCALE,
+            firm_vy_l2_scale=STAIR_STRAIGHT_FIRM_VY_L2_SCALE,
+            firm_wz_l2_scale=STAIR_STRAIGHT_FIRM_WZ_L2_SCALE,
+        )
+        with patch.object(mdp, 'get_terrain_masks', return_value=masks):
+            course(env_c, **kw)  # step 1 anchors ref_yaw = 0
+            env_c.episode_length_buf = torch.tensor([10, 10, 10, 10])
+            sc['robot'].data.root_quat_w = q_step2
+            out = course(env_c, **kw)
+
+        ex_firm = math.radians(3.0) - STAIR_STRAIGHT_FIRM_YAW_DEADBAND_RAD
+        exp_firm = (
+            STAIR_STRAIGHT_YAW_L2_SCALE * (ex_firm ** 2)
+            + STAIR_STRAIGHT_FIRM_YAW_L1_SCALE * ex_firm
+            + STAIR_STRAIGHT_FIRM_VY_L2_SCALE * (0.2 ** 2)
+            + STAIR_STRAIGHT_FIRM_WZ_L2_SCALE * (0.4 ** 2)
+        )
+        ex_calm = math.radians(3.0) - STAIR_STRAIGHT_YAW_DEADBAND_RAD
+        exp_calm = (
+            STAIR_STRAIGHT_YAW_L2_SCALE * (ex_calm ** 2)
+            + STAIR_STRAIGHT_YAW_L1_SCALE * ex_calm
+            + STAIR_STRAIGHT_VY_L2_SCALE * (0.2 ** 2)
+            + STAIR_STRAIGHT_WZ_L2_SCALE * (0.4 ** 2)
+        )
+        self.assertAlmostEqual(float(out[0]), exp_firm, places=5)
+        self.assertAlmostEqual(float(out[0]), float(out[1]), places=6)  # exact L/R mirror!
+        self.assertAlmostEqual(float(out[2]), exp_calm, places=5)        # L7 pyramid_stairs_inv stays 100% calm v0.7.7!
+        self.assertAlmostEqual(float(out[3]), exp_firm, places=5)        # L9 offset_pavers stays firm!
+        self.assertGreater(float(out[0]), float(out[2]))
 
 
 if __name__=='__main__':unittest.main()

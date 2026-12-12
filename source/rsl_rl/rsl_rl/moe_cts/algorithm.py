@@ -380,10 +380,9 @@ class MoECTS(BaseAlgorithm):
                     if self.mirror_loss_l1_scale > 0.0:
                         eps = 1.0e-6
                         root_eps = 1.0e-3
-                        mirror_l1 = (
-                            (torch.sqrt(mu_diff.pow(2) + eps).mean() - root_eps)
-                            + (torch.sqrt(sigma_diff.pow(2) + eps).mean() - root_eps)
-                        )
+                        # Apply gentle Charbonnier L1 strictly to deterministic action mean mu_diff
+                        # so static L/R zero-offset bias is eliminated without crushing exploration std.
+                        mirror_l1 = torch.sqrt(mu_diff.pow(2) + eps).mean() - root_eps
                         mirror_loss = mirror_loss + self.mirror_loss_l1_scale * mirror_l1
                     loss = loss + self.mirror_loss_coef * mirror_loss
                     totals["mirror"] += mirror_loss.detach()
