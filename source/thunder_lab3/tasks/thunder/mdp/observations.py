@@ -2,7 +2,13 @@
 import torch
 from isaaclab.managers import ManagerTermBase
 
-from ..config import GYRO_BIAS_RAD_S, GYRO_NOISE_XYZ_RAD_S, IMU_TILT_BIAS_RAD, apply_gravity_tilt_bias
+from ..config import (
+    GYRO_BIAS_RAD_S,
+    GYRO_NOISE_XYZ_RAD_S,
+    IMU_GRAVITY_LPF_MAX_MS,
+    IMU_TILT_BIAS_RAD,
+    apply_gravity_tilt_bias,
+)
 from thunder_lab3.tasks.thunder.mdp.privileged import JOINTS, LEG_JOINTS, WHEEL_BODIES, normalized_features
 
 
@@ -49,18 +55,27 @@ class _SharedFrameNoise:
         max_delay_steps: int = 0,
         gyro_bias_rad_s: float = GYRO_BIAS_RAD_S,
         gyro_noise_xyz: tuple[float, float, float] = GYRO_NOISE_XYZ_RAD_S,
+        gravity_lpf_max_ms: float = 0.0,
+        gravity_lpf_dt_s: float = 0.02,
     ):
         if int(max_delay_steps) < 0:
             raise ValueError(f"max_delay_steps must be non-negative, got {max_delay_steps!r}")
+        if float(gravity_lpf_max_ms) < 0.0:
+            raise ValueError(f"gravity_lpf_max_ms must be non-negative, got {gravity_lpf_max_ms!r}")
         self.sample = None
         self.valid = None
         self.step = None
         self.imu_tilt_bias_rad = float(imu_tilt_bias_rad)
         self.gyro_bias_rad_s = float(gyro_bias_rad_s)
         self.gyro_noise_xyz = tuple(float(v) for v in gyro_noise_xyz)
+        self.gravity_lpf_max_ms = float(gravity_lpf_max_ms)
+        self.gravity_lpf_dt_s = float(gravity_lpf_dt_s)
         self.imu_roll_bias = None
         self.imu_pitch_bias = None
         self.gyro_bias = None
+        self.gravity_lpf_alpha = None
+        self.gravity_lpf_state = None
+        self.gravity_lpf_init = None
         self.bias_valid = None
         self._bias_dirty = True
         self._all_refresh = True
@@ -97,6 +112,9 @@ class _SharedFrameNoise:
         if self.bias_valid is not None:
             self.bias_valid[idx] = False
             self._bias_dirty = True
+        if self.gravity_lpf_init is not None:
+            self.gravity_lpf_init[idx] = False
+            self.gravity_lpf_state[idx] = 0.0
         if self.delay_valid is not None:
             self.delay_valid[idx] = False
             self.sensor_step_count[idx] = 0
@@ -115,6 +133,10 @@ class _SharedFrameNoise:
             self.imu_roll_bias = torch.zeros(n, dtype=raw.dtype, device=raw.device)
             self.imu_pitch_bias = torch.zeros(n, dtype=raw.dtype, device=raw.device)
             self.gyro_bias = torch.zeros((n, 3), dtype=raw.dtype, device=raw.device)
+            if self.gravity_lpf_max_ms > 0.0:
+                self.gravity_lpf_alpha = torch.ones((n, 1), dtype=raw.dtype, device=raw.device)
+                self.gravity_lpf_state = torch.zeros((n, 3), dtype=raw.dtype, device=raw.device)
+                self.gravity_lpf_init = torch.zeros(n, dtype=torch.bool, device=raw.device)
             self.bias_valid = torch.zeros(n, dtype=torch.bool, device=raw.device)
             self._amplitude = raw.new_tensor(
                 list(self.gyro_noise_xyz) + [.05]*3 + [0.]*3 + [.03]*12 + [2.]*16 + [0.]*16
@@ -153,6 +175,10 @@ class _SharedFrameNoise:
                 self.gyro_bias.copy_(torch.where(refresh_bias.unsqueeze(1), new_gb, self.gyro_bias))
             else:
                 self.gyro_bias.masked_fill_(refresh_bias.unsqueeze(1), 0.0)
+            if self.gravity_lpf_max_ms > 0.0:
+                tau_s = torch.rand((n, 1), dtype=raw.dtype, device=raw.device) * (self.gravity_lpf_max_ms * 1.0e-3)
+                new_alpha = self.gravity_lpf_dt_s / (tau_s + self.gravity_lpf_dt_s)
+                self.gravity_lpf_alpha.copy_(torch.where(refresh_bias.unsqueeze(1), new_alpha, self.gravity_lpf_alpha))
             self.bias_valid.fill_(True)
             self._bias_dirty = False
 
@@ -178,6 +204,12 @@ class _SharedFrameNoise:
                 slot = self.max_delay_steps - eff_lag
                 self.current_delayed_sensor.copy_(self.sensor_history[self._env_aranges, slot])
                 self.sensor_step_count.add_(1)
+            if self.gravity_lpf_max_ms > 0.0:
+                g_in = self.current_delayed_sensor[:, 3:6] if self.max_delay_steps > 0 else raw[:, 3:6]
+                blended = (1.0 - self.gravity_lpf_alpha) * self.gravity_lpf_state + self.gravity_lpf_alpha * g_in
+                blended = blended / blended.norm(dim=-1, keepdim=True).clamp_min(1.0e-6)
+                self.gravity_lpf_state.copy_(torch.where(self.gravity_lpf_init.unsqueeze(1), blended, g_in))
+                self.gravity_lpf_init.fill_(True)
             self.sample.uniform_(-1.0, 1.0).mul_(self._amplitude)
             self.valid.fill_(True)
             self._all_refresh = False
@@ -192,12 +224,23 @@ class _SharedFrameNoise:
                     slot = self.max_delay_steps - eff_lag
                     self.current_delayed_sensor[r_ids] = self.sensor_history[r_ids, slot]
                     self.sensor_step_count[r_ids] += 1
+                if self.gravity_lpf_max_ms > 0.0:
+                    g_in = self.current_delayed_sensor[r_ids, 3:6] if self.max_delay_steps > 0 else raw[r_ids, 3:6]
+                    a = self.gravity_lpf_alpha[r_ids]
+                    blended = (1.0 - a) * self.gravity_lpf_state[r_ids] + a * g_in
+                    blended = blended / blended.norm(dim=-1, keepdim=True).clamp_min(1.0e-6)
+                    self.gravity_lpf_state[r_ids] = torch.where(
+                        self.gravity_lpf_init[r_ids].unsqueeze(1), blended, g_in
+                    )
+                    self.gravity_lpf_init[r_ids] = True
                 self.sample[r_ids] = (2.0 * torch.rand((len(r_ids), 53), dtype=raw.dtype, device=raw.device) - 1.0) * self._amplitude
                 self.valid[r_ids] = True
 
         self._work_buf.copy_(raw)
         if self.max_delay_steps > 0:
             self._work_buf[:, self._sensor_idx] = self.current_delayed_sensor
+        if self.gravity_lpf_max_ms > 0.0:
+            self._work_buf[:, 3:6] = self.gravity_lpf_state
         if self.imu_tilt_bias_rad > 0.0:
             self._work_buf[:, 3:6] = apply_gravity_tilt_bias(
                 self._work_buf[:, 3:6], self.imu_roll_bias, self.imu_pitch_bias
@@ -219,21 +262,31 @@ class NoisyPolicyFrame(ManagerTermBase):
     """
     def __init__(self, cfg, env):
         super().__init__(cfg, env)
-        raw_delay = (getattr(cfg, "params", None) or {}).get("max_delay_steps", 0)
+        params = getattr(cfg, "params", None) or {}
+        raw_delay = params.get("max_delay_steps", 0)
         max_delay_steps = 0 if raw_delay is None else int(raw_delay)
+        raw_lpf = params.get("gravity_lpf_max_ms", 0.0)
+        gravity_lpf_max_ms = 0.0 if raw_lpf is None else float(raw_lpf)
         if not hasattr(env, "_thunder_policy_frame_noise"):
-            env._thunder_policy_frame_noise = _SharedFrameNoise(max_delay_steps=max_delay_steps)
-        elif env._thunder_policy_frame_noise.max_delay_steps != max_delay_steps:
+            env._thunder_policy_frame_noise = _SharedFrameNoise(
+                max_delay_steps=max_delay_steps,
+                gravity_lpf_max_ms=gravity_lpf_max_ms,
+            )
+        elif (
+            env._thunder_policy_frame_noise.max_delay_steps != max_delay_steps
+            or abs(env._thunder_policy_frame_noise.gravity_lpf_max_ms - gravity_lpf_max_ms) > 1.0e-6
+        ):
             raise ValueError(
-                "Thunder policy and single_obs must use identical max_delay_steps "
-                f"({env._thunder_policy_frame_noise.max_delay_steps} != {max_delay_steps})"
+                "Thunder policy and single_obs must use identical max_delay_steps and gravity_lpf_max_ms "
+                f"({(env._thunder_policy_frame_noise.max_delay_steps, env._thunder_policy_frame_noise.gravity_lpf_max_ms)} "
+                f"!= {(max_delay_steps, gravity_lpf_max_ms)})"
             )
         self.state = env._thunder_policy_frame_noise
 
     def reset(self, env_ids=None):
         self.state.reset(env_ids)
 
-    def __call__(self, env, max_delay_steps: int | None = None):
+    def __call__(self, env, max_delay_steps: int | None = None, gravity_lpf_max_ms: float | None = None):
         observations = env.cfg.observations
         enabled = observations.policy.enable_corruption
         if enabled != observations.single_obs.enable_corruption:
@@ -241,6 +294,10 @@ class NoisyPolicyFrame(ManagerTermBase):
         if max_delay_steps is not None and int(max_delay_steps) != self.state.max_delay_steps:
             raise ValueError(
                 f"Observation max_delay_steps changed dynamically ({self.state.max_delay_steps} -> {max_delay_steps})"
+            )
+        if gravity_lpf_max_ms is not None and abs(float(gravity_lpf_max_ms) - self.state.gravity_lpf_max_ms) > 1.0e-6:
+            raise ValueError(
+                f"Observation gravity_lpf_max_ms changed dynamically ({self.state.gravity_lpf_max_ms} -> {gravity_lpf_max_ms})"
             )
         if not enabled:
             return policy_frame(env)

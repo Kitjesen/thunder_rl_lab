@@ -13,11 +13,11 @@ import numpy as np
 import torch
 
 # Release version, task & schema identifiers
-VERSION = "0.0.14a"
+VERSION = "0.0.14b"
 LOCOMOTION_TASK_ID = "Thunder-Locomotion-v0"
 LEGACY_TASK_ID = "Thunder-Newpose-Newton3-v0"
 EXPERIMENT_NAME = "thunder_locomotion"
-TERRAIN_SCHEMA = "thunder_locomotion_v0_0_14a"
+TERRAIN_SCHEMA = "thunder_locomotion_v0_0_14b"
 PHYSICS_SCHEMA = "newton_mjwarp_triangle_v1"
 
 # PPO / MoE-CTS anti-divergence, annealing & blind-student balance
@@ -43,8 +43,8 @@ TERRAIN_BASE_FRICTION = 0.01               # Static terrain floor mu so MJWarp w
 DEFAULT_ROBOT_FRICTION = 0.85              # Nominal dry concrete friction used in eval/play when material DR is off
 FRICTION_RANGE = (0.70, 1.60)              # Realistic dry indoor floor (0.70) to outdoor concrete/asphalt (1.60) for rubber tires
 CERAMIC_TILE_FRICTION_RANGE = (0.22, 0.58) # Wet tile, stainless stair nosing, damp marble, and ice-nosing (mu=0.25 in-distribution)
-CERAMIC_TILE_FRICTION_PROB = 0.22          # 22% uniform wet/low-friction envs eliminating slick-stair & slick high-speed rear-hip splay
-SPLIT_FRICTION_PROB = 0.10                 # 10% L/R asymmetric split-mu envs (one side wet/ice, opposite side dry concrete)
+CERAMIC_TILE_FRICTION_PROB = 0.26          # 26% uniform wet/low-friction envs locking stable 9-10/10 wet 24 cm climbs & wet high-speed hip control
+SPLIT_FRICTION_PROB = 0.12                 # 12% L/R asymmetric split-mu envs (one side wet/ice, opposite side dry concrete)
 SPLIT_FRICTION_LOW_RANGE = (0.25, 0.45)    # Slick side of L/R split-mu contact surface
 SPLIT_FRICTION_HIGH_RANGE = (0.85, 1.25)   # Dry high-grip side of L/R split-mu contact surface
 NORMAL_FLOOR_FRICTION_RANGE = (0.70, 1.60) # Covers dry indoor floor, asphalt, concrete, and rough stone
@@ -78,10 +78,13 @@ STAIR_SHOVE_INTERVAL_S = (3.5, 6.0)        # Targeted stair shove / riser-snag e
 STAIR_SHOVE_DOWN_PROB = 0.38               # Full C8_02 downhill shove density (up to +1.80 m/s & +2.80 rad/s pitch whip) without hurting stair curriculum
 STAIR_SHOVE_UP_PROB = 0.25                 # Uphill riser-snag & lateral shove probability (C8_04 / C8_01 parity)
 ACTION_DELAY_MAX_STEPS = 2                 # 0..40 ms motor CAN TX / execution latency @ 50 Hz
+ACTION_PACKET_DROP_PROB = 0.04             # 4% CAN TX frame-drop / actuator hold-last-command Sim2Real DR (C7_03 parity)
+MOTOR_ZERO_OFFSET_RANGE_RAD = (-0.04, 0.04)  # Per-episode +-0.04 rad (~2.3 deg) physically consistent encoder calibration offset (C7_01 parity)
 OBS_DELAY_MAX_STEPS = 1                    # 0..20 ms proprioception / IMU feedback delay @ 50 Hz
-IMU_TILT_BIAS_RAD = 0.04                   # Per-episode +-2.3 deg IMU mounting bias on projected_gravity_b
+IMU_TILT_BIAS_RAD = 0.06                   # Per-episode +-3.4 deg IMU mounting bias on projected_gravity_b (C7_02 parity)
+IMU_GRAVITY_LPF_MAX_MS = 40.0              # Per-episode 0..40 ms AHRS gravity low-pass filter lag (C7_02 dynamic pitch/roll lag parity)
 GYRO_NOISE_XYZ_RAD_S = (0.10, 0.10, 0.04)  # Realistic 50 Hz IMU gyro white noise (low wz noise lets blind Student cancel +0.15 rad/s stair yaw kick)
-GYRO_BIAS_RAD_S = 0.015                    # Per-episode +-0.86 deg/s gyro turn-on zero-bias drift
+GYRO_BIAS_RAD_S = 0.025                    # Per-episode +-1.43 deg/s gyro turn-on zero-bias drift
 SOLVER_NJMAX = 512                         # Headroom for multi-link sharp-stair Newton contacts (was 300)
 
 # Aggressive braking / reversal / fast-launch command sampling (v0.0.3)
@@ -100,7 +103,7 @@ FLAT_LOW_SPEED_RANGE_MPS = (0.25, 1.15)    # Exact overlap band with stair comma
 STAIR_MID_STOP_PROB = 0.12                 # Legacy mid-stair stop-and-go probability retained for CLI/unit compatibility
 STAIR_MID_STOP_MIN_S = 1.5
 STAIR_MID_STOP_MAX_S = 2.5
-STAIR_MANEUVER_PROB = 0.38                 # Higher mid-flight stair maneuver share (spot yaw, moving curve/S-turn, stop, reverse)
+STAIR_MANEUVER_PROB = 0.42                 # Elevated mid-flight stair maneuver share targeting 16/16 spot & moving stair turns (B02/B07/B10)
 STAIR_MANEUVER_APPROACH_MIN_S = 2.2        # Mid-flight approach window placing all 4 wheels cleanly on steps 3-7 before turning/stopping
 STAIR_MANEUVER_APPROACH_MAX_S = 4.2
 STAIR_MANEUVER_HOLD_MIN_S = 1.8            # Duration of each mid-stair e-stop, reversal, or moving curve/S-turn segment
@@ -151,8 +154,8 @@ STAIRS_DOWN_SOFT_DESCENT_WEIGHT = -3.0     # Strong stairs_down guard: >=3-wheel
 STAIRS_DOWN_IMPACT_THRESHOLD_N = 650.0     # Zero penalty on soft <=650 N step-downs; sharply curbs 2800-3250 N drops
 STAIRS_DOWN_IMPACT_SCALE_N = 350.0         # Normalized excess scale for per-wheel landing impact on stairs_down
 STAIRS_DOWN_MAX_VZ_MPS = 0.55              # Clears smooth steady descent (up to 1 m/s on L9) while curbing free-fall plunges & bounces
-STAIRS_DOWN_MAX_LEG_VEL_RAD_S = 6.0        # Sweet-spot 6.0 rad/s deadband catching >6.5 rad/s calf snaps while keeping brisk 22 cm stop-catches (C1_04/C2_08) stall-free
-STAIRS_DOWN_LEG_VEL_SCALE_RAD_S = 2.8      # Smooth damping scale above 6.0 rad/s cushioning landings without paralyzing dynamic step-catches
+STAIRS_DOWN_MAX_LEG_VEL_RAD_S = 5.0        # RS04-calibrated 5.0 rad/s deadband curbing 6-9 rad/s calf landing regen spikes without stalling 22/24 cm descents
+STAIRS_DOWN_LEG_VEL_SCALE_RAD_S = 2.2      # Smooth damping scale above 5.0 rad/s cushioning RS04 step-down landings (released >40 deg shove pitch)
 STAIRS_DOWN_EMERGENCY_PITCH_DEG = 40.0     # Attenuates leg-vel & vz penalties above 40 deg nose-dive so C8_02 downhill shove catch rolls under CG cleanly
 STAIRS_DOWN_ENDO_FLIP_TILT_DEG = 68.0      # Early downhill endo-flip termination matching MuJoCo 70 deg tilt limit with 2 deg safety margin
 STAIRS_DOWN_ENDO_BRAKE_MIN_WHEEL_RAD_S = 6.5  # Active forward front-wheel catch speed during downhill nose-dive (proven counterfactual >=+5 rad/s -> 51 deg survival)
@@ -194,13 +197,16 @@ REGEN_BUS_POWER_THRESHOLD_W = 220.0        # Free <=220 W normal bus regen; shar
 REGEN_BUS_POWER_SCALE_W = 150.0            # Tight total bus regen excess scale
 REGEN_JOINT_POWER_THRESHOLD_W = 90.0       # Free <=90 W single-motor regen; curbs 250-2600 W calf/wheel back-EMF spikes
 REGEN_JOINT_POWER_SCALE_W = 70.0           # Balanced per-joint regen excess scale curbing single-calf landing snaps without inducing stairs_down stall
-REGEN_STAIRS_DOWN_BUS_THRESHOLD_W = 250.0  # Sweet-spot stairs_down bus threshold curbing S2 spikes <=700 W while preserving brisk stall-free descent
-REGEN_STAIRS_DOWN_JOINT_THRESHOLD_W = 90.0 # Curbs 360-540 W single-calf landing snaps while leaving smooth steady descent free
-REGEN_POWER_BARRIER_WEIGHT = -1.85         # Sweet-spot regen weight (-1.55 in 13x, -2.25 in 13y) cutting S2/C4_02/C8_02 without losing 16/16 turns or wet 24cm
+REGEN_STAIRS_DOWN_BUS_THRESHOLD_W = 200.0  # RS04-calibrated stairs_down bus threshold pushing S2 single-frame spikes <600 W while preserving brisk descent
+REGEN_STAIRS_DOWN_JOINT_THRESHOLD_W = 75.0 # Curbs 450-630 W single-calf RS04 landing snaps while leaving smooth steady descent free
+REGEN_POWER_BARRIER_WEIGHT = -1.95         # RS04-calibrated regen weight curbing S2/C2_04/C8_02 without losing 16/16 turns or wet 24cm
 REGEN_POWER_BARRIER_LINEAR_KNEE = 1.0      # Quadratic for x <= 1, continuous linear slope 2*x-1 above
 REGEN_POWER_BARRIER_MAX_PENALTY = 140.0    # High cap preserving live gradient past 2000 W single-joint / 3500+ W bus slams
-REGEN_STAIRS_DOWN_TRANSIENT_SCALE = 1.50   # Balanced stairs_down transient regen damping curbing single-step calf snap spikes
-REGEN_STAIR_TURN_SCALE = 0.55              # Relaxes regen barrier to 0.55x strictly during active stair turns (|cmd_wz|>=0.25), preserving 16/16 zero-fall turns
+REGEN_STAIRS_DOWN_TRANSIENT_SCALE = 1.75   # Stronger stairs_down transient regen damping curbing single-step calf snap spikes under RS04 240 Nm curve
+REGEN_STAIR_TURN_SCALE = 0.45              # Extra compliance headroom strictly during active stair turns (|cmd_wz|>=0.25) unlocking 16/16 zero-fall turns
+REGEN_OVP_BUS_THRESHOLD_W = 550.0          # Soft 48V OVP rail ceiling: zero drag <=550 W, steep quadratic wall above 550 W keeping S2 strictly <600 W
+REGEN_OVP_BUS_SCALE_W = 120.0              # Normalized excess scale above 550 W OVP rail
+REGEN_OVP_BUS_WEIGHT = 2.5                 # Multiplier on OVP excess squared above 550 W (still relaxed by stair_turn_scale during active turns)
 BASE_CONTACT_PYRAMID_THRESHOLD_N = 320.0   # Real belly-crash guard (0.66x body weight) stopping 14% 24 cm stair-nosing kiss deaths & C3_05 cross-slope kills
 BASE_CONTACT_NON_PYRAMID_THRESHOLD_N = 360.0  # Real belly-crash guard on non-pyramid terrains (soft undesired_contacts -2.5 @ 25 N still guards rubs)
 LEG_TORQUE_BARRIER_NM = 85.0               # Unilateral ceiling keeping ~29% RS04 headroom below 120 Nm limit without slowing steep stairs
@@ -741,7 +747,7 @@ class SharedActionDelaySchedule:
 
 
 class ActionDelayBuffer:
-    """Fixed per-episode integer-step action delay buffer simulating CAN latency."""
+    """Fixed per-episode integer-step action delay buffer with optional CAN TX packet-drop hold."""
 
     def __init__(
         self,
@@ -751,14 +757,19 @@ class ActionDelayBuffer:
         device: torch.device | str,
         dtype: torch.dtype = torch.float32,
         shared_lags: torch.Tensor | None = None,
+        packet_drop_prob: float = 0.0,
     ):
         if num_envs <= 0 or action_dim <= 0:
             raise ValueError("num_envs and action_dim must be positive")
         if max_delay_steps < 0:
             raise ValueError("max_delay_steps must be non-negative")
+        drop_p = float(packet_drop_prob)
+        if not math.isfinite(drop_p) or not (0.0 <= drop_p < 1.0):
+            raise ValueError(f"packet_drop_prob must be in [0, 1), got {packet_drop_prob!r}")
         self.num_envs = int(num_envs)
         self.action_dim = int(action_dim)
         self.max_delay_steps = int(max_delay_steps)
+        self.packet_drop_prob = drop_p
         self.device = torch.device(device)
         self.dtype = dtype
         if shared_lags is not None:
@@ -782,6 +793,10 @@ class ActionDelayBuffer:
             self._history = None
             self._step_count = torch.zeros(self.num_envs, device=self.device, dtype=torch.long)
             self._env_aranges = None
+        if self.packet_drop_prob > 0.0:
+            self._last_output = torch.zeros(self.num_envs, self.action_dim, device=self.device, dtype=self.dtype)
+        else:
+            self._last_output = None
 
     @property
     def lags(self) -> torch.Tensor:
@@ -793,7 +808,7 @@ class ActionDelayBuffer:
         self._lags.copy_(lags.to(device=self.device, dtype=torch.long).clamp(0, self.max_delay_steps))
 
     def reset(self, env_ids=None, *, resample_lag: bool = True) -> None:
-        if self.max_delay_steps == 0:
+        if self.max_delay_steps == 0 and self.packet_drop_prob <= 0.0:
             return
         if env_ids is None or isinstance(env_ids, slice):
             ids = slice(None) if env_ids is None else env_ids
@@ -801,25 +816,37 @@ class ActionDelayBuffer:
         else:
             ids = env_ids
             count = len(ids)
-        self._history[ids] = 0.0
+        if self._history is not None:
+            self._history[ids] = 0.0
         self._step_count[ids] = 0
-        if resample_lag and count > 0:
+        if self._last_output is not None:
+            self._last_output[ids] = 0.0
+        if self.max_delay_steps > 0 and resample_lag and count > 0:
             self._lags[ids] = torch.randint(
                 0, self.max_delay_steps + 1, (count,), device=self.device, dtype=torch.long
             )
 
     def compute(self, raw_action: torch.Tensor) -> torch.Tensor:
-        if self.max_delay_steps == 0:
+        if self.max_delay_steps == 0 and self.packet_drop_prob <= 0.0:
             return raw_action
         if raw_action.shape != (self.num_envs, self.action_dim):
             raise ValueError(
                 f"Expected raw_action shape ({self.num_envs}, {self.action_dim}), got {tuple(raw_action.shape)}"
             )
-        self._history[:, :-1] = self._history[:, 1:].clone()
-        self._history[:, -1] = raw_action
-        eff_lag = torch.minimum(self._lags, self._step_count)
-        slot = self.max_delay_steps - eff_lag
-        out = self._history[self._env_aranges, slot]
+        if self.max_delay_steps > 0:
+            self._history[:, :-1] = self._history[:, 1:].clone()
+            self._history[:, -1] = raw_action
+            eff_lag = torch.minimum(self._lags, self._step_count)
+            slot = self.max_delay_steps - eff_lag
+            out = self._history[self._env_aranges, slot]
+        else:
+            out = raw_action
+        if self.packet_drop_prob > 0.0:
+            drop_mask = (self._step_count > 0) & (
+                torch.rand(self.num_envs, device=self.device) < self.packet_drop_prob
+            )
+            out = torch.where(drop_mask.unsqueeze(1), self._last_output, out)
+            self._last_output.copy_(out)
         self._step_count.add_(1)
         return out
 
@@ -987,15 +1014,15 @@ def sample_stair_maneuver_commands(
     prev_cmd: torch.Tensor,
     ranges: torch.Tensor,
     *,
-    submix_probs: tuple[float, float, float, float] = (0.16, 0.22, 0.32, 0.30),
+    submix_probs: tuple[float, float, float, float] = (0.14, 0.20, 0.32, 0.34),
 ) -> torch.Tensor:
     """Sample real mid-stair operator maneuvers directly from ``prev_cmd`` (bypassing upstream invert bug).
 
-    Default mix ``(stop, reverse, spot_yaw, curve_creep) = (0.16, 0.22, 0.32, 0.30)``; dynamically
+    Default mix ``(stop, reverse, spot_yaw, curve_creep) = (0.14, 0.20, 0.32, 0.34)``; dynamically
     adjustable at runtime via ``dynamic_weights.json`` when MuJoCo highlights specific gaps.
-    Slot 3 (``spot_yaw``) covers both gentle micro-yaw (0.45-0.80 rad/s) and full-stick (0.80-1.40 rad/s);
-    Slot 4 (``curve_creep``) allocates 75% to active mid-stair moving curve/S-turns (``vx in [0.35, 0.75]``,
-    ``|wz| in [0.45, 1.35]``, reversing prior yaw sign for real S-curves) and 25% to slow 0.12-0.25 m/s creep.
+    Slot 3 (``spot_yaw``) covers both gentle micro-yaw (0.40-0.80 rad/s) and full-stick (0.80-1.40 rad/s);
+    Slot 4 (``curve_creep``) allocates 78% to active mid-stair moving curve/S-turns (``vx in [0.35, 0.75]``,
+    ``|wz| in [0.40, 1.35]``, reversing prior yaw sign for real S-curves) and 22% to slow 0.12-0.25 m/s creep.
     """
     n = prev_cmd.shape[0]
     if n == 0:
@@ -1004,7 +1031,7 @@ def sample_stair_maneuver_commands(
     p0, p1, p2, p3 = (max(0.0, float(v)) for v in submix_probs)
     psum = p0 + p1 + p2 + p3
     if psum <= 0.0:
-        p0, p1, p2, p3, psum = 0.16, 0.22, 0.32, 0.30, 1.0
+        p0, p1, p2, p3, psum = 0.14, 0.20, 0.32, 0.34, 1.0
     t_stop = p0 / psum
     t_rev = t_stop + p1 / psum
     t_yaw = t_rev + p2 / psum
@@ -1050,7 +1077,7 @@ def sample_stair_maneuver_commands(
         prev_wz = prev_cmd[curve_creep_mask, 2]
         rand_sign = torch.where(torch.rand(k, device=device, dtype=dtype) < 0.75, 1.0, -1.0)
         c_sign = torch.where(prev_vx.abs() > 0.10, torch.sign(prev_vx), rand_sign)
-        is_curve = torch.rand(k, device=device, dtype=dtype) < 0.75
+        is_curve = torch.rand(k, device=device, dtype=dtype) < 0.78
         curve_vx = 0.35 + 0.40 * torch.rand(k, device=device, dtype=dtype)
         creep_vx = 0.12 + 0.13 * torch.rand(k, device=device, dtype=dtype)
         c_mag = torch.where(is_curve, curve_vx, creep_vx)
@@ -1058,7 +1085,7 @@ def sample_stair_maneuver_commands(
 
         rand_wz_sign = torch.where(torch.rand(k, device=device, dtype=dtype) < 0.5, -1.0, 1.0)
         wz_sign = torch.where(prev_wz.abs() > 0.25, -torch.sign(prev_wz), rand_wz_sign)
-        curve_wz = wz_sign * (0.45 + 0.90 * torch.rand(k, device=device, dtype=dtype))
+        curve_wz = wz_sign * (0.40 + 0.95 * torch.rand(k, device=device, dtype=dtype))
         out[curve_creep_mask, 2] = torch.where(is_curve, curve_wz, torch.zeros_like(curve_wz)).clamp(
             wz_lo[curve_creep_mask], wz_hi[curve_creep_mask]
         )

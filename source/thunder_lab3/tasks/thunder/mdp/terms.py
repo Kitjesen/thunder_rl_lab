@@ -59,6 +59,9 @@ from ..config import (
     REGEN_BUS_POWER_THRESHOLD_W,
     REGEN_JOINT_POWER_SCALE_W,
     REGEN_JOINT_POWER_THRESHOLD_W,
+    REGEN_OVP_BUS_SCALE_W,
+    REGEN_OVP_BUS_THRESHOLD_W,
+    REGEN_OVP_BUS_WEIGHT,
     REGEN_POWER_BARRIER_LINEAR_KNEE,
     REGEN_POWER_BARRIER_MAX_PENALTY,
     REGEN_STAIRS_DOWN_BUS_THRESHOLD_W,
@@ -2323,6 +2326,9 @@ def regen_bus_power_barrier_l2(
     max_penalty: float = REGEN_POWER_BARRIER_MAX_PENALTY,
     stairs_down_transient_scale: float = REGEN_STAIRS_DOWN_TRANSIENT_SCALE,
     stair_turn_scale: float = REGEN_STAIR_TURN_SCALE,
+    ovp_bus_threshold_w: float = REGEN_OVP_BUS_THRESHOLD_W,
+    ovp_bus_scale_w: float = REGEN_OVP_BUS_SCALE_W,
+    ovp_bus_weight: float = REGEN_OVP_BUS_WEIGHT,
     command_name: str = "base_velocity",
 ) -> torch.Tensor:
     """Unilateral C1 quadratic-to-linear DC-bus regenerative power barrier across all 16 motors.
@@ -2361,6 +2367,12 @@ def regen_bus_power_barrier_l2(
         tot_excess = x_tot.square()
         jnt_excess = x_jnt.square().sum(dim=1)
     raw = tot_excess + jnt_excess
+    if float(ovp_bus_weight) > 0.0 and float(ovp_bus_threshold_w) > 0.0:
+        # Soft 48V OVP bus-power ceiling (C1 quadratic-to-linear): zero drag <= ovp_bus_threshold_w (550 W),
+        # steep wall above 550 W while keeping live unsaturated gradient past 2000 W shove/reversal slams.
+        x_ovp = (p_tot - float(ovp_bus_threshold_w)).clamp_min(0.0) / max(float(ovp_bus_scale_w), 1.0)
+        ovp_exc = torch.where(x_ovp <= k, x_ovp.square(), 2.0 * k * x_ovp - k * k) if k > 0.0 else x_ovp.square()
+        raw = raw + float(ovp_bus_weight) * ovp_exc
     if float(stairs_down_transient_scale) != 1.0:
         boost_mask = on_sd
         cmd_manager = getattr(env, "command_manager", None)

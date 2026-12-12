@@ -12,6 +12,7 @@ from isaaclab.utils import configclass
 from thunder_lab3.assets.contract import validate_urdf
 from thunder_lab3.tasks.thunder.config import (
     ACTION_DELAY_MAX_STEPS,
+    ACTION_PACKET_DROP_PROB,
     WHEEL_NO_LOAD_VELOCITY_RAD_S,
     WHEEL_NOMINAL_EFFORT_LIMIT_NM,
     WHEEL_SATURATION_EFFORT_NM,
@@ -52,6 +53,7 @@ class DelayedJointPositionAction(mdp.JointPositionAction):
             device=self.device,
             dtype=self._raw_actions.dtype,
             shared_lags=None if self._shared_delay is None else self._shared_delay.lags,
+            packet_drop_prob=float(getattr(cfg, "packet_drop_prob", 0.0)),
         )
 
     def process_actions(self, actions: torch.Tensor):
@@ -87,6 +89,7 @@ class DelayedJointVelocityAction(mdp.JointVelocityAction):
             device=self.device,
             dtype=self._raw_actions.dtype,
             shared_lags=None if self._shared_delay is None else self._shared_delay.lags,
+            packet_drop_prob=float(getattr(cfg, "packet_drop_prob", 0.0)),
         )
 
     def process_actions(self, actions: torch.Tensor):
@@ -127,12 +130,14 @@ class DelayedJointVelocityAction(mdp.JointVelocityAction):
 class DelayedJointPositionActionCfg(mdp.JointPositionActionCfg):
     class_type: type = DelayedJointPositionAction
     max_delay_steps: int = 0
+    packet_drop_prob: float = 0.0
 
 
 @configclass
 class DelayedJointVelocityActionCfg(mdp.JointVelocityActionCfg):
     class_type: type = DelayedJointVelocityAction
     max_delay_steps: int = 0
+    packet_drop_prob: float = 0.0
     enable_back_emf_clip: bool = False
     nominal_effort_limit: float = WHEEL_NOMINAL_EFFORT_LIMIT_NM
     saturation_effort: float = WHEEL_SATURATION_EFFORT_NM
@@ -158,8 +163,11 @@ class ActionsCfg:
         scale=5.,use_default_offset=True,clip={".*":(-44.,44.)})
 
 
-def fresh_actions_cfg(max_delay_steps: int = ACTION_DELAY_MAX_STEPS):
-    """Bound fresh-policy leg targets and wheel velocity targets by URDF limits with CAN action delay."""
+def fresh_actions_cfg(
+    max_delay_steps: int = ACTION_DELAY_MAX_STEPS,
+    packet_drop_prob: float = ACTION_PACKET_DROP_PROB,
+):
+    """Bound fresh-policy leg targets and wheel velocity targets by URDF limits with CAN action delay & packet drop."""
     asset = validate_urdf(os.environ["NEWPOSE_URDF"])
     return ActionsCfg(
         joint_pos=DelayedJointPositionActionCfg(
@@ -170,6 +178,7 @@ def fresh_actions_cfg(max_delay_steps: int = ACTION_DELAY_MAX_STEPS):
             use_default_offset=True,
             clip=asset["joint_position_limits"],
             max_delay_steps=int(max_delay_steps),
+            packet_drop_prob=float(packet_drop_prob),
         ),
         joint_vel=DelayedJointVelocityActionCfg(
             asset_name="robot",
@@ -179,6 +188,7 @@ def fresh_actions_cfg(max_delay_steps: int = ACTION_DELAY_MAX_STEPS):
             use_default_offset=True,
             clip={name: (-limit, limit) for name, limit in asset["wheel_velocity_limits"].items()},
             max_delay_steps=int(max_delay_steps),
+            packet_drop_prob=float(packet_drop_prob),
             enable_back_emf_clip=True,
             nominal_effort_limit=WHEEL_NOMINAL_EFFORT_LIMIT_NM,
             saturation_effort=WHEEL_SATURATION_EFFORT_NM,

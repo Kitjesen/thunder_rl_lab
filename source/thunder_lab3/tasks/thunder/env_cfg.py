@@ -117,6 +117,7 @@ from .config import (
     HIP_TORQUE_FLAT_SCALE,
     HIP_TORQUE_NON_SMOOTH_DEADBAND_NM,
     HIP_TORQUE_NON_SMOOTH_SCALE,
+    IMU_GRAVITY_LPF_MAX_MS,
     KNEE_COLLAPSE_GUARD_L2_WEIGHT,
     KNEE_COLLAPSE_MAX_CALF_RAD,
     KNEE_COLLAPSE_MIN_CALF_RAD,
@@ -155,6 +156,9 @@ from .config import (
     REGEN_BUS_POWER_THRESHOLD_W,
     REGEN_JOINT_POWER_SCALE_W,
     REGEN_JOINT_POWER_THRESHOLD_W,
+    REGEN_OVP_BUS_SCALE_W,
+    REGEN_OVP_BUS_THRESHOLD_W,
+    REGEN_OVP_BUS_WEIGHT,
     REGEN_POWER_BARRIER_LINEAR_KNEE,
     REGEN_POWER_BARRIER_MAX_PENALTY,
     REGEN_POWER_BARRIER_WEIGHT,
@@ -551,7 +555,10 @@ class FreshRewardsCfg(RewardsCfg):
                 'linear_knee':REGEN_POWER_BARRIER_LINEAR_KNEE,
                 'max_penalty':REGEN_POWER_BARRIER_MAX_PENALTY,
                 'stairs_down_transient_scale':REGEN_STAIRS_DOWN_TRANSIENT_SCALE,
-                'stair_turn_scale':REGEN_STAIR_TURN_SCALE})
+                'stair_turn_scale':REGEN_STAIR_TURN_SCALE,
+                'ovp_bus_threshold_w':REGEN_OVP_BUS_THRESHOLD_W,
+                'ovp_bus_scale_w':REGEN_OVP_BUS_SCALE_W,
+                'ovp_bus_weight':REGEN_OVP_BUS_WEIGHT})
     knee_collapse_guard_l2=RewardTermCfg(func=mdp.knee_collapse_guard_l2,weight=KNEE_COLLAPSE_GUARD_L2_WEIGHT,
         params={'asset_cfg':CALVES,'thigh_asset_cfg':THIGHS,'min_calf_rad':KNEE_COLLAPSE_MIN_CALF_RAD,
                 'max_calf_rad':KNEE_COLLAPSE_MAX_CALF_RAD,
@@ -763,8 +770,8 @@ class ThunderFreshEnvCfg(ThunderNewposeEnvCfg):
         self.observations.single_obs.frame.func=NoisyPolicyFrame
         # Shared sensor-only delay lives inside NoisyPolicyFrame/_SharedFrameNoise so
         # single_obs == policy[:, -53:] holds 100% while host cmd/last_action stay undelayed.
-        self.observations.policy.frame.params={'max_delay_steps':OBS_DELAY_MAX_STEPS}
-        self.observations.single_obs.frame.params={'max_delay_steps':OBS_DELAY_MAX_STEPS}
+        self.observations.policy.frame.params={'max_delay_steps':OBS_DELAY_MAX_STEPS,'gravity_lpf_max_ms':IMU_GRAVITY_LPF_MAX_MS}
+        self.observations.single_obs.frame.params={'max_delay_steps':OBS_DELAY_MAX_STEPS,'gravity_lpf_max_ms':IMU_GRAVITY_LPF_MAX_MS}
         self.observations.policy.frame.delay_min_lag=0
         self.observations.policy.frame.delay_max_lag=0
         self.observations.single_obs.frame.delay_min_lag=0
@@ -797,16 +804,20 @@ class ThunderFreshPlayEnvCfg(ThunderFreshEnvCfg):
         configure_playback(self)
         self.observations.policy.enable_corruption=False
         self.observations.single_obs.enable_corruption=False
-        self.observations.policy.frame.params={'max_delay_steps':0}
-        self.observations.single_obs.frame.params={'max_delay_steps':0}
+        self.observations.policy.frame.params={'max_delay_steps':0,'gravity_lpf_max_ms':0.0}
+        self.observations.single_obs.frame.params={'max_delay_steps':0,'gravity_lpf_max_ms':0.0}
         self.observations.policy.frame.delay_min_lag=0
         self.observations.policy.frame.delay_max_lag=0
         self.observations.single_obs.frame.delay_min_lag=0
         self.observations.single_obs.frame.delay_max_lag=0
         if getattr(self.actions,'joint_pos',None) is not None and hasattr(self.actions.joint_pos,'max_delay_steps'):
             self.actions.joint_pos.max_delay_steps=0
+            if hasattr(self.actions.joint_pos,'packet_drop_prob'):
+                self.actions.joint_pos.packet_drop_prob=0.0
         if getattr(self.actions,'joint_vel',None) is not None and hasattr(self.actions.joint_vel,'max_delay_steps'):
             self.actions.joint_vel.max_delay_steps=0
+            if hasattr(self.actions.joint_vel,'packet_drop_prob'):
+                self.actions.joint_vel.packet_drop_prob=0.0
         if getattr(self.commands,'base_velocity',None) is not None and hasattr(self.commands.base_velocity,'enable_aggressive_bursts'):
             self.commands.base_velocity.enable_aggressive_bursts=False
         for name in vars(self.events):

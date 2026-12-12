@@ -158,7 +158,7 @@ class RandomizationTest(unittest.TestCase):
         term = configured().events.randomize_motor_zero_offset
         for _ in range(20):
             term.func(env, [0, 2], **term.params)
-            self.assertLessEqual((action._offset - baseline).abs().max().item(), 0.035001)
+            self.assertLessEqual((action._offset - baseline).abs().max().item(), 0.040001)
             torch.testing.assert_close(action._offset[1], baseline[1], rtol=0, atol=0)
 
     def test_material_and_push_use_official_ranges(self):

@@ -26,8 +26,8 @@ DYNAMIC_TERRAIN_MIN_MULT = 0.40
 DYNAMIC_TERRAIN_MAX_MULT = 2.50
 DYNAMIC_REWARD_MIN_MULT = 0.65
 DYNAMIC_REWARD_MAX_MULT = 1.50
-DYNAMIC_FRICTION_MIN_PROB = 0.08
-DYNAMIC_FRICTION_MAX_LOW_PROB = 0.28
+DYNAMIC_FRICTION_MIN_PROB = 0.20
+DYNAMIC_FRICTION_MAX_LOW_PROB = 0.30
 DYNAMIC_FRICTION_MAX_SPLIT_PROB = 0.16
 DYNAMIC_FRICTION_MAX_SUM_PROB = 0.42
 DYNAMIC_REWARD_FORBIDDEN_TERMS = frozenset({
@@ -35,7 +35,7 @@ DYNAMIC_REWARD_FORBIDDEN_TERMS = frozenset({
     "cropped_ground_height",
     "undesired_contacts",
 })
-DEFAULT_STAIR_SUBMIX_PROBS: tuple[float, float, float, float] = (0.16, 0.22, 0.32, 0.30)
+DEFAULT_STAIR_SUBMIX_PROBS: tuple[float, float, float, float] = (0.14, 0.20, 0.32, 0.34)
 
 
 def _clamp_finite(val: Any, lo: float, hi: float, default: float) -> float:

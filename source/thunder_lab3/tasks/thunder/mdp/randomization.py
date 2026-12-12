@@ -36,6 +36,7 @@ from ..config import (
     LEG_JOINT_FRICTION_RANGE_NM,
     LEG_STIFFNESS_SCALE_RANGE,
     MOTOR_STRENGTH_EFFORT_SCALE_RANGE,
+    MOTOR_ZERO_OFFSET_RANGE_RAD,
     NORMAL_FLOOR_FRICTION_RANGE,
     OTHER_MASS_SCALE_RANGE,
     PER_SHAPE_FRICTION_JITTER_RANGE,
@@ -862,7 +863,7 @@ def configure_randomization(cfg):
     cfg.events.randomize_motor_zero_offset = EventTermCfg(
         func=randomize_action_joint_pos_offset,
         mode="reset",
-        params={"action_term_name": "joint_pos", "offset_range": (-0.025, 0.025)},
+        params={"action_term_name": "joint_pos", "offset_range": MOTOR_ZERO_OFFSET_RANGE_RAD},
     )
     cfg.events.randomize_push_robot = EventTermCfg(
         func=mdp.push_by_setting_velocity,
