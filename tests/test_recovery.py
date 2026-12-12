@@ -1742,6 +1742,68 @@ class TestRecoveryConfigAndSafety(unittest.TestCase):
         self.assertGreater(float(sb[1]), 4.0)
         self.assertGreater(float(sb[2]), 2.0)
 
+        # 9. v6 crisp-snappy settled-gating, rollover soft-limit relaxation, and exact slope-aligned reset quaternion
+        from thunder_lab3.tasks.recovery.mdp.resets import (
+            _extract_local_slope_from_hits,
+            compute_slope_aligned_quat,
+        )
+        from thunder_lab3.tasks.recovery.mdp.rewards import leg_pos_soft_limits, thigh_chassis_pinch_guard
+
+        class _MockSettledEnv:
+            common_step_counter = 1870
+            episode_length_buf = torch.tensor([50, 50, 50])
+            _recovery_reward_indices = {"s_thighs": torch.tensor([0, 1, 2, 3], dtype=torch.long)}
+            _recovery_reward_step_cache = (
+                1870,
+                {
+                    "state": {
+                        "cw": 1.0,
+                        # row 0: fallen; row 1: mid-stand crouch (ugate=1, h=0.35 -> NOT settled yet!); row 2: fully settled
+                        "ugate": torch.tensor([0.0, 1.0, 1.0]),
+                        "h_rel": torch.tensor([0.20, 0.35, 0.43]),
+                        "pose_gate": torch.tensor([0.0, 0.5, 1.0]),
+                        "flat_gate": torch.tensor([1.0, 1.0, 1.0]),
+                        "tau_leg": torch.tensor([[64.0] + [0.0] * 11] * 3),
+                        "dq_leg": torch.tensor([[8.0] + [0.0] * 11] * 3),
+                        "tau_whl": torch.zeros(3, 4),
+                        "dq_whl": torch.zeros(3, 4),
+                        "q_leg": torch.tensor([[0.38, -2.72, 0.5] + [0.0] * 9] * 3),
+                        "peak_forces_norm": torch.full((3, 4), 500.0),
+                    }
+                },
+            )
+
+        se = _MockSettledEnv()
+        ts_s = leg_torque_soft_excess(se, threshold_nm=48.0, scale_nm=18.0, fallen_scale=0.45, gate_on_settled=True)
+        self.assertAlmostEqual(float(ts_s[0] / ts_s[2]), 0.45, places=4)  # fallen -> 0.45x
+        self.assertAlmostEqual(float(ts_s[1] / ts_s[2]), 0.45, places=4)  # mid-lift h=0.35 -> STILL 0.45x (crisp lift!)
+        pl_s = leg_pos_soft_limits(se, normalized=True, hip_soft=0.33, thigh_soft=2.66, fallen_scale=0.45)
+        self.assertAlmostEqual(float(pl_s[0] / pl_s[2]), 0.45, places=4)
+        pc_s = thigh_chassis_pinch_guard(se, hip_threshold_rad=0.30, fallen_scale=0.45)
+        self.assertAlmostEqual(float(pc_s[0] / pc_s[2]), 0.45, places=4)
+
+        # Exact planar slope extraction (20 deg rising toward +X) and slope-aligned supine gravity vector g=(-sin20, 0, +cos20)
+        t20 = math.tan(math.radians(20.0))
+        hits = torch.tensor([
+            [0.0, 0.32 * t20, -0.32 * t20, 0.0, 0.0] + [0.0] * 8,  # exact 20 deg planar slope
+            [0.0, 0.0, 0.0, 0.0, 0.0] + [0.0] * 8,                 # flat floor -> False
+        ])
+        gx, gy, is_sl = _extract_local_slope_from_hits(hits, torch.ones_like(hits, dtype=torch.bool))
+        self.assertTrue(bool(is_sl[0]))
+        self.assertFalse(bool(is_sl[1]))
+        self.assertAlmostEqual(float(gx[0]), t20, places=4)
+        q_sup = compute_slope_aligned_quat(
+            gx[:1], gy[:1], torch.tensor([math.pi]), torch.tensor([0.0]), torch.tensor([0.0])
+        )[0]
+        # Rotate world gravity (0, 0, -1) into body frame: g_b = R(q)^T @ [0, 0, -1]
+        qw, qx, qy, qz = [float(v) for v in q_sup]
+        g_bx = -(2.0 * (qx * qz - qw * qy))
+        g_by = -(2.0 * (qy * qz + qw * qx))
+        g_bz = -(1.0 - 2.0 * (qx * qx + qy * qy))
+        self.assertAlmostEqual(g_bx, -math.sin(math.radians(20.0)), places=4)
+        self.assertAlmostEqual(g_by, 0.0, places=4)
+        self.assertAlmostEqual(g_bz, math.cos(math.radians(20.0)), places=4)
+
 
 if __name__ == "__main__":
     unittest.main()

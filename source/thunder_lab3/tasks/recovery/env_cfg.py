@@ -521,26 +521,48 @@ class RecoveryRewardsCfg:
 
 @configclass
 class RecoveryPolishRewardsCfg(RecoveryRewardsCfg):
-    """v0.0.15 Stage-2 v4 phase-gated low-torque/power/regen, anti-stall steep-slope & wet-slope brake polish."""
+    """v0.0.15 Stage-2 v6 crisp-snappy (5.8 rad/s), settled-gated low-torque/regen & slope-aligned polish."""
 
-    upright_progress = RewardTermCfg(func=rec_mdp.upright_progress, weight=13.5)
+    upright_progress = RewardTermCfg(func=rec_mdp.upright_progress, weight=14.5)
     upright_rate_progress = RewardTermCfg(
         func=rec_mdp.upright_rate_progress,
-        weight=8.0,
-        params={"rollback_penalty_scale": 2.0, "active_after_step": 12, "max_rate": 3.5},
+        weight=10.0,
+        params={"rollback_penalty_scale": 2.0, "active_after_step": 10, "max_rate": 4.5},
     )
     fallen_time_penalty = RewardTermCfg(
-        func=rec_mdp.fallen_time_penalty, weight=-7.5, params={"active_after_s": 0.25}
+        func=rec_mdp.fallen_time_penalty, weight=-9.0, params={"active_after_s": 0.10}
     )
     fallen_stall_penalty = RewardTermCfg(
         func=rec_mdp.fallen_stall_penalty,
-        weight=-6.5,
-        params={"min_omega": 0.50, "max_neg_gz": 0.45, "active_after_s": 0.40},
+        weight=-7.5,
+        params={"min_omega": 0.60, "max_neg_gz": 0.45, "active_after_s": 0.30},
+    )
+    base_height_gated = RewardTermCfg(
+        func=rec_mdp.base_height_gated, weight=6.5, params={"sigma": 0.10, "symmetric": True}
+    )
+    target_pose_gated = RewardTermCfg(
+        func=rec_mdp.target_pose_gated,
+        weight=8.0,
+        params={"sigma_sq": 0.04, "sharp_l1_scale": 0.06, "use_ds": False},
+    )
+    # Delay hard joint freeze until height >= 0.412 m & tilt <= 14 deg so final crouch->stand lift snaps crisply!
+    standing_joint_freeze = RewardTermCfg(
+        func=rec_mdp.standing_joint_freeze_l2,
+        weight=-2.4,
+        params={
+            "min_height": 0.412,
+            "min_neg_gz": 0.97,
+            "l1_leg_weight": 1.5,
+            "l1_whl_weight": 1.1,
+            "whl_cmd_weight": 0.7,
+            "use_pose_gate": True,
+            "flat_gate_whl_cmd": True,
+        },
     )
     fallen_leg_flail = RewardTermCfg(
         func=rec_mdp.fallen_leg_flail_penalty,
-        weight=-0.50,
-        params={"active_after_step": 10, "dq_threshold": 4.5},
+        weight=-0.45,
+        params={"active_after_step": 10, "dq_threshold": 5.2},
     )
     fallen_reversal = RewardTermCfg(
         func=rec_mdp.fallen_reversal_penalty,
@@ -555,19 +577,25 @@ class RecoveryPolishRewardsCfg(RecoveryRewardsCfg):
     )
     airborne_leg_flail = RewardTermCfg(
         func=rec_mdp.airborne_leg_flail_penalty,
-        weight=-0.55,
-        params={"dq_threshold": 3.2, "contact_threshold_n": 15.0, "active_after_step": 10, "l1_weight": 0.25},
+        weight=-0.50,
+        params={"dq_threshold": 3.8, "contact_threshold_n": 15.0, "active_after_step": 10, "l1_weight": 0.20},
     )
     airborne_wheel_spin = RewardTermCfg(func=rec_mdp.airborne_wheel_spin, weight=-0.65)
     wheel_touchdown_impact = RewardTermCfg(
         func=rec_mdp.wheel_touchdown_impact,
-        weight=-0.55,
-        params={"threshold_n": 620.0, "scale_n": 450.0, "max_excess_n": 2500.0, "active_after_step": 25},
+        weight=-0.50,
+        params={"threshold_n": 640.0, "scale_n": 450.0, "max_excess_n": 2500.0, "active_after_step": 25},
     )
     thigh_chassis_pinch_guard = RewardTermCfg(
         func=rec_mdp.thigh_chassis_pinch_guard,
         weight=-1.20,
-        params={"hip_threshold_rad": 0.20, "hip_margin_rad": 0.08, "force_scale_n": 500.0, "active_after_step": 25},
+        params={
+            "hip_threshold_rad": 0.30,
+            "hip_margin_rad": 0.08,
+            "force_scale_n": 500.0,
+            "active_after_step": 25,
+            "fallen_scale": 0.45,
+        },
     )
     slope_slide_brake = RewardTermCfg(
         func=rec_mdp.slope_slide_brake_penalty,
@@ -589,41 +617,40 @@ class RecoveryPolishRewardsCfg(RecoveryRewardsCfg):
     )
     safe_flip_speed_cap = RewardTermCfg(
         func=rec_mdp.safe_flip_speed_cap,
-        weight=-0.50,
-        params={"base_cap": 3.8, "leg_cap": 5.8, "leg_weight": 0.20, "unbounded": True},
+        weight=-0.40,
+        params={"base_cap": 4.4, "leg_cap": 7.0, "leg_weight": 0.18, "unbounded": True},
     )
     leg_peak_vel_redline = RewardTermCfg(
         func=rec_mdp.leg_peak_vel_redline,
-        weight=-0.60,
-        params={"threshold_rad_s": 6.0, "scale_rad_s": 1.8, "max_excess": 12.0, "sum_weight": 0.22},
+        weight=-0.45,
+        params={"threshold_rad_s": 7.4, "scale_rad_s": 1.8, "max_excess": 12.0, "sum_weight": 0.20},
     )
     leg_pd_tracking_excess = RewardTermCfg(
         func=rec_mdp.leg_pd_tracking_excess,
-        weight=-0.55,
-        params={"max_err_rad": 0.52, "scale_rad": 0.30, "max_excess": 2.0, "fallen_floor": 0.22},
+        weight=-0.45,
+        params={"max_err_rad": 0.56, "scale_rad": 0.30, "max_excess": 2.0, "fallen_floor": 0.20},
     )
-    # Phase-gated low-torque (46/54 Nm), total 16-joint power (380 W), & stair/drop regen (220 W) suppression:
-    # avoids the "lie still at 180/102 deg to save power" local optimum while keeping upright/landing ultra-low!
-    leg_torque_l2 = RewardTermCfg(func=rec_mdp.leg_torque_l2, weight=-6.5e-5)
+    # Settled-gated torque/power/regen suppression: keeps stair/landing regen low while NEVER choking the final stand-up lift!
+    leg_torque_l2 = RewardTermCfg(func=rec_mdp.leg_torque_l2, weight=-5.5e-5)
     leg_torque_soft_excess = RewardTermCfg(
         func=rec_mdp.leg_torque_soft_excess,
         weight=-1.60,
-        params={"threshold_nm": 46.0, "scale_nm": 18.0, "fallen_scale": 0.45},
+        params={"threshold_nm": 48.0, "scale_nm": 18.0, "fallen_scale": 0.45, "gate_on_settled": True},
     )
     leg_peak_torque_excess = RewardTermCfg(
         func=rec_mdp.leg_peak_torque_excess,
         weight=-2.40,
-        params={"threshold_nm": 54.0, "scale_nm": 16.0, "fallen_scale": 0.45},
+        params={"threshold_nm": 58.0, "scale_nm": 16.0, "fallen_scale": 0.45, "gate_on_settled": True},
     )
     leg_mech_power_l2 = RewardTermCfg(
         func=rec_mdp.leg_mech_power_l2,
-        weight=-0.70,
-        params={"scale_w": 380.0, "include_wheels": True, "fallen_scale": 0.50},
+        weight=-0.65,
+        params={"scale_w": 420.0, "include_wheels": True, "fallen_scale": 0.45, "gate_on_settled": True},
     )
     bus_regen_power_excess = RewardTermCfg(
         func=rec_mdp.bus_regen_power_excess,
-        weight=-1.40,
-        params={"threshold_w": 220.0, "scale_w": 220.0, "max_excess": 12.0, "fallen_scale": 0.65},
+        weight=-1.45,
+        params={"threshold_w": 220.0, "scale_w": 220.0, "max_excess": 12.0, "fallen_scale": 0.65, "gate_on_settled": True},
     )
     wheel_torque_l2 = RewardTermCfg(func=rec_mdp.wheel_torque_l2, weight=-5.5e-3, params={"uneven_floor": 0.20})
     wheel_torque_soft_excess = RewardTermCfg(
@@ -631,24 +658,25 @@ class RecoveryPolishRewardsCfg(RecoveryRewardsCfg):
         weight=-1.20,
         params={"threshold_nm": 5.5, "scale_nm": 2.5, "uneven_floor": 0.15},
     )
-    joint_acc_l2 = RewardTermCfg(func=rec_mdp.joint_acc_l2, weight=-4.5e-7, params={"fallen_floor": 0.22})
-    leg_joint_vel_l2 = RewardTermCfg(func=rec_mdp.leg_joint_vel_l2, weight=-0.009, params={"fallen_floor": 0.22})
-    leg_action_rate_l2 = RewardTermCfg(func=rec_mdp.leg_action_rate_l2, weight=-0.025, params={"fallen_floor": 0.22})
+    joint_acc_l2 = RewardTermCfg(func=rec_mdp.joint_acc_l2, weight=-4.0e-7, params={"fallen_floor": 0.18})
+    leg_joint_vel_l2 = RewardTermCfg(func=rec_mdp.leg_joint_vel_l2, weight=-0.008, params={"fallen_floor": 0.18})
+    leg_action_rate_l2 = RewardTermCfg(func=rec_mdp.leg_action_rate_l2, weight=-0.022, params={"fallen_floor": 0.18})
     leg_target_rate_l2 = RewardTermCfg(
-        func=rec_mdp.leg_target_rate_l2, weight=-0.014, params={"fallen_floor": 0.22, "rate_scale": 4.5}
+        func=rec_mdp.leg_target_rate_l2, weight=-0.010, params={"fallen_floor": 0.18, "rate_scale": 5.8}
     )
     leg_pos_soft_limits = RewardTermCfg(
         func=rec_mdp.leg_pos_soft_limits,
         weight=-0.70,
         params={
             "normalized": True,
-            "hip_soft": 0.31,
+            "hip_soft": 0.33,
             "hip_margin": 0.06,
-            "thigh_soft": 2.64,
+            "thigh_soft": 2.66,
             "thigh_margin": 0.12,
             "calf_lo_soft": 0.14,
             "calf_hi_soft": 2.49,
             "calf_margin": 0.12,
+            "fallen_scale": 0.45,
         },
     )
 

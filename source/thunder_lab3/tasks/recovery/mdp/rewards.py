@@ -280,6 +280,21 @@ def _pose_gate(s: dict[str, torch.Tensor]) -> torch.Tensor:
     return 1.0 - fg * (1.0 - pg)
 
 
+def _settled_stand_gate(s: dict[str, torch.Tensor]) -> torch.Tensor:
+    """Smooth 0->1 gate active ONLY once upright, lifted near standing height (>=0.40 m), and in clean POSE.
+
+    Keeps full-strength quiet-hold torque/power/regen penalties strictly AFTER the crisp final stand-up lift!
+    """
+    ug = s.get("ugate", 1.0)
+    h_rel = s.get("h_rel")
+    h_gate = ((h_rel - 0.36) / 0.05).clamp(0.0, 1.0) if h_rel is not None else 1.0
+    if "pose_gate" in s or ("q_leg" in s and "q_leg_def" in s):
+        pg = _pose_gate(s)
+    else:
+        pg = 1.0
+    return ug * h_gate * pg
+
+
 def upright_rate_progress(
     env,
     rollback_penalty_scale: float = 1.0,
@@ -789,6 +804,7 @@ def thigh_chassis_pinch_guard(
     hip_margin_rad: float = 0.06,
     force_scale_n: float = 500.0,
     active_after_step: int = 25,
+    fallen_scale: float = 1.0,
 ) -> torch.Tensor:
     """Suppresses base_link <-> thigh_Link self-collision pinching when hip is jammed past +-0.34 rad under load."""
     s = _shared_state(env)
@@ -801,7 +817,9 @@ def thigh_chassis_pinch_guard(
     else:
         f_thigh = torch.linalg.vector_norm(s["forces_w"][:, idx["s_thighs"], :], dim=-1)
     load = (f_thigh / float(force_scale_n)).clamp(0.0, 3.0)
-    return active * s["cw"] * (hip_ex * load).sum(dim=1).clamp(max=15.0)
+    fl = float(fallen_scale)
+    gate = (fl + (1.0 - fl) * s.get("ugate", 1.0)) if fl < 1.0 else 1.0
+    return active * s["cw"] * gate * (hip_ex * load).sum(dim=1).clamp(max=15.0)
 
 
 def action_clip_excess_l1(
@@ -1078,12 +1096,17 @@ def leg_torque_soft_excess(
     threshold_nm: float = RECOVERY_LEG_TORQUE_SOFT_LIMIT_NM,
     scale_nm: float = 32.0,
     fallen_scale: float = 1.0,
+    gate_on_settled: bool = False,
 ) -> torch.Tensor:
-    """Penalizes leg torques exceeding threshold_nm (fallen_scale < 1 preserves fearless rollover over supine/slope ridges)."""
+    """Penalizes leg torques exceeding threshold_nm (gate_on_settled preserves crisp final stand-up lift)."""
     s = _shared_state(env)
     excess = ((s["tau_leg"].abs() - float(threshold_nm)).clamp_min(0.0) / float(scale_nm)).square().sum(dim=1)
     fl = float(fallen_scale)
-    gate = (fl + (1.0 - fl) * s.get("ugate", 1.0)) if fl < 1.0 else 1.0
+    if fl < 1.0:
+        base_g = _settled_stand_gate(s) if gate_on_settled else s.get("ugate", 1.0)
+        gate = fl + (1.0 - fl) * base_g
+    else:
+        gate = 1.0
     return s["cw"] * gate * excess
 
 
@@ -1092,12 +1115,17 @@ def leg_peak_torque_excess(
     threshold_nm: float = 65.0,
     scale_nm: float = 20.0,
     fallen_scale: float = 1.0,
+    gate_on_settled: bool = False,
 ) -> torch.Tensor:
     """Directly suppresses the worst single-joint peak torque spike across all 12 leg actuators."""
     s = _shared_state(env)
     peak = s["tau_leg"].abs().amax(dim=1)
     fl = float(fallen_scale)
-    gate = (fl + (1.0 - fl) * s.get("ugate", 1.0)) if fl < 1.0 else 1.0
+    if fl < 1.0:
+        base_g = _settled_stand_gate(s) if gate_on_settled else s.get("ugate", 1.0)
+        gate = fl + (1.0 - fl) * base_g
+    else:
+        gate = 1.0
     return s["cw"] * gate * ((peak - float(threshold_nm)).clamp_min(0.0) / float(scale_nm)).square()
 
 
@@ -1106,6 +1134,7 @@ def leg_mech_power_l2(
     scale_w: float = 300.0,
     include_wheels: bool = False,
     fallen_scale: float = 1.0,
+    gate_on_settled: bool = False,
 ) -> torch.Tensor:
     """Penalizes high instantaneous mechanical power sum(|tau_i * dq_i|) to cut current spikes & battery sag."""
     s = _shared_state(env)
@@ -1113,7 +1142,11 @@ def leg_mech_power_l2(
     if include_wheels and "tau_whl" in s and "dq_whl" in s:
         p_mech = p_mech + (s["tau_whl"] * s["dq_whl"]).abs().sum(dim=1)
     fl = float(fallen_scale)
-    gate = (fl + (1.0 - fl) * s.get("ugate", 1.0)) if fl < 1.0 else 1.0
+    if fl < 1.0:
+        base_g = _settled_stand_gate(s) if gate_on_settled else s.get("ugate", 1.0)
+        gate = fl + (1.0 - fl) * base_g
+    else:
+        gate = 1.0
     return s["cw"] * gate * (p_mech / float(scale_w)).clamp(max=10.0).square()
 
 
@@ -1123,6 +1156,7 @@ def bus_regen_power_excess(
     scale_w: float = 160.0,
     max_excess: float = 15.0,
     fallen_scale: float = 1.0,
+    gate_on_settled: bool = False,
 ) -> torch.Tensor:
     """Suppresses shared-bus regenerative back-drive spikes sum(max(-tau_i * dq_i, 0)) across all 16 motors (prevents OV trips)."""
     s = _shared_state(env)
@@ -1131,7 +1165,11 @@ def bus_regen_power_excess(
         p_reg = p_reg + (-(s["tau_whl"] * s["dq_whl"])).clamp_min(0.0).sum(dim=1)
     ex = ((p_reg - float(threshold_w)).clamp_min(0.0) / float(scale_w)).square().clamp(max=float(max_excess))
     fl = float(fallen_scale)
-    gate = (fl + (1.0 - fl) * s.get("ugate", 1.0)) if fl < 1.0 else 1.0
+    if fl < 1.0:
+        base_g = _settled_stand_gate(s) if gate_on_settled else s.get("ugate", 1.0)
+        gate = fl + (1.0 - fl) * base_g
+    else:
+        gate = 1.0
     return s["cw"] * gate * ex
 
 
@@ -1201,6 +1239,7 @@ def leg_pos_soft_limits(
     calf_lo_soft: float = 0.08,
     calf_hi_soft: float = 2.92,
     calf_margin: float = 0.14,
+    fallen_scale: float = 1.0,
 ) -> torch.Tensor:
     """Penalizes legs crowding hard boundaries while leaving safe rollover range free (normalized mode for polish)."""
     s = _shared_state(env)
@@ -1234,7 +1273,9 @@ def leg_pos_soft_limits(
             + cn_lo.square().sum(dim=1)
             + cn_hi.square().sum(dim=1)
         )
-    return s["cw"] * pen
+    fl = float(fallen_scale)
+    gate = (fl + (1.0 - fl) * s.get("ugate", 1.0)) if fl < 1.0 else 1.0
+    return s["cw"] * gate * pen
 
 
 def fell_out_of_world(env, min_z: float = -5.0, max_lin_vel: float = 40.0) -> torch.Tensor:

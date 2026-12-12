@@ -39,6 +39,80 @@ from ..config import (
 )
 
 
+def _quat_mul_wxyz(a: torch.Tensor, b: torch.Tensor) -> torch.Tensor:
+    aw, ax, ay, az = a[..., 0], a[..., 1], a[..., 2], a[..., 3]
+    bw, bx, by, bz = b[..., 0], b[..., 1], b[..., 2], b[..., 3]
+    return torch.stack(
+        (
+            aw * bw - ax * bx - ay * by - az * bz,
+            aw * bx + ax * bw + ay * bz - az * by,
+            aw * by - ax * bz + ay * bw + az * bx,
+            aw * bz + ax * by - ay * bx + az * bw,
+        ),
+        dim=-1,
+    )
+
+
+def compute_slope_aligned_quat(
+    slope_gx: torch.Tensor,
+    slope_gy: torch.Tensor,
+    local_roll: torch.Tensor,
+    local_pitch: torch.Tensor,
+    local_yaw: torch.Tensor,
+) -> torch.Tensor:
+    """Compose exact (w,x,y,z) quaternion aligned to planar slope z = gx*x + gy*y with local (roll, pitch, yaw).
+
+    local_yaw=0 points nose uphill (+slope gradient), 180 deg points downhill, +-90 deg lies sideways across slope.
+    """
+    slope_mag = torch.sqrt(slope_gx * slope_gx + slope_gy * slope_gy + 1.0e-12)
+    theta = torch.atan(slope_mag)
+    psi = torch.atan2(slope_gy, slope_gx)
+    z0 = torch.zeros_like(theta)
+
+    def _qz(a: torch.Tensor) -> torch.Tensor:
+        return torch.stack((torch.cos(0.5 * a), z0, z0, torch.sin(0.5 * a)), dim=-1)
+
+    def _qy(a: torch.Tensor) -> torch.Tensor:
+        return torch.stack((torch.cos(0.5 * a), z0, torch.sin(0.5 * a), z0), dim=-1)
+
+    def _qx(a: torch.Tensor) -> torch.Tensor:
+        return torch.stack((torch.cos(0.5 * a), torch.sin(0.5 * a), z0, z0), dim=-1)
+
+    q_slope = _quat_mul_wxyz(_qz(psi), _qy(-theta))
+    q_local = _quat_mul_wxyz(_quat_mul_wxyz(_qz(local_yaw), _qy(local_pitch)), _qx(local_roll))
+    q = _quat_mul_wxyz(q_slope, q_local)
+    return q / torch.linalg.vector_norm(q, dim=-1, keepdim=True).clamp_min(1.0e-8)
+
+
+def _extract_local_slope_from_hits(
+    hits_z: torch.Tensor,
+    valid: torch.Tensor,
+    *,
+    inner_offset_m: float = 0.32,
+    wall_jump_m: float = RECOVERY_WALL_RAY_JUMP_M,
+    min_slope_deg: float = 10.0,
+    max_slope_deg: float = 32.0,
+    max_planarity_err_m: float = 0.045,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Fit local planar slope (gx=dz/dx, gy=dz/dy, is_slope) from inner 5 rays [0,+x,-x,+y,-y] with zero extra raycasts."""
+    safe_lo = torch.where(valid, hits_z, torch.full_like(hits_z, 1.0e6))
+    z_min = torch.where(valid.any(dim=1), safe_lo.amin(dim=1), torch.zeros(hits_z.shape[0], device=hits_z.device, dtype=hits_z.dtype))
+    floor_ok = valid & ((hits_z - z_min.unsqueeze(1)) <= float(wall_jump_m))
+    inner_ok = floor_ok[:, :5].all(dim=1)
+    span = 2.0 * float(inner_offset_m)
+    gx = torch.where(inner_ok, (hits_z[:, 1] - hits_z[:, 2]) / span, torch.zeros_like(z_min))
+    gy = torch.where(inner_ok, (hits_z[:, 3] - hits_z[:, 4]) / span, torch.zeros_like(z_min))
+    mid_err = (0.25 * (hits_z[:, 1] + hits_z[:, 2] + hits_z[:, 3] + hits_z[:, 4]) - hits_z[:, 0]).abs()
+    slope_mag = torch.sqrt(gx * gx + gy * gy)
+    is_slope = (
+        inner_ok
+        & (mid_err <= float(max_planarity_err_m))
+        & (slope_mag >= math.tan(math.radians(min_slope_deg)))
+        & (slope_mag <= math.tan(math.radians(max_slope_deg)))
+    )
+    return gx, gy, is_slope
+
+
 def _filter_wall_rays_from_hits(
     hits_z: torch.Tensor,
     valid: torch.Tensor,
@@ -72,9 +146,9 @@ def _filter_wall_rays_from_hits(
 
 
 def _query_footprint_ground_stats(
-    env, xy: torch.Tensor, fallback_z: torch.Tensor
-) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, str]:
-    """Query exact 13-point wall-proof footprint ground height, floor span & inner wall-clip flag on GPU."""
+    env, xy: torch.Tensor, fallback_z: torch.Tensor, *, return_slope: bool = False
+):
+    """Query exact 13-point wall-proof footprint ground height, floor span, inner wall-clip & optional local slope on GPU."""
     n = xy.shape[0]
     dev = xy.device
     dtype = xy.dtype
@@ -157,9 +231,16 @@ def _query_footprint_ground_stats(
             pass
 
     if hits_z is None or valid is None:
-        return fallback_z, torch.zeros_like(fallback_z), torch.zeros(n, dtype=torch.bool, device=dev), "fallback"
+        z0 = torch.zeros_like(fallback_z)
+        b0 = torch.zeros(n, dtype=torch.bool, device=dev)
+        if return_slope:
+            return fallback_z, z0, b0, "fallback", z0, z0, b0
+        return fallback_z, z0, b0, "fallback"
 
     z_max, z_span, inner_wall_clip = _filter_wall_rays_from_hits(hits_z, valid, fallback_z, inner_count=5)
+    if return_slope:
+        slope_gx, slope_gy, is_slope = _extract_local_slope_from_hits(hits_z, valid)
+        return z_max, z_span, inner_wall_clip, method, slope_gx, slope_gy, is_slope
     return z_max, z_span, inner_wall_clip, method
 
 
@@ -266,26 +347,38 @@ def reset_recovery_full_pose(
         return torch.stack((torch.where(on_feat, dx_o, dx_i), torch.where(on_feat, dy_o, dy_i)), dim=-1)
 
     xy = origins[:, :2] + _sample_tile_xy(n)
-    z_ground, z_span, wall_clip, ray_method = _query_footprint_ground_stats(env, xy, origins[:, 2])
+    z_ground, z_span, wall_clip, ray_method, slope_gx, slope_gy, is_slope = _query_footprint_ground_stats(
+        env, xy, origins[:, 2], return_slope=True
+    )
     wall_resamples = int(wall_clip.sum().item()) if wall_clip.any() else 0
     for _pass in range(3):
         if not wall_clip.any():
             break
         bad_idx = torch.nonzero(wall_clip, as_tuple=False).squeeze(-1)
         xy_try = origins[bad_idx, :2] + _sample_tile_xy(len(bad_idx))
-        zg_t, zs_t, wc_t, _ = _query_footprint_ground_stats(env, xy_try, origins[bad_idx, 2])
+        zg_t, zs_t, wc_t, _, gx_t, gy_t, sl_t = _query_footprint_ground_stats(
+            env, xy_try, origins[bad_idx, 2], return_slope=True
+        )
         xy[bad_idx] = xy_try
         z_ground[bad_idx] = zg_t
         z_span[bad_idx] = zs_t
         wall_clip[bad_idx] = wc_t
+        slope_gx[bad_idx] = gx_t
+        slope_gy[bad_idx] = gy_t
+        is_slope[bad_idx] = sl_t
     if wall_clip.any():
         # Final guarantee: snap any remaining wall-clipping env cleanly to open cross-corridor center (origin)
         bad_idx = torch.nonzero(wall_clip, as_tuple=False).squeeze(-1)
         xy[bad_idx] = origins[bad_idx, :2]
-        zg_t, zs_t, wc_t, _ = _query_footprint_ground_stats(env, xy[bad_idx], origins[bad_idx, 2])
+        zg_t, zs_t, wc_t, _, gx_t, gy_t, sl_t = _query_footprint_ground_stats(
+            env, xy[bad_idx], origins[bad_idx, 2], return_slope=True
+        )
         z_ground[bad_idx] = zg_t
         z_span[bad_idx] = zs_t
         wall_clip[bad_idx] = wc_t
+        slope_gx[bad_idx] = gx_t
+        slope_gy[bad_idx] = gy_t
+        is_slope[bad_idx] = sl_t
 
     # Loud one-time reset coordinate audit so silent fallback or wall-top spawns can NEVER go unnoticed!
     if n >= 64 and not getattr(env, "_recovery_reset_audited", False):
@@ -441,12 +534,37 @@ def reset_recovery_full_pose(
     pitch = torch.where(m4, pitch_sign * (math.radians(38.0) + torch.rand(n, device=dev, dtype=dtype) * math.radians(40.0)), pitch)
     clearance = torch.where(m4, 0.52 + torch.rand(n, device=dev, dtype=dtype) * 0.16, clearance)
 
-    # 3. Dynamic drop / residual tumble velocity for 30% of episodes (or all Cat 4; NEVER on static_flat!)
-    is_dynamic = (m4 | (torch.rand(n, device=dev) < 0.30)) & (~static_flat)
+    # 3. Slope-aligned longitudinal supine (yaw=0/180) & head-uphill side-lying (yaw=0, roll=+-95) injection
+    #    on 10..32 deg planar slopes so |g_x|=0.34..0.45 poses are dense in-distribution instead of OOD stalls!
+    slope_align_mask = is_slope & (m2 | m3) & (torch.rand(n, device=dev) < 0.40)
+    is_dynamic = (m4 | (torch.rand(n, device=dev) < 0.30)) & (~static_flat) & (~slope_align_mask)
     extra_drop = torch.where(is_dynamic & (~m4), 0.14 + torch.rand(n, device=dev, dtype=dtype) * 0.24, torch.zeros_like(clearance))
-    pos_z = z_ground + clearance + extra_drop
+    slope_clr = torch.where(m3, 0.22 + torch.rand(n, device=dev, dtype=dtype) * 0.04, 0.30 + torch.rand(n, device=dev, dtype=dtype) * 0.05)
+    eff_clearance = torch.where(slope_align_mask, slope_clr, clearance)
+    pos_z = z_ground + eff_clearance + extra_drop
 
     quat = quat_from_euler_xyz(roll, pitch, yaw)
+    if slope_align_mask.any():
+        # Cardinal slope headings: 40% nose uphill (0), 25% nose downhill (180), 35% cross-slope (+-90) + +-10 deg jitter
+        hy = torch.rand(n, device=dev)
+        yaw_card = torch.where(
+            hy < 0.40,
+            torch.zeros(n, device=dev, dtype=dtype),
+            torch.where(
+                hy < 0.65,
+                torch.full((n,), math.pi, device=dev, dtype=dtype),
+                side_sign * (0.5 * math.pi),
+            ),
+        )
+        loc_yaw = yaw_card + (torch.rand(n, device=dev, dtype=dtype) * 2.0 - 1.0) * math.radians(10.0)
+        loc_roll = torch.where(
+            m3,
+            side_sign * (math.pi - torch.rand(n, device=dev, dtype=dtype) * math.radians(4.0)),
+            side_sign * (math.radians(92.0) + (torch.rand(n, device=dev, dtype=dtype) * 2.0 - 1.0) * math.radians(8.0)),
+        )
+        loc_pitch = (torch.rand(n, device=dev, dtype=dtype) * 2.0 - 1.0) * math.radians(3.0)
+        q_slope_aligned = compute_slope_aligned_quat(slope_gx, slope_gy, loc_roll, loc_pitch, loc_yaw)
+        quat = torch.where(slope_align_mask.unsqueeze(-1), q_slope_aligned, quat)
     root_pose = torch.cat((xy, pos_z.unsqueeze(-1), quat), dim=-1)
 
     root_vel = torch.zeros((n, 6), device=dev, dtype=dtype)
@@ -497,10 +615,11 @@ def reset_recovery_full_pose(
     robot.write_root_velocity_to_sim_index(root_velocity=root_vel, env_ids=ids)
     robot.write_joint_state_to_sim_index(position=q_init, velocity=dq_init, env_ids=ids)
 
-    # Track per-episode fall origin, category & reset upright streak counters
+    # Track per-episode fall origin, category & reset upright streak counters (exact tilt from final quat!)
     env._recovery_init_xy[ids] = xy
     env._recovery_init_cat[ids] = cat
-    env._recovery_prev_theta[ids] = torch.acos((torch.cos(roll) * torch.cos(pitch)).clamp(-0.9999, 0.9999))
+    neg_gz_init = (1.0 - 2.0 * (quat[:, 1].square() + quat[:, 2].square())).clamp(-0.9999, 0.9999)
+    env._recovery_prev_theta[ids] = torch.acos(neg_gz_init)
     env._recovery_upright_streak[ids] = 0
     env._recovery_ever_succeeded[ids] = False
 
