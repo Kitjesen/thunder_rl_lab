@@ -645,30 +645,59 @@ def intended_lin_vel_xy(env, command_name: str = 'base_velocity') -> torch.Tenso
     return torch.stack((vx, vy), dim=1)
 
 
+def _level_gated_terrain_mask(env, terrains, max_level: int | None, device) -> torch.Tensor:
+    """Boolean mask for ``terrains``, optionally restricted to ``terrain_levels <= max_level``."""
+    mask = _terrain_type_mask(env, terrains)
+    if max_level is not None:
+        scene = getattr(env, 'scene', None)
+        terrain = getattr(scene, 'terrain', None) if scene is not None else None
+        if terrain is None and isinstance(scene, dict):
+            terrain = scene.get('terrain')
+        t_levels = getattr(terrain, 'terrain_levels', None) if terrain is not None else None
+        if t_levels is not None:
+            lv = tensor(t_levels).to(device=device, dtype=torch.long)
+            mask = mask & (lv <= int(max_level))
+    return mask
+
+
 def intended_track_lin_vel_xy_exp(
     env,
     std: float = 0.5,
     command_name: str = 'base_velocity',
     smooth_std: float | None = None,
     smooth_terrains: tuple[str, ...] | None = None,
+    medium_std: float | None = None,
+    medium_terrains: tuple[str, ...] | None = None,
+    medium_level_gated_terrains: tuple[str, ...] | None = None,
+    medium_max_level: int | None = None,
 ) -> torch.Tensor:
     """Exponential XY velocity tracking evaluated in the intended-heading frame.
 
-    When ``smooth_std`` and ``smooth_terrains`` are supplied, applies a sharper velocity
-    Gaussian strictly on smooth/crossfall terrains while keeping steep stairs & rough
-    obstacles on the calmer ``std``.
+    Supports three optional precision tiers while staying 100% L/R mirror invariant:
+    - ``std`` (default 0.50): calm baseline on extreme blind L7-L9 stairs & rough/pavers;
+    - ``medium_std`` (e.g. 0.40): sharper tracking on slopes, crossfall, curbs, downstairs & L0-L6 upstairs;
+    - ``smooth_std`` (e.g. 0.30): tightest tracking strictly on flat ground.
     """
     cmd_xy = env.command_manager.get_command(command_name)[:, :2]
     vel_xy = intended_lin_vel_xy(env, command_name=command_name)
     err_sq = torch.sum(torch.square(cmd_xy - vel_xy), dim=1)
-    var = float(std) ** 2
+    var: float | torch.Tensor = float(std) ** 2
+    if medium_std is not None and (medium_terrains or medium_level_gated_terrains):
+        on_medium = (
+            _terrain_type_mask(env, medium_terrains)
+            if medium_terrains
+            else torch.zeros(err_sq.shape, dtype=torch.bool, device=err_sq.device)
+        )
+        if medium_level_gated_terrains:
+            on_medium = on_medium | _level_gated_terrain_mask(
+                env, medium_level_gated_terrains, medium_max_level, err_sq.device
+            )
+        base_var = var if isinstance(var, torch.Tensor) else torch.full_like(err_sq, var)
+        var = torch.where(on_medium, torch.full_like(err_sq, float(medium_std) ** 2), base_var)
     if smooth_std is not None and smooth_terrains:
         on_smooth = _terrain_type_mask(env, smooth_terrains)
-        var = torch.where(
-            on_smooth,
-            torch.full_like(err_sq, float(smooth_std) ** 2),
-            torch.full_like(err_sq, var),
-        )
+        base_var = var if isinstance(var, torch.Tensor) else torch.full_like(err_sq, var)
+        var = torch.where(on_smooth, torch.full_like(err_sq, float(smooth_std) ** 2), base_var)
     return torch.exp(-err_sq / var)
 
 
@@ -695,9 +724,14 @@ def velocity_stall_penalty(
     flat_target_ratio: float | None = None,
     stairs_down_target_ratio: float | None = None,
     stairs_down_terrains=STAIRS_DOWN_TERRAINS,
+    stairs_up_low_target_ratio: float | None = None,
+    stairs_up_low_terrains=STAIRS_UP_TERRAINS,
+    stairs_up_low_max_level: int | None = None,
     deep_stall_ratio: float = 0.0,
     deep_stall_scale: float = 0.0,
     deep_stall_terrains=None,
+    deep_stall_level_gated_terrains=None,
+    deep_stall_max_level: int | None = None,
     hold_drift_scale: float = 0.0,
     hold_l1_scale: float = 0.0,
     hold_cmd_max: float = 0.05,
@@ -708,10 +742,12 @@ def velocity_stall_penalty(
 
     Evaluated in the intended-heading frame (``intended_lin_vel_xy``): exact 0.0 when advancing at
     >= ``target_ratio`` along intended heading; optionally enforces distinct ratios on smooth slopes
-    (``smooth_target_ratio``), flat ground (``flat_target_ratio``), and descending stairs
-    (``stairs_down_target_ratio``), plus an optional convex deep-stall kicker strictly below
-    ``deep_stall_ratio`` on ``deep_stall_terrains`` to crush Step-1/lip hesitation without rushing
-    steady climbs. Exact L/R mirror invariant.
+    (``smooth_target_ratio``), flat ground (``flat_target_ratio``), descending stairs
+    (``stairs_down_target_ratio``), and level-gated L0-L6 ascending stairs
+    (``stairs_up_low_target_ratio``), plus an optional convex deep-stall kicker strictly below
+    ``deep_stall_ratio`` on ``deep_stall_terrains`` and ``deep_stall_level_gated_terrains``
+    (levels <= ``deep_stall_max_level``) to crush Step-1/2 & slope-crest hesitation without rushing
+    extreme L7-L9 blind climbs. Exact L/R mirror invariant.
     """
     cmd = env.command_manager.get_command(command_name)
     cmd_xy = cmd[:, :2]
@@ -730,12 +766,23 @@ def velocity_stall_penalty(
     if stairs_down_target_ratio is not None and stairs_down_terrains:
         on_down = _terrain_type_mask(env, stairs_down_terrains)
         eff_ratio = torch.where(on_down, max(float(stairs_down_target_ratio), 1.0e-3), eff_ratio)
+    if stairs_up_low_target_ratio is not None and stairs_up_low_terrains:
+        on_up_low = _level_gated_terrain_mask(env, stairs_up_low_terrains, stairs_up_low_max_level, ratio.device)
+        eff_ratio = torch.where(on_up_low, max(float(stairs_up_low_target_ratio), 1.0e-3), eff_ratio)
     deficit = (1.0 - ratio / eff_ratio).clamp(min=0.0, max=float(max_deficit))
     if float(deep_stall_ratio) > 0.0 and float(deep_stall_scale) > 0.0:
         deep_def = (1.0 - ratio / max(float(deep_stall_ratio), 1.0e-3)).clamp(min=0.0, max=1.5)
         deep_add = float(deep_stall_scale) * deep_def.square()
-        if deep_stall_terrains:
-            on_deep = _terrain_type_mask(env, deep_stall_terrains)
+        if deep_stall_terrains or deep_stall_level_gated_terrains:
+            on_deep = (
+                _terrain_type_mask(env, deep_stall_terrains)
+                if deep_stall_terrains
+                else torch.zeros(ratio.shape, dtype=torch.bool, device=ratio.device)
+            )
+            if deep_stall_level_gated_terrains:
+                on_deep = on_deep | _level_gated_terrain_mask(
+                    env, deep_stall_level_gated_terrains, deep_stall_max_level, ratio.device
+                )
             deep_add = torch.where(on_deep, deep_add, 0.0)
         deficit = (deficit + deep_add).clamp(max=float(max_deficit))
     active = cmd_speed > float(min_cmd_speed)

@@ -335,12 +335,17 @@ class FullContractTest(unittest.TestCase):
             grace_steps=FRESH_VELOCITY_STALL_GRACE_STEPS,
             smooth_target_ratio=FRESH_VELOCITY_STALL_SMOOTH_TARGET_RATIO,
             smooth_terrains=mdp.SMOOTH_ROLLING_TERRAINS,
-            flat_target_ratio=0.85,
+            flat_target_ratio=0.92,
             stairs_down_target_ratio=0.62,
             stairs_down_terrains=mdp.STAIRS_DOWN_TERRAINS,
-            deep_stall_ratio=0.25,
-            deep_stall_scale=0.60,
-            deep_stall_terrains=mdp.STAIRS_DOWN_TERRAINS + ('slope_bridge', 'crossfall'),
+            stairs_up_low_target_ratio=0.56,
+            stairs_up_low_terrains=mdp.STAIRS_UP_TERRAINS,
+            stairs_up_low_max_level=6,
+            deep_stall_ratio=0.30,
+            deep_stall_scale=0.70,
+            deep_stall_terrains=mdp.STAIRS_DOWN_TERRAINS + ('slope_bridge', 'crossfall', 'single_curb_step'),
+            deep_stall_level_gated_terrains=mdp.STAIRS_UP_TERRAINS,
+            deep_stall_max_level=6,
             hold_drift_scale=FRESH_HILL_HOLD_DRIFT_SCALE,
             hold_l1_scale=FRESH_HILL_HOLD_L1_SCALE,
             hold_cmd_max=FRESH_HILL_HOLD_CMD_MAX,
@@ -464,10 +469,20 @@ class FullContractTest(unittest.TestCase):
             'flat_lateral_ang_vel_l2','joint_acc_wheel_l2',
         ):
             self.assertIsNone(getattr(fresh,name),name)
+        from thunder_lab3.tasks.thunder.config import (
+            FRESH_TRACK_LIN_VEL_XY_MEDIUM_LEVEL_GATED_TERRAINS,
+            FRESH_TRACK_LIN_VEL_XY_MEDIUM_MAX_LEVEL,
+            FRESH_TRACK_LIN_VEL_XY_MEDIUM_STD,
+            FRESH_TRACK_LIN_VEL_XY_MEDIUM_TERRAINS,
+        )
         self.assertEqual(fresh.track_lin_vel_xy_exp.params,{
             'command_name':'base_velocity','std':FRESH_TRACK_LIN_VEL_XY_STD,
             'smooth_std':FRESH_TRACK_LIN_VEL_XY_SMOOTH_STD,
-            'smooth_terrains':('flat',)})
+            'smooth_terrains':('flat',),
+            'medium_std':FRESH_TRACK_LIN_VEL_XY_MEDIUM_STD,
+            'medium_terrains':FRESH_TRACK_LIN_VEL_XY_MEDIUM_TERRAINS,
+            'medium_level_gated_terrains':FRESH_TRACK_LIN_VEL_XY_MEDIUM_LEVEL_GATED_TERRAINS,
+            'medium_max_level':FRESH_TRACK_LIN_VEL_XY_MEDIUM_MAX_LEVEL})
         self.assertEqual(fresh.track_ang_vel_z_exp.params,{'command_name':'base_velocity','std':FRESH_TRACK_YAW_STD})
         self.assertEqual(fresh.action_rate_l2.params,{'max_penalty':20.})
         self.assertEqual(fresh.action_smoothness_l2.params,{'max_penalty':50.})
@@ -2507,11 +2522,11 @@ class FullContractTest(unittest.TestCase):
         )
         self.assertAlmostEqual(FRESH_TRACK_LIN_VEL_XY_WEIGHT, 3.0, places=6)
         self.assertAlmostEqual(FRESH_TRACK_LIN_VEL_XY_STD, 0.50, places=6)
-        self.assertAlmostEqual(FRESH_TRACK_LIN_VEL_XY_SMOOTH_STD, 0.36, places=6)
+        self.assertAlmostEqual(FRESH_TRACK_LIN_VEL_XY_SMOOTH_STD, 0.30, places=6)
         self.assertAlmostEqual(FRESH_TRACK_ANG_VEL_Z_WEIGHT, 1.5, places=6)
         self.assertAlmostEqual(FRESH_ANG_VEL_Z_ERR_L2_WEIGHT, -0.5, places=6)
         self.assertAlmostEqual(FRESH_VELOCITY_STALL_TARGET_RATIO, 0.50, places=6)
-        self.assertAlmostEqual(FRESH_VELOCITY_STALL_SMOOTH_TARGET_RATIO, 0.65, places=6)
+        self.assertAlmostEqual(FRESH_VELOCITY_STALL_SMOOTH_TARGET_RATIO, 0.72, places=6)
         self.assertAlmostEqual(FRESH_TOTAL_POWER_CAP_W, 450.0, places=6)
         self.assertAlmostEqual(FRESH_TOTAL_POWER_CAP_CLIMB_W, 450.0, places=6)
         self.assertAlmostEqual(FRESH_STAIR_WHEEL_LOCK_DEADBAND_MPS, 0.85, places=6)
@@ -2830,7 +2845,7 @@ class FullContractTest(unittest.TestCase):
         self.assertAlmostEqual(fresh_v74.height_options.climb_nose_margin_m, 0.0, places=6)
         self.assertEqual(fresh_v74.rewards.track_lin_vel_xy_exp.params['smooth_terrains'], ('flat',))
         self.assertEqual(fresh_v74.rewards.total_power_cap_l2.params['climb_terrains'], mdp.STAIRS_UP_TERRAINS)
-        self.assertAlmostEqual(fresh_v74.rewards.velocity_stall_penalty.params['smooth_target_ratio'], 0.65, places=6)
+        self.assertAlmostEqual(fresh_v74.rewards.velocity_stall_penalty.params['smooth_target_ratio'], FRESH_VELOCITY_STALL_SMOOTH_TARGET_RATIO, places=6)
         self.assertAlmostEqual(fresh_v74.rewards.velocity_stall_penalty.params['flat_target_ratio'], FRESH_VELOCITY_STALL_FLAT_TARGET_RATIO, places=6)
         self.assertAlmostEqual(fresh_v74.rewards.velocity_stall_penalty.params['stairs_down_target_ratio'], FRESH_VELOCITY_STALL_STAIRS_DOWN_TARGET_RATIO, places=6)
         self.assertAlmostEqual(fresh_v74.rewards.velocity_stall_penalty.params['deep_stall_ratio'], FRESH_VELOCITY_STALL_DEEP_RATIO, places=6)
@@ -3123,6 +3138,140 @@ class FullContractTest(unittest.TestCase):
         self.assertAlmostEqual(float(out[2]), exp_calm, places=5)        # L7 pyramid_stairs_inv stays 100% calm v0.7.7!
         self.assertAlmostEqual(float(out[3]), exp_firm, places=5)        # L9 offset_pavers stays firm!
         self.assertGreater(float(out[0]), float(out[2]))
+
+    def test_v0711_anti_hesitation_velocity_tracking_and_slope_bridge_friction(self):
+        from thunder_lab3.tasks.thunder.config import (
+            FRESH_TRACK_LIN_VEL_XY_MEDIUM_LEVEL_GATED_TERRAINS,
+            FRESH_TRACK_LIN_VEL_XY_MEDIUM_MAX_LEVEL,
+            FRESH_TRACK_LIN_VEL_XY_MEDIUM_STD,
+            FRESH_TRACK_LIN_VEL_XY_MEDIUM_TERRAINS,
+            FRESH_TRACK_LIN_VEL_XY_SMOOTH_STD,
+            FRESH_TRACK_LIN_VEL_XY_STD,
+            FRESH_VELOCITY_STALL_DEEP_MAX_LEVEL,
+            FRESH_VELOCITY_STALL_DEEP_RATIO,
+            FRESH_VELOCITY_STALL_DEEP_SCALE,
+            FRESH_VELOCITY_STALL_FLAT_TARGET_RATIO,
+            FRESH_VELOCITY_STALL_SMOOTH_TARGET_RATIO,
+            FRESH_VELOCITY_STALL_STAIRS_UP_LOW_MAX_LEVEL,
+            FRESH_VELOCITY_STALL_STAIRS_UP_LOW_TARGET_RATIO,
+            PER_SHAPE_FRICTION_JITTER_RANGE,
+            SLOPE_BRIDGE_FRICTION_RANGE,
+            UPHILL_SLOPE_LOW_FRICTION_RANGE,
+        )
+        from thunder_lab3.tasks.thunder.terrain_builders import build_slope_bridge_mesh
+
+        # 1) Physics floor check: slope_bridge covers real dry concrete mu=0.85 and stays climbable at 30 deg
+        self.assertLess(SLOPE_BRIDGE_FRICTION_RANGE[0], 0.85)
+        self.assertGreater(SLOPE_BRIDGE_FRICTION_RANGE[1], 0.85)
+        self.assertGreater(
+            SLOPE_BRIDGE_FRICTION_RANGE[0] * PER_SHAPE_FRICTION_JITTER_RANGE[0],
+            math.tan(math.radians(30.0)),
+        )
+        self.assertGreater(
+            UPHILL_SLOPE_LOW_FRICTION_RANGE[0] * PER_SHAPE_FRICTION_JITTER_RANGE[0],
+            math.tan(math.radians(40.0)),
+        )
+        # Sharp 2 cm seam at d >= 0.4 while staying watertight
+        sb_hi, _ = build_slope_bridge_mesh((8.0, 8.0), 0.8)
+        self.assertTrue(sb_hi.is_watertight)
+        xs_unique = np.unique(np.round(sb_hi.vertices[:, 0], 4))
+        self.assertIn(6.29, xs_unique)  # 4.0 + 2.29
+        self.assertIn(6.31, xs_unique)  # 4.0 + 2.31
+
+        # 2) 3-tier intended_track_lin_vel_xy_exp + level-gated velocity_stall_penalty + mirror invariance
+        # Envs:
+        # 0: flat @ L0 (+err)              -> smooth_std=0.30, flat_target_ratio=0.92, no deep_stall
+        # 1: flat @ L0 (-err, L/R mirror)  -> exact same tracking & stall as env 0
+        # 2: slope_bridge @ L9             -> medium_std=0.40, smooth_target_ratio=0.72, WITH deep_stall
+        # 3: pyramid_stairs_inv @ L6       -> medium_std=0.40, stairs_up_low=0.56, WITH deep_stall
+        # 4: pyramid_stairs_inv @ L7       -> calm std=0.50, target_ratio=0.50, NO deep_stall (L9 protected!)
+        # 5: offset_pavers @ L9            -> calm std=0.50, target_ratio=0.50, NO deep_stall
+        class _Scene(dict):
+            pass
+
+        cmds = torch.tensor([
+            [0.8, +0.2, 0.0],
+            [0.8, -0.2, 0.0],
+            [1.0,  0.0, 0.0],
+            [1.0,  0.0, 0.0],
+            [1.0,  0.0, 0.0],
+            [1.0,  0.0, 0.0],
+        ])
+        vels = torch.tensor([
+            [0.6, +0.1, 0.0],
+            [0.6, -0.1, 0.0],
+            [0.2,  0.0, 0.0],
+            [0.2,  0.0, 0.0],
+            [0.2,  0.0, 0.0],
+            [0.2,  0.0, 0.0],
+        ])
+        sc = _Scene(robot=NS(data=NS(root_lin_vel_b=NS(torch=vels))))
+        sc.terrain = NS(
+            cfg=NS(terrain_type='generator', terrain_generator=NS(sub_terrains={
+                'flat': None, 'slope_bridge': None, 'pyramid_stairs_inv': None, 'offset_pavers': None,
+            })),
+            terrain_types=torch.tensor([0, 0, 1, 2, 2, 3]),
+            terrain_levels=torch.tensor([0, 0, 9, 6, 7, 9]),
+        )
+        env = NS(
+            num_envs=6,
+            device=torch.device('cpu'),
+            episode_length_buf=torch.full((6,), 40),
+            scene=sc,
+            command_manager=NS(get_command=lambda _: cmds, get_term=lambda _: None),
+        )
+        masks = {
+            'flat': torch.tensor([True, True, False, False, False, False]),
+            'slope_bridge': torch.tensor([False, False, True, False, False, False]),
+            'pyramid_stairs_inv': torch.tensor([False, False, False, True, True, False]),
+            'offset_pavers': torch.tensor([False, False, False, False, False, True]),
+        }
+        with patch.object(mdp, 'get_terrain_masks', return_value=masks):
+            trk = mdp.intended_track_lin_vel_xy_exp(
+                env,
+                std=FRESH_TRACK_LIN_VEL_XY_STD,
+                smooth_std=FRESH_TRACK_LIN_VEL_XY_SMOOTH_STD,
+                smooth_terrains=('flat',),
+                medium_std=FRESH_TRACK_LIN_VEL_XY_MEDIUM_STD,
+                medium_terrains=FRESH_TRACK_LIN_VEL_XY_MEDIUM_TERRAINS,
+                medium_level_gated_terrains=FRESH_TRACK_LIN_VEL_XY_MEDIUM_LEVEL_GATED_TERRAINS,
+                medium_max_level=FRESH_TRACK_LIN_VEL_XY_MEDIUM_MAX_LEVEL,
+            )
+            stl = mdp.velocity_stall_penalty(
+                env,
+                target_ratio=0.50,
+                smooth_target_ratio=FRESH_VELOCITY_STALL_SMOOTH_TARGET_RATIO,
+                smooth_terrains=mdp.SMOOTH_ROLLING_TERRAINS,
+                flat_target_ratio=FRESH_VELOCITY_STALL_FLAT_TARGET_RATIO,
+                stairs_down_target_ratio=0.62,
+                stairs_down_terrains=mdp.STAIRS_DOWN_TERRAINS,
+                stairs_up_low_target_ratio=FRESH_VELOCITY_STALL_STAIRS_UP_LOW_TARGET_RATIO,
+                stairs_up_low_terrains=mdp.STAIRS_UP_TERRAINS,
+                stairs_up_low_max_level=FRESH_VELOCITY_STALL_STAIRS_UP_LOW_MAX_LEVEL,
+                deep_stall_ratio=FRESH_VELOCITY_STALL_DEEP_RATIO,
+                deep_stall_scale=FRESH_VELOCITY_STALL_DEEP_SCALE,
+                deep_stall_terrains=mdp.STAIRS_DOWN_TERRAINS + ('slope_bridge', 'crossfall', 'single_curb_step'),
+                deep_stall_level_gated_terrains=mdp.STAIRS_UP_TERRAINS,
+                deep_stall_max_level=FRESH_VELOCITY_STALL_DEEP_MAX_LEVEL,
+            )
+
+        # Tracking exactness & mirror invariance
+        self.assertAlmostEqual(float(trk[0]), math.exp(-(0.2**2 + 0.1**2) / (0.30**2)), places=6)
+        self.assertAlmostEqual(float(trk[0]), float(trk[1]), places=6)  # exact L/R mirror!
+        self.assertAlmostEqual(float(trk[2]), math.exp(-(0.8**2) / (0.40**2)), places=6)
+        self.assertAlmostEqual(float(trk[3]), math.exp(-(0.8**2) / (0.40**2)), places=6)
+        self.assertAlmostEqual(float(trk[4]), math.exp(-(0.8**2) / (0.50**2)), places=6)  # L7 calm!
+        self.assertAlmostEqual(float(trk[5]), math.exp(-(0.8**2) / (0.50**2)), places=6)  # pavers calm!
+        self.assertLess(float(trk[3]), float(trk[4]))  # sharper gradient on L6 than L7
+
+        # Stall exactness & level gating (L7+ and pavers stay 100% calm without deep_stall)
+        self.assertAlmostEqual(float(stl[0]), float(stl[1]), places=6)  # exact L/R mirror!
+        deep_kicker = FRESH_VELOCITY_STALL_DEEP_SCALE * ((1.0 - 0.20 / FRESH_VELOCITY_STALL_DEEP_RATIO) ** 2)
+        self.assertAlmostEqual(float(stl[2]), (1.0 - 0.20 / 0.72) + deep_kicker, places=5)
+        self.assertAlmostEqual(float(stl[3]), (1.0 - 0.20 / 0.56) + deep_kicker, places=5)
+        self.assertAlmostEqual(float(stl[4]), 1.0 - 0.20 / 0.50, places=5)  # L7 exempt!
+        self.assertAlmostEqual(float(stl[5]), 1.0 - 0.20 / 0.50, places=5)  # pavers exempt!
+        self.assertGreater(float(stl[3]), float(stl[4]))
 
 
 if __name__=='__main__':unittest.main()

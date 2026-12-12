@@ -160,6 +160,10 @@ from .config import (
     FRESH_TOTAL_POWER_MAX_PENALTY,
     FRESH_TOTAL_POWER_SCALE_W,
     FRESH_TRACK_ANG_VEL_Z_WEIGHT,
+    FRESH_TRACK_LIN_VEL_XY_MEDIUM_LEVEL_GATED_TERRAINS,
+    FRESH_TRACK_LIN_VEL_XY_MEDIUM_MAX_LEVEL,
+    FRESH_TRACK_LIN_VEL_XY_MEDIUM_STD,
+    FRESH_TRACK_LIN_VEL_XY_MEDIUM_TERRAINS,
     FRESH_TRACK_LIN_VEL_XY_SMOOTH_STD,
     FRESH_TRACK_LIN_VEL_XY_STD,
     FRESH_TRACK_LIN_VEL_XY_WEIGHT,
@@ -174,6 +178,7 @@ from .config import (
     FRESH_UNEVEN_STUMBLE_REVERSE_SCRUB_SCALE,
     FRESH_UNEVEN_STUMBLE_WALL_SCRUB_SCALE,
     FRESH_UNEVEN_STUMBLE_WEIGHT,
+    FRESH_VELOCITY_STALL_DEEP_MAX_LEVEL,
     FRESH_VELOCITY_STALL_DEEP_RATIO,
     FRESH_VELOCITY_STALL_DEEP_SCALE,
     FRESH_VELOCITY_STALL_FLAT_TARGET_RATIO,
@@ -182,6 +187,8 @@ from .config import (
     FRESH_VELOCITY_STALL_MIN_CMD,
     FRESH_VELOCITY_STALL_SMOOTH_TARGET_RATIO,
     FRESH_VELOCITY_STALL_STAIRS_DOWN_TARGET_RATIO,
+    FRESH_VELOCITY_STALL_STAIRS_UP_LOW_MAX_LEVEL,
+    FRESH_VELOCITY_STALL_STAIRS_UP_LOW_TARGET_RATIO,
     FRESH_VELOCITY_STALL_TARGET_RATIO,
     FRESH_VELOCITY_STALL_WEIGHT,
     FRESH_WHEEL_AIR_SPEED_MARGIN,
@@ -357,16 +364,20 @@ class FreshRewardsCfg(RewardsCfg):
     joint_pos_penalty=None
     flat_lateral_ang_vel_l2=None
     joint_acc_wheel_l2=None
-    # Heading-locked intended-frame XY tracking + yaw disobedience guard (kills 90/180-deg stair U-turn cheat).
+    # Heading-locked intended-frame XY tracking (3-tier: flat 0.30, slopes/curbs/down/L0-L6 up 0.40, L7-L9 & rough 0.50).
     track_lin_vel_xy_exp=RewardTermCfg(func=mdp.intended_track_lin_vel_xy_exp,weight=FRESH_TRACK_LIN_VEL_XY_WEIGHT,
         params={'command_name':'base_velocity','std':FRESH_TRACK_LIN_VEL_XY_STD,
                 'smooth_std':FRESH_TRACK_LIN_VEL_XY_SMOOTH_STD,
-                'smooth_terrains':('flat',)})
+                'smooth_terrains':('flat',),
+                'medium_std':FRESH_TRACK_LIN_VEL_XY_MEDIUM_STD,
+                'medium_terrains':FRESH_TRACK_LIN_VEL_XY_MEDIUM_TERRAINS,
+                'medium_level_gated_terrains':FRESH_TRACK_LIN_VEL_XY_MEDIUM_LEVEL_GATED_TERRAINS,
+                'medium_max_level':FRESH_TRACK_LIN_VEL_XY_MEDIUM_MAX_LEVEL})
     track_ang_vel_z_exp=RewardTermCfg(func=go2_rewards.track_ang_vel_z_exp,weight=FRESH_TRACK_ANG_VEL_Z_WEIGHT,
         params={'command_name':'base_velocity','std':FRESH_TRACK_YAW_STD})
     ang_vel_z_err_l2=RewardTermCfg(func=mdp.ang_vel_z_err_l2,weight=FRESH_ANG_VEL_Z_ERR_L2_WEIGHT,
         params={'command_name':'base_velocity','max_penalty':FRESH_ANG_VEL_Z_ERR_L2_MAX})
-    # Intended-heading anti-stall: exact v0.6.7 50% upstairs / 65% slope, 75% flat-only, 62% downstairs + <25% stair deep-stall kicker.
+    # Intended-heading anti-stall: 92% flat, 72% slope, 62% down, 56% L0-L6 up, 50% L7-L9/rough + <30% hesitation kicker (L7-L9 exempt!).
     velocity_stall_penalty=RewardTermCfg(func=mdp.velocity_stall_penalty,weight=FRESH_VELOCITY_STALL_WEIGHT,
         params={'command_name':'base_velocity','min_cmd_speed':FRESH_VELOCITY_STALL_MIN_CMD,
                 'target_ratio':FRESH_VELOCITY_STALL_TARGET_RATIO,'max_deficit':FRESH_VELOCITY_STALL_MAX_DEFICIT,
@@ -376,9 +387,14 @@ class FreshRewardsCfg(RewardsCfg):
                 'flat_target_ratio':FRESH_VELOCITY_STALL_FLAT_TARGET_RATIO,
                 'stairs_down_target_ratio':FRESH_VELOCITY_STALL_STAIRS_DOWN_TARGET_RATIO,
                 'stairs_down_terrains':mdp.STAIRS_DOWN_TERRAINS,
+                'stairs_up_low_target_ratio':FRESH_VELOCITY_STALL_STAIRS_UP_LOW_TARGET_RATIO,
+                'stairs_up_low_terrains':mdp.STAIRS_UP_TERRAINS,
+                'stairs_up_low_max_level':FRESH_VELOCITY_STALL_STAIRS_UP_LOW_MAX_LEVEL,
                 'deep_stall_ratio':FRESH_VELOCITY_STALL_DEEP_RATIO,
                 'deep_stall_scale':FRESH_VELOCITY_STALL_DEEP_SCALE,
-                'deep_stall_terrains':mdp.STAIRS_DOWN_TERRAINS+('slope_bridge','crossfall'),
+                'deep_stall_terrains':mdp.STAIRS_DOWN_TERRAINS+('slope_bridge','crossfall','single_curb_step'),
+                'deep_stall_level_gated_terrains':mdp.STAIRS_UP_TERRAINS,
+                'deep_stall_max_level':FRESH_VELOCITY_STALL_DEEP_MAX_LEVEL,
                 'hold_drift_scale':FRESH_HILL_HOLD_DRIFT_SCALE,
                 'hold_l1_scale':FRESH_HILL_HOLD_L1_SCALE,
                 'hold_cmd_max':FRESH_HILL_HOLD_CMD_MAX,

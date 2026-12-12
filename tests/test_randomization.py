@@ -31,6 +31,7 @@ from thunder_lab3.tasks.thunder.config import (
     PER_SHAPE_FRICTION_JITTER_RANGE,
     PUSH_ANG_RANGE_RAD_S,
     PUSH_VEL_RANGE_MPS,
+    SLOPE_BRIDGE_FRICTION_RANGE,
     SOLVER_NJMAX,
     TERRAIN_BASE_FRICTION,
     UPHILL_SLOPE_HIGH_FRICTION_RANGE,
@@ -346,19 +347,26 @@ class RandomizationTest(unittest.TestCase):
         asset_cfg.body_ids = slice(None)
         cfg = EventTermCfg(func=randomize_floor_material, mode="startup", params={"asset_cfg": asset_cfg})
         term = randomize_floor_material(cfg, env)
-        uphill_mask = torch.arange(n_envs) >= 200
+        uphill_mask = (torch.arange(n_envs) >= 200) & (torch.arange(n_envs) < 350)
+        bridge_mask = torch.arange(n_envs) >= 350
+        flat_mask = torch.arange(n_envs) < 200
         with patch("thunder_lab3.tasks.thunder.mdp.randomization.get_assigned_terrain_masks",
-                   return_value={"flat": ~uphill_mask, "hf_pyramid_slope_inv": uphill_mask}):
+                   return_value={"flat": flat_mask, "hf_pyramid_slope_inv": uphill_mask, "slope_bridge": bridge_mask}):
             term(env, None, asset_cfg)
         self.assertTrue(len(changed) == 1)
         other_mu = mu_buf[:200]
-        uphill_mu = mu_buf[200:]
+        uphill_mu = mu_buf[200:350]
+        bridge_mu = mu_buf[350:]
         # Clean Stage-1 normal floor friction [0.35, 1.50] with +-15% per-wheel jitter
         self.assertGreaterEqual(float(other_mu.min()), NORMAL_FLOOR_FRICTION_RANGE[0] * PER_SHAPE_FRICTION_JITTER_RANGE[0] - 1.0e-5)
         self.assertLessEqual(float(other_mu.max()), min(1.80, NORMAL_FLOOR_FRICTION_RANGE[1] * PER_SHAPE_FRICTION_JITTER_RANGE[1]) + 1.0e-5)
-        # Slope envs use physically climbable [1.00, 1.50] floor (with 0.85x jitter >= 0.850 > tan(40 deg))
+        # 40-deg slope envs use physically climbable [1.00, 1.50] floor (with 0.85x jitter >= 0.850 > tan(40 deg))
         self.assertGreaterEqual(float(uphill_mu.min()), UPHILL_SLOPE_LOW_FRICTION_RANGE[0] * PER_SHAPE_FRICTION_JITTER_RANGE[0] - 1.0e-5)
         self.assertLessEqual(float(uphill_mu.max()), min(1.80, UPHILL_SLOPE_HIGH_FRICTION_RANGE[1] * PER_SHAPE_FRICTION_JITTER_RANGE[1]) + 1.0e-5)
+        # slope_bridge envs cover real dry concrete mu=0.85 via SLOPE_BRIDGE_FRICTION_RANGE (0.72, 1.40)
+        self.assertGreaterEqual(float(bridge_mu.min()), SLOPE_BRIDGE_FRICTION_RANGE[0] * PER_SHAPE_FRICTION_JITTER_RANGE[0] - 1.0e-5)
+        self.assertLessEqual(float(bridge_mu.max()), min(1.80, SLOPE_BRIDGE_FRICTION_RANGE[1] * PER_SHAPE_FRICTION_JITTER_RANGE[1]) + 1.0e-5)
+        self.assertLess(float(bridge_mu.min()), 0.85)
 
 
 if __name__ == "__main__":

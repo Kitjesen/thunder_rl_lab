@@ -42,6 +42,7 @@ from ..config import (
     PER_SHAPE_FRICTION_JITTER_RANGE,
     PUSH_ANG_RANGE_RAD_S,
     PUSH_VEL_RANGE_MPS,
+    SLOPE_BRIDGE_FRICTION_RANGE,
     SOLVER_NJMAX,
     TERRAIN_BASE_FRICTION,
     UPHILL_SLOPE_HIGH_FRICTION_RANGE,
@@ -487,9 +488,11 @@ class randomize_floor_material(ManagerTermBase):
         shape_jitter_range: tuple[float, float] = PER_SHAPE_FRICTION_JITTER_RANGE,
         restitution_range: tuple[float, float] = (0.0, 0.5),
         clamp_range: tuple[float, float] = (0.18, 1.80),
-        uphill_slope_terrains: tuple[str, ...] = ("hf_pyramid_slope", "hf_pyramid_slope_inv", "slope_bridge"),
+        uphill_slope_terrains: tuple[str, ...] = ("hf_pyramid_slope", "hf_pyramid_slope_inv"),
         uphill_slope_low_range: tuple[float, float] = UPHILL_SLOPE_LOW_FRICTION_RANGE,
         uphill_slope_high_range: tuple[float, float] = UPHILL_SLOPE_HIGH_FRICTION_RANGE,
+        slope_bridge_terrains: tuple[str, ...] = ("slope_bridge",),
+        slope_bridge_friction_range: tuple[float, float] = SLOPE_BRIDGE_FRICTION_RANGE,
     ):
         del asset_cfg
         device = env.device
@@ -529,32 +532,54 @@ class randomize_floor_material(ManagerTermBase):
         if terrain is None and isinstance(scene_obj, dict):
             terrain = scene_obj.get("terrain")
         if (
-            uphill_slope_terrains
+            (uphill_slope_terrains or slope_bridge_terrains)
             and terrain is not None
             and hasattr(terrain, "terrain_types")
             and getattr(getattr(terrain, "cfg", None), "terrain_generator", None) is not None
         ):
             masks = get_assigned_terrain_masks(env)
-            uphill_all = None
-            for tname in uphill_slope_terrains:
-                m = masks.get(tname)
-                if m is not None:
-                    uphill_all = m if uphill_all is None else (uphill_all | m)
-            if uphill_all is not None:
-                uphill_sel = uphill_all[env_ids].to(device=device)
-                if bool(uphill_sel.any()):
-                    uphill_samples = sample_ceramic_tile_floor_friction(
-                        num_envs=num_envs,
-                        num_shapes=num_shapes,
-                        low_prob=low_friction_prob,
-                        low_range=uphill_slope_low_range,
-                        high_range=uphill_slope_high_range,
-                        shape_jitter=shape_jitter_range,
-                        clamp_range=clamp_range,
-                        device=device,
-                        dtype=friction_view.dtype,
-                    )
-                    friction_samples = torch.where(uphill_sel[:, None], uphill_samples, friction_samples)
+            if uphill_slope_terrains:
+                uphill_all = None
+                for tname in uphill_slope_terrains:
+                    m = masks.get(tname)
+                    if m is not None:
+                        uphill_all = m if uphill_all is None else (uphill_all | m)
+                if uphill_all is not None:
+                    uphill_sel = uphill_all[env_ids].to(device=device)
+                    if bool(uphill_sel.any()):
+                        uphill_samples = sample_ceramic_tile_floor_friction(
+                            num_envs=num_envs,
+                            num_shapes=num_shapes,
+                            low_prob=low_friction_prob,
+                            low_range=uphill_slope_low_range,
+                            high_range=uphill_slope_high_range,
+                            shape_jitter=shape_jitter_range,
+                            clamp_range=clamp_range,
+                            device=device,
+                            dtype=friction_view.dtype,
+                        )
+                        friction_samples = torch.where(uphill_sel[:, None], uphill_samples, friction_samples)
+            if slope_bridge_terrains:
+                bridge_all = None
+                for tname in slope_bridge_terrains:
+                    m = masks.get(tname)
+                    if m is not None:
+                        bridge_all = m if bridge_all is None else (bridge_all | m)
+                if bridge_all is not None:
+                    bridge_sel = bridge_all[env_ids].to(device=device)
+                    if bool(bridge_sel.any()):
+                        bridge_samples = sample_ceramic_tile_floor_friction(
+                            num_envs=num_envs,
+                            num_shapes=num_shapes,
+                            low_prob=low_friction_prob,
+                            low_range=slope_bridge_friction_range,
+                            high_range=slope_bridge_friction_range,
+                            shape_jitter=shape_jitter_range,
+                            clamp_range=clamp_range,
+                            device=device,
+                            dtype=friction_view.dtype,
+                        )
+                        friction_samples = torch.where(bridge_sel[:, None], bridge_samples, friction_samples)
         r_lo, r_hi = float(restitution_range[0]), float(restitution_range[1])
         restitution_samples = r_lo + (r_hi - r_lo) * torch.rand(
             (num_envs, num_shapes), device=device, dtype=restitution_view.dtype
@@ -607,9 +632,11 @@ def configure_randomization(cfg):
             "low_friction_prob": CERAMIC_TILE_FRICTION_PROB,
             "shape_jitter_range": PER_SHAPE_FRICTION_JITTER_RANGE,
             "restitution_range": (0.0, 0.5),
-            "uphill_slope_terrains": ("hf_pyramid_slope", "hf_pyramid_slope_inv", "slope_bridge"),
+            "uphill_slope_terrains": ("hf_pyramid_slope", "hf_pyramid_slope_inv"),
             "uphill_slope_low_range": UPHILL_SLOPE_LOW_FRICTION_RANGE,
             "uphill_slope_high_range": UPHILL_SLOPE_HIGH_FRICTION_RANGE,
+            "slope_bridge_terrains": ("slope_bridge",),
+            "slope_bridge_friction_range": SLOPE_BRIDGE_FRICTION_RANGE,
         },
     )
     cfg.events.randomize_actuator_gains = EventTermCfg(
