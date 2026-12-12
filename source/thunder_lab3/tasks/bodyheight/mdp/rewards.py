@@ -453,6 +453,38 @@ def bodyheight_hip_torque_deadband_l2(
     return (scale * raw).clamp(max=float(max_penalty))
 
 
+def bodyheight_flat_wheel_torque_fight_l2(
+    env,
+    asset_cfg: SceneEntityCfg,
+    command_name: str = "base_velocity",
+    height_command_name: str = "body_height",
+    axis_signs: tuple[float, ...] = URDF_WHEEL_AXIS_SIGNS,
+    lateral_std: float = 0.35,
+    yaw_std: float = 0.12,
+    max_penalty: float = 200.0,
+) -> torch.Tensor:
+    """Penalize wheel torque fighting strictly on straight flat cruise/standstill, never blocking L/R yaw torque.
+
+    Unlike generic flat_wheel_torque_fight_l2 (whose wide yaw decay still penalized +T/-T differential
+    yaw torque by -1.3..-4.2/step at wz=0.5..0.9 rad/s), this term gates strictly with yaw_std=0.12
+    and drops to 0.0 under low_stance_yaw_gate while same_side_wheel_fight_l2 guards front/rear fight.
+    """
+    tau = tensor(env.scene[asset_cfg.name].data.applied_torque)[:, asset_cfg.joint_ids]
+    signs = tau.new_tensor(axis_signs)
+    tau_fwd = tau * signs
+    mean_fwd = tau_fwd.mean(dim=1, keepdim=True)
+    var_cost = (tau_fwd - mean_fwd).square().sum(dim=1).clamp(max=float(max_penalty))
+
+    cmd = env.command_manager.get_command(command_name)
+    is_flat = _bodyheight_terrain_mask(env, ("flat",)).to(dtype=tau.dtype)
+    lat_gate = torch.exp(-(cmd[:, 1] / float(lateral_std)).square())
+    yaw_gate = torch.exp(-(cmd[:, 2] / float(yaw_std)).square())
+    if height_command_name in getattr(env.command_manager, "_terms", {}):
+        h_cmd = env.command_manager.get_command(height_command_name)[:, 0]
+        yaw_gate = yaw_gate * (1.0 - low_stance_yaw_gate(h_cmd, cmd))
+    return is_flat * lat_gate * yaw_gate * var_cost
+
+
 def bodyheight_same_side_wheel_fight_l2(
     env,
     asset_cfg: SceneEntityCfg,

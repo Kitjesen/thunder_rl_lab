@@ -110,6 +110,7 @@ from .mdp.rewards import (
     bodyheight_base_contact_termination,
     bodyheight_excess_tilt_l2,
     bodyheight_flat_orientation_l2,
+    bodyheight_flat_wheel_torque_fight_l2,
     bodyheight_hip_torque_deadband_l2,
     bodyheight_hip_tuck_l1,
     bodyheight_leg_symmetry_l2,
@@ -283,7 +284,7 @@ class BodyHeightRewardsCfg:
     )
     low_yaw_wheel_drive_bonus = RewardTermCfg(
         func=bodyheight_low_yaw_wheel_drive_bonus,
-        weight=1.50,
+        weight=2.00,
         params={
             "asset_cfg": WHEELS,
             "vel_command_name": "base_velocity",
@@ -392,13 +393,15 @@ class BodyHeightRewardsCfg:
         },
     )
     flat_wheel_torque_fight_l2 = RewardTermCfg(
-        func=thunder_mdp.flat_wheel_torque_fight_l2,
+        func=bodyheight_flat_wheel_torque_fight_l2,
         weight=-0.035,
         params={
             "asset_cfg": WHEELS,
             "command_name": "base_velocity",
+            "height_command_name": "body_height",
             "axis_signs": URDF_WHEEL_AXIS_SIGNS,
             "lateral_std": 0.35,
+            "yaw_std": 0.12,
         },
     )
     same_side_wheel_fight_l2 = RewardTermCfg(
