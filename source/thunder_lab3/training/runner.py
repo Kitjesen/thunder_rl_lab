@@ -258,6 +258,17 @@ class ThunderMoeCtsRunner(MoeCtsRunner):
                 if not clamped:
                     raise ValueError("Policy exposes neither std nor log_std for NEWPOSE_WARMSTART_MIN_STD")
 
+            # Cap initial fresh-Adam lr near the source checkpoint's converged lr so minibatch 1
+            # (where KL==0 bumps lr by 1.5x with zero Adam moments) never detonates a converged MoE-CTS policy.
+            saved_lr = saved.get("learning_rate")
+            if saved_lr is not None and math.isfinite(float(saved_lr)) and float(saved_lr) > 0.0:
+                ws_lr = min(float(self.alg.learning_rate), max(float(saved_lr) * 2.0, 4.0e-5))
+                self.alg.learning_rate = ws_lr
+                opt = getattr(self.alg, "optimizer", None)
+                if opt is not None:
+                    for group in opt.param_groups:
+                        group["lr"] = ws_lr
+
             self._prior_cumulative_updates = int(prior_updates)
             self._curriculum_schedule = {
                 "prior_updates": int(prior_updates),
