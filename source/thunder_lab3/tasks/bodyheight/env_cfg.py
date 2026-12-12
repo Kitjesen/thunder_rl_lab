@@ -274,7 +274,7 @@ class BodyHeightRewardsCfg:
     )
     low_yaw_anti_vibration_l2 = RewardTermCfg(
         func=BodyHeightLowYawAntiVibration,
-        weight=-0.50,
+        weight=-0.30,
         params={
             "asset_cfg": LEGS,
             "sensor_cfg": WHEEL_CONTACTS,
@@ -284,7 +284,7 @@ class BodyHeightRewardsCfg:
     )
     low_yaw_wheel_drive_bonus = RewardTermCfg(
         func=bodyheight_low_yaw_wheel_drive_bonus,
-        weight=1.60,
+        weight=1.80,
         params={
             "asset_cfg": WHEELS,
             "vel_command_name": "base_velocity",

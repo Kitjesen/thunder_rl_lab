@@ -103,23 +103,23 @@ class BodyHeightCommand(CommandTerm):
 
         u = torch.rand(k, device=dev)
         r = torch.rand(k, device=dev)
-        # 15% ultra-low slammed supercar [lo, lo+0.04], 20% low [lo+0.04, lo+0.14],
-        # 15% high [hi-0.04, hi], 15% X-pose dock (0.45-0.47 m), 35% uniform full range
+        # 25% ultra-low slammed supercar [lo, lo+0.04], 18% low [lo+0.04, lo+0.12],
+        # 12% high [hi-0.04, hi], 15% X-pose dock (0.45-0.47 m), 30% uniform full range
         span = (hi - lo).clamp_min(0.01)
         ulow_band = lo + r * torch.minimum(torch.full_like(lo, 0.04), span)
         low_lo = torch.minimum(lo + 0.04, hi)
-        low_band = low_lo + r * torch.minimum(torch.full_like(lo, 0.10), (hi - low_lo).clamp_min(0.0))
+        low_band = low_lo + r * torch.minimum(torch.full_like(lo, 0.08), (hi - low_lo).clamp_min(0.0))
         high_band = hi - r * torch.minimum(torch.full_like(hi, 0.04), span)
         dock_band = (HEIGHT_DOCK_M - 0.01 + 0.02 * r).clamp(lo, hi)
         unif = lo + r * span
 
         target = torch.where(
-            u < 0.15,
+            u < 0.25,
             ulow_band,
             torch.where(
-                u < 0.35,
+                u < 0.43,
                 low_band,
-                torch.where(u < 0.50, high_band, torch.where(u < 0.65, dock_band, unif)),
+                torch.where(u < 0.55, high_band, torch.where(u < 0.70, dock_band, unif)),
             ),
         )
         return target.clamp(lo, hi), lo, hi

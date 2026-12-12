@@ -106,7 +106,8 @@ LOW_HEIGHT_MIN_VX_CAP_MPS = 2.0
 LOW_HEIGHT_MIN_VY_CAP_MPS = 0.0
 LOW_HEIGHT_MIN_WZ_CAP_RAD_S = 0.90  # Strict zero-camber 0.08 m dry-ground spot-yaw cap (smoothly ramps to 2.0 rad/s at >=0.22 m)
 LOW_HEIGHT_OOD_YAW_CMD_PROB = 0.30  # 30% low-height yaw resamples feed unclamped joystick wz (up to +-2.0 rad/s) in obs while clamping target to cap
-LOW_YAW_ANTIVIB_TAPER_START_M = 0.185  # Full anti-vibration leg lock across 0.08-0.185 m, smoothly tapering to 0 at 0.20 m trot handoff
+LOW_YAW_ANTIVIB_TAPER_START_M = 0.155  # Full anti-vibration leg lock across 0.08-0.155 m, tapering smoothly to 0 at 0.19 m
+LOW_YAW_ANTIVIB_END_M = 0.190          # Strictly 0.0 above 0.19 m so 0.20-0.22 m diagonal trot stays 100% brisk & unaffected
 
 # Command mode probabilities (sum to 1.0; v0.3.7 boosts rapid e-stop/launch/reversal/speed-shift/yaw-reversal bursts to 28%)
 VEL_STANDSTILL_PROB = 0.12
@@ -368,15 +369,15 @@ def low_stance_yaw_gate(
     lin_std: float = 0.25,
     min_yaw_cmd: float = YAW_STALL_MIN_CMD_RAD_S,
 ) -> torch.Tensor:
-    """Smooth [0, 1] gate active strictly during low-stance (0.08-0.20 m) near-spot yaw turns.
+    """Smooth [0, 1] gate active strictly during low-stance (0.08-0.19 m) near-spot yaw turns.
 
-    Returns 1.0 for pure spot-yaw at h <= 0.185 m, smoothly tapers to 0.0 across 0.185-0.20 m
-    (clean handoff to elevated diagonal trot at >=0.20 m), decays smoothly with linear speed via
+    Returns 1.0 for pure spot-yaw at h <= 0.155 m, smoothly tapers to 0.0 across 0.155-0.19 m
+    (preserving crisp 0.20-0.22 m diagonal trot handoff), decays smoothly with linear speed via
     Gaussian(lin_std=0.25 m/s) so fast S-curves stay agile, and is strictly 0.0 when |wz| < 0.25.
     """
     h = heights_m.reshape(-1)
-    taper_span = max(float(PURE_YAW_TROT_MIN_HEIGHT_M) - float(LOW_YAW_ANTIVIB_TAPER_START_M), 1.0e-6)
-    h_gate = ((float(PURE_YAW_TROT_MIN_HEIGHT_M) - h) / taper_span).clamp(0.0, 1.0)
+    taper_span = max(float(LOW_YAW_ANTIVIB_END_M) - float(LOW_YAW_ANTIVIB_TAPER_START_M), 1.0e-6)
+    h_gate = ((float(LOW_YAW_ANTIVIB_END_M) - h) / taper_span).clamp(0.0, 1.0)
     cmd_lin = torch.linalg.vector_norm(cmd_vel[:, :2], dim=1)
     lin_gate = torch.exp(-(cmd_lin / max(float(lin_std), 1.0e-6)).square())
     yaw_active = (cmd_vel[:, 2].abs() >= float(min_yaw_cmd)).to(dtype=h.dtype)

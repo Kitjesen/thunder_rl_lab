@@ -164,12 +164,13 @@ def test_bodyheight_config_and_fk_symmetry():
     assert VERSION == "0.3.9"
     assert 0.15 <= LOW_HEIGHT_OOD_YAW_CMD_PROB <= 0.50
     g_test = low_stance_yaw_gate(
-        torch.tensor([0.08, 0.185, 0.1925, 0.20, 0.40, 0.08, 0.08, 0.14]),
+        torch.tensor([0.08, 0.155, 0.1725, 0.19, 0.22, 0.40, 0.08, 0.08, 0.14]),
         torch.tensor([
             [0.0, 0.0, 0.9],   # slammed pure yaw -> 1.0
             [0.0, 0.0, -2.0],  # boundary OOD full stick -> 1.0
-            [0.0, 0.0, 0.9],   # mid taper 0.1925 m -> ~0.5
-            [0.0, 0.0, 1.5],   # elevated trot threshold -> 0.0
+            [0.0, 0.0, 0.9],   # mid taper 0.1725 m -> ~0.5
+            [0.0, 0.0, 1.5],   # taper end 0.19 m -> 0.0
+            [0.0, 0.0, 1.8],   # 0.22 m elevated trot -> 0.0
             [0.0, 0.0, 2.0],   # high trot -> 0.0
             [0.0, 0.0, 0.0],   # standstill -> 0.0
             [1.8, 0.0, 0.0],   # straight sprint -> 0.0
@@ -179,9 +180,9 @@ def test_bodyheight_config_and_fk_symmetry():
     assert abs(g_test[0].item() - 1.0) < 1e-5
     assert abs(g_test[1].item() - 1.0) < 1e-5
     assert 0.4 < g_test[2].item() < 0.6
-    assert g_test[3].item() == 0.0 and g_test[4].item() == 0.0
-    assert g_test[5].item() == 0.0 and g_test[6].item() == 0.0
-    assert g_test[7].item() < 1e-3
+    assert g_test[3].item() == 0.0 and g_test[4].item() == 0.0 and g_test[5].item() == 0.0
+    assert g_test[6].item() == 0.0 and g_test[7].item() == 0.0
+    assert g_test[8].item() < 1e-3
     assert BODYHEIGHT_BASE_MASS_ADD_RANGE_KG == (-3.0, 20.0)
     assert BODYHEIGHT_COM_Z_RANGE_M == (-0.04, 0.12)
     assert BODYHEIGHT_WHEEL_FRICTION_RANGE_NM == (0.0, 2.8)
