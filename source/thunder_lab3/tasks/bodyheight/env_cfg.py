@@ -103,6 +103,7 @@ from .config import (
 )
 from .mdp.observations import NoisyBodyHeightFrame, bodyheight_critic_frame
 from .mdp.rewards import (
+    BodyHeightLowYawAntiVibration,
     BodyHeightPureYawTrotRhythm,
     body_height_error_l2,
     body_height_vz_tracking,
@@ -116,9 +117,12 @@ from .mdp.rewards import (
     bodyheight_same_side_wheel_fight_l2,
     bodyheight_standstill_drift_l2,
     bodyheight_thigh_antiflip_l2,
+    bodyheight_track_ang_vel_z_exp,
     bodyheight_undesired_contacts,
     bodyheight_wheel_airborne,
+    bodyheight_wheel_power,
     bodyheight_wheel_slip_l2,
+    bodyheight_wheel_torques_l2,
     bodyheight_yaw_progress_bonus,
     bodyheight_yaw_stall_penalty_l2,
     height_adaptive_posture_l2,
@@ -235,33 +239,42 @@ class BodyHeightRewardsCfg:
         },
     )
     track_ang_vel_z_exp = RewardTermCfg(
-        func=thunder_mdp.track_ang_vel_z_dual_exp,
+        func=bodyheight_track_ang_vel_z_exp,
         weight=3.0,
         params={
-            "command_name": "base_velocity",
+            "vel_command_name": "base_velocity",
+            "height_command_name": "body_height",
             "std": 0.35,
             "wide_std": 1.50,
             "wide_weight": 0.30,
             "wide_min_cmd": 0.15,
-            "stair_pure_yaw_scale": 1.0,
-            "stair_moving_yaw_scale": 1.0,
         },
     )
     yaw_progress_bonus = RewardTermCfg(
         func=bodyheight_yaw_progress_bonus,
         weight=2.0,
-        params={"command_name": "base_velocity"},
+        params={"command_name": "base_velocity", "height_command_name": "body_height"},
     )
     yaw_stall_l2 = RewardTermCfg(
         func=bodyheight_yaw_stall_penalty_l2,
         weight=-1.2,
-        params={"command_name": "base_velocity"},
+        params={"command_name": "base_velocity", "height_command_name": "body_height"},
     )
     pure_yaw_trot_rhythm = RewardTermCfg(
         func=BodyHeightPureYawTrotRhythm,
         weight=3.4,
         params={
             "asset_cfg": WHEEL_SLIP_ROBOT,
+            "sensor_cfg": WHEEL_CONTACTS,
+            "vel_command_name": "base_velocity",
+            "height_command_name": "body_height",
+        },
+    )
+    low_yaw_anti_vibration_l2 = RewardTermCfg(
+        func=BodyHeightLowYawAntiVibration,
+        weight=-0.50,
+        params={
+            "asset_cfg": LEGS,
             "sensor_cfg": WHEEL_CONTACTS,
             "vel_command_name": "base_velocity",
             "height_command_name": "body_height",
@@ -361,6 +374,7 @@ class BodyHeightRewardsCfg:
             "asset_cfg": WHEEL_SLIP_ROBOT,
             "sensor_cfg": WHEEL_CONTACTS,
             "command_name": "base_velocity",
+            "height_command_name": "body_height",
             "wheel_radius": THUNDER_WHEEL_RADIUS_M,
             "axis_signs": URDF_WHEEL_AXIS_SIGNS,
             "deadband": 0.20,
@@ -419,7 +433,16 @@ class BodyHeightRewardsCfg:
             "max_penalty": LEG_TORQUE_BARRIER_MAX_PENALTY,
         },
     )
-    wheel_torques_l2 = RewardTermCfg(func=lab_mdp.joint_torques_l2, weight=-6.0e-4, params={"asset_cfg": WHEELS})
+    wheel_torques_l2 = RewardTermCfg(
+        func=bodyheight_wheel_torques_l2,
+        weight=-6.0e-4,
+        params={
+            "asset_cfg": WHEELS,
+            "vel_command_name": "base_velocity",
+            "height_command_name": "body_height",
+            "low_yaw_scale": 0.10,
+        },
+    )
     leg_joint_vel_l2 = RewardTermCfg(
         func=bodyheight_leg_vel_l2,
         weight=-0.016,
@@ -440,9 +463,15 @@ class BodyHeightRewardsCfg:
         params={"asset_cfg": LEGS, "neg_power_scale": 2.0},
     )
     wheel_power = RewardTermCfg(
-        func=thunder_mdp.asymmetric_joint_power,
+        func=bodyheight_wheel_power,
         weight=-5.5e-5,
-        params={"asset_cfg": WHEELS, "neg_power_scale": 1.8},
+        params={
+            "asset_cfg": WHEELS,
+            "vel_command_name": "base_velocity",
+            "height_command_name": "body_height",
+            "neg_power_scale": 1.8,
+            "low_yaw_scale": 0.20,
+        },
     )
     regen_bus_power_barrier_l2 = RewardTermCfg(
         func=thunder_mdp.regen_bus_power_barrier_l2,

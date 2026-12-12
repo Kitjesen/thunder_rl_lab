@@ -17,6 +17,8 @@ from .config import (
     HEIGHT_STEP_JUMP_PROB,
     HEIGHT_UNEVEN_MAX_M,
     HEIGHT_UNEVEN_MIN_M,
+    LOW_HEIGHT_ATTEN_START_M,
+    LOW_HEIGHT_OOD_YAW_CMD_PROB,
     UNEVEN_VEL_CAP,
     VEL_BURST_MIN_ITER,
     VEL_BURST_PROB,
@@ -257,6 +259,7 @@ class BodyHeightVelocityCommand(CommandTerm):
         self.achieved_yaw_angle = torch.zeros(n, device=dev)
         self.transient_timer = torch.zeros(n, device=dev)
         self._prev_cmd = torch.zeros((n, 3), device=dev)
+        self._low_yaw_overspeed_obs = torch.zeros(n, device=dev, dtype=torch.bool)
         self._all_ids = torch.arange(n, device=dev, dtype=torch.long)
 
         self.metrics["error_vel_xy"] = torch.zeros(n, device=dev)
@@ -304,7 +307,14 @@ class BodyHeightVelocityCommand(CommandTerm):
             h_vx, h_vy, h_wz = low_height_velocity_caps(h_cmd)
             out[:, 0] = out[:, 0].clamp(-h_vx, h_vx)
             out[:, 1] = out[:, 1].clamp(-h_vy, h_vy)
-            out[:, 2] = out[:, 2].clamp(-h_wz, h_wz)
+            clamped_wz = out[:, 2].clamp(-h_wz, h_wz)
+            if self.cfg.play_mode is None and float(LOW_HEIGHT_OOD_YAW_CMD_PROB) > 0.0:
+                keep_raw_wz = (
+                    is_flat & (h_cmd < float(LOW_HEIGHT_ATTEN_START_M)) & self._low_yaw_overspeed_obs[ids]
+                )
+                out[:, 2] = torch.where(keep_raw_wz, out[:, 2].clamp(-2.0, 2.0), clamped_wz)
+            else:
+                out[:, 2] = clamped_wz
         return out
 
     def reset(self, env_ids=None):
@@ -315,6 +325,7 @@ class BodyHeightVelocityCommand(CommandTerm):
         self.achieved_yaw_angle[ids] = 0.0
         self.transient_timer[ids] = 0.0
         self._prev_cmd[ids] = 0.0
+        self._low_yaw_overspeed_obs[ids] = False
         return super().reset(ids)
 
     def _resample_command(self, env_ids):
@@ -442,6 +453,7 @@ class BodyHeightVelocityCommand(CommandTerm):
         tiny = (cmd[:, :2].norm(dim=1) < 0.08) & (cmd[:, 2].abs() < 0.08)
         cmd[tiny] = 0.0
 
+        self._low_yaw_overspeed_obs[ids] = torch.rand(k, device=dev) < float(LOW_HEIGHT_OOD_YAW_CMD_PROB)
         self._raw_cmd[ids] = cmd
         new_cmd = self._apply_height_and_terrain_caps(ids, cmd)
         dv = torch.linalg.vector_norm(new_cmd[:, :2] - self._cmd[ids, :2], dim=1)
@@ -487,6 +499,12 @@ class BodyHeightVelocityCommand(CommandTerm):
         act_wz = tensor(self.robot.data.root_ang_vel_b)[:, 2]
         cmd_xy = self._cmd[:, :2]
         cmd_wz = self._cmd[:, 2]
+        if getattr(self._env, "command_manager", None) is not None and "body_height" in getattr(
+            self._env.command_manager, "_terms", {}
+        ):
+            h_cmd = self._env.command_manager.get_command("body_height")[:, 0]
+            _, _, h_wz = low_height_velocity_caps(h_cmd)
+            cmd_wz = cmd_wz.clamp(-h_wz, h_wz)
 
         cmd_mag = torch.linalg.vector_norm(cmd_xy, dim=1)
         self.commanded_move_distance += cmd_mag * dt

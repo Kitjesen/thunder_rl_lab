@@ -38,6 +38,7 @@ from thunder_lab3.tasks.bodyheight.config import (
     HEIGHT_INIT_MIN_M,
     HIP_GRAVITY_DEADBAND_HIGH_NM,
     HIP_GRAVITY_DEADBAND_LOW_NM,
+    LOW_HEIGHT_OOD_YAW_CMD_PROB,
     OBS_PACKET_DROP_PROB,
     SINGLE_MOTOR_DERATE_PROB,
     SINGLE_WHEEL_SLICK_PROB,
@@ -54,6 +55,7 @@ from thunder_lab3.tasks.bodyheight.config import (
     hip_gravity_deadband_nm,
     interpolate_velocity_ranges,
     low_height_velocity_caps,
+    low_stance_yaw_gate,
     omni_stall_deficit_sq,
     pure_yaw_target_lift_m,
     scheduled_bodyheight_ppo_hyperparams,
@@ -159,7 +161,27 @@ def test_bodyheight_config_and_fk_symmetry():
         WHEEL_ROTOR_ARMATURE_KG_M2,
         WHEEL_VISCOUS_FRICTION_NMS_RAD,
     )
-    assert VERSION == "0.3.8"
+    assert VERSION == "0.3.9"
+    assert 0.15 <= LOW_HEIGHT_OOD_YAW_CMD_PROB <= 0.50
+    g_test = low_stance_yaw_gate(
+        torch.tensor([0.08, 0.185, 0.1925, 0.20, 0.40, 0.08, 0.08, 0.14]),
+        torch.tensor([
+            [0.0, 0.0, 0.9],   # slammed pure yaw -> 1.0
+            [0.0, 0.0, -2.0],  # boundary OOD full stick -> 1.0
+            [0.0, 0.0, 0.9],   # mid taper 0.1925 m -> ~0.5
+            [0.0, 0.0, 1.5],   # elevated trot threshold -> 0.0
+            [0.0, 0.0, 2.0],   # high trot -> 0.0
+            [0.0, 0.0, 0.0],   # standstill -> 0.0
+            [1.8, 0.0, 0.0],   # straight sprint -> 0.0
+            [1.8, 0.0, 1.4],   # fast S-curve -> ~0.0
+        ]),
+    )
+    assert abs(g_test[0].item() - 1.0) < 1e-5
+    assert abs(g_test[1].item() - 1.0) < 1e-5
+    assert 0.4 < g_test[2].item() < 0.6
+    assert g_test[3].item() == 0.0 and g_test[4].item() == 0.0
+    assert g_test[5].item() == 0.0 and g_test[6].item() == 0.0
+    assert g_test[7].item() < 1e-3
     assert BODYHEIGHT_BASE_MASS_ADD_RANGE_KG == (-3.0, 20.0)
     assert BODYHEIGHT_COM_Z_RANGE_M == (-0.04, 0.12)
     assert BODYHEIGHT_WHEEL_FRICTION_RANGE_NM == (0.0, 2.8)

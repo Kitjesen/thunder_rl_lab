@@ -11,10 +11,10 @@ import math
 import torch
 
 # Task, experiment & schema identifiers
-VERSION = "0.3.8"
+VERSION = "0.3.9"
 BODYHEIGHT_TASK_ID = "Thunder-BodyHeight-v0"
 EXPERIMENT_NAME = "thunder_bodyheight"
-TERRAIN_SCHEMA = "thunder_bodyheight_v0_3_8"
+TERRAIN_SCHEMA = "thunder_bodyheight_v0_3_9"
 PHYSICS_SCHEMA = "newton_mjwarp_bodyheight_v1"
 
 # Observation & MoE-CTS contract (100% Brainstem ObsTerm::BodyHeightCmd compatible)
@@ -105,6 +105,8 @@ LOW_HEIGHT_ATTEN_MIN_M = 0.08
 LOW_HEIGHT_MIN_VX_CAP_MPS = 2.0
 LOW_HEIGHT_MIN_VY_CAP_MPS = 0.0
 LOW_HEIGHT_MIN_WZ_CAP_RAD_S = 0.90  # Strict zero-camber 0.08 m dry-ground spot-yaw cap (smoothly ramps to 2.0 rad/s at >=0.22 m)
+LOW_HEIGHT_OOD_YAW_CMD_PROB = 0.30  # 30% low-height yaw resamples feed unclamped joystick wz (up to +-2.0 rad/s) in obs while clamping target to cap
+LOW_YAW_ANTIVIB_TAPER_START_M = 0.185  # Full anti-vibration leg lock across 0.08-0.185 m, smoothly tapering to 0 at 0.20 m trot handoff
 
 # Command mode probabilities (sum to 1.0; v0.3.7 boosts rapid e-stop/launch/reversal/speed-shift/yaw-reversal bursts to 28%)
 VEL_STANDSTILL_PROB = 0.12
@@ -357,6 +359,28 @@ def low_height_velocity_caps(heights_m: torch.Tensor) -> tuple[torch.Tensor, tor
     max_vy = torch.zeros_like(alpha)
     max_wz = LOW_HEIGHT_MIN_WZ_CAP_RAD_S + alpha * (2.0 - LOW_HEIGHT_MIN_WZ_CAP_RAD_S)
     return max_vx, max_vy, max_wz
+
+
+def low_stance_yaw_gate(
+    heights_m: torch.Tensor,
+    cmd_vel: torch.Tensor,
+    *,
+    lin_std: float = 0.25,
+    min_yaw_cmd: float = YAW_STALL_MIN_CMD_RAD_S,
+) -> torch.Tensor:
+    """Smooth [0, 1] gate active strictly during low-stance (0.08-0.20 m) near-spot yaw turns.
+
+    Returns 1.0 for pure spot-yaw at h <= 0.185 m, smoothly tapers to 0.0 across 0.185-0.20 m
+    (clean handoff to elevated diagonal trot at >=0.20 m), decays smoothly with linear speed via
+    Gaussian(lin_std=0.25 m/s) so fast S-curves stay agile, and is strictly 0.0 when |wz| < 0.25.
+    """
+    h = heights_m.reshape(-1)
+    taper_span = max(float(PURE_YAW_TROT_MIN_HEIGHT_M) - float(LOW_YAW_ANTIVIB_TAPER_START_M), 1.0e-6)
+    h_gate = ((float(PURE_YAW_TROT_MIN_HEIGHT_M) - h) / taper_span).clamp(0.0, 1.0)
+    cmd_lin = torch.linalg.vector_norm(cmd_vel[:, :2], dim=1)
+    lin_gate = torch.exp(-(cmd_lin / max(float(lin_std), 1.0e-6)).square())
+    yaw_active = (cmd_vel[:, 2].abs() >= float(min_yaw_cmd)).to(dtype=h.dtype)
+    return h_gate * lin_gate * yaw_active
 
 
 def pure_yaw_target_lift_m(heights_m: torch.Tensor, cmd_wz_abs: torch.Tensor) -> torch.Tensor:
