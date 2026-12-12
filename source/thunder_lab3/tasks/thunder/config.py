@@ -13,11 +13,11 @@ import numpy as np
 import torch
 
 # Release version, task & schema identifiers
-VERSION = "0.7.11"
+VERSION = "0.7.12"
 LOCOMOTION_TASK_ID = "Thunder-Locomotion-v0"
 LEGACY_TASK_ID = "Thunder-Newpose-Newton3-v0"
 EXPERIMENT_NAME = "thunder_locomotion"
-TERRAIN_SCHEMA = "thunder_elbow_v0_7_11"
+TERRAIN_SCHEMA = "thunder_elbow_v0_7_12"
 PHYSICS_SCHEMA = "newton_mjwarp_triangle_v1"
 
 # PPO / MoE-CTS anti-divergence, annealing, symmetry lock & blind-student tactile reflex balance
@@ -143,8 +143,9 @@ FRESH_WHEEL_STAND_TORQUE_SCALE = 15.0    # v0.6.0: -3.75e-3 level standing wheel
 FRESH_JOINT_POWER_WEIGHT = -1.8e-4       # v0.5.7+: leg |tau*qd| cost (cuts 22cm stair peak recoil)
 FRESH_WHEEL_POWER_WEIGHT = -3.0e-4       # v0.5.8+: prevents steep-ramp wheel torque starvation
 FRESH_TOTAL_POWER_CAP_WEIGHT = -1.20     # v0.5.7+: 3x firmer quadratic cap on BMS power spikes above cap_w (cuts 1136W calf slams)
-FRESH_TOTAL_POWER_CAP_W = 450.0          # Clears steady flat/slope/downstairs draw (0..320 W), catches impulsive slam spikes
-FRESH_TOTAL_POWER_CAP_CLIMB_W = 450.0    # v0.7.7: restored exact v0.7.5/v0.6.7 450 W cap (eliminates v0.7.6 oblique/paver overdrive)
+FRESH_TOTAL_POWER_CAP_W = 450.0          # Clears steady flat/downstairs/paver draw (0..320 W), catches impulsive slam spikes
+FRESH_TOTAL_POWER_CAP_CLIMB_W = 620.0    # v0.7.12: level-gated uphill headroom strictly on L0-L6 stairs_up & uphill slopes (49 kg climbs need 550-650 W; L7-L9 & pavers stay 450 W!)
+FRESH_TOTAL_POWER_CAP_CLIMB_MAX_LEVEL = 6
 FRESH_TOTAL_POWER_SCALE_W = 200.0
 FRESH_TOTAL_POWER_MAX_PENALTY = 4.0
 FRESH_ANG_VEL_XY_L2_WEIGHT = -0.28       # v0.5.7+: calmer roll/pitch rate damping (cuts 20-24 deg/s stair & paver jitter)
@@ -180,10 +181,10 @@ FRESH_ROLL_TILT_SCALE = 4.5              # v0.5.7+: firmer quadratic roll poise 
 FRESH_LEVEL_PITCH_DEG = 2.5              # v0.5.6: razor-level +-2.5 deg horizontal pitch poise on macro-level terrains (flat/bumps/pavers/gutter/crossfall)
 FRESH_LEVEL_PITCH_SCALE = 2.0            # 2.0x pitch stiffness on macro-level terrains while keeping stairs/slopes free in [-42, +26] deg
 FRESH_FLAT_ORIENTATION_L2_WEIGHT = -5.0  # Retained constant (unused in v0.5.0 FreshRewardsCfg)
-FRESH_TRACK_LIN_VEL_XY_WEIGHT = 3.0      # v0.7.4: exact v0.6.7 tracking weight across all terrains
-FRESH_TRACK_LIN_VEL_XY_STD = 0.50        # v0.7.11: calm Gaussian strictly on L7-L9 extreme stairs & rough/pavers (100% preserves L9 & 6/9 0% nw!)
-FRESH_TRACK_LIN_VEL_XY_SMOOTH_STD = 0.30 # v0.7.11: razor-sharp flat-only Gaussian (1.44x sharper than 0.36; pulls +0.4/+1.5/-1.0/vy tight onto target)
-FRESH_TRACK_LIN_VEL_XY_MEDIUM_STD = 0.40 # v0.7.11: 1.56x sharper tracking on slopes, crossfall, curbs, downstairs & L0-L6 (12-22 cm) upstairs
+FRESH_TRACK_LIN_VEL_XY_WEIGHT = 3.5      # v0.7.12: +17% tracking dominance matching v0.7.1 fluidity (stalled net reward remains strictly < 0!)
+FRESH_TRACK_LIN_VEL_XY_STD = 0.50        # v0.7.12: calm Gaussian strictly on L7-L9 extreme stairs & rough/pavers (100% preserves L9 & 6/9 0% nw!)
+FRESH_TRACK_LIN_VEL_XY_SMOOTH_STD = 0.30 # v0.7.11+: razor-sharp flat-only Gaussian (pulls +0.4/+1.5/-1.0/vy tight onto target <=4.5%)
+FRESH_TRACK_LIN_VEL_XY_MEDIUM_STD = 0.38 # v0.7.12: 1.73x sharper tracking on slopes, crossfall, curbs, downstairs & L0-L6 (12-22 cm) upstairs
 FRESH_TRACK_LIN_VEL_XY_MEDIUM_TERRAINS = (
     "hf_pyramid_slope",
     "hf_pyramid_slope_inv",
@@ -210,14 +211,14 @@ FRESH_HEADING_TURN_LEAK_RATE = 0.25      # Gentle heading leak proportional to |
 FRESH_VELOCITY_STALL_WEIGHT = -2.0       # Intended-heading anti-stall: 0.0 when v_proj >= target_ratio*cmd, -2.0..-3.0 when stalling or U-turning
 FRESH_VELOCITY_STALL_MIN_CMD = 0.20      # Inactive when standing or spot-turning (||cmd_xy|| <= 0.20 m/s)
 FRESH_VELOCITY_STALL_TARGET_RATIO = 0.50 # v0.7.7+: exact v0.6.7 50% rough/paver & L7-L9 extreme blind-stair floor (protects L9 & E4/E13)
-FRESH_VELOCITY_STALL_SMOOTH_TARGET_RATIO = 0.72  # v0.7.11: firmer 72% slope/bridge floor (0 during 0.95 ramp roll, catches 0.45-0.70 crest slip!)
-FRESH_VELOCITY_STALL_FLAT_TARGET_RATIO = 0.92    # v0.7.11: tight 92% flat-only floor (pushes vy +-0.5 -> +-0.46..0.49 & -1.0 -> -0.95..-0.98!)
+FRESH_VELOCITY_STALL_SMOOTH_TARGET_RATIO = 0.75  # v0.7.12: firm 75% slope/bridge floor (0 during 0.95 ramp roll, kills 0.45-0.70 4/9 crest slip!)
+FRESH_VELOCITY_STALL_FLAT_TARGET_RATIO = 0.92    # v0.7.11+: tight 92% flat-only floor (pushes vy +-0.5 -> +-0.46..0.49 & -1.0 -> -0.95..-0.98!)
 FRESH_VELOCITY_STALL_STAIRS_DOWN_TARGET_RATIO = 0.62  # v0.7.4: eliminates downstairs lip entry hesitation
-FRESH_VELOCITY_STALL_STAIRS_UP_LOW_TARGET_RATIO = 0.56  # v0.7.11: firmer L0-L6 (5-22 cm) upstairs floor (0 on steady 0.50-0.65 climb, trims entry/mid dips)
+FRESH_VELOCITY_STALL_STAIRS_UP_LOW_TARGET_RATIO = 0.54  # v0.7.12: gentle L0-L6 (5-22 cm) upstairs floor without surge-brake stutter
 FRESH_VELOCITY_STALL_STAIRS_UP_LOW_MAX_LEVEL = 6
-FRESH_VELOCITY_STALL_DEEP_RATIO = 0.30   # v0.7.11: convex deep-stall kicker below 30% cmd speed (targets exact 0.13-0.24 m/s Step-1/2 & 4/9 crest troughs!)
-FRESH_VELOCITY_STALL_DEEP_SCALE = 0.70   # v0.7.11: zero effect >=30% cmd speed; snaps out of blind Step-1 wall-pin, Step-2 dip & 4/9 seam hesitation
-FRESH_VELOCITY_STALL_DEEP_MAX_LEVEL = 6  # v0.7.11: gates upstairs deep-stall strictly to L0-L6 (L7-L9 23-25 cm blind stairs stay 100% calm!)
+FRESH_VELOCITY_STALL_DEEP_RATIO = 0.30   # v0.7.12: convex deep-stall kicker strictly on downstairs/slope_bridge/crossfall/curb (NEVER upstairs!)
+FRESH_VELOCITY_STALL_DEEP_SCALE = 0.70   # v0.7.12: snaps out of downstairs-lip & 4/9 crest stall (upstairs exempt to prevent surge-brake stutter)
+FRESH_VELOCITY_STALL_DEEP_MAX_LEVEL = None  # v0.7.12: disabled on upstairs (v0.7.4 & v0.7.11 proved upstairs deep_stall causes 8x step stutter!)
 FRESH_VELOCITY_STALL_MAX_DEFICIT = 1.5   # Bounded penalty even under backward pushback
 FRESH_VELOCITY_STALL_GRACE_STEPS = 20    # 0.40 s post-reset settle grace @ 50 Hz
 FRESH_HILL_HOLD_DRIFT_SCALE = 2.0        # v0.5.8+: active wheel-lock hill-hold quadratic term on stairs & slopes when commanded [0,0,0]
@@ -291,8 +292,10 @@ FRESH_ROUGH_STRIDE_MIN_AIR_S = 0.10          # Minimum swing duration (s) before
 FRESH_ROUGH_STRIDE_MAX_AIR_S = 0.28          # Upper cap (s) on rewarded swing duration (aligned with overhang cutoff for crisp cadence)
 FRESH_ROUGH_STRIDE_REAR_SCALE = 2.0          # 2x rear-leg stride weight (L/R symmetric) so RR/RL lift in diagonal lockstep with FR/FL
 FRESH_ROUGH_STRIDE_STUTTER_SCALE = 0.60      # Anti-chatter guard: curbs 20-60 ms edge-graze bounce taps
-FRESH_STAIR_WHEEL_LOCK_WEIGHT = -0.8         # Directional stair wheel discipline: exact v0.6.7 <=0.85 m/s climb lock, 5x back-roll lock & 0.15 m/s airborne stop
-FRESH_STAIR_WHEEL_LOCK_DEADBAND_MPS = 0.85   # v0.7.7: restored exact v0.7.5/v0.6.7 0.85 m/s rim cap (protects blind L7-L9 & E13 oblique stairs)
+FRESH_STAIR_WHEEL_LOCK_WEIGHT = -0.8         # Directional stair wheel discipline: level-gated <=1.05 L0-L6 / <=0.85 L7-L9, 5x back-roll lock & 0.15 airborne stop
+FRESH_STAIR_WHEEL_LOCK_DEADBAND_MPS = 0.85   # v0.7.7+: exact 0.85 m/s rim cap on L7-L9 extreme stairs, downstairs & boxes (protects blind L7-L9 & E13)
+FRESH_STAIR_WHEEL_LOCK_LOW_LEVEL_DEADBAND_MPS = 1.05  # v0.7.12: unchokes 0.75-0.85 m/s climb along 35-deg L0-L6 stairs (1/9 & 2/9 fluidity!)
+FRESH_STAIR_WHEEL_LOCK_LOW_LEVEL_MAX_LEVEL = 6
 FRESH_STAIR_WHEEL_LOCK_AIR_DEADBAND_MPS = 0.15  # Airborne stair tire brake deadband (m/s): stops tire spin before touchdown
 FRESH_STAIR_WHEEL_LOCK_GND_SCALE = 1.0
 FRESH_STAIR_WHEEL_LOCK_AIR_SCALE = 1.0
@@ -497,7 +500,7 @@ CLIMB_TILE_EXIT_MARGIN_M = 0.2               # End climb episode cleanly at |off
 FRESH_TERRAIN_NUM_COLS = 32
 FRESH_TERRAIN_COL_COUNTS: dict[str, int] = {
     "flat": 2,
-    "pyramid_stairs": 3,
+    "pyramid_stairs": 2,
     "pyramid_stairs_inv": 6,
     "wide_stairs_up": 3,
     "wide_stairs_down": 1,
@@ -505,7 +508,7 @@ FRESH_TERRAIN_COL_COUNTS: dict[str, int] = {
     "ramp_stair_split_up": 1,
     "ramp_stair_split_down": 1,
     "single_curb_step": 1,
-    "slope_bridge": 1,
+    "slope_bridge": 2,
     "hf_pyramid_slope_inv": 2,
     "hf_pyramid_slope": 1,
     "crossfall": 1,

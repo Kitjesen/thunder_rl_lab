@@ -502,19 +502,31 @@ def total_power_cap_l2(
     max_penalty=4.0,
     climb_cap_w=None,
     climb_terrains=None,
+    climb_level_gated_terrains=None,
+    climb_max_level=None,
 ):
     """Soft quadratic wall on whole-robot positive mechanical power above ``cap_w`` Watts.
 
     Leaves steady cruising, slopes, and normal stair climbs (<= cap_w) completely unpenalized
     while suppressing violent impulsive push-off spikes (> 750-1100 W). Optionally allows higher
-    sustained climb wattage (``climb_cap_w``) on uphill ``climb_terrains`` so brisk 49 kg stair
-    climbing is not throttled by the flat-ground power cap. L/R mirror-invariant.
+    sustained climb wattage (``climb_cap_w``) on uphill ``climb_terrains`` and level-gated
+    ``climb_level_gated_terrains`` (levels <= ``climb_max_level``) so brisk 49 kg climbing is not
+    throttled by the flat-ground power cap while extreme L7-L9 stairs keep the tighter cap.
+    L/R mirror-invariant.
     """
     data = env.scene[asset_cfg.name].data
     ids = asset_cfg.joint_ids
     p_pos = (tensor(data.joint_vel)[:, ids] * tensor(data.applied_torque)[:, ids]).clamp_min(0.0).sum(dim=1)
-    if climb_cap_w is not None and climb_terrains:
-        on_climb = _terrain_type_mask(env, climb_terrains)
+    if climb_cap_w is not None and (climb_terrains or climb_level_gated_terrains):
+        on_climb = (
+            _terrain_type_mask(env, climb_terrains)
+            if climb_terrains
+            else torch.zeros(p_pos.shape, dtype=torch.bool, device=p_pos.device)
+        )
+        if climb_level_gated_terrains:
+            on_climb = on_climb | _level_gated_terrain_mask(
+                env, climb_level_gated_terrains, climb_max_level, p_pos.device
+            )
         eff_cap = torch.where(on_climb, float(climb_cap_w), float(cap_w))
     else:
         eff_cap = float(cap_w)
@@ -2674,6 +2686,9 @@ def stair_wheel_lock_l2(env, wheel_joint_cfg, sensor_cfg,
                         local_flat_x=(-0.5, 0.55), local_flat_y=(-0.4, 0.4),
                         local_flat_max_ptp_m=0.03, wheel_radius_m=0.10,
                         contact_threshold_n=10.0, deadband_mps=0.85,
+                        low_level_deadband_mps=None,
+                        low_level_terrains=None,
+                        low_level_max_level=None,
                         airborne_deadband_mps=0.15,
                         grounded_scale=1.0, airborne_scale=1.0,
                         reverse_scale=5.0, reverse_deadband_mps=0.02,
@@ -2691,7 +2706,15 @@ def stair_wheel_lock_l2(env, wheel_joint_cfg, sensor_cfg,
     v_rim = w_vel * w_sign * float(wheel_radius_m)
     v_rim_abs = v_rim.abs()
     air_db = float(deadband_mps) if airborne_deadband_mps is None else float(airborne_deadband_mps)
-    gnd_err_sq = (v_rim_abs - float(deadband_mps)).clamp_min(0.0).square()
+    eff_db: float | torch.Tensor = float(deadband_mps)
+    if low_level_deadband_mps is not None and low_level_terrains:
+        on_low = _level_gated_terrain_mask(env, low_level_terrains, low_level_max_level, w_vel.device)
+        eff_db = torch.where(
+            on_low[:, None],
+            torch.full_like(v_rim_abs, float(low_level_deadband_mps)),
+            torch.full_like(v_rim_abs, float(deadband_mps)),
+        )
+    gnd_err_sq = (v_rim_abs - eff_db).clamp_min(0.0).square()
     air_err_sq = (v_rim_abs - air_db).clamp_min(0.0).square()
     gnd_cost = float(grounded_scale) * gnd_err_sq
     cmd = None

@@ -146,6 +146,8 @@ from .config import (
     FRESH_STAIR_WHEEL_LOCK_HILL_HOLD_DEADBAND_MPS,
     FRESH_STAIR_WHEEL_LOCK_HILL_HOLD_L1_SCALE,
     FRESH_STAIR_WHEEL_LOCK_HILL_HOLD_SCALE,
+    FRESH_STAIR_WHEEL_LOCK_LOW_LEVEL_DEADBAND_MPS,
+    FRESH_STAIR_WHEEL_LOCK_LOW_LEVEL_MAX_LEVEL,
     FRESH_STAIR_WHEEL_LOCK_REVERSE_DEADBAND_MPS,
     FRESH_STAIR_WHEEL_LOCK_REVERSE_SCALE,
     FRESH_STAIR_WHEEL_LOCK_REVERSE_YAW_SCALE,
@@ -154,6 +156,7 @@ from .config import (
     FRESH_STAND_STILL_POSTURE_SCALE,
     FRESH_STRAIGHT_VY_L2_WEIGHT,
     FRESH_TARGET_HEIGHT,
+    FRESH_TOTAL_POWER_CAP_CLIMB_MAX_LEVEL,
     FRESH_TOTAL_POWER_CAP_CLIMB_W,
     FRESH_TOTAL_POWER_CAP_W,
     FRESH_TOTAL_POWER_CAP_WEIGHT,
@@ -178,7 +181,6 @@ from .config import (
     FRESH_UNEVEN_STUMBLE_REVERSE_SCRUB_SCALE,
     FRESH_UNEVEN_STUMBLE_WALL_SCRUB_SCALE,
     FRESH_UNEVEN_STUMBLE_WEIGHT,
-    FRESH_VELOCITY_STALL_DEEP_MAX_LEVEL,
     FRESH_VELOCITY_STALL_DEEP_RATIO,
     FRESH_VELOCITY_STALL_DEEP_SCALE,
     FRESH_VELOCITY_STALL_FLAT_TARGET_RATIO,
@@ -377,7 +379,7 @@ class FreshRewardsCfg(RewardsCfg):
         params={'command_name':'base_velocity','std':FRESH_TRACK_YAW_STD})
     ang_vel_z_err_l2=RewardTermCfg(func=mdp.ang_vel_z_err_l2,weight=FRESH_ANG_VEL_Z_ERR_L2_WEIGHT,
         params={'command_name':'base_velocity','max_penalty':FRESH_ANG_VEL_Z_ERR_L2_MAX})
-    # Intended-heading anti-stall: 92% flat, 72% slope, 62% down, 56% L0-L6 up, 50% L7-L9/rough + <30% hesitation kicker (L7-L9 exempt!).
+    # Intended-heading anti-stall: 92% flat, 75% slope, 62% down, 54% L0-L6 up, 50% L7-L9/rough + <30% kicker (upstairs exempt!).
     velocity_stall_penalty=RewardTermCfg(func=mdp.velocity_stall_penalty,weight=FRESH_VELOCITY_STALL_WEIGHT,
         params={'command_name':'base_velocity','min_cmd_speed':FRESH_VELOCITY_STALL_MIN_CMD,
                 'target_ratio':FRESH_VELOCITY_STALL_TARGET_RATIO,'max_deficit':FRESH_VELOCITY_STALL_MAX_DEFICIT,
@@ -393,8 +395,6 @@ class FreshRewardsCfg(RewardsCfg):
                 'deep_stall_ratio':FRESH_VELOCITY_STALL_DEEP_RATIO,
                 'deep_stall_scale':FRESH_VELOCITY_STALL_DEEP_SCALE,
                 'deep_stall_terrains':mdp.STAIRS_DOWN_TERRAINS+('slope_bridge','crossfall','single_curb_step'),
-                'deep_stall_level_gated_terrains':mdp.STAIRS_UP_TERRAINS,
-                'deep_stall_max_level':FRESH_VELOCITY_STALL_DEEP_MAX_LEVEL,
                 'hold_drift_scale':FRESH_HILL_HOLD_DRIFT_SCALE,
                 'hold_l1_scale':FRESH_HILL_HOLD_L1_SCALE,
                 'hold_cmd_max':FRESH_HILL_HOLD_CMD_MAX,
@@ -431,7 +431,9 @@ class FreshRewardsCfg(RewardsCfg):
         params={'asset_cfg':ALL_JOINTS,'cap_w':FRESH_TOTAL_POWER_CAP_W,
                 'scale_w':FRESH_TOTAL_POWER_SCALE_W,'max_penalty':FRESH_TOTAL_POWER_MAX_PENALTY,
                 'climb_cap_w':FRESH_TOTAL_POWER_CAP_CLIMB_W,
-                'climb_terrains':mdp.STAIRS_UP_TERRAINS})
+                'climb_terrains':('hf_pyramid_slope_inv','slope_bridge'),
+                'climb_level_gated_terrains':mdp.STAIRS_UP_TERRAINS,
+                'climb_max_level':FRESH_TOTAL_POWER_CAP_CLIMB_MAX_LEVEL})
     joint_pos_limits=RewardTermCfg(func=lab_mdp.joint_pos_limits,weight=-2.,params={'asset_cfg':LEGS})
     action_rate_l2=RewardTermCfg(func=go2_rewards.clipped_action_rate_l2,weight=-.01,
         params={'max_penalty':20.})
@@ -596,6 +598,9 @@ class FreshRewardsCfg(RewardsCfg):
                 'height_sensor_cfg':HEIGHT_SCANNER,'local_flat_x':FRESH_LOCAL_FLAT_X,'local_flat_max_ptp_m':FRESH_LOCAL_FLAT_MAX_PTP_M,
                 'wheel_radius_m':FRESH_WHEEL_RADIUS_M,'contact_threshold_n':FRESH_GAIT_CONTACT_THRESHOLD_N,
                 'deadband_mps':FRESH_STAIR_WHEEL_LOCK_DEADBAND_MPS,
+                'low_level_deadband_mps':FRESH_STAIR_WHEEL_LOCK_LOW_LEVEL_DEADBAND_MPS,
+                'low_level_terrains':mdp.STAIRS_UP_TERRAINS,
+                'low_level_max_level':FRESH_STAIR_WHEEL_LOCK_LOW_LEVEL_MAX_LEVEL,
                 'airborne_deadband_mps':FRESH_STAIR_WHEEL_LOCK_AIR_DEADBAND_MPS,
                 'grounded_scale':FRESH_STAIR_WHEEL_LOCK_GND_SCALE,
                 'airborne_scale':FRESH_STAIR_WHEEL_LOCK_AIR_SCALE,
