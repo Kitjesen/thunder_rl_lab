@@ -534,9 +534,9 @@ def reset_recovery_full_pose(
     pitch = torch.where(m4, pitch_sign * (math.radians(38.0) + torch.rand(n, device=dev, dtype=dtype) * math.radians(40.0)), pitch)
     clearance = torch.where(m4, 0.52 + torch.rand(n, device=dev, dtype=dtype) * 0.16, clearance)
 
-    # 3. Slope-aligned longitudinal supine (yaw=0/180) & head-uphill side-lying (yaw=0, roll=+-95) injection
-    #    on 10..32 deg planar slopes so |g_x|=0.34..0.45 poses are dense in-distribution instead of OOD stalls!
-    slope_align_mask = is_slope & (m2 | m3) & (torch.rand(n, device=dev) < 0.40)
+    # 3. Slope-aligned longitudinal supine (yaw=0/180) & cross-slope side-lying (roll=+-92, yaw=0/180/+-90) injection
+    #    on 10..32 deg planar slopes (65% density, biased toward hard downhill yaw=180 & cross-slope +-90 orientations!)
+    slope_align_mask = is_slope & (m2 | m3) & (torch.rand(n, device=dev) < 0.65)
     is_dynamic = (m4 | (torch.rand(n, device=dev) < 0.30)) & (~static_flat) & (~slope_align_mask)
     extra_drop = torch.where(is_dynamic & (~m4), 0.14 + torch.rand(n, device=dev, dtype=dtype) * 0.24, torch.zeros_like(clearance))
     slope_clr = torch.where(m3, 0.22 + torch.rand(n, device=dev, dtype=dtype) * 0.04, 0.30 + torch.rand(n, device=dev, dtype=dtype) * 0.05)
@@ -545,13 +545,13 @@ def reset_recovery_full_pose(
 
     quat = quat_from_euler_xyz(roll, pitch, yaw)
     if slope_align_mask.any():
-        # Cardinal slope headings: 40% nose uphill (0), 25% nose downhill (180), 35% cross-slope (+-90) + +-10 deg jitter
+        # Hard-biased cardinal slope headings: 25% nose uphill (0), 35% nose downhill (180), 40% cross-slope (+-90) + +-10 deg jitter
         hy = torch.rand(n, device=dev)
         yaw_card = torch.where(
-            hy < 0.40,
+            hy < 0.25,
             torch.zeros(n, device=dev, dtype=dtype),
             torch.where(
-                hy < 0.65,
+                hy < 0.60,
                 torch.full((n,), math.pi, device=dev, dtype=dtype),
                 side_sign * (0.5 * math.pi),
             ),

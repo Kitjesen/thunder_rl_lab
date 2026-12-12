@@ -599,15 +599,15 @@ class RecoveryPolishRewardsCfg(RecoveryRewardsCfg):
     )
     slope_slide_brake = RewardTermCfg(
         func=rec_mdp.slope_slide_brake_penalty,
-        weight=-4.50,
+        weight=-6.00,
         params={
             "v_deadband": 0.03,
             "fallen_v_deadband": 0.65,
-            "v_scale": 0.25,
-            "down_z_weight": 2.0,
-            "fallen_scale": 0.25,
+            "v_scale": 0.20,
+            "down_z_weight": 2.5,
+            "fallen_scale": 0.20,
             "active_after_step": 12,
-            "l1_weight": 0.80,
+            "l1_weight": 0.90,
         },
     )
     wheel_self_collision = RewardTermCfg(
@@ -630,33 +630,34 @@ class RecoveryPolishRewardsCfg(RecoveryRewardsCfg):
         weight=-0.45,
         params={"max_err_rad": 0.56, "scale_rad": 0.30, "max_excess": 2.0, "fallen_floor": 0.20},
     )
-    # Settled-gated torque/power/regen suppression: keeps stair/landing regen low while NEVER choking the final stand-up lift!
-    leg_torque_l2 = RewardTermCfg(func=rec_mdp.leg_torque_l2, weight=-5.5e-5)
+    # v7 calibrated torque/power/regen envelope: free normal crisp 220-450W rollover (zero late-stage timidity),
+    # steep uncapped redline wall above 360W regen (crushes 16cm stair 1914W spikes) & zero wheel-brake drag on slopes!
+    leg_torque_l2 = RewardTermCfg(func=rec_mdp.leg_torque_l2, weight=-5.0e-5)
     leg_torque_soft_excess = RewardTermCfg(
         func=rec_mdp.leg_torque_soft_excess,
-        weight=-1.60,
-        params={"threshold_nm": 48.0, "scale_nm": 18.0, "fallen_scale": 0.45, "gate_on_settled": True},
+        weight=-1.35,
+        params={"threshold_nm": 52.0, "scale_nm": 18.0, "fallen_scale": 0.40, "gate_on_settled": True},
     )
     leg_peak_torque_excess = RewardTermCfg(
         func=rec_mdp.leg_peak_torque_excess,
         weight=-2.40,
-        params={"threshold_nm": 58.0, "scale_nm": 16.0, "fallen_scale": 0.45, "gate_on_settled": True},
+        params={"threshold_nm": 60.0, "scale_nm": 16.0, "fallen_scale": 0.45, "gate_on_settled": True},
     )
     leg_mech_power_l2 = RewardTermCfg(
         func=rec_mdp.leg_mech_power_l2,
-        weight=-0.65,
-        params={"scale_w": 420.0, "include_wheels": True, "fallen_scale": 0.45, "gate_on_settled": True},
+        weight=-0.45,
+        params={"scale_w": 480.0, "include_wheels": False, "fallen_scale": 0.40, "gate_on_settled": True},
     )
     bus_regen_power_excess = RewardTermCfg(
         func=rec_mdp.bus_regen_power_excess,
-        weight=-1.45,
-        params={"threshold_w": 220.0, "scale_w": 220.0, "max_excess": 12.0, "fallen_scale": 0.65, "gate_on_settled": True},
+        weight=-1.60,
+        params={"threshold_w": 360.0, "scale_w": 240.0, "max_excess": 25.0, "fallen_scale": 0.80, "gate_on_settled": True},
     )
-    wheel_torque_l2 = RewardTermCfg(func=rec_mdp.wheel_torque_l2, weight=-5.5e-3, params={"uneven_floor": 0.20})
+    wheel_torque_l2 = RewardTermCfg(func=rec_mdp.wheel_torque_l2, weight=-5.5e-3, params={"uneven_floor": 0.05})
     wheel_torque_soft_excess = RewardTermCfg(
         func=rec_mdp.wheel_torque_soft_excess,
         weight=-1.20,
-        params={"threshold_nm": 5.5, "scale_nm": 2.5, "uneven_floor": 0.15},
+        params={"threshold_nm": 5.5, "scale_nm": 2.5, "uneven_floor": 0.0},
     )
     joint_acc_l2 = RewardTermCfg(func=rec_mdp.joint_acc_l2, weight=-4.0e-7, params={"fallen_floor": 0.18})
     leg_joint_vel_l2 = RewardTermCfg(func=rec_mdp.leg_joint_vel_l2, weight=-0.008, params={"fallen_floor": 0.18})

@@ -159,7 +159,7 @@ def recovery_terrain_cfg() -> TerrainGeneratorCfg:
         curriculum=True,
         color_scheme="none",
         sub_terrains={
-            "flat": MeshFlatSlabTerrainCfg(proportion=0.25),
+            "flat": MeshFlatSlabTerrainCfg(proportion=0.20),
             "random_rough": terrain_gen.HfRandomUniformTerrainCfg(
                 proportion=0.05,
                 border_width=0.25,
@@ -168,14 +168,14 @@ def recovery_terrain_cfg() -> TerrainGeneratorCfg:
                 function=progressive_rough,
             ),
             "hf_pyramid_slope": terrain_gen.HfPyramidSlopedTerrainCfg(
-                proportion=0.10,
+                proportion=0.15,
                 border_width=0.25,
                 slope_range=(0.0, math.tan(math.radians(28.0))),
                 platform_width=1.6,
                 function=pyramid_slope,
             ),
             "hf_pyramid_slope_inv": terrain_gen.HfInvertedPyramidSlopedTerrainCfg(
-                proportion=0.10,
+                proportion=0.15,
                 border_width=0.25,
                 slope_range=(0.0, math.tan(math.radians(28.0))),
                 platform_width=1.6,
@@ -213,7 +213,7 @@ def recovery_terrain_cfg() -> TerrainGeneratorCfg:
                 border_width=0.60,
             ),
             "walled_corridor_corners": MeshWalledCorridorCornersTerrainCfg(
-                proportion=0.10,
+                proportion=0.05,
                 aisle_width_range=(1.55, 1.04),
                 wall_height=0.75,
                 wall_thickness=0.22,
