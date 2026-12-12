@@ -13,7 +13,7 @@ import numpy as np
 import torch
 
 # Release version, task & schema identifiers
-VERSION = "0.7.8"
+VERSION = "0.7.9"
 LOCOMOTION_TASK_ID = "Thunder-Locomotion-v0"
 LEGACY_TASK_ID = "Thunder-Newpose-Newton3-v0"
 EXPERIMENT_NAME = "thunder_locomotion"
@@ -334,11 +334,11 @@ STAIR_STRAIGHT_COURSE_TERRAINS = (
     "random_rough",
     "wave",
 )
-STAIR_STRAIGHT_YAW_DEADBAND_RAD = math.radians(0.5)
+STAIR_STRAIGHT_YAW_DEADBAND_RAD = math.radians(1.0)
 STAIR_STRAIGHT_YAW_L2_SCALE = 16.0
-STAIR_STRAIGHT_YAW_L1_SCALE = 2.5
-STAIR_STRAIGHT_WZ_L2_SCALE = 2.3             # v0.7.8: gentle +28% uniform yaw-rate damping (eliminates 3-6 deg stair drift without v0.7.2 3.5 stiffness)
-STAIR_STRAIGHT_VY_L2_SCALE = 1.3             # v0.7.8: +30% side-slip resistance (curbs 4/9 downhill crossfall slide & stair lateral creep)
+STAIR_STRAIGHT_YAW_L1_SCALE = 1.5
+STAIR_STRAIGHT_WZ_L2_SCALE = 1.8             # v0.7.9: restored exact v0.6.7/v0.7.7 stair yaw-rate damping (v0.7.8 2.3/1.3/0.5 deg choked blind L9 6/8->0/8)
+STAIR_STRAIGHT_VY_L2_SCALE = 1.0             # v0.7.9: restored exact v0.6.7/v0.7.7 side-slip damping (preserves 9.6 cm L9 leg lift; symmetry comes from L1+L2 mirror lock)
 STAIR_STRAIGHT_FIRM_TERRAINS = ()            # v0.7.4: disabled (v0.7.3 firm 3.2/1.8 induced nervous stepping & -13.7 deg bump kicks on 5/9)
 STAIR_STRAIGHT_FIRM_WZ_L2_SCALE = 1.8        # Retained constant aligned with calm uniform v0.6.7 scale
 STAIR_STRAIGHT_FIRM_VY_L2_SCALE = 1.0        # Retained constant aligned with calm uniform v0.6.7 scale
@@ -352,7 +352,7 @@ FRESH_WHEEL_RADIUS_M = 0.10                  # Exact thunder_v5.urdf wheel colli
 FRESH_WHEEL_SLIP_WEIGHT = -0.60              # Unified grounded skid + airborne overspin + anti-backroll across all terrains
 FRESH_WHEEL_GND_SLIP_DEADBAND = 0.15
 FRESH_WHEEL_GND_YAW_DEADBAND_SCALE = 0.55
-FRESH_WHEEL_GND_LAT_DEADBAND = 0.09          # v0.7.8: tighter 9 cm/s straight smooth/crossfall deadband (curbs 4/9 slow downhill slide; maneuver stays 0.22)
+FRESH_WHEEL_GND_LAT_DEADBAND = 0.12          # v0.7.9: restored exact v0.6.7/v0.7.5 12 cm/s straight smooth/crossfall deadband (v0.7.8 0.09 triggered 0.50 s 4/9 seam pause)
 FRESH_WHEEL_GND_LAT_MANEUVER_DEADBAND = 0.22 # v0.7.2+: relaxes to 22 cm/s strictly during active lateral/yaw commands (||(vy,wz)|| >= 0.15)
 FRESH_WHEEL_GND_LAT_SCALE = 1.5              # v0.5.6: smooth-only lateral scuff guard (zero dragging on spot-yaw/lateral without choking L9 stairs)
 FRESH_WHEEL_AIR_SPEED_MARGIN = 0.35
