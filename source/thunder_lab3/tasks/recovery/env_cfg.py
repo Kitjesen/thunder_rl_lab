@@ -521,26 +521,26 @@ class RecoveryRewardsCfg:
 
 @configclass
 class RecoveryPolishRewardsCfg(RecoveryRewardsCfg):
-    """v0.0.15 Stage-2 balanced low-torque, low-power, anti-regen & tight-envelope all-terrain polish table."""
+    """v0.0.15 Stage-2 v3 ultra-low-torque (<=45-50 Nm), low-power (<=350-450 W), anti-regen & supine-safe polish."""
 
-    upright_progress = RewardTermCfg(func=rec_mdp.upright_progress, weight=9.5)
+    upright_progress = RewardTermCfg(func=rec_mdp.upright_progress, weight=10.5)
     upright_rate_progress = RewardTermCfg(
         func=rec_mdp.upright_rate_progress,
         weight=7.0,
-        params={"rollback_penalty_scale": 2.2, "active_after_step": 12, "max_rate": 3.8},
+        params={"rollback_penalty_scale": 2.2, "active_after_step": 12, "max_rate": 3.5},
     )
     fallen_time_penalty = RewardTermCfg(
-        func=rec_mdp.fallen_time_penalty, weight=-5.5, params={"active_after_s": 0.25}
+        func=rec_mdp.fallen_time_penalty, weight=-5.5, params={"active_after_s": 0.30}
     )
     fallen_stall_penalty = RewardTermCfg(
         func=rec_mdp.fallen_stall_penalty,
-        weight=-3.5,
-        params={"min_omega": 0.55, "max_neg_gz": 0.35, "active_after_s": 0.40},
+        weight=-3.0,
+        params={"min_omega": 0.45, "max_neg_gz": 0.35, "active_after_s": 0.45},
     )
     fallen_leg_flail = RewardTermCfg(
         func=rec_mdp.fallen_leg_flail_penalty,
         weight=-0.55,
-        params={"active_after_step": 10, "dq_threshold": 4.8},
+        params={"active_after_step": 10, "dq_threshold": 4.2},
     )
     fallen_reversal = RewardTermCfg(
         func=rec_mdp.fallen_reversal_penalty,
@@ -556,13 +556,13 @@ class RecoveryPolishRewardsCfg(RecoveryRewardsCfg):
     airborne_leg_flail = RewardTermCfg(
         func=rec_mdp.airborne_leg_flail_penalty,
         weight=-0.65,
-        params={"dq_threshold": 3.4, "contact_threshold_n": 15.0, "active_after_step": 10, "l1_weight": 0.3},
+        params={"dq_threshold": 3.0, "contact_threshold_n": 15.0, "active_after_step": 10, "l1_weight": 0.3},
     )
-    airborne_wheel_spin = RewardTermCfg(func=rec_mdp.airborne_wheel_spin, weight=-0.55)
+    airborne_wheel_spin = RewardTermCfg(func=rec_mdp.airborne_wheel_spin, weight=-0.65)
     wheel_touchdown_impact = RewardTermCfg(
         func=rec_mdp.wheel_touchdown_impact,
-        weight=-0.45,
-        params={"threshold_n": 650.0, "scale_n": 500.0, "max_excess_n": 2500.0, "active_after_step": 25},
+        weight=-0.55,
+        params={"threshold_n": 600.0, "scale_n": 450.0, "max_excess_n": 2500.0, "active_after_step": 25},
     )
     thigh_chassis_pinch_guard = RewardTermCfg(
         func=rec_mdp.thigh_chassis_pinch_guard,
@@ -576,52 +576,52 @@ class RecoveryPolishRewardsCfg(RecoveryRewardsCfg):
     )
     safe_flip_speed_cap = RewardTermCfg(
         func=rec_mdp.safe_flip_speed_cap,
-        weight=-0.55,
-        params={"base_cap": 4.2, "leg_cap": 6.5, "leg_weight": 0.20, "unbounded": True},
+        weight=-0.65,
+        params={"base_cap": 3.6, "leg_cap": 5.2, "leg_weight": 0.25, "unbounded": True},
     )
     leg_peak_vel_redline = RewardTermCfg(
         func=rec_mdp.leg_peak_vel_redline,
-        weight=-0.75,
-        params={"threshold_rad_s": 6.6, "scale_rad_s": 1.8, "max_excess": 12.0, "sum_weight": 0.25},
+        weight=-0.85,
+        params={"threshold_rad_s": 5.4, "scale_rad_s": 1.6, "max_excess": 12.0, "sum_weight": 0.25},
     )
     leg_pd_tracking_excess = RewardTermCfg(
         func=rec_mdp.leg_pd_tracking_excess,
-        weight=-0.55,
-        params={"max_err_rad": 0.58, "scale_rad": 0.32, "max_excess": 2.0, "fallen_floor": 0.20},
+        weight=-0.65,
+        params={"max_err_rad": 0.50, "scale_rad": 0.30, "max_excess": 2.0, "fallen_floor": 0.25},
     )
-    # Direct RS04/RS02 torque, total 16-joint power, and shared-bus anti-regen suppression (positive-reward balanced)
-    leg_torque_l2 = RewardTermCfg(func=rec_mdp.leg_torque_l2, weight=-9.0e-5)
+    # Deep RS04/RS02 torque (35/42 Nm), total 16-joint power (280 W scale), and shared-bus regen (150 W) suppression
+    leg_torque_l2 = RewardTermCfg(func=rec_mdp.leg_torque_l2, weight=-1.3e-4)
     leg_torque_soft_excess = RewardTermCfg(
         func=rec_mdp.leg_torque_soft_excess,
-        weight=-1.80,
-        params={"threshold_nm": 46.0, "scale_nm": 16.0},
+        weight=-2.00,
+        params={"threshold_nm": 35.0, "scale_nm": 15.0},
     )
     leg_peak_torque_excess = RewardTermCfg(
         func=rec_mdp.leg_peak_torque_excess,
-        weight=-2.40,
-        params={"threshold_nm": 52.0, "scale_nm": 14.0},
+        weight=-3.00,
+        params={"threshold_nm": 42.0, "scale_nm": 12.0},
     )
     leg_mech_power_l2 = RewardTermCfg(
         func=rec_mdp.leg_mech_power_l2,
-        weight=-0.75,
-        params={"scale_w": 380.0, "include_wheels": True},
+        weight=-1.00,
+        params={"scale_w": 280.0, "include_wheels": True},
     )
     bus_regen_power_excess = RewardTermCfg(
         func=rec_mdp.bus_regen_power_excess,
-        weight=-1.40,
-        params={"threshold_w": 200.0, "scale_w": 180.0, "max_excess": 10.0},
+        weight=-1.80,
+        params={"threshold_w": 150.0, "scale_w": 150.0, "max_excess": 10.0},
     )
-    wheel_torque_l2 = RewardTermCfg(func=rec_mdp.wheel_torque_l2, weight=-4.5e-3, params={"uneven_floor": 0.25})
+    wheel_torque_l2 = RewardTermCfg(func=rec_mdp.wheel_torque_l2, weight=-5.5e-3, params={"uneven_floor": 0.25})
     wheel_torque_soft_excess = RewardTermCfg(
         func=rec_mdp.wheel_torque_soft_excess,
-        weight=-1.10,
-        params={"threshold_nm": 7.5, "scale_nm": 3.0},
+        weight=-1.20,
+        params={"threshold_nm": 6.5, "scale_nm": 2.8},
     )
-    joint_acc_l2 = RewardTermCfg(func=rec_mdp.joint_acc_l2, weight=-4.0e-7, params={"fallen_floor": 0.20})
-    leg_joint_vel_l2 = RewardTermCfg(func=rec_mdp.leg_joint_vel_l2, weight=-0.008, params={"fallen_floor": 0.20})
-    leg_action_rate_l2 = RewardTermCfg(func=rec_mdp.leg_action_rate_l2, weight=-0.025, params={"fallen_floor": 0.20})
+    joint_acc_l2 = RewardTermCfg(func=rec_mdp.joint_acc_l2, weight=-5.0e-7, params={"fallen_floor": 0.25})
+    leg_joint_vel_l2 = RewardTermCfg(func=rec_mdp.leg_joint_vel_l2, weight=-0.010, params={"fallen_floor": 0.25})
+    leg_action_rate_l2 = RewardTermCfg(func=rec_mdp.leg_action_rate_l2, weight=-0.030, params={"fallen_floor": 0.25})
     leg_target_rate_l2 = RewardTermCfg(
-        func=rec_mdp.leg_target_rate_l2, weight=-0.012, params={"fallen_floor": 0.20, "rate_scale": 6.2}
+        func=rec_mdp.leg_target_rate_l2, weight=-0.015, params={"fallen_floor": 0.25, "rate_scale": 4.5}
     )
     leg_pos_soft_limits = RewardTermCfg(
         func=rec_mdp.leg_pos_soft_limits,
@@ -745,9 +745,9 @@ class ThunderRecoveryPolishEnvCfg(ThunderRecoveryEnvCfg):
 
     def __post_init__(self):
         super().__post_init__()
-        # Stage-2 Polish restores the full 10x20 adversarial all-terrain arena & full all-pose distribution
+        # Stage-2 Polish restores the full 10x20 adversarial all-terrain arena with 40% anti-forgetting supine mix
         self.scene.terrain.terrain_generator = recovery_terrain_cfg()
-        self.events.reset_fallen.params["pose_profile"] = "all_pose"
+        self.events.reset_fallen.params["pose_profile"] = "polish_balanced"
         # Start gently at L0..L2 and climb organically to L9 so flat-back supine stays >65% throughout torque polish
         self.scene.terrain.max_init_terrain_level = 2
 
@@ -780,8 +780,8 @@ class ThunderRecoveryPolishEnvCfg(ThunderRecoveryEnvCfg):
         self.events.randomize_wheel_gains.params["locked_damping_scale_range"] = (1.50, 2.20)
         self.events.randomize_wheel_gains.params["asym_wheel_prob"] = RECOVERY_ASYM_WHEEL_PROB
         self.events.randomize_wheel_gains.params["asym_damping_scale_range"] = (2.40, 4.20)
-        self.events.randomize_effort_limits.params["leg_scale_range"] = (0.55, 0.80)
-        self.events.randomize_effort_limits.params["wheel_scale_range"] = (0.65, 0.95)
+        self.events.randomize_effort_limits.params["leg_scale_range"] = (0.40, 0.62)
+        self.events.randomize_effort_limits.params["wheel_scale_range"] = (0.60, 0.90)
         self.events.randomize_effort_limits.params["single_leg_fault_prob"] = RECOVERY_SINGLE_LEG_FAULT_PROB
         self.events.randomize_effort_limits.params["dead_leg_fraction"] = 0.0
         self.events.randomize_effort_limits.params["crippled_scale_range"] = (0.18, 0.45)

@@ -78,7 +78,7 @@ RECOVERY_LEG_ACTION_SCALE = 1.00
 RECOVERY_WHEEL_ACTION_SCALE = 2.5   # Controlled L2R wheel-leg assist & active slope/stair braking feedforward
 RECOVERY_WHEEL_VEL_CLIP = 8.0       # Uphill slope/stair braking feedforward headroom (clamped cleanly by wheel effort)
 RECOVERY_LEG_TARGET_RATE_LIMIT = 7.4  # Stage-1 leg slew cap (rad/s)
-RECOVERY_POLISH_LEG_TARGET_RATE_LIMIT = 6.2  # Stage-2 low-power hydraulic leg slew cap (rad/s)
+RECOVERY_POLISH_LEG_TARGET_RATE_LIMIT = 4.5  # Stage-2 ultra-low-power hydraulic leg slew cap (rad/s)
 
 RECOVERY_LEG_TARGET_BOUNDS: dict[str, tuple[float, float]] = {
     "fr_hip_joint": (-0.39, 0.39),

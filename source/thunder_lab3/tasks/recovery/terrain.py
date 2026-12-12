@@ -159,9 +159,9 @@ def recovery_terrain_cfg() -> TerrainGeneratorCfg:
         curriculum=True,
         color_scheme="none",
         sub_terrains={
-            "flat": MeshFlatSlabTerrainCfg(proportion=0.15),
+            "flat": MeshFlatSlabTerrainCfg(proportion=0.25),
             "random_rough": terrain_gen.HfRandomUniformTerrainCfg(
-                proportion=0.10,
+                proportion=0.05,
                 border_width=0.25,
                 noise_range=(0.02, 0.10),
                 noise_step=0.02,
@@ -182,7 +182,7 @@ def recovery_terrain_cfg() -> TerrainGeneratorCfg:
                 function=pyramid_slope,
             ),
             "boxes": terrain_gen.MeshRandomGridTerrainCfg(
-                proportion=0.15,
+                proportion=0.10,
                 grid_width=0.45,
                 grid_height_range=(0.01, 0.20),
                 platform_width=1.6,

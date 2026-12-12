@@ -329,6 +329,14 @@ def reset_recovery_full_pose(
             0,
             torch.where(u < 0.35, 1, torch.where(u < 0.60, 2, 3)),
         ).to(torch.long)
+    elif pose_profile == "polish_balanced":
+        # Stage-2 anti-forgetting mix: preserves 40% supine alongside full prone/bridge/side/tumble all-terrain coverage
+        u = torch.rand(n, device=dev)
+        cat = torch.where(
+            u < 0.12,
+            0,
+            torch.where(u < 0.27, 1, torch.where(u < 0.50, 2, torch.where(u < 0.90, 3, 4))),
+        ).to(torch.long)
     else:
         u = torch.rand(n, device=dev)
         p_prone = 1.0 - p_hard
