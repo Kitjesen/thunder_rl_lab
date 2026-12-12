@@ -59,6 +59,7 @@ class RslRlMoeCtsAlgorithmCfg:
     value_loss_coef: float = MISSING
     load_balance_coef: float = MISSING
     mirror_loss_coef: float = 0.0
+    mirror_loss_l1_scale: float = 0.0
     student_ppo_grad_coef: float = 0.0
     use_clipped_value_loss: bool = MISSING
     clip_param: float = MISSING

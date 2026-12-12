@@ -12,6 +12,7 @@ from .config import (
     ENTROPY_COEF,
     EXPERIMENT_NAME,
     MIRROR_LOSS_COEF,
+    MIRROR_LOSS_L1_SCALE,
     STUDENT_PPO_GRAD_COEF,
     TEACHER_ENV_RATIO,
 )
@@ -88,6 +89,7 @@ class ThunderFreshMoeCtsRunnerCfg(ThunderMoeCtsRunnerCfg):
         self.algorithm.entropy_coef = ENTROPY_COEF
         self.algorithm.teacher_env_ratio = TEACHER_ENV_RATIO
         self.algorithm.mirror_loss_coef = MIRROR_LOSS_COEF
+        self.algorithm.mirror_loss_l1_scale = MIRROR_LOSS_L1_SCALE
         self.algorithm.student_ppo_grad_coef = STUDENT_PPO_GRAD_COEF
         self.newpose_compat['cumulative_target'] = 100000
         self.algorithm.symmetry_cfg = MoeCtsSymmetryCfg(

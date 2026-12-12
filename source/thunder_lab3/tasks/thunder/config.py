@@ -13,7 +13,7 @@ import numpy as np
 import torch
 
 # Release version, task & schema identifiers
-VERSION = "0.7.7"
+VERSION = "0.7.8"
 LOCOMOTION_TASK_ID = "Thunder-Locomotion-v0"
 LEGACY_TASK_ID = "Thunder-Newpose-Newton3-v0"
 EXPERIMENT_NAME = "thunder_locomotion"
@@ -35,7 +35,8 @@ STUDENT_ENC_LR_INIT = 1.0e-3
 STUDENT_ENC_LR_FINAL = 3.0e-4
 WARMSTART_STUDENT_ENC_LR_FINAL = 1.0e-4  # v0.7.4: gentle blind MoE encoder polish (1.6e-4 -> 1.0e-4 over 200..1800)
 TEACHER_ENV_RATIO = 0.40              # v0.7.4: proven 40% full-radar L9 Teacher + 60% blind Student tactile ratio
-MIRROR_LOSS_COEF = 8.0                # v0.6.6+: firm actor/std L/R mirror equivariance lock (eliminates residual leftward obstacle drift)
+MIRROR_LOSS_COEF = 12.0               # v0.7.8: stronger actor/std L/R mirror equivariance lock (crushes residual leftward stair/paver bias)
+MIRROR_LOSS_L1_SCALE = 0.15           # v0.7.8: Charbonnier L1 term killing 0.01-0.02 residual zero-offset bias where pure L2 vanishes
 STUDENT_PPO_GRAD_COEF = 0.30          # v0.7.4: proven calm tactile PPO gradient into student_moe_encoder (matches v0.6.7 stability)
 WARMSTART_MAX_LEARNING_RATE = 1.6e-4  # v0.7.4: gentle polish LR cap preserving v0.6.7 L7 8/8, L9 4/8 & 4/9-5/9 4-wheel rolling
 WARMSTART_STAIR_HIGH_LEVEL_FRACTION = 0.50  # v0.5.6+: heavy L7-L9 stair stratification so blind Student masters L9 Step 1-2 belly clearance
@@ -157,7 +158,7 @@ FRESH_HIP_SMOOTH_DEADBAND_RAD = 0.045    # v0.6.0: +-2.58 deg smooth-ground hip 
 FRESH_HIP_OUTWARD_L1_SCALE = 2.5         # v0.5.4: firmer L1 outward slope past vertical 0.0 rad (keeps stair front hips near 0 deg)
 FRESH_HIP_OUTWARD_L2_SCALE = 20.0        # v0.5.4: 2.5x stiffer quadratic wall past vertical 0.0 rad (caps stair flare <= +2..4 deg)
 FRESH_HIP_OVER_INWARD_RAD = 0.175        # 10.0 deg inward cap (clears 6.9 deg standing pose, blocks 22 deg downstairs pinch)
-FRESH_HIP_OVER_INWARD_L2_SCALE = 18.0    # v0.7.7: +28% firmer wall strictly above 10 deg inward (blocks 8/9 23 deg & 3/9 15 deg pinch; 0 cost on 8 deg upstairs)
+FRESH_HIP_OVER_INWARD_L2_SCALE = 16.0    # v0.7.8: balanced wall above 10 deg inward (preserves 9/9 0% >20 deg while restoring 6/9 0% nw & C3 +12kg)
 FRESH_HIP_WALL_LATERAL_FLOOR = 0.05      # v0.7.0: freer lateral/yaw hip swing (unlocks brisk flat & on-stair vy/wz; straight hip lock unchanged)
 FRESH_HIP_SPLAY_L2_WEIGHT = -3.0         # v0.5.4: 1.5x straight hip centering (-3.0 straight, smoothly relaxes on lateral/yaw via lateral_std)
 FRESH_HIP_LATERAL_L2_SCALE = 0.06        # v0.6.0: unlocks responsive lateral stair ascent & brisk narrow-landing 90-deg turns
@@ -333,11 +334,11 @@ STAIR_STRAIGHT_COURSE_TERRAINS = (
     "random_rough",
     "wave",
 )
-STAIR_STRAIGHT_YAW_DEADBAND_RAD = math.radians(1.0)
+STAIR_STRAIGHT_YAW_DEADBAND_RAD = math.radians(0.5)
 STAIR_STRAIGHT_YAW_L2_SCALE = 16.0
-STAIR_STRAIGHT_YAW_L1_SCALE = 1.5
-STAIR_STRAIGHT_WZ_L2_SCALE = 1.8             # v0.7.4: exact v0.6.7 uniform yaw-rate damping across all obstacles (zero 4/9 seam or 5/9 bump over-stiffening)
-STAIR_STRAIGHT_VY_L2_SCALE = 1.0             # v0.7.4: exact v0.6.7 uniform side-slip damping across all obstacles
+STAIR_STRAIGHT_YAW_L1_SCALE = 2.5
+STAIR_STRAIGHT_WZ_L2_SCALE = 2.3             # v0.7.8: gentle +28% uniform yaw-rate damping (eliminates 3-6 deg stair drift without v0.7.2 3.5 stiffness)
+STAIR_STRAIGHT_VY_L2_SCALE = 1.3             # v0.7.8: +30% side-slip resistance (curbs 4/9 downhill crossfall slide & stair lateral creep)
 STAIR_STRAIGHT_FIRM_TERRAINS = ()            # v0.7.4: disabled (v0.7.3 firm 3.2/1.8 induced nervous stepping & -13.7 deg bump kicks on 5/9)
 STAIR_STRAIGHT_FIRM_WZ_L2_SCALE = 1.8        # Retained constant aligned with calm uniform v0.6.7 scale
 STAIR_STRAIGHT_FIRM_VY_L2_SCALE = 1.0        # Retained constant aligned with calm uniform v0.6.7 scale
@@ -351,7 +352,7 @@ FRESH_WHEEL_RADIUS_M = 0.10                  # Exact thunder_v5.urdf wheel colli
 FRESH_WHEEL_SLIP_WEIGHT = -0.60              # Unified grounded skid + airborne overspin + anti-backroll across all terrains
 FRESH_WHEEL_GND_SLIP_DEADBAND = 0.15
 FRESH_WHEEL_GND_YAW_DEADBAND_SCALE = 0.55
-FRESH_WHEEL_GND_LAT_DEADBAND = 0.12          # v0.7.4: restored exact v0.6.7 12 cm/s straight smooth/crossfall deadband (100% preserves 4/9 rolling)
+FRESH_WHEEL_GND_LAT_DEADBAND = 0.09          # v0.7.8: tighter 9 cm/s straight smooth/crossfall deadband (curbs 4/9 slow downhill slide; maneuver stays 0.22)
 FRESH_WHEEL_GND_LAT_MANEUVER_DEADBAND = 0.22 # v0.7.2+: relaxes to 22 cm/s strictly during active lateral/yaw commands (||(vy,wz)|| >= 0.15)
 FRESH_WHEEL_GND_LAT_SCALE = 1.5              # v0.5.6: smooth-only lateral scuff guard (zero dragging on spot-yaw/lateral without choking L9 stairs)
 FRESH_WHEEL_AIR_SPEED_MARGIN = 0.35
@@ -422,6 +423,8 @@ STAIR_STEP_WIDTH_RANGE = (0.26, 0.30)
 WIDE_STAIR_STEP_WIDTH_RANGE = (0.35, 0.95)   # v0.6.0: spans wheelbase resonance (35-65 cm) through wide outdoor stone plaza steps (70-95 cm)
 STAIR_OBLIQUE_SPAWN_PROB = 0.15              # v0.6.3: 15% +-20 deg oblique stair entry (v0.5.8 sweet spot: protects L7-L9 narrow-stair mastery!)
 STAIR_OBLIQUE_MAX_RAD = math.radians(20.0)
+STAIR_LOW_LEVEL_OBLIQUE_MAX_RAD = math.radians(32.0)  # v0.7.8: wider +-32 deg oblique drills strictly on L0-L5 (cures E13 45 deg roll-over; L6-L9 stay 20 deg)
+STAIR_LOW_LEVEL_OBLIQUE_MAX_LEVEL = 5
 RAMP_STAIR_OBLIQUE_MAX_RAD = math.radians(20.0)
 RAMP_STAIR_SEAM_SPAWN_PROB = 0.50            # v0.7.4: 50% of ramp_stair_split spawns straddle the y=0 seam on v0.6.7's isolated 1-col split tile
 RAMP_STAIR_SEAM_HALF_Y_M = 0.10              # symmetric y in [-0.10, +0.10] m around tile center (guaranteed 0.46 m track seam straddling)

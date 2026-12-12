@@ -214,6 +214,8 @@ from .config import (
     STAIRS_DOWN_MAX_VZ_MPS,
     STAIRS_DOWN_SOFT_DESCENT_MAX_PENALTY,
     STAIRS_DOWN_SOFT_DESCENT_WEIGHT,
+    STAIR_LOW_LEVEL_OBLIQUE_MAX_LEVEL,
+    STAIR_LOW_LEVEL_OBLIQUE_MAX_RAD,
     STAIR_OBLIQUE_MAX_RAD,
     STAIR_OBLIQUE_SPAWN_PROB,
     STAIR_STRAIGHT_COURSE_TERRAINS,
@@ -864,6 +866,8 @@ class ThunderFreshEnvCfg(ThunderNewposeEnvCfg):
         self.events.reset_root.params.update({
             'oblique_prob': STAIR_OBLIQUE_SPAWN_PROB,
             'oblique_max_rad': STAIR_OBLIQUE_MAX_RAD,
+            'low_level_oblique_max_rad': STAIR_LOW_LEVEL_OBLIQUE_MAX_RAD,
+            'low_level_oblique_max_level': STAIR_LOW_LEVEL_OBLIQUE_MAX_LEVEL,
             'ramp_stair_oblique_max_rad': RAMP_STAIR_OBLIQUE_MAX_RAD,
             'ramp_stair_seam_prob': RAMP_STAIR_SEAM_SPAWN_PROB,
             'ramp_stair_seam_half_y_m': RAMP_STAIR_SEAM_HALF_Y_M,

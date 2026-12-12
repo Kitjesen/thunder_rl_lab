@@ -41,6 +41,7 @@ class MoECTS(BaseAlgorithm):
         entropy_coef: float = 0.01,
         load_balance_coef: float = 0.01,
         mirror_loss_coef: float = 0.0,
+        mirror_loss_l1_scale: float = 0.0,
         student_ppo_grad_coef: float = 0.0,
         learning_rate: float = 0.001,
         student_encoder_learning_rate: float = 0.001,
@@ -116,6 +117,9 @@ class MoECTS(BaseAlgorithm):
         if mirror_loss_coef < 0.0:
             raise ValueError(f"mirror_loss_coef must be non-negative, got {mirror_loss_coef}.")
         self.mirror_loss_coef = float(mirror_loss_coef)
+        if mirror_loss_l1_scale < 0.0:
+            raise ValueError(f"mirror_loss_l1_scale must be non-negative, got {mirror_loss_l1_scale}.")
+        self.mirror_loss_l1_scale = float(mirror_loss_l1_scale)
         if student_ppo_grad_coef < 0.0:
             raise ValueError(f"student_ppo_grad_coef must be non-negative, got {student_ppo_grad_coef}.")
         self.student_ppo_grad_coef = float(student_ppo_grad_coef)
@@ -370,10 +374,17 @@ class MoECTS(BaseAlgorithm):
                     sigma_mir = torch.cat(
                         [sigma_batch[t_orig:teacher_samples], sigma_batch[teacher_samples + s_orig : student_stop]], dim=0
                     )
-                    mirror_loss = (
-                        (mu_mir - self.symmetry.mapper.reverse_joints(mu_orig)).pow(2).mean()
-                        + (sigma_mir - self.symmetry.mapper.permute_joints(sigma_orig)).pow(2).mean()
-                    )
+                    mu_diff = mu_mir - self.symmetry.mapper.reverse_joints(mu_orig)
+                    sigma_diff = sigma_mir - self.symmetry.mapper.permute_joints(sigma_orig)
+                    mirror_loss = mu_diff.pow(2).mean() + sigma_diff.pow(2).mean()
+                    if self.mirror_loss_l1_scale > 0.0:
+                        eps = 1.0e-6
+                        root_eps = 1.0e-3
+                        mirror_l1 = (
+                            (torch.sqrt(mu_diff.pow(2) + eps).mean() - root_eps)
+                            + (torch.sqrt(sigma_diff.pow(2) + eps).mean() - root_eps)
+                        )
+                        mirror_loss = mirror_loss + self.mirror_loss_l1_scale * mirror_l1
                     loss = loss + self.mirror_loss_coef * mirror_loss
                     totals["mirror"] += mirror_loss.detach()
 

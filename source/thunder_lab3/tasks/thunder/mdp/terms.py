@@ -1418,6 +1418,8 @@ def reset_stair_aligned(
     asset_cfg=SceneEntityCfg('robot'),
     oblique_prob: float = 0.0,
     oblique_max_rad: float = 0.0,
+    low_level_oblique_max_rad: float = 0.0,
+    low_level_oblique_max_level: int = -1,
     ramp_stair_oblique_max_rad: float = 0.0,
     ramp_stair_seam_prob: float = 0.0,
     ramp_stair_seam_half_y_m: float = 0.10,
@@ -1431,13 +1433,22 @@ def reset_stair_aligned(
         pose=robot.data.root_pose_w.torch[stair_ids].clone()
         roll,pitch,yaw=euler_xyz_from_quat(pose[:,3:7])
         yaw=torch.round(yaw/(math.pi/2))*(math.pi/2)
-        if float(oblique_prob) > 0.0 and float(oblique_max_rad) > 0.0:
+        if float(oblique_prob) > 0.0 and (float(oblique_max_rad) > 0.0 or float(low_level_oblique_max_rad) > 0.0):
             oblique_mask = torch.rand(len(stair_ids), device=env.device) < float(oblique_prob)
             if bool(oblique_mask.any()):
-                jitter = torch.empty(len(stair_ids), device=env.device, dtype=yaw.dtype).uniform_(
-                    -float(oblique_max_rad), float(oblique_max_rad)
-                )
-                yaw = torch.where(oblique_mask, yaw + jitter, yaw)
+                max_rad = torch.full((len(stair_ids),), float(oblique_max_rad), device=env.device, dtype=yaw.dtype)
+                if float(low_level_oblique_max_rad) > 0.0 and int(low_level_oblique_max_level) >= 0:
+                    terrain = getattr(env.scene, 'terrain', None)
+                    t_levels = getattr(terrain, 'terrain_levels', None) if terrain is not None else None
+                    if t_levels is not None:
+                        lv = tensor(t_levels).to(device=env.device, dtype=torch.long)[stair_ids]
+                        max_rad = torch.where(
+                            lv <= int(low_level_oblique_max_level),
+                            torch.full_like(max_rad, float(low_level_oblique_max_rad)),
+                            max_rad,
+                        )
+                unit = torch.empty(len(stair_ids), device=env.device, dtype=yaw.dtype).uniform_(-1.0, 1.0)
+                yaw = torch.where(oblique_mask, yaw + unit * max_rad, yaw)
         pose[:,3:7]=quat_from_euler_xyz(roll,pitch,yaw)
         robot.write_root_pose_to_sim_index(root_pose=pose,env_ids=stair_ids)
     # Corridor terrains along +-X (ramp-stair splits, irregular stairs, slope bridges, split curbs,

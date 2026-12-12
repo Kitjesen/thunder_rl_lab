@@ -490,8 +490,8 @@ class FullContractTest(unittest.TestCase):
         self.assertEqual(fresh.stair_wheel_lock_l2.params['hill_hold_scale'],FRESH_STAIR_WHEEL_LOCK_HILL_HOLD_SCALE)
         self.assertEqual(fresh.stair_wheel_lock_l2.params['hill_hold_l1_scale'],FRESH_STAIR_WHEEL_LOCK_HILL_HOLD_L1_SCALE)
         self.assertEqual(fresh.stair_wheel_lock_l2.params['hill_hold_terrains'],mdp.HILL_HOLD_TERRAINS)
-        self.assertEqual(fresh.stair_straight_course_l2.params['wz_l2_scale'],1.8)
-        self.assertEqual(fresh.stair_straight_course_l2.params['vy_l2_scale'],1.0)
+        self.assertEqual(fresh.stair_straight_course_l2.params['wz_l2_scale'],2.3)
+        self.assertEqual(fresh.stair_straight_course_l2.params['vy_l2_scale'],1.3)
         self.assertEqual(fresh.stair_straight_course_l2.params['firm_terrains'],STAIR_STRAIGHT_FIRM_TERRAINS)
         self.assertEqual(fresh.stair_straight_course_l2.params['firm_wz_l2_scale'],STAIR_STRAIGHT_FIRM_WZ_L2_SCALE)
         self.assertEqual(fresh.stair_straight_course_l2.params['firm_vy_l2_scale'],STAIR_STRAIGHT_FIRM_VY_L2_SCALE)
@@ -499,16 +499,16 @@ class FullContractTest(unittest.TestCase):
         self.assertEqual(fresh.stair_straight_course_l2.params['lat_l2_scale'],0.0)
         self.assertEqual(fresh.stair_straight_course_l2.params['lat_l1_scale'],0.0)
         self.assertEqual(fresh.hip_pos_penalty_l1.params['outward_l2_scale'],20.0)
-        self.assertEqual(fresh.hip_pos_penalty_l1.params['over_inward_l2_scale'],18.0)
+        self.assertEqual(fresh.hip_pos_penalty_l1.params['over_inward_l2_scale'],16.0)
         self.assertEqual(fresh.hip_pos_penalty_l1.params['wall_lateral_floor'],0.05)
         self.assertEqual(fresh.hip_splay_l2.params['lateral_std'],0.22)
         self.assertEqual(fresh.stair_wheel_lock_l2.params['reverse_yaw_scale'],0.8)
         self.assertEqual(fresh.stair_straight_course_l2.params['yaw_l2_scale'],16.0)
-        self.assertEqual(fresh.stair_straight_course_l2.params['yaw_l1_scale'],1.5)
+        self.assertEqual(fresh.stair_straight_course_l2.params['yaw_l1_scale'],2.5)
         self.assertEqual(fresh.rough_swing_clearance_reward.params['flat_turn_cmd_threshold'],0.15)
         self.assertEqual(fresh.rough_swing_clearance_reward.params['flat_turn_target_clearance_m'],0.075)
         self.assertEqual(fresh.rough_swing_clearance_reward.params['flat_turn_scale'],1.5)
-        self.assertEqual(fresh.wheel_slip_and_overspin_l2.params['gnd_lat_deadband'],0.12)
+        self.assertEqual(fresh.wheel_slip_and_overspin_l2.params['gnd_lat_deadband'],0.09)
         self.assertEqual(fresh.wheel_slip_and_overspin_l2.params['gnd_lat_maneuver_deadband'],0.22)
         self.assertEqual(fresh.wheel_slip_and_overspin_l2.params['gnd_lat_scale'],1.5)
         self.assertEqual(
@@ -2356,7 +2356,7 @@ class FullContractTest(unittest.TestCase):
         )
         self.assertAlmostEqual(FRESH_HEIGHT_CLIMB_BOOST_M, 0.0, places=6)
         self.assertAlmostEqual(FRESH_HEIGHT_CLIMB_UPPER_TOL_M, 0.020, places=6)
-        self.assertAlmostEqual(STAIR_STRAIGHT_WZ_L2_SCALE, 1.8, places=6)
+        self.assertAlmostEqual(STAIR_STRAIGHT_WZ_L2_SCALE, 2.3, places=6)
 
         # Crossfall must keep 2.5x 4-wheel planted penalty BOTH when driving straight AND when turning/strafing,
         # and must not activate rough_trot_gait_reward on turns (prevents hanging downhill wheel -> +14 deg yaw).
@@ -2400,9 +2400,9 @@ class FullContractTest(unittest.TestCase):
             STAIR_STRAIGHT_VY_L2_SCALE,
             STAIR_STRAIGHT_WZ_L2_SCALE,
         )
-        self.assertAlmostEqual(MIRROR_LOSS_COEF, 8.0, places=6)
-        self.assertAlmostEqual(STAIR_STRAIGHT_VY_L2_SCALE, 1.0, places=6)
-        self.assertAlmostEqual(STAIR_STRAIGHT_WZ_L2_SCALE, 1.8, places=6)
+        self.assertAlmostEqual(MIRROR_LOSS_COEF, 12.0, places=6)
+        self.assertAlmostEqual(STAIR_STRAIGHT_VY_L2_SCALE, 1.3, places=6)
+        self.assertAlmostEqual(STAIR_STRAIGHT_WZ_L2_SCALE, 2.3, places=6)
         self.assertAlmostEqual(STAIR_STRAIGHT_LAT_DEADBAND_M, 0.03, places=6)
         self.assertAlmostEqual(STAIR_STRAIGHT_LAT_L2_SCALE, 0.0, places=6)
         self.assertAlmostEqual(STAIR_STRAIGHT_LAT_L1_SCALE, 0.0, places=6)
@@ -2517,7 +2517,7 @@ class FullContractTest(unittest.TestCase):
         self.assertAlmostEqual(FRESH_STAIR_WHEEL_LOCK_DEADBAND_MPS, 0.85, places=6)
         self.assertAlmostEqual(FRESH_MANEUVER_MAX_ROLL_DEG, 5.0, places=6)
         self.assertAlmostEqual(FRESH_ASYMMETRIC_MAX_ROLL_DEG, 8.0, places=6)
-        self.assertAlmostEqual(FRESH_WHEEL_GND_LAT_DEADBAND, 0.12, places=6)
+        self.assertAlmostEqual(FRESH_WHEEL_GND_LAT_DEADBAND, 0.09, places=6)
         self.assertAlmostEqual(FRESH_WHEEL_GND_LAT_MANEUVER_DEADBAND, 0.22, places=6)
         self.assertAlmostEqual(STAIR_STRAIGHT_CMD_PROB, 0.40, places=6)
         self.assertAlmostEqual(STAIR_OMNI_CMD_PROB, 0.22, places=6)
@@ -2927,6 +2927,81 @@ class FullContractTest(unittest.TestCase):
         self.assertAlmostEqual(float(g_out[0]), float(g_out[1]), places=6)  # exact L/R mirror!
         self.assertAlmostEqual(float(g_out[2]), 2.0 * 0.10, places=6)
         self.assertGreater(float(g_out[2]) / float(g_out[0]), 5.7)
+
+    def test_v078_alignment_mirror_l1_and_low_level_oblique_gate(self):
+        from thunder_lab3.tasks.thunder.config import (
+            FRESH_HIP_OVER_INWARD_L2_SCALE,
+            FRESH_WHEEL_GND_LAT_DEADBAND,
+            MIRROR_LOSS_COEF,
+            MIRROR_LOSS_L1_SCALE,
+            STAIR_LOW_LEVEL_OBLIQUE_MAX_LEVEL,
+            STAIR_LOW_LEVEL_OBLIQUE_MAX_RAD,
+            STAIR_OBLIQUE_MAX_RAD,
+            STAIR_STRAIGHT_VY_L2_SCALE,
+            STAIR_STRAIGHT_WZ_L2_SCALE,
+            STAIR_STRAIGHT_YAW_DEADBAND_RAD,
+            STAIR_STRAIGHT_YAW_L1_SCALE,
+        )
+        from thunder_lab3.tasks.thunder.rsl_rl_cfg import ThunderFreshMoeCtsRunnerCfg
+
+        self.assertAlmostEqual(MIRROR_LOSS_COEF, 12.0, places=6)
+        self.assertAlmostEqual(MIRROR_LOSS_L1_SCALE, 0.15, places=6)
+        self.assertAlmostEqual(FRESH_HIP_OVER_INWARD_L2_SCALE, 16.0, places=6)
+        self.assertAlmostEqual(FRESH_WHEEL_GND_LAT_DEADBAND, 0.09, places=6)
+        self.assertAlmostEqual(STAIR_STRAIGHT_YAW_DEADBAND_RAD, math.radians(0.5), places=6)
+        self.assertAlmostEqual(STAIR_STRAIGHT_YAW_L1_SCALE, 2.5, places=6)
+        self.assertAlmostEqual(STAIR_STRAIGHT_WZ_L2_SCALE, 2.3, places=6)
+        self.assertAlmostEqual(STAIR_STRAIGHT_VY_L2_SCALE, 1.3, places=6)
+        self.assertAlmostEqual(STAIR_LOW_LEVEL_OBLIQUE_MAX_RAD, math.radians(32.0), places=6)
+        self.assertEqual(STAIR_LOW_LEVEL_OBLIQUE_MAX_LEVEL, 5)
+
+        runner_cfg = ThunderFreshMoeCtsRunnerCfg()
+        self.assertAlmostEqual(runner_cfg.algorithm.mirror_loss_coef, 12.0, places=6)
+        self.assertAlmostEqual(runner_cfg.algorithm.mirror_loss_l1_scale, 0.15, places=6)
+
+        with patch('thunder_lab3.tasks.thunder.env_cfg.robot_cfg', return_value=None), \
+                patch('thunder_lab3.tasks.thunder.env_cfg.fresh_actions_cfg', return_value=None):
+            fresh_v78 = ThunderFreshEnvCfg()
+        self.assertAlmostEqual(fresh_v78.events.reset_root.params['low_level_oblique_max_rad'], STAIR_LOW_LEVEL_OBLIQUE_MAX_RAD, places=6)
+        self.assertEqual(fresh_v78.events.reset_root.params['low_level_oblique_max_level'], 5)
+
+        # Verify level-gated oblique spawn: L0-L5 sample up to +-32 deg, while L6-L9 stay strictly <= +-20 deg!
+        class _Scene(dict):
+            pass
+
+        torch.manual_seed(42)
+        n_s = 256
+        defaults = torch.zeros(n_s, 13); defaults[:, 2] = 0.46; defaults[:, 6] = 1.0
+        pose = torch.zeros(n_s, 7); velocity = torch.zeros(n_s, 6)
+        def _w_pose(root_pose, env_ids): pose[env_ids] = root_pose
+        def _w_vel(root_velocity, env_ids): velocity[env_ids] = root_velocity
+        robot_s = NS(device='cpu', data=NS(default_root_state=NS(torch=defaults), root_pose_w=NS(torch=pose)),
+                     write_root_pose_to_sim_index=_w_pose, write_root_velocity_to_sim_index=_w_vel)
+        sc_s = _Scene(robot=robot_s); sc_s.num_envs = n_s
+        sc_s.env_origins = torch.zeros(n_s, 3)
+        # First 128 envs at L0..L5, second 128 envs at L6..L9
+        sc_s.terrain = NS(terrain_levels=torch.cat([
+            torch.arange(128) % 6,
+            6 + (torch.arange(128) % 4),
+        ]))
+        env_s = NS(scene=sc_s, num_envs=n_s, device='cpu')
+        stair_mask = torch.ones(n_s, dtype=torch.bool)
+        with patch.object(mdp, 'stairs', return_value=stair_mask), \
+                patch.object(mdp, 'corridor_x_terrains', return_value=torch.zeros(n_s, dtype=torch.bool)):
+            mdp.reset_stair_aligned(
+                env_s, None, {'yaw': (0.0, 0.0)}, {'x': (0.0, 0.0)},
+                oblique_prob=1.0,
+                oblique_max_rad=STAIR_OBLIQUE_MAX_RAD,
+                low_level_oblique_max_rad=STAIR_LOW_LEVEL_OBLIQUE_MAX_RAD,
+                low_level_oblique_max_level=STAIR_LOW_LEVEL_OBLIQUE_MAX_LEVEL,
+            )
+        _, _, yaws = mdp.euler_xyz_from_quat(pose[:, 3:7])
+        yaws = torch.atan2(torch.sin(yaws), torch.cos(yaws))
+        low_max = float(yaws[:128].abs().max())
+        high_max = float(yaws[128:].abs().max())
+        self.assertGreater(low_max, math.radians(24.0))
+        self.assertLessEqual(low_max, math.radians(32.0) + 1e-4)
+        self.assertLessEqual(high_max, math.radians(20.0) + 1e-4)
 
 
 if __name__=='__main__':unittest.main()
