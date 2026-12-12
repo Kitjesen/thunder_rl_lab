@@ -13,11 +13,11 @@ import numpy as np
 import torch
 
 # Release version, task & schema identifiers
-VERSION = "0.0.14d"
+VERSION = "0.0.14e"
 LOCOMOTION_TASK_ID = "Thunder-Locomotion-v0"
 LEGACY_TASK_ID = "Thunder-Newpose-Newton3-v0"
 EXPERIMENT_NAME = "thunder_locomotion"
-TERRAIN_SCHEMA = "thunder_locomotion_v0_0_14d"
+TERRAIN_SCHEMA = "thunder_locomotion_v0_0_14e"
 PHYSICS_SCHEMA = "newton_mjwarp_triangle_v1"
 
 # PPO / MoE-CTS anti-divergence, annealing & blind-student balance
@@ -37,6 +37,20 @@ SYMMETRY_MIRROR_LOSS_COEF = 0.0       # Disabled (0.25-0.50 locked shared blind 
 SYMMETRY_MIRROR_PLANAR_TOL_M = 0.03   # Max height-scan least-squares plane residual (m) qualifying as planar terrain for mirror loss
 WARMSTART_STAIR_HIGH_LEVEL_FRACTION = 0.65  # Balanced L6-L9 (18-25 cm) steep-stair init preventing cliff-freeze while keeping high 24 cm exposure
 WARMSTART_STAIR_HIGH_LEVEL_RANGE = (6, 9)
+
+# Differentiable CAPS temporal + spatial (Lipschitz) smoothness regularization strictly on deterministic
+# student leg outputs (actions[:, :12]), bypassing PPO exploration noise floor without touching wheels.
+CAPS_TEMPORAL_WEIGHT = 0.15
+CAPS_SPATIAL_WEIGHT = 0.60
+CAPS_LR_SCALE = 0.40
+CAPS_MAX_LR = 3.0e-4
+CAPS_MAX_GRAD_NORM = 0.5
+CAPS_BATCH_SIZE = 4096
+CAPS_OBS_NOISE_ANG_VEL = 0.05       # Latest-frame ang_vel*0.25 std (0.20 rad/s) cutting ||da_leg/dang_vel||
+CAPS_OBS_NOISE_GRAV = 0.025         # Latest-frame projected_gravity std
+CAPS_OBS_NOISE_Q_LEG = 0.025        # Latest-frame joint_pos_leg std (rad)
+CAPS_OBS_NOISE_DQ = 0.05            # Latest-frame joint_vel*0.05 std (1.0 rad/s)
+CAPS_OBS_NOISE_LAST_ACT_LEG = 0.05  # Latest-frame prev leg action feedback std (zero noise on cmd/wheels)
 
 # Sim2Real domain randomization, hardware latency, & solver headroom (v0.0.13 wet-tile + L/R split-mu + real IMU/encoder DR)
 TERRAIN_BASE_FRICTION = 0.01               # Static terrain floor mu so MJWarp wp.max(mu_robot, mu_terrain) == mu_robot
@@ -266,20 +280,21 @@ FRESH_TRACK_LIN_STD = 0.24               # Tight 0.24 m/s precision core (3.7x s
 FRESH_TRACK_LIN_WIDE_STD = 1.80          # Wide startup basin eliminating 0 -> +3.0 m/s flat step-launch deadzone (>0.015 pull from rest)
 FRESH_TRACK_LIN_WIDE_WEIGHT = 0.25       # Balanced 75/25 precision-vs-launch blend active above wide_min_cmd
 FRESH_TRACK_LIN_WIDE_MIN_CMD_MPS = 0.30  # Keeps standstill zero-drift pure while accelerating 0.3..3.5 m/s launches
-FRESH_HIP_POS_PENALTY_WEIGHT = -0.45     # Stronger smooth centering spring holding subtle 4.9 deg inward stance across flat & stairs
-FRESH_HIP_TUCK_TARGET_RAD = 0.085        # Subtle inward adduction target (+0.085 rad ~ 4.9 deg) giving positive anti-splay margin
-FRESH_HIP_DEADBAND_RAD = 0.015           # Tight +-0.86 deg quiet band [0.070, 0.100] rad eliminating free outward creep before 0 deg
+FRESH_HIP_POS_PENALTY_WEIGHT = -0.90     # Strong smooth centering spring holding X-pose 6.3 deg inward stance across flat & stairs
+FRESH_HIP_TUCK_TARGET_RAD = 0.11         # Inward adduction target (+0.11 rad ~ 6.3 deg, ~49.0 cm track width matching X_POSE 0.12 rad)
+FRESH_HIP_DEADBAND_RAD = 0.010           # Tight +-0.57 deg quiet band [0.100, 0.120] rad eliminating outward creep from X_POSE
 FRESH_HIP_STRAIGHT_SCALE = 2.5           # Tightens straight walking & smooth slopes while relaxing smoothly on turns
 FRESH_HIP_LATERAL_STD = 0.35             # Smooth Gaussian relaxation over sqrt(vy^2 + (0.5*wz)^2)
-FRESH_HIP_L2_SCALE = 4.0                 # Stronger smooth quadratic spring around 0.085 rad tuck target
+FRESH_HIP_L2_SCALE = 4.0                 # Stronger smooth quadratic spring around 0.11 rad tuck target
 FRESH_HIP_OUTWARD_L1_SCALE = 1.5         # Extra L1 slope whenever splayed outward past vertical 0.0 rad
 FRESH_HIP_OUTWARD_L2_SCALE = 6.0         # Steep quadratic wall past vertical 0.0 rad (suppresses outward leg splay on stairs)
-FRESH_HIP_OVER_INWARD_RAD = 0.14         # Guard threshold (8.0 deg) above which further inward pinching is quadratic-penalized
-FRESH_HIP_OVER_INWARD_L2_SCALE = 4.0     # Quadratic wall past 0.14 rad inward adduction to prevent knee-knocking/over-pinching
+FRESH_HIP_OVER_INWARD_RAD = 0.16         # Guard threshold (9.2 deg) giving +0.05 rad inward margin above 0.11 rad target
+FRESH_HIP_OVER_INWARD_L2_SCALE = 4.0     # Quadratic wall past 0.16 rad inward adduction to prevent knee-knocking/over-pinching
 FRESH_HIP_STAIR_YAW_WALL_SCALE = 0.15    # Relaxes outward/over-inward hip walls to 0.15x on stair turns (|cmd_wz|>=0.25), unlocking +-0.40 rad swing
 FRESH_HIP_STAIR_YAW_SCALE = 0.35         # Relaxes overall hip deviation cost to 0.35x strictly on active stair turns (1.0x on flat & straight)
-FLAT_MOVE_HIP_OUTWARD_L1_EXTRA = 3.5     # Smooth progressive L1 restoring slope on flat moving (>=0.25 m/s) past 0 deg outward (no harsh bounce)
-FLAT_MOVE_HIP_OUTWARD_L2_EXTRA = 35.0    # Smooth progressive L2 restoring slope replacing 140x cliff wall that triggered wall-chatter oscillation
+FLAT_MOVE_HIP_OUTWARD_MARGIN_RAD = 0.080 # Anchors flat progressive anti-splay barrier at q_in < 0.080 rad (~51.5 cm track, well inside 54 cm gate!)
+FLAT_MOVE_HIP_OUTWARD_L1_EXTRA = 4.0     # Smooth progressive L1 restoring slope on flat moving (>=0.25 m/s) whenever hips drift wider than 0.080 rad
+FLAT_MOVE_HIP_OUTWARD_L2_EXTRA = 40.0    # Smooth progressive L2 restoring slope stopping slow 8s rolling track splay without cliff-wall bounce
 FLAT_MOVE_HIP_MIN_SPEED_MPS = 0.25       # Engages from slow 0.25 m/s straight walking so hips never start splaying at low/mid speed
 FLAT_HIGHSPEED_HIP_MIN_SCALE = 2.0       # Minimum hip_deviation_l1 scale on flat high-speed cornering (||cmd_xy||>=1.2 m/s) so turning never relaxes hip splay guard
 FRESH_EXCESS_TILT_WEIGHT = -8.0          # Quadratic penalty beyond pitch > 48 deg or roll > 10 deg (14 deg level-chassis guard on stair turns)

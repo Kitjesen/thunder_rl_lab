@@ -36,6 +36,7 @@ from .config import (
     FLAT_MOVE_HIP_MIN_SPEED_MPS,
     FLAT_MOVE_HIP_OUTWARD_L1_EXTRA,
     FLAT_MOVE_HIP_OUTWARD_L2_EXTRA,
+    FLAT_MOVE_HIP_OUTWARD_MARGIN_RAD,
     FLAT_STAND_WHEEL_AIR_SCALE,
     FLAT_STAND_WHEEL_AIR_VEL_STD,
     FLAT_STRAIGHT_COURSE_SCALE,
@@ -488,6 +489,7 @@ class FreshRewardsCfg(RewardsCfg):
                 'flat_move_outward_l1_extra':FLAT_MOVE_HIP_OUTWARD_L1_EXTRA,
                 'flat_move_outward_l2_extra':FLAT_MOVE_HIP_OUTWARD_L2_EXTRA,
                 'flat_move_min_speed_mps':FLAT_MOVE_HIP_MIN_SPEED_MPS,
+                'flat_move_outward_margin_rad':FLAT_MOVE_HIP_OUTWARD_MARGIN_RAD,
                 'flat_highspeed_min_scale':FLAT_HIGHSPEED_HIP_MIN_SCALE})
     # Deadbanded anti-rearing & roll guard: free up to 48 deg pitch / 10 deg roll (38 deg during mid-stair yaw turns).
     excess_tilt_l2=RewardTermCfg(func=mdp.excess_tilt_l2,weight=FRESH_EXCESS_TILT_WEIGHT,

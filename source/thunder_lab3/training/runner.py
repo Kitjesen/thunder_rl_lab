@@ -10,6 +10,17 @@ from pathlib import Path
 import torch
 from rsl_rl.moe_cts.runner import MoeCtsRunner
 from thunder_lab3.tasks.thunder.config import (
+    CAPS_BATCH_SIZE,
+    CAPS_LR_SCALE,
+    CAPS_MAX_GRAD_NORM,
+    CAPS_MAX_LR,
+    CAPS_OBS_NOISE_ANG_VEL,
+    CAPS_OBS_NOISE_DQ,
+    CAPS_OBS_NOISE_GRAV,
+    CAPS_OBS_NOISE_LAST_ACT_LEG,
+    CAPS_OBS_NOISE_Q_LEG,
+    CAPS_SPATIAL_WEIGHT,
+    CAPS_TEMPORAL_WEIGHT,
     WARMSTART_SPEED_CATCHUP_RATE,
     WARMSTART_STAIR_HIGH_LEVEL_FRACTION,
     WARMSTART_STAIR_HIGH_LEVEL_RANGE,
@@ -106,6 +117,107 @@ def apply_warmstart_stair_stratification(
     return int(len(selected))
 
 
+def _build_caps_noise_scale(device: torch.device, dtype: torch.dtype) -> torch.Tensor:
+    """Latest-frame proprioception/leg-feedback perturbation vector (zero noise on cmd & wheels)."""
+    scale = torch.zeros(530, device=device, dtype=dtype)
+    base = 9 * 53
+    scale[base + 0 : base + 3] = float(CAPS_OBS_NOISE_ANG_VEL)
+    scale[base + 3 : base + 6] = float(CAPS_OBS_NOISE_GRAV)
+    scale[base + 9 : base + 21] = float(CAPS_OBS_NOISE_Q_LEG)
+    scale[base + 21 : base + 37] = float(CAPS_OBS_NOISE_DQ)
+    scale[base + 37 : base + 49] = float(CAPS_OBS_NOISE_LAST_ACT_LEG)
+    return scale
+
+
+def sample_caps_student_pairs(alg, max_batch: int = CAPS_BATCH_SIZE) -> tuple[torch.Tensor, torch.Tensor] | None:
+    """Snapshot consecutive non-terminal student policy histories (obs_{t-1}, obs_t) before storage.clear()."""
+    storage = getattr(alg, "storage", None)
+    if storage is None:
+        return None
+    obs_td = getattr(storage, "observations", None)
+    dones = getattr(storage, "dones", None)
+    if obs_td is None or dones is None:
+        return None
+    try:
+        has_policy = "policy" in obs_td.keys()
+    except Exception:
+        has_policy = False
+    if not has_policy:
+        return None
+    pol = obs_td["policy"]
+    if pol.dim() != 3 or pol.shape[0] < 2 or pol.shape[-1] != 530:
+        return None
+    t_envs = int(getattr(alg, "teacher_num_envs", 0))
+    stu_pol = pol[:, t_envs:, :]
+    if stu_pol.shape[1] < 1:
+        return None
+    stu_dones = dones[:-1, t_envs:].squeeze(-1)
+    valid = stu_dones == 0
+    if not bool(valid.any()):
+        return None
+    obs_prev = stu_pol[:-1][valid]
+    obs_curr = stu_pol[1:][valid]
+    if obs_curr.shape[0] > int(max_batch):
+        idx = torch.randperm(obs_curr.shape[0], device=obs_curr.device)[: int(max_batch)]
+        obs_prev = obs_prev[idx]
+        obs_curr = obs_curr[idx]
+    return obs_prev.detach().clone(), obs_curr.detach().clone()
+
+
+def apply_leg_caps_smoothness_step(
+    policy,
+    caps_optimizer: torch.optim.Optimizer,
+    obs_prev: torch.Tensor,
+    obs_curr: torch.Tensor,
+    *,
+    lr: float,
+    temporal_weight: float = CAPS_TEMPORAL_WEIGHT,
+    spatial_weight: float = CAPS_SPATIAL_WEIGHT,
+    max_grad_norm: float = CAPS_MAX_GRAD_NORM,
+) -> tuple[float, float]:
+    """One differentiable CAPS temporal + spatial smoothness step strictly on deterministic student leg outputs.
+
+    Minimizes ``temporal_weight * ||mu_leg(s_t) - mu_leg(s_{t-1})||^2 + spatial_weight * ||mu_leg(s_t) - mu_leg(s_t + delta)||^2``
+    over ``actions[:, :12]`` using the exact deployed student forward path (``student_moe_encoder`` + ``actor``),
+    bypassing PPO exploration noise and leaving all 4 wheel outputs and PPO optimizers completely untouched.
+    """
+    if float(temporal_weight) <= 0.0 and float(spatial_weight) <= 0.0:
+        return 0.0, 0.0
+    required = ("student_moe_encoder", "actor", "actor_obs_normalizer", "single_obs_normalizer")
+    if not all(hasattr(policy, attr) for attr in required):
+        return 0.0, 0.0
+
+    for group in caps_optimizer.param_groups:
+        group["lr"] = float(lr)
+
+    def _student_leg_mean(history: torch.Tensor) -> torch.Tensor:
+        with torch.no_grad():
+            norm_hist = policy.actor_obs_normalizer(history)
+            norm_frame = policy.single_obs_normalizer(history[:, -53:])
+        latent, _ = policy.student_moe_encoder(norm_hist)
+        return policy.actor(torch.cat((latent, norm_frame), dim=-1))[:, :12]
+
+    noise_scale = _build_caps_noise_scale(obs_curr.device, obs_curr.dtype)
+    obs_pert = obs_curr + torch.randn_like(obs_curr) * noise_scale
+    mu_curr = _student_leg_mean(obs_curr)
+    mu_prev = _student_leg_mean(obs_prev)
+    mu_pert = _student_leg_mean(obs_pert)
+
+    loss_t = (mu_curr - mu_prev).square().sum(dim=-1).mean()
+    loss_s = (mu_curr - mu_pert).square().sum(dim=-1).mean()
+    total = float(temporal_weight) * loss_t + float(spatial_weight) * loss_s
+    if not bool(torch.isfinite(total)):
+        return 0.0, 0.0
+
+    caps_optimizer.zero_grad(set_to_none=True)
+    total.backward()
+    params = [p for g in caps_optimizer.param_groups for p in g["params"] if p.grad is not None]
+    if params and float(max_grad_norm) > 0.0:
+        torch.nn.utils.clip_grad_norm_(params, float(max_grad_norm))
+    caps_optimizer.step()
+    return float(loss_t.detach().item()), float(loss_s.detach().item())
+
+
 class ThunderMoeCtsRunner(MoeCtsRunner):
     def __init__(self, env, train_cfg, log_dir=None, device="cpu"):
         train_cfg = copy.deepcopy(train_cfg)  # upstream consumes class_name keys
@@ -166,6 +278,13 @@ class ThunderMoeCtsRunner(MoeCtsRunner):
             }
             self.environment_resume_status = {"mode": "fresh_random_initialization", "start_update": 0}
         super().__init__(env, train_cfg, log_dir, device)
+        self._caps_optimizer = None
+        if self._native_run and hasattr(self.alg, "policy"):
+            pol = self.alg.policy
+            if hasattr(pol, "student_moe_encoder") and hasattr(pol, "actor"):
+                caps_params = list(pol.actor.parameters()) + list(pol.student_moe_encoder.parameters())
+                if caps_params:
+                    self._caps_optimizer = torch.optim.Adam(caps_params, lr=float(CAPS_MAX_LR))
 
     def load(self, path, load_optimizer=True, map_location=None):
         warmstart = os.environ.get("NEWPOSE_WARMSTART_WEIGHTS_ONLY") == "1"
@@ -376,6 +495,7 @@ class ThunderMoeCtsRunner(MoeCtsRunner):
         upstream_process = self.alg.process_env_step
 
         def counted_update():
+            caps_pairs = None
             if self._native_run:
                 raw_env = getattr(self.env, "unwrapped", self.env)
                 poll_dynamic_weights(raw_env, iteration=self.completed_updates, poll_interval_iters=10)
@@ -391,7 +511,24 @@ class ThunderMoeCtsRunner(MoeCtsRunner):
                 if stu_opt is not None:
                     for group in stu_opt.param_groups:
                         group["lr"] = stu_lr
+                if self._caps_optimizer is not None and (CAPS_TEMPORAL_WEIGHT > 0.0 or CAPS_SPATIAL_WEIGHT > 0.0):
+                    caps_pairs = sample_caps_student_pairs(self.alg)
             result = upstream_update()
+            if caps_pairs is not None and self._caps_optimizer is not None:
+                caps_lr = min(
+                    float(CAPS_MAX_LR),
+                    float(getattr(self.alg, "learning_rate", CAPS_MAX_LR)) * float(CAPS_LR_SCALE),
+                )
+                caps_t, caps_s = apply_leg_caps_smoothness_step(
+                    self.alg.policy,
+                    self._caps_optimizer,
+                    caps_pairs[0],
+                    caps_pairs[1],
+                    lr=caps_lr,
+                )
+                if isinstance(result, dict):
+                    result["caps_temporal"] = caps_t
+                    result["caps_spatial"] = caps_s
             self.completed_updates += 1
             return result
 

@@ -1096,6 +1096,7 @@ def hip_deviation_l1(env, asset_cfg, command_name='base_velocity', lateral_cmd_i
                      deadband_rad=0.0, stair_yaw_wall_scale=1.0, stair_yaw_scale=1.0,
                      stair_yaw_min_cmd=0.25, flat_move_outward_l1_extra=0.0,
                      flat_move_outward_l2_extra=0.0, flat_move_min_speed_mps=0.60,
+                     flat_move_outward_margin_rad=0.0,
                      flat_highspeed_min_scale=0.0):
     """Penalize hip abduction deviation across all terrains, with stronger inward anti-pinch.
 
@@ -1187,10 +1188,15 @@ def hip_deviation_l1(env, asset_cfg, command_name='base_velocity', lateral_cmd_i
                     torch.linalg.vector_norm(full_cmd[:, :2], dim=1) >= float(flat_move_min_speed_mps)
                 )
                 fm_mask = on_flat_move.to(dtype=q.dtype).unsqueeze(1)
+                flat_out = (
+                    (float(flat_move_outward_margin_rad) - q_in).clamp(min=0.0)
+                    if float(flat_move_outward_margin_rad) != 0.0
+                    else out
+                )
                 if float(flat_move_outward_l1_extra) != 0.0:
-                    per_joint = per_joint + fm_mask * float(flat_move_outward_l1_extra) * out
+                    per_joint = per_joint + fm_mask * float(flat_move_outward_l1_extra) * flat_out
                 if float(flat_move_outward_l2_extra) != 0.0:
-                    per_joint = per_joint + fm_mask * float(flat_move_outward_l2_extra) * out.square()
+                    per_joint = per_joint + fm_mask * float(flat_move_outward_l2_extra) * flat_out.square()
         if over_inward_rad is not None and float(over_inward_l2_scale) != 0.0:
             over_in = (q_in - float(over_inward_rad)).clamp(min=0.0)
             per_joint = per_joint + wall_mult * float(over_inward_l2_scale) * over_in.square()
