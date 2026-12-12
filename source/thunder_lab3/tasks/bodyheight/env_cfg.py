@@ -116,7 +116,7 @@ from .mdp.rewards import (
     bodyheight_hip_tuck_l1,
     bodyheight_leg_symmetry_l2,
     bodyheight_leg_vel_l2,
-    bodyheight_low_yaw_wheel_drive_bonus,
+    bodyheight_low_yaw_wheel_drive_deficit_l2,
     bodyheight_same_side_wheel_fight_l2,
     bodyheight_standstill_drift_l2,
     bodyheight_thigh_antiflip_l2,
@@ -282,13 +282,14 @@ class BodyHeightRewardsCfg:
             "height_command_name": "body_height",
         },
     )
-    low_yaw_wheel_drive_bonus = RewardTermCfg(
-        func=bodyheight_low_yaw_wheel_drive_bonus,
-        weight=2.5,
+    low_yaw_wheel_drive_deficit_l2 = RewardTermCfg(
+        func=bodyheight_low_yaw_wheel_drive_deficit_l2,
+        weight=-3.8,
         params={
             "asset_cfg": WHEELS,
             "vel_command_name": "base_velocity",
             "height_command_name": "body_height",
+            "ref_action": 3.8,
         },
     )
 

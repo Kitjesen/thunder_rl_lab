@@ -152,7 +152,7 @@ class BodyHeightCommand(CommandTerm):
             self._env.episode_length_buf[ids] == 0
         )
 
-        # Reset behavior: 75% start from standard X-pose dock height (0.46 m) and ramp smoothly; 25% step-jump.
+        # Reset behavior: 55% start from standard X-pose dock height (0.46 m) and ramp smoothly; 45% step/direct low start.
         dock_start = is_reset & (torch.rand(k, device=dev) < float(self.cfg.reset_dock_start_prob))
         step_jump = (~dock_start) & (torch.rand(k, device=dev) < float(self.cfg.step_jump_prob))
 
@@ -357,6 +357,17 @@ class BodyHeightVelocityCommand(CommandTerm):
         is_lat = (u >= p1) & (u < p2)
         is_str = (u >= p2) & (u < p3)
         is_omni = (u >= p3) & (u < p4)
+        # Boost pure-yaw sampling on flat low-stance (<0.18 m) so 0.08-0.16 m pure-wheel spin gets ~3x more PPO signal.
+        if getattr(self._env, "command_manager", None) is not None and "body_height" in getattr(
+            self._env.command_manager, "_terms", {}
+        ):
+            is_flat_ids = _is_flat_mask(self._env)[ids]
+            h_cur = self._env.command_manager.get_command("body_height")[ids, 0]
+            boost_low_yaw = is_flat_ids & (h_cur < 0.18) & (~is_yaw) & (torch.rand(k, device=dev) < 0.30)
+            is_yaw = is_yaw | boost_low_yaw
+            is_lat = is_lat & (~boost_low_yaw)
+            is_str = is_str & (~boost_low_yaw)
+            is_omni = is_omni & (~boost_low_yaw)
         # On flat ground, aggressive burst frequency ramps smoothly with flat terrain level L0 (6%) -> L9 (22%)
         terrain = getattr(getattr(self._env, "scene", None), "terrain", None)
         levels = getattr(terrain, "terrain_levels", None)
@@ -364,11 +375,11 @@ class BodyHeightVelocityCommand(CommandTerm):
             _, _, flat_burst_p = flat_level_difficulty_scales(levels[ids])
             is_flat = _is_flat_mask(self._env)[ids]
             eff_burst_p = torch.where(is_flat, flat_burst_p, torch.full((k,), float(VEL_BURST_PROB), device=dev))
-            is_burst = (u >= p4) & (torch.rand(k, device=dev) < (eff_burst_p / max(float(VEL_BURST_PROB), 1e-6)).clamp(0.0, 1.0))
-            is_omni = is_omni | ((u >= p4) & (~is_burst))
+            is_burst = (u >= p4) & (~is_yaw) & (torch.rand(k, device=dev) < (eff_burst_p / max(float(VEL_BURST_PROB), 1e-6)).clamp(0.0, 1.0))
+            is_omni = is_omni | ((u >= p4) & (~is_yaw) & (~is_burst))
         else:
-            is_burst = (u >= p4) & (it >= VEL_BURST_MIN_ITER)
-            is_omni = is_omni | ((u >= p4) & (it < VEL_BURST_MIN_ITER))
+            is_burst = (u >= p4) & (~is_yaw) & (it >= VEL_BURST_MIN_ITER)
+            is_omni = is_omni | ((u >= p4) & (~is_yaw) & (it < VEL_BURST_MIN_ITER))
 
         if bool(is_yaw.any()):
             n_y = int(is_yaw.sum().item())

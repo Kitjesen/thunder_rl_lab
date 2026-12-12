@@ -53,7 +53,7 @@ HEIGHT_RESAMPLE_TIME_RANGE_S = (2.5, 6.0)
 HEIGHT_RAMP_RATE_RANGE_MPS = (0.08, 0.55)
 HEIGHT_RESET_RAMP_RATE_RANGE_MPS = (0.12, 0.50)
 HEIGHT_STEP_JUMP_PROB = 0.15
-HEIGHT_RESET_DOCK_START_PROB = 0.70
+HEIGHT_RESET_DOCK_START_PROB = 0.55
 
 # MuJoCo-verified v0.3.1 Style A Flat 4-Leg Wide-Track Supercar FK curve (0 self-collision, <=0.1 mm wheel contact error,
 # knee_z >= 14.0 cm / Newton clearance >= 6.56 cm at 0.08 m, strictly monotonic flat thighs qt <= +0.02 rad, never flipped up!).

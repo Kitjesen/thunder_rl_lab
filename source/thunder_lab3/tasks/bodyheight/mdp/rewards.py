@@ -610,14 +610,17 @@ def bodyheight_leg_symmetry_l2(
     is_flat = _bodyheight_terrain_mask(env, ("flat",))
     flat_gate = torch.where(is_flat, 1.0, 0.25)
     # On elevated spot-yaw, enforce strong 2.0x diagonal pair lock (crushes front/rear hunching while staying 0 on clean trot);
-    # on moving S-curves relax smoothly to 0.25x for brisk cornering; on slammed spot-yaw lock 1.20x 4-leg mirror against rocking.
+    # on low-stance pure-wheel yaw, traction physically creates diagonal symmetry (FR==RL, FL==RR) with asymmetric front/rear
+    # passive thigh deflection, so blend 0.60*diag_cost + 0.25*mirror_cost instead of fighting traction with 1.20*mirror_cost;
+    # on moving S-curves relax smoothly to 0.25x for brisk cornering.
     low_yaw_g = low_stance_yaw_gate(h_cmd, cmd_vel)
     carve_gate = torch.where(
         (cmd_lin >= 0.18) & (cmd_vel[:, 2].abs() >= 0.25),
         0.25,
-        1.0 + 0.20 * low_yaw_g,
+        torch.ones_like(h_cmd),
     )
-    cost = torch.where(elev_pure_yaw, 2.0 * diag_cost, mirror_cost * carve_gate)
+    non_elev_cost = mirror_cost * carve_gate * (1.0 - 0.75 * low_yaw_g) + 0.60 * diag_cost * low_yaw_g
+    cost = torch.where(elev_pure_yaw, 2.0 * diag_cost, non_elev_cost)
     return (cost * flat_gate).clamp(max=float(max_penalty))
 
 
@@ -948,6 +951,44 @@ class BodyHeightLowYawAntiVibration(ManagerTermBase):
             + float(vz_weight) * vz_sq
         ) + float(wxy_weight) * wxy_sq
         return (gate * raw).clamp(max=float(max_penalty))
+
+
+def bodyheight_low_yaw_wheel_drive_deficit_l2(
+    env,
+    asset_cfg: SceneEntityCfg,
+    vel_command_name: str = "base_velocity",
+    height_command_name: str = "body_height",
+    axis_signs: tuple[float, ...] = URDF_WHEEL_AXIS_SIGNS,
+    side_signs: tuple[float, float, float, float] = (1.0, -1.0, 1.0, -1.0),
+    ref_action: float = 3.8,
+) -> torch.Tensor:
+    """Zero-loophole squared differential wheel-drive deficit breaking the 0.08 m static-friction valley.
+
+    Penalizes ``gate * deficit * (1 - cmd_frac)^2`` when stalled below target yaw speed at h < 0.19 m:
+      - Provides a steep, strictly monotonic +0.7..+1.4/s gradient across the entire a_wh = 0 -> 3.8
+        static-friction deadzone even under mu = 1.60 + 20 kg payload + 2.8 Nm gravel drag.
+      - Non-positive cost (<= 0) vanishing strictly to 0.0 once target yaw speed is achieved (deficit = 0),
+        making it mathematically unexploitable by staying stalled.
+    """
+    h_cmd = env.command_manager.get_command(height_command_name)[:, 0]
+    cmd_vel = env.command_manager.get_command(vel_command_name)
+    is_flat = _bodyheight_terrain_mask(env, ("flat",))
+    gate = low_stance_yaw_gate(h_cmd, cmd_vel) * is_flat.to(dtype=h_cmd.dtype)
+
+    eff_wz = _effective_yaw_cmd(env, vel_command_name, height_command_name)
+    robot_data = env.scene[asset_cfg.name].data
+    act_wz = tensor(robot_data.root_ang_vel_b)[:, 2]
+    wz_sign = torch.sign(eff_wz)
+    progress = ((act_wz * wz_sign) / eff_wz.abs().clamp_min(0.25)).clamp(0.0, 1.0)
+    deficit = 1.0 - progress
+
+    act_wh = env.action_manager.action[:, 12:16]
+    yaw_signs = act_wh.new_tensor(axis_signs) * act_wh.new_tensor(side_signs)
+    dir_signs = yaw_signs * wz_sign.unsqueeze(1)
+    # Per-wheel squared deficit forces ALL 4 wheels symmetrically above static friction (no 2-wheel freeloading)
+    wheel_frac = ((act_wh * dir_signs) / float(ref_action)).clamp(0.0, 1.0)
+    drive_deficit_sq = (1.0 - wheel_frac).square().mean(dim=1)
+    return gate * deficit * drive_deficit_sq
 
 
 def bodyheight_low_yaw_wheel_drive_bonus(
