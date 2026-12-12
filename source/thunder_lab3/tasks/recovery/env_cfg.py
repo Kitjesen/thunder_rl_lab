@@ -571,12 +571,13 @@ class RecoveryPolishRewardsCfg(RecoveryRewardsCfg):
     )
     slope_slide_brake = RewardTermCfg(
         func=rec_mdp.slope_slide_brake_penalty,
-        weight=-4.20,
+        weight=-4.50,
         params={
             "v_deadband": 0.03,
+            "fallen_v_deadband": 0.65,
             "v_scale": 0.25,
-            "down_z_weight": 1.8,
-            "fallen_scale": 0.50,
+            "down_z_weight": 2.0,
+            "fallen_scale": 0.25,
             "active_after_step": 12,
             "l1_weight": 0.80,
         },

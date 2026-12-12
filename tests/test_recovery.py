@@ -1706,6 +1706,42 @@ class TestRecoveryConfigAndSafety(unittest.TestCase):
         self.assertAlmostEqual(float(pr[0] / pr[1]), 0.65, places=4)
         self.assertAlmostEqual(float(wt[1] / wt[0]), 0.15, places=4)
 
+        # 8. Decoupled slope_slide_brake_penalty: zero penalty for calm fallen rollover (0.45 m/s),
+        #    strong penalty for upright slope creep (0.45 m/s) and runaway fallen tumble (1.40 m/s)
+        from thunder_lab3.tasks.recovery.mdp.rewards import slope_slide_brake_penalty
+
+        class _MockSlopeBrakeEnv:
+            common_step_counter = 1860
+            episode_length_buf = torch.tensor([50, 50, 50])
+            _recovery_reward_step_cache = (
+                1860,
+                {
+                    "state": {
+                        "cw": 1.0,
+                        "ugate": torch.tensor([0.0, 1.0, 0.0]),
+                        "flat_gate": torch.tensor([0.0, 0.0, 0.0]),
+                        "root_lin_vel_w": torch.tensor([
+                            [0.45, 0.0, -0.25],  # fallen rolling calmly on 20 deg slope -> exact 0
+                            [0.45, 0.0, -0.15],  # upright creeping downhill on wet slope -> strong brake
+                            [1.40, 0.0, -0.90],  # fallen runaway stair/slope tumble -> strong guard
+                        ]),
+                    }
+                },
+            )
+
+        sb = slope_slide_brake_penalty(
+            _MockSlopeBrakeEnv(),
+            v_deadband=0.03,
+            fallen_v_deadband=0.65,
+            v_scale=0.25,
+            down_z_weight=2.0,
+            fallen_scale=0.25,
+            l1_weight=0.80,
+        )
+        self.assertEqual(float(sb[0]), 0.0)
+        self.assertGreater(float(sb[1]), 4.0)
+        self.assertGreater(float(sb[2]), 2.0)
+
 
 if __name__ == "__main__":
     unittest.main()

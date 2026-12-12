@@ -864,8 +864,9 @@ def slope_slide_brake_penalty(
     fallen_scale: float = 0.65,
     active_after_step: int = 12,
     l1_weight: float = 0.0,
+    fallen_v_deadband: float | None = None,
 ) -> torch.Tensor:
-    """Arrests downhill sliding & slow wet-slope creep on slopes/stairs (both during rollover and once standing)."""
+    """Arrests downhill sliding & wet-slope creep once upright while permitting calm rollover motion on slopes/stairs."""
     s = _shared_state(env)
     active = (env.episode_length_buf >= int(active_after_step)).float()
     fg = s.get("flat_gate", 1.0)
@@ -878,6 +879,20 @@ def slope_slide_brake_penalty(
     if float(l1_weight) > 0.0:
         xy_ex = xy_ex + float(l1_weight) * xy_lin
     down_ex = ((v_down - 0.05).clamp(0.0, 2.5) / float(v_scale)).square()
+    if fallen_v_deadband is not None:
+        # Decouple upright precision braking (v_deadband=0.03 m/s) from fallen rollover freedom (fallen_v_deadband=0.65 m/s)
+        # so robots NEVER freeze motionless at 100..160 deg on 20-25 deg slopes or 16 cm stairs to avoid slide penalty!
+        f_db = float(fallen_v_deadband)
+        f_xy_lin = (v_xy - f_db).clamp(0.0, 2.5) / float(v_scale)
+        f_xy_ex = f_xy_lin.square() + (float(l1_weight) * f_xy_lin if float(l1_weight) > 0.0 else 0.0)
+        f_down_ex = ((v_down - max(0.30, 0.70 * f_db)).clamp(0.0, 2.5) / float(v_scale)).square()
+        fallen_pen = float(fallen_scale) * uneven * (1.0 - s["ugate"]).clamp(0.0, 1.0) * (
+            f_xy_ex + float(down_z_weight) * uneven * f_down_ex
+        ).clamp(max=12.0)
+        upright_pen = s["ugate"] * (0.30 + 0.70 * uneven) * (
+            xy_ex + float(down_z_weight) * uneven * down_ex
+        ).clamp(max=12.0)
+        return active * s["cw"] * (fallen_pen + upright_pen).clamp(max=12.0)
     phase = float(fallen_scale) * uneven + (1.0 - float(fallen_scale)) * s["ugate"] * (0.30 + 0.70 * uneven)
     return active * s["cw"] * phase * (xy_ex + float(down_z_weight) * uneven * down_ex).clamp(max=12.0)
 
