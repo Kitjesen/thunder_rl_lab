@@ -134,8 +134,8 @@ except ImportError:
 
 class CeramicTileV006OfflineTests(unittest.TestCase):
     def test_v006_constants_target_ceramic_tile_and_bidirectional_stairs(self):
-        self.assertEqual(VERSION, "0.0.14e")
-        self.assertEqual(TERRAIN_SCHEMA, "thunder_locomotion_v0_0_14e")
+        self.assertEqual(VERSION, "0.0.14f")
+        self.assertEqual(TERRAIN_SCHEMA, "thunder_locomotion_v0_0_14f")
         self.assertEqual(TERRAIN_BASE_FRICTION, 0.01)
         self.assertEqual(DEFAULT_ROBOT_FRICTION, 0.85)
         self.assertEqual(CERAMIC_TILE_FRICTION_RANGE, (0.22, 0.58))
@@ -2633,7 +2633,7 @@ class CeramicTileV006IsaacLabTests(unittest.TestCase):
         self.assertEqual(FRESH_SMOOTH_SYMMETRY_WEIGHT, -2.20)
         self.assertEqual(FRESH_STAIRS_UP_SYMMETRY_SCALE, 0.10)
         self.assertEqual(FLAT_STRAIGHT_COURSE_SCALE, 0.65)
-        self.assertEqual(LEG_ACTION_RATE_L2_WEIGHT, -0.030)
+        self.assertEqual(LEG_ACTION_RATE_L2_WEIGHT, -0.015)
         self.assertEqual(LEG_ACTION_SMOOTHNESS_L2_WEIGHT, -0.075)
         self.assertEqual(LEG_ACTION_SMOOTHNESS_STANCE_SCALE, 1.60)
         self.assertEqual(LEG_ACTION_STAIR_TURN_SCALE, 0.50)
@@ -2798,9 +2798,9 @@ class CeramicTileV006IsaacLabTests(unittest.TestCase):
         self.assertEqual(FRESH_HIP_DEADBAND_RAD, 0.010)
         self.assertEqual(FRESH_HIP_OVER_INWARD_RAD, 0.16)
         self.assertEqual(FRESH_HIP_POS_PENALTY_WEIGHT, -0.90)
-        self.assertEqual(FLAT_MOVE_HIP_OUTWARD_MARGIN_RAD, 0.080)
-        self.assertEqual(CAPS_TEMPORAL_WEIGHT, 0.15)
-        self.assertEqual(CAPS_SPATIAL_WEIGHT, 0.60)
+        self.assertEqual(FLAT_MOVE_HIP_OUTWARD_MARGIN_RAD, 0.092)
+        self.assertEqual(CAPS_TEMPORAL_WEIGHT, 0.04)
+        self.assertEqual(CAPS_SPATIAL_WEIGHT, 0.25)
 
         rew = FreshRewardsCfg()
         self.assertEqual(
@@ -2872,7 +2872,8 @@ class CeramicTileV006IsaacLabTests(unittest.TestCase):
         wheel_w_before = head.weight[12:16].detach().clone()
         wheel_b_before = head.bias[12:16].detach().clone()
         opt = torch.optim.Adam(list(pol.actor.parameters()) + list(pol.student_moe_encoder.parameters()), lr=5e-3)
-        obs_prev = torch.randn(64, 530)
+        obs_prev2 = torch.randn(64, 530)
+        obs_prev = obs_prev2 + 0.05 * torch.randn(64, 530)
         obs_curr = obs_prev + 0.05 * torch.randn(64, 530)
 
         def _jac_w():
@@ -2889,14 +2890,14 @@ class CeramicTileV006IsaacLabTests(unittest.TestCase):
 
         jw_before = _jac_w()
         lt0, ls0 = 0.0, 0.0
-        for step_i in range(25):
-            lt, ls = apply_leg_caps_smoothness_step(pol, opt, obs_prev, obs_curr, lr=5e-3)
+        for step_i in range(35):
+            lt, ls = apply_leg_caps_smoothness_step(pol, opt, obs_prev, obs_curr, lr=5e-3, obs_prev2=obs_prev2)
             if step_i == 0:
                 lt0, ls0 = lt, ls
         jw_after = _jac_w()
-        self.assertLess(jw_after, jw_before * 0.65)
-        self.assertLess(lt, lt0 * 0.65)
-        self.assertLess(ls, ls0 * 0.65)
+        self.assertLess(jw_after, jw_before * 0.70)
+        self.assertLess(lt, lt0 * 0.70)
+        self.assertLess(ls, ls0 * 0.70)
         self.assertTrue(torch.equal(head.weight[12:16], wheel_w_before))
         self.assertTrue(torch.equal(head.bias[12:16], wheel_b_before))
 

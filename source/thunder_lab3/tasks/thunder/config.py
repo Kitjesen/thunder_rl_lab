@@ -13,11 +13,11 @@ import numpy as np
 import torch
 
 # Release version, task & schema identifiers
-VERSION = "0.0.14e"
+VERSION = "0.0.14f"
 LOCOMOTION_TASK_ID = "Thunder-Locomotion-v0"
 LEGACY_TASK_ID = "Thunder-Newpose-Newton3-v0"
 EXPERIMENT_NAME = "thunder_locomotion"
-TERRAIN_SCHEMA = "thunder_locomotion_v0_0_14e"
+TERRAIN_SCHEMA = "thunder_locomotion_v0_0_14f"
 PHYSICS_SCHEMA = "newton_mjwarp_triangle_v1"
 
 # PPO / MoE-CTS anti-divergence, annealing & blind-student balance
@@ -38,13 +38,14 @@ SYMMETRY_MIRROR_PLANAR_TOL_M = 0.03   # Max height-scan least-squares plane resi
 WARMSTART_STAIR_HIGH_LEVEL_FRACTION = 0.65  # Balanced L6-L9 (18-25 cm) steep-stair init preventing cliff-freeze while keeping high 24 cm exposure
 WARMSTART_STAIR_HIGH_LEVEL_RANGE = (6, 9)
 
-# Differentiable CAPS temporal + spatial (Lipschitz) smoothness regularization strictly on deterministic
-# student leg outputs (actions[:, :12]), bypassing PPO exploration noise floor without touching wheels.
-CAPS_TEMPORAL_WEIGHT = 0.15
-CAPS_SPATIAL_WEIGHT = 0.60
-CAPS_LR_SCALE = 0.40
-CAPS_MAX_LR = 3.0e-4
-CAPS_MAX_GRAD_NORM = 0.5
+# Differentiable 2nd-order CAPS temporal-jerk + spatial (Lipschitz) smoothness regularization strictly on
+# deterministic student leg outputs (actions[:, :12]): zero drag on smooth fast 24cm step-ups, sharp
+# suppression of 12-25Hz sawtooth buzz & ||da_leg/dang_vel|| without touching 4 wheel outputs.
+CAPS_TEMPORAL_WEIGHT = 0.04         # 2nd-order ||mu_t - 2*mu_{t-1} + mu_{t-2}||^2 jerk weight (preserves fast step lifts)
+CAPS_SPATIAL_WEIGHT = 0.25          # Spatial Lipschitz ||mu(s) - mu(s+delta)||^2 weight (gentle, no stair paralysis)
+CAPS_LR_SCALE = 0.15                # Gentle step ratio vs PPO lr so PPO keeps full 24cm climbing authority
+CAPS_MAX_LR = 1.0e-4                # Cap CAPS lr at 1e-4 (1/3 of 14e's 3e-4 that over-damped up24)
+CAPS_MAX_GRAD_NORM = 0.25           # Tight gradient norm cap preventing CAPS from overwriting PPO climbs
 CAPS_BATCH_SIZE = 4096
 CAPS_OBS_NOISE_ANG_VEL = 0.05       # Latest-frame ang_vel*0.25 std (0.20 rad/s) cutting ||da_leg/dang_vel||
 CAPS_OBS_NOISE_GRAV = 0.025         # Latest-frame projected_gravity std
@@ -292,7 +293,7 @@ FRESH_HIP_OVER_INWARD_RAD = 0.16         # Guard threshold (9.2 deg) giving +0.0
 FRESH_HIP_OVER_INWARD_L2_SCALE = 4.0     # Quadratic wall past 0.16 rad inward adduction to prevent knee-knocking/over-pinching
 FRESH_HIP_STAIR_YAW_WALL_SCALE = 0.15    # Relaxes outward/over-inward hip walls to 0.15x on stair turns (|cmd_wz|>=0.25), unlocking +-0.40 rad swing
 FRESH_HIP_STAIR_YAW_SCALE = 0.35         # Relaxes overall hip deviation cost to 0.35x strictly on active stair turns (1.0x on flat & straight)
-FLAT_MOVE_HIP_OUTWARD_MARGIN_RAD = 0.080 # Anchors flat progressive anti-splay barrier at q_in < 0.080 rad (~51.5 cm track, well inside 54 cm gate!)
+FLAT_MOVE_HIP_OUTWARD_MARGIN_RAD = 0.092 # Anchors flat progressive anti-splay barrier at q_in < 0.092 rad (~50.5 cm track, cleanly inside 54 cm gate!)
 FLAT_MOVE_HIP_OUTWARD_L1_EXTRA = 4.0     # Smooth progressive L1 restoring slope on flat moving (>=0.25 m/s) whenever hips drift wider than 0.080 rad
 FLAT_MOVE_HIP_OUTWARD_L2_EXTRA = 40.0    # Smooth progressive L2 restoring slope stopping slow 8s rolling track splay without cliff-wall bounce
 FLAT_MOVE_HIP_MIN_SPEED_MPS = 0.25       # Engages from slow 0.25 m/s straight walking so hips never start splaying at low/mid speed
@@ -345,7 +346,7 @@ FRESH_SMOOTH_LEG_VEL_SCALE = 20.0            # -0.02 on flat & smooth slopes (al
 # Smooth-terrain 4-wheel traction, stair-descent grounding, surface-normal height ref, and obstacle stepping cadence
 FRESH_ACTION_RATE_L2_WEIGHT = -0.010         # Keeps crisp wheel yaw/braking response while guarding global spikes
 FRESH_ACTION_SMOOTHNESS_L2_WEIGHT = -0.018   # Global 2nd-order smoothness covering wheels + legs
-LEG_ACTION_RATE_L2_WEIGHT = -0.030           # Dedicated leg-only 1st-diff damping (actions[:, :12]) slashing 12-25 Hz chatter without slowing wheels
+LEG_ACTION_RATE_L2_WEIGHT = -0.015           # Light leg-only 1st-diff damping (actions[:, :12]) keeping 24cm fast step-ups snappy while 2nd-order CAPS+smoothness kill chatter
 LEG_ACTION_RATE_MAX_PENALTY = 25.0           # Per-env cap on leg_action_rate_l2
 LEG_ACTION_SMOOTHNESS_L2_WEIGHT = -0.075     # Stance-weighted leg-only 2nd-diff damping (implicit Jacobian regularizer cutting ||da_leg/dang_vel||)
 LEG_ACTION_SMOOTHNESS_STANCE_SCALE = 1.60    # 1.6x stronger 2nd-diff smoothness on grounded stance legs (1.0x on swing legs for crisp step lift)

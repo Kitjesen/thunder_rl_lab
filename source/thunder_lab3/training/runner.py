@@ -129,8 +129,10 @@ def _build_caps_noise_scale(device: torch.device, dtype: torch.dtype) -> torch.T
     return scale
 
 
-def sample_caps_student_pairs(alg, max_batch: int = CAPS_BATCH_SIZE) -> tuple[torch.Tensor, torch.Tensor] | None:
-    """Snapshot consecutive non-terminal student policy histories (obs_{t-1}, obs_t) before storage.clear()."""
+def sample_caps_student_pairs(
+    alg, max_batch: int = CAPS_BATCH_SIZE
+) -> tuple[torch.Tensor | None, torch.Tensor, torch.Tensor] | None:
+    """Snapshot consecutive non-terminal student policy histories (obs_{t-2}, obs_{t-1}, obs_t) before storage.clear()."""
     storage = getattr(alg, "storage", None)
     if storage is None:
         return None
@@ -151,6 +153,20 @@ def sample_caps_student_pairs(alg, max_batch: int = CAPS_BATCH_SIZE) -> tuple[to
     stu_pol = pol[:, t_envs:, :]
     if stu_pol.shape[1] < 1:
         return None
+    if pol.shape[0] >= 3:
+        d0 = dones[:-2, t_envs:].squeeze(-1)
+        d1 = dones[1:-1, t_envs:].squeeze(-1)
+        valid = (d0 == 0) & (d1 == 0)
+        if bool(valid.any()):
+            obs_prev2 = stu_pol[:-2][valid]
+            obs_prev = stu_pol[1:-1][valid]
+            obs_curr = stu_pol[2:][valid]
+            if obs_curr.shape[0] > int(max_batch):
+                idx = torch.randperm(obs_curr.shape[0], device=obs_curr.device)[: int(max_batch)]
+                obs_prev2 = obs_prev2[idx]
+                obs_prev = obs_prev[idx]
+                obs_curr = obs_curr[idx]
+            return obs_prev2.detach().clone(), obs_prev.detach().clone(), obs_curr.detach().clone()
     stu_dones = dones[:-1, t_envs:].squeeze(-1)
     valid = stu_dones == 0
     if not bool(valid.any()):
@@ -161,7 +177,7 @@ def sample_caps_student_pairs(alg, max_batch: int = CAPS_BATCH_SIZE) -> tuple[to
         idx = torch.randperm(obs_curr.shape[0], device=obs_curr.device)[: int(max_batch)]
         obs_prev = obs_prev[idx]
         obs_curr = obs_curr[idx]
-    return obs_prev.detach().clone(), obs_curr.detach().clone()
+    return None, obs_prev.detach().clone(), obs_curr.detach().clone()
 
 
 def apply_leg_caps_smoothness_step(
@@ -171,15 +187,16 @@ def apply_leg_caps_smoothness_step(
     obs_curr: torch.Tensor,
     *,
     lr: float,
+    obs_prev2: torch.Tensor | None = None,
     temporal_weight: float = CAPS_TEMPORAL_WEIGHT,
     spatial_weight: float = CAPS_SPATIAL_WEIGHT,
     max_grad_norm: float = CAPS_MAX_GRAD_NORM,
 ) -> tuple[float, float]:
-    """One differentiable CAPS temporal + spatial smoothness step strictly on deterministic student leg outputs.
+    """One differentiable 2nd-order CAPS temporal-jerk + spatial smoothness step on deterministic student leg outputs.
 
-    Minimizes ``temporal_weight * ||mu_leg(s_t) - mu_leg(s_{t-1})||^2 + spatial_weight * ||mu_leg(s_t) - mu_leg(s_t + delta)||^2``
-    over ``actions[:, :12]`` using the exact deployed student forward path (``student_moe_encoder`` + ``actor``),
-    bypassing PPO exploration noise and leaving all 4 wheel outputs and PPO optimizers completely untouched.
+    When ``obs_prev2`` is provided, minimizes 2nd-order acceleration ``||mu_leg(s_t) - 2*mu_leg(s_{t-1}) + mu_leg(s_{t-2})||^2``
+    so smooth fast 24 cm step-up leg lifts pay near-zero cost while 12-25 Hz sawtooth reversals are sharply damped,
+    plus spatial Lipschitz ``||mu_leg(s_t) - mu_leg(s_t + delta)||^2`` over ``actions[:, :12]`` (4 wheels untouched).
     """
     if float(temporal_weight) <= 0.0 and float(spatial_weight) <= 0.0:
         return 0.0, 0.0
@@ -203,7 +220,11 @@ def apply_leg_caps_smoothness_step(
     mu_prev = _student_leg_mean(obs_prev)
     mu_pert = _student_leg_mean(obs_pert)
 
-    loss_t = (mu_curr - mu_prev).square().sum(dim=-1).mean()
+    if obs_prev2 is not None:
+        mu_prev2 = _student_leg_mean(obs_prev2)
+        loss_t = (mu_curr - 2.0 * mu_prev + mu_prev2).square().sum(dim=-1).mean()
+    else:
+        loss_t = (mu_curr - mu_prev).square().sum(dim=-1).mean()
     loss_s = (mu_curr - mu_pert).square().sum(dim=-1).mean()
     total = float(temporal_weight) * loss_t + float(spatial_weight) * loss_s
     if not bool(torch.isfinite(total)):
@@ -522,9 +543,10 @@ class ThunderMoeCtsRunner(MoeCtsRunner):
                 caps_t, caps_s = apply_leg_caps_smoothness_step(
                     self.alg.policy,
                     self._caps_optimizer,
-                    caps_pairs[0],
                     caps_pairs[1],
+                    caps_pairs[2],
                     lr=caps_lr,
+                    obs_prev2=caps_pairs[0],
                 )
                 if isinstance(result, dict):
                     result["caps_temporal"] = caps_t
