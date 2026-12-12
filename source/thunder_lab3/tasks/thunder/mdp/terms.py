@@ -22,8 +22,10 @@ from ..config import (
     FLAT_STAND_WHEEL_AIR_SCALE,
     FLAT_STAND_WHEEL_AIR_VEL_STD,
     FLAT_STEADY_VEL_ERR_STD,
+    FLAT_STRAIGHT_COURSE_SCALE,
     FRESH_HEIGHT_STAIR_YAW_UP_BONUS_M,
     FRESH_JOINT_NEG_POWER_SCALE,
+    FRESH_LEG_JOINT_ACC_MAX_PENALTY,
     FRESH_STAIR_YAW_MAX_ROLL_DEG,
     FRESH_TRACK_LIN_STD,
     FRESH_TRACK_LIN_WIDE_MIN_CMD_MPS,
@@ -41,6 +43,10 @@ from ..config import (
     KNEE_COLLAPSE_MAX_CALF_RAD,
     KNEE_COLLAPSE_MIN_CALF_RAD,
     KNEE_COLLAPSE_PURE_YAW_MIN_CALF_RAD,
+    LEG_ACTION_RATE_MAX_PENALTY,
+    LEG_ACTION_SMOOTHNESS_MAX_PENALTY,
+    LEG_ACTION_SMOOTHNESS_STANCE_SCALE,
+    LEG_ACTION_STAIR_TURN_SCALE,
     LEG_TORQUE_BARRIER_MAX_PENALTY,
     LEG_TORQUE_BARRIER_NM,
     LEG_TORQUE_BARRIER_SCALE_NM,
@@ -1568,8 +1574,9 @@ class StairStraightCourse(ManagerTermBase):
         wz_weight: float = STAIR_STRAIGHT_WZ_WEIGHT,
         normal_realign_prob: float = STAIR_NORMAL_REALIGN_PROB,
         stairs_down_scale: float = STAIR_STRAIGHT_DOWN_SCALE,
+        flat_scale: float = FLAT_STRAIGHT_COURSE_SCALE,
         max_penalty: float = STAIR_STRAIGHT_MAX_PENALTY,
-        terrains: tuple[str, ...] = STAIRS_UP_TERRAINS + STAIRS_DOWN_TERRAINS + CROSSFALL_TERRAINS + SLOPE_TERRAINS,
+        terrains: tuple[str, ...] = STAIRS_UP_TERRAINS + STAIRS_DOWN_TERRAINS + CROSSFALL_TERRAINS + SLOPE_TERRAINS + ("flat",),
     ) -> torch.Tensor:
         cmd = env.command_manager.get_command(command_name)
         on_course = _terrain_type_mask(env, terrains)
@@ -1650,6 +1657,14 @@ class StairStraightCourse(ManagerTermBase):
         if float(stairs_down_scale) != 1.0:
             on_stairs_down = _terrain_type_mask(env, STAIRS_DOWN_TERRAINS)
             cost = torch.where(on_stairs_down, cost * float(stairs_down_scale), cost)
+        if float(flat_scale) != 1.0:
+            on_flat = _terrain_type_mask(env, ("flat",)) & (
+                ~_terrain_type_mask(
+                    env,
+                    STAIRS_UP_TERRAINS + STAIRS_DOWN_TERRAINS + CROSSFALL_TERRAINS + SLOPE_TERRAINS,
+                )
+            )
+            cost = torch.where(on_flat, cost * float(flat_scale), cost)
         if getattr(data, "projected_gravity_b", None) is not None:
             cost = cost * (-tensor(data.projected_gravity_b)[:, 2]).clamp(0.0, 0.7) / 0.7
         return torch.where(straight_cmd, cost, 0.0)
@@ -3020,3 +3035,142 @@ def stair_upright_progress_bonus(
         g = tensor(grav_raw)
         bonus = bonus * (-g[:, 2]).clamp(0.0, 0.7) / 0.7
     return torch.where(moving_straight, bonus, 0.0)
+
+
+def _stair_turn_scale_mask(
+    env,
+    command_name: str,
+    stair_turn_scale: float,
+    stair_turn_min_cmd: float,
+) -> torch.Tensor | None:
+    """Return boolean mask for active stair turns (on_stairs & |cmd_wz| >= min_cmd) when relaxation is enabled."""
+    if float(stair_turn_scale) == 1.0 or not (hasattr(env, "num_envs") and hasattr(env, "device")):
+        return None
+    cmd_mgr = getattr(env, "command_manager", None)
+    get_cmd = getattr(cmd_mgr, "get_command", None) if cmd_mgr is not None else None
+    if not callable(get_cmd):
+        return None
+    try:
+        cmd = get_cmd(command_name)
+    except Exception:
+        return None
+    if cmd is None or cmd.shape[1] < 3:
+        return None
+    on_stairs = _terrain_type_mask(env, STAIRS_UP_TERRAINS + STAIRS_DOWN_TERRAINS)
+    return on_stairs & (cmd[:, 2].abs() >= float(stair_turn_min_cmd))
+
+
+def leg_action_rate_l2(
+    env,
+    command_name: str = "base_velocity",
+    num_leg_actions: int = 12,
+    stair_turn_scale: float = LEG_ACTION_STAIR_TURN_SCALE,
+    stair_turn_min_cmd: float = 0.25,
+    max_penalty: float = LEG_ACTION_RATE_MAX_PENALTY,
+) -> torch.Tensor:
+    """Clipped 1st-order action-rate penalty strictly on the 12 leg actions (leaves 4 wheel actions snappy).
+
+    Masks episode reset step (``episode_length_buf <= 1``) and relaxes by ``stair_turn_scale`` during
+    active stair turns (``|cmd_wz| >= stair_turn_min_cmd``) to preserve agile step-over turning.
+    """
+    n_legs = int(num_leg_actions)
+    act = env.action_manager.action[:, :n_legs]
+    prev = env.action_manager.prev_action[:, :n_legs]
+    cost = (act - prev).square().sum(dim=1).clamp(max=float(max_penalty))
+    on_turn = _stair_turn_scale_mask(env, command_name, stair_turn_scale, stair_turn_min_cmd)
+    if on_turn is not None:
+        cost = torch.where(on_turn, cost * float(stair_turn_scale), cost)
+    ep_len = getattr(env, "episode_length_buf", None)
+    if ep_len is not None:
+        cost = torch.where(ep_len <= 1, 0.0, cost)
+    return cost
+
+
+class LegActionSmoothnessL2(ManagerTermBase):
+    """Stance-weighted 2nd-order action smoothness penalty strictly on the 12 leg actions.
+
+    Penalizes ``||a_t - 2*a_{t-1} + a_{t-2}||^2`` grouped by leg ``[FR, FL, RR, RL] x 3``, applying
+    ``stance_scale`` (1.6x) to grounded stance legs (``contact_force >= force_threshold``) and 1.0x
+    to airborne swing legs. Combined with proprioception white noise, this acts as an implicit
+    Jacobian/CAPS regularizer cutting closed-loop ``||da_leg/dang_vel||`` and 12-25 Hz Nyquist buzz
+    while keeping all 4 wheels untouched and relaxing during active stair turns.
+    """
+
+    def __init__(self, cfg, env):
+        super().__init__(cfg, env)
+        self.prev_prev_leg_action = torch.zeros((env.num_envs, 12), device=env.device, dtype=torch.float32)
+        self._step_seen = torch.zeros(env.num_envs, device=env.device, dtype=torch.long)
+
+    def reset(self, env_ids=None):
+        ids = env_indices(env_ids, self.prev_prev_leg_action.shape[0], self.prev_prev_leg_action.device)
+        self.prev_prev_leg_action[ids] = 0.0
+        self._step_seen[ids] = 0
+
+    def __call__(
+        self,
+        env,
+        sensor_cfg=None,
+        command_name: str = "base_velocity",
+        force_threshold: float = 10.0,
+        stance_scale: float = LEG_ACTION_SMOOTHNESS_STANCE_SCALE,
+        stair_turn_scale: float = LEG_ACTION_STAIR_TURN_SCALE,
+        stair_turn_min_cmd: float = 0.25,
+        max_penalty: float = LEG_ACTION_SMOOTHNESS_MAX_PENALTY,
+    ) -> torch.Tensor:
+        a_t = env.action_manager.action[:, :12]
+        a_prev = env.action_manager.prev_action[:, :12]
+        if self.prev_prev_leg_action.device != a_t.device or self.prev_prev_leg_action.dtype != a_t.dtype:
+            self.prev_prev_leg_action = self.prev_prev_leg_action.to(device=a_t.device, dtype=a_t.dtype)
+        if self._step_seen.device != a_t.device:
+            self._step_seen = self._step_seen.to(device=a_t.device)
+
+        diff2 = a_t - 2.0 * a_prev + self.prev_prev_leg_action
+        per_leg_sq = diff2.view(a_t.shape[0], 4, 3).square().sum(dim=-1)
+        if sensor_cfg is not None and float(stance_scale) != 1.0:
+            sensor_data = env.scene.sensors[sensor_cfg.name].data
+            raw_forces = getattr(sensor_data, "net_normal_forces_w", None)
+            if raw_forces is None:
+                raw_forces = sensor_data.net_forces_w
+            forces = tensor(raw_forces)[:, sensor_cfg.body_ids, :].norm(dim=-1)
+            grounded = forces >= float(force_threshold)
+            leg_weights = torch.where(grounded, float(stance_scale), 1.0).to(dtype=per_leg_sq.dtype)
+            cost = (per_leg_sq * leg_weights).sum(dim=1)
+        else:
+            cost = per_leg_sq.sum(dim=1)
+
+        cost = cost.clamp(max=float(max_penalty))
+        on_turn = _stair_turn_scale_mask(env, command_name, stair_turn_scale, stair_turn_min_cmd)
+        if on_turn is not None:
+            cost = torch.where(on_turn, cost * float(stair_turn_scale), cost)
+
+        valid = self._step_seen >= 2
+        ep_len = getattr(env, "episode_length_buf", None)
+        if ep_len is not None:
+            valid = valid & (ep_len >= 3)
+        self.prev_prev_leg_action.copy_(a_prev.detach())
+        self._step_seen.add_(1)
+        return torch.where(valid, cost, 0.0)
+
+
+def clipped_leg_joint_acc_l2(
+    env,
+    asset_cfg,
+    command_name: str = "base_velocity",
+    stair_turn_scale: float = LEG_ACTION_STAIR_TURN_SCALE,
+    stair_turn_min_cmd: float = 0.25,
+    max_penalty: float = FRESH_LEG_JOINT_ACC_MAX_PENALTY,
+) -> torch.Tensor:
+    """Clipped physical leg joint-acceleration L2 damping 60+ rad/s^2 stair chatter and flat vibration.
+
+    Masks reset steps (``episode_length_buf <= 1``) so discontinuous spawn impulses never spike, and
+    relaxes during active stair turns (``|cmd_wz| >= stair_turn_min_cmd``).
+    """
+    acc = tensor(env.scene[asset_cfg.name].data.joint_acc)[:, asset_cfg.joint_ids]
+    cost = acc.square().sum(dim=1).clamp(max=float(max_penalty))
+    on_turn = _stair_turn_scale_mask(env, command_name, stair_turn_scale, stair_turn_min_cmd)
+    if on_turn is not None:
+        cost = torch.where(on_turn, cost * float(stair_turn_scale), cost)
+    ep_len = getattr(env, "episode_length_buf", None)
+    if ep_len is not None:
+        cost = torch.where(ep_len <= 1, 0.0, cost)
+    return cost

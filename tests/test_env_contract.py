@@ -12,7 +12,7 @@ from thunder_lab3.tasks.thunder.env_cfg import (RewardsCfg,FreshRewardsCfg,Comma
     ThunderNewposeEnvCfg,ThunderNewposePlayEnvCfg,ThunderFreshEnvCfg,ThunderFreshPlayEnvCfg,HIPS,THIGH_CALF)
 from thunder_lab3.tasks.thunder.config import (
     BOXES_MAX_ADJACENT_DROP_M,BOXES_PROPORTION,CONTACT_FORCE_THRESHOLD_N,EVAL_TERRAIN_MAP,FLAT_PROPORTION,
-    FLAT_STAND_WHEEL_AIR_SCALE,FLAT_STAND_WHEEL_AIR_VEL_STD,
+    FLAT_STAND_WHEEL_AIR_SCALE,FLAT_STAND_WHEEL_AIR_VEL_STD,FLAT_STRAIGHT_COURSE_SCALE,
     FRESH_ACTION_RATE_L2_WEIGHT,FRESH_ACTION_SMOOTHNESS_L2_WEIGHT,
     FRESH_EXCESS_TILT_WEIGHT,FRESH_FLAT_ORIENTATION_L2_WEIGHT,FRESH_FLAT_POSTURE_SCALE,
     FRESH_HEIGHT_FINAL_SCALE,FRESH_HEIGHT_MAX_REF_LAG,FRESH_HEIGHT_MAX_REF_SPEED,FRESH_HEIGHT_MIN_NORMAL_COS,
@@ -21,7 +21,7 @@ from thunder_lab3.tasks.thunder.config import (
     FRESH_HIP_OVER_INWARD_L2_SCALE,FRESH_HIP_OVER_INWARD_RAD,
     FRESH_HIP_POS_PENALTY_WEIGHT,FRESH_HIP_STRAIGHT_SCALE,FRESH_HIP_TUCK_TARGET_RAD,
     FRESH_JOINT_NEG_POWER_SCALE,FRESH_JOINT_POS_LIMITS_WEIGHT,FRESH_JOINT_POS_PENALTY_WEIGHT,FRESH_JOINT_POWER_WEIGHT,FRESH_JOINT_TORQUES_L2_WEIGHT,
-    FRESH_LEG_JOINT_VEL_L2_WEIGHT,FRESH_MAX_PITCH_DEG,FRESH_MAX_ROLL_DEG,FRESH_STAIR_YAW_MAX_ROLL_DEG,
+    FRESH_LEG_JOINT_ACC_L2_WEIGHT,FRESH_LEG_JOINT_VEL_L2_WEIGHT,FRESH_MAX_PITCH_DEG,FRESH_MAX_ROLL_DEG,FRESH_STAIR_YAW_MAX_ROLL_DEG,
     FRESH_OBSTACLE_STRIDE_MAX_S,FRESH_OBSTACLE_STRIDE_MIN_S,FRESH_OBSTACLE_STRIDE_WEIGHT,
     FRESH_OBSTACLE_TROT_WEIGHT,FRESH_POSTURE_L2_SCALE,FRESH_PURE_YAW_ALLOW_AIR_WHEELS,
     FRESH_PURE_YAW_LEG_VEL_SCALE,FRESH_PURE_YAW_POSTURE_SCALE,
@@ -32,7 +32,7 @@ from thunder_lab3.tasks.thunder.config import (
     FRESH_TOUCHDOWN_STAIRS_DOWN_SCALE,FRESH_TOUCHDOWN_VEL_WEIGHT,
     FRESH_TRACK_LIN_STD,FRESH_TRACK_LIN_WEIGHT,FRESH_TRACK_LIN_WIDE_MIN_CMD_MPS,FRESH_TRACK_LIN_WIDE_STD,FRESH_TRACK_LIN_WIDE_WEIGHT,
     FRESH_TRACK_YAW_STD,FRESH_TRACK_YAW_WEIGHT,FRESH_TRACK_YAW_WIDE_MIN_CMD_RAD_S,FRESH_TRACK_YAW_WIDE_STD,FRESH_TRACK_YAW_WIDE_WEIGHT,FRESH_WHEEL_CONTACT_THRESHOLD_N,FRESH_WHEEL_TORQUES_L2_WEIGHT,
-    HIP_TORQUE_DEADBAND_NM,HIP_TORQUE_DEADBAND_WEIGHT,LEG_TORQUE_BARRIER_NM,LEG_TORQUE_BARRIER_WEIGHT,
+    HIP_TORQUE_DEADBAND_NM,HIP_TORQUE_DEADBAND_WEIGHT,LEG_ACTION_RATE_L2_WEIGHT,LEG_ACTION_SMOOTHNESS_L2_WEIGHT,LEG_TORQUE_BARRIER_NM,LEG_TORQUE_BARRIER_WEIGHT,
     MAX_INIT_TERRAIN_LEVEL,PURE_YAW_TROT_RHYTHM_WEIGHT,RANDOM_ROUGH_PROPORTION,REGEN_BUS_POWER_THRESHOLD_W,REGEN_POWER_BARRIER_WEIGHT,SLOPE_DOWN_PROPORTION,SOLVER_NJMAX,
     STAIR_MISSTEP_GUARD_WEIGHT,STAIR_STANDSTILL_HOLD_WEIGHT,STAIR_STEP_WIDTH_RANGE,STAIR_STRAIGHT_ALIGN_BONUS_WEIGHT,STAIR_STRAIGHT_COURSE_WEIGHT,STAIR_STRAIGHT_YAW_DEADBAND_RAD,STAIRS_DOWN_IMPACT_THRESHOLD_N,STAIRS_DOWN_SOFT_DESCENT_WEIGHT,STAIRS_UP_PROPORTION,TERRAIN_SCHEMA,TRACK_YAW_STAIR_MOVING_MIN_CMD_RAD_S,TRACK_YAW_STAIR_MOVING_SCALE,TRACK_YAW_STAIR_PURE_SCALE,
     UNDESIRED_CONTACT_FINAL_UPDATE,UNDESIRED_CONTACT_FINAL_WEIGHT,
@@ -295,7 +295,12 @@ class FullContractTest(unittest.TestCase):
         self.assertEqual(fresh.hip_torque_deadband_l2.weight,HIP_TORQUE_DEADBAND_WEIGHT)
         self.assertEqual(fresh.hip_torque_deadband_l2.params['deadband_nm'],HIP_TORQUE_DEADBAND_NM)
         self.assertIsNone(fresh.leg_torque_barrier_l2)
-        self.assertIsNone(fresh.joint_acc_l2)
+        self.assertIs(fresh.joint_acc_l2.func,mdp.clipped_leg_joint_acc_l2)
+        self.assertEqual(fresh.joint_acc_l2.weight,FRESH_LEG_JOINT_ACC_L2_WEIGHT)
+        self.assertIs(fresh.leg_action_rate_l2.func,mdp.leg_action_rate_l2)
+        self.assertEqual(fresh.leg_action_rate_l2.weight,LEG_ACTION_RATE_L2_WEIGHT)
+        self.assertIs(fresh.leg_action_smoothness_l2.func,mdp.LegActionSmoothnessL2)
+        self.assertEqual(fresh.leg_action_smoothness_l2.weight,LEG_ACTION_SMOOTHNESS_L2_WEIGHT)
         self.assertIsNone(fresh.braking_pitch_roll_rate_l2)
         self.assertIsNone(fresh.wheel_action_rate_l2)
         self.assertIsNone(fresh.flat_lateral_ang_vel_l2)
@@ -375,7 +380,7 @@ class FullContractTest(unittest.TestCase):
         for name in ('smooth_wheel_airborne','obstacle_trot_cadence','obstacle_stride_clearance'):
             self.assertFalse(hasattr(old,name))
         for name in ('feet_contact_without_cmd','joint_mirror','upward','stand_still','joint_pos_penalty',
-                     'joint_acc_l2','joint_acc_wheel_l2','wheel_power','flat_lateral_ang_vel_l2',
+                     'joint_acc_wheel_l2','wheel_power','flat_lateral_ang_vel_l2',
                      'obstacle_trot_cadence','braking_pitch_roll_rate_l2','wheel_action_rate_l2','leg_torque_barrier_l2'):
             self.assertIsNone(getattr(fresh,name))
         self.assertEqual(fresh.track_lin_vel_xy_exp.params,{
@@ -405,6 +410,7 @@ class FullContractTest(unittest.TestCase):
         self.assertIs(fresh.stair_straight_course_l2.func,mdp.StairStraightCourse)
         self.assertEqual(fresh.stair_straight_course_l2.weight,STAIR_STRAIGHT_COURSE_WEIGHT)
         self.assertEqual(fresh.stair_straight_course_l2.params['yaw_deadband_rad'],STAIR_STRAIGHT_YAW_DEADBAND_RAD)
+        self.assertEqual(fresh.stair_straight_course_l2.params['flat_scale'],FLAT_STRAIGHT_COURSE_SCALE)
         self.assertFalse(hasattr(old,'stair_straight_course_l2'))
         self.assertIs(fresh.stair_straight_alignment_bonus.func,mdp.StairStraightAlignmentBonus)
         self.assertEqual(fresh.stair_straight_alignment_bonus.weight,STAIR_STRAIGHT_ALIGN_BONUS_WEIGHT)

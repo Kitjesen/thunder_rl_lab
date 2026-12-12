@@ -38,6 +38,7 @@ from .config import (
     FLAT_MOVE_HIP_OUTWARD_L2_EXTRA,
     FLAT_STAND_WHEEL_AIR_SCALE,
     FLAT_STAND_WHEEL_AIR_VEL_STD,
+    FLAT_STRAIGHT_COURSE_SCALE,
     FLAT_WHEEL_TORQUE_FIGHT_WEIGHT,
     FRESH_ACTION_RATE_L2_WEIGHT,
     FRESH_ACTION_SMOOTHNESS_L2_WEIGHT,
@@ -69,6 +70,8 @@ from .config import (
     FRESH_JOINT_POS_PENALTY_WEIGHT,
     FRESH_JOINT_POWER_WEIGHT,
     FRESH_JOINT_TORQUES_L2_WEIGHT,
+    FRESH_LEG_JOINT_ACC_L2_WEIGHT,
+    FRESH_LEG_JOINT_ACC_MAX_PENALTY,
     FRESH_LEG_JOINT_VEL_L2_WEIGHT,
     FRESH_MAX_PITCH_DEG,
     FRESH_MAX_ROLL_DEG,
@@ -128,6 +131,12 @@ from .config import (
     KNEE_COLLAPSE_STAIRS_DOWN_TRAILING_THIGH_MARGIN_RAD,
     KNEE_COLLAPSE_STAIRS_UP_MIN_CALF_RAD,
     KNEE_COLLAPSE_STAIRS_UP_SCALE,
+    LEG_ACTION_RATE_L2_WEIGHT,
+    LEG_ACTION_RATE_MAX_PENALTY,
+    LEG_ACTION_SMOOTHNESS_L2_WEIGHT,
+    LEG_ACTION_SMOOTHNESS_MAX_PENALTY,
+    LEG_ACTION_SMOOTHNESS_STANCE_SCALE,
+    LEG_ACTION_STAIR_TURN_SCALE,
     LEG_ACTUATOR_VELOCITY_LIMIT_RAD_S,
     LEG_ROTOR_ARMATURE_KG_M2,
     LEG_SATURATION_EFFORT_NM,
@@ -363,9 +372,14 @@ class FreshRewardsCfg(RewardsCfg):
     joint_mirror=None
     # Velocity rewards already gate on uprightness; avoid a large stand-still survival bonus.
     upward=None
-    # v0.0.13w slim-down: prune 8 redundant/noise terms covered by action_rate/smoothness, ang_vel_xy,
+    # v0.0.13w slim-down: prune redundant/noise terms covered by action_rate/smoothness, ang_vel_xy,
     # flat_orientation, wheel_torques, regen_barrier, and PureYawTrotRhythm.
-    joint_acc_l2=None
+    # v0.0.14d restores clipped leg-only joint_acc_l2 + dedicated leg_action_rate_l2 & stance-weighted
+    # leg_action_smoothness_l2 to crush 12-25 Hz leg chatter without slowing wheel response.
+    joint_acc_l2=RewardTermCfg(func=mdp.clipped_leg_joint_acc_l2,weight=FRESH_LEG_JOINT_ACC_L2_WEIGHT,
+        params={'asset_cfg':LEGS,'command_name':'base_velocity',
+                'stair_turn_scale':LEG_ACTION_STAIR_TURN_SCALE,
+                'max_penalty':FRESH_LEG_JOINT_ACC_MAX_PENALTY})
     joint_acc_wheel_l2=None
     wheel_power=None
     flat_lateral_ang_vel_l2=None
@@ -407,6 +421,15 @@ class FreshRewardsCfg(RewardsCfg):
         params={'max_penalty':20.})
     action_smoothness_l2=RewardTermCfg(func=go2_rewards.clipped_action_smoothness_l2,
         weight=FRESH_ACTION_SMOOTHNESS_L2_WEIGHT,params={'max_penalty':50.})
+    leg_action_rate_l2=RewardTermCfg(func=mdp.leg_action_rate_l2,weight=LEG_ACTION_RATE_L2_WEIGHT,
+        params={'command_name':'base_velocity','stair_turn_scale':LEG_ACTION_STAIR_TURN_SCALE,
+                'max_penalty':LEG_ACTION_RATE_MAX_PENALTY})
+    leg_action_smoothness_l2=RewardTermCfg(func=mdp.LegActionSmoothnessL2,weight=LEG_ACTION_SMOOTHNESS_L2_WEIGHT,
+        params={'sensor_cfg':WHEEL_CONTACTS,'command_name':'base_velocity',
+                'force_threshold':FRESH_WHEEL_CONTACT_THRESHOLD_N,
+                'stance_scale':LEG_ACTION_SMOOTHNESS_STANCE_SCALE,
+                'stair_turn_scale':LEG_ACTION_STAIR_TURN_SCALE,
+                'max_penalty':LEG_ACTION_SMOOTHNESS_MAX_PENALTY})
     # Wheel impact guard scaled to ~2.07x static weight (482 N): clears normal L7/L9 climb load (<889 N p99.5).
     contact_forces=RewardTermCfg(func=lab_mdp.contact_forces,weight=-.01,
         params={'threshold':CONTACT_FORCE_THRESHOLD_N,'sensor_cfg':WHEEL_CONTACTS})
@@ -434,6 +457,7 @@ class FreshRewardsCfg(RewardsCfg):
                 'vy_weight':STAIR_STRAIGHT_VY_WEIGHT,
                 'wz_deadband_rad_s':STAIR_STRAIGHT_WZ_DEADBAND_RAD_S,'wz_weight':STAIR_STRAIGHT_WZ_WEIGHT,
                 'normal_realign_prob':STAIR_NORMAL_REALIGN_PROB,'stairs_down_scale':STAIR_STRAIGHT_DOWN_SCALE,
+                'flat_scale':FLAT_STRAIGHT_COURSE_SCALE,
                 'max_penalty':STAIR_STRAIGHT_MAX_PENALTY})
     stair_straight_alignment_bonus=RewardTermCfg(func=mdp.StairStraightAlignmentBonus,
         weight=STAIR_STRAIGHT_ALIGN_BONUS_WEIGHT,
