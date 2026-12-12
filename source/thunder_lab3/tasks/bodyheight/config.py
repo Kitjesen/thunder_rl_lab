@@ -11,10 +11,10 @@ import math
 import torch
 
 # Task, experiment & schema identifiers
-VERSION = "0.3.7"
+VERSION = "0.3.8"
 BODYHEIGHT_TASK_ID = "Thunder-BodyHeight-v0"
 EXPERIMENT_NAME = "thunder_bodyheight"
-TERRAIN_SCHEMA = "thunder_bodyheight_v0_3_7"
+TERRAIN_SCHEMA = "thunder_bodyheight_v0_3_8"
 PHYSICS_SCHEMA = "newton_mjwarp_bodyheight_v1"
 
 # Observation & MoE-CTS contract (100% Brainstem ObsTerm::BodyHeightCmd compatible)
@@ -123,9 +123,9 @@ YAW_STALL_TARGET_PROGRESS_RATIO = 0.65
 STRAFE_STALL_MIN_CMD_MPS = 0.20
 STRAFE_STALL_TARGET_PROGRESS_RATIO = 0.60
 PURE_YAW_TROT_MIN_HEIGHT_M = 0.20      # Below 0.20 m stays wide-track 4-wheel flat supercar spin; >= 0.20 m uses clean diagonal trot pivot
-PURE_YAW_TROT_FULL_HEIGHT_M = 0.38     # Full 5.8 cm dignified wheel lift from 0.38 m upward
-PURE_YAW_TROT_MIN_LIFT_M = 0.030       # Crisp 3.0 cm micro-lift at 0.20 m
-PURE_YAW_TROT_MAX_LIFT_M = 0.058       # Dignified 5.8 cm lift at 0.38-0.52 m (matching thunder_locomotion v0_0_13q)
+PURE_YAW_TROT_FULL_HEIGHT_M = 0.38     # Full 5.2 cm crisp wheel lift from 0.38 m upward (tightened from 5.8 cm to eliminate 7.5 cm overshoot)
+PURE_YAW_TROT_MIN_LIFT_M = 0.028       # Crisp 2.8 cm micro-lift at 0.20 m
+PURE_YAW_TROT_MAX_LIFT_M = 0.052       # Crisp 5.2 cm lift at 0.38-0.52 m (tightens spin h_err <= 1 cm & cuts spin power < 380 W)
 PURE_YAW_TROT_TARGET_AIR_S = 0.18      # ~2.5 Hz crisp rhythmic cadence
 PURE_YAW_TROT_AIR_HW_S = 0.08
 PURE_YAW_UNLOAD_REF_FORCE_N = 140.0    # Static per-wheel load (~120.5 N) reference for zero-cliff diagonal unloading bridge
@@ -182,7 +182,13 @@ PUSH_VEL_RANGE_MPS = 0.80
 PUSH_ANG_RANGE_RAD_S = 0.85
 MOTOR_ZERO_OFFSET_RANGE_RAD = (-0.035, 0.035)
 BODYHEIGHT_BASE_MASS_ADD_RANGE_KG = (-3.0, 20.0)   # Full 0-20 kg working payload envelope
+BODYHEIGHT_COM_Z_RANGE_M = (-0.04, 0.12)           # High-CoM backpack/gimbal/arm payload vertical shift (+12 cm)
 BODYHEIGHT_WHEEL_FRICTION_RANGE_NM = (0.0, 2.8)    # Gravel / grass / thick-carpet rolling resistance drag (Nm/wheel)
+SINGLE_WHEEL_SLICK_PROB = 0.15                     # 15% envs with 1 random wheel on loose gravel / oil / wet manhole
+SINGLE_WHEEL_SLICK_RANGE = (0.12, 0.25)
+SUSTAINED_PULL_START_RATE_HZ = 0.14                # ~1 sustained 2-4 s external pull/crosswind every 7 s
+SUSTAINED_PULL_DURATION_RANGE_S = (2.0, 4.0)
+SUSTAINED_PULL_ACCEL_RANGE_MPS2 = (0.40, 1.50)     # ~20-75 N continuous horizontal tug/wind force on 50 kg robot
 COHERENT_BUS_SAG_PROB = 0.15                       # 15% episodes with coherent 42V depleted-battery torque/speed sag
 COHERENT_BUS_SAG_RANGE = (0.68, 0.82)
 SINGLE_MOTOR_DERATE_PROB = 0.20                    # 20% episodes with asymmetric 1-2 joint RS04 thermal foldback
@@ -196,11 +202,11 @@ HIP_GRAVITY_DEADBAND_HIGH_NM = 14.0                # 13.1 Nm physical gravity fl
 HIP_TORQUE_BALANCE_SCALE = 0.30                    # Penalizes unequal L/R or diagonal hip clamping on flat straight/still
 BODYHEIGHT_LEG_TORQUE_BARRIER_NM = 75.0            # Tighter RS04 ceiling keeping continuous thermal headroom under +15 kg
 BODYHEIGHT_LEG_TORQUE_BARRIER_SCALE_NM = 16.0
-BODYHEIGHT_REGEN_BUS_THRESHOLD_W = 180.0           # Tighter DC-bus regen threshold crushing 650-920 W e-stop/gear-shift spikes
-BODYHEIGHT_REGEN_BUS_SCALE_W = 130.0
-BODYHEIGHT_REGEN_JOINT_THRESHOLD_W = 75.0
-BODYHEIGHT_REGEN_JOINT_SCALE_W = 60.0
-BODYHEIGHT_REGEN_TRANSIENT_SCALE = 1.65            # 1.65x regen barrier strictly during e-stop / reversal / speed-shift transients
+BODYHEIGHT_REGEN_BUS_THRESHOLD_W = 145.0           # Tighter DC-bus regen threshold crushing 564-703 W e-stop/gear-shift spikes
+BODYHEIGHT_REGEN_BUS_SCALE_W = 110.0
+BODYHEIGHT_REGEN_JOINT_THRESHOLD_W = 65.0
+BODYHEIGHT_REGEN_JOINT_SCALE_W = 50.0
+BODYHEIGHT_REGEN_TRANSIENT_SCALE = 2.20            # 2.2x regen barrier strictly during e-stop / reversal / speed-shift / fast-drop transients
 
 # Smooth / slippery showroom floor friction DR (50% of all envs see slick uniform or L/R split-mu surfaces!)
 SLICK_FLOOR_FRICTION_PROB = 0.35          # 35% uniform polished epoxy / wet marble / smooth tile

@@ -1,6 +1,7 @@
 """Manager-based environment configuration for Thunder-BodyHeight-v0 (Thunder V5 + Newton/MJWarp)."""
 from __future__ import annotations
 
+from dataclasses import replace
 import math
 import os
 
@@ -49,7 +50,7 @@ from thunder_lab3.tasks.thunder.config import (
 )
 from thunder_lab3.tasks.thunder.mdp import terms as thunder_mdp
 from thunder_lab3.tasks.thunder.mdp.privileged import JOINTS, LEG_JOINTS, WHEEL_BODIES
-from thunder_lab3.tasks.thunder.mdp.randomization import configure_randomization
+from thunder_lab3.tasks.thunder.mdp.randomization import SustainedExternalPull, configure_randomization
 from thunder_lab3.tasks.thunder.scene_cfg import SceneCfg, fresh_actions_cfg
 from thunder_lab3.tasks.thunder.terrain import ThunderTerrainImporterCfg
 
@@ -62,6 +63,7 @@ from .config import (
     BASE_CONTACT_TERM_GRACE_STEPS,
     BASE_CONTACT_TERM_THRESHOLD_N,
     BODYHEIGHT_BASE_MASS_ADD_RANGE_KG,
+    BODYHEIGHT_COM_Z_RANGE_M,
     BODYHEIGHT_EVAL_TERRAIN_MAP,
     BODYHEIGHT_LEG_TORQUE_BARRIER_NM,
     BODYHEIGHT_LEG_TORQUE_BARRIER_SCALE_NM,
@@ -85,11 +87,16 @@ from .config import (
     SINGLE_MOTOR_DERATE_MAX_JOINTS,
     SINGLE_MOTOR_DERATE_PROB,
     SINGLE_MOTOR_DERATE_RANGE,
+    SINGLE_WHEEL_SLICK_PROB,
+    SINGLE_WHEEL_SLICK_RANGE,
     SLICK_FLOOR_FRICTION_PROB,
     SLICK_FLOOR_FRICTION_RANGE,
     SPLIT_FLOOR_FRICTION_PROB,
     SPLIT_FLOOR_HIGH_RANGE,
     SPLIT_FLOOR_LOW_RANGE,
+    SUSTAINED_PULL_ACCEL_RANGE_MPS2,
+    SUSTAINED_PULL_DURATION_RANGE_S,
+    SUSTAINED_PULL_START_RATE_HZ,
     TERRAIN_SCHEMA,
     UNDESIRED_FLAT_THRESHOLD_N,
     UNDESIRED_UNEVEN_THRESHOLD_N,
@@ -208,7 +215,7 @@ class BodyHeightRewardsCfg:
     )
     body_height_error_l2 = RewardTermCfg(
         func=body_height_error_l2,
-        weight=-16.0,
+        weight=-22.0,
         params={"command_name": "body_height"},
     )
     body_height_vz_tracking = RewardTermCfg(
@@ -310,16 +317,16 @@ class BodyHeightRewardsCfg:
     )
     airborne_wheel_spin_l2 = RewardTermCfg(
         func=thunder_mdp.airborne_wheel_spin_l2,
-        weight=-0.80,
+        weight=-1.10,
         params={
             "asset_cfg": WHEELS,
             "sensor_cfg": WHEEL_CONTACTS,
             "command_name": "base_velocity",
             "wheel_radius": THUNDER_WHEEL_RADIUS_M,
-            "margin_mps": 0.20,
+            "margin_mps": 0.15,
             "yaw_lever_m": AIRBORNE_WHEEL_SPIN_YAW_LEVER_M,
             "force_threshold": 10.0,
-            "max_penalty": 24.0,
+            "max_penalty": 28.0,
         },
     )
     undesired_contacts = RewardTermCfg(
@@ -372,7 +379,7 @@ class BodyHeightRewardsCfg:
     )
     same_side_wheel_fight_l2 = RewardTermCfg(
         func=bodyheight_same_side_wheel_fight_l2,
-        weight=-0.040,
+        weight=-0.055,
         params={
             "asset_cfg": WHEELS,
             "sensor_cfg": WHEEL_CONTACTS,
@@ -429,17 +436,17 @@ class BodyHeightRewardsCfg:
     )
     joint_power = RewardTermCfg(
         func=thunder_mdp.asymmetric_joint_power,
-        weight=-5.0e-5,
+        weight=-5.5e-5,
         params={"asset_cfg": LEGS, "neg_power_scale": 2.0},
     )
     wheel_power = RewardTermCfg(
         func=thunder_mdp.asymmetric_joint_power,
-        weight=-4.5e-5,
+        weight=-5.5e-5,
         params={"asset_cfg": WHEELS, "neg_power_scale": 1.8},
     )
     regen_bus_power_barrier_l2 = RewardTermCfg(
         func=thunder_mdp.regen_bus_power_barrier_l2,
-        weight=-2.10,
+        weight=-2.40,
         params={
             "asset_cfg": ALL_ACTUATED,
             "total_threshold_w": BODYHEIGHT_REGEN_BUS_THRESHOLD_W,
@@ -552,7 +559,7 @@ class ThunderBodyHeightEnvCfg(ManagerBasedRLEnvCfg):
         )
         self.actions = fresh_actions_cfg(max_delay_steps=ACTION_DELAY_MAX_STEPS)
         configure_randomization(self)
-        # Harden smooth / polished / wet-tile floor & L/R split-mu randomization (50% slick/split envs, down to mu=0.12)
+        # Harden smooth / polished / wet-tile floor, L/R split-mu & single-wheel gravel/oil slip DR
         self.events.randomize_rigid_body_material.params.update(
             {
                 "low_friction_prob": SLICK_FLOOR_FRICTION_PROB,
@@ -561,13 +568,36 @@ class ThunderBodyHeightEnvCfg(ManagerBasedRLEnvCfg):
                 "split_friction_prob": SPLIT_FLOOR_FRICTION_PROB,
                 "split_low_range": SPLIT_FLOOR_LOW_RANGE,
                 "split_high_range": SPLIT_FLOOR_HIGH_RANGE,
+                "single_wheel_slick_prob": SINGLE_WHEEL_SLICK_PROB,
+                "single_wheel_slick_range": SINGLE_WHEEL_SLICK_RANGE,
                 "clamp_range": FLOOR_FRICTION_CLAMP_RANGE,
             }
         )
         self.events.randomize_motor_zero_offset.params["offset_range"] = MOTOR_ZERO_OFFSET_RANGE_RAD
-        # v0.3.7 payload (0-20 kg), gravel/grass wheel drag (0-2.8 Nm), 42V bus sag & RS04 thermal foldback DR
+        # v0.3.8 payload (0-20 kg), high-CoM backpack/gimbal shift (+12 cm Z), gravel drag (0-2.8 Nm), 42V sag & thermal foldback
         self.events.randomize_rigid_body_mass_base.params["mass_distribution_params"] = BODYHEIGHT_BASE_MASS_ADD_RANGE_KG
         self.events.randomize_wheel_joint_friction.params["friction_distribution_params"] = BODYHEIGHT_WHEEL_FRICTION_RANGE_NM
+        if getattr(self.sim.physics.solver_cfg, "body_com_buckets", None) is not None:
+            self.sim.physics.solver_cfg.body_com_buckets = replace(
+                self.sim.physics.solver_cfg.body_com_buckets,
+                z_offset_range=BODYHEIGHT_COM_Z_RANGE_M,
+                num_buckets=24,
+            )
+        self.events.randomize_sustained_pull = EventTermCfg(
+            func=SustainedExternalPull,
+            mode="interval",
+            interval_range_s=(0.02, 0.02),
+            is_global_time=True,
+            resample_interval_on_reset=False,
+            params={
+                "asset_cfg": SceneEntityCfg("robot"),
+                "start_rate_hz": SUSTAINED_PULL_START_RATE_HZ,
+                "duration_range_s": SUSTAINED_PULL_DURATION_RANGE_S,
+                "accel_range_mps2": SUSTAINED_PULL_ACCEL_RANGE_MPS2,
+                "yaw_accel_max_rad_s2": 0.30,
+                "min_episode_steps": 40,
+            },
+        )
         self.events.randomize_leg_motor_strength.params.update(
             {
                 "coherent_bus_sag_prob": COHERENT_BUS_SAG_PROB,

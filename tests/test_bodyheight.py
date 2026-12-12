@@ -27,6 +27,7 @@ from thunder_lab3.tasks.bodyheight.config import (
     BODYHEIGHT_TASK_ID,
     BODYHEIGHT_TERRAIN_PROPORTIONS,
     BODYHEIGHT_BASE_MASS_ADD_RANGE_KG,
+    BODYHEIGHT_COM_Z_RANGE_M,
     BODYHEIGHT_WHEEL_FRICTION_RANGE_NM,
     COHERENT_BUS_SAG_PROB,
     FLOOR_FRICTION_CLAMP_RANGE,
@@ -39,9 +40,11 @@ from thunder_lab3.tasks.bodyheight.config import (
     HIP_GRAVITY_DEADBAND_LOW_NM,
     OBS_PACKET_DROP_PROB,
     SINGLE_MOTOR_DERATE_PROB,
+    SINGLE_WHEEL_SLICK_PROB,
     SLICK_FLOOR_FRICTION_PROB,
     SLICK_FLOOR_FRICTION_RANGE,
     SPLIT_FLOOR_FRICTION_PROB,
+    SUSTAINED_PULL_ACCEL_RANGE_MPS2,
     SYMMETRY_MIRROR_LOSS_COEF,
     VEL_BURST_PROB,
     VERSION,
@@ -156,9 +159,11 @@ def test_bodyheight_config_and_fk_symmetry():
         WHEEL_ROTOR_ARMATURE_KG_M2,
         WHEEL_VISCOUS_FRICTION_NMS_RAD,
     )
-    assert VERSION == "0.3.7"
+    assert VERSION == "0.3.8"
     assert BODYHEIGHT_BASE_MASS_ADD_RANGE_KG == (-3.0, 20.0)
+    assert BODYHEIGHT_COM_Z_RANGE_M == (-0.04, 0.12)
     assert BODYHEIGHT_WHEEL_FRICTION_RANGE_NM == (0.0, 2.8)
+    assert SINGLE_WHEEL_SLICK_PROB > 0.0 and SUSTAINED_PULL_ACCEL_RANGE_MPS2[1] >= 1.4
     assert abs(VEL_BURST_PROB - 0.28) < 1e-6
     assert "offset_pavers" in BODYHEIGHT_TERRAIN_PROPORTIONS
     assert "shallow_gutter" in BODYHEIGHT_TERRAIN_PROPORTIONS
@@ -197,11 +202,11 @@ def test_bodyheight_config_and_fk_symmetry():
     q_flip[0, 7] = -0.25  # rr_thigh flipped up
     q_flip[0, 10] = 0.25  # rl_thigh flipped up
     assert thigh_antiflip_penalty(q_flip, heights_m=torch.tensor([0.08])).item() > 0.50
-    # Height-adaptive pure-yaw wheel lift: 0 below 0.20 m (slammed stays planted), 3.0 cm @ 0.20 m -> 5.8 cm @ 0.40 m
+    # Height-adaptive pure-yaw wheel lift: 0 below 0.20 m (slammed stays planted), 2.8 cm @ 0.20 m -> 5.2 cm @ 0.40 m
     lifts = pure_yaw_target_lift_m(torch.tensor([0.08, 0.18, 0.20, 0.40]), torch.tensor([1.5, 1.5, 1.5, 1.5]))
     assert lifts[0].item() == 0.0 and lifts[1].item() == 0.0
-    assert 0.028 <= lifts[2].item() <= 0.032
-    assert 0.055 <= lifts[3].item() <= 0.060
+    assert 0.026 <= lifts[2].item() <= 0.030
+    assert 0.050 <= lifts[3].item() <= 0.055
     # Omni stall deficit: zero when moving >= target_ratio, 1.0 when frozen
     d_ok = omni_stall_deficit_sq(torch.tensor([1.0, -1.0, 0.0]), torch.tensor([0.70, -0.70, 0.0]), min_cmd=0.2, target_ratio=0.65)
     assert d_ok.max().item() == 0.0

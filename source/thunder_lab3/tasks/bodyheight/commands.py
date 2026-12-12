@@ -469,6 +469,17 @@ class BodyHeightVelocityCommand(CommandTerm):
             self._cmd = self._apply_height_and_terrain_caps(self._all_ids, self._raw_cmd)
         dt = float(self._env.step_dt)
         self.transient_timer = (self.transient_timer - dt).clamp_min(0.0)
+        # Couple fast body-height drops (<-0.15 m/s) into transient_timer so coupled e-stop+drop activates full regen protection
+        if getattr(self._env, "command_manager", None) is not None and "body_height" in getattr(
+            self._env.command_manager, "_terms", {}
+        ):
+            h_term = self._env.command_manager.get_term("body_height")
+            h_rate = getattr(h_term, "cmd_rate_mps", None)
+            if h_rate is not None:
+                fast_drop = h_rate < -0.15
+                self.transient_timer = torch.where(
+                    fast_drop, self.transient_timer.clamp_min(0.45), self.transient_timer
+                )
 
     def _update_metrics(self):
         dt = float(self._env.step_dt)

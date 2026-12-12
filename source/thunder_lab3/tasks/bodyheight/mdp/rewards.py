@@ -594,8 +594,9 @@ def bodyheight_wheel_airborne(
     uneven_scale: float = 0.35,
     pure_yaw_allow_wheels: float = 2.0,
     standstill_scale: float = 3.5,
+    transient_scale: float = 2.5,
 ) -> torch.Tensor:
-    """Pin all 4 wheels on straight/carving/slammed/standstill (3.5x); allow 2-wheel diagonal trot on elevated spot-yaw."""
+    """Pin all 4 wheels on straight/carving/slammed/standstill (3.5x) & e-stop transients (2.5x); allow 2-wheel trot on elevated yaw."""
     forces = _contact_force_norm(env.scene.sensors[sensor_cfg.name].data, sensor_cfg.body_ids)
     airborne = (forces < float(force_threshold)).to(dtype=forces.dtype).sum(dim=1)
 
@@ -611,6 +612,16 @@ def bodyheight_wheel_airborne(
     still_mult = 1.0 + (float(standstill_scale) - 1.0) * torch.where(
         is_still_cmd, torch.exp(-(v_xy / 0.50).square()), torch.zeros_like(v_xy)
     )
+    # 2.5x anti-wheel-hop lock during non-yaw e-stop / gear-shift / reversal transients (eliminates 17-21 rad/s brake hops)
+    if float(transient_scale) > 1.0:
+        try:
+            v_term = env.command_manager.get_term(vel_command_name)
+        except Exception:
+            v_term = None
+        t_timer = getattr(v_term, "transient_timer", None)
+        if t_timer is not None:
+            in_trans = (t_timer > 0.0) & (~elev_pure_yaw)
+            still_mult = torch.where(in_trans, torch.maximum(still_mult, torch.full_like(still_mult, float(transient_scale))), still_mult)
     is_smooth = _bodyheight_terrain_mask(env, BODYHEIGHT_SMOOTH_TERRAINS)
     return eff_air * still_mult * torch.where(is_smooth, 1.0, float(uneven_scale))
 
@@ -704,9 +715,9 @@ class BodyHeightPureYawTrotRhythm(ManagerTermBase):
             z_gnd = torch.where(grounded, wheel_z, torch.full_like(wheel_z, 1.0e6)).amin(dim=1, keepdim=True)
             z_lift = (wheel_z - z_gnd).clamp(min=0.0, max=0.10)
             tl = target_lift.unsqueeze(1)
-            # Peak at target_lift and taper smoothly above target_lift + 0.020 m to curb >8 cm overshoot under CAN delay
-            overshoot = (z_lift - (tl + 0.020)).clamp_min(0.0)
-            lift_norm = ((z_lift / tl).clamp(0.0, 1.0) - (overshoot / 0.040)).clamp(0.0, 1.0)
+            # Peak at target_lift (5.2 cm) and taper sharply above target_lift + 0.008 m to curb 7.5 cm overshoot & spin power
+            overshoot = (z_lift - (tl + 0.008)).clamp_min(0.0)
+            lift_norm = ((z_lift / tl).clamp(0.0, 1.0) - (overshoot / 0.025)).clamp(0.0, 1.0)
             lift_a = 0.60 * (0.5 * (lift_norm[:, 1] + lift_norm[:, 2])) + 0.40 * torch.minimum(lift_norm[:, 1], lift_norm[:, 2])
             lift_b = 0.60 * (0.5 * (lift_norm[:, 0] + lift_norm[:, 3])) + 0.40 * torch.minimum(lift_norm[:, 0], lift_norm[:, 3])
             # Stage 2 bridge: credit 1-wheel liftoff (0.45x) so lifting off 4-wheel planted smoothly climbs into 2-wheel diagonal trot

@@ -530,14 +530,16 @@ class randomize_floor_material(ManagerTermBase):
             n_shapes = int(self._friction_binding.shape[1])
             self._shape_indices = torch.arange(n_shapes, dtype=torch.long)
 
-        # Build left/right leg shape masks for L/R asymmetric split-mu randomization when body metadata is available.
+        # Build left/right leg and per-wheel shape masks for split-mu and single-wheel gravel/oil slip DR.
         self._left_shape_mask: torch.Tensor | None = None
         self._right_shape_mask: torch.Tensor | None = None
+        self._wheel_shape_masks: list[torch.Tensor] = []
         body_names = getattr(self.asset, "body_names", None)
         body_shapes = getattr(self.asset._root_view, "body_shapes", None)
         if body_names is not None and body_shapes is not None and hasattr(self.asset, "map_body_ids_to_backend"):
             left_set: set[int] = set()
             right_set: set[int] = set()
+            wheel_sets: dict[str, set[int]] = {f"{leg}_foot_Link": set() for leg in ("fr", "fl", "rr", "rl")}
             all_b_ids = list(range(len(body_names)))
             backend_all = self.asset.map_body_ids_to_backend(all_b_ids)
             for b_name, backend_bid in zip(body_names, backend_all):
@@ -545,10 +547,16 @@ class randomize_floor_material(ManagerTermBase):
                     left_set.update(int(s) for s in body_shapes[backend_bid])
                 elif b_name.startswith(("fr_", "rr_")):
                     right_set.update(int(s) for s in body_shapes[backend_bid])
+                if b_name in wheel_sets:
+                    wheel_sets[b_name].update(int(s) for s in body_shapes[backend_bid])
+            idx_list = [int(s) for s in self._shape_indices.tolist()]
             if left_set and right_set:
-                idx_list = [int(s) for s in self._shape_indices.tolist()]
                 self._left_shape_mask = torch.tensor([s in left_set for s in idx_list], dtype=torch.bool)
                 self._right_shape_mask = torch.tensor([s in right_set for s in idx_list], dtype=torch.bool)
+            for leg in ("fr", "fl", "rr", "rl"):
+                wset = wheel_sets[f"{leg}_foot_Link"]
+                if wset:
+                    self._wheel_shape_masks.append(torch.tensor([s in wset for s in idx_list], dtype=torch.bool))
 
     def __call__(
         self,
@@ -561,6 +569,8 @@ class randomize_floor_material(ManagerTermBase):
         split_friction_prob: float = 0.0,
         split_low_range: tuple[float, float] = SPLIT_FRICTION_LOW_RANGE,
         split_high_range: tuple[float, float] = SPLIT_FRICTION_HIGH_RANGE,
+        single_wheel_slick_prob: float = 0.0,
+        single_wheel_slick_range: tuple[float, float] = (0.12, 0.25),
         shape_jitter_range: tuple[float, float] = PER_SHAPE_FRICTION_JITTER_RANGE,
         restitution_range: tuple[float, float] = (0.0, 0.5),
         clamp_range: tuple[float, float] = (0.18, 1.80),
@@ -601,6 +611,20 @@ class randomize_floor_material(ManagerTermBase):
             device=device,
             dtype=friction_view.dtype,
         )
+        # Optional single-wheel sudden low-grip slip (loose gravel / wet manhole / oil patch under 1 tire)
+        if float(single_wheel_slick_prob) > 0.0 and len(self._wheel_shape_masks) == 4:
+            hit_sw = torch.rand(num_envs, device=device) < float(single_wheel_slick_prob)
+            if bool(hit_sw.any()):
+                w_pick = torch.randint(0, 4, (num_envs,), device=device)
+                sw_lo, sw_hi = float(single_wheel_slick_range[0]), float(single_wheel_slick_range[1])
+                sw_mu = (sw_lo + (sw_hi - sw_lo) * torch.rand((num_envs, 1), device=device, dtype=friction_samples.dtype)).clamp(
+                    float(clamp_range[0]), float(clamp_range[1])
+                )
+                for wi, wmask in enumerate(self._wheel_shape_masks):
+                    row_m = hit_sw & (w_pick == wi)
+                    if bool(row_m.any()):
+                        wm = wmask.to(device=device).unsqueeze(0)
+                        friction_samples = torch.where(row_m.unsqueeze(1) & wm, sw_mu, friction_samples)
         r_lo, r_hi = float(restitution_range[0]), float(restitution_range[1])
         restitution_samples = r_lo + (r_hi - r_lo) * torch.rand(
             (num_envs, num_shapes), device=device, dtype=restitution_view.dtype
@@ -704,6 +728,88 @@ def push_stair_shove(
     vel_w[:, 5] += dwz_b
 
     asset.write_root_velocity_to_sim_index(root_velocity=vel_w, env_ids=hit_ids)
+
+
+class SustainedExternalPull(ManagerTermBase):
+    """Apply sustained 2-4 s horizontal tug/wind forces (0.4-1.5 m/s^2 ~ 20-75 N) & gentle yaw drag.
+
+    Models real-world leash tugs, towing drag, and crosswinds that instantaneous velocity pushes
+    cannot cover. Applies exact continuous impulse ``dv = a * dt`` each control step so it works
+    100% natively in Newton/MJWarp without depending on PhysX external-wrench buffers.
+    """
+
+    def __init__(self, cfg: EventTermCfg, env):
+        super().__init__(cfg, env)
+        self.asset_cfg: SceneEntityCfg = cfg.params.get("asset_cfg", SceneEntityCfg("robot"))
+        self.asset = env.scene[self.asset_cfg.name]
+        n = env.num_envs
+        dev = env.device
+        self.remaining_s = torch.zeros(n, device=dev, dtype=torch.float32)
+        self.accel_xy = torch.zeros((n, 2), device=dev, dtype=torch.float32)
+        self.ang_accel_z = torch.zeros(n, device=dev, dtype=torch.float32)
+
+    def reset(self, env_ids=None):
+        if env_ids is None:
+            self.remaining_s.zero_()
+            self.accel_xy.zero_()
+            self.ang_accel_z.zero_()
+        else:
+            self.remaining_s[env_ids] = 0.0
+            self.accel_xy[env_ids] = 0.0
+            self.ang_accel_z[env_ids] = 0.0
+
+    def __call__(
+        self,
+        env,
+        env_ids: torch.Tensor | slice | None,
+        asset_cfg: SceneEntityCfg = SceneEntityCfg("robot"),
+        start_rate_hz: float = 0.14,
+        duration_range_s: tuple[float, float] = (2.0, 4.0),
+        accel_range_mps2: tuple[float, float] = (0.40, 1.50),
+        yaw_accel_max_rad_s2: float = 0.30,
+        min_episode_steps: int = 40,
+    ):
+        del env_ids, asset_cfg
+        dt = float(env.step_dt)
+        dev = self.remaining_s.device
+        n = self.remaining_s.shape[0]
+
+        ep_len = getattr(env, "episode_length_buf", None)
+        if ep_len is not None:
+            just_reset = ep_len <= 1
+            if bool(just_reset.any()):
+                self.remaining_s.masked_fill_(just_reset, 0.0)
+            mature = ep_len >= int(min_episode_steps)
+        else:
+            mature = torch.ones(n, device=dev, dtype=torch.bool)
+
+        idle = (self.remaining_s <= 0.0) & mature
+        start_mask = idle & (torch.rand(n, device=dev) < (float(start_rate_hz) * dt))
+        if bool(start_mask.any()):
+            s_ids = torch.nonzero(start_mask, as_tuple=False).flatten()
+            k = len(s_ids)
+            d_lo, d_hi = float(duration_range_s[0]), float(duration_range_s[1])
+            a_lo, a_hi = float(accel_range_mps2[0]), float(accel_range_mps2[1])
+            self.remaining_s[s_ids] = d_lo + (d_hi - d_lo) * torch.rand(k, device=dev)
+            theta = 2.0 * math.pi * torch.rand(k, device=dev)
+            mag = a_lo + (a_hi - a_lo) * torch.rand(k, device=dev)
+            self.accel_xy[s_ids, 0] = mag * torch.cos(theta)
+            self.accel_xy[s_ids, 1] = mag * torch.sin(theta)
+            ym = float(yaw_accel_max_rad_s2)
+            self.ang_accel_z[s_ids] = (2.0 * torch.rand(k, device=dev) - 1.0) * ym
+
+        active = (self.remaining_s > 0.0) & mature
+        if not bool(active.any()):
+            return
+        act_ids = torch.nonzero(active, as_tuple=False).flatten()
+        raw_vel = self.asset.data.root_vel_w
+        vel_all = raw_vel.torch if hasattr(raw_vel, "torch") else raw_vel
+        vel_w = vel_all[act_ids].clone()
+        vel_w[:, 0] += self.accel_xy[act_ids, 0].to(vel_w.dtype) * dt
+        vel_w[:, 1] += self.accel_xy[act_ids, 1].to(vel_w.dtype) * dt
+        vel_w[:, 5] += self.ang_accel_z[act_ids].to(vel_w.dtype) * dt
+        self.asset.write_root_velocity_to_sim_index(root_velocity=vel_w, env_ids=act_ids)
+        self.remaining_s[act_ids] = (self.remaining_s[act_ids] - dt).clamp_min(0.0)
 
 
 def configure_randomization(cfg):
