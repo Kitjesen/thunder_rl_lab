@@ -258,6 +258,24 @@ class ThunderMoeCtsRunner(MoeCtsRunner):
                 if not clamped:
                     raise ValueError("Policy exposes neither std nor log_std for NEWPOSE_WARMSTART_MIN_STD")
 
+            wheel_std_env = os.environ.get("NEWPOSE_WARMSTART_WHEEL_MIN_STD")
+            warmstart_wheel_min_std = None
+            if wheel_std_env:
+                warmstart_wheel_min_std = float(wheel_std_env)
+                if not math.isfinite(warmstart_wheel_min_std) or warmstart_wheel_min_std <= 0.0:
+                    raise ValueError("NEWPOSE_WARMSTART_WHEEL_MIN_STD must be finite and positive")
+                policy = self.alg.policy
+                clamped_w = False
+                with torch.no_grad():
+                    if getattr(policy, "std", None) is not None and policy.std.shape[-1] >= 16:
+                        policy.std[..., 12:16].clamp_min_(warmstart_wheel_min_std)
+                        clamped_w = True
+                    if getattr(policy, "log_std", None) is not None and policy.log_std.shape[-1] >= 16:
+                        policy.log_std[..., 12:16].clamp_min_(math.log(warmstart_wheel_min_std))
+                        clamped_w = True
+                if not clamped_w:
+                    raise ValueError("Policy exposes neither 16-D std nor log_std for NEWPOSE_WARMSTART_WHEEL_MIN_STD")
+
             # Cap initial fresh-Adam lr near the source checkpoint's converged lr so minibatch 1
             # (where KL==0 bumps lr by 1.5x with zero Adam moments) never detonates a converged MoE-CTS policy.
             saved_lr = saved.get("learning_rate")
@@ -288,6 +306,7 @@ class ThunderMoeCtsRunner(MoeCtsRunner):
                 warmstart_allow_urdf_change=allow_urdf_change,
                 warmstart_source_run_id=saved_prov.get("run_id"),
                 warmstart_min_std=warmstart_min_std,
+                warmstart_wheel_min_std=warmstart_wheel_min_std,
                 prior_cumulative_updates=int(prior_updates),
                 cumulative_updates=int(prior_updates),
                 speed_curriculum_start_iter=float(speed_start_iter),
@@ -302,6 +321,7 @@ class ThunderMoeCtsRunner(MoeCtsRunner):
                 "speed_start_iter": float(speed_start_iter),
                 "speed_catchup_rate": float(speed_catchup_rate),
                 "warmstart_min_std": warmstart_min_std,
+                "warmstart_wheel_min_std": warmstart_wheel_min_std,
                 "allow_urdf_change": allow_urdf_change,
                 "course_restored": False,
                 "physics_state_restored": False,

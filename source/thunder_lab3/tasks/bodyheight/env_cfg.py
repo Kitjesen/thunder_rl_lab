@@ -107,6 +107,7 @@ from .mdp.rewards import (
     BodyHeightPureYawTrotRhythm,
     body_height_error_l2,
     body_height_vz_tracking,
+    bodyheight_airborne_wheel_spin_l2,
     bodyheight_base_contact_termination,
     bodyheight_excess_tilt_l2,
     bodyheight_flat_orientation_l2,
@@ -274,17 +275,16 @@ class BodyHeightRewardsCfg:
     )
     low_yaw_anti_vibration_l2 = RewardTermCfg(
         func=BodyHeightLowYawAntiVibration,
-        weight=-0.30,
+        weight=-0.60,
         params={
             "asset_cfg": LEGS,
-            "sensor_cfg": WHEEL_CONTACTS,
             "vel_command_name": "base_velocity",
             "height_command_name": "body_height",
         },
     )
     low_yaw_wheel_drive_bonus = RewardTermCfg(
         func=bodyheight_low_yaw_wheel_drive_bonus,
-        weight=1.80,
+        weight=2.0,
         params={
             "asset_cfg": WHEELS,
             "vel_command_name": "base_velocity",
@@ -340,17 +340,19 @@ class BodyHeightRewardsCfg:
         params={"sensor_cfg": WHEEL_CONTACTS, "vel_command_name": "base_velocity", "height_command_name": "body_height"},
     )
     airborne_wheel_spin_l2 = RewardTermCfg(
-        func=thunder_mdp.airborne_wheel_spin_l2,
+        func=bodyheight_airborne_wheel_spin_l2,
         weight=-1.10,
         params={
             "asset_cfg": WHEELS,
             "sensor_cfg": WHEEL_CONTACTS,
             "command_name": "base_velocity",
+            "height_command_name": "body_height",
             "wheel_radius": THUNDER_WHEEL_RADIUS_M,
             "margin_mps": 0.15,
             "yaw_lever_m": AIRBORNE_WHEEL_SPIN_YAW_LEVER_M,
             "force_threshold": 10.0,
             "max_penalty": 28.0,
+            "low_yaw_scale": 0.10,
         },
     )
     undesired_contacts = RewardTermCfg(
@@ -410,6 +412,8 @@ class BodyHeightRewardsCfg:
         params={
             "asset_cfg": WHEELS,
             "sensor_cfg": WHEEL_CONTACTS,
+            "vel_command_name": "base_velocity",
+            "height_command_name": "body_height",
             "axis_signs": URDF_WHEEL_AXIS_SIGNS,
             "force_threshold": 10.0,
         },

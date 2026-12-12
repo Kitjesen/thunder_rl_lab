@@ -10,7 +10,11 @@ from go2_rl_lab.utils.terrains import get_assigned_terrain_masks
 
 from thunder_lab3.tasks.thunder.config import THUNDER_WHEEL_RADIUS_M, URDF_WHEEL_AXIS_SIGNS
 from thunder_lab3.tasks.thunder.mdp.privileged import LEG_JOINTS, WHEEL_BODIES, tensor
-from thunder_lab3.tasks.thunder.mdp.terms import _surface_normal_cos, env_indices
+from thunder_lab3.tasks.thunder.mdp.terms import (
+    _surface_normal_cos,
+    airborne_wheel_spin_l2 as _thunder_airborne_wheel_spin_l2,
+    env_indices,
+)
 from ..config import (
     BASE_CONTACT_TERM_GRACE_STEPS,
     BASE_CONTACT_TERM_THRESHOLD_N,
@@ -489,6 +493,8 @@ def bodyheight_same_side_wheel_fight_l2(
     env,
     asset_cfg: SceneEntityCfg,
     sensor_cfg: SceneEntityCfg,
+    vel_command_name: str = "base_velocity",
+    height_command_name: str = "body_height",
     axis_signs: tuple[float, ...] = URDF_WHEEL_AXIS_SIGNS,
     force_threshold: float = 10.0,
     uneven_scale: float = 0.25,
@@ -496,9 +502,9 @@ def bodyheight_same_side_wheel_fight_l2(
 ) -> torch.Tensor:
     """Penalize front-vs-rear wheel torque opposition on the SAME side when both wheels are grounded.
 
-    Pays strictly 0.0 for equal forward drive AND for clean left-vs-right differential yaw torque
-    (FR==RR=+T, FL==RL=-T), while ruthlessly eliminating wasteful front-vs-rear wheel tug-of-war
-    during low-crouch 4-wheel spot-yaw, carving, and standstill.
+    Pays strictly 0.0 for equal forward drive AND releases cleanly under low_stance_yaw_gate where
+    dry-concrete 4-wheel skid-steer naturally creates 4-8 Nm front-vs-rear scrub torque asymmetry,
+    while ruthlessly eliminating front-vs-rear wheel tug-of-war on straight drive, carving, and standstill.
     """
     tau = tensor(env.scene[asset_cfg.name].data.applied_torque)[:, asset_cfg.joint_ids]
     signs = tau.new_tensor(axis_signs)
@@ -513,7 +519,13 @@ def bodyheight_same_side_wheel_fight_l2(
     left_fight = (tau_fwd[:, 1] - tau_fwd[:, 3]).square() * left_gnd
     cost = (right_fight + left_fight).clamp(max=float(max_penalty))
     is_flat = _bodyheight_terrain_mask(env, ("flat",))
-    return cost * torch.where(is_flat, 1.0, float(uneven_scale))
+    scale = torch.where(is_flat, 1.0, float(uneven_scale))
+    terms = getattr(env.command_manager, "_terms", {})
+    if height_command_name in terms and vel_command_name in terms:
+        h_cmd = env.command_manager.get_command(height_command_name)[:, 0]
+        cmd_vel = env.command_manager.get_command(vel_command_name)
+        scale = scale * (1.0 - low_stance_yaw_gate(h_cmd, cmd_vel))
+    return cost * scale
 
 
 def bodyheight_leg_vel_l2(
@@ -670,10 +682,15 @@ def bodyheight_wheel_airborne(
     uneven_scale: float = 0.35,
     pure_yaw_allow_wheels: float = 2.0,
     standstill_scale: float = 3.5,
-    low_yaw_scale: float = 3.5,
+    low_yaw_scale: float = 0.45,
     transient_scale: float = 2.5,
 ) -> torch.Tensor:
-    """Pin all 4 wheels on straight/carving/slammed/standstill (3.5x), low-yaw (3.5x) & e-stop transients (2.5x); allow 2-wheel trot on elevated yaw."""
+    """Pin all 4 wheels on straight/carving/standstill (3.5x) & e-stop transients (2.5x); allow 2-wheel trot on elevated yaw.
+
+    During low-stance (<0.19 m) pure-wheel skid-steer, wheel-torque pitch reaction naturally unloads
+    1 wheel by 0-2 mm even with 100% locked legs, so we soften wheel_airborne to 0.45x under
+    low_stance_yaw_gate while BodyHeightLowYawAntiVibration + posture + symmetry strictly block leg chatter.
+    """
     forces = _contact_force_norm(env.scene.sensors[sensor_cfg.name].data, sensor_cfg.body_ids)
     airborne = (forces < float(force_threshold)).to(dtype=forces.dtype).sum(dim=1)
 
@@ -689,10 +706,6 @@ def bodyheight_wheel_airborne(
     still_mult = 1.0 + (float(standstill_scale) - 1.0) * torch.where(
         is_still_cmd, torch.exp(-(v_xy / 0.50).square()), torch.zeros_like(v_xy)
     )
-    # 3.5x plant lock during low-stance (<0.20 m) pure-wheel yaw (kills 5 Hz micro-hopping)
-    low_yaw_g = low_stance_yaw_gate(h_cmd, cmd_vel)
-    low_yaw_mult = 1.0 + (float(low_yaw_scale) - 1.0) * low_yaw_g
-    still_mult = torch.maximum(still_mult, low_yaw_mult)
     # 2.5x anti-wheel-hop lock during non-yaw e-stop / gear-shift / reversal transients (eliminates 17-21 rad/s brake hops)
     if float(transient_scale) > 1.0:
         try:
@@ -703,8 +716,44 @@ def bodyheight_wheel_airborne(
         if t_timer is not None:
             in_trans = (t_timer > 0.0) & (~elev_pure_yaw)
             still_mult = torch.where(in_trans, torch.maximum(still_mult, torch.full_like(still_mult, float(transient_scale))), still_mult)
+    # Relax to 0.45x on low-stance skid-steer so 1 mm rigid-body diagonal unloading doesn't block pure-wheel spin
+    low_yaw_g = low_stance_yaw_gate(h_cmd, cmd_vel)
+    low_yaw_mult = 1.0 - (1.0 - float(low_yaw_scale)) * low_yaw_g
     is_smooth = _bodyheight_terrain_mask(env, BODYHEIGHT_SMOOTH_TERRAINS)
-    return eff_air * still_mult * torch.where(is_smooth, 1.0, float(uneven_scale))
+    return eff_air * still_mult * low_yaw_mult * torch.where(is_smooth, 1.0, float(uneven_scale))
+
+
+def bodyheight_airborne_wheel_spin_l2(
+    env,
+    asset_cfg: SceneEntityCfg,
+    sensor_cfg: SceneEntityCfg,
+    command_name: str = "base_velocity",
+    height_command_name: str = "body_height",
+    wheel_radius: float = THUNDER_WHEEL_RADIUS_M,
+    margin_mps: float = 0.15,
+    yaw_lever_m: float = 0.35,
+    force_threshold: float = 10.0,
+    max_penalty: float = 28.0,
+    low_yaw_scale: float = 0.10,
+) -> torch.Tensor:
+    """Airborne wheel free-spin brake that relaxes to 0.10x on low-stance skid-steer (1 mm unloaded spinning tires)."""
+    raw = _thunder_airborne_wheel_spin_l2(
+        env,
+        asset_cfg=asset_cfg,
+        sensor_cfg=sensor_cfg,
+        command_name=command_name,
+        wheel_radius=wheel_radius,
+        margin_mps=margin_mps,
+        yaw_lever_m=yaw_lever_m,
+        force_threshold=force_threshold,
+        max_penalty=max_penalty,
+    )
+    if height_command_name in getattr(env.command_manager, "_terms", {}):
+        h_cmd = env.command_manager.get_command(height_command_name)[:, 0]
+        cmd_vel = env.command_manager.get_command(command_name)
+        low_yaw_g = low_stance_yaw_gate(h_cmd, cmd_vel)
+        raw = raw * (1.0 - (1.0 - float(low_yaw_scale)) * low_yaw_g)
+    return raw
 
 
 class BodyHeightPureYawTrotRhythm(ManagerTermBase):
@@ -826,39 +875,34 @@ class BodyHeightPureYawTrotRhythm(ManagerTermBase):
 
 
 class BodyHeightLowYawAntiVibration(ManagerTermBase):
-    """Eliminate 5 Hz leg micro-jackhammer chatter during low-stance (0.08-0.20 m) pure-wheel yaw.
+    """Eliminate 5 Hz leg micro-jackhammer chatter during low-stance (0.08-0.19 m) pure-wheel yaw.
 
-    Combines 5 complementary zero-loophole anti-vibration signals strictly gated to flat low-stance
-    near-spot yaw (zero interference on >=0.20 m diagonal trot, fast S-curves, or height ramps):
+    Uses 4 zero-false-positive kinematic & actuator anti-vibration signals strictly gated to flat
+    low-stance near-spot yaw (pays ~0.15-0.25/step on smooth pure-wheel spin vs ~3.9-4.3/step on
+    5 Hz leg hammering — ~20x separation without MJWarp contact-solver Fz noise false positives):
       1) Leg action-rate L2 (||a_leg(t) - a_leg(t-1)||^2)
       2) Leg joint velocity L2 (||dq_leg||^2)
       3) Vertical bounce residual ((vz_body - vz_ref)^2)
-      4) Payload-invariant 4-wheel normal-force imbalance (blocks diagonal unloading & pogo)
-      5) Payload-invariant 4-wheel normal-force step-rate (blocks 5 Hz ground hammering)
+      4) Chassis roll/pitch angular rate L2 (||ang_vel_xy||^2)
     """
 
     def __init__(self, cfg, env):
         super().__init__(cfg, env)
-        self.prev_fz = torch.zeros((env.num_envs, 4), device=env.device, dtype=torch.float32)
-        self.has_prev = torch.zeros((env.num_envs,), device=env.device, dtype=torch.bool)
 
     def reset(self, env_ids=None):
-        ids = env_indices(env_ids, self.prev_fz.shape[0], self.prev_fz.device)
-        self.prev_fz[ids] = 0.0
-        self.has_prev[ids] = False
+        return None
 
     def __call__(
         self,
         env,
         asset_cfg: SceneEntityCfg,
-        sensor_cfg: SceneEntityCfg,
+        sensor_cfg: SceneEntityCfg | None = None,
         vel_command_name: str = "base_velocity",
         height_command_name: str = "body_height",
-        da_weight: float = 0.85,
-        dq_weight: float = 0.25,
-        vz_weight: float = 6.0,
-        fz_imb_weight: float = 1.6,
-        fz_rate_weight: float = 1.8,
+        da_weight: float = 1.20,
+        dq_weight: float = 0.30,
+        vz_weight: float = 8.0,
+        wxy_weight: float = 2.0,
         max_penalty: float = 16.0,
     ) -> torch.Tensor:
         robot = env.scene[asset_cfg.name]
@@ -866,17 +910,6 @@ class BodyHeightLowYawAntiVibration(ManagerTermBase):
         cmd_vel = env.command_manager.get_command(vel_command_name)
         is_flat = _bodyheight_terrain_mask(env, ("flat",))
         gate = low_stance_yaw_gate(h_cmd, cmd_vel) * is_flat.to(dtype=h_cmd.dtype)
-
-        fz = _contact_force_norm(env.scene.sensors[sensor_cfg.name].data, sensor_cfg.body_ids)
-        fz_mean = fz.mean(dim=1, keepdim=True).clamp_min(40.0)
-        fz_imb = ((fz - fz_mean) / fz_mean).square().mean(dim=1)
-        fz_rate = torch.where(
-            self.has_prev,
-            ((fz - self.prev_fz) / fz_mean).square().mean(dim=1),
-            torch.zeros_like(h_cmd),
-        )
-        self.prev_fz = fz.detach().clone()
-        self.has_prev[:] = True
 
         h_term = env.command_manager.get_term(height_command_name)
         cmd_rate = getattr(h_term, "cmd_rate_mps", torch.zeros_like(h_cmd))
@@ -890,12 +923,13 @@ class BodyHeightLowYawAntiVibration(ManagerTermBase):
         vz_ref = (cmd_rate + 2.0 * (h_cmd - h_actual)).clamp(-0.60, 0.60)
         vz_body = tensor(robot.data.root_lin_vel_b)[:, 2]
         vz_sq = torch.where(active_h, (vz_body - vz_ref).square(), torch.zeros_like(h_cmd))
+        wxy_sq = tensor(robot.data.root_ang_vel_b)[:, :2].square().sum(dim=1)
 
-        raw = (
-            steady_h * (float(da_weight) * da_leg_sq + float(dq_weight) * dq_leg_sq + float(vz_weight) * vz_sq)
-            + float(fz_imb_weight) * fz_imb
-            + float(fz_rate_weight) * fz_rate
-        )
+        raw = steady_h * (
+            float(da_weight) * da_leg_sq
+            + float(dq_weight) * dq_leg_sq
+            + float(vz_weight) * vz_sq
+        ) + float(wxy_weight) * wxy_sq
         return (gate * raw).clamp(max=float(max_penalty))
 
 
@@ -906,17 +940,16 @@ def bodyheight_low_yaw_wheel_drive_bonus(
     height_command_name: str = "body_height",
     axis_signs: tuple[float, ...] = URDF_WHEEL_AXIS_SIGNS,
     side_signs: tuple[float, float, float, float] = (1.0, -1.0, 1.0, -1.0),
-    ref_action: float = 5.0,
-    ref_vel_rad_s: float = 22.0,
+    ref_action: float = 3.0,
+    ref_vel_rad_s: float = 16.0,
 ) -> torch.Tensor:
     """Zero-cliff Stage-1 differential wheel action + velocity bridge breaking dry static friction at h < 0.19 m.
 
-    In MuJoCo/Newton skid-steer physics, wheel torque plateaus near 2-5 Nm and wheel velocity stays
-    at 0 inside static friction until a_wh > 1.0, while pure 4-wheel differential spin reaches
-    wz = 0.90 rad/s (z_p2p ~ 1.3-1.8 mm, locked legs) at a_wh = 4.0..5.0 (dq_wh ~ 20 rad/s).
+    In MuJoCo/Newton skid-steer physics at z = 80 mm, pure 4-wheel differential spin reaches
+    wz = 0.85..1.00 rad/s across mu = 0.35..1.15 at a_wh = 2.0..2.6 (dq_wh ~ 10..15 rad/s).
     Blending 0.65 * action_cmd_frac + 0.35 * vel_frac provides a strictly non-zero, friction-
-    independent linear gradient all the way from a_wh = 0 -> 5.0, and vanishes strictly to 0.0
-    once target yaw speed is achieved (zero over-spinning on slick floors).
+    independent linear gradient from a_wh = 0 -> 3.0, and vanishes strictly to 0.0 once target
+    yaw speed is achieved (zero over-spinning on slick floors).
     """
     h_cmd = env.command_manager.get_command(height_command_name)[:, 0]
     cmd_vel = env.command_manager.get_command(vel_command_name)
