@@ -299,7 +299,7 @@ def thigh_antiflip_penalty(
     q_leg_12: torch.Tensor,
     heights_m: torch.Tensor | None = None,
     *,
-    max_signed_rad: float = THIGH_ANTIFLIP_MAX_SIGNED_RAD,
+    max_signed_rad: torch.Tensor | float = THIGH_ANTIFLIP_MAX_SIGNED_RAD,
     rel_thigh_margin_rad: torch.Tensor | float = THIGH_HEIGHT_REL_MARGIN_RAD,
     calf_overflex_margin_rad: float = CALF_OVERFLEX_MARGIN_RAD,
     max_penalty: float = 8.0,
@@ -313,6 +313,11 @@ def thigh_antiflip_penalty(
     signs = q_leg_12.new_tensor(THIGH_CALF_SIGNS)
     thighs = q_leg_12[:, (1, 4, 7, 10)]
     signed_thigh = thighs * signs
+    max_s = (
+        max_signed_rad.reshape(-1, 1).to(device=signed_thigh.device, dtype=signed_thigh.dtype)
+        if isinstance(max_signed_rad, torch.Tensor)
+        else torch.full((signed_thigh.shape[0], 1), float(max_signed_rad), device=signed_thigh.device, dtype=signed_thigh.dtype)
+    )
     if heights_m is not None:
         q_ref = fk_reference_leg_pose(heights_m)
         qt_ref = q_ref[:, 1:2]  # FR signed thigh reference [N, 1] (identical across all 4 legs in signed frame)
@@ -322,14 +327,14 @@ def thigh_antiflip_penalty(
             if isinstance(rel_thigh_margin_rad, torch.Tensor)
             else torch.full_like(qt_ref, float(rel_thigh_margin_rad))
         )
-        thigh_ceil = torch.minimum(qt_ref + margin_t, torch.full_like(qt_ref, float(max_signed_rad)))
+        thigh_ceil = torch.minimum(qt_ref + margin_t, max_s)
         thigh_ex = (signed_thigh - thigh_ceil).clamp_min(0.0)
         calves = q_leg_12[:, (2, 5, 8, 11)]
         signed_calf = calves * signs
         calf_ex = (signed_calf - (qc_ref + float(calf_overflex_margin_rad))).clamp_min(0.0)
         cost = (thigh_ex + 5.0 * thigh_ex.square() + 0.75 * calf_ex + 3.0 * calf_ex.square()).sum(dim=1)
     else:
-        excess = (signed_thigh - float(max_signed_rad)).clamp_min(0.0)
+        excess = (signed_thigh - max_s).clamp_min(0.0)
         cost = (excess + 5.0 * excess.square()).sum(dim=1)
     return cost.clamp(max=float(max_penalty))
 

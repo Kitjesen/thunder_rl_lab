@@ -335,16 +335,23 @@ def bodyheight_thigh_antiflip_l2(
     height_command_name: str = "body_height",
     vel_command_name: str = "base_velocity",
     max_signed_rad: float = THIGH_ANTIFLIP_MAX_SIGNED_RAD,
+    low_static_max_signed_rad: float = 0.12,
+    low_yaw_max_signed_rad: float = 0.30,
     rel_thigh_margin_rad: float = THIGH_HEIGHT_REL_MARGIN_RAD,
     yaw_thigh_margin_rad: float = THIGH_HEIGHT_REL_YAW_MARGIN_RAD,
+    low_yaw_thigh_margin_rad: float = 0.28,
     calf_overflex_margin_rad: float = CALF_OVERFLEX_MARGIN_RAD,
+    low_yaw_scale: float = 0.25,
     uneven_scale: float = 0.35,
     max_penalty: float = 8.0,
 ) -> torch.Tensor:
     """Height-relative anti-flip & anti-belly-tuck guard across 0.08-0.52 m.
 
-    Blocks upward thigh collapse and inward calf-under-belly tucking on all 4 legs while leaving
-    clean 5.5 cm diagonal trot lifting (where thigh rises <=0.19 rad and calf decreases) 100% free.
+    Blocks upward thigh collapse and inward calf-under-belly tucking across 0.08-0.52 m while:
+    - giving a 0.12 rad (6.9 deg) static gravity-sag ceiling below 0.14 m (where qt_ref approaches +0.02 rad),
+    - leaving clean 5.5 cm elevated diagonal trot (0.20-0.52 m) 100% free,
+    - absorbing passive inward wheel-traction thigh reaction (+0.15..+0.28 rad on FL/RR or FR/RL)
+      during low-stance (<0.19 m) pure-wheel differential skid-steer so wheel torque is never blocked.
     """
     robot = env.scene["robot"]
     if not hasattr(env, "_bh_leg_ids_t"):
@@ -355,17 +362,27 @@ def bodyheight_thigh_antiflip_l2(
     cmd_vel = env.command_manager.get_command(vel_command_name)
     cmd_lin = torch.linalg.vector_norm(cmd_vel[:, :2], dim=1)
     elev_pure_yaw = (h_cmd >= float(PURE_YAW_TROT_MIN_HEIGHT_M)) & (cmd_lin < 0.18) & (cmd_vel[:, 2].abs() >= 0.25)
-    margin_t = torch.where(elev_pure_yaw, float(yaw_thigh_margin_rad), float(rel_thigh_margin_rad))
+    low_yaw_g = low_stance_yaw_gate(h_cmd, cmd_vel)
+
+    # Static gravity-sag headroom near 0.08 m (linearly ramps from +0.12 rad @ 0.08 m -> +0.06 rad @ >=0.16 m)
+    low_h_frac = ((0.16 - h_cmd) / 0.08).clamp(0.0, 1.0)
+    base_max = float(max_signed_rad) + (float(low_static_max_signed_rad) - float(max_signed_rad)) * low_h_frac
+    eff_max = base_max + (float(low_yaw_max_signed_rad) - base_max) * low_yaw_g
+
+    base_margin = torch.where(elev_pure_yaw, float(yaw_thigh_margin_rad), float(rel_thigh_margin_rad))
+    margin_t = base_margin + (float(low_yaw_thigh_margin_rad) - base_margin) * low_yaw_g
+
     cost = thigh_antiflip_penalty(
         q_leg_12,
         heights_m=h_cmd,
-        max_signed_rad=max_signed_rad,
+        max_signed_rad=eff_max,
         rel_thigh_margin_rad=margin_t,
         calf_overflex_margin_rad=calf_overflex_margin_rad,
         max_penalty=max_penalty,
     )
+    yaw_scale = 1.0 - (1.0 - float(low_yaw_scale)) * low_yaw_g
     is_flat = _bodyheight_terrain_mask(env, ("flat",))
-    return cost * torch.where(is_flat, 1.0, float(uneven_scale))
+    return cost * yaw_scale * torch.where(is_flat, 1.0, float(uneven_scale))
 
 
 def bodyheight_hip_tuck_l1(
@@ -940,7 +957,7 @@ def bodyheight_low_yaw_wheel_drive_bonus(
     height_command_name: str = "body_height",
     axis_signs: tuple[float, ...] = URDF_WHEEL_AXIS_SIGNS,
     side_signs: tuple[float, float, float, float] = (1.0, -1.0, 1.0, -1.0),
-    ref_action: float = 3.0,
+    ref_action: float = 4.0,
     ref_vel_rad_s: float = 16.0,
 ) -> torch.Tensor:
     """Zero-cliff Stage-1 differential wheel action + velocity bridge breaking dry static friction at h < 0.19 m.
