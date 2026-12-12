@@ -134,8 +134,8 @@ except ImportError:
 
 class CeramicTileV006OfflineTests(unittest.TestCase):
     def test_v006_constants_target_ceramic_tile_and_bidirectional_stairs(self):
-        self.assertEqual(VERSION, "0.0.13z")
-        self.assertEqual(TERRAIN_SCHEMA, "thunder_locomotion_v0_0_13z")
+        self.assertEqual(VERSION, "0.0.14a")
+        self.assertEqual(TERRAIN_SCHEMA, "thunder_locomotion_v0_0_14a")
         self.assertEqual(TERRAIN_BASE_FRICTION, 0.01)
         self.assertEqual(DEFAULT_ROBOT_FRICTION, 0.85)
         self.assertEqual(CERAMIC_TILE_FRICTION_RANGE, (0.22, 0.58))
@@ -2372,6 +2372,62 @@ class CeramicTileV006IsaacLabTests(unittest.TestCase):
         torch.testing.assert_close(reg[1] / reg[0], torch.tensor(0.55), atol=1e-4, rtol=0)
         torch.testing.assert_close(reg[3] / reg[2], torch.tensor(0.55), atol=1e-4, rtol=0)
         torch.testing.assert_close(reg[5], reg[4], atol=1e-5, rtol=0)
+
+    def test_v0014a_real_rs04_rs02_motor_physics_and_dcmotor_curve(self):
+        import os
+        import tempfile
+        from isaaclab.actuators import DCMotor
+        from thunder_lab3.assets.contract import packaged_urdf
+        from thunder_lab3.assets.robot import robot_cfg
+        from thunder_lab3.tasks.thunder.config import (
+            LEG_ACTUATOR_VELOCITY_LIMIT_RAD_S,
+            LEG_NOMINAL_EFFORT_LIMIT_NM,
+            LEG_ROTOR_ARMATURE_KG_M2,
+            LEG_SATURATION_EFFORT_NM,
+            LEG_VISCOUS_FRICTION_NMS_RAD,
+            WHEEL_NO_LOAD_VELOCITY_RAD_S,
+            WHEEL_ROTOR_ARMATURE_KG_M2,
+            WHEEL_VISCOUS_FRICTION_NMS_RAD,
+        )
+
+        self.assertEqual(LEG_NOMINAL_EFFORT_LIMIT_NM, 120.0)
+        self.assertEqual(LEG_SATURATION_EFFORT_NM, 240.0)
+        self.assertEqual(LEG_ACTUATOR_VELOCITY_LIMIT_RAD_S, 20.94)
+        self.assertEqual(LEG_ROTOR_ARMATURE_KG_M2, 0.032)
+        self.assertEqual(LEG_VISCOUS_FRICTION_NMS_RAD, 0.05)
+        self.assertEqual(WHEEL_NO_LOAD_VELOCITY_RAD_S, 42.93)
+        self.assertEqual(WHEEL_ROTOR_ARMATURE_KG_M2, 0.003)
+        self.assertEqual(WHEEL_VISCOUS_FRICTION_NMS_RAD, 0.01)
+
+        with tempfile.TemporaryDirectory(prefix="thunder_rs04_test_") as cache, patch.dict(
+            os.environ, {"NEWPOSE_URDF": str(packaged_urdf()), "NEWPOSE_USD_CACHE": cache}
+        ):
+            rcfg = robot_cfg()
+        legs = rcfg.actuators["legs"]
+        wheels = rcfg.actuators["wheels"]
+        self.assertEqual(legs.saturation_effort, 240.0)
+        self.assertEqual(legs.actuator_velocity_limit, 20.94)
+        self.assertEqual(legs.armature, 0.032)
+        self.assertEqual(legs.viscous_friction, 0.05)
+        self.assertEqual(wheels.armature, 0.003)
+        self.assertEqual(wheels.viscous_friction, 0.01)
+
+        # Verify exact RS04 48V 3-point torque-speed envelope via DCMotor._clip_effort:
+        # 120 Nm plateau across [0, 10.47] rad/s, ~39.4 Nm @ 167 rpm (17.5 rad/s), 0 Nm @ 200 rpm (20.94 rad/s).
+        fake_act = object.__new__(DCMotor)
+        fake_act._saturation_effort = torch.full((4, 1), LEG_SATURATION_EFFORT_NM)
+        fake_act.actuator_effort_limit = torch.full((4, 1), LEG_NOMINAL_EFFORT_LIMIT_NM)
+        fake_act.actuator_velocity_limit = torch.full((4, 1), LEG_ACTUATOR_VELOCITY_LIMIT_RAD_S)
+        fake_act._vel_at_effort_lim = fake_act.actuator_velocity_limit * (
+            1.0 + fake_act.actuator_effort_limit / fake_act._saturation_effort
+        )
+        vel = torch.tensor([[0.0], [10.47], [17.50], [20.94]])
+        req = torch.full((4, 1), 200.0)
+        clipped = DCMotor._clip_effort(fake_act, req, vel)
+        torch.testing.assert_close(clipped[0, 0], torch.tensor(120.0), atol=1e-4, rtol=0)
+        torch.testing.assert_close(clipped[1, 0], torch.tensor(120.0), atol=1e-3, rtol=0)
+        torch.testing.assert_close(clipped[2, 0], torch.tensor(240.0 * (1.0 - 17.50 / 20.94)), atol=1e-4, rtol=0)
+        torch.testing.assert_close(clipped[3, 0], torch.tensor(0.0), atol=1e-4, rtol=0)
 
 
 if __name__ == "__main__":

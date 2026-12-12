@@ -128,6 +128,9 @@ from .config import (
     KNEE_COLLAPSE_STAIRS_UP_MIN_CALF_RAD,
     KNEE_COLLAPSE_STAIRS_UP_SCALE,
     LEG_ACTUATOR_VELOCITY_LIMIT_RAD_S,
+    LEG_ROTOR_ARMATURE_KG_M2,
+    LEG_SATURATION_EFFORT_NM,
+    LEG_VISCOUS_FRICTION_NMS_RAD,
     LEG_TORQUE_BARRIER_MAX_PENALTY,
     LEG_TORQUE_BARRIER_NM,
     LEG_TORQUE_BARRIER_SCALE_NM,
@@ -236,8 +239,10 @@ from .config import (
     UNDESIRED_CONTACT_WEIGHT,
     URDF_WHEEL_AXIS_SIGNS,
     WHEEL_ACTION_RATE_L2_WEIGHT,
+    WHEEL_ROTOR_ARMATURE_KG_M2,
     WHEEL_SLIP_DEADBAND_MPS,
     WHEEL_SLIP_L2_WEIGHT,
+    WHEEL_VISCOUS_FRICTION_NMS_RAD,
     YAW_STALL_MAX_LIN_CMD_MPS,
     YAW_STALL_MIN_CMD_RAD_S,
     YAW_STALL_PENALTY_WEIGHT,
@@ -740,7 +745,12 @@ class ThunderFreshEnvCfg(ThunderNewposeEnvCfg):
     def __post_init__(self):
         super().__post_init__()
         self.scene.robot=robot_cfg(pose=POSE,spawn_height=POSE_SPAWN_HEIGHT,
-            leg_velocity_limit=LEG_ACTUATOR_VELOCITY_LIMIT_RAD_S)
+            leg_velocity_limit=LEG_ACTUATOR_VELOCITY_LIMIT_RAD_S,
+            leg_saturation_effort=LEG_SATURATION_EFFORT_NM,
+            leg_armature=LEG_ROTOR_ARMATURE_KG_M2,
+            leg_viscous_friction=LEG_VISCOUS_FRICTION_NMS_RAD,
+            wheel_armature=WHEEL_ROTOR_ARMATURE_KG_M2,
+            wheel_viscous_friction=WHEEL_VISCOUS_FRICTION_NMS_RAD)
         self.scene.terrain.physics_material=sim_utils.RigidBodyMaterialCfg(
             friction_combine_mode='average',restitution_combine_mode='average',
             static_friction=TERRAIN_BASE_FRICTION,dynamic_friction=TERRAIN_BASE_FRICTION,restitution=0.)
