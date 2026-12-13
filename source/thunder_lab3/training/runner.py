@@ -21,6 +21,11 @@ from thunder_lab3.tasks.thunder.config import (
     CAPS_OBS_NOISE_Q_LEG,
     CAPS_SPATIAL_WEIGHT,
     CAPS_TEMPORAL_WEIGHT,
+    SMOOTH_TERRAIN_MIRROR_BATCH_SIZE,
+    SMOOTH_TERRAIN_MIRROR_LR_SCALE,
+    SMOOTH_TERRAIN_MIRROR_MAX_GRAD_NORM,
+    SMOOTH_TERRAIN_MIRROR_MAX_LR,
+    SMOOTH_TERRAIN_MIRROR_WEIGHT,
     WARMSTART_SPEED_CATCHUP_RATE,
     WARMSTART_STAIR_HIGH_LEVEL_FRACTION,
     WARMSTART_STAIR_HIGH_LEVEL_RANGE,
@@ -237,6 +242,124 @@ def apply_leg_caps_smoothness_step(
         torch.nn.utils.clip_grad_norm_(params, float(max_grad_norm))
     caps_optimizer.step()
     return float(loss_t.detach().item()), float(loss_s.detach().item())
+
+
+SMOOTH_MIRROR_TERRAINS = ("flat", "hf_pyramid_slope", "hf_pyramid_slope_inv")
+
+
+def sample_smooth_terrain_mirror_batch(
+    alg,
+    raw_env,
+    max_batch: int = SMOOTH_TERRAIN_MIRROR_BATCH_SIZE,
+) -> torch.Tensor | None:
+    """Snapshot student 530-dim histories strictly from smooth rolling terrains (0% stair platforms).
+
+    Uses exact assigned terrain masks (flat / hf_pyramid_slope / hf_pyramid_slope_inv) intersected
+    with a suffix-done mask so no step prior to a terrain-rebalancing reset can ever leak stair
+    approach platforms into mirror consistency, while covering all flat speeds (0.0-3.5 m/s).
+    """
+    storage = getattr(alg, "storage", None)
+    if storage is None or raw_env is None:
+        return None
+    obs_td = getattr(storage, "observations", None)
+    dones = getattr(storage, "dones", None)
+    if obs_td is None or dones is None:
+        return None
+    try:
+        has_policy = "policy" in obs_td.keys()
+    except Exception:
+        has_policy = False
+    if not has_policy:
+        return None
+    pol = obs_td["policy"]
+    if pol.dim() != 3 or pol.shape[0] < 1 or pol.shape[-1] != 530:
+        return None
+    t_envs = int(getattr(alg, "teacher_num_envs", 0))
+    stu_pol = pol[:, t_envs:, :]
+    if stu_pol.shape[1] < 1:
+        return None
+    try:
+        from go2_rl_lab.utils.terrains import get_assigned_terrain_masks
+        masks = get_assigned_terrain_masks(raw_env)
+    except Exception:
+        return None
+    if not masks:
+        return None
+    num_envs = int(pol.shape[1])
+    smooth_mask = torch.zeros(num_envs, dtype=torch.bool, device=pol.device)
+    matched = False
+    for name in SMOOTH_MIRROR_TERRAINS:
+        m = masks.get(name)
+        if m is not None and int(m.numel()) == num_envs:
+            smooth_mask |= m.to(device=pol.device, dtype=torch.bool)
+            matched = True
+    if not matched:
+        return None
+    stu_smooth = smooth_mask[t_envs:]
+    if not bool(stu_smooth.any()):
+        return None
+    stu_dones = (dones[:, t_envs:].squeeze(-1) > 0).to(dtype=torch.long)
+    suffix_dones = torch.flip(torch.cumsum(torch.flip(stu_dones, dims=[0]), dim=0), dims=[0])
+    valid = (suffix_dones == 0) & stu_smooth.unsqueeze(0)
+    if not bool(valid.any()):
+        return None
+    samples = stu_pol[valid]
+    if samples.shape[0] > int(max_batch):
+        idx = torch.randperm(samples.shape[0], device=samples.device)[: int(max_batch)]
+        samples = samples[idx]
+    return samples.detach().clone()
+
+
+def apply_smooth_mirror_consistency_step(
+    policy,
+    mapper,
+    optimizer: torch.optim.Optimizer,
+    obs_hist: torch.Tensor,
+    *,
+    lr: float,
+    weight: float = SMOOTH_TERRAIN_MIRROR_WEIGHT,
+    max_grad_norm: float = SMOOTH_TERRAIN_MIRROR_MAX_GRAD_NORM,
+) -> float:
+    """One bounded sagittal mirror-consistency step on deterministic 16-DoF student outputs.
+
+    Enforces ``mu(s) == reverse_joints(mu(mirror(s)))`` across all speeds (including 0.6-1.0 m/s
+    where PPO's high-speed planar_mask is inactive) exclusively on verified flat/slope histories.
+    """
+    if float(weight) <= 0.0 or mapper is None or obs_hist is None or obs_hist.shape[0] == 0:
+        return 0.0
+    required = ("student_moe_encoder", "actor", "actor_obs_normalizer", "single_obs_normalizer")
+    if not all(hasattr(policy, attr) for attr in required):
+        return 0.0
+
+    for group in optimizer.param_groups:
+        group["lr"] = float(lr)
+
+    with torch.no_grad():
+        obs_mir = mapper.reverse_frame(obs_hist.reshape(obs_hist.shape[0], 10, 53)).reshape_as(obs_hist)
+        norm_h = policy.actor_obs_normalizer(obs_hist)
+        norm_f = policy.single_obs_normalizer(obs_hist[:, -53:])
+        norm_hm = policy.actor_obs_normalizer(obs_mir)
+        norm_fm = policy.single_obs_normalizer(obs_mir[:, -53:])
+
+    def _student_mean(nh: torch.Tensor, nf: torch.Tensor) -> torch.Tensor:
+        latent, _ = policy.student_moe_encoder(nh)
+        out = policy.actor(torch.cat((latent, nf), dim=-1))
+        return out[:, 0, :] if getattr(policy, "state_dependent_std", False) else out
+
+    mu = _student_mean(norm_h, norm_f)
+    mu_m = _student_mean(norm_hm, norm_fm)
+    loss_raw = (mu - mapper.reverse_joints(mu_m)).square().mean()
+    total = float(weight) * loss_raw
+    if not bool(torch.isfinite(total)):
+        return 0.0
+
+    optimizer.zero_grad(set_to_none=True)
+    total.backward()
+    params = [p for g in optimizer.param_groups for p in g["params"] if p.grad is not None]
+    if params and float(max_grad_norm) > 0.0:
+        torch.nn.utils.clip_grad_norm_(params, float(max_grad_norm))
+    optimizer.step()
+    return float(loss_raw.detach().item())
 
 
 class ThunderMoeCtsRunner(MoeCtsRunner):
@@ -517,6 +640,7 @@ class ThunderMoeCtsRunner(MoeCtsRunner):
 
         def counted_update():
             caps_pairs = None
+            smooth_mirror_batch = None
             if self._native_run:
                 raw_env = getattr(self.env, "unwrapped", self.env)
                 poll_dynamic_weights(raw_env, iteration=self.completed_updates, poll_interval_iters=10)
@@ -534,6 +658,12 @@ class ThunderMoeCtsRunner(MoeCtsRunner):
                         group["lr"] = stu_lr
                 if self._caps_optimizer is not None and (CAPS_TEMPORAL_WEIGHT > 0.0 or CAPS_SPATIAL_WEIGHT > 0.0):
                     caps_pairs = sample_caps_student_pairs(self.alg)
+                if (
+                    self._caps_optimizer is not None
+                    and SMOOTH_TERRAIN_MIRROR_WEIGHT > 0.0
+                    and getattr(getattr(self.alg, "symmetry", None), "mapper", None) is not None
+                ):
+                    smooth_mirror_batch = sample_smooth_terrain_mirror_batch(self.alg, raw_env)
             result = upstream_update()
             if caps_pairs is not None and self._caps_optimizer is not None:
                 caps_lr = min(
@@ -551,6 +681,21 @@ class ThunderMoeCtsRunner(MoeCtsRunner):
                 if isinstance(result, dict):
                     result["caps_temporal"] = caps_t
                     result["caps_spatial"] = caps_s
+            if smooth_mirror_batch is not None and self._caps_optimizer is not None:
+                mir_lr = min(
+                    float(SMOOTH_TERRAIN_MIRROR_MAX_LR),
+                    float(getattr(self.alg, "learning_rate", SMOOTH_TERRAIN_MIRROR_MAX_LR))
+                    * float(SMOOTH_TERRAIN_MIRROR_LR_SCALE),
+                )
+                sm_loss = apply_smooth_mirror_consistency_step(
+                    self.alg.policy,
+                    self.alg.symmetry.mapper,
+                    self._caps_optimizer,
+                    smooth_mirror_batch,
+                    lr=mir_lr,
+                )
+                if isinstance(result, dict):
+                    result["smooth_mirror"] = sm_loss
             self.completed_updates += 1
             return result
 

@@ -419,6 +419,62 @@ class FreshRunnerTests(unittest.TestCase):
             expected_log_std[-1] = 1.1
             self.assertTrue(torch.allclose(s_log_min.alg.policy.log_std.detach().exp(), expected_log_std, atol=1e-6))
 
+    def test_v0014l_smooth_terrain_mirror_batch_and_step(self):
+        from tests.test_symmetry import make_env
+        from thunder_lab3.tasks.thunder.mdp.symmetry import ThunderSymmetryMapper
+        from thunder_lab3.training.runner import (
+            apply_smooth_mirror_consistency_step,
+            sample_smooth_terrain_mirror_batch,
+        )
+
+        # 6 envs: 0-1 teacher, 2-5 student; env 2=flat (done at t=1 -> only t=2..3 valid),
+        # env 3=hf_pyramid_slope (no dones -> t=0..3 valid), env 4=pyramid_stairs_inv (excluded!),
+        # env 5=long_stairs_up (excluded!).
+        T, N = 4, 6
+        pol = torch.zeros(T, N, 530)
+        for t in range(T):
+            for e in range(N):
+                pol[t, e, :] = float(e * 100 + t)
+        dones = torch.zeros(T, N, 1)
+        dones[1, 2, 0] = 1.0  # env 2 reset at step 1 -> t=0,1 excluded, t=2,3 kept
+        alg = SimpleNamespace(
+            teacher_num_envs=2,
+            storage=SimpleNamespace(observations={"policy": pol}, dones=dones),
+        )
+        fake_masks = {
+            "flat": torch.tensor([True, False, True, False, False, False]),
+            "hf_pyramid_slope": torch.tensor([False, False, False, True, False, False]),
+            "hf_pyramid_slope_inv": torch.zeros(N, dtype=torch.bool),
+            "pyramid_stairs_inv": torch.tensor([False, True, False, False, True, False]),
+            "long_stairs_up": torch.tensor([False, False, False, False, False, True]),
+        }
+        with patch("go2_rl_lab.utils.terrains.get_assigned_terrain_masks", return_value=fake_masks):
+            batch = sample_smooth_terrain_mirror_batch(alg, SimpleNamespace(), max_batch=64)
+        self.assertIsNotNone(batch)
+        tags = sorted(int(round(v)) for v in batch[:, 0].tolist())
+        # Strictly env 2 (t=2,3) and env 3 (t=0,1,2,3); zero teacher envs, zero stair envs, zero pre-reset steps!
+        self.assertEqual(tags, [202, 203, 300, 301, 302, 303])
+
+        # Verify apply_smooth_mirror_consistency_step reduces deterministic mirror discrepancy on low-speed flat inputs.
+        mirror_env, _ = make_env()
+        mapper = ThunderSymmetryMapper(mirror_env)
+        with tempfile.TemporaryDirectory(prefix="thunder_sm_mirror_") as directory:
+            runner = ThunderMoeCtsRunner(NativeSyntheticEnv(), runner_config(), directory, "cpu")
+            obs_batch = torch.randn(32, 530) * 0.2
+            # Force low-speed flat command vx=1.0 m/s (< 1.15 m/s) in all 10 frames
+            obs_batch.view(32, 10, 53)[:, :, 6] = 1.0
+            obs_batch.view(32, 10, 53)[:, :, 7:9] = 0.0
+            opt = runner._caps_optimizer
+            self.assertIsNotNone(opt)
+            losses = [
+                apply_smooth_mirror_consistency_step(
+                    runner.alg.policy, mapper, opt, obs_batch, lr=1e-3, weight=1.0, max_grad_norm=1.0
+                )
+                for _ in range(20)
+            ]
+            self.assertGreater(losses[0], 0.0)
+            self.assertLess(losses[-1], losses[0] * 0.5)
+
 
 if __name__ == "__main__":
     unittest.main()
