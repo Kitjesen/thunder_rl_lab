@@ -351,7 +351,7 @@ class randomize_motor_strength(ManagerTermBase):
         single_motor_derate_range: tuple[float, float] = (0.48, 0.68),
         single_motor_derate_max_joints: int = 2,
     ):
-        del env, asset_cfg
+        del asset_cfg
         if env_ids is None:
             env_ids = torch.arange(self.asset.num_instances, device=self.asset.device, dtype=torch.long)
         elif isinstance(env_ids, slice):
@@ -360,13 +360,51 @@ class randomize_motor_strength(ManagerTermBase):
         if n_reset == 0:
             return
 
-        # Optional coherent low-voltage bus sag shared across all actuator groups of the same env
+        # Shared coherent low-voltage DC-bus sag across leg AND wheel reset events of the same env & step
         bus_sag_factor: torch.Tensor | None = None
         if float(coherent_bus_sag_prob) > 0.0:
             sag_lo, sag_hi = float(coherent_bus_sag_range[0]), float(coherent_bus_sag_range[1])
-            sag_hit = torch.rand(n_reset, device=self.asset.device) < float(coherent_bus_sag_prob)
-            sag_val = sag_lo + (sag_hi - sag_lo) * torch.rand(n_reset, device=self.asset.device)
-            bus_sag_factor = torch.where(sag_hit, sag_val, torch.ones_like(sag_val))
+            step_now = int(getattr(env, "common_step_counter", -1))
+            shared = getattr(env, "_thunder_shared_bus_sag", None)
+            shared_steps = getattr(env, "_thunder_shared_bus_sag_steps", None)
+            if shared is None or shared.shape[0] != self.asset.num_instances or shared.device != self.asset.device:
+                shared = torch.ones(self.asset.num_instances, device=self.asset.device)
+                shared_steps = torch.full((self.asset.num_instances,), -999999, device=self.asset.device, dtype=torch.long)
+                try:
+                    env._thunder_shared_bus_sag = shared
+                    env._thunder_shared_bus_sag_steps = shared_steps
+                except Exception:
+                    pass
+            need_draw = shared_steps[env_ids] != step_now
+            if bool(need_draw.any()):
+                draw_ids = env_ids[need_draw]
+                sag_hit = torch.rand(len(draw_ids), device=self.asset.device) < float(coherent_bus_sag_prob)
+                sag_val = sag_lo + (sag_hi - sag_lo) * torch.rand(len(draw_ids), device=self.asset.device)
+                shared[draw_ids] = torch.where(sag_hit, sag_val, torch.ones_like(sag_val))
+                shared_steps[draw_ids] = step_now
+            bus_sag_factor = shared[env_ids]
+
+        def _apply_single_motor_derate(env_scale: torch.Tensor) -> torch.Tensor:
+            if float(single_motor_derate_prob) <= 0.0 or env_scale.shape[1] < 2:
+                return env_scale
+            d_lo, d_hi = float(single_motor_derate_range[0]), float(single_motor_derate_range[1])
+            derate_hit = torch.rand(n_reset, device=self.asset.device) < float(single_motor_derate_prob)
+            if bool(derate_hit.any()):
+                max_j = max(1, min(int(single_motor_derate_max_joints), env_scale.shape[1]))
+                n_hit = int(derate_hit.sum())
+                hit_rows = torch.nonzero(derate_hit, as_tuple=False).flatten()
+                k_joints = torch.randint(1, max_j + 1, (n_hit,), device=self.asset.device)
+                for slot in range(max_j):
+                    active_slot = k_joints > slot
+                    if not bool(active_slot.any()):
+                        continue
+                    s_rows = hit_rows[active_slot]
+                    j_idx = torch.randint(0, env_scale.shape[1], (len(s_rows),), device=self.asset.device)
+                    d_val = d_lo + (d_hi - d_lo) * torch.rand(
+                        len(s_rows), device=self.asset.device, dtype=env_scale.dtype
+                    )
+                    env_scale[s_rows, j_idx] = torch.minimum(env_scale[s_rows, j_idx], d_val)
+            return env_scale
 
         for actuator_name, actuator in self._effort_actuators.items():
             group_joint_indices = self._group_joint_indices[actuator_name]
@@ -395,18 +433,20 @@ class randomize_motor_strength(ManagerTermBase):
             if is_implicit:
                 if self.default_joint_effort_limits is None:
                     continue
-                limits = _randomize_prop_by_op(
-                    self.default_joint_effort_limits.clone(),
+                unit_scale = _randomize_prop_by_op(
+                    torch.ones_like(self.default_joint_effort_limits),
                     effort_distribution_params,
                     env_ids,
                     writer_joint_ids,
                     operation=operation,
                     distribution=distribution,
-                )
+                ).clamp(min=0.0)
                 row_slice = slice(None) if isinstance(env_ids, slice) else env_ids[:, None]
-                sel_limits = limits[row_slice, writer_joint_ids]
+                env_scale = unit_scale[row_slice, writer_joint_ids]
                 if bus_sag_factor is not None:
-                    sel_limits = sel_limits * bus_sag_factor.to(dtype=sel_limits.dtype).unsqueeze(1)
+                    env_scale = env_scale * bus_sag_factor.to(dtype=env_scale.dtype).unsqueeze(1)
+                env_scale = _apply_single_motor_derate(env_scale)
+                sel_limits = self.default_joint_effort_limits[row_slice, writer_joint_ids] * env_scale
                 self.asset.write_joint_effort_limit_to_sim_index(
                     limits=sel_limits.clamp(min=0.0),
                     joint_ids=writer_joint_ids,
@@ -429,24 +469,7 @@ class randomize_motor_strength(ManagerTermBase):
                 env_scale = unit_scale[env_ids]
                 if bus_sag_factor is not None:
                     env_scale = env_scale * bus_sag_factor.to(dtype=env_scale.dtype).unsqueeze(1)
-                if float(single_motor_derate_prob) > 0.0 and env_scale.shape[1] >= 2:
-                    d_lo, d_hi = float(single_motor_derate_range[0]), float(single_motor_derate_range[1])
-                    derate_hit = torch.rand(n_reset, device=self.asset.device) < float(single_motor_derate_prob)
-                    if bool(derate_hit.any()):
-                        max_j = max(1, min(int(single_motor_derate_max_joints), env_scale.shape[1]))
-                        n_hit = int(derate_hit.sum())
-                        hit_rows = torch.nonzero(derate_hit, as_tuple=False).flatten()
-                        k_joints = torch.randint(1, max_j + 1, (n_hit,), device=self.asset.device)
-                        for slot in range(max_j):
-                            active_slot = k_joints > slot
-                            if not bool(active_slot.any()):
-                                continue
-                            s_rows = hit_rows[active_slot]
-                            j_idx = torch.randint(0, env_scale.shape[1], (len(s_rows),), device=self.asset.device)
-                            d_val = d_lo + (d_hi - d_lo) * torch.rand(
-                                len(s_rows), device=self.asset.device, dtype=env_scale.dtype
-                            )
-                            env_scale[s_rows, j_idx] = torch.minimum(env_scale[s_rows, j_idx], d_val)
+                env_scale = _apply_single_motor_derate(env_scale)
                 actuator.actuator_effort_limit[env_ids] = (base_effort[env_ids] * env_scale).clamp(min=0.0)
                 if actuator_name in self.default_actuator_velocity_limit:
                     base_vel = self.default_actuator_velocity_limit[actuator_name]

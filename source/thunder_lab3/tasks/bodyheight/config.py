@@ -11,7 +11,7 @@ import math
 import torch
 
 # Task, experiment & schema identifiers
-VERSION = "0.3.9"
+VERSION = "0.4.0"
 BODYHEIGHT_TASK_ID = "Thunder-BodyHeight-v0"
 EXPERIMENT_NAME = "thunder_bodyheight"
 TERRAIN_SCHEMA = "thunder_bodyheight_v0_3_9"
@@ -55,26 +55,27 @@ HEIGHT_RESET_RAMP_RATE_RANGE_MPS = (0.12, 0.50)
 HEIGHT_STEP_JUMP_PROB = 0.15
 HEIGHT_RESET_DOCK_START_PROB = 0.55
 
-# MuJoCo-verified v0.3.1 Style A Flat 4-Leg Wide-Track Supercar FK curve (0 self-collision, <=0.1 mm wheel contact error,
-# knee_z >= 14.0 cm / Newton clearance >= 6.56 cm at 0.08 m, strictly monotonic flat thighs qt <= +0.02 rad, never flipped up!).
+# MuJoCo/URDF exact cylinder-contact v0.4.0 Style A Flat 4-Leg Wide-Track Supercar FK curve
+# (<0.02 mm cylinder contact error across 0.08-0.52 m, exact canonical X-pose preserved at 0.46 m,
+# knee_z >= 10.0 cm, strictly monotonic flat thighs qt <= +0.02 rad, never flipped up!).
 # Columns: (base_height_m, fr_hip_rad, fr_thigh_rad, fr_calf_rad)
 # Exact symmetric X-mirror signs:
 #   FR: (+q_h, +q_t, +q_c)   FL: (-q_h, -q_t, -q_c)
 #   RR: (-q_h, -q_t, -q_c)   RL: (+q_h, +q_t, +q_c)
 FK_HEIGHT_TABLE: tuple[tuple[float, float, float, float], ...] = (
-    (0.08, +0.1000, +0.0200, +0.3031),
-    (0.10, +0.0949, -0.0200, +0.3806),
-    (0.12, +0.0808, -0.0650, +0.4500),
-    (0.14, +0.0598, -0.1150, +0.5133),
-    (0.16, +0.0339, -0.1700, +0.5724),
-    (0.20, -0.0250, -0.2800, +0.6878),
-    (0.25, -0.0911, -0.4100, +0.8500),
-    (0.30, -0.1200, -0.5400, +1.0612),
-    (0.35, -0.1200, -0.6600, +1.3133),
-    (0.40, -0.1200, -0.7850, +1.5918),
+    (0.08, +0.1000, +0.0200, +0.3013),
+    (0.10, +0.0949, -0.0200, +0.3793),
+    (0.12, +0.0808, -0.0650, +0.4487),
+    (0.14, +0.0598, -0.1150, +0.5118),
+    (0.16, +0.0339, -0.1700, +0.5710),
+    (0.20, -0.0250, -0.2800, +0.6829),
+    (0.25, -0.0911, -0.4100, +0.8349),
+    (0.30, -0.1200, -0.5400, +1.0414),
+    (0.35, -0.1200, -0.6600, +1.2925),
+    (0.40, -0.1200, -0.7850, +1.5691),
     (0.46, -0.1200, -0.9300, +1.9600),
-    (0.50, -0.1200, -1.0700, +2.3408),
-    (0.52, -0.1200, -1.1600, +2.6010),
+    (0.50, -0.1200, -1.0700, +2.2991),
+    (0.52, -0.1200, -1.1600, +2.5369),
 )
 HIP_NOMINAL_MAG_RAD = 0.12
 HIP_SIGNS = (-1.0, 1.0, 1.0, -1.0)
@@ -84,51 +85,58 @@ THIGH_HEIGHT_REL_MARGIN_RAD = 0.12     # Straight/still/low-crouch upward thigh 
 THIGH_HEIGHT_REL_YAW_MARGIN_RAD = 0.22 # Elevated spot-yaw upward thigh slack (100% clears 5.5 cm trot dqt<=0.19, blocks +0.50 collapse)
 CALF_OVERFLEX_MARGIN_RAD = 0.28        # Blocks folding wheels inward under belly (qc > qc_ref+0.28) while keeping wheel lift (qc decreases) 100% free
 
-# Showcase-grade velocity command curriculum (focused on crisp sprint, carving, & dignified spot-yaw; vy=0 for zero camber splay)
+# Velocity command curriculum (v0.4.0: height-staged lateral strafing: 0.08-0.18 m vy=0, 0.20-0.46 m up to +-0.8 m/s)
 VEL_RESAMPLE_TIME_RANGE_S = (3.5, 7.5)
 VEL_INITIAL_RANGES: dict[str, tuple[float, float]] = {
     "lin_vel_x": (-1.2, 1.5),
-    "lin_vel_y": (0.0, 0.0),
+    "lin_vel_y": (-0.50, 0.50),
     "ang_vel_yaw": (-1.2, 1.2),
 }
 VEL_CURRICULUM_STAGES: tuple[dict[str, object], ...] = (
-    {"iter": 1500, "lin_vel_x": (-1.8, 2.2), "lin_vel_y": (0.0, 0.0), "ang_vel_yaw": (-1.6, 1.6)},
-    {"iter": 4000, "lin_vel_x": (-2.2, 3.0), "lin_vel_y": (0.0, 0.0), "ang_vel_yaw": (-2.0, 2.0)},
+    {"iter": 1500, "lin_vel_x": (-1.8, 2.2), "lin_vel_y": (-0.65, 0.65), "ang_vel_yaw": (-1.6, 1.6)},
+    {"iter": 4000, "lin_vel_x": (-2.2, 3.0), "lin_vel_y": (-0.80, 0.80), "ang_vel_yaw": (-2.0, 2.0)},
 )
 UNEVEN_VEL_CAP: dict[str, tuple[float, float]] = {
     "lin_vel_x": (-1.5, 1.8),
-    "lin_vel_y": (0.0, 0.0),
+    "lin_vel_y": (-0.50, 0.50),
     "ang_vel_yaw": (-1.4, 1.4),
 }
 LOW_HEIGHT_ATTEN_START_M = 0.22
 LOW_HEIGHT_ATTEN_MIN_M = 0.08
 LOW_HEIGHT_MIN_VX_CAP_MPS = 2.0
 LOW_HEIGHT_MIN_VY_CAP_MPS = 0.0
-LOW_HEIGHT_MIN_WZ_CAP_RAD_S = 0.90  # Strict zero-camber 0.08 m dry-ground spot-yaw cap (smoothly ramps to 2.0 rad/s at >=0.22 m)
-LOW_HEIGHT_OOD_YAW_CMD_PROB = 0.30  # 30% low-height yaw resamples feed unclamped joystick wz (up to +-2.0 rad/s) in obs while clamping target to cap
-LOW_YAW_ANTIVIB_TAPER_START_M = 0.155  # Full anti-vibration leg lock across 0.08-0.155 m, tapering smoothly to 0 at 0.19 m
-LOW_YAW_ANTIVIB_END_M = 0.190          # Strictly 0.0 above 0.19 m so 0.20-0.22 m diagonal trot stays 100% brisk & unaffected
+LOW_HEIGHT_VY_ZERO_END_M = 0.18        # Strictly vy = 0 across 0.08-0.18 m slammed 4-wheel planted zone
+LOW_HEIGHT_VY_MID_M = 0.22             # Smooth ramp 0.18 -> 0.22 m reaches 0.50 m/s (0.25 m/s at 0.20 m)
+LOW_HEIGHT_VY_MID_CAP_MPS = 0.50
+LOW_HEIGHT_VY_FULL_M = 0.34            # Full +-0.80 m/s lateral stepping from 0.34 m upward
+LOW_HEIGHT_VY_MAX_CAP_MPS = 0.80
+LOW_HEIGHT_MIN_WZ_CAP_RAD_S = 0.90     # Zero-camber 0.08 m dry-ground spot-yaw cap (ramps to 2.0 rad/s at >=0.22 m)
+LOW_HEIGHT_OOD_YAW_CMD_PROB = 0.30     # 30% low-height yaw resamples feed unclamped joystick wz in obs while clamping target
+# Overlapping gait transition (v0.4.0): eliminates 0.155-0.200 m reward dead-zone & 0.19 m stall/collapse
+LOW_YAW_ANTIVIB_TAPER_START_M = 0.155  # Full anti-vibration pure-wheel lock across 0.08-0.155 m
+LOW_YAW_ANTIVIB_END_M = 0.215          # Smoothly tapers 1 -> 0 across 0.155-0.215 m (overlaps elevated trot ramp!)
 
-# Command mode probabilities (sum to 1.0; v0.3.7 boosts rapid e-stop/launch/reversal/speed-shift/yaw-reversal bursts to 28%)
-VEL_STANDSTILL_PROB = 0.12
+# Command mode probabilities (sum to 1.0; v0.4.0 restores 10% elevated pure-lateral stepping)
+VEL_STANDSTILL_PROB = 0.10
 VEL_PURE_YAW_PROB = 0.22
-VEL_PURE_LATERAL_PROB = 0.0
-VEL_STRAIGHT_PROB = 0.18
-VEL_OMNI_PROB = 0.20
-VEL_BURST_PROB = 0.28
+VEL_PURE_LATERAL_PROB = 0.10
+VEL_STRAIGHT_PROB = 0.16
+VEL_OMNI_PROB = 0.18
+VEL_BURST_PROB = 0.24
 VEL_BURST_MIN_ITER = 200.0
 VEL_LOW_SPEED_BAND_PROB = 0.35
 VEL_LOW_SPEED_RANGE_MPS = (0.20, 0.80)
 
-# Clean height-adaptive diagonal-trot spot-yaw & hard hip-camber guard (v0.3.4)
+# Clean height-adaptive diagonal-trot spot-yaw/strafe & hard hip-camber guard (v0.4.0)
 YAW_STALL_MIN_CMD_RAD_S = 0.25
 YAW_STALL_TARGET_PROGRESS_RATIO = 0.65
 STRAFE_STALL_MIN_CMD_MPS = 0.20
 STRAFE_STALL_TARGET_PROGRESS_RATIO = 0.60
-PURE_YAW_TROT_MIN_HEIGHT_M = 0.20      # Below 0.20 m stays wide-track 4-wheel flat supercar spin; >= 0.20 m uses clean diagonal trot pivot
-PURE_YAW_TROT_FULL_HEIGHT_M = 0.38     # Full 5.2 cm crisp wheel lift from 0.38 m upward (tightened from 5.8 cm to eliminate 7.5 cm overshoot)
-PURE_YAW_TROT_MIN_LIFT_M = 0.028       # Crisp 2.8 cm micro-lift at 0.20 m
-PURE_YAW_TROT_MAX_LIFT_M = 0.052       # Crisp 5.2 cm lift at 0.38-0.52 m (tightens spin h_err <= 1 cm & cuts spin power < 380 W)
+PURE_YAW_TROT_MIN_HEIGHT_M = 0.180     # Smooth trot ramp starts at 0.180 m, overlapping low_yaw_g (ends 0.215 m)
+PURE_YAW_TROT_RAMP_END_M = 0.220       # Full 1.0 elevated trot weight reached at 0.220 m
+PURE_YAW_TROT_FULL_HEIGHT_M = 0.38     # Full 5.0 cm crisp wheel lift from 0.38 m upward
+PURE_YAW_TROT_MIN_LIFT_M = 0.024       # Crisp 2.4 cm micro-lift at 0.18-0.20 m
+PURE_YAW_TROT_MAX_LIFT_M = 0.050       # Crisp 5.0 cm lift at 0.38-0.52 m
 PURE_YAW_TROT_TARGET_AIR_S = 0.18      # ~2.5 Hz crisp rhythmic cadence
 PURE_YAW_TROT_AIR_HW_S = 0.08
 PURE_YAW_UNLOAD_REF_FORCE_N = 140.0    # Static per-wheel load (~120.5 N) reference for zero-cliff diagonal unloading bridge
@@ -174,7 +182,8 @@ HEIGHT_TRACK_NARROW_STD_M = 0.028
 HEIGHT_TRACK_WIDE_STD_M = 0.160
 HEIGHT_TRACK_NARROW_WEIGHT = 0.55
 HEIGHT_ERROR_L2_DEADBAND_M = 0.004
-HEIGHT_ERROR_L2_MAX_PENALTY = 0.50
+HEIGHT_ERROR_L2_SCALE_M = 0.025
+HEIGHT_ERROR_L2_MAX_PENALTY = 4.0
 
 # Hardware, slippery-floor DR, & safety parameters (v0.3.6 eco-torque + payload/thermal-derate/CAN-jitter hardening)
 BASE_CONTACT_TERM_THRESHOLD_N = 120.0
@@ -357,14 +366,46 @@ def omni_stall_deficit_sq(
 
 
 def low_height_velocity_caps(heights_m: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-    """Return smooth per-env (max_vx, max_vy, max_wz) safety attenuation for slammed crouch heights."""
+    """Return smooth per-env (max_vx, max_vy, max_wz) safety attenuation for slammed crouch heights.
+
+    Lateral strafing vy is strictly 0.0 across 0.08-0.18 m (planted 4-wheel supercar zone),
+    ramps smoothly 0.0 -> 0.50 m/s across 0.18-0.22 m (0.25 m/s at 0.20 m), and 0.50 -> 0.80 m/s
+    across 0.22-0.34 m (full +-0.80 m/s stepping for 0.34-0.52 m).
+    """
     h = heights_m.reshape(-1)
     span = max(LOW_HEIGHT_ATTEN_START_M - LOW_HEIGHT_ATTEN_MIN_M, 1.0e-6)
     alpha = ((h - LOW_HEIGHT_ATTEN_MIN_M) / span).clamp(0.0, 1.0)
     max_vx = LOW_HEIGHT_MIN_VX_CAP_MPS + alpha * (3.0 - LOW_HEIGHT_MIN_VX_CAP_MPS)
-    max_vy = torch.zeros_like(alpha)
+    vy_mid_alpha = ((h - LOW_HEIGHT_VY_ZERO_END_M) / max(LOW_HEIGHT_VY_MID_M - LOW_HEIGHT_VY_ZERO_END_M, 1.0e-6)).clamp(0.0, 1.0)
+    vy_hi_alpha = ((h - LOW_HEIGHT_VY_MID_M) / max(LOW_HEIGHT_VY_FULL_M - LOW_HEIGHT_VY_MID_M, 1.0e-6)).clamp(0.0, 1.0)
+    max_vy = (
+        vy_mid_alpha * float(LOW_HEIGHT_VY_MID_CAP_MPS)
+        + vy_hi_alpha * (float(LOW_HEIGHT_VY_MAX_CAP_MPS) - float(LOW_HEIGHT_VY_MID_CAP_MPS))
+    )
     max_wz = LOW_HEIGHT_MIN_WZ_CAP_RAD_S + alpha * (2.0 - LOW_HEIGHT_MIN_WZ_CAP_RAD_S)
     return max_vx, max_vy, max_wz
+
+
+def elevated_trot_gate(
+    heights_m: torch.Tensor,
+    cmd_vel: torch.Tensor,
+    *,
+    min_yaw_cmd: float = YAW_STALL_MIN_CMD_RAD_S,
+    min_vy_cmd: float = STRAFE_STALL_MIN_CMD_MPS,
+    max_yaw_lin_cmd: float = 0.18,
+) -> torch.Tensor:
+    """Smooth [0, 1] gate ramping 0->1 across 0.180-0.220 m during elevated spot-yaw OR lateral strafing.
+
+    Overlaps ``low_stance_yaw_gate`` (tapers 1->0 across 0.155-0.215 m) so the 0.155-0.220 m
+    transition band has zero reward/exemption dead-zone.
+    """
+    h = heights_m.reshape(-1)
+    ramp_span = max(float(PURE_YAW_TROT_RAMP_END_M) - float(PURE_YAW_TROT_MIN_HEIGHT_M), 1.0e-6)
+    h_gate = ((h - float(PURE_YAW_TROT_MIN_HEIGHT_M)) / ramp_span).clamp(0.0, 1.0)
+    cmd_lin = torch.linalg.vector_norm(cmd_vel[:, :2], dim=1)
+    is_spot_yaw = (cmd_lin < float(max_yaw_lin_cmd)) & (cmd_vel[:, 2].abs() >= float(min_yaw_cmd))
+    is_strafe = cmd_vel[:, 1].abs() >= float(min_vy_cmd)
+    return torch.where(is_spot_yaw | is_strafe, h_gate, torch.zeros_like(h_gate))
 
 
 def low_stance_yaw_gate(
@@ -374,11 +415,11 @@ def low_stance_yaw_gate(
     lin_std: float = 0.25,
     min_yaw_cmd: float = YAW_STALL_MIN_CMD_RAD_S,
 ) -> torch.Tensor:
-    """Smooth [0, 1] gate active strictly during low-stance (0.08-0.19 m) near-spot yaw turns.
+    """Smooth [0, 1] gate active during low-stance (0.08-0.215 m) near-spot yaw turns.
 
-    Returns 1.0 for pure spot-yaw at h <= 0.155 m, smoothly tapers to 0.0 across 0.155-0.19 m
-    (preserving crisp 0.20-0.22 m diagonal trot handoff), decays smoothly with linear speed via
-    Gaussian(lin_std=0.25 m/s) so fast S-curves stay agile, and is strictly 0.0 when |wz| < 0.25.
+    Returns 1.0 for pure spot-yaw at h <= 0.155 m, smoothly tapers to 0.0 across 0.155-0.215 m
+    (overlapping ``elevated_trot_gate`` starting at 0.180 m to eliminate the 0.19 m transition stall),
+    decays smoothly with linear speed via Gaussian(lin_std=0.25 m/s), and is strictly 0.0 when |wz| < 0.25.
     """
     h = heights_m.reshape(-1)
     taper_span = max(float(LOW_YAW_ANTIVIB_END_M) - float(LOW_YAW_ANTIVIB_TAPER_START_M), 1.0e-6)
@@ -390,7 +431,7 @@ def low_stance_yaw_gate(
 
 
 def pure_yaw_target_lift_m(heights_m: torch.Tensor, cmd_wz_abs: torch.Tensor) -> torch.Tensor:
-    """Height- and speed-adaptive wheel lift target (0 below 0.16 m, 2.5 cm @ 0.16 m -> 5.8 cm @ >=0.38 m)."""
+    """Height- and speed-adaptive wheel lift target (0 below 0.18 m, 2.4 cm @ 0.18 m -> 5.0 cm @ >=0.38 m)."""
     h = heights_m.reshape(-1)
     wz = cmd_wz_abs.reshape(-1)
     h_span = max(PURE_YAW_TROT_FULL_HEIGHT_M - PURE_YAW_TROT_MIN_HEIGHT_M, 1.0e-6)

@@ -119,6 +119,8 @@ from .mdp.rewards import (
     bodyheight_low_yaw_wheel_drive_deficit_l2,
     bodyheight_same_side_wheel_fight_l2,
     bodyheight_standstill_drift_l2,
+    bodyheight_strafe_progress_bonus,
+    bodyheight_strafe_stall_penalty_l2,
     bodyheight_thigh_antiflip_l2,
     bodyheight_track_ang_vel_z_exp,
     bodyheight_undesired_contacts,
@@ -222,7 +224,7 @@ class BodyHeightRewardsCfg:
     )
     body_height_error_l2 = RewardTermCfg(
         func=body_height_error_l2,
-        weight=-22.0,
+        weight=-0.85,
         params={"command_name": "body_height"},
     )
     body_height_vz_tracking = RewardTermCfg(
@@ -260,6 +262,16 @@ class BodyHeightRewardsCfg:
     )
     yaw_stall_l2 = RewardTermCfg(
         func=bodyheight_yaw_stall_penalty_l2,
+        weight=-1.2,
+        params={"command_name": "base_velocity", "height_command_name": "body_height"},
+    )
+    strafe_progress_bonus = RewardTermCfg(
+        func=bodyheight_strafe_progress_bonus,
+        weight=1.8,
+        params={"command_name": "base_velocity", "height_command_name": "body_height"},
+    )
+    strafe_stall_l2 = RewardTermCfg(
+        func=bodyheight_strafe_stall_penalty_l2,
         weight=-1.2,
         params={"command_name": "base_velocity", "height_command_name": "body_height"},
     )
@@ -320,7 +332,7 @@ class BodyHeightRewardsCfg:
     )
     hip_tuck_l1 = RewardTermCfg(
         func=bodyheight_hip_tuck_l1,
-        weight=-1.8,
+        weight=-2.2,
         params={"vel_command_name": "base_velocity", "height_command_name": "body_height"},
     )
     leg_symmetry_l2 = RewardTermCfg(
@@ -654,6 +666,8 @@ class ThunderBodyHeightEnvCfg(ManagerBasedRLEnvCfg):
                 "single_motor_derate_max_joints": SINGLE_MOTOR_DERATE_MAX_JOINTS,
             }
         )
+        # Run wheel strength on reset too so legs & wheels share the exact same per-env 42V bus-sag factor
+        self.events.randomize_wheel_motor_strength.mode = "reset"
         self.events.randomize_wheel_motor_strength.params.update(
             {
                 "coherent_bus_sag_prob": COHERENT_BUS_SAG_PROB,

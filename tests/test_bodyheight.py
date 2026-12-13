@@ -50,6 +50,7 @@ from thunder_lab3.tasks.bodyheight.config import (
     VEL_BURST_PROB,
     VERSION,
     current_flat_height_bounds,
+    elevated_trot_gate,
     fk_reference_leg_pose,
     flat_level_difficulty_scales,
     hip_gravity_deadband_nm,
@@ -116,11 +117,14 @@ def test_bodyheight_config_and_fk_symmetry():
     assert r2["lin_vel_x"] == (-2.2, 3.0)
     assert r2["ang_vel_yaw"] == (-2.0, 2.0)
 
-    vx_lo, vy_lo, wz_lo = low_height_velocity_caps(torch.tensor([0.08]))
-    vx_hi, vy_hi, wz_hi = low_height_velocity_caps(torch.tensor([0.46]))
-    assert vx_lo.item() < vx_hi.item()
-    assert vy_lo.item() == 0.0 and vy_hi.item() == 0.0
-    assert abs(wz_lo.item() - 0.90) < 1e-5 and wz_lo.item() < wz_hi.item()
+    vx_lo, vy_lo, wz_lo = low_height_velocity_caps(torch.tensor([0.08, 0.18, 0.20, 0.22, 0.46]))
+    assert vx_lo[0].item() < vx_lo[4].item()
+    # Height-staged lateral strafing: strictly 0.0 across 0.08-0.18 m, 0.25 @ 0.20 m, 0.50 @ 0.22 m, 0.80 @ >=0.34 m
+    assert vy_lo[0].item() == 0.0 and vy_lo[1].item() == 0.0
+    assert abs(vy_lo[2].item() - 0.25) < 1e-5
+    assert abs(vy_lo[3].item() - 0.50) < 1e-5
+    assert abs(vy_lo[4].item() - 0.80) < 1e-5
+    assert abs(wz_lo[0].item() - 0.90) < 1e-5 and wz_lo[0].item() < wz_lo[4].item()
 
     hs = torch.linspace(0.08, 0.52, 23)
     q = fk_reference_leg_pose(hs)
@@ -161,33 +165,39 @@ def test_bodyheight_config_and_fk_symmetry():
         WHEEL_ROTOR_ARMATURE_KG_M2,
         WHEEL_VISCOUS_FRICTION_NMS_RAD,
     )
-    assert VERSION == "0.3.9"
+    assert VERSION == "0.4.0"
     assert 0.15 <= LOW_HEIGHT_OOD_YAW_CMD_PROB <= 0.50
-    g_test = low_stance_yaw_gate(
-        torch.tensor([0.08, 0.155, 0.1725, 0.19, 0.22, 0.40, 0.08, 0.08, 0.14]),
-        torch.tensor([
-            [0.0, 0.0, 0.9],   # slammed pure yaw -> 1.0
-            [0.0, 0.0, -2.0],  # boundary OOD full stick -> 1.0
-            [0.0, 0.0, 0.9],   # mid taper 0.1725 m -> ~0.5
-            [0.0, 0.0, 1.5],   # taper end 0.19 m -> 0.0
-            [0.0, 0.0, 1.8],   # 0.22 m elevated trot -> 0.0
-            [0.0, 0.0, 2.0],   # high trot -> 0.0
-            [0.0, 0.0, 0.0],   # standstill -> 0.0
-            [1.8, 0.0, 0.0],   # straight sprint -> 0.0
-            [1.8, 0.0, 1.4],   # fast S-curve -> ~0.0
-        ]),
-    )
-    assert abs(g_test[0].item() - 1.0) < 1e-5
-    assert abs(g_test[1].item() - 1.0) < 1e-5
-    assert 0.4 < g_test[2].item() < 0.6
-    assert g_test[3].item() == 0.0 and g_test[4].item() == 0.0 and g_test[5].item() == 0.0
+    g_hs = torch.tensor([0.08, 0.155, 0.19, 0.215, 0.22, 0.40, 0.08, 0.08, 0.14])
+    g_cmds = torch.tensor([
+        [0.0, 0.0, 0.9],   # slammed pure yaw -> low=1.0, elev=0.0
+        [0.0, 0.0, -2.0],  # boundary OOD full stick -> low=1.0, elev=0.0
+        [0.0, 0.0, 1.5],   # transition 0.19 m -> BOTH low>0 and elev>0 (zero dead-zone!)
+        [0.0, 0.0, 1.5],   # low taper end 0.215 m -> low=0.0, elev=0.875
+        [0.0, 0.0, 1.8],   # 0.22 m elevated trot -> low=0.0, elev=1.0
+        [0.0, 0.0, 2.0],   # high trot -> low=0.0, elev=1.0
+        [0.0, 0.0, 0.0],   # standstill -> 0.0
+        [1.8, 0.0, 0.0],   # straight sprint -> 0.0
+        [1.8, 0.0, 1.4],   # fast S-curve -> ~0.0
+    ])
+    g_test = low_stance_yaw_gate(g_hs, g_cmds)
+    e_test = elevated_trot_gate(g_hs, g_cmds)
+    assert abs(g_test[0].item() - 1.0) < 1e-5 and e_test[0].item() == 0.0
+    assert abs(g_test[1].item() - 1.0) < 1e-5 and e_test[1].item() == 0.0
+    # Zero transition dead-zone at 0.19 m: low_yaw_g + elev_trot_g > 0.6
+    assert g_test[2].item() > 0.35 and e_test[2].item() > 0.20 and (g_test[2].item() + e_test[2].item()) > 0.60
+    assert g_test[3].item() == 0.0 and e_test[3].item() > 0.80
+    assert g_test[4].item() == 0.0 and abs(e_test[4].item() - 1.0) < 1e-5
+    assert g_test[5].item() == 0.0 and abs(e_test[5].item() - 1.0) < 1e-5
     assert g_test[6].item() == 0.0 and g_test[7].item() == 0.0
     assert g_test[8].item() < 1e-3
+    # Elevated lateral strafe activates elevated_trot_gate smoothly above 0.18 m
+    e_strafe = elevated_trot_gate(torch.tensor([0.14, 0.20, 0.35]), torch.tensor([[0.0, 0.5, 0.0], [0.0, 0.5, 0.0], [0.0, -0.8, 0.0]]))
+    assert e_strafe[0].item() == 0.0 and abs(e_strafe[1].item() - 0.5) < 1e-5 and abs(e_strafe[2].item() - 1.0) < 1e-5
     assert BODYHEIGHT_BASE_MASS_ADD_RANGE_KG == (-3.0, 20.0)
     assert BODYHEIGHT_COM_Z_RANGE_M == (-0.04, 0.12)
     assert BODYHEIGHT_WHEEL_FRICTION_RANGE_NM == (0.0, 2.8)
     assert SINGLE_WHEEL_SLICK_PROB > 0.0 and SUSTAINED_PULL_ACCEL_RANGE_MPS2[1] >= 1.4
-    assert abs(VEL_BURST_PROB - 0.28) < 1e-6
+    assert abs(VEL_BURST_PROB - 0.24) < 1e-6
     assert "offset_pavers" in BODYHEIGHT_TERRAIN_PROPORTIONS
     assert "shallow_gutter" in BODYHEIGHT_TERRAIN_PROPORTIONS
     assert BODYHEIGHT_TERRAIN_PROPORTIONS["random_rough"] >= 0.149
@@ -225,11 +235,11 @@ def test_bodyheight_config_and_fk_symmetry():
     q_flip[0, 7] = -0.25  # rr_thigh flipped up
     q_flip[0, 10] = 0.25  # rl_thigh flipped up
     assert thigh_antiflip_penalty(q_flip, heights_m=torch.tensor([0.08])).item() > 0.50
-    # Height-adaptive pure-yaw wheel lift: 0 below 0.20 m (slammed stays planted), 2.8 cm @ 0.20 m -> 5.2 cm @ 0.40 m
-    lifts = pure_yaw_target_lift_m(torch.tensor([0.08, 0.18, 0.20, 0.40]), torch.tensor([1.5, 1.5, 1.5, 1.5]))
+    # Height-adaptive pure-yaw wheel lift: 0 below 0.18 m (slammed stays planted), 2.4 cm @ 0.18 m -> 5.0 cm @ >=0.38 m
+    lifts = pure_yaw_target_lift_m(torch.tensor([0.08, 0.16, 0.18, 0.40]), torch.tensor([1.5, 1.5, 1.5, 1.5]))
     assert lifts[0].item() == 0.0 and lifts[1].item() == 0.0
-    assert 0.026 <= lifts[2].item() <= 0.030
-    assert 0.050 <= lifts[3].item() <= 0.055
+    assert 0.022 <= lifts[2].item() <= 0.026
+    assert 0.048 <= lifts[3].item() <= 0.052
     # Omni stall deficit: zero when moving >= target_ratio, 1.0 when frozen
     d_ok = omni_stall_deficit_sq(torch.tensor([1.0, -1.0, 0.0]), torch.tensor([0.70, -0.70, 0.0]), min_cmd=0.2, target_ratio=0.65)
     assert d_ok.max().item() == 0.0

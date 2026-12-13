@@ -4,7 +4,7 @@ from __future__ import annotations
 import torch
 from isaaclab.managers import CommandTerm, CommandTermCfg
 from isaaclab.utils import configclass
-from go2_rl_lab.utils.terrains import get_assigned_terrain_masks
+from go2_rl_lab.utils.terrains import get_assigned_terrain_masks, get_terrain_masks
 
 from thunder_lab3.tasks.thunder.mdp.privileged import tensor
 from thunder_lab3.tasks.thunder.mdp.terms import env_indices
@@ -39,10 +39,15 @@ from .mdp.rewards import get_bodyheight_ground_tracker
 
 
 def _is_flat_mask(env) -> torch.Tensor:
+    """Use live (x, y) tile lookup so crossing an 8 m tile edge never misclassifies uneven terrain as flat."""
+    masks = {}
     try:
-        masks = get_assigned_terrain_masks(env)
+        masks = get_terrain_masks(env)
     except Exception:
-        masks = {}
+        try:
+            masks = get_assigned_terrain_masks(env)
+        except Exception:
+            masks = {}
     if not masks:
         return torch.ones(env.num_envs, device=env.device, dtype=torch.bool)
     return masks.get("flat", torch.zeros(env.num_envs, device=env.device, dtype=torch.bool))
@@ -77,6 +82,8 @@ class BodyHeightCommand(CommandTerm):
         self._in_reset = False
 
         self.metrics["error_abs_m"] = torch.zeros(n, device=dev)
+        self.metrics["bias_signed_m"] = torch.zeros(n, device=dev)
+        self.metrics["error_p95_m"] = torch.zeros(n, device=dev)
         self.metrics["error_ultra_low_abs_m"] = torch.zeros(n, device=dev)
         self.metrics["error_low_abs_m"] = torch.zeros(n, device=dev)
         self.metrics["error_mid_abs_m"] = torch.zeros(n, device=dev)
@@ -103,23 +110,25 @@ class BodyHeightCommand(CommandTerm):
 
         u = torch.rand(k, device=dev)
         r = torch.rand(k, device=dev)
-        # 25% ultra-low slammed supercar [lo, lo+0.04], 18% low [lo+0.04, lo+0.12],
-        # 12% high [hi-0.04, hi], 15% X-pose dock (0.45-0.47 m), 30% uniform full range
+        # v0.4.0 dense transition coverage:
+        # 22% ultra-low slammed [lo, lo+0.04], 16% gait-transition band [0.15, 0.23] (eliminates 0.19 m dead-zone!),
+        # 12% high [hi-0.04, hi], 14% X-pose dock (0.45-0.47 m), 36% uniform full range
         span = (hi - lo).clamp_min(0.01)
         ulow_band = lo + r * torch.minimum(torch.full_like(lo, 0.04), span)
-        low_lo = torch.minimum(lo + 0.04, hi)
-        low_band = low_lo + r * torch.minimum(torch.full_like(lo, 0.08), (hi - low_lo).clamp_min(0.0))
+        trans_lo = torch.full_like(lo, 0.15).clamp(lo, hi)
+        trans_hi = torch.full_like(hi, 0.23).clamp(lo, hi)
+        trans_band = trans_lo + r * (trans_hi - trans_lo).clamp_min(0.0)
         high_band = hi - r * torch.minimum(torch.full_like(hi, 0.04), span)
         dock_band = (HEIGHT_DOCK_M - 0.01 + 0.02 * r).clamp(lo, hi)
         unif = lo + r * span
 
         target = torch.where(
-            u < 0.25,
+            u < 0.22,
             ulow_band,
             torch.where(
-                u < 0.43,
-                low_band,
-                torch.where(u < 0.55, high_band, torch.where(u < 0.70, dock_band, unif)),
+                u < 0.38,
+                trans_band,
+                torch.where(u < 0.50, high_band, torch.where(u < 0.64, dock_band, unif)),
             ),
         )
         return target.clamp(lo, hi), lo, hi
@@ -173,7 +182,10 @@ class BodyHeightCommand(CommandTerm):
 
         cur = self._current_h[ids, 0]
         dock_val = torch.full_like(cur, HEIGHT_DOCK_M).clamp(lo, hi)
-        new_cur = torch.where(dock_start, dock_val, torch.where(step_jump, target, cur.clamp(lo, hi)))
+        # On episode reset, ALWAYS start cleanly from dock_val (if dock_start) or fresh target (no cross-episode leak!)
+        reset_cur = torch.where(dock_start, dock_val, target)
+        mid_cur = torch.where(step_jump, target, cur.clamp(lo, hi))
+        new_cur = torch.where(is_reset, reset_cur, mid_cur)
         self._current_h[ids, 0] = new_cur
 
     def _apply_showcase(self, ids: torch.Tensor):
@@ -206,15 +218,26 @@ class BodyHeightCommand(CommandTerm):
     def _update_metrics(self):
         h_actual, active = get_bodyheight_ground_tracker(self._env).update(self._env)
         h_cmd = self._current_h[:, 0]
-        err = torch.where(active, torch.abs(h_actual - h_cmd), torch.zeros_like(h_cmd))
+        signed_err = h_actual - h_cmd
+        abs_err = torch.abs(signed_err)
+        err = torch.where(active, abs_err, torch.zeros_like(h_cmd))
         self.ep_height_err_sum += err
         self.ep_height_err_steps += active.to(dtype=err.dtype)
 
-        self.metrics["error_abs_m"] = err
-        ulow_m = h_cmd < 0.16
-        low_m = h_cmd < 0.25
-        mid_m = (h_cmd >= 0.25) & (h_cmd <= 0.42)
-        high_m = h_cmd > 0.42
+        act_f = active.to(dtype=err.dtype)
+        act_cnt = act_f.sum().clamp_min(1.0)
+        self.metrics["error_abs_m"][:] = (abs_err * act_f).sum() / act_cnt
+        self.metrics["bias_signed_m"][:] = (signed_err * act_f).sum() / act_cnt
+        if bool(active.any()):
+            self.metrics["error_p95_m"][:] = torch.quantile(abs_err[active], 0.95)
+        else:
+            self.metrics["error_p95_m"][:] = 0.0
+
+        # Non-overlapping height bands weighted strictly over active valid rays (no zero dilution)
+        ulow_m = active & (h_cmd < 0.15)
+        low_m = active & (h_cmd >= 0.15) & (h_cmd < 0.23)
+        mid_m = active & (h_cmd >= 0.23) & (h_cmd <= 0.42)
+        high_m = active & (h_cmd > 0.42)
         for key, mask in (
             ("error_ultra_low_abs_m", ulow_m),
             ("error_low_abs_m", low_m),
@@ -222,7 +245,7 @@ class BodyHeightCommand(CommandTerm):
             ("error_high_abs_m", high_m),
         ):
             cnt = mask.sum().clamp_min(1)
-            band_mean = (err * mask.to(err.dtype)).sum() / cnt
+            band_mean = (abs_err * mask.to(err.dtype)).sum() / cnt
             self.metrics[key][:] = band_mean
         self.metrics["cmd_mean_m"] = h_cmd
         self.metrics["actual_mean_m"] = h_actual
@@ -268,6 +291,7 @@ class BodyHeightVelocityCommand(CommandTerm):
         self.metrics["wz_ratio_active"] = torch.zeros(n, device=dev)
         self.metrics["pure_yaw_ratio"] = torch.zeros(n, device=dev)
         self.metrics["carve_yaw_ratio"] = torch.zeros(n, device=dev)
+        self.metrics["strafe_ratio_active"] = torch.zeros(n, device=dev)
         self.metrics["speed_curriculum_iter"] = torch.zeros(n, device=dev)
 
     @property
@@ -324,6 +348,9 @@ class BodyHeightVelocityCommand(CommandTerm):
         self.commanded_yaw_angle[ids] = 0.0
         self.achieved_yaw_angle[ids] = 0.0
         self.transient_timer[ids] = 0.0
+        # Zero _cmd & _raw_cmd before super().reset so step-0 burst sampling never inherits stale episode velocity
+        self._cmd[ids] = 0.0
+        self._raw_cmd[ids] = 0.0
         self._prev_cmd[ids] = 0.0
         self._low_yaw_overspeed_obs[ids] = False
         return super().reset(ids)
@@ -357,13 +384,13 @@ class BodyHeightVelocityCommand(CommandTerm):
         is_lat = (u >= p1) & (u < p2)
         is_str = (u >= p2) & (u < p3)
         is_omni = (u >= p3) & (u < p4)
-        # Boost pure-yaw sampling on flat low-stance (<0.18 m) so 0.08-0.16 m pure-wheel spin gets ~3x more PPO signal.
+        # Boost pure-yaw sampling on flat low-stance (<0.22 m, covering transition band 0.15-0.22 m too!)
         if getattr(self._env, "command_manager", None) is not None and "body_height" in getattr(
             self._env.command_manager, "_terms", {}
         ):
             is_flat_ids = _is_flat_mask(self._env)[ids]
             h_cur = self._env.command_manager.get_command("body_height")[ids, 0]
-            boost_low_yaw = is_flat_ids & (h_cur < 0.18) & (~is_yaw) & (torch.rand(k, device=dev) < 0.30)
+            boost_low_yaw = is_flat_ids & (h_cur < 0.22) & (~is_yaw) & (torch.rand(k, device=dev) < 0.28)
             is_yaw = is_yaw | boost_low_yaw
             is_lat = is_lat & (~boost_low_yaw)
             is_str = is_str & (~boost_low_yaw)
@@ -545,6 +572,12 @@ class BodyHeightVelocityCommand(CommandTerm):
         carve_yaw_m = yaw_active & (cmd_mag >= 0.18)
         self.metrics["pure_yaw_ratio"][:] = (wz_ratio * pure_yaw_m.float()).sum() / pure_yaw_m.sum().clamp_min(1)
         self.metrics["carve_yaw_ratio"][:] = (wz_ratio * carve_yaw_m.float()).sum() / carve_yaw_m.sum().clamp_min(1)
+
+        vy_cmd = cmd_xy[:, 1]
+        vy_abs = vy_cmd.abs()
+        strafe_active = vy_abs >= 0.20
+        vy_ratio = ((act_xy[:, 1] * torch.sign(vy_cmd)) / vy_abs.clamp_min(0.20)).clamp(-1.0, 1.5)
+        self.metrics["strafe_ratio_active"][:] = (vy_ratio * strafe_active.float()).sum() / strafe_active.sum().clamp_min(1)
 
         self.metrics["speed_curriculum_iter"].fill_(self._current_iteration())
 
