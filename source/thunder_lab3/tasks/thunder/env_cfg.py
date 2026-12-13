@@ -47,9 +47,14 @@ from .config import (
     FRESH_HEIGHT_CLIMB_MIN_PTP_M,
     FRESH_HEIGHT_CLIMB_NOSE_MARGIN_M,
     FRESH_HEIGHT_CLIMB_UPPER_TOL_M,
+    FRESH_HEIGHT_COLLAPSE_FLOOR_M,
+    FRESH_HEIGHT_COLLAPSE_FLOOR_MAX,
+    FRESH_HEIGHT_COLLAPSE_FLOOR_SCALE,
     FRESH_HEIGHT_FINAL_SCALE,
     FRESH_HEIGHT_INIT_WEIGHT,
     FRESH_HEIGHT_L1_SCALE,
+    FRESH_HEIGHT_LOW_L1_SCALE,
+    FRESH_HEIGHT_LOW_SCALE,
     FRESH_HEIGHT_MAX_REF_LAG,
     FRESH_HEIGHT_MAX_REF_SPEED,
     FRESH_HEIGHT_MIN_NORMAL_COS,
@@ -58,6 +63,7 @@ from .config import (
     FRESH_HILL_HOLD_DEADBAND_MPS,
     FRESH_HILL_HOLD_DRIFT_SCALE,
     FRESH_HILL_HOLD_L1_SCALE,
+    FRESH_HIP_INWARD_WALL_LATERAL_FLOOR,
     FRESH_HIP_LATERAL_L2_SCALE,
     FRESH_HIP_LATERAL_STD,
     FRESH_HIP_OUTWARD_L1_SCALE,
@@ -125,6 +131,7 @@ from .config import (
     FRESH_ROUGH_SWING_CLEARANCE_WEIGHT,
     FRESH_ROUGH_TROT_GAIT_WEIGHT,
     FRESH_SLOPE_MAX_PITCH_UP_DEG,
+    FRESH_SLOPE_PITCH_UP_L1_SCALE,
     FRESH_SLOPE_PITCH_UP_SCALE,
     FRESH_SLOPE_PITCH_UP_TERRAINS,
     FRESH_SMOOTH_HIP_TORQUE_SCALE,
@@ -155,6 +162,7 @@ from .config import (
     FRESH_STAIR_WHEEL_LOCK_REVERSE_SCALE,
     FRESH_STAIR_WHEEL_LOCK_REVERSE_YAW_SCALE,
     FRESH_STAIR_WHEEL_LOCK_WEIGHT,
+    FRESH_STAIR_WHEEL_LOCK_YAW_DEADBAND_SCALE,
     FRESH_STAND_HIP_TORQUE_SCALE,
     FRESH_STAND_STILL_POSTURE_SCALE,
     FRESH_STRAIGHT_VY_L2_WEIGHT,
@@ -186,6 +194,9 @@ from .config import (
     FRESH_UNEVEN_STUMBLE_WEIGHT,
     FRESH_VELOCITY_STALL_DEEP_RATIO,
     FRESH_VELOCITY_STALL_DEEP_SCALE,
+    FRESH_VELOCITY_STALL_FLAT_OVERSPEED_MIN_CMD,
+    FRESH_VELOCITY_STALL_FLAT_OVERSPEED_RATIO,
+    FRESH_VELOCITY_STALL_FLAT_OVERSPEED_SCALE,
     FRESH_VELOCITY_STALL_FLAT_TARGET_RATIO,
     FRESH_VELOCITY_STALL_GRACE_STEPS,
     FRESH_VELOCITY_STALL_MAX_DEFICIT,
@@ -196,6 +207,12 @@ from .config import (
     FRESH_VELOCITY_STALL_STAIRS_UP_LOW_TARGET_RATIO,
     FRESH_VELOCITY_STALL_TARGET_RATIO,
     FRESH_VELOCITY_STALL_WEIGHT,
+    FRESH_VELOCITY_STALL_YAW_MIN_CMD,
+    FRESH_VELOCITY_STALL_YAW_SCALE,
+    FRESH_VELOCITY_STALL_YAW_TARGET_RATIO,
+    FRESH_WAVE_MAX_PITCH_DEG,
+    FRESH_WAVE_PITCH_SCALE,
+    FRESH_WAVE_PITCH_TERRAINS,
     FRESH_WHEEL_AIR_SPEED_MARGIN,
     FRESH_WHEEL_GND_LAT_DEADBAND,
     FRESH_WHEEL_GND_LAT_MANEUVER_DEADBAND,
@@ -214,6 +231,9 @@ from .config import (
     FRESH_WHEEL_STAND_TORQUE_SCALE,
     FRESH_WHEEL_TORQUES_L2_WEIGHT,
     FRESH_WHEEL_YAW_MARGIN_SCALE,
+    KNEE_COLLAPSE_EXT_SIGNS,
+    KNEE_COLLAPSE_GUARD_L2_WEIGHT,
+    KNEE_COLLAPSE_MAX_FLEX_RAD,
     LEG_ACTUATOR_VELOCITY_LIMIT_RAD_S,
     MAX_INIT_TERRAIN_LEVEL,
     OBS_DELAY_MAX_STEPS,
@@ -402,7 +422,13 @@ class FreshRewardsCfg(RewardsCfg):
                 'hold_l1_scale':FRESH_HILL_HOLD_L1_SCALE,
                 'hold_cmd_max':FRESH_HILL_HOLD_CMD_MAX,
                 'hold_deadband_mps':FRESH_HILL_HOLD_DEADBAND_MPS,
-                'hold_terrains':mdp.HILL_HOLD_TERRAINS})
+                'hold_terrains':mdp.HILL_HOLD_TERRAINS,
+                'flat_overspeed_ratio':FRESH_VELOCITY_STALL_FLAT_OVERSPEED_RATIO,
+                'flat_overspeed_scale':FRESH_VELOCITY_STALL_FLAT_OVERSPEED_SCALE,
+                'flat_overspeed_min_cmd':FRESH_VELOCITY_STALL_FLAT_OVERSPEED_MIN_CMD,
+                'yaw_stall_min_cmd':FRESH_VELOCITY_STALL_YAW_MIN_CMD,
+                'yaw_stall_target_ratio':FRESH_VELOCITY_STALL_YAW_TARGET_RATIO,
+                'yaw_stall_scale':FRESH_VELOCITY_STALL_YAW_SCALE})
     lin_vel_z_l2=RewardTermCfg(func=mdp.non_climbing_lin_vel_z_l2,weight=-2.)
     ang_vel_xy_l2=RewardTermCfg(func=mdp.angular_xy,weight=FRESH_ANG_VEL_XY_L2_WEIGHT)
     # v0.6.0 power, copper-loss, 80 Nm hard-leg torque wall & linear opposing-brake/standing wheel fight suppression:
@@ -461,6 +487,7 @@ class FreshRewardsCfg(RewardsCfg):
                 'over_inward_rad':FRESH_HIP_OVER_INWARD_RAD,
                 'over_inward_l2_scale':FRESH_HIP_OVER_INWARD_L2_SCALE,
                 'wall_lateral_floor':FRESH_HIP_WALL_LATERAL_FLOOR,
+                'inward_wall_lateral_floor':FRESH_HIP_INWARD_WALL_LATERAL_FLOOR,
                 'smooth_deadband_rad':FRESH_HIP_SMOOTH_DEADBAND_RAD,
                 'smooth_terrains':mdp.SMOOTH_ROLLING_TERRAINS,
                 'height_sensor_cfg':HEIGHT_SCANNER,
@@ -496,7 +523,16 @@ class FreshRewardsCfg(RewardsCfg):
                 'asymmetric_terrains':mdp.ASYMMETRIC_SPLIT_TERRAINS,
                 'slope_max_pitch_up_deg':FRESH_SLOPE_MAX_PITCH_UP_DEG,
                 'slope_pitch_up_scale':FRESH_SLOPE_PITCH_UP_SCALE,
-                'slope_pitch_terrains':FRESH_SLOPE_PITCH_UP_TERRAINS})
+                'slope_pitch_up_l1_scale':FRESH_SLOPE_PITCH_UP_L1_SCALE,
+                'slope_pitch_terrains':FRESH_SLOPE_PITCH_UP_TERRAINS,
+                'wave_max_pitch_deg':FRESH_WAVE_MAX_PITCH_DEG,
+                'wave_pitch_scale':FRESH_WAVE_PITCH_SCALE,
+                'wave_terrains':FRESH_WAVE_PITCH_TERRAINS})
+    # v0.7.14: re-enabled unilateral knee-collapse wall on flat/slopes/crossfall/speed-bumps (stairs/boxes exempt!).
+    knee_collapse_guard_l2=RewardTermCfg(func=mdp.knee_collapse_guard_l2,weight=KNEE_COLLAPSE_GUARD_L2_WEIGHT,
+        params={'asset_cfg':CALVES,'max_flex_rad':KNEE_COLLAPSE_MAX_FLEX_RAD,
+                'smooth_terrains':mdp.SMOOTH_ROLLING_TERRAINS+mdp.CROSSFALL_TERRAINS+('wave','skew_threshold'),
+                'ext_signs':KNEE_COLLAPSE_EXT_SIGNS})
     # Flat & local-flat rolling suspension discipline (straight flat/pit/slopes 4-wheel locked; flat turns/strafe diagonal stepping).
     joint_pos_penalty_l1=RewardTermCfg(func=mdp.flat_rolling_posture_l1,weight=FRESH_JOINT_POS_PENALTY_WEIGHT,
         params={'command_name':'base_velocity','asset_cfg':THIGH_CALF,
@@ -613,6 +649,7 @@ class FreshRewardsCfg(RewardsCfg):
                 'reverse_scale':FRESH_STAIR_WHEEL_LOCK_REVERSE_SCALE,
                 'reverse_deadband_mps':FRESH_STAIR_WHEEL_LOCK_REVERSE_DEADBAND_MPS,
                 'reverse_yaw_scale':FRESH_STAIR_WHEEL_LOCK_REVERSE_YAW_SCALE,
+                'yaw_deadband_scale':FRESH_STAIR_WHEEL_LOCK_YAW_DEADBAND_SCALE,
                 'hill_hold_terrains':mdp.HILL_HOLD_TERRAINS,
                 'hill_hold_cmd_max':FRESH_STAIR_WHEEL_LOCK_HILL_HOLD_CMD_MAX,
                 'hill_hold_deadband_mps':FRESH_STAIR_WHEEL_LOCK_HILL_HOLD_DEADBAND_MPS,
@@ -711,7 +748,8 @@ class FreshTerminationsCfg(TerminationsCfg):
         'terrains':('pyramid_stairs_inv','wide_stairs_up','irregular_stairs','hf_pyramid_slope_inv'),'margin':CLIMB_TILE_EXIT_MARGIN_M})
     stair_base_contact=TerminationTermCfg(func=mdp.base_contact,params={
         'threshold':FRESH_BASE_CONTACT_TERM_THRESHOLD_N,
-        'sensor_cfg':SceneEntityCfg('contact_forces',body_names='base_link')})
+        'sensor_cfg':SceneEntityCfg('contact_forces',body_names='base_link'),
+        'all_terrains':True})
     body_inverted=TerminationTermCfg(func=mdp.body_inverted)
 
 
@@ -862,7 +900,12 @@ class ThunderFreshEnvCfg(ThunderNewposeEnvCfg):
         l1_scale=FRESH_HEIGHT_L1_SCALE,climb_target_boost_m=FRESH_HEIGHT_CLIMB_BOOST_M,
         climb_upper_tolerance_m=FRESH_HEIGHT_CLIMB_UPPER_TOL_M,
         climb_min_ptp_m=FRESH_HEIGHT_CLIMB_MIN_PTP_M,
-        climb_nose_margin_m=FRESH_HEIGHT_CLIMB_NOSE_MARGIN_M)
+        climb_nose_margin_m=FRESH_HEIGHT_CLIMB_NOSE_MARGIN_M,
+        low_scale=FRESH_HEIGHT_LOW_SCALE,
+        low_l1_scale=FRESH_HEIGHT_LOW_L1_SCALE,
+        collapse_floor_m=FRESH_HEIGHT_COLLAPSE_FLOOR_M,
+        collapse_floor_scale=FRESH_HEIGHT_COLLAPSE_FLOOR_SCALE,
+        collapse_floor_max=FRESH_HEIGHT_COLLAPSE_FLOOR_MAX)
     newpose_terrain_schema: str=TERRAIN_SCHEMA
     newpose_physics_schema: str=PHYSICS_SCHEMA
 
@@ -927,8 +970,12 @@ class ThunderFreshPlayEnvCfg(ThunderFreshEnvCfg):
         self.observations.single_obs.frame.delay_max_lag=0
         if getattr(self.actions,'joint_pos',None) is not None and hasattr(self.actions.joint_pos,'max_delay_steps'):
             self.actions.joint_pos.max_delay_steps=0
+            if hasattr(self.actions.joint_pos,'tail_delay_prob'):
+                self.actions.joint_pos.tail_delay_prob=0.0
         if getattr(self.actions,'joint_vel',None) is not None and hasattr(self.actions.joint_vel,'max_delay_steps'):
             self.actions.joint_vel.max_delay_steps=0
+            if hasattr(self.actions.joint_vel,'tail_delay_prob'):
+                self.actions.joint_vel.tail_delay_prob=0.0
         if getattr(self.commands,'base_velocity',None) is not None and hasattr(self.commands.base_velocity,'enable_aggressive_bursts'):
             self.commands.base_velocity.enable_aggressive_bursts=False
         if getattr(self.commands,'base_velocity',None) is not None and hasattr(self.commands.base_velocity,'stair_transient_burst_prob'):

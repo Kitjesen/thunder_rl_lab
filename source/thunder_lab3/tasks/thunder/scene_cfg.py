@@ -12,6 +12,8 @@ from isaaclab.utils import configclass
 from thunder_lab3.assets.contract import REAR_CALF_ELBOW_MAX_RAD, validate_urdf
 from thunder_lab3.tasks.thunder.config import (
     ACTION_DELAY_MAX_STEPS,
+    ACTION_DELAY_TAIL_PROB,
+    ACTION_DELAY_TAIL_STEPS,
     WHEEL_NO_LOAD_VELOCITY_RAD_S,
     WHEEL_NOMINAL_EFFORT_LIMIT_NM,
     WHEEL_SATURATION_EFFORT_NM,
@@ -22,19 +24,39 @@ from thunder_lab3.tasks.thunder.config import (
 from thunder_lab3.tasks.thunder.mdp.privileged import JOINTS, LEG_JOINTS
 
 
-def _shared_action_delay(env, max_delay_steps: int, device) -> SharedActionDelaySchedule | None:
+def _shared_action_delay(
+    env,
+    max_delay_steps: int,
+    device,
+    tail_delay_steps: int = 0,
+    tail_delay_prob: float = 0.0,
+) -> SharedActionDelaySchedule | None:
     """Return one shared per-env CAN lag schedule across leg and wheel action terms."""
     max_steps = int(max_delay_steps)
+    t_steps = int(tail_delay_steps)
+    t_prob = float(tail_delay_prob)
     if max_steps <= 0:
         return None
     schedule = getattr(env, "_thunder_shared_action_delay", None)
     if schedule is None:
-        schedule = SharedActionDelaySchedule(num_envs=env.num_envs, max_delay_steps=max_steps, device=device)
+        schedule = SharedActionDelaySchedule(
+            num_envs=env.num_envs,
+            max_delay_steps=max_steps,
+            device=device,
+            tail_delay_steps=t_steps,
+            tail_delay_prob=t_prob,
+        )
         env._thunder_shared_action_delay = schedule
-    elif schedule.max_delay_steps != max_steps or schedule.num_envs != env.num_envs:
+    elif (
+        schedule.max_delay_steps != max_steps
+        or schedule.num_envs != env.num_envs
+        or schedule.tail_delay_steps != t_steps
+        or schedule.tail_delay_prob != t_prob
+    ):
         raise ValueError(
-            "Leg and wheel action terms must share identical max_delay_steps and num_envs "
-            f"(existing={(schedule.num_envs, schedule.max_delay_steps)}, got={(env.num_envs, max_steps)})"
+            "Leg and wheel action terms must share identical delay settings and num_envs "
+            f"(existing={(schedule.num_envs, schedule.max_delay_steps, schedule.tail_delay_steps, schedule.tail_delay_prob)}, "
+            f"got={(env.num_envs, max_steps, t_steps, t_prob)})"
         )
     return schedule
 
@@ -44,11 +66,18 @@ class DelayedJointPositionAction(mdp.JointPositionAction):
 
     def __init__(self, cfg: "DelayedJointPositionActionCfg", env):
         super().__init__(cfg, env)
-        self._shared_delay = _shared_action_delay(env, int(cfg.max_delay_steps), self.device)
+        self._shared_delay = _shared_action_delay(
+            env,
+            int(cfg.max_delay_steps),
+            self.device,
+            tail_delay_steps=int(getattr(cfg, "tail_delay_steps", 0)),
+            tail_delay_prob=float(getattr(cfg, "tail_delay_prob", 0.0)),
+        )
+        buf_max = 0 if self._shared_delay is None else self._shared_delay.effective_max_delay_steps
         self._delay_buffer = ActionDelayBuffer(
             num_envs=self.num_envs,
             action_dim=self.action_dim,
-            max_delay_steps=int(cfg.max_delay_steps),
+            max_delay_steps=buf_max,
             device=self.device,
             dtype=self._raw_actions.dtype,
             shared_lags=None if self._shared_delay is None else self._shared_delay.lags,
@@ -79,11 +108,18 @@ class DelayedJointVelocityAction(mdp.JointVelocityAction):
 
     def __init__(self, cfg: "DelayedJointVelocityActionCfg", env):
         super().__init__(cfg, env)
-        self._shared_delay = _shared_action_delay(env, int(cfg.max_delay_steps), self.device)
+        self._shared_delay = _shared_action_delay(
+            env,
+            int(cfg.max_delay_steps),
+            self.device,
+            tail_delay_steps=int(getattr(cfg, "tail_delay_steps", 0)),
+            tail_delay_prob=float(getattr(cfg, "tail_delay_prob", 0.0)),
+        )
+        buf_max = 0 if self._shared_delay is None else self._shared_delay.effective_max_delay_steps
         self._delay_buffer = ActionDelayBuffer(
             num_envs=self.num_envs,
             action_dim=self.action_dim,
-            max_delay_steps=int(cfg.max_delay_steps),
+            max_delay_steps=buf_max,
             device=self.device,
             dtype=self._raw_actions.dtype,
             shared_lags=None if self._shared_delay is None else self._shared_delay.lags,
@@ -127,12 +163,16 @@ class DelayedJointVelocityAction(mdp.JointVelocityAction):
 class DelayedJointPositionActionCfg(mdp.JointPositionActionCfg):
     class_type: type = DelayedJointPositionAction
     max_delay_steps: int = 0
+    tail_delay_steps: int = 0
+    tail_delay_prob: float = 0.0
 
 
 @configclass
 class DelayedJointVelocityActionCfg(mdp.JointVelocityActionCfg):
     class_type: type = DelayedJointVelocityAction
     max_delay_steps: int = 0
+    tail_delay_steps: int = 0
+    tail_delay_prob: float = 0.0
     enable_back_emf_clip: bool = False
     nominal_effort_limit: float = WHEEL_NOMINAL_EFFORT_LIMIT_NM
     saturation_effort: float = WHEEL_SATURATION_EFFORT_NM
@@ -158,7 +198,11 @@ class ActionsCfg:
         scale=5.,use_default_offset=True,clip={".*":(-44.,44.)})
 
 
-def fresh_actions_cfg(max_delay_steps: int = ACTION_DELAY_MAX_STEPS):
+def fresh_actions_cfg(
+    max_delay_steps: int = ACTION_DELAY_MAX_STEPS,
+    tail_delay_steps: int = ACTION_DELAY_TAIL_STEPS,
+    tail_delay_prob: float = ACTION_DELAY_TAIL_PROB,
+):
     """Bound fresh-policy leg targets (aligned to 5.65 rad rear-calf elbow bound) and wheel velocity targets."""
     asset = validate_urdf(os.environ["NEWPOSE_URDF"])
     leg_limits = dict(asset["joint_position_limits"])
@@ -177,6 +221,8 @@ def fresh_actions_cfg(max_delay_steps: int = ACTION_DELAY_MAX_STEPS):
             use_default_offset=True,
             clip=leg_limits,
             max_delay_steps=int(max_delay_steps),
+            tail_delay_steps=int(tail_delay_steps),
+            tail_delay_prob=float(tail_delay_prob),
         ),
         joint_vel=DelayedJointVelocityActionCfg(
             asset_name="robot",
@@ -186,6 +232,8 @@ def fresh_actions_cfg(max_delay_steps: int = ACTION_DELAY_MAX_STEPS):
             use_default_offset=True,
             clip={name: (-limit, limit) for name, limit in asset["wheel_velocity_limits"].items()},
             max_delay_steps=int(max_delay_steps),
+            tail_delay_steps=int(tail_delay_steps),
+            tail_delay_prob=float(tail_delay_prob),
             enable_back_emf_clip=True,
             nominal_effort_limit=WHEEL_NOMINAL_EFFORT_LIMIT_NM,
             saturation_effort=WHEEL_SATURATION_EFFORT_NM,

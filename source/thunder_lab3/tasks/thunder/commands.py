@@ -103,10 +103,11 @@ TERRAIN_COMMAND_OVERRIDES = {
     "single_curb_step": {"lin_vel_x": (-0.8, 1.5), "lin_vel_y": (-0.5, 0.5), "ang_vel_yaw": (-1.0, 1.0)},
     "slope_bridge": {"lin_vel_x": (-1.0, 1.8), "lin_vel_y": (-0.5, 0.5), "ang_vel_yaw": (-1.2, 1.2)},
     "crossfall": {"lin_vel_x": (-0.8, 1.4), "lin_vel_y": (-0.4, 0.4), "ang_vel_yaw": (-0.8, 0.8)},
-    "skew_threshold": {"lin_vel_x": (-0.8, 1.4), "lin_vel_y": (-0.35, 0.35), "ang_vel_yaw": (-0.8, 0.8)},
+    "skew_threshold": {"lin_vel_x": (-1.0, 2.0), "lin_vel_y": (-0.45, 0.45), "ang_vel_yaw": (-1.0, 1.0)},
     "deep_trench": {"lin_vel_x": (-0.8, 1.3), "lin_vel_y": (-0.35, 0.35), "ang_vel_yaw": (-0.8, 0.8)},
     "split_curb_rubble": {"lin_vel_x": (-0.8, 1.2), "lin_vel_y": (-0.45, 0.45), "ang_vel_yaw": (-1.0, 1.0)},
     "offset_pavers": {"lin_vel_x": (-0.8, 1.2), "lin_vel_y": (-0.45, 0.45), "ang_vel_yaw": (-1.0, 1.0)},
+    "wave": {"lin_vel_x": (-1.2, 2.2), "lin_vel_y": (-0.6, 0.6), "ang_vel_yaw": (-1.2, 1.2)},
 }
 
 
@@ -404,6 +405,7 @@ class ThunderRLGymVelocityCommand(TerrainProgress, RLGymVelCommand):
                 self._requested_velocity_command_b[s_ids, 1] = 0.0
                 self._requested_velocity_command_b[s_ids, 2] = 0.0
         new_moving = torch.linalg.vector_norm(self.velocity_command_b[ids, :2], dim=1) > 0.1
+        omni_short_window = torch.zeros(len(ids), dtype=torch.bool, device=self.device)
         if omni_prob > 0.0:
             # Only convert moving resamples into omni drills so upstream's standing [0,0,0] budget stays intact!
             omni_elig = stair_or_curb & new_moving & (~straight_mask) & (~rev_climb_mask)
@@ -415,9 +417,18 @@ class ThunderRLGymVelocityCommand(TerrainProgress, RLGymVelCommand):
                 dtp = self.velocity_command_b.dtype
                 mode = torch.randint(0, 3, (n_o,), device=dev)
                 # At episode start in an upstairs center pit, use diagonal climb (mode=2) so robots engage
-                # the stairs instead of spinning in the flat pit; mid-episode drills all 3 omni modes on-stair.
+                # the stairs instead of spinning in the flat pit; schedule a 3.0-4.5s short window on 50%
+                # of those pit starts so mid-episode pure-yaw (mode=1) and pure-lateral (mode=0) drills
+                # actually execute ON the stairs before exiting the 8 m tile!
                 pit_start_up = stairs_up_mask[omni_mask] & (~mid_ep[omni_mask])
                 mode = torch.where(pit_start_up, torch.full_like(mode, 2), mode)
+                short_omni = pit_start_up & (torch.rand(n_o, device=dev) < 0.50)
+                if bool(short_omni.any()):
+                    so_ids = o_ids[short_omni]
+                    self.time_left[so_ids] = torch.empty(
+                        len(so_ids), device=dev, dtype=self.time_left.dtype
+                    ).uniform_(3.0, 4.5)
+                    omni_short_window[omni_mask] = short_omni
                 sgn_y = torch.where(torch.rand(n_o, device=dev) < 0.5, -1.0, 1.0).to(dtp)
                 sgn_w = torch.where(torch.rand(n_o, device=dev) < 0.5, -1.0, 1.0).to(dtp)
                 vy_pure = sgn_y * torch.empty(n_o, device=dev, dtype=dtp).uniform_(0.25, 0.50)
@@ -500,7 +511,7 @@ class ThunderRLGymVelocityCommand(TerrainProgress, RLGymVelCommand):
                 (torch.linalg.vector_norm(self.velocity_command_b[ids, :2], dim=1) > 0.1)
                 | (self.velocity_command_b[ids, 2].abs() > 0.1)
             )
-            hold_ids = ids[stair_mask & moving_mask & (~stair_trans_mask)]
+            hold_ids = ids[stair_mask & moving_mask & (~stair_trans_mask) & (~omni_short_window)]
             if len(hold_ids) > 0:
                 self.time_left[hold_ids] = torch.maximum(
                     self.time_left[hold_ids],
