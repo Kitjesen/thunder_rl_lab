@@ -113,13 +113,13 @@ from thunder_lab3.tasks.thunder.config import (
 
 class LocomotionV001OfflineTests(unittest.TestCase):
     def test_release_version_identifiers_and_cli_terrain_parity(self):
-        self.assertEqual(thunder_lab3.__version__, "0.0.14f")
-        self.assertEqual(VERSION, "0.0.14f")
+        self.assertEqual(thunder_lab3.__version__, "0.0.14g")
+        self.assertEqual(VERSION, "0.0.14g")
         self.assertEqual(LOCOMOTION_TASK_ID, "Thunder-Locomotion-v0")
         self.assertEqual(FRESH_TASK_ID, "Thunder-Locomotion-v0")
         self.assertEqual(LEGACY_TASK_ID, "Thunder-Newpose-Newton3-v0")
         self.assertEqual(EXPERIMENT_NAME, "thunder_locomotion")
-        self.assertEqual(TERRAIN_SCHEMA, "thunder_locomotion_v0_0_14f")
+        self.assertEqual(TERRAIN_SCHEMA, "thunder_locomotion_v0_0_14g")
         self.assertEqual(ENTROPY_COEF, 0.005)
         self.assertEqual(TEACHER_ENV_RATIO, 0.35)
         self.assertEqual(FRICTION_RANGE, (0.70, 1.60))
@@ -179,7 +179,7 @@ class LocomotionV001OfflineTests(unittest.TestCase):
         self.assertEqual(FRESH_LEG_JOINT_VEL_L2_WEIGHT, -1.0e-3)
         self.assertEqual(FRESH_SMOOTH_LEG_VEL_SCALE, 20.0)
         self.assertEqual(FRESH_POSTURE_L2_SCALE, 3.0)
-        self.assertEqual(FRESH_SMOOTH_SYMMETRY_WEIGHT, -2.20)
+        self.assertEqual(FRESH_SMOOTH_SYMMETRY_WEIGHT, -2.60)
         self.assertEqual(FRESH_SMOOTH_SYMMETRY_LAT_STD, 0.35)
         self.assertEqual(FRESH_SMOOTH_WHEEL_AIR_WEIGHT, -1.00)
         self.assertEqual(FRESH_SLOPE_WHEEL_AIR_SCALE, 0.15)

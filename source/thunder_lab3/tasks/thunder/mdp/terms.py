@@ -44,8 +44,10 @@ from ..config import (
     KNEE_COLLAPSE_MIN_CALF_RAD,
     KNEE_COLLAPSE_PURE_YAW_MIN_CALF_RAD,
     LEG_ACTION_RATE_MAX_PENALTY,
+    LEG_ACTION_RATE_STAIRS_UP_SCALE,
     LEG_ACTION_SMOOTHNESS_MAX_PENALTY,
     LEG_ACTION_SMOOTHNESS_STANCE_SCALE,
+    LEG_ACTION_STAIRS_UP_SCALE,
     LEG_ACTION_STAIR_TURN_SCALE,
     LEG_TORQUE_BARRIER_MAX_PENALTY,
     LEG_TORQUE_BARRIER_NM,
@@ -106,11 +108,15 @@ from ..config import (
     STAIR_STRAIGHT_YAW_WEIGHT,
     STAIR_UPRIGHT_COS_FLOOR,
     STAIR_UPRIGHT_COS_STD,
+    STAIR_UPRIGHT_DOWN_PITCH_STD_DEG,
+    STAIR_UPRIGHT_DOWN_TARGET_PITCH_DEG,
     STAIR_UPRIGHT_LAG_SPAN_M,
     STAIR_UPRIGHT_LAG_STD_M,
     STAIR_UPRIGHT_PROGRESS_UP_SCALE,
     STAIR_UPRIGHT_TARGET_DOWN_COS,
     STAIR_UPRIGHT_TARGET_LAG_M,
+    STAIR_UPRIGHT_UP_FRONT_H_STD_M,
+    STAIR_UPRIGHT_UP_TARGET_FRONT_H_M,
     STAIR_WORLD_POSTURE_DOWN_COS_SCALE,
     STAIR_WORLD_POSTURE_LAG_SCALE_M,
     STAIR_WORLD_POSTURE_LEADING_MIN_DOWN_COS,
@@ -725,7 +731,8 @@ def smooth_leg_symmetry_l2(env, asset_cfg, command_name='base_velocity', lateral
                            lateral_std=0.35, smooth_terrains=SMOOTH_ROLLING_TERRAINS,
                            slope_scale=1.0, stairs_down_scale=0.0, stairs_up_scale=0.0, max_penalty=4.0, pure_yaw_min_gate=0.0,
                            pure_yaw_diag_scale=0.0, flat_highspeed_min_gate=0.0,
-                           flat_highspeed_min_speed_mps=1.0, flat_highspeed_max_vy_mps=0.25):
+                           flat_highspeed_min_speed_mps=1.0, flat_highspeed_max_vy_mps=0.25,
+                           l1_scale=0.0):
     """Penalize L/R sagittal asymmetry ((q_R + q_L)^2) on flat and smooth slopes.
 
     Relaxes smoothly during lateral strafing and high-speed cornering, while optionally holding
@@ -785,7 +792,12 @@ def smooth_leg_symmetry_l2(env, asset_cfg, command_name='base_velocity', lateral
         )
         cache[ckey] = pair
     right_t, left_t, diag_a_t, diag_b_t = pair
-    asym_sq = (q.index_select(1, right_t) + q.index_select(1, left_t)).square().sum(dim=1).clamp(max=float(max_penalty))
+    diff_lr = q.index_select(1, right_t) + q.index_select(1, left_t)
+    asym_sq = diff_lr.square().sum(dim=1).clamp(max=float(max_penalty))
+    if float(l1_scale) > 0.0:
+        asym_smooth = (asym_sq + float(l1_scale) * diff_lr.abs().sum(dim=1)).clamp(max=float(max_penalty))
+    else:
+        asym_smooth = asym_sq
     full_cmd = env.command_manager.get_command(command_name)
     cmd = full_cmd[:, list(lateral_cmd_idxs)]
     lat_sq = (
@@ -806,7 +818,7 @@ def smooth_leg_symmetry_l2(env, asset_cfg, command_name='base_velocity', lateral
         pure_yaw = (torch.linalg.vector_norm(full_cmd[:, :2], dim=1) < 0.25) & (full_cmd[:, 2].abs() > 0.15)
         if float(pure_yaw_min_gate) > 0.0:
             lat_gate = torch.where(pure_yaw, lat_gate.clamp_min(float(pure_yaw_min_gate)), lat_gate)
-    total_asym = lat_gate * asym_sq
+    total_asym = lat_gate * asym_smooth
     if float(pure_yaw_diag_scale) > 0.0 and pure_yaw is not None and diag_a_t.numel() > 0:
         diag_sq = (q.index_select(1, diag_a_t) - q.index_select(1, diag_b_t)).square().sum(dim=1).clamp(max=float(max_penalty))
         total_asym = (total_asym + torch.where(pure_yaw, float(pure_yaw_diag_scale) * diag_sq, 0.0)).clamp(max=float(max_penalty))
@@ -1097,12 +1109,14 @@ def hip_deviation_l1(env, asset_cfg, command_name='base_velocity', lateral_cmd_i
                      stair_yaw_min_cmd=0.25, flat_move_outward_l1_extra=0.0,
                      flat_move_outward_l2_extra=0.0, flat_move_min_speed_mps=0.60,
                      flat_move_outward_margin_rad=0.0,
+                     stair_up_outward_l1_extra=0.0, stair_up_outward_l2_extra=0.0,
+                     stair_up_outward_margin_rad=0.0, stair_up_max_wz=0.20,
                      flat_highspeed_min_scale=0.0):
     """Penalize hip abduction deviation across all terrains, with stronger inward anti-pinch.
 
     Defaults preserve historical behavior; setting ``stair_yaw_wall_scale`` (0.15) and
     ``stair_yaw_scale`` (0.35) unlocks +-0.40 rad hip abduction swing strictly during active
-    stair turns (|cmd_wz| >= stair_yaw_min_cmd) while keeping flat and straight climbing bit-identical.
+    stair turns (|cmd_wz| >= stair_yaw_min_cmd) while keeping flat and straight climbing crisp.
     """
     data = env.scene[asset_cfg.name].data
     ids = asset_cfg.joint_ids
@@ -1114,6 +1128,8 @@ def hip_deviation_l1(env, asset_cfg, command_name='base_velocity', lateral_cmd_i
         or float(outward_l2_scale) != 0.0
         or float(flat_move_outward_l1_extra) != 0.0
         or float(flat_move_outward_l2_extra) != 0.0
+        or float(stair_up_outward_l1_extra) != 0.0
+        or float(stair_up_outward_l2_extra) != 0.0
         or (over_inward_rad is not None and float(over_inward_l2_scale) != 0.0)
     )
     signs = None
@@ -1172,6 +1188,8 @@ def hip_deviation_l1(env, asset_cfg, command_name='base_velocity', lateral_cmd_i
             or float(outward_l2_scale) != 0.0
             or float(flat_move_outward_l1_extra) != 0.0
             or float(flat_move_outward_l2_extra) != 0.0
+            or float(stair_up_outward_l1_extra) != 0.0
+            or float(stair_up_outward_l2_extra) != 0.0
         ):
             out = (-q_in).clamp(min=0.0)
             if float(outward_l1_scale) != 1.0:
@@ -1184,9 +1202,12 @@ def hip_deviation_l1(env, asset_cfg, command_name='base_velocity', lateral_cmd_i
                 and hasattr(env, 'num_envs')
                 and hasattr(env, 'device')
             ):
+                lin_spd_xy = torch.linalg.vector_norm(full_cmd[:, :2], dim=1)
                 on_flat_move = _terrain_type_mask(env, ('flat',)) & (
-                    torch.linalg.vector_norm(full_cmd[:, :2], dim=1) >= float(flat_move_min_speed_mps)
+                    lin_spd_xy >= float(flat_move_min_speed_mps)
                 )
+                if full_cmd.shape[1] >= 3:
+                    on_flat_move = on_flat_move & ~((lin_spd_xy < 0.25) & (full_cmd[:, 2].abs() >= 0.25))
                 fm_mask = on_flat_move.to(dtype=q.dtype).unsqueeze(1)
                 flat_out = (
                     (float(flat_move_outward_margin_rad) - q_in).clamp(min=0.0)
@@ -1197,6 +1218,25 @@ def hip_deviation_l1(env, asset_cfg, command_name='base_velocity', lateral_cmd_i
                     per_joint = per_joint + fm_mask * float(flat_move_outward_l1_extra) * flat_out
                 if float(flat_move_outward_l2_extra) != 0.0:
                     per_joint = per_joint + fm_mask * float(flat_move_outward_l2_extra) * flat_out.square()
+            if (
+                (float(stair_up_outward_l1_extra) != 0.0 or float(stair_up_outward_l2_extra) != 0.0)
+                and full_cmd.shape[1] >= 3
+                and hasattr(env, 'num_envs')
+                and hasattr(env, 'device')
+            ):
+                on_su_straight = _terrain_type_mask(env, STAIRS_UP_TERRAINS) & (
+                    full_cmd[:, 2].abs() < float(stair_up_max_wz)
+                )
+                su_mask = on_su_straight.to(dtype=q.dtype).unsqueeze(1)
+                su_out = (
+                    (float(stair_up_outward_margin_rad) - q_in).clamp(min=0.0)
+                    if float(stair_up_outward_margin_rad) != 0.0
+                    else out
+                )
+                if float(stair_up_outward_l1_extra) != 0.0:
+                    per_joint = per_joint + su_mask * float(stair_up_outward_l1_extra) * su_out
+                if float(stair_up_outward_l2_extra) != 0.0:
+                    per_joint = per_joint + su_mask * float(stair_up_outward_l2_extra) * su_out.square()
         if over_inward_rad is not None and float(over_inward_l2_scale) != 0.0:
             over_in = (q_in - float(over_inward_rad)).clamp(min=0.0)
             per_joint = per_joint + wall_mult * float(over_inward_l2_scale) * over_in.square()
@@ -2941,13 +2981,18 @@ def stair_upright_progress_bonus(
     target_lag_m: float = STAIR_UPRIGHT_TARGET_LAG_M,
     lag_std_m: float = STAIR_UPRIGHT_LAG_STD_M,
     lag_span_m: float = STAIR_UPRIGHT_LAG_SPAN_M,
+    down_target_pitch_deg: float = STAIR_UPRIGHT_DOWN_TARGET_PITCH_DEG,
+    down_pitch_std_deg: float = STAIR_UPRIGHT_DOWN_PITCH_STD_DEG,
+    up_target_front_h_m: float = STAIR_UPRIGHT_UP_TARGET_FRONT_H_M,
+    up_front_h_std_m: float = STAIR_UPRIGHT_UP_FRONT_H_STD_M,
 ) -> torch.Tensor:
     """Positive (speed_progress x world_upright_score) stair posture reward eliminating negative-cliff stalls.
 
     Zero when parked/stalled at step edges (progress <= 0 -> 0.0), near-zero with live non-vanishing
-    linear+Gaussian gradient when dragging rear calves horizontally (-80..-98 deg, 30-42 cm lag), and
-    full +1.0 when briskly traversing stairs with both trailing wheels neatly tucked under their hips
-    (|ca_w| <= 44 deg, lag <= 14 cm). Strictly zero on non-stairs and during active turns (|cmd_wz| >= 0.25).
+    linear+Gaussian gradient when dragging rear calves horizontally (-80..-98 deg, 30-42 cm lag),
+    nose-diving steeply on stairs_down (>22 deg), or squatting the front chest on stairs_up (<25 cm),
+    and full +1.0 when briskly traversing stairs with upright poised chassis and wheels neatly tucked
+    under their hips. Strictly zero on non-stairs and during active turns (|cmd_wz| >= 0.25).
     """
     robot = env.scene[asset_cfg.name]
     data = robot.data
@@ -3005,7 +3050,7 @@ def stair_upright_progress_bonus(
 
     # Sharp multiplicative calf verticality & trailing-wheel lag scores: 0.90 Gaussian peak + 0.10
     # non-vanishing linear slope so dragging (-75..-98 deg, 25-42 cm lag) receives near-zero trophy (<0.02)
-    # while keeping live uphill gradient everywhere, and upright descent (-47 deg, <=15 cm) scores 1.0.
+    # while keeping live uphill gradient everywhere, and upright descent (-39 deg, <=4 cm) scores 1.0.
     t_cos = float(target_down_cos)
     c_floor = float(cos_floor)
     cos_def = (t_cos - down_cos).clamp_min(0.0)
@@ -3029,6 +3074,33 @@ def stair_upright_progress_bonus(
     sd_upright = 0.50 * trail_pair.mean(dim=1) + 0.50 * trail_pair.amin(dim=1)
     su_upright = 0.50 * s_cos.mean(dim=1) + 0.50 * s_cos.amin(dim=1)
 
+    # Leading-axle chest-lift height factor on straight stairs_up: cures 14-16 cm front squat without stall cliffs.
+    if float(up_target_front_h_m) > 0.0:
+        lead_h = torch.where(
+            going_backward.unsqueeze(1),
+            hip_pos[:, 2:4, 2] - foot_pos[:, 2:4, 2],
+            hip_pos[:, 0:2, 2] - foot_pos[:, 0:2, 2],
+        )
+        fh_def = (float(up_target_front_h_m) - lead_h).clamp_min(0.0)
+        fh_std = max(float(up_front_h_std_m), 1.0e-3)
+        s_fh_leg = 0.90 * torch.exp(-(fh_def / fh_std).square()) + 0.10 * (1.0 - fh_def / (2.5 * fh_std)).clamp(0.0, 1.0)
+        s_fh = 0.50 * s_fh_leg.mean(dim=1) + 0.50 * s_fh_leg.amin(dim=1)
+        su_upright = su_upright * s_fh
+
+    grav_raw = getattr(data, "projected_gravity_b", None)
+    if grav_raw is not None:
+        g = tensor(grav_raw)
+        # Monotone downhill chassis-pitch poise factor: 1.0 up to 22 deg, smoothly dropping on 29-33 deg nose-dives
+        # (and vanishing smoothly above 43 deg so it never interferes with >40 deg emergency shove recovery).
+        if float(down_target_pitch_deg) > 0.0:
+            down = (-g[:, 2]).clamp_min(1.0e-6)
+            nose_pitch = torch.atan2(g[:, 0], torch.hypot(g[:, 1], down))
+            downhill_pitch = torch.where(going_backward, -nose_pitch, nose_pitch).clamp_min(0.0)
+            p_exc = (downhill_pitch - math.radians(float(down_target_pitch_deg))).clamp_min(0.0)
+            p_std = max(math.radians(float(down_pitch_std_deg)), 1.0e-3)
+            s_pitch = 0.90 * torch.exp(-(p_exc / p_std).square()) + 0.10 * (1.0 - p_exc / (3.0 * p_std)).clamp(0.0, 1.0)
+            sd_upright = sd_upright * s_pitch
+
     on_sd = _terrain_type_mask(env, STAIRS_DOWN_TERRAINS)
     on_su = (~on_sd) & _terrain_type_mask(env, STAIRS_UP_TERRAINS)
     bonus = torch.where(
@@ -3036,7 +3108,6 @@ def stair_upright_progress_bonus(
         sd_upright * speed_frac,
         torch.where(on_su, float(up_scale) * su_upright * speed_frac, 0.0),
     )
-    grav_raw = getattr(data, "projected_gravity_b", None)
     if grav_raw is not None:
         g = tensor(grav_raw)
         bonus = bonus * (-g[:, 2]).clamp(0.0, 0.7) / 0.7
@@ -3066,26 +3137,45 @@ def _stair_turn_scale_mask(
     return on_stairs & (cmd[:, 2].abs() >= float(stair_turn_min_cmd))
 
 
+def _apply_leg_smoothness_scales(
+    env,
+    cost: torch.Tensor,
+    command_name: str,
+    stair_turn_scale: float,
+    stair_turn_min_cmd: float,
+    stairs_up_scale: float,
+) -> torch.Tensor:
+    """Apply minimum of stairs_up_scale (on STAIRS_UP_TERRAINS) and stair_turn_scale (on active stair turns)."""
+    mult = torch.ones_like(cost)
+    if float(stairs_up_scale) != 1.0 and hasattr(env, "num_envs") and hasattr(env, "device"):
+        on_su = _terrain_type_mask(env, STAIRS_UP_TERRAINS)
+        mult = torch.where(on_su, torch.minimum(mult, torch.full_like(mult, float(stairs_up_scale))), mult)
+    on_turn = _stair_turn_scale_mask(env, command_name, stair_turn_scale, stair_turn_min_cmd)
+    if on_turn is not None:
+        mult = torch.where(on_turn, torch.minimum(mult, torch.full_like(mult, float(stair_turn_scale))), mult)
+    return cost * mult
+
+
 def leg_action_rate_l2(
     env,
     command_name: str = "base_velocity",
     num_leg_actions: int = 12,
     stair_turn_scale: float = LEG_ACTION_STAIR_TURN_SCALE,
     stair_turn_min_cmd: float = 0.25,
+    stairs_up_scale: float = LEG_ACTION_RATE_STAIRS_UP_SCALE,
     max_penalty: float = LEG_ACTION_RATE_MAX_PENALTY,
 ) -> torch.Tensor:
     """Clipped 1st-order action-rate penalty strictly on the 12 leg actions (leaves 4 wheel actions snappy).
 
-    Masks episode reset step (``episode_length_buf <= 1``) and relaxes by ``stair_turn_scale`` during
-    active stair turns (``|cmd_wz| >= stair_turn_min_cmd``) to preserve agile step-over turning.
+    Masks episode reset step (``episode_length_buf <= 1``), relaxes by ``stairs_up_scale`` (0.0x) on
+    upward stairs to preserve explosive 24 cm touch-reflex recovery, and relaxes by ``stair_turn_scale``
+    during active stair turns (``|cmd_wz| >= stair_turn_min_cmd``).
     """
     n_legs = int(num_leg_actions)
     act = env.action_manager.action[:, :n_legs]
     prev = env.action_manager.prev_action[:, :n_legs]
     cost = (act - prev).square().sum(dim=1).clamp(max=float(max_penalty))
-    on_turn = _stair_turn_scale_mask(env, command_name, stair_turn_scale, stair_turn_min_cmd)
-    if on_turn is not None:
-        cost = torch.where(on_turn, cost * float(stair_turn_scale), cost)
+    cost = _apply_leg_smoothness_scales(env, cost, command_name, stair_turn_scale, stair_turn_min_cmd, stairs_up_scale)
     ep_len = getattr(env, "episode_length_buf", None)
     if ep_len is not None:
         cost = torch.where(ep_len <= 1, 0.0, cost)
@@ -3096,10 +3186,9 @@ class LegActionSmoothnessL2(ManagerTermBase):
     """Stance-weighted 2nd-order action smoothness penalty strictly on the 12 leg actions.
 
     Penalizes ``||a_t - 2*a_{t-1} + a_{t-2}||^2`` grouped by leg ``[FR, FL, RR, RL] x 3``, applying
-    ``stance_scale`` (1.6x) to grounded stance legs (``contact_force >= force_threshold``) and 1.0x
-    to airborne swing legs. Combined with proprioception white noise, this acts as an implicit
-    Jacobian/CAPS regularizer cutting closed-loop ``||da_leg/dang_vel||`` and 12-25 Hz Nyquist buzz
-    while keeping all 4 wheels untouched and relaxing during active stair turns.
+    ``stance_scale`` (1.35x) to grounded stance legs (``contact_force >= force_threshold``) and 1.0x
+    to airborne swing legs. Relaxes by ``stairs_up_scale`` (0.25x) on upward stairs to preserve
+    24 cm step-slip recovery while keeping full chatter damping on flat and downward stairs.
     """
 
     def __init__(self, cfg, env):
@@ -3121,6 +3210,7 @@ class LegActionSmoothnessL2(ManagerTermBase):
         stance_scale: float = LEG_ACTION_SMOOTHNESS_STANCE_SCALE,
         stair_turn_scale: float = LEG_ACTION_STAIR_TURN_SCALE,
         stair_turn_min_cmd: float = 0.25,
+        stairs_up_scale: float = LEG_ACTION_STAIRS_UP_SCALE,
         max_penalty: float = LEG_ACTION_SMOOTHNESS_MAX_PENALTY,
     ) -> torch.Tensor:
         a_t = env.action_manager.action[:, :12]
@@ -3145,9 +3235,7 @@ class LegActionSmoothnessL2(ManagerTermBase):
             cost = per_leg_sq.sum(dim=1)
 
         cost = cost.clamp(max=float(max_penalty))
-        on_turn = _stair_turn_scale_mask(env, command_name, stair_turn_scale, stair_turn_min_cmd)
-        if on_turn is not None:
-            cost = torch.where(on_turn, cost * float(stair_turn_scale), cost)
+        cost = _apply_leg_smoothness_scales(env, cost, command_name, stair_turn_scale, stair_turn_min_cmd, stairs_up_scale)
 
         valid = self._step_seen >= 2
         ep_len = getattr(env, "episode_length_buf", None)
@@ -3164,18 +3252,17 @@ def clipped_leg_joint_acc_l2(
     command_name: str = "base_velocity",
     stair_turn_scale: float = LEG_ACTION_STAIR_TURN_SCALE,
     stair_turn_min_cmd: float = 0.25,
+    stairs_up_scale: float = LEG_ACTION_STAIRS_UP_SCALE,
     max_penalty: float = FRESH_LEG_JOINT_ACC_MAX_PENALTY,
 ) -> torch.Tensor:
     """Clipped physical leg joint-acceleration L2 damping 60+ rad/s^2 stair chatter and flat vibration.
 
-    Masks reset steps (``episode_length_buf <= 1``) so discontinuous spawn impulses never spike, and
-    relaxes during active stair turns (``|cmd_wz| >= stair_turn_min_cmd``).
+    Masks reset steps (``episode_length_buf <= 1``) so discontinuous spawn impulses never spike,
+    relaxes by ``stairs_up_scale`` (0.25x) on upward stairs, and relaxes during active stair turns.
     """
     acc = tensor(env.scene[asset_cfg.name].data.joint_acc)[:, asset_cfg.joint_ids]
     cost = acc.square().sum(dim=1).clamp(max=float(max_penalty))
-    on_turn = _stair_turn_scale_mask(env, command_name, stair_turn_scale, stair_turn_min_cmd)
-    if on_turn is not None:
-        cost = torch.where(on_turn, cost * float(stair_turn_scale), cost)
+    cost = _apply_leg_smoothness_scales(env, cost, command_name, stair_turn_scale, stair_turn_min_cmd, stairs_up_scale)
     ep_len = getattr(env, "episode_length_buf", None)
     if ep_len is not None:
         cost = torch.where(ep_len <= 1, 0.0, cost)
