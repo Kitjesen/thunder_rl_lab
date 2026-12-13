@@ -124,6 +124,9 @@ from .config import (
     FRESH_ROUGH_SWING_CLEARANCE_TARGET_M,
     FRESH_ROUGH_SWING_CLEARANCE_WEIGHT,
     FRESH_ROUGH_TROT_GAIT_WEIGHT,
+    FRESH_SLOPE_MAX_PITCH_UP_DEG,
+    FRESH_SLOPE_PITCH_UP_SCALE,
+    FRESH_SLOPE_PITCH_UP_TERRAINS,
     FRESH_SMOOTH_HIP_TORQUE_SCALE,
     FRESH_SMOOTH_LEG_VEL_SCALE,
     FRESH_SMOOTH_WHEEL_AIRBORNE_FLAT_LATERAL_SCALE,
@@ -490,7 +493,10 @@ class FreshRewardsCfg(RewardsCfg):
                 'maneuver_max_roll_deg':FRESH_MANEUVER_MAX_ROLL_DEG,
                 'maneuver_cmd_threshold':FRESH_SMOOTH_WHEEL_AIRBORNE_TURN_CMD,
                 'asymmetric_max_roll_deg':FRESH_ASYMMETRIC_MAX_ROLL_DEG,
-                'asymmetric_terrains':mdp.ASYMMETRIC_SPLIT_TERRAINS})
+                'asymmetric_terrains':mdp.ASYMMETRIC_SPLIT_TERRAINS,
+                'slope_max_pitch_up_deg':FRESH_SLOPE_MAX_PITCH_UP_DEG,
+                'slope_pitch_up_scale':FRESH_SLOPE_PITCH_UP_SCALE,
+                'slope_pitch_terrains':FRESH_SLOPE_PITCH_UP_TERRAINS})
     # Flat & local-flat rolling suspension discipline (straight flat/pit/slopes 4-wheel locked; flat turns/strafe diagonal stepping).
     joint_pos_penalty_l1=RewardTermCfg(func=mdp.flat_rolling_posture_l1,weight=FRESH_JOINT_POS_PENALTY_WEIGHT,
         params={'command_name':'base_velocity','asset_cfg':THIGH_CALF,

@@ -13,11 +13,11 @@ import numpy as np
 import torch
 
 # Release version, task & schema identifiers
-VERSION = "0.7.12"
+VERSION = "0.7.13"
 LOCOMOTION_TASK_ID = "Thunder-Locomotion-v0"
 LEGACY_TASK_ID = "Thunder-Newpose-Newton3-v0"
 EXPERIMENT_NAME = "thunder_locomotion"
-TERRAIN_SCHEMA = "thunder_elbow_v0_7_12"
+TERRAIN_SCHEMA = "thunder_elbow_v0_7_13"
 PHYSICS_SCHEMA = "newton_mjwarp_triangle_v1"
 
 # PPO / MoE-CTS anti-divergence, annealing, symmetry lock & blind-student tactile reflex balance
@@ -160,7 +160,7 @@ FRESH_HIP_SMOOTH_DEADBAND_RAD = 0.045    # v0.6.0: +-2.58 deg smooth-ground hip 
 FRESH_HIP_OUTWARD_L1_SCALE = 2.5         # v0.5.4: firmer L1 outward slope past vertical 0.0 rad (keeps stair front hips near 0 deg)
 FRESH_HIP_OUTWARD_L2_SCALE = 20.0        # v0.5.4: 2.5x stiffer quadratic wall past vertical 0.0 rad (caps stair flare <= +2..4 deg)
 FRESH_HIP_OVER_INWARD_RAD = 0.175        # 10.0 deg inward cap (clears 6.9 deg standing pose, blocks 22 deg downstairs pinch)
-FRESH_HIP_OVER_INWARD_L2_SCALE = 17.0    # v0.7.10: sweet spot eliminating v0.7.9 m2000 0.9%/1.7% >20 deg blips while keeping C3 +12kg & 6/9 0% nw
+FRESH_HIP_OVER_INWARD_L2_SCALE = 19.0    # v0.7.13: scaled +12% with 3.5 tracking weight to zero v0.7.12 1.0-1.5% >20 deg hip blips on 4/9, 7/9 & 8/9
 FRESH_HIP_WALL_LATERAL_FLOOR = 0.05      # v0.7.0: freer lateral/yaw hip swing (unlocks brisk flat & on-stair vy/wz; straight hip lock unchanged)
 FRESH_HIP_SPLAY_L2_WEIGHT = -3.0         # v0.5.4: 1.5x straight hip centering (-3.0 straight, smoothly relaxes on lateral/yaw via lateral_std)
 FRESH_HIP_LATERAL_L2_SCALE = 0.06        # v0.6.0: unlocks responsive lateral stair ascent & brisk narrow-landing 90-deg turns
@@ -174,6 +174,12 @@ FRESH_MAX_PITCH_DOWN_DEG = 26.0          # Curbs L9 downstairs pitch peaks while
 FRESH_PITCH_DOWN_SCALE = 5.0             # 5.0x (-50.0) on nose-down pitch > 26 deg so L9 stairs_down stays level and cushioned
 FRESH_CLIMB_MAX_PITCH_DOWN_DEG = 1.0     # v0.5.7: blocks +3.8 deg nose-dip on pyramid_stairs_inv Step 1-2 (raises L9 chin +4.5 cm -> 8/8!)
 FRESH_CLIMB_PITCH_DOWN_SCALE = 8.0       # v0.5.7: crisp nose-up poise when climbing stairs (nose-up -42 deg stays 100% free)
+FRESH_SLOPE_MAX_PITCH_UP_DEG = 17.0      # v0.7.13: curbs ugly -23.5 deg nose-up squat & front-wheel unloading on 28 deg ramps (keeps Fz_front ~80 N & stops 4/9 crest launch!)
+FRESH_SLOPE_PITCH_UP_SCALE = 2.5         # v0.7.13: smooth quadratic nose-up cap strictly on uphill slopes (STAIRS_UP 100% exempt!)
+FRESH_SLOPE_PITCH_UP_TERRAINS = (
+    "slope_bridge",
+    "hf_pyramid_slope_inv",
+)
 FRESH_MAX_ROLL_DEG = 1.5                 # v0.5.7+: gimbal-calm 1.5 deg roll deadband on straight walking/stairs/crossfall
 FRESH_MANEUVER_MAX_ROLL_DEG = 5.0        # v0.7.0: natural 5.0 deg roll clearance during active lateral/yaw trotting (||(vy,wz)|| >= 0.15)
 FRESH_ASYMMETRIC_MAX_ROLL_DEG = 8.0      # v0.7.0: 8.0 deg roll clearance strictly on asymmetric ramp_stair_split (unlocks B2/B3 left/right leg compliance)

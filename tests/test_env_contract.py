@@ -376,6 +376,9 @@ class FullContractTest(unittest.TestCase):
         from thunder_lab3.tasks.thunder.config import (
             FRESH_ASYMMETRIC_MAX_ROLL_DEG,
             FRESH_MANEUVER_MAX_ROLL_DEG,
+            FRESH_SLOPE_MAX_PITCH_UP_DEG,
+            FRESH_SLOPE_PITCH_UP_SCALE,
+            FRESH_SLOPE_PITCH_UP_TERRAINS,
             FRESH_SMOOTH_WHEEL_AIRBORNE_TURN_CMD,
             FRESH_TOTAL_POWER_CAP_CLIMB_W,
             FRESH_TRACK_LIN_VEL_XY_SMOOTH_STD,
@@ -403,7 +406,10 @@ class FullContractTest(unittest.TestCase):
             'maneuver_max_roll_deg':FRESH_MANEUVER_MAX_ROLL_DEG,
             'maneuver_cmd_threshold':FRESH_SMOOTH_WHEEL_AIRBORNE_TURN_CMD,
             'asymmetric_max_roll_deg':FRESH_ASYMMETRIC_MAX_ROLL_DEG,
-            'asymmetric_terrains':mdp.ASYMMETRIC_SPLIT_TERRAINS})
+            'asymmetric_terrains':mdp.ASYMMETRIC_SPLIT_TERRAINS,
+            'slope_max_pitch_up_deg':FRESH_SLOPE_MAX_PITCH_UP_DEG,
+            'slope_pitch_up_scale':FRESH_SLOPE_PITCH_UP_SCALE,
+            'slope_pitch_terrains':FRESH_SLOPE_PITCH_UP_TERRAINS})
         self.assertFalse(hasattr(old,'excess_tilt_l2'))
         self.assertIs(fresh.lin_vel_z_l2.func,mdp.non_climbing_lin_vel_z_l2)
         self.assertEqual(fresh.lin_vel_z_l2.weight,-2.)
@@ -514,7 +520,7 @@ class FullContractTest(unittest.TestCase):
         self.assertEqual(fresh.stair_straight_course_l2.params['lat_l2_scale'],0.0)
         self.assertEqual(fresh.stair_straight_course_l2.params['lat_l1_scale'],0.0)
         self.assertEqual(fresh.hip_pos_penalty_l1.params['outward_l2_scale'],20.0)
-        self.assertEqual(fresh.hip_pos_penalty_l1.params['over_inward_l2_scale'],17.0)
+        self.assertEqual(fresh.hip_pos_penalty_l1.params['over_inward_l2_scale'],19.0)
         self.assertEqual(fresh.hip_pos_penalty_l1.params['wall_lateral_floor'],0.05)
         self.assertEqual(fresh.hip_splay_l2.params['lateral_std'],0.22)
         self.assertEqual(fresh.stair_wheel_lock_l2.params['reverse_yaw_scale'],0.8)
@@ -2963,7 +2969,7 @@ class FullContractTest(unittest.TestCase):
 
         self.assertAlmostEqual(MIRROR_LOSS_COEF, 8.0, places=6)
         self.assertAlmostEqual(MIRROR_LOSS_L1_SCALE, 0.04, places=6)
-        self.assertAlmostEqual(FRESH_HIP_OVER_INWARD_L2_SCALE, 17.0, places=6)
+        self.assertAlmostEqual(FRESH_HIP_OVER_INWARD_L2_SCALE, 19.0, places=6)
         self.assertAlmostEqual(FRESH_WHEEL_GND_LAT_DEADBAND, 0.12, places=6)
         self.assertAlmostEqual(STAIR_STRAIGHT_YAW_DEADBAND_RAD, math.radians(1.0), places=6)
         self.assertAlmostEqual(STAIR_STRAIGHT_YAW_L1_SCALE, 1.5, places=6)
@@ -3357,6 +3363,88 @@ class FullContractTest(unittest.TestCase):
         self.assertAlmostEqual(float(pwr[3]), 0.25, places=6)  # offset_pavers stays 450 W!
         self.assertAlmostEqual(float(wlk[0]), 0.0, places=6)   # L6 stairs_up <= 1.05 m/s
         self.assertAlmostEqual(float(wlk[1]), 4.0 * (0.15 ** 2), places=6)  # L7 stairs_up stays 0.85 m/s!
+
+    def test_v0713_slope_pitch_poise_and_extended_slope_bridge(self):
+        from thunder_lab3.tasks.thunder.config import (
+            FRESH_SLOPE_MAX_PITCH_UP_DEG,
+            FRESH_SLOPE_PITCH_UP_SCALE,
+            FRESH_SLOPE_PITCH_UP_TERRAINS,
+        )
+
+        self.assertAlmostEqual(FRESH_SLOPE_MAX_PITCH_UP_DEG, 17.0, places=6)
+        self.assertAlmostEqual(FRESH_SLOPE_PITCH_UP_SCALE, 2.5, places=6)
+        self.assertEqual(FRESH_SLOPE_PITCH_UP_TERRAINS, ('slope_bridge', 'hf_pyramid_slope_inv'))
+
+        with patch('thunder_lab3.tasks.thunder.env_cfg.robot_cfg', return_value=None), \
+                patch('thunder_lab3.tasks.thunder.env_cfg.fresh_actions_cfg', return_value=None):
+            fresh_v713 = ThunderFreshEnvCfg()
+        p_tilt = fresh_v713.rewards.excess_tilt_l2.params
+        self.assertAlmostEqual(p_tilt['slope_max_pitch_up_deg'], 17.0, places=6)
+        self.assertAlmostEqual(p_tilt['slope_pitch_up_scale'], 2.5, places=6)
+        self.assertEqual(tuple(p_tilt['slope_pitch_terrains']), ('slope_bridge', 'hf_pyramid_slope_inv'))
+
+        class _Scene(dict):
+            pass
+
+        # Envs:
+        # 0: slope_bridge -16 deg nose-up (inside 17 deg deadband -> 0.0)
+        # 1: slope_bridge -23 deg nose-up (+y roll 0.0) -> penalized!
+        # 2: slope_bridge -23 deg nose-up (exact L/R mirror) -> identical penalty!
+        # 3: pyramid_stairs_inv -30 deg nose-up -> 100% exempt (0.0)!
+        # 4: slope_bridge -23 deg reversing (cmd_vx = -0.5) -> exempt!
+        def _g_pitch(deg, roll_deg=0.0):
+            pr = math.radians(deg)
+            rr = math.radians(roll_deg)
+            return [math.sin(pr), math.sin(rr) * math.cos(pr), -math.cos(pr) * math.cos(rr)]
+
+        grav = torch.tensor([
+            _g_pitch(-16.0),
+            _g_pitch(-23.0, +0.5),
+            _g_pitch(-23.0, -0.5),
+            _g_pitch(-30.0),
+            _g_pitch(-23.0),
+        ], dtype=torch.float32)
+        cmds = torch.tensor([
+            [1.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [0.8, 0.0, 0.0],
+            [-0.5, 0.0, 0.0],
+        ], dtype=torch.float32)
+        sc = _Scene(robot=NS(data=NS(projected_gravity_b=grav)))
+        sc.terrain = NS(
+            cfg=NS(terrain_type='generator', terrain_generator=NS(sub_terrains={
+                'slope_bridge': None, 'pyramid_stairs_inv': None,
+            })),
+            terrain_types=torch.tensor([0, 0, 0, 1, 0]),
+        )
+        env = NS(num_envs=5, device=torch.device('cpu'), scene=sc, command_manager=NS(get_command=lambda _: cmds))
+        masks = {
+            'slope_bridge': torch.tensor([True, True, True, False, True]),
+            'hf_pyramid_slope_inv': torch.tensor([False, False, False, False, False]),
+            'pyramid_stairs_inv': torch.tensor([False, False, False, True, False]),
+        }
+        with patch.object(mdp, 'get_terrain_masks', return_value=masks):
+            cost = mdp.excess_tilt_l2(
+                env,
+                max_pitch_deg=42.0,
+                max_roll_deg=1.5,
+                max_pitch_down_deg=26.0,
+                pitch_down_scale=5.0,
+                roll_scale=4.5,
+                climb_max_pitch_down_deg=1.0,
+                climb_pitch_down_scale=8.0,
+                climb_terrains=('pyramid_stairs_inv',),
+                command_name='base_velocity',
+                slope_max_pitch_up_deg=17.0,
+                slope_pitch_up_scale=2.5,
+                slope_pitch_terrains=('slope_bridge', 'hf_pyramid_slope_inv'),
+            )
+        self.assertAlmostEqual(float(cost[0]), 0.0, places=6)
+        self.assertAlmostEqual(float(cost[1]), 2.5 * (math.radians(6.0) ** 2), places=5)
+        self.assertAlmostEqual(float(cost[1]), float(cost[2]), places=6)  # exact L/R mirror invariance
+        self.assertAlmostEqual(float(cost[3]), 0.0, places=6)  # blind stairs nose-up stays 100% free!
+        self.assertAlmostEqual(float(cost[4]), 0.0, places=6)  # reverse climb stays free!
 
 
 if __name__=='__main__':unittest.main()
