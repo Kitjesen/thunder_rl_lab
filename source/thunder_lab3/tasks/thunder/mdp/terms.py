@@ -120,6 +120,9 @@ from ..config import (
     STAIR_STANDSTILL_MAX_PENALTY,
     STAIR_STANDSTILL_VEL_SCALE_MPS,
     STAIR_STRAIGHT_ALIGN_YAW_STD_RAD,
+    STAIR_STRAIGHT_DOWN_ROLL_DEADBAND,
+    STAIR_STRAIGHT_DOWN_ROLL_L1_WEIGHT,
+    STAIR_STRAIGHT_DOWN_ROLL_WEIGHT,
     STAIR_STRAIGHT_DOWN_SCALE,
     STAIR_STRAIGHT_MAX_PENALTY,
     STAIR_STRAIGHT_ROLL_DEADBAND,
@@ -140,8 +143,10 @@ from ..config import (
     STAIR_UPRIGHT_LAG_SPAN_M,
     STAIR_UPRIGHT_LAG_STD_M,
     STAIR_UPRIGHT_PROGRESS_UP_SCALE,
+    STAIR_UPRIGHT_ROLL_STD_DEG,
     STAIR_UPRIGHT_TARGET_DOWN_COS,
     STAIR_UPRIGHT_TARGET_LAG_M,
+    STAIR_UPRIGHT_TARGET_ROLL_DEG,
     STAIR_UPRIGHT_UP_FRONT_H_STD_M,
     STAIR_UPRIGHT_UP_TARGET_FRONT_H_M,
     STAIR_WORLD_POSTURE_DOWN_COS_SCALE,
@@ -1192,7 +1197,7 @@ def hip_deviation_l1(env, asset_cfg, command_name='base_velocity', lateral_cmd_i
                      deadband_rad=0.0, stair_yaw_wall_scale=1.0, stair_yaw_scale=1.0,
                      stair_yaw_min_cmd=0.25, flat_move_outward_l1_extra=0.0,
                      flat_move_outward_l2_extra=0.0, flat_move_min_speed_mps=0.60,
-                     flat_move_outward_margin_rad=0.0,
+                     flat_move_outward_margin_rad=0.0, flat_move_rear_outward_scale=1.0,
                      stair_up_outward_l1_extra=0.0, stair_up_outward_l2_extra=0.0,
                      stair_up_outward_margin_rad=0.0, stair_up_max_wz=0.20,
                      flat_highspeed_min_scale=0.0):
@@ -1293,6 +1298,21 @@ def hip_deviation_l1(env, asset_cfg, command_name='base_velocity', lateral_cmd_i
                 if full_cmd.shape[1] >= 3:
                     on_flat_move = on_flat_move & ~((lin_spd_xy < 0.25) & (full_cmd[:, 2].abs() >= 0.25))
                 fm_mask = on_flat_move.to(dtype=q.dtype).unsqueeze(1)
+                if float(flat_move_rear_outward_scale) != 1.0:
+                    robot = env.scene[asset_cfg.name]
+                    jnames = getattr(robot, 'joint_names', None)
+                    cache = _robot_cache(robot)
+                    rkey = ('hip_rear_mult', tuple(ids), tuple(jnames) if jnames is not None else None,
+                            float(flat_move_rear_outward_scale), q.device, q.dtype)
+                    rear_mult = cache.get(rkey)
+                    if rear_mult is None:
+                        if jnames is not None and all(jnames[idx].startswith(('fr_', 'fl_', 'rr_', 'rl_')) for idx in ids):
+                            rlist = [(float(flat_move_rear_outward_scale) if jnames[idx].startswith(('rr_', 'rl_')) else 1.0) for idx in ids]
+                        else:
+                            rlist = [1.0, 1.0, float(flat_move_rear_outward_scale), float(flat_move_rear_outward_scale)][:len(ids)]
+                        rear_mult = torch.tensor(rlist, device=q.device, dtype=q.dtype).unsqueeze(0)
+                        cache[rkey] = rear_mult
+                    fm_mask = fm_mask * rear_mult
                 flat_out = (
                     (float(flat_move_outward_margin_rad) - q_in).clamp(min=0.0)
                     if float(flat_move_outward_margin_rad) != 0.0
@@ -1819,6 +1839,10 @@ class StairStraightCourse(ManagerTermBase):
         roll_deadband: float = STAIR_STRAIGHT_ROLL_DEADBAND,
         roll_l1_weight: float = STAIR_STRAIGHT_ROLL_L1_WEIGHT,
         roll_weight: float = STAIR_STRAIGHT_ROLL_WEIGHT,
+        down_roll_deadband: float = STAIR_STRAIGHT_DOWN_ROLL_DEADBAND,
+        down_roll_l1_weight: float = STAIR_STRAIGHT_DOWN_ROLL_L1_WEIGHT,
+        down_roll_weight: float = STAIR_STRAIGHT_DOWN_ROLL_WEIGHT,
+        emergency_pitch_deg: float = STAIRS_DOWN_EMERGENCY_PITCH_DEG,
         yaw_l1_weight: float = STAIR_STRAIGHT_YAW_L1_WEIGHT,
         yaw_weight: float = STAIR_STRAIGHT_YAW_WEIGHT,
         vy_deadband_mps: float = STAIR_STRAIGHT_VY_DEADBAND_MPS,
@@ -1897,19 +1921,31 @@ class StairStraightCourse(ManagerTermBase):
             + float(wz_weight) * wz_excess.square()
         )
         roll_cost = torch.zeros_like(yaw_cost)
+        on_stairs_down = _terrain_type_mask(env, STAIRS_DOWN_TERRAINS)
         if getattr(data, "projected_gravity_b", None) is not None:
             g = tensor(data.projected_gravity_b)
-            # Restrict roll anti-crab feedback to upward stairs only so stairs_down keeps free alternating step roll.
             gy_excess = (g[:, 1].abs() - float(roll_deadband)).clamp_min(0.0)
-            roll_cost = torch.where(
+            up_roll_cost = torch.where(
                 on_stairs_up & self.is_square_stair,
                 float(roll_l1_weight) * gy_excess + float(roll_weight) * gy_excess.square(),
                 0.0,
             )
+            dn_roll_cost = torch.zeros_like(up_roll_cost)
+            if float(down_roll_l1_weight) > 0.0 or float(down_roll_weight) > 0.0:
+                dn_gy_exc = (g[:, 1].abs() - float(down_roll_deadband)).clamp_min(0.0)
+                dn_raw = float(down_roll_l1_weight) * dn_gy_exc + float(down_roll_weight) * dn_gy_exc.square()
+                if float(emergency_pitch_deg) > 0.0:
+                    down = (-g[:, 2]).clamp_min(1.0e-6)
+                    pitch = torch.atan2(g[:, 0].abs(), torch.hypot(g[:, 1], down))
+                    emerg_gate = (
+                        1.0 - (pitch - math.radians(float(emergency_pitch_deg))).clamp_min(0.0) / math.radians(14.0)
+                    ).clamp(0.0, 1.0)
+                    dn_raw = dn_raw * emerg_gate
+                dn_roll_cost = torch.where(on_stairs_down & (~on_stairs_up) & self.is_square_stair, dn_raw, 0.0)
+            roll_cost = up_roll_cost + dn_roll_cost
 
         cost = (yaw_cost + lat_cost + roll_cost).clamp(max=float(max_penalty))
         if float(stairs_down_scale) != 1.0:
-            on_stairs_down = _terrain_type_mask(env, STAIRS_DOWN_TERRAINS)
             cost = torch.where(on_stairs_down, cost * float(stairs_down_scale), cost)
         if float(flat_scale) != 1.0:
             on_flat = _terrain_type_mask(env, ("flat",)) & (
@@ -3191,6 +3227,9 @@ def stair_upright_progress_bonus(
     lag_span_m: float = STAIR_UPRIGHT_LAG_SPAN_M,
     down_target_pitch_deg: float = STAIR_UPRIGHT_DOWN_TARGET_PITCH_DEG,
     down_pitch_std_deg: float = STAIR_UPRIGHT_DOWN_PITCH_STD_DEG,
+    target_roll_deg: float = STAIR_UPRIGHT_TARGET_ROLL_DEG,
+    roll_std_deg: float = STAIR_UPRIGHT_ROLL_STD_DEG,
+    emergency_pitch_deg: float = STAIRS_DOWN_EMERGENCY_PITCH_DEG,
     up_target_front_h_m: float = STAIR_UPRIGHT_UP_TARGET_FRONT_H_M,
     up_front_h_std_m: float = STAIR_UPRIGHT_UP_FRONT_H_STD_M,
 ) -> torch.Tensor:
@@ -3298,16 +3337,34 @@ def stair_upright_progress_bonus(
     grav_raw = getattr(data, "projected_gravity_b", None)
     if grav_raw is not None:
         g = tensor(grav_raw)
+        down = (-g[:, 2]).clamp_min(1.0e-6)
         # Monotone downhill chassis-pitch poise factor: 1.0 up to 22 deg, smoothly dropping on 29-33 deg nose-dives
         # (and vanishing smoothly above 43 deg so it never interferes with >40 deg emergency shove recovery).
         if float(down_target_pitch_deg) > 0.0:
-            down = (-g[:, 2]).clamp_min(1.0e-6)
             nose_pitch = torch.atan2(g[:, 0], torch.hypot(g[:, 1], down))
             downhill_pitch = torch.where(going_backward, -nose_pitch, nose_pitch).clamp_min(0.0)
             p_exc = (downhill_pitch - math.radians(float(down_target_pitch_deg))).clamp_min(0.0)
             p_std = max(math.radians(float(down_pitch_std_deg)), 1.0e-3)
             s_pitch = 0.90 * torch.exp(-(p_exc / p_std).square()) + 0.10 * (1.0 - p_exc / (3.0 * p_std)).clamp(0.0, 1.0)
             sd_upright = sd_upright * s_pitch
+        # Level-chassis roll poise factor on square straight stairs (<=8 deg off cardinal):
+        # kills 12 deg downhill sideways roll-cheat (loses 98% bonus) and 6 deg uphill lean while keeping oblique climbs free.
+        if float(target_roll_deg) > 0.0:
+            roll_abs = torch.atan2(g[:, 1].abs(), torch.hypot(g[:, 0], down))
+            r_exc = (roll_abs - math.radians(float(target_roll_deg))).clamp_min(0.0)
+            r_std = max(math.radians(float(roll_std_deg)), 1.0e-3)
+            s_roll_raw = 0.90 * torch.exp(-(r_exc / r_std).square()) + 0.10 * (1.0 - r_exc / (3.0 * r_std)).clamp(0.0, 1.0)
+            if root_quat is not None:
+                cardinal = torch.round(yaw / (math.pi / 2.0)) * (math.pi / 2.0)
+                is_square = wrap_to_pi(yaw - cardinal).abs() < 0.14
+            else:
+                is_square = torch.ones(n_envs, device=device, dtype=torch.bool)
+            if float(emergency_pitch_deg) > 0.0:
+                pitch_abs = torch.atan2(g[:, 0].abs(), torch.hypot(g[:, 1], down))
+                is_square = is_square & (pitch_abs < math.radians(float(emergency_pitch_deg)))
+            s_roll = torch.where(is_square, s_roll_raw, torch.ones_like(s_roll_raw))
+            sd_upright = sd_upright * s_roll
+            su_upright = su_upright * s_roll
 
     on_sd = _terrain_type_mask(env, STAIRS_DOWN_TERRAINS)
     on_su = (~on_sd) & _terrain_type_mask(env, STAIRS_UP_TERRAINS)
