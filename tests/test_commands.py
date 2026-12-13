@@ -457,14 +457,14 @@ class CommandTests(unittest.TestCase):
         term, env, _ = fixture(("pyramid_stairs_inv",) * (n_lo + n_hi), counter=5000 * 24, cfg=cfg)
         names = list(TERRAIN_COMMAND_SOURCE)
         env.scene.terrain.terrain_types = torch.full((n_lo + n_hi,), names.index("pyramid_stairs_inv"), dtype=torch.long)
-        # v0.7.14: L0-L7 (<=20.5 cm) include demotion-exempt pure reverse climb drills; L8-L9 (23-25 cm) stay 100% forward/omni.
+        # v0.7.15: L0-L6 (<=18 cm) include demotion-exempt pure reverse climb drills; L7-L9 (20.5-25 cm) stay 100% forward/omni.
         env.scene.terrain.terrain_levels = torch.tensor(
-            [i % 8 for i in range(n_lo)] + [8 + (i % 2) for i in range(n_hi)], dtype=torch.long
+            [i % 7 for i in range(n_lo)] + [7 + (i % 3) for i in range(n_hi)], dtype=torch.long
         )
         term.reset()
-        # L8-L9 upstairs envs stay 100% forward (vx >= 0).
+        # L7-L9 upstairs envs stay 100% forward (vx >= 0).
         self.assertTrue(bool((term.command[n_lo:, 0] >= -1.0e-6).all()))
-        # L0-L7 upstairs envs retain pure straight reverse-climb drills (-0.75..-0.35, vy=wz=0)
+        # L0-L6 upstairs envs retain pure straight reverse-climb drills (-0.75..-0.35, vy=wz=0)
         # with had_disruptive_burst preserved across reset() so they never falsely demote!
         lo_cmd = term.command[:n_lo]
         rev = lo_cmd[:, 0] < -0.10

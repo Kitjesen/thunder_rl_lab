@@ -192,10 +192,10 @@ class HeightReference:
             )
         out = torch.where(self.active, cost, 0.0)
         if self.options.collapse_floor_m > 0.0 and self.options.collapse_floor_scale > 0.0:
-            # Lag-proof belly-clearance floor: stays active even when sharp 25 cm stair noses or
-            # speed bumps push |raw - ground_z| > max_reference_lag and silence the main tracker.
+            # Lag-proof TRUE VERTICAL belly-clearance floor (never multiplied by cos(slope), which
+            # falsely shrunk clean 36-deg stair height by 0.806x and choked narrow stairs!).
             instant_ground = torch.maximum(self.ground_z, raw)
-            instant_h = (base_z - instant_ground) * cos_val
+            instant_h = base_z - instant_ground
             floor_def = (float(self.options.collapse_floor_m) - instant_h).clamp_min(0.0)
             floor_cost = (float(self.options.collapse_floor_scale) * floor_def.square()).clamp(
                 max=float(self.options.collapse_floor_max)
@@ -832,8 +832,8 @@ def velocity_stall_penalty(
     if float(flat_overspeed_ratio) > 0.0 and float(flat_overspeed_scale) > 0.0:
         on_flat_os = _terrain_type_mask(env, ('flat',))
         os_active = on_flat_os & (cmd_speed >= float(flat_overspeed_min_cmd)) & past_grace
-        os_excess = ((ratio - float(flat_overspeed_ratio)) / 0.20).clamp_min(0.0)
-        os_pen = (float(flat_overspeed_scale) * os_excess.square()).clamp(max=float(max_deficit))
+        os_excess = ((ratio - float(flat_overspeed_ratio)) / 0.10).clamp_min(0.0)
+        os_pen = (float(flat_overspeed_scale) * (0.25 * os_excess + os_excess.square())).clamp(max=float(max_deficit))
         cost = cost + torch.where(os_active, os_pen, 0.0)
     if float(yaw_stall_min_cmd) > 0.0 and float(yaw_stall_scale) > 0.0:
         cmd_wz = cmd[:, 2]

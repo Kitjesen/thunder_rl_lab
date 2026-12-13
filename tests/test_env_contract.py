@@ -2565,8 +2565,8 @@ class FullContractTest(unittest.TestCase):
         self.assertAlmostEqual(FRESH_WHEEL_GND_LAT_MANEUVER_DEADBAND, 0.22, places=6)
         self.assertAlmostEqual(STAIR_STRAIGHT_CMD_PROB, 0.40, places=6)
         self.assertAlmostEqual(STAIR_OMNI_CMD_PROB, 0.28, places=6)
-        self.assertEqual(STAIR_UP_REVERSE_MAX_LEVEL, 7)
-        self.assertAlmostEqual(STAIR_UP_REVERSE_CLIMB_PROB, 0.30, places=6)
+        self.assertEqual(STAIR_UP_REVERSE_MAX_LEVEL, 6)
+        self.assertAlmostEqual(STAIR_UP_REVERSE_CLIMB_PROB, 0.20, places=6)
         self.assertEqual(STAIR_UP_COMMAND_RANGES["lin_vel_x"], (-0.75, 0.85))
         self.assertAlmostEqual(FRESH_HEIGHT_CLIMB_NOSE_MARGIN_M, 0.0, places=6)
         self.assertAlmostEqual(RAMP_STAIR_SEAM_SPAWN_PROB, 0.50, places=6)
@@ -3534,16 +3534,16 @@ class FullContractTest(unittest.TestCase):
         ref = mdp.HeightReference(4, 'cpu', torch.float32, 0.02, opts)
         # Step 0: initialize on z=0.0
         # Env 0: clean 0.43m, Env 1: +0.08m high (0.51m), Env 2: -0.08m low (0.35m), Env 3: deep collapse 0.25m
-        c0 = ref.step(torch.tensor([0.43, 0.51, 0.35, 0.25]), torch.zeros(4, 5))
+        c0 = ref.step(torch.tensor([0.43, 0.51, 0.35, 0.22]), torch.zeros(4, 5))
         self.assertAlmostEqual(float(c0[0]), 0.0, places=6)
-        self.assertGreater(float(c0[2]), float(c0[1]) * 3.0)  # asymmetric low >> high!
-        self.assertGreater(float(c0[3]), float(c0[2]) * 2.0)  # collapse_floor adds steep guard < 0.33m
-        # Step 1: sudden +0.25 m step jump -> |raw - ground_z| = 0.21 > 0.15 -> main tracker inactive!
-        # Env 0 stays clean at 0.60m (0.35m above step -> 0.0), Env 3 collapses to 0.43m (0.18m above step -> penalized!)
-        c1 = ref.step(torch.tensor([0.60, 0.60, 0.60, 0.43]), torch.full((4, 5), 0.25))
+        self.assertGreater(float(c0[2]), float(c0[1]) * 1.8)  # asymmetric low > high!
+        self.assertGreater(float(c0[3]), float(c0[2]) * 2.0)  # collapse_floor adds steep guard < 0.28m
+        # Step 1: sudden +0.25 m step jump on 36-deg stair (cos=0.80) -> |raw - ground_z| = 0.21 > 0.15 -> main tracker inactive!
+        # Env 0 stays clean at 0.58m (vertical 0.33m above step, even with cos=0.80 -> 0.0!), Env 3 collapses to 0.40m (0.15m -> penalized!)
+        c1 = ref.step(torch.tensor([0.58, 0.58, 0.58, 0.40]), torch.full((4, 5), 0.25), normal_cos=torch.full((4,), 0.80))
         self.assertFalse(bool(ref.active[3]))
-        self.assertAlmostEqual(float(c1[0]), 0.0, places=6)
-        self.assertGreater(float(c1[3]), 0.20)  # lag-proof floor catches belly collapse even when lag > 0.15m!
+        self.assertAlmostEqual(float(c1[0]), 0.0, places=6)  # true vertical 0.33m > 0.28m -> ZERO false firing on 36-deg stairs!
+        self.assertGreater(float(c1[3]), 0.10)  # lag-proof vertical floor catches belly collapse even when lag > 0.15m!
 
         # 2) base_contact all_terrains=True terminates on flat/wave, False stays stair-only
         with patch.object(mdp, 'stairs', return_value=torch.tensor([False, True])), \

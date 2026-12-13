@@ -13,11 +13,11 @@ import numpy as np
 import torch
 
 # Release version, task & schema identifiers
-VERSION = "0.7.14"
+VERSION = "0.7.15"
 LOCOMOTION_TASK_ID = "Thunder-Locomotion-v0"
 LEGACY_TASK_ID = "Thunder-Newpose-Newton3-v0"
 EXPERIMENT_NAME = "thunder_locomotion"
-TERRAIN_SCHEMA = "thunder_elbow_v0_7_14"
+TERRAIN_SCHEMA = "thunder_elbow_v0_7_15"
 PHYSICS_SCHEMA = "newton_mjwarp_triangle_v1"
 
 # PPO / MoE-CTS anti-divergence, annealing, symmetry lock & blind-student tactile reflex balance
@@ -111,7 +111,7 @@ WHEEL_SLIP_LAT_SCALE = 0.0                 # Disabled in v0.4.4 so 4-wheel groun
 WHEEL_SLIP_MAX_PENALTY = 16.0              # Caps slip cost on violent impacts so critic stays well-conditioned
 WHEEL_ACTION_RATE_L2_WEIGHT = -0.005       # Smooths wheel velocity command reversals during hard braking
 KNEE_COLLAPSE_MIN_CALF_RAD = 1.45          # Front-leg downhill/braking knee floor (all-elbow POSE FR:+1.76 -> 1.45 rad)
-KNEE_COLLAPSE_MAX_FLEX_RAD = 0.31          # Relative knee collapse margin from all-elbow POSE (FR:+1.76/FL:-1.76/RR:-4.44/RL:+4.44)
+KNEE_COLLAPSE_MAX_FLEX_RAD = 0.50          # v0.7.15: 8.9 cm wheel suspension stroke (clears 8.5 cm bumps & 28 deg ramp entry; blocks -0.85..-1.40 rad collapse!)
 KNEE_COLLAPSE_EXT_SIGNS = (1.0, -1.0, 1.0, -1.0)  # All-elbow (>>) dh/dq_calf > 0 extension signs for [FR, FL, RR, RL]
 KNEE_COLLAPSE_GUARD_L2_WEIGHT = -15.0      # Steep unilateral wall beyond 0.31 rad flexion on flat/slopes/crossfall (leaves stairs/boxes free)
 THUNDER_WHEEL_RADIUS_M = 0.10              # Thunder V5 rubber wheel radius (m) from thunder_v5.urdf
@@ -225,9 +225,9 @@ FRESH_VELOCITY_STALL_WEIGHT = -2.0       # Intended-heading anti-stall: 0.0 when
 FRESH_VELOCITY_STALL_MIN_CMD = 0.20      # Inactive when standing or spot-turning (||cmd_xy|| <= 0.20 m/s)
 FRESH_VELOCITY_STALL_TARGET_RATIO = 0.50 # v0.7.7+: exact v0.6.7 50% rough/paver & L7-L9 extreme blind-stair floor (protects L9 & E4/E13)
 FRESH_VELOCITY_STALL_SMOOTH_TARGET_RATIO = 0.75  # v0.7.12: firm 75% slope/bridge floor (0 during 0.95 ramp roll, kills 0.45-0.70 4/9 crest slip!)
-FRESH_VELOCITY_STALL_FLAT_TARGET_RATIO = 0.94    # v0.7.14: tight 94% flat floor paired with 104% overspeed guard (centers cruise on 1.00x cmd)
-FRESH_VELOCITY_STALL_FLAT_OVERSPEED_RATIO = 1.04 # v0.7.14: symmetric flat upper deadband eliminating +5.5% overspeed bias
-FRESH_VELOCITY_STALL_FLAT_OVERSPEED_SCALE = 0.80 # v0.7.14: smooth quadratic flat overspeed penalty above 1.04x cmd (active when cmd >= 0.35 m/s)
+FRESH_VELOCITY_STALL_FLAT_TARGET_RATIO = 0.92    # v0.7.15: restored 92% flat lower floor (0.94 pushed cruise to +2.35 m/s) paired with 103% overspeed guard
+FRESH_VELOCITY_STALL_FLAT_OVERSPEED_RATIO = 1.03 # v0.7.15: tighter symmetric flat upper deadband eliminating +5.5% overspeed bias
+FRESH_VELOCITY_STALL_FLAT_OVERSPEED_SCALE = 2.00 # v0.7.15: linear+quadratic overspeed restoring gradient above 1.03x cmd (active when cmd >= 0.35 m/s)
 FRESH_VELOCITY_STALL_FLAT_OVERSPEED_MIN_CMD = 0.35
 FRESH_VELOCITY_STALL_YAW_MIN_CMD = 0.35          # v0.7.14: enables pure spot-yaw anti-stall when ||cmd_xy|| <= 0.20 & |cmd_wz| >= 0.35
 FRESH_VELOCITY_STALL_YAW_TARGET_RATIO = 0.55     # v0.7.14: kills sluggish on-stair pure spot-yaw sandbagging (mirror-invariant)
@@ -461,10 +461,10 @@ FRESH_HEIGHT_CLIMB_UPPER_TOL_M = 0.020       # v0.6.5: passive +2.0 cm upper cus
 FRESH_HEIGHT_CLIMB_MIN_PTP_M = 0.03          # Require footprint height ptp > 3 cm so flat stair pit/landings stay strictly at 0.430 m
 FRESH_HEIGHT_CLIMB_NOSE_MARGIN_M = 0.0       # v0.7.7: restored exact v0.7.5/v0.6.7 0.0 (eliminates v0.7.6 0.52 s Step-1 hesitation & S1 nw=39)
 FRESH_HEIGHT_L1_SCALE = 0.10                 # Gentle L1 slope outside deadband (curbs stilt drift without choking stair climb)
-FRESH_HEIGHT_LOW_SCALE = 4.0                 # v0.7.14: 4x asymmetric low-height quadratic anti-collapse stiffness (high side stays 1x)
-FRESH_HEIGHT_LOW_L1_SCALE = 0.40             # v0.7.14: extra linear anti-collapse slope below [target - tol] (4.8x stronger @ -10 cm sag)
-FRESH_HEIGHT_COLLAPSE_FLOOR_M = 0.33         # v0.7.14: lag-proof belly-clearance floor above max(ground_z, raw) (clears clean 22cm climbs >=0.34m, catches 0.18-0.31m belly collapse even when lag > 0.15m!)
-FRESH_HEIGHT_COLLAPSE_FLOOR_SCALE = 12.0     # v0.7.14: steep unilateral belly-collapse penalty active even across sharp step/bump transitions
+FRESH_HEIGHT_LOW_SCALE = 2.0                 # v0.7.15: balanced 2x asymmetric low-height quadratic anti-collapse (4.0+0.40 choked narrow stairs)
+FRESH_HEIGHT_LOW_L1_SCALE = 0.15             # v0.7.15: gentle extra linear anti-collapse slope below [target - tol]
+FRESH_HEIGHT_COLLAPSE_FLOOR_M = 0.28         # v0.7.15: true vertical (no cos(36 deg) shrink!) belly floor above max(ground_z, raw) (clears clean 22-25cm climbs >=0.33m, catches 0.15-0.27m collapse!)
+FRESH_HEIGHT_COLLAPSE_FLOOR_SCALE = 8.0      # v0.7.15: firm lag-proof vertical belly-collapse guard without shocking narrow stairs
 FRESH_HEIGHT_COLLAPSE_FLOOR_MAX = 0.60       # Bounded cap so falls never spike value function
 FRESH_HEIGHT_INIT_WEIGHT = -1.5              # Ramps -1.5 -> -12.0 over 0..5000 (surface-normal height keeps 40-deg slopes exact)
 FRESH_HEIGHT_FINAL_SCALE = 8.0               # Final weight -12.0 (matching v0.2.5's -10.0 scale with anti-stilt discipline)
@@ -500,11 +500,11 @@ RAMP_STAIR_SEAM_HALF_Y_M = 0.10              # symmetric y in [-0.10, +0.10] m a
 BOXES_MAX_ADJACENT_DROP_M = 0.20
 
 # Stair command bounds & 20-terrain 32-column high-realism suite (v0.7.3)
-# L8-L9 (23-25 cm) upstairs tiles stay 100% forward/omni so extreme blind stair mastery is never demoted by reverse belly slams,
-# while L0-L7 (5-20.5 cm) upstairs tiles allocate a 30% demotion-exempt pure-reverse-climb slice to master 18-20 cm reverse climbing (D5/D6/E15).
+# L7-L9 (20.5-25 cm) upstairs tiles stay 100% forward/omni so extreme blind stair mastery is never demoted by reverse belly slams,
+# while L0-L6 (5-18 cm) upstairs tiles allocate a 20% demotion-exempt pure-reverse-climb slice to master 18 cm reverse climbing (D5/E15).
 STAIR_UP_MIN_FWD_VX = 0.25
-STAIR_UP_REVERSE_CLIMB_PROB = 0.30
-STAIR_UP_REVERSE_MAX_LEVEL = 7
+STAIR_UP_REVERSE_CLIMB_PROB = 0.20
+STAIR_UP_REVERSE_MAX_LEVEL = 6
 STAIR_UP_REVERSE_VX_RANGE = (-0.65, -0.35)
 STAIR_UP_COMMAND_RANGES = {
     "lin_vel_x": (-0.75, 0.85),
