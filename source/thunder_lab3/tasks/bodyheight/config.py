@@ -11,7 +11,7 @@ import math
 import torch
 
 # Task, experiment & schema identifiers
-VERSION = "0.4.1"
+VERSION = "0.4.2"
 BODYHEIGHT_TASK_ID = "Thunder-BodyHeight-v0"
 EXPERIMENT_NAME = "thunder_bodyheight"
 TERRAIN_SCHEMA = "thunder_bodyheight_v0_3_9"
@@ -34,7 +34,7 @@ DESIRED_KL_FINAL = 0.006
 STUDENT_ENC_LR_INIT = 1.0e-3
 STUDENT_ENC_LR_FINAL = 3.0e-4
 TEACHER_ENV_RATIO = 0.50
-SYMMETRY_MIRROR_LOSS_COEF = 0.0  # Disabled (keep 2x mirror data aug; hard mirror loss suppresses diagonal stepping & turning)
+SYMMETRY_MIRROR_LOSS_COEF = 0.25  # Planar L/R mirror loss (maps (vy,wz)->(-vy,-wz) with L<->R; preserves 2-beat diagonal trot)
 
 # Thunder V5 (49.15 kg) Style A "Wide-Track Supercar" body-height geometry (MuJoCo-verified zero self-collision)
 # Lowest base_link belly pad is at z = -0.025 m, so raw belly_clear_m = h_m - 0.025 m (5.5 cm at h = 0.08 m).
@@ -77,13 +77,19 @@ FK_HEIGHT_TABLE: tuple[tuple[float, float, float, float], ...] = (
     (0.50, -0.1200, -1.0700, +2.2991),
     (0.52, -0.1200, -1.1600, +2.5369),
 )
+# Exact MuJoCo/URDF body-frame foot X magnitude [m] for FK_HEIGHT_TABLE (FR/FL = +fx, RR/RL = -fx; sym_err < 0.002 mm)
+FK_FOOT_X_TABLE: tuple[float, ...] = (
+    0.3181, 0.3178, 0.3187, 0.3210, 0.3249, 0.3352, 0.3496, 0.3628, 0.3699, 0.3739, 0.3628, 0.3543, 0.3427,
+)
 HIP_NOMINAL_MAG_RAD = 0.12
 HIP_SIGNS = (-1.0, 1.0, 1.0, -1.0)
 THIGH_CALF_SIGNS = (1.0, -1.0, -1.0, 1.0)
 THIGH_ANTIFLIP_MAX_SIGNED_RAD = 0.06   # Absolute flat horizontal ceiling (never flip knees above chassis beltline)
-THIGH_HEIGHT_REL_MARGIN_RAD = 0.12     # Straight/still/low-crouch upward thigh slack above FK curve (blocks belly-tuck cheat)
-THIGH_HEIGHT_REL_YAW_MARGIN_RAD = 0.22 # Elevated spot-yaw upward thigh slack (100% clears 5.5 cm trot dqt<=0.19, blocks +0.50 collapse)
-CALF_OVERFLEX_MARGIN_RAD = 0.28        # Blocks folding wheels inward under belly (qc > qc_ref+0.28) while keeping wheel lift (qc decreases) 100% free
+THIGH_HEIGHT_REL_MARGIN_RAD = 0.10     # Straight/still/low-crouch upward thigh slack above FK curve (blocks flat-thigh drift)
+THIGH_HEIGHT_REL_YAW_MARGIN_RAD = 0.15 # Elevated trot/strafe upward thigh slack (100% clears 3.8 cm vertical lift dqt=+0.095, blocks +0.35 collapse)
+CALF_OVERFLEX_MARGIN_RAD = 0.22        # Blocks folding wheels inward under belly & static rear-calf over-tuck (qc > qc_ref+0.22)
+CALF_UNDERFLEX_MARGIN_RAD = 0.10       # Straight/still/low-crouch lower calf guard (blocks front-calf sag & wheel kick-back)
+CALF_UNDERFLEX_YAW_MARGIN_RAD = 0.26   # Elevated trot/strafe lower calf guard (100% clears 3.8 cm vertical lift dqc=-0.222, kills -0.55 backward fly-out)
 
 # Velocity command curriculum (v0.4.0: height-staged lateral strafing: 0.08-0.18 m vy=0, 0.20-0.46 m up to +-0.8 m/s)
 VEL_RESAMPLE_TIME_RANGE_S = (3.5, 7.5)
@@ -112,9 +118,9 @@ LOW_HEIGHT_VY_FULL_M = 0.34            # Full +-0.80 m/s lateral stepping from 0
 LOW_HEIGHT_VY_MAX_CAP_MPS = 0.80
 LOW_HEIGHT_MIN_WZ_CAP_RAD_S = 0.90     # Zero-camber 0.08 m dry-ground spot-yaw cap (ramps to 2.0 rad/s at >=0.22 m)
 LOW_HEIGHT_OOD_YAW_CMD_PROB = 0.30     # 30% low-height yaw resamples feed unclamped joystick wz in obs while clamping target
-# Exact unit-sum gait crossfade (v0.4.1): low_yaw_g + elev_trot_g == 1.0 across 0.165-0.205 m (zero 0.18 m trough)
+# Exact unit-sum gait crossfade (v0.4.2): low_yaw_g + elev_trot_g == 1.0 across 0.165-0.185 m (eliminates 0.17-0.19 m squat/slowdown)
 LOW_YAW_ANTIVIB_TAPER_START_M = 0.165  # Full anti-vibration pure-wheel lock across 0.08-0.165 m
-LOW_YAW_ANTIVIB_END_M = 0.205          # Smoothly tapers 1 -> 0 across 0.165-0.205 m matching elevated trot ramp
+LOW_YAW_ANTIVIB_END_M = 0.185          # Smoothly tapers 1 -> 0 across 0.165-0.185 m aligned with 0.18 m strafe boundary
 
 # Command mode probabilities (sum to 1.0; v0.4.1 boosts pure-lateral stepping to 14% for crisp strafe convergence)
 VEL_STANDSTILL_PROB = 0.10
@@ -127,18 +133,18 @@ VEL_BURST_MIN_ITER = 200.0
 VEL_LOW_SPEED_BAND_PROB = 0.35
 VEL_LOW_SPEED_RANGE_MPS = (0.20, 0.80)
 
-# Clean height-adaptive diagonal-trot spot-yaw/strafe & hard hip-camber guard (v0.4.1)
+# Clean height-adaptive diagonal-trot spot-yaw/strafe & hard hip-camber guard (v0.4.2)
 YAW_STALL_MIN_CMD_RAD_S = 0.25
 YAW_STALL_TARGET_PROGRESS_RATIO = 0.65
 STRAFE_STALL_MIN_CMD_MPS = 0.20
 STRAFE_STALL_TARGET_PROGRESS_RATIO = 0.60
 PURE_YAW_TROT_MIN_HEIGHT_M = 0.165     # Smooth trot ramp starts at 0.165 m (exact complement of low_yaw_g)
-PURE_YAW_TROT_RAMP_END_M = 0.205       # Full 1.0 elevated trot weight reached at 0.205 m
-PURE_YAW_TROT_FULL_HEIGHT_M = 0.38     # Full 5.0 cm crisp wheel lift from 0.38 m upward
-PURE_YAW_TROT_MIN_LIFT_M = 0.024       # Crisp 2.4 cm micro-lift at 0.18-0.20 m
-PURE_YAW_TROT_MAX_LIFT_M = 0.050       # Crisp 5.0 cm lift at 0.38-0.52 m
-PURE_YAW_TROT_TARGET_AIR_S = 0.18      # ~2.5 Hz crisp rhythmic cadence
-PURE_YAW_TROT_AIR_HW_S = 0.08
+PURE_YAW_TROT_RAMP_END_M = 0.185       # Full 1.0 elevated trot weight reached at 0.185 m (kills 0.18-0.19 m transition squat)
+PURE_YAW_TROT_FULL_HEIGHT_M = 0.36     # Full 3.8 cm neat vertical wheel lift from 0.36 m upward
+PURE_YAW_TROT_MIN_LIFT_M = 0.022       # Crisp 2.2 cm micro-lift at 0.17-0.19 m
+PURE_YAW_TROT_MAX_LIFT_M = 0.038       # Compact 3.8 cm vertical step at 0.36-0.52 m (zero backward leg kick, low ddq)
+PURE_YAW_TROT_TARGET_AIR_S = 0.20      # Calmer ~2.3 Hz silky rhythmic cadence (cuts peak leg acceleration)
+PURE_YAW_TROT_AIR_HW_S = 0.09
 PURE_YAW_UNLOAD_REF_FORCE_N = 140.0    # Static per-wheel load (~120.5 N) reference for zero-cliff diagonal unloading bridge
 OMNI_RELAX_VY_STD = 0.25
 OMNI_RELAX_WZ_STD = 0.55
@@ -234,7 +240,7 @@ FLAT_LEVEL_SPEED_MIN_SCALE = 0.65          # L0 = 65% speed -> L9 = 100% full 3.
 FLAT_LEVEL_RAMP_MAX_LO_MPS = 0.30          # L0 max height ramp 0.30 m/s -> L9 full 0.55 m/s drop
 FLAT_LEVEL_BURST_PROB_RANGE = (0.14, 0.28) # L0 14% -> L9 28% rapid e-stop/launch/reversal/speed-shift/yaw-reversal bursts
 
-_FK_CACHE: dict[tuple[torch.device, torch.dtype], tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]] = {}
+_FK_CACHE: dict[tuple[torch.device, torch.dtype], tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]] = {}
 
 
 def current_flat_height_bounds(iteration: float) -> tuple[float, float]:
@@ -266,6 +272,20 @@ def interpolate_velocity_ranges(iteration: float) -> dict[str, tuple[float, floa
     return dict(prev_r)
 
 
+def _fk_table_tensors(h: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+    key = (h.device, h.dtype)
+    cached = _FK_CACHE.get(key)
+    if cached is None:
+        hs = torch.tensor([row[0] for row in FK_HEIGHT_TABLE], device=h.device, dtype=h.dtype)
+        qhs = torch.tensor([row[1] for row in FK_HEIGHT_TABLE], device=h.device, dtype=h.dtype)
+        qts = torch.tensor([row[2] for row in FK_HEIGHT_TABLE], device=h.device, dtype=h.dtype)
+        qcs = torch.tensor([row[3] for row in FK_HEIGHT_TABLE], device=h.device, dtype=h.dtype)
+        fxs = torch.tensor(FK_FOOT_X_TABLE, device=h.device, dtype=h.dtype)
+        cached = (hs, qhs, qts, qcs, fxs)
+        _FK_CACHE[key] = cached
+    return cached
+
+
 def fk_reference_leg_pose(heights_m: torch.Tensor) -> torch.Tensor:
     """Return exact symmetric 12-DoF Style A Wide-Supercar leg angles [N, 12] for target heights [N].
 
@@ -274,16 +294,7 @@ def fk_reference_leg_pose(heights_m: torch.Tensor) -> torch.Tensor:
        rr_hip, rr_thigh, rr_calf, rl_hip, rl_thigh, rl_calf]
     """
     h = heights_m.reshape(-1)
-    key = (h.device, h.dtype)
-    cached = _FK_CACHE.get(key)
-    if cached is None:
-        hs = torch.tensor([row[0] for row in FK_HEIGHT_TABLE], device=h.device, dtype=h.dtype)
-        qhs = torch.tensor([row[1] for row in FK_HEIGHT_TABLE], device=h.device, dtype=h.dtype)
-        qts = torch.tensor([row[2] for row in FK_HEIGHT_TABLE], device=h.device, dtype=h.dtype)
-        qcs = torch.tensor([row[3] for row in FK_HEIGHT_TABLE], device=h.device, dtype=h.dtype)
-        cached = (hs, qhs, qts, qcs)
-        _FK_CACHE[key] = cached
-    hs, qhs, qts, qcs = cached
+    hs, qhs, qts, qcs, _ = _fk_table_tensors(h)
     h_clamped = h.clamp(min=hs[0], max=hs[-1])
     idx_hi = torch.searchsorted(hs, h_clamped, right=False).clamp(1, len(hs) - 1)
     idx_lo = idx_hi - 1
@@ -304,6 +315,20 @@ def fk_reference_leg_pose(heights_m: torch.Tensor) -> torch.Tensor:
     )
 
 
+def fk_reference_foot_x(heights_m: torch.Tensor) -> torch.Tensor:
+    """Return exact symmetric body-frame wheel X targets [N, 4] in canonical [FR, FL, RR, RL] order."""
+    h = heights_m.reshape(-1)
+    hs, _, _, _, fxs = _fk_table_tensors(h)
+    h_clamped = h.clamp(min=hs[0], max=hs[-1])
+    idx_hi = torch.searchsorted(hs, h_clamped, right=False).clamp(1, len(hs) - 1)
+    idx_lo = idx_hi - 1
+    h0 = hs[idx_lo]
+    h1 = hs[idx_hi]
+    alpha = ((h_clamped - h0) / (h1 - h0).clamp_min(1.0e-6)).clamp(0.0, 1.0)
+    fx = fxs[idx_lo] + alpha * (fxs[idx_hi] - fxs[idx_lo])
+    return torch.stack((fx, fx, -fx, -fx), dim=-1)
+
+
 def thigh_antiflip_penalty(
     q_leg_12: torch.Tensor,
     heights_m: torch.Tensor | None = None,
@@ -311,13 +336,16 @@ def thigh_antiflip_penalty(
     max_signed_rad: torch.Tensor | float = THIGH_ANTIFLIP_MAX_SIGNED_RAD,
     rel_thigh_margin_rad: torch.Tensor | float = THIGH_HEIGHT_REL_MARGIN_RAD,
     calf_overflex_margin_rad: float = CALF_OVERFLEX_MARGIN_RAD,
+    calf_underflex_margin_rad: torch.Tensor | float = CALF_UNDERFLEX_MARGIN_RAD,
     max_penalty: float = 8.0,
 ) -> torch.Tensor:
-    """Height-relative anti-flip & anti-belly-tuck guard across all 4 legs (0.08-0.52 m).
+    """Two-sided height-relative anti-flip, anti-belly-tuck & anti-backward-kick guard (0.08-0.52 m).
 
-    Prevents both upward knee flipping at low crouch AND the horizontal-thigh / tucked-under-belly
-    skid-steer cheat at 0.20-0.52 m, while remaining strictly 0.0 across clean 5.5 cm diagonal trot
-    (where lifting a wheel raises signed_thigh by <=0.19 rad and *decreases* signed_calf).
+    Prevents:
+      1) Upward thigh flipping / horizontal thigh flattening (signed_thigh > qt_ref + rel_thigh_margin)
+      2) Inward wheel belly-tuck & static rear-calf over-tuck (signed_calf > qc_ref + calf_overflex_margin)
+      3) Backward calf unfolding / leg fly-out (signed_calf < qc_ref - calf_underflex_margin)
+    while remaining strictly 0.0 across clean 3.8 cm vertical diagonal trot (dqt=+0.095, dqc=-0.222).
     """
     signs = q_leg_12.new_tensor(THIGH_CALF_SIGNS)
     thighs = q_leg_12[:, (1, 4, 7, 10)]
@@ -332,16 +360,29 @@ def thigh_antiflip_penalty(
         qt_ref = q_ref[:, 1:2]  # FR signed thigh reference [N, 1] (identical across all 4 legs in signed frame)
         qc_ref = q_ref[:, 2:3]  # FR signed calf reference [N, 1]
         margin_t = (
-            rel_thigh_margin_rad.reshape(-1, 1)
+            rel_thigh_margin_rad.reshape(-1, 1).to(device=qt_ref.device, dtype=qt_ref.dtype)
             if isinstance(rel_thigh_margin_rad, torch.Tensor)
             else torch.full_like(qt_ref, float(rel_thigh_margin_rad))
+        )
+        margin_cu = (
+            calf_underflex_margin_rad.reshape(-1, 1).to(device=qc_ref.device, dtype=qc_ref.dtype)
+            if isinstance(calf_underflex_margin_rad, torch.Tensor)
+            else torch.full_like(qc_ref, float(calf_underflex_margin_rad))
         )
         thigh_ceil = torch.minimum(qt_ref + margin_t, max_s)
         thigh_ex = (signed_thigh - thigh_ceil).clamp_min(0.0)
         calves = q_leg_12[:, (2, 5, 8, 11)]
         signed_calf = calves * signs
-        calf_ex = (signed_calf - (qc_ref + float(calf_overflex_margin_rad))).clamp_min(0.0)
-        cost = (thigh_ex + 5.0 * thigh_ex.square() + 0.75 * calf_ex + 3.0 * calf_ex.square()).sum(dim=1)
+        calf_over = (signed_calf - (qc_ref + float(calf_overflex_margin_rad))).clamp_min(0.0)
+        calf_under = ((qc_ref - margin_cu) - signed_calf).clamp_min(0.0)
+        cost = (
+            thigh_ex
+            + 5.0 * thigh_ex.square()
+            + 0.75 * calf_over
+            + 3.0 * calf_over.square()
+            + 1.0 * calf_under
+            + 5.0 * calf_under.square()
+        ).sum(dim=1)
     else:
         excess = (signed_thigh - max_s).clamp_min(0.0)
         cost = (excess + 5.0 * excess.square()).sum(dim=1)

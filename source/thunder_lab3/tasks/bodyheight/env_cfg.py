@@ -112,6 +112,7 @@ from .mdp.rewards import (
     bodyheight_excess_tilt_l2,
     bodyheight_flat_orientation_l2,
     bodyheight_flat_wheel_torque_fight_l2,
+    bodyheight_foot_x_excursion_l2,
     bodyheight_hip_torque_deadband_l2,
     bodyheight_hip_tuck_l1,
     bodyheight_leg_symmetry_l2,
@@ -224,7 +225,7 @@ class BodyHeightRewardsCfg:
     )
     body_height_error_l2 = RewardTermCfg(
         func=body_height_error_l2,
-        weight=-1.35,
+        weight=-1.80,
         params={"command_name": "body_height"},
     )
     body_height_vz_tracking = RewardTermCfg(
@@ -305,8 +306,8 @@ class BodyHeightRewardsCfg:
         },
     )
 
-    # Chassis levelness & angular damping (tighter level lock eliminates turning wobble)
-    flat_orientation_l2 = RewardTermCfg(func=bodyheight_flat_orientation_l2, weight=-3.8)
+    # Chassis levelness & angular damping (v0.4.2 0.5-deg deadbanded L1+L2 kills 3-5 deg static/dynamic pitch drift)
+    flat_orientation_l2 = RewardTermCfg(func=bodyheight_flat_orientation_l2, weight=-6.0)
     excess_tilt_l2 = RewardTermCfg(
         func=bodyheight_excess_tilt_l2,
         weight=-8.0,
@@ -319,16 +320,25 @@ class BodyHeightRewardsCfg:
         params={"command_name": "base_velocity", "transient_boost": 2.0},
     )
 
-    # Height-adaptive Style A Flat 4-Leg Supercar FK posture, height-relative anti-belly-tuck guard, hard hip camber guard & dual-mode symmetry
+    # Height-adaptive Style A Flat 4-Leg Supercar FK posture, two-sided anti-kick, foot-X pocket, hip camber & strong F/R+diag symmetry (v0.4.2)
     height_adaptive_posture_l2 = RewardTermCfg(
         func=height_adaptive_posture_l2,
-        weight=-6.0,
+        weight=-8.0,
         params={"height_command_name": "body_height", "vel_command_name": "base_velocity"},
     )
     thigh_antiflip_l2 = RewardTermCfg(
         func=bodyheight_thigh_antiflip_l2,
         weight=-6.0,
         params={"height_command_name": "body_height", "vel_command_name": "base_velocity"},
+    )
+    foot_x_excursion_l2 = RewardTermCfg(
+        func=bodyheight_foot_x_excursion_l2,
+        weight=-1.6,
+        params={
+            "asset_cfg": WHEEL_SLIP_ROBOT,
+            "height_command_name": "body_height",
+            "vel_command_name": "base_velocity",
+        },
     )
     hip_tuck_l1 = RewardTermCfg(
         func=bodyheight_hip_tuck_l1,
@@ -337,7 +347,7 @@ class BodyHeightRewardsCfg:
     )
     leg_symmetry_l2 = RewardTermCfg(
         func=bodyheight_leg_symmetry_l2,
-        weight=-2.2,
+        weight=-4.8,
         params={"vel_command_name": "base_velocity", "height_command_name": "body_height"},
     )
 
@@ -384,7 +394,7 @@ class BodyHeightRewardsCfg:
     )
     touchdown_velocity_l2 = RewardTermCfg(
         func=thunder_mdp.TouchdownVelocity,
-        weight=-0.45,
+        weight=-1.10,
         params={
             "velocity_threshold": 0.15,
             "sensor_cfg": WHEEL_CONTACTS,
@@ -475,7 +485,7 @@ class BodyHeightRewardsCfg:
     )
     leg_joint_vel_l2 = RewardTermCfg(
         func=bodyheight_leg_vel_l2,
-        weight=-0.016,
+        weight=-0.024,
         params={
             "asset_cfg": LEGS,
             "height_command_name": "body_height",
@@ -484,8 +494,8 @@ class BodyHeightRewardsCfg:
     )
     joint_acc_l2 = RewardTermCfg(
         func=go2_rewards.clipped_joint_acc_l2,
-        weight=-2.5e-7,
-        params={"asset_cfg": LEGS, "max_penalty": 1.0e8},
+        weight=-2.2e-6,
+        params={"asset_cfg": LEGS, "max_penalty": 2.0e5},
     )
     joint_power = RewardTermCfg(
         func=thunder_mdp.asymmetric_joint_power,
@@ -521,12 +531,12 @@ class BodyHeightRewardsCfg:
     )
     action_rate_l2 = RewardTermCfg(
         func=go2_rewards.clipped_action_rate_l2,
-        weight=-0.02,
+        weight=-0.045,
         params={"max_penalty": 20.0},
     )
     action_smoothness_l2 = RewardTermCfg(
         func=go2_rewards.clipped_action_smoothness_l2,
-        weight=-0.01,
+        weight=-0.035,
         params={"max_penalty": 50.0},
     )
     wheel_action_rate_l2 = RewardTermCfg(func=thunder_mdp.wheel_action_rate_l2, weight=-0.005)

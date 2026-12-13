@@ -51,6 +51,7 @@ from thunder_lab3.tasks.bodyheight.config import (
     VERSION,
     current_flat_height_bounds,
     elevated_trot_gate,
+    fk_reference_foot_x,
     fk_reference_leg_pose,
     flat_level_difficulty_scales,
     hip_gravity_deadband_nm,
@@ -165,14 +166,14 @@ def test_bodyheight_config_and_fk_symmetry():
         WHEEL_ROTOR_ARMATURE_KG_M2,
         WHEEL_VISCOUS_FRICTION_NMS_RAD,
     )
-    assert VERSION == "0.4.1"
+    assert VERSION == "0.4.2"
     assert 0.15 <= LOW_HEIGHT_OOD_YAW_CMD_PROB <= 0.50
-    g_hs = torch.tensor([0.08, 0.165, 0.185, 0.205, 0.22, 0.40, 0.08, 0.08, 0.14])
+    g_hs = torch.tensor([0.08, 0.165, 0.175, 0.185, 0.22, 0.40, 0.08, 0.08, 0.14])
     g_cmds = torch.tensor([
         [0.0, 0.0, 0.9],   # slammed pure yaw -> low=1.0, elev=0.0
         [0.0, 0.0, -2.0],  # boundary OOD full stick -> low=1.0, elev=0.0
-        [0.0, 0.0, 1.5],   # transition midpoint 0.185 m -> low=0.5, elev=0.5 (unit-sum crossfade!)
-        [0.0, 0.0, 1.5],   # transition end 0.205 m -> low=0.0, elev=1.0
+        [0.0, 0.0, 1.5],   # transition midpoint 0.175 m -> low=0.5, elev=0.5 (unit-sum crossfade!)
+        [0.0, 0.0, 1.5],   # transition end 0.185 m -> low=0.0, elev=1.0
         [0.0, 0.0, 1.8],   # 0.22 m elevated trot -> low=0.0, elev=1.0
         [0.0, 0.0, 2.0],   # high trot -> low=0.0, elev=1.0
         [0.0, 0.0, 0.0],   # standstill -> 0.0
@@ -183,15 +184,15 @@ def test_bodyheight_config_and_fk_symmetry():
     e_test = elevated_trot_gate(g_hs, g_cmds)
     assert abs(g_test[0].item() - 1.0) < 1e-5 and e_test[0].item() == 0.0
     assert abs(g_test[1].item() - 1.0) < 1e-5 and e_test[1].item() == 0.0
-    # Exact unit-sum crossfade at 0.185 m: low_yaw_g == 0.5, elev_trot_g == 0.5, sum == 1.0
+    # Exact unit-sum crossfade at 0.175 m: low_yaw_g == 0.5, elev_trot_g == 0.5, sum == 1.0
     assert abs(g_test[2].item() - 0.5) < 1e-5 and abs(e_test[2].item() - 0.5) < 1e-5
     assert g_test[3].item() == 0.0 and abs(e_test[3].item() - 1.0) < 1e-5
     assert g_test[4].item() == 0.0 and abs(e_test[4].item() - 1.0) < 1e-5
     assert g_test[5].item() == 0.0 and abs(e_test[5].item() - 1.0) < 1e-5
     assert g_test[6].item() == 0.0 and g_test[7].item() == 0.0
     assert g_test[8].item() < 1e-3
-    # Elevated lateral strafe activates elevated_trot_gate smoothly above 0.165 m
-    e_strafe = elevated_trot_gate(torch.tensor([0.14, 0.185, 0.35]), torch.tensor([[0.0, 0.5, 0.0], [0.0, 0.5, 0.0], [0.0, -0.8, 0.0]]))
+    # Elevated lateral strafe activates elevated_trot_gate smoothly across 0.165-0.185 m
+    e_strafe = elevated_trot_gate(torch.tensor([0.14, 0.175, 0.35]), torch.tensor([[0.0, 0.5, 0.0], [0.0, 0.5, 0.0], [0.0, -0.8, 0.0]]))
     assert e_strafe[0].item() == 0.0 and abs(e_strafe[1].item() - 0.5) < 1e-5 and abs(e_strafe[2].item() - 1.0) < 1e-5
     assert BODYHEIGHT_BASE_MASS_ADD_RANGE_KG == (-3.0, 20.0)
     assert BODYHEIGHT_COM_Z_RANGE_M == (-0.04, 0.12)
@@ -215,31 +216,57 @@ def test_bodyheight_config_and_fk_symmetry():
     assert abs(WHEEL_NO_LOAD_VELOCITY_RAD_S - 42.93) < 1e-6
     assert abs(WHEEL_ROTOR_ARMATURE_KG_M2 - 0.003) < 1e-6
     assert abs(WHEEL_VISCOUS_FRICTION_NMS_RAD - 0.01) < 1e-6
-    assert SYMMETRY_MIRROR_LOSS_COEF == 0.0
+    assert abs(SYMMETRY_MIRROR_LOSS_COEF - 0.25) < 1e-6
     assert q[:, 1].max().item() <= 0.025  # FR thigh stays flat horizontal (never flipped upward)
     assert thigh_antiflip_penalty(q, heights_m=hs).max().item() == 0.0
-    # Clean 5.5 cm diagonal trot lift at 0.40 m (dqt=+0.14, dqc=-0.33) pays strictly 0.0 penalty
+    fx = fk_reference_foot_x(hs)
+    assert fx.shape == (23, 4)
+    torch.testing.assert_close(fx[:, 0], fx[:, 1])
+    torch.testing.assert_close(fx[:, 0], -fx[:, 2])
+    torch.testing.assert_close(fx[:, 0], -fx[:, 3])
+    # Clean 3.8 cm vertical diagonal trot lift at 0.40 m (dqt=+0.095, dqc=-0.222) pays strictly 0.0 penalty
     q_trot = fk_reference_leg_pose(torch.tensor([0.40]))
-    q_trot[0, 1] += 0.14
-    q_trot[0, 2] -= 0.33
-    q_trot[0, 10] += 0.14
-    q_trot[0, 11] -= 0.33
-    assert thigh_antiflip_penalty(q_trot, heights_m=torch.tensor([0.40]), rel_thigh_margin_rad=0.22).item() == 0.0
+    q_trot[0, 1] += 0.095
+    q_trot[0, 2] -= 0.222
+    q_trot[0, 10] += 0.095
+    q_trot[0, 11] -= 0.222
+    assert (
+        thigh_antiflip_penalty(
+            q_trot,
+            heights_m=torch.tensor([0.40]),
+            rel_thigh_margin_rad=0.15,
+            calf_underflex_margin_rad=0.26,
+        ).item()
+        == 0.0
+    )
+    # Backward-flying calf kick (dqc=-0.55 on FR & RL) hits strong two-sided anti-kick barrier!
+    q_kick = fk_reference_leg_pose(torch.tensor([0.40]))
+    q_kick[0, 2] -= 0.55
+    q_kick[0, 11] -= 0.55
+    assert (
+        thigh_antiflip_penalty(
+            q_kick,
+            heights_m=torch.tensor([0.40]),
+            rel_thigh_margin_rad=0.15,
+            calf_underflex_margin_rad=0.26,
+        ).item()
+        > 1.2
+    )
     # v0_3_3 ugly 0.40 m belly-tuck distortion (RR thigh collapsed to -0.06, FR calf +1.86) hits strong barrier
     q_ugly = fk_reference_leg_pose(torch.tensor([0.40]))
     q_ugly[0, 7] = +0.06  # RR signed_thigh = -0.06 (collapsed +0.72 rad horizontal!)
     q_ugly[0, 2] = 1.95   # FR calf folded under belly (+0.36 above 1.59)
-    assert thigh_antiflip_penalty(q_ugly, heights_m=torch.tensor([0.40]), rel_thigh_margin_rad=0.22).item() > 1.5
+    assert thigh_antiflip_penalty(q_ugly, heights_m=torch.tensor([0.40]), rel_thigh_margin_rad=0.15).item() > 1.5
     # Simulated rear-leg upward flip (like old v0_2_0 rr=-0.25, rl=+0.25) triggers strong barrier
     q_flip = q[0:1].clone()
     q_flip[0, 7] = -0.25  # rr_thigh flipped up
     q_flip[0, 10] = 0.25  # rl_thigh flipped up
     assert thigh_antiflip_penalty(q_flip, heights_m=torch.tensor([0.08])).item() > 0.50
-    # Height-adaptive pure-yaw wheel lift: 0 below 0.165 m (slammed stays planted), 2.4 cm @ 0.165 m -> 5.0 cm @ >=0.38 m
+    # Height-adaptive pure-yaw wheel lift: 0 below 0.165 m (slammed stays planted), 2.2 cm @ 0.165 m -> 3.8 cm @ >=0.36 m
     lifts = pure_yaw_target_lift_m(torch.tensor([0.08, 0.16, 0.165, 0.40]), torch.tensor([1.5, 1.5, 1.5, 1.5]))
     assert lifts[0].item() == 0.0 and lifts[1].item() == 0.0
-    assert 0.022 <= lifts[2].item() <= 0.026
-    assert 0.048 <= lifts[3].item() <= 0.052
+    assert 0.020 <= lifts[2].item() <= 0.024
+    assert 0.036 <= lifts[3].item() <= 0.040
     # Omni stall deficit: zero when moving >= target_ratio, 1.0 when frozen
     d_ok = omni_stall_deficit_sq(torch.tensor([1.0, -1.0, 0.0]), torch.tensor([0.70, -0.70, 0.0]), min_cmd=0.2, target_ratio=0.65)
     assert d_ok.max().item() == 0.0
