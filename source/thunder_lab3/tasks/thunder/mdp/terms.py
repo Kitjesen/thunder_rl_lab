@@ -52,6 +52,9 @@ from ..config import (
     LEG_TORQUE_BARRIER_MAX_PENALTY,
     LEG_TORQUE_BARRIER_NM,
     LEG_TORQUE_BARRIER_SCALE_NM,
+    LEG_TORQUE_RATE_MAX_PENALTY,
+    LEG_TORQUE_RATE_STAIRS_UP_SCALE,
+    LEG_TORQUE_RATE_STAIR_TURN_SCALE,
     PURE_YAW_AIR_TIME_HALF_WIDTH_S,
     PURE_YAW_MAX_LIN_CMD_MPS,
     PURE_YAW_MIN_CMD_RAD_S,
@@ -139,6 +142,13 @@ from ..config import (
     TRACK_YAW_STAIR_MOVING_SCALE,
     TRACK_YAW_STAIR_PURE_SCALE,
     URDF_WHEEL_AXIS_SIGNS,
+    WHEEL_IMPACT_RATE_L1_SCALE,
+    WHEEL_IMPACT_RATE_MAX_PENALTY,
+    WHEEL_IMPACT_RATE_SCALE_N,
+    WHEEL_IMPACT_RATE_STAIRS_DOWN_SCALE,
+    WHEEL_IMPACT_RATE_STAIRS_UP_SCALE,
+    WHEEL_IMPACT_RATE_STAIR_TURN_SCALE,
+    WHEEL_IMPACT_RATE_THRESHOLD_N,
     WHEEL_SLIP_DEADBAND_MPS,
     YAW_STALL_MAX_LIN_CMD_MPS,
     YAW_STALL_MIN_CMD_RAD_S,
@@ -1433,10 +1443,14 @@ class TouchdownVelocity(ManagerTermBase):
     def reset(self,env_ids=None):
         self.previous[env_indices(env_ids,self.previous.shape[0],self.previous.device)]=0.
 
-    def __call__(self,env,asset_cfg,sensor_cfg,velocity_threshold,stairs_down_scale=1.0,max_penalty=None):
+    def __call__(self,env,asset_cfg,sensor_cfg,velocity_threshold,stairs_down_scale=1.0,l1_scale=0.0,max_penalty=None):
         first=env.scene.sensors[sensor_cfg.name].compute_first_contact(env.step_dt)
         if not isinstance(first,torch.Tensor):first=first.torch
-        cost=(first[:,sensor_cfg.body_ids].float()*(-self.previous-velocity_threshold).clamp_min(0).square()).sum(1)
+        excess=(-self.previous-float(velocity_threshold)).clamp_min(0.)
+        per_wheel=excess.square()
+        if float(l1_scale)>0.:
+            per_wheel=per_wheel+float(l1_scale)*excess
+        cost=(first[:,sensor_cfg.body_ids].float()*per_wheel).sum(1)
         self.previous.copy_(env.scene[asset_cfg.name].data.body_lin_vel_w.torch[:,asset_cfg.body_ids,2])
         if float(stairs_down_scale)!=1.0:
             on_sd=_terrain_type_mask(env,STAIRS_DOWN_TERRAINS)
@@ -3258,7 +3272,7 @@ def clipped_leg_joint_acc_l2(
     """Clipped physical leg joint-acceleration L2 damping 60+ rad/s^2 stair chatter and flat vibration.
 
     Masks reset steps (``episode_length_buf <= 1``) so discontinuous spawn impulses never spike,
-    relaxes by ``stairs_up_scale`` (0.25x) on upward stairs, and relaxes during active stair turns.
+    relaxes by ``stairs_up_scale`` on upward stairs, and relaxes during active stair turns.
     """
     acc = tensor(env.scene[asset_cfg.name].data.joint_acc)[:, asset_cfg.joint_ids]
     cost = acc.square().sum(dim=1).clamp(max=float(max_penalty))
@@ -3267,3 +3281,175 @@ def clipped_leg_joint_acc_l2(
     if ep_len is not None:
         cost = torch.where(ep_len <= 1, 0.0, cost)
     return cost
+
+
+class WheelImpactRateL2(ManagerTermBase):
+    """200 Hz substep positive contact force-jump (dF+/dt) guard suppressing loud landing thuds.
+
+    Inspects the chronological sequence ``[prev_force, hist_oldest, ..., hist_newest]`` across all
+    physics substeps within each control step and penalizes sudden positive wheel contact-force
+    spikes above ``threshold_n`` per substep (e.g. 200 N / 5 ms = 40 kN/s). Smooth flat/slope
+    rolling and cushioned landings pay zero cost; sharp 200-920 kN/s stair slams pay crisp L1+L2
+    gradient. Attenuates linearly above ``emergency_pitch_deg`` so downhill shove recovery stays free.
+    """
+
+    def __init__(self, cfg, env):
+        super().__init__(cfg, env)
+        params = getattr(cfg, "params", None)
+        scfg = params.get("sensor_cfg") if isinstance(params, dict) else None
+        bids = getattr(scfg, "body_ids", None) if scfg is not None else None
+        n_wheels = len(bids) if isinstance(bids, (list, tuple)) else 4
+        self.prev_force = torch.zeros((env.num_envs, n_wheels), device=env.device, dtype=torch.float32)
+        self._step_seen = torch.zeros(env.num_envs, device=env.device, dtype=torch.long)
+
+    def reset(self, env_ids=None):
+        ids = env_indices(env_ids, self.prev_force.shape[0], self.prev_force.device)
+        self.prev_force[ids] = 0.0
+        self._step_seen[ids] = 0
+
+    def __call__(
+        self,
+        env,
+        sensor_cfg,
+        command_name: str = "base_velocity",
+        threshold_n: float = WHEEL_IMPACT_RATE_THRESHOLD_N,
+        scale_n: float = WHEEL_IMPACT_RATE_SCALE_N,
+        l1_scale: float = WHEEL_IMPACT_RATE_L1_SCALE,
+        stairs_down_scale: float = WHEEL_IMPACT_RATE_STAIRS_DOWN_SCALE,
+        stairs_up_scale: float = WHEEL_IMPACT_RATE_STAIRS_UP_SCALE,
+        stair_turn_scale: float = WHEEL_IMPACT_RATE_STAIR_TURN_SCALE,
+        stair_turn_min_cmd: float = 0.25,
+        emergency_pitch_deg: float = STAIRS_DOWN_EMERGENCY_PITCH_DEG,
+        max_penalty: float = WHEEL_IMPACT_RATE_MAX_PENALTY,
+    ) -> torch.Tensor:
+        sensor_data = env.scene.sensors[sensor_cfg.name].data
+        raw_hist = getattr(sensor_data, "net_normal_forces_w_history", None)
+        if raw_hist is not None:
+            # Newton stores contact history newest-first: flip along time dim for chronological transitions.
+            f_hist = tensor(raw_hist)[:, :, sensor_cfg.body_ids, :].norm(dim=-1)
+            latest_f = f_hist[:, 0, :]
+            if self.prev_force.shape != latest_f.shape or self.prev_force.device != latest_f.device or self.prev_force.dtype != latest_f.dtype:
+                self.prev_force = torch.zeros_like(latest_f)
+            f_chrono = torch.flip(f_hist, dims=[1])
+            seq = torch.cat((self.prev_force.unsqueeze(1), f_chrono), dim=1)
+            peak_df = (seq[:, 1:, :] - seq[:, :-1, :]).clamp_min(0.0).amax(dim=1)
+        else:
+            raw_f = getattr(sensor_data, "net_normal_forces_w", None)
+            if raw_f is None:
+                raw_f = sensor_data.net_forces_w
+            latest_f = tensor(raw_f)[:, sensor_cfg.body_ids, :].norm(dim=-1)
+            if self.prev_force.shape != latest_f.shape or self.prev_force.device != latest_f.device or self.prev_force.dtype != latest_f.dtype:
+                self.prev_force = torch.zeros_like(latest_f)
+            peak_df = (latest_f - self.prev_force).clamp_min(0.0)
+
+        if self._step_seen.device != latest_f.device:
+            self._step_seen = self._step_seen.to(device=latest_f.device)
+
+        u = (peak_df - float(threshold_n)).clamp_min(0.0) / max(float(scale_n), 1.0)
+        per_wheel = u.square()
+        if float(l1_scale) > 0.0:
+            per_wheel = per_wheel + float(l1_scale) * u
+        cost = per_wheel.sum(dim=1).clamp(max=float(max_penalty))
+
+        mult = torch.ones_like(cost)
+        if hasattr(env, "num_envs") and hasattr(env, "device"):
+            on_sd = _terrain_type_mask(env, STAIRS_DOWN_TERRAINS)
+            on_su = (~on_sd) & _terrain_type_mask(env, STAIRS_UP_TERRAINS)
+            if float(stairs_down_scale) != 1.0:
+                mult = torch.where(on_sd, torch.full_like(mult, float(stairs_down_scale)), mult)
+            if float(stairs_up_scale) != 1.0:
+                mult = torch.where(on_su, torch.full_like(mult, float(stairs_up_scale)), mult)
+            on_turn = _stair_turn_scale_mask(env, command_name, stair_turn_scale, stair_turn_min_cmd)
+            if on_turn is not None:
+                mult = torch.where(on_turn, torch.minimum(mult, torch.full_like(mult, float(stair_turn_scale))), mult)
+        cost = cost * mult
+
+        robot = env.scene.get("robot") if isinstance(env.scene, dict) else getattr(env.scene, "robot", None)
+        if robot is None:
+            try:
+                robot = env.scene["robot"]
+            except Exception:
+                robot = None
+        rdata = getattr(robot, "data", None)
+        grav_raw = getattr(rdata, "projected_gravity_b", None) if rdata is not None else None
+        if grav_raw is not None:
+            g = tensor(grav_raw)
+            upright_gate = (-g[:, 2]).clamp(0.0, 0.7) / 0.7
+            cost = cost * upright_gate
+            if float(emergency_pitch_deg) > 0.0:
+                down = (-g[:, 2]).clamp_min(1.0e-6)
+                pitch = torch.atan2(g[:, 0].abs(), torch.hypot(g[:, 1], down))
+                emerg_gate = (
+                    1.0 - (pitch - math.radians(float(emergency_pitch_deg))).clamp_min(0.0) / math.radians(14.0)
+                ).clamp(0.0, 1.0)
+                cost = cost * emerg_gate
+
+        valid = self._step_seen >= 1
+        ep_len = getattr(env, "episode_length_buf", None)
+        if ep_len is not None:
+            valid = valid & (ep_len >= 2)
+        self.prev_force.copy_(latest_f.detach())
+        self._step_seen.add_(1)
+        return torch.where(valid, cost, 0.0)
+
+
+class LegTorqueRateL2(ManagerTermBase):
+    """Active mechanical compliance penalty on leg actuator torque rate ``||tau_t - tau_{t-1}||^2``.
+
+    Directly incentivizes active virtual-impedance yielding when wheels touch steps and melts
+    high-frequency torque chopping (880-1200 Nm/s) into smooth suspension motion, while relaxing
+    on upward stairs, active stair turns, spawn resets, and >40 deg downhill shove recoveries.
+    """
+
+    def __init__(self, cfg, env):
+        super().__init__(cfg, env)
+        params = getattr(cfg, "params", None)
+        acfg = params.get("asset_cfg") if isinstance(params, dict) else None
+        jids = getattr(acfg, "joint_ids", None) if acfg is not None else None
+        n_jnt = len(jids) if isinstance(jids, (list, tuple)) else 12
+        self.prev_torque = torch.zeros((env.num_envs, n_jnt), device=env.device, dtype=torch.float32)
+        self._step_seen = torch.zeros(env.num_envs, device=env.device, dtype=torch.long)
+
+    def reset(self, env_ids=None):
+        ids = env_indices(env_ids, self.prev_torque.shape[0], self.prev_torque.device)
+        self.prev_torque[ids] = 0.0
+        self._step_seen[ids] = 0
+
+    def __call__(
+        self,
+        env,
+        asset_cfg,
+        command_name: str = "base_velocity",
+        stair_turn_scale: float = LEG_TORQUE_RATE_STAIR_TURN_SCALE,
+        stair_turn_min_cmd: float = 0.25,
+        stairs_up_scale: float = LEG_TORQUE_RATE_STAIRS_UP_SCALE,
+        emergency_pitch_deg: float = STAIRS_DOWN_EMERGENCY_PITCH_DEG,
+        max_penalty: float = LEG_TORQUE_RATE_MAX_PENALTY,
+    ) -> torch.Tensor:
+        data = env.scene[asset_cfg.name].data
+        tau = tensor(data.applied_torque)[:, asset_cfg.joint_ids]
+        if self.prev_torque.shape != tau.shape or self.prev_torque.device != tau.device or self.prev_torque.dtype != tau.dtype:
+            self.prev_torque = torch.zeros_like(tau)
+        if self._step_seen.device != tau.device:
+            self._step_seen = self._step_seen.to(device=tau.device)
+
+        cost = (tau - self.prev_torque).square().sum(dim=1).clamp(max=float(max_penalty))
+        cost = _apply_leg_smoothness_scales(env, cost, command_name, stair_turn_scale, stair_turn_min_cmd, stairs_up_scale)
+
+        grav_raw = getattr(data, "projected_gravity_b", None)
+        if grav_raw is not None and float(emergency_pitch_deg) > 0.0:
+            g = tensor(grav_raw)
+            down = (-g[:, 2]).clamp_min(1.0e-6)
+            pitch = torch.atan2(g[:, 0].abs(), torch.hypot(g[:, 1], down))
+            emerg_gate = (
+                1.0 - (pitch - math.radians(float(emergency_pitch_deg))).clamp_min(0.0) / math.radians(14.0)
+            ).clamp(0.0, 1.0)
+            cost = cost * emerg_gate
+
+        valid = self._step_seen >= 1
+        ep_len = getattr(env, "episode_length_buf", None)
+        if ep_len is not None:
+            valid = valid & (ep_len >= 2)
+        self.prev_torque.copy_(tau.detach())
+        self._step_seen.add_(1)
+        return torch.where(valid, cost, 0.0)

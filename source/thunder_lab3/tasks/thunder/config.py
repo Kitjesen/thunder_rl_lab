@@ -13,11 +13,11 @@ import numpy as np
 import torch
 
 # Release version, task & schema identifiers
-VERSION = "0.0.14h"
+VERSION = "0.0.14i"
 LOCOMOTION_TASK_ID = "Thunder-Locomotion-v0"
 LEGACY_TASK_ID = "Thunder-Newpose-Newton3-v0"
 EXPERIMENT_NAME = "thunder_locomotion"
-TERRAIN_SCHEMA = "thunder_locomotion_v0_0_14h"
+TERRAIN_SCHEMA = "thunder_locomotion_v0_0_14i"
 PHYSICS_SCHEMA = "newton_mjwarp_triangle_v1"
 
 # PPO / MoE-CTS anti-divergence, annealing & blind-student balance
@@ -31,9 +31,9 @@ ENTROPY_ANNEAL_FRESH_END_ITER = 35000
 DESIRED_KL_INIT = 0.01
 DESIRED_KL_FINAL = 0.006
 STUDENT_ENC_LR_INIT = 1.0e-3
-STUDENT_ENC_LR_FINAL = 3.0e-4
-TEACHER_ENV_RATIO = 0.35              # 35/65 split boosts blind Student contact rollouts by +30%
-SYMMETRY_MIRROR_LOSS_COEF = 0.0       # Disabled (0.25-0.50 locked shared blind actor at symmetric stair Step-1; use data aug + physical rewards)
+STUDENT_ENC_LR_FINAL = 6.0e-4         # Keeps blind Student MoE encoder tracking Actor late into 2000-iter fine-tunes (closes -24 gap)
+TEACHER_ENV_RATIO = 0.25              # 25/75 split gives blind Student +15% more contact rollouts (closes Teacher-Student gap)
+SYMMETRY_MIRROR_LOSS_COEF = 0.06      # Gentle planar-gated mirror loss (planar_mask == 1 only; 0 on stairs) crushing flat left-yaw drift
 SYMMETRY_MIRROR_PLANAR_TOL_M = 0.03   # Max height-scan least-squares plane residual (m) qualifying as planar terrain for mirror loss
 WARMSTART_STAIR_HIGH_LEVEL_FRACTION = 0.65  # Balanced L6-L9 (18-25 cm) steep-stair init preventing cliff-freeze while keeping high 24 cm exposure
 WARMSTART_STAIR_HIGH_LEVEL_RANGE = (6, 9)
@@ -114,7 +114,7 @@ PURE_YAW_SPIN_MAX_RAD_S = 2.2
 STANDSTILL_TO_YAW_SNAP_PROB = 0.50         # Direct (0,0,0) -> (0,0,+-wz) step-snap chance on burst terrains
 STANDSTILL_TO_YAW_SNAP_MIN_RAD_S = 1.0
 STANDSTILL_TO_YAW_SNAP_MAX_RAD_S = 2.2
-FLAT_LOW_SPEED_BAND_PROB = 0.40            # 40% of flat non-burst moving resamples sample straight [0.25, 1.15] m/s, shattering 24:1 stair-only blind prior
+FLAT_LOW_SPEED_BAND_PROB = 0.50            # 50% of flat non-burst moving resamples sample straight [0.25, 1.15] m/s, eliminating flat-vs-stair MoE confusion
 FLAT_LOW_SPEED_RANGE_MPS = (0.25, 1.15)    # Exact overlap band with stair commands (0.3/0.6/0.8/1.0 m/s) eliminating flat crouch & phantom-wall retreat
 STAIR_MID_STOP_PROB = 0.12                 # Legacy mid-stair stop-and-go probability retained for CLI/unit compatibility
 STAIR_MID_STOP_MIN_S = 1.5
@@ -164,14 +164,24 @@ YAW_STALL_STAIR_SCALE = 2.5                # Strong 2.5x (-3.75) stair spot-yaw 
 YAW_STALL_STAIR_PROGRESS_RATIO = 0.65      # Require >=65% commanded yaw rate on stairs (blocks 4-wheel scrubbing trap on gentle 0.5-0.6 rad/s & 24 cm turns)
 YAW_STALL_STAIR_MOVING_SCALE = 1.5         # 1.5x (-2.25) stair moving-turn stall guard breaking the 5-14% moving-stair-turn lock (0 on flat)
 WHEEL_ACTION_RATE_L2_WEIGHT = -0.005       # Restored v0.0.7b baseline preserving 60-80 ms instant zero-ramp yaw snap
-FRESH_TOUCHDOWN_VEL_WEIGHT = -1.2          # 6x stronger foot-slam guard eliminating flat-spin stomping & stair bounce
-FRESH_TOUCHDOWN_STAIRS_DOWN_SCALE = 1.45   # 1.45x (-1.74) sweet-spot on stairs_down: trims single-step calf landing regen without stalling or pulling rear legs back
-STAIRS_DOWN_SOFT_DESCENT_WEIGHT = -3.0     # Strong stairs_down guard: >=3-wheel air, >650 N slam, plunge/rebound & pitch whip
-STAIRS_DOWN_IMPACT_THRESHOLD_N = 650.0     # Zero penalty on soft <=650 N step-downs; sharply curbs 2800-3250 N drops
-STAIRS_DOWN_IMPACT_SCALE_N = 350.0         # Normalized excess scale for per-wheel landing impact on stairs_down
+FRESH_TOUCHDOWN_VEL_WEIGHT = -1.65         # Cushions wheel-to-ground impact speed across flat, UP & DN without inducing top-edge stall
+FRESH_TOUCHDOWN_VEL_THRESHOLD_MPS = 0.12   # Lowered 0.15->0.12 m/s deadband catching soft-audible tread slaps cleanly
+FRESH_TOUCHDOWN_L1_SCALE = 0.30            # Linear excess slope giving live gradient on moderate 0.25-0.80 m/s landing thuds
+FRESH_TOUCHDOWN_STAIRS_DOWN_SCALE = 1.55   # 1.55x (-2.56 eff) on stairs_down cutting 2.0-3.0 m/s step-down slams while staying stall-free
+STAIRS_DOWN_SOFT_DESCENT_WEIGHT = -3.0     # Strong stairs_down guard: >=3-wheel air, >420 N slam, plunge/rebound & pitch whip
+STAIRS_DOWN_IMPACT_THRESHOLD_N = 420.0     # Clears smooth 240-380 N weight transfer; catches audible 450-4598 N step-down thuds
+STAIRS_DOWN_IMPACT_SCALE_N = 260.0         # Normalized excess scale for per-wheel landing impact on stairs_down
 STAIRS_DOWN_MAX_VZ_MPS = 0.72              # Clears smooth 0.95 m/s 17cm & 0.65 m/s 24cm steady descent while curbing ballistic plunges & bounces
-STAIRS_DOWN_MAX_LEG_VEL_RAD_S = 5.8        # Sweet-spot 5.8 rad/s deadband curbing 8-9 rad/s calf snaps while keeping 0.39+ m/s 24cm descents
-STAIRS_DOWN_LEG_VEL_SCALE_RAD_S = 2.6      # Smooth damping scale above 5.8 rad/s cushioning RS04 step-down landings (released >40 deg shove pitch)
+STAIRS_DOWN_MAX_LEG_VEL_RAD_S = 5.0        # Cushions 5.0-9.0 rad/s eccentric calf snaps into soft yielding landings (released >40 deg shove)
+STAIRS_DOWN_LEG_VEL_SCALE_RAD_S = 2.4      # Smooth damping scale above 5.0 rad/s cushioning RS04 step-down landings (released >40 deg shove pitch)
+WHEEL_IMPACT_RATE_WEIGHT = -0.35           # Direct 200 Hz (5 ms substep) positive contact force-jump (dF+/dt) acoustic thud suppressor
+WHEEL_IMPACT_RATE_THRESHOLD_N = 200.0      # 40 kN/s deadband: zero cost on flat & soft rolling landings, sharply curbs 200-920 kN/s slams
+WHEEL_IMPACT_RATE_SCALE_N = 220.0          # Normalized excess scale for substep positive contact force jump (N / 5 ms)
+WHEEL_IMPACT_RATE_L1_SCALE = 0.25          # Linear slope ensuring live gradient on moderate 220-450 N/5ms audible slaps
+WHEEL_IMPACT_RATE_STAIRS_DOWN_SCALE = 1.60 # 1.60x (-0.56 eff) on stairs_down directly slashing 486-920 kN/s downhill slams
+WHEEL_IMPACT_RATE_STAIRS_UP_SCALE = 0.45   # Gentle 0.45x (-0.16 eff) on stairs_up cushioning 232-361 kN/s tread stomps without risking 24cm climb
+WHEEL_IMPACT_RATE_STAIR_TURN_SCALE = 0.45  # Relaxes impact-rate guard during active stair turns (|cmd_wz|>=0.25) preserving 16/16 agility
+WHEEL_IMPACT_RATE_MAX_PENALTY = 16.0       # Per-env cap bounding extreme multi-wheel impact impulses
 STAIRS_DOWN_EMERGENCY_PITCH_DEG = 40.0     # Attenuates leg-vel & vz penalties above 40 deg nose-dive so C8_02 downhill shove catch rolls under CG cleanly
 STAIRS_DOWN_ENDO_FLIP_TILT_DEG = 68.0      # Early downhill endo-flip termination matching MuJoCo 70 deg tilt limit with 2 deg safety margin
 STAIRS_DOWN_ENDO_BRAKE_MIN_WHEEL_RAD_S = 6.5  # Active forward front-wheel catch speed during downhill nose-dive (proven counterfactual >=+5 rad/s -> 51 deg survival)
@@ -199,11 +209,11 @@ STAIR_RISER_IMPACT_THRESHOLD_N = 300.0     # Free <=300 N brisk climbing touches
 STAIR_RISER_IMPACT_SCALE_N = 250.0         # Smooth quadratic excess scale curbing heavy riser ramming on long/wide stairs
 STAIR_RISER_IMPACT_WEIGHT = -0.25          # Balanced riser anti-slam discipline without inducing airborne hover-dodging or Step-1 belly slams
 STAIR_RISER_IMPACT_MAX_PENALTY = 8.0
-HIP_TORQUE_DEADBAND_NM = 17.5              # Clears 12-16 Nm upright gravity support on 49.15 kg chassis (front+rear inward stance) while capping >=20 Nm clamping
-HIP_TORQUE_DEADBAND_WEIGHT = -1.8e-3       # Balanced hip clamping guard above 17.5 Nm deadband
+HIP_TORQUE_DEADBAND_NM = 15.5              # Clears 12-15 Nm upright gravity support on 49.15 kg chassis while sealing 14h's flat_hip_10=615 leakage
+HIP_TORQUE_DEADBAND_WEIGHT = -1.8e-3       # Balanced hip clamping guard above 15.5 Nm deadband
 HIP_TORQUE_FLAT_SCALE = 1.0                # Neutral 1.0x scale on flat straight cruising (no artificial penalty on upright gravity support)
-HIP_TORQUE_NON_SMOOTH_SCALE = 0.25         # Gentle 0.25x straight-stair hip anti-pinch above 17.5 Nm eliminating static inward tire clamping
-HIP_TORQUE_NON_SMOOTH_DEADBAND_NM = 17.5   # Clears normal <=17.5 Nm stair lateral bracing while trimming heavy static inward tire clamping
+HIP_TORQUE_NON_SMOOTH_SCALE = 0.25         # Gentle 0.25x straight-stair hip anti-pinch above 15.5 Nm eliminating static inward tire clamping
+HIP_TORQUE_NON_SMOOTH_DEADBAND_NM = 15.5   # Clears normal <=15.5 Nm stair lateral bracing while trimming heavy static inward tire clamping
 HIP_TORQUE_DEADBAND_MAX_PENALTY = 5000.0   # Per-env cap bounding extreme collision torque spikes
 FLAT_LEG_TORQUE_STRAIGHT_SCALE = 4.0       # 4.0x thigh/calf torque L2 strictly on steady straight flat cruise locking flat heat <1050/1350/1550
 FLAT_STEADY_VEL_ERR_STD = 0.45             # Velocity-error gate relaxing flat torque/wheel-fight costs during 0->3.0 m/s launches
@@ -215,7 +225,7 @@ REGEN_BUS_POWER_SCALE_W = 150.0            # Tight total bus regen excess scale
 REGEN_JOINT_POWER_THRESHOLD_W = 90.0       # Free <=90 W single-motor regen; curbs 250-2600 W calf/wheel back-EMF spikes
 REGEN_JOINT_POWER_SCALE_W = 70.0           # Balanced per-joint regen excess scale curbing single-calf landing snaps without inducing stairs_down stall
 REGEN_STAIRS_DOWN_BUS_THRESHOLD_W = 230.0  # Balanced RS04 stairs_down bus threshold trimming landing spikes while preserving fast descent tracking
-REGEN_STAIRS_DOWN_JOINT_THRESHOLD_W = 85.0 # Curbs 450-630 W single-calf RS04 landing snaps while leaving smooth brisk descent free
+REGEN_STAIRS_DOWN_JOINT_THRESHOLD_W = 105.0 # Stops 14-15 Hz single-calf torque-chopping tremor on soft step-downs while keeping bus OVP intact
 REGEN_POWER_BARRIER_WEIGHT = -1.85         # Restored 14a sweet-spot regen weight preserving 16/16 turns, 9/10 wet 24cm & fast descents
 REGEN_POWER_BARRIER_LINEAR_KNEE = 1.0      # Quadratic for x <= 1, continuous linear slope 2*x-1 above
 REGEN_POWER_BARRIER_MAX_PENALTY = 140.0    # High cap preserving live gradient past 2000 W single-joint / 3500+ W bus slams
@@ -237,11 +247,11 @@ KNEE_COLLAPSE_STAIRS_DOWN_TRAILING_MIN_CALF_RAD = 1.30  # Trailing knee floor un
 KNEE_COLLAPSE_STAIRS_DOWN_LEADING_MIN_CALF_RAD = 1.25   # Leading (downhill) axle soft-absorption floor on stairs_down (clears 24 cm step-down cushion)
 KNEE_COLLAPSE_STAIRS_DOWN_TRAILING_THIGH_MARGIN_RAD = 0.45  # Generous thigh backup margin (world-frame stair_world_posture_l2 owns exact wheel-under-hip geometry)
 KNEE_COLLAPSE_STAIRS_DOWN_SCALE = 0.0      # Disabled lower-calf/thigh conflict on stairs_down (keeps only >2.82 rad anti-inversion ceiling; positive upright progress owns descent posture)
-KNEE_COLLAPSE_STAIRS_UP_MIN_CALF_RAD = 1.00  # Clears normal 1.03-1.12 rad 24cm step-up tuck (zero Step-1 hang) while blocking <1.0 rad crush
+KNEE_COLLAPSE_STAIRS_UP_MIN_CALF_RAD = 1.12  # Blocks late <1.0 rad UP24 knee sag while clearing normal 1.12+ rad Step-1 tuck without belly hang
 KNEE_COLLAPSE_STAIRS_UP_SCALE = 0.25       # Restored 14a 0.25x (-3.75 eff) stairs_up safety floor (exempt on |wz|>=0.25 turns)
 KNEE_COLLAPSE_GUARD_L2_WEIGHT = -15.0      # Steep unilateral wall below 1.65 rad on flat/slopes (+ anti-hyperextension & stairs_up safety floor)
 STAIR_UPRIGHT_PROGRESS_WEIGHT = 6.50       # High-gain positive (speed_progress x upright_score) without negative parking cliff
-STAIR_UPRIGHT_PROGRESS_UP_SCALE = 0.35     # Balanced +2.28 positive uphill chest-lift & calf-verticality bonus on straight stairs_up
+STAIR_UPRIGHT_PROGRESS_UP_SCALE = 0.45     # Boosted +2.93 positive uphill chest-lift & calf-verticality bonus breaking 17.5 cm chest plateau
 STAIR_UPRIGHT_TARGET_DOWN_COS = 0.78       # Full 1.0 score when world -u_calf_z >= 0.78 (|ca_w| <= 38.7 deg, closing -45 deg downhill drag loophole)
 STAIR_UPRIGHT_COS_STD = 0.22               # Sharp Gaussian core pulling -65..-39 deg calves crisp & upright
 STAIR_UPRIGHT_COS_FLOOR = -0.15            # Non-vanishing linear gradient floor down to -98 deg shrimp-tail fold
@@ -250,8 +260,8 @@ STAIR_UPRIGHT_LAG_STD_M = 0.07             # Smooth Gaussian core pulling traili
 STAIR_UPRIGHT_LAG_SPAN_M = 0.42            # Non-vanishing linear gradient span out to 48 cm behind hip (covers worst-case 42 cm drag)
 STAIR_UPRIGHT_DOWN_TARGET_PITCH_DEG = 22.0 # Proud downhill chassis poise (<=22 deg matches 14a; closes 14f's 29-33 deg nose-dive loophole; exempt >40 deg shove)
 STAIR_UPRIGHT_DOWN_PITCH_STD_DEG = 7.0     # Smooth Gaussian taper above 22 deg downhill pitch
-STAIR_UPRIGHT_UP_TARGET_FRONT_H_M = 0.21   # Realistic athletic 21 cm front hip-to-wheel target on straight stairs_up (lifts 15.8->20+ cm without Step-1 hang)
-STAIR_UPRIGHT_UP_FRONT_H_STD_M = 0.08      # Smooth Gaussian scale lifting front axle clearance on 17-24 cm climbs without stall cliffs
+STAIR_UPRIGHT_UP_TARGET_FRONT_H_M = 0.22   # Proud 22 cm front hip-to-wheel target on straight stairs_up lifting 17.5->20+ cm cleanly
+STAIR_UPRIGHT_UP_FRONT_H_STD_M = 0.045     # Sharpened Gaussian scale (0.08->0.045) doubling chest-lift gradient at 17.5 cm without stall cliffs
 STAIR_WORLD_POSTURE_WEIGHT = -0.24         # Legacy negative posture constant (retired from FreshRewardsCfg in v0.0.13w)
 STAIR_WORLD_POSTURE_TRAILING_MIN_DOWN_COS = 0.54  # World -u_calf_z >= 0.54 (|ca_w| <= 57.3 deg) clearing dn17/dn24 step transitions while crushing -75..-115 deg drag
 STAIR_WORLD_POSTURE_LEADING_MIN_DOWN_COS = 0.52   # World -u_calf_z >= 0.52 (|ca_w| <= 58.7 deg) on stairs_down leading legs
@@ -266,7 +276,7 @@ URDF_WHEEL_AXIS_SIGNS = (1.0, -1.0, 1.0, -1.0)  # FR(+Y), FL(-Y), RR(+Y), RL(-Y)
 
 # Initial curriculum & 49.15 kg Thunder V5 contact/torque scaling (measured across 7 Newton terrains)
 MAX_INIT_TERRAIN_LEVEL = 1    # Start on L0-L1 (5-7 cm) so POSE stabilizes before climbing to L9
-CONTACT_FORCE_THRESHOLD_N = 1000.0  # ~2.07x static weight (482 N): clears L7/L9 p99.5 (828-889 N), guards >100 kgf/wheel impacts
+CONTACT_FORCE_THRESHOLD_N = 700.0   # ~1.45x static weight (482 N): clears smooth climb load while cushioning 700-1800 N audible tread stomps
 UNDESIRED_CONTACT_THRESHOLD_N = 25.0  # Tighter stair/rough threshold catching 30-50 N calf rubs while clearing <25 N mesh noise
 UNDESIRED_CONTACT_FORCE_SCALE_N = 250.0  # Linear excess-force ramp above threshold so 1,000 N shin smashes pay ~5x more than light rubs
 UNDESIRED_CONTACT_MAX_FORCE_PENALTY = 4.0  # Per-body excess-force cap preventing fallen-robot value-function spikes
@@ -300,11 +310,11 @@ FRESH_HIP_STAIR_YAW_WALL_SCALE = 0.15    # Relaxes outward/over-inward hip walls
 FRESH_HIP_STAIR_YAW_SCALE = 0.35         # Relaxes overall hip deviation cost to 0.35x strictly on active stair turns (1.0x on flat & straight)
 FLAT_MOVE_HIP_OUTWARD_MARGIN_RAD = 0.105 # Pulls BOTH front & rear flat tracks cleanly inside <=53 cm (fixes 55-57 cm rear track width)
 FLAT_MOVE_HIP_OUTWARD_L1_EXTRA = 3.0     # Smooth progressive L1 restoring slope on flat whenever hips drift wider than 0.105 rad
-FLAT_MOVE_HIP_OUTWARD_L2_EXTRA = 24.0    # Softer quadratic restoring slope eliminating 40.0 stiff-wall flat micro-jitter
+FLAT_MOVE_HIP_OUTWARD_L2_EXTRA = 18.0    # Softer quadratic restoring slope eliminating 24.0 flat micro-jitter & rear-track bounce
 FLAT_MOVE_HIP_MIN_SPEED_MPS = 0.0        # Active across full flat speed range (standstill through 3.5 m/s)
-STAIR_UP_HIP_OUTWARD_MARGIN_RAD = 0.040  # Gentle anti-crab-splay guard on straight stairs_up (~54.5 cm track; exempt on |cmd_wz|>=0.20 turns)
-STAIR_UP_HIP_OUTWARD_L1_EXTRA = 2.0      # Gentle L1 slope pulling 65 cm stairs_up front crab-splay inside <=57.5 cm without stiffening wet 24cm
-STAIR_UP_HIP_OUTWARD_L2_EXTRA = 12.0     # Moderate quadratic anti-splay wall on straight stairs_up (exempt on turns)
+STAIR_UP_HIP_OUTWARD_MARGIN_RAD = 0.0    # Neutral vertical margin (0.0 rad): rescues wet mu045 24cm bracing while still blocking outward splay
+STAIR_UP_HIP_OUTWARD_L1_EXTRA = 1.0      # Gentle L1 slope preventing severe outward crab-splay on straight stairs_up without stiffening wet 24cm
+STAIR_UP_HIP_OUTWARD_L2_EXTRA = 5.0      # Gentle quadratic anti-splay wall on straight stairs_up (exempt on turns)
 FLAT_HIGHSPEED_HIP_MIN_SCALE = 2.0       # Minimum hip_deviation_l1 scale on flat high-speed cornering (||cmd_xy||>=1.2 m/s) so turning never relaxes hip splay guard
 FRESH_EXCESS_TILT_WEIGHT = -8.0          # Quadratic penalty beyond pitch > 48 deg or roll > 10 deg (14 deg level-chassis guard on stair turns)
 FRESH_MAX_PITCH_DEG = 48.0               # Clears straight 24 cm narrow-tread stairs (40.6-43.8 deg slope + 45-48 deg descent) without forcing sideways crabbing
@@ -355,16 +365,20 @@ FRESH_SMOOTH_LEG_VEL_SCALE = 20.0            # -0.02 on flat & smooth slopes (al
 # Smooth-terrain 4-wheel traction, stair-descent grounding, surface-normal height ref, and obstacle stepping cadence
 FRESH_ACTION_RATE_L2_WEIGHT = -0.010         # Keeps crisp wheel yaw/braking response while guarding global spikes
 FRESH_ACTION_SMOOTHNESS_L2_WEIGHT = -0.018   # Global 2nd-order smoothness covering wheels + legs
-LEG_ACTION_RATE_L2_WEIGHT = -0.014           # Full 14d-grade 1st-diff leg smoothness on flat & stairs_down (0.0x released on stairs_up!)
-LEG_ACTION_RATE_STAIRS_UP_SCALE = 0.0        # Complete 1st-order release on stairs_up preserving 0/10 24cm climb agility
+LEG_ACTION_RATE_L2_WEIGHT = -0.012           # Silky 1st-diff leg smoothness on flat & stairs_down with narrowed stairs_up cliff
+LEG_ACTION_RATE_STAIRS_UP_SCALE = 0.12       # Gentle 0.12x (-0.00144) on stairs_up eliminating flat-vs-stair 0/1 cliff while keeping 24cm reflexes fast
 LEG_ACTION_RATE_MAX_PENALTY = 25.0           # Per-env cap on leg_action_rate_l2
-LEG_ACTION_SMOOTHNESS_L2_WEIGHT = -0.072     # Full 14d-grade 2nd-diff leg damping on flat & stairs_down (~0.30/11 Hz) with 0.20x release on stairs_up
-LEG_ACTION_SMOOTHNESS_STANCE_SCALE = 1.55    # 1.55x stronger 2nd-diff smoothness on grounded stance legs (1.0x on swing legs)
-LEG_ACTION_STAIRS_UP_SCALE = 0.20            # Strong 0.20x release of leg smoothness & joint_acc on stairs_up (zero 24cm touch-reflex numbing)
+LEG_ACTION_SMOOTHNESS_L2_WEIGHT = -0.052     # Balanced 2nd-diff leg damping on flat & stairs_down paired with active torque-rate compliance
+LEG_ACTION_SMOOTHNESS_STANCE_SCALE = 1.50    # 1.50x stronger 2nd-diff smoothness on grounded stance legs (1.0x on swing legs)
+LEG_ACTION_STAIRS_UP_SCALE = 0.35            # Narrowed 2.86x flat-vs-stair ratio trimming UP17/24 act_jerk without numbing 24cm reflexes
 LEG_ACTION_SMOOTHNESS_MAX_PENALTY = 50.0     # Per-env cap on leg_action_smoothness_l2
 LEG_ACTION_STAIR_TURN_SCALE = 0.50           # Relaxes leg smoothness/acc penalties to 0.50x during active stair turns (|cmd_wz|>=0.25)
-FRESH_LEG_JOINT_ACC_L2_WEIGHT = -2.4e-7      # Full 14d-grade physical leg joint-acc damping on flat & stairs_down (0.20x released on stairs_up)
+FRESH_LEG_JOINT_ACC_L2_WEIGHT = -2.2e-7      # Physical leg joint-acc damping on flat & stairs_down (0.35x on stairs_up)
 FRESH_LEG_JOINT_ACC_MAX_PENALTY = 2.0e5      # Per-env cap bounding rare contact impulse acceleration spikes
+LEG_TORQUE_RATE_L2_WEIGHT = -4.5e-5          # Active compliance penalty on ||tau_leg(t)-tau_leg(t-1)||^2 rewarding soft yielding on touchdown
+LEG_TORQUE_RATE_STAIRS_UP_SCALE = 0.35       # Gentle 0.35x on stairs_up trimming 1200 Nm/s stomps while keeping full 24cm climb power
+LEG_TORQUE_RATE_STAIR_TURN_SCALE = 0.45      # Relaxes compliance penalty during active stair turns preserving 16/16 crisp agility
+LEG_TORQUE_RATE_MAX_PENALTY = 30000.0        # Per-env cap (~-1.35/step max) preventing fallen-robot value-function spikes
 FRESH_SMOOTH_WHEEL_AIR_WEIGHT = -1.00        # Per airborne wheel (<10 N) on flat (-1.00/wheel pins all 4 wheels at high speed)
 FLAT_STAND_WHEEL_AIR_SCALE = 5.0             # 5x (-5.0/wheel) on flat standing/decelerated e-stop -> forces quiet wheel micro-roll instead of post-stop stomp
 FLAT_STAND_WHEEL_AIR_VEL_STD = 0.60          # Smooth Gaussian ramp over ||v_xy|| so low-speed stop gets full 5x while 3-4 m/s brake peak stays unclipped
@@ -377,7 +391,7 @@ FRESH_HEIGHT_TOLERANCE = 0.020               # Deadband [0.430, 0.470] m prevent
 FRESH_HEIGHT_STAIR_YAW_UP_BONUS_M = 0.050    # Extra +5 cm upward clearance tolerance during active stair turns (allows raising chassis over step nosings)
 FRESH_HEIGHT_FINAL_SCALE = 15.0              # Base-height curriculum ramps from 1x (-1.0) to 15x (-15.0)
 FRESH_HEIGHT_MAX_REF_SPEED = 2.0             # Clears 1.29 m/s vertical rate at 2.0 m/s on 40-deg downslopes without lag dropout
-FRESH_HEIGHT_MAX_REF_LAG = 0.15
+FRESH_HEIGHT_MAX_REF_LAG = 0.26              # Keeps CroppedGroundHeight active across 24 cm step drops (fixes DN24 32.2 cm clr sag)
 FRESH_HEIGHT_MIN_NORMAL_COS = math.cos(math.radians(45.0))
 FRESH_OBSTACLE_TROT_WEIGHT = 0.18            # Gentle diagonal step nudge without rewarding prolonged 40% double-airborne "踩空" hovering
 FRESH_OBSTACLE_STRIDE_WEIGHT = 2.0           # Bounded step clearance bonus eliminating mid-air hover-farming & 19.7% Step-1 belly slams

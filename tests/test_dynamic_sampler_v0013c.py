@@ -85,7 +85,7 @@ class DynamicSamplerOfflineTests(unittest.TestCase):
         self.assertAlmostEqual(sum(san["maneuver_probs"]["stair_submix_probs"]), 1.0, places=9)
         self.assertLessEqual(
             san["friction_probs"]["low_friction_prob"] + san["friction_probs"]["split_friction_prob"],
-            0.42 + 1e-6,
+            0.36 + 1e-6,
         )
         for bad in DYNAMIC_REWARD_FORBIDDEN_TERMS:
             self.assertNotIn(bad, san["reward_multipliers"])
@@ -225,12 +225,20 @@ class DynamicSamplerOfflineTests(unittest.TestCase):
         self.assertAlmostEqual(w1["reward_multipliers"]["regen_bus_power_barrier_l2"], 0.85, places=6)
         self.assertGreaterEqual(len(w1["reasons"]), 5)
 
-        # Brisk downstairs (dn095=0.58, C2_03 healthy) with high S2/C8_02 regen DOES boost regen multiplier.
+        # Brisk downstairs (dn095=0.58, C2_03 healthy) with high S2/C8_02 regen DOES boost regen multiplier (capped <=1.15x).
         w_reg = compute_dynamic_weights_from_eval(
             {"c2_03_status": "WARN_HW", "dn17_095_vx": 0.58, "s2_reg_w": 750.0, "c8_02_reg_w": 3000.0},
             source_ckpt="model_751.pt",
         )
-        self.assertGreater(w_reg["reward_multipliers"]["regen_bus_power_barrier_l2"], 1.15)
+        self.assertGreaterEqual(w_reg["reward_multipliers"]["regen_bus_power_barrier_l2"], 1.14)
+        self.assertLessEqual(w_reg["reward_multipliers"]["regen_bus_power_barrier_l2"], 1.15 + 1e-6)
+        # Early flat hip-heat guard (>200) + elevated flat floor (>=1.45 when stairs boosted)
+        w_hip = compute_dynamic_weights_from_eval(
+            {"flat_heat_10": 1162.0, "flat_hip_10": 615.0, "flat_heat_20": 1350.0},
+            source_ckpt="model_2000.pt",
+        )
+        self.assertGreater(w_hip["reward_multipliers"]["hip_torque_deadband_l2"], 1.25)
+        self.assertGreaterEqual(w_hip["terrain_multipliers"]["flat"], 1.45)
 
         # Flat low-speed stall guard (v0.0.13h): when flat vx=0.60 stalls (-0.30) with low hip heat (393),
         # relax hip_torque_deadband_l2 -> 0.85 instead of piling extra torque penalty onto stalling flat envs.
@@ -331,11 +339,11 @@ class V0013cRewardTermsTests(unittest.TestCase):
         torch.testing.assert_close(reg[2], reg[0] * 1.55, atol=1e-4, rtol=0)
         self.assertGreater(float(reg[3]), 15.0)
 
-        # 2b. v0.0.14c stairs_down_soft_descent leg compression velocity guard (5.8 rad/s deadband, scale=2.6) +
+        # 2b. v0.0.14i stairs_down_soft_descent leg compression velocity guard (5.0 rad/s deadband, scale=2.4) +
         #     stair pure-yaw 2.5x boost + stair_riser_impact_l2 pure-yaw exemption.
         sd_forces = torch.zeros(2, 4, 3)
         sd_forces[:, :, 2] = 300.0
-        sd_dq = torch.tensor([[4.5, -5.8, 3.0, -3.0], [8.4, -5.8, 0.0, 0.0]])  # env1: (8.4-5.8)/2.6 = 1 -> +1.0
+        sd_dq = torch.tensor([[4.5, -5.0, 3.0, -3.0], [7.4, -5.0, 0.0, 0.0]])  # env1: (7.4-5.0)/2.4 = 1 -> +1.0
         sd_env = NS(
             num_envs=2,
             device="cpu",
@@ -546,10 +554,10 @@ class V0013cRewardTermsTests(unittest.TestCase):
         torch.testing.assert_close(knee_pen[0], torch.tensor(0.0), atol=1e-6, rtol=0)
         self.assertGreater(float(knee_pen[1]), 0.05)
 
-        # 2. stairs_down_soft_descent emergency nose-dive attenuation: at pitch=28 deg leg_vel=8.8 pays 1.0;
+        # 2. stairs_down_soft_descent emergency nose-dive attenuation: at pitch=28 deg leg_vel=7.4 pays 1.0;
         #    at pitch=58 deg (>56 deg emergency anti-flip) leg_vel penalty attenuates to 0.0.
         sd_f = torch.zeros(2, 4, 3); sd_f[:, :, 2] = 300.0
-        sd_dq = torch.tensor([[8.4, 0.0, 0.0, 0.0], [8.4, 0.0, 0.0, 0.0]])
+        sd_dq = torch.tensor([[7.4, 0.0, 0.0, 0.0], [7.4, 0.0, 0.0, 0.0]])
         g_em = torch.tensor([
             [math.sin(math.radians(28.0)), 0.0, -math.cos(math.radians(28.0))],
             [math.sin(math.radians(58.0)), 0.0, -math.cos(math.radians(58.0))],

@@ -27,9 +27,9 @@ DYNAMIC_TERRAIN_MAX_MULT = 2.50
 DYNAMIC_REWARD_MIN_MULT = 0.65
 DYNAMIC_REWARD_MAX_MULT = 1.50
 DYNAMIC_FRICTION_MIN_PROB = 0.18
-DYNAMIC_FRICTION_MAX_LOW_PROB = 0.30
-DYNAMIC_FRICTION_MAX_SPLIT_PROB = 0.16
-DYNAMIC_FRICTION_MAX_SUM_PROB = 0.42
+DYNAMIC_FRICTION_MAX_LOW_PROB = 0.26
+DYNAMIC_FRICTION_MAX_SPLIT_PROB = 0.12
+DYNAMIC_FRICTION_MAX_SUM_PROB = 0.36
 DYNAMIC_REWARD_FORBIDDEN_TERMS = frozenset({
     "lin_vel_z_l2",
     "cropped_ground_height",
@@ -467,7 +467,7 @@ def compute_dynamic_weights_from_eval(
                     1.0,
                     max((s2_reg - 500.0) / 300.0, (c8_02_reg - 1900.0) / 1000.0, (c2_06_reg - 900.0) / 500.0),
                 )
-                r_target["regen_bus_power_barrier_l2"] = max(r_target["regen_bus_power_barrier_l2"], 1.0 + 0.25 * reg_sev)
+                r_target["regen_bus_power_barrier_l2"] = max(r_target["regen_bus_power_barrier_l2"], 1.0 + 0.15 * reg_sev)
             reasons.append(f"downstairs(C2_03_fail={c2_03_fail},C8_02_fail={c8_02_fail},dn095={dn17_095_vx:.2f},S2={s2_reg:.0f}W,C802={c8_02_reg:.0f}W)->boost down" + ("+regen" if regen_high else ""))
 
     # 5. Upward stair velocity tracking (17/24cm)
@@ -479,20 +479,21 @@ def compute_dynamic_weights_from_eval(
         r_target["track_lin_vel_xy_exp"] = max(r_target["track_lin_vel_xy_exp"], 1.0 + 0.25 * sev)
         reasons.append(f"stair_speed(up17={up17_vx:.2f},up24={up24_vx:.2f})->boost track_lin+up")
 
-    # 6. Flat copper heat (0.6/1.0/2.0 m/s) & flat speed tracking (0.6/3.0 m/s)
+    # 6. Flat copper heat (0.6/1.0/2.0 m/s), hip thermal leakage, & flat speed tracking (0.6/3.0 m/s)
     h06 = _f("flat_heat_06", 950.0)
     h10 = _f("flat_heat_10", 1200.0)
     h20 = _f("flat_heat_20", 1600.0)
-    hip10 = _f("flat_hip_10", 600.0)
+    hip10 = _f("flat_hip_10", 100.0)
     vx30_r = _f("flat_vx30_ratio", 0.96)
     vx06_r = _f("flat_vx06_ratio", 0.90)
-    if h06 > 1150.0 or h10 > 1300.0 or h20 > 1650.0 or vx30_r < 0.92 or vx06_r < 0.84:
+    if h06 > 1150.0 or h10 > 1300.0 or h20 > 1650.0 or hip10 > 200.0 or vx30_r < 0.92 or vx06_r < 0.84:
         sev = min(
             1.0,
             max(
                 (h06 - 1100.0) / 500.0,
                 (h10 - 1250.0) / 1000.0,
                 (h20 - 1600.0) / 700.0,
+                (hip10 - 180.0) / 500.0,
                 (0.95 - vx30_r) / 0.20,
                 (0.88 - vx06_r) / 0.15,
             ),
@@ -501,11 +502,11 @@ def compute_dynamic_weights_from_eval(
         if vx06_r < 0.78:
             # Never pile extra hip torque penalty onto a stalling/hesitant flat low-speed band.
             r_target["hip_torque_deadband_l2"] = min(r_target["hip_torque_deadband_l2"], 0.85)
-        elif hip10 > 650.0:
+        elif hip10 > 200.0:
             r_target["hip_torque_deadband_l2"] = max(r_target["hip_torque_deadband_l2"], 1.0 + 0.40 * sev)
         if vx30_r < 0.92 or vx06_r < 0.84:
             r_target["track_lin_vel_xy_exp"] = max(r_target["track_lin_vel_xy_exp"], 1.0 + 0.20 * sev)
-        flat_act = "+relax_hip" if vx06_r < 0.78 else ("+hip_deadband" if hip10 > 650.0 else "")
+        flat_act = "+relax_hip" if vx06_r < 0.78 else ("+hip_deadband" if hip10 > 200.0 else "")
         reasons.append(
             f"flat(h10={h10:.0f}/hip={hip10:.0f},h20={h20:.0f},vx06={vx06_r*100:.0f}%,vx30={vx30_r*100:.0f}%)->boost flat{flat_act}"
         )
@@ -521,11 +522,11 @@ def compute_dynamic_weights_from_eval(
         reasons.append(f"wet_ice(mu045={mu045_stp:.0f}/10,C504_fail={c5_04_fail},C505_fail={c5_05_fail})->boost friction DR")
 
     # Gently trim secondary mastered terrains when primary targets are boosted so budget actually shifts,
-    # and enforce a flat floor >= 1.10 so boosted stairs never dilute flat below ~17% (prevents late flat_heat_20 creep).
+    # and enforce a flat floor >= 1.45 so boosted stairs never dilute flat below ~20-22% (eliminates blind flat-vs-stair confusion).
     primary_boosted = any(t_target[k] > 1.15 for k in ("flat", "pyramid_stairs", "pyramid_stairs_inv", "long_stairs_up", "wide_stairs_up", "wide_stairs_down"))
     if primary_boosted:
         if "flat" in t_target:
-            t_target["flat"] = max(t_target["flat"], 1.18)
+            t_target["flat"] = max(t_target["flat"], 1.45)
         for sec in ("boxes", "random_rough", "skew_threshold", "shallow_gutter", "offset_pavers", "wave"):
             if sec in t_target:
                 t_target[sec] = 0.65
