@@ -259,7 +259,9 @@ from .config import (
     STAIR_UPRIGHT_COS_FLOOR,
     STAIR_UPRIGHT_COS_STD,
     STAIR_UPRIGHT_DOWN_PITCH_STD_DEG,
+    STAIR_UPRIGHT_DOWN_ROLL_STD_DEG,
     STAIR_UPRIGHT_DOWN_TARGET_PITCH_DEG,
+    STAIR_UPRIGHT_DOWN_TARGET_ROLL_DEG,
     STAIR_UPRIGHT_LAG_SPAN_M,
     STAIR_UPRIGHT_LAG_STD_M,
     STAIR_UPRIGHT_PROGRESS_UP_SCALE,
@@ -731,6 +733,8 @@ class FreshRewardsCfg(RewardsCfg):
                 'down_pitch_std_deg':STAIR_UPRIGHT_DOWN_PITCH_STD_DEG,
                 'target_roll_deg':STAIR_UPRIGHT_TARGET_ROLL_DEG,
                 'roll_std_deg':STAIR_UPRIGHT_ROLL_STD_DEG,
+                'down_target_roll_deg':STAIR_UPRIGHT_DOWN_TARGET_ROLL_DEG,
+                'down_roll_std_deg':STAIR_UPRIGHT_DOWN_ROLL_STD_DEG,
                 'emergency_pitch_deg':STAIRS_DOWN_EMERGENCY_PITCH_DEG,
                 'up_target_front_h_m':STAIR_UPRIGHT_UP_TARGET_FRONT_H_M,
                 'up_front_h_std_m':STAIR_UPRIGHT_UP_FRONT_H_STD_M})

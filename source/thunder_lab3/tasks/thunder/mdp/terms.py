@@ -2476,23 +2476,23 @@ def _flat_steady_straight_gate(
             not_transient = (timer <= 0.0).to(dtype)
     vel_gate = torch.ones_like(straight_gate)
     standing_settled = torch.zeros(cmd.shape[0], dtype=torch.bool, device=cmd.device)
-    if float(vel_err_std) > 0.0:
-        robot = env.scene["robot"] if isinstance(env.scene, dict) else getattr(env.scene, "robot", None)
-        if robot is None:
-            try:
-                robot = env.scene["robot"]
-            except Exception:
-                robot = None
-        data = getattr(robot, "data", None)
-        if data is not None and getattr(data, "root_lin_vel_b", None) is not None:
-            vel_xy = tensor(data.root_lin_vel_b)[:, :2]
+    robot = env.scene["robot"] if isinstance(env.scene, dict) else getattr(env.scene, "robot", None)
+    if robot is None:
+        try:
+            robot = env.scene["robot"]
+        except Exception:
+            robot = None
+    data = getattr(robot, "data", None)
+    if data is not None and getattr(data, "root_lin_vel_b", None) is not None:
+        vel_xy = tensor(data.root_lin_vel_b)[:, :2]
+        if float(vel_err_std) > 0.0:
             vel_err_sq = torch.sum(torch.square(cmd[:, :2] - vel_xy), dim=1)
             vel_gate = torch.exp(-vel_err_sq / (float(vel_err_std) ** 2)).to(dtype)
-            # Once an e-stop has already decelerated below 0.25 m/s, re-enable steady wheel/leg torque
-            # discipline immediately instead of waiting out the full 1.5 s transient window.
-            standing_settled = (torch.linalg.vector_norm(cmd, dim=1) < 0.05) & (
-                torch.linalg.vector_norm(vel_xy, dim=1) < 0.25
-            )
+        # Once an e-stop has already decelerated below 0.25 m/s, re-enable steady wheel/leg torque
+        # discipline immediately instead of waiting out the full 1.5 s transient window.
+        standing_settled = (torch.linalg.vector_norm(cmd, dim=1) < 0.05) & (
+            torch.linalg.vector_norm(vel_xy, dim=1) < 0.25
+        )
     not_transient = torch.where(standing_settled, torch.ones_like(not_transient), not_transient)
     return on_flat * straight_gate * not_transient * vel_gate
 
@@ -3229,6 +3229,8 @@ def stair_upright_progress_bonus(
     down_pitch_std_deg: float = STAIR_UPRIGHT_DOWN_PITCH_STD_DEG,
     target_roll_deg: float = STAIR_UPRIGHT_TARGET_ROLL_DEG,
     roll_std_deg: float = STAIR_UPRIGHT_ROLL_STD_DEG,
+    down_target_roll_deg: float | None = None,
+    down_roll_std_deg: float | None = None,
     emergency_pitch_deg: float = STAIRS_DOWN_EMERGENCY_PITCH_DEG,
     up_target_front_h_m: float = STAIR_UPRIGHT_UP_TARGET_FRONT_H_M,
     up_front_h_std_m: float = STAIR_UPRIGHT_UP_FRONT_H_STD_M,
@@ -3348,12 +3350,12 @@ def stair_upright_progress_bonus(
             s_pitch = 0.90 * torch.exp(-(p_exc / p_std).square()) + 0.10 * (1.0 - p_exc / (3.0 * p_std)).clamp(0.0, 1.0)
             sd_upright = sd_upright * s_pitch
         # Level-chassis roll poise factor on square straight stairs (<=8 deg off cardinal):
-        # kills 12 deg downhill sideways roll-cheat (loses 98% bonus) and 6 deg uphill lean while keeping oblique climbs free.
-        if float(target_roll_deg) > 0.0:
+        # supports separate upstairs vs downhill roll targets so downhill can tighten to <=3.5 deg
+        # without ever pinching 24 cm / wet mu045 upstairs climbing reflexes (exempt on oblique/turns/shove).
+        dn_r_tgt = float(target_roll_deg if down_target_roll_deg is None else down_target_roll_deg)
+        dn_r_std = max(float(roll_std_deg if down_roll_std_deg is None else down_roll_std_deg), 1.0e-3)
+        if float(target_roll_deg) > 0.0 or dn_r_tgt > 0.0:
             roll_abs = torch.atan2(g[:, 1].abs(), torch.hypot(g[:, 0], down))
-            r_exc = (roll_abs - math.radians(float(target_roll_deg))).clamp_min(0.0)
-            r_std = max(math.radians(float(roll_std_deg)), 1.0e-3)
-            s_roll_raw = 0.90 * torch.exp(-(r_exc / r_std).square()) + 0.10 * (1.0 - r_exc / (3.0 * r_std)).clamp(0.0, 1.0)
             if root_quat is not None:
                 cardinal = torch.round(yaw / (math.pi / 2.0)) * (math.pi / 2.0)
                 is_square = wrap_to_pi(yaw - cardinal).abs() < 0.14
@@ -3362,9 +3364,16 @@ def stair_upright_progress_bonus(
             if float(emergency_pitch_deg) > 0.0:
                 pitch_abs = torch.atan2(g[:, 0].abs(), torch.hypot(g[:, 1], down))
                 is_square = is_square & (pitch_abs < math.radians(float(emergency_pitch_deg)))
-            s_roll = torch.where(is_square, s_roll_raw, torch.ones_like(s_roll_raw))
-            sd_upright = sd_upright * s_roll
-            su_upright = su_upright * s_roll
+            if float(target_roll_deg) > 0.0:
+                r_exc_up = (roll_abs - math.radians(float(target_roll_deg))).clamp_min(0.0)
+                r_std_up = max(math.radians(float(roll_std_deg)), 1.0e-3)
+                s_roll_up_raw = 0.90 * torch.exp(-(r_exc_up / r_std_up).square()) + 0.10 * (1.0 - r_exc_up / (3.0 * r_std_up)).clamp(0.0, 1.0)
+                su_upright = su_upright * torch.where(is_square, s_roll_up_raw, torch.ones_like(s_roll_up_raw))
+            if dn_r_tgt > 0.0:
+                r_exc_dn = (roll_abs - math.radians(dn_r_tgt)).clamp_min(0.0)
+                r_std_dn = max(math.radians(dn_r_std), 1.0e-3)
+                s_roll_dn_raw = 0.90 * torch.exp(-(r_exc_dn / r_std_dn).square()) + 0.10 * (1.0 - r_exc_dn / (3.0 * r_std_dn)).clamp(0.0, 1.0)
+                sd_upright = sd_upright * torch.where(is_square, s_roll_dn_raw, torch.ones_like(s_roll_dn_raw))
 
     on_sd = _terrain_type_mask(env, STAIRS_DOWN_TERRAINS)
     on_su = (~on_sd) & _terrain_type_mask(env, STAIRS_UP_TERRAINS)
