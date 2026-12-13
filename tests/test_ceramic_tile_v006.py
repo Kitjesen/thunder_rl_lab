@@ -134,8 +134,8 @@ except ImportError:
 
 class CeramicTileV006OfflineTests(unittest.TestCase):
     def test_v006_constants_target_ceramic_tile_and_bidirectional_stairs(self):
-        self.assertEqual(VERSION, "0.0.14g")
-        self.assertEqual(TERRAIN_SCHEMA, "thunder_locomotion_v0_0_14g")
+        self.assertEqual(VERSION, "0.0.14h")
+        self.assertEqual(TERRAIN_SCHEMA, "thunder_locomotion_v0_0_14h")
         self.assertEqual(TERRAIN_BASE_FRICTION, 0.01)
         self.assertEqual(DEFAULT_ROBOT_FRICTION, 0.85)
         self.assertEqual(CERAMIC_TILE_FRICTION_RANGE, (0.22, 0.58))
@@ -187,8 +187,8 @@ class CeramicTileV006OfflineTests(unittest.TestCase):
         self.assertEqual(HIP_TORQUE_FLAT_SCALE, 1.0)
         self.assertEqual(FLAT_LEG_TORQUE_STRAIGHT_SCALE, 4.0)
         self.assertEqual(FLAT_WHEEL_TORQUE_FIGHT_WEIGHT, -0.025)
-        self.assertEqual(BASE_CONTACT_PYRAMID_THRESHOLD_N, 220.0)
-        self.assertEqual(BASE_CONTACT_NON_PYRAMID_THRESHOLD_N, 240.0)
+        self.assertEqual(BASE_CONTACT_PYRAMID_THRESHOLD_N, 300.0)
+        self.assertEqual(BASE_CONTACT_NON_PYRAMID_THRESHOLD_N, 340.0)
         self.assertEqual(FRESH_JOINT_POWER_WEIGHT, -5.0e-5)
         self.assertEqual(FRESH_JOINT_NEG_POWER_SCALE, 1.5)
         self.assertEqual(LEG_TORQUE_BARRIER_NM, 85.0)
@@ -1202,10 +1202,10 @@ class CeramicTileV006IsaacLabTests(unittest.TestCase):
             trot = mdp_terms.obstacle_trot_cadence(t_env, scfg)
         torch.testing.assert_close(trot, torch.tensor([1.0, 1.0, 0.0]), atol=1e-6, rtol=0)
 
-        # 4. base_contact: 200 N light graze does NOT kill on pyramid_stairs (threshold=220 N) or
-        #    corridors/slopes (240 N), while 230 N kills on pyramid_stairs and 260 N kills on slopes.
+        # 4. base_contact: 260 N light graze does NOT kill on pyramid_stairs (threshold=300 N) or
+        #    corridors/slopes (340 N), while 320 N kills on pyramid_stairs and 360 N kills on slopes.
         def fake_illegal(_e, thresh, _scfg):
-            forces_n = torch.tensor([230.0, 200.0, 260.0, 200.0])
+            forces_n = torch.tensor([320.0, 260.0, 360.0, 260.0])
             return forces_n > float(thresh)
 
         b_env = NS(num_envs=4, device="cpu")
@@ -1846,7 +1846,7 @@ class CeramicTileV006IsaacLabTests(unittest.TestCase):
         self.assertEqual(FLAT_HIGHSPEED_HIP_MIN_SCALE, 2.0)
         self.assertEqual(FRESH_FLAT_ORIENTATION_L2_WEIGHT, -12.0)
         self.assertEqual(FRESH_FLAT_HIGHSPEED_POSTURE_SCALE, 36.0)
-        self.assertEqual(FRESH_SMOOTH_SYMMETRY_WEIGHT, -2.60)
+        self.assertEqual(FRESH_SMOOTH_SYMMETRY_WEIGHT, -3.80)
         self.assertEqual(FRESH_SMOOTH_SYMMETRY_HIGHSPEED_FLOOR, 0.60)
 
         # 1. hip_deviation_l1 one-sided flat high-speed outward wall:
@@ -1955,8 +1955,8 @@ class CeramicTileV006IsaacLabTests(unittest.TestCase):
         self.assertEqual(KNEE_COLLAPSE_STAIRS_DOWN_LEADING_MIN_CALF_RAD, 1.25)
         self.assertEqual(KNEE_COLLAPSE_STAIRS_DOWN_TRAILING_THIGH_MARGIN_RAD, 0.45)
         self.assertEqual(KNEE_COLLAPSE_STAIRS_DOWN_SCALE, 0.0)
-        self.assertEqual(KNEE_COLLAPSE_STAIRS_UP_MIN_CALF_RAD, 1.32)
-        self.assertEqual(KNEE_COLLAPSE_STAIRS_UP_SCALE, 0.55)
+        self.assertEqual(KNEE_COLLAPSE_STAIRS_UP_MIN_CALF_RAD, 1.00)
+        self.assertEqual(KNEE_COLLAPSE_STAIRS_UP_SCALE, 0.25)
         self.assertEqual(FRESH_STAIRS_DOWN_POSTURE_SCALE, 0.0)
         self.assertEqual(FRESH_STAIRS_UP_POSTURE_SCALE, 4.5)
         self.assertEqual(STAIRS_POSTURE_PITCH_COMP_FRONT, 0.85)
@@ -2033,7 +2033,7 @@ class CeramicTileV006IsaacLabTests(unittest.TestCase):
         torch.testing.assert_close(kc[3], torch.tensor(0.0), atol=1e-6, rtol=0)
         torch.testing.assert_close(kc[4], torch.tensor(exp_drag), atol=1e-4, rtol=0)
         torch.testing.assert_close(kc[5], torch.tensor(0.0), atol=1e-6, rtol=0)
-        torch.testing.assert_close(kc[6], torch.tensor(0.55 * ((1.32 - 0.85) ** 2)), atol=1e-5, rtol=0)
+        torch.testing.assert_close(kc[6], torch.tensor(0.25 * ((1.00 - 0.85) ** 2)), atol=1e-5, rtol=0)
         torch.testing.assert_close(kc[7], torch.tensor(0.0), atol=1e-6, rtol=0)
 
         # 2. smooth_leg_symmetry_l2 stairs_down_scale: 0.25x on straight stairs_down, relaxed on downhill turns, 0 on stairs_up.
@@ -2122,7 +2122,7 @@ class CeramicTileV006IsaacLabTests(unittest.TestCase):
         self.assertEqual(STAIR_WORLD_POSTURE_TRAILING_MIN_DOWN_COS, 0.54)
         self.assertEqual(STAIR_WORLD_POSTURE_MAX_TRAILING_LAG_M, 0.20)
         self.assertEqual(KNEE_COLLAPSE_MAX_CALF_RAD, 2.82)
-        self.assertEqual(FRESH_STAIRS_UP_SYMMETRY_SCALE, 0.085)
+        self.assertEqual(FRESH_STAIRS_UP_SYMMETRY_SCALE, 0.06)
         self.assertEqual(len(STAIR_POSTURE_BODIES.body_names), 12)
         self.assertEqual(STAIR_POSTURE_BODIES.body_names[0], "fr_hip_link")
         self.assertEqual(STAIR_POSTURE_BODIES.body_names[1], "fl_hip_Link")
@@ -2639,14 +2639,14 @@ class CeramicTileV006IsaacLabTests(unittest.TestCase):
         self.assertEqual(FLAT_MOVE_HIP_OUTWARD_L1_EXTRA, 3.0)
         self.assertEqual(FLAT_MOVE_HIP_OUTWARD_L2_EXTRA, 24.0)
         self.assertEqual(FLAT_MOVE_HIP_MIN_SPEED_MPS, 0.0)
-        self.assertEqual(FRESH_SMOOTH_SYMMETRY_WEIGHT, -2.60)
-        self.assertEqual(FRESH_STAIRS_UP_SYMMETRY_SCALE, 0.085)
+        self.assertEqual(FRESH_SMOOTH_SYMMETRY_WEIGHT, -3.80)
+        self.assertEqual(FRESH_STAIRS_UP_SYMMETRY_SCALE, 0.06)
         self.assertEqual(FLAT_STRAIGHT_COURSE_SCALE, 1.05)
-        self.assertEqual(LEG_ACTION_RATE_L2_WEIGHT, -0.006)
-        self.assertEqual(LEG_ACTION_SMOOTHNESS_L2_WEIGHT, -0.042)
-        self.assertEqual(LEG_ACTION_SMOOTHNESS_STANCE_SCALE, 1.35)
+        self.assertEqual(LEG_ACTION_RATE_L2_WEIGHT, -0.014)
+        self.assertEqual(LEG_ACTION_SMOOTHNESS_L2_WEIGHT, -0.072)
+        self.assertEqual(LEG_ACTION_SMOOTHNESS_STANCE_SCALE, 1.55)
         self.assertEqual(LEG_ACTION_STAIR_TURN_SCALE, 0.50)
-        self.assertEqual(FRESH_LEG_JOINT_ACC_L2_WEIGHT, -1.8e-7)
+        self.assertEqual(FRESH_LEG_JOINT_ACC_L2_WEIGHT, -2.4e-7)
         self.assertEqual(FRESH_LEG_JOINT_ACC_MAX_PENALTY, 2.0e5)
 
         rew = FreshRewardsCfg()
@@ -2946,28 +2946,28 @@ class CeramicTileV006IsaacLabTests(unittest.TestCase):
         from thunder_lab3.tasks.thunder.mdp import terms as mdp_terms
 
         self.assertEqual(ENTROPY_COEF_FINAL, 0.0006)
-        self.assertEqual(FRESH_SMOOTH_SYMMETRY_L1_SCALE, 0.35)
+        self.assertEqual(FRESH_SMOOTH_SYMMETRY_L1_SCALE, 0.65)
         self.assertEqual(LEG_ACTION_RATE_STAIRS_UP_SCALE, 0.0)
-        self.assertEqual(LEG_ACTION_STAIRS_UP_SCALE, 0.25)
-        self.assertEqual(STAIR_UP_HIP_OUTWARD_MARGIN_RAD, 0.050)
-        self.assertEqual(STAIR_UP_HIP_OUTWARD_L1_EXTRA, 2.5)
-        self.assertEqual(STAIR_UP_HIP_OUTWARD_L2_EXTRA, 18.0)
-        self.assertEqual(STAIR_UPRIGHT_PROGRESS_UP_SCALE, 0.45)
+        self.assertEqual(LEG_ACTION_STAIRS_UP_SCALE, 0.20)
+        self.assertEqual(STAIR_UP_HIP_OUTWARD_MARGIN_RAD, 0.040)
+        self.assertEqual(STAIR_UP_HIP_OUTWARD_L1_EXTRA, 2.0)
+        self.assertEqual(STAIR_UP_HIP_OUTWARD_L2_EXTRA, 12.0)
+        self.assertEqual(STAIR_UPRIGHT_PROGRESS_UP_SCALE, 0.35)
         self.assertEqual(STAIR_UPRIGHT_TARGET_DOWN_COS, 0.78)
-        self.assertEqual(STAIR_UPRIGHT_TARGET_LAG_M, 0.04)
+        self.assertEqual(STAIR_UPRIGHT_TARGET_LAG_M, 0.06)
         self.assertEqual(STAIR_UPRIGHT_DOWN_TARGET_PITCH_DEG, 22.0)
         self.assertEqual(STAIR_UPRIGHT_DOWN_PITCH_STD_DEG, 7.0)
-        self.assertEqual(STAIR_UPRIGHT_UP_TARGET_FRONT_H_M, 0.25)
+        self.assertEqual(STAIR_UPRIGHT_UP_TARGET_FRONT_H_M, 0.21)
         self.assertEqual(STAIR_UPRIGHT_UP_FRONT_H_STD_M, 0.08)
 
         rew = FreshRewardsCfg()
         self.assertEqual(rew.leg_action_rate_l2.params["stairs_up_scale"], 0.0)
-        self.assertEqual(rew.leg_action_smoothness_l2.params["stairs_up_scale"], 0.25)
-        self.assertEqual(rew.joint_acc_l2.params["stairs_up_scale"], 0.25)
-        self.assertEqual(rew.smooth_leg_symmetry_l2.params["l1_scale"], 0.35)
-        self.assertEqual(rew.hip_pos_penalty_l1.params["stair_up_outward_margin_rad"], 0.050)
+        self.assertEqual(rew.leg_action_smoothness_l2.params["stairs_up_scale"], 0.20)
+        self.assertEqual(rew.joint_acc_l2.params["stairs_up_scale"], 0.20)
+        self.assertEqual(rew.smooth_leg_symmetry_l2.params["l1_scale"], 0.65)
+        self.assertEqual(rew.hip_pos_penalty_l1.params["stair_up_outward_margin_rad"], 0.040)
         self.assertEqual(rew.stair_upright_progress_bonus.params["down_target_pitch_deg"], 22.0)
-        self.assertEqual(rew.stair_upright_progress_bonus.params["up_target_front_h_m"], 0.25)
+        self.assertEqual(rew.stair_upright_progress_bonus.params["up_target_front_h_m"], 0.21)
 
         # 1. smooth_leg_symmetry_l2 L1+L2 kills small 8 deg (0.14 rad) flat scissor legs (~3.5x stronger than L2 alone)
         #    while keeping stairs_up purely quadratic.
@@ -2994,8 +2994,8 @@ class CeramicTileV006IsaacLabTests(unittest.TestCase):
             out_l2 = mdp_terms.smooth_leg_symmetry_l2(
                 sc_env, scfg, stairs_up_scale=0.085, l1_scale=0.0,
             )
-        torch.testing.assert_close(out_l1[0], torch.tensor(0.14**2 + 0.35 * 0.14), atol=1e-5, rtol=0)
-        self.assertGreater(float(out_l1[0] / out_l2[0]), 3.4)
+        torch.testing.assert_close(out_l1[0], torch.tensor(0.14**2 + 0.65 * 0.14), atol=1e-5, rtol=0)
+        self.assertGreater(float(out_l1[0] / out_l2[0]), 5.5)
         torch.testing.assert_close(out_l1[1], out_l2[1], atol=1e-6, rtol=0)  # stairs_up stays pure L2
 
         # 2. hip_deviation_l1 straight stairs_up anti-crab-splay guard: active on straight stairs_up, zero on stair turns.
@@ -3032,7 +3032,7 @@ class CeramicTileV006IsaacLabTests(unittest.TestCase):
                 stair_yaw_wall_scale=0.15, stair_yaw_scale=0.35,
             )
         torch.testing.assert_close(h_with[0], h_base[0], atol=1e-6, rtol=0)
-        self.assertGreater(float(h_with[1] - h_base[1]), 4.5)  # strong straight crab penalty
+        self.assertGreater(float(h_with[1] - h_base[1]), 3.0)  # strong straight crab penalty
         torch.testing.assert_close(h_with[2], h_base[2], atol=1e-6, rtol=0)  # stair turn untouched
 
         # 3. stair_upright_progress_bonus:
@@ -3051,8 +3051,8 @@ class CeramicTileV006IsaacLabTests(unittest.TestCase):
             _mk(0.32, 0.32),  # 0: stairs_down poised 21 deg -> 1.0
             _mk(0.32, 0.32),  # 1: stairs_down nose-dive 31 deg -> < 0.25
             _mk(0.32, 0.32),  # 2: stairs_down shove 46 deg -> 0.0 (monotone, no hump!)
-            _mk(0.28, 0.35),  # 3: stairs_up proud chest 28 cm -> up_scale (0.45)
-            _mk(0.15, 0.38),  # 4: stairs_up squatted chest 15 cm -> < 0.35 * up_scale
+            _mk(0.24, 0.35),  # 3: stairs_up proud chest 24 cm -> up_scale (0.35)
+            _mk(0.11, 0.38),  # 4: stairs_up squatted chest 11 cm -> < 0.35 * up_scale
         ])
         cmd_u = torch.tensor([[0.65, 0.0, 0.0]] * 3 + [[0.80, 0.0, 0.0]] * 2)
         vel_u = cmd_u.clone()
@@ -3114,8 +3114,8 @@ class CeramicTileV006IsaacLabTests(unittest.TestCase):
             sm_g(g_env, sensor_cfg=wcfg); sm_g(g_env, sensor_cfg=wcfg)
             r_sm = sm_g(g_env, sensor_cfg=wcfg)
         torch.testing.assert_close(r_rate, torch.tensor([1.0, 0.0, 1.0]), atol=1e-6, rtol=0)
-        torch.testing.assert_close(r_acc, torch.tensor([1.0e4, 0.25e4, 1.0e4]), atol=1e-3, rtol=0)
-        torch.testing.assert_close(r_sm[1], r_sm[0] * 0.25, atol=1e-5, rtol=0)
+        torch.testing.assert_close(r_acc, torch.tensor([1.0e4, 0.20e4, 1.0e4]), atol=1e-3, rtol=0)
+        torch.testing.assert_close(r_sm[1], r_sm[0] * 0.20, atol=1e-5, rtol=0)
         torch.testing.assert_close(r_sm[2], r_sm[0], atol=1e-5, rtol=0)
 
 
