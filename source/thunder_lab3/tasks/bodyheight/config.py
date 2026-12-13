@@ -11,7 +11,7 @@ import math
 import torch
 
 # Task, experiment & schema identifiers
-VERSION = "0.4.0"
+VERSION = "0.4.1"
 BODYHEIGHT_TASK_ID = "Thunder-BodyHeight-v0"
 EXPERIMENT_NAME = "thunder_bodyheight"
 TERRAIN_SCHEMA = "thunder_bodyheight_v0_3_9"
@@ -112,28 +112,28 @@ LOW_HEIGHT_VY_FULL_M = 0.34            # Full +-0.80 m/s lateral stepping from 0
 LOW_HEIGHT_VY_MAX_CAP_MPS = 0.80
 LOW_HEIGHT_MIN_WZ_CAP_RAD_S = 0.90     # Zero-camber 0.08 m dry-ground spot-yaw cap (ramps to 2.0 rad/s at >=0.22 m)
 LOW_HEIGHT_OOD_YAW_CMD_PROB = 0.30     # 30% low-height yaw resamples feed unclamped joystick wz in obs while clamping target
-# Overlapping gait transition (v0.4.0): eliminates 0.155-0.200 m reward dead-zone & 0.19 m stall/collapse
-LOW_YAW_ANTIVIB_TAPER_START_M = 0.155  # Full anti-vibration pure-wheel lock across 0.08-0.155 m
-LOW_YAW_ANTIVIB_END_M = 0.215          # Smoothly tapers 1 -> 0 across 0.155-0.215 m (overlaps elevated trot ramp!)
+# Exact unit-sum gait crossfade (v0.4.1): low_yaw_g + elev_trot_g == 1.0 across 0.165-0.205 m (zero 0.18 m trough)
+LOW_YAW_ANTIVIB_TAPER_START_M = 0.165  # Full anti-vibration pure-wheel lock across 0.08-0.165 m
+LOW_YAW_ANTIVIB_END_M = 0.205          # Smoothly tapers 1 -> 0 across 0.165-0.205 m matching elevated trot ramp
 
-# Command mode probabilities (sum to 1.0; v0.4.0 restores 10% elevated pure-lateral stepping)
+# Command mode probabilities (sum to 1.0; v0.4.1 boosts pure-lateral stepping to 14% for crisp strafe convergence)
 VEL_STANDSTILL_PROB = 0.10
 VEL_PURE_YAW_PROB = 0.22
-VEL_PURE_LATERAL_PROB = 0.10
-VEL_STRAIGHT_PROB = 0.16
+VEL_PURE_LATERAL_PROB = 0.14
+VEL_STRAIGHT_PROB = 0.12
 VEL_OMNI_PROB = 0.18
 VEL_BURST_PROB = 0.24
 VEL_BURST_MIN_ITER = 200.0
 VEL_LOW_SPEED_BAND_PROB = 0.35
 VEL_LOW_SPEED_RANGE_MPS = (0.20, 0.80)
 
-# Clean height-adaptive diagonal-trot spot-yaw/strafe & hard hip-camber guard (v0.4.0)
+# Clean height-adaptive diagonal-trot spot-yaw/strafe & hard hip-camber guard (v0.4.1)
 YAW_STALL_MIN_CMD_RAD_S = 0.25
 YAW_STALL_TARGET_PROGRESS_RATIO = 0.65
 STRAFE_STALL_MIN_CMD_MPS = 0.20
 STRAFE_STALL_TARGET_PROGRESS_RATIO = 0.60
-PURE_YAW_TROT_MIN_HEIGHT_M = 0.180     # Smooth trot ramp starts at 0.180 m, overlapping low_yaw_g (ends 0.215 m)
-PURE_YAW_TROT_RAMP_END_M = 0.220       # Full 1.0 elevated trot weight reached at 0.220 m
+PURE_YAW_TROT_MIN_HEIGHT_M = 0.165     # Smooth trot ramp starts at 0.165 m (exact complement of low_yaw_g)
+PURE_YAW_TROT_RAMP_END_M = 0.205       # Full 1.0 elevated trot weight reached at 0.205 m
 PURE_YAW_TROT_FULL_HEIGHT_M = 0.38     # Full 5.0 cm crisp wheel lift from 0.38 m upward
 PURE_YAW_TROT_MIN_LIFT_M = 0.024       # Crisp 2.4 cm micro-lift at 0.18-0.20 m
 PURE_YAW_TROT_MAX_LIFT_M = 0.050       # Crisp 5.0 cm lift at 0.38-0.52 m

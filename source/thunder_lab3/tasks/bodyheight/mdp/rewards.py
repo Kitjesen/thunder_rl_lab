@@ -471,7 +471,8 @@ def bodyheight_hip_tuck_l1(
     cmd_vel = env.command_manager.get_command(vel_command_name)
     elev_trot_g = elevated_trot_gate(h_cmd, cmd_vel)
     is_strafe = (cmd_vel[:, 1].abs() >= float(STRAFE_STALL_MIN_CMD_MPS)).to(dtype=h_cmd.dtype) * elev_trot_g
-    gate = 1.0 - 0.55 * is_strafe
+    # Keep 1.0x strict hip camber lock on spot-yaw & straight; relax to 0.25x during elevated lateral stepping
+    gate = 1.0 - 0.75 * is_strafe
     return (cost * gate).clamp(max=float(max_penalty))
 
 
@@ -634,13 +635,34 @@ def bodyheight_leg_symmetry_l2(
     lr_err = (fr + fl).square().sum(dim=1) + (rr + rl).square().sum(dim=1)
     fr_err = (fr + rr).square().sum(dim=1) + (fl + rl).square().sum(dim=1)
     mirror_cost = 0.25 * lr_err + 0.25 * fr_err
-    # Diagonal pair equality for clean 2-beat diagonal trot: FR == RL and FL == RR (zero cost on clean diagonal trot)
-    diag_cost = 0.50 * ((fr - rl).square().sum(dim=1) + (fl - rr).square().sum(dim=1))
 
     cmd_vel = env.command_manager.get_command(vel_command_name)
     h_cmd = env.command_manager.get_command(height_command_name)[:, 0]
     cmd_lin = torch.linalg.vector_norm(cmd_vel[:, :2], dim=1)
     elev_trot_g = elevated_trot_gate(h_cmd, cmd_vel)
+
+    # Diagonal pair symmetry around FK reference pose:
+    # - Thigh & calf always satisfy FR == RL and FL == RR during 2-beat diagonal trot (yaw OR strafe).
+    # - Because front hip axes are [-1,0,0] and rear hip axes are [+1,0,0], pure yaw swings FR & RL
+    #   in opposite +Y/-Y directions (d_FR_hip == d_RL_hip), whereas pure lateral strafe swings FR & RL
+    #   in the SAME lateral direction (d_FR_hip == -d_RL_hip)!
+    q_ref = fk_reference_leg_pose(h_cmd)
+    dq = q - q_ref
+    d_fr, d_fl, d_rr, d_rl = dq[:, 0:3], dq[:, 3:6], dq[:, 6:9], dq[:, 9:12]
+    diag_tc = 0.50 * (
+        (d_fr[:, 1:3] - d_rl[:, 1:3]).square().sum(dim=1)
+        + (d_fl[:, 1:3] - d_rr[:, 1:3]).square().sum(dim=1)
+    )
+    diag_hip_yaw = 0.50 * ((d_fr[:, 0] - d_rl[:, 0]).square() + (d_fl[:, 0] - d_rr[:, 0]).square())
+    diag_hip_strafe = 0.50 * ((d_fr[:, 0] + d_rl[:, 0]).square() + (d_fl[:, 0] + d_rr[:, 0]).square())
+    is_strafe_cmd = cmd_vel[:, 1].abs() >= float(STRAFE_STALL_MIN_CMD_MPS)
+    is_yaw_cmd = cmd_vel[:, 2].abs() >= float(YAW_STALL_MIN_CMD_RAD_S)
+    diag_hip = torch.where(
+        is_strafe_cmd & (~is_yaw_cmd),
+        diag_hip_strafe,
+        torch.where(is_strafe_cmd & is_yaw_cmd, 0.25 * diag_hip_strafe, diag_hip_yaw),
+    )
+    diag_cost = diag_tc + diag_hip
 
     is_flat = _bodyheight_terrain_mask(env, ("flat",))
     flat_gate = torch.where(is_flat, 1.0, 0.25)
@@ -651,7 +673,7 @@ def bodyheight_leg_symmetry_l2(
         torch.ones_like(h_cmd),
     )
     non_elev_cost = mirror_cost * carve_gate * (1.0 - 0.75 * low_yaw_g) + 0.60 * diag_cost * low_yaw_g
-    # Smoothly blend non_elev_cost -> 2.0*diag_cost across 0.180-0.220 m (zero discontinuity!)
+    # Smoothly blend non_elev_cost -> 2.0*diag_cost across 0.165-0.205 m (zero discontinuity!)
     cost = non_elev_cost * (1.0 - elev_trot_g) + (2.0 * diag_cost) * elev_trot_g
     return (cost * flat_gate).clamp(max=float(max_penalty))
 

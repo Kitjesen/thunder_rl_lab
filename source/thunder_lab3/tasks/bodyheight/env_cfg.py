@@ -224,7 +224,7 @@ class BodyHeightRewardsCfg:
     )
     body_height_error_l2 = RewardTermCfg(
         func=body_height_error_l2,
-        weight=-0.85,
+        weight=-1.35,
         params={"command_name": "body_height"},
     )
     body_height_vz_tracking = RewardTermCfg(
@@ -267,12 +267,12 @@ class BodyHeightRewardsCfg:
     )
     strafe_progress_bonus = RewardTermCfg(
         func=bodyheight_strafe_progress_bonus,
-        weight=1.8,
+        weight=2.4,
         params={"command_name": "base_velocity", "height_command_name": "body_height"},
     )
     strafe_stall_l2 = RewardTermCfg(
         func=bodyheight_strafe_stall_penalty_l2,
-        weight=-1.2,
+        weight=-1.6,
         params={"command_name": "base_velocity", "height_command_name": "body_height"},
     )
     pure_yaw_trot_rhythm = RewardTermCfg(
