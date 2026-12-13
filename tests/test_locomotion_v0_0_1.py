@@ -113,13 +113,13 @@ from thunder_lab3.tasks.thunder.config import (
 
 class LocomotionV001OfflineTests(unittest.TestCase):
     def test_release_version_identifiers_and_cli_terrain_parity(self):
-        self.assertEqual(thunder_lab3.__version__, "0.0.14i")
-        self.assertEqual(VERSION, "0.0.14i")
+        self.assertEqual(thunder_lab3.__version__, "0.0.14j")
+        self.assertEqual(VERSION, "0.0.14j")
         self.assertEqual(LOCOMOTION_TASK_ID, "Thunder-Locomotion-v0")
         self.assertEqual(FRESH_TASK_ID, "Thunder-Locomotion-v0")
         self.assertEqual(LEGACY_TASK_ID, "Thunder-Newpose-Newton3-v0")
         self.assertEqual(EXPERIMENT_NAME, "thunder_locomotion")
-        self.assertEqual(TERRAIN_SCHEMA, "thunder_locomotion_v0_0_14i")
+        self.assertEqual(TERRAIN_SCHEMA, "thunder_locomotion_v0_0_14j")
         self.assertEqual(ENTROPY_COEF, 0.005)
         self.assertEqual(TEACHER_ENV_RATIO, 0.25)
         self.assertEqual(FRICTION_RANGE, (0.70, 1.60))
@@ -145,7 +145,7 @@ class LocomotionV001OfflineTests(unittest.TestCase):
         self.assertEqual(WHEEL_NO_LOAD_VELOCITY_RAD_S, 42.93)
         self.assertEqual(LEG_JOINT_FRICTION_RANGE_NM, (0.0, 1.5))
         self.assertEqual(WHEEL_JOINT_FRICTION_RANGE_NM, (0.0, 0.30))
-        self.assertEqual(CONTACT_FORCE_THRESHOLD_N, 700.0)
+        self.assertEqual(CONTACT_FORCE_THRESHOLD_N, 1000.0)
         self.assertEqual(UNDESIRED_CONTACT_THRESHOLD_N, 25.0)
         self.assertEqual(UNDESIRED_CONTACT_FORCE_SCALE_N, 250.0)
         self.assertEqual(UNDESIRED_CONTACT_MAX_FORCE_PENALTY, 4.0)
