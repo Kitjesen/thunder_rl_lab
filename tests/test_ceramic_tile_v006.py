@@ -3541,6 +3541,7 @@ class CeramicTileV006IsaacLabTests(unittest.TestCase):
         self.assertGreater(float(h_rr[1]), float(h_rr[0]) * 1.18)
 
     def test_v0014n_unhackable_flat_gate_and_split_stair_roll(self):
+        import math
         from isaaclab.managers import SceneEntityCfg
         from isaaclab.utils.math import quat_from_euler_xyz
         from thunder_lab3.tasks.thunder.config import (
