@@ -1059,6 +1059,11 @@ def bodyheight_wheel_airborne(
             lifted_air = (unloaded & (z_lift > float(lift_ban_height_m))).to(dtype=forces.dtype).sum(dim=1)
             lift_ban_g = torch.maximum(planted_yaw_g, low_carve_g) * (1.0 - step_2_g)
             base_cost = base_cost + float(planted_yaw_lift_scale) * lift_ban_g * lifted_air
+            # Tall (0.30-0.52 m) whisper-skim ceiling: 0-12 mm weight-shift is 100% penalty-free, >12 mm high-kicking pays steeply!
+            skim_ex = (z_lift - float(WHISPER_YAW_TARGET_LIFT_M)).clamp_min(0.0) / 0.018
+            skim_pen = (0.5 * skim_ex + skim_ex.square()).sum(dim=1).clamp(max=6.0)
+            skim_g = torch.maximum(whisper_yaw_g, 0.85 * high_carve_g) * (1.0 - elev_trot_g)
+            base_cost = base_cost + 2.2 * skim_g * skim_pen
 
     is_smooth = _bodyheight_terrain_mask(env, BODYHEIGHT_SMOOTH_TERRAINS)
     return base_cost * torch.where(is_smooth, 1.0, float(uneven_scale))
@@ -1111,74 +1116,6 @@ class BodyHeightWheelImpactForce(ManagerTermBase):
         cost = (td_weight * (0.35 * excess + excess.square())).sum(dim=1).clamp(max=float(max_penalty))
         t_scale = _terrain_tier_scale(env, 1.0, smooth_slope_scale, uneven_scale).to(dtype=cost.dtype)
         return cost * t_scale
-
-
-class BodyHeightFootstepCadence(ManagerTermBase):
-    """Eliminate frantic 4.5 Hz choppy footsteps on flat/smooth floors without false positives on planted glide.
-
-    Tracks per-wheel peak air lift and ignores harmless 1-step (<6 mm, <35 ms) solver contact flicker
-    during planted 4-wheel gliding. Every real footstep touchdown pays a flat per-impact cost plus a
-    rapid-tap multiplier when last_air_time < min_calm_air_s (0.24 s):
-      - 0 Hz planted glide (0.08-0.26 m & smooth indoor tile): 0.00 / step
-      - 1.8 Hz calm whisper-stride (7/s, air ~0.25 s):        ~0.14 / step
-      - 4.5 Hz rapid pitter-patter (18/s, air ~0.10 s):       ~1.00 / step (~7x higher penalty!)
-    """
-
-    def __init__(self, cfg, env):
-        super().__init__(cfg, env)
-        self.air_peak_lift = torch.zeros((env.num_envs, 4), device=env.device, dtype=torch.float32)
-
-    def reset(self, env_ids=None):
-        ids = env_indices(env_ids, self.air_peak_lift.shape[0], self.air_peak_lift.device)
-        self.air_peak_lift[ids] = 0.0
-
-    def __call__(
-        self,
-        env,
-        asset_cfg: SceneEntityCfg,
-        sensor_cfg: SceneEntityCfg,
-        vel_command_name: str = "base_velocity",
-        height_command_name: str = "body_height",
-        force_threshold: float = 10.0,
-        min_step_lift_m: float = 0.006,
-        min_step_air_s: float = 0.035,
-        min_calm_air_s: float = 0.24,
-        rapid_scale: float = 2.6,
-        strafe_scale: float = 0.65,
-        smooth_slope_scale: float = 0.60,
-        uneven_scale: float = 0.15,
-        max_penalty: float = 8.0,
-    ) -> torch.Tensor:
-        sensor = env.scene.sensors[sensor_cfg.name]
-        forces = _contact_force_norm(sensor.data, sensor_cfg.body_ids)
-        grounded = forces > float(force_threshold)
-
-        foot_b = _wheel_pos_body(env, asset_cfg)
-        if foot_b is not None:
-            wheel_z = foot_b[:, :, 2]
-            z_gnd = torch.where(grounded, wheel_z, torch.full_like(wheel_z, 1.0e6)).amin(dim=1, keepdim=True)
-            any_gnd = grounded.any(dim=1, keepdim=True)
-            z_lift = torch.where(any_gnd, (wheel_z - z_gnd).clamp(min=0.0, max=0.15), torch.zeros_like(wheel_z))
-        else:
-            z_lift = torch.zeros_like(forces)
-
-        prev_peak = self.air_peak_lift
-        self.air_peak_lift = torch.where(~grounded, torch.maximum(prev_peak, z_lift), torch.zeros_like(prev_peak))
-
-        first_contact = tensor(sensor.compute_first_contact(env.step_dt))[:, sensor_cfg.body_ids] > 0.5
-        last_air = tensor(sensor.data.last_air_time)[:, sensor_cfg.body_ids]
-        real_step = first_contact & ((prev_peak > float(min_step_lift_m)) | (last_air >= float(min_step_air_s)))
-
-        short_frac = ((float(min_calm_air_s) - last_air) / 0.20).clamp(0.0, 1.2)
-        per_hit = (1.0 + float(rapid_scale) * short_frac) * real_step.to(dtype=forces.dtype)
-        raw = per_hit.sum(dim=1).clamp(max=float(max_penalty))
-
-        h_cmd = env.command_manager.get_command(height_command_name)[:, 0]
-        cmd_vel = env.command_manager.get_command(vel_command_name)
-        strafe_g = strafe_motion_gate(h_cmd, cmd_vel).to(dtype=raw.dtype)
-        mode_scale = 1.0 - (1.0 - float(strafe_scale)) * strafe_g
-        t_scale = _terrain_tier_scale(env, 1.0, smooth_slope_scale, uneven_scale).to(dtype=raw.dtype)
-        return raw * mode_scale * t_scale
 
 
 def bodyheight_airborne_wheel_spin_l2(
@@ -1343,9 +1280,9 @@ class BodyHeightPureYawTrotRhythm(ManagerTermBase):
         rhythm_bonus = 1.1 * (beat * td_lift_scale * first_contact).sum(dim=1)
 
         upright = _upright_gate(env)
-        strafe_total = (0.35 * unload_score + 0.25 * trot_f + 1.10 * strafe_lift_score + 0.50 * rhythm_bonus) * balance * strafe_track_q * upright
-        # ZERO rhythm_bonus / first_contact bribe on tall spot-yaw -> smooth calm whisper-glide (never bribes stepping on slick tile!)
-        whisper_total = (0.50 * unload_score + 0.15 * trot_f + 0.45 * whisper_lift_score) * balance * yaw_track_q * upright
+        strafe_total = (0.35 * unload_score + 0.25 * trot_f + 1.15 * strafe_lift_score + 0.65 * rhythm_bonus) * balance * strafe_track_q * upright
+        # ZERO airborne lift / trot / first_contact bribe on tall spot-yaw -> pure smooth weight-transfer skim!
+        whisper_total = (0.45 * unload_score) * balance * yaw_track_q * upright
         return elev_trot_g * strafe_total + whisper_yaw_g * whisper_total
 
 

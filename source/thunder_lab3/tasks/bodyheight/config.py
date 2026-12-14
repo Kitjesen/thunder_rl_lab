@@ -132,7 +132,7 @@ LOW_YAW_ANTIVIB_TAPER_START_M = 0.165  # Low-stance thigh-sag geometric headroom
 LOW_YAW_ANTIVIB_END_M = 0.185          # Low-stance thigh-sag geometric headroom taper end
 PLANTED_YAW_TAPER_START_M = 0.260      # Full 1.0 zero-stomp pure 4-wheel planted yaw & carving across 0.08-0.26 m
 PLANTED_YAW_END_M = 0.300              # Smooth unit-sum crossfade 0.26-0.30 m into tall whisper-glide zone
-WHISPER_YAW_TARGET_LIFT_M = 0.016      # Ultra-low 1.6 cm skim lift ceiling for 0.29-0.52 m whisper-soft turning (3x lower than v0.4.3!)
+WHISPER_YAW_TARGET_LIFT_M = 0.012      # Micro-skim 1.2 cm ceiling for 0.30-0.52 m whisper weight-shift (zero high-stepping / loud slams!)
 
 # Command mode probabilities (sum to 1.0; v0.4.3 adds dedicated pure-carving & boosts long straight endurance)
 VEL_STANDSTILL_PROB = 0.10
@@ -155,9 +155,9 @@ PURE_YAW_TROT_MIN_HEIGHT_M = 0.165     # Smooth strafe stepping ramp starts at 0
 PURE_YAW_TROT_RAMP_END_M = 0.185       # Full 1.0 elevated strafe stepping weight reached at 0.185 m
 PURE_YAW_TROT_FULL_HEIGHT_M = 0.36     # Full 2.8 cm quiet vertical wheel lift from 0.36 m upward
 PURE_YAW_TROT_MIN_LIFT_M = 0.018       # Gentle 1.8 cm micro-lift at 0.17-0.19 m
-PURE_YAW_TROT_MAX_LIFT_M = 0.028       # Compact 2.8 cm quiet lift at 0.36-0.52 m (lower drop energy = quieter landing)
-PURE_YAW_TROT_TARGET_AIR_S = 0.27      # Calm ~1.8 Hz unhurried cadence (cuts rapid choppy tap-dancing by >50%)
-PURE_YAW_TROT_AIR_HW_S = 0.10
+PURE_YAW_TROT_MAX_LIFT_M = 0.026       # Compact 2.6 cm quiet lift at 0.36-0.52 m (lower drop energy = quieter landing)
+PURE_YAW_TROT_TARGET_AIR_S = 0.19      # Smooth ~2.3 Hz cadence fitting cleanly inside the 200 ms (10-frame) obs window
+PURE_YAW_TROT_AIR_HW_S = 0.08
 PURE_YAW_UNLOAD_REF_FORCE_N = 140.0    # Static per-wheel load (~120.5 N) reference for zero-cliff diagonal unloading bridge
 OMNI_RELAX_VY_STD = 0.25
 OMNI_RELAX_WZ_STD = 0.55

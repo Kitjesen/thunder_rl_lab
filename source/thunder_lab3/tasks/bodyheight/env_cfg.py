@@ -103,7 +103,6 @@ from .config import (
 )
 from .mdp.observations import NoisyBodyHeightFrame, bodyheight_critic_frame
 from .mdp.rewards import (
-    BodyHeightFootstepCadence,
     BodyHeightLegActionSmoothness,
     BodyHeightLowYawAntiVibration,
     BodyHeightPureYawTrotRhythm,
@@ -275,12 +274,12 @@ class BodyHeightRewardsCfg:
     )
     strafe_progress_bonus = RewardTermCfg(
         func=bodyheight_strafe_progress_bonus,
-        weight=2.4,
+        weight=2.6,
         params={"command_name": "base_velocity", "height_command_name": "body_height"},
     )
     strafe_stall_l2 = RewardTermCfg(
         func=bodyheight_strafe_stall_penalty_l2,
-        weight=-1.6,
+        weight=-1.8,
         params={"command_name": "base_velocity", "height_command_name": "body_height"},
     )
     pure_yaw_trot_rhythm = RewardTermCfg(
@@ -304,7 +303,7 @@ class BodyHeightRewardsCfg:
     )
     low_yaw_wheel_drive_deficit_l2 = RewardTermCfg(
         func=bodyheight_low_yaw_wheel_drive_deficit_l2,
-        weight=-5.5,
+        weight=-6.5,
         params={
             "asset_cfg": WHEELS,
             "vel_command_name": "base_velocity",
@@ -412,23 +411,13 @@ class BodyHeightRewardsCfg:
     contact_forces = RewardTermCfg(
         func=BodyHeightWheelImpactForce,
         weight=-1.45,
-        params={"threshold_n": 245.0, "touchdown_threshold_n": 195.0, "scale_n": 85.0, "sensor_cfg": WHEEL_CONTACTS},
-    )
-    footstep_cadence_l2 = RewardTermCfg(
-        func=BodyHeightFootstepCadence,
-        weight=-1.45,
-        params={
-            "asset_cfg": WHEEL_SLIP_ROBOT,
-            "sensor_cfg": WHEEL_CONTACTS,
-            "vel_command_name": "base_velocity",
-            "height_command_name": "body_height",
-        },
+        params={"threshold_n": 245.0, "touchdown_threshold_n": 185.0, "scale_n": 85.0, "sensor_cfg": WHEEL_CONTACTS},
     )
     touchdown_velocity_l2 = RewardTermCfg(
         func=thunder_mdp.TouchdownVelocity,
-        weight=-3.80,
+        weight=-3.60,
         params={
-            "velocity_threshold": 0.06,
+            "velocity_threshold": 0.05,
             "sensor_cfg": WHEEL_CONTACTS,
             "asset_cfg": SceneEntityCfg("robot", body_names=list(WHEEL_BODIES), preserve_order=True),
             "stairs_down_scale": 1.0,
