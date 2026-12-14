@@ -35,6 +35,7 @@ from .config import (
     FRESH_ANG_VEL_Z_ERR_L2_WEIGHT,
     FRESH_ASYMMETRIC_MAX_ROLL_DEG,
     FRESH_BASE_CONTACT_SLOPE_THRESHOLD_N,
+    FRESH_BASE_CONTACT_STAIRS_UP_THRESHOLD_N,
     FRESH_BASE_CONTACT_TERM_THRESHOLD_N,
     FRESH_CALF_OVEREXT_SCALE,
     FRESH_CALF_SPLAY_WEIGHT,
@@ -67,6 +68,7 @@ from .config import (
     FRESH_HILL_HOLD_DEADBAND_MPS,
     FRESH_HILL_HOLD_DRIFT_SCALE,
     FRESH_HILL_HOLD_L1_SCALE,
+    FRESH_HIP_ASYMMETRIC_L2_SCALE,
     FRESH_HIP_INWARD_WALL_LATERAL_FLOOR,
     FRESH_HIP_LATERAL_L2_SCALE,
     FRESH_HIP_LATERAL_STD,
@@ -115,6 +117,7 @@ from .config import (
     FRESH_MAX_WHEEL_BEHIND_HIP_M,
     FRESH_MIN_CALF_FWD_DEG,
     FRESH_PITCH_DOWN_SCALE,
+    FRESH_REVERSE_MAX_CALF_FWD_DEG,
     FRESH_REVERSE_MAX_WHEEL_BEHIND_HIP_M,
     FRESH_REVERSE_MIN_CALF_FWD_DEG,
     FRESH_ROLL_TILT_SCALE,
@@ -269,6 +272,8 @@ from .config import (
     STAIRS_DOWN_SOFT_DESCENT_WEIGHT,
     STAIR_LOW_LEVEL_OBLIQUE_MAX_LEVEL,
     STAIR_LOW_LEVEL_OBLIQUE_MAX_RAD,
+    STAIR_LOW_LEVEL_OBLIQUE_PROB,
+    STAIR_OBLIQUE_EXEMPT_MIN_RAD,
     STAIR_OBLIQUE_MAX_RAD,
     STAIR_OBLIQUE_SPAWN_PROB,
     STAIR_STRAIGHT_COURSE_TERRAINS,
@@ -550,7 +555,9 @@ class FreshRewardsCfg(RewardsCfg):
                 'smooth_terrains':mdp.SMOOTH_ROLLING_TERRAINS,
                 'height_sensor_cfg':HEIGHT_SCANNER,
                 'local_flat_x':FRESH_LOCAL_FLAT_X,
-                'local_flat_max_ptp_m':FRESH_LOCAL_FLAT_MAX_PTP_M})
+                'local_flat_max_ptp_m':FRESH_LOCAL_FLAT_MAX_PTP_M,
+                'asymmetric_scale':FRESH_HIP_ASYMMETRIC_L2_SCALE,
+                'asymmetric_terrains':mdp.ASYMMETRIC_SPLIT_TERRAINS})
     straight_hip_vel_l2=RewardTermCfg(func=mdp.straight_hip_vel_l2,weight=FRESH_HIP_VEL_L2_WEIGHT,
         params={'command_name':'base_velocity','asset_cfg':HIPS,
                 'lateral_scale':FRESH_HIP_VEL_LATERAL_SCALE})
@@ -597,7 +604,8 @@ class FreshRewardsCfg(RewardsCfg):
     calf_backward_splay_l2=RewardTermCfg(func=mdp.calf_backward_splay_l2,weight=FRESH_CALF_SPLAY_WEIGHT,
         params={'calf_cfg':CALF_LINKS,'wheel_cfg':FOOT_LINKS,'min_calf_fwd_deg':FRESH_MIN_CALF_FWD_DEG,
                 'max_calf_fwd_deg':FRESH_MAX_CALF_FWD_DEG,'upper_scale':FRESH_CALF_OVEREXT_SCALE,
-                'command_name':'base_velocity','reverse_min_calf_fwd_deg':FRESH_REVERSE_MIN_CALF_FWD_DEG})
+                'command_name':'base_velocity','reverse_min_calf_fwd_deg':FRESH_REVERSE_MIN_CALF_FWD_DEG,
+                'reverse_max_calf_fwd_deg':FRESH_REVERSE_MAX_CALF_FWD_DEG})
     wheel_backward_retreat_l2=RewardTermCfg(func=mdp.wheel_backward_retreat_l2,weight=FRESH_WHEEL_RETREAT_WEIGHT,
         params={'thigh_cfg':THIGH_LINKS,'wheel_cfg':FOOT_LINKS,'max_behind_hip_m':FRESH_MAX_WHEEL_BEHIND_HIP_M,
                 'command_name':'base_velocity','reverse_max_behind_hip_m':FRESH_REVERSE_MAX_WHEEL_BEHIND_HIP_M})
@@ -758,7 +766,8 @@ class FreshRewardsCfg(RewardsCfg):
                 'lat_deadband_m':STAIR_STRAIGHT_LAT_DEADBAND_M,
                 'lat_l2_scale':STAIR_STRAIGHT_LAT_L2_SCALE,
                 'lat_l1_scale':STAIR_STRAIGHT_LAT_L1_SCALE,
-                'max_penalty':STAIR_STRAIGHT_MAX_PENALTY})
+                'max_penalty':STAIR_STRAIGHT_MAX_PENALTY,
+                'pure_lateral_heading':True})
     wheel_slip_and_overspin_l2=RewardTermCfg(func=mdp.wheel_slip_and_overspin_l2,
         weight=FRESH_WHEEL_SLIP_WEIGHT,
         params={'wheel_joint_cfg':WHEELS,'wheel_body_cfg':FOOT_LINKS,'sensor_cfg':WHEEL_CONTACTS,
@@ -794,12 +803,13 @@ class FreshTerminationsCfg(TerminationsCfg):
     # Terminate only real stair belly slams (150 N ~ 31% of 482 N weight), not 1 N exploratory grazes.
     leg_contact=None
     climb_tile_exit=TerminationTermCfg(func=mdp.climb_tile_exit,time_out=True,params={
-        'terrains':('pyramid_stairs_inv','wide_stairs_up','irregular_stairs','hf_pyramid_slope_inv'),'margin':CLIMB_TILE_EXIT_MARGIN_M})
+        'terrains':('pyramid_stairs_inv','wide_stairs_up','irregular_stairs','ramp_stair_split_up','hf_pyramid_slope_inv'),'margin':CLIMB_TILE_EXIT_MARGIN_M})
     stair_base_contact=TerminationTermCfg(func=mdp.base_contact,params={
         'threshold':FRESH_BASE_CONTACT_TERM_THRESHOLD_N,
         'sensor_cfg':SceneEntityCfg('contact_forces',body_names='base_link'),
         'all_terrains':True,
-        'exempt_terrains':mdp.SLOPE_TERRAINS})
+        'exempt_terrains':mdp.SLOPE_TERRAINS,
+        'stairs_up_threshold_n':FRESH_BASE_CONTACT_STAIRS_UP_THRESHOLD_N})
     body_inverted=TerminationTermCfg(func=mdp.body_inverted)
 
 
@@ -994,8 +1004,10 @@ class ThunderFreshEnvCfg(ThunderNewposeEnvCfg):
         self.events.reset_root.params.update({
             'oblique_prob': STAIR_OBLIQUE_SPAWN_PROB,
             'oblique_max_rad': STAIR_OBLIQUE_MAX_RAD,
+            'low_level_oblique_prob': STAIR_LOW_LEVEL_OBLIQUE_PROB,
             'low_level_oblique_max_rad': STAIR_LOW_LEVEL_OBLIQUE_MAX_RAD,
             'low_level_oblique_max_level': STAIR_LOW_LEVEL_OBLIQUE_MAX_LEVEL,
+            'oblique_exempt_min_rad': STAIR_OBLIQUE_EXEMPT_MIN_RAD,
             'ramp_stair_oblique_max_rad': RAMP_STAIR_OBLIQUE_MAX_RAD,
             'ramp_stair_seam_prob': RAMP_STAIR_SEAM_SPAWN_PROB,
             'ramp_stair_seam_half_y_m': RAMP_STAIR_SEAM_HALF_Y_M,

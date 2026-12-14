@@ -355,7 +355,7 @@ class FullContractTest(unittest.TestCase):
             flat_target_ratio=FRESH_VELOCITY_STALL_FLAT_TARGET_RATIO,
             stairs_down_target_ratio=0.62,
             stairs_down_terrains=mdp.STAIRS_DOWN_TERRAINS,
-            stairs_up_low_target_ratio=0.54,
+            stairs_up_low_target_ratio=0.60,
             stairs_up_low_terrains=mdp.STAIRS_UP_TERRAINS,
             stairs_up_low_max_level=6,
             deep_stall_ratio=0.30,
@@ -2423,7 +2423,7 @@ class FullContractTest(unittest.TestCase):
             STAIR_STRAIGHT_WZ_L2_SCALE,
         )
         self.assertAlmostEqual(FRESH_HEIGHT_CLIMB_BOOST_M, 0.0, places=6)
-        self.assertAlmostEqual(FRESH_HEIGHT_CLIMB_UPPER_TOL_M, 0.055, places=6)
+        self.assertAlmostEqual(FRESH_HEIGHT_CLIMB_UPPER_TOL_M, 0.025, places=6)
         self.assertAlmostEqual(STAIR_STRAIGHT_WZ_L2_SCALE, 1.8, places=6)
 
         # Crossfall must keep 2.5x 4-wheel planted penalty BOTH when driving straight AND when turning/strafing,
@@ -2590,7 +2590,7 @@ class FullContractTest(unittest.TestCase):
         self.assertAlmostEqual(STAIR_STRAIGHT_CMD_PROB, 0.40, places=6)
         self.assertAlmostEqual(STAIR_OMNI_CMD_PROB, 0.22, places=6)
         self.assertEqual(STAIR_UP_REVERSE_MAX_LEVEL, 8)
-        self.assertAlmostEqual(STAIR_UP_REVERSE_CLIMB_PROB, 0.16, places=6)
+        self.assertAlmostEqual(STAIR_UP_REVERSE_CLIMB_PROB, 0.28, places=6)
         self.assertEqual(STAIR_UP_COMMAND_RANGES["lin_vel_x"], (-0.75, 0.85))
         self.assertAlmostEqual(FRESH_HEIGHT_CLIMB_NOSE_MARGIN_M, 0.0, places=6)
         self.assertAlmostEqual(RAMP_STAIR_SEAM_SPAWN_PROB, 0.70, places=6)
@@ -3022,7 +3022,7 @@ class FullContractTest(unittest.TestCase):
         self.assertAlmostEqual(STAIR_STRAIGHT_YAW_L1_SCALE, 1.5, places=6)
         self.assertAlmostEqual(STAIR_STRAIGHT_WZ_L2_SCALE, 1.8, places=6)
         self.assertAlmostEqual(STAIR_STRAIGHT_VY_L2_SCALE, 1.0, places=6)
-        self.assertAlmostEqual(STAIR_LOW_LEVEL_OBLIQUE_MAX_RAD, math.radians(42.0), places=6)
+        self.assertAlmostEqual(STAIR_LOW_LEVEL_OBLIQUE_MAX_RAD, math.radians(48.0), places=6)
         self.assertEqual(STAIR_LOW_LEVEL_OBLIQUE_MAX_LEVEL, 6)
 
         runner_cfg = ThunderFreshMoeCtsRunnerCfg()
@@ -3070,7 +3070,7 @@ class FullContractTest(unittest.TestCase):
         low_max = float(yaws[:128].abs().max())
         high_max = float(yaws[128:].abs().max())
         self.assertGreater(low_max, math.radians(30.0))
-        self.assertLessEqual(low_max, math.radians(42.0) + 1e-4)
+        self.assertLessEqual(low_max, math.radians(48.0) + 1e-4)
         self.assertLessEqual(high_max, math.radians(20.0) + 1e-4)
 
     def test_v0710_level_gated_firm_straight_course_and_slope_deep_stall(self):
@@ -3326,7 +3326,7 @@ class FullContractTest(unittest.TestCase):
         self.assertAlmostEqual(float(stl[0]), float(stl[1]), places=6)  # exact L/R mirror!
         deep_kicker = FRESH_VELOCITY_STALL_DEEP_SCALE * ((1.0 - 0.20 / FRESH_VELOCITY_STALL_DEEP_RATIO) ** 2)
         self.assertAlmostEqual(float(stl[2]), (1.0 - 0.20 / 0.75) + deep_kicker, places=5)
-        self.assertAlmostEqual(float(stl[3]), (1.0 - 0.20 / 0.54) + deep_kicker, places=5)
+        self.assertAlmostEqual(float(stl[3]), (1.0 - 0.20 / 0.60) + deep_kicker, places=5)
         self.assertAlmostEqual(float(stl[4]), 1.0 - 0.20 / 0.50, places=5)  # L7 exempt!
         self.assertAlmostEqual(float(stl[5]), 1.0 - 0.20 / 0.50, places=5)  # pavers exempt!
         self.assertGreater(float(stl[3]), float(stl[4]))
@@ -3532,7 +3532,7 @@ class FullContractTest(unittest.TestCase):
         # 0) Config & cleanup checks
         self.assertEqual(len(mdp.ORTHO_STEP_TERRAINS), len(set(mdp.ORTHO_STEP_TERRAINS)))
         self.assertNotIn('ramp_stair_split_up', STAIR_STRAIGHT_FIRM_LEVEL_GATED_TERRAINS)
-        self.assertEqual(BASE_MASS_ADD_RANGE_KG, (-3.0, 14.0))
+        self.assertEqual(BASE_MASS_ADD_RANGE_KG, (-2.0, 15.0))
         self.assertAlmostEqual(IMU_TILT_BIAS_RAD, 0.06, places=6)
         self.assertGreaterEqual(TERRAIN_COMMAND_OVERRIDES['skew_threshold']['lin_vel_x'][1], 2.0)
         self.assertGreaterEqual(TERRAIN_COMMAND_OVERRIDES['wave']['lin_vel_x'][1], 2.2)
@@ -3763,10 +3763,10 @@ class FullContractTest(unittest.TestCase):
         self.assertAlmostEqual(FRESH_FLAT_TURN_SWING_CLEARANCE_TARGET_M, 0.072, places=6)
         self.assertAlmostEqual(FRESH_ASYMMETRIC_MAX_ROLL_DEG, 14.0, places=6)
         self.assertAlmostEqual(RAMP_STAIR_SEAM_SPAWN_PROB, 0.70, places=6)
-        self.assertAlmostEqual(STAIR_UP_REVERSE_CLIMB_PROB, 0.16, places=6)
-        self.assertAlmostEqual(STAIR_LATERAL_CRAB_PIT_PROB, 0.70, places=6)
+        self.assertAlmostEqual(STAIR_UP_REVERSE_CLIMB_PROB, 0.28, places=6)
+        self.assertAlmostEqual(STAIR_LATERAL_CRAB_PIT_PROB, 0.35, places=6)
         self.assertEqual(STAIR_LATERAL_CRAB_MAX_LEVEL, 5)
-        self.assertAlmostEqual(ENTROPY_COEF_FINAL, 0.0010, places=6)
+        self.assertAlmostEqual(ENTROPY_COEF_FINAL, 0.0007, places=6)
 
         class _Scene(dict):
             pass
@@ -4023,12 +4023,12 @@ class FullContractTest(unittest.TestCase):
 
         self.assertEqual(TERRAIN_COMMAND_OVERRIDES['single_curb_step']['lin_vel_x'], (-0.8, 2.0))
         self.assertEqual(STAIR_UP_REVERSE_MAX_LEVEL, 8)
-        self.assertAlmostEqual(STAIR_LATERAL_CRAB_PIT_PROB, 0.70, places=6)
+        self.assertAlmostEqual(STAIR_LATERAL_CRAB_PIT_PROB, 0.35, places=6)
         self.assertEqual(STAIR_LOW_LEVEL_OBLIQUE_MAX_LEVEL, 6)
         self.assertAlmostEqual(FRESH_ASYMMETRIC_MAX_ROLL_DEG, 14.0, places=6)
-        self.assertIn('ramp_stair_split_up', STAIR_STRAIGHT_FIRM_TERRAINS)
+        self.assertNotIn('ramp_stair_split_up', STAIR_STRAIGHT_FIRM_TERRAINS)
         self.assertEqual(FRESH_TERRAIN_COL_COUNTS['ramp_stair_split_up'], 2)
-        self.assertAlmostEqual(FRESH_HEIGHT_CLIMB_UPPER_TOL_M, 0.055, places=6)
+        self.assertAlmostEqual(FRESH_HEIGHT_CLIMB_UPPER_TOL_M, 0.025, places=6)
         self.assertAlmostEqual(FRESH_HEIGHT_COLLAPSE_FLOOR_M, 0.295, places=6)
         self.assertEqual(BODY_COM_X_RANGE_M, (-0.05, 0.065))
         self.assertEqual(SLOPE_BRIDGE_FRICTION_RANGE, (0.84, 1.40))
@@ -4061,6 +4061,131 @@ class FullContractTest(unittest.TestCase):
             cnt = apply_warmstart_stair_stratification(raw_env, fraction=0.50, level_range=(6, 9))
         self.assertEqual(cnt, 10)
         self.assertTrue(bool(((terrain.terrain_levels >= 6) & (terrain.terrain_levels <= 9)).sum() == 10))
+
+    def test_v0722_reverse_calf_unlock_lateral_heading_split_compliance_and_stairs_up_contact(self):
+        from thunder_lab3.tasks.thunder.config import (
+            FRESH_BASE_CONTACT_STAIRS_UP_THRESHOLD_N,
+            FRESH_HIP_ASYMMETRIC_L2_SCALE,
+            FRESH_REVERSE_MAX_CALF_FWD_DEG,
+            FRESH_UNEVEN_STUMBLE_ORTHO_GRACE_STEPS,
+            FRESH_VELOCITY_STALL_STAIRS_UP_LOW_TARGET_RATIO,
+            FRESH_VELOCITY_STALL_YAW_TARGET_RATIO,
+            STAIR_LOW_LEVEL_OBLIQUE_MAX_RAD,
+            STAIR_LOW_LEVEL_OBLIQUE_PROB,
+            STAIR_OBLIQUE_EXEMPT_MIN_RAD,
+            STAIR_UP_REVERSE_VX_RANGE,
+            STUDENT_PPO_GRAD_COEF,
+        )
+
+        self.assertAlmostEqual(FRESH_REVERSE_MAX_CALF_FWD_DEG, 74.0, places=6)
+        self.assertAlmostEqual(FRESH_HIP_ASYMMETRIC_L2_SCALE, 0.35, places=6)
+        self.assertAlmostEqual(FRESH_BASE_CONTACT_STAIRS_UP_THRESHOLD_N, 350.0, places=6)
+        self.assertEqual(FRESH_UNEVEN_STUMBLE_ORTHO_GRACE_STEPS, 3)
+        self.assertAlmostEqual(FRESH_VELOCITY_STALL_YAW_TARGET_RATIO, 0.72, places=6)
+        self.assertAlmostEqual(FRESH_VELOCITY_STALL_STAIRS_UP_LOW_TARGET_RATIO, 0.60, places=6)
+        self.assertAlmostEqual(STAIR_LOW_LEVEL_OBLIQUE_PROB, 0.25, places=6)
+        self.assertAlmostEqual(STAIR_LOW_LEVEL_OBLIQUE_MAX_RAD, math.radians(48.0), places=6)
+        self.assertAlmostEqual(STAIR_OBLIQUE_EXEMPT_MIN_RAD, math.radians(22.0), places=6)
+        self.assertEqual(STAIR_UP_REVERSE_VX_RANGE, (-0.75, -0.35))
+        self.assertAlmostEqual(STUDENT_PPO_GRAD_COEF, 0.45, places=6)
+
+        with patch('thunder_lab3.tasks.thunder.env_cfg.robot_cfg', return_value=None), \
+                patch('thunder_lab3.tasks.thunder.env_cfg.fresh_actions_cfg', return_value=None):
+            fresh = ThunderFreshEnvCfg()
+        self.assertAlmostEqual(fresh.rewards.calf_backward_splay_l2.params['reverse_max_calf_fwd_deg'], 74.0, places=6)
+        self.assertAlmostEqual(fresh.rewards.hip_splay_l2.params['asymmetric_scale'], 0.35, places=6)
+        self.assertTrue(fresh.rewards.stair_straight_course_l2.params['pure_lateral_heading'])
+        self.assertAlmostEqual(fresh.terminations.stair_base_contact.params['stairs_up_threshold_n'], 350.0, places=6)
+        self.assertIn('ramp_stair_split_up', fresh.terminations.climb_tile_exit.params['terrains'])
+
+        class _Scene(dict):
+            pass
+
+        # 1) calf_backward_splay_l2: +68 deg calf angle penalized on forward (+52 cap), FREE on reverse (+74 cap), L/R mirror!
+        ang = math.radians(68.0)
+        body_pos = torch.zeros(3, 8, 3)
+        # calf bodies 0..3 at origin; foot bodies 4..7 at (sin(68), 0, -cos(68))
+        body_pos[:, 4:8, 0] = math.sin(ang)
+        body_pos[:, 4:8, 2] = -math.cos(ang)
+        quat = torch.tensor([[1.0, 0.0, 0.0, 0.0]] * 3)
+        cmds_c = torch.tensor([[+0.7, 0.0, 0.0], [-0.7, 0.0, 0.0], [-0.7, 0.0, 0.0]])
+        env_c = NS(
+            num_envs=3, device=torch.device('cpu'),
+            scene=_Scene(robot=NS(data=NS(body_pos_w=NS(torch=body_pos), root_quat_w=NS(torch=quat)))),
+            command_manager=NS(get_command=lambda _: cmds_c),
+        )
+        calf_cfg = NS(name='robot', body_ids=[0, 1, 2, 3])
+        wheel_cfg = NS(name='robot', body_ids=[4, 5, 6, 7])
+        c_splay = mdp.calf_backward_splay_l2(
+            env_c, calf_cfg, wheel_cfg, min_calf_fwd_deg=8.0, max_calf_fwd_deg=52.0, upper_scale=2.5,
+            command_name='base_velocity', reverse_min_calf_fwd_deg=-20.0, reverse_max_calf_fwd_deg=74.0,
+        )
+        self.assertGreater(float(c_splay[0]), 0.15)      # forward +68 deg > 52 deg -> penalized!
+        self.assertAlmostEqual(float(c_splay[1]), 0.0, places=6)  # reverse +68 deg <= 74 deg -> FREE!
+
+        # 2) StairStraightCourse pure_lateral_heading=True: locks yaw/wz on pure vy (E12), 0 cost on vy itself, exact L/R mirror!
+        # Envs 0 & 1: pure +vy / -vy with +20 deg / -20 deg yaw drift & large vy=0.55 -> identical non-zero yaw cost!
+        # Env 2: pure +vy with 0 yaw drift, 0 wz, large vy=0.55 -> EXACT 0.0!
+        y0, y1 = math.radians(20.0), math.radians(-20.0)
+        q_init = mdp.quat_from_euler_xyz(torch.zeros(3), torch.zeros(3), torch.zeros(3))
+        q_drift = mdp.quat_from_euler_xyz(torch.zeros(3), torch.zeros(3), torch.tensor([y0, y1, 0.0]))
+        v_lat = torch.tensor([[0.0, +0.55, 0.0], [0.0, -0.55, 0.0], [0.0, +0.55, 0.0]])
+        w_lat = torch.tensor([[0.0, 0.0, +0.20], [0.0, 0.0, -0.20], [0.0, 0.0, 0.0]])
+        g_up = torch.tensor([[0.0, 0.0, -1.0]] * 3)
+        cmds_l = torch.tensor([[0.0, +0.55, 0.0], [0.0, -0.55, 0.0], [0.0, +0.55, 0.0]])
+        rob_l = NS(data=NS(root_quat_w=NS(torch=q_init.clone()), root_lin_vel_b=NS(torch=v_lat),
+                           root_ang_vel_b=NS(torch=w_lat), projected_gravity_b=NS(torch=g_up)))
+        sc_l = _Scene(robot=rob_l)
+        sc_l.terrain = NS(cfg=NS(terrain_type='generator', terrain_generator=NS(sub_terrains={'pyramid_stairs_inv': None})),
+                          terrain_types=torch.zeros(3, dtype=torch.long))
+        env_l = NS(num_envs=3, device=torch.device('cpu'), episode_length_buf=torch.tensor([1, 1, 1]),
+                   scene=sc_l, command_manager=NS(get_command=lambda _: cmds_l))
+        ssc = mdp.StairStraightCourse(NS(params={}), env_l)
+        with patch.object(mdp, 'get_terrain_masks', return_value={'pyramid_stairs_inv': torch.ones(3, dtype=torch.bool)}):
+            ssc(env_l, terrains=('pyramid_stairs_inv',), pure_lateral_heading=True)  # anchor ref_yaw=0
+            env_l.episode_length_buf[:] = 25
+            rob_l.data.root_quat_w.torch = q_drift
+            c_lat = ssc(env_l, terrains=('pyramid_stairs_inv',), pure_lateral_heading=True, yaw_l2_scale=16.0, vy_l2_scale=1.0, wz_l2_scale=1.8)
+        self.assertGreater(float(c_lat[0]), 1.5)                       # +20 deg yaw drift strongly penalized!
+        self.assertAlmostEqual(float(c_lat[0]), float(c_lat[1]), places=6)  # exact L/R mirror!
+        self.assertAlmostEqual(float(c_lat[2]), 0.0, places=6)         # aligned vy=+0.55 pays EXACT 0.0!
+
+        # 3) base_contact stairs_up_threshold_n=350: 220 N survives on stairs_up/split, 400 N dies, 220 N dies on wave!
+        sc_b = _Scene()
+        sc_b.terrain = NS(cfg=NS(terrain_type='generator', terrain_generator=NS(
+            sub_terrains={'ramp_stair_split_up': None, 'wave': None, 'slope_bridge': None})),
+            terrain_types=torch.tensor([0, 0, 1, 2], dtype=torch.long))
+        env_b = NS(num_envs=4, device=torch.device('cpu'), scene=sc_b)
+        f_b = torch.tensor([220.0, 400.0, 220.0, 400.0])
+        with patch.object(mdp, 'get_terrain_masks', return_value={
+            'ramp_stair_split_up': torch.tensor([True, True, False, False]),
+            'wave': torch.tensor([False, False, True, False]),
+            'slope_bridge': torch.tensor([False, False, False, True]),
+        }), patch.object(mdp.lab_mdp, 'illegal_contact', side_effect=lambda e, th, s: f_b > float(th)):
+            res_b = mdp.base_contact(
+                env_b, NS(), threshold=150.0, all_terrains=True,
+                exempt_terrains=mdp.SLOPE_TERRAINS,
+                stairs_up_threshold_n=FRESH_BASE_CONTACT_STAIRS_UP_THRESHOLD_N,
+            )
+        self.assertEqual(res_b.tolist(), [False, True, True, False])
+
+        # 4) hip_deviation_l2 asymmetric_scale=0.35 on ASYMMETRIC_SPLIT_TERRAINS
+        q_h = torch.tensor([[0.2, 0.2, 0.2, 0.2], [0.2, 0.2, 0.2, 0.2]])
+        sc_h = _Scene(robot=NS(data=NS(joint_pos=NS(torch=q_h), default_joint_pos=NS(torch=torch.zeros_like(q_h)))))
+        sc_h.terrain = NS(cfg=NS(terrain_type='generator', terrain_generator=NS(
+            sub_terrains={'pyramid_stairs_inv': None, 'ramp_stair_split_up': None})),
+            terrain_types=torch.tensor([0, 1], dtype=torch.long))
+        env_h = NS(num_envs=2, device=torch.device('cpu'), scene=sc_h,
+                   command_manager=NS(get_command=lambda _: torch.tensor([[0.8, 0.0, 0.0]] * 2)))
+        with patch.object(mdp, 'get_terrain_masks', return_value={
+            'pyramid_stairs_inv': torch.tensor([True, False]),
+            'ramp_stair_split_up': torch.tensor([False, True]),
+        }):
+            c_h = mdp.hip_deviation_l2(
+                env_h, NS(name='robot', joint_ids=[0, 1, 2, 3]),
+                asymmetric_scale=0.35, asymmetric_terrains=mdp.ASYMMETRIC_SPLIT_TERRAINS,
+            )
+        self.assertAlmostEqual(float(c_h[1]) / float(c_h[0]), 0.35, places=6)
 
 
 if __name__=='__main__':unittest.main()

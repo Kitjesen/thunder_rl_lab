@@ -44,6 +44,7 @@ from thunder_lab3.tasks.thunder.mdp.randomization import (
     NewtonThunderMJWarpManager,
     apply_wheel_radius_margin_compensation,
     configure_randomization,
+    randomize_correlated_base_mass,
     randomize_floor_material,
     randomize_joint_friction,
     randomize_motor_strength,
@@ -196,6 +197,69 @@ class RandomizationTest(unittest.TestCase):
         self.assertEqual(builder.body_com[-1], (9., 9., 9.))
         self.assertTrue(apply_body_com_buckets(builder, cfg).already_applied)
         np.testing.assert_array_equal(values, np.asarray([list(v) for v in builder.body_com[:count]]))
+
+    def test_v0722_correlated_heavy_forward_com_base_mass_disjoint_split(self):
+        from unittest.mock import patch
+        from thunder_lab3.tasks.thunder.config import (
+            BODY_COM_NUM_BUCKETS,
+            HEAVY_FORWARD_COM_PAYLOAD_PROB,
+            HEAVY_FORWARD_COM_X_THRESHOLD_M,
+            HEAVY_FORWARD_MASS_ADD_RANGE_KG,
+        )
+
+        cfg = configured()
+        self.assertEqual(cfg.sim.physics.solver_cfg.body_com_buckets.num_buckets, BODY_COM_NUM_BUCKETS)
+        self.assertEqual(BODY_COM_NUM_BUCKETS, 32)
+        self.assertIs(cfg.events.randomize_rigid_body_mass_base.func, randomize_correlated_base_mass)
+
+        torch.manual_seed(7)
+        n = 400
+        dx = np.linspace(-0.05, 0.065, n, dtype=np.float32)
+        robot = NS(device="cpu")
+        env = NS(num_envs=n, device="cpu", scene={"robot": robot})
+        term_cfg = NS(params={
+            "asset_cfg": NS(name="robot", body_ids=[0]),
+            "mass_distribution_params": BASE_MASS_ADD_RANGE_KG,
+            "operation": "add",
+            "distribution": "uniform",
+            "recompute_inertia": True,
+            "min_mass": 1e-6,
+        })
+        term = randomize_correlated_base_mass(term_cfg, env)
+        calls = []
+
+        def fake_super_call(self_obj, e, env_ids, *, asset_cfg, mass_distribution_params, operation, distribution, recompute_inertia, min_mass):
+            calls.append((torch.as_tensor(env_ids).tolist(), mass_distribution_params, operation, recompute_inertia))
+
+        prev_dx = NewtonThunderMJWarpManager._last_base_com_dx
+        try:
+            NewtonThunderMJWarpManager._last_base_com_dx = dx
+            with patch("thunder_lab3.tasks.thunder.mdp.randomization.mdp.randomize_rigid_body_mass.__call__", side_effect=fake_super_call, autospec=True):
+                term(
+                    env,
+                    None,
+                    asset_cfg=term_cfg.params["asset_cfg"],
+                    mass_distribution_params=BASE_MASS_ADD_RANGE_KG,
+                    operation="add",
+                    recompute_inertia=True,
+                    heavy_forward_com_prob=HEAVY_FORWARD_COM_PAYLOAD_PROB,
+                    heavy_forward_com_threshold_m=HEAVY_FORWARD_COM_X_THRESHOLD_M,
+                    heavy_mass_add_range_kg=HEAVY_FORWARD_MASS_ADD_RANGE_KG,
+                )
+        finally:
+            NewtonThunderMJWarpManager._last_base_com_dx = prev_dx
+
+        self.assertEqual(len(calls), 2)
+        normal_ids, normal_range, _, _ = calls[0]
+        heavy_ids, heavy_range, _, _ = calls[1]
+        # Disjoint union covering all n envs (zero double-adding!)
+        self.assertEqual(len(set(normal_ids) & set(heavy_ids)), 0)
+        self.assertEqual(len(set(normal_ids) | set(heavy_ids)), n)
+        self.assertEqual(normal_range, BASE_MASS_ADD_RANGE_KG)
+        self.assertEqual(heavy_range, HEAVY_FORWARD_MASS_ADD_RANGE_KG)
+        self.assertGreater(len(heavy_ids), 20)
+        # Every heavy_id strictly has forward CoM dx >= threshold!
+        self.assertTrue(all(dx[i] >= HEAVY_FORWARD_COM_X_THRESHOLD_M for i in heavy_ids))
 
     def test_com_bucket_rejects_unmatched_robot_asset(self):
         cfg = configured().sim.physics.solver_cfg.body_com_buckets

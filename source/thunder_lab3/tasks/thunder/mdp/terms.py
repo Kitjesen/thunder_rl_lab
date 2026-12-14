@@ -1516,6 +1516,8 @@ def base_contact(
     slope_threshold_n=None,
     slope_terrains=SLOPE_TERRAINS,
     exempt_terrains=(),
+    stairs_up_threshold_n=None,
+    stairs_up_terrains=STAIRS_UP_TERRAINS,
 ):
     hit = lab_mdp.illegal_contact(env, threshold, sensor_cfg)
     if not all_terrains:
@@ -1523,6 +1525,11 @@ def base_contact(
     if exempt_terrains:
         on_exempt = _terrain_type_mask(env, exempt_terrains)
         hit = torch.where(on_exempt, torch.zeros_like(hit), hit)
+    if stairs_up_threshold_n is not None and stairs_up_terrains:
+        on_up = _terrain_type_mask(env, stairs_up_terrains)
+        if bool(on_up.any()):
+            up_hit = lab_mdp.illegal_contact(env, float(stairs_up_threshold_n), sensor_cfg)
+            hit = torch.where(on_up, up_hit, hit)
     if slope_threshold_n is not None and slope_terrains:
         on_slope = _terrain_type_mask(env, slope_terrains)
         if bool(on_slope.any()):
@@ -1762,13 +1769,24 @@ def reset_stair_aligned(
     asset_cfg=SceneEntityCfg('robot'),
     oblique_prob: float = 0.0,
     oblique_max_rad: float = 0.0,
+    low_level_oblique_prob: float | None = None,
     low_level_oblique_max_rad: float = 0.0,
     low_level_oblique_max_level: int = -1,
+    oblique_exempt_min_rad: float = 0.0,
     ramp_stair_oblique_max_rad: float = 0.0,
     ramp_stair_seam_prob: float = 0.0,
     ramp_stair_seam_half_y_m: float = 0.10,
 ):
     ids=env_indices(env_ids,env.num_envs,env.device)
+    # Track strong oblique stair spawns (>oblique_exempt_min_rad) so stalled oblique drills never demote L6 -> L5.
+    ob_ex = getattr(env, '_thunder_oblique_exempt', None)
+    if ob_ex is None or ob_ex.shape != (env.num_envs,) or ob_ex.device != ids.device:
+        ob_ex = torch.zeros(env.num_envs, dtype=torch.bool, device=ids.device)
+        try:
+            env._thunder_oblique_exempt = ob_ex
+        except Exception:
+            pass
+    ob_ex[ids] = False
     # Lab 3's namesake is a manager class; Go2 supplies the reusable function.
     go2_reset_root_state_uniform(env,ids,pose_range,velocity_range,asset_cfg)
     stair_ids=ids[stairs(env,assigned=True)[ids]]
@@ -1777,22 +1795,31 @@ def reset_stair_aligned(
         pose=robot.data.root_pose_w.torch[stair_ids].clone()
         roll,pitch,yaw=euler_xyz_from_quat(pose[:,3:7])
         yaw=torch.round(yaw/(math.pi/2))*(math.pi/2)
-        if float(oblique_prob) > 0.0 and (float(oblique_max_rad) > 0.0 or float(low_level_oblique_max_rad) > 0.0):
-            oblique_mask = torch.rand(len(stair_ids), device=env.device) < float(oblique_prob)
+        eff_lo_prob = float(oblique_prob if low_level_oblique_prob is None else low_level_oblique_prob)
+        if (float(oblique_prob) > 0.0 or eff_lo_prob > 0.0) and (
+            float(oblique_max_rad) > 0.0 or float(low_level_oblique_max_rad) > 0.0
+        ):
+            prob_t = torch.full((len(stair_ids),), float(oblique_prob), device=env.device, dtype=yaw.dtype)
+            max_rad = torch.full((len(stair_ids),), float(oblique_max_rad), device=env.device, dtype=yaw.dtype)
+            if int(low_level_oblique_max_level) >= 0:
+                terrain = getattr(env.scene, 'terrain', None)
+                t_levels = getattr(terrain, 'terrain_levels', None) if terrain is not None else None
+                if t_levels is not None:
+                    lv = tensor(t_levels).to(device=env.device, dtype=torch.long)[stair_ids]
+                    is_lo = lv <= int(low_level_oblique_max_level)
+                    if float(low_level_oblique_max_rad) > 0.0:
+                        max_rad = torch.where(is_lo, torch.full_like(max_rad, float(low_level_oblique_max_rad)), max_rad)
+                    if low_level_oblique_prob is not None:
+                        prob_t = torch.where(is_lo, torch.full_like(prob_t, eff_lo_prob), prob_t)
+            oblique_mask = torch.rand(len(stair_ids), device=env.device) < prob_t
             if bool(oblique_mask.any()):
-                max_rad = torch.full((len(stair_ids),), float(oblique_max_rad), device=env.device, dtype=yaw.dtype)
-                if float(low_level_oblique_max_rad) > 0.0 and int(low_level_oblique_max_level) >= 0:
-                    terrain = getattr(env.scene, 'terrain', None)
-                    t_levels = getattr(terrain, 'terrain_levels', None) if terrain is not None else None
-                    if t_levels is not None:
-                        lv = tensor(t_levels).to(device=env.device, dtype=torch.long)[stair_ids]
-                        max_rad = torch.where(
-                            lv <= int(low_level_oblique_max_level),
-                            torch.full_like(max_rad, float(low_level_oblique_max_rad)),
-                            max_rad,
-                        )
                 unit = torch.empty(len(stair_ids), device=env.device, dtype=yaw.dtype).uniform_(-1.0, 1.0)
-                yaw = torch.where(oblique_mask, yaw + unit * max_rad, yaw)
+                offset = unit * max_rad
+                yaw = torch.where(oblique_mask, yaw + offset, yaw)
+                if float(oblique_exempt_min_rad) > 0.0:
+                    strong_ob = oblique_mask & (offset.abs() > float(oblique_exempt_min_rad))
+                    if bool(strong_ob.any()):
+                        ob_ex[stair_ids[strong_ob]] = True
         pose[:,3:7]=quat_from_euler_xyz(roll,pitch,yaw)
         robot.write_root_pose_to_sim_index(root_pose=pose,env_ids=stair_ids)
     # Corridor terrains along +-X (ramp-stair splits, irregular stairs, slope bridges, split curbs,
@@ -2388,7 +2415,8 @@ def local_flat_leg_lock_l2(env, asset_cfg, command_name='base_velocity', sensor_
 def hip_deviation_l2(env, asset_cfg, command_name='base_velocity', lateral_cmd_idxs=(1, 2),
                      lateral_scale=0.25, lateral_threshold=0.05, sym_scale=0.0, lateral_std=None,
                      smooth_deadband_rad=0.0, smooth_terrains=None, height_sensor_cfg=None,
-                     local_flat_x=(-0.5, 0.55), local_flat_y=(-0.4, 0.4), local_flat_max_ptp_m=0.03):
+                     local_flat_x=(-0.5, 0.55), local_flat_y=(-0.4, 0.4), local_flat_max_ptp_m=0.03,
+                     asymmetric_scale=1.0, asymmetric_terrains=()):
     """Quadratic hip anti-splay and straight-motion L/R centering guard (canonical [FR, FL, RR, RL] hips)."""
     data = env.scene[asset_cfg.name].data
     ids = asset_cfg.joint_ids
@@ -2411,13 +2439,16 @@ def hip_deviation_l2(env, asset_cfg, command_name='base_velocity', lateral_cmd_i
             # Keep exact L/R pelvis symmetry tight even inside the smooth static-torque deadband.
             asym = (dq[:, 0] + dq[:, 1]).square() + (dq[:, 2] + dq[:, 3]).square()
             cost = cost + float(sym_scale) * gate * asym
-        return cost
-    cmd = env.command_manager.get_command(command_name)[:, list(lateral_cmd_idxs)]
-    straight = torch.linalg.vector_norm(cmd, dim=1) < float(lateral_threshold)
-    cost = torch.where(straight, dev_sq, float(lateral_scale) * dev_sq)
-    if float(sym_scale) > 0.0 and dq.shape[1] == 4:
-        asym = (dq[:, 0] + dq[:, 1]).square() + (dq[:, 2] + dq[:, 3]).square()
-        cost = cost + torch.where(straight, float(sym_scale) * asym, 0.0)
+    else:
+        cmd = env.command_manager.get_command(command_name)[:, list(lateral_cmd_idxs)]
+        straight = torch.linalg.vector_norm(cmd, dim=1) < float(lateral_threshold)
+        cost = torch.where(straight, dev_sq, float(lateral_scale) * dev_sq)
+        if float(sym_scale) > 0.0 and dq.shape[1] == 4:
+            asym = (dq[:, 0] + dq[:, 1]).square() + (dq[:, 2] + dq[:, 3]).square()
+            cost = cost + torch.where(straight, float(sym_scale) * asym, 0.0)
+    if asymmetric_terrains and float(asymmetric_scale) != 1.0:
+        on_asym = _terrain_type_mask(env, asymmetric_terrains)
+        cost = torch.where(on_asym, float(asymmetric_scale) * cost, cost)
     return cost
 
 
@@ -2459,20 +2490,23 @@ def _body_frame_link_vectors(env, from_cfg, to_cfg):
 
 def calf_backward_splay_l2(env, calf_cfg, wheel_cfg, min_calf_fwd_deg=8.0, max_calf_fwd_deg=None,
                            upper_scale=1.0, command_name=None, reverse_min_calf_fwd_deg=None,
-                           reverse_cmd_threshold=0.10):
+                           reverse_max_calf_fwd_deg=None, reverse_cmd_threshold=0.10):
     """Deadbanded two-sided quadratic guard keeping calves inside the parallel-elbow forward-down window.
 
-    When ``reverse_min_calf_fwd_deg`` and ``command_name`` are supplied, relaxes the lower calf floor
-    strictly during active reverse motion (``cmd_vx < -reverse_cmd_threshold``) so rear legs can clear
-    stair risers backward without changing forward/standing posture locking.
+    When ``reverse_min_calf_fwd_deg`` / ``reverse_max_calf_fwd_deg`` and ``command_name`` are supplied,
+    relaxes the calf window strictly during active reverse motion (``cmd_vx < -reverse_cmd_threshold``)
+    so rear legs can reach uphill onto 18-22 cm risers under nose-down pitch (+25..+32 deg) without
+    changing forward/downhill/standing posture locking. Exact L/R mirror invariant.
     """
     calf_vec_b = _body_frame_link_vectors(env, calf_cfg, wheel_cfg)
     calf_len = torch.linalg.vector_norm(calf_vec_b, dim=-1).clamp_min(1.0e-6)
     fwd_sin = calf_vec_b[..., 0] / calf_len
     min_sin_fwd = math.sin(math.radians(float(min_calf_fwd_deg)))
-    if command_name is not None and reverse_min_calf_fwd_deg is not None:
+    reversing = None
+    if command_name is not None and (reverse_min_calf_fwd_deg is not None or reverse_max_calf_fwd_deg is not None):
         cmd = env.command_manager.get_command(command_name)
         reversing = (cmd[:, 0] < -float(reverse_cmd_threshold)).unsqueeze(1)
+    if reversing is not None and reverse_min_calf_fwd_deg is not None:
         min_sin_rev = math.sin(math.radians(float(reverse_min_calf_fwd_deg)))
         min_sin = torch.where(reversing, torch.full_like(fwd_sin, min_sin_rev), torch.full_like(fwd_sin, min_sin_fwd))
     else:
@@ -2480,7 +2514,12 @@ def calf_backward_splay_l2(env, calf_cfg, wheel_cfg, min_calf_fwd_deg=8.0, max_c
     deficit = (min_sin - fwd_sin).clamp_min(0.0)
     cost = deficit.square()
     if max_calf_fwd_deg is not None:
-        max_sin = math.sin(math.radians(float(max_calf_fwd_deg)))
+        max_sin_fwd = math.sin(math.radians(float(max_calf_fwd_deg)))
+        if reversing is not None and reverse_max_calf_fwd_deg is not None:
+            max_sin_rev = math.sin(math.radians(float(reverse_max_calf_fwd_deg)))
+            max_sin = torch.where(reversing, torch.full_like(fwd_sin, max_sin_rev), torch.full_like(fwd_sin, max_sin_fwd))
+        else:
+            max_sin = max_sin_fwd
         excess = (fwd_sin - max_sin).clamp_min(0.0)
         cost = cost + float(upper_scale) * excess.square()
     return cost.sum(dim=1)
@@ -3310,6 +3349,7 @@ class StairStraightCourse(ManagerTermBase):
         lat_l2_scale: float = 0.0,
         lat_l1_scale: float = 0.0,
         max_penalty: float = STAIR_STRAIGHT_MAX_PENALTY,
+        pure_lateral_heading: bool = False,
     ) -> torch.Tensor:
         cmd = env.command_manager.get_command(command_name)
         on_course = _terrain_type_mask(env, terrains)
@@ -3319,20 +3359,36 @@ class StairStraightCourse(ManagerTermBase):
             & (cmd[:, 1].abs() < float(max_vy_mps))
             & (cmd[:, 2].abs() < float(max_wz_rad_s))
         )
+        if bool(pure_lateral_heading):
+            lat_straight_cmd = (
+                on_course
+                & (cmd[:, 0].abs() < float(max_vy_mps))
+                & (cmd[:, 1].abs() > float(min_vx_mps))
+                & (cmd[:, 2].abs() < float(max_wz_rad_s))
+            )
+            active_cmd = straight_cmd | lat_straight_cmd
+        else:
+            lat_straight_cmd = torch.zeros_like(straight_cmd)
+            active_cmd = straight_cmd
         data = env.scene["robot"].data
         _, _, yaw = euler_xyz_from_quat(tensor(data.root_quat_w))
 
-        vx_sign = torch.sign(cmd[:, 0])
+        # Encode signed active mode (+1/-1 longitudinal, +2/-2 pure lateral) so direction/mode flips re-anchor ref_yaw.
+        mode_sign = torch.where(
+            straight_cmd,
+            torch.sign(cmd[:, 0]),
+            torch.where(lat_straight_cmd, 2.0 * torch.sign(cmd[:, 1]), torch.zeros_like(yaw)),
+        )
         if not hasattr(self, "prev_vx_sign") or self.prev_vx_sign.shape != yaw.shape:
             self.prev_vx_sign = torch.zeros_like(yaw)
-        entered = straight_cmd & (~self.active_prev)
-        entered = entered | (straight_cmd & self.active_prev & ((vx_sign * self.prev_vx_sign) < 0.0))
+        entered = active_cmd & (~self.active_prev)
+        entered = entered | (active_cmd & self.active_prev & (mode_sign != self.prev_vx_sign))
         ep_len = getattr(env, "episode_length_buf", None)
         if ep_len is not None:
-            entered = entered | (straight_cmd & (ep_len <= 1))
+            entered = entered | (active_cmd & (ep_len <= 1))
         self.ref_yaw = torch.where(entered, yaw, self.ref_yaw)
-        self.prev_vx_sign = torch.where(straight_cmd, vx_sign, torch.zeros_like(vx_sign))
-        self.active_prev = straight_cmd
+        self.prev_vx_sign = torch.where(active_cmd, mode_sign, torch.zeros_like(mode_sign))
+        self.active_prev = active_cmd
 
         dyaw = wrap_to_pi(yaw - self.ref_yaw)
         vy = tensor(data.root_lin_vel_b)[:, 1] if getattr(data, "root_lin_vel_b", None) is not None else torch.zeros_like(yaw)
@@ -3391,6 +3447,11 @@ class StairStraightCourse(ManagerTermBase):
                     torch.full_like(wz, float(wz_l2_scale)),
                 )
 
+        if bool(pure_lateral_heading):
+            # Pure lateral crab (E12) holds heading yaw & wz locked while leaving commanded vy 100% free!
+            vy_scale_t = vy_scale if isinstance(vy_scale, torch.Tensor) else torch.full_like(vy, float(vy_scale))
+            vy_scale = torch.where(lat_straight_cmd, torch.zeros_like(vy_scale_t), vy_scale_t)
+
         yaw_excess = (dyaw.abs() - eff_yaw_db).clamp_min(0.0)
 
         lat_cost = torch.zeros_like(yaw)
@@ -3402,7 +3463,11 @@ class StairStraightCourse(ManagerTermBase):
             dxy = pos_xy - self.ref_pos_xy
             lat_disp = -dxy[:, 0] * torch.sin(self.ref_yaw) + dxy[:, 1] * torch.cos(self.ref_yaw)
             lat_excess = (lat_disp.abs() - float(lat_deadband_m)).clamp_min(0.0)
-            lat_cost = float(lat_l2_scale) * lat_excess.square() + float(lat_l1_scale) * lat_excess
+            lat_cost = torch.where(
+                lat_straight_cmd,
+                torch.zeros_like(yaw),
+                float(lat_l2_scale) * lat_excess.square() + float(lat_l1_scale) * lat_excess,
+            )
 
         cost = (
             float(yaw_l2_scale) * yaw_excess.square()
@@ -3413,4 +3478,4 @@ class StairStraightCourse(ManagerTermBase):
         ).clamp(max=float(max_penalty))
         if getattr(data, "projected_gravity_b", None) is not None:
             cost = cost * (-tensor(data.projected_gravity_b)[:, 2]).clamp(0.0, 0.7) / 0.7
-        return torch.where(straight_cmd, cost, 0.0)
+        return torch.where(active_cmd, cost, 0.0)
