@@ -358,9 +358,7 @@ class BodyHeightVelocityCommand(CommandTerm):
             out[:, 1] = out[:, 1].clamp(-h_vy, h_vy)
             clamped_wz = out[:, 2].clamp(-h_wz, h_wz)
             if self.cfg.play_mode is None and float(LOW_HEIGHT_OOD_YAW_CMD_PROB) > 0.0:
-                keep_raw_wz = (
-                    is_flat & (h_cmd < float(LOW_HEIGHT_ATTEN_START_M)) & self._low_yaw_overspeed_obs[ids]
-                )
+                keep_raw_wz = is_flat & self._low_yaw_overspeed_obs[ids]
                 out[:, 2] = torch.where(keep_raw_wz, out[:, 2].clamp(-2.0, 2.0), clamped_wz)
             else:
                 out[:, 2] = clamped_wz
@@ -439,7 +437,9 @@ class BodyHeightVelocityCommand(CommandTerm):
         if bool(is_yaw.any()):
             n_y = int(is_yaw.sum().item())
             sign = torch.where(torch.rand(n_y, device=dev) < 0.5, -1.0, 1.0)
-            mag = 0.30 + (wz_hi - 0.30) * torch.rand(n_y, device=dev)
+            # Sample up to 2.0 rad/s raw (clamped by low_height_velocity_caps except on 25% OOD-stick envs)
+            raw_wz_hi = max(float(wz_hi), 2.0)
+            mag = 0.30 + (raw_wz_hi - 0.30) * torch.rand(n_y, device=dev)
             cmd[is_yaw, 2] = sign * mag
 
         if bool(is_lat.any()):

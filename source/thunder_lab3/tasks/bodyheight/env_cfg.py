@@ -127,6 +127,7 @@ from .mdp.rewards import (
     bodyheight_track_ang_vel_z_exp,
     bodyheight_undesired_contacts,
     bodyheight_wheel_airborne,
+    bodyheight_wheel_impact_force_l2,
     bodyheight_wheel_power,
     bodyheight_wheel_slip_l2,
     bodyheight_wheel_torques_l2,
@@ -260,12 +261,12 @@ class BodyHeightRewardsCfg:
     )
     yaw_progress_bonus = RewardTermCfg(
         func=bodyheight_yaw_progress_bonus,
-        weight=2.4,
+        weight=2.6,
         params={"command_name": "base_velocity", "height_command_name": "body_height"},
     )
     yaw_stall_l2 = RewardTermCfg(
         func=bodyheight_yaw_stall_penalty_l2,
-        weight=-1.6,
+        weight=-1.8,
         params={"command_name": "base_velocity", "height_command_name": "body_height"},
     )
     strafe_progress_bonus = RewardTermCfg(
@@ -280,7 +281,7 @@ class BodyHeightRewardsCfg:
     )
     pure_yaw_trot_rhythm = RewardTermCfg(
         func=BodyHeightPureYawTrotRhythm,
-        weight=3.4,
+        weight=2.0,
         params={
             "asset_cfg": WHEEL_SLIP_ROBOT,
             "sensor_cfg": WHEEL_CONTACTS,
@@ -290,7 +291,7 @@ class BodyHeightRewardsCfg:
     )
     low_yaw_anti_vibration_l2 = RewardTermCfg(
         func=BodyHeightLowYawAntiVibration,
-        weight=-0.60,
+        weight=-0.85,
         params={
             "asset_cfg": LEGS,
             "vel_command_name": "base_velocity",
@@ -370,8 +371,13 @@ class BodyHeightRewardsCfg:
     )
     wheel_airborne = RewardTermCfg(
         func=bodyheight_wheel_airborne,
-        weight=-1.0,
-        params={"sensor_cfg": WHEEL_CONTACTS, "vel_command_name": "base_velocity", "height_command_name": "body_height"},
+        weight=-1.4,
+        params={
+            "sensor_cfg": WHEEL_CONTACTS,
+            "asset_cfg": WHEEL_SLIP_ROBOT,
+            "vel_command_name": "base_velocity",
+            "height_command_name": "body_height",
+        },
     )
     airborne_wheel_spin_l2 = RewardTermCfg(
         func=bodyheight_airborne_wheel_spin_l2,
@@ -399,15 +405,15 @@ class BodyHeightRewardsCfg:
         },
     )
     contact_forces = RewardTermCfg(
-        func=lab_mdp.contact_forces,
-        weight=-0.005,
-        params={"threshold": 800.0, "sensor_cfg": WHEEL_CONTACTS},
+        func=bodyheight_wheel_impact_force_l2,
+        weight=-1.20,
+        params={"threshold_n": 260.0, "scale_n": 100.0, "sensor_cfg": WHEEL_CONTACTS},
     )
     touchdown_velocity_l2 = RewardTermCfg(
         func=thunder_mdp.TouchdownVelocity,
-        weight=-1.10,
+        weight=-3.20,
         params={
-            "velocity_threshold": 0.15,
+            "velocity_threshold": 0.06,
             "sensor_cfg": WHEEL_CONTACTS,
             "asset_cfg": SceneEntityCfg("robot", body_names=list(WHEEL_BODIES), preserve_order=True),
             "stairs_down_scale": 1.0,
@@ -512,7 +518,7 @@ class BodyHeightRewardsCfg:
     )
     joint_acc_l2 = RewardTermCfg(
         func=go2_rewards.clipped_joint_acc_l2,
-        weight=-2.2e-6,
+        weight=-3.2e-6,
         params={"asset_cfg": LEGS, "max_penalty": 2.0e5},
     )
     joint_power = RewardTermCfg(
@@ -549,15 +555,15 @@ class BodyHeightRewardsCfg:
     )
     action_rate_l2 = RewardTermCfg(
         func=go2_rewards.clipped_action_rate_l2,
-        weight=-0.045,
+        weight=-0.065,
         params={"max_penalty": 20.0},
     )
     action_smoothness_l2 = RewardTermCfg(
         func=go2_rewards.clipped_action_smoothness_l2,
-        weight=-0.035,
+        weight=-0.060,
         params={"max_penalty": 50.0},
     )
-    wheel_action_rate_l2 = RewardTermCfg(func=thunder_mdp.wheel_action_rate_l2, weight=-0.005)
+    wheel_action_rate_l2 = RewardTermCfg(func=thunder_mdp.wheel_action_rate_l2, weight=-0.012)
 
 
 @configclass
