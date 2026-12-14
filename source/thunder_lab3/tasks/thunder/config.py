@@ -51,7 +51,7 @@ CERAMIC_TILE_FRICTION_PROB = 0.0           # Disabled in Stage-1 clean training
 NORMAL_FLOOR_FRICTION_RANGE = (0.35, 1.50) # v0.5.8+: covers wet marble/epoxy (0.35) & mild wet ramps alongside dry concrete/rubber
 UPHILL_SLOPE_LOW_FRICTION_RANGE = (1.00, 1.25)   # v0.6.0: slope floor >= 1.00*0.85 = 0.850 > tan(40 deg) = 0.839 under +-15% jitter
 UPHILL_SLOPE_HIGH_FRICTION_RANGE = (1.00, 1.50)  # Full-grip 40-deg uphill/downhill ramp traction
-SLOPE_BRIDGE_FRICTION_RANGE = (0.86, 1.40)       # v0.7.21: covers up to 36-deg B11 ramp fast entry (0.86*0.85=0.731 > tan(36 deg)=0.727)
+SLOPE_BRIDGE_FRICTION_RANGE = (0.84, 1.40)       # v0.7.21: covers dry concrete mu=0.85 & 35-36 deg B11 ramp fast entry (0.84*0.85=0.714 > tan(35 deg)=0.700)
 PER_SHAPE_FRICTION_JITTER_RANGE = (0.85, 1.15)  # v0.6.0: +-15% per-wheel traction asymmetry (partial puddles / oil patches)
 BASE_MASS_ADD_RANGE_KG = (-3.0, 14.0)      # v0.7.14: widened industrial payload margin (-3..+14 kg, cures +12 kg C3 belly sag)
 OTHER_MASS_SCALE_RANGE = (0.90, 1.10)      # Link mass uncertainty

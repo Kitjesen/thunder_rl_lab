@@ -142,7 +142,7 @@ class LocomotionV001OfflineTests(unittest.TestCase):
         self.assertEqual(STAIR_EXACT_GRID_RES_M, 0.025)
         self.assertEqual(STAIR_DROP_EDGE_MARGIN_M, 0.055)
         self.assertEqual(STAIR_DROP_EDGE_MIN_DROP_M, 0.08)
-        self.assertAlmostEqual(FLAT_PROPORTION, 2.0 / 32.0)
+        self.assertAlmostEqual(FLAT_PROPORTION, 1.0 / 32.0)
         self.assertAlmostEqual(BOXES_PROPORTION, 1.0 / 32.0)
         self.assertAlmostEqual(STAIRS_UP_PROPORTION, 6.0 / 32.0)
         self.assertAlmostEqual(RANDOM_ROUGH_PROPORTION, 1.0 / 32.0)

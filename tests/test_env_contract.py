@@ -574,7 +574,7 @@ class FullContractTest(unittest.TestCase):
         self.assertEqual(fresh.stair_straight_course_l2.params['yaw_l2_scale'],16.0)
         self.assertEqual(fresh.stair_straight_course_l2.params['yaw_l1_scale'],1.5)
         self.assertEqual(fresh.rough_swing_clearance_reward.params['flat_turn_cmd_threshold'],0.15)
-        self.assertEqual(fresh.rough_swing_clearance_reward.params['flat_turn_target_clearance_m'],0.068)
+        self.assertEqual(fresh.rough_swing_clearance_reward.params['flat_turn_target_clearance_m'],0.072)
         self.assertEqual(fresh.rough_swing_clearance_reward.params['flat_turn_scale'],1.5)
         self.assertEqual(fresh.wheel_slip_and_overspin_l2.params['gnd_lat_deadband'],0.12)
         self.assertEqual(fresh.wheel_slip_and_overspin_l2.params['gnd_lat_maneuver_deadband'],0.22)
@@ -3224,12 +3224,17 @@ class FullContractTest(unittest.TestCase):
             UPHILL_SLOPE_LOW_FRICTION_RANGE[0] * PER_SHAPE_FRICTION_JITTER_RANGE[0],
             math.tan(math.radians(40.0)),
         )
-        # Sharp 2 cm seam at d >= 0.4 while staying watertight
+        # Sharp 2 cm seam at d >= 0.4 while staying watertight (1.59 m ramp for <=28.5 deg, 1.35 m for >28.5 deg)
+        sb_mid, _ = build_slope_bridge_mesh((8.0, 8.0), 0.6)
+        self.assertTrue(sb_mid.is_watertight)
+        xs_mid = np.unique(np.round(sb_mid.vertices[:, 0], 4))
+        self.assertIn(6.29, xs_mid)  # 4.0 + 2.29
+        self.assertIn(6.31, xs_mid)  # 4.0 + 2.31
         sb_hi, _ = build_slope_bridge_mesh((8.0, 8.0), 0.8)
         self.assertTrue(sb_hi.is_watertight)
         xs_unique = np.unique(np.round(sb_hi.vertices[:, 0], 4))
-        self.assertIn(6.29, xs_unique)  # 4.0 + 2.29
-        self.assertIn(6.31, xs_unique)  # 4.0 + 2.31
+        self.assertIn(6.05, xs_unique)  # 4.0 + 2.05
+        self.assertIn(6.07, xs_unique)  # 4.0 + 2.07
 
         # 2) 3-tier intended_track_lin_vel_xy_exp + level-gated velocity_stall_penalty + mirror invariance
         # Envs:
@@ -4026,7 +4031,7 @@ class FullContractTest(unittest.TestCase):
         self.assertAlmostEqual(FRESH_HEIGHT_CLIMB_UPPER_TOL_M, 0.055, places=6)
         self.assertAlmostEqual(FRESH_HEIGHT_COLLAPSE_FLOOR_M, 0.295, places=6)
         self.assertEqual(BODY_COM_X_RANGE_M, (-0.05, 0.065))
-        self.assertEqual(SLOPE_BRIDGE_FRICTION_RANGE, (0.86, 1.40))
+        self.assertEqual(SLOPE_BRIDGE_FRICTION_RANGE, (0.84, 1.40))
         self.assertEqual(WARMSTART_STAIR_HIGH_LEVEL_RANGE, (6, 9))
 
         # 36-deg slope_bridge mesh (L9 -> B11 fast entry) stays watertight & reaches ~0.98 m peak

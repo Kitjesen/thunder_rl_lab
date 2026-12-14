@@ -241,9 +241,9 @@ class TerrainsV005OfflineTests(unittest.TestCase):
         neg_x = sb.vertices[(sb.vertices[:, 0] < 3.6) & (sb.vertices[:, 2] > sb.bounds[0, 2] + 0.05)]
         self.assertGreater(float(neg_x[:, 2].max()), 0.35)
         self.assertLess(float(neg_x[:, 2].min()), -0.10)
-        # Check crisp +-14 deg bank symmetry on deck x in [2.35, 3.05] (world x in [6.35, 7.05]).
+        # Check crisp +-14 deg bank symmetry on L8/L9 deck x in [2.07, 2.75] (world x in [6.07, 6.75]).
         def _deck_lr_diff(mesh):
-            top = mesh.vertices[(mesh.vertices[:, 0] > 6.30) & (mesh.vertices[:, 0] < 7.08) & (mesh.vertices[:, 2] > 0.2)]
+            top = mesh.vertices[(mesh.vertices[:, 0] > 6.06) & (mesh.vertices[:, 0] < 6.76) & (mesh.vertices[:, 2] > 0.2)]
             z_pos_y = float(top[top[:, 1] > 4.9, 2].mean())
             z_neg_y = float(top[top[:, 1] < 3.1, 2].mean())
             return z_pos_y - z_neg_y
