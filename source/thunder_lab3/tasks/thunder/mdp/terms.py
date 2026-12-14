@@ -29,6 +29,8 @@ from ..config import (
     BASE_CONTACT_UPRIGHT_MIN_GZ,
     FLAT_LEG_TORQUE_STRAIGHT_SCALE,
     FLAT_PURE_YAW_SMOOTHNESS_SCALE,
+    FLAT_ROLLING_LOCK_MAX_VY_MPS,
+    FLAT_ROLLING_LOCK_SHOVE_TILT_DEG,
     FLAT_STAND_WHEEL_AIR_SCALE,
     FLAT_STAND_WHEEL_AIR_VEL_STD,
     FLAT_STEADY_VEL_ERR_STD,
@@ -140,8 +142,14 @@ from ..config import (
     STAIR_STRAIGHT_YAW_WEIGHT,
     STAIR_UPRIGHT_COS_FLOOR,
     STAIR_UPRIGHT_COS_STD,
+    STAIR_UPRIGHT_DOWN_LEAD_STD_M,
+    STAIR_UPRIGHT_DOWN_MAX_LEAD_M,
     STAIR_UPRIGHT_DOWN_PITCH_STD_DEG,
+    STAIR_UPRIGHT_DOWN_REAR_CALF_STD_RAD,
+    STAIR_UPRIGHT_DOWN_REAR_H_STD_M,
     STAIR_UPRIGHT_DOWN_TARGET_PITCH_DEG,
+    STAIR_UPRIGHT_DOWN_TARGET_REAR_CALF_RAD,
+    STAIR_UPRIGHT_DOWN_TARGET_REAR_H_M,
     STAIR_UPRIGHT_LAG_SPAN_M,
     STAIR_UPRIGHT_LAG_STD_M,
     STAIR_UPRIGHT_PROGRESS_UP_SCALE,
@@ -696,10 +704,65 @@ def _pure_yaw_cmd_mask(env, command_name: str, max_lin_cmd: float = PURE_YAW_MAX
     return (torch.linalg.vector_norm(cmd[:, :2], dim=1) < float(max_lin_cmd)) & (cmd[:, 2].abs() >= float(min_yaw_cmd))
 
 
+def _flat_rolling_lock_gate(
+    env,
+    command_name: str,
+    max_vy_mps: float = FLAT_ROLLING_LOCK_MAX_VY_MPS,
+    shove_tilt_deg: float = FLAT_ROLLING_LOCK_SHOVE_TILT_DEG,
+    dtype: torch.dtype = torch.float32,
+) -> torch.Tensor | None:
+    """Return [0, 1] suspension-lock gate strictly on flat rolling/standing/start/stop/braking.
+
+    Zero on slopes, stairs, rough/boxes/wave/crossfall, flat pure yaw, and lateral strafing
+    (|cmd_vy| >= max_vy_mps), and fades linearly 1 -> 0 across [shove_tilt_deg, shove_tilt_deg + 10]
+    so flat external shove recovery keeps full instant step-catch reflexes.
+    """
+    if not (hasattr(env, "num_envs") and hasattr(env, "device")):
+        return None
+    cmd_mgr = getattr(env, "command_manager", None)
+    get_cmd = getattr(cmd_mgr, "get_command", None) if cmd_mgr is not None else None
+    if not callable(get_cmd):
+        return None
+    try:
+        cmd = get_cmd(command_name)
+    except Exception:
+        return None
+    if cmd is None or cmd.shape[1] < 2:
+        return None
+    on_flat = _terrain_type_mask(env, ("flat",))
+    active = on_flat
+    if float(max_vy_mps) > 0.0:
+        active = active & (cmd[:, 1].abs() < float(max_vy_mps))
+    if cmd.shape[1] >= 3:
+        active = active & (~_pure_yaw_cmd_mask(env, command_name))
+    gate = active.to(dtype=dtype)
+    if float(shove_tilt_deg) > 0.0:
+        scene = getattr(env, "scene", None)
+        robot = None
+        if scene is not None:
+            if isinstance(scene, dict):
+                robot = scene.get("robot")
+            else:
+                try:
+                    robot = scene["robot"]
+                except Exception:
+                    robot = getattr(scene, "robot", None)
+        grav_raw = getattr(getattr(robot, "data", None), "projected_gravity_b", None) if robot is not None else None
+        if grav_raw is not None:
+            g = tensor(grav_raw)
+            tilt = torch.atan2(torch.hypot(g[:, 0], g[:, 1]), (-g[:, 2]).clamp_min(1.0e-6))
+            t_lo = math.radians(float(shove_tilt_deg))
+            t_span = math.radians(10.0)
+            shove_gate = (1.0 - (tilt - t_lo).clamp_min(0.0) / t_span).clamp(0.0, 1.0).to(dtype=dtype)
+            gate = gate * shove_gate
+    return gate
+
+
 def flat_rolling_posture_l1(env, asset_cfg, command_name='base_velocity', flat_moving_scale=8.0,
                             stand_still_scale=10.0, slope_scale=1.0, stairs_down_scale=1.0,
                             stairs_up_scale=1.0,
                             stand_cmd_idxs=(0, 1, 2), l2_scale=0.0, pure_yaw_scale=None,
+                            flat_lateral_scale=None, flat_lateral_min_vy=0.20,
                             flat_highspeed_scale=0.0, flat_highspeed_min_mps=1.0,
                             flat_highspeed_full_mps=2.0,
                             stairs_pitch_comp_front=0.0, stairs_pitch_comp_rear=0.0,
@@ -769,8 +832,14 @@ def flat_rolling_posture_l1(env, asset_cfg, command_name='base_velocity', flat_m
         flat_scale_t = torch.where(pure_yaw, float(pure_yaw_scale), flat_scale_base)
         slope_scale_t = torch.where(pure_yaw, float(pure_yaw_scale), slope_s)
     else:
+        pure_yaw = None
         flat_scale_t = flat_scale_base
         slope_scale_t = torch.full_like(dev, slope_s)
+    if flat_lateral_scale is not None and full_cmd.shape[1] >= 2:
+        lat_move = full_cmd[:, 1].abs() >= float(flat_lateral_min_vy)
+        if pure_yaw is not None:
+            lat_move = lat_move & (~pure_yaw)
+        flat_scale_t = torch.where(lat_move, torch.minimum(flat_scale_t, torch.full_like(flat_scale_t, float(flat_lateral_scale))), flat_scale_t)
     sd_scale_val = float(stairs_down_scale)
     if sd_scale_val > 1.0 and full_cmd.shape[1] >= 3:
         sd_turning = full_cmd[:, 2].abs() >= 0.25
@@ -812,16 +881,28 @@ def flat_orientation_l2(env):
 
 def smooth_terrain_leg_vel_l2(env, asset_cfg, smooth_scale=20.0,
                               smooth_terrains=SMOOTH_ROLLING_TERRAINS, max_penalty=500.0,
-                              command_name='base_velocity', pure_yaw_scale=None):
-    """Damp oscillatory leg pumping strongly on flat/slopes while staying light on stairs/boxes & pure yaw."""
+                              command_name='base_velocity', pure_yaw_scale=None,
+                              flat_only_scale=None, flat_lateral_min_vy=FLAT_ROLLING_LOCK_MAX_VY_MPS,
+                              shove_tilt_deg=FLAT_ROLLING_LOCK_SHOVE_TILT_DEG):
+    """Damp oscillatory leg pumping strongly on flat/slopes while staying light on stairs/boxes & pure yaw.
+
+    When ``flat_only_scale`` is set, applies an extra calm-suspension damping lock strictly on flat
+    standing/rolling/start/stop/braking (releasing on slopes, stairs, pure yaw, lateral strafe, and shoves).
+    """
     data = env.scene[asset_cfg.name].data
     vel_sq = data.joint_vel.torch[:, asset_cfg.joint_ids].square().sum(dim=1).clamp(max=float(max_penalty))
     on_smooth = _terrain_type_mask(env, smooth_terrains)
+    s_scale = torch.full_like(vel_sq, float(smooth_scale))
+    if flat_only_scale is not None and float(flat_only_scale) != float(smooth_scale):
+        gate = _flat_rolling_lock_gate(
+            env, command_name, max_vy_mps=flat_lateral_min_vy, shove_tilt_deg=shove_tilt_deg, dtype=vel_sq.dtype
+        )
+        if gate is not None:
+            s_scale = float(smooth_scale) + (float(flat_only_scale) - float(smooth_scale)) * gate
     if pure_yaw_scale is not None:
         pure_yaw = _pure_yaw_cmd_mask(env, command_name)
-        s_scale = torch.where(pure_yaw, float(pure_yaw_scale), float(smooth_scale))
-        return torch.where(on_smooth, s_scale, 1.0) * vel_sq
-    return torch.where(on_smooth, float(smooth_scale), 1.0) * vel_sq
+        s_scale = torch.where(pure_yaw, torch.full_like(s_scale, float(pure_yaw_scale)), s_scale)
+    return torch.where(on_smooth, s_scale, torch.ones_like(s_scale)) * vel_sq
 
 
 def smooth_leg_symmetry_l2(env, asset_cfg, command_name='base_velocity', lateral_cmd_idxs=(1, 2),
@@ -3293,8 +3374,15 @@ def stair_upright_progress_bonus(
     target_lag_m: float = STAIR_UPRIGHT_TARGET_LAG_M,
     lag_std_m: float = STAIR_UPRIGHT_LAG_STD_M,
     lag_span_m: float = STAIR_UPRIGHT_LAG_SPAN_M,
+    down_max_lead_m: float | None = STAIR_UPRIGHT_DOWN_MAX_LEAD_M,
+    down_lead_std_m: float = STAIR_UPRIGHT_DOWN_LEAD_STD_M,
     down_target_pitch_deg: float = STAIR_UPRIGHT_DOWN_TARGET_PITCH_DEG,
     down_pitch_std_deg: float = STAIR_UPRIGHT_DOWN_PITCH_STD_DEG,
+    down_target_rear_h_m: float = STAIR_UPRIGHT_DOWN_TARGET_REAR_H_M,
+    down_rear_h_std_m: float = STAIR_UPRIGHT_DOWN_REAR_H_STD_M,
+    calf_asset_cfg=None,
+    down_target_rear_calf_rad: float = STAIR_UPRIGHT_DOWN_TARGET_REAR_CALF_RAD,
+    down_rear_calf_std_rad: float = STAIR_UPRIGHT_DOWN_REAR_CALF_STD_RAD,
     target_roll_deg: float = STAIR_UPRIGHT_TARGET_ROLL_DEG,
     roll_std_deg: float = STAIR_UPRIGHT_ROLL_STD_DEG,
     down_target_roll_deg: float | None = None,
@@ -3382,14 +3470,62 @@ def stair_upright_progress_bonus(
     s_lag_wide = (1.0 - lag_def / max(float(lag_span_m), 1.0e-3)).clamp(0.0, 1.0)
     s_lag = 0.90 * s_lag_sharp + 0.10 * s_lag_wide
 
-    # Pure multiplicative per-leg score: BOTH upright calf AND wheel under hip are required (zero additive loophole).
-    leg_score = s_cos * s_lag
+    # Bilateral forward-tuck guard on stairs_down trailing legs: blocks cramming rear wheels forward under the belly.
+    if down_max_lead_m is not None and float(down_lead_std_m) > 0.0:
+        lead_def = (-lag - float(down_max_lead_m)).clamp_min(0.0)
+        ld_std = max(float(down_lead_std_m), 1.0e-3)
+        s_lead = 0.85 * torch.exp(-(lead_def / ld_std).square()) + 0.15 * (1.0 - lead_def / (3.0 * ld_std)).clamp(0.0, 1.0)
+        leg_score = s_cos * s_lag * s_lead
+    else:
+        leg_score = s_cos * s_lag
+
+    # Pure multiplicative per-leg score: BOTH upright calf AND wheel neatly under hip are required (zero loophole).
     front_pair = leg_score[:, 0:2]
     rear_pair = leg_score[:, 2:4]
     trail_pair = torch.where(going_backward.unsqueeze(1), front_pair, rear_pair)
     # 50% pair mean + 50% pair min ensures BOTH trailing legs lift upright (kills single-leg limp).
     sd_upright = 0.50 * trail_pair.mean(dim=1) + 0.50 * trail_pair.amin(dim=1)
     su_upright = 0.50 * s_cos.mean(dim=1) + 0.50 * s_cos.amin(dim=1)
+
+    # Trailing-axle proud hip height factor on straight stairs_down: cures 21-27 cm hunched frog-squat without stall cliffs.
+    if float(down_target_rear_h_m) > 0.0:
+        trail_h = torch.where(
+            going_backward.unsqueeze(1),
+            hip_pos[:, 0:2, 2] - foot_pos[:, 0:2, 2],
+            hip_pos[:, 2:4, 2] - foot_pos[:, 2:4, 2],
+        )
+        rh_def = (float(down_target_rear_h_m) - trail_h).clamp_min(0.0)
+        rh_std = max(float(down_rear_h_std_m), 1.0e-3)
+        s_rh_leg = 0.85 * torch.exp(-(rh_def / rh_std).square()) + 0.15 * (1.0 - rh_def / (2.5 * rh_std)).clamp(0.0, 1.0)
+        s_rh = 0.50 * s_rh_leg.mean(dim=1) + 0.50 * s_rh_leg.amin(dim=1)
+        sd_upright = sd_upright * s_rh
+
+    # Trailing-knee open-stance factor on straight stairs_down: cures 0.77 rad (44 deg) folded toad knees without top-edge freeze.
+    if (
+        calf_asset_cfg is not None
+        and float(down_target_rear_calf_rad) > 0.0
+        and getattr(data, "joint_pos", None) is not None
+    ):
+        c_ids = tuple(calf_asset_cfg.joint_ids)
+        calf_q = tensor(data.joint_pos)[:, c_ids]
+        jnames = getattr(robot, "joint_names", None)
+        cache = _robot_cache(robot)
+        ckey = ("stair_upright_calf_signs_v1", c_ids, tuple(jnames) if jnames is not None else None, calf_q.device, calf_q.dtype)
+        c_signs = cache.get(ckey)
+        if c_signs is None:
+            if jnames is not None and all(jnames[idx].startswith(("fr_", "fl_", "rr_", "rl_")) for idx in c_ids):
+                cs_list = [(1.0 if jnames[idx].startswith(("fr_", "rl_")) else -1.0) for idx in c_ids]
+            else:
+                cs_list = [1.0, -1.0, -1.0, 1.0][:len(c_ids)]
+            c_signs = calf_q.new_tensor(cs_list)
+            cache[ckey] = c_signs
+        signed_calf = calf_q * c_signs
+        trail_calf = torch.where(going_backward.unsqueeze(1), signed_calf[:, 0:2], signed_calf[:, 2:4])
+        kn_def = (float(down_target_rear_calf_rad) - trail_calf).clamp_min(0.0)
+        kn_std = max(float(down_rear_calf_std_rad), 1.0e-3)
+        s_kn_leg = 0.85 * torch.exp(-(kn_def / kn_std).square()) + 0.15 * (1.0 - kn_def / (2.5 * kn_std)).clamp(0.0, 1.0)
+        s_kn = 0.50 * s_kn_leg.mean(dim=1) + 0.50 * s_kn_leg.amin(dim=1)
+        sd_upright = sd_upright * s_kn
 
     # Leading-axle chest-lift height factor on straight stairs_up: cures 14-16 cm front squat without stall cliffs.
     if float(up_target_front_h_m) > 0.0:
@@ -3511,6 +3647,9 @@ def _apply_leg_smoothness_scales(
     flat_scale: float = 1.0,
     stairs_down_scale: float = 1.0,
     pure_yaw_scale: float = 1.0,
+    flat_only_scale: float | None = None,
+    flat_lateral_min_vy: float = FLAT_ROLLING_LOCK_MAX_VY_MPS,
+    shove_tilt_deg: float = FLAT_ROLLING_LOCK_SHOVE_TILT_DEG,
 ) -> torch.Tensor:
     """Apply 4-tier terrain scales (smooth flat/slopes, stairs_down, stairs_up) and turn/pure-yaw relaxation."""
     mult = torch.ones_like(cost)
@@ -3518,6 +3657,13 @@ def _apply_leg_smoothness_scales(
         if float(flat_scale) != 1.0:
             on_smooth = _terrain_type_mask(env, SMOOTH_ROLLING_TERRAINS)
             mult = torch.where(on_smooth, torch.full_like(mult, float(flat_scale)), mult)
+        if flat_only_scale is not None and float(flat_only_scale) != float(flat_scale):
+            gate = _flat_rolling_lock_gate(
+                env, command_name, max_vy_mps=flat_lateral_min_vy, shove_tilt_deg=shove_tilt_deg, dtype=mult.dtype
+            )
+            if gate is not None:
+                flat_mult = float(flat_scale) + (float(flat_only_scale) - float(flat_scale)) * gate
+                mult = torch.where(gate > 0.0, flat_mult, mult)
         on_sd = None
         if float(stairs_down_scale) != 1.0:
             on_sd = _terrain_type_mask(env, STAIRS_DOWN_TERRAINS)
@@ -3546,6 +3692,9 @@ def leg_action_rate_l2(
     flat_scale: float = LEG_ACTION_RATE_FLAT_SCALE,
     stairs_down_scale: float = LEG_ACTION_RATE_STAIRS_DOWN_SCALE,
     pure_yaw_scale: float = 1.0,
+    flat_only_scale: float | None = None,
+    flat_lateral_min_vy: float = FLAT_ROLLING_LOCK_MAX_VY_MPS,
+    shove_tilt_deg: float = FLAT_ROLLING_LOCK_SHOVE_TILT_DEG,
     max_penalty: float = LEG_ACTION_RATE_MAX_PENALTY,
 ) -> torch.Tensor:
     """Clipped 1st-order action-rate penalty strictly on the 12 leg actions (leaves 4 wheel actions snappy).
@@ -3561,6 +3710,7 @@ def leg_action_rate_l2(
     cost = _apply_leg_smoothness_scales(
         env, cost, command_name, stair_turn_scale, stair_turn_min_cmd, stairs_up_scale,
         flat_scale=flat_scale, stairs_down_scale=stairs_down_scale, pure_yaw_scale=pure_yaw_scale,
+        flat_only_scale=flat_only_scale, flat_lateral_min_vy=flat_lateral_min_vy, shove_tilt_deg=shove_tilt_deg,
     )
     ep_len = getattr(env, "episode_length_buf", None)
     if ep_len is not None:
@@ -3599,6 +3749,9 @@ class LegActionSmoothnessL2(ManagerTermBase):
         flat_scale: float = LEG_ACTION_SMOOTHNESS_FLAT_SCALE,
         stairs_down_scale: float = LEG_ACTION_SMOOTHNESS_STAIRS_DOWN_SCALE,
         pure_yaw_scale: float = 1.0,
+        flat_only_scale: float | None = None,
+        flat_lateral_min_vy: float = FLAT_ROLLING_LOCK_MAX_VY_MPS,
+        shove_tilt_deg: float = FLAT_ROLLING_LOCK_SHOVE_TILT_DEG,
         max_penalty: float = LEG_ACTION_SMOOTHNESS_MAX_PENALTY,
     ) -> torch.Tensor:
         a_t = env.action_manager.action[:, :12]
@@ -3626,6 +3779,7 @@ class LegActionSmoothnessL2(ManagerTermBase):
         cost = _apply_leg_smoothness_scales(
             env, cost, command_name, stair_turn_scale, stair_turn_min_cmd, stairs_up_scale,
             flat_scale=flat_scale, stairs_down_scale=stairs_down_scale, pure_yaw_scale=pure_yaw_scale,
+            flat_only_scale=flat_only_scale, flat_lateral_min_vy=flat_lateral_min_vy, shove_tilt_deg=shove_tilt_deg,
         )
 
         valid = self._step_seen >= 2
@@ -3647,11 +3801,14 @@ def clipped_leg_joint_acc_l2(
     flat_scale: float = LEG_JOINT_ACC_FLAT_SCALE,
     stairs_down_scale: float = LEG_JOINT_ACC_STAIRS_DOWN_SCALE,
     pure_yaw_scale: float = 1.0,
+    flat_only_scale: float | None = None,
+    flat_lateral_min_vy: float = FLAT_ROLLING_LOCK_MAX_VY_MPS,
+    shove_tilt_deg: float = FLAT_ROLLING_LOCK_SHOVE_TILT_DEG,
     max_penalty: float = FRESH_LEG_JOINT_ACC_MAX_PENALTY,
 ) -> torch.Tensor:
     """Clipped physical leg joint-acceleration L2 with 4-tier terrain scaling.
 
-    Boosted on flat/slopes (1.40x) and stairs_down (1.50x) to eliminate swing whip and micro-vibration
+    Boosted on flat/slopes (1.40x) and stairs_down (1.40x) to eliminate swing whip and micro-vibration
     into soft graceful stepping, heavily relaxed on stairs_up (0.10x) so explosive 24 cm leg retraction
     stays free, and relaxed during active stair turns and flat pure yaw.
     """
@@ -3660,6 +3817,7 @@ def clipped_leg_joint_acc_l2(
     cost = _apply_leg_smoothness_scales(
         env, cost, command_name, stair_turn_scale, stair_turn_min_cmd, stairs_up_scale,
         flat_scale=flat_scale, stairs_down_scale=stairs_down_scale, pure_yaw_scale=pure_yaw_scale,
+        flat_only_scale=flat_only_scale, flat_lateral_min_vy=flat_lateral_min_vy, shove_tilt_deg=shove_tilt_deg,
     )
     ep_len = getattr(env, "episode_length_buf", None)
     if ep_len is not None:
@@ -3818,6 +3976,9 @@ class LegTorqueRateL2(ManagerTermBase):
         flat_scale: float = LEG_TORQUE_RATE_FLAT_SCALE,
         stairs_down_scale: float = LEG_TORQUE_RATE_STAIRS_DOWN_SCALE,
         pure_yaw_scale: float = 1.0,
+        flat_only_scale: float | None = None,
+        flat_lateral_min_vy: float = FLAT_ROLLING_LOCK_MAX_VY_MPS,
+        shove_tilt_deg: float = FLAT_ROLLING_LOCK_SHOVE_TILT_DEG,
         emergency_pitch_deg: float = STAIRS_DOWN_EMERGENCY_PITCH_DEG,
         max_penalty: float = LEG_TORQUE_RATE_MAX_PENALTY,
     ) -> torch.Tensor:
@@ -3832,6 +3993,7 @@ class LegTorqueRateL2(ManagerTermBase):
         cost = _apply_leg_smoothness_scales(
             env, cost, command_name, stair_turn_scale, stair_turn_min_cmd, stairs_up_scale,
             flat_scale=flat_scale, stairs_down_scale=stairs_down_scale, pure_yaw_scale=pure_yaw_scale,
+            flat_only_scale=flat_only_scale, flat_lateral_min_vy=flat_lateral_min_vy, shove_tilt_deg=shove_tilt_deg,
         )
 
         grav_raw = getattr(data, "projected_gravity_b", None)
