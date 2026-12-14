@@ -134,12 +134,12 @@ except ImportError:
 
 class CeramicTileV006OfflineTests(unittest.TestCase):
     def test_v006_constants_target_ceramic_tile_and_bidirectional_stairs(self):
-        self.assertEqual(VERSION, "0.0.14o")
-        self.assertEqual(TERRAIN_SCHEMA, "thunder_locomotion_v0_0_14o")
+        self.assertEqual(VERSION, "0.0.14p")
+        self.assertEqual(TERRAIN_SCHEMA, "thunder_locomotion_v0_0_14p")
         self.assertEqual(TERRAIN_BASE_FRICTION, 0.01)
         self.assertEqual(DEFAULT_ROBOT_FRICTION, 0.85)
         self.assertEqual(CERAMIC_TILE_FRICTION_RANGE, (0.22, 0.58))
-        self.assertEqual(CERAMIC_TILE_FRICTION_PROB, 0.24)
+        self.assertEqual(CERAMIC_TILE_FRICTION_PROB, 0.25)
         self.assertEqual(SPLIT_FRICTION_PROB, 0.11)
         self.assertEqual(SPLIT_FRICTION_LOW_RANGE, (0.25, 0.45))
         self.assertEqual(SPLIT_FRICTION_HIGH_RANGE, (0.85, 1.25))
@@ -209,8 +209,8 @@ class CeramicTileV006OfflineTests(unittest.TestCase):
         self.assertEqual(FRESH_SMOOTH_SYMMETRY_PURE_YAW_DIAG_SCALE, 2.0)
         self.assertEqual(FRESH_TRACK_YAW_WIDE_MIN_CMD_RAD_S, 0.15)
         self.assertEqual(FRESH_HIP_DEADBAND_RAD, 0.010)
-        self.assertEqual(STAIR_STRAIGHT_CMD_PROB, 0.56)
-        self.assertEqual(STAIR_STRAIGHT_COURSE_WEIGHT, -1.55)
+        self.assertEqual(STAIR_STRAIGHT_CMD_PROB, 0.60)
+        self.assertEqual(STAIR_STRAIGHT_COURSE_WEIGHT, -1.70)
         self.assertEqual(STAIR_STRAIGHT_YAW_DEADBAND_RAD, 0.008)
         self.assertEqual(STAIR_STRAIGHT_ROLL_DEADBAND, 0.030)
         self.assertEqual(STAIR_STRAIGHT_ROLL_L1_WEIGHT, 4.5)
@@ -228,7 +228,7 @@ class CeramicTileV006OfflineTests(unittest.TestCase):
         self.assertEqual(BRAKING_PITCH_ROLL_RATE_L2_WEIGHT, -0.22)
         self.assertEqual(REGEN_BUS_POWER_THRESHOLD_W, 220.0)
         self.assertEqual(REGEN_JOINT_POWER_THRESHOLD_W, 90.0)
-        self.assertEqual(REGEN_POWER_BARRIER_WEIGHT, -1.85)
+        self.assertEqual(REGEN_POWER_BARRIER_WEIGHT, -2.15)
         self.assertEqual(REGEN_POWER_BARRIER_LINEAR_KNEE, 1.0)
         self.assertEqual(REGEN_POWER_BARRIER_MAX_PENALTY, 140.0)
         self.assertEqual(FRESH_PURE_YAW_POSTURE_SCALE, 1.5)
@@ -1373,7 +1373,7 @@ class CeramicTileV006IsaacLabTests(unittest.TestCase):
 
         # 0. Key v0.0.13l/m structural constants
         self.assertEqual(STAIR_NORMAL_REALIGN_PROB, 0.0)
-        self.assertEqual(FRESH_STAIR_YAW_MAX_ROLL_DEG, 16.0)
+        self.assertEqual(FRESH_STAIR_YAW_MAX_ROLL_DEG, 13.5)
 
         # 1. stair_misstep_guard_l2: zero on diagonal 1001 climbing (<=0.34s), flat, and standstill;
         #    penalizes 0011 double-front-air on stairs_up, >=3 wheels air, and prolonged >0.34s hover.
@@ -1539,7 +1539,7 @@ class CeramicTileV006IsaacLabTests(unittest.TestCase):
         from thunder_lab3.tasks.thunder.mdp import terms as mdp_terms
 
         self.assertEqual(STAIRS_DOWN_EMERGENCY_PITCH_DEG, 40.0)
-        self.assertEqual(STAIR_STRAIGHT_ALIGN_BONUS_WEIGHT, 0.85)
+        self.assertEqual(STAIR_STRAIGHT_ALIGN_BONUS_WEIGHT, 0.95)
         self.assertEqual(PURE_YAW_STAIR_TARGET_LIFT_M, 0.22)
 
         # 1. stairs_down_soft_descent attenuates BOTH vz_cost and leg_vel_cost at 54 deg nose-dive
@@ -2533,7 +2533,7 @@ class CeramicTileV006IsaacLabTests(unittest.TestCase):
         from thunder_lab3.tasks.thunder.dynamic_sampler import DYNAMIC_FRICTION_MIN_PROB
         from thunder_lab3.tasks.thunder.mdp import terms as mdp_terms
 
-        self.assertEqual(FRESH_TRACK_LIN_WEIGHT, 4.50)
+        self.assertEqual(FRESH_TRACK_LIN_WEIGHT, 5.00)
         self.assertEqual(FRESH_TRACK_LIN_STD, 0.24)
         self.assertEqual(FRESH_TRACK_LIN_WIDE_STD, 1.80)
         self.assertEqual(FRESH_TRACK_LIN_WIDE_WEIGHT, 0.25)
@@ -2642,7 +2642,7 @@ class CeramicTileV006IsaacLabTests(unittest.TestCase):
         self.assertEqual(FLAT_MOVE_HIP_MIN_SPEED_MPS, 0.0)
         self.assertEqual(FRESH_SMOOTH_SYMMETRY_WEIGHT, -3.80)
         self.assertEqual(FRESH_STAIRS_UP_SYMMETRY_SCALE, 0.06)
-        self.assertEqual(FLAT_STRAIGHT_COURSE_SCALE, 1.05)
+        self.assertEqual(FLAT_STRAIGHT_COURSE_SCALE, 1.25)
         self.assertEqual(LEG_ACTION_RATE_L2_WEIGHT, -0.014)
         self.assertEqual(LEG_ACTION_SMOOTHNESS_L2_WEIGHT, -0.068)
         self.assertEqual(LEG_ACTION_SMOOTHNESS_STANCE_SCALE, 1.55)
@@ -3451,7 +3451,7 @@ class CeramicTileV006IsaacLabTests(unittest.TestCase):
             STAIR_UPRIGHT_DOWN_TARGET_ROLL_DEG,
             STAIR_UPRIGHT_TARGET_ROLL_DEG,
         )
-        self.assertEqual(FLAT_MOVE_HIP_REAR_OUTWARD_SCALE, 1.35)
+        self.assertEqual(FLAT_MOVE_HIP_REAR_OUTWARD_SCALE, 1.42)
         self.assertEqual(STAIR_STRAIGHT_DOWN_ROLL_DEADBAND, 0.040)
         self.assertEqual(STAIR_UPRIGHT_TARGET_ROLL_DEG, 3.5)
         self.assertEqual(STAIR_UPRIGHT_DOWN_TARGET_ROLL_DEG, 2.8)
@@ -3618,6 +3618,80 @@ class CeramicTileV006IsaacLabTests(unittest.TestCase):
             )
         torch.testing.assert_close(bon[1], torch.tensor(1.0), atol=1e-4, rtol=0)
         self.assertLess(float(bon[0]), 0.99)
+
+    def test_v0014p_static_fusion_shares_and_constants(self):
+        from thunder_lab3.tasks.thunder.config import (
+            CERAMIC_TILE_FRICTION_PROB,
+            FLAT_MOVE_HIP_REAR_OUTWARD_SCALE,
+            FLAT_STRAIGHT_COURSE_SCALE,
+            FRESH_STAIR_YAW_MAX_ROLL_DEG,
+            FRESH_TERRAIN_COL_COUNTS,
+            FRESH_TRACK_LIN_WEIGHT,
+            REGEN_POWER_BARRIER_WEIGHT,
+            SPLIT_FRICTION_PROB,
+            STAIR_STRAIGHT_ALIGN_BONUS_WEIGHT,
+            STAIR_STRAIGHT_CMD_PROB,
+            STAIR_STRAIGHT_COURSE_WEIGHT,
+            STATIC_TERRAIN_ENV_MULTIPLIERS,
+        )
+        from thunder_lab3.tasks.thunder.dynamic_sampler import (
+            DYNAMIC_FRICTION_MAX_SUM_PROB,
+            apply_static_terrain_shares,
+        )
+
+        self.assertEqual(REGEN_POWER_BARRIER_WEIGHT, -2.15)
+        self.assertEqual(FRESH_TRACK_LIN_WEIGHT, 5.00)
+        self.assertEqual(CERAMIC_TILE_FRICTION_PROB, 0.25)
+        self.assertLessEqual(CERAMIC_TILE_FRICTION_PROB + SPLIT_FRICTION_PROB, DYNAMIC_FRICTION_MAX_SUM_PROB + 1e-9)
+        self.assertEqual(STAIR_STRAIGHT_CMD_PROB, 0.60)
+        self.assertEqual(STAIR_STRAIGHT_COURSE_WEIGHT, -1.70)
+        self.assertEqual(FLAT_STRAIGHT_COURSE_SCALE, 1.25)
+        self.assertEqual(STAIR_STRAIGHT_ALIGN_BONUS_WEIGHT, 0.95)
+        self.assertEqual(FLAT_MOVE_HIP_REAR_OUTWARD_SCALE, 1.42)
+        self.assertEqual(FRESH_STAIR_YAW_MAX_ROLL_DEG, 13.5)
+
+        names = list(FRESH_TERRAIN_COL_COUNTS.keys())
+        col_types = torch.tensor(
+            [i for i, k in enumerate(names) for _ in range(FRESH_TERRAIN_COL_COUNTS[k])],
+            dtype=torch.long,
+        )
+        sub_terrains = {k: NS(proportion=c / 32.0) for k, c in FRESH_TERRAIN_COL_COUNTS.items()}
+        lookup = NS(names=tuple(names), column_types=col_types)
+        terrain = NS(
+            cfg=NS(fixed_level=None, terrain_generator=NS(num_cols=32, sub_terrains=sub_terrains)),
+            _position_lookup=lookup,
+        )
+        env = NS(device="cpu", scene=NS(terrain=terrain))
+
+        self.assertTrue(apply_static_terrain_shares(env, STATIC_TERRAIN_ENV_MULTIPLIERS))
+        shares = env._thunder_dynamic_terrain_shares
+        self.assertAlmostEqual(sum(shares.values()), 1.0, places=9)
+        self.assertGreater(shares["flat"], 0.21)
+        self.assertLess(shares["flat"], 0.25)
+        self.assertGreater(shares["pyramid_stairs"], 0.15)
+        self.assertGreater(shares["pyramid_stairs_inv"], 0.12)
+        self.assertGreater(shares["long_stairs_up"], 0.095)
+        self.assertEqual(len(env._thunder_dynamic_col_probs), 32)
+        self.assertAlmostEqual(float(env._thunder_dynamic_col_probs.sum().item()), 1.0, places=6)
+        # Idempotent once installed (will not overwrite active dynamic_weights or re-apply)
+        self.assertFalse(apply_static_terrain_shares(env, STATIC_TERRAIN_ENV_MULTIPLIERS))
+        # Playback / fixed-level or single-terrain eval envs are untouched
+        fixed_env = NS(
+            device="cpu",
+            scene=NS(terrain=NS(
+                cfg=NS(fixed_level=9, terrain_generator=NS(num_cols=32, sub_terrains=sub_terrains)),
+                _position_lookup=lookup,
+            )),
+        )
+        self.assertFalse(apply_static_terrain_shares(fixed_env, STATIC_TERRAIN_ENV_MULTIPLIERS))
+        single_env = NS(
+            device="cpu",
+            scene=NS(terrain=NS(
+                cfg=NS(fixed_level=None, terrain_generator=NS(num_cols=1, sub_terrains={"flat": NS(proportion=1.0)})),
+                _position_lookup=NS(names=("flat",), column_types=torch.tensor([0], dtype=torch.long)),
+            )),
+        )
+        self.assertFalse(apply_static_terrain_shares(single_env, STATIC_TERRAIN_ENV_MULTIPLIERS))
 
 
 if __name__ == "__main__":

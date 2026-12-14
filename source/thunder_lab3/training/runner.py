@@ -32,7 +32,10 @@ from thunder_lab3.tasks.thunder.config import (
     effective_speed_curriculum_iter,
     scheduled_ppo_hyperparams,
 )
-from thunder_lab3.tasks.thunder.dynamic_sampler import poll_dynamic_weights
+from thunder_lab3.tasks.thunder.dynamic_sampler import (
+    apply_static_terrain_shares,
+    poll_dynamic_weights,
+)
 
 from . import HISTORY_LAYOUT, UPSTREAM_COMMIT
 from .checkpoint import FORMAT, FRESH_FORMAT, fresh_signature, load_checkpoint, validate_for_algorithm
@@ -630,6 +633,7 @@ class ThunderMoeCtsRunner(MoeCtsRunner):
                     student_env_idxs=getattr(self.alg, "student_env_idxs", None),
                 )
                 self._warmstart_sync_pending = False
+            apply_static_terrain_shares(getattr(self.env, "unwrapped", self.env))
         else:
             self._validate_formal_continuation()
         self.current_learning_iteration = self.completed_updates

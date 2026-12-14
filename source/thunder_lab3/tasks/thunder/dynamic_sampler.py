@@ -20,6 +20,7 @@ from .config import (
     SPLIT_FRICTION_PROB,
     STAIR_MANEUVER_PROB,
     STAIR_STRAIGHT_CMD_PROB,
+    STATIC_TERRAIN_ENV_MULTIPLIERS,
 )
 
 DYNAMIC_TERRAIN_MIN_MULT = 0.40
@@ -149,6 +150,49 @@ def sanitize_dynamic_payload(
         "reward_multipliers": reward_mults,
         "reasons": list(payload.get("reasons", [])) if isinstance(payload.get("reasons"), list) else [],
     }
+
+
+def apply_static_terrain_shares(
+    env,
+    multipliers: Mapping[str, float] | None = STATIC_TERRAIN_ENV_MULTIPLIERS,
+    nominal_cols: Mapping[str, int] = FRESH_TERRAIN_COL_COUNTS,
+) -> bool:
+    """Install immutable static per-terrain env-share targets once at startup (zero mid-run drift).
+
+    Runs only on full mixed-terrain training environments (never on playback, fixed-level, or
+    single-terrain eval envs) and never overwrites an active ``dynamic_weights.json`` assignment.
+    """
+    if not multipliers or getattr(env, "_thunder_dynamic_col_probs", None) is not None:
+        return False
+    terrain = getattr(getattr(env, "scene", None), "terrain", None)
+    if terrain is None or getattr(getattr(terrain, "cfg", None), "fixed_level", None) is not None:
+        return False
+    gen = getattr(getattr(terrain, "cfg", None), "terrain_generator", None)
+    sub_terrains = getattr(gen, "sub_terrains", None) if gen is not None else None
+    if not sub_terrains or set(sub_terrains.keys()) != set(nominal_cols.keys()):
+        return False
+
+    lookup = getattr(terrain, "_position_lookup", None)
+    if lookup is None:
+        try:
+            from go2_rl_lab.utils.terrains import get_terrain_position_lookup
+            lookup = get_terrain_position_lookup(env)
+        except Exception:
+            lookup = None
+    if lookup is None:
+        return False
+
+    shares = clamp_and_normalize_terrain_shares(multipliers, nominal_cols)
+    col_names = [lookup.names[int(idx)] for idx in lookup.column_types.detach().cpu().tolist()]
+    col_probs_list = terrain_shares_to_column_probs(shares, col_names)
+    env._thunder_dynamic_col_probs = torch.tensor(col_probs_list, dtype=torch.float32, device=env.device)
+    env._thunder_dynamic_col_types = lookup.column_types.to(device=env.device, dtype=torch.long)
+    env._thunder_dynamic_terrain_shares = dict(shares)
+
+    top_shares = sorted(shares.items(), key=lambda kv: -kv[1])[:6]
+    share_str = ", ".join(f"{k}:{v*100:.1f}%" for k, v in top_shares)
+    print(f"NEWPOSE_STATIC_TERRAIN_SHARES top=[{share_str}]", flush=True)
+    return True
 
 
 def resolve_dynamic_weights_path(env) -> Path | None:
