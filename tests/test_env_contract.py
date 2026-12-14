@@ -521,8 +521,16 @@ class FullContractTest(unittest.TestCase):
             'medium_level_gated_terrains':FRESH_TRACK_LIN_VEL_XY_MEDIUM_LEVEL_GATED_TERRAINS,
             'medium_max_level':FRESH_TRACK_LIN_VEL_XY_MEDIUM_MAX_LEVEL})
         self.assertEqual(fresh.track_ang_vel_z_exp.params,{'command_name':'base_velocity','std':FRESH_TRACK_YAW_STD})
-        self.assertEqual(fresh.action_rate_l2.params,{'max_penalty':20.})
-        self.assertEqual(fresh.action_smoothness_l2.params,{'max_penalty':50.})
+        from thunder_lab3.tasks.thunder.config import (
+            FRESH_ACTION_RATE_STAIRS_UP_SCALE,
+            FRESH_ACTION_SMOOTHNESS_STAIRS_UP_SCALE,
+        )
+        self.assertEqual(fresh.action_rate_l2.params,{
+            'max_penalty':20.,'exempt_terrains':mdp.STAIRS_UP_TERRAINS,
+            'exempt_scale':FRESH_ACTION_RATE_STAIRS_UP_SCALE})
+        self.assertEqual(fresh.action_smoothness_l2.params,{
+            'max_penalty':50.,'exempt_terrains':mdp.STAIRS_UP_TERRAINS,
+            'exempt_scale':FRESH_ACTION_SMOOTHNESS_STAIRS_UP_SCALE})
         from thunder_lab3.tasks.thunder.config import (
             FRESH_TOUCHDOWN_VEL_MAX_PENALTY,
             FRESH_TOUCHDOWN_VEL_WEIGHT,
@@ -566,7 +574,7 @@ class FullContractTest(unittest.TestCase):
         self.assertEqual(fresh.stair_straight_course_l2.params['yaw_l2_scale'],16.0)
         self.assertEqual(fresh.stair_straight_course_l2.params['yaw_l1_scale'],1.5)
         self.assertEqual(fresh.rough_swing_clearance_reward.params['flat_turn_cmd_threshold'],0.15)
-        self.assertEqual(fresh.rough_swing_clearance_reward.params['flat_turn_target_clearance_m'],0.065)
+        self.assertEqual(fresh.rough_swing_clearance_reward.params['flat_turn_target_clearance_m'],0.068)
         self.assertEqual(fresh.rough_swing_clearance_reward.params['flat_turn_scale'],1.5)
         self.assertEqual(fresh.wheel_slip_and_overspin_l2.params['gnd_lat_deadband'],0.12)
         self.assertEqual(fresh.wheel_slip_and_overspin_l2.params['gnd_lat_maneuver_deadband'],0.22)
@@ -2580,7 +2588,7 @@ class FullContractTest(unittest.TestCase):
         self.assertAlmostEqual(FRESH_WHEEL_GND_LAT_DEADBAND, 0.12, places=6)
         self.assertAlmostEqual(FRESH_WHEEL_GND_LAT_MANEUVER_DEADBAND, 0.22, places=6)
         self.assertAlmostEqual(STAIR_STRAIGHT_CMD_PROB, 0.40, places=6)
-        self.assertAlmostEqual(STAIR_OMNI_CMD_PROB, 0.24, places=6)
+        self.assertAlmostEqual(STAIR_OMNI_CMD_PROB, 0.22, places=6)
         self.assertEqual(STAIR_UP_REVERSE_MAX_LEVEL, 5)
         self.assertAlmostEqual(STAIR_UP_REVERSE_CLIMB_PROB, 0.15, places=6)
         self.assertEqual(STAIR_UP_COMMAND_RANGES["lin_vel_x"], (-0.75, 0.85))
@@ -3015,7 +3023,7 @@ class FullContractTest(unittest.TestCase):
         self.assertAlmostEqual(STAIR_STRAIGHT_WZ_L2_SCALE, 1.8, places=6)
         self.assertAlmostEqual(STAIR_STRAIGHT_VY_L2_SCALE, 1.0, places=6)
         self.assertAlmostEqual(STAIR_LOW_LEVEL_OBLIQUE_MAX_RAD, math.radians(42.0), places=6)
-        self.assertEqual(STAIR_LOW_LEVEL_OBLIQUE_MAX_LEVEL, 6)
+        self.assertEqual(STAIR_LOW_LEVEL_OBLIQUE_MAX_LEVEL, 5)
 
         runner_cfg = ThunderFreshMoeCtsRunnerCfg()
         self.assertAlmostEqual(runner_cfg.algorithm.mirror_loss_coef, 8.0, places=6)
@@ -3025,7 +3033,7 @@ class FullContractTest(unittest.TestCase):
                 patch('thunder_lab3.tasks.thunder.env_cfg.fresh_actions_cfg', return_value=None):
             fresh_v78 = ThunderFreshEnvCfg()
         self.assertAlmostEqual(fresh_v78.events.reset_root.params['low_level_oblique_max_rad'], STAIR_LOW_LEVEL_OBLIQUE_MAX_RAD, places=6)
-        self.assertEqual(fresh_v78.events.reset_root.params['low_level_oblique_max_level'], 6)
+        self.assertEqual(fresh_v78.events.reset_root.params['low_level_oblique_max_level'], STAIR_LOW_LEVEL_OBLIQUE_MAX_LEVEL)
 
         # Verify level-gated oblique spawn: L0-L6 sample up to +-42 deg, while L7-L9 stay strictly <= +-20 deg!
         class _Scene(dict):
@@ -3747,7 +3755,7 @@ class FullContractTest(unittest.TestCase):
         self.assertAlmostEqual(STAIRS_DOWN_SOFT_DESCENT_WEIGHT, -0.55, places=6)
         self.assertAlmostEqual(STAIRS_DOWN_IMPACT_THRESHOLD_N, 500.0, places=6)
         self.assertAlmostEqual(STAIRS_DOWN_MAX_VZ_MPS, 0.65, places=6)
-        self.assertAlmostEqual(FRESH_FLAT_TURN_SWING_CLEARANCE_TARGET_M, 0.065, places=6)
+        self.assertAlmostEqual(FRESH_FLAT_TURN_SWING_CLEARANCE_TARGET_M, 0.068, places=6)
         self.assertAlmostEqual(FRESH_ASYMMETRIC_MAX_ROLL_DEG, 8.0, places=6)
         self.assertAlmostEqual(RAMP_STAIR_SEAM_SPAWN_PROB, 0.70, places=6)
         self.assertAlmostEqual(STAIR_UP_REVERSE_CLIMB_PROB, 0.15, places=6)
@@ -3888,7 +3896,7 @@ class FullContractTest(unittest.TestCase):
         self.assertAlmostEqual(FRESH_ACTION_RATE_L2_WEIGHT, -0.018, places=6)
         self.assertAlmostEqual(FRESH_ACTION_SMOOTHNESS_L2_WEIGHT, -0.035, places=6)
         self.assertAlmostEqual(FRESH_JOINT_ACC_L2_WEIGHT, -1.0e-6, places=9)
-        self.assertAlmostEqual(FRESH_LEG_TORQUE_RATE_WEIGHT, -0.18, places=6)
+        self.assertAlmostEqual(FRESH_LEG_TORQUE_RATE_WEIGHT, -0.15, places=6)
         self.assertAlmostEqual(FRESH_LEG_TORQUE_RATE_DEADBAND_NM, 6.0, places=6)
         self.assertAlmostEqual(FRESH_LEG_TORQUE_RATE_SCALE_NM, 18.0, places=6)
         self.assertAlmostEqual(FRESH_LEG_TORQUE_RATE_MAX_PENALTY, 6.0, places=6)
@@ -3897,12 +3905,12 @@ class FullContractTest(unittest.TestCase):
         with patch('thunder_lab3.tasks.thunder.env_cfg.robot_cfg', return_value=None), \
                 patch('thunder_lab3.tasks.thunder.env_cfg.fresh_actions_cfg', return_value=None):
             fresh = ThunderFreshEnvCfg()
-        self.assertAlmostEqual(
-            fresh.terminations.stair_base_contact.params['slope_threshold_n'],
-            FRESH_BASE_CONTACT_SLOPE_THRESHOLD_N,
-            places=6,
-        )
-        self.assertEqual(fresh.terminations.stair_base_contact.params['slope_terrains'], mdp.SLOPE_TERRAINS)
+        self.assertEqual(fresh.terminations.stair_base_contact.params['exempt_terrains'], mdp.SLOPE_TERRAINS)
+        self.assertEqual(fresh.rewards.leg_torque_rate_l2.params['exempt_terrains'], mdp.STAIRS_UP_TERRAINS)
+        self.assertAlmostEqual(fresh.rewards.leg_torque_rate_l2.params['exempt_scale'], 0.0, places=6)
+        self.assertIs(fresh.rewards.action_rate_l2.func, mdp.terrain_aware_action_rate_l2)
+        self.assertIs(fresh.rewards.action_smoothness_l2.func, mdp.terrain_aware_action_smoothness_l2)
+        self.assertIs(fresh.rewards.joint_acc_l2.func, mdp.terrain_aware_joint_acc_l2)
 
         class _Scene(dict):
             pass
@@ -3944,8 +3952,8 @@ class FullContractTest(unittest.TestCase):
         self.assertFalse(bool(tr.initialized[2]))
         self.assertAlmostEqual(float(tr.prev_tau[2].abs().sum()), 0.0, places=6)
 
-        # 2) base_contact slope_threshold_n: 200 N crest graze on slope_bridge stays alive,
-        #    while 200 N slam on wave/stairs terminates, and 450 N real crash on slope terminates!
+        # 2) base_contact exempt_terrains=SLOPE_TERRAINS keeps 40-deg sharp slope crests alive
+        #    while 220 N belly slams on wave/stairs still terminate!
         sc_bc = _Scene()
         sc_bc.terrain = NS(
             cfg=NS(terrain_type='generator', terrain_generator=NS(sub_terrains={'slope_bridge': None, 'wave': None})),
@@ -3959,9 +3967,36 @@ class FullContractTest(unittest.TestCase):
         }), patch.object(mdp.lab_mdp, 'illegal_contact', side_effect=lambda e, th, s: forces_n > float(th)):
             res_bc = mdp.base_contact(
                 env_bc, NS(), threshold=150.0, all_terrains=True,
-                slope_threshold_n=400.0, slope_terrains=mdp.SLOPE_TERRAINS,
+                exempt_terrains=mdp.SLOPE_TERRAINS,
             )
-        self.assertEqual(res_bc.tolist(), [False, True, True])
+        self.assertEqual(res_bc.tolist(), [False, False, True])
+
+        # 3) v0.7.20 STAIRS_UP exemption: LegTorqueRateGuard == 0.0 on stairs_up, while
+        #    terrain_aware_action_smoothness_l2 / action_rate_l2 / joint_acc_l2 scale back to exact v0.7.15!
+        sc.terrain = NS(
+            cfg=NS(terrain_type='generator', terrain_generator=NS(sub_terrains={'flat': None, 'pyramid_stairs_inv': None})),
+            terrain_types=torch.tensor([0, 0, 1, 0, 0, 0], dtype=torch.long),
+        )
+        tr2 = mdp.LegTorqueRateGuard(NS(params={'asset_cfg': acfg}), env)
+        tau.zero_()
+        tr2(env, acfg)
+        tau[2, 2] = 42.0  # upstairs FR calf 42 Nm snap-lift -> exempt == 0.0!
+        tau[3, 5] = -42.0  # flat FL calf -42 Nm slam -> penalized 4.0!
+        with patch.object(mdp, 'get_terrain_masks', return_value={
+            'flat': torch.tensor([True, True, False, True, True, True]),
+            'pyramid_stairs_inv': torch.tensor([False, False, True, False, False, False]),
+        }):
+            c_ex = tr2(env, acfg, deadband_nm=6.0, scale_nm=18.0, max_penalty=6.0,
+                       exempt_terrains=mdp.STAIRS_UP_TERRAINS, exempt_scale=0.0)
+            with patch.object(mdp.go2_rewards, 'clipped_action_smoothness_l2',
+                              return_value=torch.full((n_tr,), 10.0)):
+                sm_ex = mdp.terrain_aware_action_smoothness_l2(
+                    env, max_penalty=50.0, exempt_terrains=mdp.STAIRS_UP_TERRAINS, exempt_scale=0.010 / 0.035
+                )
+        self.assertAlmostEqual(float(c_ex[2]), 0.0, places=6)
+        self.assertAlmostEqual(float(c_ex[3]), 4.0, places=5)
+        self.assertAlmostEqual(float(sm_ex[2]), 10.0 * (0.010 / 0.035), places=5)
+        self.assertAlmostEqual(float(sm_ex[3]), 10.0, places=5)
 
 
 if __name__=='__main__':unittest.main()

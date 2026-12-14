@@ -27,7 +27,9 @@ from .config import (
     CONTACT_FORCE_THRESHOLD_N,
     EVAL_TERRAIN_MAP,
     FRESH_ACTION_RATE_L2_WEIGHT,
+    FRESH_ACTION_RATE_STAIRS_UP_SCALE,
     FRESH_ACTION_SMOOTHNESS_L2_WEIGHT,
+    FRESH_ACTION_SMOOTHNESS_STAIRS_UP_SCALE,
     FRESH_ANG_VEL_XY_L2_WEIGHT,
     FRESH_ANG_VEL_Z_ERR_L2_MAX,
     FRESH_ANG_VEL_Z_ERR_L2_WEIGHT,
@@ -81,6 +83,7 @@ from .config import (
     FRESH_HIP_VEL_LATERAL_SCALE,
     FRESH_HIP_WALL_LATERAL_FLOOR,
     FRESH_JOINT_ACC_L2_WEIGHT,
+    FRESH_JOINT_ACC_STAIRS_UP_SCALE,
     FRESH_JOINT_POS_PENALTY_WEIGHT,
     FRESH_JOINT_POWER_WEIGHT,
     FRESH_JOINT_TORQUES_L2_WEIGHT,
@@ -464,7 +467,8 @@ class FreshRewardsCfg(RewardsCfg):
     leg_torque_rate_l2=RewardTermCfg(func=mdp.LegTorqueRateGuard,weight=FRESH_LEG_TORQUE_RATE_WEIGHT,
         params={'asset_cfg':LEGS,'deadband_nm':FRESH_LEG_TORQUE_RATE_DEADBAND_NM,
                 'scale_nm':FRESH_LEG_TORQUE_RATE_SCALE_NM,
-                'max_penalty':FRESH_LEG_TORQUE_RATE_MAX_PENALTY})
+                'max_penalty':FRESH_LEG_TORQUE_RATE_MAX_PENALTY,
+                'exempt_terrains':mdp.STAIRS_UP_TERRAINS,'exempt_scale':0.0})
     wheel_torques_l2=RewardTermCfg(func=mdp.terrain_aware_wheel_torques_l2,weight=FRESH_WHEEL_TORQUES_L2_WEIGHT,
         params={'asset_cfg':WHEELS,'opposing_brake_scale':FRESH_WHEEL_OPPOSING_BRAKE_SCALE,
                 'opposing_brake_power_scale':FRESH_WHEEL_OPPOSING_BRAKE_POWER_SCALE,
@@ -474,8 +478,9 @@ class FreshRewardsCfg(RewardsCfg):
                 'height_sensor_cfg':HEIGHT_SCANNER,'local_flat_x':FRESH_LOCAL_FLAT_X,
                 'local_flat_max_ptp_m':FRESH_LOCAL_FLAT_MAX_PTP_M,
                 'command_name':'base_velocity'})
-    joint_acc_l2=RewardTermCfg(func=go2_rewards.clipped_joint_acc_l2,weight=FRESH_JOINT_ACC_L2_WEIGHT,
-        params={'asset_cfg':LEGS,'max_penalty':1.e8})
+    joint_acc_l2=RewardTermCfg(func=mdp.terrain_aware_joint_acc_l2,weight=FRESH_JOINT_ACC_L2_WEIGHT,
+        params={'asset_cfg':LEGS,'max_penalty':1.e8,
+                'exempt_terrains':mdp.STAIRS_UP_TERRAINS,'exempt_scale':FRESH_JOINT_ACC_STAIRS_UP_SCALE})
     joint_power=RewardTermCfg(func=go2_rewards.joint_power,weight=FRESH_JOINT_POWER_WEIGHT,params={'asset_cfg':LEGS})
     wheel_power=RewardTermCfg(func=mdp.power,weight=FRESH_WHEEL_POWER_WEIGHT,params={'asset_cfg':WHEELS})
     total_power_cap_l2=RewardTermCfg(func=mdp.total_power_cap_l2,weight=FRESH_TOTAL_POWER_CAP_WEIGHT,
@@ -486,10 +491,13 @@ class FreshRewardsCfg(RewardsCfg):
                 'climb_level_gated_terrains':mdp.STAIRS_UP_TERRAINS,
                 'climb_max_level':FRESH_TOTAL_POWER_CAP_CLIMB_MAX_LEVEL})
     joint_pos_limits=RewardTermCfg(func=lab_mdp.joint_pos_limits,weight=-2.,params={'asset_cfg':LEGS})
-    action_rate_l2=RewardTermCfg(func=go2_rewards.clipped_action_rate_l2,weight=FRESH_ACTION_RATE_L2_WEIGHT,
-        params={'max_penalty':20.})
-    action_smoothness_l2=RewardTermCfg(func=go2_rewards.clipped_action_smoothness_l2,
-        weight=FRESH_ACTION_SMOOTHNESS_L2_WEIGHT,params={'max_penalty':50.})
+    action_rate_l2=RewardTermCfg(func=mdp.terrain_aware_action_rate_l2,weight=FRESH_ACTION_RATE_L2_WEIGHT,
+        params={'max_penalty':20.,'exempt_terrains':mdp.STAIRS_UP_TERRAINS,
+                'exempt_scale':FRESH_ACTION_RATE_STAIRS_UP_SCALE})
+    action_smoothness_l2=RewardTermCfg(func=mdp.terrain_aware_action_smoothness_l2,
+        weight=FRESH_ACTION_SMOOTHNESS_L2_WEIGHT,
+        params={'max_penalty':50.,'exempt_terrains':mdp.STAIRS_UP_TERRAINS,
+                'exempt_scale':FRESH_ACTION_SMOOTHNESS_STAIRS_UP_SCALE})
     # Wheel impact guard scaled to ~2.07x static weight (482 N): clears normal L7/L9 climb load (<889 N p99.5).
     contact_forces=RewardTermCfg(func=lab_mdp.contact_forces,weight=-.01,
         params={'threshold':CONTACT_FORCE_THRESHOLD_N,'sensor_cfg':WHEEL_CONTACTS})
@@ -791,8 +799,7 @@ class FreshTerminationsCfg(TerminationsCfg):
         'threshold':FRESH_BASE_CONTACT_TERM_THRESHOLD_N,
         'sensor_cfg':SceneEntityCfg('contact_forces',body_names='base_link'),
         'all_terrains':True,
-        'slope_threshold_n':FRESH_BASE_CONTACT_SLOPE_THRESHOLD_N,
-        'slope_terrains':mdp.SLOPE_TERRAINS})
+        'exempt_terrains':mdp.SLOPE_TERRAINS})
     body_inverted=TerminationTermCfg(func=mdp.body_inverted)
 
 

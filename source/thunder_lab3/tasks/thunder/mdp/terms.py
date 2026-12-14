@@ -11,6 +11,7 @@ from isaaclab.managers import SceneEntityCfg,ManagerTermBase
 from isaaclab.utils import configclass
 from isaaclab.utils.math import euler_xyz_from_quat,quat_apply_inverse,quat_from_euler_xyz,wrap_to_pi
 from go2_rl_lab.utils.terrains import get_terrain_masks,get_assigned_terrain_masks
+from go2_rl_lab.tasks.mixed.mdp import rewards as go2_rewards
 from go2_rl_lab.tasks.mixed.mdp.events import reset_root_state_uniform as go2_reset_root_state_uniform
 from ..config import (
     KNEE_COLLAPSE_EXT_SIGNS,
@@ -1514,16 +1515,60 @@ def base_contact(
     all_terrains=False,
     slope_threshold_n=None,
     slope_terrains=SLOPE_TERRAINS,
+    exempt_terrains=(),
 ):
     hit = lab_mdp.illegal_contact(env, threshold, sensor_cfg)
     if not all_terrains:
         return (stairs(env) | ramp_stairs(env)) & hit
+    if exempt_terrains:
+        on_exempt = _terrain_type_mask(env, exempt_terrains)
+        hit = torch.where(on_exempt, torch.zeros_like(hit), hit)
     if slope_threshold_n is not None and slope_terrains:
         on_slope = _terrain_type_mask(env, slope_terrains)
         if bool(on_slope.any()):
             slope_hit = lab_mdp.illegal_contact(env, float(slope_threshold_n), sensor_cfg)
             hit = torch.where(on_slope, slope_hit, hit)
     return hit
+
+
+def terrain_aware_action_rate_l2(
+    env,
+    max_penalty: float = 20.0,
+    exempt_terrains=(),
+    exempt_scale: float = 1.0,
+) -> torch.Tensor:
+    cost = go2_rewards.clipped_action_rate_l2(env, max_penalty=max_penalty)
+    if exempt_terrains and float(exempt_scale) != 1.0:
+        on_ex = _terrain_type_mask(env, exempt_terrains)
+        cost = torch.where(on_ex, cost * float(exempt_scale), cost)
+    return cost
+
+
+def terrain_aware_action_smoothness_l2(
+    env,
+    max_penalty: float = 50.0,
+    exempt_terrains=(),
+    exempt_scale: float = 1.0,
+) -> torch.Tensor:
+    cost = go2_rewards.clipped_action_smoothness_l2(env, max_penalty=max_penalty)
+    if exempt_terrains and float(exempt_scale) != 1.0:
+        on_ex = _terrain_type_mask(env, exempt_terrains)
+        cost = torch.where(on_ex, cost * float(exempt_scale), cost)
+    return cost
+
+
+def terrain_aware_joint_acc_l2(
+    env,
+    asset_cfg,
+    max_penalty: float = 1.0e8,
+    exempt_terrains=(),
+    exempt_scale: float = 1.0,
+) -> torch.Tensor:
+    cost = go2_rewards.clipped_joint_acc_l2(env, asset_cfg=asset_cfg, max_penalty=max_penalty)
+    if exempt_terrains and float(exempt_scale) != 1.0:
+        on_ex = _terrain_type_mask(env, exempt_terrains)
+        cost = torch.where(on_ex, cost * float(exempt_scale), cost)
+    return cost
 
 
 def feet_contact_without_cmd(env,sensor_cfg,command_name='base_velocity'):
@@ -1680,6 +1725,8 @@ class LegTorqueRateGuard(ManagerTermBase):
         deadband_nm: float = 6.0,
         scale_nm: float = 18.0,
         max_penalty: float = 6.0,
+        exempt_terrains=(),
+        exempt_scale: float = 0.0,
     ) -> torch.Tensor:
         data = env.scene[asset_cfg.name].data
         tau = tensor(data.applied_torque)[:, asset_cfg.joint_ids]
@@ -1691,6 +1738,9 @@ class LegTorqueRateGuard(ManagerTermBase):
         if ep_len is not None:
             valid = valid & (ep_len > 1)
         cost = torch.where(valid, cost, torch.zeros_like(cost)).clamp(max=float(max_penalty))
+        if exempt_terrains and float(exempt_scale) != 1.0:
+            on_ex = _terrain_type_mask(env, exempt_terrains)
+            cost = torch.where(on_ex, cost * float(exempt_scale), cost)
         self.prev_tau.copy_(tau.detach())
         self.initialized[:] = True
         if getattr(data, "projected_gravity_b", None) is not None:

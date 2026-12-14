@@ -13,7 +13,7 @@ import numpy as np
 import torch
 
 # Release version, task & schema identifiers
-VERSION = "0.7.19"
+VERSION = "0.7.20"
 LOCOMOTION_TASK_ID = "Thunder-Locomotion-v0"
 LEGACY_TASK_ID = "Thunder-Newpose-Newton3-v0"
 EXPERIMENT_NAME = "thunder_locomotion"
@@ -133,15 +133,18 @@ FRESH_WHEEL_IMPACT_JUMP_THRESHOLD_N = 340.0    # Positive per-tick contact force
 FRESH_WHEEL_IMPACT_JUMP_SCALE = 0.50           # Weight on positive loading impulse dF+ on flat/slopes/crossfall/downstairs
 FRESH_WHEEL_IMPACT_SCALE_N = 250.0
 FRESH_WHEEL_IMPACT_MAX_PENALTY = 6.0
-# v0.7.19 active virtual joint compliance (deadbanded per-tick leg torque-rate guard, 100% mirror invariant):
-# Steady heavy support (+12 kg stairs) & smooth 2 Hz stair arcs (<6 Nm/tick) pay exact 0.0;
-# stiff 35-89 Nm/tick landing hammers & 25 Hz torque chatter pay quadratic cost -> forces smooth landing yield!
-FRESH_LEG_TORQUE_RATE_WEIGHT = -0.18
+# v0.7.20 active virtual joint compliance (deadbanded per-tick leg torque-rate guard, 100% mirror invariant):
+# Strictly exempt on STAIRS_UP so blind 40 ms touch-and-snap-lift reflexes stay 100% unhandcuffed;
+# active on flat/slopes/crossfall/downstairs/bumps -> smooth landing yield & -20% torque hammer!
+FRESH_LEG_TORQUE_RATE_WEIGHT = -0.15
 FRESH_LEG_TORQUE_RATE_DEADBAND_NM = 6.0
 FRESH_LEG_TORQUE_RATE_SCALE_NM = 18.0
 FRESH_LEG_TORQUE_RATE_MAX_PENALTY = 6.0
-FRESH_ACTION_RATE_L2_WEIGHT = -0.018         # v0.7.19: 1.8x 1st-order action rate damping (curbs 7-14 deg/tick jumps)
-FRESH_JOINT_ACC_L2_WEIGHT = -1.0e-6          # v0.7.19: 3.3x gentle leg joint acceleration smoothing (trims 515 rad/s^2 spikes)
+FRESH_ACTION_RATE_L2_WEIGHT = -0.018         # v0.7.20: 1.8x on non-upstairs; STAIRS_UP scaled back to exact v0.7.15 -0.010!
+FRESH_ACTION_RATE_STAIRS_UP_SCALE = 0.010 / 0.018
+FRESH_ACTION_SMOOTHNESS_STAIRS_UP_SCALE = 0.010 / 0.035
+FRESH_JOINT_ACC_L2_WEIGHT = -1.0e-6          # v0.7.20: 3.3x on non-upstairs; STAIRS_UP scaled back to exact v0.7.15 -3.0e-7!
+FRESH_JOINT_ACC_STAIRS_UP_SCALE = 0.30
 UNDESIRED_CONTACT_THRESHOLD_N = 28.0  # v0.5.8: sweeps residual 2.9% 22 cm downstairs calf graze cleanly to 0%
 UNDESIRED_CONTACT_FORCE_SCALE_N = 200.0
 UNDESIRED_CONTACT_MAX_FORCE_PENALTY = 3.0
@@ -324,7 +327,7 @@ FRESH_ROUGH_SWING_CLEARANCE_ALLOW_SINGLE = True  # Rewards adaptive single-leg S
 FRESH_ROUGH_SWING_CLEARANCE_SINGLE_SCALE = 1.0   # v0.7.5: restored full single-leg bonus (v0.7.4 0.5 starved rear-leg single lifts -> RL stuck on Step 1, belly on nose)
 FRESH_ROUGH_SWING_CLEARANCE_MAX_DOWN_PITCH_DEG = 5.0  # Disables swing-lift bonus whenever descending (pitch > +5 deg) or on pyramid_stairs
 FRESH_ROUGH_SWING_CLEARANCE_ENTRY_SCALE = 0.0
-FRESH_FLAT_TURN_SWING_CLEARANCE_TARGET_M = 0.065  # v0.7.19: balanced 6.5 cm flat spot-yaw/lateral lift (softer than 7.5 cm without dragging blind Step-1 lift below 8.3 cm!)
+FRESH_FLAT_TURN_SWING_CLEARANCE_TARGET_M = 0.068  # v0.7.20: gentle 6.8 cm flat spot-yaw/lateral lift (preserves 8.3+ cm blind L7/L9 Step-1 lift!)
 FRESH_FLAT_TURN_SWING_CLEARANCE_SCALE = 1.5       # v0.5.5: outweighs joint_power so spot-yaw/lateral steps cleanly instead of skimming 1-3 cm
 FRESH_ROUGH_OVERHANG_PENALTY_WEIGHT = -4.0   # Continuous penalty for any leg staying airborne > max_air_s (kills hanging legs)
 FRESH_ROUGH_OVERHANG_MAX_AIR_S = 0.28        # Maximum single-leg continuous air duration (s) before trot/clearance cut off and overhang penalty fires
@@ -375,7 +378,7 @@ STAIRS_DOWN_IMPACT_SCALE_N = 300.0
 STAIRS_DOWN_MAX_VZ_MPS = 0.65
 STAIRS_DOWN_SOFT_DESCENT_MAX_PENALTY = 6.0
 STAIR_STRAIGHT_CMD_PROB = 0.40               # v0.7.3: exact v0.6.7 pure straight (vy=wz=0) share on non-flat terrains
-STAIR_OMNI_CMD_PROB = 0.24                   # v0.7.19: balanced omnidirectional stair drill share freeing L0-L6 students to graduate into L7-L9
+STAIR_OMNI_CMD_PROB = 0.22                   # v0.7.20: restored exact v0.7.13/v0.6.7 omni share so L0-L6 students surge into L7-L9 (upS -> 4.5+!)
 STAIR_TRANSIENT_BURST_PROB = 0.22            # v0.6.0: 22% mid-stair & mid-slope E-stop hill-hold / instant reverse / brisk spot-yaw bursts (demotion-exempt!)
 STAIR_TRANSIENT_MIN_S = 1.8                  # Fast transient hold window (s) so policy experiences stop->hold->restart & instant reversal mid-climb
 STAIR_TRANSIENT_MAX_S = 3.2
@@ -514,8 +517,8 @@ STAIR_STEP_WIDTH_RANGE = (0.26, 0.30)
 WIDE_STAIR_STEP_WIDTH_RANGE = (0.35, 0.95)   # v0.6.0: spans wheelbase resonance (35-65 cm) through wide outdoor stone plaza steps (70-95 cm)
 STAIR_OBLIQUE_SPAWN_PROB = 0.15              # v0.6.3: 15% +-20 deg oblique stair entry (v0.5.8 sweet spot: protects L7-L9 narrow-stair mastery!)
 STAIR_OBLIQUE_MAX_RAD = math.radians(20.0)
-STAIR_LOW_LEVEL_OBLIQUE_MAX_RAD = math.radians(42.0)  # v0.7.14: wider +-42 deg oblique drills on L0-L6 (cures E13 45 deg roll-over; L7-L9 stay 20 deg)
-STAIR_LOW_LEVEL_OBLIQUE_MAX_LEVEL = 6
+STAIR_LOW_LEVEL_OBLIQUE_MAX_RAD = math.radians(42.0)  # v0.7.20: +-42 deg oblique drills strictly on L0-L5 (keeps E13 PASS while liberating L6 to graduate into L7-L9!)
+STAIR_LOW_LEVEL_OBLIQUE_MAX_LEVEL = 5
 RAMP_STAIR_OBLIQUE_MAX_RAD = math.radians(20.0)
 RAMP_STAIR_SEAM_SPAWN_PROB = 0.70            # v0.7.16: 70% of ramp_stair_split spawns straddle the y=0 seam (cures B2/B3 split-seam sticking)
 RAMP_STAIR_SEAM_HALF_Y_M = 0.10              # symmetric y in [-0.10, +0.10] m around tile center (guaranteed 0.46 m track seam straddling)
