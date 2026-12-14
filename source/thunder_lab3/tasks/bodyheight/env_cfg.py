@@ -112,6 +112,7 @@ from .mdp.rewards import (
     bodyheight_excess_tilt_l2,
     bodyheight_flat_orientation_l2,
     bodyheight_flat_wheel_torque_fight_l2,
+    bodyheight_foot_track_geometry_l2,
     bodyheight_foot_x_excursion_l2,
     bodyheight_hip_torque_deadband_l2,
     bodyheight_hip_tuck_l1,
@@ -139,6 +140,7 @@ from .terrain import bodyheight_terrain_cfg
 
 
 LEGS = SceneEntityCfg("robot", joint_names=list(LEG_JOINTS), preserve_order=True)
+THIGH_CALF = SceneEntityCfg("robot", joint_names=[n for n in LEG_JOINTS if "_hip_" not in n], preserve_order=True)
 HIPS = SceneEntityCfg("robot", joint_names=["fr_hip_joint", "fl_hip_joint", "rr_hip_joint", "rl_hip_joint"], preserve_order=True)
 ALL_ACTUATED = SceneEntityCfg("robot", joint_names=list(JOINTS), preserve_order=True)
 WHEELS = SceneEntityCfg("robot", joint_names=list(JOINTS[12:]), preserve_order=True)
@@ -333,7 +335,16 @@ class BodyHeightRewardsCfg:
     )
     foot_x_excursion_l2 = RewardTermCfg(
         func=bodyheight_foot_x_excursion_l2,
-        weight=-1.6,
+        weight=-1.8,
+        params={
+            "asset_cfg": WHEEL_SLIP_ROBOT,
+            "height_command_name": "body_height",
+            "vel_command_name": "base_velocity",
+        },
+    )
+    foot_track_geometry_l2 = RewardTermCfg(
+        func=bodyheight_foot_track_geometry_l2,
+        weight=-2.2,
         params={
             "asset_cfg": WHEEL_SLIP_ROBOT,
             "height_command_name": "body_height",
@@ -355,7 +366,7 @@ class BodyHeightRewardsCfg:
     standstill_drift_l2 = RewardTermCfg(
         func=bodyheight_standstill_drift_l2,
         weight=-1.8,
-        params={"vel_command_name": "base_velocity"},
+        params={"vel_command_name": "base_velocity", "height_command_name": "body_height"},
     )
     wheel_airborne = RewardTermCfg(
         func=bodyheight_wheel_airborne,
@@ -442,23 +453,30 @@ class BodyHeightRewardsCfg:
         },
     )
 
-    # Hardware-safe ultra-low power, copper-heat, torque, transient regen & limits for 49.15 kg Thunder V5 (v0.3.7)
+    # Hardware-safe ultra-low power, copper-heat, torque, transient regen & limits for 49.15 kg Thunder V5 (v0.4.3)
+    # 3.2x straight torque discipline targets THIGH_CALF only; hips use calibrated load-adaptive gravity deadband + light baseline.
     joint_pos_limits = RewardTermCfg(func=lab_mdp.joint_pos_limits, weight=-5.0, params={"asset_cfg": LEGS})
     leg_torques_l2 = RewardTermCfg(
         func=thunder_mdp.terrain_aware_leg_torques_l2,
         weight=-2.6e-5,
         params={
-            "asset_cfg": LEGS,
+            "asset_cfg": THIGH_CALF,
             "command_name": "base_velocity",
             "flat_straight_scale": 3.2,
             "lateral_std": 0.35,
         },
+    )
+    hip_torques_base_l2 = RewardTermCfg(
+        func=lab_mdp.joint_torques_l2,
+        weight=-8.0e-6,
+        params={"asset_cfg": HIPS},
     )
     hip_torque_deadband_l2 = RewardTermCfg(
         func=bodyheight_hip_torque_deadband_l2,
         weight=-3.2e-3,
         params={
             "asset_cfg": HIPS,
+            "sensor_cfg": WHEEL_CONTACTS,
             "height_command_name": "body_height",
             "vel_command_name": "base_velocity",
         },
@@ -583,7 +601,7 @@ class ThunderBodyHeightEnvCfg(ManagerBasedRLEnvCfg):
 
     def __post_init__(self):
         self.decimation = 4
-        self.episode_length_s = 20.0
+        self.episode_length_s = 35.0
         self.scene.robot = robot_cfg(
             pose=POSE,
             spawn_height=POSE_SPAWN_HEIGHT,

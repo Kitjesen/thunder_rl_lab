@@ -48,11 +48,18 @@ from thunder_lab3.tasks.bodyheight.config import (
     SUSTAINED_PULL_ACCEL_RANGE_MPS2,
     SYMMETRY_MIRROR_LOSS_COEF,
     VEL_BURST_PROB,
+    VEL_CARVE_PROB,
+    VEL_OMNI_PROB,
+    VEL_PURE_LATERAL_PROB,
+    VEL_PURE_YAW_PROB,
+    VEL_STANDSTILL_PROB,
+    VEL_STRAIGHT_PROB,
     VERSION,
     current_flat_height_bounds,
     elevated_trot_gate,
     fk_reference_foot_x,
     fk_reference_leg_pose,
+    fk_reference_track_width,
     flat_level_difficulty_scales,
     hip_gravity_deadband_nm,
     interpolate_velocity_ranges,
@@ -60,7 +67,10 @@ from thunder_lab3.tasks.bodyheight.config import (
     low_stance_yaw_gate,
     omni_stall_deficit_sq,
     pure_yaw_target_lift_m,
+    rolling_carve_gate,
     scheduled_bodyheight_ppo_hyperparams,
+    steady_straight_gate,
+    strafe_motion_gate,
     thigh_antiflip_penalty,
 )
 from thunder_lab3.training.checkpoint import fresh_signature, validate_signature
@@ -166,7 +176,7 @@ def test_bodyheight_config_and_fk_symmetry():
         WHEEL_ROTOR_ARMATURE_KG_M2,
         WHEEL_VISCOUS_FRICTION_NMS_RAD,
     )
-    assert VERSION == "0.4.2"
+    assert VERSION == "0.4.3"
     assert 0.15 <= LOW_HEIGHT_OOD_YAW_CMD_PROB <= 0.50
     g_hs = torch.tensor([0.08, 0.165, 0.175, 0.185, 0.22, 0.40, 0.08, 0.08, 0.14])
     g_cmds = torch.tensor([
@@ -191,14 +201,38 @@ def test_bodyheight_config_and_fk_symmetry():
     assert g_test[5].item() == 0.0 and abs(e_test[5].item() - 1.0) < 1e-5
     assert g_test[6].item() == 0.0 and g_test[7].item() == 0.0
     assert g_test[8].item() < 1e-3
-    # Elevated lateral strafe activates elevated_trot_gate smoothly across 0.165-0.185 m
-    e_strafe = elevated_trot_gate(torch.tensor([0.14, 0.175, 0.35]), torch.tensor([[0.0, 0.5, 0.0], [0.0, 0.5, 0.0], [0.0, -0.8, 0.0]]))
-    assert e_strafe[0].item() == 0.0 and abs(e_strafe[1].item() - 0.5) < 1e-5 and abs(e_strafe[2].item() - 1.0) < 1e-5
+    # Elevated lateral strafe activates elevated_trot_gate smoothly across 0.165-0.185 m when |vx| is low,
+    # while decoupling high-speed diagonal/omni runs (|vx| >= 1.1 m/s) from spot-trot rhythm!
+    e_strafe = elevated_trot_gate(
+        torch.tensor([0.14, 0.175, 0.35, 0.40]),
+        torch.tensor([[0.0, 0.5, 0.0], [0.0, 0.5, 0.0], [0.0, -0.8, 0.0], [1.5, 0.5, 0.0]]),
+    )
+    assert e_strafe[0].item() == 0.0 and abs(e_strafe[1].item() - 0.5) < 1e-5
+    assert abs(e_strafe[2].item() - 1.0) < 1e-5 and e_strafe[3].item() == 0.0
+    sm_diag = strafe_motion_gate(torch.tensor([0.40]), torch.tensor([[1.5, 0.5, 0.0]]))
+    assert abs(sm_diag[0].item() - 1.0) < 1e-5
+    # Rolling carve gate & steady straight gate decouple curved cruising from spot-yaw & strafe
+    rc_test = rolling_carve_gate(torch.tensor([[1.8, 0.0, 0.8], [0.0, 0.0, 1.5], [1.8, 0.0, 0.0], [1.5, 0.5, 0.8]]))
+    assert abs(rc_test[0].item() - 1.0) < 1e-5
+    assert rc_test[1].item() == 0.0 and rc_test[2].item() == 0.0 and rc_test[3].item() == 0.0
+    ss_test = steady_straight_gate(torch.tensor([[2.0, 0.0, 0.0], [1.8, 0.0, 0.8], [0.0, 0.0, 0.0]]))
+    assert abs(ss_test[0].item() - 1.0) < 1e-5 and ss_test[1].item() == 0.0 and ss_test[2].item() == 0.0
+    # Mode probabilities sum strictly to 1.0
+    mode_sum = (
+        VEL_STANDSTILL_PROB + VEL_PURE_YAW_PROB + VEL_PURE_LATERAL_PROB
+        + VEL_STRAIGHT_PROB + VEL_CARVE_PROB + VEL_OMNI_PROB + VEL_BURST_PROB
+    )
+    assert abs(mode_sum - 1.0) < 1e-9
+    # Exact wheel-track reference curve (0.5972 m @ 0.08 m -> 0.4806 m @ 0.46 m)
+    trk = fk_reference_track_width(torch.tensor([0.08, 0.46, 0.52]))
+    assert abs(trk[0].item() - 0.5972) < 1e-4
+    assert abs(trk[1].item() - 0.4806) < 1e-4
+    assert trk[0].item() > trk[1].item() > trk[2].item()
     assert BODYHEIGHT_BASE_MASS_ADD_RANGE_KG == (-3.0, 20.0)
     assert BODYHEIGHT_COM_Z_RANGE_M == (-0.04, 0.12)
     assert BODYHEIGHT_WHEEL_FRICTION_RANGE_NM == (0.0, 2.8)
     assert SINGLE_WHEEL_SLICK_PROB > 0.0 and SUSTAINED_PULL_ACCEL_RANGE_MPS2[1] >= 1.4
-    assert abs(VEL_BURST_PROB - 0.24) < 1e-6
+    assert abs(VEL_BURST_PROB - 0.18) < 1e-6
     assert "offset_pavers" in BODYHEIGHT_TERRAIN_PROPORTIONS
     assert "shallow_gutter" in BODYHEIGHT_TERRAIN_PROPORTIONS
     assert BODYHEIGHT_TERRAIN_PROPORTIONS["random_rough"] >= 0.149

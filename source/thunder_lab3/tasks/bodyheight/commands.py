@@ -22,6 +22,9 @@ from .config import (
     UNEVEN_VEL_CAP,
     VEL_BURST_MIN_ITER,
     VEL_BURST_PROB,
+    VEL_CARVE_PROB,
+    VEL_LONG_HOLD_PROB,
+    VEL_LONG_HOLD_TIME_RANGE_S,
     VEL_LOW_SPEED_BAND_PROB,
     VEL_LOW_SPEED_RANGE_MPS,
     VEL_OMNI_PROB,
@@ -73,12 +76,15 @@ class BodyHeightCommand(CommandTerm):
         super().__init__(cfg, env)
         n, dev = self.num_envs, self.device
         self._current_h = torch.full((n, 1), HEIGHT_DOCK_M, device=dev)
+        self._prev_h = torch.full((n,), HEIGHT_DOCK_M, device=dev)
         self.target_height = torch.full((n,), HEIGHT_DOCK_M, device=dev)
         self.ramp_rate_mps = torch.full((n,), 0.20, device=dev)
         self.cmd_rate_mps = torch.zeros(n, device=dev)
         self.is_transitioning = torch.zeros(n, dtype=torch.bool, device=dev)
         self.ep_height_err_sum = torch.zeros(n, device=dev)
         self.ep_height_err_steps = torch.zeros(n, device=dev)
+        self.ep_wedge_err_sum = torch.zeros(n, device=dev)
+        self.ep_wedge_err_steps = torch.zeros(n, device=dev)
         self._in_reset = False
 
         self.metrics["error_abs_m"] = torch.zeros(n, device=dev)
@@ -137,9 +143,13 @@ class BodyHeightCommand(CommandTerm):
         ids = env_indices(env_ids, self.num_envs, self.device)
         self.ep_height_err_sum[ids] = 0.0
         self.ep_height_err_steps[ids] = 0.0
+        self.ep_wedge_err_sum[ids] = 0.0
+        self.ep_wedge_err_steps[ids] = 0.0
         self._in_reset = True
         try:
-            return super().reset(ids)
+            res = super().reset(ids)
+            self._prev_h[ids] = self._current_h[ids, 0]
+            return res
         finally:
             self._in_reset = False
 
@@ -205,6 +215,14 @@ class BodyHeightCommand(CommandTerm):
     def _update_command(self):
         if self.cfg.play_mode == "showcase":
             self._apply_showcase(torch.arange(self.num_envs, device=self.device, dtype=torch.long))
+        else:
+            # Enforce live terrain height bounds on terrain crossing so flat low-crouch smoothly ramps up on uneven tiles
+            it = float(self.cfg.fixed_curriculum_iteration) if self.cfg.fixed_curriculum_iteration is not None else _current_iter(self._env, self.cfg.num_steps_per_iter)
+            flat_lo, flat_hi = current_flat_height_bounds(it)
+            is_flat = _is_flat_mask(self._env)
+            lo = torch.where(is_flat, flat_lo, HEIGHT_UNEVEN_MIN_M)
+            hi = torch.where(is_flat, flat_hi, HEIGHT_UNEVEN_MAX_M)
+            self.target_height = self.target_height.clamp(lo, hi)
         dt = float(self._env.step_dt)
         old_h = self._current_h[:, 0]
         max_step = self.ramp_rate_mps * dt
@@ -212,8 +230,11 @@ class BodyHeightCommand(CommandTerm):
         delta = torch.clamp(diff, -max_step, max_step)
         new_h = old_h + delta
         self._current_h[:, 0] = new_h
-        self.cmd_rate_mps = delta / max(dt, 1.0e-6)
-        self.is_transitioning = torch.abs(self.target_height - new_h) > 0.005
+        # Compute effective rate against _prev_h so step-jumps also report true height rate for vz/regen/transient guards
+        eff_delta = (new_h - self._prev_h).clamp(-0.60 * dt, 0.60 * dt)
+        self.cmd_rate_mps = eff_delta / max(dt, 1.0e-6)
+        self._prev_h = new_h.clone()
+        self.is_transitioning = (torch.abs(self.target_height - new_h) > 0.005) | (self.cmd_rate_mps.abs() > 0.04)
 
     def _update_metrics(self):
         h_actual, active = get_bodyheight_ground_tracker(self._env).update(self._env)
@@ -223,6 +244,10 @@ class BodyHeightCommand(CommandTerm):
         err = torch.where(active, abs_err, torch.zeros_like(h_cmd))
         self.ep_height_err_sum += err
         self.ep_height_err_steps += active.to(dtype=err.dtype)
+        wedge_m = getattr(self._env, "_bh_last_track_wedge_m", None)
+        if wedge_m is not None and wedge_m.shape == h_cmd.shape:
+            self.ep_wedge_err_sum += wedge_m.to(dtype=err.dtype)
+            self.ep_wedge_err_steps += 1.0
 
         act_f = active.to(dtype=err.dtype)
         act_cnt = act_f.sum().clamp_min(1.0)
@@ -378,35 +403,38 @@ class BodyHeightVelocityCommand(CommandTerm):
         p1 = p0 + VEL_PURE_YAW_PROB
         p2 = p1 + VEL_PURE_LATERAL_PROB
         p3 = p2 + VEL_STRAIGHT_PROB
-        p4 = p3 + VEL_OMNI_PROB
+        p4 = p3 + VEL_CARVE_PROB
+        p5 = p4 + VEL_OMNI_PROB
 
+        is_still = u < p0
         is_yaw = (u >= p0) & (u < p1)
         is_lat = (u >= p1) & (u < p2)
         is_str = (u >= p2) & (u < p3)
-        is_omni = (u >= p3) & (u < p4)
+        is_carve = (u >= p3) & (u < p4)
+        is_omni = (u >= p4) & (u < p5)
         # Boost pure-yaw sampling on flat low-stance (<0.22 m, covering transition band 0.15-0.22 m too!)
         if getattr(self._env, "command_manager", None) is not None and "body_height" in getattr(
             self._env.command_manager, "_terms", {}
         ):
             is_flat_ids = _is_flat_mask(self._env)[ids]
             h_cur = self._env.command_manager.get_command("body_height")[ids, 0]
-            boost_low_yaw = is_flat_ids & (h_cur < 0.22) & (~is_yaw) & (torch.rand(k, device=dev) < 0.28)
+            boost_low_yaw = is_flat_ids & (h_cur < 0.22) & (~is_yaw) & (~is_str) & (~is_carve) & (torch.rand(k, device=dev) < 0.25)
             is_yaw = is_yaw | boost_low_yaw
+            is_still = is_still & (~boost_low_yaw)
             is_lat = is_lat & (~boost_low_yaw)
-            is_str = is_str & (~boost_low_yaw)
             is_omni = is_omni & (~boost_low_yaw)
-        # On flat ground, aggressive burst frequency ramps smoothly with flat terrain level L0 (6%) -> L9 (22%)
+        # On flat ground, aggressive burst frequency ramps smoothly with flat terrain level L0 (10%) -> L9 (18%)
         terrain = getattr(getattr(self._env, "scene", None), "terrain", None)
         levels = getattr(terrain, "terrain_levels", None)
         if levels is not None and it >= VEL_BURST_MIN_ITER:
             _, _, flat_burst_p = flat_level_difficulty_scales(levels[ids])
             is_flat = _is_flat_mask(self._env)[ids]
             eff_burst_p = torch.where(is_flat, flat_burst_p, torch.full((k,), float(VEL_BURST_PROB), device=dev))
-            is_burst = (u >= p4) & (~is_yaw) & (torch.rand(k, device=dev) < (eff_burst_p / max(float(VEL_BURST_PROB), 1e-6)).clamp(0.0, 1.0))
-            is_omni = is_omni | ((u >= p4) & (~is_yaw) & (~is_burst))
+            is_burst = (u >= p5) & (~is_yaw) & (torch.rand(k, device=dev) < (eff_burst_p / max(float(VEL_BURST_PROB), 1e-6)).clamp(0.0, 1.0))
+            is_omni = is_omni | ((u >= p5) & (~is_yaw) & (~is_burst))
         else:
-            is_burst = (u >= p4) & (~is_yaw) & (it >= VEL_BURST_MIN_ITER)
-            is_omni = is_omni | ((u >= p4) & (~is_yaw) & (it < VEL_BURST_MIN_ITER))
+            is_burst = (u >= p5) & (~is_yaw) & (it >= VEL_BURST_MIN_ITER)
+            is_omni = is_omni | ((u >= p5) & (~is_yaw) & (it < VEL_BURST_MIN_ITER))
 
         if bool(is_yaw.any()):
             n_y = int(is_yaw.sum().item())
@@ -429,11 +457,39 @@ class BodyHeightVelocityCommand(CommandTerm):
             full_v = vx_lo + (vx_hi - vx_lo) * torch.rand(n_s, device=dev)
             cmd[is_str, 0] = torch.where(low_b, low_v, full_v)
 
+        if bool(is_carve.any()):
+            # Dedicated pure rolling curve mode (vx != 0, vy = 0, wz != 0) teaching smooth 4-wheel carving across all heights
+            n_c = int(is_carve.sum().item())
+            fwd_c = torch.rand(n_c, device=dev) < 0.85
+            vx_fwd = 0.65 + max(vx_hi - 0.65, 0.2) * torch.rand(n_c, device=dev)
+            vx_rev = -(0.50 + max(-vx_lo - 0.50, 0.2) * torch.rand(n_c, device=dev))
+            cmd[is_carve, 0] = torch.where(fwd_c, vx_fwd, vx_rev).clamp(vx_lo, vx_hi)
+            wz_sign = torch.where(torch.rand(n_c, device=dev) < 0.5, -1.0, 1.0)
+            wz_max_c = min(float(wz_hi), 1.40)
+            wz_mag = 0.30 + max(wz_max_c - 0.30, 0.1) * torch.rand(n_c, device=dev)
+            cmd[is_carve, 2] = wz_sign * wz_mag
+
         if bool(is_omni.any()):
             n_o = int(is_omni.sum().item())
             cmd[is_omni, 0] = vx_lo + (vx_hi - vx_lo) * torch.rand(n_o, device=dev)
             cmd[is_omni, 1] = vy_lo + (vy_hi - vy_lo) * torch.rand(n_o, device=dev)
             cmd[is_omni, 2] = wz_lo + (wz_hi - wz_lo) * torch.rand(n_o, device=dev)
+
+        # Long-distance endurance hold: 45% of straight, pure-carve & standstill resamples hold steady for 12-24 s
+        # with coupled constant body-height hold so slow hip/wheel-track creep is directly exposed & eliminated!
+        long_cand = (is_str | is_carve | is_still) & (~is_burst)
+        long_mask = long_cand & (torch.rand(k, device=dev) < float(VEL_LONG_HOLD_PROB))
+        if bool(long_mask.any()):
+            l_idx = ids[long_mask]
+            lo_t, hi_t = VEL_LONG_HOLD_TIME_RANGE_S
+            hold_s = lo_t + (hi_t - lo_t) * torch.rand(len(l_idx), device=dev)
+            self.time_left[l_idx] = hold_s
+            if getattr(self._env, "command_manager", None) is not None and "body_height" in getattr(
+                self._env.command_manager, "_terms", {}
+            ):
+                h_term = self._env.command_manager.get_term("body_height")
+                if getattr(h_term, "time_left", None) is not None:
+                    h_term.time_left[l_idx] = torch.maximum(h_term.time_left[l_idx], hold_s)
 
         if bool(is_burst.any()):
             b_idx = ids[is_burst]
@@ -512,13 +568,19 @@ class BodyHeightVelocityCommand(CommandTerm):
         self._cmd[ids] = self._apply_height_and_terrain_caps(ids, cmd)
 
     def _update_command(self):
+        prev_cmd = self._cmd
         if self.cfg.play_mode == "showcase":
             self._apply_showcase(self._all_ids)
         else:
-            # Dynamically enforce height-aware cap if body_height ramps lower mid-command.
+            # Dynamically enforce height-aware cap if body_height ramps lower or robot crosses terrain mid-command.
             self._cmd = self._apply_height_and_terrain_caps(self._all_ids, self._raw_cmd)
         dt = float(self._env.step_dt)
         self.transient_timer = (self.transient_timer - dt).clamp_min(0.0)
+        # Trigger transient protection if terrain-crossing or height clamping drops commanded velocity sharply
+        dv_step = torch.linalg.vector_norm(self._cmd[:, :2] - prev_cmd[:, :2], dim=1)
+        dwz_step = torch.abs(self._cmd[:, 2] - prev_cmd[:, 2])
+        cap_jump = (dv_step >= 0.45) | (dwz_step >= 0.65)
+        self.transient_timer = torch.where(cap_jump, self.transient_timer.clamp_min(0.80), self.transient_timer)
         # Couple fast body-height drops (<-0.15 m/s) into transient_timer so coupled e-stop+drop activates full regen protection
         if getattr(self._env, "command_manager", None) is not None and "body_height" in getattr(
             self._env.command_manager, "_terms", {}
@@ -609,6 +671,14 @@ def bodyheight_terrain_levels(env, env_ids) -> dict[str, torch.Tensor]:
         cmd_yaw = vel_term.commanded_yaw_angle[ids]
         ach_yaw = vel_term.achieved_yaw_angle[ids]
         mean_h_err = h_term.ep_height_err_sum[ids] / h_term.ep_height_err_steps[ids].clamp_min(1.0)
+        h_valid = h_term.ep_height_err_steps[ids] >= 25.0
+        wedge_steps = getattr(h_term, "ep_wedge_err_steps", None)
+        if wedge_steps is not None:
+            mean_wedge = h_term.ep_wedge_err_sum[ids] / wedge_steps[ids].clamp_min(1.0)
+            has_wedge = wedge_steps[ids] >= 25.0
+        else:
+            mean_wedge = torch.zeros_like(mean_h_err)
+            has_wedge = torch.zeros_like(h_valid)
         reset_term = getattr(env, "reset_terminated", None)
         if reset_term is not None:
             fell = reset_term[ids].bool()
@@ -617,16 +687,18 @@ def bodyheight_terrain_levels(env, env_ids) -> dict[str, torch.Tensor]:
             fell = env.termination_manager.terminated[ids] & (~timed_out)
 
         is_flat = _is_flat_mask(env)[ids]
-        # Flat ground promotes on strong move/yaw mastery + tight height error (never promotes frozen pure-yaw!)
+        # Flat ground promotes on strong move/yaw mastery + tight height error + clean wheel-track geometry!
         yaw_ok = (cmd_yaw < 1.5) | (ach_yaw >= 0.55 * cmd_yaw)
         yaw_fail = (cmd_yaw >= 1.5) & (ach_yaw < 0.25 * cmd_yaw)
-        flat_moving_ok = (cmd_dist >= 2.0) & (proj_dist >= 0.70 * cmd_dist) & yaw_ok & (mean_h_err <= 0.035)
-        flat_still_ok = (cmd_dist < 2.0) & yaw_ok & (mean_h_err <= 0.030)
+        flat_wedge_ok = (~has_wedge) | (mean_wedge <= 0.032)
+        uneven_wedge_ok = (~has_wedge) | (mean_wedge <= 0.048)
+        flat_moving_ok = h_valid & flat_wedge_ok & (cmd_dist >= 2.0) & (proj_dist >= 0.70 * cmd_dist) & yaw_ok & (mean_h_err <= 0.035)
+        flat_still_ok = h_valid & flat_wedge_ok & (cmd_dist < 2.0) & yaw_ok & (mean_h_err <= 0.030)
         flat_up = (~fell) & (flat_moving_ok | flat_still_ok)
         flat_down = fell | yaw_fail | ((cmd_dist >= 2.0) & (proj_dist < 0.40 * cmd_dist)) | (mean_h_err > 0.09)
 
-        # Uneven terrains (slopes, waves, rough, crossfall, thresholds): promote on clean traversal + <=5.5 cm err
-        uneven_up = (~fell) & (cmd_dist >= 2.0) & (proj_dist >= 0.65 * cmd_dist) & yaw_ok & (mean_h_err <= 0.055)
+        # Uneven terrains (slopes, waves, rough, crossfall, thresholds): promote on clean traversal + <=5.5 cm err + track quality
+        uneven_up = (~fell) & h_valid & uneven_wedge_ok & (cmd_dist >= 2.0) & (proj_dist >= 0.65 * cmd_dist) & yaw_ok & (mean_h_err <= 0.055)
         uneven_down = fell | yaw_fail | ((cmd_dist >= 2.0) & (proj_dist < 0.35 * cmd_dist)) | (mean_h_err > 0.12)
 
         move_up = torch.where(is_flat, flat_up, uneven_up)

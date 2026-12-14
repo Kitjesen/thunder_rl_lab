@@ -11,7 +11,7 @@ import math
 import torch
 
 # Task, experiment & schema identifiers
-VERSION = "0.4.2"
+VERSION = "0.4.3"
 BODYHEIGHT_TASK_ID = "Thunder-BodyHeight-v0"
 EXPERIMENT_NAME = "thunder_bodyheight"
 TERRAIN_SCHEMA = "thunder_bodyheight_v0_3_9"
@@ -49,7 +49,8 @@ HEIGHT_UNEVEN_MAX_M = 0.500
 HEIGHT_CURRICULUM_END_ITER = 400
 
 # Height command transition schedule (slow cinematic breathing 0.08 m/s -> crisp hardware-safe 0.55 m/s drop)
-HEIGHT_RESAMPLE_TIME_RANGE_S = (2.5, 6.0)
+# v0.4.3 extends upper hold to 12.0 s so steady constant-height long-distance runs are directly trained.
+HEIGHT_RESAMPLE_TIME_RANGE_S = (3.5, 12.0)
 HEIGHT_RAMP_RATE_RANGE_MPS = (0.08, 0.55)
 HEIGHT_RESET_RAMP_RATE_RANGE_MPS = (0.12, 0.50)
 HEIGHT_STEP_JUMP_PROB = 0.15
@@ -81,6 +82,10 @@ FK_HEIGHT_TABLE: tuple[tuple[float, float, float, float], ...] = (
 FK_FOOT_X_TABLE: tuple[float, ...] = (
     0.3181, 0.3178, 0.3187, 0.3210, 0.3249, 0.3352, 0.3496, 0.3628, 0.3699, 0.3739, 0.3628, 0.3543, 0.3427,
 )
+# Exact MuJoCo/URDF body-frame foot Y magnitude [m] for FK_HEIGHT_TABLE (FL/RL = +fy, FR/RR = -fy; track = 2 * fy)
+FK_FOOT_Y_TABLE: tuple[float, ...] = (
+    0.2986, 0.3001, 0.3003, 0.2990, 0.2963, 0.2870, 0.2715, 0.2597, 0.2536, 0.2476, 0.2403, 0.2355, 0.2331,
+)
 HIP_NOMINAL_MAG_RAD = 0.12
 HIP_SIGNS = (-1.0, 1.0, 1.0, -1.0)
 THIGH_CALF_SIGNS = (1.0, -1.0, -1.0, 1.0)
@@ -91,8 +96,10 @@ CALF_OVERFLEX_MARGIN_RAD = 0.22        # Blocks folding wheels inward under bell
 CALF_UNDERFLEX_MARGIN_RAD = 0.10       # Straight/still/low-crouch lower calf guard (blocks front-calf sag & wheel kick-back)
 CALF_UNDERFLEX_YAW_MARGIN_RAD = 0.26   # Elevated trot/strafe lower calf guard (100% clears 3.8 cm vertical lift dqc=-0.222, kills -0.55 backward fly-out)
 
-# Velocity command curriculum (v0.4.0: height-staged lateral strafing: 0.08-0.18 m vy=0, 0.20-0.46 m up to +-0.8 m/s)
-VEL_RESAMPLE_TIME_RANGE_S = (3.5, 7.5)
+# Velocity command curriculum (v0.4.3: adds long-distance straight/carve/standstill endurance holds up to 22 s)
+VEL_RESAMPLE_TIME_RANGE_S = (4.0, 9.0)
+VEL_LONG_HOLD_PROB = 0.45
+VEL_LONG_HOLD_TIME_RANGE_S = (12.0, 24.0)
 VEL_INITIAL_RANGES: dict[str, tuple[float, float]] = {
     "lin_vel_x": (-1.2, 1.5),
     "lin_vel_y": (-0.50, 0.50),
@@ -122,15 +129,16 @@ LOW_HEIGHT_OOD_YAW_CMD_PROB = 0.30     # 30% low-height yaw resamples feed uncla
 LOW_YAW_ANTIVIB_TAPER_START_M = 0.165  # Full anti-vibration pure-wheel lock across 0.08-0.165 m
 LOW_YAW_ANTIVIB_END_M = 0.185          # Smoothly tapers 1 -> 0 across 0.165-0.185 m aligned with 0.18 m strafe boundary
 
-# Command mode probabilities (sum to 1.0; v0.4.1 boosts pure-lateral stepping to 14% for crisp strafe convergence)
+# Command mode probabilities (sum to 1.0; v0.4.3 adds dedicated pure-carving & boosts long straight endurance)
 VEL_STANDSTILL_PROB = 0.10
-VEL_PURE_YAW_PROB = 0.22
-VEL_PURE_LATERAL_PROB = 0.14
-VEL_STRAIGHT_PROB = 0.12
-VEL_OMNI_PROB = 0.18
-VEL_BURST_PROB = 0.24
+VEL_PURE_YAW_PROB = 0.20
+VEL_PURE_LATERAL_PROB = 0.12
+VEL_STRAIGHT_PROB = 0.18
+VEL_CARVE_PROB = 0.10
+VEL_OMNI_PROB = 0.12
+VEL_BURST_PROB = 0.18
 VEL_BURST_MIN_ITER = 200.0
-VEL_LOW_SPEED_BAND_PROB = 0.35
+VEL_LOW_SPEED_BAND_PROB = 0.30
 VEL_LOW_SPEED_RANGE_MPS = (0.20, 0.80)
 
 # Clean height-adaptive diagonal-trot spot-yaw/strafe & hard hip-camber guard (v0.4.2)
@@ -214,9 +222,9 @@ SINGLE_MOTOR_DERATE_RANGE = (0.48, 0.68)
 SINGLE_MOTOR_DERATE_MAX_JOINTS = 2
 OBS_PACKET_DROP_PROB = 0.02                        # 2%/step stale CAN sensor packet drop (50 Hz bus jitter hardening)
 
-# Height-adaptive pure-gravity hip torque deadband (MuJoCo 49.15 kg static Jacobian + 0.6-0.9 Nm tight margin)
-HIP_GRAVITY_DEADBAND_LOW_NM = 19.0                 # 18.4 Nm physical gravity floor @ 0.08 m + 0.6 Nm margin
-HIP_GRAVITY_DEADBAND_HIGH_NM = 14.0                # 13.1 Nm physical gravity floor @ 0.46 m + 0.9 Nm margin
+# Height-adaptive pure-gravity hip torque deadband (calibrated to 49.15 kg static Jacobian + contact load scaling)
+HIP_GRAVITY_DEADBAND_LOW_NM = 21.5                 # Calibrated gravity floor @ 0.08-0.22 m (~21.3 Nm max)
+HIP_GRAVITY_DEADBAND_HIGH_NM = 17.5                # Calibrated gravity floor @ 0.46-0.52 m (~16.7 Nm + margin; no outward-sag bribe)
 HIP_TORQUE_BALANCE_SCALE = 0.30                    # Penalizes unequal L/R or diagonal hip clamping on flat straight/still
 BODYHEIGHT_LEG_TORQUE_BARRIER_NM = 75.0            # Tighter RS04 ceiling keeping continuous thermal headroom under +15 kg
 BODYHEIGHT_LEG_TORQUE_BARRIER_SCALE_NM = 16.0
@@ -238,9 +246,9 @@ FLOOR_FRICTION_CLAMP_RANGE = (0.10, 1.80)  # Allows true mu = 0.12 without being
 # Flat terrain-level (L0..L9) meaningful difficulty scaling
 FLAT_LEVEL_SPEED_MIN_SCALE = 0.65          # L0 = 65% speed -> L9 = 100% full 3.0 m/s showcase sprint
 FLAT_LEVEL_RAMP_MAX_LO_MPS = 0.30          # L0 max height ramp 0.30 m/s -> L9 full 0.55 m/s drop
-FLAT_LEVEL_BURST_PROB_RANGE = (0.14, 0.28) # L0 14% -> L9 28% rapid e-stop/launch/reversal/speed-shift/yaw-reversal bursts
+FLAT_LEVEL_BURST_PROB_RANGE = (0.10, 0.18) # L0 10% -> L9 18% rapid e-stop/launch/reversal/speed-shift/yaw-reversal bursts
 
-_FK_CACHE: dict[tuple[torch.device, torch.dtype], tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]] = {}
+_FK_CACHE: dict[tuple[torch.device, torch.dtype], tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]] = {}
 
 
 def current_flat_height_bounds(iteration: float) -> tuple[float, float]:
@@ -272,7 +280,7 @@ def interpolate_velocity_ranges(iteration: float) -> dict[str, tuple[float, floa
     return dict(prev_r)
 
 
-def _fk_table_tensors(h: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+def _fk_table_tensors(h: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
     key = (h.device, h.dtype)
     cached = _FK_CACHE.get(key)
     if cached is None:
@@ -281,7 +289,8 @@ def _fk_table_tensors(h: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor, torc
         qts = torch.tensor([row[2] for row in FK_HEIGHT_TABLE], device=h.device, dtype=h.dtype)
         qcs = torch.tensor([row[3] for row in FK_HEIGHT_TABLE], device=h.device, dtype=h.dtype)
         fxs = torch.tensor(FK_FOOT_X_TABLE, device=h.device, dtype=h.dtype)
-        cached = (hs, qhs, qts, qcs, fxs)
+        fys = torch.tensor(FK_FOOT_Y_TABLE, device=h.device, dtype=h.dtype)
+        cached = (hs, qhs, qts, qcs, fxs, fys)
         _FK_CACHE[key] = cached
     return cached
 
@@ -294,7 +303,7 @@ def fk_reference_leg_pose(heights_m: torch.Tensor) -> torch.Tensor:
        rr_hip, rr_thigh, rr_calf, rl_hip, rl_thigh, rl_calf]
     """
     h = heights_m.reshape(-1)
-    hs, qhs, qts, qcs, _ = _fk_table_tensors(h)
+    hs, qhs, qts, qcs, _, _ = _fk_table_tensors(h)
     h_clamped = h.clamp(min=hs[0], max=hs[-1])
     idx_hi = torch.searchsorted(hs, h_clamped, right=False).clamp(1, len(hs) - 1)
     idx_lo = idx_hi - 1
@@ -318,7 +327,7 @@ def fk_reference_leg_pose(heights_m: torch.Tensor) -> torch.Tensor:
 def fk_reference_foot_x(heights_m: torch.Tensor) -> torch.Tensor:
     """Return exact symmetric body-frame wheel X targets [N, 4] in canonical [FR, FL, RR, RL] order."""
     h = heights_m.reshape(-1)
-    hs, _, _, _, fxs = _fk_table_tensors(h)
+    hs, _, _, _, fxs, _ = _fk_table_tensors(h)
     h_clamped = h.clamp(min=hs[0], max=hs[-1])
     idx_hi = torch.searchsorted(hs, h_clamped, right=False).clamp(1, len(hs) - 1)
     idx_lo = idx_hi - 1
@@ -327,6 +336,20 @@ def fk_reference_foot_x(heights_m: torch.Tensor) -> torch.Tensor:
     alpha = ((h_clamped - h0) / (h1 - h0).clamp_min(1.0e-6)).clamp(0.0, 1.0)
     fx = fxs[idx_lo] + alpha * (fxs[idx_hi] - fxs[idx_lo])
     return torch.stack((fx, fx, -fx, -fx), dim=-1)
+
+
+def fk_reference_track_width(heights_m: torch.Tensor) -> torch.Tensor:
+    """Return exact symmetric Style A body-frame wheel track width [N] (y_FL - y_FR == y_RL - y_RR)."""
+    h = heights_m.reshape(-1)
+    hs, _, _, _, _, fys = _fk_table_tensors(h)
+    h_clamped = h.clamp(min=hs[0], max=hs[-1])
+    idx_hi = torch.searchsorted(hs, h_clamped, right=False).clamp(1, len(hs) - 1)
+    idx_lo = idx_hi - 1
+    h0 = hs[idx_lo]
+    h1 = hs[idx_hi]
+    alpha = ((h_clamped - h0) / (h1 - h0).clamp_min(1.0e-6)).clamp(0.0, 1.0)
+    fy = fys[idx_lo] + alpha * (fys[idx_hi] - fys[idx_lo])
+    return 2.0 * fy
 
 
 def thigh_antiflip_penalty(
@@ -427,6 +450,35 @@ def low_height_velocity_caps(heights_m: torch.Tensor) -> tuple[torch.Tensor, tor
     return max_vx, max_vy, max_wz
 
 
+def _smoothstep(edge0: float, edge1: float, x: torch.Tensor) -> torch.Tensor:
+    t = ((x - float(edge0)) / max(float(edge1) - float(edge0), 1.0e-6)).clamp(0.0, 1.0)
+    return t * t * (3.0 - 2.0 * t)
+
+
+def strafe_motion_gate(heights_m: torch.Tensor, cmd_vel: torch.Tensor) -> torch.Tensor:
+    """Smooth [0, 1] gate active when lateral strafe |vy| is commanded at elevated height (includes diagonal)."""
+    h = heights_m.reshape(-1)
+    ramp_span = max(float(PURE_YAW_TROT_RAMP_END_M) - float(PURE_YAW_TROT_MIN_HEIGHT_M), 1.0e-6)
+    h_gate = ((h - float(PURE_YAW_TROT_MIN_HEIGHT_M)) / ramp_span).clamp(0.0, 1.0)
+    return h_gate * _smoothstep(0.10, 0.24, cmd_vel[:, 1].abs())
+
+
+def rolling_carve_gate(cmd_vel: torch.Tensor) -> torch.Tensor:
+    """Smooth [0, 1] gate active across ALL heights during forward/reverse rolling curves & slalom (|vy| small)."""
+    vx_g = _smoothstep(0.22, 0.55, cmd_vel[:, 0].abs())
+    vy_clean = 1.0 - _smoothstep(0.08, 0.20, cmd_vel[:, 1].abs())
+    wz_g = _smoothstep(0.12, 0.30, cmd_vel[:, 2].abs())
+    return vx_g * vy_clean * wz_g
+
+
+def steady_straight_gate(cmd_vel: torch.Tensor) -> torch.Tensor:
+    """Smooth [0, 1] gate active during straight forward/reverse rolling cruise (|vx|>=0.25, |vy|,|wz| small)."""
+    vx_g = _smoothstep(0.20, 0.45, cmd_vel[:, 0].abs())
+    vy_clean = 1.0 - _smoothstep(0.08, 0.18, cmd_vel[:, 1].abs())
+    wz_clean = 1.0 - _smoothstep(0.10, 0.25, cmd_vel[:, 2].abs())
+    return vx_g * vy_clean * wz_clean
+
+
 def elevated_trot_gate(
     heights_m: torch.Tensor,
     cmd_vel: torch.Tensor,
@@ -435,18 +487,21 @@ def elevated_trot_gate(
     min_vy_cmd: float = STRAFE_STALL_MIN_CMD_MPS,
     max_yaw_lin_cmd: float = 0.18,
 ) -> torch.Tensor:
-    """Smooth [0, 1] gate ramping 0->1 across 0.180-0.220 m during elevated spot-yaw OR lateral strafing.
+    """Smooth [0, 1] gate ramping 0->1 across 0.165-0.185 m for elevated spot-yaw OR low-speed lateral strafing.
 
-    Overlaps ``low_stance_yaw_gate`` (tapers 1->0 across 0.155-0.215 m) so the 0.155-0.220 m
-    transition band has zero reward/exemption dead-zone.
+    v0.4.3 decouples high-speed diagonal/omni runs (|vx| >= 1.0 m/s) from the spot-trot rhythm gate
+    so fast forward/curved/diagonal cruising never gets bribed into 60 rad/s^2 chop-stepping, while
+    pure spot-yaw (|vx| < 0.18) and pure/slow strafing (|vx| <= 0.35) retain full 1.0 stepping authority.
     """
     h = heights_m.reshape(-1)
     ramp_span = max(float(PURE_YAW_TROT_RAMP_END_M) - float(PURE_YAW_TROT_MIN_HEIGHT_M), 1.0e-6)
     h_gate = ((h - float(PURE_YAW_TROT_MIN_HEIGHT_M)) / ramp_span).clamp(0.0, 1.0)
     cmd_lin = torch.linalg.vector_norm(cmd_vel[:, :2], dim=1)
-    is_spot_yaw = (cmd_lin < float(max_yaw_lin_cmd)) & (cmd_vel[:, 2].abs() >= float(min_yaw_cmd))
-    is_strafe = cmd_vel[:, 1].abs() >= float(min_vy_cmd)
-    return torch.where(is_spot_yaw | is_strafe, h_gate, torch.zeros_like(h_gate))
+    is_spot_yaw = ((cmd_lin < float(max_yaw_lin_cmd)) & (cmd_vel[:, 2].abs() >= float(min_yaw_cmd))).to(dtype=h.dtype)
+    vy_g = _smoothstep(max(0.08, float(min_vy_cmd) - 0.08), float(min_vy_cmd), cmd_vel[:, 1].abs())
+    low_vx_g = 1.0 - _smoothstep(0.35, 1.05, cmd_vel[:, 0].abs())
+    strafe_trot = vy_g * low_vx_g
+    return h_gate * torch.maximum(is_spot_yaw, strafe_trot)
 
 
 def low_stance_yaw_gate(
