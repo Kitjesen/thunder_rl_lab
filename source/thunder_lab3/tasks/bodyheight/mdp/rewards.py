@@ -11,6 +11,7 @@ from go2_rl_lab.utils.terrains import get_assigned_terrain_masks, get_terrain_ma
 from thunder_lab3.tasks.thunder.config import THUNDER_WHEEL_RADIUS_M, URDF_WHEEL_AXIS_SIGNS
 from thunder_lab3.tasks.thunder.mdp.privileged import LEG_JOINTS, WHEEL_BODIES, tensor
 from thunder_lab3.tasks.thunder.mdp.terms import (
+    TouchdownVelocity as _ThunderTouchdownVelocity,
     _surface_normal_cos,
     airborne_wheel_spin_l2 as _thunder_airborne_wheel_spin_l2,
     env_indices,
@@ -1091,8 +1092,12 @@ class BodyHeightWheelImpactForce(ManagerTermBase):
         self,
         env,
         sensor_cfg: SceneEntityCfg,
+        vel_command_name: str = "base_velocity",
+        height_command_name: str = "body_height",
         threshold_n: float = 245.0,
         touchdown_threshold_n: float = 185.0,
+        strafe_touchdown_threshold_n: float = 265.0,
+        strafe_scale: float = 0.45,
         scale_n: float = 85.0,
         smooth_slope_scale: float = 0.65,
         uneven_scale: float = 0.30,
@@ -1106,16 +1111,54 @@ class BodyHeightWheelImpactForce(ManagerTermBase):
         self.weight_ema = 0.97 * self.weight_ema + 0.03 * cur_sum
         load_scale = (self.weight_ema / 482.0).clamp(0.88, 1.50).to(dtype=peak.dtype).unsqueeze(1)
 
+        h_cmd = env.command_manager.get_command(height_command_name)[:, 0]
+        cmd_vel = env.command_manager.get_command(vel_command_name)
+        strafe_g = strafe_motion_gate(h_cmd, cmd_vel).to(dtype=peak.dtype)
+        eff_td_base = (
+            float(touchdown_threshold_n)
+            + (float(strafe_touchdown_threshold_n) - float(touchdown_threshold_n)) * strafe_g
+        ).unsqueeze(1)
+
         first_contact = tensor(sensor.compute_first_contact(env.step_dt))[:, sensor_cfg.body_ids] > 0.5
         steady_thresh = float(threshold_n) * load_scale
-        td_thresh = float(touchdown_threshold_n) * load_scale
+        td_thresh = eff_td_base * load_scale
         thresh = torch.where(first_contact, td_thresh, steady_thresh)
         td_weight = torch.where(first_contact, 1.50, 1.00).to(dtype=peak.dtype)
 
         excess = (peak - thresh).clamp_min(0.0) / max(float(scale_n), 1.0)
         cost = (td_weight * (0.35 * excess + excess.square())).sum(dim=1).clamp(max=float(max_penalty))
+        mode_scale = 1.0 - (1.0 - float(strafe_scale)) * strafe_g
         t_scale = _terrain_tier_scale(env, 1.0, smooth_slope_scale, uneven_scale).to(dtype=cost.dtype)
-        return cost * t_scale
+        return cost * mode_scale * t_scale
+
+
+class BodyHeightTouchdownVelocity(_ThunderTouchdownVelocity):
+    """Touchdown-velocity acoustic silencer: full 1.0x on all turning/curves/cruise, gentle 0.42x on lateral strafing."""
+
+    def __call__(
+        self,
+        env,
+        asset_cfg: SceneEntityCfg,
+        sensor_cfg: SceneEntityCfg,
+        velocity_threshold: float = 0.05,
+        vel_command_name: str = "base_velocity",
+        height_command_name: str = "body_height",
+        strafe_scale: float = 0.42,
+        stairs_down_scale: float = 1.0,
+        max_penalty: float | None = 18.0,
+    ) -> torch.Tensor:
+        raw = super().__call__(
+            env,
+            asset_cfg=asset_cfg,
+            sensor_cfg=sensor_cfg,
+            velocity_threshold=velocity_threshold,
+            stairs_down_scale=stairs_down_scale,
+            max_penalty=max_penalty,
+        )
+        h_cmd = env.command_manager.get_command(height_command_name)[:, 0]
+        cmd_vel = env.command_manager.get_command(vel_command_name)
+        strafe_g = strafe_motion_gate(h_cmd, cmd_vel).to(dtype=raw.dtype)
+        return raw * (1.0 - (1.0 - float(strafe_scale)) * strafe_g)
 
 
 def bodyheight_airborne_wheel_spin_l2(
@@ -1282,7 +1325,8 @@ class BodyHeightPureYawTrotRhythm(ManagerTermBase):
         upright = _upright_gate(env)
         strafe_total = (0.35 * unload_score + 0.25 * trot_f + 1.15 * strafe_lift_score + 0.65 * rhythm_bonus) * balance * strafe_track_q * upright
         # ZERO airborne lift / trot / first_contact bribe on tall spot-yaw -> pure smooth weight-transfer skim!
-        whisper_total = (0.45 * unload_score) * balance * yaw_track_q * upright
+        tall_boost = 1.0 + 0.60 * ((h_cmd - 0.47) / 0.05).clamp(0.0, 1.0)
+        whisper_total = (0.45 * tall_boost * unload_score) * balance * yaw_track_q * upright
         return elev_trot_g * strafe_total + whisper_yaw_g * whisper_total
 
 

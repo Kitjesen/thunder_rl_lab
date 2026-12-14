@@ -106,6 +106,7 @@ from .mdp.rewards import (
     BodyHeightLegActionSmoothness,
     BodyHeightLowYawAntiVibration,
     BodyHeightPureYawTrotRhythm,
+    BodyHeightTouchdownVelocity,
     BodyHeightWheelImpactForce,
     body_height_error_l2,
     body_height_vz_tracking,
@@ -274,12 +275,12 @@ class BodyHeightRewardsCfg:
     )
     strafe_progress_bonus = RewardTermCfg(
         func=bodyheight_strafe_progress_bonus,
-        weight=2.6,
+        weight=3.2,
         params={"command_name": "base_velocity", "height_command_name": "body_height"},
     )
     strafe_stall_l2 = RewardTermCfg(
         func=bodyheight_strafe_stall_penalty_l2,
-        weight=-1.8,
+        weight=-2.4,
         params={"command_name": "base_velocity", "height_command_name": "body_height"},
     )
     pure_yaw_trot_rhythm = RewardTermCfg(
@@ -411,15 +412,27 @@ class BodyHeightRewardsCfg:
     contact_forces = RewardTermCfg(
         func=BodyHeightWheelImpactForce,
         weight=-1.45,
-        params={"threshold_n": 245.0, "touchdown_threshold_n": 185.0, "scale_n": 85.0, "sensor_cfg": WHEEL_CONTACTS},
+        params={
+            "threshold_n": 245.0,
+            "touchdown_threshold_n": 185.0,
+            "strafe_touchdown_threshold_n": 265.0,
+            "strafe_scale": 0.45,
+            "scale_n": 85.0,
+            "sensor_cfg": WHEEL_CONTACTS,
+            "vel_command_name": "base_velocity",
+            "height_command_name": "body_height",
+        },
     )
     touchdown_velocity_l2 = RewardTermCfg(
-        func=thunder_mdp.TouchdownVelocity,
+        func=BodyHeightTouchdownVelocity,
         weight=-3.60,
         params={
             "velocity_threshold": 0.05,
+            "strafe_scale": 0.42,
             "sensor_cfg": WHEEL_CONTACTS,
             "asset_cfg": SceneEntityCfg("robot", body_names=list(WHEEL_BODIES), preserve_order=True),
+            "vel_command_name": "base_velocity",
+            "height_command_name": "body_height",
             "stairs_down_scale": 1.0,
             "max_penalty": 18.0,
         },
