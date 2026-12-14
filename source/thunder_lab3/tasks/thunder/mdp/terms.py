@@ -1507,9 +1507,23 @@ def fresh_leg_contact_failure(env, sensor_cfg):
     return state['failed']
 
 
-def base_contact(env,sensor_cfg,threshold=1.,all_terrains=False):
-    hit=lab_mdp.illegal_contact(env,threshold,sensor_cfg)
-    return hit if all_terrains else (stairs(env)|ramp_stairs(env))&hit
+def base_contact(
+    env,
+    sensor_cfg,
+    threshold=1.0,
+    all_terrains=False,
+    slope_threshold_n=None,
+    slope_terrains=SLOPE_TERRAINS,
+):
+    hit = lab_mdp.illegal_contact(env, threshold, sensor_cfg)
+    if not all_terrains:
+        return (stairs(env) | ramp_stairs(env)) & hit
+    if slope_threshold_n is not None and slope_terrains:
+        on_slope = _terrain_type_mask(env, slope_terrains)
+        if bool(on_slope.any()):
+            slope_hit = lab_mdp.illegal_contact(env, float(slope_threshold_n), sensor_cfg)
+            hit = torch.where(on_slope, slope_hit, hit)
+    return hit
 
 
 def feet_contact_without_cmd(env,sensor_cfg,command_name='base_velocity'):
@@ -1637,6 +1651,51 @@ class WheelImpactGuard(ManagerTermBase):
         if getattr(data, "projected_gravity_b", None) is not None:
             total = total * (-tensor(data.projected_gravity_b)[:, 2]).clamp(0.0, 0.7) / 0.7
         return total
+
+
+class LegTorqueRateGuard(ManagerTermBase):
+    """Deadbanded per-tick leg joint torque-rate guard (||(|tau_t - tau_{t-1}| - deadband)+ / scale||^2).
+
+    Encourages active virtual compliance on touchdown and kills 25 Hz torque chatter under fixed PD
+    without penalizing steady heavy support torques (+12 kg stairs) or smooth 2 Hz high stair lifts.
+    Exact L/R mirror invariant across all 12 leg joints.
+    """
+
+    def __init__(self, cfg, env):
+        super().__init__(cfg, env)
+        asset_cfg = cfg.params["asset_cfg"]
+        n_joints = len(asset_cfg.joint_ids)
+        self.prev_tau = torch.zeros((env.num_envs, n_joints), device=env.device)
+        self.initialized = torch.zeros(env.num_envs, dtype=torch.bool, device=env.device)
+
+    def reset(self, env_ids=None):
+        ids = env_indices(env_ids, self.prev_tau.shape[0], self.prev_tau.device)
+        self.prev_tau[ids] = 0.0
+        self.initialized[ids] = False
+
+    def __call__(
+        self,
+        env,
+        asset_cfg,
+        deadband_nm: float = 6.0,
+        scale_nm: float = 18.0,
+        max_penalty: float = 6.0,
+    ) -> torch.Tensor:
+        data = env.scene[asset_cfg.name].data
+        tau = tensor(data.applied_torque)[:, asset_cfg.joint_ids]
+        dtau = (tau - self.prev_tau).abs()
+        scale = max(float(scale_nm), 1.0e-6)
+        cost = ((dtau - float(deadband_nm)).clamp_min(0.0) / scale).square().sum(dim=1)
+        ep_len = getattr(env, "episode_length_buf", None)
+        valid = self.initialized
+        if ep_len is not None:
+            valid = valid & (ep_len > 1)
+        cost = torch.where(valid, cost, torch.zeros_like(cost)).clamp(max=float(max_penalty))
+        self.prev_tau.copy_(tau.detach())
+        self.initialized[:] = True
+        if getattr(data, "projected_gravity_b", None) is not None:
+            cost = cost * (-tensor(data.projected_gravity_b)[:, 2]).clamp(0.0, 0.7) / 0.7
+        return cost
 
 
 def tilt_flags(gravity):

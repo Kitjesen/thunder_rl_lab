@@ -503,6 +503,7 @@ class CommandTests(unittest.TestCase):
         cfg.stair_up_reverse_climb_prob = 0.0
         cfg.stair_straight_cmd_prob = 0.0
         cfg.stair_omni_cmd_prob = 1.0
+        cfg.stair_lateral_crab_pit_prob = 0.15
         n_lo, n_hi = 360, 120
         term, env, _ = fixture(("pyramid_stairs_inv",) * (n_lo + n_hi), counter=5000 * 24, cfg=cfg)
         names = list(TERRAIN_COMMAND_SOURCE)
