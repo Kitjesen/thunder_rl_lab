@@ -14,6 +14,7 @@ from thunder_lab3.tasks.thunder.mdp.terms import (
     _surface_normal_cos,
     airborne_wheel_spin_l2 as _thunder_airborne_wheel_spin_l2,
     env_indices,
+    regen_bus_power_barrier_l2 as _thunder_regen_bus_power_barrier_l2,
 )
 from ..config import (
     BASE_CONTACT_TERM_GRACE_STEPS,
@@ -1313,20 +1314,22 @@ def bodyheight_low_yaw_wheel_drive_deficit_l2(
     height_command_name: str = "body_height",
     axis_signs: tuple[float, ...] = URDF_WHEEL_AXIS_SIGNS,
     side_signs: tuple[float, float, float, float] = (1.0, -1.0, 1.0, -1.0),
-    ref_action: float = 3.8,
+    ref_action: float = 4.5,
+    carve_ref_action: float = 2.4,
 ) -> torch.Tensor:
-    """Zero-loophole squared differential wheel-drive deficit breaking the 0.08 m static-friction valley.
+    """Zero-loophole squared differential wheel-drive deficit breaking dry static friction across ALL heights & curves.
 
-    Penalizes ``gate * deficit * (1 - cmd_frac)^2`` when stalled below target yaw speed at h < 0.19 m:
-      - Provides a steep, strictly monotonic +0.7..+1.4/s gradient across the entire a_wh = 0 -> 3.8
-        static-friction deadzone even under mu = 1.60 + 20 kg payload + 2.8 Nm gravel drag.
-      - Non-positive cost (<= 0) vanishing strictly to 0.0 once target yaw speed is achieved (deficit = 0),
-        making it mathematically unexploitable by staying stalled.
+    v0.4.4 calibration:
+      - Clamps wheel_frac to [-1.0, 1.0] (instead of [0.0, 1.0]) so a_wh <= 0 never sits on a zero-gradient
+        plateau when warmstarting high-stance pure-wheel yaw from a stepping policy.
+      - Extends symmetric differential wheel-drive guidance to rolling_carve_gate via the common-mode-free
+        differential action ``(act_wh * dir_signs).mean(dim=1)``, vanishing strictly to 0.0 once act_wz hits target.
     """
     h_cmd = env.command_manager.get_command(height_command_name)[:, 0]
     cmd_vel = env.command_manager.get_command(vel_command_name)
     t_scale = _terrain_tier_scale(env, 1.0, 0.85, 0.50).to(dtype=h_cmd.dtype)
     gate = planted_yaw_gate(h_cmd, cmd_vel) * t_scale
+    carve_g = rolling_carve_gate(cmd_vel) * t_scale
 
     eff_wz = _effective_yaw_cmd(env, vel_command_name, height_command_name)
     robot_data = env.scene[asset_cfg.name].data
@@ -1338,10 +1341,87 @@ def bodyheight_low_yaw_wheel_drive_deficit_l2(
     act_wh = env.action_manager.action[:, 12:16]
     yaw_signs = act_wh.new_tensor(axis_signs) * act_wh.new_tensor(side_signs)
     dir_signs = yaw_signs * wz_sign.unsqueeze(1)
-    # Per-wheel squared deficit forces ALL 4 wheels symmetrically above static friction (no 2-wheel freeloading)
-    wheel_frac = ((act_wh * dir_signs) / float(ref_action)).clamp(0.0, 1.0)
+    # Per-wheel squared deficit forces ALL 4 wheels symmetrically above static friction (no 2-wheel freeloading or 0-grad plateau)
+    wheel_frac = ((act_wh * dir_signs) / float(ref_action)).clamp(-1.0, 1.0)
     drive_deficit_sq = (1.0 - wheel_frac).square().mean(dim=1)
-    return gate * deficit * drive_deficit_sq
+
+    # Differential yaw drive on rolling curves (common-mode +vx/-vx cancels identically in mean across FR,FL,RR,RL)
+    carve_diff = (act_wh * dir_signs).mean(dim=1)
+    carve_frac = (carve_diff / float(carve_ref_action)).clamp(-1.0, 1.0)
+    carve_deficit_sq = (1.0 - carve_frac).square()
+    return gate * deficit * drive_deficit_sq + 0.85 * carve_g * deficit * carve_deficit_sq
+
+
+def bodyheight_regen_bus_power_barrier_l2(
+    env,
+    asset_cfg: SceneEntityCfg,
+    vel_command_name: str = "base_velocity",
+    carve_scale: float = 0.15,
+    total_threshold_w: float = 145.0,
+    total_scale_w: float = 110.0,
+    joint_threshold_w: float = 65.0,
+    joint_scale_w: float = 50.0,
+    stairs_down_total_threshold_w: float = 145.0,
+    stairs_down_joint_threshold_w: float = 65.0,
+    linear_knee: float = 0.5,
+    max_penalty: float = 16.0,
+    stairs_down_transient_scale: float = 2.20,
+) -> torch.Tensor:
+    """DC-bus regen barrier preserving 100% E-stop/drop protection while releasing inner-wheel braking on curves.
+
+    During 4-wheel differential carving, outer wheels draw positive bus power while inner wheels brake,
+    absorbing inner-wheel regen directly on the shared 48V bus; relaxing to 0.15x on rolling_carve_gate
+    unclogs differential carving torque without weakening straight E-stop, reversal, or drop protection.
+    """
+    raw = _thunder_regen_bus_power_barrier_l2(
+        env,
+        asset_cfg=asset_cfg,
+        total_threshold_w=total_threshold_w,
+        total_scale_w=total_scale_w,
+        joint_threshold_w=joint_threshold_w,
+        joint_scale_w=joint_scale_w,
+        stairs_down_total_threshold_w=stairs_down_total_threshold_w,
+        stairs_down_joint_threshold_w=stairs_down_joint_threshold_w,
+        linear_knee=linear_knee,
+        max_penalty=max_penalty,
+        stairs_down_transient_scale=stairs_down_transient_scale,
+    )
+    cmd_vel = env.command_manager.get_command(vel_command_name)
+    carve_g = rolling_carve_gate(cmd_vel).to(dtype=raw.dtype)
+    return raw * (1.0 - (1.0 - float(carve_scale)) * carve_g)
+
+
+def bodyheight_leg_action_rate_l2(env, max_penalty: float = 20.0) -> torch.Tensor:
+    """1st-order action-rate smoothness on the 12 leg joints only (keeps legs silky without choking wheel spin-up)."""
+    da = env.action_manager.action[:, :12] - env.action_manager.prev_action[:, :12]
+    return da.square().sum(dim=1).clamp(max=float(max_penalty))
+
+
+class BodyHeightLegActionSmoothness(ManagerTermBase):
+    """2nd-order action-jerk smoothness (a_t - 2*a_{t-1} + a_{t-2})^2 on the 12 leg joints only."""
+
+    def __init__(self, cfg, env):
+        super().__init__(cfg, env)
+        self.prev_prev_leg = torch.zeros((env.num_envs, 12), device=env.device, dtype=torch.float32)
+        self.has_history = torch.zeros((env.num_envs,), device=env.device, dtype=torch.bool)
+
+    def reset(self, env_ids=None):
+        ids = env_indices(env_ids, self.prev_prev_leg.shape[0], self.prev_prev_leg.device)
+        self.prev_prev_leg[ids] = 0.0
+        self.has_history[ids] = False
+
+    def __call__(self, env, max_penalty: float = 50.0) -> torch.Tensor:
+        a_cur = env.action_manager.action[:, :12]
+        a_prev = env.action_manager.prev_action[:, :12]
+        d2a = a_cur - 2.0 * a_prev + self.prev_prev_leg
+        cost = torch.where(
+            self.has_history,
+            d2a.square().sum(dim=1).clamp(max=float(max_penalty)),
+            torch.zeros(a_cur.shape[0], device=a_cur.device, dtype=a_cur.dtype),
+        )
+        self.prev_prev_leg = a_prev.detach().clone()
+        self.has_history = torch.ones_like(self.has_history)
+        return cost
 
 
 def bodyheight_low_yaw_wheel_drive_bonus(

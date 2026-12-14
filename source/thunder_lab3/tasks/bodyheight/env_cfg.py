@@ -103,6 +103,7 @@ from .config import (
 )
 from .mdp.observations import NoisyBodyHeightFrame, bodyheight_critic_frame
 from .mdp.rewards import (
+    BodyHeightLegActionSmoothness,
     BodyHeightLowYawAntiVibration,
     BodyHeightPureYawTrotRhythm,
     body_height_error_l2,
@@ -116,9 +117,11 @@ from .mdp.rewards import (
     bodyheight_foot_x_excursion_l2,
     bodyheight_hip_torque_deadband_l2,
     bodyheight_hip_tuck_l1,
+    bodyheight_leg_action_rate_l2,
     bodyheight_leg_symmetry_l2,
     bodyheight_leg_vel_l2,
     bodyheight_low_yaw_wheel_drive_deficit_l2,
+    bodyheight_regen_bus_power_barrier_l2,
     bodyheight_same_side_wheel_fight_l2,
     bodyheight_standstill_drift_l2,
     bodyheight_strafe_progress_bonus,
@@ -300,12 +303,13 @@ class BodyHeightRewardsCfg:
     )
     low_yaw_wheel_drive_deficit_l2 = RewardTermCfg(
         func=bodyheight_low_yaw_wheel_drive_deficit_l2,
-        weight=-3.8,
+        weight=-6.5,
         params={
             "asset_cfg": WHEELS,
             "vel_command_name": "base_velocity",
             "height_command_name": "body_height",
-            "ref_action": 3.8,
+            "ref_action": 4.5,
+            "carve_ref_action": 2.4,
         },
     )
 
@@ -538,10 +542,12 @@ class BodyHeightRewardsCfg:
         },
     )
     regen_bus_power_barrier_l2 = RewardTermCfg(
-        func=thunder_mdp.regen_bus_power_barrier_l2,
+        func=bodyheight_regen_bus_power_barrier_l2,
         weight=-2.40,
         params={
             "asset_cfg": ALL_ACTUATED,
+            "vel_command_name": "base_velocity",
+            "carve_scale": 0.15,
             "total_threshold_w": BODYHEIGHT_REGEN_BUS_THRESHOLD_W,
             "total_scale_w": BODYHEIGHT_REGEN_BUS_SCALE_W,
             "joint_threshold_w": BODYHEIGHT_REGEN_JOINT_THRESHOLD_W,
@@ -554,16 +560,16 @@ class BodyHeightRewardsCfg:
         },
     )
     action_rate_l2 = RewardTermCfg(
-        func=go2_rewards.clipped_action_rate_l2,
-        weight=-0.065,
+        func=bodyheight_leg_action_rate_l2,
+        weight=-0.060,
         params={"max_penalty": 20.0},
     )
     action_smoothness_l2 = RewardTermCfg(
-        func=go2_rewards.clipped_action_smoothness_l2,
-        weight=-0.060,
+        func=BodyHeightLegActionSmoothness,
+        weight=-0.055,
         params={"max_penalty": 50.0},
     )
-    wheel_action_rate_l2 = RewardTermCfg(func=thunder_mdp.wheel_action_rate_l2, weight=-0.012)
+    wheel_action_rate_l2 = RewardTermCfg(func=thunder_mdp.wheel_action_rate_l2, weight=-0.008)
 
 
 @configclass
