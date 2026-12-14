@@ -13,7 +13,7 @@ import numpy as np
 import torch
 
 # Release version, task & schema identifiers
-VERSION = "0.7.17"
+VERSION = "0.7.18"
 LOCOMOTION_TASK_ID = "Thunder-Locomotion-v0"
 LEGACY_TASK_ID = "Thunder-Newpose-Newton3-v0"
 EXPERIMENT_NAME = "thunder_locomotion"
@@ -121,18 +121,17 @@ URDF_WHEEL_AXIS_SIGNS = (1.0, -1.0, 1.0, -1.0)  # FR(+Y), FL(-Y), RR(+Y), RL(-Y)
 # Initial curriculum & 49.15 kg Thunder V5 contact/torque scaling (v0.5.0: v0.2.5 posture/gait + v0.4.2 anti-cheat + Sim2Real DR)
 MAX_INIT_TERRAIN_LEVEL = 5    # Span L0-L5 (5-15 cm) alongside L6-L9 warmstart stratification so converged stairs stay sharp
 CONTACT_FORCE_THRESHOLD_N = 1000.0  # ~2.07x static weight (482 N): clears L7/L9 p99.5 (828-889 N), guards >100 kgf/wheel impacts
-# v0.7.17 fixed-PD soft-footstep ("cat-like" landing) shaping: strong braking on flat/turns/downstairs/bumps,
-# while keeping STAIRS_UP at proven v0.7.15 -0.22 scale & 0 jump cost so blind stair climbing never hesitates to lift legs!
-FRESH_TOUCHDOWN_VEL_WEIGHT = -2.2           # v0.7.17: 11x downward touchdown brake on flat/turns/downstairs/bumps (cuts Td_vz -25..-35%)
-FRESH_TOUCHDOWN_VEL_STAIRS_UP_SCALE = 0.10  # v0.7.17: -0.22 effective weight on STAIRS_UP (matches v0.7.15 -0.20 -> zero stair-lift hesitation!)
+# v0.7.18 fixed-PD soft-footstep ("cat-like" landing) shaping: strictly isolated to flat/slopes/crossfall/downstairs
+# so obstacles, bumps & upstairs keep exact v0.7.15 anti-collapse leg force headroom (0 N on +12kg 18cm, 50x25, Bumps, S1)!
+FRESH_TOUCHDOWN_VEL_WEIGHT = -2.2           # v0.7.18: 11x downward touchdown brake on flat/slopes/crossfall/downstairs
+FRESH_TOUCHDOWN_VEL_OTHER_SCALE = 0.09      # v0.7.18: -0.198 on upstairs/bumps/curbs/rough (exact v0.7.15 -0.20 -> zero collapse/hesitation!)
 FRESH_TOUCHDOWN_VEL_THRESHOLD_MPS = 0.15    # Allows gentle <=0.15 m/s cushioned touchdown at 0 cost
 FRESH_TOUCHDOWN_VEL_MAX_PENALTY = 6.0       # Bounded cap so rare falls never spike critic value
-FRESH_WHEEL_IMPACT_WEIGHT = -0.60           # v0.7.17: terrain-aware wheel peak impact + positive loading impulse (dF+) damping
-FRESH_WHEEL_IMPACT_SMOOTH_THRESHOLD_N = 420.0  # 3.5x per-wheel static load (120 N) on flat/slopes/crossfall/downstairs (kills 581-1548 N stomps)
-FRESH_WHEEL_IMPACT_ROUGH_THRESHOLD_N = 720.0   # 6.0x per-wheel static load on upstairs/bumps/rough (clears clean 540 N & +12 kg climbs)
+FRESH_WHEEL_IMPACT_WEIGHT = -0.60           # v0.7.18: active ONLY on flat/slopes/crossfall/downstairs (0.0 on upstairs/bumps/rough!)
+FRESH_WHEEL_IMPACT_SMOOTH_THRESHOLD_N = 420.0  # 3.5x per-wheel static load (120 N) on flat/slopes/crossfall/downstairs
+FRESH_WHEEL_IMPACT_ROUGH_THRESHOLD_N = 720.0   # Retained for helper compatibility when active_terrains is unset
 FRESH_WHEEL_IMPACT_JUMP_THRESHOLD_N = 340.0    # Positive per-tick contact force jump deadband (0 on steady +14 kg payload, catches hard slams)
-FRESH_WHEEL_IMPACT_JUMP_SCALE = 0.50           # Weight on positive loading impulse dF+ on flat/turns/downstairs/bumps
-FRESH_WHEEL_IMPACT_STAIRS_UP_JUMP_SCALE = 0.0  # v0.7.17: 0 jump penalty on blind STAIRS_UP step-ons (peak >720 N still guarded)
+FRESH_WHEEL_IMPACT_JUMP_SCALE = 0.50           # Weight on positive loading impulse dF+ on flat/slopes/crossfall/downstairs
 FRESH_WHEEL_IMPACT_SCALE_N = 250.0
 FRESH_WHEEL_IMPACT_MAX_PENALTY = 6.0
 UNDESIRED_CONTACT_THRESHOLD_N = 28.0  # v0.5.8: sweeps residual 2.9% 22 cm downstairs calf graze cleanly to 0%
@@ -520,7 +519,7 @@ STAIR_UP_MIN_FWD_VX = 0.25
 STAIR_UP_REVERSE_CLIMB_PROB = 0.15           # v0.7.16: keeps D5 18cm reverse sharp while freeing more L0-L6 students to graduate to L7-L9
 STAIR_UP_REVERSE_MAX_LEVEL = 6
 STAIR_UP_REVERSE_VX_RANGE = (-0.65, -0.35)
-STAIR_LATERAL_CRAB_PIT_PROB = 0.25           # v0.7.16: 25% of L0-L5 omni mode=0 pit starts keep pure lateral climb (demotion-exempt; cures E12!)
+STAIR_LATERAL_CRAB_PIT_PROB = 0.15           # v0.7.18: 15% of L0-L5 omni mode=0 pit starts keep pure lateral climb (demotion-exempt; protects L0-L5 climb pace)
 STAIR_LATERAL_CRAB_MAX_LEVEL = 5
 STAIR_UP_COMMAND_RANGES = {
     "lin_vel_x": (-0.75, 0.85),

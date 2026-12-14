@@ -1539,11 +1539,16 @@ class TouchdownVelocity(ManagerTermBase):
         max_penalty=None,
         stairs_up_scale: float = 1.0,
         stairs_up_terrains=(),
+        soft_terrains=(),
+        other_scale: float = 1.0,
     ):
         first=env.scene.sensors[sensor_cfg.name].compute_first_contact(env.step_dt)
         if not isinstance(first,torch.Tensor):first=first.torch
         cost=(first[:,sensor_cfg.body_ids].float()*(-self.previous-velocity_threshold).clamp_min(0).square()).sum(1)
-        if stairs_up_terrains and float(stairs_up_scale) != 1.0:
+        if soft_terrains and float(other_scale) != 1.0:
+            on_soft = _terrain_type_mask(env, soft_terrains)
+            cost = torch.where(on_soft, cost, cost * float(other_scale))
+        elif stairs_up_terrains and float(stairs_up_scale) != 1.0:
             on_up = _terrain_type_mask(env, stairs_up_terrains)
             cost = torch.where(on_up, cost * float(stairs_up_scale), cost)
         if max_penalty is not None:
@@ -1583,6 +1588,7 @@ class WheelImpactGuard(ManagerTermBase):
         smooth_terrains=None,
         stairs_up_jump_scale: float | None = None,
         stairs_up_terrains=(),
+        active_terrains=None,
     ) -> torch.Tensor:
         sensor_data = env.scene.sensors[sensor_cfg.name].data
         raw_hist = getattr(sensor_data, "net_normal_forces_w_history", None)
@@ -1624,6 +1630,9 @@ class WheelImpactGuard(ManagerTermBase):
         self.initialized[:] = True
 
         total = (peak_cost + jump_cost).clamp(max=float(max_penalty))
+        if active_terrains is not None:
+            on_active = _terrain_type_mask(env, active_terrains)
+            total = torch.where(on_active, total, torch.zeros_like(total))
         data = env.scene["robot"].data
         if getattr(data, "projected_gravity_b", None) is not None:
             total = total * (-tensor(data.projected_gravity_b)[:, 2]).clamp(0.0, 0.7) / 0.7
