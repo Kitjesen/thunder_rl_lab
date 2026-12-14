@@ -134,8 +134,8 @@ except ImportError:
 
 class CeramicTileV006OfflineTests(unittest.TestCase):
     def test_v006_constants_target_ceramic_tile_and_bidirectional_stairs(self):
-        self.assertEqual(VERSION, "0.0.14p")
-        self.assertEqual(TERRAIN_SCHEMA, "thunder_locomotion_v0_0_14p")
+        self.assertEqual(VERSION, "0.0.14q")
+        self.assertEqual(TERRAIN_SCHEMA, "thunder_locomotion_v0_0_14q")
         self.assertEqual(TERRAIN_BASE_FRICTION, 0.01)
         self.assertEqual(DEFAULT_ROBOT_FRICTION, 0.85)
         self.assertEqual(CERAMIC_TILE_FRICTION_RANGE, (0.22, 0.58))
@@ -209,8 +209,8 @@ class CeramicTileV006OfflineTests(unittest.TestCase):
         self.assertEqual(FRESH_SMOOTH_SYMMETRY_PURE_YAW_DIAG_SCALE, 2.0)
         self.assertEqual(FRESH_TRACK_YAW_WIDE_MIN_CMD_RAD_S, 0.15)
         self.assertEqual(FRESH_HIP_DEADBAND_RAD, 0.010)
-        self.assertEqual(STAIR_STRAIGHT_CMD_PROB, 0.60)
-        self.assertEqual(STAIR_STRAIGHT_COURSE_WEIGHT, -1.70)
+        self.assertEqual(STAIR_STRAIGHT_CMD_PROB, 0.58)
+        self.assertEqual(STAIR_STRAIGHT_COURSE_WEIGHT, -1.55)
         self.assertEqual(STAIR_STRAIGHT_YAW_DEADBAND_RAD, 0.008)
         self.assertEqual(STAIR_STRAIGHT_ROLL_DEADBAND, 0.030)
         self.assertEqual(STAIR_STRAIGHT_ROLL_L1_WEIGHT, 4.5)
@@ -228,7 +228,7 @@ class CeramicTileV006OfflineTests(unittest.TestCase):
         self.assertEqual(BRAKING_PITCH_ROLL_RATE_L2_WEIGHT, -0.22)
         self.assertEqual(REGEN_BUS_POWER_THRESHOLD_W, 220.0)
         self.assertEqual(REGEN_JOINT_POWER_THRESHOLD_W, 90.0)
-        self.assertEqual(REGEN_POWER_BARRIER_WEIGHT, -2.15)
+        self.assertEqual(REGEN_POWER_BARRIER_WEIGHT, -1.95)
         self.assertEqual(REGEN_POWER_BARRIER_LINEAR_KNEE, 1.0)
         self.assertEqual(REGEN_POWER_BARRIER_MAX_PENALTY, 140.0)
         self.assertEqual(FRESH_PURE_YAW_POSTURE_SCALE, 1.5)
@@ -968,7 +968,7 @@ class CeramicTileV006IsaacLabTests(unittest.TestCase):
         x_tot2 = (560.0 - 220.0) / 150.0
         x_j160 = (160.0 - 90.0) / 70.0
         x_j120 = (120.0 - 90.0) / 70.0
-        x_ovp2 = max(0.0, (560.0 - 560.0) / 130.0)
+        x_ovp2 = max(0.0, (560.0 - 500.0) / 130.0)
         exp2 = (2.0 * x_tot2 - 1.0) + 2.0 * (x_j160 ** 2) + 2.0 * (x_j120 ** 2) + 1.8 * (x_ovp2 ** 2)
         torch.testing.assert_close(reg[2], torch.tensor(exp2), atol=1e-4, rtol=0)
         self.assertGreater(float(reg[4]), float(reg[3]) + 30.0)
@@ -1539,7 +1539,7 @@ class CeramicTileV006IsaacLabTests(unittest.TestCase):
         from thunder_lab3.tasks.thunder.mdp import terms as mdp_terms
 
         self.assertEqual(STAIRS_DOWN_EMERGENCY_PITCH_DEG, 40.0)
-        self.assertEqual(STAIR_STRAIGHT_ALIGN_BONUS_WEIGHT, 0.95)
+        self.assertEqual(STAIR_STRAIGHT_ALIGN_BONUS_WEIGHT, 0.85)
         self.assertEqual(PURE_YAW_STAIR_TARGET_LIFT_M, 0.22)
 
         # 1. stairs_down_soft_descent attenuates BOTH vz_cost and leg_vel_cost at 54 deg nose-dive
@@ -2457,7 +2457,7 @@ class CeramicTileV006IsaacLabTests(unittest.TestCase):
         self.assertEqual(ACTION_PACKET_DROP_PROB, 0.0)
         self.assertEqual(IMU_GRAVITY_LPF_MAX_MS, 15.0)
         self.assertEqual(MOTOR_ZERO_OFFSET_RANGE_RAD, (-0.025, 0.025))
-        self.assertEqual(REGEN_OVP_BUS_THRESHOLD_W, 560.0)
+        self.assertEqual(REGEN_OVP_BUS_THRESHOLD_W, 500.0)
         self.assertEqual(REGEN_OVP_BUS_SCALE_W, 130.0)
         self.assertEqual(REGEN_OVP_BUS_WEIGHT, 1.8)
 
@@ -2479,7 +2479,7 @@ class CeramicTileV006IsaacLabTests(unittest.TestCase):
             reg_ovp = mdp_terms.regen_bus_power_barrier_l2(env, cfg)
             reg_no_ovp = mdp_terms.regen_bus_power_barrier_l2(env, cfg, ovp_bus_weight=0.0)
         torch.testing.assert_close(reg_ovp[0], reg_no_ovp[0], atol=1e-5, rtol=0)
-        x_ovp = (950.0 - 560.0) / 130.0
+        x_ovp = (950.0 - REGEN_OVP_BUS_THRESHOLD_W) / 130.0
         expected_extra = REGEN_OVP_BUS_WEIGHT * (2.0 * x_ovp - 1.0)
         torch.testing.assert_close(reg_ovp[1] - reg_no_ovp[1], torch.tensor(expected_extra), atol=1e-4, rtol=0)
 
@@ -2533,7 +2533,7 @@ class CeramicTileV006IsaacLabTests(unittest.TestCase):
         from thunder_lab3.tasks.thunder.dynamic_sampler import DYNAMIC_FRICTION_MIN_PROB
         from thunder_lab3.tasks.thunder.mdp import terms as mdp_terms
 
-        self.assertEqual(FRESH_TRACK_LIN_WEIGHT, 5.00)
+        self.assertEqual(FRESH_TRACK_LIN_WEIGHT, 4.50)
         self.assertEqual(FRESH_TRACK_LIN_STD, 0.24)
         self.assertEqual(FRESH_TRACK_LIN_WIDE_STD, 1.80)
         self.assertEqual(FRESH_TRACK_LIN_WIDE_WEIGHT, 0.25)
@@ -2642,7 +2642,7 @@ class CeramicTileV006IsaacLabTests(unittest.TestCase):
         self.assertEqual(FLAT_MOVE_HIP_MIN_SPEED_MPS, 0.0)
         self.assertEqual(FRESH_SMOOTH_SYMMETRY_WEIGHT, -3.80)
         self.assertEqual(FRESH_STAIRS_UP_SYMMETRY_SCALE, 0.06)
-        self.assertEqual(FLAT_STRAIGHT_COURSE_SCALE, 1.25)
+        self.assertEqual(FLAT_STRAIGHT_COURSE_SCALE, 1.15)
         self.assertEqual(LEG_ACTION_RATE_L2_WEIGHT, -0.014)
         self.assertEqual(LEG_ACTION_SMOOTHNESS_L2_WEIGHT, -0.068)
         self.assertEqual(LEG_ACTION_SMOOTHNESS_STANCE_SCALE, 1.55)
@@ -2956,8 +2956,8 @@ class CeramicTileV006IsaacLabTests(unittest.TestCase):
         self.assertEqual(STAIR_UPRIGHT_PROGRESS_UP_SCALE, 0.42)
         self.assertEqual(STAIR_UPRIGHT_TARGET_DOWN_COS, 0.78)
         self.assertEqual(STAIR_UPRIGHT_TARGET_LAG_M, 0.06)
-        self.assertEqual(STAIR_UPRIGHT_DOWN_TARGET_PITCH_DEG, 20.0)
-        self.assertEqual(STAIR_UPRIGHT_DOWN_PITCH_STD_DEG, 5.0)
+        self.assertEqual(STAIR_UPRIGHT_DOWN_TARGET_PITCH_DEG, 21.0)
+        self.assertEqual(STAIR_UPRIGHT_DOWN_PITCH_STD_DEG, 5.5)
         self.assertEqual(STAIR_UPRIGHT_UP_TARGET_FRONT_H_M, 0.22)
         self.assertEqual(STAIR_UPRIGHT_UP_FRONT_H_STD_M, 0.055)
 
@@ -2967,7 +2967,7 @@ class CeramicTileV006IsaacLabTests(unittest.TestCase):
         self.assertEqual(rew.joint_acc_l2.params["stairs_up_scale"], 0.10)
         self.assertEqual(rew.smooth_leg_symmetry_l2.params["l1_scale"], 0.65)
         self.assertEqual(rew.hip_pos_penalty_l1.params["stair_up_outward_margin_rad"], 0.0)
-        self.assertEqual(rew.stair_upright_progress_bonus.params["down_target_pitch_deg"], 20.0)
+        self.assertEqual(rew.stair_upright_progress_bonus.params["down_target_pitch_deg"], 21.0)
         self.assertEqual(rew.stair_upright_progress_bonus.params["up_target_front_h_m"], 0.22)
 
         # 1. smooth_leg_symmetry_l2 L1+L2 kills small 8 deg (0.14 rad) flat scissor legs (~3.5x stronger than L2 alone)
@@ -3451,7 +3451,7 @@ class CeramicTileV006IsaacLabTests(unittest.TestCase):
             STAIR_UPRIGHT_DOWN_TARGET_ROLL_DEG,
             STAIR_UPRIGHT_TARGET_ROLL_DEG,
         )
-        self.assertEqual(FLAT_MOVE_HIP_REAR_OUTWARD_SCALE, 1.42)
+        self.assertEqual(FLAT_MOVE_HIP_REAR_OUTWARD_SCALE, 1.35)
         self.assertEqual(STAIR_STRAIGHT_DOWN_ROLL_DEADBAND, 0.040)
         self.assertEqual(STAIR_UPRIGHT_TARGET_ROLL_DEG, 3.5)
         self.assertEqual(STAIR_UPRIGHT_DOWN_TARGET_ROLL_DEG, 2.8)
@@ -3639,15 +3639,15 @@ class CeramicTileV006IsaacLabTests(unittest.TestCase):
             apply_static_terrain_shares,
         )
 
-        self.assertEqual(REGEN_POWER_BARRIER_WEIGHT, -2.15)
-        self.assertEqual(FRESH_TRACK_LIN_WEIGHT, 5.00)
+        self.assertEqual(REGEN_POWER_BARRIER_WEIGHT, -1.95)
+        self.assertEqual(FRESH_TRACK_LIN_WEIGHT, 4.50)
         self.assertEqual(CERAMIC_TILE_FRICTION_PROB, 0.25)
         self.assertLessEqual(CERAMIC_TILE_FRICTION_PROB + SPLIT_FRICTION_PROB, DYNAMIC_FRICTION_MAX_SUM_PROB + 1e-9)
-        self.assertEqual(STAIR_STRAIGHT_CMD_PROB, 0.60)
-        self.assertEqual(STAIR_STRAIGHT_COURSE_WEIGHT, -1.70)
-        self.assertEqual(FLAT_STRAIGHT_COURSE_SCALE, 1.25)
-        self.assertEqual(STAIR_STRAIGHT_ALIGN_BONUS_WEIGHT, 0.95)
-        self.assertEqual(FLAT_MOVE_HIP_REAR_OUTWARD_SCALE, 1.42)
+        self.assertEqual(STAIR_STRAIGHT_CMD_PROB, 0.58)
+        self.assertEqual(STAIR_STRAIGHT_COURSE_WEIGHT, -1.55)
+        self.assertEqual(FLAT_STRAIGHT_COURSE_SCALE, 1.15)
+        self.assertEqual(STAIR_STRAIGHT_ALIGN_BONUS_WEIGHT, 0.85)
+        self.assertEqual(FLAT_MOVE_HIP_REAR_OUTWARD_SCALE, 1.35)
         self.assertEqual(FRESH_STAIR_YAW_MAX_ROLL_DEG, 13.5)
 
         names = list(FRESH_TERRAIN_COL_COUNTS.keys())
@@ -3666,11 +3666,12 @@ class CeramicTileV006IsaacLabTests(unittest.TestCase):
         self.assertTrue(apply_static_terrain_shares(env, STATIC_TERRAIN_ENV_MULTIPLIERS))
         shares = env._thunder_dynamic_terrain_shares
         self.assertAlmostEqual(sum(shares.values()), 1.0, places=9)
-        self.assertGreater(shares["flat"], 0.21)
-        self.assertLess(shares["flat"], 0.25)
-        self.assertGreater(shares["pyramid_stairs"], 0.15)
-        self.assertGreater(shares["pyramid_stairs_inv"], 0.12)
+        self.assertGreater(shares["flat"], 0.18)
+        self.assertLess(shares["flat"], 0.22)
+        self.assertGreater(shares["pyramid_stairs"], 0.145)
+        self.assertGreater(shares["pyramid_stairs_inv"], 0.135)
         self.assertGreater(shares["long_stairs_up"], 0.095)
+        self.assertGreater(shares["wide_stairs_up"], 0.095)
         self.assertEqual(len(env._thunder_dynamic_col_probs), 32)
         self.assertAlmostEqual(float(env._thunder_dynamic_col_probs.sum().item()), 1.0, places=6)
         # Idempotent once installed (will not overwrite active dynamic_weights or re-apply)
@@ -3692,6 +3693,73 @@ class CeramicTileV006IsaacLabTests(unittest.TestCase):
             )),
         )
         self.assertFalse(apply_static_terrain_shares(single_env, STATIC_TERRAIN_ENV_MULTIPLIERS))
+
+    def test_v0014q_terrain_masked_ppo_mirror_covers_all_flat_speeds_and_excludes_stair_platforms(self):
+        import go2_rl_lab.utils.terrains as go2_terrains
+        from thunder_lab3.training.runner import TerrainMaskedPpoMirror
+
+        masks = {
+            "flat": torch.tensor([True, False, True, False]),
+            "pyramid_stairs_inv": torch.tensor([False, True, False, False]),
+            "hf_pyramid_slope": torch.tensor([False, False, False, True]),
+        }
+
+        class _FakeMapper:
+            def planar_mask(self, critic_slice, min_speed_mps=1.15):
+                is_planar = critic_slice[:, 56].abs() <= 0.03
+                if float(min_speed_mps) > 0.0:
+                    is_planar = is_planar & (critic_slice[:, 9].abs() >= float(min_speed_mps))
+                return is_planar.float()
+
+        crit = torch.zeros(2, 4, 309)
+        crit[:, 0, 9] = 0.80
+        crit[:, 1, 9] = 2.00; crit[:, 1, 56] = 0.12
+        crit[:, 2, 9] = 0.80
+        crit[:, 3, 9] = 1.00
+        obs_flat = crit.transpose(0, 1).flatten(0, 1)
+
+        storage = NS(num_transitions_per_env=2, step=0)
+        t_indices = torch.tensor([0, 1, 2, 3], dtype=torch.long)
+        s_indices = torch.tensor([4, 5, 6, 7], dtype=torch.long)
+
+        def _fake_mbg(teacher_samples, batch_indices):
+            ti, si = batch_indices
+            for mb in range(2):
+                tc = obs_flat[ti[mb * 2 : (mb + 1) * 2]]
+                sc = obs_flat[si[mb * 2 : (mb + 1) * 2]]
+                yield ({"critic": torch.cat([tc, tc, sc, sc], dim=0)},)
+
+        alg = NS(
+            storage=storage,
+            num_mini_batches=2,
+            teacher_env_idxs=torch.tensor([0, 3], dtype=torch.long),
+            student_env_idxs=torch.tensor([1, 2], dtype=torch.long),
+            symmetry=NS(mapper=_FakeMapper()),
+            act=lambda obs: obs,
+            _mini_batch_generator=_fake_mbg,
+            _mirror_planar_mask=lambda obs_b, st, cnt, ref: torch.ones_like(ref),
+        )
+        adapter = TerrainMaskedPpoMirror(alg, raw_env=NS())
+        adapter.install()
+        try:
+            with patch.object(go2_terrains, "get_assigned_terrain_masks", return_value=masks):
+                for t in range(2):
+                    storage.step = t
+                    alg.act(None)
+            seen_t, seen_s = [], []
+            for (obs_b,) in alg._mini_batch_generator(2, (t_indices, s_indices)):
+                ref = torch.zeros(2)
+                seen_t.append(alg._mirror_planar_mask(obs_b, 0, 2, ref).tolist())
+                seen_s.append(alg._mirror_planar_mask(obs_b, 4, 2, ref).tolist())
+            self.assertEqual(seen_t[0], [1.0, 1.0])
+            self.assertEqual(seen_s[0], [0.0, 0.0])
+            self.assertEqual(seen_t[1], [0.0, 0.0])
+            self.assertEqual(seen_s[1], [1.0, 1.0])
+        finally:
+            adapter.uninstall()
+        self.assertIs(alg.act, adapter._upstream_act)
+        self.assertIs(alg._mini_batch_generator, adapter._upstream_mbg)
+        self.assertIs(alg._mirror_planar_mask, adapter._upstream_mpm)
 
 
 if __name__ == "__main__":

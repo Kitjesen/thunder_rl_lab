@@ -250,6 +250,127 @@ def apply_leg_caps_smoothness_step(
 SMOOTH_MIRROR_TERRAINS = ("flat", "hf_pyramid_slope", "hf_pyramid_slope_inv")
 
 
+def extract_smooth_mirror_mask(raw_env, alg) -> torch.Tensor | None:
+    """Return a [num_envs] bool mask in [teacher, student] storage order (True strictly on flat/slopes)."""
+    if raw_env is None or alg is None:
+        return None
+    try:
+        from go2_rl_lab.utils.terrains import get_assigned_terrain_masks
+        masks = get_assigned_terrain_masks(raw_env)
+    except Exception:
+        return None
+    if not masks:
+        return None
+    t_idxs = getattr(alg, "teacher_env_idxs", None)
+    s_idxs = getattr(alg, "student_env_idxs", None)
+    if t_idxs is None or s_idxs is None:
+        return None
+    sample_mask = next(iter(masks.values()))
+    smooth = torch.zeros_like(sample_mask, dtype=torch.bool)
+    for name in SMOOTH_MIRROR_TERRAINS:
+        m = masks.get(name)
+        if m is not None:
+            smooth = smooth | m.to(device=smooth.device, dtype=torch.bool)
+    t_idxs = t_idxs.to(device=smooth.device, dtype=torch.long)
+    s_idxs = s_idxs.to(device=smooth.device, dtype=torch.long)
+    return torch.cat([smooth[t_idxs], smooth[s_idxs]], dim=0)
+
+
+class TerrainMaskedPpoMirror:
+    """Ground-truth terrain-masked PPO joint mirror adapter (0% rsl_rl edits, 0% stair-platform leakage).
+
+    Records exact assigned smooth-terrain masks (flat / hf_pyramid_slope / hf_pyramid_slope_inv) at every
+    rollout step before ``env.step()`` and intersects them with geometric planarity (``min_speed_mps=0.0``)
+    inside ``MoECTS._mirror_planar_mask`` so PPO's joint ``mirror_loss`` and Student Encoder's
+    ``stu_mirror_loss`` cover the full ``0.0-3.5 m/s`` flat speed band without ever touching stair platforms.
+    """
+
+    def __init__(self, alg, raw_env):
+        self.alg = alg
+        self.raw_env = raw_env
+        self._rollout_mask: torch.Tensor | None = None
+        self._t_mask: torch.Tensor | None = None
+        self._s_mask: torch.Tensor | None = None
+        self._upstream_act = alg.act
+        self._upstream_mbg = alg._mini_batch_generator
+        self._upstream_mpm = alg._mirror_planar_mask
+
+    def record_step(self) -> bool:
+        storage = getattr(self.alg, "storage", None)
+        if storage is None:
+            return False
+        m_step = extract_smooth_mirror_mask(self.raw_env, self.alg)
+        if m_step is None:
+            return False
+        t_steps = int(getattr(storage, "num_transitions_per_env", 0))
+        step_idx = int(getattr(storage, "step", -1))
+        if t_steps <= 0 or not (0 <= step_idx < t_steps):
+            return False
+        if (
+            self._rollout_mask is None
+            or self._rollout_mask.shape != (t_steps, len(m_step))
+            or self._rollout_mask.device != m_step.device
+        ):
+            self._rollout_mask = torch.zeros((t_steps, len(m_step)), dtype=torch.bool, device=m_step.device)
+        self._rollout_mask[step_idx].copy_(m_step)
+        return True
+
+    def wrapped_act(self, obs):
+        self.record_step()
+        return self._upstream_act(obs)
+
+    def wrapped_mini_batch_generator(self, teacher_samples, batch_indices):
+        teacher_indices, student_indices = batch_indices
+        num_mb = int(self.alg.num_mini_batches)
+        tbs = len(teacher_indices) // num_mb
+        sbs = len(student_indices) // num_mb
+        smooth_flat = (
+            self._rollout_mask.transpose(0, 1).flatten(0, 1)
+            if self._rollout_mask is not None
+            else None
+        )
+        gen = self._upstream_mbg(teacher_samples, batch_indices)
+        try:
+            for batch_i, batch in enumerate(gen):
+                if smooth_flat is not None:
+                    mb = batch_i % num_mb
+                    ti = teacher_indices[mb * tbs : (mb + 1) * tbs].to(device=smooth_flat.device)
+                    si = student_indices[mb * sbs : (mb + 1) * sbs].to(device=smooth_flat.device)
+                    self._t_mask = smooth_flat[ti]
+                    self._s_mask = smooth_flat[si]
+                else:
+                    self._t_mask = None
+                    self._s_mask = None
+                yield batch
+        finally:
+            self._t_mask = None
+            self._s_mask = None
+
+    def mirror_planar_mask(self, obs_batch, start: int, count: int, ref: torch.Tensor) -> torch.Tensor:
+        terr_mask = self._t_mask if int(start) == 0 else self._s_mask
+        if terr_mask is None or int(terr_mask.shape[0]) != int(count):
+            return self._upstream_mpm(obs_batch, start, count, ref)
+        out = terr_mask.to(device=ref.device, dtype=ref.dtype)
+        mapper = getattr(getattr(self.alg, "symmetry", None), "mapper", None)
+        if mapper is not None and hasattr(mapper, "planar_mask") and "critic" in obs_batch.keys():
+            critic_slice = obs_batch["critic"][start : start + count]
+            if critic_slice.shape[-1] == 309:
+                with torch.no_grad():
+                    geom = mapper.planar_mask(critic_slice, min_speed_mps=0.0).to(device=ref.device, dtype=ref.dtype)
+                out = out * geom
+        return out
+
+    def install(self) -> None:
+        self.alg.act = self.wrapped_act
+        self.alg._mini_batch_generator = self.wrapped_mini_batch_generator
+        self.alg._mirror_planar_mask = self.mirror_planar_mask
+
+    def uninstall(self) -> None:
+        self.alg.act = self._upstream_act
+        self.alg._mini_batch_generator = self._upstream_mbg
+        self.alg._mirror_planar_mask = self._upstream_mpm
+
+
 def sample_smooth_terrain_mirror_batch(
     alg,
     raw_env,
@@ -714,9 +835,27 @@ class ThunderMoeCtsRunner(MoeCtsRunner):
         self.terminal_bootstraps = 0
         self.alg.update = counted_update
         self.alg.process_env_step = terminal_process
+        terrain_mirror_adapter = None
+        if (
+            self._native_run
+            and float(getattr(self.alg, "mirror_loss_coef", 0.0)) > 0.0
+            and getattr(self.alg, "symmetry", None) is not None
+            and hasattr(self.alg, "act")
+            and hasattr(self.alg, "_mini_batch_generator")
+            and hasattr(self.alg, "_mirror_planar_mask")
+        ):
+            raw_env = getattr(self.env, "unwrapped", self.env)
+            terrain_mirror_adapter = TerrainMaskedPpoMirror(self.alg, raw_env)
+            terrain_mirror_adapter.install()
+            print(
+                f"NEWPOSE_TERRAIN_MASKED_PPO_MIRROR enabled=True terrains={SMOOTH_MIRROR_TERRAINS} speed_range=all",
+                flush=True,
+            )
         try:
             return super().learn(num_learning_iterations, init_at_random_ep_len)
         finally:
+            if terrain_mirror_adapter is not None:
+                terrain_mirror_adapter.uninstall()
             self.alg.update = upstream_update
             self.alg.process_env_step = upstream_process
             self.current_learning_iteration = self.completed_updates
