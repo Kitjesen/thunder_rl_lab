@@ -134,8 +134,8 @@ except ImportError:
 
 class CeramicTileV006OfflineTests(unittest.TestCase):
     def test_v006_constants_target_ceramic_tile_and_bidirectional_stairs(self):
-        self.assertEqual(VERSION, "0.0.14n")
-        self.assertEqual(TERRAIN_SCHEMA, "thunder_locomotion_v0_0_14n")
+        self.assertEqual(VERSION, "0.0.14o")
+        self.assertEqual(TERRAIN_SCHEMA, "thunder_locomotion_v0_0_14o")
         self.assertEqual(TERRAIN_BASE_FRICTION, 0.01)
         self.assertEqual(DEFAULT_ROBOT_FRICTION, 0.85)
         self.assertEqual(CERAMIC_TILE_FRICTION_RANGE, (0.22, 0.58))
@@ -176,8 +176,8 @@ class CeramicTileV006OfflineTests(unittest.TestCase):
         self.assertEqual(FRESH_TRACK_YAW_WIDE_WEIGHT, 0.30)
         self.assertEqual(WARMSTART_STAIR_HIGH_LEVEL_FRACTION, 0.65)
         self.assertEqual(WARMSTART_STAIR_HIGH_LEVEL_RANGE, (6, 9))
-        self.assertEqual(ENTROPY_ANNEAL_START_LOCAL_ITER, 150)
-        self.assertEqual(ENTROPY_ANNEAL_END_LOCAL_ITER, 1100)
+        self.assertEqual(ENTROPY_ANNEAL_START_LOCAL_ITER, 200)
+        self.assertEqual(ENTROPY_ANNEAL_END_LOCAL_ITER, 1800)
         self.assertEqual(WHEEL_SLIP_L2_WEIGHT, -0.12)
         self.assertEqual(WHEEL_SLIP_DEADBAND_MPS, 0.25)
         self.assertEqual(AIRBORNE_WHEEL_SPIN_L2_WEIGHT, -0.10)
@@ -3556,7 +3556,7 @@ class CeramicTileV006IsaacLabTests(unittest.TestCase):
         from thunder_lab3.tasks.thunder.mdp import terms as mdp_terms
 
         self.assertEqual(FLAT_STEADY_VEL_ERR_STD, 0.0)
-        self.assertEqual(WARMSTART_ENTROPY_COEF, 0.0016)
+        self.assertEqual(WARMSTART_ENTROPY_COEF, 0.003)
         self.assertEqual(STAIR_UPRIGHT_TARGET_ROLL_DEG, 3.5)
         self.assertEqual(STAIR_UPRIGHT_DOWN_TARGET_ROLL_DEG, 2.8)
         rew = FreshRewardsCfg()

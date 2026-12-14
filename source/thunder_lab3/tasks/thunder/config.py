@@ -13,19 +13,19 @@ import numpy as np
 import torch
 
 # Release version, task & schema identifiers
-VERSION = "0.0.14n"
+VERSION = "0.0.14o"
 LOCOMOTION_TASK_ID = "Thunder-Locomotion-v0"
 LEGACY_TASK_ID = "Thunder-Newpose-Newton3-v0"
 EXPERIMENT_NAME = "thunder_locomotion"
-TERRAIN_SCHEMA = "thunder_locomotion_v0_0_14n"
+TERRAIN_SCHEMA = "thunder_locomotion_v0_0_14o"
 PHYSICS_SCHEMA = "newton_mjwarp_triangle_v1"
 
 # PPO / MoE-CTS anti-divergence, annealing & blind-student balance
 ENTROPY_COEF = 0.005                  # Initial entropy coef for fresh from-scratch exploration
-WARMSTART_ENTROPY_COEF = 0.0016       # Matches converged 14k_m1251 equilibrium (0.0014) so std polishes 0.28->0.20 without shock
+WARMSTART_ENTROPY_COEF = 0.003        # Proven 14k schedule matching 14h_m501 warmstart (std=0.34 -> 0.24 over 1500 iters)
 ENTROPY_COEF_FINAL = 0.0006           # Tighter late fine-tuning floor cutting stochastic chatter without numbing stair reflexes
-ENTROPY_ANNEAL_START_LOCAL_ITER = 150
-ENTROPY_ANNEAL_END_LOCAL_ITER = 1100
+ENTROPY_ANNEAL_START_LOCAL_ITER = 200
+ENTROPY_ANNEAL_END_LOCAL_ITER = 1800
 ENTROPY_ANNEAL_FRESH_START_ITER = 15000
 ENTROPY_ANNEAL_FRESH_END_ITER = 35000
 DESIRED_KL_INIT = 0.01
