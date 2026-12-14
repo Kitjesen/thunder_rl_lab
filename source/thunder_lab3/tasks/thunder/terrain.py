@@ -520,7 +520,7 @@ def fresh_terrain_cfg():
             "slope_bridge": ThunderMeshTerrainCfg(
                 proportion=p["slope_bridge"],
                 function=slope_bridge_terrain,
-                slope_deg_range=(8.0, 30.0),
+                slope_deg_range=(8.0, 36.0),
                 crossfall_deg_range=(0.0, 14.0),
             ),
             "hf_pyramid_slope_inv": ThunderHybridInvertedPyramidSlopeTerrainCfg(

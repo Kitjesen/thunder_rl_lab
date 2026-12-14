@@ -102,7 +102,7 @@ TERRAIN_COMMAND_OVERRIDES = {
     "irregular_stairs": STAIR_UP_COMMAND_RANGES,
     "ramp_stair_split_up": {"lin_vel_x": (-0.7, 0.9), "lin_vel_y": (-0.45, 0.45), "ang_vel_yaw": (-1.0, 1.0)},
     "ramp_stair_split_down": {"lin_vel_x": (-0.7, 0.9), "lin_vel_y": (-0.45, 0.45), "ang_vel_yaw": (-1.0, 1.0)},
-    "single_curb_step": {"lin_vel_x": (-0.8, 1.5), "lin_vel_y": (-0.5, 0.5), "ang_vel_yaw": (-1.0, 1.0)},
+    "single_curb_step": {"lin_vel_x": (-0.8, 2.0), "lin_vel_y": (-0.5, 0.5), "ang_vel_yaw": (-1.0, 1.0)},
     "slope_bridge": {"lin_vel_x": (-1.0, 1.8), "lin_vel_y": (-0.5, 0.5), "ang_vel_yaw": (-1.2, 1.2)},
     "crossfall": {"lin_vel_x": (-0.8, 1.4), "lin_vel_y": (-0.4, 0.4), "ang_vel_yaw": (-0.8, 0.8)},
     "skew_threshold": {"lin_vel_x": (-1.0, 2.0), "lin_vel_y": (-0.45, 0.45), "ang_vel_yaw": (-1.0, 1.0)},
@@ -445,7 +445,11 @@ class ThunderRLGymVelocityCommand(TerrainProgress, RLGymVelCommand):
                     omni_short_window[omni_mask] = short_omni
                 sgn_y = torch.where(torch.rand(n_o, device=dev) < 0.5, -1.0, 1.0).to(dtp)
                 sgn_w = torch.where(torch.rand(n_o, device=dev) < 0.5, -1.0, 1.0).to(dtp)
-                vy_pure = sgn_y * torch.empty(n_o, device=dev, dtype=dtp).uniform_(0.25, 0.50)
+                vy_pure = sgn_y * torch.where(
+                    crab_keep,
+                    torch.empty(n_o, device=dev, dtype=dtp).uniform_(0.35, 0.50),
+                    torch.empty(n_o, device=dev, dtype=dtp).uniform_(0.25, 0.50),
+                )
                 wz_pure = sgn_w * torch.empty(n_o, device=dev, dtype=dtp).uniform_(0.50, 1.20)
                 vx_diag = torch.empty(n_o, device=dev, dtype=dtp).uniform_(0.35, 0.70)
                 vy_diag = sgn_y * torch.empty(n_o, device=dev, dtype=dtp).uniform_(0.20, 0.45)

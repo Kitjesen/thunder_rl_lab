@@ -794,7 +794,7 @@ def build_slope_bridge_mesh(
     size: tuple[float, float],
     difficulty: float,
     *,
-    slope_deg_range: tuple[float, float] = (8.0, 30.0),
+    slope_deg_range: tuple[float, float] = (8.0, 36.0),
     crossfall_deg_range: tuple[float, float] = (0.0, 14.0),
     base_thickness: float = 0.10,
 ):
@@ -806,15 +806,17 @@ def build_slope_bridge_mesh(
     v_deg = _lerp(8.0, 28.0, d)
     cf_rad = math.radians(_lerp(crossfall_deg_range[0], crossfall_deg_range[1], d))
 
-    # +X: flat launch [0, 0.70] -> extended 1.59 m steady-state steep ramp -> crisp 2 cm bank entry seam ->
+    # +X: flat launch [0, 0.70] -> extended steep ramp -> crisp 2 cm bank entry seam ->
     #     banked +-14 deg deck -> crisp 2 cm exit seam -> downhill [.., 3.94].
-    # v0.7.13: extend uphill ramp from 1.23 m to 1.59 m ([0.70, 2.29]) while keeping exact 2 cm crest seam
-    # [2.29, 2.31] / deck [2.31, 3.07] so the policy reaches steady-state climb speed & -17 deg pitch poise
-    # BEFORE hitting the sharp crossfall crest (4/9 parity!).
-    # Alternate bank sign deterministically across curriculum rows for 50/50 L/R mirror balance.
-    # -X: flat launch [0, -1.00] -> sharp uphill to razor V-crest @ -1.85 -> downhill to V-valley @ -2.65 -> recovery to 0 @ -3.70.
-    x_s0, x_d0, x_d1, x_s1 = (2.29, 2.31, 3.07, 3.09) if d >= 0.4 else (2.28, 2.35, 3.05, 3.12)
-    z_peak = 1.59 * math.tan(math.radians(min(up_deg, 27.5)))
+    # v0.7.21: L0-L6 (<=28 deg) preserve exact 1.59 m uphill run & 4/9 parity; L7-L9 (30-36 deg)
+    # use a 1.35 m uphill run so true 35-36 deg fast ramp entries (B11!) stay within tile bounds
+    # with a clean <=40 deg downhill exit!
+    if up_deg > 28.5:
+        x_s0, x_d0, x_d1, x_s1 = 2.05, 2.07, 2.75, 2.77
+        z_peak = 1.35 * math.tan(math.radians(min(up_deg, 36.0)))
+    else:
+        x_s0, x_d0, x_d1, x_s1 = (2.29, 2.31, 3.07, 3.09) if d >= 0.4 else (2.28, 2.35, 3.05, 3.12)
+        z_peak = 1.59 * math.tan(math.radians(min(up_deg, 28.5)))
     z_vcrest = 0.85 * math.tan(math.radians(v_deg))
     z_vvalley = -0.35 * z_vcrest
     bank_sign = 1.0 if int(round(d * 9.0)) % 2 == 0 else -1.0
