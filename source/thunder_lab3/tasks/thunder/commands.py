@@ -32,6 +32,8 @@ from .config import (
     STAIR_COMMAND_RANGES,
     STAIR_COMMAND_RESAMPLING_TIME_S,
     STAIR_DOWN_COMMAND_RANGES,
+    STAIR_LATERAL_CRAB_MAX_LEVEL,
+    STAIR_LATERAL_CRAB_PIT_PROB,
     STAIR_OMNI_CMD_PROB,
     STAIR_PROMOTION_AXIS_MIN_M,
     STAIR_STRAIGHT_CMD_PROB,
@@ -421,8 +423,20 @@ class ThunderRLGymVelocityCommand(TerrainProgress, RLGymVelCommand):
                 # of those pit starts so mid-episode pure-yaw (mode=1) and pure-lateral (mode=0) drills
                 # actually execute ON the stairs before exiting the 8 m tile!
                 pit_start_up = stairs_up_mask[omni_mask] & (~mid_ep[omni_mask])
-                mode = torch.where(pit_start_up, torch.full_like(mode, 2), mode)
-                short_omni = pit_start_up & (torch.rand(n_o, device=dev) < 0.50)
+                crab_prob = float(getattr(self.cfg, "stair_lateral_crab_pit_prob", STAIR_LATERAL_CRAB_PIT_PROB))
+                crab_max_lvl = int(getattr(self.cfg, "stair_lateral_crab_max_level", STAIR_LATERAL_CRAB_MAX_LEVEL))
+                crab_keep = torch.zeros(n_o, dtype=torch.bool, device=dev)
+                if crab_prob > 0.0:
+                    terrain_obj = getattr(getattr(self._env, "scene", None), "terrain", None)
+                    t_levels = getattr(terrain_obj, "terrain_levels", None) if terrain_obj is not None else None
+                    if t_levels is not None:
+                        low_crab = t_levels[o_ids] <= crab_max_lvl
+                        crab_keep = pit_start_up & low_crab & (mode == 0) & (torch.rand(n_o, device=dev) < crab_prob)
+                force_diag = pit_start_up & (~crab_keep)
+                mode = torch.where(force_diag, torch.full_like(mode, 2), mode)
+                if bool(crab_keep.any()):
+                    self.had_disruptive_burst[o_ids[crab_keep]] = True
+                short_omni = force_diag & (torch.rand(n_o, device=dev) < 0.50)
                 if bool(short_omni.any()):
                     so_ids = o_ids[short_omni]
                     self.time_left[so_ids] = torch.empty(
@@ -749,6 +763,8 @@ class ThunderRLGymVelocityCommandCfg(RLGymVelCommandCfg):
     stair_resampling_time: float = STAIR_COMMAND_RESAMPLING_TIME_S
     stair_up_reverse_climb_prob: float = STAIR_UP_REVERSE_CLIMB_PROB
     stair_up_reverse_max_level: int = STAIR_UP_REVERSE_MAX_LEVEL
+    stair_lateral_crab_pit_prob: float = STAIR_LATERAL_CRAB_PIT_PROB
+    stair_lateral_crab_max_level: int = STAIR_LATERAL_CRAB_MAX_LEVEL
     stair_straight_cmd_prob: float = STAIR_STRAIGHT_CMD_PROB
     stair_omni_cmd_prob: float = STAIR_OMNI_CMD_PROB
     stair_transient_burst_prob: float = STAIR_TRANSIENT_BURST_PROB

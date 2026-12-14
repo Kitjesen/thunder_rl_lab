@@ -496,6 +496,31 @@ class CommandTests(unittest.TestCase):
         flat_cmd = term.command[n_obs:]
         self.assertTrue(bool((flat_cmd[:, 1:].abs().sum(dim=1) > 0.1).any()))
 
+    def test_v0716_lateral_crab_pit_starts_low_levels_only(self):
+        torch.manual_seed(99)
+        cfg = ThunderRLGymVelocityCommandCfg(debug_vis=False)
+        cfg.stair_transient_burst_prob = 0.0
+        cfg.stair_up_reverse_climb_prob = 0.0
+        cfg.stair_straight_cmd_prob = 0.0
+        cfg.stair_omni_cmd_prob = 1.0
+        n_lo, n_hi = 360, 120
+        term, env, _ = fixture(("pyramid_stairs_inv",) * (n_lo + n_hi), counter=5000 * 24, cfg=cfg)
+        names = list(TERRAIN_COMMAND_SOURCE)
+        env.scene.terrain.terrain_types = torch.full((n_lo + n_hi,), names.index("pyramid_stairs_inv"), dtype=torch.long)
+        env.scene.terrain.terrain_levels = torch.tensor(
+            [i % 6 for i in range(n_lo)] + [6 + (i % 4) for i in range(n_hi)], dtype=torch.long
+        )
+        term.reset()
+        # L0-L5 include demotion-exempt pure-lateral crab pit starts (vx==0, |vy|>=0.25, wz==0)
+        lo_cmd = term.command[:n_lo]
+        crab_lo = (lo_cmd[:, 0].abs() < 1e-6) & (lo_cmd[:, 1].abs() >= 0.249) & (lo_cmd[:, 2].abs() < 1e-6)
+        self.assertGreater(int(crab_lo.sum()), 8)
+        self.assertTrue(bool(term.had_disruptive_burst[:n_lo][crab_lo].all()))
+        # L6-L9 never convert pit starts into pure lateral crab (vx remains strictly positive on moving envs)
+        hi_cmd = term.command[n_lo:]
+        crab_hi = (hi_cmd[:, 0].abs() < 1e-6) & (hi_cmd[:, 1].abs() >= 0.249) & (hi_cmd[:, 2].abs() < 1e-6)
+        self.assertEqual(int(crab_hi.sum()), 0)
+
 
 if __name__ == "__main__":
     unittest.main()

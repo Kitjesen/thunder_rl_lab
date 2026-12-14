@@ -173,6 +173,9 @@ from .config import (
     FRESH_TOTAL_POWER_CAP_WEIGHT,
     FRESH_TOTAL_POWER_MAX_PENALTY,
     FRESH_TOTAL_POWER_SCALE_W,
+    FRESH_TOUCHDOWN_VEL_MAX_PENALTY,
+    FRESH_TOUCHDOWN_VEL_THRESHOLD_MPS,
+    FRESH_TOUCHDOWN_VEL_WEIGHT,
     FRESH_TRACK_ANG_VEL_Z_WEIGHT,
     FRESH_TRACK_LIN_VEL_XY_MEDIUM_LEVEL_GATED_TERRAINS,
     FRESH_TRACK_LIN_VEL_XY_MEDIUM_MAX_LEVEL,
@@ -219,6 +222,13 @@ from .config import (
     FRESH_WHEEL_GND_LAT_SCALE,
     FRESH_WHEEL_GND_SLIP_DEADBAND,
     FRESH_WHEEL_GND_YAW_DEADBAND_SCALE,
+    FRESH_WHEEL_IMPACT_JUMP_SCALE,
+    FRESH_WHEEL_IMPACT_JUMP_THRESHOLD_N,
+    FRESH_WHEEL_IMPACT_MAX_PENALTY,
+    FRESH_WHEEL_IMPACT_ROUGH_THRESHOLD_N,
+    FRESH_WHEEL_IMPACT_SCALE_N,
+    FRESH_WHEEL_IMPACT_SMOOTH_THRESHOLD_N,
+    FRESH_WHEEL_IMPACT_WEIGHT,
     FRESH_WHEEL_OPPOSING_BRAKE_MAX_W,
     FRESH_WHEEL_OPPOSING_BRAKE_POWER_SCALE,
     FRESH_WHEEL_OPPOSING_BRAKE_SCALE,
@@ -471,6 +481,21 @@ class FreshRewardsCfg(RewardsCfg):
     # Wheel impact guard scaled to ~2.07x static weight (482 N): clears normal L7/L9 climb load (<889 N p99.5).
     contact_forces=RewardTermCfg(func=lab_mdp.contact_forces,weight=-.01,
         params={'threshold':CONTACT_FORCE_THRESHOLD_N,'sensor_cfg':WHEEL_CONTACTS})
+    # v0.7.16 fixed-PD soft-footstep ("cat-like" landing) guards: downward touchdown velocity + terrain-aware impact & dF+ impulse.
+    touchdown_velocity_l2=RewardTermCfg(func=mdp.TouchdownVelocity,weight=FRESH_TOUCHDOWN_VEL_WEIGHT,
+        params={'velocity_threshold':FRESH_TOUCHDOWN_VEL_THRESHOLD_MPS,
+                'max_penalty':FRESH_TOUCHDOWN_VEL_MAX_PENALTY,
+                'sensor_cfg':WHEEL_CONTACTS,
+                'asset_cfg':SceneEntityCfg('robot',body_names=list(WHEEL_BODIES),preserve_order=True)})
+    wheel_impact_l2=RewardTermCfg(func=mdp.WheelImpactGuard,weight=FRESH_WHEEL_IMPACT_WEIGHT,
+        params={'sensor_cfg':WHEEL_CONTACTS,
+                'smooth_threshold_n':FRESH_WHEEL_IMPACT_SMOOTH_THRESHOLD_N,
+                'rough_threshold_n':FRESH_WHEEL_IMPACT_ROUGH_THRESHOLD_N,
+                'jump_threshold_n':FRESH_WHEEL_IMPACT_JUMP_THRESHOLD_N,
+                'jump_scale':FRESH_WHEEL_IMPACT_JUMP_SCALE,
+                'force_scale_n':FRESH_WHEEL_IMPACT_SCALE_N,
+                'max_penalty':FRESH_WHEEL_IMPACT_MAX_PENALTY,
+                'smooth_terrains':mdp.SMOOTH_ROLLING_TERRAINS+mdp.CROSSFALL_TERRAINS+mdp.STAIRS_DOWN_TERRAINS})
     # Bounded force-scaled non-wheel contact guard (50 N stair / 20 N smooth, force_scale=200 N, ramps -1 -> -2 over 5k updates).
     undesired_contacts=RewardTermCfg(func=mdp.terrain_aware_undesired_contacts,weight=UNDESIRED_CONTACT_WEIGHT,
         params={'threshold':UNDESIRED_CONTACT_THRESHOLD_N,'sensor_cfg':NONWHEEL_CONTACTS,

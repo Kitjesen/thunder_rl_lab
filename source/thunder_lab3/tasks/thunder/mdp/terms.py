@@ -1530,12 +1530,82 @@ class TouchdownVelocity(ManagerTermBase):
     def reset(self,env_ids=None):
         self.previous[env_indices(env_ids,self.previous.shape[0],self.previous.device)]=0.
 
-    def __call__(self,env,asset_cfg,sensor_cfg,velocity_threshold):
+    def __call__(self,env,asset_cfg,sensor_cfg,velocity_threshold,max_penalty=None):
         first=env.scene.sensors[sensor_cfg.name].compute_first_contact(env.step_dt)
         if not isinstance(first,torch.Tensor):first=first.torch
         cost=(first[:,sensor_cfg.body_ids].float()*(-self.previous-velocity_threshold).clamp_min(0).square()).sum(1)
+        if max_penalty is not None:
+            cost=cost.clamp(max=float(max_penalty))
         self.previous.copy_(env.scene[asset_cfg.name].data.body_lin_vel_w.torch[:,asset_cfg.body_ids,2])
         return cost
+
+
+class WheelImpactGuard(ManagerTermBase):
+    """Terrain-aware peak wheel normal impact + positive loading impulse (dF+) guard (100% mirror invariant).
+
+    Penalizes abrupt vertical foot stomps without penalizing upward swing lift or steady static payload (+14 kg).
+    """
+
+    def __init__(self, cfg, env):
+        super().__init__(cfg, env)
+        sensor = cfg.params["sensor_cfg"]
+        n_wheels = len(sensor.body_ids)
+        self.prev_peak_f = torch.zeros((env.num_envs, n_wheels), device=env.device)
+        self.initialized = torch.zeros(env.num_envs, dtype=torch.bool, device=env.device)
+
+    def reset(self, env_ids=None):
+        ids = env_indices(env_ids, self.prev_peak_f.shape[0], self.prev_peak_f.device)
+        self.prev_peak_f[ids] = 0.0
+        self.initialized[ids] = False
+
+    def __call__(
+        self,
+        env,
+        sensor_cfg,
+        smooth_threshold_n: float = 420.0,
+        rough_threshold_n: float = 720.0,
+        jump_threshold_n: float = 340.0,
+        jump_scale: float = 0.50,
+        force_scale_n: float = 250.0,
+        max_penalty: float = 6.0,
+        smooth_terrains=None,
+    ) -> torch.Tensor:
+        sensor_data = env.scene.sensors[sensor_cfg.name].data
+        raw_hist = getattr(sensor_data, "net_normal_forces_w_history", None)
+        if raw_hist is not None:
+            peak_f = tensor(raw_hist)[:, :, sensor_cfg.body_ids, :].norm(dim=-1).amax(dim=1)
+        else:
+            raw_f = getattr(sensor_data, "net_normal_forces_w", None)
+            if raw_f is None:
+                raw_f = sensor_data.net_forces_w
+            peak_f = tensor(raw_f)[:, sensor_cfg.body_ids, :].norm(dim=-1)
+
+        s_terrains = (SMOOTH_ROLLING_TERRAINS + CROSSFALL_TERRAINS + STAIRS_DOWN_TERRAINS) if smooth_terrains is None else smooth_terrains
+        on_smooth = _terrain_type_mask(env, s_terrains)
+        thresh = torch.where(
+            on_smooth,
+            torch.full((peak_f.shape[0],), float(smooth_threshold_n), device=peak_f.device, dtype=peak_f.dtype),
+            torch.full((peak_f.shape[0],), float(rough_threshold_n), device=peak_f.device, dtype=peak_f.dtype),
+        ).unsqueeze(1)
+        scale = max(float(force_scale_n), 1.0e-6)
+        peak_cost = ((peak_f - thresh).clamp_min(0.0) / scale).square().sum(dim=1)
+
+        df_pos = (peak_f - self.prev_peak_f).clamp_min(0.0)
+        jump_cost = float(jump_scale) * ((df_pos - float(jump_threshold_n)).clamp_min(0.0) / scale).square().sum(dim=1)
+        ep_len = getattr(env, "episode_length_buf", None)
+        valid_jump = self.initialized
+        if ep_len is not None:
+            valid_jump = valid_jump & (ep_len > 1)
+        jump_cost = torch.where(valid_jump, jump_cost, torch.zeros_like(jump_cost))
+
+        self.prev_peak_f.copy_(peak_f.detach())
+        self.initialized[:] = True
+
+        total = (peak_cost + jump_cost).clamp(max=float(max_penalty))
+        data = env.scene["robot"].data
+        if getattr(data, "projected_gravity_b", None) is not None:
+            total = total * (-tensor(data.projected_gravity_b)[:, 2]).clamp(0.0, 0.7) / 0.7
+        return total
 
 
 def tilt_flags(gravity):
