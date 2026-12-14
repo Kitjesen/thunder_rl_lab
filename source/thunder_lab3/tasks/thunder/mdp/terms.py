@@ -26,7 +26,9 @@ from ..config import (
     AIRBORNE_WHEEL_SPIN_YAW_LEVER_M,
     BASE_CONTACT_NON_PYRAMID_THRESHOLD_N,
     BASE_CONTACT_PYRAMID_THRESHOLD_N,
+    BASE_CONTACT_UPRIGHT_MIN_GZ,
     FLAT_LEG_TORQUE_STRAIGHT_SCALE,
+    FLAT_PURE_YAW_SMOOTHNESS_SCALE,
     FLAT_STAND_WHEEL_AIR_SCALE,
     FLAT_STAND_WHEEL_AIR_VEL_STD,
     FLAT_STEADY_VEL_ERR_STD,
@@ -1508,11 +1510,16 @@ def base_contact(
     sensor_cfg,
     threshold=BASE_CONTACT_PYRAMID_THRESHOLD_N,
     non_pyramid_threshold=BASE_CONTACT_NON_PYRAMID_THRESHOLD_N,
+    upright_hold_steps: int = 1,
+    upright_min_gz: float = BASE_CONTACT_UPRIGHT_MIN_GZ,
 ):
-    """Terminate on real chassis belly crashes (>=80 N on pyramid stairs, >=200 N elsewhere).
+    """Terminate on real chassis belly crashes (>=300 N on pyramid stairs, >=340 N elsewhere).
 
-    Eliminates 12.6% 1 N wet-stair/narrow-tread graze deaths that scared the policy into crawling
-    while keeping soft undesired_contacts (-2.5 @ 25 N) guarding light rubs and terminating true falls.
+    Tilted/fallen chassis impacts (-g_z < upright_min_gz) terminate immediately in 1 step.
+    When ``upright_hold_steps > 1``, brief upright Step-1 bumper/belly taps (-g_z >= upright_min_gz)
+    must persist for ``upright_hold_steps`` consecutive control steps (~80 ms at 4 steps) before
+    terminating, preventing 1-tick false demotions while soft undesired_contacts (-2.5 @ 25 N +
+    force-excess) still heavily penalizes every contact frame and true belly hangs still terminate.
     """
     on_pyramid = stairs(env)
     on_other_guarded = (
@@ -1522,7 +1529,49 @@ def base_contact(
     ) & (~on_pyramid)
     hit_pyramid = on_pyramid & lab_mdp.illegal_contact(env, float(threshold), sensor_cfg)
     hit_hard = on_other_guarded & lab_mdp.illegal_contact(env, float(non_pyramid_threshold), sensor_cfg)
-    return hit_pyramid | hit_hard
+    hit = hit_pyramid | hit_hard
+
+    hold_n = int(upright_hold_steps)
+    if hold_n <= 1:
+        return hit
+
+    scene = getattr(env, "scene", None)
+    robot = None
+    if scene is not None:
+        if isinstance(scene, dict):
+            robot = scene.get("robot")
+        else:
+            try:
+                robot = scene["robot"]
+            except Exception:
+                robot = getattr(scene, "robot", None)
+    grav_raw = getattr(getattr(robot, "data", None), "projected_gravity_b", None) if robot is not None else None
+    if grav_raw is None:
+        return hit
+    upright = (-tensor(grav_raw)[:, 2]) >= float(upright_min_gz)
+
+    state = getattr(env, "_thunder_base_contact_hold", None)
+    step = getattr(env, "common_step_counter", None)
+    if state is None or state["count"].shape != hit.shape or state["count"].device != hit.device:
+        state = {
+            "count": torch.zeros(hit.shape, device=hit.device, dtype=torch.long),
+            "step": None,
+            "result": torch.zeros_like(hit),
+        }
+        try:
+            env._thunder_base_contact_hold = state
+        except Exception:
+            pass
+    if step is None or state["step"] != step:
+        ep_len = getattr(env, "episode_length_buf", None)
+        prev_count = state["count"]
+        if ep_len is not None:
+            prev_count = torch.where(ep_len <= 1, torch.zeros_like(prev_count), prev_count)
+        new_count = torch.where(hit & upright, prev_count + 1, torch.zeros_like(prev_count))
+        state["count"] = new_count
+        state["result"] = (hit & (~upright)) | (new_count >= hold_n)
+        state["step"] = step
+    return state["result"]
 
 
 def feet_contact_without_cmd(env,sensor_cfg,command_name='base_velocity'):
@@ -1556,6 +1605,7 @@ class TouchdownVelocity(ManagerTermBase):
         stairs_up_scale=1.0,
         stair_turn_scale=1.0,
         stair_turn_min_cmd=0.25,
+        pure_yaw_scale=1.0,
         command_name="base_velocity",
         emergency_pitch_deg=0.0,
     ):
@@ -1584,6 +1634,10 @@ class TouchdownVelocity(ManagerTermBase):
             on_turn=_stair_turn_scale_mask(env,command_name,stair_turn_scale,stair_turn_min_cmd)
             if on_turn is not None:
                 mult=torch.where(on_turn,torch.minimum(mult,torch.full_like(mult,float(stair_turn_scale))),mult)
+        if float(pure_yaw_scale)!=1.0:
+            on_py=_flat_pure_yaw_scale_mask(env,command_name,pure_yaw_scale)
+            if on_py is not None:
+                mult=torch.where(on_py,torch.minimum(mult,torch.full_like(mult,float(pure_yaw_scale))),mult)
         cost=cost*mult
         if float(emergency_pitch_deg)>0.0:
             rdata=getattr(env.scene[asset_cfg.name],'data',None)
@@ -1613,6 +1667,7 @@ def airborne_wheel_descent_l2(
     stairs_up_scale: float = AIRBORNE_WHEEL_DESCENT_STAIRS_UP_SCALE,
     stair_turn_scale: float = AIRBORNE_WHEEL_DESCENT_STAIR_TURN_SCALE,
     stair_turn_min_cmd: float = 0.25,
+    pure_yaw_scale: float = 1.0,
     emergency_pitch_deg: float = STAIRS_DOWN_EMERGENCY_PITCH_DEG,
     max_penalty: float = AIRBORNE_WHEEL_DESCENT_MAX_PENALTY,
 ) -> torch.Tensor:
@@ -1660,6 +1715,9 @@ def airborne_wheel_descent_l2(
     on_turn = _stair_turn_scale_mask(env, command_name, stair_turn_scale, stair_turn_min_cmd)
     if on_turn is not None:
         mult = torch.where(on_turn, torch.minimum(mult, torch.full_like(mult, float(stair_turn_scale))), mult)
+    on_py = _flat_pure_yaw_scale_mask(env, command_name, pure_yaw_scale)
+    if on_py is not None:
+        mult = torch.where(on_py, torch.minimum(mult, torch.full_like(mult, float(pure_yaw_scale))), mult)
     cost = cost * mult
 
     grav_raw = getattr(rdata, "projected_gravity_b", None)
@@ -3421,6 +3479,28 @@ def _stair_turn_scale_mask(
     return on_stairs & (cmd[:, 2].abs() >= float(stair_turn_min_cmd))
 
 
+def _flat_pure_yaw_scale_mask(
+    env,
+    command_name: str,
+    pure_yaw_scale: float,
+) -> torch.Tensor | None:
+    """Return boolean mask for flat/slope pure-yaw spins when smoothness relaxation is enabled."""
+    if float(pure_yaw_scale) == 1.0 or not (hasattr(env, "num_envs") and hasattr(env, "device")):
+        return None
+    cmd_mgr = getattr(env, "command_manager", None)
+    get_cmd = getattr(cmd_mgr, "get_command", None) if cmd_mgr is not None else None
+    if not callable(get_cmd):
+        return None
+    try:
+        cmd = get_cmd(command_name)
+    except Exception:
+        return None
+    if cmd is None or cmd.shape[1] < 3:
+        return None
+    on_smooth = _terrain_type_mask(env, SMOOTH_ROLLING_TERRAINS)
+    return on_smooth & _pure_yaw_cmd_mask(env, command_name)
+
+
 def _apply_leg_smoothness_scales(
     env,
     cost: torch.Tensor,
@@ -3430,8 +3510,9 @@ def _apply_leg_smoothness_scales(
     stairs_up_scale: float,
     flat_scale: float = 1.0,
     stairs_down_scale: float = 1.0,
+    pure_yaw_scale: float = 1.0,
 ) -> torch.Tensor:
-    """Apply 4-tier terrain scales (smooth flat/slopes, stairs_down, stairs_up) and active stair-turn relaxation."""
+    """Apply 4-tier terrain scales (smooth flat/slopes, stairs_down, stairs_up) and turn/pure-yaw relaxation."""
     mult = torch.ones_like(cost)
     if hasattr(env, "num_envs") and hasattr(env, "device"):
         if float(flat_scale) != 1.0:
@@ -3449,6 +3530,9 @@ def _apply_leg_smoothness_scales(
     on_turn = _stair_turn_scale_mask(env, command_name, stair_turn_scale, stair_turn_min_cmd)
     if on_turn is not None:
         mult = torch.where(on_turn, torch.minimum(mult, torch.full_like(mult, float(stair_turn_scale))), mult)
+    on_py = _flat_pure_yaw_scale_mask(env, command_name, pure_yaw_scale)
+    if on_py is not None:
+        mult = torch.where(on_py, torch.minimum(mult, torch.full_like(mult, float(pure_yaw_scale))), mult)
     return cost * mult
 
 
@@ -3461,12 +3545,14 @@ def leg_action_rate_l2(
     stairs_up_scale: float = LEG_ACTION_RATE_STAIRS_UP_SCALE,
     flat_scale: float = LEG_ACTION_RATE_FLAT_SCALE,
     stairs_down_scale: float = LEG_ACTION_RATE_STAIRS_DOWN_SCALE,
+    pure_yaw_scale: float = 1.0,
     max_penalty: float = LEG_ACTION_RATE_MAX_PENALTY,
 ) -> torch.Tensor:
     """Clipped 1st-order action-rate penalty strictly on the 12 leg actions (leaves 4 wheel actions snappy).
 
     Masks episode reset step (``episode_length_buf <= 1``), scales by terrain (flat/slopes, stairs_down,
-    0.0x released on stairs_up to preserve explosive 24 cm touch-reflexes), and relaxes during stair turns.
+    0.0x released on stairs_up to preserve explosive 24 cm touch-reflexes), and relaxes during stair turns
+    and flat pure-yaw diagonal trot launches.
     """
     n_legs = int(num_leg_actions)
     act = env.action_manager.action[:, :n_legs]
@@ -3474,7 +3560,7 @@ def leg_action_rate_l2(
     cost = (act - prev).square().sum(dim=1).clamp(max=float(max_penalty))
     cost = _apply_leg_smoothness_scales(
         env, cost, command_name, stair_turn_scale, stair_turn_min_cmd, stairs_up_scale,
-        flat_scale=flat_scale, stairs_down_scale=stairs_down_scale,
+        flat_scale=flat_scale, stairs_down_scale=stairs_down_scale, pure_yaw_scale=pure_yaw_scale,
     )
     ep_len = getattr(env, "episode_length_buf", None)
     if ep_len is not None:
@@ -3512,6 +3598,7 @@ class LegActionSmoothnessL2(ManagerTermBase):
         stairs_up_scale: float = LEG_ACTION_STAIRS_UP_SCALE,
         flat_scale: float = LEG_ACTION_SMOOTHNESS_FLAT_SCALE,
         stairs_down_scale: float = LEG_ACTION_SMOOTHNESS_STAIRS_DOWN_SCALE,
+        pure_yaw_scale: float = 1.0,
         max_penalty: float = LEG_ACTION_SMOOTHNESS_MAX_PENALTY,
     ) -> torch.Tensor:
         a_t = env.action_manager.action[:, :12]
@@ -3538,7 +3625,7 @@ class LegActionSmoothnessL2(ManagerTermBase):
         cost = cost.clamp(max=float(max_penalty))
         cost = _apply_leg_smoothness_scales(
             env, cost, command_name, stair_turn_scale, stair_turn_min_cmd, stairs_up_scale,
-            flat_scale=flat_scale, stairs_down_scale=stairs_down_scale,
+            flat_scale=flat_scale, stairs_down_scale=stairs_down_scale, pure_yaw_scale=pure_yaw_scale,
         )
 
         valid = self._step_seen >= 2
@@ -3559,19 +3646,20 @@ def clipped_leg_joint_acc_l2(
     stairs_up_scale: float = LEG_JOINT_ACC_STAIRS_UP_SCALE,
     flat_scale: float = LEG_JOINT_ACC_FLAT_SCALE,
     stairs_down_scale: float = LEG_JOINT_ACC_STAIRS_DOWN_SCALE,
+    pure_yaw_scale: float = 1.0,
     max_penalty: float = FRESH_LEG_JOINT_ACC_MAX_PENALTY,
 ) -> torch.Tensor:
     """Clipped physical leg joint-acceleration L2 with 4-tier terrain scaling.
 
     Boosted on flat/slopes (1.40x) and stairs_down (1.50x) to eliminate swing whip and micro-vibration
     into soft graceful stepping, heavily relaxed on stairs_up (0.10x) so explosive 24 cm leg retraction
-    stays free, and relaxed during active stair turns.
+    stays free, and relaxed during active stair turns and flat pure yaw.
     """
     acc = tensor(env.scene[asset_cfg.name].data.joint_acc)[:, asset_cfg.joint_ids]
     cost = acc.square().sum(dim=1).clamp(max=float(max_penalty))
     cost = _apply_leg_smoothness_scales(
         env, cost, command_name, stair_turn_scale, stair_turn_min_cmd, stairs_up_scale,
-        flat_scale=flat_scale, stairs_down_scale=stairs_down_scale,
+        flat_scale=flat_scale, stairs_down_scale=stairs_down_scale, pure_yaw_scale=pure_yaw_scale,
     )
     ep_len = getattr(env, "episode_length_buf", None)
     if ep_len is not None:
@@ -3616,6 +3704,7 @@ class WheelImpactRateL2(ManagerTermBase):
         stairs_up_scale: float = WHEEL_IMPACT_RATE_STAIRS_UP_SCALE,
         stair_turn_scale: float = WHEEL_IMPACT_RATE_STAIR_TURN_SCALE,
         stair_turn_min_cmd: float = 0.25,
+        pure_yaw_scale: float = 1.0,
         emergency_pitch_deg: float = STAIRS_DOWN_EMERGENCY_PITCH_DEG,
         max_penalty: float = WHEEL_IMPACT_RATE_MAX_PENALTY,
     ) -> torch.Tensor:
@@ -3662,6 +3751,9 @@ class WheelImpactRateL2(ManagerTermBase):
             on_turn = _stair_turn_scale_mask(env, command_name, stair_turn_scale, stair_turn_min_cmd)
             if on_turn is not None:
                 mult = torch.where(on_turn, torch.minimum(mult, torch.full_like(mult, float(stair_turn_scale))), mult)
+            on_py = _flat_pure_yaw_scale_mask(env, command_name, pure_yaw_scale)
+            if on_py is not None:
+                mult = torch.where(on_py, torch.minimum(mult, torch.full_like(mult, float(pure_yaw_scale))), mult)
         cost = cost * mult
 
         robot = env.scene.get("robot") if isinstance(env.scene, dict) else getattr(env.scene, "robot", None)
@@ -3725,6 +3817,7 @@ class LegTorqueRateL2(ManagerTermBase):
         stairs_up_scale: float = LEG_TORQUE_RATE_STAIRS_UP_SCALE,
         flat_scale: float = LEG_TORQUE_RATE_FLAT_SCALE,
         stairs_down_scale: float = LEG_TORQUE_RATE_STAIRS_DOWN_SCALE,
+        pure_yaw_scale: float = 1.0,
         emergency_pitch_deg: float = STAIRS_DOWN_EMERGENCY_PITCH_DEG,
         max_penalty: float = LEG_TORQUE_RATE_MAX_PENALTY,
     ) -> torch.Tensor:
@@ -3738,7 +3831,7 @@ class LegTorqueRateL2(ManagerTermBase):
         cost = (tau - self.prev_torque).square().sum(dim=1).clamp(max=float(max_penalty))
         cost = _apply_leg_smoothness_scales(
             env, cost, command_name, stair_turn_scale, stair_turn_min_cmd, stairs_up_scale,
-            flat_scale=flat_scale, stairs_down_scale=stairs_down_scale,
+            flat_scale=flat_scale, stairs_down_scale=stairs_down_scale, pure_yaw_scale=pure_yaw_scale,
         )
 
         grav_raw = getattr(data, "projected_gravity_b", None)

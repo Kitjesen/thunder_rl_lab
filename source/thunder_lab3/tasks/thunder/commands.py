@@ -28,6 +28,7 @@ from .config import (
     AGGRESSIVE_BURST_MIN_S,
     AGGRESSIVE_BURST_MIN_SPEED_ITER,
     AGGRESSIVE_BURST_PROB,
+    CORRIDOR_APPROACH_MAX_WZ_RAD_S,
     FLAT_LOW_SPEED_BAND_PROB,
     FLAT_LOW_SPEED_RANGE_MPS,
     PURE_YAW_SPIN_PROB,
@@ -602,6 +603,16 @@ class ThunderRLGymVelocityCommand(TerrainProgress, RLGymVelCommand):
                 self.velocity_command_b[s_ids, 2] = 0.0
                 self._requested_velocity_command_b[s_ids, 1] = 0.0
                 self._requested_velocity_command_b[s_ids, 2] = 0.0
+
+        # Prevent corridor stairs (long_stairs_up / wide_stairs_up / wide_stairs_down) from spawning
+        # with high |cmd_wz| (up to +-1.4 rad/s) on the 1.6 m depressed approach pad and U-turning into
+        # the artificial 83-deg rear pit wall; full +-1.4 rad/s steering unlocks once on steps (ep_len >= 80).
+        corr_pad_yaw = corridor_mask & (ep_len < 80) & (~burst_mask)
+        if bool(corr_pad_yaw.any()):
+            cp_ids = ids[corr_pad_yaw]
+            wz_cap = float(CORRIDOR_APPROACH_MAX_WZ_RAD_S)
+            self.velocity_command_b[cp_ids, 2] = self.velocity_command_b[cp_ids, 2].clamp(-wz_cap, wz_cap)
+            self._requested_velocity_command_b[cp_ids, 2] = self.velocity_command_b[cp_ids, 2]
 
         stair_hold = float(getattr(self.cfg, "stair_resampling_time", 0.0) or 0.0)
         if stair_hold > float(self.cfg.resampling_time):

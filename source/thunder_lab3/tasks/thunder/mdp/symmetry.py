@@ -8,7 +8,11 @@ mirror-symmetric. Mirrored PPO samples therefore impose an approximate prior.
 import torch
 
 from go2_rl_lab.utils.symmetry import Go2Symmetry
-from ..config import SYMMETRY_MIRROR_MIN_SPEED_MPS, SYMMETRY_MIRROR_PLANAR_TOL_M
+from ..config import (
+    SYMMETRY_MIRROR_MIN_SPEED_MPS,
+    SYMMETRY_MIRROR_MIN_YAW_RAD_S,
+    SYMMETRY_MIRROR_PLANAR_TOL_M,
+)
 from .privileged import JOINTS, tensor
 
 
@@ -110,8 +114,9 @@ class ThunderSymmetryMapper:
         critic_obs: torch.Tensor,
         tol_m: float = SYMMETRY_MIRROR_PLANAR_TOL_M,
         min_speed_mps: float = SYMMETRY_MIRROR_MIN_SPEED_MPS,
+        min_yaw_rad_s: float = SYMMETRY_MIRROR_MIN_YAW_RAD_S,
     ) -> torch.Tensor:
-        """Return 1.0 on planar terrain (and |cmd_vx| >= min_speed_mps when set) and 0.0 on stairs/approach platforms."""
+        """Return 1.0 on planar terrain with |cmd_vx| >= min_speed_mps or |cmd_wz| >= min_yaw_rad_s, and 0.0 on stairs."""
         if critic_obs.shape[-1] != 309:
             raise ValueError("Thunder planar_mask requires 309-value critic observations")
         height = critic_obs[..., 56:243]
@@ -119,9 +124,16 @@ class ThunderSymmetryMapper:
         residual = height - (height @ q_basis) @ q_basis.transpose(0, 1)
         is_planar = residual.abs().max(dim=-1).values <= float(tol_m)
         if float(min_speed_mps) > 0.0:
-            # critic_obs[..., 9] is unscaled cmd_vx (m/s), strictly invariant under sagittal reflection;
-            # requiring |cmd_vx| >= 1.15 m/s (> max stair cmd 1.0 m/s) prevents 100% of flat stair-platform Step-1 locks.
-            is_planar = is_planar & (critic_obs[..., 9].abs() >= float(min_speed_mps))
+            # critic_obs[..., 9] is unscaled cmd_vx (m/s) and critic_obs[..., 11] is unscaled cmd_wz (rad/s);
+            # both |cmd_vx| and |cmd_wz| are strictly invariant under sagittal reflection.
+            # Thresholds 1.15 m/s (> max stair 1.0) and 1.45 rad/s (> max stair 1.40) give 0% stair leakage
+            # while enforcing exact +-wz symmetry across +-1.45..+-3.0 rad/s pure-yaw spins.
+            fast_lin = critic_obs[..., 9].abs() >= float(min_speed_mps)
+            if float(min_yaw_rad_s) > 0.0:
+                fast_yaw = critic_obs[..., 11].abs() >= float(min_yaw_rad_s)
+                is_planar = is_planar & (fast_lin | fast_yaw)
+            else:
+                is_planar = is_planar & fast_lin
         return is_planar.to(dtype=height.dtype)
 
     def reverse_joints(self, value):

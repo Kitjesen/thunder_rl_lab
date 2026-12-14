@@ -37,6 +37,8 @@ from .config import (
     AIRBORNE_WHEEL_SPIN_MAX_PENALTY,
     AIRBORNE_WHEEL_SPIN_YAW_LEVER_M,
     BASE_CONTACT_PYRAMID_THRESHOLD_N,
+    BASE_CONTACT_UPRIGHT_HOLD_STEPS,
+    BASE_CONTACT_UPRIGHT_MIN_GZ,
     BRAKING_PITCH_ROLL_RATE_L2_WEIGHT,
     CONTACT_FORCE_THRESHOLD_N,
     EVAL_TERRAIN_MAP,
@@ -47,6 +49,7 @@ from .config import (
     FLAT_MOVE_HIP_OUTWARD_L2_EXTRA,
     FLAT_MOVE_HIP_OUTWARD_MARGIN_RAD,
     FLAT_MOVE_HIP_REAR_OUTWARD_SCALE,
+    FLAT_PURE_YAW_SMOOTHNESS_SCALE,
     FLAT_STAND_WHEEL_AIR_SCALE,
     FLAT_STAND_WHEEL_AIR_VEL_STD,
     FLAT_STRAIGHT_COURSE_SCALE,
@@ -451,6 +454,7 @@ class FreshRewardsCfg(RewardsCfg):
                 'flat_scale':LEG_JOINT_ACC_FLAT_SCALE,
                 'stairs_down_scale':LEG_JOINT_ACC_STAIRS_DOWN_SCALE,
                 'stairs_up_scale':LEG_JOINT_ACC_STAIRS_UP_SCALE,
+                'pure_yaw_scale':FLAT_PURE_YAW_SMOOTHNESS_SCALE,
                 'max_penalty':FRESH_LEG_JOINT_ACC_MAX_PENALTY})
     joint_acc_wheel_l2=None
     wheel_power=None
@@ -499,6 +503,7 @@ class FreshRewardsCfg(RewardsCfg):
                 'flat_scale':LEG_ACTION_RATE_FLAT_SCALE,
                 'stairs_down_scale':LEG_ACTION_RATE_STAIRS_DOWN_SCALE,
                 'stairs_up_scale':LEG_ACTION_RATE_STAIRS_UP_SCALE,
+                'pure_yaw_scale':FLAT_PURE_YAW_SMOOTHNESS_SCALE,
                 'max_penalty':LEG_ACTION_RATE_MAX_PENALTY})
     leg_action_smoothness_l2=RewardTermCfg(func=mdp.LegActionSmoothnessL2,weight=LEG_ACTION_SMOOTHNESS_L2_WEIGHT,
         params={'sensor_cfg':WHEEL_CONTACTS,'command_name':'base_velocity',
@@ -508,6 +513,7 @@ class FreshRewardsCfg(RewardsCfg):
                 'flat_scale':LEG_ACTION_SMOOTHNESS_FLAT_SCALE,
                 'stairs_down_scale':LEG_ACTION_SMOOTHNESS_STAIRS_DOWN_SCALE,
                 'stairs_up_scale':LEG_ACTION_STAIRS_UP_SCALE,
+                'pure_yaw_scale':FLAT_PURE_YAW_SMOOTHNESS_SCALE,
                 'max_penalty':LEG_ACTION_SMOOTHNESS_MAX_PENALTY})
     leg_torque_rate_l2=RewardTermCfg(func=mdp.LegTorqueRateL2,weight=LEG_TORQUE_RATE_L2_WEIGHT,
         params={'asset_cfg':LEGS,'command_name':'base_velocity',
@@ -515,6 +521,7 @@ class FreshRewardsCfg(RewardsCfg):
                 'flat_scale':LEG_TORQUE_RATE_FLAT_SCALE,
                 'stairs_down_scale':LEG_TORQUE_RATE_STAIRS_DOWN_SCALE,
                 'stairs_up_scale':LEG_TORQUE_RATE_STAIRS_UP_SCALE,
+                'pure_yaw_scale':FLAT_PURE_YAW_SMOOTHNESS_SCALE,
                 'emergency_pitch_deg':STAIRS_DOWN_EMERGENCY_PITCH_DEG,
                 'max_penalty':LEG_TORQUE_RATE_MAX_PENALTY})
     # Wheel impact guard (~2.07x static weight = 1000 N; downhill guarded separately at 450 N) + terrain-gated
@@ -528,6 +535,7 @@ class FreshRewardsCfg(RewardsCfg):
                 'stairs_down_scale':FRESH_TOUCHDOWN_STAIRS_DOWN_SCALE,
                 'stairs_up_scale':FRESH_TOUCHDOWN_STAIRS_UP_SCALE,
                 'stair_turn_scale':FRESH_TOUCHDOWN_STAIR_TURN_SCALE,
+                'pure_yaw_scale':FLAT_PURE_YAW_SMOOTHNESS_SCALE,
                 'command_name':'base_velocity',
                 'emergency_pitch_deg':STAIRS_DOWN_EMERGENCY_PITCH_DEG,
                 'l1_scale':FRESH_TOUCHDOWN_L1_SCALE,'max_penalty':16.0})
@@ -543,6 +551,7 @@ class FreshRewardsCfg(RewardsCfg):
                 'stairs_down_scale':AIRBORNE_WHEEL_DESCENT_STAIRS_DOWN_SCALE,
                 'stairs_up_scale':AIRBORNE_WHEEL_DESCENT_STAIRS_UP_SCALE,
                 'stair_turn_scale':AIRBORNE_WHEEL_DESCENT_STAIR_TURN_SCALE,
+                'pure_yaw_scale':FLAT_PURE_YAW_SMOOTHNESS_SCALE,
                 'emergency_pitch_deg':STAIRS_DOWN_EMERGENCY_PITCH_DEG,
                 'max_penalty':AIRBORNE_WHEEL_DESCENT_MAX_PENALTY})
     wheel_impact_rate_l2=RewardTermCfg(func=mdp.WheelImpactRateL2,weight=WHEEL_IMPACT_RATE_WEIGHT,
@@ -553,6 +562,7 @@ class FreshRewardsCfg(RewardsCfg):
                 'stairs_down_scale':WHEEL_IMPACT_RATE_STAIRS_DOWN_SCALE,
                 'stairs_up_scale':WHEEL_IMPACT_RATE_STAIRS_UP_SCALE,
                 'stair_turn_scale':WHEEL_IMPACT_RATE_STAIR_TURN_SCALE,
+                'pure_yaw_scale':FLAT_PURE_YAW_SMOOTHNESS_SCALE,
                 'emergency_pitch_deg':STAIRS_DOWN_EMERGENCY_PITCH_DEG,
                 'max_penalty':WHEEL_IMPACT_RATE_MAX_PENALTY})
     stairs_down_soft_descent=RewardTermCfg(func=mdp.stairs_down_soft_descent,weight=STAIRS_DOWN_SOFT_DESCENT_WEIGHT,
@@ -759,6 +769,8 @@ class FreshTerminationsCfg(TerminationsCfg):
     # Pyramid stair chassis termination uses 80 N belly-crash threshold (eliminating 12.6% 1 N graze deaths).
     stair_base_contact=TerminationTermCfg(func=mdp.base_contact,params={
         'threshold':BASE_CONTACT_PYRAMID_THRESHOLD_N,
+        'upright_hold_steps':BASE_CONTACT_UPRIGHT_HOLD_STEPS,
+        'upright_min_gz':BASE_CONTACT_UPRIGHT_MIN_GZ,
         'sensor_cfg':SceneEntityCfg('contact_forces',body_names='base_link')})
     corridor_tile_exit=TerminationTermCfg(func=mdp.corridor_tile_exit,time_out=True)
     leg_contact=None

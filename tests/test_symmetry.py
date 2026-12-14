@@ -149,6 +149,28 @@ class SymmetryTests(unittest.TestCase):
         # Pure-geometry mode (min_speed_mps=0.0) still classifies row 7 as planar.
         self.assertEqual(mapper.planar_mask(critic, min_speed_mps=0.0).tolist(),[1.,1.,1.,1.,0.,0.,0.,1.])
 
+    def test_v0014t_planar_mask_covers_high_yaw_without_stair_leakage(self):
+        env,starts=make_env();mapper=ThunderSymmetryMapper(env)
+        x=starts[:,0]
+        critic=torch.zeros(6,309)
+        critic[:,56:243]=-0.03
+        # 0: flat pure yaw +2.0 (>= 1.45) -> 1.0
+        critic[0,11]=+2.0
+        # 1: flat pure yaw -2.0 (>= 1.45) -> 1.0
+        critic[1,11]=-2.0
+        # 2: flat stair-approach yaw +1.40 (< 1.45, max stair wz) -> 0.0 (zero stair leakage!)
+        critic[2,11]=+1.40
+        # 3: flat low-speed straight vx=0.80, wz=0.0 -> 0.0
+        critic[3,9]=0.80
+        # 4: non-planar stair step even with |wz|=2.0 -> 0.0
+        critic[4,56:243]=torch.where(x>=0.0,torch.full_like(x,-0.17),torch.full_like(x,-0.03))
+        critic[4,11]=+2.0
+        # 5: flat standstill (0,0,0) -> 0.0
+        mask=mapper.planar_mask(critic)
+        self.assertEqual(mask.tolist(),[1.,1.,0.,0.,0.,0.])
+        # Sagittal reflection flips cmd_wz sign, leaving |cmd_wz| & mask bit-identical.
+        self.assertEqual(mapper.planar_mask(mapper.reverse_critic(critic)).tolist(),[1.,1.,0.,0.,0.,0.])
+
     def test_rejects_incompatible_scan_pose_and_observation_width(self):
         env,starts=make_env();mapper=ThunderSymmetryMapper(env)
         invalid=starts.clone();invalid[0,1]=.333

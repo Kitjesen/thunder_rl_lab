@@ -2,6 +2,7 @@
 import copy
 import math
 import numpy as np
+import torch
 import trimesh
 import isaaclab.terrains as terrain_gen
 from isaaclab.terrains import TerrainGeneratorCfg
@@ -19,6 +20,8 @@ from .config import (
     STAIR_PYRAMID_BORDER_WIDTH_M,
     STAIR_PYRAMID_PLATFORM_WIDTH_M,
     STAIR_STEP_WIDTH_RANGE,
+    TERRAIN_L9_RECYCLE_HIGH_PROB,
+    TERRAIN_L9_RECYCLE_MIN_LEVEL,
     WIDE_STAIR_STEP_WIDTH_RANGE,
     build_exact_stairs_mesh,
 )
@@ -275,6 +278,38 @@ class ThunderTerrainImporter(MixedTerrainImporter):
         if not 0<=level<origins.shape[0]:raise ValueError('fixed terrain level outside generated rows')
         self.terrain_levels[:]=level
         return origins[self.terrain_levels,self.terrain_types]
+
+    def update_env_origins(self, env_ids: torch.Tensor, move_up: torch.Tensor, move_down: torch.Tensor):
+        """Update terrain curriculum levels with high-tier L9 recycle (85% -> L6..L9, 15% -> L0..L5).
+
+        Breaks the uniform L9 -> randint(0..9) mathematical ceiling (6.00 max mean level) and
+        triples L7-L9 steep-stair training density while retaining ~35% episode share on L0..L5.
+        """
+        fixed = getattr(getattr(self, "cfg", None), "fixed_level", None)
+        if fixed is not None:
+            self.terrain_levels[env_ids] = int(fixed)
+            self.env_origins[env_ids] = self.terrain_origins[self.terrain_levels[env_ids], self.terrain_types[env_ids]]
+            return
+        max_level = int(getattr(self, "max_terrain_level", self.terrain_origins.shape[0]))
+        cur = self.terrain_levels[env_ids]
+        delta = move_up.to(dtype=cur.dtype) - move_down.to(dtype=cur.dtype)
+        updated = cur + delta
+        graduated = updated >= max_level
+        if bool(graduated.any()):
+            hi_lo = min(int(TERRAIN_L9_RECYCLE_MIN_LEVEL), max(0, max_level - 1))
+            hi_prob = float(TERRAIN_L9_RECYCLE_HIGH_PROB)
+            high_rand = torch.randint(hi_lo, max_level, cur.shape, device=cur.device, dtype=cur.dtype)
+            if hi_lo > 0 and hi_prob < 1.0:
+                low_rand = torch.randint(0, hi_lo, cur.shape, device=cur.device, dtype=cur.dtype)
+                use_high = torch.rand(cur.shape, device=cur.device) < hi_prob
+                recycled = torch.where(use_high, high_rand, low_rand)
+            else:
+                recycled = high_rand
+            updated = torch.where(graduated, recycled, updated.clamp(min=0))
+        else:
+            updated = updated.clamp(min=0)
+        self.terrain_levels[env_ids] = updated
+        self.env_origins[env_ids] = self.terrain_origins[self.terrain_levels[env_ids], self.terrain_types[env_ids]]
 
 
 @configclass

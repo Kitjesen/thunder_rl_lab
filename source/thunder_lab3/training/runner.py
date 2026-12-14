@@ -26,11 +26,15 @@ from thunder_lab3.tasks.thunder.config import (
     SMOOTH_TERRAIN_MIRROR_MAX_GRAD_NORM,
     SMOOTH_TERRAIN_MIRROR_MAX_LR,
     SMOOTH_TERRAIN_MIRROR_WEIGHT,
+    SYMMETRY_MIRROR_MIN_SPEED_MPS,
+    SYMMETRY_MIRROR_MIN_YAW_RAD_S,
+    WARMSTART_INIT_LR,
     WARMSTART_SPEED_CATCHUP_RATE,
     WARMSTART_STAIR_HIGH_LEVEL_FRACTION,
     WARMSTART_STAIR_HIGH_LEVEL_RANGE,
     effective_speed_curriculum_iter,
     scheduled_ppo_hyperparams,
+    scheduled_warmstart_protection,
 )
 from thunder_lab3.tasks.thunder.dynamic_sampler import (
     apply_static_terrain_shares,
@@ -514,6 +518,8 @@ class ThunderMoeCtsRunner(MoeCtsRunner):
         self._prior_cumulative_updates = 0
         self._curriculum_schedule = None
         self._warmstart_sync_pending = False
+        self._is_warmstart_run = False
+        self._active_actor_lr_cap = None
         self._checkpoint_loaded = False
         self._native_run = getattr(env.cfg, "newpose_physics_schema", None) == "newton_mjwarp_triangle_v1"
         self._optimizer_loaded = self._native_run
@@ -546,6 +552,7 @@ class ThunderMoeCtsRunner(MoeCtsRunner):
             }
             self.environment_resume_status = {"mode": "fresh_random_initialization", "start_update": 0}
         super().__init__(env, train_cfg, log_dir, device)
+        self._base_mirror_loss_coef = float(getattr(self.alg, "mirror_loss_coef", 0.0) or 0.0)
         self._caps_optimizer = None
         if self._native_run and hasattr(self.alg, "policy"):
             pol = self.alg.policy
@@ -640,6 +647,7 @@ class ThunderMoeCtsRunner(MoeCtsRunner):
                     raise ValueError("Policy exposes neither std nor log_std for NEWPOSE_WARMSTART_MIN_STD")
 
             self._prior_cumulative_updates = int(prior_updates)
+            self._is_warmstart_run = True
             self._curriculum_schedule = {
                 "prior_updates": int(prior_updates),
                 "speed_start_iter": float(speed_start_iter),
@@ -647,6 +655,16 @@ class ThunderMoeCtsRunner(MoeCtsRunner):
             }
             raw_env._thunder_curriculum_schedule = dict(self._curriculum_schedule)
             self._warmstart_sync_pending = True
+            # Cold-Adam warmstart protection: clamp initial Actor & Student MoE encoder LRs before it=1
+            # so zero-momentum Adam never triggers KL=23.21 actor scramble or it=5 MoE router flip.
+            init_lr = float(WARMSTART_INIT_LR)
+            if hasattr(self.alg, "learning_rate"):
+                self.alg.learning_rate = min(float(self.alg.learning_rate), init_lr)
+            for opt_name in ("optimizer", "optimizer_stu_enc"):
+                opt = getattr(self.alg, opt_name, None)
+                if opt is not None:
+                    for group in opt.param_groups:
+                        group["lr"] = min(float(group["lr"]), init_lr)
 
             self._compat_signature = saved["signature"]
             self._compat_provenance = copy.deepcopy(self._compat_provenance)
@@ -696,6 +714,10 @@ class ThunderMoeCtsRunner(MoeCtsRunner):
         if native:
             saved_prov = self._compat_provenance or {}
             self._prior_cumulative_updates = int(saved_prov.get("prior_cumulative_updates", 0))
+            self._is_warmstart_run = (
+                saved_prov.get("initialization") == "warmstart_weights_only"
+                or self._prior_cumulative_updates > 0
+            )
             env_sched = (self._environment_state or {}).get("curriculum_schedule")
             self._curriculum_schedule = dict(env_sched) if env_sched is not None else None
             self._warmstart_sync_pending = False
@@ -762,6 +784,23 @@ class ThunderMoeCtsRunner(MoeCtsRunner):
             self.save(Path(self.logger.log_dir) / "model_0.pt")
         upstream_update = self.alg.update
         upstream_process = self.alg.process_env_step
+        upstream_adapt = getattr(self.alg, "_adapt_learning_rate", None)
+
+        def _clamp_actor_lr(cap: float | None):
+            if cap is None:
+                return
+            if hasattr(self.alg, "learning_rate") and float(self.alg.learning_rate) > cap:
+                self.alg.learning_rate = float(cap)
+            opt = getattr(self.alg, "optimizer", None)
+            if opt is not None:
+                for group in opt.param_groups:
+                    if float(group["lr"]) > cap:
+                        group["lr"] = float(cap)
+
+        def capped_adapt(*args, **kwargs):
+            out = upstream_adapt(*args, **kwargs)
+            _clamp_actor_lr(self._active_actor_lr_cap)
+            return out
 
         def counted_update():
             caps_pairs = None
@@ -773,6 +812,16 @@ class ThunderMoeCtsRunner(MoeCtsRunner):
                     self.completed_updates,
                     self._prior_cumulative_updates,
                 )
+                actor_lr_cap = None
+                if self._is_warmstart_run:
+                    actor_lr_cap, stu_lr, mir_coef = scheduled_warmstart_protection(
+                        self.completed_updates,
+                        self._base_mirror_loss_coef,
+                    )
+                    if hasattr(self.alg, "mirror_loss_coef") and self._base_mirror_loss_coef > 0.0:
+                        self.alg.mirror_loss_coef = mir_coef
+                self._active_actor_lr_cap = actor_lr_cap
+                _clamp_actor_lr(actor_lr_cap)
                 if hasattr(self.alg, "entropy_coef"):
                     self.alg.entropy_coef = ent
                 if hasattr(self.alg, "desired_kl"):
@@ -790,6 +839,8 @@ class ThunderMoeCtsRunner(MoeCtsRunner):
                 ):
                     smooth_mirror_batch = sample_smooth_terrain_mirror_batch(self.alg, raw_env)
             result = upstream_update()
+            if self._native_run:
+                _clamp_actor_lr(self._active_actor_lr_cap)
             if caps_pairs is not None and self._caps_optimizer is not None:
                 caps_lr = min(
                     float(CAPS_MAX_LR),
@@ -835,13 +886,13 @@ class ThunderMoeCtsRunner(MoeCtsRunner):
         self.terminal_bootstraps = 0
         self.alg.update = counted_update
         self.alg.process_env_step = terminal_process
-        # v0.0.14r: TerrainMaskedPpoMirror (min_speed_mps=0.0) REMOVED — applying mirror_loss at 0 m/s
-        # expanded the unnormalized batch mask ~6x across standing/step/strafe/yaw and broke instant
-        # step commands (vx=+3.0 -> -1.01 m/s, vy=+0.6 -> 0, wz=+-2.0 -> 0). Keep clean upstream
-        # planar_mask (SYMMETRY_MIRROR_MIN_SPEED_MPS = 1.15).
+        if upstream_adapt is not None:
+            self.alg._adapt_learning_rate = capped_adapt
         if self._native_run:
             print(
-                "NEWPOSE_TERRAIN_MASKED_PPO_MIRROR enabled=False (reverted to upstream planar_mask min_speed=1.15)",
+                f"NEWPOSE_PLANAR_MIRROR min_speed={SYMMETRY_MIRROR_MIN_SPEED_MPS:.2f} "
+                f"min_yaw={SYMMETRY_MIRROR_MIN_YAW_RAD_S:.2f} "
+                f"warmstart_protect={self._is_warmstart_run}",
                 flush=True,
             )
         try:
@@ -849,6 +900,9 @@ class ThunderMoeCtsRunner(MoeCtsRunner):
         finally:
             self.alg.update = upstream_update
             self.alg.process_env_step = upstream_process
+            if upstream_adapt is not None:
+                self.alg._adapt_learning_rate = upstream_adapt
+            self._active_actor_lr_cap = None
             self.current_learning_iteration = self.completed_updates
 
     def _checkpoint_state(self, infos):

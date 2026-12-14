@@ -84,8 +84,8 @@ def _assert_tile_mesh_valid(
 
 class TerrainsV005OfflineTests(unittest.TestCase):
     def test_v005_30col_layout_and_training_constants(self):
-        self.assertEqual(VERSION, "0.0.14s")
-        self.assertEqual(TERRAIN_SCHEMA, "thunder_locomotion_v0_0_14s")
+        self.assertEqual(VERSION, "0.0.14t")
+        self.assertEqual(TERRAIN_SCHEMA, "thunder_locomotion_v0_0_14t")
         self.assertEqual(FRESH_TERRAIN_NUM_COLS, 32)
         self.assertEqual(len(FRESH_TERRAIN_COL_COUNTS), 18)
         self.assertEqual(sum(FRESH_TERRAIN_COL_COUNTS.values()), 32)
@@ -238,6 +238,52 @@ class TerrainsV005OfflineTests(unittest.TestCase):
             scheduled_ppo_hyperparams(35000, prior_updates=0),
             (ENTROPY_COEF_FINAL, DESIRED_KL_FINAL, STUDENT_ENC_LR_FINAL),
         )
+
+    def test_v0014t_scheduled_warmstart_protection(self):
+        from thunder_lab3.tasks.thunder.config import (
+            SYMMETRY_MIRROR_LOSS_COEF,
+            WARMSTART_LR_CAP,
+            WARMSTART_LR_CAP_ITERS,
+            WARMSTART_MIRROR_WARMUP_ITERS,
+            WARMSTART_STUDENT_ENC_LR_FINAL,
+            WARMSTART_STUDENT_ENC_LR_PEAK,
+            WARMSTART_STUDENT_ENC_LR_START,
+            WARMSTART_STUDENT_ENC_WARMUP_ITERS,
+            scheduled_warmstart_protection,
+        )
+
+        cap0, stu0, mir0 = scheduled_warmstart_protection(0)
+        self.assertEqual(cap0, WARMSTART_LR_CAP)
+        self.assertAlmostEqual(stu0, WARMSTART_STUDENT_ENC_LR_START, places=12)
+        self.assertAlmostEqual(mir0, 0.0, places=12)
+
+        cap15, stu15, mir15 = scheduled_warmstart_protection(15)
+        self.assertEqual(cap15, WARMSTART_LR_CAP)
+        self.assertAlmostEqual(
+            stu15,
+            WARMSTART_STUDENT_ENC_LR_START
+            + (15.0 / WARMSTART_STUDENT_ENC_WARMUP_ITERS)
+            * (WARMSTART_STUDENT_ENC_LR_PEAK - WARMSTART_STUDENT_ENC_LR_START),
+            places=12,
+        )
+        self.assertAlmostEqual(
+            mir15,
+            SYMMETRY_MIRROR_LOSS_COEF * (15.0 / WARMSTART_MIRROR_WARMUP_ITERS),
+            places=12,
+        )
+
+        cap30, stu40, mir30 = scheduled_warmstart_protection(WARMSTART_LR_CAP_ITERS)
+        self.assertIsNone(cap30)
+        self.assertAlmostEqual(mir30, SYMMETRY_MIRROR_LOSS_COEF, places=12)
+        cap40, stu40, mir40 = scheduled_warmstart_protection(WARMSTART_STUDENT_ENC_WARMUP_ITERS)
+        self.assertIsNone(cap40)
+        self.assertAlmostEqual(stu40, WARMSTART_STUDENT_ENC_LR_PEAK, places=12)
+        self.assertAlmostEqual(mir40, SYMMETRY_MIRROR_LOSS_COEF, places=12)
+
+        cap_late, stu_late, mir_late = scheduled_warmstart_protection(1800)
+        self.assertIsNone(cap_late)
+        self.assertAlmostEqual(stu_late, WARMSTART_STUDENT_ENC_LR_FINAL, places=12)
+        self.assertAlmostEqual(mir_late, SYMMETRY_MIRROR_LOSS_COEF, places=12)
 
     def test_launch_cli_accepts_all_15_v005_terrains(self):
         entry = Path(__file__).resolve().parents[1] / "scripts" / "rsl_rl" / "launch.py"

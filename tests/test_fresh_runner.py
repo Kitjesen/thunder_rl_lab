@@ -475,6 +475,65 @@ class FreshRunnerTests(unittest.TestCase):
             self.assertGreater(losses[0], 0.0)
             self.assertLess(losses[-1], losses[0] * 0.5)
 
+    def test_v0014t_warmstart_protection_clamps_actor_student_lr_and_ramps_mirror(self):
+        from thunder_lab3.tasks.thunder.config import (
+            WARMSTART_INIT_LR,
+            WARMSTART_LR_CAP,
+            WARMSTART_MIRROR_WARMUP_ITERS,
+            WARMSTART_STUDENT_ENC_LR_PEAK,
+            WARMSTART_STUDENT_ENC_LR_START,
+            WARMSTART_STUDENT_ENC_WARMUP_ITERS,
+        )
+
+        with tempfile.TemporaryDirectory(prefix="thunder_ws_protect_") as directory:
+            src_env = NativeSyntheticEnv()
+            src = ThunderMoeCtsRunner(src_env, runner_config(), str(Path(directory) / "src"), "cpu")
+            src.learn(1)
+            ckpt = Path(directory) / "src" / "model_1.pt"
+
+            cfg = runner_config()
+            cfg["algorithm"]["learning_rate"] = 1.0e-3
+            cfg["algorithm"]["student_encoder_learning_rate"] = 1.0e-3
+            cfg["algorithm"]["mirror_loss_coef"] = 0.035
+            ws = ThunderMoeCtsRunner(NativeSyntheticEnv(), cfg, str(Path(directory) / "ws"), "cpu")
+            with patch.dict(os.environ, {"NEWPOSE_WARMSTART_WEIGHTS_ONLY": "1"}):
+                ws.load(ckpt)
+
+            # Immediately after warmstart load, both actor and student encoder LRs are cooled to WARMSTART_INIT_LR.
+            self.assertTrue(ws._is_warmstart_run)
+            self.assertAlmostEqual(float(ws.alg.learning_rate), WARMSTART_INIT_LR, places=10)
+            self.assertAlmostEqual(float(ws.alg.optimizer.param_groups[0]["lr"]), WARMSTART_INIT_LR, places=10)
+            self.assertAlmostEqual(float(ws.alg.optimizer_stu_enc.param_groups[0]["lr"]), WARMSTART_INIT_LR, places=10)
+
+            seen_mir = []
+            seen_stu = []
+            seen_lr = []
+            orig_update = ws.alg.update
+
+            def spy_update():
+                seen_mir.append(float(ws.alg.mirror_loss_coef))
+                seen_stu.append(float(ws.alg.optimizer_stu_enc.param_groups[0]["lr"]))
+                out = orig_update()
+                seen_lr.append(float(ws.alg.learning_rate))
+                return out
+
+            ws.alg.update = spy_update
+            ws.learn(2)
+            # Update 0: mirror=0.0, student_lr=WARMSTART_STUDENT_ENC_LR_START; update 1: linear ramp.
+            self.assertAlmostEqual(seen_mir[0], 0.0, places=10)
+            self.assertAlmostEqual(seen_mir[1], 0.035 / WARMSTART_MIRROR_WARMUP_ITERS, places=10)
+            self.assertAlmostEqual(seen_stu[0], WARMSTART_STUDENT_ENC_LR_START, places=10)
+            self.assertAlmostEqual(
+                seen_stu[1],
+                WARMSTART_STUDENT_ENC_LR_START
+                + (1.0 / WARMSTART_STUDENT_ENC_WARMUP_ITERS)
+                * (WARMSTART_STUDENT_ENC_LR_PEAK - WARMSTART_STUDENT_ENC_LR_START),
+                places=10,
+            )
+            # Adaptive KL cannot push actor LR past WARMSTART_LR_CAP during warmup updates.
+            self.assertTrue(all(lr <= WARMSTART_LR_CAP + 1e-12 for lr in seen_lr))
+            self.assertLessEqual(float(ws.alg.optimizer.param_groups[0]["lr"]), WARMSTART_LR_CAP + 1e-12)
+
 
 if __name__ == "__main__":
     unittest.main()
