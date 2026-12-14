@@ -106,6 +106,7 @@ from .mdp.rewards import (
     BodyHeightLegActionSmoothness,
     BodyHeightLowYawAntiVibration,
     BodyHeightPureYawTrotRhythm,
+    BodyHeightWheelImpactForce,
     body_height_error_l2,
     body_height_vz_tracking,
     bodyheight_airborne_wheel_spin_l2,
@@ -130,7 +131,6 @@ from .mdp.rewards import (
     bodyheight_track_ang_vel_z_exp,
     bodyheight_undesired_contacts,
     bodyheight_wheel_airborne,
-    bodyheight_wheel_impact_force_l2,
     bodyheight_wheel_power,
     bodyheight_wheel_slip_l2,
     bodyheight_wheel_torques_l2,
@@ -303,7 +303,7 @@ class BodyHeightRewardsCfg:
     )
     low_yaw_wheel_drive_deficit_l2 = RewardTermCfg(
         func=bodyheight_low_yaw_wheel_drive_deficit_l2,
-        weight=-6.5,
+        weight=-5.5,
         params={
             "asset_cfg": WHEELS,
             "vel_command_name": "base_velocity",
@@ -375,7 +375,7 @@ class BodyHeightRewardsCfg:
     )
     wheel_airborne = RewardTermCfg(
         func=bodyheight_wheel_airborne,
-        weight=-1.4,
+        weight=-1.3,
         params={
             "sensor_cfg": WHEEL_CONTACTS,
             "asset_cfg": WHEEL_SLIP_ROBOT,
@@ -409,19 +409,19 @@ class BodyHeightRewardsCfg:
         },
     )
     contact_forces = RewardTermCfg(
-        func=bodyheight_wheel_impact_force_l2,
-        weight=-1.20,
-        params={"threshold_n": 260.0, "scale_n": 100.0, "sensor_cfg": WHEEL_CONTACTS},
+        func=BodyHeightWheelImpactForce,
+        weight=-1.60,
+        params={"threshold_n": 245.0, "touchdown_threshold_n": 185.0, "scale_n": 85.0, "sensor_cfg": WHEEL_CONTACTS},
     )
     touchdown_velocity_l2 = RewardTermCfg(
         func=thunder_mdp.TouchdownVelocity,
-        weight=-3.20,
+        weight=-4.50,
         params={
-            "velocity_threshold": 0.06,
+            "velocity_threshold": 0.05,
             "sensor_cfg": WHEEL_CONTACTS,
             "asset_cfg": SceneEntityCfg("robot", body_names=list(WHEEL_BODIES), preserve_order=True),
             "stairs_down_scale": 1.0,
-            "max_penalty": 16.0,
+            "max_penalty": 18.0,
         },
     )
     wheel_slip_l2 = RewardTermCfg(

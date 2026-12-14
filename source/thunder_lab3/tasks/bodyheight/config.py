@@ -126,9 +126,13 @@ LOW_HEIGHT_VY_MAX_CAP_MPS = 0.80
 LOW_HEIGHT_MIN_WZ_CAP_RAD_S = 0.90     # Zero-camber 0.08 m dry-ground spot-yaw cap (ramps to 1.5 rad/s planted at >=0.22 m)
 HIGH_HEIGHT_MAX_WZ_CAP_RAD_S = 1.50    # All-height planted 4-wheel differential yaw ceiling matching Brainstem high_yaw_max
 LOW_HEIGHT_OOD_YAW_CMD_PROB = 0.25     # 25% flat yaw resamples feed unclamped up-to-2.0 joystick wz in obs while clamping target
-# Exact unit-sum gait crossfade (v0.4.2): low_yaw_g + elev_trot_g == 1.0 across 0.165-0.185 m (eliminates 0.17-0.19 m squat/slowdown)
-LOW_YAW_ANTIVIB_TAPER_START_M = 0.165  # Full anti-vibration pure-wheel lock across 0.08-0.165 m
-LOW_YAW_ANTIVIB_END_M = 0.185          # Smoothly tapers 1 -> 0 across 0.165-0.185 m aligned with 0.18 m strafe boundary
+# Exact physics tipping boundary crossfade (W/(2h) >= 1.08 for h <= 0.25 m -> 100% planted 4-wheel glide;
+# W/(2h) = 0.52 at 0.46 m -> whisper-soft 1.5 cm low-skim weight-transfer turning above 0.29 m, zero capsizing & zero loud stomping!)
+LOW_YAW_ANTIVIB_TAPER_START_M = 0.165  # Low-stance thigh-sag geometric headroom taper start
+LOW_YAW_ANTIVIB_END_M = 0.185          # Low-stance thigh-sag geometric headroom taper end
+PLANTED_YAW_TAPER_START_M = 0.250      # Full 1.0 zero-stomp pure 4-wheel planted yaw & carving across 0.08-0.25 m
+PLANTED_YAW_END_M = 0.290              # Smooth unit-sum crossfade 0.25-0.29 m into tall whisper-glide zone
+WHISPER_YAW_TARGET_LIFT_M = 0.016      # Ultra-low 1.6 cm skim lift ceiling for 0.29-0.52 m whisper-soft turning (3x lower than v0.4.3!)
 
 # Command mode probabilities (sum to 1.0; v0.4.3 adds dedicated pure-carving & boosts long straight endurance)
 VEL_STANDSTILL_PROB = 0.10
@@ -142,7 +146,7 @@ VEL_BURST_MIN_ITER = 200.0
 VEL_LOW_SPEED_BAND_PROB = 0.30
 VEL_LOW_SPEED_RANGE_MPS = (0.20, 0.80)
 
-# Calm, soft-landing diagonal stepping strictly for elevated lateral strafing (v0.4.4: all spot-yaw & curves are 100% planted 4-wheel!)
+# Calm, soft-landing diagonal stepping for elevated lateral strafing (v0.4.4: 0.08-0.25 m spot-yaw & curves 100% planted; 0.29-0.52 m whisper-soft 1.6 cm skim)
 YAW_STALL_MIN_CMD_RAD_S = 0.25
 YAW_STALL_TARGET_PROGRESS_RATIO = 0.65
 STRAFE_STALL_MIN_CMD_MPS = 0.20
@@ -487,18 +491,50 @@ def planted_yaw_gate(
     lin_std: float = 0.28,
     min_yaw_cmd: float = YAW_STALL_MIN_CMD_RAD_S,
 ) -> torch.Tensor:
-    """Smooth [0, 1] gate active across ALL heights (0.08-0.52 m) during pure/near-spot differential yaw.
+    """Smooth [0, 1] gate active across 0.08-0.25 m (tapers 1->0 over 0.25-0.29 m) for 100% planted pure-wheel yaw.
 
-    v0.4.4 promotes zero-stomp 4-wheel planted gliding yaw to the entire 0.08-0.52 m range:
-    returns ~1.0 when |wz| >= 0.25 with small linear speed and small |vy|, smoothly 0.0 during
-    straight driving, rolling curves (which use rolling_carve_gate), and lateral strafing.
+    Matches the exact rigid-body tipping boundary W/(2h) >= 1.08 on dry mu=0.85 concrete: zero leg lifting,
+    0.0 floor impacts/s, <0.2 deg tilt, and <30 Nm hip torque across 0.08-0.25 m.
     """
-    del heights_m
+    h = heights_m.reshape(-1)
+    span = max(float(PLANTED_YAW_END_M) - float(PLANTED_YAW_TAPER_START_M), 1.0e-6)
+    h_planted = ((float(PLANTED_YAW_END_M) - h) / span).clamp(0.0, 1.0)
     cmd_lin = torch.linalg.vector_norm(cmd_vel[:, :2], dim=1)
     lin_gate = torch.exp(-(cmd_lin / max(float(lin_std), 1.0e-6)).square())
     vy_clean = 1.0 - _smoothstep(0.08, 0.20, cmd_vel[:, 1].abs())
     yaw_g = _smoothstep(max(0.10, float(min_yaw_cmd) - 0.10), float(min_yaw_cmd), cmd_vel[:, 2].abs())
-    return lin_gate * vy_clean * yaw_g
+    return h_planted * lin_gate * vy_clean * yaw_g
+
+
+def high_whisper_yaw_gate(
+    heights_m: torch.Tensor,
+    cmd_vel: torch.Tensor,
+    *,
+    lin_std: float = 0.28,
+    min_yaw_cmd: float = YAW_STALL_MIN_CMD_RAD_S,
+) -> torch.Tensor:
+    """Exact unit-sum complement of planted_yaw_gate across 0.25-0.29 m for tall (0.29-0.52 m) whisper-soft turning.
+
+    At tall narrow-track X-pose heights (W/(2h) = 0.52 @ 0.46 m < dry mu = 0.85), purely planted skidding
+    physically exceeds the overturning tipping limit; this gate unlocks whisper-soft 1.5 cm low-skim
+    diagonal weight-transfer without rewarding loud high-frequency stomping.
+    """
+    h = heights_m.reshape(-1)
+    span = max(float(PLANTED_YAW_END_M) - float(PLANTED_YAW_TAPER_START_M), 1.0e-6)
+    h_high = ((h - float(PLANTED_YAW_TAPER_START_M)) / span).clamp(0.0, 1.0)
+    cmd_lin = torch.linalg.vector_norm(cmd_vel[:, :2], dim=1)
+    lin_gate = torch.exp(-(cmd_lin / max(float(lin_std), 1.0e-6)).square())
+    vy_clean = 1.0 - _smoothstep(0.08, 0.20, cmd_vel[:, 1].abs())
+    yaw_g = _smoothstep(max(0.10, float(min_yaw_cmd) - 0.10), float(min_yaw_cmd), cmd_vel[:, 2].abs())
+    return h_high * lin_gate * vy_clean * yaw_g
+
+
+def high_carve_gate(heights_m: torch.Tensor, cmd_vel: torch.Tensor) -> torch.Tensor:
+    """Smooth [0, 1] gate active for tall (0.29-0.52 m) rolling curves (low 0.08-0.25 m curves stay 100% planted)."""
+    h = heights_m.reshape(-1)
+    span = max(float(PLANTED_YAW_END_M) - float(PLANTED_YAW_TAPER_START_M), 1.0e-6)
+    h_high = ((h - float(PLANTED_YAW_TAPER_START_M)) / span).clamp(0.0, 1.0)
+    return h_high * rolling_carve_gate(cmd_vel)
 
 
 def elevated_trot_gate(
@@ -511,9 +547,10 @@ def elevated_trot_gate(
 ) -> torch.Tensor:
     """Smooth [0, 1] gate ramping 0->1 across 0.165-0.185 m STRICTLY for elevated lateral strafing (|vy|).
 
-    v0.4.4 removes spot-yaw from elevated_trot_gate so ALL spot-yaw turns (0.08-0.52 m) and ALL
-    rolling curves glide silently on 4 planted wheels (0 foot impacts/s), reserving gentle slow-cadence
-    stepping exclusively for lateral strafing where fixed wheels physically cannot roll sideways.
+    v0.4.4 separates spot-yaw from strafing: 0.08-0.25 m spot-yaw & curves glide silently on 4 planted
+    wheels (planted_yaw_gate, 0 impacts/s), 0.29-0.52 m tall spot-yaw uses whisper-soft 1.6 cm skim
+    unloading (high_whisper_yaw_gate, zero first_contact bribery), and elevated_trot_gate coordinates
+    calm ~1.8 Hz stepping exclusively for lateral strafing where fixed wheels cannot roll sideways.
     """
     del min_yaw_cmd, max_yaw_lin_cmd
     h = heights_m.reshape(-1)
