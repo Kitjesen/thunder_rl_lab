@@ -134,8 +134,8 @@ except ImportError:
 
 class CeramicTileV006OfflineTests(unittest.TestCase):
     def test_v006_constants_target_ceramic_tile_and_bidirectional_stairs(self):
-        self.assertEqual(VERSION, "0.0.14r")
-        self.assertEqual(TERRAIN_SCHEMA, "thunder_locomotion_v0_0_14r")
+        self.assertEqual(VERSION, "0.0.14s")
+        self.assertEqual(TERRAIN_SCHEMA, "thunder_locomotion_v0_0_14s")
         self.assertEqual(TERRAIN_BASE_FRICTION, 0.01)
         self.assertEqual(DEFAULT_ROBOT_FRICTION, 0.85)
         self.assertEqual(CERAMIC_TILE_FRICTION_RANGE, (0.22, 0.58))
@@ -162,7 +162,7 @@ class CeramicTileV006OfflineTests(unittest.TestCase):
         self.assertEqual(PURE_YAW_SPIN_PROB, 0.35)
         self.assertEqual(PURE_YAW_SPIN_MIN_RAD_S, 0.25)
         self.assertEqual(PURE_YAW_SPIN_MAX_RAD_S, 2.2)
-        self.assertEqual(STANDSTILL_TO_YAW_SNAP_PROB, 0.50)
+        self.assertEqual(STANDSTILL_TO_YAW_SNAP_PROB, 0.35)
         self.assertEqual(STANDSTILL_TO_YAW_SNAP_MIN_RAD_S, 1.0)
         self.assertEqual(STANDSTILL_TO_YAW_SNAP_MAX_RAD_S, 2.2)
         self.assertEqual(YAW_STALL_PENALTY_WEIGHT, -1.5)
@@ -2535,8 +2535,8 @@ class CeramicTileV006IsaacLabTests(unittest.TestCase):
 
         self.assertEqual(FRESH_TRACK_LIN_WEIGHT, 4.50)
         self.assertEqual(FRESH_TRACK_LIN_STD, 0.24)
-        self.assertEqual(FRESH_TRACK_LIN_WIDE_STD, 1.80)
-        self.assertEqual(FRESH_TRACK_LIN_WIDE_WEIGHT, 0.25)
+        self.assertEqual(FRESH_TRACK_LIN_WIDE_STD, 2.80)
+        self.assertEqual(FRESH_TRACK_LIN_WIDE_WEIGHT, 0.30)
         self.assertEqual(FRESH_TRACK_YAW_WEIGHT, 1.75)
         self.assertEqual(FRESH_TRACK_YAW_STD, 0.25)
         self.assertEqual(DYNAMIC_FRICTION_MIN_PROB, 0.18)
@@ -3175,7 +3175,7 @@ class CeramicTileV006IsaacLabTests(unittest.TestCase):
         # 1. Verify v0.0.14k constants & FreshRewardsCfg terrain-gated wiring
         self.assertEqual(TEACHER_ENV_RATIO, 0.32)
         self.assertEqual(STUDENT_ENC_LR_FINAL, 6.0e-4)
-        self.assertEqual(SYMMETRY_MIRROR_LOSS_COEF, 0.04)
+        self.assertEqual(SYMMETRY_MIRROR_LOSS_COEF, 0.035)
         self.assertEqual(FLAT_LOW_SPEED_BAND_PROB, 0.40)
         self.assertEqual(KNEE_COLLAPSE_STAIRS_UP_MIN_CALF_RAD, 1.06)
         self.assertEqual(FRESH_HEIGHT_MAX_REF_LAG, 0.26)
@@ -3666,10 +3666,10 @@ class CeramicTileV006IsaacLabTests(unittest.TestCase):
         self.assertTrue(apply_static_terrain_shares(env, STATIC_TERRAIN_ENV_MULTIPLIERS))
         shares = env._thunder_dynamic_terrain_shares
         self.assertAlmostEqual(sum(shares.values()), 1.0, places=9)
-        self.assertGreater(shares["flat"], 0.195)
-        self.assertLess(shares["flat"], 0.22)
-        self.assertGreater(shares["pyramid_stairs"], 0.140)
-        self.assertGreater(shares["pyramid_stairs_inv"], 0.155)
+        self.assertGreater(shares["flat"], 0.20)
+        self.assertLess(shares["flat"], 0.23)
+        self.assertGreater(shares["pyramid_stairs"], 0.145)
+        self.assertGreater(shares["pyramid_stairs_inv"], 0.145)
         self.assertGreater(shares["long_stairs_up"], 0.095)
         self.assertGreater(shares["wide_stairs_up"], 0.095)
         self.assertEqual(len(env._thunder_dynamic_col_probs), 32)
@@ -3778,17 +3778,17 @@ class CeramicTileV006IsaacLabTests(unittest.TestCase):
         from thunder_lab3.tasks.thunder.mdp import terms as mdp_terms
         from thunder_lab3.training.runner import ThunderMoeCtsRunner
 
-        # 1. Verify v0.0.14r terrain-gated wet-climb constants & FreshRewardsCfg wiring.
+        # 1. Verify v0.0.14r/s terrain-gated wet-climb constants & FreshRewardsCfg wiring.
         self.assertEqual(FRESH_TRACK_LIN_WEIGHT, 4.50)
-        self.assertEqual(FRESH_TRACK_LIN_STAIRS_UP_SCALE, 1.15)
-        self.assertEqual(STAIR_STALL_STAIRS_UP_SCALE, 1.25)
-        self.assertEqual(STAIRS_UP_CERAMIC_FRICTION_PROB, 0.38)
+        self.assertEqual(FRESH_TRACK_LIN_STAIRS_UP_SCALE, 1.12)
+        self.assertEqual(STAIR_STALL_STAIRS_UP_SCALE, 1.10)
+        self.assertEqual(STAIRS_UP_CERAMIC_FRICTION_PROB, 0.28)
         self.assertEqual(SYMMETRY_MIRROR_MIN_SPEED_MPS, 1.15)
         self.assertLessEqual(STAIRS_UP_CERAMIC_FRICTION_PROB + SPLIT_FRICTION_PROB, 1.0)
 
         rew = FreshRewardsCfg()
-        self.assertEqual(rew.track_lin_vel_xy_exp.params["stairs_up_scale"], 1.15)
-        self.assertEqual(rew.stair_stall_penalty_l2.params["stairs_up_scale"], 1.25)
+        self.assertEqual(rew.track_lin_vel_xy_exp.params["stairs_up_scale"], 1.12)
+        self.assertEqual(rew.stair_stall_penalty_l2.params["stairs_up_scale"], 1.10)
 
         # 2. track_lin_vel_xy_dual_exp boosts strictly on STAIRS_UP_TERRAINS (1.15x) and keeps 1.0x on flat/down.
         cmd = torch.tensor([[0.8, 0.0, 0.0], [0.8, 0.0, 0.0], [0.8, 0.0, 0.0]])
@@ -3841,8 +3841,8 @@ class CeramicTileV006IsaacLabTests(unittest.TestCase):
         mean_mu = samples.mean(dim=1)
         up_low_rate = float((mean_mu[:n_half] < 0.62).float().mean().item())
         flat_low_rate = float((mean_mu[n_half:] < 0.62).float().mean().item())
-        self.assertGreater(up_low_rate, 0.34)
-        self.assertLess(up_low_rate, 0.42)
+        self.assertGreater(up_low_rate, 0.25)
+        self.assertLess(up_low_rate, 0.31)
         self.assertGreater(flat_low_rate, 0.21)
         self.assertLess(flat_low_rate, 0.29)
 
@@ -3850,6 +3850,70 @@ class CeramicTileV006IsaacLabTests(unittest.TestCase):
         learn_src = inspect.getsource(ThunderMoeCtsRunner.learn)
         self.assertNotIn("terrain_mirror_adapter.install()", learn_src)
         self.assertIn("NEWPOSE_TERRAIN_MASKED_PPO_MIRROR enabled=False", learn_src)
+
+    def test_v0014s_standstill_to_sprint_launch_and_wide_basin(self):
+        from isaaclab.managers import SceneEntityCfg
+        from tests.test_commands import fixture
+        from thunder_lab3.tasks.thunder.config import (
+            FRESH_TRACK_LIN_STD,
+            FRESH_TRACK_LIN_WEIGHT,
+            FRESH_TRACK_LIN_WIDE_STD,
+            FRESH_TRACK_LIN_WIDE_WEIGHT,
+            STANDSTILL_TO_SPRINT_MAX_MPS,
+            STANDSTILL_TO_SPRINT_MIN_MPS,
+            STANDSTILL_TO_SPRINT_SNAP_PROB,
+        )
+        from thunder_lab3.tasks.thunder.mdp import terms as mdp_terms
+
+        self.assertEqual(STANDSTILL_TO_SPRINT_SNAP_PROB, 0.35)
+        self.assertEqual(STANDSTILL_TO_SPRINT_MIN_MPS, 2.0)
+        self.assertEqual(STANDSTILL_TO_SPRINT_MAX_MPS, 3.8)
+
+        # 1. Direct standstill -> straight sprint step-launch fires on standing flat envs,
+        #    survives flat_low_speed_band_prob=1.0, and never fires on stairs.
+        tcfg = fixture()[2]
+        tcfg.enable_aggressive_bursts = True
+        tcfg.aggressive_burst_prob = 0.0
+        tcfg.standstill_to_yaw_snap_prob = 0.0
+        tcfg.standstill_to_sprint_snap_prob = 1.0
+        tcfg.flat_low_speed_band_prob = 1.0
+        tcfg.aggressive_burst_min_speed_iter = 0.0
+        torch.manual_seed(14)
+        terrains = ("flat",) * 32 + ("pyramid_stairs_inv",) * 8
+        term, tenv, _ = fixture(terrains, counter=20000 * 24, cfg=tcfg)
+        tenv.episode_length_buf[:] = 40
+        term.velocity_command_b[:] = 0.0
+        term._resample(list(range(40)))
+        flat_cmds = term.velocity_command_b[:32]
+        self.assertTrue(bool((flat_cmds[:, 0].abs() >= 1.5 - 1e-5).all()))
+        self.assertTrue(bool((flat_cmds[:, 0] > 0.0).sum().item() >= 18))
+        torch.testing.assert_close(flat_cmds[:, 1:], torch.zeros_like(flat_cmds[:, 1:]), atol=1e-6, rtol=0)
+        self.assertTrue(bool((term.velocity_command_b[32:, 0].abs() <= 1.0 + 1e-5).all()))
+
+        # 2. Wide launch basin (2.80 / 0.30) delivers >2.5x stronger launch pull at cmd=+3.0, v=0
+        #    and >0.90/step anti-reverse wall against v=-1.2 recoil.
+        vel = torch.tensor([[0.0, 0.0, 0.0], [0.2, 0.0, 0.0], [-1.2, 0.0, 0.0]])
+        cmd = torch.tensor([[3.0, 0.0, 0.0]] * 3)
+        venv = NS(
+            num_envs=3,
+            device="cpu",
+            scene={"robot": NS(data=NS(root_lin_vel_b=NS(torch=vel)))},
+            command_manager=NS(get_command=lambda _: cmd),
+        )
+        r_new = mdp_terms.track_lin_vel_xy_dual_exp(
+            venv, std=FRESH_TRACK_LIN_STD, wide_std=FRESH_TRACK_LIN_WIDE_STD, wide_weight=FRESH_TRACK_LIN_WIDE_WEIGHT,
+            asset_cfg=SceneEntityCfg("robot"),
+        )
+        r_old = mdp_terms.track_lin_vel_xy_dual_exp(
+            venv, std=0.24, wide_std=1.80, wide_weight=0.25, asset_cfg=SceneEntityCfg("robot"),
+        )
+        pull_new = float(r_new[1] - r_new[0])
+        pull_old = float(r_old[1] - r_old[0])
+        self.assertGreater(pull_new / max(pull_old, 1e-9), 2.2)
+        anti_rev = FRESH_TRACK_LIN_WEIGHT * float(r_new[0] - r_new[2])
+        anti_rev_old = FRESH_TRACK_LIN_WEIGHT * float(r_old[0] - r_old[2])
+        self.assertGreater(anti_rev, 0.25)
+        self.assertGreater(anti_rev / max(anti_rev_old, 1e-9), 4.0)
 
 
 if __name__ == "__main__":

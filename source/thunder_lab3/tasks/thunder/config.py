@@ -13,11 +13,11 @@ import numpy as np
 import torch
 
 # Release version, task & schema identifiers
-VERSION = "0.0.14r"
+VERSION = "0.0.14s"
 LOCOMOTION_TASK_ID = "Thunder-Locomotion-v0"
 LEGACY_TASK_ID = "Thunder-Newpose-Newton3-v0"
 EXPERIMENT_NAME = "thunder_locomotion"
-TERRAIN_SCHEMA = "thunder_locomotion_v0_0_14r"
+TERRAIN_SCHEMA = "thunder_locomotion_v0_0_14s"
 PHYSICS_SCHEMA = "newton_mjwarp_triangle_v1"
 
 # PPO / MoE-CTS anti-divergence, annealing & blind-student balance
@@ -33,7 +33,7 @@ DESIRED_KL_FINAL = 0.006
 STUDENT_ENC_LR_INIT = 1.0e-3
 STUDENT_ENC_LR_FINAL = 6.0e-4         # Keeps blind Student MoE encoder tracking Actor late into 2000-iter fine-tunes
 TEACHER_ENV_RATIO = 0.32              # 32/68 split preserves L7-L9 24cm Teacher demos while giving blind Student strong rollout share
-SYMMETRY_MIRROR_LOSS_COEF = 0.04      # High-speed planar-only mirror loss locking 3.0 m/s symmetry without ever touching stair platforms
+SYMMETRY_MIRROR_LOSS_COEF = 0.035     # Proven 14j/14k gentle high-speed planar mirror (min_speed=1.15, 0 on stairs/standing)
 SYMMETRY_MIRROR_PLANAR_TOL_M = 0.03   # Max height-scan least-squares plane residual (m) qualifying as planar terrain for mirror loss
 SYMMETRY_MIRROR_MIN_SPEED_MPS = 1.15  # Exceeds max stair cmd_vx (1.0 m/s): 0% leakage onto flat stair approach platforms & Step-1 wet climbs!
 SMOOTH_TERRAIN_MIRROR_WEIGHT = 0.0    # Disabled (standalone Adam without PPO reward shrank mu->0 in 14l; use PPO smooth_leg_symmetry_l2 + high-speed mirror)
@@ -66,7 +66,7 @@ DEFAULT_ROBOT_FRICTION = 0.85              # Nominal dry concrete friction used 
 FRICTION_RANGE = (0.70, 1.60)              # Realistic dry indoor floor (0.70) to outdoor concrete/asphalt (1.60) for rubber tires
 CERAMIC_TILE_FRICTION_RANGE = (0.22, 0.58) # Wet tile, stainless stair nosing, damp marble, and ice-nosing (mu=0.25 in-distribution)
 CERAMIC_TILE_FRICTION_PROB = 0.25          # 25% uniform wet/low-friction envs on flat/slopes/down (+11% split = 0.36)
-STAIRS_UP_CERAMIC_FRICTION_PROB = 0.38     # Boosted 38% uniform wet/low-friction strictly on stairs_up (+11% split = 0.49 -> 24cm mu045 >= 8/10)
+STAIRS_UP_CERAMIC_FRICTION_PROB = 0.28     # Balanced 28% uniform wet/low-friction strictly on stairs_up (+11% split = 39% -> mu045>=8/10 without L1.8 curriculum collapse)
 SPLIT_FRICTION_PROB = 0.11                 # 11% L/R asymmetric split-mu envs (one side wet/ice, opposite side dry concrete)
 SPLIT_FRICTION_LOW_RANGE = (0.25, 0.45)    # Slick side of L/R split-mu contact surface
 SPLIT_FRICTION_HIGH_RANGE = (0.85, 1.25)   # Dry high-grip side of L/R split-mu contact surface
@@ -118,9 +118,12 @@ AGGRESSIVE_BURST_MIN_SPEED_ITER = 15000.0  # Enabled after initial high-speed cu
 PURE_YAW_SPIN_PROB = 0.35                  # Balanced stationary yaw-spin share preserving snappy 20-60 ms pure-yaw without diluting stairs/crossfall
 PURE_YAW_SPIN_MIN_RAD_S = 0.25
 PURE_YAW_SPIN_MAX_RAD_S = 2.2
-STANDSTILL_TO_YAW_SNAP_PROB = 0.50         # Direct (0,0,0) -> (0,0,+-wz) step-snap chance on burst terrains
+STANDSTILL_TO_YAW_SNAP_PROB = 0.35         # Direct (0,0,0) -> (0,0,+-wz) step-snap chance on burst terrains (leaves room for sprint step launches)
 STANDSTILL_TO_YAW_SNAP_MIN_RAD_S = 1.0
 STANDSTILL_TO_YAW_SNAP_MAX_RAD_S = 2.2
+STANDSTILL_TO_SPRINT_SNAP_PROB = 0.35      # Direct (0,0,0) -> (+2.0..+3.8,0,0) straight flat step-launch snap curing Student MoE reverse attractor
+STANDSTILL_TO_SPRINT_MIN_MPS = 2.0
+STANDSTILL_TO_SPRINT_MAX_MPS = 3.8
 FLAT_LOW_SPEED_BAND_PROB = 0.40            # 40% of flat non-burst moving resamples sample straight [0.25, 1.15] m/s, preserving full 3.0 m/s sprint coverage
 FLAT_LOW_SPEED_RANGE_MPS = (0.25, 1.15)    # Exact overlap band with stair commands (0.3/0.6/0.8/1.0 m/s) eliminating flat crouch & phantom-wall retreat
 STAIR_MID_STOP_PROB = 0.12                 # Legacy mid-stair stop-and-go probability retained for CLI/unit compatibility
@@ -160,7 +163,7 @@ STAIR_STANDSTILL_LEG_VEL_WEIGHT = 0.015    # Gentle leg-chatter damping on stair
 STAIR_STANDSTILL_GRACE_S = 0.45            # Free post-e-stop braking & single stabilizing step grace on steep stairs
 STAIR_STANDSTILL_MAX_PENALTY = 6.0         # Per-env cap on stair standstill hold penalty
 STAIR_STALL_PENALTY_WEIGHT = -4.2          # Strong anti-freeze guard un-freezing dn17_095 & dn24 top edges immediately on 13u warmstart
-STAIR_STALL_STAIRS_UP_SCALE = 1.25         # Extra 1.25x (-5.25 eff) anti-stall strictly on stairs_up breaking wet 24cm riser-rubbing stall
+STAIR_STALL_STAIRS_UP_SCALE = 1.10         # Gentle 1.10x (-4.62 eff) anti-stall strictly on stairs_up breaking wet 24cm riser-rubbing stall without rushing Step-1
 STAIR_STALL_MIN_CMD_MPS = 0.10             # Covers slow 0.15 m/s stair creep while keeping standing/e-stop strictly exempt
 STAIR_STALL_TARGET_PROGRESS_RATIO = 0.80   # Precision 80% progress floor lifting 17cm DN 0.95 & 24cm DN 0.65 tracking without rush slams
 STAIR_STALL_RETREAT_MAX_DEFICIT = 1.35     # Monotonic wrong-sign retreat guard (1.82x vs freeze 1.0x) killing -2.1 m/s recoil without reckless lunges
@@ -320,10 +323,10 @@ FRESH_JOINT_POS_LIMITS_WEIGHT = -2.4     # Balanced soft joint-limit guard keepi
 
 # All-terrain slight inward hip tuck (0.08 rad) + outward/over-inward barriers, deadbanded anti-rearing, flat levelness, and dual-scale velocity tracking
 FRESH_TRACK_LIN_WEIGHT = 4.50            # Restored 14o sweet-spot linear velocity weight on flat/down preserving h20<=1600 & vx30>=95%
-FRESH_TRACK_LIN_STAIRS_UP_SCALE = 1.15   # Terrain-gated 1.15x (5.175 eff) strictly on stairs_up unlocking 24cm wet mu045>=8/10 with 0 flat crouch heat
+FRESH_TRACK_LIN_STAIRS_UP_SCALE = 1.12   # Terrain-gated 1.12x (5.04 eff = 14p sweet spot) strictly on stairs_up unlocking 24cm wet mu045>=8/10
 FRESH_TRACK_LIN_STD = 0.24               # Tight 0.24 m/s precision core (3.7x sharper restorative pull vs 0.40, zero jitter within +-2%)
-FRESH_TRACK_LIN_WIDE_STD = 1.80          # Wide startup basin eliminating 0 -> +3.0 m/s flat step-launch deadzone (>0.015 pull from rest)
-FRESH_TRACK_LIN_WIDE_WEIGHT = 0.25       # Restored 14k 75/25 precision-vs-launch blend (with vel_gate removed, gives >=97% vx30 cleanly)
+FRESH_TRACK_LIN_WIDE_STD = 2.80          # Non-vanishing wide launch basin (+2.5x pull at err=3.0, +4.5x at 3.5, 10x anti-reverse wall vs 1.80)
+FRESH_TRACK_LIN_WIDE_WEIGHT = 0.30       # 70/30 precision-vs-launch blend killing 0->+3.0/-1.2 reverse latch with zero flat steady-cruise crouch heat
 FRESH_TRACK_LIN_WIDE_MIN_CMD_MPS = 0.30  # Keeps standstill zero-drift pure while accelerating 0.3..3.5 m/s launches
 FRESH_HIP_POS_PENALTY_WEIGHT = -0.90     # Strong smooth centering spring holding X-pose 6.3 deg inward stance across flat & stairs
 FRESH_HIP_TUCK_TARGET_RAD = 0.11         # Inward adduction target (+0.11 rad ~ 6.3 deg, ~49.0 cm track width matching X_POSE 0.12 rad)
@@ -499,9 +502,9 @@ FRESH_TERRAIN_PROPORTIONS: dict[str, float] = {
 # balanced 20.5% flat + 15.9% stairs_up (pyramid_stairs_inv) + 14.4% stairs_down (pyramid_stairs)
 # + 9.6% long_stairs_up + 9.6% wide_stairs_up + 3.2% wide_stairs_down for mu045>=8/10 & <=53.5 cm flat poise.
 STATIC_TERRAIN_ENV_MULTIPLIERS: dict[str, float] = {
-    "flat": 1.60,
-    "pyramid_stairs": 1.40,
-    "pyramid_stairs_inv": 1.55,
+    "flat": 1.65,
+    "pyramid_stairs": 1.45,
+    "pyramid_stairs_inv": 1.45,
     "long_stairs_up": 1.25,
     "wide_stairs_up": 1.25,
     "wide_stairs_down": 1.25,
