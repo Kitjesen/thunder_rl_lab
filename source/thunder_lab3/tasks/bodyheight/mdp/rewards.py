@@ -1113,6 +1113,74 @@ class BodyHeightWheelImpactForce(ManagerTermBase):
         return cost * t_scale
 
 
+class BodyHeightFootstepCadence(ManagerTermBase):
+    """Eliminate frantic 4.5 Hz choppy footsteps on flat/smooth floors without false positives on planted glide.
+
+    Tracks per-wheel peak air lift and ignores harmless 1-step (<6 mm, <35 ms) solver contact flicker
+    during planted 4-wheel gliding. Every real footstep touchdown pays a flat per-impact cost plus a
+    rapid-tap multiplier when last_air_time < min_calm_air_s (0.24 s):
+      - 0 Hz planted glide (0.08-0.26 m & smooth indoor tile): 0.00 / step
+      - 1.8 Hz calm whisper-stride (7/s, air ~0.25 s):        ~0.14 / step
+      - 4.5 Hz rapid pitter-patter (18/s, air ~0.10 s):       ~1.00 / step (~7x higher penalty!)
+    """
+
+    def __init__(self, cfg, env):
+        super().__init__(cfg, env)
+        self.air_peak_lift = torch.zeros((env.num_envs, 4), device=env.device, dtype=torch.float32)
+
+    def reset(self, env_ids=None):
+        ids = env_indices(env_ids, self.air_peak_lift.shape[0], self.air_peak_lift.device)
+        self.air_peak_lift[ids] = 0.0
+
+    def __call__(
+        self,
+        env,
+        asset_cfg: SceneEntityCfg,
+        sensor_cfg: SceneEntityCfg,
+        vel_command_name: str = "base_velocity",
+        height_command_name: str = "body_height",
+        force_threshold: float = 10.0,
+        min_step_lift_m: float = 0.006,
+        min_step_air_s: float = 0.035,
+        min_calm_air_s: float = 0.24,
+        rapid_scale: float = 2.6,
+        strafe_scale: float = 0.65,
+        smooth_slope_scale: float = 0.60,
+        uneven_scale: float = 0.15,
+        max_penalty: float = 8.0,
+    ) -> torch.Tensor:
+        sensor = env.scene.sensors[sensor_cfg.name]
+        forces = _contact_force_norm(sensor.data, sensor_cfg.body_ids)
+        grounded = forces > float(force_threshold)
+
+        foot_b = _wheel_pos_body(env, asset_cfg)
+        if foot_b is not None:
+            wheel_z = foot_b[:, :, 2]
+            z_gnd = torch.where(grounded, wheel_z, torch.full_like(wheel_z, 1.0e6)).amin(dim=1, keepdim=True)
+            any_gnd = grounded.any(dim=1, keepdim=True)
+            z_lift = torch.where(any_gnd, (wheel_z - z_gnd).clamp(min=0.0, max=0.15), torch.zeros_like(wheel_z))
+        else:
+            z_lift = torch.zeros_like(forces)
+
+        prev_peak = self.air_peak_lift
+        self.air_peak_lift = torch.where(~grounded, torch.maximum(prev_peak, z_lift), torch.zeros_like(prev_peak))
+
+        first_contact = tensor(sensor.compute_first_contact(env.step_dt))[:, sensor_cfg.body_ids] > 0.5
+        last_air = tensor(sensor.data.last_air_time)[:, sensor_cfg.body_ids]
+        real_step = first_contact & ((prev_peak > float(min_step_lift_m)) | (last_air >= float(min_step_air_s)))
+
+        short_frac = ((float(min_calm_air_s) - last_air) / 0.20).clamp(0.0, 1.2)
+        per_hit = (1.0 + float(rapid_scale) * short_frac) * real_step.to(dtype=forces.dtype)
+        raw = per_hit.sum(dim=1).clamp(max=float(max_penalty))
+
+        h_cmd = env.command_manager.get_command(height_command_name)[:, 0]
+        cmd_vel = env.command_manager.get_command(vel_command_name)
+        strafe_g = strafe_motion_gate(h_cmd, cmd_vel).to(dtype=raw.dtype)
+        mode_scale = 1.0 - (1.0 - float(strafe_scale)) * strafe_g
+        t_scale = _terrain_tier_scale(env, 1.0, smooth_slope_scale, uneven_scale).to(dtype=raw.dtype)
+        return raw * mode_scale * t_scale
+
+
 def bodyheight_airborne_wheel_spin_l2(
     env,
     asset_cfg: SceneEntityCfg,
@@ -1276,8 +1344,8 @@ class BodyHeightPureYawTrotRhythm(ManagerTermBase):
 
         upright = _upright_gate(env)
         strafe_total = (0.35 * unload_score + 0.25 * trot_f + 1.10 * strafe_lift_score + 0.50 * rhythm_bonus) * balance * strafe_track_q * upright
-        # ZERO rhythm_bonus / first_contact bribe on tall spot-yaw -> smooth whisper-soft glide-unload!
-        whisper_total = (0.65 * unload_score + 0.20 * trot_f + 0.65 * whisper_lift_score) * balance * yaw_track_q * upright
+        # ZERO rhythm_bonus / first_contact bribe on tall spot-yaw -> smooth calm whisper-glide (never bribes stepping on slick tile!)
+        whisper_total = (0.50 * unload_score + 0.15 * trot_f + 0.45 * whisper_lift_score) * balance * yaw_track_q * upright
         return elev_trot_g * strafe_total + whisper_yaw_g * whisper_total
 
 

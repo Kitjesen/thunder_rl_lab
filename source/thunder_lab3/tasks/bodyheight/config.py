@@ -130,8 +130,8 @@ LOW_HEIGHT_OOD_YAW_CMD_PROB = 0.25     # 25% flat yaw resamples feed unclamped u
 # W/(2h) = 0.52 at 0.46 m -> whisper-soft 1.5 cm low-skim weight-transfer turning above 0.29 m, zero capsizing & zero loud stomping!)
 LOW_YAW_ANTIVIB_TAPER_START_M = 0.165  # Low-stance thigh-sag geometric headroom taper start
 LOW_YAW_ANTIVIB_END_M = 0.185          # Low-stance thigh-sag geometric headroom taper end
-PLANTED_YAW_TAPER_START_M = 0.250      # Full 1.0 zero-stomp pure 4-wheel planted yaw & carving across 0.08-0.25 m
-PLANTED_YAW_END_M = 0.290              # Smooth unit-sum crossfade 0.25-0.29 m into tall whisper-glide zone
+PLANTED_YAW_TAPER_START_M = 0.260      # Full 1.0 zero-stomp pure 4-wheel planted yaw & carving across 0.08-0.26 m
+PLANTED_YAW_END_M = 0.300              # Smooth unit-sum crossfade 0.26-0.30 m into tall whisper-glide zone
 WHISPER_YAW_TARGET_LIFT_M = 0.016      # Ultra-low 1.6 cm skim lift ceiling for 0.29-0.52 m whisper-soft turning (3x lower than v0.4.3!)
 
 # Command mode probabilities (sum to 1.0; v0.4.3 adds dedicated pure-carving & boosts long straight endurance)

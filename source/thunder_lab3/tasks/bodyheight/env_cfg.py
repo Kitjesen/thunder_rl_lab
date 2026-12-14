@@ -103,6 +103,7 @@ from .config import (
 )
 from .mdp.observations import NoisyBodyHeightFrame, bodyheight_critic_frame
 from .mdp.rewards import (
+    BodyHeightFootstepCadence,
     BodyHeightLegActionSmoothness,
     BodyHeightLowYawAntiVibration,
     BodyHeightPureYawTrotRhythm,
@@ -410,14 +411,24 @@ class BodyHeightRewardsCfg:
     )
     contact_forces = RewardTermCfg(
         func=BodyHeightWheelImpactForce,
-        weight=-1.60,
-        params={"threshold_n": 245.0, "touchdown_threshold_n": 185.0, "scale_n": 85.0, "sensor_cfg": WHEEL_CONTACTS},
+        weight=-1.45,
+        params={"threshold_n": 245.0, "touchdown_threshold_n": 195.0, "scale_n": 85.0, "sensor_cfg": WHEEL_CONTACTS},
+    )
+    footstep_cadence_l2 = RewardTermCfg(
+        func=BodyHeightFootstepCadence,
+        weight=-1.45,
+        params={
+            "asset_cfg": WHEEL_SLIP_ROBOT,
+            "sensor_cfg": WHEEL_CONTACTS,
+            "vel_command_name": "base_velocity",
+            "height_command_name": "body_height",
+        },
     )
     touchdown_velocity_l2 = RewardTermCfg(
         func=thunder_mdp.TouchdownVelocity,
-        weight=-4.50,
+        weight=-3.80,
         params={
-            "velocity_threshold": 0.05,
+            "velocity_threshold": 0.06,
             "sensor_cfg": WHEEL_CONTACTS,
             "asset_cfg": SceneEntityCfg("robot", body_names=list(WHEEL_BODIES), preserve_order=True),
             "stairs_down_scale": 1.0,

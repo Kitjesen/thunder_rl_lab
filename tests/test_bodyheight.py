@@ -181,14 +181,14 @@ def test_bodyheight_config_and_fk_symmetry():
     )
     assert VERSION == "0.4.4"
     assert 0.15 <= LOW_HEIGHT_OOD_YAW_CMD_PROB <= 0.50
-    g_hs = torch.tensor([0.08, 0.165, 0.175, 0.25, 0.27, 0.29, 0.40, 0.08, 0.08, 0.14])
+    g_hs = torch.tensor([0.08, 0.165, 0.175, 0.26, 0.28, 0.30, 0.40, 0.08, 0.08, 0.14])
     g_cmds = torch.tensor([
         [0.0, 0.0, 0.9],   # 0.08 m pure yaw -> low=1.0, planted=1.0, whisper=0.0, elev=0.0
         [0.0, 0.0, -2.0],  # 0.165 m boundary OOD -> low=1.0, planted=1.0, whisper=0.0, elev=0.0
         [0.0, 0.0, 1.5],   # 0.175 m pure yaw -> low=0.5, planted=1.0, whisper=0.0, elev=0.0
-        [0.0, 0.0, 1.5],   # 0.25 m pure yaw -> planted=1.0, whisper=0.0 (exact tipping boundary!)
-        [0.0, 0.0, 1.5],   # 0.27 m pure yaw -> planted=0.5, whisper=0.5 (smooth unit-sum crossfade!)
-        [0.0, 0.0, 1.5],   # 0.29 m pure yaw -> planted=0.0, whisper=1.0 (whisper-soft glide zone!)
+        [0.0, 0.0, 1.5],   # 0.26 m pure yaw -> planted=1.0, whisper=0.0 (exact tipping boundary!)
+        [0.0, 0.0, 1.5],   # 0.28 m pure yaw -> planted=0.5, whisper=0.5 (smooth unit-sum crossfade!)
+        [0.0, 0.0, 1.5],   # 0.30 m pure yaw -> planted=0.0, whisper=1.0 (whisper-soft glide zone!)
         [0.0, 0.0, 1.5],   # 0.40 m pure yaw -> planted=0.0, whisper=1.0, elev=0.0
         [0.0, 0.0, 0.0],   # standstill -> 0.0
         [1.8, 0.0, 0.0],   # straight sprint -> 0.0
@@ -212,8 +212,8 @@ def test_bodyheight_config_and_fk_symmetry():
     w_sy = high_whisper_yaw_gate(torch.tensor([0.40]), torch.tensor([[0.0, 0.6, 0.6]]))
     e_sy = elevated_trot_gate(torch.tensor([0.40]), torch.tensor([[0.0, 0.6, 0.6]]))
     assert p_sy[0].item() == 0.0 and w_sy[0].item() == 0.0 and abs(e_sy[0].item() - 1.0) < 1e-5
-    # high_carve_gate separates low planted curves (0.08-0.25 m) from tall curves (0.29-0.52 m)
-    hc_test = high_carve_gate(torch.tensor([0.22, 0.27, 0.40]), torch.tensor([[1.8, 0.0, 0.8], [1.8, 0.0, 0.8], [1.8, 0.0, 0.8]]))
+    # high_carve_gate separates low planted curves (0.08-0.26 m) from tall curves (0.30-0.52 m)
+    hc_test = high_carve_gate(torch.tensor([0.25, 0.28, 0.40]), torch.tensor([[1.8, 0.0, 0.8], [1.8, 0.0, 0.8], [1.8, 0.0, 0.8]]))
     assert hc_test[0].item() == 0.0 and abs(hc_test[1].item() - 0.5) < 1e-5 and abs(hc_test[2].item() - 1.0) < 1e-5
     # Elevated lateral strafe activates elevated_trot_gate smoothly across 0.165-0.185 m when |vx| is low,
     # while decoupling high-speed diagonal/omni runs (|vx| >= 1.1 m/s) from spot-trot rhythm!
