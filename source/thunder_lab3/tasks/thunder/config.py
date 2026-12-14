@@ -13,11 +13,11 @@ import numpy as np
 import torch
 
 # Release version, task & schema identifiers
-VERSION = "0.0.14q"
+VERSION = "0.0.14r"
 LOCOMOTION_TASK_ID = "Thunder-Locomotion-v0"
 LEGACY_TASK_ID = "Thunder-Newpose-Newton3-v0"
 EXPERIMENT_NAME = "thunder_locomotion"
-TERRAIN_SCHEMA = "thunder_locomotion_v0_0_14q"
+TERRAIN_SCHEMA = "thunder_locomotion_v0_0_14r"
 PHYSICS_SCHEMA = "newton_mjwarp_triangle_v1"
 
 # PPO / MoE-CTS anti-divergence, annealing & blind-student balance
@@ -65,7 +65,8 @@ TERRAIN_BASE_FRICTION = 0.01               # Static terrain floor mu so MJWarp w
 DEFAULT_ROBOT_FRICTION = 0.85              # Nominal dry concrete friction used in eval/play when material DR is off
 FRICTION_RANGE = (0.70, 1.60)              # Realistic dry indoor floor (0.70) to outdoor concrete/asphalt (1.60) for rubber tires
 CERAMIC_TILE_FRICTION_RANGE = (0.22, 0.58) # Wet tile, stainless stair nosing, damp marble, and ice-nosing (mu=0.25 in-distribution)
-CERAMIC_TILE_FRICTION_PROB = 0.25          # 25% uniform wet/low-friction envs (+11% split = 0.36 exact 14k_m1251 wet/ice ceiling -> mu045>=8/10 & C5_04 PASS)
+CERAMIC_TILE_FRICTION_PROB = 0.25          # 25% uniform wet/low-friction envs on flat/slopes/down (+11% split = 0.36)
+STAIRS_UP_CERAMIC_FRICTION_PROB = 0.38     # Boosted 38% uniform wet/low-friction strictly on stairs_up (+11% split = 0.49 -> 24cm mu045 >= 8/10)
 SPLIT_FRICTION_PROB = 0.11                 # 11% L/R asymmetric split-mu envs (one side wet/ice, opposite side dry concrete)
 SPLIT_FRICTION_LOW_RANGE = (0.25, 0.45)    # Slick side of L/R split-mu contact surface
 SPLIT_FRICTION_HIGH_RANGE = (0.85, 1.25)   # Dry high-grip side of L/R split-mu contact surface
@@ -159,6 +160,7 @@ STAIR_STANDSTILL_LEG_VEL_WEIGHT = 0.015    # Gentle leg-chatter damping on stair
 STAIR_STANDSTILL_GRACE_S = 0.45            # Free post-e-stop braking & single stabilizing step grace on steep stairs
 STAIR_STANDSTILL_MAX_PENALTY = 6.0         # Per-env cap on stair standstill hold penalty
 STAIR_STALL_PENALTY_WEIGHT = -4.2          # Strong anti-freeze guard un-freezing dn17_095 & dn24 top edges immediately on 13u warmstart
+STAIR_STALL_STAIRS_UP_SCALE = 1.25         # Extra 1.25x (-5.25 eff) anti-stall strictly on stairs_up breaking wet 24cm riser-rubbing stall
 STAIR_STALL_MIN_CMD_MPS = 0.10             # Covers slow 0.15 m/s stair creep while keeping standing/e-stop strictly exempt
 STAIR_STALL_TARGET_PROGRESS_RATIO = 0.80   # Precision 80% progress floor lifting 17cm DN 0.95 & 24cm DN 0.65 tracking without rush slams
 STAIR_STALL_RETREAT_MAX_DEFICIT = 1.35     # Monotonic wrong-sign retreat guard (1.82x vs freeze 1.0x) killing -2.1 m/s recoil without reckless lunges
@@ -222,7 +224,7 @@ STAIR_STRAIGHT_VY_WEIGHT = 10.0            # Tightened course-perpendicular velo
 STAIR_STRAIGHT_WZ_DEADBAND_RAD_S = 0.15    # +-0.15 rad/s free band so brisk alternating stair steps pay zero penalty while yaw kicks are damped
 STAIR_STRAIGHT_WZ_WEIGHT = 1.5             # Excess yaw-rate damping above +-0.15 rad/s deadband
 STAIR_STRAIGHT_DOWN_SCALE = 0.70           # Crisp straight-course alignment on stairs_down while keeping descent fluid
-FLAT_STRAIGHT_COURSE_SCALE = 1.15          # Clean flat straight-line heading & lateral-drift lock (-1.78 eff; paired with full-speed PPO terrain mirror)
+FLAT_STRAIGHT_COURSE_SCALE = 1.25          # Crisp flat straight-line heading & lateral-drift lock (-1.94 eff; without 0-speed mirror step collapse)
 STAIR_STRAIGHT_MAX_PENALTY = 5.0
 STAIR_STRAIGHT_ALIGN_BONUS_WEIGHT = 0.85   # Restored 14o positive speed x straightness reward locking straight 24cm climbs cleanly
 STAIR_STRAIGHT_ALIGN_YAW_STD_RAD = 0.042   # 2.4 deg Gaussian width so +5.8 deg crooked loses 99.7% of the alignment bonus while smooth 1 deg climbs score high
@@ -231,9 +233,9 @@ STAIR_RISER_IMPACT_THRESHOLD_N = 300.0     # Free <=300 N brisk climbing touches
 STAIR_RISER_IMPACT_SCALE_N = 250.0         # Smooth quadratic excess scale curbing heavy riser ramming on long/wide stairs
 STAIR_RISER_IMPACT_WEIGHT = -0.25          # Balanced riser anti-slam discipline without inducing airborne hover-dodging or Step-1 belly slams
 STAIR_RISER_IMPACT_MAX_PENALTY = 8.0
-HIP_TORQUE_DEADBAND_NM = 15.5              # Clears 5-15 Nm upright flat cruising (holding <=53.5 cm track) while capping 20-26 Nm static clamping
+HIP_TORQUE_DEADBAND_NM = 18.0              # Clears 14-18 Nm upright rear-hip holding torque for <=53.5 cm track while capping 20-26 Nm pinching heat
 HIP_TORQUE_DEADBAND_WEIGHT = -1.8e-3       # Balanced hip clamping guard above deadband
-HIP_TORQUE_FLAT_SCALE = 1.35               # Gentle 1.35x flat-only anti-pinch cutting 14k's 24 Nm rear tire pinching without loosening <=53.5 cm track
+HIP_TORQUE_FLAT_SCALE = 1.20               # Gentle 1.20x flat-only anti-pinch cutting >18 Nm pinching without inducing 57.9 cm rear splay
 HIP_TORQUE_NON_SMOOTH_SCALE = 0.25         # Gentle 0.25x straight-stair hip anti-pinch above 15.5 Nm eliminating static inward tire clamping
 HIP_TORQUE_NON_SMOOTH_DEADBAND_NM = 15.5   # Clears normal <=15.5 Nm stair lateral bracing while trimming heavy static inward tire clamping
 HIP_TORQUE_DEADBAND_MAX_PENALTY = 5000.0   # Per-env cap bounding extreme collision torque spikes
@@ -280,8 +282,8 @@ STAIR_UPRIGHT_COS_FLOOR = -0.15            # Non-vanishing linear gradient floor
 STAIR_UPRIGHT_TARGET_LAG_M = 0.06          # Crisp 6 cm trailing wheel lag target keeping wheels under hips without downhill roll wobble
 STAIR_UPRIGHT_LAG_STD_M = 0.07             # Smooth Gaussian core pulling trailing wheels cleanly under hips
 STAIR_UPRIGHT_LAG_SPAN_M = 0.42            # Non-vanishing linear gradient span out to 48 cm behind hip (covers worst-case 42 cm drag)
-STAIR_UPRIGHT_DOWN_TARGET_PITCH_DEG = 21.0 # Refined downhill chassis poise holding DN24 pit<=27.5 deg while lifting clr>=35.5 cm & car>=0.95 (exempt >40 deg shove)
-STAIR_UPRIGHT_DOWN_PITCH_STD_DEG = 5.5     # Smooth Gaussian taper above 21 deg downhill pitch
+STAIR_UPRIGHT_DOWN_TARGET_PITCH_DEG = 19.0 # Restores crisp 14o downhill chassis poise (DN24 pit<=27 deg) eliminating 14q's 29.4-30.1 deg nose-dive
+STAIR_UPRIGHT_DOWN_PITCH_STD_DEG = 4.5     # Tight Gaussian taper above 19 deg downhill pitch (exempt >40 deg shove)
 STAIR_UPRIGHT_TARGET_ROLL_DEG = 3.5        # Restored 14k stairs_up roll poise band preserving 0/10 24cm & 8/10 wet mu045 (exempt oblique/turns/shove)
 STAIR_UPRIGHT_ROLL_STD_DEG = 4.0           # Restored 14k stairs_up roll poise scale
 STAIR_UPRIGHT_DOWN_TARGET_ROLL_DEG = 2.8   # Downhill-only tighter roll poise trimming 14k's 4.7 deg DN24 roll to <=3.5 deg without touching stairs_up
@@ -317,7 +319,8 @@ FRESH_WHEEL_TORQUES_L2_WEIGHT = -1.5e-4  # Lowered 5x from -7.5e-4 so 40-deg slo
 FRESH_JOINT_POS_LIMITS_WEIGHT = -2.4     # Balanced soft joint-limit guard keeping C8_02 anti-flip bracing & oblique Step-1 lift unblocked
 
 # All-terrain slight inward hip tuck (0.08 rad) + outward/over-inward barriers, deadbanded anti-rearing, flat levelness, and dual-scale velocity tracking
-FRESH_TRACK_LIN_WEIGHT = 4.50            # Restored 14o sweet-spot linear velocity weight preserving h20<=1550, UP24 clr>=32.5 cm & vx30>=95%
+FRESH_TRACK_LIN_WEIGHT = 4.50            # Restored 14o sweet-spot linear velocity weight on flat/down preserving h20<=1600 & vx30>=95%
+FRESH_TRACK_LIN_STAIRS_UP_SCALE = 1.15   # Terrain-gated 1.15x (5.175 eff) strictly on stairs_up unlocking 24cm wet mu045>=8/10 with 0 flat crouch heat
 FRESH_TRACK_LIN_STD = 0.24               # Tight 0.24 m/s precision core (3.7x sharper restorative pull vs 0.40, zero jitter within +-2%)
 FRESH_TRACK_LIN_WIDE_STD = 1.80          # Wide startup basin eliminating 0 -> +3.0 m/s flat step-launch deadzone (>0.015 pull from rest)
 FRESH_TRACK_LIN_WIDE_WEIGHT = 0.25       # Restored 14k 75/25 precision-vs-launch blend (with vel_gate removed, gives >=97% vx30 cleanly)
@@ -334,10 +337,10 @@ FRESH_HIP_OVER_INWARD_RAD = 0.16         # Guard threshold (9.2 deg) giving +0.0
 FRESH_HIP_OVER_INWARD_L2_SCALE = 4.0     # Quadratic wall past 0.16 rad inward adduction to prevent knee-knocking/over-pinching
 FRESH_HIP_STAIR_YAW_WALL_SCALE = 0.15    # Relaxes outward/over-inward hip walls to 0.15x on stair turns (|cmd_wz|>=0.25), unlocking +-0.40 rad swing
 FRESH_HIP_STAIR_YAW_SCALE = 0.35         # Relaxes overall hip deviation cost to 0.35x strictly on active stair turns (1.0x on flat & straight)
-FLAT_MOVE_HIP_OUTWARD_MARGIN_RAD = 0.095 # 51.8 cm rolling track margin overlapping |tau_hip|<=15.5 Nm zero-pinch zone (holds <=53.5 cm without 24 Nm heat)
+FLAT_MOVE_HIP_OUTWARD_MARGIN_RAD = 0.105 # 50.5 cm rolling track margin paired with 18 Nm hip deadband locking front & rear track <=53.5 cm
 FLAT_MOVE_HIP_OUTWARD_L1_EXTRA = 3.0     # Restored 14k L1 restoring slope pulling flat front/rear tracks inside <=53.5 cm
-FLAT_MOVE_HIP_OUTWARD_L2_EXTRA = 26.0    # Restored 14k quadratic restoring slope preventing 14m's 59.5 cm flat rear splay
-FLAT_MOVE_HIP_REAR_OUTWARD_SCALE = 1.35  # Restored 14o cool-hip 1.35x rear-hip anti-splay pull holding <=54 cm without 24 Nm pinching heat
+FLAT_MOVE_HIP_OUTWARD_L2_EXTRA = 34.0    # Stronger quadratic anti-splay slope eliminating 14q m1250's 57.5/57.9 cm rear wheel splay rebound
+FLAT_MOVE_HIP_REAR_OUTWARD_SCALE = 1.55  # Dedicated 1.55x rear-hip anti-splay guard locking DRY/TILE trkR <= 53.5 cm while 18 Nm deadband keeps hips cool
 FLAT_MOVE_HIP_MIN_SPEED_MPS = 0.0        # Active across full flat speed range (standstill through 3.5 m/s)
 STAIR_UP_HIP_OUTWARD_MARGIN_RAD = 0.0    # Neutral vertical margin (disabled extra wall on stairs_up to restore wet mu045 & C5_04 bracing)
 STAIR_UP_HIP_OUTWARD_L1_EXTRA = 0.0      # Disabled extra stairs_up hip wall restoring full lateral bracing on wet mu045 / split-mu C5_04
@@ -493,12 +496,12 @@ FRESH_TERRAIN_PROPORTIONS: dict[str, float] = {
     name: cols / float(FRESH_TERRAIN_NUM_COLS) for name, cols in FRESH_TERRAIN_COL_COUNTS.items()
 }
 # Immutable static env-share multipliers applied once at iter=0 (0% mesh change, 0% mid-run mutation):
-# balanced 19.9% flat + 15.4% stairs_down + 14.3% stairs_up + 10.0% long_stairs_up + 10.0% wide_stairs_up
-# locking mu045>=8/10, wide45=10/10, and full-speed PPO terrain-masked flat symmetry simultaneously.
+# balanced 20.5% flat + 15.9% stairs_up (pyramid_stairs_inv) + 14.4% stairs_down (pyramid_stairs)
+# + 9.6% long_stairs_up + 9.6% wide_stairs_up + 3.2% wide_stairs_down for mu045>=8/10 & <=53.5 cm flat poise.
 STATIC_TERRAIN_ENV_MULTIPLIERS: dict[str, float] = {
-    "flat": 1.50,
-    "pyramid_stairs": 1.45,
-    "pyramid_stairs_inv": 1.35,
+    "flat": 1.60,
+    "pyramid_stairs": 1.40,
+    "pyramid_stairs_inv": 1.55,
     "long_stairs_up": 1.25,
     "wide_stairs_up": 1.25,
     "wide_stairs_down": 1.25,
@@ -1215,6 +1218,7 @@ def sample_ceramic_tile_floor_friction(
     right_shape_mask: torch.Tensor | None = None,
     split_low_range: tuple[float, float] = SPLIT_FRICTION_LOW_RANGE,
     split_high_range: tuple[float, float] = SPLIT_FRICTION_HIGH_RANGE,
+    low_prob_per_env: torch.Tensor | None = None,
     device: str | torch.device = "cpu",
     dtype: torch.dtype = torch.float32,
 ) -> torch.Tensor:
@@ -1248,7 +1252,13 @@ def sample_ceramic_tile_floor_friction(
         return torch.empty((n_env, n_shp), device=device, dtype=dtype)
 
     regime_u = torch.rand((n_env, 1), device=device, dtype=dtype)
-    is_low = regime_u < p_low
+    if low_prob_per_env is not None:
+        p_low_t = low_prob_per_env.to(device=device, dtype=dtype).view(n_env, 1)
+        if bool((p_low_t < 0.0).any()) or bool(((p_low_t + p_split) > 1.0 + 1.0e-9).any()):
+            raise ValueError("low_prob_per_env must satisfy 0 <= p_low and p_low + split_prob <= 1")
+    else:
+        p_low_t = p_low
+    is_low = regime_u < p_low_t
     low_mu = lo_a + (lo_b - lo_a) * torch.rand((n_env, 1), device=device, dtype=dtype)
     high_mu = hi_a + (hi_b - hi_a) * torch.rand((n_env, 1), device=device, dtype=dtype)
     env_mu = torch.where(is_low, low_mu, high_mu).expand(n_env, n_shp).clone()
@@ -1257,7 +1267,7 @@ def sample_ceramic_tile_floor_friction(
         l_mask = left_shape_mask.to(device=device, dtype=torch.bool).view(1, n_shp)
         r_mask = right_shape_mask.to(device=device, dtype=torch.bool).view(1, n_shp)
         if bool(l_mask.any()) and bool(r_mask.any()):
-            is_split = (regime_u >= p_low) & (regime_u < (p_low + p_split))
+            is_split = (regime_u >= p_low_t) & (regime_u < (p_low_t + p_split))
             if bool(is_split.any()):
                 left_is_slick = torch.rand((n_env, 1), device=device, dtype=dtype) < 0.5
                 s_low = sl_a + (sl_b - sl_a) * torch.rand((n_env, 1), device=device, dtype=dtype)

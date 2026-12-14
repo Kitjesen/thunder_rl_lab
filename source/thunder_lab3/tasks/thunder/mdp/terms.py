@@ -426,14 +426,16 @@ def track_lin_vel_xy_dual_exp(
     wide_std: float = FRESH_TRACK_LIN_WIDE_STD,
     wide_weight: float = FRESH_TRACK_LIN_WIDE_WEIGHT,
     wide_min_cmd: float = FRESH_TRACK_LIN_WIDE_MIN_CMD_MPS,
+    stairs_up_scale: float = 1.0,
     command_name: str = "base_velocity",
     asset_cfg: SceneEntityCfg = SceneEntityCfg("robot"),
 ) -> torch.Tensor:
     """Dual-scale planar velocity tracking: sharp steady core plus wide launch basin.
 
     Eliminates the zero-gradient deadzone on 0 -> +3.0 m/s flat step jumps (exp(-9/0.25) ~ 2e-16)
-    while tightening the narrow core (std=0.40) so 17/24 cm stairs and 0.3/0.6 m/s low-speed flat
-    commands hold crisp 90-100% velocity tracking.
+    while tightening the narrow core (std=0.24) so 17/24 cm stairs and 0.3/0.6 m/s low-speed flat
+    commands hold crisp 90-100% velocity tracking. Optional ``stairs_up_scale`` boosts pull
+    strictly on ``STAIRS_UP_TERRAINS`` to unlock steep wet 24 cm climbs without inflating flat heat.
     """
     asset = env.scene[asset_cfg.name]
     cmd_xy = env.command_manager.get_command(command_name)[:, :2]
@@ -448,7 +450,11 @@ def track_lin_vel_xy_dual_exp(
         w_wide = float(wide_weight)
     narrow = torch.exp(-err_sq / (float(std) ** 2))
     wide = torch.exp(-err_sq / (float(wide_std) ** 2))
-    return (1.0 - w_wide) * narrow + w_wide * wide
+    res = (1.0 - w_wide) * narrow + w_wide * wide
+    if float(stairs_up_scale) != 1.0 and hasattr(env, "num_envs") and hasattr(env, "device"):
+        on_up = _terrain_type_mask(env, STAIRS_UP_TERRAINS)
+        res = torch.where(on_up, res * float(stairs_up_scale), res)
+    return res
 
 
 def track_ang_vel_z_dual_exp(
@@ -2729,6 +2735,7 @@ def stair_stall_penalty_l2(
     target_progress_ratio: float = STAIR_STALL_TARGET_PROGRESS_RATIO,
     max_deficit: float = STAIR_STALL_RETREAT_MAX_DEFICIT,
     stair_terrains: tuple[str, ...] = STAIRS_UP_TERRAINS + STAIRS_DOWN_TERRAINS,
+    stairs_up_scale: float = 1.0,
     grace_steps: int = 20,
     transient_grace_s: float = 0.40,
 ) -> torch.Tensor:
@@ -2769,6 +2776,9 @@ def stair_stall_penalty_l2(
         if timer is not None:
             active = active & (timer <= (1.5 - float(transient_grace_s) + 1.0e-5))
     on_stairs = _terrain_type_mask(env, stair_terrains)
+    if float(stairs_up_scale) != 1.0:
+        on_up = _terrain_type_mask(env, STAIRS_UP_TERRAINS)
+        cost = torch.where(on_up, cost * float(stairs_up_scale), cost)
     return torch.where(on_stairs & active, cost, 0.0)
 
 

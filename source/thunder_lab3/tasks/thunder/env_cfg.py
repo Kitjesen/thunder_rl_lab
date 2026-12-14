@@ -124,6 +124,7 @@ from .config import (
     FRESH_TOUCHDOWN_STAIR_TURN_SCALE,
     FRESH_TOUCHDOWN_VEL_THRESHOLD_MPS,
     FRESH_TOUCHDOWN_VEL_WEIGHT,
+    FRESH_TRACK_LIN_STAIRS_UP_SCALE,
     FRESH_TRACK_LIN_STD,
     FRESH_TRACK_LIN_WEIGHT,
     FRESH_TRACK_LIN_WIDE_MIN_CMD_MPS,
@@ -227,6 +228,7 @@ from .config import (
     STAIR_RISER_IMPACT_WEIGHT,
     STAIR_STALL_MIN_CMD_MPS,
     STAIR_STALL_PENALTY_WEIGHT,
+    STAIR_STALL_STAIRS_UP_SCALE,
     STAIR_STALL_TARGET_PROGRESS_RATIO,
     STAIR_STANDSTILL_AIR_WHEEL_WEIGHT,
     STAIR_STANDSTILL_GRACE_S,
@@ -460,7 +462,8 @@ class FreshRewardsCfg(RewardsCfg):
     track_lin_vel_xy_exp=RewardTermCfg(func=mdp.track_lin_vel_xy_dual_exp,weight=FRESH_TRACK_LIN_WEIGHT,
         params={'command_name':'base_velocity','std':FRESH_TRACK_LIN_STD,
                 'wide_std':FRESH_TRACK_LIN_WIDE_STD,'wide_weight':FRESH_TRACK_LIN_WIDE_WEIGHT,
-                'wide_min_cmd':FRESH_TRACK_LIN_WIDE_MIN_CMD_MPS})
+                'wide_min_cmd':FRESH_TRACK_LIN_WIDE_MIN_CMD_MPS,
+                'stairs_up_scale':FRESH_TRACK_LIN_STAIRS_UP_SCALE})
     track_ang_vel_z_exp=RewardTermCfg(func=mdp.track_ang_vel_z_dual_exp,weight=FRESH_TRACK_YAW_WEIGHT,
         params={'command_name':'base_velocity','std':FRESH_TRACK_YAW_STD,
                 'wide_std':FRESH_TRACK_YAW_WIDE_STD,'wide_weight':FRESH_TRACK_YAW_WIDE_WEIGHT,
@@ -672,7 +675,8 @@ class FreshRewardsCfg(RewardsCfg):
                 'max_penalty':AIRBORNE_WHEEL_SPIN_MAX_PENALTY})
     stair_stall_penalty_l2=RewardTermCfg(func=mdp.stair_stall_penalty_l2,weight=STAIR_STALL_PENALTY_WEIGHT,
         params={'command_name':'base_velocity','min_cmd_mps':STAIR_STALL_MIN_CMD_MPS,
-                'target_progress_ratio':STAIR_STALL_TARGET_PROGRESS_RATIO})
+                'target_progress_ratio':STAIR_STALL_TARGET_PROGRESS_RATIO,
+                'stairs_up_scale':STAIR_STALL_STAIRS_UP_SCALE})
     stair_standstill_hold_l2=RewardTermCfg(func=mdp.stair_standstill_hold_l2,weight=STAIR_STANDSTILL_HOLD_WEIGHT,
         params={'asset_cfg':LEGS,'sensor_cfg':WHEEL_CONTACTS,'command_name':'base_velocity',
                 'force_threshold':FRESH_WHEEL_CONTACT_THRESHOLD_N,

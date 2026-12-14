@@ -835,27 +835,18 @@ class ThunderMoeCtsRunner(MoeCtsRunner):
         self.terminal_bootstraps = 0
         self.alg.update = counted_update
         self.alg.process_env_step = terminal_process
-        terrain_mirror_adapter = None
-        if (
-            self._native_run
-            and float(getattr(self.alg, "mirror_loss_coef", 0.0)) > 0.0
-            and getattr(self.alg, "symmetry", None) is not None
-            and hasattr(self.alg, "act")
-            and hasattr(self.alg, "_mini_batch_generator")
-            and hasattr(self.alg, "_mirror_planar_mask")
-        ):
-            raw_env = getattr(self.env, "unwrapped", self.env)
-            terrain_mirror_adapter = TerrainMaskedPpoMirror(self.alg, raw_env)
-            terrain_mirror_adapter.install()
+        # v0.0.14r: TerrainMaskedPpoMirror (min_speed_mps=0.0) REMOVED — applying mirror_loss at 0 m/s
+        # expanded the unnormalized batch mask ~6x across standing/step/strafe/yaw and broke instant
+        # step commands (vx=+3.0 -> -1.01 m/s, vy=+0.6 -> 0, wz=+-2.0 -> 0). Keep clean upstream
+        # planar_mask (SYMMETRY_MIRROR_MIN_SPEED_MPS = 1.15).
+        if self._native_run:
             print(
-                f"NEWPOSE_TERRAIN_MASKED_PPO_MIRROR enabled=True terrains={SMOOTH_MIRROR_TERRAINS} speed_range=all",
+                "NEWPOSE_TERRAIN_MASKED_PPO_MIRROR enabled=False (reverted to upstream planar_mask min_speed=1.15)",
                 flush=True,
             )
         try:
             return super().learn(num_learning_iterations, init_at_random_ep_len)
         finally:
-            if terrain_mirror_adapter is not None:
-                terrain_mirror_adapter.uninstall()
             self.alg.update = upstream_update
             self.alg.process_env_step = upstream_process
             self.current_learning_iteration = self.completed_updates

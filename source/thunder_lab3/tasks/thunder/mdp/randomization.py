@@ -49,6 +49,7 @@ from ..config import (
     STAIR_SHOVE_DOWN_PROB,
     STAIR_SHOVE_INTERVAL_S,
     STAIR_SHOVE_UP_PROB,
+    STAIRS_UP_CERAMIC_FRICTION_PROB,
     TERRAIN_BASE_FRICTION,
     WHEEL_DAMPING_SCALE_RANGE,
     WHEEL_JOINT_FRICTION_RANGE_NM,
@@ -519,6 +520,7 @@ class randomize_floor_material(ManagerTermBase):
         low_friction_range: tuple[float, float] = CERAMIC_TILE_FRICTION_RANGE,
         high_friction_range: tuple[float, float] = NORMAL_FLOOR_FRICTION_RANGE,
         low_friction_prob: float = CERAMIC_TILE_FRICTION_PROB,
+        stairs_up_low_friction_prob: float | None = None,
         split_friction_prob: float = 0.0,
         split_low_range: tuple[float, float] = SPLIT_FRICTION_LOW_RANGE,
         split_high_range: tuple[float, float] = SPLIT_FRICTION_HIGH_RANGE,
@@ -546,6 +548,34 @@ class randomize_floor_material(ManagerTermBase):
             if isinstance(self._restitution_binding, torch.Tensor)
             else wp.to_torch(self._restitution_binding)
         )
+        low_prob_per_env: torch.Tensor | None = None
+        if stairs_up_low_friction_prob is not None and float(stairs_up_low_friction_prob) != float(low_friction_prob):
+            try:
+                from go2_rl_lab.utils.terrains import get_assigned_terrain_masks
+                from .terms import STAIRS_UP_TERRAINS
+                masks = get_assigned_terrain_masks(env)
+                if masks:
+                    sample_m = next(iter(masks.values()))
+                    on_up_all = torch.zeros_like(sample_m, dtype=torch.bool)
+                    for tname in STAIRS_UP_TERRAINS:
+                        tm = masks.get(tname)
+                        if tm is not None:
+                            on_up_all = on_up_all | tm.to(device=on_up_all.device, dtype=torch.bool)
+                    on_up = on_up_all[env_ids] if not isinstance(env_ids, slice) else on_up_all[env_ids]
+                    low_prob_per_env = torch.where(
+                        on_up.to(device=device),
+                        torch.full((num_envs,), float(stairs_up_low_friction_prob), device=device, dtype=friction_view.dtype),
+                        torch.full((num_envs,), float(low_friction_prob), device=device, dtype=friction_view.dtype),
+                    )
+                    print(
+                        f"NEWPOSE_FLOOR_MATERIAL_DR stairs_up_envs={int(on_up.sum().item())}/{num_envs} "
+                        f"p_low_up={float(stairs_up_low_friction_prob):.2f} "
+                        f"p_low_base={float(low_friction_prob):.2f} p_split={float(split_friction_prob):.2f}",
+                        flush=True,
+                    )
+            except Exception as exc:
+                print(f"NEWPOSE_FLOOR_MATERIAL_DR fallback=uniform err={exc!r}", flush=True)
+                low_prob_per_env = None
         friction_samples = sample_ceramic_tile_floor_friction(
             num_envs=num_envs,
             num_shapes=num_shapes,
@@ -559,6 +589,7 @@ class randomize_floor_material(ManagerTermBase):
             right_shape_mask=self._right_shape_mask,
             split_low_range=split_low_range,
             split_high_range=split_high_range,
+            low_prob_per_env=low_prob_per_env,
             device=device,
             dtype=friction_view.dtype,
         )
@@ -790,6 +821,7 @@ def configure_randomization(cfg):
             "low_friction_range": CERAMIC_TILE_FRICTION_RANGE,
             "high_friction_range": NORMAL_FLOOR_FRICTION_RANGE,
             "low_friction_prob": CERAMIC_TILE_FRICTION_PROB,
+            "stairs_up_low_friction_prob": STAIRS_UP_CERAMIC_FRICTION_PROB,
             "split_friction_prob": SPLIT_FRICTION_PROB,
             "split_low_range": SPLIT_FRICTION_LOW_RANGE,
             "split_high_range": SPLIT_FRICTION_HIGH_RANGE,
