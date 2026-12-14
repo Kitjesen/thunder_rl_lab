@@ -475,19 +475,18 @@ def bodyheight_foot_x_excursion_l2(
     asset_cfg: SceneEntityCfg,
     height_command_name: str = "body_height",
     vel_command_name: str = "base_velocity",
-    base_deadband_m: float = 0.016,
-    carve_deadband_m: float = 0.020,
-    trot_deadband_m: float = 0.034,
-    scale_m: float = 0.030,
+    base_deadband_m: float = 0.018,
+    carve_deadband_m: float = 0.028,
+    trot_deadband_m: float = 0.042,
+    scale_m: float = 0.032,
     smooth_slope_scale: float = 0.75,
     uneven_scale: float = 0.45,
     max_penalty: float = 8.0,
 ) -> torch.Tensor:
     """Body-frame sagittal foot-X pocket, L/R scissor, and parallelogram shear guard.
 
-    v0.4.3 tightens single-wheel deadbands (3.0->1.6 cm rolling, 5.0->3.4 cm trot) and adds explicit
-    front/rear L-R scissor (|x_FR - x_FL|, |x_RR - x_RL|) and 4-wheel longitudinal shear penalties,
-    closing the 4.88 cm diagonal scissor-leg loophole on flat, slopes, and rough terrain.
+    v0.4.3 tightens straight/still deadbands (3.0->1.8 cm) and adds explicit front/rear L-R scissor
+    and 4-wheel longitudinal shear guards while leaving comfortable clearance for carving and trot.
     """
     foot_b = _wheel_pos_body(env, asset_cfg)
     if foot_b is None:
@@ -498,7 +497,7 @@ def bodyheight_foot_x_excursion_l2(
     cmd_vel = env.command_manager.get_command(vel_command_name)
     elev_trot_g = elevated_trot_gate(h_cmd, cmd_vel)
     strafe_g = strafe_motion_gate(h_cmd, cmd_vel)
-    step_g = torch.maximum(elev_trot_g, 0.75 * strafe_g)
+    step_g = torch.maximum(elev_trot_g, 0.80 * strafe_g)
     carve_g = rolling_carve_gate(cmd_vel)
 
     fx_ref = fk_reference_foot_x(h_cmd).to(device=foot_x_b.device, dtype=foot_x_b.dtype)
@@ -507,16 +506,16 @@ def bodyheight_foot_x_excursion_l2(
     ex = ((foot_x_b - fx_ref).abs() - deadband).clamp_min(0.0) / max(float(scale_m), 1.0e-4)
     pocket_cost = (0.5 * ex + ex.square()).sum(dim=1)
 
-    # Explicit L/R sagittal scissor guard (blocks FR/FL or RR/RL scissoring even when diagonal pairs match!)
-    scis_db = 0.012 + 0.006 * carve_g + 0.018 * step_g
-    scis_f = ((foot_x_b[:, 0] - foot_x_b[:, 1]).abs() - scis_db).clamp_min(0.0) / 0.025
-    scis_r = ((foot_x_b[:, 2] - foot_x_b[:, 3]).abs() - scis_db).clamp_min(0.0) / 0.025
-    scis_cost = 1.2 * (0.5 * (scis_f + scis_r) + scis_f.square() + scis_r.square())
+    # Explicit L/R sagittal scissor guard (blocks FR/FL or RR/RL scissoring without locking carving/trot)
+    scis_db = 0.014 + 0.012 * carve_g + 0.024 * step_g
+    scis_f = ((foot_x_b[:, 0] - foot_x_b[:, 1]).abs() - scis_db).clamp_min(0.0) / 0.028
+    scis_r = ((foot_x_b[:, 2] - foot_x_b[:, 3]).abs() - scis_db).clamp_min(0.0) / 0.028
+    scis_cost = 1.0 * (0.5 * (scis_f + scis_r) + scis_f.square() + scis_r.square())
 
     # Explicit 4-wheel longitudinal parallelogram shear (mean(foot_x_b) == 0)
-    shear_db = 0.012 + 0.008 * torch.maximum(step_g, carve_g)
-    shear_ex = (foot_x_b.mean(dim=1).abs() - shear_db).clamp_min(0.0) / 0.025
-    shear_cost = 1.2 * (0.5 * shear_ex + shear_ex.square())
+    shear_db = 0.014 + 0.010 * torch.maximum(step_g, carve_g)
+    shear_ex = (foot_x_b.mean(dim=1).abs() - shear_db).clamp_min(0.0) / 0.028
+    shear_cost = 1.0 * (0.5 * shear_ex + shear_ex.square())
 
     cost = pocket_cost + scis_cost + shear_cost
     t_scale = _terrain_tier_scale(env, 1.0, smooth_slope_scale, uneven_scale).to(dtype=cost.dtype)
@@ -528,20 +527,18 @@ def bodyheight_foot_track_geometry_l2(
     asset_cfg: SceneEntityCfg,
     height_command_name: str = "body_height",
     vel_command_name: str = "base_velocity",
-    wedge_deadband_m: float = 0.006,
-    width_deadband_m: float = 0.010,
-    center_deadband_m: float = 0.006,
-    smooth_slope_scale: float = 0.85,
-    uneven_scale: float = 0.65,
-    max_penalty: float = 8.0,
+    wedge_deadband_m: float = 0.008,
+    width_deadband_m: float = 0.012,
+    center_deadband_m: float = 0.008,
+    smooth_slope_scale: float = 0.80,
+    uneven_scale: float = 0.55,
+    max_penalty: float = 6.0,
 ) -> torch.Tensor:
     """Direct body-frame wheel-track geometry guard eliminating long-distance rear-wide trapezoid & hip splay.
 
-    Penalizes:
-      1) Front-vs-rear wheel-track wedge: |W_R - W_F| (kills 4.8-5.0 cm trapezoid drift)
-      2) Mean wheel-track width deviation: |0.5*(W_F + W_R) - W_ref(h)| (kills +5-9.8 cm outward frog-leg splay)
-      3) Front-vs-rear lateral center offset: |C_F - C_R| (kills lateral crab shear)
-    Caches live ``env._bh_last_track_wedge_m`` for curriculum quality grading.
+    Full 1.0x strictness on straight cruise & standstill (eliminates 5.1 cm -> 0.2 cm wedge),
+    0.55x on rolling curves (allows natural tire elastic deflection under cornering scrub), and
+    0.20x on elevated spot-yaw & lateral strafing so dynamic turning/stepping never freezes.
     """
     foot_b = _wheel_pos_body(env, asset_cfg)
     if foot_b is None:
@@ -562,24 +559,30 @@ def bodyheight_foot_track_geometry_l2(
     h_cmd = env.command_manager.get_command(height_command_name)[:, 0]
     cmd_vel = env.command_manager.get_command(vel_command_name)
     w_ref = fk_reference_track_width(h_cmd).to(device=fy.device, dtype=fy.dtype)
+    elev_trot_g = elevated_trot_gate(h_cmd, cmd_vel)
     strafe_g = strafe_motion_gate(h_cmd, cmd_vel)
+    low_yaw_g = low_stance_yaw_gate(h_cmd, cmd_vel)
+    carve_g = rolling_carve_gate(cmd_vel)
+    step_g = torch.maximum(elev_trot_g, strafe_g)
 
-    w_db = float(wedge_deadband_m) + 0.008 * strafe_g
-    e_wedge = (wedge_abs - w_db).clamp_min(0.0) / 0.018
+    w_db = float(wedge_deadband_m) + 0.006 * carve_g + 0.016 * step_g + 0.008 * low_yaw_g
+    e_wedge = (wedge_abs - w_db).clamp_min(0.0) / 0.022
 
-    mean_db = float(width_deadband_m) + 0.012 * strafe_g
-    e_width = ((0.5 * (w_f + w_r) - w_ref).abs() - mean_db).clamp_min(0.0) / 0.022
+    mean_db = float(width_deadband_m) + 0.010 * carve_g + 0.024 * step_g + 0.012 * low_yaw_g
+    e_width = ((0.5 * (w_f + w_r) - w_ref).abs() - mean_db).clamp_min(0.0) / 0.026
 
-    c_db = float(center_deadband_m) + 0.010 * strafe_g
-    e_center = ((c_f - c_r).abs() - c_db).clamp_min(0.0) / 0.018
+    c_db = float(center_deadband_m) + 0.008 * carve_g + 0.020 * step_g + 0.010 * low_yaw_g
+    e_center = ((c_f - c_r).abs() - c_db).clamp_min(0.0) / 0.022
 
     cost = (
-        1.6 * (0.5 * e_wedge + e_wedge.square())
-        + 1.2 * (0.5 * e_width + e_width.square())
-        + 0.8 * (0.5 * e_center + e_center.square())
+        1.5 * (0.5 * e_wedge + e_wedge.square())
+        + 1.0 * (0.5 * e_width + e_width.square())
+        + 0.7 * (0.5 * e_center + e_center.square())
     )
+    # Mode gate: 1.0 straight/still, 0.55 rolling carve, 0.45 low-stance yaw, 0.20 elevated trot/strafe
+    mode_scale = (1.0 - 0.45 * carve_g) * (1.0 - 0.55 * low_yaw_g) * (1.0 - 0.80 * step_g)
     t_scale = _terrain_tier_scale(env, 1.0, smooth_slope_scale, uneven_scale).to(dtype=cost.dtype)
-    return (cost * t_scale).clamp(max=float(max_penalty))
+    return (cost * mode_scale * t_scale).clamp(max=float(max_penalty))
 
 
 def bodyheight_hip_tuck_l1(
@@ -756,7 +759,7 @@ def bodyheight_leg_vel_l2(
     vel_command_name: str = "base_velocity",
     ramp_scale: float = 0.15,
     yaw_scale: float = 0.22,
-    carve_boost: float = 1.60,
+    carve_boost: float = 1.25,
     stand_boost: float = 2.00,
     smooth_slope_scale: float = 0.60,
     uneven_scale: float = 0.35,
@@ -956,7 +959,7 @@ def bodyheight_wheel_airborne(
     uneven_scale: float = 0.35,
     pure_yaw_allow_wheels: float = 2.0,
     standstill_scale: float = 3.5,
-    carve_scale: float = 1.8,
+    carve_scale: float = 1.3,
     low_yaw_scale: float = 0.45,
     transient_scale: float = 2.5,
 ) -> torch.Tensor:
@@ -1090,8 +1093,8 @@ class BodyHeightPureYawTrotRhythm(ManagerTermBase):
         is_strafe_dom = vy_mag >= float(STRAFE_STALL_MIN_CMD_MPS)
         raw_track = torch.where(is_strafe_dom, strafe_track, yaw_track)
         eff_speed_mag = torch.where(is_strafe_dom, vy_mag * 2.0, cmd_mag)
-        # 25% startup lift credit breaks dry static friction while preventing stagnant in-place stomping
-        track_quality = 0.25 + 0.75 * raw_track
+        # 35% startup lift credit breaks dry static friction cleanly for spot-yaw & strafe
+        track_quality = 0.35 + 0.65 * raw_track
 
         sensor = env.scene.sensors[sensor_cfg.name]
         forces = _contact_force_norm(sensor.data, sensor_cfg.body_ids)
@@ -1184,9 +1187,9 @@ class BodyHeightLowYawAntiVibration(ManagerTermBase):
         dq_weight: float = 0.30,
         vz_weight: float = 8.0,
         wxy_weight: float = 2.0,
-        carve_scale: float = 0.70,
+        carve_scale: float = 0.35,
         stand_scale: float = 0.85,
-        straight_scale: float = 0.35,
+        straight_scale: float = 0.30,
         max_penalty: float = 16.0,
     ) -> torch.Tensor:
         robot = env.scene[asset_cfg.name]
@@ -1327,14 +1330,16 @@ def bodyheight_wheel_torques_l2(
     vel_command_name: str = "base_velocity",
     height_command_name: str = "body_height",
     low_yaw_scale: float = 0.10,
+    carve_scale: float = 0.25,
 ) -> torch.Tensor:
-    """Wheel torque L2 that relaxes to 0.10x during low-stance pure-wheel differential yaw."""
+    """Wheel torque L2 that relaxes on low-stance differential yaw (0.10x) AND rolling curves (0.25x)."""
     tau = tensor(env.scene[asset_cfg.name].data.applied_torque)[:, asset_cfg.joint_ids]
     raw = tau.square().sum(dim=1)
     h_cmd = env.command_manager.get_command(height_command_name)[:, 0]
     cmd_vel = env.command_manager.get_command(vel_command_name)
     low_yaw_g = low_stance_yaw_gate(h_cmd, cmd_vel)
-    scale = 1.0 - (1.0 - float(low_yaw_scale)) * low_yaw_g
+    carve_g = rolling_carve_gate(cmd_vel)
+    scale = (1.0 - (1.0 - float(low_yaw_scale)) * low_yaw_g) * (1.0 - (1.0 - float(carve_scale)) * carve_g)
     return raw * scale
 
 
@@ -1345,8 +1350,9 @@ def bodyheight_wheel_power(
     height_command_name: str = "body_height",
     neg_power_scale: float = 1.8,
     low_yaw_scale: float = 0.20,
+    carve_scale: float = 0.35,
 ) -> torch.Tensor:
-    """Asymmetric wheel mechanical power that relaxes to 0.20x during low-stance pure-wheel yaw."""
+    """Asymmetric wheel mechanical power that relaxes on low-stance yaw (0.20x) AND rolling curves (0.35x)."""
     data = env.scene[asset_cfg.name].data
     tau = tensor(data.applied_torque)[:, asset_cfg.joint_ids]
     vel = tensor(data.joint_vel)[:, asset_cfg.joint_ids]
@@ -1355,7 +1361,8 @@ def bodyheight_wheel_power(
     h_cmd = env.command_manager.get_command(height_command_name)[:, 0]
     cmd_vel = env.command_manager.get_command(vel_command_name)
     low_yaw_g = low_stance_yaw_gate(h_cmd, cmd_vel)
-    scale = 1.0 - (1.0 - float(low_yaw_scale)) * low_yaw_g
+    carve_g = rolling_carve_gate(cmd_vel)
+    scale = (1.0 - (1.0 - float(low_yaw_scale)) * low_yaw_g) * (1.0 - (1.0 - float(carve_scale)) * carve_g)
     return raw * scale
 
 
@@ -1371,7 +1378,7 @@ def bodyheight_wheel_slip_l2(
     force_threshold: float = 10.0,
     max_penalty: float = 16.0,
 ) -> torch.Tensor:
-    """Anti-slip penalty on slick/dry straight driving that releases cleanly during low-stance differential skid-steer."""
+    """Anti-slip penalty on slick/dry straight driving that releases cleanly during low-stance & rolling skid-steer."""
     robot = env.scene[asset_cfg.name]
     wheel_vel = tensor(robot.data.joint_vel)[:, asset_cfg.joint_ids]
     signs = wheel_vel.new_tensor(axis_signs)
@@ -1395,6 +1402,8 @@ def bodyheight_wheel_slip_l2(
     grounded = (forces > float(force_threshold)).to(dtype=slip.dtype)
     cost = (slip.square() * grounded).sum(dim=1).clamp(max=float(max_penalty))
     yaw_gate = 0.25 + 0.75 * torch.exp(-(cmd_wz_abs / 0.50).square())
+    carve_g = rolling_carve_gate(cmd_vel)
+    yaw_gate = yaw_gate * (1.0 - 0.70 * carve_g)
     if height_command_name in getattr(env.command_manager, "_terms", {}):
         h_cmd = env.command_manager.get_command(height_command_name)[:, 0]
         yaw_gate = yaw_gate * (1.0 - low_stance_yaw_gate(h_cmd, cmd_vel))

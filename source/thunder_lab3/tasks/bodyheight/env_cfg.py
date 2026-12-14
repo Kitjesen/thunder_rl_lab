@@ -260,12 +260,12 @@ class BodyHeightRewardsCfg:
     )
     yaw_progress_bonus = RewardTermCfg(
         func=bodyheight_yaw_progress_bonus,
-        weight=2.0,
+        weight=2.4,
         params={"command_name": "base_velocity", "height_command_name": "body_height"},
     )
     yaw_stall_l2 = RewardTermCfg(
         func=bodyheight_yaw_stall_penalty_l2,
-        weight=-1.2,
+        weight=-1.6,
         params={"command_name": "base_velocity", "height_command_name": "body_height"},
     )
     strafe_progress_bonus = RewardTermCfg(
@@ -335,7 +335,7 @@ class BodyHeightRewardsCfg:
     )
     foot_x_excursion_l2 = RewardTermCfg(
         func=bodyheight_foot_x_excursion_l2,
-        weight=-1.8,
+        weight=-1.1,
         params={
             "asset_cfg": WHEEL_SLIP_ROBOT,
             "height_command_name": "body_height",
@@ -344,7 +344,7 @@ class BodyHeightRewardsCfg:
     )
     foot_track_geometry_l2 = RewardTermCfg(
         func=bodyheight_foot_track_geometry_l2,
-        weight=-2.2,
+        weight=-0.85,
         params={
             "asset_cfg": WHEEL_SLIP_ROBOT,
             "height_command_name": "body_height",
