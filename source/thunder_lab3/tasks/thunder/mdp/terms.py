@@ -1530,10 +1530,22 @@ class TouchdownVelocity(ManagerTermBase):
     def reset(self,env_ids=None):
         self.previous[env_indices(env_ids,self.previous.shape[0],self.previous.device)]=0.
 
-    def __call__(self,env,asset_cfg,sensor_cfg,velocity_threshold,max_penalty=None):
+    def __call__(
+        self,
+        env,
+        asset_cfg,
+        sensor_cfg,
+        velocity_threshold,
+        max_penalty=None,
+        stairs_up_scale: float = 1.0,
+        stairs_up_terrains=(),
+    ):
         first=env.scene.sensors[sensor_cfg.name].compute_first_contact(env.step_dt)
         if not isinstance(first,torch.Tensor):first=first.torch
         cost=(first[:,sensor_cfg.body_ids].float()*(-self.previous-velocity_threshold).clamp_min(0).square()).sum(1)
+        if stairs_up_terrains and float(stairs_up_scale) != 1.0:
+            on_up = _terrain_type_mask(env, stairs_up_terrains)
+            cost = torch.where(on_up, cost * float(stairs_up_scale), cost)
         if max_penalty is not None:
             cost=cost.clamp(max=float(max_penalty))
         self.previous.copy_(env.scene[asset_cfg.name].data.body_lin_vel_w.torch[:,asset_cfg.body_ids,2])
@@ -1569,6 +1581,8 @@ class WheelImpactGuard(ManagerTermBase):
         force_scale_n: float = 250.0,
         max_penalty: float = 6.0,
         smooth_terrains=None,
+        stairs_up_jump_scale: float | None = None,
+        stairs_up_terrains=(),
     ) -> torch.Tensor:
         sensor_data = env.scene.sensors[sensor_cfg.name].data
         raw_hist = getattr(sensor_data, "net_normal_forces_w_history", None)
@@ -1591,7 +1605,15 @@ class WheelImpactGuard(ManagerTermBase):
         peak_cost = ((peak_f - thresh).clamp_min(0.0) / scale).square().sum(dim=1)
 
         df_pos = (peak_f - self.prev_peak_f).clamp_min(0.0)
-        jump_cost = float(jump_scale) * ((df_pos - float(jump_threshold_n)).clamp_min(0.0) / scale).square().sum(dim=1)
+        eff_jump_scale: float | torch.Tensor = float(jump_scale)
+        if stairs_up_terrains and stairs_up_jump_scale is not None:
+            on_up = _terrain_type_mask(env, stairs_up_terrains)
+            eff_jump_scale = torch.where(
+                on_up,
+                torch.full((peak_f.shape[0],), float(stairs_up_jump_scale), device=peak_f.device, dtype=peak_f.dtype),
+                torch.full((peak_f.shape[0],), float(jump_scale), device=peak_f.device, dtype=peak_f.dtype),
+            )
+        jump_cost = eff_jump_scale * ((df_pos - float(jump_threshold_n)).clamp_min(0.0) / scale).square().sum(dim=1)
         ep_len = getattr(env, "episode_length_buf", None)
         valid_jump = self.initialized
         if ep_len is not None:

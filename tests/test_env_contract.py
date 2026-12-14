@@ -3709,6 +3709,7 @@ class FullContractTest(unittest.TestCase):
             FRESH_ASYMMETRIC_MAX_ROLL_DEG,
             FRESH_FLAT_TURN_SWING_CLEARANCE_TARGET_M,
             FRESH_TOUCHDOWN_VEL_MAX_PENALTY,
+            FRESH_TOUCHDOWN_VEL_STAIRS_UP_SCALE,
             FRESH_TOUCHDOWN_VEL_THRESHOLD_MPS,
             FRESH_TOUCHDOWN_VEL_WEIGHT,
             FRESH_WHEEL_IMPACT_JUMP_SCALE,
@@ -3717,6 +3718,7 @@ class FullContractTest(unittest.TestCase):
             FRESH_WHEEL_IMPACT_ROUGH_THRESHOLD_N,
             FRESH_WHEEL_IMPACT_SCALE_N,
             FRESH_WHEEL_IMPACT_SMOOTH_THRESHOLD_N,
+            FRESH_WHEEL_IMPACT_STAIRS_UP_JUMP_SCALE,
             FRESH_WHEEL_IMPACT_WEIGHT,
             RAMP_STAIR_SEAM_SPAWN_PROB,
             STAIRS_DOWN_IMPACT_THRESHOLD_N,
@@ -3727,10 +3729,12 @@ class FullContractTest(unittest.TestCase):
             STAIR_UP_REVERSE_CLIMB_PROB,
         )
 
-        self.assertAlmostEqual(FRESH_TOUCHDOWN_VEL_WEIGHT, -3.5, places=6)
+        self.assertAlmostEqual(FRESH_TOUCHDOWN_VEL_WEIGHT, -2.2, places=6)
+        self.assertAlmostEqual(FRESH_TOUCHDOWN_VEL_STAIRS_UP_SCALE, 0.10, places=6)
         self.assertAlmostEqual(FRESH_TOUCHDOWN_VEL_THRESHOLD_MPS, 0.15, places=6)
         self.assertAlmostEqual(FRESH_TOUCHDOWN_VEL_MAX_PENALTY, 6.0, places=6)
-        self.assertAlmostEqual(FRESH_WHEEL_IMPACT_WEIGHT, -0.70, places=6)
+        self.assertAlmostEqual(FRESH_WHEEL_IMPACT_WEIGHT, -0.60, places=6)
+        self.assertAlmostEqual(FRESH_WHEEL_IMPACT_STAIRS_UP_JUMP_SCALE, 0.0, places=6)
         self.assertAlmostEqual(FRESH_WHEEL_IMPACT_SMOOTH_THRESHOLD_N, 420.0, places=6)
         self.assertAlmostEqual(FRESH_WHEEL_IMPACT_ROUGH_THRESHOLD_N, 720.0, places=6)
         self.assertAlmostEqual(FRESH_WHEEL_IMPACT_JUMP_THRESHOLD_N, 340.0, places=6)
@@ -3776,6 +3780,22 @@ class FullContractTest(unittest.TestCase):
         self.assertAlmostEqual(float(c_td[1]), float(c_td[2]), places=6)  # L/R mirror!
         self.assertAlmostEqual(float(c_td[3]), 6.0, places=6)            # bounded!
         self.assertAlmostEqual(float(c_td[4]), 0.0, places=6)            # gentle landing free!
+        # v0.7.17 stairs_up_scale=0.10 keeps blind STAIRS_UP at proven -0.22 without choking lift!
+        sc_td.terrain = NS(
+            cfg=NS(terrain_type='generator', terrain_generator=NS(sub_terrains={'flat': None, 'pyramid_stairs_inv': None})),
+            terrain_types=torch.tensor([0, 0, 1, 0, 0], dtype=torch.long),
+        )
+        with patch.object(mdp, 'get_terrain_masks', return_value={
+            'flat': torch.tensor([True, True, False, True, True]),
+            'pyramid_stairs_inv': torch.tensor([False, False, True, False, False]),
+        }):
+            c_td_up = td_term(
+                env_td, acfg_td, scfg_td, velocity_threshold=0.15, max_penalty=6.0,
+                stairs_up_scale=FRESH_TOUCHDOWN_VEL_STAIRS_UP_SCALE,
+                stairs_up_terrains=('pyramid_stairs_inv',),
+            )
+        self.assertAlmostEqual(float(c_td_up[1]), 0.80 ** 2, places=5)
+        self.assertAlmostEqual(float(c_td_up[2]), 0.10 * (0.80 ** 2), places=5)
 
         # 2) WheelImpactGuard: terrain-aware peak + positive loading-impulse dF+ (0 on steady +14 kg payload, L/R mirror)
         n_wi = 6
@@ -3829,6 +3849,8 @@ class FullContractTest(unittest.TestCase):
                 rough_threshold_n=FRESH_WHEEL_IMPACT_ROUGH_THRESHOLD_N,
                 jump_threshold_n=FRESH_WHEEL_IMPACT_JUMP_THRESHOLD_N,
                 jump_scale=FRESH_WHEEL_IMPACT_JUMP_SCALE,
+                stairs_up_jump_scale=FRESH_WHEEL_IMPACT_STAIRS_UP_JUMP_SCALE,
+                stairs_up_terrains=('pyramid_stairs_inv',),
                 force_scale_n=FRESH_WHEEL_IMPACT_SCALE_N,
                 max_penalty=FRESH_WHEEL_IMPACT_MAX_PENALTY,
             )
@@ -3836,7 +3858,7 @@ class FullContractTest(unittest.TestCase):
             expected_jump = 0.5 * ((670.0 - 340.0) / 250.0) ** 2
             self.assertAlmostEqual(float(c1[1]), 1.0 + expected_jump, places=5)
             self.assertAlmostEqual(float(c1[1]), float(c1[2]), places=6)  # L/R mirror!
-            self.assertAlmostEqual(float(c1[3]), expected_jump, places=5)
+            self.assertAlmostEqual(float(c1[3]), 0.0, places=6)           # v0.7.17: STAIRS_UP step-on jump exempt (<720 N peak)!
             self.assertAlmostEqual(float(c1[4]), 0.0, places=6)           # steady heavy load == 0!
             self.assertAlmostEqual(float(c1[5]), 0.0, places=6)           # inverted == 0!
             # Reset clears initialized flag so post-reset landing step never falsely fires jump_cost
