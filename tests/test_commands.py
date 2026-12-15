@@ -496,6 +496,29 @@ class CommandTests(unittest.TestCase):
         flat_cmd = term.command[n_obs:]
         self.assertTrue(bool((flat_cmd[:, 1:].abs().sum(dim=1) > 0.1).any()))
 
+    def test_v010_level_gated_stair_speed_ceiling(self):
+        torch.manual_seed(123)
+        cfg = ThunderRLGymVelocityCommandCfg(debug_vis=False)
+        cfg.stair_transient_burst_prob = 0.0
+        cfg.stair_omni_cmd_prob = 0.0
+        n_lo, n_hi = 256, 256
+        term, env, _ = fixture(("pyramid_stairs_inv",) * (n_lo + n_hi), counter=8000 * 24, cfg=cfg)
+        names = list(TERRAIN_COMMAND_SOURCE)
+        env.scene.terrain.terrain_types = torch.full((n_lo + n_hi,), names.index("pyramid_stairs_inv"), dtype=torch.long)
+        env.scene.terrain.terrain_levels = torch.tensor(
+            [i % 7 for i in range(n_lo)] + [7 + (i % 3) for i in range(n_hi)], dtype=torch.long
+        )
+        term.reset()
+        lo_vx = term.command[:n_lo, 0]
+        hi_vx = term.command[n_lo:, 0]
+        # L0-L6 stairs sample cleanly above 1.00 m/s up to 1.35 m/s while preserving [0.25, 0.50] low-speed reps
+        self.assertGreater(int((lo_vx > 1.00).sum()), 20)
+        self.assertTrue(bool((lo_vx <= 1.351).all()))
+        self.assertGreater(int(((lo_vx >= 0.249) & (lo_vx <= 0.501)).sum()), 20)
+        # L7-L9 extreme blind stairs stay strictly <= 0.95 m/s (matched to 0.85 m/s wheel lock deadband)
+        self.assertTrue(bool((hi_vx <= 0.951).all()))
+        self.assertTrue(bool((hi_vx >= -1.0e-6).all()))
+
 
 if __name__ == "__main__":
     unittest.main()

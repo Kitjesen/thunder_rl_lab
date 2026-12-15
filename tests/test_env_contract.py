@@ -2538,7 +2538,7 @@ class FullContractTest(unittest.TestCase):
         self.assertAlmostEqual(STAIR_OMNI_CMD_PROB, 0.22, places=6)
         self.assertEqual(STAIR_UP_REVERSE_MAX_LEVEL, 5)
         self.assertAlmostEqual(STAIR_UP_REVERSE_CLIMB_PROB, 0.15, places=6)
-        self.assertEqual(STAIR_UP_COMMAND_RANGES["lin_vel_x"], (-0.75, 0.85))
+        self.assertEqual(STAIR_UP_COMMAND_RANGES["lin_vel_x"], (-0.75, 1.35))
         self.assertAlmostEqual(FRESH_HEIGHT_CLIMB_NOSE_MARGIN_M, 0.0, places=6)
         self.assertAlmostEqual(RAMP_STAIR_SEAM_SPAWN_PROB, 0.50, places=6)
         self.assertAlmostEqual(RAMP_STAIR_SEAM_HALF_Y_M, 0.10, places=6)
@@ -2962,7 +2962,7 @@ class FullContractTest(unittest.TestCase):
         from thunder_lab3.tasks.thunder.rsl_rl_cfg import ThunderFreshMoeCtsRunnerCfg
 
         self.assertAlmostEqual(MIRROR_LOSS_COEF, 8.0, places=6)
-        self.assertAlmostEqual(MIRROR_LOSS_L1_SCALE, 0.04, places=6)
+        self.assertAlmostEqual(MIRROR_LOSS_L1_SCALE, 0.08, places=6)
         self.assertAlmostEqual(FRESH_HIP_OVER_INWARD_L2_SCALE, 17.0, places=6)
         self.assertAlmostEqual(FRESH_WHEEL_GND_LAT_DEADBAND, 0.12, places=6)
         self.assertAlmostEqual(STAIR_STRAIGHT_YAW_DEADBAND_RAD, math.radians(1.0), places=6)
@@ -2974,7 +2974,7 @@ class FullContractTest(unittest.TestCase):
 
         runner_cfg = ThunderFreshMoeCtsRunnerCfg()
         self.assertAlmostEqual(runner_cfg.algorithm.mirror_loss_coef, 8.0, places=6)
-        self.assertAlmostEqual(runner_cfg.algorithm.mirror_loss_l1_scale, 0.04, places=6)
+        self.assertAlmostEqual(runner_cfg.algorithm.mirror_loss_l1_scale, 0.08, places=6)
 
         with patch('thunder_lab3.tasks.thunder.env_cfg.robot_cfg', return_value=None), \
                 patch('thunder_lab3.tasks.thunder.env_cfg.fresh_actions_cfg', return_value=None):
@@ -3289,7 +3289,7 @@ class FullContractTest(unittest.TestCase):
         self.assertEqual(sum(FRESH_TERRAIN_COL_COUNTS.values()), 32)
         self.assertAlmostEqual(FRESH_TOTAL_POWER_CAP_CLIMB_W, 620.0, places=6)
         self.assertEqual(FRESH_TOTAL_POWER_CAP_CLIMB_MAX_LEVEL, 6)
-        self.assertAlmostEqual(FRESH_STAIR_WHEEL_LOCK_LOW_LEVEL_DEADBAND_MPS, 1.05, places=6)
+        self.assertAlmostEqual(FRESH_STAIR_WHEEL_LOCK_LOW_LEVEL_DEADBAND_MPS, 1.35, places=6)
         self.assertEqual(FRESH_STAIR_WHEEL_LOCK_LOW_LEVEL_MAX_LEVEL, 6)
 
         with patch('thunder_lab3.tasks.thunder.env_cfg.robot_cfg', return_value=None), \
@@ -3355,8 +3355,26 @@ class FullContractTest(unittest.TestCase):
         self.assertAlmostEqual(float(pwr[1]), 0.25, places=6)  # L7 stairs_up stays 450 W!
         self.assertAlmostEqual(float(pwr[2]), 0.0, places=6)   # slope_bridge <= 620 W
         self.assertAlmostEqual(float(pwr[3]), 0.25, places=6)  # offset_pavers stays 450 W!
-        self.assertAlmostEqual(float(wlk[0]), 0.0, places=6)   # L6 stairs_up <= 1.05 m/s
+        self.assertAlmostEqual(float(wlk[0]), 0.0, places=6)   # L6 stairs_up <= 1.35 m/s
         self.assertAlmostEqual(float(wlk[1]), 4.0 * (0.15 ** 2), places=6)  # L7 stairs_up stays 0.85 m/s!
+
+    def test_v010_mirror_drift_fix_and_level_gated_stair_speed_band(self):
+        from thunder_lab3.tasks.thunder.config import (
+            FRESH_STAIR_WHEEL_LOCK_LOW_LEVEL_DEADBAND_MPS,
+            MIRROR_LOSS_L1_SCALE,
+            STAIR_DOWN_COMMAND_RANGES,
+            STAIR_UP_COMMAND_RANGES,
+            STAIR_UP_HIGH_LEVEL_MAX_FWD_VX,
+            STAIR_UP_HIGH_LEVEL_MIN_LEVEL,
+            VERSION,
+        )
+        self.assertEqual(VERSION, "0.1.0")
+        self.assertAlmostEqual(MIRROR_LOSS_L1_SCALE, 0.08, places=6)
+        self.assertEqual(STAIR_UP_COMMAND_RANGES["lin_vel_x"], (-0.75, 1.35))
+        self.assertEqual(STAIR_DOWN_COMMAND_RANGES["lin_vel_x"], (-0.75, 1.20))
+        self.assertAlmostEqual(FRESH_STAIR_WHEEL_LOCK_LOW_LEVEL_DEADBAND_MPS, 1.35, places=6)
+        self.assertEqual(STAIR_UP_HIGH_LEVEL_MIN_LEVEL, 7)
+        self.assertAlmostEqual(STAIR_UP_HIGH_LEVEL_MAX_FWD_VX, 0.95, places=6)
 
 
 if __name__=='__main__':unittest.main()

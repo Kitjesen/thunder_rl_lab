@@ -40,6 +40,8 @@ from .config import (
     STAIR_TRANSIENT_MAX_S,
     STAIR_TRANSIENT_MIN_S,
     STAIR_UP_COMMAND_RANGES,
+    STAIR_UP_HIGH_LEVEL_MAX_FWD_VX,
+    STAIR_UP_HIGH_LEVEL_MIN_LEVEL,
     STAIR_UP_MIN_FWD_VX,
     STAIR_UP_REVERSE_CLIMB_PROB,
     STAIR_UP_REVERSE_MAX_LEVEL,
@@ -98,8 +100,8 @@ TERRAIN_COMMAND_OVERRIDES = {
     "wide_stairs_up": STAIR_UP_COMMAND_RANGES,
     "wide_stairs_down": STAIR_DOWN_COMMAND_RANGES,
     "irregular_stairs": STAIR_UP_COMMAND_RANGES,
-    "ramp_stair_split_up": {"lin_vel_x": (-0.7, 0.9), "lin_vel_y": (-0.45, 0.45), "ang_vel_yaw": (-1.0, 1.0)},
-    "ramp_stair_split_down": {"lin_vel_x": (-0.7, 0.9), "lin_vel_y": (-0.45, 0.45), "ang_vel_yaw": (-1.0, 1.0)},
+    "ramp_stair_split_up": {"lin_vel_x": (-0.7, 1.25), "lin_vel_y": (-0.45, 0.45), "ang_vel_yaw": (-1.0, 1.0)},
+    "ramp_stair_split_down": {"lin_vel_x": (-0.7, 1.20), "lin_vel_y": (-0.45, 0.45), "ang_vel_yaw": (-1.0, 1.0)},
     "single_curb_step": {"lin_vel_x": (-0.8, 1.5), "lin_vel_y": (-0.5, 0.5), "ang_vel_yaw": (-1.0, 1.0)},
     "slope_bridge": {"lin_vel_x": (-1.0, 1.8), "lin_vel_y": (-0.5, 0.5), "ang_vel_yaw": (-1.2, 1.2)},
     "crossfall": {"lin_vel_x": (-0.8, 1.4), "lin_vel_y": (-0.4, 0.4), "ang_vel_yaw": (-0.8, 0.8)},
@@ -349,6 +351,20 @@ class ThunderRLGymVelocityCommand(TerrainProgress, RLGymVelCommand):
                 fwd_vx = torch.where(raw_vx < -0.10, abs_vx.clamp(min=min_vx, max=hi_vx), abs_vx.clamp(max=hi_vx))
                 self.velocity_command_b[ub_ids, 0] = fwd_vx
                 self._requested_velocity_command_b[ub_ids, 0] = fwd_vx
+
+        # v0.1.0: Keep L0-L6 (5-22 cm) upstairs training across full 0.25-1.35 m/s while protecting
+        # L7-L9 (23-25 cm) extreme blind stairs from >0.95 m/s wall-slams (matched to 0.85 m/s L7-L9 wheel cap).
+        if bool(stairs_up_mask.any()):
+            terrain_obj = getattr(getattr(self._env, "scene", None), "terrain", None)
+            t_levels = getattr(terrain_obj, "terrain_levels", None) if terrain_obj is not None else None
+            if t_levels is not None:
+                hi_min_lvl = int(getattr(self.cfg, "stair_up_high_level_min_level", STAIR_UP_HIGH_LEVEL_MIN_LEVEL))
+                hi_max_vx = float(getattr(self.cfg, "stair_up_high_level_max_fwd_vx", STAIR_UP_HIGH_LEVEL_MAX_FWD_VX))
+                hi_stair = stairs_up_mask & (t_levels[ids] >= hi_min_lvl) & (self.velocity_command_b[ids, 0] > hi_max_vx)
+                if bool(hi_stair.any()):
+                    hs_ids = ids[hi_stair]
+                    self.velocity_command_b[hs_ids, 0] = hi_max_vx
+                    self._requested_velocity_command_b[hs_ids, 0] = hi_max_vx
 
         burst_eligible = _terrain_type_mask(self._env, AGGRESSIVE_BURST_TERRAINS)[ids] & (~stair_mask)
         burst_mask = torch.zeros(len(ids), dtype=torch.bool, device=self.device)

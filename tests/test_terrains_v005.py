@@ -83,8 +83,8 @@ def _assert_tile_mesh_valid(testcase: unittest.TestCase, mesh, origin, size=(8.0
 
 class TerrainsV005OfflineTests(unittest.TestCase):
     def test_v005_30col_layout_and_training_constants(self):
-        self.assertEqual(VERSION, "0.7.12")
-        self.assertEqual(TERRAIN_SCHEMA, "thunder_elbow_v0_7_12")
+        self.assertEqual(VERSION, "0.1.0")
+        self.assertEqual(TERRAIN_SCHEMA, "thunder_elbow_v0_1_0")
         self.assertEqual(FRESH_TERRAIN_NUM_COLS, 32)
         self.assertEqual(len(FRESH_TERRAIN_COL_COUNTS), 20)
         self.assertEqual(sum(FRESH_TERRAIN_COL_COUNTS.values()), 32)
