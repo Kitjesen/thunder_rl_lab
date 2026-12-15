@@ -41,6 +41,27 @@ from thunder_lab3.tasks.thunder.config import (
     REGEN_JOINT_POWER_THRESHOLD_W,
     REGEN_POWER_BARRIER_LINEAR_KNEE,
     REGEN_POWER_BARRIER_MAX_PENALTY,
+    STAIR_MISSTEP_AIR_TIME_SCALE_S,
+    STAIR_MISSTEP_FRONT_PAIR_PENALTY,
+    STAIR_MISSTEP_MAX_AIR_TIME_S,
+    STAIR_MISSTEP_MAX_PENALTY,
+    STAIR_RISER_IMPACT_MAX_PENALTY,
+    STAIR_RISER_IMPACT_SCALE_N,
+    STAIR_RISER_IMPACT_THRESHOLD_N,
+    STAIR_STALL_MIN_CMD_MPS,
+    STAIR_STALL_TARGET_PROGRESS_RATIO,
+    STAIR_STANDSTILL_AIR_WHEEL_WEIGHT,
+    STAIR_STANDSTILL_GRACE_S,
+    STAIR_STANDSTILL_LEG_VEL_WEIGHT,
+    STAIR_STANDSTILL_MAX_PENALTY,
+    STAIR_STANDSTILL_VEL_SCALE_MPS,
+    STAIRS_DOWN_EMERGENCY_PITCH_DEG,
+    STAIRS_DOWN_IMPACT_SCALE_N,
+    STAIRS_DOWN_IMPACT_THRESHOLD_N,
+    STAIRS_DOWN_LEG_VEL_SCALE_RAD_S,
+    STAIRS_DOWN_MAX_LEG_VEL_RAD_S,
+    STAIRS_DOWN_MAX_VZ_MPS,
+    STAIRS_DOWN_SOFT_DESCENT_MAX_PENALTY,
     TERRAIN_BASE_FRICTION,
     THUNDER_WHEEL_RADIUS_M,
     URDF_WHEEL_AXIS_SIGNS,
@@ -63,6 +84,9 @@ from .config import (
     BASE_CONTACT_TERM_GRACE_STEPS,
     BASE_CONTACT_TERM_THRESHOLD_N,
     BODYHEIGHT_BASE_MASS_ADD_RANGE_KG,
+    BODYHEIGHT_CLIMB_LEG_TORQUE_BARRIER_NM,
+    BODYHEIGHT_CLIMB_STEP_TERRAINS,
+    BODYHEIGHT_CLIMB_TERRAINS,
     BODYHEIGHT_COM_Z_RANGE_M,
     BODYHEIGHT_EVAL_TERRAIN_MAP,
     BODYHEIGHT_LEG_TORQUE_BARRIER_NM,
@@ -73,6 +97,10 @@ from .config import (
     BODYHEIGHT_REGEN_JOINT_SCALE_W,
     BODYHEIGHT_REGEN_JOINT_THRESHOLD_W,
     BODYHEIGHT_REGEN_TRANSIENT_SCALE,
+    BODYHEIGHT_STAIRS_DOWN_REGEN_BUS_THRESHOLD_W,
+    BODYHEIGHT_STAIRS_DOWN_REGEN_JOINT_THRESHOLD_W,
+    BODYHEIGHT_STAIRS_UP_TERRAINS,
+    BODYHEIGHT_STAIR_TERRAINS,
     BODYHEIGHT_WHEEL_FRICTION_RANGE_NM,
     COHERENT_BUS_SAG_PROB,
     COHERENT_BUS_SAG_RANGE,
@@ -98,6 +126,7 @@ from .config import (
     SUSTAINED_PULL_DURATION_RANGE_S,
     SUSTAINED_PULL_START_RATE_HZ,
     TERRAIN_SCHEMA,
+    UNDESIRED_CLIMB_THRESHOLD_N,
     UNDESIRED_FLAT_THRESHOLD_N,
     UNDESIRED_UNEVEN_THRESHOLD_N,
 )
@@ -119,8 +148,10 @@ from .mdp.rewards import (
     bodyheight_foot_x_excursion_l2,
     bodyheight_hip_torque_deadband_l2,
     bodyheight_hip_tuck_l1,
+    bodyheight_joint_acc_l2,
     bodyheight_leg_action_rate_l2,
     bodyheight_leg_symmetry_l2,
+    bodyheight_leg_torque_barrier_l2,
     bodyheight_leg_vel_l2,
     bodyheight_low_yaw_wheel_drive_deficit_l2,
     bodyheight_regen_bus_power_barrier_l2,
@@ -201,7 +232,7 @@ class BodyHeightCommandsCfg:
 class BodyHeightEventsCfg:
     reset_scene = EventTermCfg(func=lab_mdp.reset_scene_to_default, mode="reset")
     reset_root = EventTermCfg(
-        func=lab_mdp.reset_root_state_uniform,
+        func=thunder_mdp.reset_stair_aligned,
         mode="reset",
         params={
             "pose_range": {
@@ -213,6 +244,8 @@ class BodyHeightEventsCfg:
                 "yaw": (-3.14159, 3.14159),
             },
             "velocity_range": {key: (0.0, 0.0) for key in ("x", "y", "z", "roll", "pitch", "yaw")},
+            "oblique_prob": 0.25,
+            "oblique_max_rad": math.radians(15.0),
         },
     )
     reset_height_tracker = EventTermCfg(func=reset_bodyheight_ground_tracker, mode="reset")
@@ -408,6 +441,7 @@ class BodyHeightRewardsCfg:
             "sensor_cfg": NONWHEEL_CONTACTS,
             "flat_threshold": UNDESIRED_FLAT_THRESHOLD_N,
             "uneven_threshold": UNDESIRED_UNEVEN_THRESHOLD_N,
+            "climb_threshold": UNDESIRED_CLIMB_THRESHOLD_N,
         },
     )
     contact_forces = RewardTermCfg(
@@ -506,11 +540,12 @@ class BodyHeightRewardsCfg:
         },
     )
     leg_torque_barrier_l2 = RewardTermCfg(
-        func=thunder_mdp.leg_torque_barrier_l2,
+        func=bodyheight_leg_torque_barrier_l2,
         weight=-0.85,
         params={
             "asset_cfg": LEGS,
             "torque_threshold_nm": BODYHEIGHT_LEG_TORQUE_BARRIER_NM,
+            "climb_torque_threshold_nm": BODYHEIGHT_CLIMB_LEG_TORQUE_BARRIER_NM,
             "scale_nm": BODYHEIGHT_LEG_TORQUE_BARRIER_SCALE_NM,
             "max_penalty": LEG_TORQUE_BARRIER_MAX_PENALTY,
         },
@@ -535,9 +570,9 @@ class BodyHeightRewardsCfg:
         },
     )
     joint_acc_l2 = RewardTermCfg(
-        func=go2_rewards.clipped_joint_acc_l2,
+        func=bodyheight_joint_acc_l2,
         weight=-3.2e-6,
-        params={"asset_cfg": LEGS, "max_penalty": 2.0e5},
+        params={"asset_cfg": LEGS, "climb_scale": 0.20, "max_penalty": 2.0e5},
     )
     joint_power = RewardTermCfg(
         func=thunder_mdp.asymmetric_joint_power,
@@ -566,8 +601,8 @@ class BodyHeightRewardsCfg:
             "total_scale_w": BODYHEIGHT_REGEN_BUS_SCALE_W,
             "joint_threshold_w": BODYHEIGHT_REGEN_JOINT_THRESHOLD_W,
             "joint_scale_w": BODYHEIGHT_REGEN_JOINT_SCALE_W,
-            "stairs_down_total_threshold_w": BODYHEIGHT_REGEN_BUS_THRESHOLD_W,
-            "stairs_down_joint_threshold_w": BODYHEIGHT_REGEN_JOINT_THRESHOLD_W,
+            "stairs_down_total_threshold_w": BODYHEIGHT_STAIRS_DOWN_REGEN_BUS_THRESHOLD_W,
+            "stairs_down_joint_threshold_w": BODYHEIGHT_STAIRS_DOWN_REGEN_JOINT_THRESHOLD_W,
             "linear_knee": REGEN_POWER_BARRIER_LINEAR_KNEE,
             "max_penalty": REGEN_POWER_BARRIER_MAX_PENALTY,
             "stairs_down_transient_scale": BODYHEIGHT_REGEN_TRANSIENT_SCALE,
@@ -585,11 +620,102 @@ class BodyHeightRewardsCfg:
     )
     wheel_action_rate_l2 = RewardTermCfg(func=thunder_mdp.wheel_action_rate_l2, weight=-0.008)
 
+    # All-terrain stairs/curbs/boxes climbing rewards (v0.4.6; strictly 0.0 on flat & original 8 mild terrains!)
+    obstacle_trot_cadence = RewardTermCfg(
+        func=thunder_mdp.obstacle_trot_cadence,
+        weight=0.65,
+        params={
+            "command_name": "base_velocity",
+            "sensor_cfg": WHEEL_CONTACTS,
+            "force_threshold": 10.0,
+            "obstacle_terrains": BODYHEIGHT_CLIMB_STEP_TERRAINS,
+        },
+    )
+    obstacle_stride_clearance = RewardTermCfg(
+        func=thunder_mdp.obstacle_stride_clearance,
+        weight=0.90,
+        params={
+            "command_name": "base_velocity",
+            "sensor_cfg": WHEEL_CONTACTS,
+            "min_air_time": 0.10,
+            "max_air_time": 0.30,
+            "obstacle_terrains": BODYHEIGHT_CLIMB_STEP_TERRAINS,
+        },
+    )
+    stair_stall_penalty_l2 = RewardTermCfg(
+        func=thunder_mdp.stair_stall_penalty_l2,
+        weight=-3.0,
+        params={
+            "command_name": "base_velocity",
+            "min_cmd_mps": STAIR_STALL_MIN_CMD_MPS,
+            "target_progress_ratio": STAIR_STALL_TARGET_PROGRESS_RATIO,
+            "stair_terrains": BODYHEIGHT_CLIMB_TERRAINS,
+        },
+    )
+    stairs_down_soft_descent = RewardTermCfg(
+        func=thunder_mdp.stairs_down_soft_descent,
+        weight=-2.6,
+        params={
+            "sensor_cfg": WHEEL_CONTACTS,
+            "force_threshold": 10.0,
+            "impact_threshold_n": STAIRS_DOWN_IMPACT_THRESHOLD_N,
+            "impact_scale_n": STAIRS_DOWN_IMPACT_SCALE_N,
+            "max_vz_mps": STAIRS_DOWN_MAX_VZ_MPS,
+            "max_penalty": STAIRS_DOWN_SOFT_DESCENT_MAX_PENALTY,
+            "asset_cfg": THIGH_CALF,
+            "max_leg_vel_rad_s": STAIRS_DOWN_MAX_LEG_VEL_RAD_S,
+            "leg_vel_scale_rad_s": STAIRS_DOWN_LEG_VEL_SCALE_RAD_S,
+            "emergency_pitch_deg": STAIRS_DOWN_EMERGENCY_PITCH_DEG,
+        },
+    )
+    stair_misstep_guard_l2 = RewardTermCfg(
+        func=thunder_mdp.stair_misstep_guard_l2,
+        weight=-1.2,
+        params={
+            "sensor_cfg": WHEEL_CONTACTS,
+            "command_name": "base_velocity",
+            "force_threshold": 10.0,
+            "max_air_time_s": STAIR_MISSTEP_MAX_AIR_TIME_S,
+            "air_time_scale_s": STAIR_MISSTEP_AIR_TIME_SCALE_S,
+            "front_pair_penalty": STAIR_MISSTEP_FRONT_PAIR_PENALTY,
+            "max_penalty": STAIR_MISSTEP_MAX_PENALTY,
+        },
+    )
+    stair_riser_impact_l2 = RewardTermCfg(
+        func=thunder_mdp.stair_riser_impact_l2,
+        weight=-1.0,
+        params={
+            "sensor_cfg": WHEEL_CONTACTS,
+            "threshold_n": STAIR_RISER_IMPACT_THRESHOLD_N,
+            "scale_n": STAIR_RISER_IMPACT_SCALE_N,
+            "max_penalty": STAIR_RISER_IMPACT_MAX_PENALTY,
+            "terrains": BODYHEIGHT_STAIRS_UP_TERRAINS + ("single_curb_step",),
+            "command_name": "base_velocity",
+        },
+    )
+    stair_standstill_hold_l2 = RewardTermCfg(
+        func=thunder_mdp.stair_standstill_hold_l2,
+        weight=-1.5,
+        params={
+            "asset_cfg": LEGS,
+            "sensor_cfg": WHEEL_CONTACTS,
+            "command_name": "base_velocity",
+            "force_threshold": 10.0,
+            "vel_scale_mps": STAIR_STANDSTILL_VEL_SCALE_MPS,
+            "air_wheel_weight": STAIR_STANDSTILL_AIR_WHEEL_WEIGHT,
+            "leg_vel_weight": STAIR_STANDSTILL_LEG_VEL_WEIGHT,
+            "transient_grace_s": STAIR_STANDSTILL_GRACE_S,
+            "max_penalty": STAIR_STANDSTILL_MAX_PENALTY,
+            "stair_terrains": BODYHEIGHT_STAIR_TERRAINS,
+        },
+    )
+
 
 @configclass
 class BodyHeightTerminationsCfg:
     time_out = TerminationTermCfg(func=lab_mdp.time_out, time_out=True)
     terrain_out_of_bounds = TerminationTermCfg(func=thunder_mdp.terrain_out_of_bounds, time_out=True)
+    corridor_tile_exit = TerminationTermCfg(func=thunder_mdp.corridor_tile_exit, time_out=True)
     body_inverted = TerminationTermCfg(func=thunder_mdp.body_inverted)
     base_contact = TerminationTermCfg(
         func=bodyheight_base_contact_termination,
@@ -666,7 +792,7 @@ class ThunderBodyHeightEnvCfg(ManagerBasedRLEnvCfg):
             physics=NewtonCfg(
                 solver_cfg=MJWarpSolverCfg(use_mujoco_contacts=False, integrator="implicitfast", nconmax=128),
                 num_substeps=1,
-                collision_cfg=NewtonCollisionPipelineCfg(max_triangle_pairs=2_000_000),
+                collision_cfg=NewtonCollisionPipelineCfg(max_triangle_pairs=2_500_000),
                 default_shape_cfg=NewtonShapeCfg(margin=0.01),
             ),
         )

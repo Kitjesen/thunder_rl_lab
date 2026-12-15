@@ -11,10 +11,10 @@ import math
 import torch
 
 # Task, experiment & schema identifiers
-VERSION = "0.4.5"
+VERSION = "0.4.6"
 BODYHEIGHT_TASK_ID = "Thunder-BodyHeight-v0"
 EXPERIMENT_NAME = "thunder_bodyheight"
-TERRAIN_SCHEMA = "thunder_bodyheight_v0_3_9"
+TERRAIN_SCHEMA = "thunder_bodyheight_v0_4_6"
 PHYSICS_SCHEMA = "newton_mjwarp_bodyheight_v1"
 
 # Observation & MoE-CTS contract (100% Brainstem ObsTerm::BodyHeightCmd compatible)
@@ -33,8 +33,8 @@ DESIRED_KL_INIT = 0.01
 DESIRED_KL_FINAL = 0.006
 STUDENT_ENC_LR_INIT = 1.0e-3
 STUDENT_ENC_LR_FINAL = 3.0e-4
-TEACHER_ENV_RATIO = 0.50
-SYMMETRY_MIRROR_LOSS_COEF = 0.25  # Planar L/R mirror loss (maps (vy,wz)->(-vy,-wz) with L<->R; preserves 2-beat diagonal trot)
+TEACHER_ENV_RATIO = 0.45
+SYMMETRY_MIRROR_LOSS_COEF = 0.25  # Planar L/R mirror loss (auto-masked 0.0 on stairs/curbs/boxes via planar_mask!)
 
 # Thunder V5 (49.15 kg) Style A "Wide-Track Supercar" body-height geometry (MuJoCo-verified zero self-collision)
 # Lowest base_link belly pad is at z = -0.025 m, so raw belly_clear_m = h_m - 0.025 m (5.5 cm at h = 0.08 m).
@@ -46,6 +46,8 @@ HEIGHT_FLAT_MIN_M = 0.080
 HEIGHT_FLAT_MAX_M = 0.520
 HEIGHT_UNEVEN_MIN_M = 0.220
 HEIGHT_UNEVEN_MAX_M = 0.500
+HEIGHT_CLIMB_MIN_M = 0.360
+HEIGHT_CLIMB_MAX_M = 0.500
 HEIGHT_CURRICULUM_END_ITER = 400
 
 # Height command transition schedule (slow cinematic breathing 0.08 m/s -> crisp hardware-safe 0.55 m/s drop)
@@ -114,6 +116,11 @@ UNEVEN_VEL_CAP: dict[str, tuple[float, float]] = {
     "lin_vel_y": (-0.50, 0.50),
     "ang_vel_yaw": (-1.2, 1.2),
 }
+CLIMB_VEL_CAP: dict[str, tuple[float, float]] = {
+    "lin_vel_x": (-1.0, 1.35),
+    "lin_vel_y": (-0.40, 0.40),
+    "ang_vel_yaw": (-1.2, 1.2),
+}
 LOW_HEIGHT_ATTEN_START_M = 0.22
 LOW_HEIGHT_ATTEN_MIN_M = 0.08
 LOW_HEIGHT_MIN_VX_CAP_MPS = 2.0
@@ -162,17 +169,28 @@ PURE_YAW_UNLOAD_REF_FORCE_N = 140.0    # Static per-wheel load (~120.5 N) refere
 OMNI_RELAX_VY_STD = 0.25
 OMNI_RELAX_WZ_STD = 0.55
 
-# Multi-terrain layout: 20 columns (30% flat + 70% outdoor gravel/pavers/gutters/24-deg slopes/waves/crossfall/thresholds)
+# All-terrain 16-terrain, 32-column layout (v0.4.6):
+#   28.1% flat (preserves 0.08-0.52 m, planted spin, whisper skim & strafe)
+#   25.0% stairs up & down (5-22 cm pyramid, long corridor, wide-tread)
+#   12.5% urban curbs (5-22 cm) & discrete stepping blocks
+#   34.4% 32-deg slopes, deep gravel/rough, pavers, gutters, waves, crossfall & skewed thresholds
 BODYHEIGHT_TERRAIN_NUM_ROWS = 10
-BODYHEIGHT_TERRAIN_NUM_COLS = 20
+BODYHEIGHT_TERRAIN_NUM_COLS = 32
 BODYHEIGHT_TERRAIN_COL_COUNTS: dict[str, int] = {
-    "flat": 6,
+    "flat": 9,
+    "pyramid_stairs_inv": 2,
+    "pyramid_stairs": 2,
+    "long_stairs_up": 2,
+    "wide_stairs_up": 1,
+    "wide_stairs_down": 1,
+    "single_curb_step": 2,
+    "boxes": 2,
     "hf_pyramid_slope": 2,
     "hf_pyramid_slope_inv": 2,
-    "random_rough": 3,
-    "offset_pavers": 2,
+    "random_rough": 2,
+    "offset_pavers": 1,
     "shallow_gutter": 1,
-    "wave": 2,
+    "wave": 1,
     "crossfall": 1,
     "skew_threshold": 1,
 }
@@ -182,6 +200,13 @@ BODYHEIGHT_TERRAIN_PROPORTIONS: dict[str, float] = {
 BODYHEIGHT_MAX_INIT_TERRAIN_LEVEL = 2
 BODYHEIGHT_EVAL_TERRAIN_MAP: dict[str, str] = {
     "flat": "flat",
+    "stairs_up": "pyramid_stairs_inv",
+    "stairs_down": "pyramid_stairs",
+    "long_stairs_up": "long_stairs_up",
+    "wide_stairs_up": "wide_stairs_up",
+    "wide_stairs_down": "wide_stairs_down",
+    "single_curb_step": "single_curb_step",
+    "boxes": "boxes",
     "slope_down": "hf_pyramid_slope",
     "slope_up": "hf_pyramid_slope_inv",
     "wave": "wave",
@@ -192,11 +217,19 @@ BODYHEIGHT_EVAL_TERRAIN_MAP: dict[str, str] = {
     "skew_threshold": "skew_threshold",
 }
 BODYHEIGHT_SMOOTH_TERRAINS = ("flat", "hf_pyramid_slope", "hf_pyramid_slope_inv", "crossfall")
+BODYHEIGHT_SLOPE_TERRAINS = ("hf_pyramid_slope", "hf_pyramid_slope_inv")
+BODYHEIGHT_STAIRS_UP_TERRAINS = ("pyramid_stairs_inv", "long_stairs_up", "wide_stairs_up")
+BODYHEIGHT_STAIRS_DOWN_TERRAINS = ("pyramid_stairs", "wide_stairs_down")
+BODYHEIGHT_CORRIDOR_STAIR_TERRAINS = ("long_stairs_up", "wide_stairs_up", "wide_stairs_down")
+BODYHEIGHT_PYRAMID_STAIR_TERRAINS = ("pyramid_stairs_inv", "pyramid_stairs")
+BODYHEIGHT_STAIR_TERRAINS = BODYHEIGHT_STAIRS_UP_TERRAINS + BODYHEIGHT_STAIRS_DOWN_TERRAINS
+BODYHEIGHT_CLIMB_TERRAINS = BODYHEIGHT_STAIR_TERRAINS + ("single_curb_step", "boxes")
+BODYHEIGHT_CLIMB_STEP_TERRAINS = BODYHEIGHT_STAIRS_UP_TERRAINS + ("single_curb_step", "boxes")
 
 # Height tracker & reward hyperparameters
 HEIGHT_GROUND_MAX_REF_SPEED_MPS = 2.0
 HEIGHT_GROUND_MAX_REF_LAG_M = 0.15
-HEIGHT_GROUND_MIN_NORMAL_COS = math.cos(math.radians(35.0))
+HEIGHT_GROUND_MIN_NORMAL_COS = math.cos(math.radians(45.0))
 HEIGHT_TRACK_NARROW_STD_M = 0.028
 HEIGHT_TRACK_WIDE_STD_M = 0.160
 HEIGHT_TRACK_NARROW_WEIGHT = 0.55
@@ -209,6 +242,7 @@ BASE_CONTACT_TERM_THRESHOLD_N = 120.0
 BASE_CONTACT_TERM_GRACE_STEPS = 10
 UNDESIRED_FLAT_THRESHOLD_N = 8.0
 UNDESIRED_UNEVEN_THRESHOLD_N = 15.0
+UNDESIRED_CLIMB_THRESHOLD_N = 25.0
 PUSH_VEL_RANGE_MPS = 0.80
 PUSH_ANG_RANGE_RAD_S = 0.85
 MOTOR_ZERO_OFFSET_RANGE_RAD = (-0.035, 0.035)
@@ -232,6 +266,7 @@ HIP_GRAVITY_DEADBAND_LOW_NM = 21.5                 # Calibrated gravity floor @ 
 HIP_GRAVITY_DEADBAND_HIGH_NM = 17.5                # Calibrated gravity floor @ 0.46-0.52 m (~16.7 Nm + margin; no outward-sag bribe)
 HIP_TORQUE_BALANCE_SCALE = 0.30                    # Penalizes unequal L/R or diagonal hip clamping on flat straight/still
 BODYHEIGHT_LEG_TORQUE_BARRIER_NM = 75.0            # Tighter RS04 ceiling keeping continuous thermal headroom under +15 kg
+BODYHEIGHT_CLIMB_LEG_TORQUE_BARRIER_NM = 90.0      # Stair/curb/box climbing torque headroom (120 Nm RS04 peak)
 BODYHEIGHT_LEG_TORQUE_BARRIER_SCALE_NM = 16.0
 WHEEL_RS02_THERMAL_BARRIER_NM = 11.5               # Soft RS02 wheel torque thermal/saturation guard (peak limit 17 Nm)
 WHEEL_RS02_THERMAL_SCALE_NM = 3.5                  # Smooth quadratic ramp curbing 15-17 Nm continuous rubber-spin heat
@@ -239,6 +274,8 @@ BODYHEIGHT_REGEN_BUS_THRESHOLD_W = 145.0           # Tighter DC-bus regen thresh
 BODYHEIGHT_REGEN_BUS_SCALE_W = 110.0
 BODYHEIGHT_REGEN_JOINT_THRESHOLD_W = 65.0
 BODYHEIGHT_REGEN_JOINT_SCALE_W = 50.0
+BODYHEIGHT_STAIRS_DOWN_REGEN_BUS_THRESHOLD_W = 420.0   # Physical m*g*vz headroom for brisk 49 kg downstairs descent
+BODYHEIGHT_STAIRS_DOWN_REGEN_JOINT_THRESHOLD_W = 160.0
 BODYHEIGHT_REGEN_TRANSIENT_SCALE = 2.20            # 2.2x regen barrier strictly during e-stop / reversal / speed-shift / fast-drop transients
 
 # Smooth / slippery showroom floor friction DR (55% of all envs see slick uniform or L/R split-mu surfaces!)

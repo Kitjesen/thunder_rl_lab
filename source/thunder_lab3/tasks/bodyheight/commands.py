@@ -9,6 +9,12 @@ from go2_rl_lab.utils.terrains import get_assigned_terrain_masks, get_terrain_ma
 from thunder_lab3.tasks.thunder.mdp.privileged import tensor
 from thunder_lab3.tasks.thunder.mdp.terms import env_indices
 from .config import (
+    BODYHEIGHT_CLIMB_TERRAINS,
+    BODYHEIGHT_CORRIDOR_STAIR_TERRAINS,
+    BODYHEIGHT_PYRAMID_STAIR_TERRAINS,
+    CLIMB_VEL_CAP,
+    HEIGHT_CLIMB_MAX_M,
+    HEIGHT_CLIMB_MIN_M,
     HEIGHT_DOCK_M,
     HEIGHT_RAMP_RATE_RANGE_MPS,
     HEIGHT_RESAMPLE_TIME_RANGE_S,
@@ -41,8 +47,8 @@ from .config import (
 from .mdp.rewards import get_bodyheight_ground_tracker
 
 
-def _is_flat_mask(env) -> torch.Tensor:
-    """Use live (x, y) tile lookup so crossing an 8 m tile edge never misclassifies uneven terrain as flat."""
+def _terrain_names_mask(env, names: tuple[str, ...]) -> torch.Tensor:
+    """Use live (x, y) tile lookup so crossing an 8 m tile edge never misclassifies terrain."""
     masks = {}
     try:
         masks = get_terrain_masks(env)
@@ -52,8 +58,29 @@ def _is_flat_mask(env) -> torch.Tensor:
         except Exception:
             masks = {}
     if not masks:
-        return torch.ones(env.num_envs, device=env.device, dtype=torch.bool)
-    return masks.get("flat", torch.zeros(env.num_envs, device=env.device, dtype=torch.bool))
+        val = "flat" in names
+        return torch.full((env.num_envs,), val, device=env.device, dtype=torch.bool)
+    out = torch.zeros(env.num_envs, device=env.device, dtype=torch.bool)
+    for name in names:
+        if name in masks:
+            out = out | masks[name]
+    return out
+
+
+def _is_flat_mask(env) -> torch.Tensor:
+    return _terrain_names_mask(env, ("flat",))
+
+
+def _is_climb_mask(env) -> torch.Tensor:
+    return _terrain_names_mask(env, BODYHEIGHT_CLIMB_TERRAINS)
+
+
+def _is_corridor_stair_mask(env) -> torch.Tensor:
+    return _terrain_names_mask(env, BODYHEIGHT_CORRIDOR_STAIR_TERRAINS)
+
+
+def _is_pyramid_stair_mask(env) -> torch.Tensor:
+    return _terrain_names_mask(env, BODYHEIGHT_PYRAMID_STAIR_TERRAINS)
 
 
 def _current_iter(env, num_steps_per_iter: int = 24) -> float:
@@ -110,15 +137,14 @@ class BodyHeightCommand(CommandTerm):
             it = _current_iter(self._env, self.cfg.num_steps_per_iter)
         flat_lo, flat_hi = current_flat_height_bounds(it)
         is_flat = _is_flat_mask(self._env)[ids]
+        is_climb = _is_climb_mask(self._env)[ids]
 
-        lo = torch.where(is_flat, flat_lo, HEIGHT_UNEVEN_MIN_M)
-        hi = torch.where(is_flat, flat_hi, HEIGHT_UNEVEN_MAX_M)
+        lo = torch.where(is_flat, flat_lo, torch.where(is_climb, HEIGHT_CLIMB_MIN_M, HEIGHT_UNEVEN_MIN_M))
+        hi = torch.where(is_flat, flat_hi, torch.where(is_climb, HEIGHT_CLIMB_MAX_M, HEIGHT_UNEVEN_MAX_M))
 
         u = torch.rand(k, device=dev)
         r = torch.rand(k, device=dev)
-        # v0.4.0 dense transition coverage:
-        # 22% ultra-low slammed [lo, lo+0.04], 16% gait-transition band [0.15, 0.23] (eliminates 0.19 m dead-zone!),
-        # 12% high [hi-0.04, hi], 14% X-pose dock (0.45-0.47 m), 36% uniform full range
+        # v0.4.0 dense transition coverage on flat/mild uneven; on stairs/curbs/boxes bias 55% near dock (0.45-0.47 m) + 45% across [0.36, 0.50] m
         span = (hi - lo).clamp_min(0.01)
         ulow_band = lo + r * torch.minimum(torch.full_like(lo, 0.04), span)
         trans_lo = torch.full_like(lo, 0.15).clamp(lo, hi)
@@ -128,7 +154,7 @@ class BodyHeightCommand(CommandTerm):
         dock_band = (HEIGHT_DOCK_M - 0.01 + 0.02 * r).clamp(lo, hi)
         unif = lo + r * span
 
-        target = torch.where(
+        std_target = torch.where(
             u < 0.22,
             ulow_band,
             torch.where(
@@ -137,6 +163,8 @@ class BodyHeightCommand(CommandTerm):
                 torch.where(u < 0.50, high_band, torch.where(u < 0.64, dock_band, unif)),
             ),
         )
+        climb_target = torch.where(u < 0.55, dock_band, unif)
+        target = torch.where(is_climb, climb_target, std_target)
         return target.clamp(lo, hi), lo, hi
 
     def reset(self, env_ids=None):
@@ -171,9 +199,10 @@ class BodyHeightCommand(CommandTerm):
             self._env.episode_length_buf[ids] == 0
         )
 
-        # Reset behavior: 55% start from standard X-pose dock height (0.46 m) and ramp smoothly; 45% step/direct low start.
-        dock_start = is_reset & (torch.rand(k, device=dev) < float(self.cfg.reset_dock_start_prob))
-        step_jump = (~dock_start) & (torch.rand(k, device=dev) < float(self.cfg.step_jump_prob))
+        # Reset behavior: 55% start from standard X-pose dock height (0.46 m) on flat/uneven; 100% dock-start & no step-jumps on stairs/curbs/boxes.
+        is_climb_ids = _is_climb_mask(self._env)[ids]
+        dock_start = is_reset & (is_climb_ids | (torch.rand(k, device=dev) < float(self.cfg.reset_dock_start_prob)))
+        step_jump = (~dock_start) & (~is_climb_ids) & (torch.rand(k, device=dev) < float(self.cfg.step_jump_prob))
 
         r_lo, r_hi = self.cfg.ramp_rate_range_mps
         rr_lo, rr_hi = self.cfg.reset_ramp_rate_range_mps
@@ -220,8 +249,9 @@ class BodyHeightCommand(CommandTerm):
             it = float(self.cfg.fixed_curriculum_iteration) if self.cfg.fixed_curriculum_iteration is not None else _current_iter(self._env, self.cfg.num_steps_per_iter)
             flat_lo, flat_hi = current_flat_height_bounds(it)
             is_flat = _is_flat_mask(self._env)
-            lo = torch.where(is_flat, flat_lo, HEIGHT_UNEVEN_MIN_M)
-            hi = torch.where(is_flat, flat_hi, HEIGHT_UNEVEN_MAX_M)
+            is_climb = _is_climb_mask(self._env)
+            lo = torch.where(is_flat, flat_lo, torch.where(is_climb, HEIGHT_CLIMB_MIN_M, HEIGHT_UNEVEN_MIN_M))
+            hi = torch.where(is_flat, flat_hi, torch.where(is_climb, HEIGHT_CLIMB_MAX_M, HEIGHT_UNEVEN_MAX_M))
             self.target_height = self.target_height.clamp(lo, hi)
         dt = float(self._env.step_dt)
         old_h = self._current_h[:, 0]
@@ -330,12 +360,30 @@ class BodyHeightVelocityCommand(CommandTerm):
 
     def _apply_height_and_terrain_caps(self, ids: torch.Tensor, raw: torch.Tensor) -> torch.Tensor:
         is_flat = _is_flat_mask(self._env)[ids]
+        is_climb = _is_climb_mask(self._env)[ids]
+        is_corridor = _is_corridor_stair_mask(self._env)[ids]
         out = raw.clone()
-        # Non-flat terrain cap
-        vx_lo = torch.where(is_flat, -10.0, UNEVEN_VEL_CAP["lin_vel_x"][0])
-        vx_hi = torch.where(is_flat, 10.0, UNEVEN_VEL_CAP["lin_vel_x"][1])
-        vy_hi = torch.where(is_flat, 10.0, UNEVEN_VEL_CAP["lin_vel_y"][1])
-        wz_hi = torch.where(is_flat, 10.0, UNEVEN_VEL_CAP["ang_vel_yaw"][1])
+        # Non-flat & climb terrain caps (corridor stairs strictly forward vx >= 0, vy = 0)
+        vx_lo = torch.where(
+            is_flat,
+            -10.0,
+            torch.where(is_corridor, 0.0, torch.where(is_climb, CLIMB_VEL_CAP["lin_vel_x"][0], UNEVEN_VEL_CAP["lin_vel_x"][0])),
+        )
+        vx_hi = torch.where(
+            is_flat,
+            10.0,
+            torch.where(is_climb, CLIMB_VEL_CAP["lin_vel_x"][1], UNEVEN_VEL_CAP["lin_vel_x"][1]),
+        )
+        vy_hi = torch.where(
+            is_flat,
+            10.0,
+            torch.where(is_corridor, 0.0, torch.where(is_climb, CLIMB_VEL_CAP["lin_vel_y"][1], UNEVEN_VEL_CAP["lin_vel_y"][1])),
+        )
+        wz_hi = torch.where(
+            is_flat,
+            10.0,
+            torch.where(is_corridor, 0.25, torch.where(is_climb, CLIMB_VEL_CAP["ang_vel_yaw"][1], UNEVEN_VEL_CAP["ang_vel_yaw"][1])),
+        )
         out[:, 0] = out[:, 0].clamp(vx_lo, vx_hi)
         out[:, 1] = out[:, 1].clamp(-vy_hi, vy_hi)
         out[:, 2] = out[:, 2].clamp(-wz_hi, wz_hi)
@@ -543,6 +591,78 @@ class BodyHeightVelocityCommand(CommandTerm):
             # Brisk 1.2-2.4 s hold cadence so policy trains dense back-to-back speed & direction switches
             self.time_left[b_idx] = 1.2 + 1.2 * torch.rand(n_b, device=dev)
 
+        # Dedicated realistic climbing velocity profiles strictly on stairs, curbs, and discrete boxes
+        # (leaves flat and all 8 original mild uneven terrains 100% untouched!).
+        is_corridor = _is_corridor_stair_mask(self._env)[ids]
+        is_pyramid = _is_pyramid_stair_mask(self._env)[ids]
+        is_climb_other = _is_climb_mask(self._env)[ids] & (~is_corridor) & (~is_pyramid)
+        if bool(is_corridor.any()):
+            n_cs = int(is_corridor.sum().item())
+            u_cs = torch.rand(n_cs, device=dev)
+            c_cmd = torch.zeros((n_cs, 3), device=dev)
+            ep_mature = self._env.episode_length_buf[ids[is_corridor]] > 80
+            is_cs_stop = (u_cs >= 0.95) & ep_mature
+            is_cs_steer = (u_cs >= 0.85) & (~is_cs_stop)
+            c_cmd[:, 0] = torch.where(
+                is_cs_stop,
+                torch.zeros(n_cs, device=dev),
+                0.40 + 0.75 * torch.rand(n_cs, device=dev),
+            )
+            wz_cs_sign = torch.where(torch.rand(n_cs, device=dev) < 0.5, -1.0, 1.0)
+            c_cmd[:, 2] = torch.where(
+                is_cs_steer,
+                wz_cs_sign * (0.10 + 0.15 * torch.rand(n_cs, device=dev)),
+                torch.zeros(n_cs, device=dev),
+            )
+            cmd[is_corridor] = c_cmd
+        if bool(is_pyramid.any()):
+            n_ps = int(is_pyramid.sum().item())
+            u_ps = torch.rand(n_ps, device=dev)
+            p_cmd = torch.zeros((n_ps, 3), device=dev)
+            ps_str = u_ps < 0.75
+            ps_crv = (u_ps >= 0.75) & (u_ps < 0.90)
+            ps_yaw = (u_ps >= 0.90) & (u_ps < 0.95)
+            p_cmd[ps_str, 0] = 0.40 + 0.85 * torch.rand(int(ps_str.sum().item()), device=dev)
+            if bool(ps_crv.any()):
+                nc = int(ps_crv.sum().item())
+                p_cmd[ps_crv, 0] = 0.40 + 0.60 * torch.rand(nc, device=dev)
+                p_cmd[ps_crv, 2] = torch.where(torch.rand(nc, device=dev) < 0.5, -1.0, 1.0) * (
+                    0.25 + 0.45 * torch.rand(nc, device=dev)
+                )
+            if bool(ps_yaw.any()):
+                ny = int(ps_yaw.sum().item())
+                p_cmd[ps_yaw, 2] = torch.where(torch.rand(ny, device=dev) < 0.5, -1.0, 1.0) * (
+                    0.60 + 0.50 * torch.rand(ny, device=dev)
+                )
+            cmd[is_pyramid] = p_cmd
+        if bool(is_climb_other.any()):
+            n_co = int(is_climb_other.sum().item())
+            u_co = torch.rand(n_co, device=dev)
+            o_cmd = torch.zeros((n_co, 3), device=dev)
+            co_str = u_co < 0.75
+            co_crv = (u_co >= 0.75) & (u_co < 0.90)
+            co_yaw = (u_co >= 0.90) & (u_co < 0.95)
+            if bool(co_str.any()):
+                ns = int(co_str.sum().item())
+                fwd = torch.rand(ns, device=dev) < 0.80
+                o_cmd[co_str, 0] = torch.where(
+                    fwd,
+                    0.45 + 0.85 * torch.rand(ns, device=dev),
+                    -(0.45 + 0.45 * torch.rand(ns, device=dev)),
+                )
+            if bool(co_crv.any()):
+                nc = int(co_crv.sum().item())
+                o_cmd[co_crv, 0] = 0.45 + 0.75 * torch.rand(nc, device=dev)
+                o_cmd[co_crv, 2] = torch.where(torch.rand(nc, device=dev) < 0.5, -1.0, 1.0) * (
+                    0.25 + 0.65 * torch.rand(nc, device=dev)
+                )
+            if bool(co_yaw.any()):
+                ny = int(co_yaw.sum().item())
+                o_cmd[co_yaw, 2] = torch.where(torch.rand(ny, device=dev) < 0.5, -1.0, 1.0) * (
+                    0.50 + 0.70 * torch.rand(ny, device=dev)
+                )
+            cmd[is_climb_other] = o_cmd
+
         # Zero tiny deadband noise so standstill is cleanly zero
         tiny = (cmd[:, :2].norm(dim=1) < 0.08) & (cmd[:, 2].abs() < 0.08)
         cmd[tiny] = 0.0
@@ -660,7 +780,7 @@ def bodyheight_terrain_levels(env, env_ids) -> dict[str, torch.Tensor]:
     terrain = env.scene.terrain
     if getattr(terrain, "terrain_levels", None) is None:
         z = torch.tensor(0.0, device=env.device)
-        return {"mean_level": z, "flat_level": z, "uneven_level": z}
+        return {"mean_level": z, "flat_level": z, "uneven_level": z, "climb_level": z}
     ids = env_indices(env_ids, env.num_envs, env.device)
     if len(ids) > 0:
         vel_term = env.command_manager.get_term("base_velocity")
@@ -687,6 +807,7 @@ def bodyheight_terrain_levels(env, env_ids) -> dict[str, torch.Tensor]:
             fell = env.termination_manager.terminated[ids] & (~timed_out)
 
         is_flat = _is_flat_mask(env)[ids]
+        is_climb = _is_climb_mask(env)[ids]
         # Flat ground promotes on strong move/yaw mastery + tight height error + clean wheel-track geometry!
         yaw_ok = (cmd_yaw < 1.5) | (ach_yaw >= 0.55 * cmd_yaw)
         yaw_fail = (cmd_yaw >= 1.5) & (ach_yaw < 0.25 * cmd_yaw)
@@ -697,20 +818,28 @@ def bodyheight_terrain_levels(env, env_ids) -> dict[str, torch.Tensor]:
         flat_up = (~fell) & (flat_moving_ok | flat_still_ok)
         flat_down = fell | yaw_fail | ((cmd_dist >= 2.0) & (proj_dist < 0.40 * cmd_dist)) | (mean_h_err > 0.09)
 
-        # Uneven terrains (slopes, waves, rough, crossfall, thresholds): promote on clean traversal + <=5.5 cm err + track quality
+        # Mild uneven terrains (slopes, waves, rough, crossfall, pavers, gutters, thresholds)
         uneven_up = (~fell) & h_valid & uneven_wedge_ok & (cmd_dist >= 2.0) & (proj_dist >= 0.65 * cmd_dist) & yaw_ok & (mean_h_err <= 0.055)
         uneven_down = fell | yaw_fail | ((cmd_dist >= 2.0) & (proj_dist < 0.35 * cmd_dist)) | (mean_h_err > 0.12)
 
-        move_up = torch.where(is_flat, flat_up, uneven_up)
-        move_down = torch.where(is_flat, flat_down, uneven_down) & (~move_up)
+        # Climbing obstacle terrains (stairs up/down, urban curbs, discrete boxes): promote on brisk traversal & <=12 cm riser-avg err
+        climb_up = (~fell) & h_valid & (cmd_dist >= 1.5) & (proj_dist >= 0.60 * cmd_dist) & yaw_ok & (mean_h_err <= 0.12)
+        climb_down = fell | yaw_fail | ((cmd_dist >= 1.5) & (proj_dist < 0.30 * cmd_dist)) | (mean_h_err > 0.22)
+
+        move_up = torch.where(is_flat, flat_up, torch.where(is_climb, climb_up, uneven_up))
+        move_down = torch.where(is_flat, flat_down, torch.where(is_climb, climb_down, uneven_down)) & (~move_up)
         terrain.update_env_origins(ids, move_up, move_down)
 
     all_levels = terrain.terrain_levels.float()
     all_flat = _is_flat_mask(env)
+    all_climb = _is_climb_mask(env)
+    all_uneven = (~all_flat) & (~all_climb)
     flat_cnt = all_flat.sum().clamp_min(1)
-    uneven_cnt = (~all_flat).sum().clamp_min(1)
+    uneven_cnt = all_uneven.sum().clamp_min(1)
+    climb_cnt = all_climb.sum().clamp_min(1)
     return {
         "mean_level": all_levels.mean(),
         "flat_level": (all_levels * all_flat.float()).sum() / flat_cnt,
-        "uneven_level": (all_levels * (~all_flat).float()).sum() / uneven_cnt,
+        "uneven_level": (all_levels * all_uneven.float()).sum() / uneven_cnt,
+        "climb_level": (all_levels * all_climb.float()).sum() / climb_cnt,
     }

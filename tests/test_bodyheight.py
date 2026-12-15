@@ -21,6 +21,7 @@ if str(SOURCE / "rsl_rl") not in sys.path:
 
 from thunder_lab3.tasks.bodyheight.config import (
     BODYHEIGHT_ACTOR_OBS_DIM,
+    BODYHEIGHT_CLIMB_TERRAINS,
     BODYHEIGHT_CRITIC_DIM,
     BODYHEIGHT_FRAME_DIM,
     BODYHEIGHT_HISTORY_LEN,
@@ -31,6 +32,8 @@ from thunder_lab3.tasks.bodyheight.config import (
     BODYHEIGHT_WHEEL_FRICTION_RANGE_NM,
     COHERENT_BUS_SAG_PROB,
     FLOOR_FRICTION_CLAMP_RANGE,
+    HEIGHT_CLIMB_MAX_M,
+    HEIGHT_CLIMB_MIN_M,
     HEIGHT_DOCK_M,
     HEIGHT_FLAT_MAX_M,
     HEIGHT_FLAT_MIN_M,
@@ -181,10 +184,15 @@ def test_bodyheight_config_and_fk_symmetry():
         WHEEL_ROTOR_ARMATURE_KG_M2,
         WHEEL_VISCOUS_FRICTION_NMS_RAD,
     )
-    assert VERSION == "0.4.5"
+    assert VERSION == "0.4.6"
     assert abs(SPLIT_FLOOR_FRICTION_PROB - 0.20) < 1e-6
     assert abs(WHEEL_RS02_THERMAL_BARRIER_NM - 11.5) < 1e-6
     assert abs(WHEEL_RS02_THERMAL_SCALE_NM - 3.5) < 1e-6
+    assert abs(HEIGHT_CLIMB_MIN_M - 0.36) < 1e-6 and abs(HEIGHT_CLIMB_MAX_M - 0.50) < 1e-6
+    assert len(BODYHEIGHT_TERRAIN_PROPORTIONS) == 16
+    assert BODYHEIGHT_TERRAIN_PROPORTIONS["flat"] >= 0.28
+    for cname in BODYHEIGHT_CLIMB_TERRAINS:
+        assert cname in BODYHEIGHT_TERRAIN_PROPORTIONS and BODYHEIGHT_TERRAIN_PROPORTIONS[cname] > 0.0
     assert 0.15 <= LOW_HEIGHT_OOD_YAW_CMD_PROB <= 0.50
     g_hs = torch.tensor([0.08, 0.165, 0.175, 0.26, 0.28, 0.30, 0.40, 0.08, 0.08, 0.14])
     g_cmds = torch.tensor([
@@ -254,7 +262,8 @@ def test_bodyheight_config_and_fk_symmetry():
     assert abs(VEL_BURST_PROB - 0.18) < 1e-6
     assert "offset_pavers" in BODYHEIGHT_TERRAIN_PROPORTIONS
     assert "shallow_gutter" in BODYHEIGHT_TERRAIN_PROPORTIONS
-    assert BODYHEIGHT_TERRAIN_PROPORTIONS["random_rough"] >= 0.149
+    assert BODYHEIGHT_TERRAIN_PROPORTIONS["random_rough"] >= 0.06
+    assert sum(BODYHEIGHT_TERRAIN_PROPORTIONS[k] for k in BODYHEIGHT_CLIMB_TERRAINS) >= 0.35
     assert COHERENT_BUS_SAG_PROB > 0.0 and SINGLE_MOTOR_DERATE_PROB > 0.0
     assert 0.0 < OBS_PACKET_DROP_PROB <= 0.05
     db = hip_gravity_deadband_nm(torch.tensor([0.08, 0.22, 0.46, 0.52]))
