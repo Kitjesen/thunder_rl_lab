@@ -348,7 +348,9 @@ class FullContractTest(unittest.TestCase):
             hold_l1_scale=FRESH_HILL_HOLD_L1_SCALE,
             hold_cmd_max=FRESH_HILL_HOLD_CMD_MAX,
             hold_deadband_mps=FRESH_HILL_HOLD_DEADBAND_MPS,
-            hold_terrains=mdp.HILL_HOLD_TERRAINS))
+            hold_terrains=mdp.HILL_HOLD_TERRAINS,
+            max_cmd_speed=0.85,
+            max_cmd_speed_terrains=mdp.STAIRS_UP_TERRAINS + mdp.STAIRS_DOWN_TERRAINS))
         self.assertFalse(hasattr(old,'velocity_stall_penalty'))
         self.assertEqual(fresh.action_smoothness_l2.weight,FRESH_ACTION_SMOOTHNESS_L2_WEIGHT)
         self.assertEqual(fresh.joint_torques_l2.weight,FRESH_JOINT_TORQUES_L2_WEIGHT)

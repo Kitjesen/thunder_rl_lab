@@ -523,7 +523,7 @@ class CommandTests(unittest.TestCase):
         term, env, _ = fixture(("pyramid_stairs_inv", "flat"), counter=8000 * 24)
         names = list(TERRAIN_COMMAND_SOURCE)
         env.scene.terrain.terrain_types = torch.tensor([names.index("pyramid_stairs_inv"), names.index("flat")], dtype=torch.long)
-        env.scene.robot.data.root_lin_vel_b = NS(torch=torch.tensor([[0.58, 0.0, 0.0], [0.58, 0.0, 0.0]]))
+        env.scene["robot"].data.root_lin_vel_b = NS(torch=torch.tensor([[0.58, 0.0, 0.0], [0.58, 0.0, 0.0]]))
         term.reset()
         term.velocity_command_b[:] = torch.tensor([[1.50, 0.0, 0.0], [1.50, 0.0, 0.0]])
         env.episode_length_buf[:] = 10
