@@ -181,6 +181,7 @@ class ThunderRLGymVelocityCommand(TerrainProgress, RLGymVelCommand):
         self._init_travel_statistics()
         self.projected_move_distance = torch.zeros(self.num_envs, dtype=torch.float, device=self.device)
         self.commanded_move_distance = torch.zeros(self.num_envs, dtype=torch.float, device=self.device)
+        self.raw_commanded_move_distance = torch.zeros(self.num_envs, dtype=torch.float, device=self.device)
         self.max_axis_distance = torch.zeros(self.num_envs, dtype=torch.float, device=self.device)
         self.target_heading_w = torch.zeros(self.num_envs, dtype=torch.float, device=self.device)
         self._heading_prev_cmd = torch.zeros(self.num_envs, 3, dtype=torch.float, device=self.device)
@@ -353,8 +354,8 @@ class ThunderRLGymVelocityCommand(TerrainProgress, RLGymVelCommand):
                 self.velocity_command_b[ub_ids, 0] = fwd_vx
                 self._requested_velocity_command_b[ub_ids, 0] = fwd_vx
 
-        # v0.1.0: Keep L0-L6 (5-22 cm) upstairs training across full 0.25-1.35 m/s while protecting
-        # L7-L9 (23-25 cm) extreme blind stairs from >0.95 m/s wall-slams (matched to 0.85 m/s L7-L9 wheel cap).
+        # v0.1.2: Keep L0-L6 (5-22 cm) upstairs training across full 0.25-1.50 m/s while resampling
+        # L7-L9 (23-25 cm) extreme blind stairs > hi_max_vx uniformly into [0.35, hi_max_vx] (exact v0.7.12 profile, no pile-up spike).
         if bool(stairs_up_mask.any()):
             terrain_obj = getattr(getattr(self._env, "scene", None), "terrain", None)
             t_levels = getattr(terrain_obj, "terrain_levels", None) if terrain_obj is not None else None
@@ -364,8 +365,12 @@ class ThunderRLGymVelocityCommand(TerrainProgress, RLGymVelCommand):
                 hi_stair = stairs_up_mask & (t_levels[ids] >= hi_min_lvl) & (self.velocity_command_b[ids, 0] > hi_max_vx)
                 if bool(hi_stair.any()):
                     hs_ids = ids[hi_stair]
-                    self.velocity_command_b[hs_ids, 0] = hi_max_vx
-                    self._requested_velocity_command_b[hs_ids, 0] = hi_max_vx
+                    lo_hi = min(0.35, hi_max_vx)
+                    hs_vx = torch.empty(
+                        len(hs_ids), device=self.device, dtype=self.velocity_command_b.dtype
+                    ).uniform_(lo_hi, hi_max_vx)
+                    self.velocity_command_b[hs_ids, 0] = hs_vx
+                    self._requested_velocity_command_b[hs_ids, 0] = hs_vx
 
         burst_eligible = _terrain_type_mask(self._env, AGGRESSIVE_BURST_TERRAINS)[ids] & (~stair_mask)
         burst_mask = torch.zeros(len(ids), dtype=torch.bool, device=self.device)
@@ -580,12 +585,15 @@ class ThunderRLGymVelocityCommand(TerrainProgress, RLGymVelCommand):
             )
             self.projected_move_distance[ids] += torch.where(valid_cmd, progress_speed * dt, zeros)
             self.commanded_move_distance[ids] += torch.where(valid_cmd, eff_cmd_speed * dt, zeros)
+            self.raw_commanded_move_distance[ids] += torch.where(valid_cmd, cmd_speed * dt, zeros)
         else:
             prev_prog = self.travel_progress[ids].clone()
             prev_exp = self.travel_expected[ids].clone()
             super().accumulate(ids)
             self.projected_move_distance[ids] += (self.travel_progress[ids] - prev_prog)
-            self.commanded_move_distance[ids] += (self.travel_expected[ids] - prev_exp)
+            delta_exp = self.travel_expected[ids] - prev_exp
+            self.commanded_move_distance[ids] += delta_exp
+            self.raw_commanded_move_distance[ids] += delta_exp
             return
 
         super().accumulate(ids)
@@ -611,6 +619,7 @@ class ThunderRLGymVelocityCommand(TerrainProgress, RLGymVelCommand):
         self._reset_travel_statistics(ids)
         self.projected_move_distance[ids] = 0.0
         self.commanded_move_distance[ids] = 0.0
+        self.raw_commanded_move_distance[ids] = 0.0
         self.max_axis_distance[ids] = 0.0
         self.transient_timer[ids] = 0.0
         self._prev_command_b[ids] = 0.0
@@ -650,12 +659,15 @@ class ThunderTerrainLevels(TerrainLevelsVelGym):
         else:
             terminated = terminated_buf[ids].bool()
 
-        # Use projected/commanded distance when tracked; fall back if a synthetic fixture pre-seeded commands_xy_accumulation.
+        # Use projected/commanded distance when tracked; fall back ONLY if a synthetic fixture pre-seeded
+        # commands_xy_accumulation without running accumulate() (compare against raw_commanded_move_distance
+        # so capped stair commanded_move_distance is NEVER overwritten back to raw 1.50 m/s!).
         projected = command.projected_move_distance[ids]
         commanded = command.commanded_move_distance[ids]
         if hasattr(command, "commands_xy_accumulation"):
             fallback_cmd = torch.norm(command.commands_xy_accumulation[ids], dim=1) * float(command.cfg.resampling_time)
-            preseeded = fallback_cmd > commanded + 1.0e-3
+            raw_tracked = getattr(command, "raw_commanded_move_distance", commanded)[ids]
+            preseeded = fallback_cmd > raw_tracked + 1.0e-3
             if bool(preseeded.any()):
                 commanded = torch.where(preseeded, fallback_cmd, commanded)
                 projected = torch.where(preseeded, command.max_move_distance[ids], projected)

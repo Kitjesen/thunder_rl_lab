@@ -515,25 +515,51 @@ class CommandTests(unittest.TestCase):
         self.assertGreater(int((lo_vx > 1.00).sum()), 20)
         self.assertTrue(bool((lo_vx <= 1.501).all()))
         self.assertGreater(int(((lo_vx >= 0.249) & (lo_vx <= 0.501)).sum()), 20)
-        # L7-L9 extreme blind stairs stay strictly <= 0.95 m/s (matched to 0.85 m/s wheel lock deadband)
-        self.assertTrue(bool((hi_vx <= 0.951).all()))
+        # L7-L9 extreme blind stairs stay strictly <= 0.85 m/s and avoid pile-up spikes at the ceiling
+        self.assertTrue(bool((hi_vx <= 0.851).all()))
         self.assertTrue(bool((hi_vx >= -1.0e-6).all()))
+        self.assertLess(int((hi_vx >= 0.84).sum()), 30)
 
-    def test_v011_stair_curriculum_caps_expected_distance_at_085_mps(self):
-        term, env, _ = fixture(("pyramid_stairs_inv", "flat"), counter=8000 * 24)
+    def test_v012_stair_curriculum_end_to_end_never_overridden_by_raw_accumulation(self):
+        # End-to-end regression for v0.1.1 bug where commands_xy_accumulation (1.50 m/s raw)
+        # silently triggered ThunderTerrainLevels' preseeded fallback and falsely demoted clean climbs!
+        term, env, _ = fixture(("pyramid_stairs_inv", "pyramid_stairs_inv", "pyramid_stairs_inv", "flat"), counter=8000 * 24)
         names = list(TERRAIN_COMMAND_SOURCE)
-        env.scene.terrain.terrain_types = torch.tensor([names.index("pyramid_stairs_inv"), names.index("flat")], dtype=torch.long)
-        env.scene["robot"].data.root_lin_vel_b = NS(torch=torch.tensor([[0.58, 0.0, 0.0], [0.58, 0.0, 0.0]]))
+        up_idx = names.index("pyramid_stairs_inv")
+        flat_idx = names.index("flat")
+        terrain = env.scene.terrain
+        terrain.terrain_types = torch.tensor([up_idx, up_idx, up_idx, flat_idx], dtype=torch.long)
+        terrain.terrain_levels = torch.tensor([5, 5, 5, 5], dtype=torch.long)
+        decisions = []
+        terrain.update_env_origins = lambda ids, up, down: decisions.append((up.clone(), down.clone()))
+        env.command_manager = NS(get_term=lambda _: term)
+        # Env 0: stair @ 1.50 m/s cmd, clean climb 0.50 m/s reaching top (3.8 m) -> MUST PROMOTE (up=True, down=False)
+        # Env 1: stair @ 1.50 m/s cmd, clean climb 0.45 m/s mid-flight (2.7 m) -> MUST HOLD (up=False, down=False)
+        # Env 2: stair @ 1.50 m/s cmd, genuinely stalled 0.10 m/s (0.6 m) -> MUST DEMOTE (up=False, down=True)
+        # Env 3: flat  @ 1.50 m/s cmd, sluggish 0.50 m/s (uncapped 1.50 -> 0.50/1.50=0.33 < 0.50) -> MUST DEMOTE
+        env.scene["robot"].data.root_lin_vel_b = NS(
+            torch=torch.tensor([[0.50, 0.0, 0.0], [0.45, 0.0, 0.0], [0.10, 0.0, 0.0], [0.50, 0.0, 0.0]])
+        )
         term.reset()
-        term.velocity_command_b[:] = torch.tensor([[1.50, 0.0, 0.0], [1.50, 0.0, 0.0]])
-        env.episode_length_buf[:] = 10
+        term.velocity_command_b[:] = torch.tensor([[1.50, 0.0, 0.0]] * 4)
+        term._requested_velocity_command_b[:] = torch.tensor([[1.50, 0.0, 0.0]] * 4)
+        for step in range(1, 201):
+            env.episode_length_buf[:] = step
+            env.common_step_counter += 1
+            term.accumulate(None)
+        # Verify capped vs raw accumulation after 200 steps (4.0 s):
+        self.assertAlmostEqual(float(term.commanded_move_distance[0]), 0.78 * 4.0, places=4)
+        self.assertAlmostEqual(float(term.raw_commanded_move_distance[0]), 1.50 * 4.0, places=4)
+        self.assertAlmostEqual(float(term.commanded_move_distance[3]), 1.50 * 4.0, places=4)
+        # Simulate final reached positions before calling ThunderTerrainLevels:
+        term.max_move_distance[:] = torch.tensor([3.8, 2.7, 0.6, 2.0])
+        term.max_axis_distance[:] = torch.tensor([3.8, 2.7, 0.6, 2.0])
+        course = ThunderTerrainLevels(CurriculumTermCfg(func=ThunderTerrainLevels), env)
+        env.episode_length_buf[:] = 201
         env.common_step_counter += 1
-        term.accumulate(torch.tensor([0, 1]))
-        # Stair env integrates capped 0.85 * 0.02 = 0.017 m; flat env integrates full 1.50 * 0.02 = 0.030 m!
-        self.assertAlmostEqual(float(term.commanded_move_distance[0]), 0.85 * 0.02, places=6)
-        self.assertAlmostEqual(float(term.commanded_move_distance[1]), 1.50 * 0.02, places=6)
-        # Projected/commanded ratio on stairs is 0.58 / 0.85 = 0.682 >= 0.50 (zero fake demotion!)
-        self.assertGreater(float(term.projected_move_distance[0] / term.commanded_move_distance[0]), 0.65)
+        course(env, torch.arange(4))
+        self.assertEqual(decisions[-1][0].tolist(), [True, False, False, False])
+        self.assertEqual(decisions[-1][1].tolist(), [False, False, True, True])
 
 
 if __name__ == "__main__":

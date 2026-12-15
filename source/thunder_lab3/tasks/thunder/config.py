@@ -13,7 +13,7 @@ import numpy as np
 import torch
 
 # Release version, task & schema identifiers
-VERSION = "0.1.1"
+VERSION = "0.1.2"
 LOCOMOTION_TASK_ID = "Thunder-Locomotion-v0"
 LEGACY_TASK_ID = "Thunder-Newpose-Newton3-v0"
 EXPERIMENT_NAME = "thunder_locomotion"
@@ -479,9 +479,9 @@ BOXES_MAX_ADJACENT_DROP_M = 0.20
 # L6-L9 (18-25 cm) upstairs tiles stay 100% forward/omni so extreme blind stair mastery is never demoted by reverse belly slams,
 # while L0-L5 (5-16 cm) upstairs tiles retain a 15% demotion-exempt pure-reverse-climb slice to learn rear-leg reverse lift cleanly.
 STAIR_UP_MIN_FWD_VX = 0.25
-STAIR_EFFECTIVE_TRACK_MAX_SPEED_MPS = 0.85   # v0.1.1: self-governed physical stair target speed for tracking, stall floor & curriculum under 1.0-1.5 m/s joystick inputs!
+STAIR_EFFECTIVE_TRACK_MAX_SPEED_MPS = 0.78   # v0.1.2: self-governed physical stair target speed (0.50*0.78=0.39 m/s demotion floor clears 18/22/25 cm climbs under 1.0-1.5 m/s joystick inputs!)
 STAIR_UP_HIGH_LEVEL_MIN_LEVEL = 7
-STAIR_UP_HIGH_LEVEL_MAX_FWD_VX = 0.95        # v0.1.0+: protects L7-L9 (23-25 cm) blind stairs from extreme high-speed wall-slams while L0-L6 train full 0.25-1.50 m/s!
+STAIR_UP_HIGH_LEVEL_MAX_FWD_VX = 0.85        # v0.1.2: exact v0.7.12 L7-L9 (23-25 cm) ceiling (resampled uniformly into [0.35, 0.85] so no pile-up spike) while L0-L6 train full 0.25-1.50 m/s!
 STAIR_UP_REVERSE_CLIMB_PROB = 0.15
 STAIR_UP_REVERSE_MAX_LEVEL = 5
 STAIR_UP_REVERSE_VX_RANGE = (-0.65, -0.35)

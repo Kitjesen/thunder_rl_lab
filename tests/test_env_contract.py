@@ -3373,20 +3373,20 @@ class FullContractTest(unittest.TestCase):
             STAIR_UP_HIGH_LEVEL_MIN_LEVEL,
             VERSION,
         )
-        self.assertEqual(VERSION, "0.1.1")
+        self.assertEqual(VERSION, "0.1.2")
         self.assertAlmostEqual(MIRROR_LOSS_L1_SCALE, 0.07, places=6)
         self.assertEqual(STAIR_UP_COMMAND_RANGES["lin_vel_x"], (-0.75, 1.50))
         self.assertEqual(STAIR_DOWN_COMMAND_RANGES["lin_vel_x"], (-0.75, 1.35))
         self.assertAlmostEqual(FRESH_STAIR_WHEEL_LOCK_LOW_LEVEL_DEADBAND_MPS, 1.05, places=6)
-        self.assertAlmostEqual(STAIR_EFFECTIVE_TRACK_MAX_SPEED_MPS, 0.85, places=6)
+        self.assertAlmostEqual(STAIR_EFFECTIVE_TRACK_MAX_SPEED_MPS, 0.78, places=6)
         self.assertEqual(STAIR_UP_HIGH_LEVEL_MIN_LEVEL, 7)
-        self.assertAlmostEqual(STAIR_UP_HIGH_LEVEL_MAX_FWD_VX, 0.95, places=6)
+        self.assertAlmostEqual(STAIR_UP_HIGH_LEVEL_MAX_FWD_VX, 0.85, places=6)
 
         with patch('thunder_lab3.tasks.thunder.env_cfg.robot_cfg', return_value=None), \
                 patch('thunder_lab3.tasks.thunder.env_cfg.fresh_actions_cfg', return_value=None):
             fresh_v011 = ThunderFreshEnvCfg()
-        self.assertAlmostEqual(fresh_v011.rewards.track_lin_vel_xy_exp.params['max_cmd_speed'], 0.85, places=6)
-        self.assertAlmostEqual(fresh_v011.rewards.velocity_stall_penalty.params['max_cmd_speed'], 0.85, places=6)
+        self.assertAlmostEqual(fresh_v011.rewards.track_lin_vel_xy_exp.params['max_cmd_speed'], 0.78, places=6)
+        self.assertAlmostEqual(fresh_v011.rewards.velocity_stall_penalty.params['max_cmd_speed'], 0.78, places=6)
 
         class _Scene(dict):
             pass
