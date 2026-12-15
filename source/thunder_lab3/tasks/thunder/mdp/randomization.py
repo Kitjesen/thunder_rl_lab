@@ -654,6 +654,18 @@ class randomize_floor_material(ManagerTermBase):
         )
         friction_view[env_rows, shape_idx] = friction_samples
         restitution_view[env_rows, shape_idx] = restitution_samples
+        # Track L/R asymmetric split-mu environments (|mu_L - mu_R| > 0.25) for physics-exact low-stance yaw escape.
+        if not hasattr(env, "_thunder_is_split_mu"):
+            env._thunder_is_split_mu = torch.zeros(env.num_envs, device=device, dtype=torch.bool)
+        is_split_out = torch.zeros(num_envs, device=device, dtype=torch.bool)
+        if self._left_shape_mask is not None and self._right_shape_mask is not None:
+            l_m = self._left_shape_mask.to(device=device)
+            r_m = self._right_shape_mask.to(device=device)
+            if bool(l_m.any()) and bool(r_m.any()):
+                mu_l = friction_samples[:, l_m].mean(dim=1)
+                mu_r = friction_samples[:, r_m].mean(dim=1)
+                is_split_out = (mu_l - mu_r).abs() > 0.25
+        env._thunder_is_split_mu[env_ids] = is_split_out
         self._newton_manager.add_model_change(ModelFlags.SHAPE_PROPERTIES)
 
 

@@ -11,7 +11,7 @@ import math
 import torch
 
 # Task, experiment & schema identifiers
-VERSION = "0.4.4"
+VERSION = "0.4.5"
 BODYHEIGHT_TASK_ID = "Thunder-BodyHeight-v0"
 EXPERIMENT_NAME = "thunder_bodyheight"
 TERRAIN_SCHEMA = "thunder_bodyheight_v0_3_9"
@@ -233,19 +233,21 @@ HIP_GRAVITY_DEADBAND_HIGH_NM = 17.5                # Calibrated gravity floor @ 
 HIP_TORQUE_BALANCE_SCALE = 0.30                    # Penalizes unequal L/R or diagonal hip clamping on flat straight/still
 BODYHEIGHT_LEG_TORQUE_BARRIER_NM = 75.0            # Tighter RS04 ceiling keeping continuous thermal headroom under +15 kg
 BODYHEIGHT_LEG_TORQUE_BARRIER_SCALE_NM = 16.0
+WHEEL_RS02_THERMAL_BARRIER_NM = 11.5               # Soft RS02 wheel torque thermal/saturation guard (peak limit 17 Nm)
+WHEEL_RS02_THERMAL_SCALE_NM = 3.5                  # Smooth quadratic ramp curbing 15-17 Nm continuous rubber-spin heat
 BODYHEIGHT_REGEN_BUS_THRESHOLD_W = 145.0           # Tighter DC-bus regen threshold crushing 564-703 W e-stop/gear-shift spikes
 BODYHEIGHT_REGEN_BUS_SCALE_W = 110.0
 BODYHEIGHT_REGEN_JOINT_THRESHOLD_W = 65.0
 BODYHEIGHT_REGEN_JOINT_SCALE_W = 50.0
 BODYHEIGHT_REGEN_TRANSIENT_SCALE = 2.20            # 2.2x regen barrier strictly during e-stop / reversal / speed-shift / fast-drop transients
 
-# Smooth / slippery showroom floor friction DR (50% of all envs see slick uniform or L/R split-mu surfaces!)
+# Smooth / slippery showroom floor friction DR (55% of all envs see slick uniform or L/R split-mu surfaces!)
 SLICK_FLOOR_FRICTION_PROB = 0.35          # 35% uniform polished epoxy / wet marble / smooth tile
 SLICK_FLOOR_FRICTION_RANGE = (0.12, 0.55)  # Covers ultra-slick epoxy (0.12) -> wet tile (0.25) -> smooth indoor (0.55)
-SPLIT_FLOOR_FRICTION_PROB = 0.15           # 15% L/R asymmetric split-mu (one side slick patch, opposite dry grip)
+SPLIT_FLOOR_FRICTION_PROB = 0.20           # 20% L/R asymmetric split-mu (one side slick patch, opposite dry/rubber grip)
 SPLIT_FLOOR_LOW_RANGE = (0.14, 0.38)
 SPLIT_FLOOR_HIGH_RANGE = (0.85, 1.35)
-DRY_FLOOR_FRICTION_RANGE = (0.65, 1.60)    # 50% dry indoor concrete -> rough outdoor asphalt
+DRY_FLOOR_FRICTION_RANGE = (0.65, 1.60)    # 45% dry indoor concrete -> rough outdoor asphalt / high-grip rubber
 FLOOR_FRICTION_CLAMP_RANGE = (0.10, 1.80)  # Allows true mu = 0.12 without being clamped to 0.18
 
 # Flat terrain-level (L0..L9) meaningful difficulty scaling

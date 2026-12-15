@@ -55,6 +55,8 @@ from thunder_lab3.tasks.bodyheight.config import (
     VEL_STANDSTILL_PROB,
     VEL_STRAIGHT_PROB,
     VERSION,
+    WHEEL_RS02_THERMAL_BARRIER_NM,
+    WHEEL_RS02_THERMAL_SCALE_NM,
     current_flat_height_bounds,
     elevated_trot_gate,
     fk_reference_foot_x,
@@ -179,7 +181,10 @@ def test_bodyheight_config_and_fk_symmetry():
         WHEEL_ROTOR_ARMATURE_KG_M2,
         WHEEL_VISCOUS_FRICTION_NMS_RAD,
     )
-    assert VERSION == "0.4.4"
+    assert VERSION == "0.4.5"
+    assert abs(SPLIT_FLOOR_FRICTION_PROB - 0.20) < 1e-6
+    assert abs(WHEEL_RS02_THERMAL_BARRIER_NM - 11.5) < 1e-6
+    assert abs(WHEEL_RS02_THERMAL_SCALE_NM - 3.5) < 1e-6
     assert 0.15 <= LOW_HEIGHT_OOD_YAW_CMD_PROB <= 0.50
     g_hs = torch.tensor([0.08, 0.165, 0.175, 0.26, 0.28, 0.30, 0.40, 0.08, 0.08, 0.14])
     g_cmds = torch.tensor([
@@ -326,7 +331,7 @@ def test_bodyheight_config_and_fk_symmetry():
     assert abs(sp[0].item() - 0.65) < 1e-5 and abs(sp[1].item() - 1.0) < 1e-5
     assert rm[0].item() < rm[1].item()
     assert bp[0].item() < bp[1].item()
-    assert abs((SLICK_FLOOR_FRICTION_PROB + SPLIT_FLOOR_FRICTION_PROB) - 0.50) < 1e-6
+    assert abs((SLICK_FLOOR_FRICTION_PROB + SPLIT_FLOOR_FRICTION_PROB) - 0.55) < 1e-6
     assert FLOOR_FRICTION_CLAMP_RANGE[0] <= SLICK_FLOOR_FRICTION_RANGE[0] <= 0.12 + 1e-6
 
 

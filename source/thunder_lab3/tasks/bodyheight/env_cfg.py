@@ -307,9 +307,10 @@ class BodyHeightRewardsCfg:
         weight=-6.5,
         params={
             "asset_cfg": WHEELS,
+            "sensor_cfg": WHEEL_CONTACTS,
             "vel_command_name": "base_velocity",
             "height_command_name": "body_height",
-            "ref_action": 4.5,
+            "ref_action": 3.2,
             "carve_ref_action": 2.4,
         },
     )
@@ -521,7 +522,7 @@ class BodyHeightRewardsCfg:
             "asset_cfg": WHEELS,
             "vel_command_name": "base_velocity",
             "height_command_name": "body_height",
-            "low_yaw_scale": 0.10,
+            "low_yaw_scale": 0.22,
         },
     )
     leg_joint_vel_l2 = RewardTermCfg(
@@ -551,7 +552,7 @@ class BodyHeightRewardsCfg:
             "vel_command_name": "base_velocity",
             "height_command_name": "body_height",
             "neg_power_scale": 1.8,
-            "low_yaw_scale": 0.20,
+            "low_yaw_scale": 0.35,
         },
     )
     regen_bus_power_barrier_l2 = RewardTermCfg(
