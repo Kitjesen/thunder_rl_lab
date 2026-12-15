@@ -134,8 +134,8 @@ except ImportError:
 
 class CeramicTileV006OfflineTests(unittest.TestCase):
     def test_v006_constants_target_ceramic_tile_and_bidirectional_stairs(self):
-        self.assertEqual(VERSION, "0.0.14v")
-        self.assertEqual(TERRAIN_SCHEMA, "thunder_locomotion_v0_0_14v")
+        self.assertEqual(VERSION, "0.0.14w")
+        self.assertEqual(TERRAIN_SCHEMA, "thunder_locomotion_v0_0_14w")
         self.assertEqual(TERRAIN_BASE_FRICTION, 0.01)
         self.assertEqual(DEFAULT_ROBOT_FRICTION, 0.85)
         self.assertEqual(CERAMIC_TILE_FRICTION_RANGE, (0.22, 0.58))
@@ -165,7 +165,7 @@ class CeramicTileV006OfflineTests(unittest.TestCase):
         self.assertEqual(STANDSTILL_TO_YAW_SNAP_PROB, 0.35)
         self.assertEqual(STANDSTILL_TO_YAW_SNAP_MIN_RAD_S, 1.0)
         self.assertEqual(STANDSTILL_TO_YAW_SNAP_MAX_RAD_S, 2.4)
-        self.assertEqual(YAW_STALL_PENALTY_WEIGHT, -1.5)
+        self.assertEqual(YAW_STALL_PENALTY_WEIGHT, -2.2)
         self.assertEqual(YAW_STALL_MIN_CMD_RAD_S, 0.25)
         self.assertEqual(YAW_STALL_MAX_LIN_CMD_MPS, 0.25)
         self.assertEqual(YAW_STALL_TARGET_PROGRESS_RATIO, 0.45)
@@ -213,8 +213,8 @@ class CeramicTileV006OfflineTests(unittest.TestCase):
         self.assertEqual(STAIR_STRAIGHT_COURSE_WEIGHT, -1.55)
         self.assertEqual(STAIR_STRAIGHT_YAW_DEADBAND_RAD, 0.008)
         self.assertEqual(STAIR_STRAIGHT_ROLL_DEADBAND, 0.030)
-        self.assertEqual(STAIR_STRAIGHT_ROLL_L1_WEIGHT, 4.5)
-        self.assertEqual(STAIR_STRAIGHT_ROLL_WEIGHT, 45.0)
+        self.assertEqual(STAIR_STRAIGHT_ROLL_L1_WEIGHT, 5.0)
+        self.assertEqual(STAIR_STRAIGHT_ROLL_WEIGHT, 50.0)
         self.assertEqual(STAIR_STRAIGHT_YAW_L1_WEIGHT, 2.5)
         self.assertEqual(STAIR_STRAIGHT_YAW_WEIGHT, 18.0)
         self.assertEqual(STAIR_STRAIGHT_VY_WEIGHT, 10.0)
@@ -1849,8 +1849,8 @@ class CeramicTileV006IsaacLabTests(unittest.TestCase):
         self.assertEqual(FLAT_MOVE_HIP_OUTWARD_L1_EXTRA, 3.0)
         self.assertEqual(FLAT_MOVE_HIP_OUTWARD_L2_EXTRA, 26.0)
         self.assertEqual(FLAT_HIGHSPEED_HIP_MIN_SCALE, 2.0)
-        self.assertEqual(FRESH_FLAT_ORIENTATION_L2_WEIGHT, -16.0)
-        self.assertEqual(FRESH_FLAT_HIGHSPEED_POSTURE_SCALE, 52.0)
+        self.assertEqual(FRESH_FLAT_ORIENTATION_L2_WEIGHT, -14.0)
+        self.assertEqual(FRESH_FLAT_HIGHSPEED_POSTURE_SCALE, 44.0)
         self.assertEqual(FRESH_SMOOTH_SYMMETRY_WEIGHT, -3.80)
         self.assertEqual(FRESH_SMOOTH_SYMMETRY_HIGHSPEED_FLOOR, 0.60)
 
@@ -1928,7 +1928,7 @@ class CeramicTileV006IsaacLabTests(unittest.TestCase):
                 flat_highspeed_scale=FRESH_FLAT_HIGHSPEED_POSTURE_SCALE,
             )
         torch.testing.assert_close(pc[0], torch.tensor(20.0 * 0.4), atol=1e-5, rtol=0)
-        torch.testing.assert_close(pc[1], torch.tensor(52.0 * 0.4), atol=1e-5, rtol=0)
+        torch.testing.assert_close(pc[1], torch.tensor(44.0 * 0.4), atol=1e-5, rtol=0)
         torch.testing.assert_close(pc[2], torch.tensor(1.5 * 0.4), atol=1e-5, rtol=0)
 
     def test_v0013r_stairs_down_anti_rear_drag_and_up_level_posture(self):
@@ -1970,8 +1970,8 @@ class CeramicTileV006IsaacLabTests(unittest.TestCase):
         self.assertEqual(FRESH_STAIRS_DOWN_WHEEL_AIR_SCALE, 0.0)
         self.assertEqual(STAIRS_DOWN_MAX_LEG_VEL_RAD_S, 5.2)
         self.assertEqual(STAIR_STRAIGHT_ROLL_DEADBAND, 0.030)
-        self.assertEqual(STAIR_STRAIGHT_ROLL_L1_WEIGHT, 4.5)
-        self.assertEqual(STAIR_STRAIGHT_ROLL_WEIGHT, 45.0)
+        self.assertEqual(STAIR_STRAIGHT_ROLL_L1_WEIGHT, 5.0)
+        self.assertEqual(STAIR_STRAIGHT_ROLL_WEIGHT, 50.0)
 
         # 1. knee_collapse_guard_l2: trailing knee (1.85) + gravity-aligned trailing thigh anti-drag wall
         #    + stairs_up anti-crush knee floor (1.25), all exempt on turns and attenuated above 40 deg emergency pitch.
@@ -2539,8 +2539,8 @@ class CeramicTileV006IsaacLabTests(unittest.TestCase):
 
         self.assertEqual(FRESH_TRACK_LIN_WEIGHT, 4.50)
         self.assertEqual(FRESH_TRACK_LIN_STD, 0.24)
-        self.assertEqual(FRESH_TRACK_LIN_WIDE_STD, 1.80)
-        self.assertEqual(FRESH_TRACK_LIN_WIDE_WEIGHT, 0.25)
+        self.assertEqual(FRESH_TRACK_LIN_WIDE_STD, 2.15)
+        self.assertEqual(FRESH_TRACK_LIN_WIDE_WEIGHT, 0.28)
         self.assertEqual(FRESH_TRACK_YAW_WEIGHT, 1.75)
         self.assertEqual(FRESH_TRACK_YAW_STD, 0.25)
         self.assertEqual(DYNAMIC_FRICTION_MIN_PROB, 0.18)
@@ -3457,8 +3457,8 @@ class CeramicTileV006IsaacLabTests(unittest.TestCase):
         )
         self.assertEqual(FLAT_MOVE_HIP_REAR_OUTWARD_SCALE, 1.38)
         self.assertEqual(STAIR_STRAIGHT_DOWN_ROLL_DEADBAND, 0.040)
-        self.assertEqual(STAIR_UPRIGHT_TARGET_ROLL_DEG, 3.5)
-        self.assertEqual(STAIR_UPRIGHT_DOWN_TARGET_ROLL_DEG, 2.8)
+        self.assertEqual(STAIR_UPRIGHT_TARGET_ROLL_DEG, 3.0)
+        self.assertEqual(STAIR_UPRIGHT_DOWN_TARGET_ROLL_DEG, 3.2)
 
         # 6a. StairStraightCourse downhill square roll guard: <=2.6 deg free, 12 deg roll-cheat sharply penalized,
         #     oblique (30 deg yaw) exempt, 58 deg shove attenuated to 0.0.
@@ -3561,11 +3561,11 @@ class CeramicTileV006IsaacLabTests(unittest.TestCase):
 
         self.assertEqual(FLAT_STEADY_VEL_ERR_STD, 0.0)
         self.assertEqual(WARMSTART_ENTROPY_COEF, 0.003)
-        self.assertEqual(STAIR_UPRIGHT_TARGET_ROLL_DEG, 3.5)
-        self.assertEqual(STAIR_UPRIGHT_DOWN_TARGET_ROLL_DEG, 2.8)
+        self.assertEqual(STAIR_UPRIGHT_TARGET_ROLL_DEG, 3.0)
+        self.assertEqual(STAIR_UPRIGHT_DOWN_TARGET_ROLL_DEG, 3.2)
         rew = FreshRewardsCfg()
-        self.assertEqual(rew.stair_upright_progress_bonus.params["target_roll_deg"], 3.5)
-        self.assertEqual(rew.stair_upright_progress_bonus.params["down_target_roll_deg"], 2.8)
+        self.assertEqual(rew.stair_upright_progress_bonus.params["target_roll_deg"], 3.0)
+        self.assertEqual(rew.stair_upright_progress_bonus.params["down_target_roll_deg"], 3.2)
         self.assertEqual(rew.stair_upright_progress_bonus.params["down_roll_std_deg"], STAIR_UPRIGHT_DOWN_ROLL_STD_DEG)
 
         # 1. _flat_steady_straight_gate cannot be bypassed by sandbagging vx30 to 1.6 m/s (vel_gate disabled),
@@ -3615,9 +3615,9 @@ class CeramicTileV006IsaacLabTests(unittest.TestCase):
         with patch.object(mdp_terms, "_terrain_type_mask", side_effect=_split_mask):
             bon = mdp_terms.stair_upright_progress_bonus(
                 s_env, ucfg, up_scale=1.0,
-                target_roll_deg=STAIR_UPRIGHT_TARGET_ROLL_DEG,
+                target_roll_deg=3.5,
                 roll_std_deg=STAIR_UPRIGHT_ROLL_STD_DEG,
-                down_target_roll_deg=STAIR_UPRIGHT_DOWN_TARGET_ROLL_DEG,
+                down_target_roll_deg=2.8,
                 down_roll_std_deg=STAIR_UPRIGHT_DOWN_ROLL_STD_DEG,
             )
         torch.testing.assert_close(bon[1], torch.tensor(1.0), atol=1e-4, rtol=0)
@@ -4151,23 +4151,23 @@ class CeramicTileV006IsaacLabTests(unittest.TestCase):
         from thunder_lab3.tasks.thunder.env_cfg import CALVES, FreshRewardsCfg
         from thunder_lab3.tasks.thunder.mdp import terms as mdp_terms
 
-        # 1. Verify v0.0.14v constants & FreshRewardsCfg wiring.
-        self.assertEqual(FRESH_STAND_STILL_POSTURE_SCALE, 48.0)
-        self.assertEqual(FRESH_FLAT_POSTURE_SCALE, 48.0)
+        # 1. Verify v0.0.14w constants & FreshRewardsCfg wiring.
+        self.assertEqual(FRESH_STAND_STILL_POSTURE_SCALE, 44.0)
+        self.assertEqual(FRESH_FLAT_POSTURE_SCALE, 44.0)
         self.assertEqual(FRESH_FLAT_LATERAL_POSTURE_SCALE, 16.0)
-        self.assertEqual(FRESH_FLAT_ORIENTATION_L2_WEIGHT, -16.0)
-        self.assertEqual(FRESH_FLAT_ONLY_LEG_VEL_SCALE, 85.0)
+        self.assertEqual(FRESH_FLAT_ORIENTATION_L2_WEIGHT, -14.0)
+        self.assertEqual(FRESH_FLAT_ONLY_LEG_VEL_SCALE, 75.0)
         self.assertEqual(LEG_ACTION_RATE_FLAT_ONLY_SCALE, 1.35)
         self.assertEqual(LEG_ACTION_SMOOTHNESS_FLAT_ONLY_SCALE, 1.10)
         self.assertEqual(LEG_JOINT_ACC_FLAT_ONLY_SCALE, 1.80)
         self.assertEqual(LEG_TORQUE_RATE_FLAT_ONLY_SCALE, 1.30)
         self.assertEqual(STAIR_UPRIGHT_DOWN_TARGET_PITCH_DEG, 36.0)
         self.assertEqual(STAIR_UPRIGHT_DOWN_PITCH_STD_DEG, 5.5)
-        self.assertEqual(STAIR_UPRIGHT_DOWN_TARGET_REAR_H_M, 0.35)
+        self.assertEqual(STAIR_UPRIGHT_DOWN_TARGET_REAR_H_M, 0.34)
         self.assertEqual(STAIR_UPRIGHT_DOWN_TARGET_REAR_CALF_RAD, 1.50)
         self.assertEqual(STAIR_UPRIGHT_DOWN_MAX_LEAD_M, 0.01)
-        self.assertEqual(STAIR_STRAIGHT_ROLL_L1_WEIGHT, 4.5)
-        self.assertEqual(STAIR_STRAIGHT_ROLL_WEIGHT, 45.0)
+        self.assertEqual(STAIR_STRAIGHT_ROLL_L1_WEIGHT, 5.0)
+        self.assertEqual(STAIR_STRAIGHT_ROLL_WEIGHT, 50.0)
 
         rew = FreshRewardsCfg()
         self.assertEqual(rew.joint_pos_penalty_l1.params["flat_lateral_scale"], FRESH_FLAT_LATERAL_POSTURE_SCALE)
@@ -4352,7 +4352,7 @@ class CeramicTileV006IsaacLabTests(unittest.TestCase):
         torch.testing.assert_close(p7[0], p7[1], atol=1e-5, rtol=0)
         torch.testing.assert_close(lar7[0], lar7[1], atol=1e-5, rtol=0)
         # Exact expected scale ratios across all 7 regimes (including pure_yaw=1.5 preserved & 28 deg shove -> 16.0!)
-        torch.testing.assert_close(v7, torch.tensor([85.0, 85.0, 1.0, 20.0, 20.0, 20.0, 1.0]) * 12.0, atol=1e-4, rtol=0)
+        torch.testing.assert_close(v7, torch.tensor([75.0, 75.0, 1.0, 20.0, 20.0, 20.0, 1.0]) * 12.0, atol=1e-4, rtol=0)
         torch.testing.assert_close(p7 / 1.2, torch.tensor([48.0, 48.0, 1.5, 16.0, 16.0, 15.0, 4.5]), atol=1e-4, rtol=0)
         torch.testing.assert_close(lar7 / 12.0, torch.tensor([1.35, 1.35, 0.35, 1.15, 1.15, 1.15, 0.0]), atol=1e-4, rtol=0)
         torch.testing.assert_close(jac7 / 1200.0, torch.tensor([1.80, 1.80, 0.35, 1.40, 1.40, 1.40, 0.10]), atol=1e-3, rtol=0)
@@ -4384,15 +4384,15 @@ class CeramicTileV006IsaacLabTests(unittest.TestCase):
         from thunder_lab3.tasks.thunder.env_cfg import FreshRewardsCfg
         from thunder_lab3.tasks.thunder.mdp import terms as mdp_terms
 
-        # 1. Verify v0.0.14v config constants & FreshRewardsCfg wiring.
+        # 1. Verify v0.0.14v/w config constants & FreshRewardsCfg wiring.
         self.assertEqual(LOCAL_FLAT_SCAN_X_RANGE_M, (-0.45, 0.55))
         self.assertEqual(LOCAL_FLAT_SCAN_Y_RANGE_M, (-0.30, 0.30))
         self.assertEqual(LOCAL_FLAT_MAX_Z_SPAN_M, 0.030)
-        self.assertEqual(STAIR_UPRIGHT_DOWN_TARGET_FRONT_H_M, 0.35)
+        self.assertEqual(STAIR_UPRIGHT_DOWN_TARGET_FRONT_H_M, 0.34)
         self.assertEqual(STAIR_UPRIGHT_DOWN_LEAD_MAX_LAG_M, 0.04)
         rew = FreshRewardsCfg()
         self.assertEqual(rew.joint_pos_penalty_l1.params["flat_shove_tilt_deg"], 16.0)
-        self.assertEqual(rew.stair_upright_progress_bonus.params["down_target_front_h_m"], 0.35)
+        self.assertEqual(rew.stair_upright_progress_bonus.params["down_target_front_h_m"], 0.34)
         self.assertEqual(rew.stair_upright_progress_bonus.params["down_lead_max_lag_m"], 0.04)
 
         # 2. Local flatness mask: flat stair approach pad (>20 cm from Step 1) matches flat concrete 1:1
@@ -4463,12 +4463,12 @@ class CeramicTileV006IsaacLabTests(unittest.TestCase):
                 slope_scale=15.0, stairs_up_scale=4.5,
             )
             torch.testing.assert_close(post[0], post[1], atol=1e-5, rtol=0)  # flat == stair approach pad!
-            self.assertAlmostEqual(float(post[2] / post[0]), 4.5 / 48.0, places=4)  # Step 1 releases to 4.5x!
-            self.assertAlmostEqual(float(post[3] / post[0]), 15.0 / 48.0, places=4)  # slope stays 15x!
+            self.assertAlmostEqual(float(post[2] / post[0]), 4.5 / 44.0, places=4)  # Step 1 releases to 4.5x!
+            self.assertAlmostEqual(float(post[3] / post[0]), 15.0 / 44.0, places=4)  # slope stays 15x!
             lvel = mdp_terms.smooth_terrain_leg_vel_l2(
                 pad_env, lcfg, smooth_scale=20.0, flat_only_scale=FRESH_FLAT_ONLY_LEG_VEL_SCALE,
             )
-            torch.testing.assert_close(lvel, torch.tensor([85.0, 85.0, 1.0, 20.0]) * 12.0, atol=1e-4, rtol=0)
+            torch.testing.assert_close(lvel, torch.tensor([75.0, 75.0, 1.0, 20.0]) * 12.0, atol=1e-4, rtol=0)
             sym = mdp_terms.smooth_leg_symmetry_l2(pad_env, lcfg, stairs_up_scale=0.06, l1_scale=0.65)
             torch.testing.assert_close(sym[0], sym[1], atol=1e-5, rtol=0)
             self.assertLess(float(sym[2]), float(sym[0]) * 0.08)
@@ -4525,6 +4525,204 @@ class CeramicTileV006IsaacLabTests(unittest.TestCase):
         self.assertLess(float(bon_v[1]), 0.20)
         self.assertLess(float(bon_v[2]), 0.25)
         self.assertLess(float(bon_v[3]), 0.20)
+
+    def test_v0014w_downstairs_alternating_stepping_and_anti_hop(self):
+        import math
+        from isaaclab.managers import SceneEntityCfg
+        from isaaclab.utils.math import quat_from_euler_xyz
+        from thunder_lab3.tasks.thunder.config import (
+            FRESH_FLAT_HIGHSPEED_POSTURE_SCALE,
+            FRESH_TRACK_LIN_WIDE_STD,
+            FRESH_TRACK_LIN_WIDE_WEIGHT,
+            STAIR_MISSTEP_DOWN_PAIR_PENALTY,
+            STAIR_UPRIGHT_DOWN_MIN_LEG_CALF_RAD,
+            STAIR_UPRIGHT_DOWN_MIN_LEG_H_M,
+            STAIR_UPRIGHT_DOWN_TARGET_ROLL_DEG,
+            STAIR_UPRIGHT_TARGET_ROLL_DEG,
+            STAIRS_DOWN_ALT_STEP_WEIGHT,
+            YAW_STALL_PENALTY_WEIGHT,
+        )
+        from thunder_lab3.tasks.thunder.env_cfg import FreshRewardsCfg
+        from thunder_lab3.tasks.thunder.mdp import terms as mdp_terms
+
+        # 1. Verify v0.0.14w constants & FreshRewardsCfg wiring.
+        self.assertEqual(STAIR_MISSTEP_DOWN_PAIR_PENALTY, 1.20)
+        self.assertEqual(STAIRS_DOWN_ALT_STEP_WEIGHT, 1.60)
+        self.assertEqual(STAIR_UPRIGHT_DOWN_MIN_LEG_H_M, 0.20)
+        self.assertEqual(STAIR_UPRIGHT_DOWN_MIN_LEG_CALF_RAD, 0.95)
+        self.assertEqual(STAIR_UPRIGHT_TARGET_ROLL_DEG, 3.0)
+        self.assertEqual(STAIR_UPRIGHT_DOWN_TARGET_ROLL_DEG, 3.2)
+        self.assertEqual(FRESH_FLAT_HIGHSPEED_POSTURE_SCALE, 44.0)
+        self.assertEqual(FRESH_TRACK_LIN_WIDE_STD, 2.15)
+        self.assertEqual(FRESH_TRACK_LIN_WIDE_WEIGHT, 0.28)
+        self.assertEqual(YAW_STALL_PENALTY_WEIGHT, -2.2)
+        rew = FreshRewardsCfg()
+        self.assertEqual(rew.stair_misstep_guard_l2.params["down_pair_penalty"], 1.20)
+        self.assertIs(rew.stairs_down_alternating_step.func, mdp_terms.StairsDownAlternatingStep)
+        self.assertEqual(rew.stairs_down_alternating_step.weight, 1.60)
+        self.assertEqual(rew.stair_upright_progress_bonus.params["down_min_leg_h_m"], 0.20)
+        self.assertEqual(rew.stair_upright_progress_bonus.params["down_min_leg_calf_rad"], 0.95)
+
+        # 2. stair_misstep_guard_l2 blocks 1100 double-rear & 0011 double-front hops on straight stairs_down,
+        #    keeps 3-wheel walk (1110) and diagonal trot (1001) at 0.0, and releases on turns & >54 deg emergency shove!
+        #    [FR, FL, RR, RL]:
+        #      env 0: 1100 (double rear hop) straight DN  -> 1.20
+        #      env 1: 0011 (double front hop) straight DN -> 1.20
+        #      env 2: 1110 (3-wheel stepping) straight DN -> 0.0
+        #      env 3: 1001 (diagonal trot) straight DN    -> 0.0
+        #      env 4: 1100 during stair turn (wz=0.6)     -> 0.0
+        #      env 5: 1100 during 56 deg shove nose-dive  -> 0.0
+        f_g = torch.zeros((6, 4, 3))
+        pats = [
+            [1, 1, 0, 0],
+            [0, 0, 1, 1],
+            [1, 1, 1, 0],
+            [1, 0, 0, 1],
+            [1, 1, 0, 0],
+            [1, 1, 0, 0],
+        ]
+        for ei, p in enumerate(pats):
+            for wi, gflag in enumerate(p):
+                f_g[ei, wi, 2] = 120.0 if gflag else 0.0
+        cmds_g = torch.tensor([[0.65, 0.0, 0.0]] * 6)
+        cmds_g[4, 2] = 0.60
+        grav_g = torch.tensor([[0.0, 0.0, -1.0]] * 6)
+        p56 = math.radians(56.0)
+        grav_g[5] = torch.tensor([math.sin(p56), 0.0, -math.cos(p56)])
+        class _GScene(dict):
+            sensors = {"contact_forces": NS(data=NS(net_normal_forces_w=NS(torch=f_g)))}
+        genv = NS(
+            num_envs=6, device="cpu",
+            scene=_GScene(robot=NS(data=NS(projected_gravity_b=NS(torch=grav_g)))),
+            command_manager=NS(get_command=lambda _: cmds_g),
+        )
+        wcfg = SceneEntityCfg("contact_forces"); wcfg.body_ids = [0, 1, 2, 3]
+        with patch.object(
+            mdp_terms, "_terrain_type_mask",
+            side_effect=lambda _e, ts: torch.ones(6, dtype=torch.bool) if ts == mdp_terms.STAIRS_DOWN_TERRAINS else torch.zeros(6, dtype=torch.bool),
+        ):
+            mg = mdp_terms.stair_misstep_guard_l2(genv, wcfg)
+        torch.testing.assert_close(mg[0], torch.tensor(1.20), atol=1e-4, rtol=0)
+        torch.testing.assert_close(mg[1], torch.tensor(1.20), atol=1e-4, rtol=0)
+        torch.testing.assert_close(mg[2], torch.tensor(0.0), atol=1e-6, rtol=0)
+        torch.testing.assert_close(mg[3], torch.tensor(0.0), atol=1e-6, rtol=0)
+        torch.testing.assert_close(mg[4], torch.tensor(0.0), atol=1e-6, rtol=0)
+        torch.testing.assert_close(mg[5], torch.tensor(0.0), atol=1e-6, rtol=0)
+
+        # 3. stair_upright_progress_bonus axle-mean x floor unlocks proud alternating DN24 step (42/24 cm, 1.85/1.15 rad)
+        #    while still crushing double-squat hunch (25/25 cm, 1.10/1.10 rad) & single-leg collapse (42/10 cm, 1.85/0.55 rad)!
+        def _mk_alt(rh_rr, rh_rl, fh=0.38):
+            pos = torch.zeros(12, 3)
+            pos[0] = torch.tensor([+0.25, -0.10, 1.0]); pos[1] = torch.tensor([+0.25, +0.10, 1.0])
+            pos[2] = torch.tensor([-0.25, -0.10, 1.0]); pos[3] = torch.tensor([-0.25, +0.10, 1.0])
+            for li, h in enumerate([fh, fh, rh_rr, rh_rl]):
+                pos[8 + li] = pos[li] + torch.tensor([0.0, 0.0, -h])
+                pos[4 + li] = pos[8 + li] + torch.tensor([0.0, 0.0, 0.22])
+            return pos
+        bpos_w = torch.stack([
+            _mk_alt(0.42, 0.24),  # env 0: textbook alternating DN24 step (mean 33 cm, min 24 >= 20 cm)
+            _mk_alt(0.25, 0.25),  # env 1: hunched frog double-squat (mean 25 cm)
+            _mk_alt(0.42, 0.10),  # env 2: single-leg collapse (min 10 < 20 cm)
+        ])
+        q_cw = torch.tensor([
+            [+1.65, -1.65, -1.85, +1.15],  # alternating knees: mean 1.50, min 1.15 >= 0.95
+            [+1.65, -1.65, -1.10, +1.10],  # double folded toad knees
+            [+1.65, -1.65, -1.85, +0.55],  # single collapsed knee (< 0.95)
+        ])
+        cmds_w = torch.tensor([[+0.65, 0.0, 0.0]] * 3)
+        p34 = math.radians(34.0)
+        grav_w = torch.tensor([[math.sin(p34), 0.0, -math.cos(p34)]] * 3)
+        quat_w = quat_from_euler_xyz(torch.zeros(3), torch.zeros(3), torch.zeros(3))
+        w_env = NS(
+            num_envs=3, device="cpu",
+            scene={"robot": NS(
+                joint_names=["fr_calf_joint", "fl_calf_joint", "rr_calf_joint", "rl_calf_joint"],
+                data=NS(
+                    body_link_pos_w=NS(torch=bpos_w), root_quat_w=NS(torch=quat_w),
+                    root_lin_vel_b=NS(torch=cmds_w), projected_gravity_b=NS(torch=grav_w),
+                    joint_pos=NS(torch=q_cw),
+                ),
+            )},
+            command_manager=NS(get_command=lambda _: cmds_w),
+        )
+        ucfg_w = SceneEntityCfg("robot"); ucfg_w.body_ids = list(range(12))
+        ccfg_w = SceneEntityCfg("robot"); ccfg_w.joint_ids = [0, 1, 2, 3]
+        with patch.object(
+            mdp_terms, "_terrain_type_mask",
+            side_effect=lambda _e, ts: torch.ones(3, dtype=torch.bool) if ts == mdp_terms.STAIRS_DOWN_TERRAINS else torch.zeros(3, dtype=torch.bool),
+        ):
+            bon_w = mdp_terms.stair_upright_progress_bonus(w_env, ucfg_w, calf_asset_cfg=ccfg_w)
+        self.assertGreater(float(bon_w[0]), 0.90)  # alternating DN24 earns >=90% (was 14% in 14v!)
+        self.assertLess(float(bon_w[1]), 0.10)     # double frog-squat crushed
+        self.assertLess(float(bon_w[2]), 0.10)     # single-leg collapse crushed
+
+        # 4. StairsDownAlternatingStep: credits RR -> RL alternation, rejects RR -> RR limp & 1100 staggered hop!
+        fc_buf = torch.zeros((2, 4), dtype=torch.bool)
+        la_buf = torch.full((2, 4), 0.16)
+        f_buf = torch.zeros((2, 4, 3)); f_buf[:, :, 2] = 120.0
+        sensor_a = NS(
+            data=NS(net_normal_forces_w=NS(torch=f_buf), last_air_time=NS(torch=la_buf)),
+            compute_first_contact=lambda _dt: fc_buf,
+        )
+        class _AScene(dict):
+            sensors = {"contact_forces": sensor_a}
+        a_env = NS(
+            num_envs=2, device="cpu", step_dt=0.02, episode_length_buf=torch.tensor([20, 20]),
+            scene=_AScene(robot=NS(data=NS(
+                root_lin_vel_b=NS(torch=torch.tensor([[0.65, 0.0, 0.0], [0.65, 0.0, 0.0]])),
+                projected_gravity_b=NS(torch=torch.tensor([[0.0, 0.0, -1.0], [0.0, 0.0, -1.0]])),
+            ))),
+            command_manager=NS(get_command=lambda _: torch.tensor([[0.65, 0.0, 0.0], [0.65, 0.0, 0.0]])),
+        )
+        alt_term = mdp_terms.StairsDownAlternatingStep(NS(params={}), a_env)
+        with patch.object(
+            mdp_terms, "_terrain_type_mask",
+            side_effect=lambda _e, ts: torch.ones(2, dtype=torch.bool) if ts == mdp_terms.STAIRS_DOWN_TERRAINS else torch.zeros(2, dtype=torch.bool),
+        ):
+            # Step 1: env 0 RR solo TD (RL grounded) -> credits; env 1 double-rear 1100 air -> 0 + triggers cooldown!
+            fc_buf[:] = False; fc_buf[0, 2] = True
+            f_buf[:] = 0.0; f_buf[:, :, 2] = 120.0; f_buf[1, 2, 2] = 0.0; f_buf[1, 3, 2] = 0.0
+            r1 = alt_term(a_env, wcfg)
+            self.assertGreater(float(r1[0]), 3.0)
+            self.assertAlmostEqual(float(r1[1]), 0.0, places=6)
+            # Step 2: env 0 repeats RR solo TD (same-side limp) -> 0 TD bonus; env 1 staggered RR TD during cooldown -> 0!
+            fc_buf[:] = False; fc_buf[0, 2] = True; fc_buf[1, 2] = True
+            f_buf[:, :, 2] = 120.0
+            r2 = alt_term(a_env, wcfg)
+            self.assertAlmostEqual(float(r2[0]), 0.0, places=6)
+            self.assertAlmostEqual(float(r2[1]), 0.0, places=6)
+            # Step 3: env 0 alternates to RL solo TD (RR grounded) -> full alternating bonus!
+            fc_buf[:] = False; fc_buf[0, 3] = True
+            r3 = alt_term(a_env, wcfg)
+            self.assertGreater(float(r3[0]), 3.5)
+
+        # 5. PureYawTrotRhythm unlocks standstill launch on high-yaw |cmd_wz|>=1.75 (breaking +-2.0 freeze)
+        #    while still requiring signed_wz > 0.12 on normal yaw commands (1.5 rad/s -> 0.0 at standstill).
+        py_f = torch.zeros((2, 4, 3))
+        py_f[:, 0, 2] = 120.0; py_f[:, 3, 2] = 120.0  # FR+RL diagonal grounded, FL+RR lifted
+        py_sensor = NS(
+            data=NS(net_normal_forces_w=NS(torch=py_f), last_air_time=NS(torch=torch.zeros((2, 4)))),
+            compute_first_contact=lambda _dt: torch.zeros((2, 4), dtype=torch.bool),
+        )
+        class _PYScene(dict):
+            sensors = {"contact_forces": py_sensor}
+        py_env = NS(
+            num_envs=2, device="cpu", step_dt=0.02,
+            scene=_PYScene(robot=NS(data=NS(
+                root_ang_vel_b=NS(torch=torch.zeros((2, 3))),
+                projected_gravity_b=NS(torch=torch.tensor([[0.0, 0.0, -1.0], [0.0, 0.0, -1.0]])),
+            ))),
+            command_manager=NS(get_command=lambda _: torch.tensor([[0.0, 0.0, 2.0], [0.0, 0.0, 0.5]])),
+        )
+        py_term = mdp_terms.PureYawTrotRhythm(NS(params={}), py_env)
+        py_rcfg = SceneEntityCfg("robot"); py_rcfg.body_ids = [0, 1, 2, 3]
+        with patch.object(
+            mdp_terms, "_terrain_type_mask",
+            side_effect=lambda _e, ts: torch.ones(2, dtype=torch.bool) if "flat" in ts else torch.zeros(2, dtype=torch.bool),
+        ):
+            r_py = py_term(py_env, py_rcfg, wcfg)
+        self.assertGreater(float(r_py[0]), 0.0)
+        self.assertAlmostEqual(float(r_py[1]), 0.0, places=6)
 
 
 if __name__ == "__main__":

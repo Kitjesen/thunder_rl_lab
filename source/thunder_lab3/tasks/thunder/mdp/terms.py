@@ -111,9 +111,13 @@ from ..config import (
     REGEN_STAIRS_DOWN_TRANSIENT_SCALE,
     REGEN_STAIR_TURN_SCALE,
     STAIR_MISSTEP_AIR_TIME_SCALE_S,
+    STAIR_MISSTEP_DOWN_PAIR_PENALTY,
     STAIR_MISSTEP_FRONT_PAIR_PENALTY,
     STAIR_MISSTEP_MAX_AIR_TIME_S,
     STAIR_MISSTEP_MAX_PENALTY,
+    STAIRS_DOWN_ALT_MAX_AIR_S,
+    STAIRS_DOWN_ALT_MIN_AIR_S,
+    STAIRS_DOWN_ALT_PAIR_AIR_COOLDOWN_STEPS,
     STAIR_NORMAL_REALIGN_PROB,
     STAIR_RISER_IMPACT_MAX_PENALTY,
     STAIR_RISER_IMPACT_SCALE_N,
@@ -148,6 +152,8 @@ from ..config import (
     STAIR_UPRIGHT_DOWN_LEAD_MAX_LAG_M,
     STAIR_UPRIGHT_DOWN_LEAD_STD_M,
     STAIR_UPRIGHT_DOWN_MAX_LEAD_M,
+    STAIR_UPRIGHT_DOWN_MIN_LEG_CALF_RAD,
+    STAIR_UPRIGHT_DOWN_MIN_LEG_H_M,
     STAIR_UPRIGHT_DOWN_PITCH_STD_DEG,
     STAIR_UPRIGHT_DOWN_REAR_CALF_STD_RAD,
     STAIR_UPRIGHT_DOWN_REAR_H_STD_M,
@@ -1231,17 +1237,18 @@ class PureYawTrotRhythm(ManagerTermBase):
         moving_stair_yaw = (
             on_stairs & (~pure_yaw) & (cmd_mag >= float(stair_moving_min_cmd)) & (float(stair_moving_scale) > 0.0)
         )
-        # On flat, require spinning > 0.12 rad/s to avoid in-place stomping without turning.
-        # On pitched stairs/slopes, wheels wedge against risers/gravity until legs lift first:
-        # remove the chicken-and-egg spinning deadbolt and also activate diagonal high-lift trot
-        # on moving stair turns (breaking the 1111 4-wheel scrubbing lock).
-        spinning_flat = signed_wz > 0.12
+        # On flat, require spinning > 0.12 rad/s for normal yaw (<1.75 rad/s) to avoid in-place stomping,
+        # while high-yaw snaps (|cmd_wz| >= 1.75 rad/s, e.g. +-2.0..+-2.4) unlock immediate standstill trot
+        # launch with a 0.20 floor (matching slopes/stairs) breaking the +-2.0 standstill deadbolt.
+        high_yaw_flat = cmd_mag >= 1.75
+        spinning_flat = (signed_wz > 0.12) | high_yaw_flat
         active = (on_allowed & pure_yaw & (on_stairs | on_pitched_smooth | spinning_flat)) | moving_stair_yaw
         raw_track = (signed_wz / cmd_mag.clamp_min(0.20)).clamp(0.0, 1.0)
+        flat_track = torch.where(high_yaw_flat, 0.20 + 0.80 * raw_track, raw_track)
         track_quality = torch.where(
             on_stairs,
             torch.where(moving_stair_yaw, 0.25 + 0.75 * raw_track, 0.35 + 0.65 * raw_track),
-            torch.where(on_pitched_smooth, 0.25 + 0.75 * raw_track, raw_track),
+            torch.where(on_pitched_smooth, 0.25 + 0.75 * raw_track, flat_track),
         )
 
         sensor = env.scene.sensors[sensor_cfg.name]
@@ -3080,12 +3087,15 @@ def stair_misstep_guard_l2(
     max_air_time_s: float = STAIR_MISSTEP_MAX_AIR_TIME_S,
     air_time_scale_s: float = STAIR_MISSTEP_AIR_TIME_SCALE_S,
     front_pair_penalty: float = STAIR_MISSTEP_FRONT_PAIR_PENALTY,
+    down_pair_penalty: float = STAIR_MISSTEP_DOWN_PAIR_PENALTY,
+    emergency_pitch_deg: float = STAIRS_DOWN_EMERGENCY_PITCH_DEG,
     max_penalty: float = STAIR_MISSTEP_MAX_PENALTY,
 ) -> torch.Tensor:
-    """Eliminate mid-air wheel dangling ('踩空悬脚'), >=3-wheel jumps, and 0011 double-front-air belly slams on stairs.
+    """Eliminate mid-air wheel dangling ('踩空悬脚'), >=3-wheel jumps, 0011 uphill nose-dives, and 1100/0011 downhill bunny-hops.
 
     Strictly zero on flat/slopes/boxes, zero at standstill (guarded by ``stair_standstill_hold_l2``),
-    and zero during clean 1-wheel or 2-wheel diagonal trot (``1001``/``0110``) within ``max_air_time_s``.
+    and zero during clean 1-wheel walk stepping (1110/1101/0111/1011) or 2-wheel diagonal trot (1001/0110)
+    within ``max_air_time_s``.
     """
     cmd = env.command_manager.get_command(command_name)
     moving_or_turning = torch.linalg.vector_norm(cmd, dim=1) >= float(min_cmd_norm)
@@ -3108,6 +3118,21 @@ def stair_misstep_guard_l2(
     front_pair_air = on_stairs_up & (~is_pure_yaw) & (~grounded[:, 0]) & (~grounded[:, 1])
     front_pair_cost = torch.where(front_pair_air, float(front_pair_penalty), 0.0)
 
+    # Anti-bunny-hop guard on straight stairs_down: penalize BOTH rear (1100) OR BOTH front (0011) wheels
+    # jumping airborne together, while keeping 3-wheel stepping & diagonal trot (1001/0110) 100% penalty-free.
+    down_pair_cost = torch.zeros_like(air3_cost)
+    if float(down_pair_penalty) > 0.0:
+        on_local_flat = _locally_flat_ground_mask(env)
+        turning = (cmd[:, 2].abs() >= 0.25) if cmd.shape[1] >= 3 else torch.zeros_like(on_stairs_down)
+        straight_dn_steps = on_stairs_down & (~on_local_flat) & (~is_pure_yaw) & (~turning)
+        rear_pair_air_dn = (~grounded[:, 2]) & (~grounded[:, 3])
+        front_pair_air_dn = (~grounded[:, 0]) & (~grounded[:, 1])
+        down_pair_cost = torch.where(
+            straight_dn_steps & (rear_pair_air_dn | front_pair_air_dn),
+            float(down_pair_penalty),
+            0.0,
+        )
+
     hover_cost = torch.zeros_like(air3_cost)
     raw_air_time = getattr(sensor_data, "current_air_time", None)
     if raw_air_time is not None and float(max_air_time_s) > 0.0:
@@ -3115,7 +3140,6 @@ def stair_misstep_guard_l2(
         air_exc = (cur_air - float(max_air_time_s)).clamp_min(0.0) / max(float(air_time_scale_s), 0.02)
         hover_cost = torch.where(~grounded, air_exc.square(), 0.0).sum(dim=1)
 
-    cost = (air3_cost + front_pair_cost + hover_cost).clamp(max=float(max_penalty))
     robot = env.scene.get("robot") if isinstance(env.scene, dict) else getattr(env.scene, "robot", None)
     if robot is None:
         try:
@@ -3123,9 +3147,167 @@ def stair_misstep_guard_l2(
         except Exception:
             robot = None
     data = getattr(robot, "data", None)
+    if data is not None and getattr(data, "projected_gravity_b", None) is not None and float(emergency_pitch_deg) > 0.0:
+        g_e = tensor(data.projected_gravity_b)
+        down_e = (-g_e[:, 2]).clamp_min(1.0e-6)
+        pitch_e = torch.atan2(g_e[:, 0].abs(), torch.hypot(g_e[:, 1], down_e))
+        emerg_gate = (
+            1.0 - (pitch_e - math.radians(float(emergency_pitch_deg))).clamp_min(0.0) / math.radians(14.0)
+        ).clamp(0.0, 1.0)
+        down_pair_cost = down_pair_cost * emerg_gate
+
+    cost = (air3_cost + front_pair_cost + down_pair_cost + hover_cost).clamp(max=float(max_penalty))
     if data is not None and getattr(data, "projected_gravity_b", None) is not None:
         cost = cost * (-tensor(data.projected_gravity_b)[:, 2]).clamp(0.0, 0.7) / 0.7
     return torch.where(on_stairs & moving_or_turning, cost, 0.0)
+
+
+class StairsDownAlternatingStep(ManagerTermBase):
+    """Positive alternating single-leg stepping cadence on straight stairs_down.
+
+    Eliminates 1100 double-rear synchronous bunny-hopping without encouraging high kicks or loud stomps:
+      - Credits clean solo alternating touchdowns (RR -> RL -> RR) where the opposite wheel on the axle
+        remains solidly grounded and air time lies in [min_air_s, max_air_s] (flat bonus, zero high-kick bias);
+      - Applies a pair-air cooldown (``pair_air_cooldown_steps``) after any 1100/0011 pair hop to close
+        1-tick staggered bunny-hop exploits;
+      - Tracks per-env last-step side and L/R balance EMA so repeated same-side limping scores 0;
+      - Strictly zero on flat, locally-flat approach pads, slopes, stairs_up, turns, and standstill.
+    """
+
+    def __init__(self, cfg, env):
+        super().__init__(cfg, env)
+        n = int(env.num_envs)
+        dev = env.device
+        self.last_rear_side = torch.zeros(n, device=dev, dtype=torch.int8)
+        self.last_front_side = torch.zeros(n, device=dev, dtype=torch.int8)
+        self.rear_alt_ema = torch.full((n,), 0.5, device=dev, dtype=torch.float32)
+        self.rear_pair_air_cd = torch.zeros(n, device=dev, dtype=torch.int32)
+        self.front_pair_air_cd = torch.zeros(n, device=dev, dtype=torch.int32)
+
+    def reset(self, env_ids=None):
+        ids = env_indices(env_ids, self.last_rear_side.shape[0], self.last_rear_side.device)
+        self.last_rear_side[ids] = 0
+        self.last_front_side[ids] = 0
+        self.rear_alt_ema[ids] = 0.5
+        self.rear_pair_air_cd[ids] = 0
+        self.front_pair_air_cd[ids] = 0
+
+    def __call__(
+        self,
+        env,
+        sensor_cfg,
+        command_name: str = "base_velocity",
+        force_threshold: float = 10.0,
+        min_cmd_mps: float = 0.10,
+        max_wz_rad_s: float = 0.25,
+        min_air_s: float = STAIRS_DOWN_ALT_MIN_AIR_S,
+        max_air_s: float = STAIRS_DOWN_ALT_MAX_AIR_S,
+        pair_air_cooldown_steps: int = STAIRS_DOWN_ALT_PAIR_AIR_COOLDOWN_STEPS,
+    ) -> torch.Tensor:
+        ep_len = getattr(env, "episode_length_buf", None)
+        if ep_len is not None:
+            just_reset = ep_len <= 1
+            if bool(just_reset.any()):
+                self.last_rear_side = torch.where(just_reset, torch.zeros_like(self.last_rear_side), self.last_rear_side)
+                self.last_front_side = torch.where(just_reset, torch.zeros_like(self.last_front_side), self.last_front_side)
+                self.rear_alt_ema = torch.where(just_reset, torch.full_like(self.rear_alt_ema, 0.5), self.rear_alt_ema)
+                self.rear_pair_air_cd = torch.where(just_reset, torch.zeros_like(self.rear_pair_air_cd), self.rear_pair_air_cd)
+                self.front_pair_air_cd = torch.where(just_reset, torch.zeros_like(self.front_pair_air_cd), self.front_pair_air_cd)
+
+        cmd = env.command_manager.get_command(command_name)
+        cmd_xy = cmd[:, :2]
+        cmd_speed = torch.linalg.vector_norm(cmd_xy, dim=1)
+        turning = (cmd[:, 2].abs() >= float(max_wz_rad_s)) if cmd.shape[1] >= 3 else torch.zeros(cmd.shape[0], device=cmd.device, dtype=torch.bool)
+        moving_straight = (cmd_speed > float(min_cmd_mps)) & (~turning)
+        on_local_flat = _locally_flat_ground_mask(env)
+        on_sd_steps = _terrain_type_mask(env, STAIRS_DOWN_TERRAINS) & (~on_local_flat)
+        active = on_sd_steps & moving_straight
+
+        robot = env.scene["robot"] if isinstance(env.scene, dict) else env.scene["robot"]
+        rdata = robot.data
+        vel_xy = tensor(rdata.root_lin_vel_b)[:, :2]
+        cmd_dir = torch.where(
+            moving_straight.unsqueeze(1),
+            cmd_xy / cmd_speed.clamp_min(1.0e-6).unsqueeze(1),
+            torch.zeros_like(cmd_xy),
+        )
+        v_prog = (vel_xy * cmd_dir).sum(dim=1)
+        speed_frac = (v_prog / cmd_speed.clamp_min(0.15)).clamp(0.0, 1.0)
+
+        sensor = env.scene.sensors[sensor_cfg.name]
+        sdata = sensor.data
+        raw_f = getattr(sdata, "net_normal_forces_w", None)
+        if raw_f is None:
+            raw_f = sdata.net_forces_w
+        forces = tensor(raw_f)[:, sensor_cfg.body_ids, :].norm(dim=-1)
+        grounded = forces >= float(force_threshold)
+        first_contact = tensor(sensor.compute_first_contact(env.step_dt))[:, sensor_cfg.body_ids].bool()
+        last_air = tensor(sdata.last_air_time)[:, sensor_cfg.body_ids]
+
+        # Canonical WHEEL_CONTACTS order [0:FR, 1:FL, 2:RR, 3:RL].
+        rear_pair_air = (~grounded[:, 2]) & (~grounded[:, 3])
+        front_pair_air = (~grounded[:, 0]) & (~grounded[:, 1])
+        cd_val = int(max(pair_air_cooldown_steps, 0))
+        self.rear_pair_air_cd = torch.where(
+            active & rear_pair_air,
+            torch.full_like(self.rear_pair_air_cd, cd_val),
+            torch.where(active, (self.rear_pair_air_cd - 1).clamp_min(0), torch.zeros_like(self.rear_pair_air_cd)),
+        )
+        self.front_pair_air_cd = torch.where(
+            active & front_pair_air,
+            torch.full_like(self.front_pair_air_cd, cd_val),
+            torch.where(active, (self.front_pair_air_cd - 1).clamp_min(0), torch.zeros_like(self.front_pair_air_cd)),
+        )
+        rear_clean = active & (~rear_pair_air) & (self.rear_pair_air_cd == 0)
+        front_clean = active & (~front_pair_air) & (self.front_pair_air_cd == 0)
+
+        valid_air = (last_air >= float(min_air_s)) & (last_air <= float(max_air_s))
+        rr_solo = rear_clean & first_contact[:, 2] & (~first_contact[:, 3]) & grounded[:, 3] & valid_air[:, 2]
+        rl_solo = rear_clean & first_contact[:, 3] & (~first_contact[:, 2]) & grounded[:, 2] & valid_air[:, 3]
+        rr_alt = rr_solo & (self.last_rear_side <= 0)
+        rl_alt = rl_solo & (self.last_rear_side >= 0)
+
+        self.last_rear_side = torch.where(
+            ~active,
+            torch.zeros_like(self.last_rear_side),
+            torch.where(rr_solo, torch.ones_like(self.last_rear_side), torch.where(rl_solo, -torch.ones_like(self.last_rear_side), self.last_rear_side)),
+        )
+        self.rear_alt_ema = torch.where(
+            ~active,
+            0.90 * self.rear_alt_ema + 0.05,
+            torch.where(rr_solo, 0.85 * self.rear_alt_ema + 0.15, torch.where(rl_solo, 0.85 * self.rear_alt_ema, self.rear_alt_ema)),
+        )
+        balance = (1.0 - 2.0 * (self.rear_alt_ema - 0.5).abs()).clamp(0.25, 1.0)
+
+        fr_solo = front_clean & first_contact[:, 0] & (~first_contact[:, 1]) & grounded[:, 1] & valid_air[:, 0]
+        fl_solo = front_clean & first_contact[:, 1] & (~first_contact[:, 0]) & grounded[:, 0] & valid_air[:, 1]
+        fr_alt = fr_solo & (self.last_front_side <= 0)
+        fl_alt = fl_solo & (self.last_front_side >= 0)
+        self.last_front_side = torch.where(
+            ~active,
+            torch.zeros_like(self.last_front_side),
+            torch.where(fr_solo, torch.ones_like(self.last_front_side), torch.where(fl_solo, -torch.ones_like(self.last_front_side), self.last_front_side)),
+        )
+
+        rear_xor = rear_clean & (grounded[:, 2] ^ grounded[:, 3])
+        front_xor = front_clean & (grounded[:, 0] ^ grounded[:, 1])
+        raw_cur_air = getattr(sdata, "current_air_time", None)
+        if raw_cur_air is not None:
+            cur_air = tensor(raw_cur_air)[:, sensor_cfg.body_ids]
+            rear_air_ok = torch.where(~grounded[:, 2], cur_air[:, 2] <= float(max_air_s), cur_air[:, 3] <= float(max_air_s))
+            front_air_ok = torch.where(~grounded[:, 0], cur_air[:, 0] <= float(max_air_s), cur_air[:, 1] <= float(max_air_s))
+            rear_xor = rear_xor & rear_air_ok
+            front_xor = front_xor & front_air_ok
+
+        rear_score = (0.25 * rear_xor.float() + 4.0 * (rr_alt | rl_alt).float()) * balance
+        front_score = 0.25 * front_xor.float() + 4.0 * (fr_alt | fl_alt).float()
+        going_backward = cmd[:, 0] < -0.05
+        bonus = torch.where(going_backward, front_score + 0.5 * rear_score, rear_score + 0.5 * front_score) * speed_frac
+
+        grav_raw = getattr(rdata, "projected_gravity_b", None)
+        if grav_raw is not None:
+            bonus = bonus * (-tensor(grav_raw)[:, 2]).clamp(0.0, 0.7) / 0.7
+        return torch.where(active, bonus, 0.0)
 
 
 def yaw_stall_penalty_l2(
@@ -3474,9 +3656,11 @@ def stair_upright_progress_bonus(
     down_pitch_std_deg: float = STAIR_UPRIGHT_DOWN_PITCH_STD_DEG,
     down_target_rear_h_m: float = STAIR_UPRIGHT_DOWN_TARGET_REAR_H_M,
     down_target_front_h_m: float = STAIR_UPRIGHT_DOWN_TARGET_FRONT_H_M,
+    down_min_leg_h_m: float = STAIR_UPRIGHT_DOWN_MIN_LEG_H_M,
     down_rear_h_std_m: float = STAIR_UPRIGHT_DOWN_REAR_H_STD_M,
     calf_asset_cfg=None,
     down_target_rear_calf_rad: float = STAIR_UPRIGHT_DOWN_TARGET_REAR_CALF_RAD,
+    down_min_leg_calf_rad: float = STAIR_UPRIGHT_DOWN_MIN_LEG_CALF_RAD,
     down_rear_calf_std_rad: float = STAIR_UPRIGHT_DOWN_REAR_CALF_STD_RAD,
     target_roll_deg: float = STAIR_UPRIGHT_TARGET_ROLL_DEG,
     roll_std_deg: float = STAIR_UPRIGHT_ROLL_STD_DEG,
@@ -3578,35 +3762,48 @@ def stair_upright_progress_bonus(
     front_pair = leg_score[:, 0:2]
     rear_pair = leg_score[:, 2:4]
     trail_pair = torch.where(going_backward.unsqueeze(1), front_pair, rear_pair)
-    # 50% pair mean + 50% pair min ensures BOTH trailing legs lift upright (kills single-leg limp).
+    # 50% pair mean + 50% pair min ensures BOTH trailing calves stay upright & under hip (kills single-leg drag),
+    # while axle-mean x floor on s_rh/s_fhd/s_kn below unlocks vertical height & knee offset during alternating stepping.
     sd_upright = 0.50 * trail_pair.mean(dim=1) + 0.50 * trail_pair.amin(dim=1)
     su_upright = 0.50 * s_cos.mean(dim=1) + 0.50 * s_cos.amin(dim=1)
 
-    # Trailing-axle proud hip height factor on straight stairs_down: cures 21-28 cm hunched frog-squat without stall cliffs.
+    # Trailing-axle proud hip height factor on straight stairs_down: axle-mean target (34 cm) x per-leg collapse
+    # floor (20 cm) unlocks 42/24 cm alternating 24 cm stair stepping (~98% full score) while still crushing
+    # 25/25 cm double-squat frog hunching (<5% score) and single-leg belly tuck.
     if float(down_target_rear_h_m) > 0.0:
         trail_h = torch.where(
             going_backward.unsqueeze(1),
             hip_pos[:, 0:2, 2] - foot_pos[:, 0:2, 2],
             hip_pos[:, 2:4, 2] - foot_pos[:, 2:4, 2],
         )
-        rh_def = (float(down_target_rear_h_m) - trail_h).clamp_min(0.0)
         rh_std = max(float(down_rear_h_std_m), 1.0e-3)
-        s_rh_leg = 0.85 * torch.exp(-(rh_def / rh_std).square()) + 0.15 * (1.0 - rh_def / (2.5 * rh_std)).clamp(0.0, 1.0)
-        s_rh = 0.50 * s_rh_leg.mean(dim=1) + 0.50 * s_rh_leg.amin(dim=1)
+        rh_def_m = (float(down_target_rear_h_m) - trail_h.mean(dim=1)).clamp_min(0.0)
+        s_rh_mean = 0.85 * torch.exp(-(rh_def_m / rh_std).square()) + 0.15 * (1.0 - rh_def_m / (2.5 * rh_std)).clamp(0.0, 1.0)
+        if float(down_min_leg_h_m) > 0.0:
+            rh_def_f = (float(down_min_leg_h_m) - trail_h.amin(dim=1)).clamp_min(0.0)
+            s_rh_flr = 0.85 * torch.exp(-(rh_def_f / rh_std).square()) + 0.15 * (1.0 - rh_def_f / (2.5 * rh_std)).clamp(0.0, 1.0)
+            s_rh = s_rh_mean * s_rh_flr
+        else:
+            s_rh = s_rh_mean
         sd_upright = sd_upright * s_rh
 
     # Leading-axle proud hip height & anti-sweep under-hip placement on straight stairs_down:
-    # prevents front-end nose-dive collapse at 35 deg slope-parallel pitch AND cures -9.5 cm praying-mantis front sweep.
+    # axle-mean target x per-leg floor prevents nose-dive collapse while allowing alternating front steps.
     if float(down_target_front_h_m) > 0.0:
         lead_h_dn = torch.where(
             going_backward.unsqueeze(1),
             hip_pos[:, 2:4, 2] - foot_pos[:, 2:4, 2],
             hip_pos[:, 0:2, 2] - foot_pos[:, 0:2, 2],
         )
-        fh_dn_def = (float(down_target_front_h_m) - lead_h_dn).clamp_min(0.0)
         fh_dn_std = max(float(down_rear_h_std_m), 1.0e-3)
-        s_fhd_leg = 0.85 * torch.exp(-(fh_dn_def / fh_dn_std).square()) + 0.15 * (1.0 - fh_dn_def / (2.5 * fh_dn_std)).clamp(0.0, 1.0)
-        s_fhd = 0.50 * s_fhd_leg.mean(dim=1) + 0.50 * s_fhd_leg.amin(dim=1)
+        fh_def_m = (float(down_target_front_h_m) - lead_h_dn.mean(dim=1)).clamp_min(0.0)
+        s_fhd_mean = 0.85 * torch.exp(-(fh_def_m / fh_dn_std).square()) + 0.15 * (1.0 - fh_def_m / (2.5 * fh_dn_std)).clamp(0.0, 1.0)
+        if float(down_min_leg_h_m) > 0.0:
+            fh_def_f = (float(down_min_leg_h_m) - lead_h_dn.amin(dim=1)).clamp_min(0.0)
+            s_fhd_flr = 0.85 * torch.exp(-(fh_def_f / fh_dn_std).square()) + 0.15 * (1.0 - fh_def_f / (2.5 * fh_dn_std)).clamp(0.0, 1.0)
+            s_fhd = s_fhd_mean * s_fhd_flr
+        else:
+            s_fhd = s_fhd_mean
         sd_upright = sd_upright * s_fhd
 
     if down_lead_max_lag_m is not None and float(down_lead_std_m) > 0.0:
@@ -3617,7 +3814,8 @@ def stair_upright_progress_bonus(
         s_ll = 0.50 * s_ll_leg.mean(dim=1) + 0.50 * s_ll_leg.amin(dim=1)
         sd_upright = sd_upright * s_ll
 
-    # Trailing-knee open-stance factor on straight stairs_down: cures 0.77 rad (44 deg) folded toad knees without top-edge freeze.
+    # Trailing-knee open-stance factor on straight stairs_down: axle-mean >=1.50 rad x per-leg >=0.95 rad floor
+    # unlocks natural 1.85/1.15 rad alternating stepping over 24 cm risers while crushing 0.77 rad double-toad fold.
     if (
         calf_asset_cfg is not None
         and float(down_target_rear_calf_rad) > 0.0
@@ -3638,10 +3836,15 @@ def stair_upright_progress_bonus(
             cache[ckey] = c_signs
         signed_calf = calf_q * c_signs
         trail_calf = torch.where(going_backward.unsqueeze(1), signed_calf[:, 0:2], signed_calf[:, 2:4])
-        kn_def = (float(down_target_rear_calf_rad) - trail_calf).clamp_min(0.0)
         kn_std = max(float(down_rear_calf_std_rad), 1.0e-3)
-        s_kn_leg = 0.85 * torch.exp(-(kn_def / kn_std).square()) + 0.15 * (1.0 - kn_def / (2.5 * kn_std)).clamp(0.0, 1.0)
-        s_kn = 0.50 * s_kn_leg.mean(dim=1) + 0.50 * s_kn_leg.amin(dim=1)
+        kn_def_m = (float(down_target_rear_calf_rad) - trail_calf.mean(dim=1)).clamp_min(0.0)
+        s_kn_mean = 0.85 * torch.exp(-(kn_def_m / kn_std).square()) + 0.15 * (1.0 - kn_def_m / (2.5 * kn_std)).clamp(0.0, 1.0)
+        if float(down_min_leg_calf_rad) > 0.0:
+            kn_def_f = (float(down_min_leg_calf_rad) - trail_calf.amin(dim=1)).clamp_min(0.0)
+            s_kn_flr = 0.85 * torch.exp(-(kn_def_f / kn_std).square()) + 0.15 * (1.0 - kn_def_f / (2.5 * kn_std)).clamp(0.0, 1.0)
+            s_kn = s_kn_mean * s_kn_flr
+        else:
+            s_kn = s_kn_mean
         sd_upright = sd_upright * s_kn
 
     # Leading-axle chest-lift height factor on straight stairs_up: cures 14-16 cm front squat without stall cliffs.
