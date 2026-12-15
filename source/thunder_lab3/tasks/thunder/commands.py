@@ -32,6 +32,7 @@ from .config import (
     FLAT_LOW_SPEED_BAND_PROB,
     FLAT_LOW_SPEED_RANGE_MPS,
     FLAT_OMNI_STRAFE_PROB,
+    OMNI_TO_STOP_SNAP_PROB,
     PURE_YAW_SPIN_PROB,
     STAIR_COMMAND_RANGES,
     STAIR_COMMAND_RESAMPLING_TIME_S,
@@ -456,6 +457,30 @@ class ThunderRLGymVelocityCommand(TerrainProgress, RLGymVelCommand):
                         k_st, device=self.device, dtype=self.time_left.dtype
                     ).uniform_(2.0, 3.5)
                     burst_mask = burst_mask | strafe_snap_mask
+
+            # Direct active lateral/pure-yaw -> (0,0,0) velvet-stop snaps on flat ground so stopping from
+            # strafing & spinning is densely practiced with smooth velocity-aware stiffness handoff.
+            omni_stop_prob = float(getattr(self.cfg, "omni_to_stop_snap_prob", OMNI_TO_STOP_SNAP_PROB))
+            if omni_stop_prob > 0.0:
+                was_flat_omni = (
+                    _terrain_type_mask(self._env, ("flat",))[ids]
+                    & (~stair_mask)
+                    & (~burst_mask)
+                    & (self._env.episode_length_buf[ids] >= 15)
+                    & (
+                        (prev_cmd[:, 1].abs() >= 0.25)
+                        | ((torch.linalg.vector_norm(prev_cmd[:, :2], dim=1) < 0.20) & (prev_cmd[:, 2].abs() >= 0.40))
+                    )
+                )
+                omni_stop_mask = was_flat_omni & (torch.rand(len(ids), device=self.device) < omni_stop_prob)
+                if bool(omni_stop_mask.any()):
+                    os_ids = ids[omni_stop_mask]
+                    self.velocity_command_b[os_ids] = 0.0
+                    self._requested_velocity_command_b[os_ids] = 0.0
+                    self.time_left[os_ids] = torch.empty(
+                        len(os_ids), device=self.device, dtype=self.time_left.dtype
+                    ).uniform_(1.5, 2.5)
+                    burst_mask = burst_mask | omni_stop_mask
 
         # Dedicated flat low-speed straight cruising band ([0.25, 1.15] m/s) shattering the 24:1
         # stair-only blind prior inside cmd_vx <= 1.0 m/s, plus dedicated flat omnidirectional
@@ -932,3 +957,4 @@ class ThunderRLGymVelocityCommandCfg(RLGymVelCommandCfg):
     stair_straight_cmd_prob: float = STAIR_STRAIGHT_CMD_PROB
     flat_low_speed_band_prob: float = FLAT_LOW_SPEED_BAND_PROB
     flat_omni_strafe_prob: float = FLAT_OMNI_STRAFE_PROB
+    omni_to_stop_snap_prob: float = OMNI_TO_STOP_SNAP_PROB

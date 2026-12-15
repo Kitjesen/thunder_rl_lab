@@ -134,8 +134,8 @@ except ImportError:
 
 class CeramicTileV006OfflineTests(unittest.TestCase):
     def test_v006_constants_target_ceramic_tile_and_bidirectional_stairs(self):
-        self.assertEqual(VERSION, "0.0.14x")
-        self.assertEqual(TERRAIN_SCHEMA, "thunder_locomotion_v0_0_14x")
+        self.assertEqual(VERSION, "0.0.15b")
+        self.assertEqual(TERRAIN_SCHEMA, "thunder_locomotion_v0_0_15b")
         self.assertEqual(TERRAIN_BASE_FRICTION, 0.01)
         self.assertEqual(DEFAULT_ROBOT_FRICTION, 0.85)
         self.assertEqual(CERAMIC_TILE_FRICTION_RANGE, (0.22, 0.58))
@@ -225,7 +225,7 @@ class CeramicTileV006OfflineTests(unittest.TestCase):
         self.assertEqual(STAIR_RISER_IMPACT_SCALE_N, 250.0)
         self.assertEqual(STAIR_RISER_IMPACT_WEIGHT, -0.25)
         self.assertEqual(STAIR_RISER_IMPACT_MAX_PENALTY, 8.0)
-        self.assertEqual(BRAKING_PITCH_ROLL_RATE_L2_WEIGHT, -0.22)
+        self.assertEqual(BRAKING_PITCH_ROLL_RATE_L2_WEIGHT, -0.30)
         self.assertEqual(REGEN_BUS_POWER_THRESHOLD_W, 220.0)
         self.assertEqual(REGEN_JOINT_POWER_THRESHOLD_W, 90.0)
         self.assertEqual(REGEN_POWER_BARRIER_WEIGHT, -1.95)
@@ -1846,11 +1846,11 @@ class CeramicTileV006IsaacLabTests(unittest.TestCase):
         )
         from thunder_lab3.tasks.thunder.mdp import terms as mdp_terms
 
-        self.assertEqual(FLAT_MOVE_HIP_OUTWARD_L1_EXTRA, 3.0)
-        self.assertEqual(FLAT_MOVE_HIP_OUTWARD_L2_EXTRA, 26.0)
+        self.assertEqual(FLAT_MOVE_HIP_OUTWARD_L1_EXTRA, 3.5)
+        self.assertEqual(FLAT_MOVE_HIP_OUTWARD_L2_EXTRA, 30.0)
         self.assertEqual(FLAT_HIGHSPEED_HIP_MIN_SCALE, 2.0)
-        self.assertEqual(FRESH_FLAT_ORIENTATION_L2_WEIGHT, -15.5)
-        self.assertEqual(FRESH_FLAT_HIGHSPEED_POSTURE_SCALE, 46.0)
+        self.assertEqual(FRESH_FLAT_ORIENTATION_L2_WEIGHT, -21.0)
+        self.assertEqual(FRESH_FLAT_HIGHSPEED_POSTURE_SCALE, 48.0)
         self.assertEqual(FRESH_SMOOTH_SYMMETRY_WEIGHT, -3.80)
         self.assertEqual(FRESH_SMOOTH_SYMMETRY_HIGHSPEED_FLOOR, 0.60)
 
@@ -1928,7 +1928,7 @@ class CeramicTileV006IsaacLabTests(unittest.TestCase):
                 flat_highspeed_scale=FRESH_FLAT_HIGHSPEED_POSTURE_SCALE,
             )
         torch.testing.assert_close(pc[0], torch.tensor(20.0 * 0.4), atol=1e-5, rtol=0)
-        torch.testing.assert_close(pc[1], torch.tensor(46.0 * 0.4), atol=1e-5, rtol=0)
+        torch.testing.assert_close(pc[1], torch.tensor(48.0 * 0.4), atol=1e-5, rtol=0)
         torch.testing.assert_close(pc[2], torch.tensor(1.5 * 0.4), atol=1e-5, rtol=0)
 
     def test_v0013r_stairs_down_anti_rear_drag_and_up_level_posture(self):
@@ -2236,7 +2236,7 @@ class CeramicTileV006IsaacLabTests(unittest.TestCase):
         self.assertEqual(STAIR_UPRIGHT_PROGRESS_WEIGHT, 6.50)
         for pruned in (
             "joint_acc_wheel_l2", "wheel_power", "flat_lateral_ang_vel_l2",
-            "obstacle_trot_cadence", "braking_pitch_roll_rate_l2", "wheel_action_rate_l2",
+            "obstacle_trot_cadence", "wheel_action_rate_l2",
             "leg_torque_barrier_l2",
         ):
             self.assertIsNone(getattr(rew, pruned))
@@ -2347,7 +2347,7 @@ class CeramicTileV006IsaacLabTests(unittest.TestCase):
 
         self.assertEqual(REGEN_STAIR_TURN_SCALE, 0.45)
         self.assertEqual(REGEN_STAIRS_DOWN_BUS_THRESHOLD_W, 230.0)
-        self.assertEqual(REGEN_STAIRS_DOWN_JOINT_THRESHOLD_W, 85.0)
+        self.assertEqual(REGEN_STAIRS_DOWN_JOINT_THRESHOLD_W, 78.0)
         self.assertEqual(REGEN_STAIRS_DOWN_TRANSIENT_SCALE, 1.55)
         self.assertEqual(STAIRS_DOWN_MAX_LEG_VEL_RAD_S, 5.2)
         self.assertEqual(STAIRS_DOWN_LEG_VEL_SCALE_RAD_S, 2.5)
@@ -2641,8 +2641,8 @@ class CeramicTileV006IsaacLabTests(unittest.TestCase):
         self.assertEqual(FRESH_HIP_TUCK_TARGET_RAD, 0.11)
         self.assertEqual(FRESH_HIP_DEADBAND_RAD, 0.010)
         self.assertEqual(FRESH_HIP_L2_SCALE, 4.0)
-        self.assertEqual(FLAT_MOVE_HIP_OUTWARD_L1_EXTRA, 3.0)
-        self.assertEqual(FLAT_MOVE_HIP_OUTWARD_L2_EXTRA, 26.0)
+        self.assertEqual(FLAT_MOVE_HIP_OUTWARD_L1_EXTRA, 3.5)
+        self.assertEqual(FLAT_MOVE_HIP_OUTWARD_L2_EXTRA, 30.0)
         self.assertEqual(FLAT_MOVE_HIP_MIN_SPEED_MPS, 0.0)
         self.assertEqual(FRESH_SMOOTH_SYMMETRY_WEIGHT, -3.80)
         self.assertEqual(FRESH_STAIRS_UP_SYMMETRY_SCALE, 0.06)
@@ -2814,7 +2814,7 @@ class CeramicTileV006IsaacLabTests(unittest.TestCase):
         self.assertEqual(FRESH_HIP_DEADBAND_RAD, 0.010)
         self.assertEqual(FRESH_HIP_OVER_INWARD_RAD, 0.16)
         self.assertEqual(FRESH_HIP_POS_PENALTY_WEIGHT, -0.90)
-        self.assertEqual(FLAT_MOVE_HIP_OUTWARD_MARGIN_RAD, 0.095)
+        self.assertEqual(FLAT_MOVE_HIP_OUTWARD_MARGIN_RAD, 0.105)
         self.assertEqual(CAPS_TEMPORAL_WEIGHT, 0.0)
         self.assertEqual(CAPS_SPATIAL_WEIGHT, 0.0)
 
@@ -3183,7 +3183,7 @@ class CeramicTileV006IsaacLabTests(unittest.TestCase):
         self.assertEqual(FLAT_LOW_SPEED_BAND_PROB, 0.30)
         self.assertEqual(KNEE_COLLAPSE_STAIRS_UP_MIN_CALF_RAD, 1.06)
         self.assertEqual(FRESH_HEIGHT_MAX_REF_LAG, 0.26)
-        self.assertEqual(REGEN_STAIRS_DOWN_JOINT_THRESHOLD_W, 85.0)
+        self.assertEqual(REGEN_STAIRS_DOWN_JOINT_THRESHOLD_W, 78.0)
         self.assertEqual(STAIRS_DOWN_MAX_LEG_VEL_RAD_S, 5.2)
         self.assertEqual(STAIRS_DOWN_LEG_VEL_SCALE_RAD_S, 2.5)
         self.assertEqual(CONTACT_FORCE_THRESHOLD_N, 1000.0)
@@ -3949,16 +3949,20 @@ class CeramicTileV006IsaacLabTests(unittest.TestCase):
         self.assertEqual(term_cfg.stair_base_contact.params["upright_hold_steps"], 4)
         self.assertEqual(term_cfg.stair_base_contact.params["upright_min_gz"], 0.70)
         rew_cfg = FreshRewardsCfg()
+        from thunder_lab3.tasks.thunder.config import FLAT_OMNI_TOUCHDOWN_SCALE
         for rname in (
             "joint_acc_l2",
             "leg_action_rate_l2",
             "leg_action_smoothness_l2",
             "leg_torque_rate_l2",
+        ):
+            self.assertEqual(getattr(rew_cfg, rname).params["pure_yaw_scale"], FLAT_PURE_YAW_SMOOTHNESS_SCALE, rname)
+        for rname in (
             "touchdown_velocity_l2",
             "airborne_wheel_descent_l2",
             "wheel_impact_rate_l2",
         ):
-            self.assertEqual(getattr(rew_cfg, rname).params["pure_yaw_scale"], FLAT_PURE_YAW_SMOOTHNESS_SCALE, rname)
+            self.assertEqual(getattr(rew_cfg, rname).params["pure_yaw_scale"], FLAT_OMNI_TOUCHDOWN_SCALE, rname)
 
         # 2. ThunderTerrainImporter.update_env_origins recycles L9 graduates 85% -> L6..L9, 15% -> L0..L5,
         #    respects fixed_level, and clamps demotions at 0.
@@ -4152,11 +4156,11 @@ class CeramicTileV006IsaacLabTests(unittest.TestCase):
         from thunder_lab3.tasks.thunder.mdp import terms as mdp_terms
 
         # 1. Verify v0.0.14x constants & FreshRewardsCfg wiring.
-        self.assertEqual(FRESH_STAND_STILL_POSTURE_SCALE, 46.0)
-        self.assertEqual(FRESH_FLAT_POSTURE_SCALE, 46.0)
+        self.assertEqual(FRESH_STAND_STILL_POSTURE_SCALE, 48.0)
+        self.assertEqual(FRESH_FLAT_POSTURE_SCALE, 48.0)
         self.assertEqual(FRESH_FLAT_LATERAL_POSTURE_SCALE, 3.0)
-        self.assertEqual(FRESH_FLAT_ORIENTATION_L2_WEIGHT, -15.5)
-        self.assertEqual(FRESH_FLAT_ONLY_LEG_VEL_SCALE, 68.0)
+        self.assertEqual(FRESH_FLAT_ORIENTATION_L2_WEIGHT, -21.0)
+        self.assertEqual(FRESH_FLAT_ONLY_LEG_VEL_SCALE, 74.0)
         self.assertEqual(LEG_ACTION_RATE_FLAT_ONLY_SCALE, 1.35)
         self.assertEqual(LEG_ACTION_SMOOTHNESS_FLAT_ONLY_SCALE, 1.10)
         self.assertEqual(LEG_JOINT_ACC_FLAT_ONLY_SCALE, 1.80)
@@ -4352,7 +4356,7 @@ class CeramicTileV006IsaacLabTests(unittest.TestCase):
         torch.testing.assert_close(p7[0], p7[1], atol=1e-5, rtol=0)
         torch.testing.assert_close(lar7[0], lar7[1], atol=1e-5, rtol=0)
         # Exact expected scale ratios across all 7 regimes (including pure_yaw=1.5 preserved, lateral=3.0, & 28 deg shove -> 16.0!)
-        torch.testing.assert_close(v7, torch.tensor([68.0, 68.0, 1.0, 20.0, 20.0, 20.0, 1.0]) * 12.0, atol=1e-4, rtol=0)
+        torch.testing.assert_close(v7, torch.tensor([74.0, 74.0, 1.0, 20.0, 20.0, 20.0, 1.0]) * 12.0, atol=1e-4, rtol=0)
         torch.testing.assert_close(p7 / 1.2, torch.tensor([48.0, 48.0, 1.5, 3.0, 16.0, 15.0, 4.5]), atol=1e-4, rtol=0)
         torch.testing.assert_close(lar7 / 12.0, torch.tensor([1.35, 1.35, 0.35, 1.15, 1.15, 1.15, 0.0]), atol=1e-4, rtol=0)
         torch.testing.assert_close(jac7 / 1200.0, torch.tensor([1.80, 1.80, 0.35, 1.40, 1.40, 1.40, 0.10]), atol=1e-3, rtol=0)
@@ -4463,12 +4467,12 @@ class CeramicTileV006IsaacLabTests(unittest.TestCase):
                 slope_scale=15.0, stairs_up_scale=4.5,
             )
             torch.testing.assert_close(post[0], post[1], atol=1e-5, rtol=0)  # flat == stair approach pad!
-            self.assertAlmostEqual(float(post[2] / post[0]), 4.5 / 46.0, places=4)  # Step 1 releases to 4.5x!
-            self.assertAlmostEqual(float(post[3] / post[0]), 15.0 / 46.0, places=4)  # slope stays 15x!
+            self.assertAlmostEqual(float(post[2] / post[0]), 4.5 / 48.0, places=4)  # Step 1 releases to 4.5x!
+            self.assertAlmostEqual(float(post[3] / post[0]), 15.0 / 48.0, places=4)  # slope stays 15x!
             lvel = mdp_terms.smooth_terrain_leg_vel_l2(
                 pad_env, lcfg, smooth_scale=20.0, flat_only_scale=FRESH_FLAT_ONLY_LEG_VEL_SCALE,
             )
-            torch.testing.assert_close(lvel, torch.tensor([68.0, 68.0, 1.0, 20.0]) * 12.0, atol=1e-4, rtol=0)
+            torch.testing.assert_close(lvel, torch.tensor([74.0, 74.0, 1.0, 20.0]) * 12.0, atol=1e-4, rtol=0)
             sym = mdp_terms.smooth_leg_symmetry_l2(pad_env, lcfg, stairs_up_scale=0.06, l1_scale=0.65)
             torch.testing.assert_close(sym[0], sym[1], atol=1e-5, rtol=0)
             self.assertLess(float(sym[2]), float(sym[0]) * 0.08)
@@ -4552,7 +4556,7 @@ class CeramicTileV006IsaacLabTests(unittest.TestCase):
         self.assertEqual(STAIR_UPRIGHT_DOWN_MIN_LEG_CALF_RAD, 1.15)
         self.assertEqual(STAIR_UPRIGHT_TARGET_ROLL_DEG, 3.0)
         self.assertEqual(STAIR_UPRIGHT_DOWN_TARGET_ROLL_DEG, 2.8)
-        self.assertEqual(FRESH_FLAT_HIGHSPEED_POSTURE_SCALE, 46.0)
+        self.assertEqual(FRESH_FLAT_HIGHSPEED_POSTURE_SCALE, 48.0)
         self.assertEqual(FRESH_TRACK_LIN_WIDE_STD, 2.15)
         self.assertEqual(FRESH_TRACK_LIN_WIDE_WEIGHT, 0.28)
         self.assertEqual(YAW_STALL_PENALTY_WEIGHT, -1.5)
@@ -4786,9 +4790,9 @@ class CeramicTileV006IsaacLabTests(unittest.TestCase):
         self.assertEqual(rew.leg_action_smoothness_l2.params["flat_lateral_scale"], 0.40)
         self.assertEqual(rew.joint_acc_l2.params["flat_lateral_scale"], 0.40)
         self.assertEqual(rew.leg_torque_rate_l2.params["flat_lateral_scale"], 0.40)
-        self.assertEqual(rew.touchdown_velocity_l2.params["flat_lateral_scale"], 0.40)
-        self.assertEqual(rew.airborne_wheel_descent_l2.params["flat_lateral_scale"], 0.40)
-        self.assertEqual(rew.wheel_impact_rate_l2.params["flat_lateral_scale"], 0.40)
+        self.assertEqual(rew.touchdown_velocity_l2.params["flat_lateral_scale"], 0.60)
+        self.assertEqual(rew.airborne_wheel_descent_l2.params["flat_lateral_scale"], 0.60)
+        self.assertEqual(rew.wheel_impact_rate_l2.params["flat_lateral_scale"], 0.60)
         self.assertEqual(rew.stairs_down_alternating_step.params["asset_cfg"].body_names, WHEEL_SLIP_ROBOT.body_names)
 
         # 2. hip_deviation_l1: releases outward wall + flat_highspeed_min_scale + applies 0.15/0.25 lateral relax
@@ -5021,6 +5025,400 @@ class CeramicTileV006IsaacLabTests(unittest.TestCase):
         q_nn = (c_all2[:, 0] <= -0.35) & (c_all2[:, 1] <= -0.35)
         for qm in (q_pp, q_pn, q_np, q_nn):
             self.assertGreater(int(qm.sum()), 4)
+
+    def test_v0014y_omni_cadence_gimbal_velvet_stop_and_antidrift(self):
+        import math
+        from isaaclab.managers import SceneEntityCfg
+        from thunder_lab3.tasks.thunder.config import (
+            BRAKING_PITCH_ROLL_RATE_L2_WEIGHT,
+            FLAT_MOVE_HIP_FRONT_OUTWARD_SCALE,
+            FLAT_MOVE_HIP_OUTWARD_L1_EXTRA,
+            FLAT_MOVE_HIP_OUTWARD_L2_EXTRA,
+            FLAT_MOVE_HIP_OUTWARD_MARGIN_RAD,
+            FLAT_OMNI_TOUCHDOWN_SCALE,
+            FRESH_ANG_VEL_XY_FLAT_ONLY_SCALE,
+            FRESH_FLAT_LIN_VEL_Z_WEIGHT,
+            FRESH_FLAT_ORIENTATION_DEADBAND_RAD,
+            FRESH_FLAT_ORIENTATION_L1_SCALE,
+            FRESH_FLAT_ORIENTATION_L2_WEIGHT,
+            FRESH_SMOOTH_SYMMETRY_LATERAL_DIAG_SCALE,
+            OMNI_BAD_GAIT_PENALTY_WEIGHT,
+            OMNI_TO_STOP_SNAP_PROB,
+            OMNI_TROT_LATERAL_SCALE,
+            OMNI_TROT_MAX_FREQ_HZ,
+            OMNI_TROT_MIN_FREQ_HZ,
+            OMNI_VEL_HANDOFF_ACT_SCALE,
+            PURE_YAW_TROT_RHYTHM_WEIGHT,
+            REGEN_STAIRS_DOWN_JOINT_THRESHOLD_W,
+        )
+        from thunder_lab3.tasks.thunder.env_cfg import FreshRewardsCfg
+        from thunder_lab3.tasks.thunder.mdp import terms as mdp_terms
+        from tests.test_commands import fixture as cmd_fixture
+
+        # 1. Verify v0.0.14y constants & FreshRewardsCfg wiring.
+        self.assertEqual(OMNI_TROT_MIN_FREQ_HZ, 1.70)
+        self.assertEqual(OMNI_TROT_MAX_FREQ_HZ, 2.90)
+        self.assertEqual(OMNI_TROT_LATERAL_SCALE, 1.00)
+        self.assertEqual(OMNI_BAD_GAIT_PENALTY_WEIGHT, -1.60)
+        self.assertEqual(OMNI_VEL_HANDOFF_ACT_SCALE, 0.85)
+        self.assertEqual(OMNI_TO_STOP_SNAP_PROB, 0.20)
+        self.assertEqual(FRESH_SMOOTH_SYMMETRY_LATERAL_DIAG_SCALE, 2.0)
+        self.assertEqual(FRESH_FLAT_ORIENTATION_L2_WEIGHT, -21.0)
+        self.assertEqual(FRESH_FLAT_ORIENTATION_L1_SCALE, 0.15)
+        self.assertEqual(FRESH_FLAT_ORIENTATION_DEADBAND_RAD, 0.009)
+        self.assertEqual(FRESH_FLAT_LIN_VEL_Z_WEIGHT, -3.0)
+        self.assertEqual(FRESH_ANG_VEL_XY_FLAT_ONLY_SCALE, 5.50)
+        self.assertEqual(BRAKING_PITCH_ROLL_RATE_L2_WEIGHT, -0.30)
+        self.assertEqual(FLAT_OMNI_TOUCHDOWN_SCALE, 0.60)
+        self.assertEqual(FLAT_MOVE_HIP_FRONT_OUTWARD_SCALE, 1.38)
+        self.assertEqual(FLAT_MOVE_HIP_OUTWARD_MARGIN_RAD, 0.105)
+        self.assertEqual(FLAT_MOVE_HIP_OUTWARD_L1_EXTRA, 3.5)
+        self.assertEqual(FLAT_MOVE_HIP_OUTWARD_L2_EXTRA, 30.0)
+        self.assertEqual(REGEN_STAIRS_DOWN_JOINT_THRESHOLD_W, 78.0)
+
+        rew = FreshRewardsCfg()
+        self.assertIs(rew.omni_bad_gait_penalty_l2.func, mdp_terms.omni_bad_gait_penalty_l2)
+        self.assertEqual(rew.omni_bad_gait_penalty_l2.weight, -1.60)
+        self.assertIs(rew.flat_lin_vel_z_l2.func, mdp_terms.flat_lin_vel_z_l2)
+        self.assertEqual(rew.flat_lin_vel_z_l2.weight, -3.0)
+        self.assertIs(rew.braking_pitch_roll_rate_l2.func, mdp_terms.braking_pitch_roll_rate_l2)
+        self.assertEqual(rew.braking_pitch_roll_rate_l2.weight, -0.30)
+        self.assertEqual(rew.ang_vel_xy_l2.params["flat_only_scale"], 5.50)
+        self.assertEqual(rew.flat_orientation_l2.params["l1_scale"], 0.15)
+        self.assertEqual(rew.smooth_leg_symmetry_l2.params["lateral_diag_scale"], 2.0)
+        self.assertEqual(rew.pure_yaw_trot_rhythm.weight, PURE_YAW_TROT_RHYTHM_WEIGHT)
+        self.assertEqual(rew.pure_yaw_trot_rhythm.params["lateral_scale"], 1.00)
+        self.assertEqual(rew.hip_pos_penalty_l1.params["flat_move_front_outward_scale"], 1.38)
+
+        # 2. PureYawTrotRhythm speed-coupled stride period & lateral activation:
+        #    env 0: slow strafe vy=0.3 (target T_stride=0.541s) landing at exact T_stride=0.54s (1.85 Hz) -> HIGH!
+        #    env 1: slow strafe vy=0.3 landing too fast at dt_stride=0.30s (3.3 Hz micro-shuffle!) -> MUCH LOWER!
+        #    env 2: fast strafe vy=1.0 (target T_stride=0.345s) landing at exact T_stride=0.34s (2.90 Hz) -> HIGH!
+        #    env 3: straight cruise vx=1.0, vy=0, wz=0 -> 0.0!
+        f_tr = torch.zeros((4, 4, 3)); f_tr[:, [0, 3], 2] = 120.0
+        fc_tr = torch.zeros((4, 4), dtype=torch.bool)
+        la_tr = torch.tensor([[0.21, 0.21, 0.21, 0.21], [0.21, 0.21, 0.21, 0.21], [0.17, 0.17, 0.17, 0.17], [0.18] * 4])
+        wpos_tr = torch.zeros((4, 4, 3))
+        wpos_tr[:, [1, 2], 2] = 0.065  # FL+RR lifted cleanly
+        s_tr = NS(data=NS(net_normal_forces_w=NS(torch=f_tr), last_air_time=NS(torch=la_tr)), compute_first_contact=lambda _dt: fc_tr)
+        class _TRScene(dict):
+            sensors = {"contact_forces": s_tr}
+        cmd_tr = torch.tensor([[0.0, 0.30, 0.0], [0.0, 0.30, 0.0], [0.0, 1.00, 0.0], [1.0, 0.0, 0.0]])
+        vel_tr = torch.tensor([[0.0, 0.30, 0.0], [0.0, 0.30, 0.0], [0.0, 1.00, 0.0], [1.0, 0.0, 0.0]])
+        tr_env = NS(
+            num_envs=4, device="cpu", step_dt=0.02, episode_length_buf=torch.tensor([30, 30, 30, 30]),
+            scene=_TRScene(robot=NS(data=NS(
+                root_lin_vel_b=NS(torch=vel_tr), root_ang_vel_b=NS(torch=torch.zeros((4, 3))),
+                body_pos_w=NS(torch=wpos_tr), projected_gravity_b=NS(torch=torch.tensor([[0.0, 0.0, -1.0]] * 4)),
+            ))),
+            command_manager=NS(get_command=lambda _: cmd_tr),
+        )
+        tr_term = mdp_terms.PureYawTrotRhythm(NS(params={}), tr_env)
+        tr_rcfg = SceneEntityCfg("robot"); tr_rcfg.body_ids = [0, 1, 2, 3]
+        wcfg = SceneEntityCfg("contact_forces"); wcfg.body_ids = [0, 1, 2, 3]
+        # Seed prior touchdown history & swing peak lift at t_now = 1.00s (sim_time starts 0.98 + 0.02 = 1.00)
+        tr_term.sim_time[:] = 0.98
+        tr_term.peak_lift[:, [0, 3]] = 1.0
+        tr_term.last_td_time[0, :] = 1.00 - 0.54  # env 0: ideal 1.85 Hz stride
+        tr_term.last_pair_td_time[0, 1] = 1.00 - 0.27  # ideal half-cycle from Pair B
+        tr_term.last_td_time[1, :] = 1.00 - 0.30  # env 1: choppy 3.3 Hz shuffle on slow 0.3 m/s!
+        tr_term.last_pair_td_time[1, 1] = 1.00 - 0.15
+        tr_term.last_td_time[2, :] = 1.00 - 0.345  # env 2: ideal 2.90 Hz fast stride
+        tr_term.last_pair_td_time[2, 1] = 1.00 - 0.1725
+        fc_tr[:, 0] = True; fc_tr[:, 3] = True  # simultaneous FR+RL touchdown
+        with patch.object(mdp_terms, "_terrain_type_mask", side_effect=lambda _e, ts: torch.ones(4, dtype=torch.bool) if "flat" in ts else torch.zeros(4, dtype=torch.bool)):
+            r_tr = tr_term(tr_env, tr_rcfg, wcfg, lateral_scale=OMNI_TROT_LATERAL_SCALE)
+        self.assertGreater(float(r_tr[0]), float(r_tr[1]) * 2.5)   # 1.85 Hz decisively beats 3.3 Hz shuffle by >2.5x!
+        self.assertGreater(float(r_tr[2]), 5.0)                    # 2.90 Hz fast strafe earns high rhythm bonus!
+        self.assertAlmostEqual(float(r_tr[3]), 0.0, places=6)      # straight flat stays 0.0!
+
+        # 3. omni_bad_gait_penalty_l2: penalizes 0-wheel flight (1.5), 1-wheel hop (0.8), pace 1010 (0.85),
+        #    bound 1100 (0.85) on flat omni; pays 0.0 for diagonal trot 1001, straight flat, stairs, & 28 deg shove!
+        f_bg = torch.zeros((8, 4, 3))
+        bg_pats = [
+            [0, 0, 0, 0],  # 0: 4-wheel flight on lateral -> 1.5
+            [1, 0, 0, 0],  # 1: 3-wheel hop on pure yaw -> 0.8
+            [1, 0, 1, 0],  # 2: same-side pace on lateral -> 0.85
+            [1, 1, 0, 0],  # 3: front-back bound on lateral -> 0.85
+            [1, 0, 0, 1],  # 4: clean diagonal trot -> 0.0
+            [0, 0, 0, 0],  # 5: straight flat (not omni) -> 0.0
+            [0, 0, 0, 0],  # 6: stairs (not local flat) -> 0.0
+            [0, 0, 0, 0],  # 7: 28 deg flat shove -> 0.0
+        ]
+        for ei, p in enumerate(bg_pats):
+            for wi, gflag in enumerate(p):
+                f_bg[ei, wi, 2] = 120.0 if gflag else 0.0
+        bg_cmds = torch.tensor([
+            [0.0, 0.8, 0.0], [0.0, 0.0, 1.5], [0.0, 0.8, 0.0], [0.0, 0.8, 0.0],
+            [0.0, 0.8, 0.0], [2.0, 0.0, 0.0], [0.0, 0.5, 0.0], [0.0, 0.8, 0.0],
+        ])
+        bg_grav = torch.tensor([[0.0, 0.0, -1.0]] * 8)
+        t28 = math.radians(28.0)
+        bg_grav[7] = torch.tensor([0.0, math.sin(t28), -math.cos(t28)])
+        class _BGScene(dict):
+            sensors = {"contact_forces": NS(data=NS(net_normal_forces_w=NS(torch=f_bg)))}
+        bg_env = NS(
+            num_envs=8, device="cpu",
+            scene=_BGScene(robot=NS(data=NS(projected_gravity_b=NS(torch=bg_grav)))),
+            command_manager=NS(get_command=lambda _: bg_cmds),
+        )
+        m_flat8 = torch.tensor([True, True, True, True, True, True, False, True])
+        with patch.object(mdp_terms, "_terrain_type_mask", side_effect=lambda _e, ts: m_flat8 if "flat" in ts else torch.zeros(8, dtype=torch.bool)):
+            bg = mdp_terms.omni_bad_gait_penalty_l2(bg_env, wcfg)
+        torch.testing.assert_close(bg, torch.tensor([1.5, 0.8, 0.85, 0.85, 0.0, 0.0, 0.0, 0.0]), atol=1e-5, rtol=0)
+
+        # 4. Sign-correct lateral diagonal symmetry in smooth_leg_symmetry_l2:
+        #    When FR+RL both swing +Y together, d_FR_hip = -0.25 and d_RL_hip = +0.25 (opposite URDF sign!),
+        #    while thigh & calf lift in SAME URDF sign (q_FR == q_RL).
+        jnames12 = [
+            "fr_hip_joint", "fr_thigh_joint", "fr_calf_joint",
+            "fl_hip_joint", "fl_thigh_joint", "fl_calf_joint",
+            "rr_hip_joint", "rr_thigh_joint", "rr_calf_joint",
+            "rl_hip_joint", "rl_thigh_joint", "rl_calf_joint",
+        ]
+        q_def12 = torch.tensor([[-0.12, -0.93, 1.96, 0.12, 0.93, -1.96, 0.12, 0.93, -1.96, -0.12, -0.93, 1.96]] * 3)
+        q_ld = q_def12.clone()
+        # env 0: perfect symmetric lateral diagonal step (FR hip -0.25, RL hip +0.25; both FR/RL calves lift -0.35!)
+        q_ld[0, 0] -= 0.25; q_ld[0, 9] += 0.25; q_ld[0, 2] -= 0.35; q_ld[0, 11] -= 0.35
+        # env 1: broken hip twist (FR hip -0.25, RL hip -0.25 -> opposite world Y directions!) -> penalized!
+        q_ld[1, 0] -= 0.25; q_ld[1, 9] -= 0.25; q_ld[1, 2] -= 0.35; q_ld[1, 11] -= 0.35
+        # env 2: broken calf desync (FR lifts -0.35, RL stays 0) -> penalized!
+        q_ld[2, 0] -= 0.25; q_ld[2, 9] += 0.25; q_ld[2, 2] -= 0.35
+        ld_env = NS(
+            num_envs=3, device="cpu",
+            scene={"robot": NS(joint_names=jnames12, data=NS(joint_pos=NS(torch=q_ld), default_joint_pos=NS(torch=q_def12)))},
+            command_manager=NS(get_command=lambda _: torch.tensor([[0.0, 0.80, 0.0]] * 3)),
+        )
+        lcfg12 = SceneEntityCfg("robot"); lcfg12.joint_ids = list(range(12))
+        with patch.object(mdp_terms, "_terrain_type_mask", return_value=torch.ones(3, dtype=torch.bool)):
+            ld_c = mdp_terms.smooth_leg_symmetry_l2(ld_env, lcfg12, lateral_diag_scale=2.0)
+        self.assertLess(float(ld_c[0]), 0.05)       # perfect lateral diagonal sync pays ~0!
+        self.assertGreater(float(ld_c[1]), 0.45)    # twisted hip yaw-fight strongly penalized!
+        self.assertGreater(float(ld_c[2]), 0.20)    # desynced calf lift penalized!
+
+        # 5. Velocity-aware smooth stop handoff (vy 0.8 -> 0): cmd=(0,0,0) while act_vy=0.70 stays smoothly relaxed
+        #    instead of slamming 48x/74x/5x on frame 1, and locks fully once act_vy=0.05!
+        q_st = torch.full((2, 12), 0.10)
+        dq_st = torch.ones((2, 12))
+        f_st = torch.zeros((2, 4, 3)); f_st[:, [0, 3], 2] = 120.0  # 2 wheels mid-step during stop!
+        class _STScene(dict):
+            sensors = {"contact_forces": NS(data=NS(net_normal_forces_w=NS(torch=f_st)))}
+        st_env = NS(
+            num_envs=2, device="cpu",
+            scene=_STScene(robot=NS(data=NS(
+                joint_pos=NS(torch=q_st), default_joint_pos=NS(torch=torch.zeros_like(q_st)),
+                joint_vel=NS(torch=dq_st),
+                root_lin_vel_b=NS(torch=torch.tensor([[0.0, 0.70, 0.0], [0.0, 0.05, 0.0]])),
+                root_ang_vel_b=NS(torch=torch.zeros((2, 3))),
+                projected_gravity_b=NS(torch=torch.tensor([[0.0, 0.0, -1.0]] * 2)),
+            ))),
+            command_manager=NS(get_command=lambda _: torch.zeros((2, 3))),  # operator released stick to (0,0,0)!
+        )
+        with patch.object(mdp_terms, "_terrain_type_mask", side_effect=lambda _e, ts: torch.ones(2, dtype=torch.bool) if "flat" in ts else torch.zeros(2, dtype=torch.bool)):
+            p_st = mdp_terms.flat_rolling_posture_l1(
+                st_env, lcfg12, flat_moving_scale=48.0, stand_still_scale=48.0, flat_lateral_scale=3.0,
+            )
+            v_st = mdp_terms.smooth_terrain_leg_vel_l2(
+                st_env, lcfg12, smooth_scale=20.0, flat_only_scale=74.0, flat_lateral_scale=2.0,
+            )
+            a_st = mdp_terms.smooth_terrain_wheel_airborne(
+                st_env, wcfg, lateral_allow_air_wheels=2.0, flat_stand_scale=5.0,
+            )
+        torch.testing.assert_close(p_st / 1.2, torch.tensor([3.0, 48.0]), atol=1e-4, rtol=0)
+        torch.testing.assert_close(v_st / 12.0, torch.tensor([2.0, 74.0]), atol=1e-4, rtol=0)
+        self.assertAlmostEqual(float(a_st[0]), 0.0, places=5)
+        self.assertGreater(float(a_st[1]), 9.5)
+
+        # 6. Flat gimbal trio (flat_orientation_l2 L1+L2, flat_lin_vel_z_l2, terrain_aware_ang_vel_xy_l2 flat_only,
+        #    braking_pitch_roll_rate_l2 flat_only+transient_only) active on flat and 0/unboosted on stairs & 28 deg shoves.
+        r3 = math.radians(3.0)
+        g_gm = torch.tensor([
+            [0.0, math.sin(r3), -math.cos(r3)],    # 0: flat 3 deg wobble (transient active)
+            [0.0, math.sin(r3), -math.cos(r3)],    # 1: flat 3 deg wobble (steady, timer=0)
+            [0.0, math.sin(r3), -math.cos(r3)],    # 2: stairs 3 deg (transient active)
+            [0.0, math.sin(t28), -math.cos(t28)],  # 3: flat 28 deg shove (transient active)
+        ])
+        gm_env = NS(
+            num_envs=4, device="cpu",
+            scene={"robot": NS(data=NS(
+                root_lin_vel_b=NS(torch=torch.tensor([[0.0, 0.0, 0.5]] * 4)),
+                root_ang_vel_b=NS(torch=torch.tensor([[1.0, 0.0, 0.0]] * 4)),
+                projected_gravity_b=NS(torch=g_gm),
+            ))},
+            command_manager=NS(
+                get_command=lambda _: torch.tensor([[1.0, 0.0, 0.0]] * 4),
+                get_term=lambda _: NS(transient_timer=torch.tensor([1.0, 0.0, 1.0, 1.0])),
+            ),
+        )
+        m_gm_flat = torch.tensor([True, True, False, True])
+        m_gm_su = torch.tensor([False, False, True, False])
+        def _gm_mask(_e, ts):
+            m = torch.zeros(4, dtype=torch.bool)
+            if "flat" in ts: m = m | m_gm_flat
+            if any(t in ts for t in mdp_terms.STAIRS_UP_TERRAINS): m = m | m_gm_su
+            return m
+        with patch.object(mdp_terms, "_terrain_type_mask", side_effect=_gm_mask):
+            fo = mdp_terms.flat_orientation_l2(gm_env, l1_scale=0.15, deadband_rad=0.009, shove_tilt_deg=16.0)
+            fz = mdp_terms.flat_lin_vel_z_l2(gm_env, shove_tilt_deg=16.0)
+            aw = mdp_terms.terrain_aware_ang_vel_xy_l2(gm_env, flat_scale=2.8, flat_only_scale=5.5, shove_tilt_deg=16.0)
+            br = mdp_terms.braking_pitch_roll_rate_l2(gm_env, flat_only=True, transient_only=True, shove_tilt_deg=16.0)
+        self.assertGreater(float(fo[0]), math.sin(r3) ** 2 + 0.005)
+        self.assertAlmostEqual(float(fo[2]), 0.0, places=6)
+        torch.testing.assert_close(fz, torch.tensor([0.25, 0.25, 0.0, 0.0]), atol=1e-5, rtol=0)
+        torch.testing.assert_close(aw, torch.tensor([5.5, 5.5, 1.0, 2.8]), atol=1e-4, rtol=0)
+        torch.testing.assert_close(br, torch.tensor([1.0, 0.0, 0.0, 0.0]), atol=1e-5, rtol=0)
+
+        # 7. Symmetric front + rear hip anti-drift (1.38x on BOTH front & rear hips on flat straight cruise).
+        q_fh = torch.tensor([
+            [+0.05, -0.05, +0.11, -0.11],  # 0: front splayed (-0.05 inward), rear tucked (+0.11 inward)
+            [-0.11, +0.11, -0.05, +0.05],  # 1: front tucked (+0.11 inward), rear splayed (-0.05 inward)
+        ])
+        fh_env = NS(
+            num_envs=2, device="cpu",
+            scene={"robot": NS(
+                joint_names=["fr_hip_joint", "fl_hip_joint", "rr_hip_joint", "rl_hip_joint"],
+                data=NS(joint_pos=NS(torch=q_fh), default_joint_pos=NS(torch=torch.zeros_like(q_fh))),
+            )},
+            command_manager=NS(get_command=lambda _: torch.tensor([[3.0, 0.0, 0.0]] * 2)),
+        )
+        hcfg4 = SceneEntityCfg("robot"); hcfg4.joint_ids = [0, 1, 2, 3]
+        with patch.object(mdp_terms, "_terrain_type_mask", side_effect=lambda _e, ts: torch.ones(2, dtype=torch.bool) if "flat" in ts else torch.zeros(2, dtype=torch.bool)):
+            hc_sym = mdp_terms.hip_deviation_l1(
+                fh_env, hcfg4, straight_scale=2.5, tuck_target_rad=0.11, deadband_rad=0.01,
+                lateral_std=0.35, l2_scale=4.0, outward_l1_scale=1.5, outward_l2_scale=6.0,
+                flat_move_outward_l1_extra=3.5, flat_move_outward_l2_extra=30.0,
+                flat_move_min_speed_mps=0.0, flat_move_outward_margin_rad=0.105,
+                flat_move_front_outward_scale=1.38, flat_move_rear_outward_scale=1.38,
+            )
+        torch.testing.assert_close(hc_sym[0], hc_sym[1], atol=1e-5, rtol=0)
+
+        # 8. commands.py omni_to_stop_snap_prob fires direct (0, +-vy, 0) -> (0, 0, 0) velvet-stop snaps on flat.
+        torch.manual_seed(29)
+        cf_s, senv, _ = cmd_fixture(terrain_names=["flat"] * 512, counter=26000 * 24)
+        cf_s.cfg.enable_aggressive_bursts = True
+        cf_s.cfg.aggressive_burst_prob = 0.0
+        cf_s.cfg.omni_to_stop_snap_prob = OMNI_TO_STOP_SNAP_PROB
+        senv.episode_length_buf[:] = 40
+        cf_s.velocity_command_b[:] = torch.tensor([0.0, 0.80, 0.0])
+        cf_s._resample(torch.arange(512))
+        stopped_cnt = int((torch.linalg.vector_norm(cf_s.velocity_command_b, dim=1) < 1e-4).sum().item())
+        self.assertGreater(stopped_cnt, 60)
+
+    def test_v0015b_schemeA_omni_kinematic_ref_track(self):
+        import math
+        from isaaclab.managers import SceneEntityCfg
+        from thunder_lab3.tasks.thunder.config import (
+            OMNI_REF_TRACK_PLL_GAIN,
+            OMNI_REF_TRACK_PLL_MAX_ERR,
+            OMNI_REF_TRACK_WEIGHT,
+            compute_omni_gait_reference,
+        )
+        from thunder_lab3.tasks.thunder.env_cfg import FreshRewardsCfg, OMNI_REF_ROBOT
+        from thunder_lab3.tasks.thunder.mdp import terms as mdp_terms
+
+        # 1. Verify v0.0.15b Scheme A constants & FreshRewardsCfg wiring.
+        self.assertEqual(OMNI_REF_TRACK_WEIGHT, 2.50)
+        self.assertEqual(OMNI_REF_TRACK_PLL_GAIN, 0.12)
+        self.assertEqual(OMNI_REF_TRACK_PLL_MAX_ERR, 0.12)
+        rew = FreshRewardsCfg()
+        self.assertIs(rew.omni_kinematic_ref_track.func, mdp_terms.OmniKinematicRefTrack)
+        self.assertEqual(rew.omni_kinematic_ref_track.weight, 2.50)
+        self.assertEqual(rew.omni_kinematic_ref_track.params["asset_cfg"].joint_names, OMNI_REF_ROBOT.joint_names)
+        self.assertEqual(rew.omni_kinematic_ref_track.params["asset_cfg"].body_names, OMNI_REF_ROBOT.body_names)
+
+        # 2. Soft-PLL auto-lock on EITHER Pair A (diag_a) or Pair B (diag_b) first lift,
+        #    perfect tracking -> ~1.0, mismatched gait/joints -> <0.35, stairs/straight/frozen/shove -> 0.0.
+        n = 7
+        cmds = torch.tensor([
+            [0.0, +1.0, 0.0],  # 0: flat fast strafe lifting Pair B (diag_a), exact ref match -> ~1.0
+            [0.0, -1.0, 0.0],  # 1: flat fast strafe lifting Pair A (diag_b), exact ref match -> ~1.0
+            [0.0, +1.0, 0.0],  # 2: flat fast strafe lifting Pair B, WRONG joints & 0cm scuff -> <0.55
+            [1.5, 0.0, 0.0],   # 3: flat straight cruise -> 0.0
+            [0.0, +1.0, 0.0],  # 4: stairs -> 0.0
+            [0.0, +0.3, 0.0],  # 5: flat slow strafe FROZEN (vy=0) -> 0.0
+            [0.0, +1.0, 0.0],  # 6: flat 28 deg shove -> 0.0
+        ], dtype=torch.float32)
+        vels = torch.tensor([
+            [0.0, +1.0, 0.0],
+            [0.0, -1.0, 0.0],
+            [0.0, +1.0, 0.0],
+            [1.5, 0.0, 0.0],
+            [0.0, +1.0, 0.0],
+            [0.0, 0.0, 0.0],
+            [0.0, +1.0, 0.0],
+        ], dtype=torch.float32)
+        angs = torch.zeros((n, 3), dtype=torch.float32)
+        grav = torch.tensor([[0.0, 0.0, -1.0]] * n, dtype=torch.float32)
+        t28 = math.radians(28.0)
+        grav[6] = torch.tensor([0.0, math.sin(t28), -math.cos(t28)])
+
+        # Expected lock phases at vy=1.0 (duty=0.51): init_a = 0.01 + 0.15*0.49 = 0.0835; init_b = 0.51 + 0.15*0.49 = 0.5835
+        phi_init = torch.tensor([0.0835, 0.5835, 0.0835, 0.0, 0.0, 0.0835, 0.0835], dtype=torch.float32)
+        q_exp, z_exp, _, _, _, _ = compute_omni_gait_reference(phi_init, cmds[:, 1], cmds[:, 2])
+        q_in = q_exp.clone()
+        q_in[2] = q_in[2] + 0.75  # wildly distorted leg joints on env 2
+
+        wpos = torch.zeros((n, 4, 3), dtype=torch.float32)
+        wpos[:, :, 2] = 0.10 + z_exp
+        wpos[2, :, 2] = 0.10  # 0 cm floor scuff on env 2
+
+        forces = torch.zeros((n, 4, 3), dtype=torch.float32)
+        forces[[0, 2, 4, 5, 6], 0, 2] = 120.0; forces[[0, 2, 4, 5, 6], 3, 2] = 120.0  # diag_a
+        forces[1, 1, 2] = 120.0; forces[1, 2, 2] = 120.0                              # diag_b
+        forces[3, :, 2] = 120.0
+        fc_buf = torch.zeros((n, 4), dtype=torch.bool)
+        sensor = NS(
+            data=NS(net_normal_forces_w=NS(torch=forces)),
+            compute_first_contact=lambda _dt: fc_buf,
+        )
+        class _RScene(dict):
+            sensors = {"contact_forces": sensor}
+        r_env = NS(
+            num_envs=n, device="cpu", step_dt=0.02, episode_length_buf=torch.full((n,), 20, dtype=torch.long),
+            scene=_RScene(robot=NS(data=NS(
+                joint_pos=NS(torch=q_in), body_pos_w=NS(torch=wpos),
+                root_lin_vel_b=NS(torch=vels), root_ang_vel_b=NS(torch=angs),
+                projected_gravity_b=NS(torch=grav),
+            ))),
+            command_manager=NS(get_command=lambda _: cmds),
+        )
+        rcfg = SceneEntityCfg("robot"); rcfg.joint_ids = list(range(12)); rcfg.body_ids = [0, 1, 2, 3]
+        wcfg = SceneEntityCfg("contact_forces"); wcfg.body_ids = [0, 1, 2, 3]
+        term = mdp_terms.OmniKinematicRefTrack(NS(params={}), r_env)
+        m_flat = torch.tensor([True, True, True, True, False, True, True])
+        with patch.object(mdp_terms, "_terrain_type_mask", side_effect=lambda _e, ts: m_flat if "flat" in ts else torch.zeros(n, dtype=torch.bool)):
+            r1 = term(r_env, rcfg, wcfg)
+        self.assertTrue(bool(term.phase_locked[0]) and bool(term.phase_locked[1]))
+        self.assertGreater(float(r1[0]), 0.98)
+        self.assertGreater(float(r1[1]), 0.98)
+        self.assertLess(float(r1[2]), 0.62)
+        torch.testing.assert_close(r1[3:], torch.zeros(4), atol=1e-6, rtol=0)
+
+        # 3. Soft-PLL: gentle nudge within +-0.12 cycle; refuses to chase 0.25 out-of-window wrong-frequency step!
+        term.phi[0] = 0.96 - 2.90 * 0.02  # after +freq*dt lands at 0.96 (err_a = +0.04 <= 0.12 -> nudged +0.0048!)
+        term.phi[1] = 0.75 - 2.90 * 0.02  # after +freq*dt lands at 0.75 (err_a = +0.25 > 0.12 -> NO nudge!)
+        term.phase_locked[0:2] = True
+        fc_buf[:] = False
+        fc_buf[0, 0] = True; fc_buf[1, 0] = True
+        with patch.object(mdp_terms, "_terrain_type_mask", side_effect=lambda _e, ts: m_flat if "flat" in ts else torch.zeros(n, dtype=torch.bool)):
+            _ = term(r_env, rcfg, wcfg)
+        torch.testing.assert_close(term.phi[0], torch.tensor(0.96 + 0.12 * 0.04), atol=1e-4, rtol=0)
+        torch.testing.assert_close(term.phi[1], torch.tensor(0.75), atol=1e-4, rtol=0)
+
+        # 4. Velvet omni-to-stop deceleration: cmd=(0,0,0) while act_vy=0.50 keeps smooth positive tracking,
+        #    and hands off cleanly to 0.0 & unlocks phase once settled at act_vy=0.05!
+        fc_buf[:] = False
+        cmds[0] = torch.tensor([0.0, 0.0, 0.0])
+        cmds[1] = torch.tensor([0.0, 0.0, 0.0])
+        vels[0] = torch.tensor([0.0, 0.50, 0.0])  # still decelerating
+        vels[1] = torch.tensor([0.0, 0.05, 0.0])  # settled
+        term.phase_locked[0:2] = True
+        with patch.object(mdp_terms, "_terrain_type_mask", side_effect=lambda _e, ts: m_flat if "flat" in ts else torch.zeros(n, dtype=torch.bool)):
+            r_stop = term(r_env, rcfg, wcfg)
+        self.assertGreater(float(r_stop[0]), 0.35)
+        self.assertTrue(bool(term.phase_locked[0]))
+        self.assertAlmostEqual(float(r_stop[1]), 0.0, places=6)
+        self.assertFalse(bool(term.phase_locked[1]))
 
 
 if __name__ == "__main__":

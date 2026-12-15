@@ -301,7 +301,9 @@ class FullContractTest(unittest.TestCase):
         self.assertEqual(fresh.leg_action_rate_l2.weight,LEG_ACTION_RATE_L2_WEIGHT)
         self.assertIs(fresh.leg_action_smoothness_l2.func,mdp.LegActionSmoothnessL2)
         self.assertEqual(fresh.leg_action_smoothness_l2.weight,LEG_ACTION_SMOOTHNESS_L2_WEIGHT)
-        self.assertIsNone(fresh.braking_pitch_roll_rate_l2)
+        self.assertIs(fresh.braking_pitch_roll_rate_l2.func,mdp.braking_pitch_roll_rate_l2)
+        self.assertTrue(fresh.braking_pitch_roll_rate_l2.params['flat_only'])
+        self.assertTrue(fresh.braking_pitch_roll_rate_l2.params['transient_only'])
         self.assertIsNone(fresh.wheel_action_rate_l2)
         self.assertIsNone(fresh.flat_lateral_ang_vel_l2)
         self.assertEqual(fresh.action_rate_l2.weight,FRESH_ACTION_RATE_L2_WEIGHT)
@@ -381,7 +383,7 @@ class FullContractTest(unittest.TestCase):
             self.assertFalse(hasattr(old,name))
         for name in ('feet_contact_without_cmd','joint_mirror','upward','stand_still','joint_pos_penalty',
                      'joint_acc_wheel_l2','wheel_power','flat_lateral_ang_vel_l2',
-                     'obstacle_trot_cadence','braking_pitch_roll_rate_l2','wheel_action_rate_l2','leg_torque_barrier_l2'):
+                     'obstacle_trot_cadence','wheel_action_rate_l2','leg_torque_barrier_l2'):
             self.assertIsNone(getattr(fresh,name))
         self.assertEqual(fresh.track_lin_vel_xy_exp.params,{
             'command_name':'base_velocity','std':FRESH_TRACK_LIN_STD,

@@ -113,13 +113,13 @@ from thunder_lab3.tasks.thunder.config import (
 
 class LocomotionV001OfflineTests(unittest.TestCase):
     def test_release_version_identifiers_and_cli_terrain_parity(self):
-        self.assertEqual(thunder_lab3.__version__, "0.0.14x")
-        self.assertEqual(VERSION, "0.0.14x")
+        self.assertEqual(thunder_lab3.__version__, "0.0.15b")
+        self.assertEqual(VERSION, "0.0.15b")
         self.assertEqual(LOCOMOTION_TASK_ID, "Thunder-Locomotion-v0")
         self.assertEqual(FRESH_TASK_ID, "Thunder-Locomotion-v0")
         self.assertEqual(LEGACY_TASK_ID, "Thunder-Newpose-Newton3-v0")
         self.assertEqual(EXPERIMENT_NAME, "thunder_locomotion")
-        self.assertEqual(TERRAIN_SCHEMA, "thunder_locomotion_v0_0_14x")
+        self.assertEqual(TERRAIN_SCHEMA, "thunder_locomotion_v0_0_15b")
         self.assertEqual(ENTROPY_COEF, 0.005)
         self.assertEqual(TEACHER_ENV_RATIO, 0.32)
         self.assertEqual(FRICTION_RANGE, (0.70, 1.60))
@@ -169,11 +169,11 @@ class LocomotionV001OfflineTests(unittest.TestCase):
         self.assertEqual(FRESH_EXCESS_TILT_WEIGHT, -8.0)
         self.assertEqual(FRESH_MAX_PITCH_DEG, 48.0)
         self.assertEqual(FRESH_MAX_ROLL_DEG, 10.0)
-        self.assertEqual(FRESH_FLAT_ORIENTATION_L2_WEIGHT, -15.5)
+        self.assertEqual(FRESH_FLAT_ORIENTATION_L2_WEIGHT, -21.0)
         self.assertEqual(FRESH_TRACK_YAW_STD, 0.25)
         self.assertEqual(FRESH_JOINT_POS_PENALTY_WEIGHT, -0.01)
-        self.assertEqual(FRESH_FLAT_POSTURE_SCALE, 46.0)
-        self.assertEqual(FRESH_STAND_STILL_POSTURE_SCALE, 46.0)
+        self.assertEqual(FRESH_FLAT_POSTURE_SCALE, 48.0)
+        self.assertEqual(FRESH_STAND_STILL_POSTURE_SCALE, 48.0)
         self.assertEqual(FRESH_SLOPE_POSTURE_SCALE, 15.0)
         self.assertEqual(FRESH_STAIRS_DOWN_POSTURE_SCALE, 0.0)
         self.assertEqual(FRESH_LEG_JOINT_VEL_L2_WEIGHT, -1.0e-3)
@@ -212,6 +212,41 @@ class LocomotionV001OfflineTests(unittest.TestCase):
         self.assertAlmostEqual(report["total_urdf_mass_kg"], 49.152118914, places=5)
         self.assertAlmostEqual(report["wheel_velocity_limit"], WHEEL_VELOCITY_LIMIT, places=6)
         self.assertAlmostEqual(POSE_SPAWN_HEIGHT - POSE_CONTACT_HEIGHT, 0.02, places=10)
+
+    def test_v0015b_analytical_ik_and_omni_gait_reference_offline(self):
+        from thunder_lab3.tasks.thunder.config import (
+            compute_omni_gait_reference,
+            thunder_v5_analytical_ik,
+        )
+        # 1. Exact X_POSE recovery from body-frame neutral foot positions (<1e-4 rad)
+        p_xpose = torch.tensor([
+            [+0.36285, -0.24029, -0.35630],
+            [+0.36285, +0.24030, -0.35630],
+            [-0.36285, -0.24029, -0.35630],
+            [-0.36285, +0.24030, -0.35630],
+        ], dtype=torch.float64)
+        q_rec = thunder_v5_analytical_ik(p_xpose)
+        q_true = torch.tensor(
+            [-0.12, -0.93, 1.96, 0.12, 0.93, -1.96, 0.12, 0.93, -1.96, -0.12, -0.93, 1.96],
+            dtype=torch.float64,
+        )
+        torch.testing.assert_close(q_rec, q_true, atol=1e-4, rtol=0)
+
+        # 2. Monotonic speed-coupled cadence: 0.3 m/s -> 1.85 Hz / 61.5% duty, 1.0 m/s -> 2.90 Hz / 51% duty
+        phi = torch.tensor([0.75, 0.75, 0.25], dtype=torch.float32)
+        vy = torch.tensor([0.30, 1.00, 0.00], dtype=torch.float32)
+        wz = torch.tensor([0.00, 0.00, 2.00], dtype=torch.float32)
+        q_ref, z_lift, is_st, _, freq, duty = compute_omni_gait_reference(phi, vy, wz)
+        torch.testing.assert_close(freq, torch.tensor([1.85, 2.90, 2.90]), atol=1e-4, rtol=0)
+        torch.testing.assert_close(duty, torch.tensor([0.615, 0.51, 0.51]), atol=1e-4, rtol=0)
+        # At phi=0.75: Pair A (FR=0, RL=3) is in swing, Pair B (FL=1, RR=2) is in stance
+        self.assertEqual(is_st[1].tolist(), [False, True, True, False])
+        self.assertGreater(float(z_lift[1, 0]), 0.055)
+        self.assertAlmostEqual(float(z_lift[1, 1]), 0.0, places=6)
+        # Zero amplitude collapses cleanly to exact X_POSE
+        q_zero, z_zero, _, _, _, _ = compute_omni_gait_reference(phi, vy, wz, amp_scale=0.0)
+        torch.testing.assert_close(q_zero[0], q_true.float(), atol=1e-4, rtol=0)
+        torch.testing.assert_close(z_zero, torch.zeros_like(z_zero), atol=1e-6, rtol=0)
 
     def test_interpolate_command_ranges_linear_ramp_and_clamping(self):
         initial = {"lin_vel_x": (-0.5, 0.5), "lin_vel_y": (-0.5, 0.5), "ang_vel_yaw": (-1.0, 1.0)}

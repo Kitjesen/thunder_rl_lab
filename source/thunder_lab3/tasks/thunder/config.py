@@ -13,11 +13,11 @@ import numpy as np
 import torch
 
 # Release version, task & schema identifiers
-VERSION = "0.0.14x"
+VERSION = "0.0.15b"
 LOCOMOTION_TASK_ID = "Thunder-Locomotion-v0"
 LEGACY_TASK_ID = "Thunder-Newpose-Newton3-v0"
 EXPERIMENT_NAME = "thunder_locomotion"
-TERRAIN_SCHEMA = "thunder_locomotion_v0_0_14x"
+TERRAIN_SCHEMA = "thunder_locomotion_v0_0_15b"
 PHYSICS_SCHEMA = "newton_mjwarp_triangle_v1"
 
 # PPO / MoE-CTS anti-divergence, annealing & blind-student balance
@@ -143,6 +143,7 @@ STANDSTILL_TO_STRAFE_MAX_MPS = 1.00
 FLAT_LOW_SPEED_BAND_PROB = 0.30            # 30% of flat non-burst moving resamples sample straight [0.25, 1.15] m/s, freeing room for omni strafe
 FLAT_LOW_SPEED_RANGE_MPS = (0.25, 1.15)    # Exact overlap band with stair commands (0.3/0.6/0.8/1.0 m/s) eliminating flat crouch & phantom-wall retreat
 FLAT_OMNI_STRAFE_PROB = 0.22               # 22% of flat non-burst moving resamples cover pure lateral +-0.25..1.00 & 4-quadrant diagonals
+OMNI_TO_STOP_SNAP_PROB = 0.20              # 20% of flat resamples from active lateral/pure-yaw snap directly to (0,0,0) to train velvet zero-jolt stopping
 STAIR_MID_STOP_PROB = 0.12                 # Legacy mid-stair stop-and-go probability retained for CLI/unit compatibility
 STAIR_MID_STOP_MIN_S = 1.5
 STAIR_MID_STOP_MAX_S = 2.5
@@ -160,8 +161,8 @@ STAIR_SLOW_CREEP_PROB = 0.08               # Share of steady stair starts sampli
 STAIR_SLOW_CREEP_RANGE_MPS = (0.12, 0.25)  # Slow stair creep command band eliminating 0.15 m/s climb stall
 STAIR_STRAIGHT_CMD_PROB = 0.58             # Balanced 58% straight + 42% active steering on stairs (laser-straight climbs + full 16/16 turns)
 
-# Braking, anti-flip, anti-stall stair climb/descent, & gentle air-spin hygiene (v0.0.13)
-BRAKING_PITCH_ROLL_RATE_L2_WEIGHT = -0.22  # Stronger pitch-dive/roll damping during deceleration transients (1.46->1.19 & e-stops)
+# Braking, anti-flip, anti-stall stair climb/descent, & gentle air-spin hygiene (v0.0.14y)
+BRAKING_PITCH_ROLL_RATE_L2_WEIGHT = -0.30  # Flat-transient roll/pitch damping eliminating 3->0 & omni-to-stop body whip (0 on stairs/slopes)
 WHEEL_SLIP_L2_WEIGHT = -0.12               # Restored v0.0.5 baseline; real MJWarp friction drives slip control naturally
 WHEEL_SLIP_DEADBAND_MPS = 0.25             # Preserves natural step-up micro-slip allowance while curbing burnouts
 AIRBORNE_WHEEL_SPIN_L2_WEIGHT = -0.10      # Balanced airborne wheel free-spin brake trimming 25+ rad/s runaway without inducing timid step lifts
@@ -283,7 +284,7 @@ REGEN_BUS_POWER_SCALE_W = 150.0            # Tight total bus regen excess scale
 REGEN_JOINT_POWER_THRESHOLD_W = 90.0       # Free <=90 W single-motor regen; curbs 250-2600 W calf/wheel back-EMF spikes
 REGEN_JOINT_POWER_SCALE_W = 70.0           # Balanced per-joint regen excess scale curbing single-calf landing snaps without inducing stairs_down stall
 REGEN_STAIRS_DOWN_BUS_THRESHOLD_W = 230.0  # Balanced RS04 stairs_down bus threshold trimming landing spikes while preserving fast descent tracking
-REGEN_STAIRS_DOWN_JOINT_THRESHOLD_W = 85.0 # Restored 14h tight single-calf regen guard preventing S2/C2_06/C8_02 rebound spikes
+REGEN_STAIRS_DOWN_JOINT_THRESHOLD_W = 78.0 # Gentle single-calf downhill regen trim curbing S2 1349->~1050 W without stiffening knees
 REGEN_POWER_BARRIER_WEIGHT = -1.95         # Gentle +5% over 14o (-1.85) trimming S2 without 14p's -2.15 stiff-calf hard-landing rebound
 REGEN_POWER_BARRIER_LINEAR_KNEE = 1.0      # Quadratic for x <= 1, continuous linear slope 2*x-1 above
 REGEN_POWER_BARRIER_MAX_PENALTY = 140.0    # High cap preserving live gradient past 2000 W single-joint / 3500+ W bus slams
@@ -386,10 +387,11 @@ FRESH_HIP_STAIR_YAW_WALL_SCALE = 0.15    # Relaxes outward/over-inward hip walls
 FRESH_HIP_STAIR_YAW_SCALE = 0.35         # Relaxes overall hip deviation cost to 0.35x strictly on active stair turns (1.0x on flat & straight)
 FRESH_HIP_LATERAL_WALL_SCALE = 0.15      # Relaxes outward/over-inward hip walls to 0.15x during flat lateral/diagonal strafing (|cmd_vy|>=0.15..0.35)
 FRESH_HIP_LATERAL_SCALE = 0.25           # Relaxes overall hip centering cost to 0.25x during lateral strafing (1.0x on straight flat, unlocks +-0.40 rad sidestep!)
-FLAT_MOVE_HIP_OUTWARD_MARGIN_RAD = 0.095 # Restored 14o 51.5 cm rolling track margin avoiding 14r/14s dry hip pinching heat
-FLAT_MOVE_HIP_OUTWARD_L1_EXTRA = 3.0     # Restored 14k L1 restoring slope pulling flat front/rear tracks inside <=53.5 cm
-FLAT_MOVE_HIP_OUTWARD_L2_EXTRA = 26.0    # Restored 14o balanced quadratic anti-splay keeping trkR<=53.5 cm & cool hip heat
-FLAT_MOVE_HIP_REAR_OUTWARD_SCALE = 1.38  # Restored 14o rear-hip anti-splay guard avoiding 624+ hip pinching heat
+FLAT_MOVE_HIP_OUTWARD_MARGIN_RAD = 0.105 # Crisp 50.6 cm rolling track margin locking both trkR<=53.8 cm and 20s 3.0 m/s front hip anti-drift
+FLAT_MOVE_HIP_OUTWARD_L1_EXTRA = 3.5     # Restoring L1 slope pulling both front & rear flat tracks cleanly inside <=54 cm
+FLAT_MOVE_HIP_OUTWARD_L2_EXTRA = 30.0    # Balanced quadratic anti-splay preventing 20s high-speed front drift without pinching heat
+FLAT_MOVE_HIP_FRONT_OUTWARD_SCALE = 1.38 # Symmetric front-hip outward guard matching rear (cures 20s 3.0 m/s 52.5->61.5 cm front drift)
+FLAT_MOVE_HIP_REAR_OUTWARD_SCALE = 1.38  # Rear-hip anti-splay guard holding dry & wet-tile trkR <= 54 cm without hip pinching heat
 FLAT_MOVE_HIP_MIN_SPEED_MPS = 0.0        # Active across full flat speed range (standstill through 3.5 m/s)
 STAIR_UP_HIP_OUTWARD_MARGIN_RAD = 0.0    # Neutral vertical margin (disabled extra wall on stairs_up to restore wet mu045 & C5_04 bracing)
 STAIR_UP_HIP_OUTWARD_L1_EXTRA = 0.0      # Disabled extra stairs_up hip wall restoring full lateral bracing on wet mu045 / split-mu C5_04
@@ -399,9 +401,13 @@ FRESH_EXCESS_TILT_WEIGHT = -8.0          # Quadratic penalty beyond pitch > 48 d
 FRESH_MAX_PITCH_DEG = 48.0               # Clears straight 24 cm narrow-tread stairs (40.6-43.8 deg slope + 45-48 deg descent) without forcing sideways crabbing
 FRESH_MAX_ROLL_DEG = 10.0                # Headroom for lateral stairs & 20 cm boxes while guarding against roll on straight climbs
 FRESH_STAIR_YAW_MAX_ROLL_DEG = 13.5      # Crisp level-chassis guard (<=13.5 deg roll) during stair turns trimming TURN17 16.0->13.5 deg while keeping 260+ deg yaw
-FRESH_FLAT_ORIENTATION_L2_WEIGHT = -15.5 # Restored tight local-flat body levelness curing 14w's 3->0 whip & keeping flat cruise crisp (0 on slopes/steps)
+FRESH_FLAT_ORIENTATION_L2_WEIGHT = -21.0 # Flat-only gimbal levelness keeping roll/pitch <=1.2 deg during strafe/yaw & stops (0 on slopes/steps)
+FRESH_FLAT_ORIENTATION_L1_SCALE = 0.15   # Linear restoring slope above 0.5 deg deadband on local flat (auto-released >16 deg shove)
+FRESH_FLAT_ORIENTATION_DEADBAND_RAD = 0.009  # +-0.5 deg quiet gimbal deadband eliminating micro-noise chatter
+FRESH_FLAT_LIN_VEL_Z_WEIGHT = -3.0       # Permanent flat-only vertical bounce damper (kills +3.5 cm stop pop-up & strafe hop; 0 on stairs/slopes)
 FRESH_ANG_VEL_XY_WEIGHT = -0.05          # Base chassis roll/pitch angular-velocity damping ("gliding suspension" poise)
-FRESH_ANG_VEL_XY_FLAT_SCALE = 2.80       # Restored 14k glass-smooth 2.80x (-0.14 eff) floating chassis on flat/slopes
+FRESH_ANG_VEL_XY_FLAT_SCALE = 2.80       # Glass-smooth 2.80x (-0.14 eff) floating chassis on slopes
+FRESH_ANG_VEL_XY_FLAT_ONLY_SCALE = 5.50  # Gimbal 5.50x (-0.275 eff) roll/pitch rate damping strictly on local flat (<16 deg shove; 0 change on stairs/slopes)
 FRESH_ANG_VEL_XY_STAIRS_DOWN_SCALE = 1.65  # 1.65x (-0.0825 eff) curbs downhill step-to-step pitch nod & roll wobble (released >40 deg shove)
 FRESH_ANG_VEL_XY_STAIRS_UP_SCALE = 1.00  # 1.00x (-0.05 eff) exact 14h baseline keeping 24cm climbing completely free
 FRESH_ANG_VEL_XY_STAIR_TURN_SCALE = 0.35 # 0.35x relaxation during active stair turns preserving 280 deg / 11 deg roll TURN17
@@ -416,10 +422,10 @@ TRACK_YAW_STAIR_MOVING_MIN_CMD_RAD_S = 0.20  # Min |cmd_wz| activating stair mov
 
 # Wheeled-legged rolling suspension discipline (hold tight posture on flat/slopes/stairs_down without restricting climb)
 FRESH_JOINT_POS_PENALTY_WEIGHT = -0.01       # 1x moving baseline on stairs_up/boxes/rough/wave
-FRESH_FLAT_POSTURE_SCALE = 46.0              # Restored tight physical X-POSE suspension lock on local flat (cures 14w 3->0 whip & hip heat)
-FRESH_FLAT_HIGHSPEED_POSTURE_SCALE = 46.0    # Exact 46x parity across 0..3.5 m/s eliminating 52x sprint drag while keeping crisp braking brace
-FRESH_STAND_STILL_POSTURE_SCALE = 46.0       # Exact parity with flat_moving_scale (46.0) eliminating standstill vs rolling equilibrium jump
-FRESH_FLAT_LATERAL_POSTURE_SCALE = 3.0       # Unlocks side-stepping knee/thigh lift during flat lateral/diagonal strafing (was 16x brick wall!)
+FRESH_FLAT_POSTURE_SCALE = 48.0              # Crisp physical X-POSE suspension lock on local flat (trims 3->0 thigh whip while keeping vx30>=96%)
+FRESH_FLAT_HIGHSPEED_POSTURE_SCALE = 48.0    # Exact 48x parity across 0..3.5 m/s with smooth velocity-aware omni stop handoff
+FRESH_STAND_STILL_POSTURE_SCALE = 48.0       # Exact parity with flat_moving_scale (48.0) eliminating standstill vs rolling equilibrium jump
+FRESH_FLAT_LATERAL_POSTURE_SCALE = 3.0       # Unlocks side-stepping knee/thigh lift during flat lateral/diagonal strafing (smoothly ramped on stop)
 LOCAL_FLAT_SCAN_X_RANGE_M = (-0.45, 0.55)    # Local wheel-to-nose footprint (20 cm lead ahead of front wheel -> releases 12 steps before Step 1)
 LOCAL_FLAT_SCAN_Y_RANGE_M = (-0.30, 0.30)    # Lateral wheel-track footprint for local flatness check
 LOCAL_FLAT_MAX_Z_SPAN_M = 0.030              # Max local height span (3 cm) qualifying stair approach/exit pads as locally flat ground
@@ -438,20 +444,41 @@ FRESH_SMOOTH_SYMMETRY_LAT_STD = 0.35         # Smooth Gaussian relaxation during
 FRESH_SMOOTH_SYMMETRY_HIGHSPEED_FLOOR = 0.60 # Min symmetry gate on flat high-speed cornering (||cmd_xy||>=1.0 & |vy|<0.25) forcing 4-wheel differential turns without leg twist
 FRESH_SMOOTH_SYMMETRY_PURE_YAW_FLOOR = 0.0   # Unlocks alternating FR+RL <-> FL+RR diagonal wheel lift during pure yaw (0 L/R lock)
 FRESH_SMOOTH_SYMMETRY_PURE_YAW_DIAG_SCALE = 2.0  # Pure-yaw diagonal pair equality ((FR-RL)^2 + (FL-RR)^2): crushes single-leg/front crouch while allowing crisp diagonal trot lift
-FRESH_PURE_YAW_POSTURE_SCALE = 1.5           # Relaxes flat thigh/calf posture lock (46x -> 1.5x) during pure yaw so wheels reach 5-6 cm lift
-FRESH_PURE_YAW_LEG_VEL_SCALE = 1.0           # Relaxes flat leg-vel damping (68x -> 1x) during pure yaw so swing legs lift freely without drag
-FRESH_FLAT_LATERAL_LEG_VEL_SCALE = 2.0       # Relaxes flat leg-vel damping (68x -> 2x) during lateral/diagonal strafing (was 20x brick wall!)
+FRESH_SMOOTH_SYMMETRY_LATERAL_DIAG_SCALE = 2.0   # Lateral/diagonal strafe sign-correct diagonal pair sync (thigh/calf FR-RL, hip dFR+dRL; cuts diagErr 10.4->2 deg)
+FRESH_PURE_YAW_POSTURE_SCALE = 1.5           # Relaxes flat thigh/calf posture lock (48x -> 1.5x) during pure yaw so wheels reach 5-6 cm lift
+FRESH_PURE_YAW_LEG_VEL_SCALE = 1.0           # Relaxes flat leg-vel damping (74x -> 1x) during pure yaw so swing legs lift freely without drag
+FRESH_FLAT_LATERAL_LEG_VEL_SCALE = 2.0       # Relaxes flat leg-vel damping (74x -> 2x) during lateral/diagonal strafing (smoothly ramped on stop)
 FRESH_PURE_YAW_ALLOW_AIR_WHEELS = 2.0        # Exempts up to 2 airborne wheels (diagonal trot) during flat pure yaw while curbing >=3 wheel hops
-FRESH_FLAT_LATERAL_ALLOW_AIR_WHEELS = 2.0    # Exempts up to 2 airborne wheels (diagonal sidestep trot) during flat lateral strafing (|cmd_vy|>=0.20)
-PURE_YAW_TROT_RHYTHM_WEIGHT = 2.4            # Drives crisp 50:50 symmetric 2-beat diagonal trot with 4-6.5 cm wheel lift & ~180 ms swing
+FRESH_FLAT_LATERAL_ALLOW_AIR_WHEELS = 2.0    # Exempts up to 2 airborne wheels (diagonal sidestep trot) during flat lateral strafing (|vy|>=0.20)
+OMNI_VEL_HANDOFF_ACT_SCALE = 0.85            # Velocity-aware stop handoff max(|cmd|, 0.85*|act|) eliminating 1-frame 34x stiffness shockwave on stop
+OMNI_TROT_LATERAL_SCALE = 1.00               # Unifies flat/slope lateral & diagonal strafing under speed-coupled diagonal trot rhythm (1.0x parity with pure yaw)
+OMNI_TROT_MIN_VY_MPS = 0.20                  # Lateral strafe speed threshold activating speed-coupled diagonal trot rhythm
+OMNI_TROT_MIN_FREQ_HZ = 1.70                 # Calm unhurried low-speed cadence floor (0.2-0.3 m/s / 0.4 rad/s -> 1.70-1.85 Hz, killing 3.12 Hz shuffle)
+OMNI_TROT_MAX_FREQ_HZ = 2.90                 # High-speed cadence ceiling (1.0+ m/s / 2.0+ rad/s -> 2.90 Hz cap, preventing 3.5+ Hz jitter)
+OMNI_TROT_MIN_DUTY = 0.51                    # High-speed duty factor floor (>=51% grounded -> zero 4-wheel flight hopping!)
+OMNI_TROT_MAX_DUTY = 0.63                    # Slow-speed duty factor (61-63% grounded -> crisp relaxed 2-beat cadence)
+OMNI_TROT_MIN_LIFT_M = 0.035                 # Slow-speed clean wheel lift floor (3.5 cm -> eliminates 0.8 cm floor scuffing)
+OMNI_TROT_MAX_LIFT_M = 0.065                 # High-speed clean wheel lift target (6.5 cm)
+OMNI_TROT_LIFT_CAP_M = 0.085                 # Flat omni wheel lift reward ceiling (8.5 cm -> prevents wild high-kicking)
+OMNI_TROT_PERIOD_STD_FRAC = 0.22             # Gaussian width on full stride period dt_stride vs 1/f*(u)
+OMNI_TROT_PHASE_STD_FRAC = 0.25              # Gaussian width on half-cycle diagonal alternation dt_AB vs 0.5/f*(u)
+OMNI_TROT_PAIR_SYNC_MAX_S = 0.04             # Max diagonal pair touchdown stagger (40 ms = 2 ticks) earning full simultaneous-landing credit
+OMNI_BAD_GAIT_PENALTY_WEIGHT = -1.60         # Flat-only omni anti-flight (n_gnd<=1) & anti-pace/bound (1010/0101/1100/0011) guard (0 on stairs/straight/shoves)
+OMNI_REF_TRACK_WEIGHT = 2.50                 # Scheme A: flat-only soft-PLL analytical-IK kinematic reference tracking (1:1 with ideal gait preview; 0 on stairs/straight)
+OMNI_REF_TRACK_PLL_GAIN = 0.12               # Gentle soft-PLL phase correction on in-window touchdowns (absorbs jitter without chasing wrong frequencies)
+OMNI_REF_TRACK_PLL_MAX_ERR = 0.12            # Max |phase_err| cycle window eligible for soft-PLL nudge
+OMNI_REF_TRACK_CONTACT_GRACE = 0.05          # +-5% cycle transition grace around liftoff/touchdown avoiding 1-tick contact-boundary noise
+OMNI_REF_TRACK_LIFT_STD_M = 0.025            # 2.5 cm Gaussian width on wheel lift arc tracking (3.5 -> 6.5 cm)
+OMNI_REF_TRACK_JOINT_STD_RAD = 0.28          # 0.28 rad (~16 deg) forgiving Gaussian width on 12-DOF analytical IK tracking (physics-safe compliance)
+PURE_YAW_TROT_RHYTHM_WEIGHT = 2.4            # Drives unified speed-coupled 50:50 diagonal trot (1.7->2.9 Hz, 3.5->6.5 cm lift, tight pair sync)
 PURE_YAW_MIN_CMD_RAD_S = 0.20                # Pure-yaw rhythm gate lower yaw command bound (covers +-0.3..+-2.2 rad/s)
 PURE_YAW_MAX_LIN_CMD_MPS = 0.20              # Pure-yaw rhythm gate upper linear speed bound (exempts running turns)
-PURE_YAW_TARGET_AIR_TIME_S = 0.18            # Target rhythmic swing duration (180 ms -> ~2.5 Hz crisp cadence)
-PURE_YAW_AIR_TIME_HALF_WIDTH_S = 0.08        # Triangular air-time reward window [0.10, 0.26] s peaking at 0.18 s
-PURE_YAW_TARGET_LIFT_M = 0.065               # Max speed-adaptive wheel lift target (3.8 cm @ 0.3 rad/s -> 6.5 cm @ >=1.4 rad/s)
+PURE_YAW_TARGET_AIR_TIME_S = 0.18            # Stair pure-yaw swing duration target (flat/slope uses speed-coupled (1-duty*)/f*(u))
+PURE_YAW_AIR_TIME_HALF_WIDTH_S = 0.08        # Triangular air-time reward window around target air time
+PURE_YAW_TARGET_LIFT_M = 0.065               # Max speed-adaptive wheel lift target (3.5 cm @ slow -> 6.5 cm @ fast)
 FRESH_LEG_JOINT_VEL_L2_WEIGHT = -1.0e-3      # 1x light global damping on stairs/boxes/rough/wave (~-0.05/s on L9 stairs)
 FRESH_SMOOTH_LEG_VEL_SCALE = 20.0            # -0.02 on slopes (allows static slope lean, kills 1.75 Hz pumping)
-FRESH_FLAT_ONLY_LEG_VEL_SCALE = 68.0         # -0.068 physical leg-velocity lock on local-flat rolling/start/stop (calm 3->0 + snappy 0->3.0 launch)
+FRESH_FLAT_ONLY_LEG_VEL_SCALE = 74.0         # -0.074 calm physical leg-velocity lock on local-flat rolling/start/stop (velocity-aware handoff on omni stop)
 FLAT_ROLLING_LOCK_MAX_VY_MPS = 0.15          # Releases local-flat suspension lock during lateral strafing (|cmd_vy| >= 0.15 m/s)
 FLAT_ROLLING_LOCK_SHOVE_TILT_DEG = 16.0      # Smoothly releases local-flat suspension lock above 16 deg tilt (16->26 deg) preserving C8_05 shove catch
 
@@ -472,8 +499,9 @@ LEG_ACTION_SMOOTHNESS_STAIRS_DOWN_SCALE = 1.05  # 1.05x smooth downhill motion w
 LEG_ACTION_STAIRS_UP_SCALE = 0.18            # Generous 0.18x release on stairs_up (freer than 14h's 0.20x; zero 24cm reflex numbing)
 LEG_ACTION_SMOOTHNESS_MAX_PENALTY = 50.0     # Per-env cap on leg_action_smoothness_l2
 LEG_ACTION_STAIR_TURN_SCALE = 0.45           # Relaxes leg smoothness/acc penalties to 0.45x during active stair turns (|cmd_wz|>=0.25)
-FLAT_PURE_YAW_SMOOTHNESS_SCALE = 0.35        # Relaxes the 7 flat smoothness/quiet-landing penalties to 0.35x during flat pure yaw so diagonal trot lift launches cleanly from standstill (0 effect on straight flat cruise/standing/stairs)
-FLAT_LATERAL_SMOOTHNESS_SCALE = 0.40         # Relaxes the 7 flat smoothness/quiet-landing penalties to 0.40x during flat lateral/diagonal strafing (|cmd_vy|>=0.20; 0 effect on straight flat/stairs)
+FLAT_PURE_YAW_SMOOTHNESS_SCALE = 0.35        # Relaxes flat leg action/acc/torque-rate smoothness to 0.35x during flat pure yaw (velocity-aware stop handoff)
+FLAT_LATERAL_SMOOTHNESS_SCALE = 0.40         # Relaxes flat leg action/acc/torque-rate smoothness to 0.40x during flat lateral/diagonal strafing
+FLAT_OMNI_TOUCHDOWN_SCALE = 0.60             # Preserves soft cat-paw touchdown & impact-rate damping (0.60x) during 3.5-6.5 cm lifted flat omni steps
 FRESH_LEG_JOINT_ACC_L2_WEIGHT = -1.4e-6      # 6.4x boosted physical leg joint-acc damping (fixes 14i's dead -0.0023 term -> real smooth swing gradient!)
 LEG_JOINT_ACC_FLAT_SCALE = 1.40              # 1.40x (-1.96e-6 eff) kills slope/strafe swing whip & micro-vibration
 LEG_JOINT_ACC_FLAT_ONLY_SCALE = 1.80         # Gentle 1.80x (-2.52e-6 eff) on local flat smoothing physical leg jerks without noise blowup
@@ -1381,3 +1409,143 @@ def sample_ceramic_tile_floor_friction(
 
     jitter = jit_a + (jit_b - jit_a) * torch.rand((n_env, n_shp), device=device, dtype=dtype)
     return (env_mu * jitter).clamp(min=c_lo, max=c_hi)
+
+
+# Exact Thunder V5 URDF kinematic constants (FR, FL, RR, RL) for Scheme A analytical IK (<0.01 mm FK error).
+_IK_S_F = (+1.0, +1.0, -1.0, -1.0)
+_IK_S_L = (-1.0, +1.0, -1.0, +1.0)
+_IK_AX_H = (-1.0, -1.0, +1.0, +1.0)
+_IK_AX_TC = (+1.0, -1.0, +1.0, -1.0)
+_IK_HIP_X = 0.2495
+_IK_HIP_Y = 0.0650
+_IK_HIP_Z = 0.08105
+_IK_THIGH_DX = 0.0780
+_IK_L_LAT = 0.0795 + 0.0716 + 0.07529  # 0.22639 m exact hip-to-foot lateral offset (Y-invariant under thigh/calf)
+_IK_V1_X = -0.24659
+_IK_V1_Z = -0.04115
+_IK_V2_X = +0.24081
+_IK_V2_Z = +0.03010
+_IK_L1 = math.hypot(_IK_V1_X, _IK_V1_Z)
+_IK_L2 = math.hypot(_IK_V2_X, _IK_V2_Z)
+_IK_P_NOM_B = (
+    (+0.36285, -0.24029, -0.35630),
+    (+0.36285, +0.24030, -0.35630),
+    (-0.36285, -0.24029, -0.35630),
+    (-0.36285, +0.24030, -0.35630),
+)
+_IK_PAIR_OFFSET = (0.0, 0.5, 0.5, 0.0)
+_IK_CONST_CACHE: dict[tuple, tuple[torch.Tensor, ...]] = {}
+
+
+def _ik_consts(device: torch.device, dtype: torch.dtype) -> tuple[torch.Tensor, ...]:
+    key = (device, dtype)
+    cached = _IK_CONST_CACHE.get(key)
+    if cached is None:
+        sf = torch.tensor(_IK_S_F, device=device, dtype=dtype)
+        sl = torch.tensor(_IK_S_L, device=device, dtype=dtype)
+        ax_h = torch.tensor(_IK_AX_H, device=device, dtype=dtype)
+        ax_tc = torch.tensor(_IK_AX_TC, device=device, dtype=dtype)
+        psi1_0 = torch.atan2(torch.full_like(sf, -_IK_V1_Z), _IK_V1_X * sf)
+        psi2_0 = torch.atan2(torch.full_like(sf, -_IK_V2_Z), _IK_V2_X * sf)
+        p_nom = torch.tensor(_IK_P_NOM_B, device=device, dtype=dtype)
+        pair_off = torch.tensor(_IK_PAIR_OFFSET, device=device, dtype=dtype)
+        cached = (sf, sl, ax_h, ax_tc, psi1_0, psi2_0, p_nom, pair_off)
+        _IK_CONST_CACHE[key] = cached
+    return cached
+
+
+def thunder_v5_analytical_ik(foot_pos_b: torch.Tensor) -> torch.Tensor:
+    """Exact closed-form 3-DOF analytical IK for Thunder V5 X-pose (><) branch.
+
+    Maps body-frame wheel center targets ``[..., 4, 3]`` in canonical ``(FR, FL, RR, RL)`` order
+    to ``[..., 12]`` leg joint angles ``(fr_h, fr_t, fr_c, fl_h, ..., rl_c)`` with <0.01 mm FK error.
+    """
+    sf, sl, ax_h, ax_tc, psi1_0, psi2_0, _, _ = _ik_consts(foot_pos_b.device, foot_pos_b.dtype)
+    rx = foot_pos_b[..., 0] - _IK_HIP_X * sf
+    ry = foot_pos_b[..., 1] - _IK_HIP_Y * sl
+    rz = foot_pos_b[..., 2] - _IK_HIP_Z
+
+    y_h = _IK_L_LAT * sl
+    z_h = -torch.sqrt((ry * ry + rz * rz - y_h * y_h).clamp_min(1.0e-6))
+    d_th = torch.atan2(rz, ry) - torch.atan2(z_h, y_h)
+    theta_h = torch.atan2(torch.sin(d_th), torch.cos(d_th))
+    q_hip = ax_h * theta_h
+
+    u = rx - _IK_THIGH_DX * sf
+    w = -z_h
+    d = torch.hypot(u, w).clamp(min=abs(_IK_L1 - _IK_L2) + 1.0e-4, max=_IK_L1 + _IK_L2 - 1.0e-4)
+    cos_b = ((d * d - _IK_L1 * _IK_L1 - _IK_L2 * _IK_L2) / (2.0 * _IK_L1 * _IK_L2)).clamp(-1.0 + 1.0e-6, 1.0 - 1.0e-6)
+    psi_rel = -sf * torch.acos(cos_b)
+
+    psi_target = torch.atan2(w, u)
+    psi1 = psi_target - torch.atan2(_IK_L2 * torch.sin(psi_rel), _IK_L1 + _IK_L2 * torch.cos(psi_rel))
+    psi2 = psi1 + psi_rel
+
+    dt1 = psi1 - psi1_0
+    theta_t = torch.atan2(torch.sin(dt1), torch.cos(dt1))
+    dt2 = (psi2 - psi2_0) - theta_t
+    theta_c = torch.atan2(torch.sin(dt2), torch.cos(dt2))
+
+    q_thigh = ax_tc * theta_t
+    q_calf = ax_tc * theta_c
+    calf_sign = ax_tc * sf
+    signed_c = q_calf * calf_sign
+    signed_c = torch.where(signed_c < 0.0, signed_c + 2.0 * math.pi, signed_c)
+    q_calf = signed_c * calf_sign
+    return torch.stack((q_hip, q_thigh, q_calf), dim=-1).reshape(*foot_pos_b.shape[:-2], 12)
+
+
+def compute_omni_gait_reference(
+    phi: torch.Tensor,
+    vy: torch.Tensor,
+    wz: torch.Tensor,
+    amp_scale: torch.Tensor | float = 1.0,
+    min_freq_hz: float = OMNI_TROT_MIN_FREQ_HZ,
+    max_freq_hz: float = OMNI_TROT_MAX_FREQ_HZ,
+    min_duty: float = OMNI_TROT_MIN_DUTY,
+    max_duty: float = OMNI_TROT_MAX_DUTY,
+    min_lift_m: float = OMNI_TROT_MIN_LIFT_M,
+    max_lift_m: float = OMNI_TROT_MAX_LIFT_M,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Generate 1:1 preview-identical speed-coupled omni diagonal trot reference trajectories.
+
+    Returns ``(q_ref [N,12], z_lift_ref [N,4], is_stance [N,4], ph_legs [N,4], freq_hz [N], duty [N])``.
+    """
+    _, _, _, _, _, _, p_nom, pair_off = _ik_consts(phi.device, phi.dtype)
+    s_demand = torch.maximum(vy.abs() / 1.0, wz.abs() / 2.0)
+    u = ((s_demand - 0.20) / 0.80).clamp(0.0, 1.0)
+    freq = float(min_freq_hz) + (float(max_freq_hz) - float(min_freq_hz)) * u
+    duty = float(max_duty) - (float(max_duty) - float(min_duty)) * u
+    lift = float(min_lift_m) + (float(max_lift_m) - float(min_lift_m)) * u
+    t_stance = duty / freq.clamp_min(0.5)
+
+    ph = (phi.unsqueeze(1) + pair_off.unsqueeze(0)) % 1.0
+    d_exp = duty.unsqueeze(1)
+    is_stance = ph < d_exp
+
+    s_st = (ph / d_exp.clamp_min(0.1)).clamp(0.0, 1.0)
+    s_sw = ((ph - d_exp) / (1.0 - d_exp).clamp_min(0.1)).clamp(0.0, 1.0)
+    s_quint = 10.0 * s_sw.pow(3) - 15.0 * s_sw.pow(4) + 6.0 * s_sw.pow(5)
+    phase_coeff = torch.where(is_stance, 0.5 - s_st, -0.5 + s_quint)
+
+    amp = (
+        amp_scale.to(device=phi.device, dtype=phi.dtype).unsqueeze(1)
+        if isinstance(amp_scale, torch.Tensor)
+        else float(amp_scale)
+    )
+    x_nom = p_nom[:, 0].unsqueeze(0)
+    y_nom = p_nom[:, 1].unsqueeze(0)
+    half_dx = (0.5 * t_stance.unsqueeze(1) * (-wz.unsqueeze(1) * y_nom)).clamp(-0.09, 0.09) * amp
+    half_dy = (0.5 * t_stance.unsqueeze(1) * (vy.unsqueeze(1) + wz.unsqueeze(1) * x_nom)).clamp(-0.11, 0.11) * amp
+    z_lift = torch.where(
+        is_stance,
+        torch.zeros_like(ph),
+        lift.unsqueeze(1) * torch.sin(math.pi * s_sw).clamp_min(0.0).pow(1.25) * amp,
+    )
+
+    p_ref = p_nom.unsqueeze(0).expand(phi.shape[0], -1, -1).clone()
+    p_ref[:, :, 0] = p_ref[:, :, 0] + 2.0 * phase_coeff * half_dx
+    p_ref[:, :, 1] = p_ref[:, :, 1] + 2.0 * phase_coeff * half_dy
+    p_ref[:, :, 2] = p_ref[:, :, 2] + z_lift
+    q_ref = thunder_v5_analytical_ik(p_ref)
+    return q_ref, z_lift, is_stance, ph, freq, duty

@@ -45,11 +45,13 @@ from .config import (
     FLAT_HIGHSPEED_HIP_MIN_SCALE,
     FLAT_LATERAL_SMOOTHNESS_SCALE,
     FLAT_LEG_TORQUE_STRAIGHT_SCALE,
+    FLAT_MOVE_HIP_FRONT_OUTWARD_SCALE,
     FLAT_MOVE_HIP_MIN_SPEED_MPS,
     FLAT_MOVE_HIP_OUTWARD_L1_EXTRA,
     FLAT_MOVE_HIP_OUTWARD_L2_EXTRA,
     FLAT_MOVE_HIP_OUTWARD_MARGIN_RAD,
     FLAT_MOVE_HIP_REAR_OUTWARD_SCALE,
+    FLAT_OMNI_TOUCHDOWN_SCALE,
     FLAT_PURE_YAW_SMOOTHNESS_SCALE,
     FLAT_ROLLING_LOCK_MAX_VY_MPS,
     FLAT_ROLLING_LOCK_SHOVE_TILT_DEG,
@@ -64,6 +66,7 @@ from .config import (
     FLAT_WHEEL_TORQUE_FIGHT_WEIGHT,
     FRESH_ACTION_RATE_L2_WEIGHT,
     FRESH_ACTION_SMOOTHNESS_L2_WEIGHT,
+    FRESH_ANG_VEL_XY_FLAT_ONLY_SCALE,
     FRESH_ANG_VEL_XY_FLAT_SCALE,
     FRESH_ANG_VEL_XY_STAIRS_DOWN_SCALE,
     FRESH_ANG_VEL_XY_STAIRS_UP_SCALE,
@@ -75,7 +78,10 @@ from .config import (
     FRESH_FLAT_LATERAL_ALLOW_AIR_WHEELS,
     FRESH_FLAT_LATERAL_LEG_VEL_SCALE,
     FRESH_FLAT_LATERAL_POSTURE_SCALE,
+    FRESH_FLAT_LIN_VEL_Z_WEIGHT,
     FRESH_FLAT_ONLY_LEG_VEL_SCALE,
+    FRESH_FLAT_ORIENTATION_DEADBAND_RAD,
+    FRESH_FLAT_ORIENTATION_L1_SCALE,
     FRESH_FLAT_ORIENTATION_L2_WEIGHT,
     FRESH_FLAT_POSTURE_SCALE,
     FRESH_HEIGHT_FINAL_SCALE,
@@ -121,6 +127,7 @@ from .config import (
     FRESH_SMOOTH_LEG_VEL_SCALE,
     FRESH_SMOOTH_SYMMETRY_HIGHSPEED_FLOOR,
     FRESH_SMOOTH_SYMMETRY_L1_SCALE,
+    FRESH_SMOOTH_SYMMETRY_LATERAL_DIAG_SCALE,
     FRESH_SMOOTH_SYMMETRY_LAT_STD,
     FRESH_SMOOTH_SYMMETRY_PURE_YAW_DIAG_SCALE,
     FRESH_SMOOTH_SYMMETRY_PURE_YAW_FLOOR,
@@ -207,6 +214,25 @@ from .config import (
     LEG_TORQUE_RATE_STAIR_TURN_SCALE,
     MAX_INIT_TERRAIN_LEVEL,
     OBS_DELAY_MAX_STEPS,
+    OMNI_BAD_GAIT_PENALTY_WEIGHT,
+    OMNI_REF_TRACK_CONTACT_GRACE,
+    OMNI_REF_TRACK_JOINT_STD_RAD,
+    OMNI_REF_TRACK_LIFT_STD_M,
+    OMNI_REF_TRACK_PLL_GAIN,
+    OMNI_REF_TRACK_PLL_MAX_ERR,
+    OMNI_REF_TRACK_WEIGHT,
+    OMNI_TROT_LATERAL_SCALE,
+    OMNI_TROT_LIFT_CAP_M,
+    OMNI_TROT_MAX_DUTY,
+    OMNI_TROT_MAX_FREQ_HZ,
+    OMNI_TROT_MAX_LIFT_M,
+    OMNI_TROT_MIN_DUTY,
+    OMNI_TROT_MIN_FREQ_HZ,
+    OMNI_TROT_MIN_LIFT_M,
+    OMNI_TROT_MIN_VY_MPS,
+    OMNI_TROT_PAIR_SYNC_MAX_S,
+    OMNI_TROT_PERIOD_STD_FRAC,
+    OMNI_TROT_PHASE_STD_FRAC,
     PHYSICS_SCHEMA,
     PURE_YAW_AIR_TIME_HALF_WIDTH_S,
     PURE_YAW_MAX_LIN_CMD_MPS,
@@ -389,6 +415,7 @@ CALVES=SceneEntityCfg('robot',joint_names=['fr_calf_joint','fl_calf_joint','rr_c
 THIGH_CALF=SceneEntityCfg('robot',joint_names=[j for j in LEG_JOINTS if not j.endswith('_hip_joint')],preserve_order=True)
 WHEELS=SceneEntityCfg('robot',joint_names=list(JOINTS[12:]),preserve_order=True)
 WHEEL_SLIP_ROBOT=SceneEntityCfg('robot',joint_names=list(JOINTS[12:]),body_names=list(WHEEL_BODIES),preserve_order=True)
+OMNI_REF_ROBOT=SceneEntityCfg('robot',joint_names=list(LEG_JOINTS),body_names=list(WHEEL_BODIES),preserve_order=True)
 WHEEL_CONTACTS=SceneEntityCfg('contact_forces',body_names=list(WHEEL_BODIES),preserve_order=True)
 STAIR_POSTURE_BODIES=SceneEntityCfg('robot',body_names=[
     'fr_hip_link','fl_hip_Link','rr_hip_Link','rl_hip_Link',
@@ -482,10 +509,14 @@ class FreshRewardsCfg(RewardsCfg):
     ang_vel_xy_l2=RewardTermCfg(func=mdp.terrain_aware_ang_vel_xy_l2,weight=FRESH_ANG_VEL_XY_WEIGHT,
         params={'command_name':'base_velocity',
                 'flat_scale':FRESH_ANG_VEL_XY_FLAT_SCALE,
+                'flat_only_scale':FRESH_ANG_VEL_XY_FLAT_ONLY_SCALE,
+                'shove_tilt_deg':FLAT_ROLLING_LOCK_SHOVE_TILT_DEG,
                 'stairs_down_scale':FRESH_ANG_VEL_XY_STAIRS_DOWN_SCALE,
                 'stairs_up_scale':FRESH_ANG_VEL_XY_STAIRS_UP_SCALE,
                 'stair_turn_scale':FRESH_ANG_VEL_XY_STAIR_TURN_SCALE,
                 'emergency_pitch_deg':STAIRS_DOWN_EMERGENCY_PITCH_DEG})
+    flat_lin_vel_z_l2=RewardTermCfg(func=mdp.flat_lin_vel_z_l2,weight=FRESH_FLAT_LIN_VEL_Z_WEIGHT,
+        params={'shove_tilt_deg':FLAT_ROLLING_LOCK_SHOVE_TILT_DEG})
     joint_acc_l2=RewardTermCfg(func=mdp.clipped_leg_joint_acc_l2,weight=FRESH_LEG_JOINT_ACC_L2_WEIGHT,
         params={'asset_cfg':LEGS,'command_name':'base_velocity',
                 'stair_turn_scale':LEG_ACTION_STAIR_TURN_SCALE,
@@ -502,7 +533,10 @@ class FreshRewardsCfg(RewardsCfg):
     wheel_power=None
     flat_lateral_ang_vel_l2=None
     obstacle_trot_cadence=None
-    braking_pitch_roll_rate_l2=None
+    braking_pitch_roll_rate_l2=RewardTermCfg(func=mdp.braking_pitch_roll_rate_l2,weight=BRAKING_PITCH_ROLL_RATE_L2_WEIGHT,
+        params={'command_name':'base_velocity','transient_boost':0.0,
+                'flat_only':True,'transient_only':True,
+                'shove_tilt_deg':FLAT_ROLLING_LOCK_SHOVE_TILT_DEG})
     wheel_action_rate_l2=None
     leg_torque_barrier_l2=None
     track_lin_vel_xy_exp=RewardTermCfg(func=mdp.track_lin_vel_xy_dual_exp,weight=FRESH_TRACK_LIN_WEIGHT,
@@ -589,8 +623,8 @@ class FreshRewardsCfg(RewardsCfg):
                 'stairs_down_scale':FRESH_TOUCHDOWN_STAIRS_DOWN_SCALE,
                 'stairs_up_scale':FRESH_TOUCHDOWN_STAIRS_UP_SCALE,
                 'stair_turn_scale':FRESH_TOUCHDOWN_STAIR_TURN_SCALE,
-                'pure_yaw_scale':FLAT_PURE_YAW_SMOOTHNESS_SCALE,
-                'flat_lateral_scale':FLAT_LATERAL_SMOOTHNESS_SCALE,
+                'pure_yaw_scale':FLAT_OMNI_TOUCHDOWN_SCALE,
+                'flat_lateral_scale':FLAT_OMNI_TOUCHDOWN_SCALE,
                 'command_name':'base_velocity',
                 'emergency_pitch_deg':STAIRS_DOWN_EMERGENCY_PITCH_DEG,
                 'l1_scale':FRESH_TOUCHDOWN_L1_SCALE,'max_penalty':16.0})
@@ -606,8 +640,8 @@ class FreshRewardsCfg(RewardsCfg):
                 'stairs_down_scale':AIRBORNE_WHEEL_DESCENT_STAIRS_DOWN_SCALE,
                 'stairs_up_scale':AIRBORNE_WHEEL_DESCENT_STAIRS_UP_SCALE,
                 'stair_turn_scale':AIRBORNE_WHEEL_DESCENT_STAIR_TURN_SCALE,
-                'pure_yaw_scale':FLAT_PURE_YAW_SMOOTHNESS_SCALE,
-                'flat_lateral_scale':FLAT_LATERAL_SMOOTHNESS_SCALE,
+                'pure_yaw_scale':FLAT_OMNI_TOUCHDOWN_SCALE,
+                'flat_lateral_scale':FLAT_OMNI_TOUCHDOWN_SCALE,
                 'emergency_pitch_deg':STAIRS_DOWN_EMERGENCY_PITCH_DEG,
                 'max_penalty':AIRBORNE_WHEEL_DESCENT_MAX_PENALTY})
     wheel_impact_rate_l2=RewardTermCfg(func=mdp.WheelImpactRateL2,weight=WHEEL_IMPACT_RATE_WEIGHT,
@@ -618,8 +652,8 @@ class FreshRewardsCfg(RewardsCfg):
                 'stairs_down_scale':WHEEL_IMPACT_RATE_STAIRS_DOWN_SCALE,
                 'stairs_up_scale':WHEEL_IMPACT_RATE_STAIRS_UP_SCALE,
                 'stair_turn_scale':WHEEL_IMPACT_RATE_STAIR_TURN_SCALE,
-                'pure_yaw_scale':FLAT_PURE_YAW_SMOOTHNESS_SCALE,
-                'flat_lateral_scale':FLAT_LATERAL_SMOOTHNESS_SCALE,
+                'pure_yaw_scale':FLAT_OMNI_TOUCHDOWN_SCALE,
+                'flat_lateral_scale':FLAT_OMNI_TOUCHDOWN_SCALE,
                 'emergency_pitch_deg':STAIRS_DOWN_EMERGENCY_PITCH_DEG,
                 'max_penalty':WHEEL_IMPACT_RATE_MAX_PENALTY})
     stairs_down_soft_descent=RewardTermCfg(func=mdp.stairs_down_soft_descent,weight=STAIRS_DOWN_SOFT_DESCENT_WEIGHT,
@@ -680,6 +714,7 @@ class FreshRewardsCfg(RewardsCfg):
                 'flat_move_outward_l2_extra':FLAT_MOVE_HIP_OUTWARD_L2_EXTRA,
                 'flat_move_min_speed_mps':FLAT_MOVE_HIP_MIN_SPEED_MPS,
                 'flat_move_outward_margin_rad':FLAT_MOVE_HIP_OUTWARD_MARGIN_RAD,
+                'flat_move_front_outward_scale':FLAT_MOVE_HIP_FRONT_OUTWARD_SCALE,
                 'flat_move_rear_outward_scale':FLAT_MOVE_HIP_REAR_OUTWARD_SCALE,
                 'flat_move_max_vy_mps':FLAT_ROLLING_LOCK_MAX_VY_MPS,
                 'stair_up_outward_l1_extra':STAIR_UP_HIP_OUTWARD_L1_EXTRA,
@@ -690,8 +725,11 @@ class FreshRewardsCfg(RewardsCfg):
     excess_tilt_l2=RewardTermCfg(func=mdp.excess_tilt_l2,weight=FRESH_EXCESS_TILT_WEIGHT,
         params={'max_pitch_deg':FRESH_MAX_PITCH_DEG,'max_roll_deg':FRESH_MAX_ROLL_DEG,
                 'stair_yaw_max_roll_deg':FRESH_STAIR_YAW_MAX_ROLL_DEG,'command_name':'base_velocity'})
-    # Flat-only body levelness so high-speed runs stay horizontal without resisting 40-deg slopes.
-    flat_orientation_l2=RewardTermCfg(func=mdp.flat_orientation_l2,weight=FRESH_FLAT_ORIENTATION_L2_WEIGHT)
+    # Flat-only gimbal body levelness (L2 + deadbanded L1 above 0.5 deg, auto-released >16 deg shove; 0 on slopes/steps).
+    flat_orientation_l2=RewardTermCfg(func=mdp.flat_orientation_l2,weight=FRESH_FLAT_ORIENTATION_L2_WEIGHT,
+        params={'l1_scale':FRESH_FLAT_ORIENTATION_L1_SCALE,
+                'deadband_rad':FRESH_FLAT_ORIENTATION_DEADBAND_RAD,
+                'shove_tilt_deg':FLAT_ROLLING_LOCK_SHOVE_TILT_DEG})
     joint_pos_penalty_l1=RewardTermCfg(func=mdp.flat_rolling_posture_l1,weight=FRESH_JOINT_POS_PENALTY_WEIGHT,
         params={'command_name':'base_velocity','asset_cfg':SceneEntityCfg('robot',joint_names=['.*_(thigh|calf)_joint']),
                 'flat_moving_scale':FRESH_FLAT_POSTURE_SCALE,'stand_still_scale':FRESH_STAND_STILL_POSTURE_SCALE,
@@ -711,6 +749,7 @@ class FreshRewardsCfg(RewardsCfg):
                 'stairs_up_scale':FRESH_STAIRS_UP_SYMMETRY_SCALE,
                 'pure_yaw_min_gate':FRESH_SMOOTH_SYMMETRY_PURE_YAW_FLOOR,
                 'pure_yaw_diag_scale':FRESH_SMOOTH_SYMMETRY_PURE_YAW_DIAG_SCALE,
+                'lateral_diag_scale':FRESH_SMOOTH_SYMMETRY_LATERAL_DIAG_SCALE,
                 'flat_highspeed_min_gate':FRESH_SMOOTH_SYMMETRY_HIGHSPEED_FLOOR,
                 'l1_scale':FRESH_SMOOTH_SYMMETRY_L1_SCALE})
     leg_joint_vel_l2=RewardTermCfg(func=mdp.smooth_terrain_leg_vel_l2,weight=FRESH_LEG_JOINT_VEL_L2_WEIGHT,
@@ -737,7 +776,42 @@ class FreshRewardsCfg(RewardsCfg):
                 'slope_scale':PURE_YAW_SLOPE_SCALE,
                 'stair_target_lift_m':PURE_YAW_STAIR_TARGET_LIFT_M,
                 'stair_max_lift_m':PURE_YAW_STAIR_MAX_LIFT_M,
-                'stair_moving_scale':PURE_YAW_STAIR_MOVING_SCALE})
+                'stair_moving_scale':PURE_YAW_STAIR_MOVING_SCALE,
+                'lateral_scale':OMNI_TROT_LATERAL_SCALE,
+                'min_lat_cmd':OMNI_TROT_MIN_VY_MPS,
+                'min_freq_hz':OMNI_TROT_MIN_FREQ_HZ,
+                'max_freq_hz':OMNI_TROT_MAX_FREQ_HZ,
+                'min_duty':OMNI_TROT_MIN_DUTY,
+                'max_duty':OMNI_TROT_MAX_DUTY,
+                'min_lift_m':OMNI_TROT_MIN_LIFT_M,
+                'max_lift_m':OMNI_TROT_MAX_LIFT_M,
+                'lift_cap_m':OMNI_TROT_LIFT_CAP_M,
+                'period_std_frac':OMNI_TROT_PERIOD_STD_FRAC,
+                'phase_std_frac':OMNI_TROT_PHASE_STD_FRAC,
+                'pair_sync_max_s':OMNI_TROT_PAIR_SYNC_MAX_S})
+    omni_bad_gait_penalty_l2=RewardTermCfg(func=mdp.omni_bad_gait_penalty_l2,weight=OMNI_BAD_GAIT_PENALTY_WEIGHT,
+        params={'sensor_cfg':WHEEL_CONTACTS,'command_name':'base_velocity',
+                'force_threshold':FRESH_WHEEL_CONTACT_THRESHOLD_N,
+                'min_vy_mps':OMNI_TROT_MIN_VY_MPS,
+                'shove_tilt_deg':FLAT_ROLLING_LOCK_SHOVE_TILT_DEG})
+    omni_kinematic_ref_track=RewardTermCfg(func=mdp.OmniKinematicRefTrack,weight=OMNI_REF_TRACK_WEIGHT,
+        params={'asset_cfg':OMNI_REF_ROBOT,'sensor_cfg':WHEEL_CONTACTS,'command_name':'base_velocity',
+                'force_threshold':FRESH_WHEEL_CONTACT_THRESHOLD_N,
+                'min_vy_mps':OMNI_TROT_MIN_VY_MPS,
+                'min_yaw_cmd':PURE_YAW_MIN_CMD_RAD_S,
+                'max_lin_cmd':PURE_YAW_MAX_LIN_CMD_MPS,
+                'min_freq_hz':OMNI_TROT_MIN_FREQ_HZ,
+                'max_freq_hz':OMNI_TROT_MAX_FREQ_HZ,
+                'min_duty':OMNI_TROT_MIN_DUTY,
+                'max_duty':OMNI_TROT_MAX_DUTY,
+                'min_lift_m':OMNI_TROT_MIN_LIFT_M,
+                'max_lift_m':OMNI_TROT_MAX_LIFT_M,
+                'pll_gain':OMNI_REF_TRACK_PLL_GAIN,
+                'pll_max_err':OMNI_REF_TRACK_PLL_MAX_ERR,
+                'contact_grace':OMNI_REF_TRACK_CONTACT_GRACE,
+                'lift_std_m':OMNI_REF_TRACK_LIFT_STD_M,
+                'joint_std_rad':OMNI_REF_TRACK_JOINT_STD_RAD,
+                'shove_tilt_deg':FLAT_ROLLING_LOCK_SHOVE_TILT_DEG})
     obstacle_stride_clearance=RewardTermCfg(func=mdp.obstacle_stride_clearance,weight=FRESH_OBSTACLE_STRIDE_WEIGHT,
         params={'command_name':'base_velocity','sensor_cfg':WHEEL_CONTACTS,
                 'min_air_time':FRESH_OBSTACLE_STRIDE_MIN_S,'max_air_time':FRESH_OBSTACLE_STRIDE_MAX_S})
