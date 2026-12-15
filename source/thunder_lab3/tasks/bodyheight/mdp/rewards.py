@@ -82,6 +82,24 @@ def _is_split_mu_mask(env, dtype: torch.dtype) -> torch.Tensor:
     return raw.to(device=env.device, dtype=dtype)
 
 
+def _eff_planted_whisper_gates(
+    env,
+    h_cmd: torch.Tensor,
+    cmd_vel: torch.Tensor,
+    *,
+    min_yaw_cmd: float = YAW_STALL_MIN_CMD_RAD_S,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Return (eff_planted_g, eff_whisper_g): uniform 0.08-0.26 m stays 100% pure 4-wheel planted glide,
+    while L/R asymmetric split-mu seams (|mu_L - mu_R| > 0.25) cleanly route into <=1.2 cm whisper micro-unload.
+    """
+    raw_planted = planted_yaw_gate(h_cmd, cmd_vel, min_yaw_cmd=min_yaw_cmd)
+    raw_whisper = high_whisper_yaw_gate(h_cmd, cmd_vel, min_yaw_cmd=min_yaw_cmd)
+    split_m = _is_split_mu_mask(env, h_cmd.dtype)
+    eff_planted = raw_planted * (1.0 - split_m)
+    eff_whisper = (raw_whisper + raw_planted * split_m).clamp(0.0, 1.0)
+    return eff_planted, eff_whisper
+
+
 def _effective_yaw_cmd(
     env,
     vel_command_name: str = "base_velocity",
@@ -411,8 +429,7 @@ def height_adaptive_posture_l2(
     scale = _terrain_tier_scale(env, flat_s, smooth_slope_scale, uneven_scale)
 
     elev_trot_g = elevated_trot_gate(h_cmd, cmd_vel)
-    planted_yaw_g = planted_yaw_gate(h_cmd, cmd_vel)
-    whisper_yaw_g = high_whisper_yaw_gate(h_cmd, cmd_vel)
+    planted_yaw_g, whisper_yaw_g = _eff_planted_whisper_gates(env, h_cmd, cmd_vel)
     strafe_g = strafe_motion_gate(h_cmd, cmd_vel)
     yaw_exp = torch.exp(-(cmd_vel[:, 2] / float(OMNI_RELAX_WZ_STD)).square())
     trot_term = elev_trot_g * (1.0 - yaw_exp * (1.0 - strafe_g))
@@ -459,10 +476,13 @@ def bodyheight_thigh_antiflip_l2(
     h_cmd = env.command_manager.get_command(height_command_name)[:, 0]
     cmd_vel = env.command_manager.get_command(vel_command_name)
     elev_trot_g = elevated_trot_gate(h_cmd, cmd_vel)
-    whisper_yaw_g = high_whisper_yaw_gate(h_cmd, cmd_vel)
+    _, whisper_yaw_g = _eff_planted_whisper_gates(env, h_cmd, cmd_vel)
     high_carve_g = high_carve_gate(h_cmd, cmd_vel)
     low_yaw_g = low_stance_yaw_gate(h_cmd, cmd_vel)
-    relax_g = torch.maximum(elev_trot_g, torch.maximum(0.40 * whisper_yaw_g, 0.25 * high_carve_g))
+    # Give tall straight-leg (0.48-0.52 m) extra vertical calf flexion headroom (0.75 -> 0.95) so 0.52 m spot-yaw never jams
+    tall_h_f = ((h_cmd - 0.47) / 0.05).clamp(0.0, 1.0)
+    whisper_relax = (0.75 + 0.20 * tall_h_f) * whisper_yaw_g
+    relax_g = torch.maximum(elev_trot_g, torch.maximum(whisper_relax, 0.25 * high_carve_g))
 
     # Static gravity-sag headroom near 0.08 m (linearly ramps from +0.11 rad @ 0.08 m -> +0.06 rad @ >=0.16 m)
     low_h_frac = ((0.16 - h_cmd) / 0.08).clamp(0.0, 1.0)
@@ -517,12 +537,11 @@ def bodyheight_foot_x_excursion_l2(
     h_cmd = env.command_manager.get_command(height_command_name)[:, 0]
     cmd_vel = env.command_manager.get_command(vel_command_name)
     elev_trot_g = elevated_trot_gate(h_cmd, cmd_vel)
-    whisper_yaw_g = high_whisper_yaw_gate(h_cmd, cmd_vel)
+    planted_yaw_g, whisper_yaw_g = _eff_planted_whisper_gates(env, h_cmd, cmd_vel)
     high_carve_g = high_carve_gate(h_cmd, cmd_vel)
     strafe_g = strafe_motion_gate(h_cmd, cmd_vel)
     step_g = torch.maximum(torch.maximum(elev_trot_g, 0.80 * strafe_g), 0.65 * whisper_yaw_g)
     carve_g = rolling_carve_gate(cmd_vel)
-    planted_yaw_g = planted_yaw_gate(h_cmd, cmd_vel)
 
     fx_ref = fk_reference_foot_x(h_cmd).to(device=foot_x_b.device, dtype=foot_x_b.dtype)
     roll_db = float(base_deadband_m) + (float(carve_deadband_m) - float(base_deadband_m)) * carve_g + 0.008 * planted_yaw_g
@@ -584,9 +603,8 @@ def bodyheight_foot_track_geometry_l2(
     cmd_vel = env.command_manager.get_command(vel_command_name)
     w_ref = fk_reference_track_width(h_cmd).to(device=fy.device, dtype=fy.dtype)
     elev_trot_g = elevated_trot_gate(h_cmd, cmd_vel)
-    whisper_yaw_g = high_whisper_yaw_gate(h_cmd, cmd_vel)
+    planted_yaw_g, whisper_yaw_g = _eff_planted_whisper_gates(env, h_cmd, cmd_vel)
     strafe_g = strafe_motion_gate(h_cmd, cmd_vel)
-    planted_yaw_g = planted_yaw_gate(h_cmd, cmd_vel)
     carve_g = rolling_carve_gate(cmd_vel)
     step_g = torch.maximum(torch.maximum(elev_trot_g, strafe_g), 0.85 * whisper_yaw_g)
 
@@ -747,8 +765,8 @@ def bodyheight_same_side_wheel_fight_l2(
     force_threshold: float = 10.0,
     imbalance_deadband_nm: float = 2.0,
     vel_imbalance_deadband_rad_s: float = 2.0,
-    vel_imbalance_weight: float = 0.20,
-    yaw_scale: float = 0.75,
+    vel_imbalance_weight: float = 0.40,
+    yaw_scale: float = 0.80,
     uneven_scale: float = 0.25,
     max_penalty: float = 200.0,
 ) -> torch.Tensor:
@@ -821,12 +839,11 @@ def bodyheight_leg_vel_l2(
     cmd_speed = torch.linalg.vector_norm(cmd_vel[:, :2], dim=1) + 0.5 * cmd_vel[:, 2].abs()
     is_still = (cmd_speed < 0.05) & (~is_ramping)
     elev_trot_g = elevated_trot_gate(h_cmd, cmd_vel)
-    whisper_yaw_g = high_whisper_yaw_gate(h_cmd, cmd_vel)
+    planted_yaw_g, whisper_yaw_g = _eff_planted_whisper_gates(env, h_cmd, cmd_vel)
     high_carve_g = high_carve_gate(h_cmd, cmd_vel)
     strafe_g = strafe_motion_gate(h_cmd, cmd_vel)
     carve_g = rolling_carve_gate(cmd_vel)
     low_carve_g = (carve_g - high_carve_g).clamp_min(0.0)
-    planted_yaw_g = planted_yaw_gate(h_cmd, cmd_vel)
     step_g = torch.maximum(torch.maximum(elev_trot_g, 0.70 * strafe_g), 0.70 * whisper_yaw_g)
 
     flat_scale = torch.where(is_ramping, float(ramp_scale), 1.0)
@@ -905,8 +922,7 @@ def bodyheight_leg_symmetry_l2(
     fr_mean_hip_cost = (front_mean_hip - rear_mean_hip).square() * (1.0 - 0.70 * strafe_g)
 
     t_gate = _terrain_tier_scale(env, 1.0, smooth_slope_scale, uneven_scale).to(dtype=q.dtype)
-    planted_yaw_g = planted_yaw_gate(h_cmd, cmd_vel)
-    whisper_yaw_g = high_whisper_yaw_gate(h_cmd, cmd_vel)
+    planted_yaw_g, whisper_yaw_g = _eff_planted_whisper_gates(env, h_cmd, cmd_vel)
     high_carve_g = high_carve_gate(h_cmd, cmd_vel)
     # Keep 80% mirror on low rolling curves & 75% on 0.08-0.25 m planted yaw; blend cleanly to diagonal on tall whisper-yaw/strafe
     carve_keep = 1.0 - 0.20 * carve_g - 0.30 * high_carve_g
@@ -1035,26 +1051,17 @@ def bodyheight_wheel_airborne(
     h_cmd = env.command_manager.get_command(height_command_name)[:, 0]
     cmd_lin = torch.linalg.vector_norm(cmd_vel[:, :2], dim=1)
     elev_trot_g = elevated_trot_gate(h_cmd, cmd_vel)
-    whisper_yaw_g = high_whisper_yaw_gate(h_cmd, cmd_vel)
+    planted_yaw_g, whisper_yaw_g = _eff_planted_whisper_gates(env, h_cmd, cmd_vel)
     high_carve_g = high_carve_gate(h_cmd, cmd_vel)
     strafe_g = strafe_motion_gate(h_cmd, cmd_vel)
     carve_g = rolling_carve_gate(cmd_vel)
     low_carve_g = (carve_g - high_carve_g).clamp_min(0.0)
-    planted_yaw_g = planted_yaw_gate(h_cmd, cmd_vel)
-    split_m = _is_split_mu_mask(env, forces.dtype)
-    split_planted_g = planted_yaw_g * split_m
     # 0.08-0.26 m uniform floors: strictly 0 allowed air (100% cool 4-wheel planted glide!).
-    # On asymmetric split-mu seams ONLY (0.40/1.15 where rigid 4-wheel Vx=0 spin is statically impossible),
-    # allow brief <=1.2 cm whisper micro-unloading to break free without stalling.
-    # 0.30-0.52 m tall spot-yaw & strafe: allow 2 unloaded wheels for whisper-soft weight shift; tall curves allow 1 brief unload.
+    # Split-mu seams (via _eff_planted_whisper_gates) & 0.30-0.52 m tall spot-yaw/strafe: allow 2 unloaded wheels (<=1.2 cm whisper skim).
     step_2_g = torch.maximum(elev_trot_g, whisper_yaw_g)
     diag_extra = (strafe_g - elev_trot_g).clamp_min(0.0)
     step_1_g = torch.maximum(diag_extra, high_carve_g) * (1.0 - step_2_g)
-    allowed_air = (
-        float(pure_yaw_allow_wheels) * step_2_g
-        + 1.0 * step_1_g
-        + 1.5 * split_planted_g * (1.0 - step_2_g)
-    ).clamp(max=2.0)
+    allowed_air = (float(pure_yaw_allow_wheels) * step_2_g + 1.0 * step_1_g).clamp(max=2.0)
     eff_air = (airborne - allowed_air).clamp_min(0.0)
 
     # Crisp 3.5x standstill plant lock once decelerated below 0.5 m/s so robot freezes cleanly on stop
@@ -1087,13 +1094,12 @@ def bodyheight_wheel_airborne(
             any_gnd = grounded.any(dim=1, keepdim=True)
             z_lift = torch.where(any_gnd, (wheel_z - z_gnd).clamp(min=0.0, max=0.15), torch.zeros_like(wheel_z))
             lifted_air = (unloaded & (z_lift > float(lift_ban_height_m))).to(dtype=forces.dtype).sum(dim=1)
-            uniform_planted_g = planted_yaw_g * (1.0 - 0.85 * split_m)
-            lift_ban_g = torch.maximum(uniform_planted_g, low_carve_g) * (1.0 - step_2_g)
+            lift_ban_g = torch.maximum(planted_yaw_g, low_carve_g) * (1.0 - step_2_g)
             base_cost = base_cost + float(planted_yaw_lift_scale) * lift_ban_g * lifted_air
             # Tall (0.30-0.52 m) & split-mu escape whisper-skim ceiling: 0-12 mm is penalty-free, >12 mm high-kicking pays steeply!
             skim_ex = (z_lift - float(WHISPER_YAW_TARGET_LIFT_M)).clamp_min(0.0) / 0.018
             skim_pen = (0.5 * skim_ex + skim_ex.square()).sum(dim=1).clamp(max=6.0)
-            skim_g = torch.maximum(torch.maximum(whisper_yaw_g, 0.85 * high_carve_g), split_planted_g) * (1.0 - elev_trot_g)
+            skim_g = torch.maximum(whisper_yaw_g, 0.85 * high_carve_g) * (1.0 - elev_trot_g)
             base_cost = base_cost + 2.2 * skim_g * skim_pen
 
     is_smooth = _bodyheight_terrain_mask(env, BODYHEIGHT_SMOOTH_TERRAINS)
@@ -1270,9 +1276,9 @@ class BodyHeightPureYawTrotRhythm(ManagerTermBase):
             min_vy_cmd=STRAFE_STALL_MIN_CMD_MPS,
             max_yaw_lin_cmd=max_lin_cmd,
         )
-        whisper_yaw_g = high_whisper_yaw_gate(h_cmd, cmd, min_yaw_cmd=min_yaw_cmd)
+        _, whisper_yaw_g = _eff_planted_whisper_gates(env, h_cmd, cmd, min_yaw_cmd=min_yaw_cmd)
         split_planted_g = planted_yaw_gate(h_cmd, cmd, min_yaw_cmd=min_yaw_cmd) * _is_split_mu_mask(env, h_cmd.dtype)
-        active = (elev_trot_g > 0.0) | (whisper_yaw_g > 0.0) | (split_planted_g > 0.0)
+        active = (elev_trot_g > 0.0) | (whisper_yaw_g > 0.0)
 
         robot_data = env.scene[asset_cfg.name].data
         wz = tensor(robot_data.root_ang_vel_b)[:, 2]
@@ -1356,10 +1362,9 @@ class BodyHeightPureYawTrotRhythm(ManagerTermBase):
         upright = _upright_gate(env)
         strafe_total = (0.35 * unload_score + 0.25 * trot_f + 1.15 * strafe_lift_score + 0.65 * rhythm_bonus) * balance * strafe_track_q * upright
         # ZERO airborne lift / trot / first_contact bribe on tall spot-yaw -> pure smooth weight-transfer skim!
-        tall_boost = 1.0 + 1.00 * ((h_cmd - 0.47) / 0.05).clamp(0.0, 1.0)
-        whisper_total = (0.45 * tall_boost * unload_score) * balance * yaw_track_q * upright
-        split_escape_total = (0.40 * unload_score) * balance * yaw_track_q * upright
-        return elev_trot_g * strafe_total + whisper_yaw_g * whisper_total + split_planted_g * split_escape_total
+        tall_boost = 1.0 + 1.15 * ((h_cmd - 0.47) / 0.05).clamp(0.0, 1.0)
+        whisper_total = (0.45 * tall_boost * unload_score + 0.30 * split_planted_g * (0.5 * unload_score + 0.5 * trot_f)) * balance * yaw_track_q * upright
+        return elev_trot_g * strafe_total + whisper_yaw_g * whisper_total
 
 
 class BodyHeightLowYawAntiVibration(ManagerTermBase):
@@ -1392,7 +1397,7 @@ class BodyHeightLowYawAntiVibration(ManagerTermBase):
         vz_weight: float = 8.0,
         wxy_weight: float = 2.0,
         whisper_yaw_scale: float = 0.22,
-        whisper_body_scale: float = 0.85,
+        whisper_body_scale: float = 1.15,
         carve_scale: float = 0.75,
         high_carve_scale: float = 0.25,
         stand_scale: float = 0.85,
@@ -1414,9 +1419,10 @@ class BodyHeightLowYawAntiVibration(ManagerTermBase):
         #   2) 0.30-0.52 m tall whisper-soft yaw (0.22x leg motion, 0.85x chassis Z-bounce & roll/pitch!)
         #   3) Low/tall rolling curves (0.75x low planted / 0.25x tall smooth carve)
         #   4) Settled standstill (0.85x) & steady straight cruise (0.35x)
-        planted_raw = planted_yaw_gate(h_cmd, cmd_vel) * smooth_t
-        planted_leg_g = planted_raw * (1.0 - 0.75 * split_m)
-        whisper_raw = high_whisper_yaw_gate(h_cmd, cmd_vel) * smooth_t
+        planted_eff, whisper_eff = _eff_planted_whisper_gates(env, h_cmd, cmd_vel)
+        planted_raw = planted_eff * smooth_t
+        planted_leg_g = planted_raw
+        whisper_raw = whisper_eff * smooth_t
         whisper_leg_g = float(whisper_yaw_scale) * whisper_raw
         whisper_body_g = float(whisper_body_scale) * whisper_raw
         carve_all = rolling_carve_gate(cmd_vel)
@@ -1479,8 +1485,9 @@ def bodyheight_low_yaw_wheel_drive_deficit_l2(
     h_cmd = env.command_manager.get_command(height_command_name)[:, 0]
     cmd_vel = env.command_manager.get_command(vel_command_name)
     t_scale = _terrain_tier_scale(env, 1.0, 0.85, 0.50).to(dtype=h_cmd.dtype)
-    planted_g = planted_yaw_gate(h_cmd, cmd_vel) * t_scale
-    whisper_g = high_whisper_yaw_gate(h_cmd, cmd_vel) * t_scale
+    planted_eff, whisper_eff = _eff_planted_whisper_gates(env, h_cmd, cmd_vel)
+    planted_g = planted_eff * t_scale
+    whisper_g = whisper_eff * t_scale
     carve_all = rolling_carve_gate(cmd_vel)
     high_carve_all = high_carve_gate(h_cmd, cmd_vel)
     low_carve_g = (carve_all - high_carve_all).clamp_min(0.0) * t_scale
@@ -1690,8 +1697,8 @@ def bodyheight_wheel_slip_l2(
     wheel_radius: float = THUNDER_WHEEL_RADIUS_M,
     axis_signs: tuple[float, ...] = URDF_WHEEL_AXIS_SIGNS,
     deadband: float = 0.20,
-    planted_yaw_scale: float = 0.35,
-    whisper_yaw_scale: float = 0.50,
+    planted_yaw_scale: float = 0.75,
+    whisper_yaw_scale: float = 0.65,
     force_threshold: float = 10.0,
     max_penalty: float = 16.0,
 ) -> torch.Tensor:
