@@ -136,7 +136,7 @@ class LocomotionV001OfflineTests(unittest.TestCase):
         self.assertEqual(SOLVER_NJMAX, 512)
         self.assertEqual(MAX_INIT_TERRAIN_LEVEL, 5)
         self.assertEqual(STAIR_STEP_WIDTH_RANGE, (0.26, 0.30))
-        self.assertEqual(STAIR_COMMAND_RANGES, {"lin_vel_x": (-0.75, 0.85), "lin_vel_y": (-0.5, 0.5), "ang_vel_yaw": (-1.2, 1.2)})
+        self.assertEqual(STAIR_COMMAND_RANGES, {"lin_vel_x": (-0.75, 1.20), "lin_vel_y": (-0.5, 0.5), "ang_vel_yaw": (-1.2, 1.2)})
         self.assertEqual(STAIR_COMMAND_RESAMPLING_TIME_S, 10.0)
         self.assertEqual(STAIR_PROMOTION_AXIS_MIN_M, 3.3)
         self.assertEqual(STAIR_EXACT_GRID_RES_M, 0.025)
