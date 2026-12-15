@@ -294,6 +294,7 @@ class ThunderMoeCtsRunner(MoeCtsRunner):
                 "speed_catchup_rate": float(speed_catchup_rate),
             }
             raw_env._thunder_curriculum_schedule = dict(self._curriculum_schedule)
+            self._warmstart_source_terrain_schema = (saved.get("training_contract") or {}).get("terrain_schema")
             self._warmstart_sync_pending = True
 
             self._compat_signature = saved["signature"]
@@ -398,11 +399,25 @@ class ThunderMoeCtsRunner(MoeCtsRunner):
                             cmd._update_env_command_ranges()
                         if hasattr(cmd, "reset"):
                             cmd.reset()
-                apply_warmstart_stair_stratification(
-                    raw_env,
-                    teacher_env_idxs=getattr(self.alg, "teacher_env_idxs", None),
-                    student_env_idxs=getattr(self.alg, "student_env_idxs", None),
-                )
+                strat_env = os.environ.get("NEWPOSE_WARMSTART_STAIR_FRACTION")
+                if strat_env is not None:
+                    strat_frac = float(strat_env)
+                elif (
+                    self._physics_schema == "newton_mjwarp_bodyheight_v1"
+                    and getattr(self, "_warmstart_source_terrain_schema", None)
+                    != (self._training_contract or {}).get("terrain_schema")
+                ):
+                    # First-time stair introduction from a non-stair checkpoint: start at gentle L0-L2 curriculum!
+                    strat_frac = 0.0
+                else:
+                    strat_frac = float(WARMSTART_STAIR_HIGH_LEVEL_FRACTION)
+                if strat_frac > 0.0:
+                    apply_warmstart_stair_stratification(
+                        raw_env,
+                        teacher_env_idxs=getattr(self.alg, "teacher_env_idxs", None),
+                        student_env_idxs=getattr(self.alg, "student_env_idxs", None),
+                        fraction=strat_frac,
+                    )
                 self._warmstart_sync_pending = False
         else:
             self._validate_formal_continuation()
