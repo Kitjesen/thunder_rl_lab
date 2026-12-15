@@ -25,7 +25,6 @@ from go2_rl_lab.utils.terrains import get_assigned_terrain_masks
 
 from ..config import (
     BASE_MASS_ADD_RANGE_KG,
-    BODY_COM_NUM_BUCKETS,
     BODY_COM_X_RANGE_M,
     BODY_COM_Y_RANGE_M,
     BODY_COM_Z_RANGE_M,
@@ -33,9 +32,6 @@ from ..config import (
     CERAMIC_TILE_FRICTION_RANGE,
     DEFAULT_ROBOT_FRICTION,
     FRICTION_RANGE,
-    HEAVY_FORWARD_COM_PAYLOAD_PROB,
-    HEAVY_FORWARD_COM_X_THRESHOLD_M,
-    HEAVY_FORWARD_MASS_ADD_RANGE_KG,
     INERTIA_SCALE_RANGE,
     LEG_DAMPING_SCALE_RANGE,
     LEG_JOINT_FRICTION_RANGE_NM,
@@ -284,115 +280,16 @@ class NewtonThunderMJWarpManager(NewtonMJWarpResettableManager):
     Class name intentionally starts with ``Newton`` for Isaac Lab backend dispatch.
     """
 
-    _last_base_com_dx: np.ndarray | None = None
-
     @classmethod
     def _prepare_builder_for_finalize(cls, builder: ModelBuilder) -> None:
-        solver_cfg = PhysicsManager._cfg.solver_cfg
-        com_cfg = getattr(solver_cfg, "body_com_buckets", None)
-        base_body_indices: list[int] | None = None
-        orig_com_x: np.ndarray | None = None
-        if com_cfg is not None and getattr(builder, "world_count", 0) > 0:
-            matcher = re.compile(com_cfg.body_name_pattern)
-            n_worlds = int(builder.world_count)
-            matched = [-1] * n_worlds
-            for b_idx, (w_idx, label) in enumerate(zip(builder.body_world, builder.body_label)):
-                if 0 <= int(w_idx) < n_worlds and label is not None and matcher.search(label) is not None:
-                    matched[int(w_idx)] = b_idx
-            if all(idx >= 0 for idx in matched):
-                base_body_indices = matched
-                orig_com_x = np.array([float(builder.body_com[idx][0]) for idx in matched], dtype=np.float32)
         super()._prepare_builder_for_finalize(builder)
-        if base_body_indices is not None and orig_com_x is not None:
-            new_com_x = np.array([float(builder.body_com[idx][0]) for idx in base_body_indices], dtype=np.float32)
-            cls._last_base_com_dx = new_com_x - orig_com_x
-        else:
-            cls._last_base_com_dx = None
+        solver_cfg = PhysicsManager._cfg.solver_cfg
         wheel_cfg = getattr(solver_cfg, "wheel_radius_compensation", None)
         if wheel_cfg is not None:
             apply_wheel_radius_margin_compensation(builder, wheel_cfg)
         fric_cfg = getattr(solver_cfg, "terrain_friction_floor", None)
         if fric_cfg is not None:
             apply_terrain_friction_floor(builder, fric_cfg)
-
-
-class randomize_correlated_base_mass(mdp.randomize_rigid_body_mass):
-    """Randomize base mass with an optional correlated heavy-forward-CoM tail slice (cures C3 +12 kg +5 cm).
-
-    Subclasses Isaac Lab 3's ``mdp.randomize_rigid_body_mass`` ManagerTermBase, splits ``env_ids``
-    into disjoint normal and heavy-forward subsets, and delegates 100% of mass/inertia recomputation
-    to ``super().__call__`` so inertia stays physically exact and mass never double-accumulates.
-    """
-
-    def __call__(
-        self,
-        env,
-        env_ids: torch.Tensor | slice | None,
-        asset_cfg: SceneEntityCfg,
-        mass_distribution_params: tuple[float, float],
-        operation: str = "add",
-        distribution: str = "uniform",
-        recompute_inertia: bool = True,
-        min_mass: float = 1e-6,
-        heavy_forward_com_prob: float = 0.0,
-        heavy_forward_com_threshold_m: float = HEAVY_FORWARD_COM_X_THRESHOLD_M,
-        heavy_mass_add_range_kg: tuple[float, float] = HEAVY_FORWARD_MASS_ADD_RANGE_KG,
-    ) -> None:
-        dx_arr = NewtonThunderMJWarpManager._last_base_com_dx
-        if (
-            float(heavy_forward_com_prob) <= 0.0
-            or dx_arr is None
-            or len(dx_arr) != int(env.num_envs)
-        ):
-            super().__call__(
-                env,
-                env_ids,
-                asset_cfg=asset_cfg,
-                mass_distribution_params=mass_distribution_params,
-                operation=operation,
-                distribution=distribution,
-                recompute_inertia=recompute_inertia,
-                min_mass=min_mass,
-            )
-            return
-
-        device = getattr(self.asset, "device", getattr(env, "device", "cpu"))
-        if env_ids is None:
-            ids = torch.arange(env.num_envs, device=device, dtype=torch.long)
-        elif isinstance(env_ids, slice):
-            ids = torch.arange(env.num_envs, device=device, dtype=torch.long)[env_ids]
-        else:
-            ids = torch.as_tensor(env_ids, device=device, dtype=torch.long).reshape(-1)
-        if len(ids) == 0:
-            return
-        dx = torch.as_tensor(dx_arr, device=device, dtype=torch.float32)[ids]
-        heavy_mask = (dx >= float(heavy_forward_com_threshold_m)) & (
-            torch.rand(len(ids), device=device) < float(heavy_forward_com_prob)
-        )
-        normal_ids = ids[~heavy_mask]
-        heavy_ids = ids[heavy_mask]
-        if len(normal_ids) > 0:
-            super().__call__(
-                env,
-                normal_ids,
-                asset_cfg=asset_cfg,
-                mass_distribution_params=mass_distribution_params,
-                operation=operation,
-                distribution=distribution,
-                recompute_inertia=recompute_inertia,
-                min_mass=min_mass,
-            )
-        if len(heavy_ids) > 0:
-            super().__call__(
-                env,
-                heavy_ids,
-                asset_cfg=asset_cfg,
-                mass_distribution_params=heavy_mass_add_range_kg,
-                operation=operation,
-                distribution=distribution,
-                recompute_inertia=recompute_inertia,
-                min_mass=min_mass,
-            )
 
 
 class randomize_motor_strength(ManagerTermBase):
@@ -695,16 +592,13 @@ class randomize_floor_material(ManagerTermBase):
 def configure_randomization(cfg):
     """Add startup/reset/interval Sim2Real domain randomization for braking and rapid velocity changes."""
     cfg.events.randomize_rigid_body_mass_base = EventTermCfg(
-        func=randomize_correlated_base_mass,
+        func=mdp.randomize_rigid_body_mass,
         mode="startup",
         params={
             "asset_cfg": SceneEntityCfg("robot", body_names="base_link"),
             "mass_distribution_params": BASE_MASS_ADD_RANGE_KG,
             "operation": "add",
             "recompute_inertia": True,
-            "heavy_forward_com_prob": HEAVY_FORWARD_COM_PAYLOAD_PROB,
-            "heavy_forward_com_threshold_m": HEAVY_FORWARD_COM_X_THRESHOLD_M,
-            "heavy_mass_add_range_kg": HEAVY_FORWARD_MASS_ADD_RANGE_KG,
         },
     )
     cfg.events.randomize_rigid_body_mass_others = EventTermCfg(
@@ -841,7 +735,7 @@ def configure_randomization(cfg):
             x_offset_range=BODY_COM_X_RANGE_M,
             y_offset_range=BODY_COM_Y_RANGE_M,
             z_offset_range=BODY_COM_Z_RANGE_M,
-            num_buckets=BODY_COM_NUM_BUCKETS,
+            num_buckets=16,
             seed=42,
         ),
         wheel_radius_compensation=WheelRadiusMarginCompensationCfg(

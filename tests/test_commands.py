@@ -457,19 +457,19 @@ class CommandTests(unittest.TestCase):
         term, env, _ = fixture(("pyramid_stairs_inv",) * (n_lo + n_hi), counter=5000 * 24, cfg=cfg)
         names = list(TERRAIN_COMMAND_SOURCE)
         env.scene.terrain.terrain_types = torch.full((n_lo + n_hi,), names.index("pyramid_stairs_inv"), dtype=torch.long)
-        # v0.7.21: L0-L8 (<=22.8 cm, covering D6 22 cm reverse) include demotion-exempt pure reverse climb drills; L9 (25 cm) stays 100% forward/omni.
+        # v0.7.1: L0-L5 (<=16 cm) include demotion-exempt pure reverse climb drills; L6-L9 (18-25 cm) stay 100% forward/omni.
         env.scene.terrain.terrain_levels = torch.tensor(
-            [i % 9 for i in range(n_lo)] + [9 for _ in range(n_hi)], dtype=torch.long
+            [i % 6 for i in range(n_lo)] + [6 + (i % 4) for i in range(n_hi)], dtype=torch.long
         )
         term.reset()
-        # L9 upstairs envs stay 100% forward (vx >= 0).
+        # L6-L9 upstairs envs stay 100% forward (vx >= 0).
         self.assertTrue(bool((term.command[n_lo:, 0] >= -1.0e-6).all()))
-        # L0-L8 upstairs envs retain pure straight reverse-climb drills (-0.75..-0.35, vy=wz=0)
+        # L0-L5 upstairs envs retain pure straight reverse-climb drills (-0.75..-0.40, vy=wz=0)
         # with had_disruptive_burst preserved across reset() so they never falsely demote!
         lo_cmd = term.command[:n_lo]
         rev = lo_cmd[:, 0] < -0.10
         self.assertGreater(int(rev.sum()), 8)
-        self.assertTrue(bool(((lo_cmd[rev, 0] >= -0.751) & (lo_cmd[rev, 0] <= -0.349)).all()))
+        self.assertTrue(bool(((lo_cmd[rev, 0] >= -0.751) & (lo_cmd[rev, 0] <= -0.399)).all()))
         torch.testing.assert_close(lo_cmd[rev, 1:], torch.zeros_like(lo_cmd[rev, 1:]))
         self.assertTrue(bool(term.had_disruptive_burst[:n_lo][rev].all()))
 
@@ -495,106 +495,6 @@ class CommandTests(unittest.TestCase):
         # Flat terrain stays exempt from obstacle straight-course forcing (retains full omnidirectional vy/wz).
         flat_cmd = term.command[n_obs:]
         self.assertTrue(bool((flat_cmd[:, 1:].abs().sum(dim=1) > 0.1).any()))
-
-    def test_v0716_lateral_crab_pit_starts_low_levels_only(self):
-        torch.manual_seed(99)
-        cfg = ThunderRLGymVelocityCommandCfg(debug_vis=False)
-        cfg.stair_transient_burst_prob = 0.0
-        cfg.stair_up_reverse_climb_prob = 0.0
-        cfg.stair_straight_cmd_prob = 0.0
-        cfg.stair_omni_cmd_prob = 1.0
-        cfg.stair_lateral_crab_pit_prob = 0.15
-        n_lo, n_hi = 360, 120
-        term, env, _ = fixture(("pyramid_stairs_inv",) * (n_lo + n_hi), counter=5000 * 24, cfg=cfg)
-        names = list(TERRAIN_COMMAND_SOURCE)
-        env.scene.terrain.terrain_types = torch.full((n_lo + n_hi,), names.index("pyramid_stairs_inv"), dtype=torch.long)
-        env.scene.terrain.terrain_levels = torch.tensor(
-            [i % 6 for i in range(n_lo)] + [6 + (i % 4) for i in range(n_hi)], dtype=torch.long
-        )
-        term.reset()
-        # L0-L5 include demotion-exempt pure-lateral crab pit starts (vx==0, |vy|>=0.25, wz==0)
-        lo_cmd = term.command[:n_lo]
-        crab_lo = (lo_cmd[:, 0].abs() < 1e-6) & (lo_cmd[:, 1].abs() >= 0.249) & (lo_cmd[:, 2].abs() < 1e-6)
-        self.assertGreater(int(crab_lo.sum()), 8)
-        self.assertTrue(bool(term.had_disruptive_burst[:n_lo][crab_lo].all()))
-        # L6-L9 never convert pit starts into pure lateral crab (vx remains strictly positive on moving envs)
-        hi_cmd = term.command[n_lo:]
-        crab_hi = (hi_cmd[:, 0].abs() < 1e-6) & (hi_cmd[:, 1].abs() >= 0.249) & (hi_cmd[:, 2].abs() < 1e-6)
-        self.assertEqual(int(crab_hi.sum()), 0)
-
-    def test_v0722_e15_reverse_transient_chain_e12_crab_range_and_oblique_exempt(self):
-        torch.manual_seed(2026)
-        # 1) E15 reverse climb -> mid-stair E-stop -> reverse resume (-0.75..-0.45)!
-        cfg = ThunderRLGymVelocityCommandCfg(debug_vis=False)
-        cfg.stair_straight_cmd_prob = 0.0
-        cfg.stair_omni_cmd_prob = 0.0
-        cfg.stair_up_reverse_climb_prob = 1.0
-        cfg.stair_transient_burst_prob = 0.50
-        n = 64
-        term, env, _ = fixture(("pyramid_stairs_inv",) * n, counter=5000 * 24, cfg=cfg)
-        names = list(TERRAIN_COMMAND_SOURCE)
-        env.scene.terrain.terrain_types = torch.full((n,), names.index("pyramid_stairs_inv"), dtype=torch.long)
-        env.scene.terrain.terrain_levels = torch.full((n,), 6, dtype=torch.long)
-        term.reset()
-        # Force all envs into active reverse climb (simulating mid-episode after climb-in window)
-        term.velocity_command_b[:] = torch.tensor([[-0.70, 0.0, 0.0]])
-        term._requested_velocity_command_b[:] = torch.tensor([[-0.70, 0.0, 0.0]])
-        term.was_reverse_climb[:] = True
-        env.episode_length_buf[:] = 150
-        term._resample(torch.arange(n))
-        estops = term.was_stair_estop.clone()
-        self.assertGreater(int(estops.sum()), 20)
-        # E-stop command must be exact [0, 0, 0] and preserve was_reverse_climb=True for E15 resume!
-        torch.testing.assert_close(term.command[estops], torch.zeros_like(term.command[estops]))
-        self.assertTrue(bool(term.was_reverse_climb[estops].all()))
-        # Next resample out of reverse E-stop MUST resume pure reverse climb in [-0.75, -0.45]!
-        e_ids = estops.nonzero().flatten()
-        term._resample(e_ids)
-        res_cmd = term.command[e_ids]
-        self.assertTrue(bool(((res_cmd[:, 0] >= -0.751) & (res_cmd[:, 0] <= -0.449)).all()))
-        torch.testing.assert_close(res_cmd[:, 1:], torch.zeros_like(res_cmd[:, 1:]))
-        self.assertTrue(bool(term.had_disruptive_burst[e_ids].all()))
-
-        # 2) E12 direct lateral crab pit-starts reach |vy| > 0.50 (up to 0.60 m/s!)
-        cfg2 = ThunderRLGymVelocityCommandCfg(debug_vis=False)
-        cfg2.stair_transient_burst_prob = 0.0
-        cfg2.stair_up_reverse_climb_prob = 0.0
-        cfg2.stair_straight_cmd_prob = 0.0
-        cfg2.stair_omni_cmd_prob = 1.0
-        cfg2.stair_lateral_crab_pit_prob = 0.50
-        term2, env2, _ = fixture(("pyramid_stairs_inv",) * 128, counter=5000 * 24, cfg=cfg2)
-        env2.scene.terrain.terrain_types = torch.full((128,), names.index("pyramid_stairs_inv"), dtype=torch.long)
-        env2.scene.terrain.terrain_levels = torch.full((128,), 4, dtype=torch.long)
-        term2.reset()
-        crab = (term2.command[:, 0].abs() < 1e-6) & (term2.command[:, 1].abs() >= 0.399) & (term2.command[:, 2].abs() < 1e-6)
-        self.assertGreater(int(crab.sum()), 30)
-        self.assertTrue(bool((term2.command[crab, 1].abs() > 0.52).any()))
-        self.assertTrue(bool((term2.command[crab, 1].abs() <= 0.601).all()))
-
-        # 3) ThunderTerrainLevels honors env._thunder_oblique_exempt alongside had_disruptive_burst (falls still demote!)
-        term3, env3, _ = fixture(("pyramid_stairs_inv",) * 3, counter=5000 * 24)
-        env3.scene["robot"].data.root_lin_vel_b = NS(torch=torch.zeros(3, 3))
-        term3.reset()
-        terrain3 = env3.scene.terrain
-        terrain3.terrain_types = torch.full((3,), names.index("pyramid_stairs_inv"), dtype=torch.long)
-        terrain3.terrain_levels = torch.full((3,), 6, dtype=torch.long)
-        decisions = []
-        terrain3.update_env_origins = lambda ids, up, down: decisions.append((up.clone(), down.clone()))
-        env3.command_manager = NS(get_term=lambda _: term3)
-        course = ThunderTerrainLevels(CurriculumTermCfg(func=ThunderTerrainLevels), env3)
-        term3._requested_velocity_command_b[:] = torch.tensor([[0.6, 0.0, 0.0]] * 3)
-        term3._update_command()
-        term3.max_move_distance[:] = torch.tensor([1.0, 1.0, 1.0])
-        term3.projected_move_distance[:] = torch.tensor([0.5, 0.5, 0.5])
-        term3.commanded_move_distance[:] = torch.tensor([5.0, 5.0, 5.0])
-        term3.had_disruptive_burst[:] = False
-        env3._thunder_oblique_exempt = torch.tensor([False, True, True])
-        env3.reset_terminated = torch.tensor([False, False, True])
-        env3.episode_length_buf[:] = 250
-        env3.common_step_counter += 1
-        course(env3, torch.arange(3))
-        self.assertEqual(decisions[-1][0].tolist(), [False, False, False])
-        self.assertEqual(decisions[-1][1].tolist(), [True, False, True])
 
 
 if __name__ == "__main__":

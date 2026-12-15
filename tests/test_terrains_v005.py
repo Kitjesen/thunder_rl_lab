@@ -83,22 +83,22 @@ def _assert_tile_mesh_valid(testcase: unittest.TestCase, mesh, origin, size=(8.0
 
 class TerrainsV005OfflineTests(unittest.TestCase):
     def test_v005_30col_layout_and_training_constants(self):
-        self.assertEqual(VERSION, "0.7.23")
-        self.assertEqual(TERRAIN_SCHEMA, "thunder_elbow_v0_7_23")
+        self.assertEqual(VERSION, "0.7.12")
+        self.assertEqual(TERRAIN_SCHEMA, "thunder_elbow_v0_7_12")
         self.assertEqual(FRESH_TERRAIN_NUM_COLS, 32)
         self.assertEqual(len(FRESH_TERRAIN_COL_COUNTS), 20)
         self.assertEqual(sum(FRESH_TERRAIN_COL_COUNTS.values()), 32)
-        self.assertEqual(FRESH_TERRAIN_COL_COUNTS["flat"], 1)
+        self.assertEqual(FRESH_TERRAIN_COL_COUNTS["flat"], 2)
         self.assertEqual(FRESH_TERRAIN_COL_COUNTS["offset_pavers"], 1)
         self.assertEqual(FRESH_TERRAIN_COL_COUNTS["wide_stairs_down"], 1)
-        self.assertEqual(FRESH_TERRAIN_COL_COUNTS["ramp_stair_split_up"], 2)
+        self.assertEqual(FRESH_TERRAIN_COL_COUNTS["ramp_stair_split_up"], 1)
         self.assertAlmostEqual(sum(FRESH_TERRAIN_PROPORTIONS.values()), 1.0, places=12)
         self.assertEqual(set(FRESH_TERRAIN_COL_COUNTS.keys()), set(EVAL_TERRAIN_MAP.values()))
         self.assertEqual(TEACHER_ENV_RATIO, 0.40)
         self.assertEqual(LEG_STIFFNESS_SCALE_RANGE, (0.85, 1.15))
         self.assertEqual(LEG_DAMPING_SCALE_RANGE, (0.80, 1.20))
         self.assertEqual(WHEEL_DAMPING_SCALE_RANGE, (0.85, 1.15))
-        self.assertEqual(FRESH_ACTION_SMOOTHNESS_L2_WEIGHT, -0.022)
+        self.assertEqual(FRESH_ACTION_SMOOTHNESS_L2_WEIGHT, -0.01)
         self.assertEqual(STAIR_STEP_WIDTH_RANGE, (0.26, 0.30))
         self.assertEqual(WIDE_STAIR_STEP_WIDTH_RANGE, (0.35, 0.95))
         self.assertEqual(STAIR_OBLIQUE_SPAWN_PROB, 0.15)
@@ -241,9 +241,9 @@ class TerrainsV005OfflineTests(unittest.TestCase):
         neg_x = sb.vertices[(sb.vertices[:, 0] < 3.6) & (sb.vertices[:, 2] > sb.bounds[0, 2] + 0.05)]
         self.assertGreater(float(neg_x[:, 2].max()), 0.35)
         self.assertLess(float(neg_x[:, 2].min()), -0.10)
-        # Check crisp +-14 deg bank symmetry on L8/L9 deck x in [2.07, 2.75] (world x in [6.07, 6.75]).
+        # Check crisp +-14 deg bank symmetry on deck x in [2.35, 3.05] (world x in [6.35, 7.05]).
         def _deck_lr_diff(mesh):
-            top = mesh.vertices[(mesh.vertices[:, 0] > 6.06) & (mesh.vertices[:, 0] < 6.76) & (mesh.vertices[:, 2] > 0.2)]
+            top = mesh.vertices[(mesh.vertices[:, 0] > 6.30) & (mesh.vertices[:, 0] < 7.08) & (mesh.vertices[:, 2] > 0.2)]
             z_pos_y = float(top[top[:, 1] > 4.9, 2].mean())
             z_neg_y = float(top[top[:, 1] < 3.1, 2].mean())
             return z_pos_y - z_neg_y

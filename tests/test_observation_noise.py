@@ -85,9 +85,8 @@ class ObservationNoiseTests(unittest.TestCase):
         first=term(env)
         roll_before=term.state.imu_roll_bias.clone()
         pitch_before=term.state.imu_pitch_bias.clone()
-        from thunder_lab3.tasks.thunder.config import IMU_TILT_BIAS_RAD
-        self.assertTrue(bool((roll_before.abs()<=IMU_TILT_BIAS_RAD+1e-6).all()))
-        self.assertTrue(bool((pitch_before.abs()<=IMU_TILT_BIAS_RAD+1e-6).all()))
+        self.assertTrue(bool((roll_before.abs()<=.040001).all()))
+        self.assertTrue(bool((pitch_before.abs()<=.040001).all()))
         self.assertGreater(float(roll_before.abs().max()),.01)
         env.common_step_counter+=1
         _second=term(env)
