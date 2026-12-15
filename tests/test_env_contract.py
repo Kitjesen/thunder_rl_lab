@@ -2590,7 +2590,7 @@ class FullContractTest(unittest.TestCase):
         self.assertAlmostEqual(STAIR_STRAIGHT_CMD_PROB, 0.40, places=6)
         self.assertAlmostEqual(STAIR_OMNI_CMD_PROB, 0.22, places=6)
         self.assertEqual(STAIR_UP_REVERSE_MAX_LEVEL, 8)
-        self.assertAlmostEqual(STAIR_UP_REVERSE_CLIMB_PROB, 0.28, places=6)
+        self.assertAlmostEqual(STAIR_UP_REVERSE_CLIMB_PROB, 0.22, places=6)
         self.assertEqual(STAIR_UP_COMMAND_RANGES["lin_vel_x"], (-0.75, 0.85))
         self.assertAlmostEqual(FRESH_HEIGHT_CLIMB_NOSE_MARGIN_M, 0.0, places=6)
         self.assertAlmostEqual(RAMP_STAIR_SEAM_SPAWN_PROB, 0.70, places=6)
@@ -3763,7 +3763,7 @@ class FullContractTest(unittest.TestCase):
         self.assertAlmostEqual(FRESH_FLAT_TURN_SWING_CLEARANCE_TARGET_M, 0.072, places=6)
         self.assertAlmostEqual(FRESH_ASYMMETRIC_MAX_ROLL_DEG, 14.0, places=6)
         self.assertAlmostEqual(RAMP_STAIR_SEAM_SPAWN_PROB, 0.70, places=6)
-        self.assertAlmostEqual(STAIR_UP_REVERSE_CLIMB_PROB, 0.28, places=6)
+        self.assertAlmostEqual(STAIR_UP_REVERSE_CLIMB_PROB, 0.22, places=6)
         self.assertAlmostEqual(STAIR_LATERAL_CRAB_PIT_PROB, 0.35, places=6)
         self.assertEqual(STAIR_LATERAL_CRAB_MAX_LEVEL, 5)
         self.assertAlmostEqual(ENTROPY_COEF_FINAL, 0.0007, places=6)
@@ -4026,7 +4026,7 @@ class FullContractTest(unittest.TestCase):
         self.assertAlmostEqual(STAIR_LATERAL_CRAB_PIT_PROB, 0.35, places=6)
         self.assertEqual(STAIR_LOW_LEVEL_OBLIQUE_MAX_LEVEL, 6)
         self.assertAlmostEqual(FRESH_ASYMMETRIC_MAX_ROLL_DEG, 14.0, places=6)
-        self.assertNotIn('ramp_stair_split_up', STAIR_STRAIGHT_FIRM_TERRAINS)
+        self.assertIn('ramp_stair_split_up', STAIR_STRAIGHT_FIRM_TERRAINS)
         self.assertEqual(FRESH_TERRAIN_COL_COUNTS['ramp_stair_split_up'], 2)
         self.assertAlmostEqual(FRESH_HEIGHT_CLIMB_UPPER_TOL_M, 0.025, places=6)
         self.assertAlmostEqual(FRESH_HEIGHT_COLLAPSE_FLOOR_M, 0.295, places=6)
@@ -4079,11 +4079,11 @@ class FullContractTest(unittest.TestCase):
 
         self.assertAlmostEqual(FRESH_REVERSE_MAX_CALF_FWD_DEG, 74.0, places=6)
         self.assertAlmostEqual(FRESH_HIP_ASYMMETRIC_L2_SCALE, 0.35, places=6)
-        self.assertAlmostEqual(FRESH_BASE_CONTACT_STAIRS_UP_THRESHOLD_N, 350.0, places=6)
+        self.assertAlmostEqual(FRESH_BASE_CONTACT_STAIRS_UP_THRESHOLD_N, 150.0, places=6)
         self.assertEqual(FRESH_UNEVEN_STUMBLE_ORTHO_GRACE_STEPS, 3)
-        self.assertAlmostEqual(FRESH_VELOCITY_STALL_YAW_TARGET_RATIO, 0.72, places=6)
+        self.assertAlmostEqual(FRESH_VELOCITY_STALL_YAW_TARGET_RATIO, 0.76, places=6)
         self.assertAlmostEqual(FRESH_VELOCITY_STALL_STAIRS_UP_LOW_TARGET_RATIO, 0.60, places=6)
-        self.assertAlmostEqual(STAIR_LOW_LEVEL_OBLIQUE_PROB, 0.25, places=6)
+        self.assertAlmostEqual(STAIR_LOW_LEVEL_OBLIQUE_PROB, 0.20, places=6)
         self.assertAlmostEqual(STAIR_LOW_LEVEL_OBLIQUE_MAX_RAD, math.radians(48.0), places=6)
         self.assertAlmostEqual(STAIR_OBLIQUE_EXEMPT_MIN_RAD, math.radians(22.0), places=6)
         self.assertEqual(STAIR_UP_REVERSE_VX_RANGE, (-0.75, -0.35))
@@ -4095,7 +4095,7 @@ class FullContractTest(unittest.TestCase):
         self.assertAlmostEqual(fresh.rewards.calf_backward_splay_l2.params['reverse_max_calf_fwd_deg'], 74.0, places=6)
         self.assertAlmostEqual(fresh.rewards.hip_splay_l2.params['asymmetric_scale'], 0.35, places=6)
         self.assertTrue(fresh.rewards.stair_straight_course_l2.params['pure_lateral_heading'])
-        self.assertAlmostEqual(fresh.terminations.stair_base_contact.params['stairs_up_threshold_n'], 350.0, places=6)
+        self.assertAlmostEqual(fresh.terminations.stair_base_contact.params['stairs_up_threshold_n'], 150.0, places=6)
         self.assertIn('ramp_stair_split_up', fresh.terminations.climb_tile_exit.params['terrains'])
 
         class _Scene(dict):
@@ -4150,7 +4150,8 @@ class FullContractTest(unittest.TestCase):
         self.assertAlmostEqual(float(c_lat[0]), float(c_lat[1]), places=6)  # exact L/R mirror!
         self.assertAlmostEqual(float(c_lat[2]), 0.0, places=6)         # aligned vy=+0.55 pays EXACT 0.0!
 
-        # 3) base_contact stairs_up_threshold_n=350: 220 N survives on stairs_up/split, 400 N dies, 220 N dies on wave!
+        # 3) base_contact stairs_up_threshold_n=150 (v0.7.23 strict zero-belly): 220 N dies on stairs_up/split & wave,
+        #    while explicit stairs_up_threshold_n=350 override remains supported and 400 N slope_bridge stays exempt!
         sc_b = _Scene()
         sc_b.terrain = NS(cfg=NS(terrain_type='generator', terrain_generator=NS(
             sub_terrains={'ramp_stair_split_up': None, 'wave': None, 'slope_bridge': None})),
@@ -4162,12 +4163,18 @@ class FullContractTest(unittest.TestCase):
             'wave': torch.tensor([False, False, True, False]),
             'slope_bridge': torch.tensor([False, False, False, True]),
         }), patch.object(mdp.lab_mdp, 'illegal_contact', side_effect=lambda e, th, s: f_b > float(th)):
-            res_b = mdp.base_contact(
+            res_strict = mdp.base_contact(
                 env_b, NS(), threshold=150.0, all_terrains=True,
                 exempt_terrains=mdp.SLOPE_TERRAINS,
                 stairs_up_threshold_n=FRESH_BASE_CONTACT_STAIRS_UP_THRESHOLD_N,
             )
-        self.assertEqual(res_b.tolist(), [False, True, True, False])
+            res_override = mdp.base_contact(
+                env_b, NS(), threshold=150.0, all_terrains=True,
+                exempt_terrains=mdp.SLOPE_TERRAINS,
+                stairs_up_threshold_n=350.0,
+            )
+        self.assertEqual(res_strict.tolist(), [True, True, True, False])
+        self.assertEqual(res_override.tolist(), [False, True, True, False])
 
         # 4) hip_deviation_l2 asymmetric_scale=0.35 on ASYMMETRIC_SPLIT_TERRAINS
         q_h = torch.tensor([[0.2, 0.2, 0.2, 0.2], [0.2, 0.2, 0.2, 0.2]])

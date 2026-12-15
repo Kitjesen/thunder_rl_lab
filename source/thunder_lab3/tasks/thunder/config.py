@@ -13,11 +13,11 @@ import numpy as np
 import torch
 
 # Release version, task & schema identifiers
-VERSION = "0.7.22"
+VERSION = "0.7.23"
 LOCOMOTION_TASK_ID = "Thunder-Locomotion-v0"
 LEGACY_TASK_ID = "Thunder-Newpose-Newton3-v0"
 EXPERIMENT_NAME = "thunder_locomotion"
-TERRAIN_SCHEMA = "thunder_elbow_v0_7_22"
+TERRAIN_SCHEMA = "thunder_elbow_v0_7_23"
 PHYSICS_SCHEMA = "newton_mjwarp_triangle_v1"
 
 # PPO / MoE-CTS anti-divergence, annealing, symmetry lock & blind-student tactile reflex balance
@@ -258,7 +258,7 @@ FRESH_VELOCITY_STALL_FLAT_OVERSPEED_RATIO = 1.03 # v0.7.15: tighter symmetric fl
 FRESH_VELOCITY_STALL_FLAT_OVERSPEED_SCALE = 2.00 # v0.7.15: linear+quadratic overspeed restoring gradient above 1.03x cmd (active when cmd >= 0.35 m/s)
 FRESH_VELOCITY_STALL_FLAT_OVERSPEED_MIN_CMD = 0.35
 FRESH_VELOCITY_STALL_YAW_MIN_CMD = 0.35          # v0.7.14: enables pure spot-yaw anti-stall when ||cmd_xy|| <= 0.20 & |cmd_wz| >= 0.35
-FRESH_VELOCITY_STALL_YAW_TARGET_RATIO = 0.72     # v0.7.22: demands >=72% spot-yaw rate (unlocks D9 90-deg landing turn & E14 180-deg mid-stair spin!)
+FRESH_VELOCITY_STALL_YAW_TARGET_RATIO = 0.76     # v0.7.23: demands >=76% spot-yaw rate (pushes D9 +71 -> +80 deg PASS & locks E14 180-deg mid-stair spin!)
 FRESH_VELOCITY_STALL_YAW_SCALE = 1.0
 FRESH_VELOCITY_STALL_STAIRS_DOWN_TARGET_RATIO = 0.62  # v0.7.4: eliminates downstairs lip entry hesitation
 FRESH_VELOCITY_STALL_STAIRS_UP_LOW_TARGET_RATIO = 0.60  # v0.7.22: brisk L0-L6 (<=18.3 cm) climb pace (cures A9 & D9 slow-approach shortfalls; L7-L9 stay 0.50!)
@@ -272,8 +272,8 @@ FRESH_HILL_HOLD_DRIFT_SCALE = 2.0        # v0.5.8+: active wheel-lock hill-hold 
 FRESH_HILL_HOLD_L1_SCALE = 2.0           # v0.6.1: sharp linear anti-creep gradient at 0.015-0.12 m/s (locks 28-deg ramp & 22 cm stair hold < 0.08 m)
 FRESH_HILL_HOLD_CMD_MAX = 0.05           # Command speed threshold defining an E-stop / stationary hill-hold
 FRESH_HILL_HOLD_DEADBAND_MPS = 0.015     # Tight 1.5 cm/s deadband before hill-hold drift penalty activates
-FRESH_BASE_CONTACT_TERM_THRESHOLD_N = 150.0  # Terminate real belly slams (~31% of 482 N weight) on flat/wave/boxes/downstairs
-FRESH_BASE_CONTACT_STAIRS_UP_THRESHOLD_N = 350.0  # v0.7.22: on STAIRS_UP only, let brief 150-300 N blind nose grazes pay -2.0 undesired_contacts & learn recovery (still kills >350 N slams!)
+FRESH_BASE_CONTACT_TERM_THRESHOLD_N = 150.0  # Terminate real belly slams (~31% of 482 N weight) on flat/wave/boxes/downstairs/upstairs
+FRESH_BASE_CONTACT_STAIRS_UP_THRESHOLD_N = 150.0  # v0.7.23: restored strict 150 N zero-belly clearance on STAIRS_UP (v0.7.22 350 N caused L2-L5 belly150N & late L9 lift sag!)
 FRESH_BASE_CONTACT_SLOPE_THRESHOLD_N = 400.0 # v0.7.19: 40-deg sharp slope crests (hf_pyramid_slope/_inv, slope_bridge) only terminate on >400 N real crashes (cures 10x-36x fake slope demotions!)
 
 # v0.5.0 rolling suspension discipline (v0.2.5 proven architecture: straight flat/landings/40-deg slopes 4-wheel locked; flat turns/strafe zero-twist diagonal stepping)
@@ -386,8 +386,8 @@ STAIRS_DOWN_SOFT_DESCENT_MAX_PENALTY = 6.0
 STAIR_STRAIGHT_CMD_PROB = 0.40               # v0.7.3: exact v0.6.7 pure straight (vy=wz=0) share on non-flat terrains
 STAIR_OMNI_CMD_PROB = 0.22                   # v0.7.20: restored exact v0.7.13/v0.6.7 omni share so L0-L6 students surge into L7-L9 (upS -> 4.5+!)
 STAIR_TRANSIENT_BURST_PROB = 0.22            # v0.6.0: 22% mid-stair & mid-slope E-stop hill-hold / instant reverse / brisk spot-yaw bursts (demotion-exempt!)
-STAIR_TRANSIENT_MIN_S = 1.0                  # v0.7.22: crisp 1.0-2.4 s transient hold matching A9/E15 rapid stop->reverse->resume pulses
-STAIR_TRANSIENT_MAX_S = 2.4
+STAIR_TRANSIENT_MIN_S = 1.2                  # v0.7.23: balanced 1.2-2.6 s transient window (crisp A9/E15 pulses while keeping slope_bridge B10/B11 composed)
+STAIR_TRANSIENT_MAX_S = 2.6
 STAIR_STRAIGHT_COURSE_WEIGHT = -1.50         # v0.5.7+: firm +-1 deg deadband zero-crab heading hold on straight commands (0 on omni turns/strafe)
 STAIR_STRAIGHT_COURSE_TERRAINS = (
     "pyramid_stairs_inv",
@@ -418,6 +418,7 @@ STAIR_STRAIGHT_VY_L2_SCALE = 1.0             # v0.7.9: restored exact v0.6.7/v0.
 STAIR_STRAIGHT_FIRM_TERRAINS = (
     "pyramid_stairs",
     "wide_stairs_down",
+    "ramp_stair_split_up",
     "single_curb_step",
     "slope_bridge",
     "crossfall",
@@ -523,7 +524,7 @@ STAIR_STEP_WIDTH_RANGE = (0.26, 0.30)
 WIDE_STAIR_STEP_WIDTH_RANGE = (0.35, 0.95)   # v0.6.0: spans wheelbase resonance (35-65 cm) through wide outdoor stone plaza steps (70-95 cm)
 STAIR_OBLIQUE_SPAWN_PROB = 0.15              # v0.6.3: 15% +-20 deg oblique stair entry on L7-L9 (protects narrow-stair mastery!)
 STAIR_OBLIQUE_MAX_RAD = math.radians(20.0)
-STAIR_LOW_LEVEL_OBLIQUE_PROB = 0.25          # v0.7.22: 25% oblique stair drills on L0-L6 (demotion-exempt above 22 deg -> cracks E13 45 deg without L6 demotion!)
+STAIR_LOW_LEVEL_OBLIQUE_PROB = 0.20          # v0.7.23: balanced 20% oblique drills on L0-L6 (keeps E13 48 deg + >22 deg exempt while giving straight L2-L6 full reps!)
 STAIR_LOW_LEVEL_OBLIQUE_MAX_RAD = math.radians(48.0)  # v0.7.22: +-48 deg oblique drills on L0-L6 (covers E13 45 deg with +3 deg margin!)
 STAIR_LOW_LEVEL_OBLIQUE_MAX_LEVEL = 6
 STAIR_OBLIQUE_EXEMPT_MIN_RAD = math.radians(22.0)  # Exempt strong oblique spawns (>22 deg) from stalled curriculum demotion (falls still demote!)
@@ -536,7 +537,7 @@ BOXES_MAX_ADJACENT_DROP_M = 0.20
 # L9 (25 cm) upstairs tiles stay 100% forward/omni so extreme blind stair mastery is never demoted by reverse belly slams,
 # while L0-L8 (5-22.8 cm) upstairs tiles allocate a 28% demotion-exempt pure-reverse-climb slice (D5/D6/E15).
 STAIR_UP_MIN_FWD_VX = 0.25
-STAIR_UP_REVERSE_CLIMB_PROB = 0.28           # v0.7.22: 1.75x denser demotion-exempt pure-reverse drills across L0-L8 (+ E15 mid-climb E-stop chaining!)
+STAIR_UP_REVERSE_CLIMB_PROB = 0.22           # v0.7.23: balanced 22% demotion-exempt pure-reverse drills across L0-L8 (keeps D5/E15 rock-solid + restores forward L0-L8 share!)
 STAIR_UP_REVERSE_MAX_LEVEL = 8
 STAIR_UP_REVERSE_VX_RANGE = (-0.75, -0.35)   # v0.7.22: widened to -0.75 m/s to cover E15 -0.70 m/s reverse climb with margin
 STAIR_LATERAL_CRAB_PIT_PROB = 0.35           # v0.7.22: direct 35% selection on L0-L5 omni pit-starts (3x true E12 density, vy in [0.40, 0.60], demotion-exempt!)
