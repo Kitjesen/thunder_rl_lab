@@ -27,6 +27,7 @@ from ..config import (
     BASE_CONTACT_NON_PYRAMID_THRESHOLD_N,
     BASE_CONTACT_PYRAMID_THRESHOLD_N,
     BASE_CONTACT_UPRIGHT_MIN_GZ,
+    FLAT_LATERAL_SMOOTHNESS_SCALE,
     FLAT_LEG_TORQUE_STRAIGHT_SCALE,
     FLAT_PURE_YAW_SMOOTHNESS_SCALE,
     FLAT_ROLLING_LOCK_MAX_VY_MPS,
@@ -35,6 +36,10 @@ from ..config import (
     FLAT_STAND_WHEEL_AIR_VEL_STD,
     FLAT_STEADY_VEL_ERR_STD,
     FLAT_STRAIGHT_COURSE_SCALE,
+    FLAT_VEL_STALL_MIN_VX_MPS,
+    FLAT_VEL_STALL_MIN_VY_MPS,
+    FLAT_VEL_STALL_VX_PROGRESS_RATIO,
+    FLAT_VEL_STALL_VY_PROGRESS_RATIO,
     FRESH_ANG_VEL_XY_FLAT_SCALE,
     FRESH_ANG_VEL_XY_STAIRS_DOWN_SCALE,
     FRESH_ANG_VEL_XY_STAIRS_UP_SCALE,
@@ -59,6 +64,7 @@ from ..config import (
     HIP_TORQUE_FLAT_SCALE,
     HIP_TORQUE_NON_SMOOTH_DEADBAND_NM,
     HIP_TORQUE_NON_SMOOTH_SCALE,
+    KNEE_COLLAPSE_LATERAL_MIN_CALF_RAD,
     KNEE_COLLAPSE_MAX_CALF_RAD,
     KNEE_COLLAPSE_MIN_CALF_RAD,
     KNEE_COLLAPSE_PURE_YAW_MIN_CALF_RAD,
@@ -116,8 +122,11 @@ from ..config import (
     STAIR_MISSTEP_MAX_AIR_TIME_S,
     STAIR_MISSTEP_MAX_PENALTY,
     STAIRS_DOWN_ALT_MAX_AIR_S,
+    STAIRS_DOWN_ALT_MAX_ROLL_DEG,
     STAIRS_DOWN_ALT_MIN_AIR_S,
+    STAIRS_DOWN_ALT_MIN_DZ_M,
     STAIRS_DOWN_ALT_PAIR_AIR_COOLDOWN_STEPS,
+    STAIRS_DOWN_ALT_TARGET_DZ_M,
     STAIR_NORMAL_REALIGN_PROB,
     STAIR_RISER_IMPACT_MAX_PENALTY,
     STAIR_RISER_IMPACT_SCALE_N,
@@ -201,6 +210,7 @@ from ..config import (
     WHEEL_IMPACT_RATE_STAIR_TURN_SCALE,
     WHEEL_IMPACT_RATE_THRESHOLD_N,
     WHEEL_SLIP_DEADBAND_MPS,
+    YAW_STALL_FLAT_HIGH_YAW_SCALE,
     YAW_STALL_MAX_LIN_CMD_MPS,
     YAW_STALL_MIN_CMD_RAD_S,
     YAW_STALL_STAIR_MOVING_SCALE,
@@ -923,7 +933,9 @@ def flat_rolling_posture_l1(env, asset_cfg, command_name='base_velocity', flat_m
         lat_move = full_cmd[:, 1].abs() >= float(flat_lateral_min_vy)
         if pure_yaw is not None:
             lat_move = lat_move & (~pure_yaw)
-        flat_scale_t = torch.where(lat_move, torch.minimum(flat_scale_t, torch.full_like(flat_scale_t, float(flat_lateral_scale))), flat_scale_t)
+        lat_t = torch.full_like(flat_scale_t, float(flat_lateral_scale))
+        flat_scale_t = torch.where(lat_move, torch.minimum(flat_scale_t, lat_t), flat_scale_t)
+        slope_scale_t = torch.where(lat_move, torch.minimum(slope_scale_t, lat_t), slope_scale_t)
     stand_scale_t = torch.full_like(dev, float(stand_still_scale))
     if float(flat_shove_tilt_deg) > 0.0 and grav_raw is not None:
         g_s = tensor(grav_raw)
@@ -976,12 +988,15 @@ def smooth_terrain_leg_vel_l2(env, asset_cfg, smooth_scale=20.0,
                               smooth_terrains=SMOOTH_ROLLING_TERRAINS, max_penalty=500.0,
                               command_name='base_velocity', pure_yaw_scale=None,
                               flat_only_scale=None, flat_lateral_min_vy=FLAT_ROLLING_LOCK_MAX_VY_MPS,
+                              flat_lateral_scale=None, flat_lateral_relax_min_vy=0.20,
                               shove_tilt_deg=FLAT_ROLLING_LOCK_SHOVE_TILT_DEG):
-    """Damp oscillatory leg pumping strongly on flat/slopes while staying light on stairs/boxes & pure yaw.
+    """Damp oscillatory leg pumping strongly on flat/slopes while staying light on stairs/boxes, pure yaw, & lateral strafe.
 
     When ``flat_only_scale`` is set, applies an extra calm-suspension damping lock strictly on locally-flat
     standing/rolling/start/stop/braking (including stair approach pads >20 cm from steps; releasing on
-    slopes, steps, pure yaw, lateral strafe, and shoves).
+    slopes, steps, pure yaw, lateral strafe, and shoves). When ``flat_lateral_scale`` is set, relaxes
+    smooth-terrain leg-vel damping during active lateral/diagonal strafing (``|cmd_vy| >= flat_lateral_relax_min_vy``)
+    so wheels can lift & sidestep freely at 0.6-1.0 m/s.
     """
     data = env.scene[asset_cfg.name].data
     vel_sq = data.joint_vel.torch[:, asset_cfg.joint_ids].square().sum(dim=1).clamp(max=float(max_penalty))
@@ -994,6 +1009,15 @@ def smooth_terrain_leg_vel_l2(env, asset_cfg, smooth_scale=20.0,
         if gate is not None:
             on_smooth = on_smooth | (gate > 0.0)
             s_scale = float(smooth_scale) + (float(flat_only_scale) - float(smooth_scale)) * gate
+    if flat_lateral_scale is not None and getattr(env, 'command_manager', None) is not None:
+        cmd_lat = env.command_manager.get_command(command_name)
+        if cmd_lat is not None and cmd_lat.shape[1] >= 2:
+            lat_strafe = on_smooth & (cmd_lat[:, 1].abs() >= float(flat_lateral_relax_min_vy))
+            s_scale = torch.where(
+                lat_strafe,
+                torch.minimum(s_scale, torch.full_like(s_scale, float(flat_lateral_scale))),
+                s_scale,
+            )
     if pure_yaw_scale is not None:
         pure_yaw = _pure_yaw_cmd_mask(env, command_name)
         s_scale = torch.where(pure_yaw, torch.full_like(s_scale, float(pure_yaw_scale)), s_scale)
@@ -1117,12 +1141,15 @@ def smooth_terrain_wheel_airborne(env, sensor_cfg, force_threshold=10.0,
                                   stairs_down_scale=0.0, crossfall_scale=0.0,
                                   crossfall_terrains=CROSSFALL_TERRAINS,
                                   command_name='base_velocity', pure_yaw_allow_air_wheels=0.0,
+                                  lateral_allow_air_wheels=0.0, lateral_min_vy=0.20,
                                   flat_stand_scale=1.0,
                                   flat_stand_vel_std=FLAT_STAND_WHEEL_AIR_VEL_STD):
     """Count airborne wheels (< force_threshold) on flat (1x, or ``flat_stand_scale`` when stopped), slopes, crossfall, and stairs_down.
 
     When ``pure_yaw_allow_air_wheels > 0``, allows up to that many lifted wheels (e.g. 2 for diagonal trot)
     during flat/pitched pure-yaw spins while still penalizing 3-4 wheel hopping and keeping straight cruise pinned.
+    When ``lateral_allow_air_wheels > 0``, likewise allows diagonal-trot wheel lifting during active lateral/diagonal
+    strafing (``|cmd_vy| >= lateral_min_vy``) so wheeled-legged robots can step sideways cleanly at 0.6-1.0 m/s.
     When ``flat_stand_scale > 1.0``, smoothly ramps up to ``flat_stand_scale`` on flat standing commands
     (``||cmd|| < 0.05``) as ground speed approaches zero, forcing quiet wheel micro-roll stress relief
     instead of post-e-stop diagonal stepping.
@@ -1137,19 +1164,28 @@ def smooth_terrain_wheel_airborne(env, sensor_cfg, force_threshold=10.0,
         on_crossfall = _terrain_type_mask(env, crossfall_terrains)
     else:
         on_crossfall = torch.zeros_like(on_smooth)
-    if float(pure_yaw_allow_air_wheels) > 0.0 and getattr(env, 'command_manager', None) is not None:
-        # Unify diagonal-trot pure-yaw lift allowance across flat, slopes, crossfall, and stairs_down
-        # (and active moving turns on stairs_down) so pitched terrain never forces 4-wheel skid-steer lock.
+    if (
+        (float(pure_yaw_allow_air_wheels) > 0.0 or float(lateral_allow_air_wheels) > 0.0)
+        and getattr(env, 'command_manager', None) is not None
+    ):
         cmd_all = env.command_manager.get_command(command_name)
-        pure_yaw_allowed = (
-            ((on_smooth | on_crossfall | on_stairs_down) & _pure_yaw_cmd_mask(env, command_name))
-            | (on_stairs_down & (cmd_all[:, 2].abs() >= 0.35))
-        )
-        airborne = torch.where(
-            pure_yaw_allowed,
-            (airborne - float(pure_yaw_allow_air_wheels)).clamp_min(0.0),
-            airborne,
-        )
+        allow_n = torch.zeros_like(airborne)
+        if float(pure_yaw_allow_air_wheels) > 0.0:
+            # Unify diagonal-trot pure-yaw lift allowance across flat, slopes, crossfall, and stairs_down
+            # (and active moving turns on stairs_down) so pitched terrain never forces 4-wheel skid-steer lock.
+            pure_yaw_allowed = (
+                ((on_smooth | on_crossfall | on_stairs_down) & _pure_yaw_cmd_mask(env, command_name))
+                | (on_stairs_down & (cmd_all[:, 2].abs() >= 0.35))
+            )
+            allow_n = torch.where(pure_yaw_allowed, torch.full_like(allow_n, float(pure_yaw_allow_air_wheels)), allow_n)
+        if float(lateral_allow_air_wheels) > 0.0 and cmd_all.shape[1] >= 2:
+            lat_allowed = (on_smooth | on_crossfall) & (cmd_all[:, 1].abs() >= float(lateral_min_vy))
+            allow_n = torch.where(
+                lat_allowed,
+                torch.maximum(allow_n, torch.full_like(allow_n, float(lateral_allow_air_wheels))),
+                allow_n,
+            )
+        airborne = (airborne - allow_n).clamp_min(0.0)
     flat_scale = torch.ones_like(airborne)
     if float(flat_stand_scale) != 1.0 and getattr(env, 'command_manager', None) is not None:
         on_flat = on_local_flat
@@ -1387,6 +1423,9 @@ def hip_deviation_l1(env, asset_cfg, command_name='base_velocity', lateral_cmd_i
                      stair_yaw_min_cmd=0.25, flat_move_outward_l1_extra=0.0,
                      flat_move_outward_l2_extra=0.0, flat_move_min_speed_mps=0.60,
                      flat_move_outward_margin_rad=0.0, flat_move_rear_outward_scale=1.0,
+                     flat_move_max_vy_mps=FLAT_ROLLING_LOCK_MAX_VY_MPS,
+                     lateral_wall_scale=1.0, lateral_hip_scale=1.0,
+                     lateral_relax_min_vy=0.15, lateral_relax_full_vy=0.35,
                      stair_up_outward_l1_extra=0.0, stair_up_outward_l2_extra=0.0,
                      stair_up_outward_margin_rad=0.0, stair_up_max_wz=0.20,
                      flat_highspeed_min_scale=0.0):
@@ -1454,13 +1493,23 @@ def hip_deviation_l1(env, asset_cfg, command_name='base_velocity', lateral_cmd_i
         on_stair_turn = _terrain_type_mask(env, STAIRS_UP_TERRAINS + STAIRS_DOWN_TERRAINS) & (
             full_cmd[:, 2].abs() >= float(stair_yaw_min_cmd)
         )
+    lat_strafe_ramp = None
+    if (
+        (float(lateral_wall_scale) != 1.0 or float(lateral_hip_scale) != 1.0)
+        and full_cmd.shape[1] >= 2
+    ):
+        span_ly = max(float(lateral_relax_full_vy) - float(lateral_relax_min_vy), 1.0e-3)
+        lat_strafe_ramp = ((full_cmd[:, 1].abs() - float(lateral_relax_min_vy)) / span_ly).clamp(0.0, 1.0).to(dtype=q.dtype)
     if signs is not None:
         q_in = q * signs
         wall_mult = (
             torch.where(on_stair_turn, float(stair_yaw_wall_scale), 1.0).to(dtype=q.dtype).unsqueeze(1)
             if (on_stair_turn is not None and float(stair_yaw_wall_scale) != 1.0)
-            else 1.0
+            else torch.ones((q.shape[0], 1), device=q.device, dtype=q.dtype)
         )
+        if lat_strafe_ramp is not None and float(lateral_wall_scale) != 1.0:
+            lat_w = (1.0 + (float(lateral_wall_scale) - 1.0) * lat_strafe_ramp).unsqueeze(1)
+            wall_mult = torch.minimum(wall_mult, lat_w)
         if (
             float(outward_l1_scale) != 1.0
             or float(outward_l2_scale) != 0.0
@@ -1484,6 +1533,8 @@ def hip_deviation_l1(env, asset_cfg, command_name='base_velocity', lateral_cmd_i
                 on_flat_move = _locally_flat_ground_mask(env) & (
                     lin_spd_xy >= float(flat_move_min_speed_mps)
                 )
+                if float(flat_move_max_vy_mps) > 0.0:
+                    on_flat_move = on_flat_move & (full_cmd[:, 1].abs() < float(flat_move_max_vy_mps))
                 if full_cmd.shape[1] >= 3:
                     on_flat_move = on_flat_move & ~((lin_spd_xy < 0.25) & (full_cmd[:, 2].abs() >= 0.25))
                 fm_mask = on_flat_move.to(dtype=q.dtype).unsqueeze(1)
@@ -1548,14 +1599,23 @@ def hip_deviation_l1(env, asset_cfg, command_name='base_velocity', lateral_cmd_i
             and hasattr(env, 'num_envs')
             and hasattr(env, 'device')
         ):
-            on_flat_hs = _terrain_type_mask(env, ('flat',)) & (
-                torch.linalg.vector_norm(full_cmd[:, :2], dim=1) >= 1.2
+            not_strafing_hs = (
+                full_cmd[:, 1].abs() < float(flat_move_max_vy_mps)
+                if float(flat_move_max_vy_mps) > 0.0
+                else torch.ones(q.shape[0], device=q.device, dtype=torch.bool)
+            )
+            on_flat_hs = (
+                _terrain_type_mask(env, ('flat',))
+                & (torch.linalg.vector_norm(full_cmd[:, :2], dim=1) >= 1.2)
+                & not_strafing_hs
             )
             scale = torch.where(on_flat_hs, scale.clamp_min(float(flat_highspeed_min_scale)), scale)
         out = scale * dev
     else:
         straight = torch.linalg.vector_norm(cmd, dim=1) < lateral_threshold
         out = torch.where(straight, straight_scale * dev, dev)
+    if lat_strafe_ramp is not None and float(lateral_hip_scale) != 1.0:
+        out = out * (1.0 + (float(lateral_hip_scale) - 1.0) * lat_strafe_ramp)
     if on_stair_turn is not None and float(stair_yaw_scale) != 1.0:
         out = torch.where(on_stair_turn, out * float(stair_yaw_scale), out)
     return out
@@ -1787,6 +1847,7 @@ class TouchdownVelocity(ManagerTermBase):
         stair_turn_scale=1.0,
         stair_turn_min_cmd=0.25,
         pure_yaw_scale=1.0,
+        flat_lateral_scale=1.0,
         command_name="base_velocity",
         emergency_pitch_deg=0.0,
     ):
@@ -1819,6 +1880,10 @@ class TouchdownVelocity(ManagerTermBase):
             on_py=_flat_pure_yaw_scale_mask(env,command_name,pure_yaw_scale)
             if on_py is not None:
                 mult=torch.where(on_py,torch.minimum(mult,torch.full_like(mult,float(pure_yaw_scale))),mult)
+        if float(flat_lateral_scale)!=1.0:
+            on_lat=_flat_lateral_scale_mask(env,command_name,flat_lateral_scale)
+            if on_lat is not None:
+                mult=torch.where(on_lat,torch.minimum(mult,torch.full_like(mult,float(flat_lateral_scale))),mult)
         cost=cost*mult
         if float(emergency_pitch_deg)>0.0:
             rdata=getattr(env.scene[asset_cfg.name],'data',None)
@@ -1849,6 +1914,7 @@ def airborne_wheel_descent_l2(
     stair_turn_scale: float = AIRBORNE_WHEEL_DESCENT_STAIR_TURN_SCALE,
     stair_turn_min_cmd: float = 0.25,
     pure_yaw_scale: float = 1.0,
+    flat_lateral_scale: float = 1.0,
     emergency_pitch_deg: float = STAIRS_DOWN_EMERGENCY_PITCH_DEG,
     max_penalty: float = AIRBORNE_WHEEL_DESCENT_MAX_PENALTY,
 ) -> torch.Tensor:
@@ -1899,6 +1965,9 @@ def airborne_wheel_descent_l2(
     on_py = _flat_pure_yaw_scale_mask(env, command_name, pure_yaw_scale)
     if on_py is not None:
         mult = torch.where(on_py, torch.minimum(mult, torch.full_like(mult, float(pure_yaw_scale))), mult)
+    on_lat = _flat_lateral_scale_mask(env, command_name, flat_lateral_scale)
+    if on_lat is not None:
+        mult = torch.where(on_lat, torch.minimum(mult, torch.full_like(mult, float(flat_lateral_scale))), mult)
     cost = cost * mult
 
     grav_raw = getattr(rdata, "projected_gravity_b", None)
@@ -3165,13 +3234,15 @@ def stair_misstep_guard_l2(
 class StairsDownAlternatingStep(ManagerTermBase):
     """Positive alternating single-leg stepping cadence on straight stairs_down.
 
-    Eliminates 1100 double-rear synchronous bunny-hopping without encouraging high kicks or loud stomps:
+    Eliminates 1100 double-rear synchronous bunny-hopping AND closes the 20 ms same-tread micro-stagger
+    and 5 deg sideways roll-cheat observed in v0.0.14w:
       - Credits clean solo alternating touchdowns (RR -> RL -> RR) where the opposite wheel on the axle
-        remains solidly grounded and air time lies in [min_air_s, max_air_s] (flat bonus, zero high-kick bias);
-      - Applies a pair-air cooldown (``pair_air_cooldown_steps``) after any 1100/0011 pair hop to close
-        1-tick staggered bunny-hop exploits;
-      - Tracks per-env last-step side and L/R balance EMA so repeated same-side limping scores 0;
-      - Strictly zero on flat, locally-flat approach pads, slopes, stairs_up, turns, and standstill.
+        remains solidly grounded and air time lies in [min_air_s, max_air_s];
+      - When ``asset_cfg`` (wheel bodies) is supplied, requires real vertical 2-tread separation
+        ``|z_R - z_L|`` (``min_dz_m -> target_dz_m``, default 4 -> 12 cm) during the solo swing, giving
+        0.0 credit to 20 ms same-tread edge roll-offs;
+      - Gates total reward by chassis level roll (full <= ``max_roll_deg`` = 3.0 deg, decaying to 0 at 6.0 deg);
+      - Applies a pair-air cooldown after 1100/0011 pair hops and tracks L/R EMA against same-side limping.
     """
 
     def __init__(self, cfg, env):
@@ -3183,6 +3254,8 @@ class StairsDownAlternatingStep(ManagerTermBase):
         self.rear_alt_ema = torch.full((n,), 0.5, device=dev, dtype=torch.float32)
         self.rear_pair_air_cd = torch.zeros(n, device=dev, dtype=torch.int32)
         self.front_pair_air_cd = torch.zeros(n, device=dev, dtype=torch.int32)
+        self.rear_peak_dz = torch.zeros(n, device=dev, dtype=torch.float32)
+        self.front_peak_dz = torch.zeros(n, device=dev, dtype=torch.float32)
 
     def reset(self, env_ids=None):
         ids = env_indices(env_ids, self.last_rear_side.shape[0], self.last_rear_side.device)
@@ -3191,11 +3264,14 @@ class StairsDownAlternatingStep(ManagerTermBase):
         self.rear_alt_ema[ids] = 0.5
         self.rear_pair_air_cd[ids] = 0
         self.front_pair_air_cd[ids] = 0
+        self.rear_peak_dz[ids] = 0.0
+        self.front_peak_dz[ids] = 0.0
 
     def __call__(
         self,
         env,
         sensor_cfg,
+        asset_cfg=None,
         command_name: str = "base_velocity",
         force_threshold: float = 10.0,
         min_cmd_mps: float = 0.10,
@@ -3203,6 +3279,9 @@ class StairsDownAlternatingStep(ManagerTermBase):
         min_air_s: float = STAIRS_DOWN_ALT_MIN_AIR_S,
         max_air_s: float = STAIRS_DOWN_ALT_MAX_AIR_S,
         pair_air_cooldown_steps: int = STAIRS_DOWN_ALT_PAIR_AIR_COOLDOWN_STEPS,
+        min_dz_m: float = STAIRS_DOWN_ALT_MIN_DZ_M,
+        target_dz_m: float = STAIRS_DOWN_ALT_TARGET_DZ_M,
+        max_roll_deg: float = STAIRS_DOWN_ALT_MAX_ROLL_DEG,
     ) -> torch.Tensor:
         ep_len = getattr(env, "episode_length_buf", None)
         if ep_len is not None:
@@ -3213,6 +3292,8 @@ class StairsDownAlternatingStep(ManagerTermBase):
                 self.rear_alt_ema = torch.where(just_reset, torch.full_like(self.rear_alt_ema, 0.5), self.rear_alt_ema)
                 self.rear_pair_air_cd = torch.where(just_reset, torch.zeros_like(self.rear_pair_air_cd), self.rear_pair_air_cd)
                 self.front_pair_air_cd = torch.where(just_reset, torch.zeros_like(self.front_pair_air_cd), self.front_pair_air_cd)
+                self.rear_peak_dz = torch.where(just_reset, torch.zeros_like(self.rear_peak_dz), self.rear_peak_dz)
+                self.front_peak_dz = torch.where(just_reset, torch.zeros_like(self.front_peak_dz), self.front_peak_dz)
 
         cmd = env.command_manager.get_command(command_name)
         cmd_xy = cmd[:, :2]
@@ -3261,6 +3342,42 @@ class StairsDownAlternatingStep(ManagerTermBase):
         rear_clean = active & (~rear_pair_air) & (self.rear_pair_air_cd == 0)
         front_clean = active & (~front_pair_air) & (self.front_pair_air_cd == 0)
 
+        rear_xor_raw = rear_clean & (grounded[:, 2] ^ grounded[:, 3])
+        front_xor_raw = front_clean & (grounded[:, 0] ^ grounded[:, 1])
+
+        # Vertical 2-tread wheel separation gate: eliminates 20 ms same-tread edge roll-off loophole.
+        pos_attr = None
+        if asset_cfg is not None:
+            pos_attr = getattr(rdata, "body_pos_w", None)
+            if pos_attr is None:
+                pos_attr = getattr(rdata, "body_link_pos_w", None)
+        if pos_attr is not None and asset_cfg is not None:
+            wheel_z = tensor(pos_attr)[:, asset_cfg.body_ids, 2]
+            cur_rear_dz = (wheel_z[:, 2] - wheel_z[:, 3]).abs()
+            cur_front_dz = (wheel_z[:, 0] - wheel_z[:, 1]).abs()
+            eff_rear_dz = torch.maximum(self.rear_peak_dz, cur_rear_dz)
+            eff_front_dz = torch.maximum(self.front_peak_dz, cur_front_dz)
+            dz_span = max(float(target_dz_m) - float(min_dz_m), 1.0e-3)
+            rear_dz_scale = ((eff_rear_dz - float(min_dz_m)) / dz_span).clamp(0.0, 1.0)
+            front_dz_scale = ((eff_front_dz - float(min_dz_m)) / dz_span).clamp(0.0, 1.0)
+            rear_xor_dz = ((cur_rear_dz - float(min_dz_m)) / dz_span).clamp(0.0, 1.0)
+            front_xor_dz = ((cur_front_dz - float(min_dz_m)) / dz_span).clamp(0.0, 1.0)
+            self.rear_peak_dz = torch.where(
+                rear_xor_raw,
+                eff_rear_dz,
+                torch.zeros_like(self.rear_peak_dz),
+            )
+            self.front_peak_dz = torch.where(
+                front_xor_raw,
+                eff_front_dz,
+                torch.zeros_like(self.front_peak_dz),
+            )
+        else:
+            rear_dz_scale = torch.ones_like(speed_frac)
+            front_dz_scale = torch.ones_like(speed_frac)
+            rear_xor_dz = torch.ones_like(speed_frac)
+            front_xor_dz = torch.ones_like(speed_frac)
+
         valid_air = (last_air >= float(min_air_s)) & (last_air <= float(max_air_s))
         rr_solo = rear_clean & first_contact[:, 2] & (~first_contact[:, 3]) & grounded[:, 3] & valid_air[:, 2]
         rl_solo = rear_clean & first_contact[:, 3] & (~first_contact[:, 2]) & grounded[:, 2] & valid_air[:, 3]
@@ -3289,8 +3406,8 @@ class StairsDownAlternatingStep(ManagerTermBase):
             torch.where(fr_solo, torch.ones_like(self.last_front_side), torch.where(fl_solo, -torch.ones_like(self.last_front_side), self.last_front_side)),
         )
 
-        rear_xor = rear_clean & (grounded[:, 2] ^ grounded[:, 3])
-        front_xor = front_clean & (grounded[:, 0] ^ grounded[:, 1])
+        rear_xor = rear_xor_raw
+        front_xor = front_xor_raw
         raw_cur_air = getattr(sdata, "current_air_time", None)
         if raw_cur_air is not None:
             cur_air = tensor(raw_cur_air)[:, sensor_cfg.body_ids]
@@ -3299,14 +3416,21 @@ class StairsDownAlternatingStep(ManagerTermBase):
             rear_xor = rear_xor & rear_air_ok
             front_xor = front_xor & front_air_ok
 
-        rear_score = (0.25 * rear_xor.float() + 4.0 * (rr_alt | rl_alt).float()) * balance
-        front_score = 0.25 * front_xor.float() + 4.0 * (fr_alt | fl_alt).float()
+        rear_score = (0.25 * rear_xor.float() * rear_xor_dz + 4.0 * (rr_alt | rl_alt).float() * rear_dz_scale) * balance
+        front_score = 0.25 * front_xor.float() * front_xor_dz + 4.0 * (fr_alt | fl_alt).float() * front_dz_scale
         going_backward = cmd[:, 0] < -0.05
         bonus = torch.where(going_backward, front_score + 0.5 * rear_score, rear_score + 0.5 * front_score) * speed_frac
 
         grav_raw = getattr(rdata, "projected_gravity_b", None)
         if grav_raw is not None:
-            bonus = bonus * (-tensor(grav_raw)[:, 2]).clamp(0.0, 0.7) / 0.7
+            g = tensor(grav_raw)
+            bonus = bonus * (-g[:, 2]).clamp(0.0, 0.7) / 0.7
+            if float(max_roll_deg) > 0.0:
+                down = (-g[:, 2]).clamp_min(1.0e-6)
+                roll_abs = torch.atan2(g[:, 1].abs(), torch.hypot(g[:, 0], down))
+                r_lo = math.radians(float(max_roll_deg))
+                roll_gate = (1.0 - (roll_abs - r_lo).clamp_min(0.0) / math.radians(3.0)).clamp(0.0, 1.0)
+                bonus = bonus * roll_gate
         return torch.where(active, bonus, 0.0)
 
 
@@ -3316,6 +3440,8 @@ def yaw_stall_penalty_l2(
     min_yaw_cmd: float = YAW_STALL_MIN_CMD_RAD_S,
     max_lin_cmd: float = YAW_STALL_MAX_LIN_CMD_MPS,
     target_progress_ratio: float = YAW_STALL_TARGET_PROGRESS_RATIO,
+    flat_high_yaw_scale: float = YAW_STALL_FLAT_HIGH_YAW_SCALE,
+    flat_high_yaw_min_cmd: float = 1.75,
     stair_scale: float = YAW_STALL_STAIR_SCALE,
     stair_target_progress_ratio: float = YAW_STALL_STAIR_PROGRESS_RATIO,
     stair_moving_scale: float = YAW_STALL_STAIR_MOVING_SCALE,
@@ -3324,9 +3450,9 @@ def yaw_stall_penalty_l2(
 ) -> torch.Tensor:
     """Penalize freezing or wrong-sign twitching on pure yaw commands AND moving stair turns after 200 ms grace.
 
-    Uses full 1.0x weight on non-stair pure yaw, ``stair_scale`` (2.5x) on mid-stair pure spot yaw,
-    and ``stair_moving_scale`` (1.5x) on moving stair turns (``cmd_lin >= max_lin_cmd`` & ``|cmd_wz| > min_yaw_cmd``)
-    to break the 5-14% moving stair turn lock while leaving flat running turns exempt.
+    Uses full 1.0x weight on normal flat/slope pure yaw, ``flat_high_yaw_scale`` (1.5x) strictly on flat
+    high-rate pure yaw (``|cmd_wz| >= 1.75`` rad/s, unlocking +-2.0 without disturbing C5_01 or stairs),
+    ``stair_scale`` (2.5x) on mid-stair pure spot yaw, and ``stair_moving_scale`` (1.5x) on moving stair turns.
     """
     cmd = env.command_manager.get_command(command_name)
     cmd_lin = torch.linalg.vector_norm(cmd[:, :2], dim=1)
@@ -3365,12 +3491,82 @@ def yaw_stall_penalty_l2(
         if timer is not None:
             # transient_timer starts at 1.5 s on step jumps; exempt only the first transient_grace_s.
             active = active & (timer <= (1.5 - float(transient_grace_s) + 1.0e-5))
+    flat_hi_yaw = (
+        (~on_stairs)
+        & pure_active
+        & (cmd_wz_abs >= float(flat_high_yaw_min_cmd))
+        & _terrain_type_mask(env, ("flat",))
+        & (float(flat_high_yaw_scale) != 1.0)
+    )
+    non_stair_scale = torch.where(flat_hi_yaw, float(flat_high_yaw_scale), 1.0)
     terrain_scale = torch.where(
         moving_stair_active,
         float(stair_moving_scale),
-        torch.where(on_stairs, float(stair_scale), 1.0),
+        torch.where(on_stairs, float(stair_scale), non_stair_scale),
     )
     return torch.where(active, cost * terrain_scale, 0.0)
+
+
+def flat_vel_stall_penalty_l2(
+    env,
+    command_name: str = "base_velocity",
+    min_vy_mps: float = FLAT_VEL_STALL_MIN_VY_MPS,
+    vy_progress_ratio: float = FLAT_VEL_STALL_VY_PROGRESS_RATIO,
+    vy_transient_grace_s: float = 0.20,
+    min_vx_mps: float = FLAT_VEL_STALL_MIN_VX_MPS,
+    vx_progress_ratio: float = FLAT_VEL_STALL_VX_PROGRESS_RATIO,
+    vx_transient_grace_s: float = 1.00,
+    grace_steps: int = 10,
+    max_deficit: float = 1.35,
+    max_penalty: float = 2.5,
+) -> torch.Tensor:
+    """Break flat omnidirectional lateral-strafe deadzones (|vy|>=0.25) & high-speed sprint plateaus (|vx|>=1.50).
+
+    Strictly zero on stairs/boxes/rough/wave, zero at standstill, and zero on straight low/mid-speed flat
+    cruise (|vx|<1.50, |vy|<0.25 -> 100% exempt on C5_01 slick tile). Hands off smoothly to the sharp
+    ``track_lin_vel_xy_dual_exp`` core once >=55% lateral or >=78% sprint progress is reached.
+    """
+    cmd = env.command_manager.get_command(command_name)
+    data = env.scene["robot"].data
+    vel_xy = tensor(data.root_lin_vel_b)[:, :2]
+    on_smooth = _terrain_type_mask(env, SMOOTH_ROLLING_TERRAINS)
+    on_flat = _terrain_type_mask(env, ("flat",))
+
+    ep_len = getattr(env, "episode_length_buf", None)
+    ep_ok = (ep_len >= int(grace_steps)) if (ep_len is not None and int(grace_steps) > 0) else torch.ones(cmd.shape[0], device=cmd.device, dtype=torch.bool)
+    timer = None
+    try:
+        cmd_term = env.command_manager.get_term(command_name)
+        timer = getattr(cmd_term, "transient_timer", None)
+    except Exception:
+        timer = None
+
+    # Branch A: Omnidirectional lateral strafing (pure lateral & 4-quadrant diagonals) on flat/slopes.
+    cmd_vy = cmd[:, 1]
+    vy_abs = cmd_vy.abs()
+    vy_active = on_smooth & ep_ok & (vy_abs >= float(min_vy_mps))
+    if timer is not None and float(vy_transient_grace_s) > 0.0:
+        vy_active = vy_active & (timer <= (1.5 - float(vy_transient_grace_s) + 1.0e-5))
+    vy_prog = vel_xy[:, 1] * torch.sign(cmd_vy)
+    vy_tgt = (float(vy_progress_ratio) * vy_abs).clamp_min(0.10)
+    vy_def = ((vy_tgt - vy_prog) / vy_tgt).clamp(0.0, float(max_deficit))
+    vy_cost = torch.where(vy_active, vy_def.square(), 0.0)
+
+    # Branch B: High-speed flat sprint anti-sandbagging (|cmd_vx| >= 1.50 m/s after 1.0 s acceleration ramp).
+    cmd_vx = cmd[:, 0]
+    vx_abs = cmd_vx.abs()
+    vx_active = on_flat & ep_ok & (vx_abs >= float(min_vx_mps))
+    if timer is not None and float(vx_transient_grace_s) > 0.0:
+        vx_active = vx_active & (timer <= (1.5 - float(vx_transient_grace_s) + 1.0e-5))
+    vx_prog = vel_xy[:, 0] * torch.sign(cmd_vx)
+    vx_tgt = (float(vx_progress_ratio) * vx_abs).clamp_min(0.25)
+    vx_def = ((vx_tgt - vx_prog) / vx_tgt).clamp(0.0, float(max_deficit))
+    vx_cost = torch.where(vx_active, vx_def.square(), 0.0)
+
+    cost = (vy_cost + vx_cost).clamp(max=float(max_penalty))
+    if getattr(data, "projected_gravity_b", None) is not None:
+        cost = cost * (-tensor(data.projected_gravity_b)[:, 2]).clamp(0.0, 0.7) / 0.7
+    return cost
 
 
 def knee_collapse_guard_l2(
@@ -3383,6 +3579,8 @@ def knee_collapse_guard_l2(
     max_penalty: float = 4.0,
     command_name: str = 'base_velocity',
     pure_yaw_min_calf_rad: float | None = None,
+    lateral_min_calf_rad: float | None = None,
+    lateral_min_vy: float = 0.20,
     thigh_asset_cfg=None,
     stairs_down_trailing_min_calf_rad: float | None = None,
     stairs_down_leading_min_calf_rad: float | None = None,
@@ -3429,11 +3627,18 @@ def knee_collapse_guard_l2(
     signs, is_front = cached
     signed_calf = q * signs
     cmd_mgr = getattr(env, 'command_manager', None)
-    if pure_yaw_min_calf_rad is not None and cmd_mgr is not None:
-        pure_yaw_smooth = _terrain_type_mask(env, smooth_terrains) & _pure_yaw_cmd_mask(env, command_name)
-        min_calf = torch.where(pure_yaw_smooth, float(pure_yaw_min_calf_rad), float(min_calf_rad)).unsqueeze(1)
-    else:
-        min_calf = float(min_calf_rad)
+    min_calf = torch.full((q.shape[0],), float(min_calf_rad), device=q.device, dtype=q.dtype)
+    if cmd_mgr is not None:
+        on_sm_k = _terrain_type_mask(env, smooth_terrains)
+        if pure_yaw_min_calf_rad is not None:
+            pure_yaw_smooth = on_sm_k & _pure_yaw_cmd_mask(env, command_name)
+            min_calf = torch.where(pure_yaw_smooth, torch.minimum(min_calf, torch.full_like(min_calf, float(pure_yaw_min_calf_rad))), min_calf)
+        if lateral_min_calf_rad is not None:
+            cmd_k = cmd_mgr.get_command(command_name)
+            if cmd_k is not None and cmd_k.shape[1] >= 2:
+                lat_smooth = on_sm_k & (cmd_k[:, 1].abs() >= float(lateral_min_vy))
+                min_calf = torch.where(lat_smooth, torch.minimum(min_calf, torch.full_like(min_calf, float(lateral_min_calf_rad))), min_calf)
+    min_calf = min_calf.unsqueeze(1)
     deficit = (min_calf - signed_calf).clamp_min(0.0)
     hyper_exc = (
         (signed_calf - float(max_calf_rad)).clamp_min(0.0)
@@ -3957,6 +4162,29 @@ def _flat_pure_yaw_scale_mask(
     return on_smooth & _pure_yaw_cmd_mask(env, command_name)
 
 
+def _flat_lateral_scale_mask(
+    env,
+    command_name: str,
+    flat_lateral_scale: float,
+    min_vy: float = 0.20,
+) -> torch.Tensor | None:
+    """Return boolean mask for flat/slope lateral/diagonal strafing (|cmd_vy|>=min_vy) when relaxation is enabled."""
+    if float(flat_lateral_scale) == 1.0 or not (hasattr(env, "num_envs") and hasattr(env, "device")):
+        return None
+    cmd_mgr = getattr(env, "command_manager", None)
+    get_cmd = getattr(cmd_mgr, "get_command", None) if cmd_mgr is not None else None
+    if not callable(get_cmd):
+        return None
+    try:
+        cmd = get_cmd(command_name)
+    except Exception:
+        return None
+    if cmd is None or cmd.shape[1] < 2:
+        return None
+    on_smooth = _terrain_type_mask(env, SMOOTH_ROLLING_TERRAINS)
+    return on_smooth & (cmd[:, 1].abs() >= float(min_vy))
+
+
 def _apply_leg_smoothness_scales(
     env,
     cost: torch.Tensor,
@@ -3967,11 +4195,12 @@ def _apply_leg_smoothness_scales(
     flat_scale: float = 1.0,
     stairs_down_scale: float = 1.0,
     pure_yaw_scale: float = 1.0,
+    flat_lateral_scale: float = 1.0,
     flat_only_scale: float | None = None,
     flat_lateral_min_vy: float = FLAT_ROLLING_LOCK_MAX_VY_MPS,
     shove_tilt_deg: float = FLAT_ROLLING_LOCK_SHOVE_TILT_DEG,
 ) -> torch.Tensor:
-    """Apply 4-tier terrain scales (smooth flat/slopes, stairs_down, stairs_up) and turn/pure-yaw relaxation."""
+    """Apply 4-tier terrain scales (smooth flat/slopes, stairs_down, stairs_up) and turn/pure-yaw/lateral relaxation."""
     mult = torch.ones_like(cost)
     if hasattr(env, "num_envs") and hasattr(env, "device"):
         if float(flat_scale) != 1.0:
@@ -3999,6 +4228,9 @@ def _apply_leg_smoothness_scales(
     on_py = _flat_pure_yaw_scale_mask(env, command_name, pure_yaw_scale)
     if on_py is not None:
         mult = torch.where(on_py, torch.minimum(mult, torch.full_like(mult, float(pure_yaw_scale))), mult)
+    on_lat = _flat_lateral_scale_mask(env, command_name, flat_lateral_scale)
+    if on_lat is not None:
+        mult = torch.where(on_lat, torch.minimum(mult, torch.full_like(mult, float(flat_lateral_scale))), mult)
     return cost * mult
 
 
@@ -4012,6 +4244,7 @@ def leg_action_rate_l2(
     flat_scale: float = LEG_ACTION_RATE_FLAT_SCALE,
     stairs_down_scale: float = LEG_ACTION_RATE_STAIRS_DOWN_SCALE,
     pure_yaw_scale: float = 1.0,
+    flat_lateral_scale: float = 1.0,
     flat_only_scale: float | None = None,
     flat_lateral_min_vy: float = FLAT_ROLLING_LOCK_MAX_VY_MPS,
     shove_tilt_deg: float = FLAT_ROLLING_LOCK_SHOVE_TILT_DEG,
@@ -4020,8 +4253,8 @@ def leg_action_rate_l2(
     """Clipped 1st-order action-rate penalty strictly on the 12 leg actions (leaves 4 wheel actions snappy).
 
     Masks episode reset step (``episode_length_buf <= 1``), scales by terrain (flat/slopes, stairs_down,
-    0.0x released on stairs_up to preserve explosive 24 cm touch-reflexes), and relaxes during stair turns
-    and flat pure-yaw diagonal trot launches.
+    0.0x released on stairs_up to preserve explosive 24 cm touch-reflexes), and relaxes during stair turns,
+    flat pure-yaw diagonal trot launches, and flat lateral/diagonal strafing.
     """
     n_legs = int(num_leg_actions)
     act = env.action_manager.action[:, :n_legs]
@@ -4030,6 +4263,7 @@ def leg_action_rate_l2(
     cost = _apply_leg_smoothness_scales(
         env, cost, command_name, stair_turn_scale, stair_turn_min_cmd, stairs_up_scale,
         flat_scale=flat_scale, stairs_down_scale=stairs_down_scale, pure_yaw_scale=pure_yaw_scale,
+        flat_lateral_scale=flat_lateral_scale,
         flat_only_scale=flat_only_scale, flat_lateral_min_vy=flat_lateral_min_vy, shove_tilt_deg=shove_tilt_deg,
     )
     ep_len = getattr(env, "episode_length_buf", None)
@@ -4069,6 +4303,7 @@ class LegActionSmoothnessL2(ManagerTermBase):
         flat_scale: float = LEG_ACTION_SMOOTHNESS_FLAT_SCALE,
         stairs_down_scale: float = LEG_ACTION_SMOOTHNESS_STAIRS_DOWN_SCALE,
         pure_yaw_scale: float = 1.0,
+        flat_lateral_scale: float = 1.0,
         flat_only_scale: float | None = None,
         flat_lateral_min_vy: float = FLAT_ROLLING_LOCK_MAX_VY_MPS,
         shove_tilt_deg: float = FLAT_ROLLING_LOCK_SHOVE_TILT_DEG,
@@ -4099,6 +4334,7 @@ class LegActionSmoothnessL2(ManagerTermBase):
         cost = _apply_leg_smoothness_scales(
             env, cost, command_name, stair_turn_scale, stair_turn_min_cmd, stairs_up_scale,
             flat_scale=flat_scale, stairs_down_scale=stairs_down_scale, pure_yaw_scale=pure_yaw_scale,
+            flat_lateral_scale=flat_lateral_scale,
             flat_only_scale=flat_only_scale, flat_lateral_min_vy=flat_lateral_min_vy, shove_tilt_deg=shove_tilt_deg,
         )
 
@@ -4121,6 +4357,7 @@ def clipped_leg_joint_acc_l2(
     flat_scale: float = LEG_JOINT_ACC_FLAT_SCALE,
     stairs_down_scale: float = LEG_JOINT_ACC_STAIRS_DOWN_SCALE,
     pure_yaw_scale: float = 1.0,
+    flat_lateral_scale: float = 1.0,
     flat_only_scale: float | None = None,
     flat_lateral_min_vy: float = FLAT_ROLLING_LOCK_MAX_VY_MPS,
     shove_tilt_deg: float = FLAT_ROLLING_LOCK_SHOVE_TILT_DEG,
@@ -4137,6 +4374,7 @@ def clipped_leg_joint_acc_l2(
     cost = _apply_leg_smoothness_scales(
         env, cost, command_name, stair_turn_scale, stair_turn_min_cmd, stairs_up_scale,
         flat_scale=flat_scale, stairs_down_scale=stairs_down_scale, pure_yaw_scale=pure_yaw_scale,
+        flat_lateral_scale=flat_lateral_scale,
         flat_only_scale=flat_only_scale, flat_lateral_min_vy=flat_lateral_min_vy, shove_tilt_deg=shove_tilt_deg,
     )
     ep_len = getattr(env, "episode_length_buf", None)
@@ -4183,6 +4421,7 @@ class WheelImpactRateL2(ManagerTermBase):
         stair_turn_scale: float = WHEEL_IMPACT_RATE_STAIR_TURN_SCALE,
         stair_turn_min_cmd: float = 0.25,
         pure_yaw_scale: float = 1.0,
+        flat_lateral_scale: float = 1.0,
         emergency_pitch_deg: float = STAIRS_DOWN_EMERGENCY_PITCH_DEG,
         max_penalty: float = WHEEL_IMPACT_RATE_MAX_PENALTY,
     ) -> torch.Tensor:
@@ -4232,6 +4471,9 @@ class WheelImpactRateL2(ManagerTermBase):
             on_py = _flat_pure_yaw_scale_mask(env, command_name, pure_yaw_scale)
             if on_py is not None:
                 mult = torch.where(on_py, torch.minimum(mult, torch.full_like(mult, float(pure_yaw_scale))), mult)
+            on_lat = _flat_lateral_scale_mask(env, command_name, flat_lateral_scale)
+            if on_lat is not None:
+                mult = torch.where(on_lat, torch.minimum(mult, torch.full_like(mult, float(flat_lateral_scale))), mult)
         cost = cost * mult
 
         robot = env.scene.get("robot") if isinstance(env.scene, dict) else getattr(env.scene, "robot", None)
@@ -4296,6 +4538,7 @@ class LegTorqueRateL2(ManagerTermBase):
         flat_scale: float = LEG_TORQUE_RATE_FLAT_SCALE,
         stairs_down_scale: float = LEG_TORQUE_RATE_STAIRS_DOWN_SCALE,
         pure_yaw_scale: float = 1.0,
+        flat_lateral_scale: float = 1.0,
         flat_only_scale: float | None = None,
         flat_lateral_min_vy: float = FLAT_ROLLING_LOCK_MAX_VY_MPS,
         shove_tilt_deg: float = FLAT_ROLLING_LOCK_SHOVE_TILT_DEG,
@@ -4313,6 +4556,7 @@ class LegTorqueRateL2(ManagerTermBase):
         cost = _apply_leg_smoothness_scales(
             env, cost, command_name, stair_turn_scale, stair_turn_min_cmd, stairs_up_scale,
             flat_scale=flat_scale, stairs_down_scale=stairs_down_scale, pure_yaw_scale=pure_yaw_scale,
+            flat_lateral_scale=flat_lateral_scale,
             flat_only_scale=flat_only_scale, flat_lateral_min_vy=flat_lateral_min_vy, shove_tilt_deg=shove_tilt_deg,
         )
 

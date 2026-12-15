@@ -26,6 +26,7 @@ from thunder_lab3.tasks.thunder.config import (
     SMOOTH_TERRAIN_MIRROR_MAX_GRAD_NORM,
     SMOOTH_TERRAIN_MIRROR_MAX_LR,
     SMOOTH_TERRAIN_MIRROR_WEIGHT,
+    SYMMETRY_MIRROR_MIN_LAT_MPS,
     SYMMETRY_MIRROR_MIN_SPEED_MPS,
     SYMMETRY_MIRROR_MIN_YAW_RAD_S,
     WARMSTART_INIT_LR,
@@ -892,6 +893,7 @@ class ThunderMoeCtsRunner(MoeCtsRunner):
             print(
                 f"NEWPOSE_PLANAR_MIRROR min_speed={SYMMETRY_MIRROR_MIN_SPEED_MPS:.2f} "
                 f"min_yaw={SYMMETRY_MIRROR_MIN_YAW_RAD_S:.2f} "
+                f"min_lat={SYMMETRY_MIRROR_MIN_LAT_MPS:.2f} "
                 f"warmstart_protect={self._is_warmstart_run}",
                 flush=True,
             )

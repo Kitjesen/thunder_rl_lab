@@ -31,6 +31,7 @@ from .config import (
     CORRIDOR_APPROACH_MAX_WZ_RAD_S,
     FLAT_LOW_SPEED_BAND_PROB,
     FLAT_LOW_SPEED_RANGE_MPS,
+    FLAT_OMNI_STRAFE_PROB,
     PURE_YAW_SPIN_PROB,
     STAIR_COMMAND_RANGES,
     STAIR_COMMAND_RESAMPLING_TIME_S,
@@ -54,6 +55,9 @@ from .config import (
     STANDSTILL_TO_SPRINT_MAX_MPS,
     STANDSTILL_TO_SPRINT_MIN_MPS,
     STANDSTILL_TO_SPRINT_SNAP_PROB,
+    STANDSTILL_TO_STRAFE_MAX_MPS,
+    STANDSTILL_TO_STRAFE_MIN_MPS,
+    STANDSTILL_TO_STRAFE_SNAP_PROB,
     STANDSTILL_TO_YAW_SNAP_MAX_RAD_S,
     STANDSTILL_TO_YAW_SNAP_MIN_RAD_S,
     STANDSTILL_TO_YAW_SNAP_PROB,
@@ -363,12 +367,14 @@ class ThunderRLGymVelocityCommand(TerrainProgress, RLGymVelCommand):
             # Student history densely covers both (0,0,0) -> (0,0,+-wz) AND (0,0,0) -> (+2.0..+3.8,0,0).
             snap_prob = float(getattr(self.cfg, "standstill_to_yaw_snap_prob", STANDSTILL_TO_YAW_SNAP_PROB))
             sprint_prob = float(getattr(self.cfg, "standstill_to_sprint_snap_prob", STANDSTILL_TO_SPRINT_SNAP_PROB))
+            strafe_snap_prob = float(getattr(self.cfg, "standstill_to_strafe_snap_prob", STANDSTILL_TO_STRAFE_SNAP_PROB))
             was_standing = (
                 burst_eligible
                 & (torch.linalg.vector_norm(prev_cmd, dim=1) < 0.15)
                 & (self._env.episode_length_buf[ids] >= 15)
             )
             snap_mask = torch.zeros(len(ids), dtype=torch.bool, device=self.device)
+            sprint_mask = torch.zeros(len(ids), dtype=torch.bool, device=self.device)
             if snap_prob > 0.0:
                 snap_mask = was_standing & (torch.rand(len(ids), device=self.device) < snap_prob)
                 if bool(snap_mask.any()):
@@ -420,18 +426,52 @@ class ThunderRLGymVelocityCommand(TerrainProgress, RLGymVelCommand):
                     ).uniform_(2.0, 3.5)
                     burst_mask = burst_mask | sprint_mask
 
+            if strafe_snap_prob > 0.0:
+                on_flat_strafe_stand = (
+                    was_standing
+                    & (~snap_mask)
+                    & (~sprint_mask)
+                    & _terrain_type_mask(self._env, ("flat",))[ids]
+                )
+                strafe_snap_mask = on_flat_strafe_stand & (torch.rand(len(ids), device=self.device) < strafe_snap_prob)
+                if bool(strafe_snap_mask.any()):
+                    st_ids = ids[strafe_snap_mask]
+                    k_st = len(st_ids)
+                    st_sign = torch.where(torch.rand(k_st, device=self.device) < 0.5, -1.0, 1.0)
+                    lo_st = float(STANDSTILL_TO_STRAFE_MIN_MPS)
+                    hi_st = float(STANDSTILL_TO_STRAFE_MAX_MPS)
+                    st_mag = lo_st + (hi_st - lo_st) * torch.rand(k_st, device=self.device)
+                    vy_lo = self._env_command_ranges[st_ids, 1, 0]
+                    vy_hi = self._env_command_ranges[st_ids, 1, 1]
+                    st_cmd = torch.zeros((k_st, 3), device=self.device, dtype=self.velocity_command_b.dtype)
+                    st_cmd[:, 1] = (st_sign * st_mag).clamp(vy_lo, vy_hi)
+                    self.velocity_command_b[st_ids] = st_cmd
+                    self._requested_velocity_command_b[st_ids] = st_cmd
+                    if getattr(self.cfg, "command_clip_rules", None):
+                        _apply_command_clip_rules(
+                            self.velocity_command_b, st_ids, self.cfg.command_clip_rules
+                        )
+                        self._requested_velocity_command_b[st_ids] = self.velocity_command_b[st_ids]
+                    self.time_left[st_ids] = torch.empty(
+                        k_st, device=self.device, dtype=self.time_left.dtype
+                    ).uniform_(2.0, 3.5)
+                    burst_mask = burst_mask | strafe_snap_mask
+
         # Dedicated flat low-speed straight cruising band ([0.25, 1.15] m/s) shattering the 24:1
-        # stair-only blind prior inside cmd_vx <= 1.0 m/s (eliminates flat 0.6/1.0 m/s crouch,
-        # hip preload, and phantom-wall retreat while preserving high-speed 1.2-4.2 m/s sprints).
+        # stair-only blind prior inside cmd_vx <= 1.0 m/s, plus dedicated flat omnidirectional
+        # pure-lateral (+-0.25..1.00 m/s) and 4-quadrant diagonal (+-vx, +-vy) sampling so |vy| > 0.6
+        # never starves under limit_vel(vy=[0]) / aggressive_bursts / command_clip_rules.
         flat_low_prob = float(getattr(self.cfg, "flat_low_speed_band_prob", FLAT_LOW_SPEED_BAND_PROB))
-        if flat_low_prob > 0.0:
+        flat_omni_prob = float(getattr(self.cfg, "flat_omni_strafe_prob", FLAT_OMNI_STRAFE_PROB))
+        if flat_low_prob > 0.0 or flat_omni_prob > 0.0:
             on_flat = _terrain_type_mask(self._env, ("flat",))[ids] & (~stair_mask)
-            flat_low_elig = (
+            flat_band_elig = (
                 on_flat
                 & (~burst_mask)
                 & (torch.linalg.vector_norm(self.velocity_command_b[ids, :2], dim=1) > 0.10)
             )
-            flat_low_mask = flat_low_elig & (torch.rand(len(ids), device=self.device) < flat_low_prob)
+            u_fb = torch.rand(len(ids), device=self.device)
+            flat_low_mask = flat_band_elig & (u_fb < flat_low_prob) if flat_low_prob > 0.0 else torch.zeros(len(ids), dtype=torch.bool, device=self.device)
             if bool(flat_low_mask.any()):
                 fl_ids = ids[flat_low_mask]
                 k_fl = len(fl_ids)
@@ -446,6 +486,45 @@ class ThunderRLGymVelocityCommand(TerrainProgress, RLGymVelCommand):
                 self.velocity_command_b[fl_ids, 1] = 0.0
                 self.velocity_command_b[fl_ids, 2] = 0.0
                 self._requested_velocity_command_b[fl_ids] = self.velocity_command_b[fl_ids]
+
+            flat_omni_mask = (
+                flat_band_elig & (u_fb >= flat_low_prob) & (u_fb < flat_low_prob + flat_omni_prob)
+                if flat_omni_prob > 0.0
+                else torch.zeros(len(ids), dtype=torch.bool, device=self.device)
+            )
+            if bool(flat_omni_mask.any()):
+                om_ids = ids[flat_omni_mask]
+                k_om = len(om_ids)
+                dt_om = self.velocity_command_b.dtype
+                is_pure_lat = torch.rand(k_om, device=self.device, dtype=dt_om) < 0.50
+                vy_sign = torch.where(torch.rand(k_om, device=self.device, dtype=dt_om) < 0.5, -1.0, 1.0)
+                hi_lat = torch.rand(k_om, device=self.device, dtype=dt_om) < 0.65
+                lat_lo = 0.25 + 0.30 * torch.rand(k_om, device=self.device, dtype=dt_om)
+                lat_hi = 0.55 + 0.45 * torch.rand(k_om, device=self.device, dtype=dt_om)
+                pure_vy = vy_sign * torch.where(hi_lat, lat_hi, lat_lo)
+                diag_vx_sign = torch.where(torch.rand(k_om, device=self.device, dtype=dt_om) < 0.5, -1.0, 1.0)
+                diag_vx = diag_vx_sign * (0.40 + 1.40 * torch.rand(k_om, device=self.device, dtype=dt_om))
+                diag_vy = vy_sign * (0.35 + 0.65 * torch.rand(k_om, device=self.device, dtype=dt_om))
+                has_wz = (~is_pure_lat) & (torch.rand(k_om, device=self.device, dtype=dt_om) < 0.25)
+                diag_wz_sign = torch.where(torch.rand(k_om, device=self.device, dtype=dt_om) < 0.5, -1.0, 1.0)
+                diag_wz = diag_wz_sign * (0.20 + 0.60 * torch.rand(k_om, device=self.device, dtype=dt_om))
+                om_cmd = torch.zeros((k_om, 3), device=self.device, dtype=dt_om)
+                om_cmd[:, 0] = torch.where(is_pure_lat, torch.zeros_like(diag_vx), diag_vx).clamp(
+                    self._env_command_ranges[om_ids, 0, 0], self._env_command_ranges[om_ids, 0, 1]
+                )
+                om_cmd[:, 1] = torch.where(is_pure_lat, pure_vy, diag_vy).clamp(
+                    self._env_command_ranges[om_ids, 1, 0], self._env_command_ranges[om_ids, 1, 1]
+                )
+                om_cmd[:, 2] = torch.where(has_wz, diag_wz, torch.zeros_like(diag_wz)).clamp(
+                    self._env_command_ranges[om_ids, 2, 0], self._env_command_ranges[om_ids, 2, 1]
+                )
+                self.velocity_command_b[om_ids] = om_cmd
+                self._requested_velocity_command_b[om_ids] = om_cmd
+                if getattr(self.cfg, "command_clip_rules", None):
+                    _apply_command_clip_rules(
+                        self.velocity_command_b, om_ids, self.cfg.command_clip_rules
+                    )
+                    self._requested_velocity_command_b[om_ids] = self.velocity_command_b[om_ids]
 
         # Real mid-stair operator maneuvers (e-stop, instant +vx <-> -vx reversal, spot yaw, slow creep).
         # Short initial approach hold (2.2-4.2 s) ensures mid-stair resamples actually fire while ON steps 3-9
@@ -846,8 +925,10 @@ class ThunderRLGymVelocityCommandCfg(RLGymVelCommandCfg):
     pure_yaw_spin_prob: float = PURE_YAW_SPIN_PROB
     standstill_to_yaw_snap_prob: float = STANDSTILL_TO_YAW_SNAP_PROB
     standstill_to_sprint_snap_prob: float = STANDSTILL_TO_SPRINT_SNAP_PROB
+    standstill_to_strafe_snap_prob: float = STANDSTILL_TO_STRAFE_SNAP_PROB
     stair_mid_stop_prob: float = STAIR_MID_STOP_PROB
     stair_maneuver_prob: float = STAIR_MANEUVER_PROB
     stair_slow_creep_prob: float = STAIR_SLOW_CREEP_PROB
     stair_straight_cmd_prob: float = STAIR_STRAIGHT_CMD_PROB
     flat_low_speed_band_prob: float = FLAT_LOW_SPEED_BAND_PROB
+    flat_omni_strafe_prob: float = FLAT_OMNI_STRAFE_PROB
