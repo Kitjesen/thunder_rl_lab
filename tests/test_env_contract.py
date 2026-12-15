@@ -485,7 +485,7 @@ class FullContractTest(unittest.TestCase):
             'medium_terrains':FRESH_TRACK_LIN_VEL_XY_MEDIUM_TERRAINS,
             'medium_level_gated_terrains':FRESH_TRACK_LIN_VEL_XY_MEDIUM_LEVEL_GATED_TERRAINS,
             'medium_max_level':FRESH_TRACK_LIN_VEL_XY_MEDIUM_MAX_LEVEL,
-            'max_cmd_speed':0.85,
+            'max_cmd_speed':0.78,
             'max_cmd_speed_terrains':mdp.STAIRS_UP_TERRAINS+mdp.STAIRS_DOWN_TERRAINS})
         self.assertEqual(fresh.track_ang_vel_z_exp.params,{'command_name':'base_velocity','std':FRESH_TRACK_YAW_STD})
         self.assertEqual(fresh.action_rate_l2.params,{'max_penalty':20.})
