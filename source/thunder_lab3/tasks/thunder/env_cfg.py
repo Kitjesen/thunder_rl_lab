@@ -223,6 +223,7 @@ from .config import (
     STAIRS_DOWN_MAX_VZ_MPS,
     STAIRS_DOWN_SOFT_DESCENT_MAX_PENALTY,
     STAIRS_DOWN_SOFT_DESCENT_WEIGHT,
+    STAIR_EFFECTIVE_TRACK_MAX_SPEED_MPS,
     STAIR_LOW_LEVEL_OBLIQUE_MAX_LEVEL,
     STAIR_LOW_LEVEL_OBLIQUE_MAX_RAD,
     STAIR_OBLIQUE_MAX_RAD,
@@ -374,7 +375,9 @@ class FreshRewardsCfg(RewardsCfg):
                 'medium_std':FRESH_TRACK_LIN_VEL_XY_MEDIUM_STD,
                 'medium_terrains':FRESH_TRACK_LIN_VEL_XY_MEDIUM_TERRAINS,
                 'medium_level_gated_terrains':FRESH_TRACK_LIN_VEL_XY_MEDIUM_LEVEL_GATED_TERRAINS,
-                'medium_max_level':FRESH_TRACK_LIN_VEL_XY_MEDIUM_MAX_LEVEL})
+                'medium_max_level':FRESH_TRACK_LIN_VEL_XY_MEDIUM_MAX_LEVEL,
+                'max_cmd_speed':STAIR_EFFECTIVE_TRACK_MAX_SPEED_MPS,
+                'max_cmd_speed_terrains':mdp.STAIRS_UP_TERRAINS+mdp.STAIRS_DOWN_TERRAINS})
     track_ang_vel_z_exp=RewardTermCfg(func=go2_rewards.track_ang_vel_z_exp,weight=FRESH_TRACK_ANG_VEL_Z_WEIGHT,
         params={'command_name':'base_velocity','std':FRESH_TRACK_YAW_STD})
     ang_vel_z_err_l2=RewardTermCfg(func=mdp.ang_vel_z_err_l2,weight=FRESH_ANG_VEL_Z_ERR_L2_WEIGHT,
@@ -399,7 +402,9 @@ class FreshRewardsCfg(RewardsCfg):
                 'hold_l1_scale':FRESH_HILL_HOLD_L1_SCALE,
                 'hold_cmd_max':FRESH_HILL_HOLD_CMD_MAX,
                 'hold_deadband_mps':FRESH_HILL_HOLD_DEADBAND_MPS,
-                'hold_terrains':mdp.HILL_HOLD_TERRAINS})
+                'hold_terrains':mdp.HILL_HOLD_TERRAINS,
+                'max_cmd_speed':STAIR_EFFECTIVE_TRACK_MAX_SPEED_MPS,
+                'max_cmd_speed_terrains':mdp.STAIRS_UP_TERRAINS+mdp.STAIRS_DOWN_TERRAINS})
     lin_vel_z_l2=RewardTermCfg(func=mdp.non_climbing_lin_vel_z_l2,weight=-2.)
     ang_vel_xy_l2=RewardTermCfg(func=mdp.angular_xy,weight=FRESH_ANG_VEL_XY_L2_WEIGHT)
     # v0.6.0 power, copper-loss, 80 Nm hard-leg torque wall & linear opposing-brake/standing wheel fight suppression:

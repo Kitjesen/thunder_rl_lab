@@ -511,13 +511,29 @@ class CommandTests(unittest.TestCase):
         term.reset()
         lo_vx = term.command[:n_lo, 0]
         hi_vx = term.command[n_lo:, 0]
-        # L0-L6 stairs sample cleanly above 1.00 m/s up to 1.35 m/s while preserving [0.25, 0.50] low-speed reps
+        # L0-L6 stairs sample cleanly above 1.00 m/s up to 1.50 m/s while preserving [0.25, 0.50] low-speed reps
         self.assertGreater(int((lo_vx > 1.00).sum()), 20)
-        self.assertTrue(bool((lo_vx <= 1.351).all()))
+        self.assertTrue(bool((lo_vx <= 1.501).all()))
         self.assertGreater(int(((lo_vx >= 0.249) & (lo_vx <= 0.501)).sum()), 20)
         # L7-L9 extreme blind stairs stay strictly <= 0.95 m/s (matched to 0.85 m/s wheel lock deadband)
         self.assertTrue(bool((hi_vx <= 0.951).all()))
         self.assertTrue(bool((hi_vx >= -1.0e-6).all()))
+
+    def test_v011_stair_curriculum_caps_expected_distance_at_085_mps(self):
+        term, env, _ = fixture(("pyramid_stairs_inv", "flat"), counter=8000 * 24)
+        names = list(TERRAIN_COMMAND_SOURCE)
+        env.scene.terrain.terrain_types = torch.tensor([names.index("pyramid_stairs_inv"), names.index("flat")], dtype=torch.long)
+        env.scene.robot.data.root_lin_vel_b = NS(torch=torch.tensor([[0.58, 0.0, 0.0], [0.58, 0.0, 0.0]]))
+        term.reset()
+        term.velocity_command_b[:] = torch.tensor([[1.50, 0.0, 0.0], [1.50, 0.0, 0.0]])
+        env.episode_length_buf[:] = 10
+        env.common_step_counter += 1
+        term.accumulate(torch.tensor([0, 1]))
+        # Stair env integrates capped 0.85 * 0.02 = 0.017 m; flat env integrates full 1.50 * 0.02 = 0.030 m!
+        self.assertAlmostEqual(float(term.commanded_move_distance[0]), 0.85 * 0.02, places=6)
+        self.assertAlmostEqual(float(term.commanded_move_distance[1]), 1.50 * 0.02, places=6)
+        # Projected/commanded ratio on stairs is 0.58 / 0.85 = 0.682 >= 0.50 (zero fake demotion!)
+        self.assertGreater(float(term.projected_move_distance[0] / term.commanded_move_distance[0]), 0.65)
 
 
 if __name__ == "__main__":

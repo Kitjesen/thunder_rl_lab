@@ -120,8 +120,8 @@ from thunder_lab3.tasks.thunder.config import (
 
 class LocomotionV001OfflineTests(unittest.TestCase):
     def test_release_version_identifiers_and_cli_terrain_parity(self):
-        self.assertEqual(thunder_lab3.__version__, "0.1.0")
-        self.assertEqual(VERSION, "0.1.0")
+        self.assertEqual(thunder_lab3.__version__, "0.1.1")
+        self.assertEqual(VERSION, "0.1.1")
         self.assertEqual(LOCOMOTION_TASK_ID, "Thunder-Locomotion-v0")
         self.assertEqual(FRESH_TASK_ID, "Thunder-Locomotion-v0")
         self.assertEqual(LEGACY_TASK_ID, "Thunder-Newpose-Newton3-v0")
@@ -136,7 +136,7 @@ class LocomotionV001OfflineTests(unittest.TestCase):
         self.assertEqual(SOLVER_NJMAX, 512)
         self.assertEqual(MAX_INIT_TERRAIN_LEVEL, 5)
         self.assertEqual(STAIR_STEP_WIDTH_RANGE, (0.26, 0.30))
-        self.assertEqual(STAIR_COMMAND_RANGES, {"lin_vel_x": (-0.75, 1.20), "lin_vel_y": (-0.5, 0.5), "ang_vel_yaw": (-1.2, 1.2)})
+        self.assertEqual(STAIR_COMMAND_RANGES, {"lin_vel_x": (-0.75, 1.35), "lin_vel_y": (-0.5, 0.5), "ang_vel_yaw": (-1.2, 1.2)})
         self.assertEqual(STAIR_COMMAND_RESAMPLING_TIME_S, 10.0)
         self.assertEqual(STAIR_PROMOTION_AXIS_MIN_M, 3.3)
         self.assertEqual(STAIR_EXACT_GRID_RES_M, 0.025)

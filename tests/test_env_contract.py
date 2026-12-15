@@ -2538,7 +2538,7 @@ class FullContractTest(unittest.TestCase):
         self.assertAlmostEqual(STAIR_OMNI_CMD_PROB, 0.22, places=6)
         self.assertEqual(STAIR_UP_REVERSE_MAX_LEVEL, 5)
         self.assertAlmostEqual(STAIR_UP_REVERSE_CLIMB_PROB, 0.15, places=6)
-        self.assertEqual(STAIR_UP_COMMAND_RANGES["lin_vel_x"], (-0.75, 1.35))
+        self.assertEqual(STAIR_UP_COMMAND_RANGES["lin_vel_x"], (-0.75, 1.50))
         self.assertAlmostEqual(FRESH_HEIGHT_CLIMB_NOSE_MARGIN_M, 0.0, places=6)
         self.assertAlmostEqual(RAMP_STAIR_SEAM_SPAWN_PROB, 0.50, places=6)
         self.assertAlmostEqual(RAMP_STAIR_SEAM_HALF_Y_M, 0.10, places=6)
@@ -2962,7 +2962,7 @@ class FullContractTest(unittest.TestCase):
         from thunder_lab3.tasks.thunder.rsl_rl_cfg import ThunderFreshMoeCtsRunnerCfg
 
         self.assertAlmostEqual(MIRROR_LOSS_COEF, 8.0, places=6)
-        self.assertAlmostEqual(MIRROR_LOSS_L1_SCALE, 0.08, places=6)
+        self.assertAlmostEqual(MIRROR_LOSS_L1_SCALE, 0.07, places=6)
         self.assertAlmostEqual(FRESH_HIP_OVER_INWARD_L2_SCALE, 17.0, places=6)
         self.assertAlmostEqual(FRESH_WHEEL_GND_LAT_DEADBAND, 0.12, places=6)
         self.assertAlmostEqual(STAIR_STRAIGHT_YAW_DEADBAND_RAD, math.radians(1.0), places=6)
@@ -2974,7 +2974,7 @@ class FullContractTest(unittest.TestCase):
 
         runner_cfg = ThunderFreshMoeCtsRunnerCfg()
         self.assertAlmostEqual(runner_cfg.algorithm.mirror_loss_coef, 8.0, places=6)
-        self.assertAlmostEqual(runner_cfg.algorithm.mirror_loss_l1_scale, 0.08, places=6)
+        self.assertAlmostEqual(runner_cfg.algorithm.mirror_loss_l1_scale, 0.07, places=6)
 
         with patch('thunder_lab3.tasks.thunder.env_cfg.robot_cfg', return_value=None), \
                 patch('thunder_lab3.tasks.thunder.env_cfg.fresh_actions_cfg', return_value=None):
@@ -3289,7 +3289,7 @@ class FullContractTest(unittest.TestCase):
         self.assertEqual(sum(FRESH_TERRAIN_COL_COUNTS.values()), 32)
         self.assertAlmostEqual(FRESH_TOTAL_POWER_CAP_CLIMB_W, 620.0, places=6)
         self.assertEqual(FRESH_TOTAL_POWER_CAP_CLIMB_MAX_LEVEL, 6)
-        self.assertAlmostEqual(FRESH_STAIR_WHEEL_LOCK_LOW_LEVEL_DEADBAND_MPS, 1.35, places=6)
+        self.assertAlmostEqual(FRESH_STAIR_WHEEL_LOCK_LOW_LEVEL_DEADBAND_MPS, 1.05, places=6)
         self.assertEqual(FRESH_STAIR_WHEEL_LOCK_LOW_LEVEL_MAX_LEVEL, 6)
 
         with patch('thunder_lab3.tasks.thunder.env_cfg.robot_cfg', return_value=None), \
@@ -3363,18 +3363,64 @@ class FullContractTest(unittest.TestCase):
             FRESH_STAIR_WHEEL_LOCK_LOW_LEVEL_DEADBAND_MPS,
             MIRROR_LOSS_L1_SCALE,
             STAIR_DOWN_COMMAND_RANGES,
+            STAIR_EFFECTIVE_TRACK_MAX_SPEED_MPS,
             STAIR_UP_COMMAND_RANGES,
             STAIR_UP_HIGH_LEVEL_MAX_FWD_VX,
             STAIR_UP_HIGH_LEVEL_MIN_LEVEL,
             VERSION,
         )
-        self.assertEqual(VERSION, "0.1.0")
-        self.assertAlmostEqual(MIRROR_LOSS_L1_SCALE, 0.08, places=6)
-        self.assertEqual(STAIR_UP_COMMAND_RANGES["lin_vel_x"], (-0.75, 1.35))
-        self.assertEqual(STAIR_DOWN_COMMAND_RANGES["lin_vel_x"], (-0.75, 1.20))
-        self.assertAlmostEqual(FRESH_STAIR_WHEEL_LOCK_LOW_LEVEL_DEADBAND_MPS, 1.35, places=6)
+        self.assertEqual(VERSION, "0.1.1")
+        self.assertAlmostEqual(MIRROR_LOSS_L1_SCALE, 0.07, places=6)
+        self.assertEqual(STAIR_UP_COMMAND_RANGES["lin_vel_x"], (-0.75, 1.50))
+        self.assertEqual(STAIR_DOWN_COMMAND_RANGES["lin_vel_x"], (-0.75, 1.35))
+        self.assertAlmostEqual(FRESH_STAIR_WHEEL_LOCK_LOW_LEVEL_DEADBAND_MPS, 1.05, places=6)
+        self.assertAlmostEqual(STAIR_EFFECTIVE_TRACK_MAX_SPEED_MPS, 0.85, places=6)
         self.assertEqual(STAIR_UP_HIGH_LEVEL_MIN_LEVEL, 7)
         self.assertAlmostEqual(STAIR_UP_HIGH_LEVEL_MAX_FWD_VX, 0.95, places=6)
+
+        with patch('thunder_lab3.tasks.thunder.env_cfg.robot_cfg', return_value=None), \
+                patch('thunder_lab3.tasks.thunder.env_cfg.fresh_actions_cfg', return_value=None):
+            fresh_v011 = ThunderFreshEnvCfg()
+        self.assertAlmostEqual(fresh_v011.rewards.track_lin_vel_xy_exp.params['max_cmd_speed'], 0.85, places=6)
+        self.assertAlmostEqual(fresh_v011.rewards.velocity_stall_penalty.params['max_cmd_speed'], 0.85, places=6)
+
+        class _Scene(dict):
+            pass
+
+        sc = _Scene(robot=NS(data=NS(root_lin_vel_b=NS(torch=torch.tensor([[0.58, 0.0, 0.0], [0.58, 0.0, 0.0]])))))
+        sc.terrain = NS(
+            cfg=NS(terrain_type='generator', terrain_generator=NS(sub_terrains={'pyramid_stairs_inv': None, 'flat': None})),
+            terrain_types=torch.tensor([0, 1]),
+            terrain_levels=torch.tensor([6, 6]),
+        )
+        cmd_term = NS(heading_error=lambda: torch.zeros(2))
+        env = NS(
+            num_envs=2,
+            device=torch.device('cpu'),
+            scene=sc,
+            episode_length_buf=torch.tensor([50, 50]),
+            command_manager=NS(
+                get_command=lambda _: torch.tensor([[1.50, 0.0, 0.0], [1.50, 0.0, 0.0]]),
+                get_term=lambda _: cmd_term,
+            ),
+        )
+        masks = {'pyramid_stairs_inv': torch.tensor([True, False]), 'flat': torch.tensor([False, True])}
+        with patch.object(mdp, 'get_terrain_masks', return_value=masks):
+            trk = mdp.intended_track_lin_vel_xy_exp(
+                env, std=0.50, smooth_std=0.30, smooth_terrains=('flat',),
+                medium_std=0.38, medium_level_gated_terrains=('pyramid_stairs_inv',), medium_max_level=6,
+                max_cmd_speed=0.85, max_cmd_speed_terrains=('pyramid_stairs_inv',),
+            )
+            stl = mdp.velocity_stall_penalty(
+                env, target_ratio=0.50, flat_target_ratio=0.92,
+                stairs_up_low_target_ratio=0.54, stairs_up_low_terrains=('pyramid_stairs_inv',),
+                stairs_up_low_max_level=6,
+                max_cmd_speed=0.85, max_cmd_speed_terrains=('pyramid_stairs_inv',),
+            )
+        self.assertGreater(float(trk[0]), 0.59)
+        self.assertAlmostEqual(float(stl[0]), 0.0, places=6)
+        self.assertLess(float(trk[1]), 0.01)
+        self.assertGreater(float(stl[1]), 0.50)
 
 
 if __name__=='__main__':unittest.main()

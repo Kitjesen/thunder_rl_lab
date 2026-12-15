@@ -682,6 +682,8 @@ def intended_track_lin_vel_xy_exp(
     medium_terrains: tuple[str, ...] | None = None,
     medium_level_gated_terrains: tuple[str, ...] | None = None,
     medium_max_level: int | None = None,
+    max_cmd_speed: float | None = None,
+    max_cmd_speed_terrains: tuple[str, ...] | None = None,
 ) -> torch.Tensor:
     """Exponential XY velocity tracking evaluated in the intended-heading frame.
 
@@ -689,8 +691,16 @@ def intended_track_lin_vel_xy_exp(
     - ``std`` (default 0.50): calm baseline on extreme blind L7-L9 stairs & rough/pavers;
     - ``medium_std`` (e.g. 0.40): sharper tracking on slopes, crossfall, curbs, downstairs & L0-L6 upstairs;
     - ``smooth_std`` (e.g. 0.30): tightest tracking strictly on flat ground.
+    When ``max_cmd_speed`` and ``max_cmd_speed_terrains`` are set (e.g. 0.85 m/s on stairs), high
+    joystick inputs (1.0-1.5 m/s) remain intact in policy observations while the physical tracking
+    target smoothly caps to ``max_cmd_speed`` along the commanded direction (exact L/R symmetric).
     """
     cmd_xy = env.command_manager.get_command(command_name)[:, :2]
+    if max_cmd_speed is not None and max_cmd_speed_terrains:
+        on_cap = _terrain_type_mask(env, max_cmd_speed_terrains)
+        cmd_norm = torch.linalg.vector_norm(cmd_xy, dim=1, keepdim=True).clamp_min(1.0e-6)
+        cap_scale = torch.clamp(float(max_cmd_speed) / cmd_norm, max=1.0)
+        cmd_xy = torch.where(on_cap.unsqueeze(1), cmd_xy * cap_scale, cmd_xy)
     vel_xy = intended_lin_vel_xy(env, command_name=command_name)
     err_sq = torch.sum(torch.square(cmd_xy - vel_xy), dim=1)
     var: float | torch.Tensor = float(std) ** 2
@@ -749,6 +759,8 @@ def velocity_stall_penalty(
     hold_cmd_max: float = 0.05,
     hold_deadband_mps: float = 0.04,
     hold_terrains=None,
+    max_cmd_speed: float | None = None,
+    max_cmd_speed_terrains: tuple[str, ...] | None = None,
 ) -> torch.Tensor:
     """Penalize stalling/U-turning below ``target_ratio`` and optional hill-hold drift on stairs/slopes.
 
@@ -764,9 +776,13 @@ def velocity_stall_penalty(
     cmd = env.command_manager.get_command(command_name)
     cmd_xy = cmd[:, :2]
     cmd_speed = torch.linalg.vector_norm(cmd_xy, dim=1)
+    eff_cmd_speed = cmd_speed
+    if max_cmd_speed is not None and max_cmd_speed_terrains:
+        on_cap = _terrain_type_mask(env, max_cmd_speed_terrains)
+        eff_cmd_speed = torch.where(on_cap, cmd_speed.clamp(max=float(max_cmd_speed)), cmd_speed)
     vel_xy = intended_lin_vel_xy(env, command_name=command_name)
     v_proj = (vel_xy[:, 0] * cmd_xy[:, 0] + vel_xy[:, 1] * cmd_xy[:, 1]) / cmd_speed.clamp_min(1.0e-6)
-    ratio = v_proj / cmd_speed.clamp_min(1.0e-6)
+    ratio = v_proj / eff_cmd_speed.clamp_min(1.0e-6)
     eff_ratio = torch.full_like(ratio, max(float(target_ratio), 1.0e-3))
     if smooth_target_ratio is not None:
         s_terrains = SMOOTH_ROLLING_TERRAINS if smooth_terrains is None else smooth_terrains

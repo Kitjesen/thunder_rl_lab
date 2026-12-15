@@ -13,7 +13,7 @@ import numpy as np
 import torch
 
 # Release version, task & schema identifiers
-VERSION = "0.1.0"
+VERSION = "0.1.1"
 LOCOMOTION_TASK_ID = "Thunder-Locomotion-v0"
 LEGACY_TASK_ID = "Thunder-Newpose-Newton3-v0"
 EXPERIMENT_NAME = "thunder_locomotion"
@@ -36,7 +36,7 @@ STUDENT_ENC_LR_FINAL = 3.0e-4
 WARMSTART_STUDENT_ENC_LR_FINAL = 1.0e-4  # v0.7.4: gentle blind MoE encoder polish (1.6e-4 -> 1.0e-4 over 200..1800)
 TEACHER_ENV_RATIO = 0.40              # v0.7.4: proven 40% full-radar L9 Teacher + 60% blind Student tactile ratio
 MIRROR_LOSS_COEF = 8.0                # v0.7.10: restored exact v0.7.7 L2 mirror weight (v0.7.8/7.9 12.0+0.15 L1 drowned late-anneal PPO gradients)
-MIRROR_LOSS_L1_SCALE = 0.08           # v0.1.0: 2x mu-only Charbonnier L1 (slope 0.64 vs 0.32: cures -4..-7 deg right drift without crushing std/L9)
+MIRROR_LOSS_L1_SCALE = 0.07           # v0.1.1: balanced mu-only Charbonnier L1 (slope 0.56: cures -4..-7 deg right drift while preserving full L7-L9 agility)
 STUDENT_PPO_GRAD_COEF = 0.30          # v0.7.4: proven calm tactile PPO gradient into student_moe_encoder (matches v0.6.7 stability)
 WARMSTART_MAX_LEARNING_RATE = 1.6e-4  # v0.7.4: gentle polish LR cap preserving v0.6.7 L7 8/8, L9 4/8 & 4/9-5/9 4-wheel rolling
 WARMSTART_STAIR_HIGH_LEVEL_FRACTION = 0.50  # v0.5.6+: heavy L7-L9 stair stratification so blind Student masters L9 Step 1-2 belly clearance
@@ -294,7 +294,7 @@ FRESH_ROUGH_STRIDE_REAR_SCALE = 2.0          # 2x rear-leg stride weight (L/R sy
 FRESH_ROUGH_STRIDE_STUTTER_SCALE = 0.60      # Anti-chatter guard: curbs 20-60 ms edge-graze bounce taps
 FRESH_STAIR_WHEEL_LOCK_WEIGHT = -0.8         # Directional stair wheel discipline: level-gated <=1.05 L0-L6 / <=0.85 L7-L9, 5x back-roll lock & 0.15 airborne stop
 FRESH_STAIR_WHEEL_LOCK_DEADBAND_MPS = 0.85   # v0.7.7+: exact 0.85 m/s rim cap on L7-L9 extreme stairs, downstairs & boxes (protects blind L7-L9 & E13)
-FRESH_STAIR_WHEEL_LOCK_LOW_LEVEL_DEADBAND_MPS = 1.35  # v0.1.0: matches 1.35 m/s L0-L6 stair speed band (L7-L9 extreme blind stairs stay 0.85 m/s!)
+FRESH_STAIR_WHEEL_LOCK_LOW_LEVEL_DEADBAND_MPS = 1.05  # v0.1.1: restored proven v0.7.12 1.05 m/s L0-L6 wheel cap (stops 1.35 m/s riser ramming!)
 FRESH_STAIR_WHEEL_LOCK_LOW_LEVEL_MAX_LEVEL = 6
 FRESH_STAIR_WHEEL_LOCK_AIR_DEADBAND_MPS = 0.15  # Airborne stair tire brake deadband (m/s): stops tire spin before touchdown
 FRESH_STAIR_WHEEL_LOCK_GND_SCALE = 1.0
@@ -479,18 +479,19 @@ BOXES_MAX_ADJACENT_DROP_M = 0.20
 # L6-L9 (18-25 cm) upstairs tiles stay 100% forward/omni so extreme blind stair mastery is never demoted by reverse belly slams,
 # while L0-L5 (5-16 cm) upstairs tiles retain a 15% demotion-exempt pure-reverse-climb slice to learn rear-leg reverse lift cleanly.
 STAIR_UP_MIN_FWD_VX = 0.25
+STAIR_EFFECTIVE_TRACK_MAX_SPEED_MPS = 0.85   # v0.1.1: self-governed physical stair target speed for tracking, stall floor & curriculum under 1.0-1.5 m/s joystick inputs!
 STAIR_UP_HIGH_LEVEL_MIN_LEVEL = 7
-STAIR_UP_HIGH_LEVEL_MAX_FWD_VX = 0.95        # v0.1.0: protects L7-L9 (23-25 cm) blind stairs from 1.35 m/s wall-slams while L0-L6 train full 0.25-1.35 m/s!
+STAIR_UP_HIGH_LEVEL_MAX_FWD_VX = 0.95        # v0.1.0+: protects L7-L9 (23-25 cm) blind stairs from extreme high-speed wall-slams while L0-L6 train full 0.25-1.50 m/s!
 STAIR_UP_REVERSE_CLIMB_PROB = 0.15
 STAIR_UP_REVERSE_MAX_LEVEL = 5
 STAIR_UP_REVERSE_VX_RANGE = (-0.65, -0.35)
 STAIR_UP_COMMAND_RANGES = {
-    "lin_vel_x": (-0.75, 1.35),              # v0.1.0: locks in full 0.25-1.35 m/s stair speed band on L0-L6 (v0.7.12 m2000 natively clears 0.25-1.50 m/s)
+    "lin_vel_x": (-0.75, 1.50),              # v0.1.1: full 0.25-1.50 m/s stair obs coverage on L0-L6 with 0.85 m/s physical self-governing reward/curriculum cap!
     "lin_vel_y": (-0.5, 0.5),
     "ang_vel_yaw": (-1.2, 1.2),
 }
 STAIR_DOWN_COMMAND_RANGES = {
-    "lin_vel_x": (-0.75, 1.20),              # v0.1.0: widens downstairs forward command band to 1.20 m/s
+    "lin_vel_x": (-0.75, 1.35),              # v0.1.1: full 1.35 m/s downstairs obs coverage with 0.85 m/s physical self-governing reward/curriculum cap!
     "lin_vel_y": (-0.5, 0.5),
     "ang_vel_yaw": (-1.2, 1.2),
 }

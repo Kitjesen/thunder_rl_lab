@@ -32,6 +32,7 @@ from .config import (
     STAIR_COMMAND_RANGES,
     STAIR_COMMAND_RESAMPLING_TIME_S,
     STAIR_DOWN_COMMAND_RANGES,
+    STAIR_EFFECTIVE_TRACK_MAX_SPEED_MPS,
     STAIR_OMNI_CMD_PROB,
     STAIR_PROMOTION_AXIS_MIN_M,
     STAIR_STRAIGHT_CMD_PROB,
@@ -571,8 +572,14 @@ class ThunderRLGymVelocityCommand(TerrainProgress, RLGymVelCommand):
             progress_speed = torch.clamp(torch.sum(vel_int * cmd_dir, dim=1), min=0.0)
             dt = float(self._env.step_dt)
             zeros = torch.zeros_like(progress_speed)
+            on_stair = (stairs(self._env) | ramp_stairs(self._env))[ids]
+            eff_cmd_speed = torch.where(
+                on_stair,
+                cmd_speed.clamp(max=float(STAIR_EFFECTIVE_TRACK_MAX_SPEED_MPS)),
+                cmd_speed,
+            )
             self.projected_move_distance[ids] += torch.where(valid_cmd, progress_speed * dt, zeros)
-            self.commanded_move_distance[ids] += torch.where(valid_cmd, cmd_speed * dt, zeros)
+            self.commanded_move_distance[ids] += torch.where(valid_cmd, eff_cmd_speed * dt, zeros)
         else:
             prev_prog = self.travel_progress[ids].clone()
             prev_exp = self.travel_expected[ids].clone()
