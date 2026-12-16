@@ -350,10 +350,7 @@ class FullContractTest(unittest.TestCase):
             hold_deadband_mps=FRESH_HILL_HOLD_DEADBAND_MPS,
             hold_terrains=mdp.HILL_HOLD_TERRAINS,
             max_cmd_speed=0.78,
-            max_cmd_speed_terrains=mdp.STAIRS_UP_TERRAINS + mdp.STAIRS_DOWN_TERRAINS,
-            height_sensor_cfg=HEIGHT_SCANNER,
-            local_flat_x=FRESH_LOCAL_FLAT_X,
-            local_flat_max_ptp_m=FRESH_LOCAL_FLAT_MAX_PTP_M))
+            max_cmd_speed_terrains=mdp.STAIRS_UP_TERRAINS + mdp.STAIRS_DOWN_TERRAINS))
         self.assertFalse(hasattr(old,'velocity_stall_penalty'))
         self.assertEqual(fresh.action_smoothness_l2.weight,FRESH_ACTION_SMOOTHNESS_L2_WEIGHT)
         self.assertEqual(fresh.joint_torques_l2.weight,FRESH_JOINT_TORQUES_L2_WEIGHT)
@@ -489,10 +486,7 @@ class FullContractTest(unittest.TestCase):
             'medium_level_gated_terrains':FRESH_TRACK_LIN_VEL_XY_MEDIUM_LEVEL_GATED_TERRAINS,
             'medium_max_level':FRESH_TRACK_LIN_VEL_XY_MEDIUM_MAX_LEVEL,
             'max_cmd_speed':0.78,
-            'max_cmd_speed_terrains':mdp.STAIRS_UP_TERRAINS+mdp.STAIRS_DOWN_TERRAINS,
-            'height_sensor_cfg':HEIGHT_SCANNER,
-            'local_flat_x':FRESH_LOCAL_FLAT_X,
-            'local_flat_max_ptp_m':FRESH_LOCAL_FLAT_MAX_PTP_M})
+            'max_cmd_speed_terrains':mdp.STAIRS_UP_TERRAINS+mdp.STAIRS_DOWN_TERRAINS})
         self.assertEqual(fresh.track_ang_vel_z_exp.params,{'command_name':'base_velocity','std':FRESH_TRACK_YAW_STD})
         self.assertEqual(fresh.action_rate_l2.params,{'max_penalty':20.})
         self.assertEqual(fresh.action_smoothness_l2.params,{'max_penalty':50.})
@@ -2544,7 +2538,7 @@ class FullContractTest(unittest.TestCase):
         self.assertAlmostEqual(FRESH_ASYMMETRIC_MAX_ROLL_DEG, 8.0, places=6)
         self.assertAlmostEqual(FRESH_WHEEL_GND_LAT_DEADBAND, 0.12, places=6)
         self.assertAlmostEqual(FRESH_WHEEL_GND_LAT_MANEUVER_DEADBAND, 0.22, places=6)
-        self.assertAlmostEqual(STAIR_STRAIGHT_CMD_PROB, 0.55, places=6)
+        self.assertAlmostEqual(STAIR_STRAIGHT_CMD_PROB, 0.45, places=6)
         self.assertAlmostEqual(STAIR_OMNI_CMD_PROB, 0.22, places=6)
         self.assertEqual(STAIR_UP_REVERSE_MAX_LEVEL, 5)
         self.assertAlmostEqual(STAIR_UP_REVERSE_CLIMB_PROB, 0.15, places=6)
@@ -3379,7 +3373,7 @@ class FullContractTest(unittest.TestCase):
             STAIR_UP_HIGH_LEVEL_MIN_LEVEL,
             VERSION,
         )
-        self.assertEqual(VERSION, "0.1.3")
+        self.assertEqual(VERSION, "0.1.4")
         self.assertAlmostEqual(MIRROR_LOSS_L1_SCALE, 0.07, places=6)
         self.assertEqual(STAIR_UP_COMMAND_RANGES["lin_vel_x"], (-0.75, 1.50))
         self.assertEqual(STAIR_DOWN_COMMAND_RANGES["lin_vel_x"], (-0.75, 1.35))

@@ -13,7 +13,7 @@ import numpy as np
 import torch
 
 # Release version, task & schema identifiers
-VERSION = "0.1.3"
+VERSION = "0.1.4"
 LOCOMOTION_TASK_ID = "Thunder-Locomotion-v0"
 LEGACY_TASK_ID = "Thunder-Newpose-Newton3-v0"
 EXPERIMENT_NAME = "thunder_locomotion"
@@ -334,7 +334,7 @@ STAIRS_DOWN_IMPACT_THRESHOLD_N = 750.0
 STAIRS_DOWN_IMPACT_SCALE_N = 300.0
 STAIRS_DOWN_MAX_VZ_MPS = 0.85
 STAIRS_DOWN_SOFT_DESCENT_MAX_PENALTY = 6.0
-STAIR_STRAIGHT_CMD_PROB = 0.55               # v0.1.3: stronger pure straight (vy=wz=0) stair/obstacle share with zero 3-axis (vx+vy+wz) pollution
+STAIR_STRAIGHT_CMD_PROB = 0.45               # v0.1.4: balanced straight share with zero 3-axis (vx+vy+wz) pollution and full oblique/E-stop coverage
 STAIR_OMNI_CMD_PROB = 0.22                   # v0.7.3: exact v0.6.7 dedicated omnidirectional stair drills share
 STAIR_COUPLED_MAX_VX_MPS = 0.80              # v0.1.3: cap coupled (vx+vy or vx+wz) stair speed to prevent (1.50, +-0.50, +-1.20) corner slams
 STAIR_UP_HIGH_LEVEL_COUPLED_MAX_VY_MPS = 0.35    # v0.1.3: clean L7-L9 diagonal climb lateral cap (pure omni keeps full 0.50)
