@@ -507,6 +507,29 @@ class FreshRunnerTests(unittest.TestCase):
             expected_distill_n = s_orig * 2 + expected_n_t_mix * 2
             self.assertIn(expected_distill_n, captured_shapes)
 
+    def test_v013_dual_clip_ppo_prevents_exp_overflow_nan_on_extreme_negative_adv_outlier(self):
+        env = NativeSyntheticEnv()
+        cfg = runner_config()
+        cfg["algorithm"]["num_learning_epochs"] = 2
+        cfg["algorithm"]["num_mini_batches"] = 2
+        with tempfile.TemporaryDirectory(prefix="thunder_dualclip_cpu_") as directory:
+            runner = ThunderMoeCtsRunner(env, cfg, directory, "cpu")
+            alg = runner.alg
+            obs = env.get_observations()
+            for _ in range(cfg["num_steps_per_env"]):
+                actions = alg.act(obs)
+                obs, rewards, dones, extras = env.step(actions)
+                alg.process_env_step(obs, rewards, dones, extras)
+            alg.compute_returns(obs)
+            # Inject an extreme log_ratio (+250 > FP32 exp overflow 88.7) on a negative-advantage sample
+            alg.storage.actions_log_prob[0, 0, 0] -= 250.0
+            alg.storage.advantages[0, 0, 0] = -2.0
+            losses = alg.update()
+            self.assertTrue(all(math.isfinite(v) for v in losses.values()))
+            self.assertLess(losses["surrogate"], 10.0)
+            self.assertTrue(all(torch.isfinite(p).all() for p in alg.policy.parameters()))
+            self.assertTrue(bool((alg.policy.std >= 0.02).all()))
+
 
 if __name__ == "__main__":
     unittest.main()

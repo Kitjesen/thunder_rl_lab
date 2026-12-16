@@ -365,14 +365,23 @@ class MoECTS(BaseAlgorithm):
                         self._apply_adaptive_lr_step(kl_mean)
                         mid_iter_damped = True
 
-                ratio = torch.exp(actions_log_prob_batch - old_actions_log_prob_batch.squeeze(-1))
-                surrogate = -advantages_batch.squeeze(-1) * ratio
-                surrogate_clipped = -advantages_batch.squeeze(-1) * torch.clamp(
+                log_ratio = (actions_log_prob_batch - old_actions_log_prob_batch.squeeze(-1)).clamp(-20.0, 20.0)
+                ratio = torch.exp(log_ratio)
+                adv = advantages_batch.squeeze(-1)
+                surrogate = -adv * ratio
+                surrogate_clipped = -adv * torch.clamp(
                     ratio,
                     1.0 - self.clip_param,
                     1.0 + self.clip_param,
                 )
                 surrogate_losses = torch.max(surrogate, surrogate_clipped)
+                # Dual-Clip PPO (Ye et al., AAAI 2020): cap negative-advantage tail outliers (ratio > 3.0)
+                # so single-sample high-leverage spikes at converged std (~0.13) never explode gradients or NaN.
+                surrogate_losses = torch.where(
+                    adv < 0.0,
+                    torch.minimum(surrogate_losses, -3.0 * adv),
+                    surrogate_losses,
+                )
                 surrogate_loss = (
                     surrogate_losses[:teacher_samples].mean() + surrogate_losses[teacher_samples:student_stop].mean()
                 )
@@ -426,19 +435,28 @@ class MoECTS(BaseAlgorithm):
                 loss.backward()
                 if self.is_multi_gpu:
                     self.reduce_parameters()
-                nn.utils.clip_grad_norm_(ppo_params, self.max_grad_norm)
-                self.optimizer.step()
+                ppo_grad_norm = nn.utils.clip_grad_norm_(ppo_params, self.max_grad_norm)
+                if torch.isfinite(loss) and torch.isfinite(ppo_grad_norm):
+                    self.optimizer.step()
+                    if (
+                        not self.policy.state_dependent_std
+                        and self.policy.noise_std_type == "scalar"
+                        and hasattr(self.policy, "std")
+                    ):
+                        with torch.no_grad():
+                            self.policy.std.clamp_(min=0.02)
                 if use_student_ppo_grad:
-                    nn.utils.clip_grad_norm_(stu_params, self.max_grad_norm)
-                    base_lrs = [group["lr"] for group in self.optimizer_stu_enc.param_groups]
-                    ppo_lr = self.student_ppo_grad_coef * float(self.learning_rate)
-                    try:
-                        for group, base_lr in zip(self.optimizer_stu_enc.param_groups, base_lrs):
-                            group["lr"] = min(float(base_lr), ppo_lr)
-                        self.optimizer_stu_enc.step()
-                    finally:
-                        for group, base_lr in zip(self.optimizer_stu_enc.param_groups, base_lrs):
-                            group["lr"] = base_lr
+                    stu_grad_norm = nn.utils.clip_grad_norm_(stu_params, self.max_grad_norm)
+                    if torch.isfinite(loss) and torch.isfinite(stu_grad_norm):
+                        base_lrs = [group["lr"] for group in self.optimizer_stu_enc.param_groups]
+                        ppo_lr = self.student_ppo_grad_coef * float(self.learning_rate)
+                        try:
+                            for group, base_lr in zip(self.optimizer_stu_enc.param_groups, base_lrs):
+                                group["lr"] = min(float(base_lr), ppo_lr)
+                            self.optimizer_stu_enc.step()
+                        finally:
+                            for group, base_lr in zip(self.optimizer_stu_enc.param_groups, base_lrs):
+                                group["lr"] = base_lr
 
                 totals["value"] += value_loss.detach()
                 totals["surrogate"] += surrogate_loss.detach()
@@ -542,8 +560,9 @@ class MoECTS(BaseAlgorithm):
                 student_loss.backward()
                 if self.is_multi_gpu:
                     self.reduce_parameters()
-                nn.utils.clip_grad_norm_(stu_params, self.max_grad_norm)
-                self.optimizer_stu_enc.step()
+                stu_distill_grad_norm = nn.utils.clip_grad_norm_(stu_params, self.max_grad_norm)
+                if torch.isfinite(student_loss) and torch.isfinite(stu_distill_grad_norm):
+                    self.optimizer_stu_enc.step()
                 totals["mean_latent_loss"] += latent_loss.detach()
                 totals["mean_load_balance_loss"] += load_balance_loss.detach()
                 student_updates += 1
@@ -589,10 +608,12 @@ class MoECTS(BaseAlgorithm):
         mask: torch.Tensor,
     ) -> torch.Tensor:
         with torch.inference_mode():
+            sig = sigma[mask].clamp_min(1.0e-5)
+            old_sig = old_sigma[mask].clamp_min(1.0e-5)
             kl = torch.sum(
-                torch.log(sigma[mask] / old_sigma[mask] + 1.0e-5)
-                + (torch.square(old_sigma[mask]) + torch.square(old_mu[mask] - mu[mask]))
-                / (2.0 * torch.square(sigma[mask]))
+                torch.log(sig / old_sig + 1.0e-5)
+                + (torch.square(old_sig) + torch.square(old_mu[mask] - mu[mask]))
+                / (2.0 * torch.square(sig))
                 - 0.5,
                 dim=-1,
             )
@@ -606,7 +627,7 @@ class MoECTS(BaseAlgorithm):
         if self.desired_kl is None or self.schedule != "adaptive":
             return
         with torch.inference_mode():
-            if self.gpu_global_rank == 0:
+            if self.gpu_global_rank == 0 and torch.isfinite(kl_mean):
                 if kl_mean > self.desired_kl * 2.0:
                     self.learning_rate = max(1.0e-5, self.learning_rate / 1.5)
                 elif 0.0 < kl_mean < self.desired_kl / 2.0:
