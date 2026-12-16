@@ -447,12 +447,14 @@ class BodyHeightVelocityCommand(CommandTerm):
         out[:, 1] = out[:, 1].clamp(-vy_hi, vy_hi)
         out[:, 2] = out[:, 2].clamp(-wz_hi, wz_hi)
 
-        # Flat terrain-level speed scaling (L0 = 0.65x -> L9 = 1.00x full 3.0 m/s sprint)
+        # Flat terrain-level speed scaling (L0 = 0.72x -> L9 = 1.00x); preserve raw >4.2 m/s hyper-sprint commands on L5+
         terrain = getattr(getattr(self._env, "scene", None), "terrain", None)
         levels = getattr(terrain, "terrain_levels", None)
         if levels is not None and self.cfg.play_mode is None:
             flat_speed_scale, _, _ = flat_level_difficulty_scales(levels[ids])
-            scale_t = torch.where(is_flat, flat_speed_scale.to(dtype=out.dtype), torch.ones_like(out[:, 0]))
+            is_hi_lvl = levels[ids] >= 5
+            eff_scale = torch.where(is_hi_lvl & (out[:, 0] >= 4.20), torch.ones_like(flat_speed_scale), flat_speed_scale)
+            scale_t = torch.where(is_flat, eff_scale.to(dtype=out.dtype), torch.ones_like(out[:, 0]))
             out = out * scale_t.unsqueeze(1)
 
         # Low-crouch height-aware kinematic attenuation (keeps forward drive brisk while capping lateral splay)
@@ -536,7 +538,7 @@ class BodyHeightVelocityCommand(CommandTerm):
                 & (~is_yaw)
                 & (~is_lat)
                 & (u < p5)
-                & (torch.rand(k, device=dev) < 0.22)
+                & (torch.rand(k, device=dev) < 0.45)
             )
             is_str = is_str | boost_hyper_str
             is_still = is_still & (~boost_hyper_str)
@@ -939,9 +941,10 @@ def bodyheight_terrain_levels(env, env_ids) -> dict[str, torch.Tensor]:
         flat_wedge_lim = torch.where(had_hyper, 0.065, 0.032)
         flat_h_lim = torch.where(had_hyper, 0.085, 0.035)
         flat_h_down = torch.where(had_hyper, 0.16, 0.09)
+        flat_dist_ratio = torch.where(had_hyper, 0.60, 0.70)
         flat_wedge_ok = (~has_wedge) | (mean_wedge <= flat_wedge_lim)
         uneven_wedge_ok = (~has_wedge) | (mean_wedge <= 0.048)
-        flat_moving_ok = h_valid & flat_wedge_ok & (cmd_dist >= 2.0) & (proj_dist >= 0.70 * cmd_dist) & yaw_ok & (mean_h_err <= flat_h_lim)
+        flat_moving_ok = h_valid & flat_wedge_ok & (cmd_dist >= 2.0) & (proj_dist >= flat_dist_ratio * cmd_dist) & yaw_ok & (mean_h_err <= flat_h_lim)
         flat_still_ok = h_valid & flat_wedge_ok & (cmd_dist < 2.0) & yaw_ok & (mean_h_err <= 0.030)
         flat_up = (~fell) & (flat_moving_ok | flat_still_ok)
         flat_down = fell | yaw_fail | ((cmd_dist >= 2.0) & (proj_dist < 0.40 * cmd_dist)) | (mean_h_err > flat_h_down)

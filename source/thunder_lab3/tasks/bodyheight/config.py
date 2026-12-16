@@ -161,15 +161,15 @@ WHISPER_YAW_TARGET_LIFT_M = 0.012      # Micro-skim 1.2 cm ceiling for 0.30-0.52
 VEL_STANDSTILL_PROB = 0.08
 VEL_PURE_YAW_PROB = 0.20
 VEL_PURE_LATERAL_PROB = 0.12
-VEL_STRAIGHT_PROB = 0.28
-VEL_CARVE_PROB = 0.08
-VEL_OMNI_PROB = 0.06
+VEL_STRAIGHT_PROB = 0.30
+VEL_CARVE_PROB = 0.07
+VEL_OMNI_PROB = 0.05
 VEL_BURST_PROB = 0.18
 VEL_BURST_MIN_ITER = 200.0
-VEL_LOW_SPEED_BAND_PROB = 0.18
+VEL_LOW_SPEED_BAND_PROB = 0.16
 VEL_LOW_SPEED_RANGE_MPS = (0.20, 0.80)
-VEL_SPRINT_BAND_PROB = 0.50
-VEL_SPRINT_BAND_RANGE_MPS = (3.60, 6.50)
+VEL_SPRINT_BAND_PROB = 0.58
+VEL_SPRINT_BAND_RANGE_MPS = (4.20, 6.50)
 
 # Calm, soft-landing diagonal stepping for elevated lateral strafing (v0.4.4: 0.08-0.25 m spot-yaw & curves 100% planted; 0.29-0.52 m whisper-soft 1.6 cm skim)
 YAW_STALL_MIN_CMD_RAD_S = 0.25
@@ -309,7 +309,7 @@ DRY_FLOOR_FRICTION_RANGE = (0.65, 1.60)    # 45% dry indoor concrete -> rough ou
 FLOOR_FRICTION_CLAMP_RANGE = (0.10, 1.80)  # Allows true mu = 0.12 without being clamped to 0.18
 
 # Flat terrain-level (L0..L9) meaningful difficulty scaling
-FLAT_LEVEL_SPEED_MIN_SCALE = 0.60          # L0 = 60% (3.90 m/s) -> L3 = 73% (4.77 m/s) -> L9 = 100% (6.50 m/s hyper-sprint)
+FLAT_LEVEL_SPEED_MIN_SCALE = 0.72          # L0 = 72% (4.68 m/s) -> L5 = 88% (5.69 m/s) -> L9 = 100% (6.50 m/s hyper-sprint)
 FLAT_LEVEL_RAMP_MAX_LO_MPS = 0.30          # L0 max height ramp 0.30 m/s -> L9 full 0.55 m/s drop
 FLAT_LEVEL_BURST_PROB_RANGE = (0.10, 0.18) # L0 10% -> L9 18% rapid e-stop/launch/reversal/speed-shift/yaw-reversal bursts
 

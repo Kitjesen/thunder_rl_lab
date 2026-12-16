@@ -362,7 +362,7 @@ def test_bodyheight_config_and_fk_symmetry():
 
     # v0.3.0 flat L0..L9 difficulty scales and slippery-floor DR bounds
     sp, rm, bp = flat_level_difficulty_scales(torch.tensor([0, 9]))
-    assert abs(sp[0].item() - 0.60) < 1e-5 and abs(sp[1].item() - 1.0) < 1e-5
+    assert abs(sp[0].item() - 0.72) < 1e-5 and abs(sp[1].item() - 1.0) < 1e-5
     assert rm[0].item() < rm[1].item()
     assert bp[0].item() < bp[1].item()
     assert abs((SLICK_FLOOR_FRICTION_PROB + SPLIT_FLOOR_FRICTION_PROB) - 0.55) < 1e-6

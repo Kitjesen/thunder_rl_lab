@@ -305,10 +305,10 @@ class BodyHeightRewardsCfg:
     )
     hyper_sprint_stride_bonus = RewardTermCfg(
         func=bodyheight_hyper_sprint_stride_bonus,
-        weight=1.6,
+        weight=3.2,
         params={
             "asset_cfg": LEGS,
-            "wheel_asset_cfg": WHEELS,
+            "wheel_asset_cfg": WHEEL_SLIP_ROBOT,
             "sensor_cfg": WHEEL_CONTACTS,
             "vel_command_name": "base_velocity",
             "height_command_name": "body_height",

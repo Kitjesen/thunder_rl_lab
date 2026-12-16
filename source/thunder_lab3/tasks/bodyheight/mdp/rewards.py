@@ -379,10 +379,11 @@ def track_body_height_exp(
     h_actual, active = get_bodyheight_ground_tracker(env).update(env)
     h_cmd = env.command_manager.get_command(command_name)[:, 0]
     hg = _flat_hyper_sprint_gate(env, command_name, vel_command_name, dtype=h_cmd.dtype)
-    eff_narrow = float(narrow_std) + 0.045 * hg
+    eff_narrow = float(narrow_std) + 0.095 * hg
+    eff_wide = float(wide_std) + 0.090 * hg
     err_sq = (h_actual - h_cmd).square()
     narrow = torch.exp(-err_sq / eff_narrow.square())
-    wide = torch.exp(-err_sq / (float(wide_std) ** 2))
+    wide = torch.exp(-err_sq / eff_wide.square())
     score = float(narrow_weight) * narrow + (1.0 - float(narrow_weight)) * wide
     return torch.where(active, score * _upright_gate(env), torch.zeros_like(score))
 
@@ -448,7 +449,7 @@ def height_adaptive_posture_l2(
     vel_command_name: str = "base_velocity",
     standstill_scale: float = 1.6,
     moving_scale: float = 1.0,
-    smooth_slope_scale: float = 0.38,
+    smooth_slope_scale: float = 0.12,
     uneven_scale: float = 0.55,
     climb_scale: float = 0.06,
     max_penalty: float = 4.0,
@@ -577,7 +578,7 @@ def bodyheight_foot_x_excursion_l2(
     carve_deadband_m: float = 0.028,
     trot_deadband_m: float = 0.042,
     scale_m: float = 0.032,
-    smooth_slope_scale: float = 0.35,
+    smooth_slope_scale: float = 0.10,
     uneven_scale: float = 0.45,
     max_penalty: float = 8.0,
 ) -> torch.Tensor:
@@ -2094,8 +2095,8 @@ def bodyheight_sprint_slope_progress_bonus(
     gate = torch.maximum(slope_gate, sprint_gate)
     progress = ((act_vx * torch.sign(cmd_vx)) / cmd_vx.abs().clamp_min(float(min_slope_vx_cmd))).clamp(0.0, 1.0)
     hg = _flat_hyper_sprint_gate(env, height_command_name, command_name, dtype=cmd_vx.dtype)
-    super_roll = ((act_vx - 3.90) / (cmd_vx - 3.90).clamp_min(0.50)).clamp(0.0, 1.0)
-    return (gate * progress + 0.90 * hg * super_roll) * _upright_gate(env)
+    super_roll = ((act_vx - 4.10) / (cmd_vx - 4.10).clamp_min(0.50)).clamp(0.0, 1.0)
+    return (gate * progress + 1.80 * hg * super_roll) * _upright_gate(env)
 
 
 def bodyheight_sprint_slope_stall_l2(
@@ -2104,9 +2105,9 @@ def bodyheight_sprint_slope_stall_l2(
     height_command_name: str = "body_height",
     min_slope_vx_cmd: float = 0.35,
     target_ratio: float = 0.80,
-    hyper_target_ratio: float = 0.90,
-    slope_ref_action: float = 3.5,
-    slope_drive_weight: float = 0.85,
+    hyper_target_ratio: float = 0.92,
+    slope_ref_action: float = 6.5,
+    slope_drive_weight: float = 1.80,
     grace_steps: int = 35,
 ) -> torch.Tensor:
     """Break uphill slope rollback (with explicit uphill wheel-drive feedforward) & >3.6 m/s pure-rolling ceiling."""
@@ -2159,33 +2160,50 @@ def bodyheight_hyper_sprint_stride_bonus(
     target_air_time_s: float = 0.16,
     air_time_half_width_s: float = 0.10,
 ) -> torch.Tensor:
-    """Break the 4.21 m/s pure-rolling 48V back-EMF local optimum via wheel-leg collaborative galloping/skating.
+    """Zero-deadzone physics-exact wheel-leg propulsion bridge breaking the 4.21 m/s 48V pure-rolling ceiling.
 
-    Strictly 0.0 for all cmd_vx <= 3.60 m/s, h <= 0.24 m, or non-flat terrain. Rewards combining
-    fast-spinning RS02 wheels (rim >= 2.4 -> 3.7 m/s) with active RS04 sagittal leg strokes and crisp
-    0.06-0.26 s swing phases ONLY when already moving > 2.6 m/s and pushing past the pure-rolling cap.
+    Strictly 0.0 for all cmd_vx <= 3.60 m/s, h <= 0.24 m, or non-flat terrain. Rewards:
+      1) Continuous rhythmic weight unloading (bounding OR diagonal contrast, non-zero gradient from 0 mm lift!)
+      2) Exact rigid-body-corrected stance backward leg push-off (-foot_rel_vx * load) & swing recovery (+foot_rel_vx * (1-load))
+      3) Crisp 0.06-0.26 s swing-phase touchdown beats
+    Does NOT force high rim speed during stance so wheels can freely drop into the 15-35 rad/s max-torque band (170 N/wheel).
     """
+    del axis_signs, force_threshold
     hg = _flat_hyper_sprint_gate(env, height_command_name, vel_command_name)
     robot_data = env.scene[asset_cfg.name].data
     cmd_vx = env.command_manager.get_command(vel_command_name)[:, 0]
     act_vx = tensor(robot_data.root_lin_vel_b)[:, 0]
 
-    speed_gate = ((act_vx - 2.60) / 1.40).clamp(0.0, 1.0)
-    speed_deficit = ((cmd_vx - act_vx) / 1.50).clamp(0.0, 1.0)
+    speed_gate = ((act_vx - 1.80) / 1.50).clamp(0.0, 1.0)
+    speed_deficit = ((cmd_vx - act_vx) / 1.80).clamp(0.0, 1.0)
 
-    dq_wh = tensor(robot_data.joint_vel)[:, wheel_asset_cfg.joint_ids]
-    w_signs = dq_wh.new_tensor(axis_signs)
-    rim_fwd = (dq_wh * w_signs * float(THUNDER_WHEEL_RADIUS_M)).mean(dim=1)
-    wheel_synergy = ((rim_fwd - 2.40) / 1.30).clamp(0.0, 1.0)
-
-    dq_legs = tensor(robot_data.joint_vel)[:, asset_cfg.joint_ids]
-    thigh_dq_mean = dq_legs[:, (1, 4, 7, 10)].abs().mean(dim=1)
-    swing_drive = ((thigh_dq_mean - 0.80) / 4.20).clamp(0.0, 1.0)
-
+    # Zero-deadzone continuous load contrast (supports bounding AND rotary gallop / diagonal skating equally!)
     sensor = env.scene.sensors[sensor_cfg.name]
     forces = _contact_force_norm(sensor.data, sensor_cfg.body_ids)
-    in_air_frac = (forces < float(force_threshold)).to(dtype=hg.dtype).mean(dim=1)
-    lift_bridge = (in_air_frac / 0.50).clamp(0.0, 1.0)
+    load = (forces / float(PURE_YAW_UNLOAD_REF_FORCE_N)).clamp(0.0, 1.0)
+    bound_contrast = (0.5 * (load[:, 0] + load[:, 1]) - 0.5 * (load[:, 2] + load[:, 3])).abs()
+    diag_contrast = (0.5 * (load[:, 0] + load[:, 3]) - 0.5 * (load[:, 1] + load[:, 2])).abs()
+    unload_contrast = torch.maximum(bound_contrast, diag_contrast)
+
+    # Exact Jacobian leg sweep velocity in body frame (rigid-body omega x r subtracted -> zero pitch-flapping cheat!)
+    body_ids = getattr(wheel_asset_cfg, "body_ids", None)
+    pos_b = _wheel_pos_body(env, wheel_asset_cfg) if body_ids is not None else None
+    if pos_b is not None and getattr(robot_data, "body_lin_vel_w", None) is not None:
+        wheel_vel_w = tensor(robot_data.body_lin_vel_w)[:, body_ids, :]
+        root_vel_w = tensor(robot_data.root_lin_vel_w)[:, None, :]
+        root_q = tensor(robot_data.root_quat_w)[:, None, :].expand(-1, wheel_vel_w.shape[1], -1)
+        rel_vel_b = quat_apply_inverse(root_q.reshape(-1, 4), (wheel_vel_w - root_vel_w).reshape(-1, 3)).reshape(
+            wheel_vel_w.shape
+        )
+        omega_b = tensor(robot_data.root_ang_vel_b)[:, None, :].expand_as(pos_b)
+        leg_vel_b = rel_vel_b - torch.cross(omega_b, pos_b, dim=-1)
+        foot_rel_vx = leg_vel_b[:, :, 0]
+        stance_push = (load * (-foot_rel_vx).clamp(0.0, 3.5) / 2.0).clamp(0.0, 1.0).mean(dim=1)
+        swing_rec = ((1.0 - load) * foot_rel_vx.clamp(0.0, 3.5) / 2.0).clamp(0.0, 1.0).mean(dim=1)
+        stroke_score = 0.65 * stance_push + 0.35 * swing_rec
+    else:
+        dq_legs = tensor(robot_data.joint_vel)[:, asset_cfg.joint_ids]
+        stroke_score = (dq_legs[:, (1, 4, 7, 10)].abs().mean(dim=1) / 4.5).clamp(0.0, 1.0)
 
     first_contact = tensor(sensor.compute_first_contact(env.step_dt))[:, sensor_cfg.body_ids].to(dtype=hg.dtype)
     last_air = tensor(sensor.data.last_air_time)[:, sensor_cfg.body_ids]
@@ -2197,8 +2215,7 @@ def bodyheight_hyper_sprint_stride_bonus(
         hg
         * _upright_gate(env)
         * speed_gate
-        * wheel_synergy
-        * (0.45 * speed_deficit * swing_drive + 0.35 * speed_deficit * lift_bridge + 0.85 * td_bonus)
+        * (0.50 * speed_deficit * unload_contrast + 0.85 * speed_deficit * stroke_score + 0.70 * td_bonus)
     )
 
 
