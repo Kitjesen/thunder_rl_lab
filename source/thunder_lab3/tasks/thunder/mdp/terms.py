@@ -427,9 +427,9 @@ class CroppedGroundHeight(ManagerTermBase):
                 torch.zeros_like(base_z),
             )
         cost = self.reference.step(base_z, hits_z, normal_cos=normal_cos, up_bonus=up_bonus)
-        exempt_any, exempt_air, exempt_land = _airborne_landing_exempt_mask(env, command_name)
+        exempt_any, _, _ = _airborne_landing_exempt_mask(env, command_name)
         if exempt_any is not None:
-            cost = torch.where(exempt_air, torch.zeros_like(cost), torch.where(exempt_land, 0.15 * cost, cost))
+            cost = torch.where(exempt_any, torch.zeros_like(cost), cost)
         return cost
 
 
@@ -1328,9 +1328,10 @@ def flat_rolling_posture_l1(env, asset_cfg, command_name='base_velocity', flat_m
             ),
         ),
     )
-    exempt_any, _, _ = _airborne_landing_exempt_mask(env, command_name)
+    exempt_any, exempt_air, exempt_land = _airborne_landing_exempt_mask(env, command_name)
     if exempt_any is not None:
-        scale = torch.where(exempt_any, torch.minimum(scale, torch.full_like(scale, 2.0)), scale)
+        scale = torch.where(exempt_land, torch.minimum(scale, torch.full_like(scale, 0.5)), scale)
+        scale = torch.where(exempt_air, torch.minimum(scale, torch.full_like(scale, 2.0)), scale)
     return scale * dev
 
 

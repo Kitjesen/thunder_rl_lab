@@ -808,19 +808,20 @@ def build_ramp_jump_drop_mesh(
 
     prisms: list[tuple[float, float, float, float, float, float, float, float]] = []
 
-    def add_prism(x0: float, x1: float, y0: float, y1: float, z00: float, z10: float, z01: float, z11: float) -> None:
+    def add_prism(x0: float, x1: float, y0: float, y1: float, z00: float, z10: float, z11: float, z01: float) -> None:
         if x1 - x0 > 1.0e-9 and y1 - y0 > 1.0e-9:
-            prisms.append((x0 + hx, x1 + hx, y0 + hy, y1 + hy, z00, z10, z01, z11))
+            prisms.append((x0 + hx, x1 + hx, y0 + hy, y1 + hy, z00, z10, z11, z01))
 
     # Flat side borders (|y| >= y_bevel) strictly at z = 0.0
     add_prism(-hx, hx, -hy, -y_bevel, 0.0, 0.0, 0.0, 0.0)
     add_prism(-hx, hx, y_bevel, hy, 0.0, 0.0, 0.0, 0.0)
 
     def add_band(x0: float, x1: float, zx0: float, zx1: float) -> None:
-        # Center corridor [-cy, +cy] + smooth side bevels down to z = 0 at +-y_bevel
-        add_prism(x0, x1, -cy, cy, zx0, zx1, zx0, zx1)
+        # Center corridor [-cy, +cy] + smooth side bevels down to z = 0 at +-y_bevel.
+        # Tuple order for build_hex_prisms_mesh is (z00, z10, z11, z01) = ((x0,y0), (x1,y0), (x1,y1), (x0,y1)).
+        add_prism(x0, x1, -cy, cy, zx0, zx1, zx1, zx0)
         add_prism(x0, x1, cy, y_bevel, zx0, zx1, 0.0, 0.0)
-        add_prism(x0, x1, -y_bevel, -cy, 0.0, 0.0, zx0, zx1)
+        add_prism(x0, x1, -y_bevel, -cy, 0.0, 0.0, zx1, zx0)
 
     if not drop_only:
         x_ramp0 = -1.55

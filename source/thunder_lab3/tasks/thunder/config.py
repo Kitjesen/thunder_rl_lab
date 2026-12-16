@@ -13,11 +13,11 @@ import numpy as np
 import torch
 
 # Release version, task & schema identifiers
-VERSION = "0.0.16a"
+VERSION = "0.0.16b"
 LOCOMOTION_TASK_ID = "Thunder-Locomotion-v0"
 LEGACY_TASK_ID = "Thunder-Newpose-Newton3-v0"
 EXPERIMENT_NAME = "thunder_locomotion"
-TERRAIN_SCHEMA = "thunder_locomotion_v0_0_16a"
+TERRAIN_SCHEMA = "thunder_locomotion_v0_0_16b"
 PHYSICS_SCHEMA = "newton_mjwarp_triangle_v1"
 
 # PPO / MoE-CTS anti-divergence, annealing & blind-student balance
@@ -140,10 +140,10 @@ STANDSTILL_TO_SPRINT_MAX_MPS = 3.8
 STANDSTILL_TO_STRAFE_SNAP_PROB = 0.28      # Direct (0,0,0) -> (0,+-0.30..1.00,0) flat standstill-to-strafe snap eliminating |vy|>0.6 in-place twitch
 STANDSTILL_TO_STRAFE_MIN_MPS = 0.30
 STANDSTILL_TO_STRAFE_MAX_MPS = 1.00
-FLAT_LOW_SPEED_BAND_PROB = 0.24            # 24% of flat non-burst moving resamples sample straight [0.25, 1.15] m/s, freeing room for omni & pure-yaw
+FLAT_LOW_SPEED_BAND_PROB = 0.18            # 18% of flat non-burst moving resamples sample straight [0.25, 1.15] m/s, preserving 32% high-speed flat sprint share
 FLAT_LOW_SPEED_RANGE_MPS = (0.25, 1.15)    # Exact overlap band with stair commands (0.3/0.6/0.8/1.0 m/s) eliminating flat crouch & phantom-wall retreat
-FLAT_OMNI_STRAFE_PROB = 0.36               # 36% of flat non-burst moving resamples cover pure lateral +-0.25..1.00 & 4-quadrant diagonals
-FLAT_PURE_YAW_BAND_PROB = 0.20             # 20% of flat non-burst moving resamples cover full +-0.35..2.20 rad/s pure-yaw spectrum (fixes slow/mid yaw starvation)
+FLAT_OMNI_STRAFE_PROB = 0.32               # 32% of flat non-burst moving resamples cover pure lateral +-0.25..1.00 & 4-quadrant diagonals
+FLAT_PURE_YAW_BAND_PROB = 0.18             # 18% of flat non-burst moving resamples cover full +-0.35..2.20 rad/s pure-yaw spectrum (leaves 32% for high-speed vx=1.5..4.2)
 OMNI_TO_STOP_SNAP_PROB = 0.20              # 20% of flat resamples from active lateral/pure-yaw snap directly to (0,0,0) to train velvet zero-jolt stopping
 STAIR_MID_STOP_PROB = 0.12                 # Legacy mid-stair stop-and-go probability retained for CLI/unit compatibility
 STAIR_MID_STOP_MIN_S = 1.5
@@ -486,7 +486,7 @@ RAMP_CREST_MAX_VZ_UP_MPS = 0.75              # Free uphill climb vz up to 0.75 m
 RAMP_AIR_TILT_DEADBAND_DEG = 18.0            # Free mid-air pitch/roll up to 18 deg; suppresses backflip/endo-flip beyond 18 deg
 RAMP_LANDING_WINDOW_S = 0.42                 # Post-flight compliant knee-flex shock-absorption window (s) after >=80 ms 4-wheel flight
 RAMP_LANDING_MIN_AIR_S = 0.08                # Minimum 4-wheel flight duration (80 ms) qualifying as a jump/drop landing
-RAMP_LANDING_IMPACT_THRESH_N = 620.0         # Per-wheel landing impact force threshold (N) curbing stiff 1500-2500 N slams into soft knee-flexing catches
+RAMP_LANDING_IMPACT_THRESH_N = 520.0         # Per-wheel landing impact force threshold (N) curbing stiff 1500-7000 N slams into soft knee-flexing catches
 RAMP_LANDING_IMPACT_SCALE_N = 350.0          # Normalized excess scale for per-wheel drop-landing impact force
 RAMP_LANDING_REBOUND_VZ_MPS = 0.35           # Post-landing upward rebound velocity threshold curbing pogo-stick bounce after drop touchdown
 RAMP_FLIGHT_CONTROL_MAX_PENALTY = 14.0       # Per-env cap on ramp flight & drop landing penalty

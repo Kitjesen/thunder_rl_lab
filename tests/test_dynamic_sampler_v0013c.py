@@ -451,7 +451,7 @@ class V0013cRewardTermsTests(unittest.TestCase):
         torch.testing.assert_close(loss, torch.tensor([1.0, 1.35 ** 2, 0.0]), atol=1e-5, rtol=0)
 
         # 2. Config bounds & reset_stair_aligned cross_slope_prob=1.0 preserves full cross-slope yaw (e.g. 0.72 rad)
-        self.assertGreaterEqual(FLAT_LOW_SPEED_BAND_PROB, 0.24)
+        self.assertGreaterEqual(FLAT_LOW_SPEED_BAND_PROB, 0.18)
         self.assertLessEqual(FLAT_LOW_SPEED_RANGE_MPS[0], 0.30)
         self.assertGreaterEqual(FLAT_LOW_SPEED_RANGE_MPS[1], 1.10)
         self.assertGreater(STAIR_CROSS_SLOPE_YAW_SPAWN_PROB, 0.0)

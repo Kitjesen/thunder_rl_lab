@@ -134,8 +134,8 @@ except ImportError:
 
 class CeramicTileV006OfflineTests(unittest.TestCase):
     def test_v006_constants_target_ceramic_tile_and_bidirectional_stairs(self):
-        self.assertEqual(VERSION, "0.0.16a")
-        self.assertEqual(TERRAIN_SCHEMA, "thunder_locomotion_v0_0_16a")
+        self.assertEqual(VERSION, "0.0.16b")
+        self.assertEqual(TERRAIN_SCHEMA, "thunder_locomotion_v0_0_16b")
         self.assertEqual(TERRAIN_BASE_FRICTION, 0.01)
         self.assertEqual(DEFAULT_ROBOT_FRICTION, 0.85)
         self.assertEqual(CERAMIC_TILE_FRICTION_RANGE, (0.22, 0.58))
@@ -3180,7 +3180,7 @@ class CeramicTileV006IsaacLabTests(unittest.TestCase):
         self.assertEqual(TEACHER_ENV_RATIO, 0.32)
         self.assertEqual(STUDENT_ENC_LR_FINAL, 6.0e-4)
         self.assertEqual(SYMMETRY_MIRROR_LOSS_COEF, 0.035)
-        self.assertEqual(FLAT_LOW_SPEED_BAND_PROB, 0.24)
+        self.assertEqual(FLAT_LOW_SPEED_BAND_PROB, 0.18)
         self.assertEqual(KNEE_COLLAPSE_STAIRS_UP_MIN_CALF_RAD, 1.06)
         self.assertEqual(FRESH_HEIGHT_MAX_REF_LAG, 0.26)
         self.assertEqual(REGEN_STAIRS_DOWN_JOINT_THRESHOLD_W, 78.0)
@@ -4761,7 +4761,7 @@ class CeramicTileV006IsaacLabTests(unittest.TestCase):
         # 1. Verify v0.0.14x constants & FreshRewardsCfg wiring.
         self.assertEqual(SYMMETRY_MIRROR_MIN_LAT_MPS, 0.55)
         self.assertEqual(STANDSTILL_TO_STRAFE_SNAP_PROB, 0.28)
-        self.assertEqual(FLAT_OMNI_STRAFE_PROB, 0.36)
+        self.assertEqual(FLAT_OMNI_STRAFE_PROB, 0.32)
         self.assertEqual(YAW_STALL_FLAT_HIGH_YAW_SCALE, 1.50)
         self.assertEqual(FLAT_VEL_STALL_PENALTY_WEIGHT, -2.0)
         self.assertEqual(FLAT_VEL_STALL_MIN_VY_MPS, 0.25)

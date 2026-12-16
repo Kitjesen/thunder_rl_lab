@@ -87,8 +87,8 @@ def _assert_tile_mesh_valid(
 
 class TerrainsV005OfflineTests(unittest.TestCase):
     def test_v005_30col_layout_and_training_constants(self):
-        self.assertEqual(VERSION, "0.0.16a")
-        self.assertEqual(TERRAIN_SCHEMA, "thunder_locomotion_v0_0_16a")
+        self.assertEqual(VERSION, "0.0.16b")
+        self.assertEqual(TERRAIN_SCHEMA, "thunder_locomotion_v0_0_16b")
         self.assertEqual(FRESH_TERRAIN_NUM_COLS, 32)
         self.assertEqual(len(FRESH_TERRAIN_COL_COUNTS), 19)
         self.assertEqual(sum(FRESH_TERRAIN_COL_COUNTS.values()), 32)
@@ -168,6 +168,19 @@ class TerrainsV005OfflineTests(unittest.TestCase):
                         self.assertAlmostEqual(float(origin[2]), exp_h, places=6)
                     else:
                         self.assertAlmostEqual(float(origin[2]), 0.0, places=9)
+                    # Verify ZERO lateral prism twist on the center corridor (|y - 4.0| < 2.8 -> face normal ny == 0!)
+                    cent = mesh.triangles_center
+                    fn = mesh.face_normals
+                    top_corridor = (np.abs(cent[:, 1] - 4.0) < 2.8) & (fn[:, 2] > 0.2)
+                    self.assertTrue(bool(top_corridor.any()))
+                    self.assertLess(float(np.max(np.abs(fn[top_corridor, 1]))), 1.0e-9)
+                    if not drop_only:
+                        # Inclined ramp top triangles (x in [2.5, 4.2]) must slope cleanly up along +X: nx/nz == -H/1.80
+                        ramp_tri = top_corridor & (cent[:, 0] > 2.55) & (cent[:, 0] < 4.15)
+                        self.assertTrue(bool(ramp_tri.any()))
+                        np.testing.assert_allclose(
+                            fn[ramp_tri, 0] / fn[ramp_tri, 2], -exp_h / 1.80, atol=1.0e-6
+                        )
 
     def test_ramp_stair_split_exact_rise_and_left_right_asymmetry(self):
         mesh_up, origin_up = build_ramp_stair_split_mesh((8.0, 8.0), 1.0, inverted=True)
