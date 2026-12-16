@@ -43,6 +43,7 @@ class MoECTS(BaseAlgorithm):
         mirror_loss_coef: float = 0.0,
         mirror_loss_l1_scale: float = 0.0,
         student_ppo_grad_coef: float = 0.0,
+        student_distill_teacher_ratio: float = 0.0,
         learning_rate: float = 0.001,
         student_encoder_learning_rate: float = 0.001,
         max_grad_norm: float = 1.0,
@@ -123,6 +124,11 @@ class MoECTS(BaseAlgorithm):
         if student_ppo_grad_coef < 0.0:
             raise ValueError(f"student_ppo_grad_coef must be non-negative, got {student_ppo_grad_coef}.")
         self.student_ppo_grad_coef = float(student_ppo_grad_coef)
+        if not 0.0 <= student_distill_teacher_ratio <= 1.0:
+            raise ValueError(
+                f"student_distill_teacher_ratio must be in [0, 1], got {student_distill_teacher_ratio}."
+            )
+        self.student_distill_teacher_ratio = float(student_distill_teacher_ratio)
         self.gamma = gamma
         self.lam = lam
         self.max_grad_norm = max_grad_norm
@@ -210,8 +216,13 @@ class MoECTS(BaseAlgorithm):
             storage.returns[step] = advantage + storage.values[step]
         storage.advantages = storage.returns - storage.values
         if not self.normalize_advantage_per_mini_batch:
-            storage.advantages = (storage.advantages - storage.advantages.mean()) / (
-                storage.advantages.std() + 1e-8
+            t_adv = storage.advantages[:, : self.teacher_num_envs]
+            s_adv = storage.advantages[:, self.teacher_num_envs :]
+            storage.advantages[:, : self.teacher_num_envs] = (t_adv - t_adv.mean()) / (
+                t_adv.std(unbiased=False) + 1e-8
+            )
+            storage.advantages[:, self.teacher_num_envs :] = (s_adv - s_adv.mean()) / (
+                s_adv.std(unbiased=False) + 1e-8
             )
 
     def update(self) -> dict[str, float]:
@@ -235,6 +246,14 @@ class MoECTS(BaseAlgorithm):
         )
         augmented_teacher_samples = teacher_samples * num_aug
         augmented_student_samples = student_samples * num_aug
+        if self.symmetry is not None and num_aug > 1:
+            prepared_batches = self._recompute_augmented_old_log_probs(
+                prepared_batches,
+                teacher_samples,
+                student_samples,
+                augmented_teacher_samples,
+                augmented_student_samples,
+            )
         totals, num_updates = self._update_ppo_batches(
             prepared_batches,
             augmented_teacher_samples,
@@ -297,8 +316,10 @@ class MoECTS(BaseAlgorithm):
         ppo_params = [parameter for group in self.optimizer.param_groups for parameter in group["params"]]
         stu_params = list(self.policy.student_moe_encoder.parameters()) if use_student_ppo_grad else []
         num_updates = 0
-        for _ in range(self.num_learning_epochs):
-            for batch in prepared_batches:
+        final_epoch_kls: list[torch.Tensor] = []
+        mid_iter_damped = False
+        for epoch_idx in range(self.num_learning_epochs):
+            for mb_idx, batch in enumerate(prepared_batches):
                 (
                     obs_batch,
                     actions_batch,
@@ -309,16 +330,22 @@ class MoECTS(BaseAlgorithm):
                     old_mu_batch,
                     old_sigma_batch,
                 ) = batch
+                student_stop = teacher_samples + student_samples
                 if self.normalize_advantage_per_mini_batch:
                     with torch.no_grad():
-                        advantages_batch = (advantages_batch - advantages_batch.mean()) / (
-                            advantages_batch.std() + 1e-8
+                        advantages_batch = advantages_batch.clone()
+                        t_adv = advantages_batch[:teacher_samples]
+                        s_adv = advantages_batch[teacher_samples:student_stop]
+                        advantages_batch[:teacher_samples] = (t_adv - t_adv.mean()) / (
+                            t_adv.std(unbiased=False) + 1e-8
+                        )
+                        advantages_batch[teacher_samples:student_stop] = (s_adv - s_adv.mean()) / (
+                            s_adv.std(unbiased=False) + 1e-8
                         )
 
                 teacher_results = self._batch_policy_results(
                     obs_batch[:teacher_samples], actions_batch[:teacher_samples], True
                 )
-                student_stop = teacher_samples + student_samples
                 student_results = self._batch_policy_results(
                     obs_batch[teacher_samples:student_stop],
                     actions_batch[teacher_samples:student_stop],
@@ -330,11 +357,17 @@ class MoECTS(BaseAlgorithm):
                     for teacher, student in zip(teacher_results, student_results)
                 ]
 
-                self._adapt_learning_rate(mu_batch, sigma_batch, old_mu_batch, old_sigma_batch, original_mask)
+                if self.desired_kl is not None and self.schedule == "adaptive" and not (epoch_idx == 0 and mb_idx == 0):
+                    kl_mean = self._compute_kl_mean(mu_batch, sigma_batch, old_mu_batch, old_sigma_batch, original_mask)
+                    if epoch_idx == self.num_learning_epochs - 1:
+                        final_epoch_kls.append(kl_mean)
+                    elif not mid_iter_damped and float(kl_mean.item()) > self.desired_kl * 4.0:
+                        self._apply_adaptive_lr_step(kl_mean)
+                        mid_iter_damped = True
 
-                ratio = torch.exp(actions_log_prob_batch - torch.squeeze(old_actions_log_prob_batch))
-                surrogate = -torch.squeeze(advantages_batch) * ratio
-                surrogate_clipped = -torch.squeeze(advantages_batch) * torch.clamp(
+                ratio = torch.exp(actions_log_prob_batch - old_actions_log_prob_batch.squeeze(-1))
+                surrogate = -advantages_batch.squeeze(-1) * ratio
+                surrogate_clipped = -advantages_batch.squeeze(-1) * torch.clamp(
                     ratio,
                     1.0 - self.clip_param,
                     1.0 + self.clip_param,
@@ -411,7 +444,40 @@ class MoECTS(BaseAlgorithm):
                 totals["surrogate"] += surrogate_loss.detach()
                 totals["entropy"] += entropy_batch.mean().detach()
                 num_updates += 1
+        if final_epoch_kls:
+            self._apply_adaptive_lr_step(torch.stack(final_epoch_kls).mean())
         return totals, num_updates
+
+    def _recompute_augmented_old_log_probs(
+        self,
+        prepared_batches: list[tuple[Any, ...]],
+        teacher_orig: int,
+        student_orig: int,
+        augmented_teacher_samples: int,
+        augmented_student_samples: int,
+    ) -> list[tuple[Any, ...]]:
+        """Evaluate true old-policy log_prob(a_mir | s_mir) on augmented slices before PPO step 0."""
+        t_aug = slice(teacher_orig, augmented_teacher_samples)
+        s_aug = slice(augmented_teacher_samples + student_orig, augmented_teacher_samples + augmented_student_samples)
+        updated: list[tuple[Any, ...]] = []
+        with torch.no_grad():
+            for batch in prepared_batches:
+                obs_batch = batch[0]
+                actions_batch = batch[1]
+                old_lp = batch[5].clone()
+                if t_aug.stop > t_aug.start:
+                    t_lp = self._batch_policy_results(obs_batch[t_aug], actions_batch[t_aug], True)[0]
+                    old_lp[t_aug] = t_lp.view_as(old_lp[t_aug]).detach()
+                if s_aug.stop > s_aug.start:
+                    s_lp = self._batch_policy_results(
+                        obs_batch[s_aug],
+                        actions_batch[s_aug],
+                        False,
+                        detach_student_encoder=True,
+                    )[0]
+                    old_lp[s_aug] = s_lp.view_as(old_lp[s_aug]).detach()
+                updated.append((*batch[:5], old_lp, *batch[6:]))
+        return updated
 
     def _update_student_batches(
         self,
@@ -426,16 +492,35 @@ class MoECTS(BaseAlgorithm):
             else nullcontext()
         )
         # Teacher encoder is frozen during student distillation: precompute its targets once per mini-batch.
+        # Optionally mix a balanced L/R-paired slice of teacher rollouts so the blind student encoder
+        # receives L7-L9 high-difficulty stair trajectories alongside on-policy student rollouts.
         cached_pairs: list[tuple[torch.Tensor, torch.Tensor]] = []
+        num_aug = int(self.symmetry.num_aug) if self.symmetry is not None else 1
+        t_orig = teacher_samples // num_aug if num_aug > 1 else teacher_samples
+        n_t_mix = (
+            min(t_orig, max(1, int(round(t_orig * self.student_distill_teacher_ratio))))
+            if self.student_distill_teacher_ratio > 0.0 and t_orig > 0
+            else 0
+        )
         with torch.no_grad(), amp_ctx:
             for batch in prepared_batches:
                 obs_batch = batch[0]
-                actor_obs_s = self.policy.actor_obs_normalizer(
-                    self.policy.get_actor_obs(obs_batch)[teacher_samples:]
-                )
-                critic_obs_s = self.policy.critic_obs_normalizer(
-                    self.policy.get_critic_obs(obs_batch)[teacher_samples:]
-                )
+                all_actor_obs = self.policy.get_actor_obs(obs_batch)
+                all_critic_obs = self.policy.get_critic_obs(obs_batch)
+                if n_t_mix > 0:
+                    if num_aug > 1:
+                        t_parts_a = [all_actor_obs[k * t_orig : k * t_orig + n_t_mix] for k in range(num_aug)]
+                        t_parts_c = [all_critic_obs[k * t_orig : k * t_orig + n_t_mix] for k in range(num_aug)]
+                        actor_raw = torch.cat([*t_parts_a, all_actor_obs[teacher_samples:]], dim=0)
+                        critic_raw = torch.cat([*t_parts_c, all_critic_obs[teacher_samples:]], dim=0)
+                    else:
+                        actor_raw = torch.cat([all_actor_obs[:n_t_mix], all_actor_obs[teacher_samples:]], dim=0)
+                        critic_raw = torch.cat([all_critic_obs[:n_t_mix], all_critic_obs[teacher_samples:]], dim=0)
+                else:
+                    actor_raw = all_actor_obs[teacher_samples:]
+                    critic_raw = all_critic_obs[teacher_samples:]
+                actor_obs_s = self.policy.actor_obs_normalizer(actor_raw)
+                critic_obs_s = self.policy.critic_obs_normalizer(critic_raw)
                 teacher_latent = self.policy.encode_teacher(critic_obs_s).float()
                 cached_pairs.append((actor_obs_s, teacher_latent))
 
@@ -495,16 +580,14 @@ class MoECTS(BaseAlgorithm):
         )
         return (log_prob, values, mean, std, entropy)
 
-    def _adapt_learning_rate(
+    def _compute_kl_mean(
         self,
         mu: torch.Tensor,
         sigma: torch.Tensor,
         old_mu: torch.Tensor,
         old_sigma: torch.Tensor,
         mask: torch.Tensor,
-    ) -> None:
-        if self.desired_kl is None or self.schedule != "adaptive":
-            return
+    ) -> torch.Tensor:
         with torch.inference_mode():
             kl = torch.sum(
                 torch.log(sigma[mask] / old_sigma[mask] + 1.0e-5)
@@ -517,6 +600,12 @@ class MoECTS(BaseAlgorithm):
             if self.is_multi_gpu:
                 torch.distributed.all_reduce(kl_mean, op=torch.distributed.ReduceOp.SUM)
                 kl_mean /= self.gpu_world_size
+            return kl_mean
+
+    def _apply_adaptive_lr_step(self, kl_mean: torch.Tensor) -> None:
+        if self.desired_kl is None or self.schedule != "adaptive":
+            return
+        with torch.inference_mode():
             if self.gpu_global_rank == 0:
                 if kl_mean > self.desired_kl * 2.0:
                     self.learning_rate = max(1.0e-5, self.learning_rate / 1.5)
@@ -528,6 +617,19 @@ class MoECTS(BaseAlgorithm):
                 self.learning_rate = learning_rate.item()
             for param_group in self.optimizer.param_groups:
                 param_group["lr"] = self.learning_rate
+
+    def _adapt_learning_rate(
+        self,
+        mu: torch.Tensor,
+        sigma: torch.Tensor,
+        old_mu: torch.Tensor,
+        old_sigma: torch.Tensor,
+        mask: torch.Tensor,
+    ) -> None:
+        if self.desired_kl is None or self.schedule != "adaptive":
+            return
+        kl_mean = self._compute_kl_mean(mu, sigma, old_mu, old_sigma, mask)
+        self._apply_adaptive_lr_step(kl_mean)
 
 
 def _split_environment_indices(

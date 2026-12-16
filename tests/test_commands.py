@@ -561,6 +561,42 @@ class CommandTests(unittest.TestCase):
         self.assertEqual(decisions[-1][0].tolist(), [True, False, False, False])
         self.assertEqual(decisions[-1][1].tolist(), [False, False, True, True])
 
+    def test_v013_stair_zero_3axis_coupling_and_coupled_vx_and_hi_level_caps(self):
+        torch.manual_seed(2026)
+        cfg = ThunderRLGymVelocityCommandCfg(debug_vis=False)
+        cfg.stair_transient_burst_prob = 0.0
+        n_lo, n_hi, n_dn = 384, 384, 256
+        seq = ("pyramid_stairs_inv",) * (n_lo + n_hi) + ("pyramid_stairs",) * n_dn
+        term, env, _ = fixture(seq, counter=8000 * 24, cfg=cfg)
+        names = list(TERRAIN_COMMAND_SOURCE)
+        env.scene.terrain.terrain_types = torch.tensor(
+            [names.index("pyramid_stairs_inv")] * (n_lo + n_hi) + [names.index("pyramid_stairs")] * n_dn,
+            dtype=torch.long,
+        )
+        env.scene.terrain.terrain_levels = torch.tensor(
+            [i % 7 for i in range(n_lo)] + [7 + (i % 3) for i in range(n_hi)] + [i % 10 for i in range(n_dn)],
+            dtype=torch.long,
+        )
+        term.reset()
+        cmd = term.command
+        # 1) Zero 3-axis coupled commands (simultaneous |vy| > 0.05 and |wz| > 0.05) across ALL stairs
+        both_lat_yaw = (cmd[:, 1].abs() > 0.05) & (cmd[:, 2].abs() > 0.05)
+        self.assertEqual(int(both_lat_yaw.sum()), 0)
+        # 2) Coupled stair commands (nonzero vy or wz) never exceed STAIR_COUPLED_MAX_VX_MPS (0.80)
+        coupled = (cmd[:, 1].abs() > 0.05) | (cmd[:, 2].abs() > 0.05)
+        self.assertGreater(int(coupled.sum()), 50)
+        self.assertTrue(bool((cmd[coupled, 0].abs() <= 0.801).all()))
+        # 3) Pure straight L0-L6 upstairs still spans high speeds > 1.0 up to 1.50 m/s
+        lo_cmd = cmd[:n_lo]
+        lo_straight = (lo_cmd[:, 1].abs() <= 0.05) & (lo_cmd[:, 2].abs() <= 0.05)
+        self.assertGreater(int((lo_straight & (lo_cmd[:, 0] > 1.00)).sum()), 30)
+        # 4) L7-L9 coupled climbs (|vx| > 0.10) stay inside clean |vy| <= 0.35, |wz| <= 0.75 bounds
+        hi_cmd = cmd[n_lo : n_lo + n_hi]
+        hi_coupled = (hi_cmd[:, 0].abs() > 0.10) & ((hi_cmd[:, 1].abs() > 0.05) | (hi_cmd[:, 2].abs() > 0.05))
+        self.assertGreater(int(hi_coupled.sum()), 10)
+        self.assertTrue(bool((hi_cmd[hi_coupled, 1].abs() <= 0.351).all()))
+        self.assertTrue(bool((hi_cmd[hi_coupled, 2].abs() <= 0.751).all()))
+
 
 if __name__ == "__main__":
     unittest.main()

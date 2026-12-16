@@ -421,6 +421,92 @@ class FreshRunnerTests(unittest.TestCase):
             self.assertAlmostEqual(s_max.environment_resume_status["warmstart_max_std"], 0.50)
             self.assertAlmostEqual(s_max._compat_provenance["warmstart_max_std"], 0.50)
 
+    def test_v013_mirrored_old_lp_separate_adv_kl_lr_and_teacher_distill(self):
+        from tests.test_symmetry import make_env
+
+        class Scene(SimpleNamespace):
+            def __getitem__(self, name):
+                return getattr(self, name)
+
+        env = NativeSyntheticEnv()
+        mirror_env, _ = make_env()
+        env.scene = Scene(terrain=env.scene.terrain, **mirror_env.scene)
+        cfg = runner_config()
+        cfg["algorithm"]["num_learning_epochs"] = 3
+        cfg["algorithm"]["num_mini_batches"] = 2
+        cfg["algorithm"]["learning_rate"] = 1.0e-3
+        cfg["algorithm"]["desired_kl"] = 0.01
+        cfg["algorithm"]["student_distill_teacher_ratio"] = 0.25
+        cfg["algorithm"]["symmetry_cfg"] = {
+            "use_symmetric_augmentation": True,
+            "symmetry_class": "thunder_lab3.tasks.thunder.mdp.symmetry:ThunderSymmetry",
+        }
+        with tempfile.TemporaryDirectory(prefix="thunder_v013_cpu_") as directory:
+            runner = ThunderMoeCtsRunner(env, cfg, directory, "cpu")
+            alg = runner.alg
+            # Intentionally bias actor output strongly asymmetrically so log_prob(a|s) != log_prob(a_mir|s_mir)
+            with torch.no_grad():
+                last_lin = [m for m in alg.policy.actor.modules() if isinstance(m, torch.nn.Linear)][-1]
+                last_lin.bias.copy_(torch.linspace(-1.5, 1.5, last_lin.bias.numel()))
+                alg.policy.std.fill_(0.20)
+            obs = env.get_observations()
+            for step_i in range(cfg["num_steps_per_env"]):
+                actions = alg.act(obs)
+                obs, rewards, dones, extras = env.step(actions)
+                # Shift teacher rewards far above student to verify separate Teacher/Student advantage normalization
+                rewards = rewards.clone()
+                rewards[alg.teacher_env_idxs] += 10.0
+                alg.process_env_step(obs, rewards, dones, extras)
+            alg.compute_returns(obs)
+            t_adv = alg.storage.advantages[:, : alg.teacher_num_envs]
+            s_adv = alg.storage.advantages[:, alg.teacher_num_envs :]
+            self.assertAlmostEqual(float(t_adv.mean()), 0.0, places=5)
+            self.assertAlmostEqual(float(s_adv.mean()), 0.0, places=5)
+            self.assertAlmostEqual(float(t_adv.std(unbiased=False)), 1.0, places=4)
+            self.assertAlmostEqual(float(s_adv.std(unbiased=False)), 1.0, places=4)
+
+            # Verify recomputed mirrored old_actions_log_prob yields exact ratio == 1.0 before step 0
+            t_orig = alg.teacher_num_envs * alg.storage.num_transitions_per_env // alg.num_mini_batches
+            s_orig = alg.student_num_envs * alg.storage.num_transitions_per_env // alg.num_mini_batches
+            batch_indices = alg.storage.generate_mini_batch_indices()
+            raw_batches = list(alg._mini_batch_generator(t_orig, batch_indices, num_epochs=1))
+            fixed_batches = alg._recompute_augmented_old_log_probs(raw_batches, t_orig, s_orig, t_orig * 2, s_orig * 2)
+            obs_b, act_b, _, _, _, fixed_lp, _, _ = fixed_batches[0]
+            raw_lp = raw_batches[0][5]
+            with torch.no_grad():
+                cur_t_lp = alg._batch_policy_results(obs_b[: t_orig * 2], act_b[: t_orig * 2], True)[0]
+                cur_s_lp = alg._batch_policy_results(
+                    obs_b[t_orig * 2 : t_orig * 2 + s_orig * 2],
+                    act_b[t_orig * 2 : t_orig * 2 + s_orig * 2],
+                    False,
+                )[0]
+                cur_lp = torch.cat([cur_t_lp, cur_s_lp], dim=0)
+            ratio_fixed = torch.exp(cur_lp - fixed_lp.squeeze(-1))
+            ratio_raw = torch.exp(cur_lp - raw_lp.squeeze(-1))
+            # Raw mirrored ratios are corrupted far from 1.0 on an asymmetric policy; fixed ratios are exact 1.0!
+            self.assertGreater(float((ratio_raw - 1.0).abs().max()), 0.5)
+            torch.testing.assert_close(ratio_fixed, torch.ones_like(ratio_fixed), atol=1e-4, rtol=0.0)
+
+            # Verify student distillation mixes L/R-paired teacher samples when student_distill_teacher_ratio > 0
+            captured_shapes = []
+            orig_stu_fwd = alg.policy.student_moe_encoder.forward
+
+            def spy_stu(x):
+                captured_shapes.append(int(x.shape[0]))
+                return orig_stu_fwd(x)
+
+            # Run full update() and verify KL LR updates at most once per iteration (never collapses 1.5^6)
+            lr_before = float(alg.learning_rate)
+            with patch.object(alg.policy.student_moe_encoder, "forward", side_effect=spy_stu):
+                losses = alg.update()
+            self.assertTrue(all(math.isfinite(v) for v in losses.values()))
+            # With 3 epochs x 2 minibatches, at most 1 mid-iter safety damp + 1 final-epoch step => lr >= lr_before / 2.25
+            self.assertGreaterEqual(float(alg.learning_rate), lr_before / (1.5 * 1.5) - 1e-12)
+            # Expected student distillation batch size = 2 * s_orig + 2 * max(1, round(t_orig * 0.25)) > 2 * s_orig
+            expected_n_t_mix = max(1, int(round(t_orig * 0.25)))
+            expected_distill_n = s_orig * 2 + expected_n_t_mix * 2
+            self.assertIn(expected_distill_n, captured_shapes)
+
 
 if __name__ == "__main__":
     unittest.main()

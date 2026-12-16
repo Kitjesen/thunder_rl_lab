@@ -13,7 +13,7 @@ import numpy as np
 import torch
 
 # Release version, task & schema identifiers
-VERSION = "0.1.2"
+VERSION = "0.1.3"
 LOCOMOTION_TASK_ID = "Thunder-Locomotion-v0"
 LEGACY_TASK_ID = "Thunder-Newpose-Newton3-v0"
 EXPERIMENT_NAME = "thunder_locomotion"
@@ -38,6 +38,7 @@ TEACHER_ENV_RATIO = 0.40              # v0.7.4: proven 40% full-radar L9 Teacher
 MIRROR_LOSS_COEF = 8.0                # v0.7.10: restored exact v0.7.7 L2 mirror weight (v0.7.8/7.9 12.0+0.15 L1 drowned late-anneal PPO gradients)
 MIRROR_LOSS_L1_SCALE = 0.07           # v0.1.1: balanced mu-only Charbonnier L1 (slope 0.56: cures -4..-7 deg right drift while preserving full L7-L9 agility)
 STUDENT_PPO_GRAD_COEF = 0.30          # v0.7.4: proven calm tactile PPO gradient into student_moe_encoder (matches v0.6.7 stability)
+STUDENT_DISTILL_TEACHER_RATIO = 0.25  # v0.1.3: mix 25% L/R-paired teacher rollouts into student distillation (6x more L7-L9 climb targets)
 WARMSTART_MAX_LEARNING_RATE = 1.6e-4  # v0.7.4: gentle polish LR cap preserving v0.6.7 L7 8/8, L9 4/8 & 4/9-5/9 4-wheel rolling
 WARMSTART_STAIR_HIGH_LEVEL_FRACTION = 0.50  # v0.5.6+: heavy L7-L9 stair stratification so blind Student masters L9 Step 1-2 belly clearance
 WARMSTART_STAIR_HIGH_LEVEL_RANGE = (7, 9)
@@ -332,8 +333,11 @@ STAIRS_DOWN_IMPACT_THRESHOLD_N = 750.0
 STAIRS_DOWN_IMPACT_SCALE_N = 300.0
 STAIRS_DOWN_MAX_VZ_MPS = 0.85
 STAIRS_DOWN_SOFT_DESCENT_MAX_PENALTY = 6.0
-STAIR_STRAIGHT_CMD_PROB = 0.40               # v0.7.3: exact v0.6.7 pure straight (vy=wz=0) share on non-flat terrains
+STAIR_STRAIGHT_CMD_PROB = 0.55               # v0.1.3: stronger pure straight (vy=wz=0) stair/obstacle share with zero 3-axis (vx+vy+wz) pollution
 STAIR_OMNI_CMD_PROB = 0.22                   # v0.7.3: exact v0.6.7 dedicated omnidirectional stair drills share
+STAIR_COUPLED_MAX_VX_MPS = 0.80              # v0.1.3: cap coupled (vx+vy or vx+wz) stair speed to prevent (1.50, +-0.50, +-1.20) corner slams
+STAIR_UP_HIGH_LEVEL_COUPLED_MAX_VY_MPS = 0.35    # v0.1.3: clean L7-L9 diagonal climb lateral cap (pure omni keeps full 0.50)
+STAIR_UP_HIGH_LEVEL_COUPLED_MAX_WZ_RAD_S = 0.75  # v0.1.3: clean L7-L9 curved climb yaw cap (pure omni keeps full 1.20)
 STAIR_TRANSIENT_BURST_PROB = 0.22            # v0.6.0: 22% mid-stair & mid-slope E-stop hill-hold / instant reverse / brisk spot-yaw bursts (demotion-exempt!)
 STAIR_TRANSIENT_MIN_S = 1.8                  # Fast transient hold window (s) so policy experiences stop->hold->restart & instant reversal mid-climb
 STAIR_TRANSIENT_MAX_S = 3.2

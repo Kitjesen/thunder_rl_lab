@@ -10,7 +10,7 @@ import yaml
 
 from thunder_lab3.tasks.thunder.env_cfg import (RewardsCfg,FreshRewardsCfg,CommandsCfg,ObservationsCfg,
     ThunderNewposeEnvCfg,ThunderNewposePlayEnvCfg,ThunderFreshEnvCfg,ThunderFreshPlayEnvCfg,
-    ALL_JOINTS,CALF_LINKS,FOOT_LINKS,HIPS,LEGS,THIGH_CALF,THIGH_LINKS,WHEELS)
+    ALL_JOINTS,CALF_LINKS,FOOT_LINKS,HEIGHT_SCANNER,HIPS,LEGS,THIGH_CALF,THIGH_LINKS,WHEELS)
 from thunder_lab3.tasks.thunder.config import (
     BOXES_MAX_ADJACENT_DROP_M,BOXES_PROPORTION,CLIMB_TILE_EXIT_MARGIN_M,CONTACT_FORCE_THRESHOLD_N,EVAL_TERRAIN_MAP,FLAT_PROPORTION,
     FRESH_ACTION_SMOOTHNESS_L2_WEIGHT,FRESH_ANG_VEL_XY_L2_WEIGHT,
@@ -350,7 +350,10 @@ class FullContractTest(unittest.TestCase):
             hold_deadband_mps=FRESH_HILL_HOLD_DEADBAND_MPS,
             hold_terrains=mdp.HILL_HOLD_TERRAINS,
             max_cmd_speed=0.78,
-            max_cmd_speed_terrains=mdp.STAIRS_UP_TERRAINS + mdp.STAIRS_DOWN_TERRAINS))
+            max_cmd_speed_terrains=mdp.STAIRS_UP_TERRAINS + mdp.STAIRS_DOWN_TERRAINS,
+            height_sensor_cfg=HEIGHT_SCANNER,
+            local_flat_x=FRESH_LOCAL_FLAT_X,
+            local_flat_max_ptp_m=FRESH_LOCAL_FLAT_MAX_PTP_M))
         self.assertFalse(hasattr(old,'velocity_stall_penalty'))
         self.assertEqual(fresh.action_smoothness_l2.weight,FRESH_ACTION_SMOOTHNESS_L2_WEIGHT)
         self.assertEqual(fresh.joint_torques_l2.weight,FRESH_JOINT_TORQUES_L2_WEIGHT)
@@ -486,7 +489,10 @@ class FullContractTest(unittest.TestCase):
             'medium_level_gated_terrains':FRESH_TRACK_LIN_VEL_XY_MEDIUM_LEVEL_GATED_TERRAINS,
             'medium_max_level':FRESH_TRACK_LIN_VEL_XY_MEDIUM_MAX_LEVEL,
             'max_cmd_speed':0.78,
-            'max_cmd_speed_terrains':mdp.STAIRS_UP_TERRAINS+mdp.STAIRS_DOWN_TERRAINS})
+            'max_cmd_speed_terrains':mdp.STAIRS_UP_TERRAINS+mdp.STAIRS_DOWN_TERRAINS,
+            'height_sensor_cfg':HEIGHT_SCANNER,
+            'local_flat_x':FRESH_LOCAL_FLAT_X,
+            'local_flat_max_ptp_m':FRESH_LOCAL_FLAT_MAX_PTP_M})
         self.assertEqual(fresh.track_ang_vel_z_exp.params,{'command_name':'base_velocity','std':FRESH_TRACK_YAW_STD})
         self.assertEqual(fresh.action_rate_l2.params,{'max_penalty':20.})
         self.assertEqual(fresh.action_smoothness_l2.params,{'max_penalty':50.})
@@ -2538,7 +2544,7 @@ class FullContractTest(unittest.TestCase):
         self.assertAlmostEqual(FRESH_ASYMMETRIC_MAX_ROLL_DEG, 8.0, places=6)
         self.assertAlmostEqual(FRESH_WHEEL_GND_LAT_DEADBAND, 0.12, places=6)
         self.assertAlmostEqual(FRESH_WHEEL_GND_LAT_MANEUVER_DEADBAND, 0.22, places=6)
-        self.assertAlmostEqual(STAIR_STRAIGHT_CMD_PROB, 0.40, places=6)
+        self.assertAlmostEqual(STAIR_STRAIGHT_CMD_PROB, 0.55, places=6)
         self.assertAlmostEqual(STAIR_OMNI_CMD_PROB, 0.22, places=6)
         self.assertEqual(STAIR_UP_REVERSE_MAX_LEVEL, 5)
         self.assertAlmostEqual(STAIR_UP_REVERSE_CLIMB_PROB, 0.15, places=6)
@@ -3373,7 +3379,7 @@ class FullContractTest(unittest.TestCase):
             STAIR_UP_HIGH_LEVEL_MIN_LEVEL,
             VERSION,
         )
-        self.assertEqual(VERSION, "0.1.2")
+        self.assertEqual(VERSION, "0.1.3")
         self.assertAlmostEqual(MIRROR_LOSS_L1_SCALE, 0.07, places=6)
         self.assertEqual(STAIR_UP_COMMAND_RANGES["lin_vel_x"], (-0.75, 1.50))
         self.assertEqual(STAIR_DOWN_COMMAND_RANGES["lin_vel_x"], (-0.75, 1.35))
@@ -3425,6 +3431,94 @@ class FullContractTest(unittest.TestCase):
         self.assertAlmostEqual(float(stl[0]), 0.0, places=6)
         self.assertLess(float(trk[1]), 0.01)
         self.assertGreater(float(stl[1]), 0.50)
+
+    def test_v013_flat_pit_uncapped_tracking_stumble_reset_and_ortho_dedup(self):
+        # 1) ORTHO_STEP_TERRAINS has no duplicates
+        self.assertEqual(len(mdp.ORTHO_STEP_TERRAINS), len(set(mdp.ORTHO_STEP_TERRAINS)))
+
+        # 2) Flat center pit on pyramid_stairs_inv stays uncapped (Teacher==Student),
+        #    while active riser approach (ptp > 3 cm) engages max_cmd_speed=0.78.
+        class _Scene(dict):
+            pass
+
+        starts = torch.tensor([[x, 0.0, 0.0] for x in (-0.4, 0.0, 0.4)], dtype=torch.float32)
+        # Env 0: flat center pit (ptp=0.0); Env 1: approaching 18 cm Step-1 riser (ptp=0.18)
+        hits_w = torch.zeros(2, 3, 3)
+        hits_w[1, 2, 2] = 0.18
+        scanner = NS(
+            cfg=NS(pattern_cfg=NS(resolution=0.1)),
+            ray_starts=NS(torch=starts[None].repeat(2, 1, 1)),
+            data=NS(ray_hits_w=NS(torch=hits_w)),
+        )
+        sc = _Scene(robot=NS(data=NS(root_lin_vel_b=NS(torch=torch.tensor([[0.78, 0.0, 0.0], [0.78, 0.0, 0.0]])))))
+        sc.sensors = {'height_scanner': scanner}
+        sc.terrain = NS(
+            cfg=NS(terrain_type='generator', terrain_generator=NS(sub_terrains={'pyramid_stairs_inv': None})),
+            terrain_types=torch.tensor([0, 0]),
+            terrain_levels=torch.tensor([6, 6]),
+        )
+        cmd_term = NS(heading_error=lambda: torch.zeros(2))
+        env = NS(
+            num_envs=2,
+            device=torch.device('cpu'),
+            common_step_counter=10,
+            scene=sc,
+            episode_length_buf=torch.tensor([50, 50]),
+            command_manager=NS(
+                get_command=lambda _: torch.tensor([[1.50, 0.0, 0.0], [1.50, 0.0, 0.0]]),
+                get_term=lambda _: cmd_term,
+            ),
+        )
+        h_cfg = NS(name='height_scanner')
+        with patch.object(mdp, 'get_terrain_masks', return_value={'pyramid_stairs_inv': torch.tensor([True, True])}):
+            trk = mdp.intended_track_lin_vel_xy_exp(
+                env, std=0.50, medium_std=0.38, medium_level_gated_terrains=('pyramid_stairs_inv',),
+                medium_max_level=6, max_cmd_speed=0.78, max_cmd_speed_terrains=('pyramid_stairs_inv',),
+                height_sensor_cfg=h_cfg, local_flat_x=(-0.5, 0.55), local_flat_max_ptp_m=0.03,
+            )
+            stl = mdp.velocity_stall_penalty(
+                env, target_ratio=0.50, stairs_up_low_target_ratio=0.54,
+                stairs_up_low_terrains=('pyramid_stairs_inv',), stairs_up_low_max_level=6,
+                max_cmd_speed=0.78, max_cmd_speed_terrains=('pyramid_stairs_inv',),
+                height_sensor_cfg=h_cfg, local_flat_x=(-0.5, 0.55), local_flat_max_ptp_m=0.03,
+            )
+        # Env 0 (flat pit, uncapped 1.50 m/s): 0.78 vs 1.50 has large error & small stall deficit (0.78/1.50=0.52 < 0.54)
+        self.assertLess(float(trk[0]), 0.05)
+        self.assertGreater(float(stl[0]), 0.0)
+        # Env 1 (on riser, capped 0.78 m/s): 0.78 vs 0.78 is exact tracking 1.0 and 0.0 stall!
+        self.assertAlmostEqual(float(trk[1]), 1.0, places=5)
+        self.assertAlmostEqual(float(stl[1]), 0.0, places=6)
+
+        # 3) uneven_wheel_stumble_penalty resets grace counter at episode_length_buf == 1
+        hist = torch.zeros(2, 4, 4, 3)
+        hist[:, :, 0, 0] = 100.0
+        hist[:, :, 0, 2] = 100.0
+        sc_s = _Scene(robot=NS(data=NS(joint_vel=NS(torch=torch.zeros(2, 4)))))
+        sc_s.terrain = sc.terrain
+        sc_s.sensors = {'contact_forces': NS(data=NS(net_normal_forces_w_history=NS(torch=hist)))}
+        env_s = NS(
+            scene=sc_s, num_envs=2, device='cpu', common_step_counter=1,
+            episode_length_buf=torch.tensor([10, 10]),
+            command_manager=NS(get_command=lambda _: torch.tensor([[0.8, 0.0, 0.0], [0.8, 0.0, 0.0]])),
+        )
+        with patch.object(mdp, 'get_terrain_masks', return_value={'pyramid_stairs_inv': torch.tensor([True, True])}):
+            for s in (1, 2, 3):
+                env_s.common_step_counter = s
+                out = mdp.uneven_wheel_stumble_penalty(
+                    env_s, NS(name='contact_forces', body_ids=[0, 1, 2, 3]),
+                    ortho_terrains=('pyramid_stairs_inv',), ortho_grace_steps=2,
+                )
+            self.assertGreater(float(out[0]), 0.0)
+            self.assertGreater(float(out[1]), 0.0)
+            # Env 0 just reset (episode_length_buf == 1 on its first step in IsaacLab): grace must reset to 0!
+            env_s.common_step_counter = 4
+            env_s.episode_length_buf = torch.tensor([1, 13])
+            out_reset = mdp.uneven_wheel_stumble_penalty(
+                env_s, NS(name='contact_forces', body_ids=[0, 1, 2, 3]),
+                ortho_terrains=('pyramid_stairs_inv',), ortho_grace_steps=2,
+            )
+            self.assertAlmostEqual(float(out_reset[0]), 0.0, places=6)
+            self.assertGreater(float(out_reset[1]), 0.0)
 
 
 if __name__=='__main__':unittest.main()

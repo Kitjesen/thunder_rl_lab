@@ -232,8 +232,12 @@ class ActorCriticMoECTS(nn.Module):
             else:
                 actor_obs = self.actor_obs_normalizer(self.get_actor_obs(obs))
                 latent, _ = self.student_moe_encoder(actor_obs)
-            self._update_distribution(torch.cat([latent, single_obs], dim=-1))
             values = self.critic(torch.cat([latent.detach(), critic_obs], dim=-1)).float()
+        # Keep actor action mean/distribution in FP32 to eliminate bf16 ULP rounding jitter
+        # (1 ULP = 0.0156 at |mu|~2), which otherwise corrupts step-0 PPO ratios and KL estimates.
+        fp32_ctx = torch.amp.autocast("cuda", enabled=False) if latent.is_cuda else nullcontext()
+        with fp32_ctx:
+            self._update_distribution(torch.cat([latent.float(), single_obs.float()], dim=-1))
         dist = self._distribution()
         selected_actions = dist.sample() if actions is None else actions
         log_prob = dist.log_prob(selected_actions).sum(dim=-1)

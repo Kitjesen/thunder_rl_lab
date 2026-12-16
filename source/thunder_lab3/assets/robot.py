@@ -20,10 +20,10 @@ def robot_cfg(*, pose=None, spawn_height=0.46, leg_velocity_limit=17.48):
     if not math.isfinite(leg_velocity_limit) or leg_velocity_limit <= 0:
         raise ValueError("Leg velocity limit must be finite and positive")
     asset = validate_urdf(os.environ["NEWPOSE_URDF"], pose=pose)
-    cache = str(Path(os.environ["NEWPOSE_USD_CACHE"]).resolve())
+    cache = str(Path(os.environ["NEWPOSE_USD_CACHE"]).resolve() / f"urdf_{asset['sha256'][:12]}")
     return ArticulationCfg(prim_path="{ENV_REGEX_NS}/Robot",
         spawn=sim_utils.UrdfFileCfg(asset_path=asset["urdf"], usd_dir=cache,
-            force_usd_conversion=True, fix_base=False, merge_fixed_joints=True,
+            usd_file_name="thunder_v5.usd", force_usd_conversion=False, fix_base=False, merge_fixed_joints=True,
             collision_from_visuals=False, collision_type="Convex Hull", self_collision=False,
             joint_drive=UrdfConverterCfg.JointDriveCfg(gains=UrdfConverterCfg.JointDriveCfg.PDGainsCfg(stiffness=0., damping=0.)),
             activate_contact_sensors=True, articulation_props=[NewtonArticulationCfg(self_collision_enabled=False)]),

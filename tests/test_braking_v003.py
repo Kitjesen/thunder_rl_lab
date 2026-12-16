@@ -364,6 +364,15 @@ class BrakingV003IsaacLabTests(unittest.TestCase):
         torch.testing.assert_close(explicit_act.actuator_effort_limit, torch.full((2, 2), 96.0))
         torch.testing.assert_close(explicit_act._saturation_effort, torch.full((2, 2), 96.0))
         torch.testing.assert_close(written["limits"], torch.tensor([[13.6, 13.6]] * 2))
+        # Non-degenerate range: effort limit and saturation effort must share the exact same scale multiplier
+        torch.manual_seed(99)
+        term(env, torch.tensor([0, 1]), asset_cfg, (0.85, 1.10))
+        torch.testing.assert_close(
+            explicit_act.actuator_effort_limit / 120.0,
+            explicit_act._saturation_effort / 120.0,
+            atol=1e-6,
+            rtol=0.0,
+        )
 
     def test_train_enables_synced_obs_delay_and_playback_disables_all_delays_and_bursts(self):
         from unittest.mock import patch

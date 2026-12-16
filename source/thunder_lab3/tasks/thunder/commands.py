@@ -31,6 +31,7 @@ from .config import (
     PURE_YAW_SPIN_PROB,
     STAIR_COMMAND_RANGES,
     STAIR_COMMAND_RESAMPLING_TIME_S,
+    STAIR_COUPLED_MAX_VX_MPS,
     STAIR_DOWN_COMMAND_RANGES,
     STAIR_EFFECTIVE_TRACK_MAX_SPEED_MPS,
     STAIR_OMNI_CMD_PROB,
@@ -41,6 +42,8 @@ from .config import (
     STAIR_TRANSIENT_MAX_S,
     STAIR_TRANSIENT_MIN_S,
     STAIR_UP_COMMAND_RANGES,
+    STAIR_UP_HIGH_LEVEL_COUPLED_MAX_VY_MPS,
+    STAIR_UP_HIGH_LEVEL_COUPLED_MAX_WZ_RAD_S,
     STAIR_UP_HIGH_LEVEL_MAX_FWD_VX,
     STAIR_UP_HIGH_LEVEL_MIN_LEVEL,
     STAIR_UP_MIN_FWD_VX,
@@ -503,6 +506,63 @@ class ThunderRLGymVelocityCommand(TerrainProgress, RLGymVelCommand):
                 burst_dur = torch.empty(n_t, device=dev, dtype=self.time_left.dtype).uniform_(tmin, tmax)
                 self.time_left[t_ids] = torch.minimum(self.time_left[t_ids], burst_dur)
             stair_trans_mask = stair_trans_fired | reset_short_window
+
+        # v0.1.3: Eliminate 3-axis (vx+vy+wz) coupled commands and high-speed corner slams (1.50, +-0.50, +-1.20)
+        # on stairs, and cap L7-L9 coupled climb vy/wz while preserving full 0.25-1.50 m/s straight L0-L6 sweeps
+        # and dedicated pure-omni stair drills.
+        if bool(stair_mask.any()):
+            scmd = self.velocity_command_b[ids]
+            both_lat_yaw = stair_mask & (scmd[:, 1].abs() > 0.05) & (scmd[:, 2].abs() > 0.05)
+            if bool(both_lat_yaw.any()):
+                bl_ids = ids[both_lat_yaw]
+                keep_vy = torch.rand(len(bl_ids), device=self.device) < 0.5
+                zeros_bl = torch.zeros(len(bl_ids), device=self.device, dtype=self.velocity_command_b.dtype)
+                new_vy = torch.where(keep_vy, self.velocity_command_b[bl_ids, 1], zeros_bl)
+                new_wz = torch.where(keep_vy, zeros_bl, self.velocity_command_b[bl_ids, 2])
+                self.velocity_command_b[bl_ids, 1] = new_vy
+                self.velocity_command_b[bl_ids, 2] = new_wz
+                self._requested_velocity_command_b[bl_ids, 1] = new_vy
+                self._requested_velocity_command_b[bl_ids, 2] = new_wz
+            scmd = self.velocity_command_b[ids]
+            coupled_stair = stair_mask & ((scmd[:, 1].abs() > 0.05) | (scmd[:, 2].abs() > 0.05))
+            coupled_fast_vx = coupled_stair & (scmd[:, 0].abs() > float(STAIR_COUPLED_MAX_VX_MPS))
+            if bool(coupled_fast_vx.any()):
+                cf_ids = ids[coupled_fast_vx]
+                sgn_x = torch.sign(self.velocity_command_b[cf_ids, 0])
+                hi_x = float(STAIR_COUPLED_MAX_VX_MPS)
+                lo_x = min(0.35, hi_x)
+                new_vx = sgn_x * torch.empty(
+                    len(cf_ids), device=self.device, dtype=self.velocity_command_b.dtype
+                ).uniform_(lo_x, hi_x)
+                new_vx = torch.clamp(
+                    new_vx,
+                    min=self._env_command_ranges[cf_ids, 0, 0],
+                    max=self._env_command_ranges[cf_ids, 0, 1],
+                )
+                self.velocity_command_b[cf_ids, 0] = new_vx
+                self._requested_velocity_command_b[cf_ids, 0] = new_vx
+            if bool(stairs_up_mask.any()):
+                terrain_obj = getattr(getattr(self._env, "scene", None), "terrain", None)
+                t_levels = getattr(terrain_obj, "terrain_levels", None) if terrain_obj is not None else None
+                if t_levels is not None:
+                    hi_min_lvl = int(getattr(self.cfg, "stair_up_high_level_min_level", STAIR_UP_HIGH_LEVEL_MIN_LEVEL))
+                    scmd = self.velocity_command_b[ids]
+                    hi_coupled = (
+                        stairs_up_mask
+                        & (t_levels[ids] >= hi_min_lvl)
+                        & (scmd[:, 0].abs() > 0.10)
+                        & ((scmd[:, 1].abs() > 0.05) | (scmd[:, 2].abs() > 0.05))
+                    )
+                    if bool(hi_coupled.any()):
+                        hc_ids = ids[hi_coupled]
+                        max_vy = float(STAIR_UP_HIGH_LEVEL_COUPLED_MAX_VY_MPS)
+                        max_wz = float(STAIR_UP_HIGH_LEVEL_COUPLED_MAX_WZ_RAD_S)
+                        c_vy = self.velocity_command_b[hc_ids, 1].clamp(-max_vy, max_vy)
+                        c_wz = self.velocity_command_b[hc_ids, 2].clamp(-max_wz, max_wz)
+                        self.velocity_command_b[hc_ids, 1] = c_vy
+                        self.velocity_command_b[hc_ids, 2] = c_wz
+                        self._requested_velocity_command_b[hc_ids, 1] = c_vy
+                        self._requested_velocity_command_b[hc_ids, 2] = c_wz
 
         # Exempt episodes that received mid-episode E-stop/reversal/omni/aggressive bursts from false 'stalled'
         # curriculum demotion (falls/early terminations still demote normally).

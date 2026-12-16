@@ -398,15 +398,16 @@ class randomize_motor_strength(ManagerTermBase):
                 actuator.actuator_effort_limit[env_ids] = randomized_effort[env_ids].clamp(min=0.0)
                 if actuator_name in self.default_saturation_effort:
                     base_sat = self.default_saturation_effort[actuator_name]
-                    randomized_sat = _randomize_prop_by_op(
-                        base_sat.clone(),
-                        effort_distribution_params,
-                        env_ids,
-                        actuator_indices,
-                        operation=operation,
-                        distribution=distribution,
-                    )
-                    actuator._saturation_effort[env_ids] = randomized_sat[env_ids].clamp(min=1.0e-3)
+                    # Apply the exact same per-env/per-joint effort perturbation to saturation_effort
+                    # so stall torque has no min(U1, U2) downward bias and motoring/braking stay symmetric.
+                    if operation == "scale":
+                        scale = randomized_effort[env_ids] / base_effort[env_ids].clamp(min=1.0e-6)
+                        randomized_sat = base_sat[env_ids] * scale
+                    elif operation == "add":
+                        randomized_sat = base_sat[env_ids] + (randomized_effort[env_ids] - base_effort[env_ids])
+                    else:
+                        randomized_sat = randomized_effort[env_ids]
+                    actuator._saturation_effort[env_ids] = randomized_sat.clamp(min=1.0e-3)
                     if hasattr(actuator, "_vel_at_effort_lim") and hasattr(actuator, "actuator_velocity_limit"):
                         actuator._vel_at_effort_lim[env_ids] = actuator.actuator_velocity_limit[env_ids] * (
                             1.0 + actuator.actuator_effort_limit[env_ids] / actuator._saturation_effort[env_ids]

@@ -367,10 +367,12 @@ class ThunderMoeCtsRunner(MoeCtsRunner):
         if self._native_run:
             if self._resume_course_pending:
                 # Upstream train.py rewrites counters with iter+1 after load; restore at this boundary.
+                # Keep init_at_random_ep_len intact so resumed envs stay phase-desynchronized instead
+                # of resetting in lockstep waves (short truncated episodes stay demotion-exempt via
+                # min_commanded_distance=1.0 m in compute_terrain_level_updates).
                 self.environment_resume_status = restore_course(
                     getattr(self.env, "unwrapped", self.env), self._environment_state, self.completed_updates)
                 self._resume_course_pending = False
-                init_at_random_ep_len = False
             elif self._warmstart_sync_pending:
                 # Upstream train.py sets common_step_counter = (iter + 1) * num_steps_per_env after load();
                 # reset local step counter to 0 and synchronize mature reward/command schedules before rollout.
