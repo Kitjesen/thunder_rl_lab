@@ -22,8 +22,8 @@ PHYSICS_SCHEMA = "newton_mjwarp_triangle_v1"
 
 # PPO / MoE-CTS anti-divergence, annealing, symmetry lock & blind-student tactile reflex balance
 ENTROPY_COEF = 0.005                  # Initial entropy coef for exploration on fresh runs
-WARMSTART_ENTROPY_COEF_INIT = 0.0025  # v0.1.3: balances exact mirrored PPO gradients at unlocked LR (prevents leg std collapse below 0.10)
-ENTROPY_COEF_FINAL = 0.0015           # v0.1.3: keeps late-training per-joint std naturally in [0.11, 0.15] without surrogate/mirror blow-up
+WARMSTART_ENTROPY_COEF_INIT = 0.0015  # v0.1.3: balanced warmstart entropy at unlocked LR with min_policy_std=0.10 floor
+ENTROPY_COEF_FINAL = 0.0008           # v0.1.3: gentle late anneal keeping std naturally in [0.11, 0.15]
 ENTROPY_ANNEAL_START_LOCAL_ITER = 200
 ENTROPY_ANNEAL_END_LOCAL_ITER = 1800
 ENTROPY_ANNEAL_FRESH_START_ITER = 5000
@@ -37,7 +37,7 @@ WARMSTART_STUDENT_ENC_LR_FINAL = 1.0e-4  # v0.7.4: gentle blind MoE encoder poli
 TEACHER_ENV_RATIO = 0.40              # v0.7.4: proven 40% full-radar L9 Teacher + 60% blind Student tactile ratio
 MIRROR_LOSS_COEF = 8.0                # v0.7.10: restored exact v0.7.7 L2 mirror weight (v0.7.8/7.9 12.0+0.15 L1 drowned late-anneal PPO gradients)
 MIRROR_LOSS_L1_SCALE = 0.07           # v0.1.1: balanced mu-only Charbonnier L1 (slope 0.56: cures -4..-7 deg right drift while preserving full L7-L9 agility)
-STUDENT_PPO_GRAD_COEF = 0.30          # v0.7.4: proven calm tactile PPO gradient into student_moe_encoder (matches v0.6.7 stability)
+STUDENT_PPO_GRAD_COEF = 0.15          # v0.1.3: calibrated for unlocked 7e-5 LR (~1.0e-5 student PPO LR, prevents 2-expert MoE collapse)
 STUDENT_DISTILL_TEACHER_RATIO = 0.25  # v0.1.3: mix 25% L/R-paired teacher rollouts into student distillation (6x more L7-L9 climb targets)
 MIN_POLICY_STD = 0.10                 # v0.1.3: per-joint std floor preventing 1/(2*std^2) ratio/mirror blow-up when leg std collapses to 0.02
 WARMSTART_MAX_LEARNING_RATE = 1.6e-4  # v0.7.4: gentle polish LR cap preserving v0.6.7 L7 8/8, L9 4/8 & 4/9-5/9 4-wheel rolling

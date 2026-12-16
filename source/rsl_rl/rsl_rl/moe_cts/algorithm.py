@@ -251,14 +251,6 @@ class MoECTS(BaseAlgorithm):
         )
         augmented_teacher_samples = teacher_samples * num_aug
         augmented_student_samples = student_samples * num_aug
-        if self.symmetry is not None and num_aug > 1:
-            prepared_batches = self._recompute_augmented_old_log_probs(
-                prepared_batches,
-                teacher_samples,
-                student_samples,
-                augmented_teacher_samples,
-                augmented_student_samples,
-            )
         totals, num_updates = self._update_ppo_batches(
             prepared_batches,
             augmented_teacher_samples,
@@ -469,37 +461,6 @@ class MoECTS(BaseAlgorithm):
         if final_epoch_kls:
             self._apply_adaptive_lr_step(torch.stack(final_epoch_kls).mean())
         return totals, num_updates
-
-    def _recompute_augmented_old_log_probs(
-        self,
-        prepared_batches: list[tuple[Any, ...]],
-        teacher_orig: int,
-        student_orig: int,
-        augmented_teacher_samples: int,
-        augmented_student_samples: int,
-    ) -> list[tuple[Any, ...]]:
-        """Evaluate true old-policy log_prob(a_mir | s_mir) on augmented slices before PPO step 0."""
-        t_aug = slice(teacher_orig, augmented_teacher_samples)
-        s_aug = slice(augmented_teacher_samples + student_orig, augmented_teacher_samples + augmented_student_samples)
-        updated: list[tuple[Any, ...]] = []
-        with torch.no_grad():
-            for batch in prepared_batches:
-                obs_batch = batch[0]
-                actions_batch = batch[1]
-                old_lp = batch[5].clone()
-                if t_aug.stop > t_aug.start:
-                    t_lp = self._batch_policy_results(obs_batch[t_aug], actions_batch[t_aug], True)[0]
-                    old_lp[t_aug] = t_lp.view_as(old_lp[t_aug]).detach()
-                if s_aug.stop > s_aug.start:
-                    s_lp = self._batch_policy_results(
-                        obs_batch[s_aug],
-                        actions_batch[s_aug],
-                        False,
-                        detach_student_encoder=True,
-                    )[0]
-                    old_lp[s_aug] = s_lp.view_as(old_lp[s_aug]).detach()
-                updated.append((*batch[:5], old_lp, *batch[6:]))
-        return updated
 
     def _update_student_batches(
         self,

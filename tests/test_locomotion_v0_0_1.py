@@ -129,7 +129,7 @@ class LocomotionV001OfflineTests(unittest.TestCase):
         self.assertEqual(TERRAIN_SCHEMA, "thunder_elbow_v0_1_0")
         self.assertEqual(ENTROPY_COEF, 0.005)
         self.assertEqual(TEACHER_ENV_RATIO, 0.40)
-        self.assertEqual(STUDENT_PPO_GRAD_COEF, 0.30)
+        self.assertEqual(STUDENT_PPO_GRAD_COEF, 0.15)
         self.assertEqual(WARMSTART_MAX_LEARNING_RATE, 1.6e-4)
         self.assertEqual(FRICTION_RANGE, (0.35, 1.50))
         self.assertEqual(IMU_TILT_BIAS_RAD, 0.04)

@@ -465,27 +465,18 @@ class FreshRunnerTests(unittest.TestCase):
             self.assertAlmostEqual(float(t_adv.std(unbiased=False)), 1.0, places=4)
             self.assertAlmostEqual(float(s_adv.std(unbiased=False)), 1.0, places=4)
 
-            # Verify recomputed mirrored old_actions_log_prob yields exact ratio == 1.0 before step 0
+            # Verify mirrored old_actions_log_prob preserves exact pushforward behavior density log_prob_old(a|s)
+            # (Mittal et al. ICRA 2024 Theorem 1: recomputing log_prob_old(a_mir|s_mir) breaks IS & causes symmetry runaway).
             t_orig = alg.teacher_num_envs * alg.storage.num_transitions_per_env // alg.num_mini_batches
             s_orig = alg.student_num_envs * alg.storage.num_transitions_per_env // alg.num_mini_batches
             batch_indices = alg.storage.generate_mini_batch_indices()
             raw_batches = list(alg._mini_batch_generator(t_orig, batch_indices, num_epochs=1))
-            fixed_batches = alg._recompute_augmented_old_log_probs(raw_batches, t_orig, s_orig, t_orig * 2, s_orig * 2)
-            obs_b, act_b, _, _, _, fixed_lp, _, _ = fixed_batches[0]
             raw_lp = raw_batches[0][5]
-            with torch.no_grad():
-                cur_t_lp = alg._batch_policy_results(obs_b[: t_orig * 2], act_b[: t_orig * 2], True)[0]
-                cur_s_lp = alg._batch_policy_results(
-                    obs_b[t_orig * 2 : t_orig * 2 + s_orig * 2],
-                    act_b[t_orig * 2 : t_orig * 2 + s_orig * 2],
-                    False,
-                )[0]
-                cur_lp = torch.cat([cur_t_lp, cur_s_lp], dim=0)
-            ratio_fixed = torch.exp(cur_lp - fixed_lp.squeeze(-1))
-            ratio_raw = torch.exp(cur_lp - raw_lp.squeeze(-1))
-            # Raw mirrored ratios are corrupted far from 1.0 on an asymmetric policy; fixed ratios are exact 1.0!
-            self.assertGreater(float((ratio_raw - 1.0).abs().max()), 0.5)
-            torch.testing.assert_close(ratio_fixed, torch.ones_like(ratio_fixed), atol=1e-4, rtol=0.0)
+            torch.testing.assert_close(raw_lp[:t_orig], raw_lp[t_orig : t_orig * 2])
+            torch.testing.assert_close(
+                raw_lp[t_orig * 2 : t_orig * 2 + s_orig],
+                raw_lp[t_orig * 2 + s_orig : t_orig * 2 + s_orig * 2],
+            )
 
             # Verify student distillation mixes L/R-paired teacher samples when student_distill_teacher_ratio > 0
             captured_shapes = []
