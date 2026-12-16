@@ -143,8 +143,8 @@ def ramp_jump_drop_terrain(difficulty, cfg):
         size=tuple(float(v) for v in cfg.size),
         difficulty=difficulty,
         drop_height_range=tuple(float(v) for v in cfg.drop_height_range),
-        ramp_length=float(getattr(cfg, "ramp_length", 1.80)),
-        crest_length=float(getattr(cfg, "crest_length", 0.35)),
+        ramp_length=float(getattr(cfg, "ramp_length", 2.00)),
+        crest_length=float(getattr(cfg, "crest_length", 0.30)),
         drop_only=bool(getattr(cfg, "drop_only", False)),
     )
     return [mesh], origin
@@ -499,9 +499,9 @@ def fresh_terrain_cfg():
             "ramp_jump_drop": ThunderMeshTerrainCfg(
                 proportion=p["ramp_jump_drop"],
                 function=ramp_jump_drop_terrain,
-                drop_height_range=(0.18, 0.72),
-                ramp_length=1.80,
-                crest_length=0.35,
+                drop_height_range=(0.15, 0.56),
+                ramp_length=2.00,
+                crest_length=0.30,
             ),
             "boxes": ThunderMeshTerrainCfg(
                 proportion=p["boxes"],

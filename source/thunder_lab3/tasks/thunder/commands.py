@@ -128,7 +128,7 @@ TERRAIN_COMMAND_OVERRIDES = {
     "ramp_stair_split_up": {"lin_vel_x": (-0.75, 1.0), "lin_vel_y": (-0.4, 0.4), "ang_vel_yaw": (-0.8, 0.8)},
     "ramp_stair_split_down": {"lin_vel_x": (-0.75, 1.0), "lin_vel_y": (-0.4, 0.4), "ang_vel_yaw": (-0.8, 0.8)},
     "single_curb_step": {"lin_vel_x": (-1.2, 1.5), "lin_vel_y": (-0.5, 0.5), "ang_vel_yaw": (-1.0, 1.0)},
-    "ramp_jump_drop": {"lin_vel_x": (0.8, 3.5), "lin_vel_y": (-0.30, 0.30), "ang_vel_yaw": (-0.45, 0.45)},
+    "ramp_jump_drop": {"lin_vel_x": (1.5, 3.0), "lin_vel_y": (-0.25, 0.25), "ang_vel_yaw": (-0.35, 0.35)},
     "hf_pyramid_slope": {"lin_vel_x": (-2.0, 3.2), "lin_vel_y": (-0.6, 0.6), "ang_vel_yaw": (-1.5, 1.5)},
     "hf_pyramid_slope_inv": {"lin_vel_x": (-2.0, 3.2), "lin_vel_y": (-0.6, 0.6), "ang_vel_yaw": (-1.5, 1.5)},
     "crossfall": {"lin_vel_x": (-1.2, 1.4), "lin_vel_y": (-0.4, 0.4), "ang_vel_yaw": (-0.8, 0.8)},
@@ -584,23 +584,24 @@ class ThunderRLGymVelocityCommand(TerrainProgress, RLGymVelCommand):
                     )
                     self._requested_velocity_command_b[fy_ids] = self.velocity_command_b[fy_ids]
 
-        # Dedicated +X high-speed charging commands on ramp_jump_drop corridors (1.2..3.5 m/s)
+        # Dedicated +X high-speed charging commands on ramp_jump_drop corridors (1.8..3.0 m/s: clears
+        # 0.56 m cliffs cleanly without cantilevered slow-speed flips and leaves vx>3.0 purely flat).
         on_rjd = _terrain_type_mask(self._env, RAMP_JUMP_TERRAINS)[ids]
         if bool(on_rjd.any()):
             rjd_ids = ids[on_rjd]
             k_rjd = len(rjd_ids)
             dt_rjd = self.velocity_command_b.dtype
-            rjd_vx = 1.20 + 2.30 * torch.rand(k_rjd, device=self.device, dtype=dt_rjd)
-            rjd_straight = torch.rand(k_rjd, device=self.device, dtype=dt_rjd) < 0.75
+            rjd_vx = 1.80 + 1.20 * torch.rand(k_rjd, device=self.device, dtype=dt_rjd)
+            rjd_straight = torch.rand(k_rjd, device=self.device, dtype=dt_rjd) < 0.80
             rjd_vy = torch.where(
                 rjd_straight,
                 torch.zeros_like(rjd_vx),
-                (-0.25 + 0.50 * torch.rand(k_rjd, device=self.device, dtype=dt_rjd)),
+                (-0.20 + 0.40 * torch.rand(k_rjd, device=self.device, dtype=dt_rjd)),
             )
             rjd_wz = torch.where(
                 rjd_straight,
                 torch.zeros_like(rjd_vx),
-                (-0.30 + 0.60 * torch.rand(k_rjd, device=self.device, dtype=dt_rjd)),
+                (-0.25 + 0.50 * torch.rand(k_rjd, device=self.device, dtype=dt_rjd)),
             )
             rjd_cmd = torch.zeros((k_rjd, 3), device=self.device, dtype=dt_rjd)
             rjd_cmd[:, 0] = rjd_vx.clamp(

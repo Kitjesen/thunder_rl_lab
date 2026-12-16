@@ -782,19 +782,19 @@ def build_ramp_jump_drop_mesh(
     size: tuple[float, float],
     difficulty: float,
     *,
-    drop_height_range: tuple[float, float] = (0.18, 0.72),
-    ramp_length: float = 1.80,
-    crest_length: float = 0.35,
+    drop_height_range: tuple[float, float] = (0.15, 0.56),
+    ramp_length: float = 2.00,
+    crest_length: float = 0.30,
     drop_only: bool = False,
     base_thickness: float = 0.10,
 ):
     """Build watertight +X high-speed ramp launch / cliff drop-off tile for crest suppression & drop absorption.
 
     - ``drop_only=False`` (Launch Ramp + Crest + Vertical Drop):
-        2.45 m flat acceleration pad -> 1.80 m uphill launch ramp (5.7 -> 21.8 deg) ->
-        0.35 m short tabletop crest -> sharp 0.18..0.72 m drop -> 3.40 m flat landing runway.
+        2.45 m flat acceleration pad -> 2.00 m uphill launch ramp (4.3 -> 15.6 deg) ->
+        0.30 m short tabletop crest -> sharp 0.15..0.56 m drop -> 3.25 m flat landing runway.
     - ``drop_only=True`` (High-Plateau Cliff Drop):
-        2.90 m elevated flat runway at z = H (0.18..0.72 m) -> sharp vertical cliff drop ->
+        2.90 m elevated flat runway at z = H (0.15..0.56 m) -> sharp vertical cliff drop ->
         4.50 m flat landing runway.
     All outer borders lie strictly at z = 0.0 with sloped lateral bevels.
     """

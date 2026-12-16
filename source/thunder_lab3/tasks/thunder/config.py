@@ -13,19 +13,19 @@ import numpy as np
 import torch
 
 # Release version, task & schema identifiers
-VERSION = "0.0.16b"
+VERSION = "0.0.16c"
 LOCOMOTION_TASK_ID = "Thunder-Locomotion-v0"
 LEGACY_TASK_ID = "Thunder-Newpose-Newton3-v0"
 EXPERIMENT_NAME = "thunder_locomotion"
-TERRAIN_SCHEMA = "thunder_locomotion_v0_0_16b"
+TERRAIN_SCHEMA = "thunder_locomotion_v0_0_16c"
 PHYSICS_SCHEMA = "newton_mjwarp_triangle_v1"
 
 # PPO / MoE-CTS anti-divergence, annealing & blind-student balance
 ENTROPY_COEF = 0.005                  # Initial entropy coef for fresh from-scratch exploration
-WARMSTART_ENTROPY_COEF = 0.003        # Proven 14k schedule matching 14h_m501 warmstart (std=0.34 -> 0.22 over 3500 iters)
-ENTROPY_COEF_FINAL = 0.0006           # Tighter late fine-tuning floor cutting stochastic chatter without numbing stair reflexes
-ENTROPY_ANNEAL_START_LOCAL_ITER = 500
-ENTROPY_ANNEAL_END_LOCAL_ITER = 3200
+WARMSTART_ENTROPY_COEF = 0.0024       # Controlled warmstart exploration (std peak ~0.30 -> 0.19 over 3000 iters; prevents 0.36 noise bloat)
+ENTROPY_COEF_FINAL = 0.0005           # Crisp late fine-tuning floor cutting stochastic chatter without numbing stair reflexes
+ENTROPY_ANNEAL_START_LOCAL_ITER = 300
+ENTROPY_ANNEAL_END_LOCAL_ITER = 2700
 ENTROPY_ANNEAL_FRESH_START_ITER = 15000
 ENTROPY_ANNEAL_FRESH_END_ITER = 35000
 DESIRED_KL_INIT = 0.01
@@ -269,9 +269,9 @@ STAIR_RISER_IMPACT_THRESHOLD_N = 300.0     # Free <=300 N brisk climbing touches
 STAIR_RISER_IMPACT_SCALE_N = 250.0         # Smooth quadratic excess scale curbing heavy riser ramming on long/wide stairs
 STAIR_RISER_IMPACT_WEIGHT = -0.25          # Balanced riser anti-slam discipline without inducing airborne hover-dodging or Step-1 belly slams
 STAIR_RISER_IMPACT_MAX_PENALTY = 8.0
-HIP_TORQUE_DEADBAND_NM = 13.5              # Clears 8-13.5 Nm upright holding torque for <=53 cm track while curbing 15-22 Nm 1.0 m/s static hip clamping heat
-HIP_TORQUE_DEADBAND_WEIGHT = -2.4e-3       # Balanced hip clamping guard above 13.5 Nm deadband (trims m1500 flat_hip_10 702 -> <220)
-HIP_TORQUE_FLAT_SCALE = 1.80               # 1.80x flat-only anti-pinch cutting static inward tire squeezing without losing <=53 cm zero-splay track
+HIP_TORQUE_DEADBAND_NM = 15.0              # Sweet spot: clears 10-15 Nm upright holding torque for <=53.5 cm track while cutting >15 Nm 1.0 m/s static clamping heat
+HIP_TORQUE_DEADBAND_WEIGHT = -2.0e-3       # Balanced hip clamping guard above 15.0 Nm deadband (trims flat_hip_10 <320 without widening 20s track)
+HIP_TORQUE_FLAT_SCALE = 1.45               # 1.45x flat-only anti-pinch balancing low heat with <=53.5 cm zero-splay track
 HIP_TORQUE_NON_SMOOTH_SCALE = 0.25         # Gentle 0.25x straight-stair hip anti-pinch above 15.5 Nm eliminating static inward tire clamping
 HIP_TORQUE_NON_SMOOTH_DEADBAND_NM = 15.5   # Clears normal <=15.5 Nm stair lateral bracing while trimming heavy static inward tire clamping
 HIP_TORQUE_DEADBAND_MAX_PENALTY = 5000.0   # Per-env cap bounding extreme collision torque spikes
@@ -388,11 +388,11 @@ FRESH_HIP_STAIR_YAW_WALL_SCALE = 0.15    # Relaxes outward/over-inward hip walls
 FRESH_HIP_STAIR_YAW_SCALE = 0.35         # Relaxes overall hip deviation cost to 0.35x strictly on active stair turns (1.0x on flat & straight)
 FRESH_HIP_LATERAL_WALL_SCALE = 0.15      # Relaxes outward/over-inward hip walls to 0.15x during flat lateral/diagonal strafing (|cmd_vy|>=0.15..0.35)
 FRESH_HIP_LATERAL_SCALE = 0.25           # Relaxes overall hip centering cost to 0.25x during lateral strafing (1.0x on straight flat, unlocks +-0.40 rad sidestep!)
-FLAT_MOVE_HIP_OUTWARD_MARGIN_RAD = 0.100 # Crisp 51.0 cm rolling track margin locking both trkR<=53.5 cm and 20s 3.0 m/s front hip anti-drift without 1.0 m/s pinch heat
+FLAT_MOVE_HIP_OUTWARD_MARGIN_RAD = 0.105 # Crisp 50.6 cm rolling track margin locking both trkF/trkR<=53.5 cm and 20s 3.0 m/s front hip anti-drift
 FLAT_MOVE_HIP_OUTWARD_L1_EXTRA = 3.5     # Restoring L1 slope pulling both front & rear flat tracks cleanly inside <=54 cm
 FLAT_MOVE_HIP_OUTWARD_L2_EXTRA = 30.0    # Balanced quadratic anti-splay preventing 20s high-speed front drift without pinching heat
-FLAT_MOVE_HIP_FRONT_OUTWARD_SCALE = 1.32 # Symmetric front-hip outward guard matching rear (cures 20s 3.0 m/s front drift without static clamping heat)
-FLAT_MOVE_HIP_REAR_OUTWARD_SCALE = 1.32  # Rear-hip anti-splay guard holding dry & wet-tile trkR <= 53.5 cm without hip pinching heat
+FLAT_MOVE_HIP_FRONT_OUTWARD_SCALE = 1.42 # Crisp front-hip outward guard locking 20s 2.0/3.0 m/s trkF<=53.5 cm without static clamping heat
+FLAT_MOVE_HIP_REAR_OUTWARD_SCALE = 1.38  # Rear-hip anti-splay guard holding dry & wet-tile trkR <= 53.5 cm without hip pinching heat
 FLAT_MOVE_HIP_MIN_SPEED_MPS = 0.0        # Active across full flat speed range (standstill through 3.5 m/s)
 STAIR_UP_HIP_OUTWARD_MARGIN_RAD = 0.0    # Neutral vertical margin (disabled extra wall on stairs_up to restore wet mu045 & C5_04 bracing)
 STAIR_UP_HIP_OUTWARD_L1_EXTRA = 0.0      # Disabled extra stairs_up hip wall restoring full lateral bracing on wet mu045 / split-mu C5_04
@@ -464,7 +464,7 @@ OMNI_TROT_LIFT_CAP_M = 0.090                 # Flat omni wheel lift reward ceili
 OMNI_TROT_PERIOD_STD_FRAC = 0.22             # Gaussian width on full stride period dt_stride vs 1/f*(u)
 OMNI_TROT_PHASE_STD_FRAC = 0.25              # Gaussian width on half-cycle diagonal alternation dt_AB vs 0.5/f*(u)
 OMNI_TROT_PAIR_SYNC_MAX_S = 0.04             # Max diagonal pair touchdown stagger (40 ms = 2 ticks) earning full simultaneous-landing credit
-OMNI_TROT_OVER_FREQ_PENALTY = 1.25           # Explicit penalty when flat omni/yaw cadence exceeds 1.20x f*(u) (cracks 3.1 Hz slow-speed warmstart attractor!)
+OMNI_TROT_OVER_FREQ_PENALTY = 1.50           # Explicit penalty when flat omni/yaw cadence exceeds 1.20x f*(u) (pulls slow 3.1 -> 1.85-2.25 Hz smoothly)
 OMNI_BAD_GAIT_PENALTY_WEIGHT = -1.60         # Flat-only omni anti-flight (n_gnd<=1) & anti-pace/bound (1010/0101/1100/0011) guard (0 on stairs/straight/shoves)
 OMNI_REF_TRACK_WEIGHT = 3.50                 # Scheme A v2: stronger flat-only soft-PLL analytical-IK kinematic reference tracking (1:1 with ideal gait preview; 0 on stairs/straight)
 OMNI_REF_TRACK_PLL_GAIN = 0.18               # Wider-capture soft-PLL phase correction guiding slow & fast omni onto ideal cadence/lift
@@ -473,23 +473,27 @@ OMNI_REF_TRACK_CONTACT_GRACE = 0.05          # +-5% cycle transition grace aroun
 OMNI_REF_TRACK_LIFT_STD_M = 0.025            # 2.5 cm Gaussian width on wheel lift arc tracking (4.0 -> 7.0 cm)
 OMNI_REF_TRACK_JOINT_STD_RAD = 0.26          # 0.26 rad (~15 deg) crisp Gaussian width on 12-DOF analytical IK tracking (physics-safe compliance)
 
-# High-speed ramp launch crest suppression ("飞坡压制") & high-drop landing shock absorption (v0.0.16a)
-DROP_RESET_FLAT_PROB = 0.16                  # 16% of flat resets drop from 0.22-0.70 m with random tilt & forward speed (pure anti-impact landing drill)
-DROP_RESET_RAMP_PROB = 0.22                  # 22% of ramp_jump_drop resets start mid-air above landing runway to bootstrap drop absorption immediately
-DROP_RESET_HEIGHT_RANGE_M = (0.22, 0.70)     # Airborne drop height range above ground (m)
-DROP_RESET_VX_RANGE_MPS = (0.0, 3.0)         # Initial forward launch speed range on airborne drop resets
-DROP_RESET_VY_RANGE_MPS = (-0.45, 0.45)      # Initial lateral drift speed range on airborne drop resets
-DROP_RESET_ROLL_MAX_RAD = math.radians(15.0) # Random airborne roll perturbation on drop resets
-DROP_RESET_PITCH_MAX_RAD = math.radians(18.0)# Random airborne pitch perturbation on drop resets
-RAMP_FLIGHT_CONTROL_WEIGHT = -2.20           # Unified ramp crest suppression ("压坡"), mid-air attitude/pose stabilization, and drop-landing impact/rebound damping
-RAMP_CREST_MAX_VZ_UP_MPS = 0.75              # Free uphill climb vz up to 0.75 m/s; penalizes excessive upward ballistic pop-off at ramp crests
-RAMP_AIR_TILT_DEADBAND_DEG = 18.0            # Free mid-air pitch/roll up to 18 deg; suppresses backflip/endo-flip beyond 18 deg
-RAMP_LANDING_WINDOW_S = 0.42                 # Post-flight compliant knee-flex shock-absorption window (s) after >=80 ms 4-wheel flight
-RAMP_LANDING_MIN_AIR_S = 0.08                # Minimum 4-wheel flight duration (80 ms) qualifying as a jump/drop landing
-RAMP_LANDING_IMPACT_THRESH_N = 520.0         # Per-wheel landing impact force threshold (N) curbing stiff 1500-7000 N slams into soft knee-flexing catches
-RAMP_LANDING_IMPACT_SCALE_N = 350.0          # Normalized excess scale for per-wheel drop-landing impact force
-RAMP_LANDING_REBOUND_VZ_MPS = 0.35           # Post-landing upward rebound velocity threshold curbing pogo-stick bounce after drop touchdown
-RAMP_FLIGHT_CONTROL_MAX_PENALTY = 14.0       # Per-env cap on ramp flight & drop landing penalty
+# High-speed ramp launch crest suppression ("飞坡压制") & high-drop landing shock absorption (v0.0.16c)
+DROP_RESET_FLAT_PROB = 0.12                  # 12% of flat resets drop from 0.22-0.72 m with random tilt & forward speed (pure anti-impact drill; 88% clean flat starts)
+DROP_RESET_RAMP_PROB = 0.20                  # 20% of ramp_jump_drop resets start mid-air above landing runway to bootstrap drop absorption immediately
+DROP_RESET_HEIGHT_RANGE_M = (0.22, 0.72)     # Full airborne drop height range above ground (m) covering 35/55/70 cm shock-absorption landings
+DROP_RESET_VX_RANGE_MPS = (0.0, 2.6)         # Initial forward launch speed range on airborne drop resets (leaves 3.0+ grounded sprint unpolluted)
+DROP_RESET_VY_RANGE_MPS = (-0.40, 0.40)      # Initial lateral drift speed range on airborne drop resets
+DROP_RESET_ROLL_MAX_RAD = math.radians(14.0) # Random airborne roll perturbation on drop resets
+DROP_RESET_PITCH_MAX_RAD = math.radians(16.0)# Random airborne pitch perturbation on drop resets
+RAMP_FLIGHT_CONTROL_WEIGHT = -0.80           # Unified Huber/C1 ramp crest suppression (strictly n_gnd<=2), mid-air leveling, & unsaturated drop-landing absorption
+RAMP_CREST_MAX_VZ_UP_MPS = 0.45              # Free uphill rolling (n_gnd>=3 pays 0.0); curbs >0.45 m/s upward ballistic pop-off strictly when n_gnd<=2
+RAMP_AIR_TILT_DEADBAND_DEG = 16.0            # Free mid-air pitch/roll up to 16 deg; suppresses backflip/endo-flip beyond 16 deg
+RAMP_LANDING_WINDOW_S = 0.45                 # Post-flight compliant knee-flex shock-absorption window (s)
+RAMP_LANDING_MIN_AIR_S = 0.08                # Minimum 4-wheel flight duration (80 ms) qualifying as a jump/drop landing on flat/slopes
+RAMP_LANDING_IMPACT_THRESH_N = 480.0         # Per-wheel landing impact force threshold (N) curbing stiff 5000-8000 N slams into soft 1200-2500 N catches
+RAMP_LANDING_IMPACT_SCALE_N = 600.0          # C1 Huber linear-knee scale (live unsaturated gradient from 480 N all the way past 9000 N!)
+RAMP_LANDING_REBOUND_VZ_MPS = 0.25           # Post-landing upward rebound velocity threshold curbing pogo-stick bounce after drop touchdown
+RAMP_FLIGHT_CONTROL_MAX_PENALTY = 120.0      # High unsaturated cap so 7000 N rigid slam (-67) strongly loses to 2000 N compliant knee-flex catch (-14)
+RAMP_LANDING_REGEN_BUS_THRESH_W = 1200.0     # Realistic drop-absorption bus regen ceiling (338 J / 0.14 s knee stroke) during compliant landing window
+RAMP_LANDING_REGEN_JOINT_THRESH_W = 400.0    # Per-joint drop-absorption regen ceiling during compliant landing window
+RAMP_LANDING_REGEN_OVP_THRESH_W = 1800.0     # Relaxed OVP ceiling during compliant landing window (still penalizes violent 6000-8800 W rigid slams!)
+RAMP_LANDING_REGEN_SCALE = 0.20              # 0.20x regen scaling during drop-landing window so active knee-flex shock absorption beats locked rigid legs
 PURE_YAW_TROT_RHYTHM_WEIGHT = 2.4            # Drives unified speed-coupled 50:50 diagonal trot (1.7->2.9 Hz, 3.5->6.5 cm lift, tight pair sync)
 PURE_YAW_MIN_CMD_RAD_S = 0.20                # Pure-yaw rhythm gate lower yaw command bound (covers +-0.3..+-2.2 rad/s)
 PURE_YAW_MAX_LIN_CMD_MPS = 0.20              # Pure-yaw rhythm gate upper linear speed bound (exempts running turns)

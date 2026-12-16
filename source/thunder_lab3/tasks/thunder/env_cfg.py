@@ -631,8 +631,8 @@ class FreshRewardsCfg(RewardsCfg):
                 'max_penalty':LEG_TORQUE_RATE_MAX_PENALTY})
     # Wheel impact guard (~2.07x static weight = 1000 N; downhill guarded separately at 450 N) + terrain-gated
     # cat-paw airborne descent, L1+L2 touchdown cushioning & 200 Hz substep impact-rate suppression.
-    contact_forces=RewardTermCfg(func=lab_mdp.contact_forces,weight=-.01,
-        params={'threshold':CONTACT_FORCE_THRESHOLD_N,'sensor_cfg':WHEEL_CONTACTS})
+    contact_forces=RewardTermCfg(func=mdp.terrain_aware_contact_forces,weight=-.01,
+        params={'threshold':CONTACT_FORCE_THRESHOLD_N,'sensor_cfg':WHEEL_CONTACTS,'command_name':'base_velocity'})
     touchdown_velocity_l2=RewardTermCfg(func=mdp.TouchdownVelocity,weight=FRESH_TOUCHDOWN_VEL_WEIGHT,
         params={'velocity_threshold':FRESH_TOUCHDOWN_VEL_THRESHOLD_MPS,'sensor_cfg':WHEEL_CONTACTS,
                 'asset_cfg':SceneEntityCfg('robot',body_names=list(WHEEL_BODIES),preserve_order=True),

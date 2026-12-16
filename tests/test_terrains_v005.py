@@ -87,8 +87,8 @@ def _assert_tile_mesh_valid(
 
 class TerrainsV005OfflineTests(unittest.TestCase):
     def test_v005_30col_layout_and_training_constants(self):
-        self.assertEqual(VERSION, "0.0.16b")
-        self.assertEqual(TERRAIN_SCHEMA, "thunder_locomotion_v0_0_16b")
+        self.assertEqual(VERSION, "0.0.16c")
+        self.assertEqual(TERRAIN_SCHEMA, "thunder_locomotion_v0_0_16c")
         self.assertEqual(FRESH_TERRAIN_NUM_COLS, 32)
         self.assertEqual(len(FRESH_TERRAIN_COL_COUNTS), 19)
         self.assertEqual(sum(FRESH_TERRAIN_COL_COUNTS.values()), 32)
@@ -162,7 +162,7 @@ class TerrainsV005OfflineTests(unittest.TestCase):
                     mesh, origin = build_ramp_jump_drop_mesh(size, d, drop_only=drop_only)
                     _assert_tile_mesh_valid(self, mesh, origin, size=size, expect_center_origin=False)
                     self.assertAlmostEqual(float(origin[0]), exp_ox, places=9)
-                    exp_h = 0.18 + (0.72 - 0.18) * d
+                    exp_h = 0.15 + (0.56 - 0.15) * d
                     self.assertAlmostEqual(float(mesh.bounds[1, 2]), exp_h, places=6)
                     if drop_only:
                         self.assertAlmostEqual(float(origin[2]), exp_h, places=6)
@@ -175,11 +175,11 @@ class TerrainsV005OfflineTests(unittest.TestCase):
                     self.assertTrue(bool(top_corridor.any()))
                     self.assertLess(float(np.max(np.abs(fn[top_corridor, 1]))), 1.0e-9)
                     if not drop_only:
-                        # Inclined ramp top triangles (x in [2.5, 4.2]) must slope cleanly up along +X: nx/nz == -H/1.80
-                        ramp_tri = top_corridor & (cent[:, 0] > 2.55) & (cent[:, 0] < 4.15)
+                        # Inclined ramp top triangles (x in [2.5, 4.4]) must slope cleanly up along +X: nx/nz == -H/2.00
+                        ramp_tri = top_corridor & (cent[:, 0] > 2.55) & (cent[:, 0] < 4.35)
                         self.assertTrue(bool(ramp_tri.any()))
                         np.testing.assert_allclose(
-                            fn[ramp_tri, 0] / fn[ramp_tri, 2], -exp_h / 1.80, atol=1.0e-6
+                            fn[ramp_tri, 0] / fn[ramp_tri, 2], -exp_h / 2.00, atol=1.0e-6
                         )
 
     def test_ramp_stair_split_exact_rise_and_left_right_asymmetry(self):
