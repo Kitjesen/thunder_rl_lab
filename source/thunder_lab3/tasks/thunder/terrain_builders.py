@@ -846,3 +846,339 @@ def build_ramp_jump_drop_mesh(
 
     mesh = build_hex_prisms_mesh(prisms, bottom_z=bottom_z)
     return mesh, origin
+
+
+def build_mountain_scree_slope_mesh(
+    size: tuple[float, float],
+    difficulty: float,
+    *,
+    slope_deg_range: tuple[float, float] = (10.0, 32.0),
+    scree_amp_range: tuple[float, float] = (0.02, 0.085),
+    nx: int = 31,
+    ny: int = 23,
+    seed: int = 2026,
+    base_thickness: float = 0.12,
+):
+    """Build ATEC-2026 style steep wet scree/cobble mountain slope (+X corridor, 10-32 deg).
+
+    Flat spawn pad at depressed start ``z = -H``, smooth inclined scree slope climbing +X up to
+    ``z = 0.0`` with multi-scale irregular cobbles/ruts, and smooth lateral cheeks keeping all
+    four tile borders strictly flush at ``z = 0.0``.
+    """
+    d = _clamp01(difficulty)
+    sx, sy = float(size[0]), float(size[1])
+    hx, hy = 0.5 * sx, 0.5 * sy
+    slope_deg = _lerp(slope_deg_range[0], slope_deg_range[1], d)
+    scree_amp = _lerp(scree_amp_range[0], scree_amp_range[1], d)
+
+    xs_c = np.linspace(-hx, hx, int(nx), dtype=np.float64)
+    ys_c = np.linspace(-hy, hy, int(ny), dtype=np.float64)
+    Xc, Yc = np.meshgrid(xs_c, ys_c, indexing="ij")
+
+    # Corridor layout along X:
+    # [-4.0, -3.5] back transition from 0 -> -H, [-3.5, -2.0] flat spawn pad at -H,
+    # [-2.0, +2.4] 4.4 m scree incline climbing from -H -> 0, [+2.4, +4.0] flat summit exit at 0.
+    x_back, x_pad0, x_pad1, x_top = -3.50, -3.30, -2.00, 2.40
+    run = x_top - x_pad1
+    total_h = run * math.tan(math.radians(slope_deg))
+
+    # Longitudinal profile in [-total_h, 0]
+    prof = np.zeros_like(Xc)
+    back_mask = Xc < x_pad0
+    prof[back_mask] = -total_h * _smoothstep(-hx, x_pad0, Xc[back_mask])
+    pad_mask = (Xc >= x_pad0) & (Xc <= x_pad1)
+    prof[pad_mask] = -total_h
+    ramp_mask = (Xc > x_pad1) & (Xc < x_top)
+    prof[ramp_mask] = -total_h * (1.0 - (Xc[ramp_mask] - x_pad1) / run)
+
+    # Lateral corridor envelope: full depth in |y| <= 2.30, tapering smoothly to 0 at |y| >= 3.55.
+    y_env = 1.0 - _smoothstep(2.30, 3.55, np.abs(Yc))
+    Z_base = prof * y_env
+
+    # Multi-scale cobbles & loose scree pockets strictly inside the slope corridor.
+    rng = np.random.default_rng(int(seed) + int(round(d * 1000)) * 19)
+    p1, p2, p3 = rng.uniform(0.0, 2.0 * math.pi, size=3)
+    cobble = (
+        0.48 * np.sin(Xc * 5.8 + Yc * 4.7 + p1) * np.cos(Xc * 3.1 - Yc * 5.3 + p2)
+        + 0.32 * np.sin(Xc * 9.5 - Yc * 8.1 + p3)
+        + 0.20 * rng.uniform(-1.0, 1.0, size=Xc.shape)
+    )
+    scree_env = _smoothstep(x_pad1 - 0.15, x_pad1 + 0.35, Xc) * (1.0 - _smoothstep(x_top - 0.35, x_top + 0.15, Xc)) * y_env
+    Z = Z_base + scree_amp * scree_env * cobble
+    Z[0, :] = 0.0; Z[-1, :] = 0.0; Z[:, 0] = 0.0; Z[:, -1] = 0.0
+
+    mesh = build_closed_surface_mesh(Xc + hx, Yc + hy, Z, base_thickness=base_thickness)
+    origin = np.array((0.5 * (x_pad0 + x_pad1) + hx, hy, -total_h), dtype=np.float64)
+    return mesh, origin
+
+
+def build_mountain_boulder_log_mesh(
+    size: tuple[float, float],
+    difficulty: float,
+    *,
+    boulder_height_range: tuple[float, float] = (0.05, 0.17),
+    log_height_range: tuple[float, float] = (0.07, 0.18),
+    nx: int = 41,
+    ny: int = 23,
+    seed: int = 2027,
+    base_thickness: float = 0.10,
+):
+    """Build ATEC-2026 style boulder scree field + two skewed fallen timber logs (+X corridor).
+
+    Features flat spawn/exit zones, two transverse skewed cylindrical-arch logs across the trail,
+    and scattered irregular boulders/cobbles with flush ``z = 0.0`` outer tile borders.
+    """
+    d = _clamp01(difficulty)
+    sx, sy = float(size[0]), float(size[1])
+    hx, hy = 0.5 * sx, 0.5 * sy
+    h_boulder = _lerp(boulder_height_range[0], boulder_height_range[1], d)
+    h_log = _lerp(log_height_range[0], log_height_range[1], d)
+
+    xs_c = np.linspace(-hx, hx, int(nx), dtype=np.float64)
+    ys_c = np.linspace(-hy, hy, int(ny), dtype=np.float64)
+    Xc, Yc = np.meshgrid(xs_c, ys_c, indexing="ij")
+    Z = np.zeros_like(Xc)
+
+    y_fade = 1.0 - _smoothstep(2.40, 3.45, np.abs(Yc))
+
+    # Two transverse fallen logs with opposite slight skew angles (+10 deg, -12 deg)
+    log_specs = [
+        (-0.85, math.tan(math.radians(10.0)), 0.14, 0.85 * h_log),
+        (1.45, -math.tan(math.radians(12.0)), 0.17, 1.00 * h_log),
+    ]
+    for lx0, t_skew, half_w, lh in log_specs:
+        dist = np.abs(Xc - (lx0 + np.clip(Yc, -2.0, 2.0) * t_skew))
+        arch = np.sqrt(np.clip(1.0 - (dist / half_w) ** 2, 0.0, 1.0))
+        Z = np.maximum(Z, lh * arch * y_fade)
+
+    # Scattered mountain boulders & cobbles in [-1.9, +2.8] x [-2.3, +2.3]
+    rng = np.random.default_rng(int(seed) + int(round(d * 1000)) * 29)
+    n_boulders = 22
+    for bi in range(n_boulders):
+        bx = float(rng.uniform(-1.85, 2.75))
+        by = float(rng.uniform(-2.10, 2.10))
+        # Avoid burying the exact log centerline so both logs stay crisp obstacles
+        if min(abs(bx - (-0.85)), abs(bx - 1.45)) < 0.30:
+            bx += 0.42 if bx < 1.45 else -0.42
+        rx = float(rng.uniform(0.16, 0.32))
+        ry = float(rng.uniform(0.16, 0.34))
+        bh = float(rng.uniform(0.55, 1.00)) * h_boulder
+        r2 = ((Xc - bx) / rx) ** 2 + ((Yc - by) / ry) ** 2
+        dome = np.clip(1.0 - r2, 0.0, 1.0) ** 0.75
+        Z = np.maximum(Z, bh * dome * y_fade)
+
+    # Mild soil micro-roughness in active obstacle zone
+    active_env = _smoothstep(-2.10, -1.50, Xc) * (1.0 - _smoothstep(2.60, 3.20, Xc)) * y_fade
+    Z = Z + 0.015 * d * active_env * (np.sin(Xc * 4.1 + Yc * 3.2) * np.cos(Xc * 2.5 - Yc * 4.8))
+    Z[0, :] = 0.0; Z[-1, :] = 0.0; Z[:, 0] = 0.0; Z[:, -1] = 0.0
+
+    mesh = build_closed_surface_mesh(Xc + hx, Yc + hy, Z, base_thickness=base_thickness)
+    origin = np.array((hx - 2.85, hy, 0.0), dtype=np.float64)
+    return mesh, origin
+
+
+def build_mountain_platform_gap_mesh(
+    size: tuple[float, float],
+    difficulty: float,
+    *,
+    platform_height_range: tuple[float, float] = (0.25, 0.80),
+    gap_width_range: tuple[float, float] = (0.14, 0.40),
+    gap_depth: float = 0.35,
+    base_thickness: float = 0.12,
+):
+    """Build ATEC-2026 style grass-capped elevated stone platforms with chasm gaps and end drop.
+
+    Sequence along +X: elevated spawn plateau (z = H) -> Gap 1 (width W, depth D) ->
+    mid stone platform (z = H) -> Gap 2 (width W, depth D) -> takeoff platform (z = H) ->
+    sharp vertical drop down to flat z = 0.0 landing zone. Outer borders stay flush at z = 0.0.
+    """
+    d = _clamp01(difficulty)
+    sx, sy = float(size[0]), float(size[1])
+    hx, hy = 0.5 * sx, 0.5 * sy
+    h = _lerp(platform_height_range[0], platform_height_range[1], d)
+    gw = _lerp(gap_width_range[0], gap_width_range[1], d)
+    z_gap = max(0.0, h - float(gap_depth)) if h > float(gap_depth) else -0.25
+    bottom_z = min(0.0, z_gap) - float(base_thickness)
+    cy = 2.50
+    y_bevel = 3.20
+
+    prisms: list[tuple[float, float, float, float, float, float, float, float]] = []
+
+    def add_prism(x0: float, x1: float, y0: float, y1: float, z00: float, z10: float, z11: float, z01: float) -> None:
+        if x1 - x0 > 1.0e-9 and y1 - y0 > 1.0e-9:
+            prisms.append((x0 + hx, x1 + hx, y0 + hy, y1 + hy, z00, z10, z11, z01))
+
+    def add_band(x0: float, x1: float, zx0: float, zx1: float) -> None:
+        add_prism(x0, x1, -cy, cy, zx0, zx1, zx1, zx0)
+        add_prism(x0, x1, cy, y_bevel, zx0, zx1, 0.0, 0.0)
+        add_prism(x0, x1, -y_bevel, -cy, 0.0, 0.0, zx1, zx0)
+
+    # Outer flat borders along Y
+    add_prism(-hx, hx, -hy, -y_bevel, 0.0, 0.0, 0.0, 0.0)
+    add_prism(-hx, hx, y_bevel, hy, 0.0, 0.0, 0.0, 0.0)
+
+    x_b0 = -hx + 0.20
+    x_up = -hx + 0.55
+    x_g1_0 = -0.70
+    x_g1_1 = x_g1_0 + gw
+    x_g2_0 = x_g1_1 + 1.15
+    x_g2_1 = x_g2_0 + gw
+    x_drop = min(x_g2_1 + 0.90, 2.25)
+
+    add_band(-hx, x_b0, 0.0, 0.0)
+    add_band(x_b0, x_up, 0.0, h)
+    add_band(x_up, x_g1_0, h, h)
+    add_band(x_g1_0, x_g1_1, z_gap, z_gap)
+    add_band(x_g1_1, x_g2_0, h, h)
+    add_band(x_g2_0, x_g2_1, z_gap, z_gap)
+    add_band(x_g2_1, x_drop, h, h)
+    add_band(x_drop, hx, 0.0, 0.0)
+
+    mesh = build_hex_prisms_mesh(prisms, bottom_z=bottom_z)
+    # Spawn at x_center = -2.80 (origin_x = 1.20 m): gives 2.10 m elevated acceleration runway before Gap 1!
+    origin = np.array((1.20, hy, h), dtype=np.float64)
+    return mesh, origin
+
+
+def build_taishan_irregular_stairs_mesh(
+    size: tuple[float, float],
+    difficulty: float,
+    *,
+    inverted: bool = True,
+    step_height_range: tuple[float, float] = (0.09, 0.24),
+    step_width_range: tuple[float, float] = (0.24, 0.48),
+    cross_cant_deg_range: tuple[float, float] = (0.0, 3.5),
+    max_stair_run: float = 4.60,
+    rng: np.random.Generator | None = None,
+    seed: int = 2028,
+    base_thickness: float = 0.12,
+):
+    """Build 2026 Taishan ancient stone steps with irregular riser heights, tread depths & slight cross-cant.
+
+    Every single step randomly varies both riser height (within +-30% around curriculum mean) and
+    tread depth (``step_width_range``) plus gentle weathered cross-cant (``+-cross_cant_deg``),
+    while terminating cleanly flush at ``z = 0.0`` on all four outer tile borders.
+    """
+    d = _clamp01(difficulty)
+    sx, sy = float(size[0]), float(size[1])
+    hx, hy = 0.5 * sx, 0.5 * sy
+    gen = np.random.default_rng(int(seed) + int(round(d * 1000)) * 37) if rng is None else rng
+
+    mean_h = _lerp(step_height_range[0], step_height_range[1], d)
+    max_cant_rad = math.radians(_lerp(cross_cant_deg_range[0], cross_cant_deg_range[1], d))
+
+    # Sample variable-width steps filling max_stair_run
+    widths: list[float] = []
+    acc_w = 0.0
+    w_lo, w_hi = float(step_width_range[0]), float(step_width_range[1])
+    while acc_w + w_lo <= float(max_stair_run) + 1.0e-9:
+        rem = float(max_stair_run) - acc_w
+        if rem <= w_hi:
+            widths.append(rem)
+            acc_w += rem
+            break
+        w_cur = float(gen.uniform(w_lo, min(w_hi, rem - w_lo)))
+        widths.append(w_cur)
+        acc_w += w_cur
+    n_steps = len(widths)
+    step_heights = np.clip(mean_h * gen.uniform(0.72, 1.28, size=n_steps), 0.06, 0.25)
+    cants = gen.uniform(-max_cant_rad, max_cant_rad, size=n_steps)
+    cants[-1] = 0.0  # final landing flush horizontal
+
+    total_h = float(np.sum(step_heights))
+    z_start = -total_h if inverted else total_h
+    x_pad0 = -hx + 0.40
+    x_pad1 = x_pad0 + 1.50
+    x_end = x_pad1 + acc_w
+    cy = 2.35
+    y_outer = 3.55
+    bottom_z = min(0.0, z_start) - float(base_thickness) - cy * math.tan(max_cant_rad) - 0.05
+
+    prisms: list[tuple[float, float, float, float, float, float, float, float]] = []
+
+    def add_prism(x0: float, x1: float, y0: float, y1: float, z00: float, z10: float, z11: float, z01: float) -> None:
+        if x1 - x0 > 1.0e-9 and y1 - y0 > 1.0e-9:
+            prisms.append((x0 + hx, x1 + hx, y0 + hy, y1 + hy, z00, z10, z11, z01))
+
+    # Outer flat borders & exit landing at z = 0.0
+    add_prism(-hx, hx, -hy, -y_outer, 0.0, 0.0, 0.0, 0.0)
+    add_prism(-hx, hx, y_outer, hy, 0.0, 0.0, 0.0, 0.0)
+    add_prism(x_end, hx, -y_outer, y_outer, 0.0, 0.0, 0.0, 0.0)
+
+    # Back transition ramp & flat spawn pad
+    add_prism(-hx, x_pad0, -cy, cy, 0.0, z_start, z_start, 0.0)
+    add_prism(-hx, x_pad0, cy, y_outer, 0.0, z_start, 0.0, 0.0)
+    add_prism(-hx, x_pad0, -y_outer, -cy, 0.0, 0.0, z_start, 0.0)
+    add_prism(x_pad0, x_pad1, -cy, cy, z_start, z_start, z_start, z_start)
+    add_prism(x_pad0, x_pad1, cy, y_outer, z_start, z_start, 0.0, 0.0)
+    add_prism(x_pad0, x_pad1, -y_outer, -cy, 0.0, 0.0, z_start, z_start)
+
+    # Irregular weathered stone steps
+    cum_h = 0.0
+    cur_x = x_pad1
+    for k in range(n_steps):
+        sx0 = cur_x
+        sx1 = cur_x + widths[k]
+        cur_x = sx1
+        cum_h += float(step_heights[k])
+        zk = 0.0 if k == n_steps - 1 else (z_start + cum_h if inverted else z_start - cum_h)
+        dz_y = cy * math.tan(float(cants[k]))
+        z_neg_y = zk - dz_y
+        z_pos_y = zk + dz_y
+        add_prism(sx0, sx1, -cy, cy, z_neg_y, z_neg_y, z_pos_y, z_pos_y)
+        add_prism(sx0, sx1, cy, y_outer, z_pos_y, z_pos_y, 0.0, 0.0)
+        add_prism(sx0, sx1, -y_outer, -cy, 0.0, 0.0, z_neg_y, z_neg_y)
+
+    mesh = build_hex_prisms_mesh(prisms, bottom_z=bottom_z)
+    origin = np.array((0.5 * (x_pad0 + x_pad1) + hx, hy, z_start), dtype=np.float64)
+    return mesh, origin
+
+
+def build_mountain_narrow_bridge_mesh(
+    size: tuple[float, float],
+    difficulty: float,
+    *,
+    bridge_width_range: tuple[float, float] = (1.10, 0.64),
+    chasm_depth_range: tuple[float, float] = (0.18, 0.45),
+    bridge_length: float = 3.60,
+    base_thickness: float = 0.12,
+):
+    """Build mountain narrow timber/stone bridge over a recessed chasm (+X corridor).
+
+    Width narrows monotonically from ``1.10 m`` (L0) down to ``0.64 m`` (L9, just wider than
+    Thunder V5's 53 cm wheel track) with flush ``z = 0.0`` start/exit banks and outer borders.
+    """
+    d = _clamp01(difficulty)
+    sx, sy = float(size[0]), float(size[1])
+    hx, hy = 0.5 * sx, 0.5 * sy
+    half_bw = 0.5 * _lerp(bridge_width_range[0], bridge_width_range[1], d)
+    depth = _lerp(chasm_depth_range[0], chasm_depth_range[1], d)
+    bottom_z = -depth - float(base_thickness)
+
+    x_b0 = -1.60
+    x_b1 = min(x_b0 + float(bridge_length), 2.40)
+    y_chasm = 2.60
+    y_bevel = 3.30
+
+    prisms: list[tuple[float, float, float, float, float, float, float, float]] = []
+
+    def add_prism(x0: float, x1: float, y0: float, y1: float, z00: float, z10: float, z11: float, z01: float) -> None:
+        if x1 - x0 > 1.0e-9 and y1 - y0 > 1.0e-9:
+            prisms.append((x0 + hx, x1 + hx, y0 + hy, y1 + hy, z00, z10, z11, z01))
+
+    # Flat entry/exit banks and outer Y borders at z = 0.0
+    add_prism(-hx, x_b0, -hy, hy, 0.0, 0.0, 0.0, 0.0)
+    add_prism(x_b1, hx, -hy, hy, 0.0, 0.0, 0.0, 0.0)
+    add_prism(x_b0, x_b1, -hy, -y_bevel, 0.0, 0.0, 0.0, 0.0)
+    add_prism(x_b0, x_b1, y_bevel, hy, 0.0, 0.0, 0.0, 0.0)
+
+    # Narrow bridge deck at z = 0.0 flanked by depressed chasm troughs at z = -depth
+    add_prism(x_b0, x_b1, -half_bw, half_bw, 0.0, 0.0, 0.0, 0.0)
+    add_prism(x_b0, x_b1, half_bw, y_chasm, -depth, -depth, -depth, -depth)
+    add_prism(x_b0, x_b1, -y_chasm, -half_bw, -depth, -depth, -depth, -depth)
+    add_prism(x_b0, x_b1, y_chasm, y_bevel, -depth, -depth, 0.0, 0.0)
+    add_prism(x_b0, x_b1, -y_bevel, -y_chasm, 0.0, 0.0, -depth, -depth)
+
+    mesh = build_hex_prisms_mesh(prisms, bottom_z=bottom_z)
+    origin = np.array((hx - 2.80, hy, 0.0), dtype=np.float64)
+    return mesh, origin

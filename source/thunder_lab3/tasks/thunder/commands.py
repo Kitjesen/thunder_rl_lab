@@ -72,6 +72,7 @@ from .config import (
 )
 from .mdp.terms import (
     CROSSFALL_TERRAINS,
+    ONE_WAY_MOUNTAIN_TERRAINS,
     RAMP_JUMP_TERRAINS,
     SLOPE_TERRAINS,
     TerrainProgress,
@@ -93,10 +94,15 @@ TERRAIN_COMMAND_SOURCE = {
     "long_stairs_up": "stairs_up",
     "wide_stairs_up": "stairs_up",
     "wide_stairs_down": "stairs_down",
+    "taishan_irregular_stairs": "stairs_up",
     "ramp_stair_split_up": "stairs_up",
     "ramp_stair_split_down": "stairs_down",
     "single_curb_step": "small_squares",
     "ramp_jump_drop": "flat",
+    "mountain_platform_gap": "flat",
+    "mountain_boulder_log": "small_squares",
+    "mountain_scree_slope": "slope_up",
+    "mountain_narrow_bridge": "flat",
     "boxes": "small_squares",
     "random_rough": "rough_slope",
     "hf_pyramid_slope": "slope_down",
@@ -125,10 +131,15 @@ TERRAIN_COMMAND_OVERRIDES = {
     "long_stairs_up": {"lin_vel_x": (-0.75, 1.0), "lin_vel_y": (-0.35, 0.35), "ang_vel_yaw": (-1.4, 1.4)},
     "wide_stairs_up": {"lin_vel_x": (-0.75, 1.0), "lin_vel_y": (-0.35, 0.35), "ang_vel_yaw": (-1.4, 1.4)},
     "wide_stairs_down": {"lin_vel_x": (-0.75, 1.0), "lin_vel_y": (-0.35, 0.35), "ang_vel_yaw": (-1.4, 1.4)},
+    "taishan_irregular_stairs": {"lin_vel_x": (0.20, 1.0), "lin_vel_y": (-0.30, 0.30), "ang_vel_yaw": (-1.0, 1.0)},
     "ramp_stair_split_up": {"lin_vel_x": (-0.75, 1.0), "lin_vel_y": (-0.4, 0.4), "ang_vel_yaw": (-0.8, 0.8)},
     "ramp_stair_split_down": {"lin_vel_x": (-0.75, 1.0), "lin_vel_y": (-0.4, 0.4), "ang_vel_yaw": (-0.8, 0.8)},
     "single_curb_step": {"lin_vel_x": (-1.2, 1.5), "lin_vel_y": (-0.5, 0.5), "ang_vel_yaw": (-1.0, 1.0)},
     "ramp_jump_drop": {"lin_vel_x": (1.5, 3.0), "lin_vel_y": (-0.25, 0.25), "ang_vel_yaw": (-0.35, 0.35)},
+    "mountain_platform_gap": {"lin_vel_x": (1.8, 3.1), "lin_vel_y": (-0.20, 0.20), "ang_vel_yaw": (-0.25, 0.25)},
+    "mountain_boulder_log": {"lin_vel_x": (0.45, 1.45), "lin_vel_y": (-0.35, 0.35), "ang_vel_yaw": (-0.8, 0.8)},
+    "mountain_scree_slope": {"lin_vel_x": (0.60, 1.80), "lin_vel_y": (-0.35, 0.35), "ang_vel_yaw": (-0.7, 0.7)},
+    "mountain_narrow_bridge": {"lin_vel_x": (0.50, 1.60), "lin_vel_y": (-0.10, 0.10), "ang_vel_yaw": (-0.20, 0.20)},
     "hf_pyramid_slope": {"lin_vel_x": (-2.0, 3.2), "lin_vel_y": (-0.6, 0.6), "ang_vel_yaw": (-1.5, 1.5)},
     "hf_pyramid_slope_inv": {"lin_vel_x": (-2.0, 3.2), "lin_vel_y": (-0.6, 0.6), "ang_vel_yaw": (-1.5, 1.5)},
     "crossfall": {"lin_vel_x": (-1.2, 1.4), "lin_vel_y": (-0.4, 0.4), "ang_vel_yaw": (-0.8, 0.8)},
@@ -145,9 +156,12 @@ STAIR_STALL_RELAXED_TERRAINS = (
     "long_stairs_up",
     "wide_stairs_up",
     "wide_stairs_down",
+    "taishan_irregular_stairs",
     "ramp_stair_split_up",
     "ramp_stair_split_down",
     "hf_pyramid_slope_inv",
+    "mountain_scree_slope",
+    "mountain_boulder_log",
 )
 
 
@@ -584,15 +598,20 @@ class ThunderRLGymVelocityCommand(TerrainProgress, RLGymVelCommand):
                     )
                     self._requested_velocity_command_b[fy_ids] = self.velocity_command_b[fy_ids]
 
-        # Dedicated +X high-speed charging commands on ramp_jump_drop corridors (1.8..3.0 m/s: clears
-        # 0.56 m cliffs cleanly without cantilevered slow-speed flips and leaves vx>3.0 purely flat).
+        # Dedicated +X high-speed charging commands on ramp_jump_drop & mountain_platform_gap corridors
+        # (1.8..3.0 m/s on ramps; 2.0..3.1 m/s on chasm-gap platforms to carry clean bridging momentum).
         on_rjd = _terrain_type_mask(self._env, RAMP_JUMP_TERRAINS)[ids]
         if bool(on_rjd.any()):
             rjd_ids = ids[on_rjd]
             k_rjd = len(rjd_ids)
             dt_rjd = self.velocity_command_b.dtype
-            rjd_vx = 1.80 + 1.20 * torch.rand(k_rjd, device=self.device, dtype=dt_rjd)
-            rjd_straight = torch.rand(k_rjd, device=self.device, dtype=dt_rjd) < 0.80
+            on_gap_sub = _terrain_type_mask(self._env, ("mountain_platform_gap",))[rjd_ids]
+            rjd_vx = torch.where(
+                on_gap_sub,
+                2.00 + 1.10 * torch.rand(k_rjd, device=self.device, dtype=dt_rjd),
+                1.80 + 1.20 * torch.rand(k_rjd, device=self.device, dtype=dt_rjd),
+            )
+            rjd_straight = torch.rand(k_rjd, device=self.device, dtype=dt_rjd) < 0.85
             rjd_vy = torch.where(
                 rjd_straight,
                 torch.zeros_like(rjd_vx),
@@ -601,7 +620,7 @@ class ThunderRLGymVelocityCommand(TerrainProgress, RLGymVelCommand):
             rjd_wz = torch.where(
                 rjd_straight,
                 torch.zeros_like(rjd_vx),
-                (-0.25 + 0.50 * torch.rand(k_rjd, device=self.device, dtype=dt_rjd)),
+                (-0.20 + 0.40 * torch.rand(k_rjd, device=self.device, dtype=dt_rjd)),
             )
             rjd_cmd = torch.zeros((k_rjd, 3), device=self.device, dtype=dt_rjd)
             rjd_cmd[:, 0] = rjd_vx.clamp(
@@ -615,6 +634,47 @@ class ThunderRLGymVelocityCommand(TerrainProgress, RLGymVelCommand):
             )
             self.velocity_command_b[rjd_ids] = rjd_cmd
             self._requested_velocity_command_b[rjd_ids] = rjd_cmd
+
+        # Dedicated +X traversal commands on one-way mountain corridors (boulder_log, scree_slope, narrow_bridge).
+        on_mtn = _terrain_type_mask(self._env, ONE_WAY_MOUNTAIN_TERRAINS)[ids]
+        if bool(on_mtn.any()):
+            mtn_ids = ids[on_mtn]
+            k_mtn = len(mtn_ids)
+            dt_mtn = self.velocity_command_b.dtype
+            is_scree = _terrain_type_mask(self._env, ("mountain_scree_slope",))[mtn_ids]
+            is_bridge = _terrain_type_mask(self._env, ("mountain_narrow_bridge",))[mtn_ids]
+            mtn_vx = torch.where(
+                is_scree,
+                0.70 + 1.10 * torch.rand(k_mtn, device=self.device, dtype=dt_mtn),
+                torch.where(
+                    is_bridge,
+                    0.55 + 1.05 * torch.rand(k_mtn, device=self.device, dtype=dt_mtn),
+                    0.55 + 0.90 * torch.rand(k_mtn, device=self.device, dtype=dt_mtn),
+                ),
+            )
+            mtn_straight = is_bridge | (torch.rand(k_mtn, device=self.device, dtype=dt_mtn) < 0.75)
+            mtn_vy = torch.where(
+                mtn_straight,
+                torch.zeros_like(mtn_vx),
+                (-0.25 + 0.50 * torch.rand(k_mtn, device=self.device, dtype=dt_mtn)),
+            )
+            mtn_wz = torch.where(
+                mtn_straight,
+                torch.zeros_like(mtn_vx),
+                (-0.45 + 0.90 * torch.rand(k_mtn, device=self.device, dtype=dt_mtn)),
+            )
+            mtn_cmd = torch.zeros((k_mtn, 3), device=self.device, dtype=dt_mtn)
+            mtn_cmd[:, 0] = mtn_vx.clamp(
+                self._env_command_ranges[mtn_ids, 0, 0], self._env_command_ranges[mtn_ids, 0, 1]
+            )
+            mtn_cmd[:, 1] = mtn_vy.clamp(
+                self._env_command_ranges[mtn_ids, 1, 0], self._env_command_ranges[mtn_ids, 1, 1]
+            )
+            mtn_cmd[:, 2] = mtn_wz.clamp(
+                self._env_command_ranges[mtn_ids, 2, 0], self._env_command_ranges[mtn_ids, 2, 1]
+            )
+            self.velocity_command_b[mtn_ids] = mtn_cmd
+            self._requested_velocity_command_b[mtn_ids] = mtn_cmd
 
         # Real mid-stair operator maneuvers (e-stop, instant +vx <-> -vx reversal, spot yaw, slow creep).
         # Short initial approach hold (2.2-4.2 s) ensures mid-stair resamples actually fire while ON steps 3-9

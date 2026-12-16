@@ -49,6 +49,10 @@ from thunder_lab3.tasks.thunder.terrain_builders import (
     build_corridor_stairs_mesh,
     build_crossfall_mesh,
     build_moguls_wave_mesh,
+    build_mountain_boulder_log_mesh,
+    build_mountain_narrow_bridge_mesh,
+    build_mountain_platform_gap_mesh,
+    build_mountain_scree_slope_mesh,
     build_multiscale_rough_mesh,
     build_offset_pavers_mesh,
     build_ramp_jump_drop_mesh,
@@ -57,6 +61,7 @@ from thunder_lab3.tasks.thunder.terrain_builders import (
     build_shallow_gutter_mesh,
     build_single_curb_step_mesh,
     build_skew_threshold_mesh,
+    build_taishan_irregular_stairs_mesh,
 )
 
 
@@ -87,10 +92,10 @@ def _assert_tile_mesh_valid(
 
 class TerrainsV005OfflineTests(unittest.TestCase):
     def test_v005_30col_layout_and_training_constants(self):
-        self.assertEqual(VERSION, "0.0.16c")
-        self.assertEqual(TERRAIN_SCHEMA, "thunder_locomotion_v0_0_16c")
+        self.assertEqual(VERSION, "0.0.17a")
+        self.assertEqual(TERRAIN_SCHEMA, "thunder_locomotion_v0_0_17a")
         self.assertEqual(FRESH_TERRAIN_NUM_COLS, 32)
-        self.assertEqual(len(FRESH_TERRAIN_COL_COUNTS), 19)
+        self.assertEqual(len(FRESH_TERRAIN_COL_COUNTS), 24)
         self.assertEqual(sum(FRESH_TERRAIN_COL_COUNTS.values()), 32)
         self.assertAlmostEqual(sum(FRESH_TERRAIN_PROPORTIONS.values()), 1.0, places=12)
         self.assertEqual(set(FRESH_TERRAIN_COL_COUNTS.keys()), set(EVAL_TERRAIN_MAP.values()))
@@ -217,6 +222,7 @@ class TerrainsV005OfflineTests(unittest.TestCase):
             "long_stairs_up": len(build_corridor_stairs_mesh(size, d, inverted=True, step_width=0.24)[0].faces),
             "wide_stairs_up": len(build_corridor_stairs_mesh(size, d, inverted=True, step_width=0.35)[0].faces),
             "wide_stairs_down": len(build_corridor_stairs_mesh(size, d, inverted=False, step_width=0.35)[0].faces),
+            "taishan_irregular_stairs": len(build_taishan_irregular_stairs_mesh(size, d, inverted=True)[0].faces),
             "ramp_stair_split_up": len(build_ramp_stair_split_mesh(size, d, inverted=True)[0].faces),
             "ramp_stair_split_down": len(build_ramp_stair_split_mesh(size, d, inverted=False)[0].faces),
             "single_curb_step": len(build_single_curb_step_mesh(size, d)[0].faces),
@@ -224,6 +230,10 @@ class TerrainsV005OfflineTests(unittest.TestCase):
                 len(build_ramp_jump_drop_mesh(size, d, drop_only=False)[0].faces),
                 len(build_ramp_jump_drop_mesh(size, d, drop_only=True)[0].faces),
             ),
+            "mountain_platform_gap": len(build_mountain_platform_gap_mesh(size, d)[0].faces),
+            "mountain_boulder_log": len(build_mountain_boulder_log_mesh(size, d)[0].faces),
+            "mountain_scree_slope": len(build_mountain_scree_slope_mesh(size, d)[0].faces),
+            "mountain_narrow_bridge": len(build_mountain_narrow_bridge_mesh(size, d)[0].faces),
             "boxes": len(build_bounded_boxes_mesh(size, d)[0].faces),
             "random_rough": len(build_multiscale_rough_mesh(size, d)[0].faces),
             "hf_pyramid_slope": 20 + len(build_rough_pyramid_slope_mesh(size, d, inverted=False)[0].faces),

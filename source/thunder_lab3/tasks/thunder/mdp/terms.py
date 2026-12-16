@@ -133,9 +133,11 @@ from ..config import (
     PURE_YAW_STAIR_TARGET_LIFT_M,
     PURE_YAW_TARGET_AIR_TIME_S,
     PURE_YAW_TARGET_LIFT_M,
+    RAMP_AIR_PREFLEX_CALF_DELTA_RAD,
     RAMP_AIR_TILT_DEADBAND_DEG,
     RAMP_CREST_MAX_VZ_UP_MPS,
     RAMP_FLIGHT_CONTROL_MAX_PENALTY,
+    RAMP_GAP_FRONT_PLUNGE_CALF_MARGIN_RAD,
     RAMP_LANDING_IMPACT_SCALE_N,
     RAMP_LANDING_IMPACT_THRESH_N,
     RAMP_LANDING_MIN_AIR_S,
@@ -144,6 +146,7 @@ from ..config import (
     RAMP_LANDING_REGEN_JOINT_THRESH_W,
     RAMP_LANDING_REGEN_OVP_THRESH_W,
     RAMP_LANDING_REGEN_SCALE,
+    RAMP_LANDING_STIFF_CALF_MAX_RAD,
     RAMP_LANDING_WINDOW_S,
     REGEN_BUS_POWER_SCALE_W,
     REGEN_BUS_POWER_THRESHOLD_W,
@@ -476,7 +479,12 @@ def ramp_stairs(env,assigned=False):
 def corridor_stairs(env,assigned=False):
     masks=(get_assigned_terrain_masks if assigned else get_terrain_masks)(env)
     zero=torch.zeros(env.num_envs,device=env.device,dtype=torch.bool)
-    return masks.get('long_stairs_up',zero)|masks.get('wide_stairs_up',zero)|masks.get('wide_stairs_down',zero)
+    return (
+        masks.get('long_stairs_up',zero)
+        |masks.get('wide_stairs_up',zero)
+        |masks.get('wide_stairs_down',zero)
+        |masks.get('taishan_irregular_stairs',zero)
+    )
 
 
 def ramp_jump_drops(env,assigned=False):
@@ -486,7 +494,21 @@ def ramp_jump_drops(env,assigned=False):
     if terrain is None or not hasattr(getattr(terrain, 'cfg', None), 'terrain_type'):
         return zero
     masks=(get_assigned_terrain_masks if assigned else get_terrain_masks)(env)
-    return masks.get('ramp_jump_drop',zero)
+    return masks.get('ramp_jump_drop',zero)|masks.get('mountain_platform_gap',zero)
+
+
+def one_way_mountains(env,assigned=False):
+    zero=torch.zeros(env.num_envs,device=env.device,dtype=torch.bool)
+    scene=getattr(env, 'scene', None)
+    terrain=getattr(scene, 'terrain', None) if scene is not None else None
+    if terrain is None or not hasattr(getattr(terrain, 'cfg', None), 'terrain_type'):
+        return zero
+    masks=(get_assigned_terrain_masks if assigned else get_terrain_masks)(env)
+    return (
+        masks.get('mountain_scree_slope',zero)
+        |masks.get('mountain_boulder_log',zero)
+        |masks.get('mountain_narrow_bridge',zero)
+    )
 
 
 def upright_scale(env):
@@ -743,17 +765,21 @@ def diagonal_mirror(env):
 SMOOTH_ROLLING_TERRAINS = ('flat', 'hf_pyramid_slope', 'hf_pyramid_slope_inv')
 CROSSFALL_TERRAINS = ('crossfall',)
 SLOPE_TERRAINS = ('hf_pyramid_slope', 'hf_pyramid_slope_inv')
-STAIRS_UP_TERRAINS = ('pyramid_stairs_inv', 'long_stairs_up', 'wide_stairs_up', 'ramp_stair_split_up')
+STAIRS_UP_TERRAINS = ('pyramid_stairs_inv', 'long_stairs_up', 'wide_stairs_up', 'taishan_irregular_stairs', 'ramp_stair_split_up')
 STAIRS_DOWN_TERRAINS = ('pyramid_stairs', 'wide_stairs_down', 'ramp_stair_split_down')
 RAMP_STAIR_TERRAINS = ('ramp_stair_split_up', 'ramp_stair_split_down')
-RAMP_JUMP_TERRAINS = ('ramp_jump_drop',)
-CORRIDOR_STAIR_TERRAINS = ('long_stairs_up', 'wide_stairs_up', 'wide_stairs_down')
+RAMP_JUMP_TERRAINS = ('ramp_jump_drop', 'mountain_platform_gap')
+ONE_WAY_MOUNTAIN_TERRAINS = ('mountain_scree_slope', 'mountain_boulder_log', 'mountain_narrow_bridge')
+CORRIDOR_STAIR_TERRAINS = ('long_stairs_up', 'wide_stairs_up', 'wide_stairs_down', 'taishan_irregular_stairs')
 CLIMBING_OBSTACLE_TERRAINS = (
     'pyramid_stairs_inv',
     'long_stairs_up',
     'wide_stairs_up',
+    'taishan_irregular_stairs',
     'ramp_stair_split_up',
     'single_curb_step',
+    'mountain_scree_slope',
+    'mountain_boulder_log',
     'boxes',
     'random_rough',
     'wave',
@@ -2623,7 +2649,14 @@ def base_contact(
     on_other_guarded = (
         corridor_stairs(env)
         | ramp_stairs(env)
-        | _terrain_type_mask(env, ('flat', 'single_curb_step', 'crossfall', 'hf_pyramid_slope', 'hf_pyramid_slope_inv', 'ramp_jump_drop'))
+        | _terrain_type_mask(
+            env,
+            (
+                'flat', 'single_curb_step', 'crossfall', 'hf_pyramid_slope', 'hf_pyramid_slope_inv',
+                'ramp_jump_drop', 'mountain_platform_gap', 'mountain_boulder_log',
+                'mountain_scree_slope', 'mountain_narrow_bridge',
+            ),
+        )
     ) & (~on_pyramid)
     hit_pyramid = on_pyramid & lab_mdp.illegal_contact(env, float(threshold), sensor_cfg)
     hit_hard = on_other_guarded & lab_mdp.illegal_contact(env, float(non_pyramid_threshold), sensor_cfg)
@@ -3340,7 +3373,7 @@ def reset_stair_aligned(
                 yaw = torch.where(oblique_mask, jitter, yaw)
         pose[:, 3:7] = quat_from_euler_xyz(roll, pitch, yaw)
         robot.write_root_pose_to_sim_index(root_pose=pose, env_ids=cs_ids)
-    # Ramp-launch & cliff-drop lanes run strictly along +X from a flat run-up / elevated plateau.
+    # Ramp-launch, cliff-drop & platform-gap lanes run strictly along +X from a flat run-up / elevated plateau.
     rj_ids = ids[ramp_jump_drops(env, assigned=True)[ids]]
     if len(rj_ids):
         pose = robot.data.root_pose_w.torch[rj_ids].clone()
@@ -3348,18 +3381,42 @@ def reset_stair_aligned(
         if origins is not None:
             ox = origins[rj_ids, 0]
             oy = origins[rj_ids, 1]
-            pose[:, 0] = pose[:, 0].clamp(ox - 0.25, ox + 0.25)
-            pose[:, 1] = pose[:, 1].clamp(oy - 1.20, oy + 1.20)
+            pose[:, 0] = pose[:, 0].clamp(ox - 0.20, ox + 0.20)
+            pose[:, 1] = pose[:, 1].clamp(oy - 1.10, oy + 1.10)
         roll, pitch, yaw = euler_xyz_from_quat(pose[:, 3:7])
         yaw = torch.zeros_like(yaw)
-        ob_mask = torch.rand(len(rj_ids), device=env.device) < 0.30
+        ob_mask = torch.rand(len(rj_ids), device=env.device) < 0.25
         if bool(ob_mask.any()):
             jitter = torch.empty(len(rj_ids), device=env.device, dtype=yaw.dtype).uniform_(
-                -math.radians(10.0), math.radians(10.0)
+                -math.radians(8.0), math.radians(8.0)
             )
             yaw = torch.where(ob_mask, jitter, yaw)
         pose[:, 3:7] = quat_from_euler_xyz(roll, pitch, yaw)
         robot.write_root_pose_to_sim_index(root_pose=pose, env_ids=rj_ids)
+    # One-way mountain challenge corridors (scree slope, boulder-log, narrow bridge) run along +X.
+    mtn_ids = ids[one_way_mountains(env, assigned=True)[ids]]
+    if len(mtn_ids):
+        pose = robot.data.root_pose_w.torch[mtn_ids].clone()
+        origins = getattr(env.scene, "env_origins", None)
+        assigned_m = get_assigned_terrain_masks(env)
+        zero_bm = torch.zeros(env.num_envs, device=env.device, dtype=torch.bool)
+        is_bridge = assigned_m.get("mountain_narrow_bridge", zero_bm)[mtn_ids]
+        if origins is not None:
+            ox = origins[mtn_ids, 0]
+            oy = origins[mtn_ids, 1]
+            pose[:, 0] = pose[:, 0].clamp(ox - 0.20, ox + 0.20)
+            lat_lim = torch.where(is_bridge, torch.full_like(oy, 0.12), torch.full_like(oy, 0.90))
+            pose[:, 1] = torch.clamp(pose[:, 1], oy - lat_lim, oy + lat_lim)
+        roll, pitch, yaw = euler_xyz_from_quat(pose[:, 3:7])
+        yaw = torch.zeros_like(yaw)
+        ob_mask = (~is_bridge) & (torch.rand(len(mtn_ids), device=env.device) < 0.25)
+        if bool(ob_mask.any()):
+            jitter = torch.empty(len(mtn_ids), device=env.device, dtype=yaw.dtype).uniform_(
+                -math.radians(10.0), math.radians(10.0)
+            )
+            yaw = torch.where(ob_mask, jitter, yaw)
+        pose[:, 3:7] = quat_from_euler_xyz(roll, pitch, yaw)
+        robot.write_root_pose_to_sim_index(root_pose=pose, env_ids=mtn_ids)
     # Clear drop-reset timer for all reset envs, then inject mid-air drop landings on flat & ramp_jump_drop.
     drop_timer = getattr(env, "_thunder_drop_reset_timer", None)
     if drop_timer is not None and drop_timer.shape[0] == env.num_envs:
@@ -3573,22 +3630,23 @@ def terrain_tile_exit(env):
 
 
 def corridor_tile_exit(env, exit_margin_m: float = 0.50, pad_origin_x_m: float = 1.20):
-    """Gracefully conclude completed one-way corridor stair & ramp-jump runs on the flat exit landing (time_out=True).
+    """Gracefully conclude completed one-way corridor stair, ramp-jump & mountain runs on the flat exit landing (time_out=True).
 
-    Prevents fast climbers (0.85 m/s finishing a 4.8 m corridor flight in 7.5 s) and fast ramp-jump
-    sprinters (3.0 m/s finishing the 4.5 m landing runway) from driving off the +X tile border into
-    the adjacent row's pit/ramp, while remaining strictly False on flat, slopes, pyramid stairs, curbs, etc.
+    Prevents fast climbers (0.85 m/s finishing a 4.8 m corridor flight in 7.5 s), mountain trail runners,
+    and fast ramp/gap sprinters (3.0 m/s) from driving off the +X tile border into the adjacent row's
+    pit/ramp, while remaining strictly False on flat, slopes, pyramid stairs, curbs, etc.
     """
     on_corr = corridor_stairs(env, assigned=True)
     on_ramp = ramp_jump_drops(env, assigned=True)
-    on_any = on_corr | on_ramp
+    on_mtn = one_way_mountains(env, assigned=True)
+    on_any = on_corr | on_ramp | on_mtn
     if not bool(on_any.any()):
         return on_any
     gen = env.scene.terrain.cfg.terrain_generator
     sz_x, sz_y = float(gen.size[0]), float(gen.size[1])
     corr_front_limit = sz_x - float(pad_origin_x_m) - float(exit_margin_m)
     ramp_front_limit = sz_x - 1.60 - float(exit_margin_m)
-    front_limit = torch.where(on_ramp, ramp_front_limit, corr_front_limit)
+    front_limit = torch.where(on_ramp | on_mtn, ramp_front_limit, corr_front_limit)
     lat_limit = 0.5 * sz_y - float(exit_margin_m)
     xy = env.scene['robot'].data.root_pos_w.torch[:, :2]
     offset = xy - env.scene.env_origins[:, :2]
@@ -3882,14 +3940,22 @@ def asymmetric_joint_power(
     asset_cfg,
     neg_power_scale: float = FRESH_JOINT_NEG_POWER_SCALE,
 ) -> torch.Tensor:
-    """Weighted mechanical power penalizing dissipative/fighting negative work more than positive drive."""
+    """Weighted mechanical power penalizing dissipative/fighting negative work more than positive drive.
+
+    Relaxes to 0.10x during post-flight drop-landing shock absorption so active knee-flex yielding
+    is never discouraged by dissipative negative-work penalties (0% change on stairs or grounded flat).
+    """
     data = env.scene[asset_cfg.name].data
     tau = tensor(data.applied_torque)[:, asset_cfg.joint_ids]
     vel = tensor(data.joint_vel)[:, asset_cfg.joint_ids]
     p = tau * vel
     pos = p.clamp_min(0.0).sum(dim=1)
     neg = (-p).clamp_min(0.0).sum(dim=1)
-    return pos + float(neg_power_scale) * neg
+    cost = pos + float(neg_power_scale) * neg
+    _, _, exempt_land = _airborne_landing_exempt_mask(env)
+    if exempt_land is not None:
+        cost = torch.where(exempt_land, 0.10 * cost, cost)
+    return cost
 
 
 def leg_torque_barrier_l2(
@@ -5356,7 +5422,11 @@ class LegActionSmoothnessL2(ManagerTermBase):
             valid = valid & (ep_len >= 3)
         self.prev_prev_leg_action.copy_(a_prev.detach())
         self._step_seen.add_(1)
-        return torch.where(valid, cost, 0.0)
+        out = torch.where(valid, cost, 0.0)
+        exempt_any, _, _ = _airborne_landing_exempt_mask(env, command_name)
+        if exempt_any is not None:
+            out = torch.where(exempt_any, torch.zeros_like(out), out)
+        return out
 
 
 def clipped_leg_joint_acc_l2(
@@ -5629,10 +5699,13 @@ class RampFlightAndLandingControl(ManagerTermBase):
         force_threshold: float = 10.0,
         crest_max_vz_up_mps: float = RAMP_CREST_MAX_VZ_UP_MPS,
         air_tilt_deadband_deg: float = RAMP_AIR_TILT_DEADBAND_DEG,
+        air_preflex_calf_delta_rad: float = RAMP_AIR_PREFLEX_CALF_DELTA_RAD,
         landing_window_s: float = RAMP_LANDING_WINDOW_S,
         landing_min_air_s: float = RAMP_LANDING_MIN_AIR_S,
         landing_impact_thresh_n: float = RAMP_LANDING_IMPACT_THRESH_N,
         landing_impact_scale_n: float = RAMP_LANDING_IMPACT_SCALE_N,
+        landing_stiff_calf_max_rad: float = RAMP_LANDING_STIFF_CALF_MAX_RAD,
+        gap_front_plunge_calf_margin_rad: float = RAMP_GAP_FRONT_PLUNGE_CALF_MARGIN_RAD,
         landing_rebound_vz_mps: float = RAMP_LANDING_REBOUND_VZ_MPS,
         slope_min_speed_mps: float = 1.50,
         max_penalty: float = RAMP_FLIGHT_CONTROL_MAX_PENALTY,
@@ -5655,8 +5728,11 @@ class RampFlightAndLandingControl(ManagerTermBase):
         all4_air = state["all4_air"]
         in_landing = state["in_landing"]
         air_time = state["air_time"]
+        land_timer = state["landing_timer"]
         n_gnd = state["n_gnd"]
         drop_active = state["drop_active"]
+        forces_now = state["forces"].to(dtype=dt)
+        gnd_w = forces_now >= float(force_threshold)
 
         on_ramp = _terrain_type_mask(env, RAMP_JUMP_TERRAINS)
         on_slope = _terrain_type_mask(env, SLOPE_TERRAINS)
@@ -5680,6 +5756,18 @@ class RampFlightAndLandingControl(ManagerTermBase):
         flight_domain = on_ramp | fast_slope | (on_flat_t & (drop_active | (air_time >= 0.06)))
         landing_domain = on_ramp | on_slope | on_flat_t
 
+        # Signed calf extension for canonical LEG_JOINTS order [fr, fl, rr, rl] x (hip, thigh, calf):
+        # smaller signed calf = deeper knee flexion / wheel tuck; larger = straighter leg extension.
+        has_calves = q_leg.shape[1] >= 12
+        if has_calves:
+            calf_idx = (2, 5, 8, 11)
+            calf_signs = q_leg.new_tensor((1.0, -1.0, -1.0, 1.0))
+            c_ext = q_leg[:, calf_idx] * calf_signs
+            c_def_ext = q_def[:, calf_idx] * calf_signs
+        else:
+            c_ext = None
+            c_def_ext = None
+
         # 1. Crest launch suppression ("飞坡压制"): STRICTLY active when <=2 wheels grounded (front wheels
         # unloading at ramp/slope crest!) so normal 4-wheel uphill climbing pays EXACTLY 0.0 penalty.
         vz_up_exc = (vz_w - float(crest_max_vz_up_mps)).clamp_min(0.0)
@@ -5689,7 +5777,19 @@ class RampFlightAndLandingControl(ManagerTermBase):
             torch.zeros_like(wxy_sq),
         )
 
-        # 2. Mid-air attitude & ready-to-land leg posture stabilization during 4-wheel flight.
+        # 1b. Single-axle chasm-gap anti-plunge guard (ATEC 35-40 cm gap breakthrough):
+        # Strictly on RAMP_JUMP_TERRAINS when front axle (FR & FL) goes airborne while rear axle (RR or RL)
+        # is still driving at >=1.20 m/s: penalize front-calf downward extension past (c_def - margin) so
+        # unloaded front wheels tuck lightly up above the far chasm lip instead of plunging into the void!
+        if has_calves and gnd_w.shape[1] >= 4 and float(gap_front_plunge_calf_margin_rad) >= 0.0:
+            front_air_rear_gnd = on_ramp & (~gnd_w[:, 0]) & (~gnd_w[:, 1]) & (gnd_w[:, 2] | gnd_w[:, 3]) & (act_vx >= 1.20)
+            plunge_lim = c_def_ext[:, :2] - float(gap_front_plunge_calf_margin_rad)
+            plunge_exc = (c_ext[:, :2] - plunge_lim).clamp_min(0.0)
+            gap_plunge_cost = torch.where(front_air_rear_gnd, 12.0 * plunge_exc.square().sum(dim=1), torch.zeros_like(wxy_sq))
+        else:
+            gap_plunge_cost = torch.zeros_like(wxy_sq)
+
+        # 2. Mid-air attitude & pre-cushioned ready-to-absorb knee posture during 4-wheel flight.
         grav_raw = getattr(rdata, "projected_gravity_b", None)
         if grav_raw is not None:
             g = tensor(grav_raw)
@@ -5701,24 +5801,40 @@ class RampFlightAndLandingControl(ManagerTermBase):
         else:
             air_tilt_cost = torch.zeros_like(wxy_sq)
             land_tilt_cost = torch.zeros_like(wxy_sq)
-        air_pose_cost = 1.0 * (q_leg - q_def).square().mean(dim=1)
+        if has_calves and float(air_preflex_calf_delta_rad) > 0.0:
+            q_air_tgt = q_def.clone()
+            falling = (vz_w < -0.80).unsqueeze(1)
+            preflex_shift = float(air_preflex_calf_delta_rad) * calf_signs.unsqueeze(0)
+            q_air_tgt[:, calf_idx] = torch.where(falling, q_def[:, calf_idx] - preflex_shift, q_def[:, calf_idx])
+            air_pose_cost = 1.0 * (q_leg - q_air_tgt).square().mean(dim=1)
+        else:
+            air_pose_cost = 1.0 * (q_leg - q_def).square().mean(dim=1)
         air_cost = air_tilt_cost + air_pose_cost + 0.60 * wxy_sq
 
-        # 3. Post-flight compliant landing shock absorption: unsaturated C1 Huber peak wheel impact
-        # (live gradient from 480 N all the way past 9000 N!) + anti-rebound bounce + nose-dive guard.
+        # 3. Post-flight active deep-knee compliant landing shock absorption:
+        # unsaturated C1 Huber peak wheel impact + active stiff-knee flexion guide + anti-rebound + nose-dive guard.
         sdata = env.scene.sensors[sensor_cfg.name].data
         raw_hist = getattr(sdata, "net_normal_forces_w_history", None)
         if raw_hist is not None:
             peak_f = tensor(raw_hist)[:, :, sensor_cfg.body_ids, :].norm(dim=-1).amax(dim=1).to(dtype=dt)
         else:
-            peak_f = state["forces"].to(dtype=dt)
+            peak_f = forces_now
         u_imp = (peak_f - float(landing_impact_thresh_n)).clamp_min(0.0) / max(float(landing_impact_scale_n), 1.0)
         imp_huber = torch.where(u_imp <= 1.0, u_imp.square(), 2.0 * u_imp - 1.0).sum(dim=1)
+        if has_calves and float(landing_stiff_calf_max_rad) > 0.0:
+            # During initial impact absorption (first ~0.23 s of landing window OR any >650 N wheel impact),
+            # penalize rigid straight knees (> landing_stiff_calf_max_rad) so PD target yields smoothly to absorb energy.
+            in_absorb_phase = (peak_f.amax(dim=1) > 650.0) | ((land_timer > 0.22) & (drop_active | on_ramp))
+            stiff_exc = (c_ext - float(landing_stiff_calf_max_rad)).clamp_min(0.0)
+            stiff_knee_cost = torch.where(in_absorb_phase, 6.0 * stiff_exc.square().mean(dim=1), torch.zeros_like(wxy_sq))
+        else:
+            stiff_knee_cost = torch.zeros_like(wxy_sq)
         reb_exc = ((vz_w - float(landing_rebound_vz_mps)).clamp_min(0.0) / 0.50).square()
-        land_cost = imp_huber + 4.5 * reb_exc + 0.50 * wxy_sq + land_tilt_cost
+        land_cost = imp_huber + stiff_knee_cost + 4.5 * reb_exc + 0.50 * wxy_sq + land_tilt_cost
 
         total = (
             torch.where(crest_domain, crest_cost, torch.zeros_like(wxy_sq))
+            + gap_plunge_cost
             + torch.where(flight_domain & all4_air, air_cost, torch.zeros_like(wxy_sq))
             + torch.where(landing_domain & in_landing, land_cost, torch.zeros_like(wxy_sq))
         ).clamp(max=float(max_penalty))

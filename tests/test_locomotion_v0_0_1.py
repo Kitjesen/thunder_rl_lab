@@ -113,13 +113,13 @@ from thunder_lab3.tasks.thunder.config import (
 
 class LocomotionV001OfflineTests(unittest.TestCase):
     def test_release_version_identifiers_and_cli_terrain_parity(self):
-        self.assertEqual(thunder_lab3.__version__, "0.0.16c")
-        self.assertEqual(VERSION, "0.0.16c")
+        self.assertEqual(thunder_lab3.__version__, "0.0.17a")
+        self.assertEqual(VERSION, "0.0.17a")
         self.assertEqual(LOCOMOTION_TASK_ID, "Thunder-Locomotion-v0")
         self.assertEqual(FRESH_TASK_ID, "Thunder-Locomotion-v0")
         self.assertEqual(LEGACY_TASK_ID, "Thunder-Newpose-Newton3-v0")
         self.assertEqual(EXPERIMENT_NAME, "thunder_locomotion")
-        self.assertEqual(TERRAIN_SCHEMA, "thunder_locomotion_v0_0_16c")
+        self.assertEqual(TERRAIN_SCHEMA, "thunder_locomotion_v0_0_17a")
         self.assertEqual(ENTROPY_COEF, 0.005)
         self.assertEqual(TEACHER_ENV_RATIO, 0.32)
         self.assertEqual(FRICTION_RANGE, (0.70, 1.60))
@@ -129,9 +129,9 @@ class LocomotionV001OfflineTests(unittest.TestCase):
         self.assertEqual(STAIR_STEP_WIDTH_RANGE, (0.22, 0.35))
         self.assertEqual(STAIR_COMMAND_RANGES, {"lin_vel_x": (-0.75, 1.0), "lin_vel_y": (-0.5, 0.5), "ang_vel_yaw": (-1.4, 1.4)})
         self.assertEqual(STAIR_COMMAND_RESAMPLING_TIME_S, 10.0)
-        self.assertAlmostEqual(FLAT_PROPORTION, 5.0 / 32.0)
+        self.assertAlmostEqual(FLAT_PROPORTION, 4.0 / 32.0)
         self.assertAlmostEqual(BOXES_PROPORTION, 1.0 / 32.0)
-        self.assertAlmostEqual(STAIRS_UP_PROPORTION, 4.0 / 32.0)
+        self.assertAlmostEqual(STAIRS_UP_PROPORTION, 3.0 / 32.0)
         self.assertAlmostEqual(RANDOM_ROUGH_PROPORTION, 1.0 / 32.0)
         self.assertAlmostEqual(SLOPE_DOWN_PROPORTION, 1.0 / 32.0)
         self.assertAlmostEqual(WAVE_PROPORTION, 1.0 / 32.0)

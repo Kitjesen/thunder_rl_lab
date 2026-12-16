@@ -31,6 +31,10 @@ from .terrain_builders import (
     build_corridor_stairs_mesh,
     build_crossfall_mesh,
     build_moguls_wave_mesh,
+    build_mountain_boulder_log_mesh,
+    build_mountain_narrow_bridge_mesh,
+    build_mountain_platform_gap_mesh,
+    build_mountain_scree_slope_mesh,
     build_multiscale_rough_mesh,
     build_offset_pavers_mesh,
     build_ramp_jump_drop_mesh,
@@ -39,6 +43,7 @@ from .terrain_builders import (
     build_shallow_gutter_mesh,
     build_single_curb_step_mesh,
     build_skew_threshold_mesh,
+    build_taishan_irregular_stairs_mesh,
 )
 
 
@@ -81,6 +86,17 @@ class ThunderMeshTerrainCfg(terrain_gen.SubTerrainBaseCfg):
     ramp_length: float = 1.80
     crest_length: float = 0.35
     drop_only: bool = False
+    slope_deg_range: tuple[float, float] = (10.0, 32.0)
+    scree_amp_range: tuple[float, float] = (0.02, 0.085)
+    boulder_height_range: tuple[float, float] = (0.05, 0.17)
+    log_height_range: tuple[float, float] = (0.07, 0.18)
+    platform_height_range: tuple[float, float] = (0.25, 0.75)
+    gap_width_range: tuple[float, float] = (0.14, 0.40)
+    gap_depth: float = 0.35
+    cross_cant_deg_range: tuple[float, float] = (0.0, 3.5)
+    bridge_width_range: tuple[float, float] = (1.10, 0.64)
+    chasm_depth_range: tuple[float, float] = (0.18, 0.45)
+    bridge_length: float = 3.60
     angle_deg_range: tuple[float, float] = (2.0, 14.0)
     height_range: tuple[float, float] = (0.025, 0.085)
     depth_range: tuple[float, float] = (0.02, 0.07)
@@ -146,6 +162,69 @@ def ramp_jump_drop_terrain(difficulty, cfg):
         ramp_length=float(getattr(cfg, "ramp_length", 2.00)),
         crest_length=float(getattr(cfg, "crest_length", 0.30)),
         drop_only=bool(getattr(cfg, "drop_only", False)),
+    )
+    return [mesh], origin
+
+
+def mountain_scree_slope_terrain(difficulty, cfg):
+    rng = getattr(cfg, "_thunder_rng", None)
+    seed = int(rng.integers(0, 100000)) if rng is not None else 2026
+    mesh, origin = build_mountain_scree_slope_mesh(
+        size=tuple(float(v) for v in cfg.size),
+        difficulty=difficulty,
+        slope_deg_range=tuple(float(v) for v in getattr(cfg, "slope_deg_range", (10.0, 32.0))),
+        scree_amp_range=tuple(float(v) for v in getattr(cfg, "scree_amp_range", (0.02, 0.085))),
+        seed=seed,
+    )
+    return [mesh], origin
+
+
+def mountain_boulder_log_terrain(difficulty, cfg):
+    rng = getattr(cfg, "_thunder_rng", None)
+    seed = int(rng.integers(0, 100000)) if rng is not None else 2027
+    mesh, origin = build_mountain_boulder_log_mesh(
+        size=tuple(float(v) for v in cfg.size),
+        difficulty=difficulty,
+        boulder_height_range=tuple(float(v) for v in getattr(cfg, "boulder_height_range", (0.05, 0.17))),
+        log_height_range=tuple(float(v) for v in getattr(cfg, "log_height_range", (0.07, 0.18))),
+        seed=seed,
+    )
+    return [mesh], origin
+
+
+def mountain_platform_gap_terrain(difficulty, cfg):
+    mesh, origin = build_mountain_platform_gap_mesh(
+        size=tuple(float(v) for v in cfg.size),
+        difficulty=difficulty,
+        platform_height_range=tuple(float(v) for v in getattr(cfg, "platform_height_range", (0.25, 0.75))),
+        gap_width_range=tuple(float(v) for v in getattr(cfg, "gap_width_range", (0.14, 0.40))),
+        gap_depth=float(getattr(cfg, "gap_depth", 0.35)),
+    )
+    return [mesh], origin
+
+
+def taishan_irregular_stairs_terrain(difficulty, cfg):
+    rng = getattr(cfg, "_thunder_rng", None)
+    mesh, origin = build_taishan_irregular_stairs_mesh(
+        size=tuple(float(v) for v in cfg.size),
+        difficulty=difficulty,
+        inverted=bool(getattr(cfg, "inverted", True)),
+        step_height_range=tuple(float(v) for v in getattr(cfg, "step_height_range", (0.09, 0.24))),
+        step_width_range=tuple(float(v) for v in getattr(cfg, "step_width_range", (0.24, 0.48))),
+        cross_cant_deg_range=tuple(float(v) for v in getattr(cfg, "cross_cant_deg_range", (0.0, 3.5))),
+        max_stair_run=float(getattr(cfg, "max_stair_run", 4.60)),
+        rng=rng,
+    )
+    return [mesh], origin
+
+
+def mountain_narrow_bridge_terrain(difficulty, cfg):
+    mesh, origin = build_mountain_narrow_bridge_mesh(
+        size=tuple(float(v) for v in cfg.size),
+        difficulty=difficulty,
+        bridge_width_range=tuple(float(v) for v in getattr(cfg, "bridge_width_range", (1.10, 0.64))),
+        chasm_depth_range=tuple(float(v) for v in getattr(cfg, "chasm_depth_range", (0.18, 0.45))),
+        bridge_length=float(getattr(cfg, "bridge_length", 3.60)),
     )
     return [mesh], origin
 
@@ -291,7 +370,14 @@ class ThunderExactStairsGenerator(PerSubTerrainSlopeThresholdGenerator):
             local_cfg.drop_only = (col_idx % 2) == 1
             return super()._get_terrain_mesh(difficulty, local_cfg)
 
-        if getattr(cfg, "function", None) in (bounded_boxes_terrain, multiscale_rough_terrain, corridor_stairs_terrain):
+        if getattr(cfg, "function", None) in (
+            bounded_boxes_terrain,
+            multiscale_rough_terrain,
+            corridor_stairs_terrain,
+            taishan_irregular_stairs_terrain,
+            mountain_scree_slope_terrain,
+            mountain_boulder_log_terrain,
+        ):
             local_cfg = copy.copy(cfg)
             local_cfg._thunder_rng = np.random.default_rng(int(self.np_rng.integers(0, 2**31 - 1)))
             return super()._get_terrain_mesh(difficulty, local_cfg)
@@ -475,6 +561,15 @@ def fresh_terrain_cfg():
                 step_height_jitter=CORRIDOR_STAIR_HEIGHT_JITTER,
                 max_stair_run=4.80,
             ),
+            "taishan_irregular_stairs": ThunderMeshTerrainCfg(
+                proportion=p["taishan_irregular_stairs"],
+                function=taishan_irregular_stairs_terrain,
+                inverted=True,
+                step_height_range=(0.09, 0.24),
+                step_width_range=(0.24, 0.48),
+                cross_cant_deg_range=(0.0, 3.5),
+                max_stair_run=4.60,
+            ),
             "ramp_stair_split_up": ThunderMeshTerrainCfg(
                 proportion=p["ramp_stair_split_up"],
                 function=ramp_stair_split_terrain,
@@ -502,6 +597,32 @@ def fresh_terrain_cfg():
                 drop_height_range=(0.15, 0.56),
                 ramp_length=2.00,
                 crest_length=0.30,
+            ),
+            "mountain_platform_gap": ThunderMeshTerrainCfg(
+                proportion=p["mountain_platform_gap"],
+                function=mountain_platform_gap_terrain,
+                platform_height_range=(0.25, 0.75),
+                gap_width_range=(0.14, 0.40),
+                gap_depth=0.35,
+            ),
+            "mountain_boulder_log": ThunderMeshTerrainCfg(
+                proportion=p["mountain_boulder_log"],
+                function=mountain_boulder_log_terrain,
+                boulder_height_range=(0.05, 0.17),
+                log_height_range=(0.07, 0.18),
+            ),
+            "mountain_scree_slope": ThunderMeshTerrainCfg(
+                proportion=p["mountain_scree_slope"],
+                function=mountain_scree_slope_terrain,
+                slope_deg_range=(10.0, 32.0),
+                scree_amp_range=(0.02, 0.085),
+            ),
+            "mountain_narrow_bridge": ThunderMeshTerrainCfg(
+                proportion=p["mountain_narrow_bridge"],
+                function=mountain_narrow_bridge_terrain,
+                bridge_width_range=(1.10, 0.64),
+                chasm_depth_range=(0.18, 0.45),
+                bridge_length=3.60,
             ),
             "boxes": ThunderMeshTerrainCfg(
                 proportion=p["boxes"],

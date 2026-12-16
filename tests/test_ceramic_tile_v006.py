@@ -134,8 +134,8 @@ except ImportError:
 
 class CeramicTileV006OfflineTests(unittest.TestCase):
     def test_v006_constants_target_ceramic_tile_and_bidirectional_stairs(self):
-        self.assertEqual(VERSION, "0.0.16c")
-        self.assertEqual(TERRAIN_SCHEMA, "thunder_locomotion_v0_0_16c")
+        self.assertEqual(VERSION, "0.0.17a")
+        self.assertEqual(TERRAIN_SCHEMA, "thunder_locomotion_v0_0_17a")
         self.assertEqual(TERRAIN_BASE_FRICTION, 0.01)
         self.assertEqual(DEFAULT_ROBOT_FRICTION, 0.85)
         self.assertEqual(CERAMIC_TILE_FRICTION_RANGE, (0.22, 0.58))
@@ -147,7 +147,7 @@ class CeramicTileV006OfflineTests(unittest.TestCase):
         self.assertEqual(GYRO_BIAS_RAD_S, 0.015)
         self.assertEqual(NORMAL_FLOOR_FRICTION_RANGE, (0.70, 1.60))
         self.assertEqual(PER_SHAPE_FRICTION_JITTER_RANGE, (0.95, 1.05))
-        self.assertEqual(MOTOR_STRENGTH_EFFORT_SCALE_RANGE, (0.78, 1.10))
+        self.assertEqual(MOTOR_STRENGTH_EFFORT_SCALE_RANGE, (0.80, 1.10))
         self.assertEqual(STAIR_COMMAND_RANGES["lin_vel_x"], (-0.75, 1.0))
         self.assertEqual(STAIR_COMMAND_RANGES["ang_vel_yaw"], (-1.4, 1.4))
         self.assertEqual(STAIR_OBLIQUE_SPAWN_PROB, 0.25)
@@ -225,7 +225,7 @@ class CeramicTileV006OfflineTests(unittest.TestCase):
         self.assertEqual(STAIR_RISER_IMPACT_SCALE_N, 250.0)
         self.assertEqual(STAIR_RISER_IMPACT_WEIGHT, -0.25)
         self.assertEqual(STAIR_RISER_IMPACT_MAX_PENALTY, 8.0)
-        self.assertEqual(BRAKING_PITCH_ROLL_RATE_L2_WEIGHT, -0.30)
+        self.assertEqual(BRAKING_PITCH_ROLL_RATE_L2_WEIGHT, -0.45)
         self.assertEqual(REGEN_BUS_POWER_THRESHOLD_W, 220.0)
         self.assertEqual(REGEN_JOINT_POWER_THRESHOLD_W, 90.0)
         self.assertEqual(REGEN_POWER_BARRIER_WEIGHT, -1.95)
@@ -2347,7 +2347,7 @@ class CeramicTileV006IsaacLabTests(unittest.TestCase):
 
         self.assertEqual(REGEN_STAIR_TURN_SCALE, 0.45)
         self.assertEqual(REGEN_STAIRS_DOWN_BUS_THRESHOLD_W, 230.0)
-        self.assertEqual(REGEN_STAIRS_DOWN_JOINT_THRESHOLD_W, 78.0)
+        self.assertEqual(REGEN_STAIRS_DOWN_JOINT_THRESHOLD_W, 72.0)
         self.assertEqual(REGEN_STAIRS_DOWN_TRANSIENT_SCALE, 1.55)
         self.assertEqual(STAIRS_DOWN_MAX_LEG_VEL_RAD_S, 5.2)
         self.assertEqual(STAIRS_DOWN_LEG_VEL_SCALE_RAD_S, 2.5)
@@ -3183,7 +3183,7 @@ class CeramicTileV006IsaacLabTests(unittest.TestCase):
         self.assertEqual(FLAT_LOW_SPEED_BAND_PROB, 0.18)
         self.assertEqual(KNEE_COLLAPSE_STAIRS_UP_MIN_CALF_RAD, 1.06)
         self.assertEqual(FRESH_HEIGHT_MAX_REF_LAG, 0.26)
-        self.assertEqual(REGEN_STAIRS_DOWN_JOINT_THRESHOLD_W, 78.0)
+        self.assertEqual(REGEN_STAIRS_DOWN_JOINT_THRESHOLD_W, 72.0)
         self.assertEqual(STAIRS_DOWN_MAX_LEG_VEL_RAD_S, 5.2)
         self.assertEqual(STAIRS_DOWN_LEG_VEL_SCALE_RAD_S, 2.5)
         self.assertEqual(CONTACT_FORCE_THRESHOLD_N, 1000.0)
@@ -3560,7 +3560,7 @@ class CeramicTileV006IsaacLabTests(unittest.TestCase):
         from thunder_lab3.tasks.thunder.mdp import terms as mdp_terms
 
         self.assertEqual(FLAT_STEADY_VEL_ERR_STD, 0.0)
-        self.assertEqual(WARMSTART_ENTROPY_COEF, 0.0024)
+        self.assertEqual(WARMSTART_ENTROPY_COEF, 0.0022)
         self.assertEqual(STAIR_UPRIGHT_TARGET_ROLL_DEG, 3.0)
         self.assertEqual(STAIR_UPRIGHT_DOWN_TARGET_ROLL_DEG, 2.8)
         rew = FreshRewardsCfg()
@@ -3670,13 +3670,18 @@ class CeramicTileV006IsaacLabTests(unittest.TestCase):
         self.assertTrue(apply_static_terrain_shares(env, STATIC_TERRAIN_ENV_MULTIPLIERS))
         shares = env._thunder_dynamic_terrain_shares
         self.assertAlmostEqual(sum(shares.values()), 1.0, places=9)
-        self.assertGreater(shares["flat"], 0.21)
+        self.assertGreater(shares["flat"], 0.20)
         self.assertLess(shares["flat"], 0.25)
-        self.assertGreater(shares["pyramid_stairs"], 0.125)
-        self.assertGreater(shares["pyramid_stairs_inv"], 0.130)
-        self.assertGreater(shares["long_stairs_up"], 0.070)
-        self.assertGreater(shares["wide_stairs_up"], 0.070)
-        self.assertGreater(shares["ramp_jump_drop"], 0.065)
+        self.assertGreater(shares["pyramid_stairs"], 0.105)
+        self.assertGreater(shares["pyramid_stairs_inv"], 0.105)
+        self.assertGreater(shares["long_stairs_up"], 0.050)
+        self.assertGreater(shares["wide_stairs_up"], 0.042)
+        self.assertGreater(shares["taishan_irregular_stairs"], 0.045)
+        self.assertGreater(shares["ramp_jump_drop"], 0.060)
+        self.assertGreater(shares["mountain_platform_gap"], 0.045)
+        self.assertGreater(shares["mountain_boulder_log"], 0.035)
+        self.assertGreater(shares["mountain_scree_slope"], 0.030)
+        self.assertGreater(shares["mountain_narrow_bridge"], 0.020)
         self.assertEqual(len(env._thunder_dynamic_col_probs), 32)
         self.assertAlmostEqual(float(env._thunder_dynamic_col_probs.sum().item()), 1.0, places=6)
         # Idempotent once installed (will not overwrite active dynamic_weights or re-apply)
@@ -3787,7 +3792,7 @@ class CeramicTileV006IsaacLabTests(unittest.TestCase):
         self.assertEqual(FRESH_TRACK_LIN_WEIGHT, 4.50)
         self.assertEqual(FRESH_TRACK_LIN_STAIRS_UP_SCALE, 1.08)
         self.assertEqual(STAIR_STALL_STAIRS_UP_SCALE, 1.00)
-        self.assertEqual(STAIRS_UP_CERAMIC_FRICTION_PROB, 0.24)
+        self.assertEqual(STAIRS_UP_CERAMIC_FRICTION_PROB, 0.26)
         self.assertEqual(SYMMETRY_MIRROR_MIN_SPEED_MPS, 1.15)
         self.assertLessEqual(STAIRS_UP_CERAMIC_FRICTION_PROB + SPLIT_FRICTION_PROB, 1.0)
 
@@ -3934,8 +3939,8 @@ class CeramicTileV006IsaacLabTests(unittest.TestCase):
         from thunder_lab3.tasks.thunder.mdp import terms as mdp_terms
         from thunder_lab3.tasks.thunder.terrain import ThunderTerrainImporter
 
-        self.assertEqual(BASE_MASS_ADD_RANGE_KG, (-3.0, 10.0))
-        self.assertEqual(MOTOR_STRENGTH_EFFORT_SCALE_RANGE, (0.78, 1.10))
+        self.assertEqual(BASE_MASS_ADD_RANGE_KG, (-3.0, 16.0))
+        self.assertEqual(MOTOR_STRENGTH_EFFORT_SCALE_RANGE, (0.80, 1.10))
         self.assertEqual(BASE_CONTACT_UPRIGHT_HOLD_STEPS, 4)
         self.assertEqual(BASE_CONTACT_UPRIGHT_MIN_GZ, 0.70)
         self.assertEqual(TERRAIN_L9_RECYCLE_HIGH_PROB, 0.85)
@@ -5062,20 +5067,20 @@ class CeramicTileV006IsaacLabTests(unittest.TestCase):
         self.assertEqual(OMNI_TROT_LATERAL_SCALE, 1.00)
         self.assertEqual(OMNI_BAD_GAIT_PENALTY_WEIGHT, -1.60)
         self.assertEqual(OMNI_VEL_HANDOFF_ACT_SCALE, 0.85)
-        self.assertEqual(OMNI_TO_STOP_SNAP_PROB, 0.20)
+        self.assertEqual(OMNI_TO_STOP_SNAP_PROB, 0.24)
         self.assertEqual(FRESH_SMOOTH_SYMMETRY_LATERAL_DIAG_SCALE, 2.0)
         self.assertEqual(FRESH_FLAT_ORIENTATION_L2_WEIGHT, -21.0)
         self.assertEqual(FRESH_FLAT_ORIENTATION_L1_SCALE, 0.15)
         self.assertEqual(FRESH_FLAT_ORIENTATION_DEADBAND_RAD, 0.009)
         self.assertEqual(FRESH_FLAT_LIN_VEL_Z_WEIGHT, -3.0)
         self.assertEqual(FRESH_ANG_VEL_XY_FLAT_ONLY_SCALE, 5.50)
-        self.assertEqual(BRAKING_PITCH_ROLL_RATE_L2_WEIGHT, -0.30)
+        self.assertEqual(BRAKING_PITCH_ROLL_RATE_L2_WEIGHT, -0.45)
         self.assertEqual(FLAT_OMNI_TOUCHDOWN_SCALE, 0.45)
         self.assertEqual(FLAT_MOVE_HIP_FRONT_OUTWARD_SCALE, 1.42)
         self.assertEqual(FLAT_MOVE_HIP_OUTWARD_MARGIN_RAD, 0.105)
         self.assertEqual(FLAT_MOVE_HIP_OUTWARD_L1_EXTRA, 3.5)
         self.assertEqual(FLAT_MOVE_HIP_OUTWARD_L2_EXTRA, 30.0)
-        self.assertEqual(REGEN_STAIRS_DOWN_JOINT_THRESHOLD_W, 78.0)
+        self.assertEqual(REGEN_STAIRS_DOWN_JOINT_THRESHOLD_W, 72.0)
 
         rew = FreshRewardsCfg()
         self.assertIs(rew.omni_bad_gait_penalty_l2.func, mdp_terms.omni_bad_gait_penalty_l2)
@@ -5083,7 +5088,7 @@ class CeramicTileV006IsaacLabTests(unittest.TestCase):
         self.assertIs(rew.flat_lin_vel_z_l2.func, mdp_terms.flat_lin_vel_z_l2)
         self.assertEqual(rew.flat_lin_vel_z_l2.weight, -3.0)
         self.assertIs(rew.braking_pitch_roll_rate_l2.func, mdp_terms.braking_pitch_roll_rate_l2)
-        self.assertEqual(rew.braking_pitch_roll_rate_l2.weight, -0.30)
+        self.assertEqual(rew.braking_pitch_roll_rate_l2.weight, -0.45)
         self.assertEqual(rew.ang_vel_xy_l2.params["flat_only_scale"], 5.50)
         self.assertEqual(rew.flat_orientation_l2.params["l1_scale"], 0.15)
         self.assertEqual(rew.smooth_leg_symmetry_l2.params["lateral_diag_scale"], 2.0)
@@ -5436,10 +5441,10 @@ class CeramicTileV006IsaacLabTests(unittest.TestCase):
         from thunder_lab3.tasks.thunder.env_cfg import FreshRewardsCfg, ThunderFreshEnvCfg, ThunderFreshPlayEnvCfg
         from thunder_lab3.tasks.thunder.mdp import terms as mdp_terms
 
-        # 1. Verify v0.0.16c wiring in FreshRewardsCfg, ThunderFreshEnvCfg, and ThunderFreshPlayEnvCfg.
+        # 1. Verify v0.0.17a wiring in FreshRewardsCfg, ThunderFreshEnvCfg, and ThunderFreshPlayEnvCfg.
         self.assertEqual(HIP_TORQUE_DEADBAND_NM, 15.0)
-        self.assertEqual(OMNI_TROT_OVER_FREQ_PENALTY, 1.50)
-        self.assertEqual(RAMP_FLIGHT_CONTROL_WEIGHT, -0.80)
+        self.assertEqual(OMNI_TROT_OVER_FREQ_PENALTY, 1.65)
+        self.assertEqual(RAMP_FLIGHT_CONTROL_WEIGHT, -1.15)
         rew = FreshRewardsCfg()
         self.assertIs(rew.ramp_flight_control_l2.func, mdp_terms.RampFlightAndLandingControl)
         self.assertIs(rew.contact_forces.func, mdp_terms.terrain_aware_contact_forces)
@@ -5453,6 +5458,8 @@ class CeramicTileV006IsaacLabTests(unittest.TestCase):
         self.assertEqual(train_cfg.events.reset_root.params["drop_reset_flat_prob"], DROP_RESET_FLAT_PROB)
         self.assertEqual(train_cfg.events.reset_root.params["drop_reset_ramp_prob"], DROP_RESET_RAMP_PROB)
         self.assertIn("ramp_jump_drop", train_cfg.scene.terrain.terrain_generator.sub_terrains)
+        for mkey in ("mountain_platform_gap", "mountain_boulder_log", "taishan_irregular_stairs", "mountain_scree_slope", "mountain_narrow_bridge"):
+            self.assertIn(mkey, train_cfg.scene.terrain.terrain_generator.sub_terrains)
         self.assertEqual(play_cfg.events.reset_root.params["drop_reset_flat_prob"], 0.0)
         self.assertEqual(play_cfg.events.reset_root.params["drop_reset_ramp_prob"], 0.0)
 
@@ -5555,8 +5562,8 @@ class CeramicTileV006IsaacLabTests(unittest.TestCase):
             self.assertAlmostEqual(float(c_air[4]), 0.0, places=6)  # stairs_up = 0.0
             self.assertAlmostEqual(float(c_air[5]), 0.0, places=6)  # normal flat cruise = 0.0
 
-            # Now env 0 (soft 450 N landing, 0 rebound) and env 3 (hard 1400 N slam + 0.95 m/s rebound) land!
-            forces[0, :, 2] = 450.0
+            # Now env 0 (soft 350 N landing, 0 rebound) and env 3 (hard 1400 N slam + 0.95 m/s rebound) land!
+            forces[0, :, 2] = 350.0
             forces[3, :, 2] = 1400.0
             lv_w[0, 2] = 0.0
             lv_w[3, 2] = 0.95
@@ -5576,7 +5583,37 @@ class CeramicTileV006IsaacLabTests(unittest.TestCase):
             forces[3, :, 2] = 7000.0; rf_env.common_step_counter = 9; c_7000 = float(rf_term(rf_env, lcfg, wcfg)[3])
             self.assertLess(c_1400, c_4000)
             self.assertLess(c_4000, c_7000)
-            self.assertLess(c_7000, 120.0)
+            self.assertLess(c_7000, 160.0)
+
+            # Verify v0.0.17a active landing knee-flex cushion: rigid straight knees (1.90 rad) pay MORE than
+            # compliant bent knees (1.30 rad) at the exact same impact force!
+            forces[3, :, 2] = 1400.0
+            q_pos[3, [2, 5, 8, 11]] = torch.tensor([1.30, -1.30, -1.30, 1.30])
+            rf_env.common_step_counter = 10; c_flex = float(rf_term(rf_env, lcfg, wcfg)[3])
+            q_pos[3, [2, 5, 8, 11]] = torch.tensor([1.90, -1.90, -1.90, 1.90])
+            rf_env.common_step_counter = 11; c_stiff = float(rf_term(rf_env, lcfg, wcfg)[3])
+            self.assertGreater(c_stiff, c_flex + 0.8)
+            q_pos[3, [2, 5, 8, 11]] = torch.tensor([1.20, -1.20, -1.20, 1.20])
+
+            # Verify v0.0.17a single-axle chasm-gap anti-plunge guard: on env 1 (ramp/gap, vx=2.0), when front
+            # axle loses contact while rear axle stays grounded, extending front calves downward (2.25 rad)
+            # pays strong anti-plunge penalty while tucking up (1.70 rad) pays 0.0!
+            q_def[1, [2, 5, 8, 11]] = torch.tensor([1.96, -1.96, -1.96, 1.96])
+            forces[1, :2, 2] = 0.0; forces[1, 2:, 2] = 200.0
+            lv_w[1, 2] = 0.0
+            q_pos[1, [2, 5]] = torch.tensor([1.70, -1.70])
+            rf_env.common_step_counter = 12; c_tuck = float(rf_term(rf_env, lcfg, wcfg)[1])
+            q_pos[1, [2, 5]] = torch.tensor([2.25, -2.25])
+            rf_env.common_step_counter = 13; c_plunge = float(rf_term(rf_env, lcfg, wcfg)[1])
+            self.assertAlmostEqual(c_tuck, 0.0, places=5)
+            self.assertGreater(c_plunge, 2.5)
+            forces[1, :, 2] = 120.0; lv_w[1, 2] = 1.35; q_pos[1, [2, 5]] = torch.tensor([1.20, -1.20])
+
+            # Verify v0.0.17a asymmetric_joint_power relaxes to 0.10x during drop landing (env 3 vs env 5)
+            rf_env.scene["robot"].data.applied_torque = NS(torch=torch.full((n, 12), 80.0))
+            rf_env.scene["robot"].data.joint_vel = NS(torch=torch.full((n, 12), -2.5))
+            p_land = mdp_terms.asymmetric_joint_power(rf_env, lcfg)
+            self.assertAlmostEqual(float(p_land[3]), 0.10 * float(p_land[5]), places=4)
 
             # During in_landing on env 3 (flat drop landing), flat_lin_vel_z_l2, flat_rolling_posture_l1, &
             # knee_collapse (1.20 > 1.00) relax to 0.0, while grounded flat env 5 still pays full knee_collapse!
