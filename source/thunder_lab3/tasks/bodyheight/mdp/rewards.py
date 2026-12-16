@@ -25,6 +25,8 @@ from ..config import (
     BODYHEIGHT_CLIMB_TERRAINS,
     BODYHEIGHT_LEG_TORQUE_BARRIER_NM,
     BODYHEIGHT_LEG_TORQUE_BARRIER_SCALE_NM,
+    BODYHEIGHT_SLOPE_REGEN_BUS_THRESHOLD_W,
+    BODYHEIGHT_SLOPE_REGEN_JOINT_THRESHOLD_W,
     BODYHEIGHT_SLOPE_TERRAINS,
     BODYHEIGHT_SMOOTH_TERRAINS,
     BODYHEIGHT_STAIRS_DOWN_TERRAINS,
@@ -69,6 +71,7 @@ from ..config import (
     fk_reference_leg_pose,
     fk_reference_track_width,
     high_carve_gate,
+    high_speed_sprint_gate,
     high_whisper_yaw_gate,
     hip_gravity_deadband_nm,
     low_height_velocity_caps,
@@ -415,7 +418,7 @@ def height_adaptive_posture_l2(
     vel_command_name: str = "base_velocity",
     standstill_scale: float = 1.6,
     moving_scale: float = 1.0,
-    smooth_slope_scale: float = 0.75,
+    smooth_slope_scale: float = 0.38,
     uneven_scale: float = 0.55,
     climb_scale: float = 0.06,
     max_penalty: float = 4.0,
@@ -542,7 +545,7 @@ def bodyheight_foot_x_excursion_l2(
     carve_deadband_m: float = 0.028,
     trot_deadband_m: float = 0.042,
     scale_m: float = 0.032,
-    smooth_slope_scale: float = 0.75,
+    smooth_slope_scale: float = 0.35,
     uneven_scale: float = 0.45,
     max_penalty: float = 8.0,
 ) -> torch.Tensor:
@@ -849,7 +852,7 @@ def bodyheight_leg_vel_l2(
     carve_boost: float = 1.45,
     planted_yaw_boost: float = 1.65,
     stand_boost: float = 2.00,
-    smooth_slope_scale: float = 0.60,
+    smooth_slope_scale: float = 0.35,
     uneven_scale: float = 0.35,
     max_penalty: float = 50.0,
 ) -> torch.Tensor:
@@ -893,7 +896,7 @@ def bodyheight_leg_symmetry_l2(
     vel_command_name: str = "base_velocity",
     height_command_name: str = "body_height",
     lateral_std: float = 0.25,
-    smooth_slope_scale: float = 0.65,
+    smooth_slope_scale: float = 0.45,
     uneven_scale: float = 0.45,
     max_penalty: float = 4.0,
 ) -> torch.Tensor:
@@ -975,15 +978,15 @@ def bodyheight_flat_orientation_l2(
     tilt_ex = (torch.linalg.vector_norm(grav_xy, dim=1) - deadband).clamp_min(0.0)
     flat_cost = (grav_xy_sq + float(l1_scale) * tilt_ex).clamp(max=float(max_penalty))
     is_flat = _bodyheight_terrain_mask(env, ("flat",))
-    is_climb = _bodyheight_terrain_mask(env, BODYHEIGHT_CLIMB_TERRAINS)
-    return torch.where(is_flat, flat_cost, torch.where(is_climb, torch.zeros_like(grav_xy_sq), grav_xy_sq * float(uneven_scale)))
+    is_free_pitch = _bodyheight_terrain_mask(env, BODYHEIGHT_CLIMB_TERRAINS) | _bodyheight_terrain_mask(env, BODYHEIGHT_SLOPE_TERRAINS)
+    return torch.where(is_flat, flat_cost, torch.where(is_free_pitch, torch.zeros_like(grav_xy_sq), grav_xy_sq * float(uneven_scale)))
 
 
 def bodyheight_excess_tilt_l2(
     env,
     max_pitch_deg: float = 24.0,
     max_roll_deg: float = 10.0,
-    slope_max_pitch_deg: float = 34.0,
+    slope_max_pitch_deg: float = 40.0,
     climb_max_pitch_deg: float = 42.0,
     climb_max_roll_deg: float = 16.0,
     asset_cfg: SceneEntityCfg = SceneEntityCfg("robot"),
@@ -1144,10 +1147,20 @@ def bodyheight_wheel_airborne(
             skim_g = torch.maximum(whisper_yaw_g, 0.85 * high_carve_g) * (1.0 - elev_trot_g)
             base_cost = base_cost + 2.2 * skim_g * skim_pen
 
-    is_smooth = _bodyheight_terrain_mask(env, BODYHEIGHT_SMOOTH_TERRAINS)
+    is_flat = _bodyheight_terrain_mask(env, ("flat",))
+    is_slope = _bodyheight_terrain_mask(env, BODYHEIGHT_SLOPE_TERRAINS)
+    is_crossfall = _bodyheight_terrain_mask(env, ("crossfall",))
     is_climb = _bodyheight_terrain_mask(env, BODYHEIGHT_CLIMB_TERRAINS)
     climb_moving = is_climb & (~is_still_cmd)
-    t_scale = torch.where(is_smooth, 1.0, torch.where(climb_moving, 0.0, float(uneven_scale)))
+    t_scale = torch.where(
+        is_flat,
+        1.0,
+        torch.where(
+            climb_moving,
+            0.0,
+            torch.where(is_slope | is_crossfall, 0.25, float(uneven_scale)),
+        ),
+    )
     return base_cost * t_scale
 
 
@@ -1590,16 +1603,13 @@ def bodyheight_regen_bus_power_barrier_l2(
     joint_scale_w: float = 50.0,
     stairs_down_total_threshold_w: float = 145.0,
     stairs_down_joint_threshold_w: float = 65.0,
+    slope_total_threshold_w: float = BODYHEIGHT_SLOPE_REGEN_BUS_THRESHOLD_W,
+    slope_joint_threshold_w: float = BODYHEIGHT_SLOPE_REGEN_JOINT_THRESHOLD_W,
     linear_knee: float = 0.5,
     max_penalty: float = 16.0,
     stairs_down_transient_scale: float = 2.20,
 ) -> torch.Tensor:
-    """DC-bus regen barrier preserving 100% E-stop/drop protection while releasing inner-wheel braking on curves.
-
-    During 4-wheel differential carving, outer wheels draw positive bus power while inner wheels brake,
-    absorbing inner-wheel regen directly on the shared 48V bus; relaxing to 0.15x on rolling_carve_gate
-    unclogs differential carving torque without weakening straight E-stop, reversal, or drop protection.
-    """
+    """DC-bus regen barrier preserving 100% E-stop/drop protection while giving steep downhill & >3 m/s braking physical headroom."""
     raw = _thunder_regen_bus_power_barrier_l2(
         env,
         asset_cfg=asset_cfg,
@@ -1613,9 +1623,29 @@ def bodyheight_regen_bus_power_barrier_l2(
         max_penalty=max_penalty,
         stairs_down_transient_scale=stairs_down_transient_scale,
     )
+    is_slope = _bodyheight_terrain_mask(env, BODYHEIGHT_SLOPE_TERRAINS)
+    if bool(is_slope.any()):
+        raw_slope = _thunder_regen_bus_power_barrier_l2(
+            env,
+            asset_cfg=asset_cfg,
+            total_threshold_w=slope_total_threshold_w,
+            total_scale_w=max(float(total_scale_w), 180.0),
+            joint_threshold_w=slope_joint_threshold_w,
+            joint_scale_w=max(float(joint_scale_w), 90.0),
+            stairs_down_total_threshold_w=slope_total_threshold_w,
+            stairs_down_joint_threshold_w=slope_joint_threshold_w,
+            linear_knee=linear_knee,
+            max_penalty=max_penalty,
+            stairs_down_transient_scale=1.25,
+        )
+        raw = torch.where(is_slope, raw_slope, raw)
     cmd_vel = env.command_manager.get_command(vel_command_name)
     carve_g = rolling_carve_gate(cmd_vel).to(dtype=raw.dtype)
-    return raw * (1.0 - (1.0 - float(carve_scale)) * carve_g)
+    # High-speed braking headroom above 2.8 m/s (0.5*50*4.2^2 = 441 J kinetic energy needs decisive wheel braking)
+    v_act = tensor(env.scene[asset_cfg.name].data.root_lin_vel_b)[:, 0].abs()
+    hi_spd = ((v_act - 2.8) / 1.2).clamp(0.0, 1.0)
+    spd_scale = 1.0 - 0.70 * hi_spd
+    return raw * (1.0 - (1.0 - float(carve_scale)) * carve_g) * spd_scale
 
 
 def bodyheight_leg_action_rate_l2(env, climb_scale: float = 0.25, max_penalty: float = 20.0) -> torch.Tensor:
@@ -1731,22 +1761,35 @@ def bodyheight_wheel_torques_l2(
     height_command_name: str = "body_height",
     low_yaw_scale: float = 0.22,
     carve_scale: float = 0.25,
+    slope_scale: float = 0.15,
+    sprint_scale: float = 0.20,
     thermal_barrier_nm: float = WHEEL_RS02_THERMAL_BARRIER_NM,
     thermal_scale_nm: float = WHEEL_RS02_THERMAL_SCALE_NM,
     thermal_weight: float = 120.0,
 ) -> torch.Tensor:
-    """Wheel torque L2 + always-on RS02 thermal/saturation barrier above 11.5 Nm protecting 17 Nm wheel motors."""
-    tau = tensor(env.scene[asset_cfg.name].data.applied_torque)[:, asset_cfg.joint_ids]
+    """Wheel torque L2 + RS02 thermal barrier; releases uphill slope traction & 0->4.2 m/s sprint launches."""
+    robot_data = env.scene[asset_cfg.name].data
+    tau = tensor(robot_data.applied_torque)[:, asset_cfg.joint_ids]
     raw = tau.square().sum(dim=1)
     h_cmd = env.command_manager.get_command(height_command_name)[:, 0]
     cmd_vel = env.command_manager.get_command(vel_command_name)
     any_yaw_g = torch.maximum(planted_yaw_gate(h_cmd, cmd_vel), high_whisper_yaw_gate(h_cmd, cmd_vel))
     carve_g = rolling_carve_gate(cmd_vel)
-    scale = (1.0 - (1.0 - float(low_yaw_scale)) * any_yaw_g) * (1.0 - (1.0 - float(carve_scale)) * carve_g)
-    # Soft RS02 thermal barrier stays 100% active on planted/rubber spins, relaxed to 0.25x on brief stair/curb roll-overs
+    sprint_g = high_speed_sprint_gate(cmd_vel)
+    act_vx = tensor(robot_data.root_lin_vel_b)[:, 0]
+    accel_g = (((cmd_vel[:, 0] - act_vx).abs() - 0.55) / 0.65).clamp(0.0, 1.0)
+    fast_g = torch.maximum(sprint_g, accel_g)
+    is_slope = _bodyheight_terrain_mask(env, BODYHEIGHT_SLOPE_TERRAINS)
+    scale = (
+        (1.0 - (1.0 - float(low_yaw_scale)) * any_yaw_g)
+        * (1.0 - (1.0 - float(carve_scale)) * carve_g)
+        * (1.0 - (1.0 - float(sprint_scale)) * fast_g)
+        * torch.where(is_slope, float(slope_scale), 1.0)
+    )
+    # Soft RS02 thermal barrier stays 100% active on planted/rubber spins, relaxed to 0.20-0.25x on climbs, slopes & hard launches
     th_ex = ((tau.abs() - float(thermal_barrier_nm)).clamp_min(0.0) / max(float(thermal_scale_nm), 1.0e-3)).square().sum(dim=1)
     is_climb = _bodyheight_terrain_mask(env, BODYHEIGHT_CLIMB_TERRAINS)
-    th_scale = torch.where(is_climb, 0.25, 1.0)
+    th_scale = torch.where(is_climb | is_slope, 0.20, 1.0 - 0.80 * accel_g)
     return raw * scale + float(thermal_weight) * th_scale * th_ex.clamp(max=16.0)
 
 
@@ -1758,15 +1801,20 @@ def bodyheight_wheel_power(
     neg_power_scale: float = 1.8,
     low_yaw_scale: float = 0.35,
     carve_scale: float = 0.25,
+    slope_pos_scale: float = 0.20,
+    sprint_pos_scale: float = 0.20,
 ) -> torch.Tensor:
-    """Asymmetric wheel mechanical power guiding lowest-scrub trajectories on planted/whisper yaw & curves."""
+    """Asymmetric wheel mechanical power guiding lowest-scrub spins while releasing uphill & >2.8 m/s motoring thrust."""
     data = env.scene[asset_cfg.name].data
     tau = tensor(data.applied_torque)[:, asset_cfg.joint_ids]
     vel = tensor(data.joint_vel)[:, asset_cfg.joint_ids]
     p = tau * vel
-    raw = p.clamp_min(0.0).sum(dim=1) + float(neg_power_scale) * (-p).clamp_min(0.0).sum(dim=1)
     h_cmd = env.command_manager.get_command(height_command_name)[:, 0]
     cmd_vel = env.command_manager.get_command(vel_command_name)
+    is_slope = _bodyheight_terrain_mask(env, BODYHEIGHT_SLOPE_TERRAINS)
+    sprint_g = high_speed_sprint_gate(cmd_vel)
+    pos_rel = (1.0 - (1.0 - float(sprint_pos_scale)) * sprint_g) * torch.where(is_slope, float(slope_pos_scale), 1.0)
+    raw = pos_rel * p.clamp_min(0.0).sum(dim=1) + float(neg_power_scale) * (-p).clamp_min(0.0).sum(dim=1)
     any_yaw_g = torch.maximum(planted_yaw_gate(h_cmd, cmd_vel), high_whisper_yaw_gate(h_cmd, cmd_vel))
     carve_g = rolling_carve_gate(cmd_vel)
     scale = (1.0 - (1.0 - float(low_yaw_scale)) * any_yaw_g) * (1.0 - (1.0 - float(carve_scale)) * carve_g)
@@ -1829,6 +1877,8 @@ def bodyheight_wheel_slip_l2(
     any_yaw_g = (planted_g + whisper_g).clamp(0.0, 1.0)
     yaw_target_scale = float(planted_yaw_scale) * planted_g + float(whisper_yaw_scale) * whisper_g
     eff_gate = base_gate * (1.0 - any_yaw_g) + yaw_target_scale
+    is_slope = _bodyheight_terrain_mask(env, BODYHEIGHT_SLOPE_TERRAINS)
+    eff_gate = torch.where(is_slope, eff_gate * 0.35, eff_gate)
     return cost * eff_gate
 
 
@@ -1927,6 +1977,50 @@ def bodyheight_strafe_progress_bonus(
     active = cmd_abs >= float(min_vy_cmd)
     ratio = ((act_vy * torch.sign(cmd_vy)) / cmd_abs.clamp_min(float(min_vy_cmd))).clamp(0.0, 1.0)
     return torch.where(active, ratio * _upright_gate(env), torch.zeros_like(ratio))
+
+
+def bodyheight_sprint_slope_progress_bonus(
+    env,
+    command_name: str = "base_velocity",
+    min_slope_vx_cmd: float = 0.35,
+) -> torch.Tensor:
+    """Linear velocity-progress reward strictly on >2.4 m/s flat sprints AND uphill/downhill slopes (0.0 on normal flat)."""
+    cmd_vel = env.command_manager.get_command(command_name)
+    cmd_vx = cmd_vel[:, 0]
+    act_vx = tensor(env.scene["robot"].data.root_lin_vel_b)[:, 0]
+    is_slope = _bodyheight_terrain_mask(env, BODYHEIGHT_SLOPE_TERRAINS)
+    slope_gate = (is_slope & (cmd_vx.abs() >= float(min_slope_vx_cmd))).to(dtype=cmd_vx.dtype)
+    sprint_gate = high_speed_sprint_gate(cmd_vel)
+    gate = torch.maximum(slope_gate, sprint_gate)
+    progress = ((act_vx * torch.sign(cmd_vx)) / cmd_vx.abs().clamp_min(float(min_slope_vx_cmd))).clamp(0.0, 1.0)
+    return gate * progress * _upright_gate(env)
+
+
+def bodyheight_sprint_slope_stall_l2(
+    env,
+    command_name: str = "base_velocity",
+    min_slope_vx_cmd: float = 0.35,
+    target_ratio: float = 0.80,
+    grace_steps: int = 35,
+) -> torch.Tensor:
+    """Break uphill slope rollback and >2.8 m/s straight-sprint timid plateau (strictly 0.0 on normal flat/spin/strafe)."""
+    cmd_vel = env.command_manager.get_command(command_name)
+    cmd_vx = cmd_vel[:, 0]
+    act_vx = tensor(env.scene["robot"].data.root_lin_vel_b)[:, 0]
+    is_slope = _bodyheight_terrain_mask(env, BODYHEIGHT_SLOPE_TERRAINS)
+    slope_gate = (is_slope & (cmd_vx.abs() >= float(min_slope_vx_cmd))).to(dtype=cmd_vx.dtype)
+    sprint_gate = high_speed_sprint_gate(cmd_vel)
+    gate = torch.maximum(slope_gate, sprint_gate)
+    cost = omni_stall_deficit_sq(cmd_vx, act_vx, min_cmd=min_slope_vx_cmd, target_ratio=target_ratio, max_deficit=2.0)
+    past_grace = env.episode_length_buf >= int(grace_steps)
+    try:
+        v_term = env.command_manager.get_term(command_name)
+        t_timer = getattr(v_term, "transient_timer", None)
+        if t_timer is not None:
+            past_grace = past_grace & (t_timer <= 0.35)
+    except Exception:
+        pass
+    return torch.where(past_grace, gate * cost, torch.zeros_like(cost))
 
 
 def bodyheight_undesired_contacts(

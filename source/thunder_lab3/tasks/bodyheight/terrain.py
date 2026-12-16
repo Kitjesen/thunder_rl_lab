@@ -45,9 +45,9 @@ from .config import (
 
 
 def bodyheight_terrain_cfg() -> TerrainGeneratorCfg:
-    """All-terrain curriculum: flat + stairs up/down + curbs + blocks + 32-deg slopes + outdoor rough."""
+    """All-terrain curriculum: flat + 35-deg steep slopes + stairs up/down + curbs + blocks + outdoor rough."""
     p = BODYHEIGHT_TERRAIN_PROPORTIONS
-    max_slope_tan = math.tan(math.radians(32.0))
+    max_slope_tan = math.tan(math.radians(35.0))
     return TerrainGeneratorCfg(
         class_type=ThunderExactStairsGenerator,
         size=(8.0, 8.0),
@@ -126,12 +126,12 @@ def bodyheight_terrain_cfg() -> TerrainGeneratorCfg:
             ),
             "hf_pyramid_slope": ThunderHybridPyramidSlopeTerrainCfg(
                 proportion=p["hf_pyramid_slope"],
-                slope_range=(0.0, max_slope_tan),  # up to 32 deg smooth / 28 deg rough ramps
+                slope_range=(0.0, max_slope_tan),  # up to 35 deg smooth / 30 deg rough ramps
                 platform_width=2.0,
                 border_width=0.25,
                 function=pyramid_slope,
                 hybrid_rough_slope=True,
-                rough_slope_deg_range=(0.0, 28.0),
+                rough_slope_deg_range=(0.0, 30.0),
                 rough_bump_range=(0.012, 0.036),
             ),
             "hf_pyramid_slope_inv": ThunderHybridInvertedPyramidSlopeTerrainCfg(
@@ -141,7 +141,7 @@ def bodyheight_terrain_cfg() -> TerrainGeneratorCfg:
                 border_width=0.25,
                 function=pyramid_slope,
                 hybrid_rough_slope=True,
-                rough_slope_deg_range=(0.0, 28.0),
+                rough_slope_deg_range=(0.0, 30.0),
                 rough_bump_range=(0.012, 0.036),
             ),
             "random_rough": ThunderMeshTerrainCfg(

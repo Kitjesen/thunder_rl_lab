@@ -12,6 +12,7 @@ from .config import (
     BODYHEIGHT_CLIMB_TERRAINS,
     BODYHEIGHT_CORRIDOR_STAIR_TERRAINS,
     BODYHEIGHT_PYRAMID_STAIR_TERRAINS,
+    BODYHEIGHT_SLOPE_TERRAINS,
     CLIMB_VEL_CAP,
     HEIGHT_CLIMB_MAX_M,
     HEIGHT_CLIMB_MIN_M,
@@ -20,11 +21,14 @@ from .config import (
     HEIGHT_RESAMPLE_TIME_RANGE_S,
     HEIGHT_RESET_DOCK_START_PROB,
     HEIGHT_RESET_RAMP_RATE_RANGE_MPS,
+    HEIGHT_SLOPE_MAX_M,
+    HEIGHT_SLOPE_MIN_M,
     HEIGHT_STEP_JUMP_PROB,
     HEIGHT_UNEVEN_MAX_M,
     HEIGHT_UNEVEN_MIN_M,
     LOW_HEIGHT_ATTEN_START_M,
     LOW_HEIGHT_OOD_YAW_CMD_PROB,
+    SLOPE_VEL_CAP,
     UNEVEN_VEL_CAP,
     VEL_BURST_MIN_ITER,
     VEL_BURST_PROB,
@@ -37,6 +41,8 @@ from .config import (
     VEL_PURE_LATERAL_PROB,
     VEL_PURE_YAW_PROB,
     VEL_RESAMPLE_TIME_RANGE_S,
+    VEL_SPRINT_BAND_PROB,
+    VEL_SPRINT_BAND_RANGE_MPS,
     VEL_STANDSTILL_PROB,
     VEL_STRAIGHT_PROB,
     current_flat_height_bounds,
@@ -69,6 +75,10 @@ def _terrain_names_mask(env, names: tuple[str, ...]) -> torch.Tensor:
 
 def _is_flat_mask(env) -> torch.Tensor:
     return _terrain_names_mask(env, ("flat",))
+
+
+def _is_slope_mask(env) -> torch.Tensor:
+    return _terrain_names_mask(env, BODYHEIGHT_SLOPE_TERRAINS)
 
 
 def _is_climb_mask(env) -> torch.Tensor:
@@ -137,10 +147,19 @@ class BodyHeightCommand(CommandTerm):
             it = _current_iter(self._env, self.cfg.num_steps_per_iter)
         flat_lo, flat_hi = current_flat_height_bounds(it)
         is_flat = _is_flat_mask(self._env)[ids]
+        is_slope = _is_slope_mask(self._env)[ids]
         is_climb = _is_climb_mask(self._env)[ids]
 
-        lo = torch.where(is_flat, flat_lo, torch.where(is_climb, HEIGHT_CLIMB_MIN_M, HEIGHT_UNEVEN_MIN_M))
-        hi = torch.where(is_flat, flat_hi, torch.where(is_climb, HEIGHT_CLIMB_MAX_M, HEIGHT_UNEVEN_MAX_M))
+        lo = torch.where(
+            is_flat,
+            flat_lo,
+            torch.where(is_climb, HEIGHT_CLIMB_MIN_M, torch.where(is_slope, HEIGHT_SLOPE_MIN_M, HEIGHT_UNEVEN_MIN_M)),
+        )
+        hi = torch.where(
+            is_flat,
+            flat_hi,
+            torch.where(is_climb, HEIGHT_CLIMB_MAX_M, torch.where(is_slope, HEIGHT_SLOPE_MAX_M, HEIGHT_UNEVEN_MAX_M)),
+        )
 
         u = torch.rand(k, device=dev)
         r = torch.rand(k, device=dev)
@@ -249,9 +268,18 @@ class BodyHeightCommand(CommandTerm):
             it = float(self.cfg.fixed_curriculum_iteration) if self.cfg.fixed_curriculum_iteration is not None else _current_iter(self._env, self.cfg.num_steps_per_iter)
             flat_lo, flat_hi = current_flat_height_bounds(it)
             is_flat = _is_flat_mask(self._env)
+            is_slope = _is_slope_mask(self._env)
             is_climb = _is_climb_mask(self._env)
-            lo = torch.where(is_flat, flat_lo, torch.where(is_climb, HEIGHT_CLIMB_MIN_M, HEIGHT_UNEVEN_MIN_M))
-            hi = torch.where(is_flat, flat_hi, torch.where(is_climb, HEIGHT_CLIMB_MAX_M, HEIGHT_UNEVEN_MAX_M))
+            lo = torch.where(
+                is_flat,
+                flat_lo,
+                torch.where(is_climb, HEIGHT_CLIMB_MIN_M, torch.where(is_slope, HEIGHT_SLOPE_MIN_M, HEIGHT_UNEVEN_MIN_M)),
+            )
+            hi = torch.where(
+                is_flat,
+                flat_hi,
+                torch.where(is_climb, HEIGHT_CLIMB_MAX_M, torch.where(is_slope, HEIGHT_SLOPE_MAX_M, HEIGHT_UNEVEN_MAX_M)),
+            )
             self.target_height = self.target_height.clamp(lo, hi)
         dt = float(self._env.step_dt)
         old_h = self._current_h[:, 0]
@@ -360,29 +388,58 @@ class BodyHeightVelocityCommand(CommandTerm):
 
     def _apply_height_and_terrain_caps(self, ids: torch.Tensor, raw: torch.Tensor) -> torch.Tensor:
         is_flat = _is_flat_mask(self._env)[ids]
+        is_slope = _is_slope_mask(self._env)[ids]
         is_climb = _is_climb_mask(self._env)[ids]
         is_corridor = _is_corridor_stair_mask(self._env)[ids]
         out = raw.clone()
-        # Non-flat & climb terrain caps (corridor stairs strictly forward vx >= 0, vy = 0)
+        # Non-flat, slope & climb terrain caps (corridor stairs strictly forward vx >= 0, vy = 0)
         vx_lo = torch.where(
             is_flat,
             -10.0,
-            torch.where(is_corridor, 0.0, torch.where(is_climb, CLIMB_VEL_CAP["lin_vel_x"][0], UNEVEN_VEL_CAP["lin_vel_x"][0])),
+            torch.where(
+                is_corridor,
+                0.0,
+                torch.where(
+                    is_climb,
+                    CLIMB_VEL_CAP["lin_vel_x"][0],
+                    torch.where(is_slope, SLOPE_VEL_CAP["lin_vel_x"][0], UNEVEN_VEL_CAP["lin_vel_x"][0]),
+                ),
+            ),
         )
         vx_hi = torch.where(
             is_flat,
             10.0,
-            torch.where(is_climb, CLIMB_VEL_CAP["lin_vel_x"][1], UNEVEN_VEL_CAP["lin_vel_x"][1]),
+            torch.where(
+                is_climb,
+                CLIMB_VEL_CAP["lin_vel_x"][1],
+                torch.where(is_slope, SLOPE_VEL_CAP["lin_vel_x"][1], UNEVEN_VEL_CAP["lin_vel_x"][1]),
+            ),
         )
         vy_hi = torch.where(
             is_flat,
             10.0,
-            torch.where(is_corridor, 0.0, torch.where(is_climb, CLIMB_VEL_CAP["lin_vel_y"][1], UNEVEN_VEL_CAP["lin_vel_y"][1])),
+            torch.where(
+                is_corridor,
+                0.0,
+                torch.where(
+                    is_climb,
+                    CLIMB_VEL_CAP["lin_vel_y"][1],
+                    torch.where(is_slope, SLOPE_VEL_CAP["lin_vel_y"][1], UNEVEN_VEL_CAP["lin_vel_y"][1]),
+                ),
+            ),
         )
         wz_hi = torch.where(
             is_flat,
             10.0,
-            torch.where(is_corridor, 0.25, torch.where(is_climb, CLIMB_VEL_CAP["ang_vel_yaw"][1], UNEVEN_VEL_CAP["ang_vel_yaw"][1])),
+            torch.where(
+                is_corridor,
+                0.25,
+                torch.where(
+                    is_climb,
+                    CLIMB_VEL_CAP["ang_vel_yaw"][1],
+                    torch.where(is_slope, SLOPE_VEL_CAP["ang_vel_yaw"][1], UNEVEN_VEL_CAP["ang_vel_yaw"][1]),
+                ),
+            ),
         )
         out[:, 0] = out[:, 0].clamp(vx_lo, vx_hi)
         out[:, 1] = out[:, 1].clamp(-vy_hi, vy_hi)
@@ -498,12 +555,23 @@ class BodyHeightVelocityCommand(CommandTerm):
 
         if bool(is_str.any()):
             n_s = int(is_str.sum().item())
-            low_b = torch.rand(n_s, device=dev) < VEL_LOW_SPEED_BAND_PROB
+            u_s = torch.rand(n_s, device=dev)
+            low_b = u_s < VEL_LOW_SPEED_BAND_PROB
+            sprint_b = (u_s >= VEL_LOW_SPEED_BAND_PROB) & (u_s < (VEL_LOW_SPEED_BAND_PROB + VEL_SPRINT_BAND_PROB))
             sign = torch.where(torch.rand(n_s, device=dev) < 0.5, -1.0, 1.0)
             lo_s, hi_s = VEL_LOW_SPEED_RANGE_MPS
             low_v = sign * (lo_s + (hi_s - lo_s) * torch.rand(n_s, device=dev))
+            # High-speed straight sprint band (2.6..4.2 m/s, 85% fwd / 15% fast reverse)
+            sp_lo = min(float(VEL_SPRINT_BAND_RANGE_MPS[0]), float(vx_hi))
+            sp_hi = max(sp_lo, min(float(VEL_SPRINT_BAND_RANGE_MPS[1]), float(vx_hi)))
+            sp_fwd = torch.rand(n_s, device=dev) < 0.85
+            sp_fwd_v = sp_lo + (sp_hi - sp_lo) * torch.rand(n_s, device=dev)
+            rev_lo = min(1.8, -float(vx_lo))
+            rev_hi = max(rev_lo, -float(vx_lo))
+            sp_rev_v = -(rev_lo + (rev_hi - rev_lo) * torch.rand(n_s, device=dev))
+            sprint_v = torch.where(sp_fwd, sp_fwd_v, sp_rev_v)
             full_v = vx_lo + (vx_hi - vx_lo) * torch.rand(n_s, device=dev)
-            cmd[is_str, 0] = torch.where(low_b, low_v, full_v)
+            cmd[is_str, 0] = torch.where(low_b, low_v, torch.where(sprint_b, sprint_v, full_v))
 
         if bool(is_carve.any()):
             # Dedicated pure rolling curve mode (vx != 0, vy = 0, wz != 0) teaching smooth 4-wheel carving across all heights
@@ -566,8 +634,8 @@ class BodyHeightVelocityCommand(CommandTerm):
                 b_cmd[rev, 0] = rev_vx.clamp(vx_lo, vx_hi)
             if bool(launch.any()):
                 n_la = int(launch.sum().item())
-                sign_la = torch.where(torch.rand(n_la, device=dev) < 0.80, 1.0, -1.0)
-                mag_la = 1.4 + (max(vx_hi - 1.4, 0.2)) * torch.rand(n_la, device=dev)
+                sign_la = torch.where(torch.rand(n_la, device=dev) < 0.85, 1.0, -1.0)
+                mag_la = 1.8 + (max(vx_hi - 1.8, 0.2)) * torch.rand(n_la, device=dev)
                 b_cmd[launch, 0] = (sign_la * mag_la).clamp(vx_lo, vx_hi)
             if bool(shift.any()):
                 n_sh = int(shift.sum().item())
@@ -662,6 +730,41 @@ class BodyHeightVelocityCommand(CommandTerm):
                     0.50 + 0.70 * torch.rand(ny, device=dev)
                 )
             cmd[is_climb_other] = o_cmd
+
+        # Dedicated fast uphill/downhill & dead-stop restart profile strictly on steep slopes (v0.4.7)
+        is_slope = _is_slope_mask(self._env)[ids]
+        if bool(is_slope.any()):
+            n_sl = int(is_slope.sum().item())
+            sl_ids = ids[is_slope]
+            u_sl = torch.rand(n_sl, device=dev)
+            sl_cmd = torch.zeros((n_sl, 3), device=dev)
+            sl_str = u_sl < 0.60
+            sl_crv = (u_sl >= 0.60) & (u_sl < 0.78)
+            sl_burst = (u_sl >= 0.78) & (u_sl < 0.93)
+            # Remaining 7%: steep-slope standstill hold (zero uphill/downhill rollback!)
+            if bool(sl_str.any()):
+                ns = int(sl_str.sum().item())
+                fwd = torch.rand(ns, device=dev) < 0.82
+                sl_cmd[sl_str, 0] = torch.where(
+                    fwd,
+                    0.80 + 2.40 * torch.rand(ns, device=dev),
+                    -(0.80 + 1.40 * torch.rand(ns, device=dev)),
+                )
+            if bool(sl_crv.any()):
+                nc = int(sl_crv.sum().item())
+                sl_cmd[sl_crv, 0] = 0.80 + 1.60 * torch.rand(nc, device=dev)
+                sl_cmd[sl_crv, 2] = torch.where(torch.rand(nc, device=dev) < 0.5, -1.0, 1.0) * (
+                    0.25 + 0.60 * torch.rand(nc, device=dev)
+                )
+            if bool(sl_burst.any()):
+                nb = int(sl_burst.sum().item())
+                prev_sl_vx = self._cmd[sl_ids[sl_burst], 0]
+                was_moving = prev_sl_vx.abs() >= 0.6
+                # Alternate between mid-slope dead-stop brake (0.0) and crisp uphill dead-stop restart (1.2..3.0 m/s)
+                restart_v = 1.20 + 1.80 * torch.rand(nb, device=dev)
+                sl_cmd[sl_burst, 0] = torch.where(was_moving, torch.zeros_like(restart_v), restart_v)
+                self.time_left[sl_ids[sl_burst]] = 1.6 + 1.4 * torch.rand(nb, device=dev)
+            cmd[is_slope] = sl_cmd
 
         # Zero tiny deadband noise so standstill is cleanly zero
         tiny = (cmd[:, :2].norm(dim=1) < 0.08) & (cmd[:, 2].abs() < 0.08)
@@ -780,7 +883,7 @@ def bodyheight_terrain_levels(env, env_ids) -> dict[str, torch.Tensor]:
     terrain = env.scene.terrain
     if getattr(terrain, "terrain_levels", None) is None:
         z = torch.tensor(0.0, device=env.device)
-        return {"mean_level": z, "flat_level": z, "uneven_level": z, "climb_level": z}
+        return {"mean_level": z, "flat_level": z, "slope_level": z, "uneven_level": z, "climb_level": z}
     ids = env_indices(env_ids, env.num_envs, env.device)
     if len(ids) > 0:
         vel_term = env.command_manager.get_term("base_velocity")
@@ -807,6 +910,7 @@ def bodyheight_terrain_levels(env, env_ids) -> dict[str, torch.Tensor]:
             fell = env.termination_manager.terminated[ids] & (~timed_out)
 
         is_flat = _is_flat_mask(env)[ids]
+        is_slope = _is_slope_mask(env)[ids]
         is_climb = _is_climb_mask(env)[ids]
         # Flat ground promotes on strong move/yaw mastery + tight height error + clean wheel-track geometry!
         yaw_ok = (cmd_yaw < 1.5) | (ach_yaw >= 0.55 * cmd_yaw)
@@ -818,7 +922,11 @@ def bodyheight_terrain_levels(env, env_ids) -> dict[str, torch.Tensor]:
         flat_up = (~fell) & (flat_moving_ok | flat_still_ok)
         flat_down = fell | yaw_fail | ((cmd_dist >= 2.0) & (proj_dist < 0.40 * cmd_dist)) | (mean_h_err > 0.09)
 
-        # Mild uneven terrains (slopes, waves, rough, crossfall, pavers, gutters, thresholds)
+        # Steep uphill/downhill slopes (up to 35 deg smooth / 30 deg rough): promote on brisk climb/descent & <=6.5 cm normal h err
+        slope_up = (~fell) & h_valid & (cmd_dist >= 2.0) & (proj_dist >= 0.65 * cmd_dist) & yaw_ok & (mean_h_err <= 0.065)
+        slope_down = fell | yaw_fail | ((cmd_dist >= 2.0) & (proj_dist < 0.35 * cmd_dist)) | (mean_h_err > 0.14)
+
+        # Mild uneven terrains (waves, rough, crossfall, pavers, gutters, thresholds)
         uneven_up = (~fell) & h_valid & uneven_wedge_ok & (cmd_dist >= 2.0) & (proj_dist >= 0.65 * cmd_dist) & yaw_ok & (mean_h_err <= 0.055)
         uneven_down = fell | yaw_fail | ((cmd_dist >= 2.0) & (proj_dist < 0.35 * cmd_dist)) | (mean_h_err > 0.12)
 
@@ -826,20 +934,25 @@ def bodyheight_terrain_levels(env, env_ids) -> dict[str, torch.Tensor]:
         climb_up = (~fell) & h_valid & (cmd_dist >= 1.5) & (proj_dist >= 0.60 * cmd_dist) & yaw_ok & (mean_h_err <= 0.12)
         climb_down = fell | yaw_fail | ((cmd_dist >= 1.5) & (proj_dist < 0.30 * cmd_dist)) | (mean_h_err > 0.22)
 
-        move_up = torch.where(is_flat, flat_up, torch.where(is_climb, climb_up, uneven_up))
-        move_down = torch.where(is_flat, flat_down, torch.where(is_climb, climb_down, uneven_down)) & (~move_up)
+        move_up = torch.where(is_flat, flat_up, torch.where(is_climb, climb_up, torch.where(is_slope, slope_up, uneven_up)))
+        move_down = torch.where(
+            is_flat, flat_down, torch.where(is_climb, climb_down, torch.where(is_slope, slope_down, uneven_down))
+        ) & (~move_up)
         terrain.update_env_origins(ids, move_up, move_down)
 
     all_levels = terrain.terrain_levels.float()
     all_flat = _is_flat_mask(env)
+    all_slope = _is_slope_mask(env)
     all_climb = _is_climb_mask(env)
-    all_uneven = (~all_flat) & (~all_climb)
+    all_uneven = (~all_flat) & (~all_slope) & (~all_climb)
     flat_cnt = all_flat.sum().clamp_min(1)
+    slope_cnt = all_slope.sum().clamp_min(1)
     uneven_cnt = all_uneven.sum().clamp_min(1)
     climb_cnt = all_climb.sum().clamp_min(1)
     return {
         "mean_level": all_levels.mean(),
         "flat_level": (all_levels * all_flat.float()).sum() / flat_cnt,
+        "slope_level": (all_levels * all_slope.float()).sum() / slope_cnt,
         "uneven_level": (all_levels * all_uneven.float()).sum() / uneven_cnt,
         "climb_level": (all_levels * all_climb.float()).sum() / climb_cnt,
     }

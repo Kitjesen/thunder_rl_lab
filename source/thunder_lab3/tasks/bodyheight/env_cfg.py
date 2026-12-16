@@ -97,10 +97,13 @@ from .config import (
     BODYHEIGHT_REGEN_JOINT_SCALE_W,
     BODYHEIGHT_REGEN_JOINT_THRESHOLD_W,
     BODYHEIGHT_REGEN_TRANSIENT_SCALE,
+    BODYHEIGHT_SLOPE_REGEN_BUS_THRESHOLD_W,
+    BODYHEIGHT_SLOPE_REGEN_JOINT_THRESHOLD_W,
     BODYHEIGHT_STAIRS_DOWN_REGEN_BUS_THRESHOLD_W,
     BODYHEIGHT_STAIRS_DOWN_REGEN_JOINT_THRESHOLD_W,
     BODYHEIGHT_STAIRS_UP_TERRAINS,
     BODYHEIGHT_STAIR_TERRAINS,
+    BODYHEIGHT_WHEEL_CMD_LIMIT_RAD_S,
     BODYHEIGHT_WHEEL_FRICTION_RANGE_NM,
     COHERENT_BUS_SAG_PROB,
     COHERENT_BUS_SAG_RANGE,
@@ -156,6 +159,8 @@ from .mdp.rewards import (
     bodyheight_low_yaw_wheel_drive_deficit_l2,
     bodyheight_regen_bus_power_barrier_l2,
     bodyheight_same_side_wheel_fight_l2,
+    bodyheight_sprint_slope_progress_bonus,
+    bodyheight_sprint_slope_stall_l2,
     bodyheight_standstill_drift_l2,
     bodyheight_strafe_progress_bonus,
     bodyheight_strafe_stall_penalty_l2,
@@ -275,14 +280,24 @@ class BodyHeightRewardsCfg:
     )
     track_lin_vel_xy_exp = RewardTermCfg(
         func=thunder_mdp.track_lin_vel_xy_dual_exp,
-        weight=4.0,
+        weight=4.5,
         params={
             "command_name": "base_velocity",
             "std": 0.35,
-            "wide_std": 1.40,
-            "wide_weight": 0.30,
+            "wide_std": 2.40,
+            "wide_weight": 0.35,
             "wide_min_cmd": 0.30,
         },
+    )
+    sprint_slope_progress_bonus = RewardTermCfg(
+        func=bodyheight_sprint_slope_progress_bonus,
+        weight=1.6,
+        params={"command_name": "base_velocity"},
+    )
+    sprint_slope_stall_l2 = RewardTermCfg(
+        func=bodyheight_sprint_slope_stall_l2,
+        weight=-2.8,
+        params={"command_name": "base_velocity"},
     )
     track_ang_vel_z_exp = RewardTermCfg(
         func=bodyheight_track_ang_vel_z_exp,
@@ -353,7 +368,7 @@ class BodyHeightRewardsCfg:
     excess_tilt_l2 = RewardTermCfg(
         func=bodyheight_excess_tilt_l2,
         weight=-8.0,
-        params={"max_pitch_deg": 24.0, "max_roll_deg": 10.0},
+        params={"max_pitch_deg": 24.0, "max_roll_deg": 10.0, "slope_max_pitch_deg": 40.0},
     )
     ang_vel_xy_l2 = RewardTermCfg(func=lab_mdp.ang_vel_xy_l2, weight=-0.10)
     braking_pitch_roll_rate_l2 = RewardTermCfg(
@@ -603,6 +618,8 @@ class BodyHeightRewardsCfg:
             "joint_scale_w": BODYHEIGHT_REGEN_JOINT_SCALE_W,
             "stairs_down_total_threshold_w": BODYHEIGHT_STAIRS_DOWN_REGEN_BUS_THRESHOLD_W,
             "stairs_down_joint_threshold_w": BODYHEIGHT_STAIRS_DOWN_REGEN_JOINT_THRESHOLD_W,
+            "slope_total_threshold_w": BODYHEIGHT_SLOPE_REGEN_BUS_THRESHOLD_W,
+            "slope_joint_threshold_w": BODYHEIGHT_SLOPE_REGEN_JOINT_THRESHOLD_W,
             "linear_knee": REGEN_POWER_BARRIER_LINEAR_KNEE,
             "max_penalty": REGEN_POWER_BARRIER_MAX_PENALTY,
             "stairs_down_transient_scale": BODYHEIGHT_REGEN_TRANSIENT_SCALE,
@@ -764,6 +781,9 @@ class ThunderBodyHeightEnvCfg(ManagerBasedRLEnvCfg):
             wheel_armature=WHEEL_ROTOR_ARMATURE_KG_M2,
             wheel_viscous_friction=WHEEL_VISCOUS_FRICTION_NMS_RAD,
         )
+        # Unlock full RS02 MIT +-44.0 rad/s velocity command cap (matching Brainstem mod.rs:625)
+        # while DelayedJointVelocityAction still enforces exact 48V RS02 back-EMF (42.93 rad/s no-load).
+        self.scene.robot.actuators["wheels"].joint_velocity_limit = float(BODYHEIGHT_WHEEL_CMD_LIMIT_RAD_S)
         terrain_mat = sim_utils.RigidBodyMaterialCfg(
             friction_combine_mode="average",
             restitution_combine_mode="average",
@@ -797,6 +817,8 @@ class ThunderBodyHeightEnvCfg(ManagerBasedRLEnvCfg):
             ),
         )
         self.actions = fresh_actions_cfg(max_delay_steps=ACTION_DELAY_MAX_STEPS)
+        w_lim = float(BODYHEIGHT_WHEEL_CMD_LIMIT_RAD_S)
+        self.actions.joint_vel.clip = {name: (-w_lim, w_lim) for name in JOINTS[12:]}
         configure_randomization(self)
         # Harden smooth / polished / wet-tile floor, L/R split-mu & single-wheel gravel/oil slip DR
         self.events.randomize_rigid_body_material.params.update(

@@ -27,10 +27,13 @@ from thunder_lab3.tasks.bodyheight.config import (
     BODYHEIGHT_HISTORY_LEN,
     BODYHEIGHT_TASK_ID,
     BODYHEIGHT_TERRAIN_PROPORTIONS,
+    BODYHEIGHT_WHEEL_CMD_LIMIT_RAD_S,
     BODYHEIGHT_BASE_MASS_ADD_RANGE_KG,
     BODYHEIGHT_COM_Z_RANGE_M,
     BODYHEIGHT_WHEEL_FRICTION_RANGE_NM,
     COHERENT_BUS_SAG_PROB,
+    FLAT_MAX_VX_MPS,
+    FLAT_MIN_VX_MPS,
     FLOOR_FRICTION_CLAMP_RANGE,
     HEIGHT_CLIMB_MAX_M,
     HEIGHT_CLIMB_MIN_M,
@@ -39,12 +42,15 @@ from thunder_lab3.tasks.bodyheight.config import (
     HEIGHT_FLAT_MIN_M,
     HEIGHT_INIT_MAX_M,
     HEIGHT_INIT_MIN_M,
+    HEIGHT_SLOPE_MAX_M,
+    HEIGHT_SLOPE_MIN_M,
     HIP_GRAVITY_DEADBAND_HIGH_NM,
     HIP_GRAVITY_DEADBAND_LOW_NM,
     LOW_HEIGHT_OOD_YAW_CMD_PROB,
     OBS_PACKET_DROP_PROB,
     SINGLE_MOTOR_DERATE_PROB,
     SINGLE_WHEEL_SLICK_PROB,
+    SLOPE_VEL_CAP,
     SLICK_FLOOR_FRICTION_PROB,
     SLICK_FLOOR_FRICTION_RANGE,
     SPLIT_FLOOR_FRICTION_PROB,
@@ -67,6 +73,7 @@ from thunder_lab3.tasks.bodyheight.config import (
     fk_reference_track_width,
     flat_level_difficulty_scales,
     high_carve_gate,
+    high_speed_sprint_gate,
     high_whisper_yaw_gate,
     hip_gravity_deadband_nm,
     interpolate_velocity_ranges,
@@ -133,8 +140,10 @@ def test_bodyheight_config_and_fk_symmetry():
     r1 = interpolate_velocity_ranges(1500)
     r2 = interpolate_velocity_ranges(4000)
     assert r0["lin_vel_x"][1] < r1["lin_vel_x"][1] < r2["lin_vel_x"][1]
-    assert r2["lin_vel_x"] == (-2.2, 3.0)
+    assert r2["lin_vel_x"] == (FLAT_MIN_VX_MPS, FLAT_MAX_VX_MPS) == (-2.8, 4.2)
     assert r2["ang_vel_yaw"] == (-1.5, 1.5)
+    assert SLOPE_VEL_CAP["lin_vel_x"] == (-2.2, 3.2)
+    assert abs(BODYHEIGHT_WHEEL_CMD_LIMIT_RAD_S - 44.0) < 1e-6
 
     vx_lo, vy_lo, wz_lo = low_height_velocity_caps(torch.tensor([0.08, 0.18, 0.20, 0.22, 0.46]))
     assert vx_lo[0].item() < vx_lo[4].item()
@@ -184,13 +193,15 @@ def test_bodyheight_config_and_fk_symmetry():
         WHEEL_ROTOR_ARMATURE_KG_M2,
         WHEEL_VISCOUS_FRICTION_NMS_RAD,
     )
-    assert VERSION == "0.4.6"
+    assert VERSION == "0.4.7"
     assert abs(SPLIT_FLOOR_FRICTION_PROB - 0.20) < 1e-6
     assert abs(WHEEL_RS02_THERMAL_BARRIER_NM - 11.5) < 1e-6
     assert abs(WHEEL_RS02_THERMAL_SCALE_NM - 3.5) < 1e-6
     assert abs(HEIGHT_CLIMB_MIN_M - 0.36) < 1e-6 and abs(HEIGHT_CLIMB_MAX_M - 0.50) < 1e-6
+    assert abs(HEIGHT_SLOPE_MIN_M - 0.20) < 1e-6 and abs(HEIGHT_SLOPE_MAX_M - 0.50) < 1e-6
     assert len(BODYHEIGHT_TERRAIN_PROPORTIONS) == 16
-    assert BODYHEIGHT_TERRAIN_PROPORTIONS["flat"] >= 0.28
+    assert BODYHEIGHT_TERRAIN_PROPORTIONS["flat"] >= 0.30
+    assert (BODYHEIGHT_TERRAIN_PROPORTIONS["hf_pyramid_slope"] + BODYHEIGHT_TERRAIN_PROPORTIONS["hf_pyramid_slope_inv"]) >= 0.18
     for cname in BODYHEIGHT_CLIMB_TERRAINS:
         assert cname in BODYHEIGHT_TERRAIN_PROPORTIONS and BODYHEIGHT_TERRAIN_PROPORTIONS[cname] > 0.0
     assert 0.15 <= LOW_HEIGHT_OOD_YAW_CMD_PROB <= 0.50
@@ -244,6 +255,9 @@ def test_bodyheight_config_and_fk_symmetry():
     assert rc_test[1].item() == 0.0 and rc_test[2].item() == 0.0 and rc_test[3].item() == 0.0
     ss_test = steady_straight_gate(torch.tensor([[2.0, 0.0, 0.0], [1.8, 0.0, 0.8], [0.0, 0.0, 0.0]]))
     assert abs(ss_test[0].item() - 1.0) < 1e-5 and ss_test[1].item() == 0.0 and ss_test[2].item() == 0.0
+    sp_test = high_speed_sprint_gate(torch.tensor([[2.4, 0.0, 0.0], [2.6, 0.0, 0.0], [3.8, 0.0, 0.0], [3.5, 0.0, 0.5], [0.0, 0.8, 0.0]]))
+    assert sp_test[0].item() == 0.0 and abs(sp_test[1].item() - 0.5) < 1e-5 and abs(sp_test[2].item() - 1.0) < 1e-5
+    assert sp_test[3].item() == 0.0 and sp_test[4].item() == 0.0
     # Mode probabilities sum strictly to 1.0
     mode_sum = (
         VEL_STANDSTILL_PROB + VEL_PURE_YAW_PROB + VEL_PURE_LATERAL_PROB
@@ -263,7 +277,7 @@ def test_bodyheight_config_and_fk_symmetry():
     assert "offset_pavers" in BODYHEIGHT_TERRAIN_PROPORTIONS
     assert "shallow_gutter" in BODYHEIGHT_TERRAIN_PROPORTIONS
     assert BODYHEIGHT_TERRAIN_PROPORTIONS["random_rough"] >= 0.06
-    assert sum(BODYHEIGHT_TERRAIN_PROPORTIONS[k] for k in BODYHEIGHT_CLIMB_TERRAINS) >= 0.35
+    assert sum(BODYHEIGHT_TERRAIN_PROPORTIONS[k] for k in BODYHEIGHT_CLIMB_TERRAINS) >= 0.25
     assert COHERENT_BUS_SAG_PROB > 0.0 and SINGLE_MOTOR_DERATE_PROB > 0.0
     assert 0.0 < OBS_PACKET_DROP_PROB <= 0.05
     db = hip_gravity_deadband_nm(torch.tensor([0.08, 0.22, 0.46, 0.52]))

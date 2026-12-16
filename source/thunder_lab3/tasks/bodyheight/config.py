@@ -11,11 +11,12 @@ import math
 import torch
 
 # Task, experiment & schema identifiers
-VERSION = "0.4.6"
+VERSION = "0.4.7"
 BODYHEIGHT_TASK_ID = "Thunder-BodyHeight-v0"
 EXPERIMENT_NAME = "thunder_bodyheight"
-TERRAIN_SCHEMA = "thunder_bodyheight_v0_4_6"
+TERRAIN_SCHEMA = "thunder_bodyheight_v0_4_7"
 PHYSICS_SCHEMA = "newton_mjwarp_bodyheight_v1"
+BODYHEIGHT_WHEEL_CMD_LIMIT_RAD_S = 44.0  # Exact RS02 MIT V_MAX matching Brainstem firmware (48V back-EMF still caps at 42.93 rad/s)
 
 # Observation & MoE-CTS contract (100% Brainstem ObsTerm::BodyHeightCmd compatible)
 BODYHEIGHT_FRAME_DIM = 54
@@ -44,6 +45,8 @@ HEIGHT_INIT_MIN_M = 0.160
 HEIGHT_INIT_MAX_M = 0.500
 HEIGHT_FLAT_MIN_M = 0.080
 HEIGHT_FLAT_MAX_M = 0.520
+HEIGHT_SLOPE_MIN_M = 0.200
+HEIGHT_SLOPE_MAX_M = 0.500
 HEIGHT_UNEVEN_MIN_M = 0.220
 HEIGHT_UNEVEN_MAX_M = 0.500
 HEIGHT_CLIMB_MIN_M = 0.360
@@ -107,12 +110,19 @@ VEL_INITIAL_RANGES: dict[str, tuple[float, float]] = {
     "lin_vel_y": (-0.50, 0.50),
     "ang_vel_yaw": (-1.2, 1.2),
 }
+FLAT_MIN_VX_MPS = -2.80
+FLAT_MAX_VX_MPS = 4.20
 VEL_CURRICULUM_STAGES: tuple[dict[str, object], ...] = (
-    {"iter": 1500, "lin_vel_x": (-1.8, 2.2), "lin_vel_y": (-0.65, 0.65), "ang_vel_yaw": (-1.3, 1.3)},
-    {"iter": 4000, "lin_vel_x": (-2.2, 3.0), "lin_vel_y": (-0.80, 0.80), "ang_vel_yaw": (-1.5, 1.5)},
+    {"iter": 1500, "lin_vel_x": (-2.0, 2.8), "lin_vel_y": (-0.65, 0.65), "ang_vel_yaw": (-1.3, 1.3)},
+    {"iter": 4000, "lin_vel_x": (FLAT_MIN_VX_MPS, FLAT_MAX_VX_MPS), "lin_vel_y": (-0.80, 0.80), "ang_vel_yaw": (-1.5, 1.5)},
 )
+SLOPE_VEL_CAP: dict[str, tuple[float, float]] = {
+    "lin_vel_x": (-2.2, 3.2),
+    "lin_vel_y": (-0.50, 0.50),
+    "ang_vel_yaw": (-1.2, 1.2),
+}
 UNEVEN_VEL_CAP: dict[str, tuple[float, float]] = {
-    "lin_vel_x": (-1.5, 1.8),
+    "lin_vel_x": (-1.6, 2.2),
     "lin_vel_y": (-0.50, 0.50),
     "ang_vel_yaw": (-1.2, 1.2),
 }
@@ -123,7 +133,7 @@ CLIMB_VEL_CAP: dict[str, tuple[float, float]] = {
 }
 LOW_HEIGHT_ATTEN_START_M = 0.22
 LOW_HEIGHT_ATTEN_MIN_M = 0.08
-LOW_HEIGHT_MIN_VX_CAP_MPS = 2.0
+LOW_HEIGHT_MIN_VX_CAP_MPS = 3.40
 LOW_HEIGHT_MIN_VY_CAP_MPS = 0.0
 LOW_HEIGHT_VY_ZERO_END_M = 0.18        # Strictly vy = 0 across 0.08-0.18 m slammed 4-wheel planted zone
 LOW_HEIGHT_VY_MID_M = 0.22             # Smooth ramp 0.18 -> 0.22 m reaches 0.50 m/s (0.25 m/s at 0.20 m)
@@ -141,17 +151,19 @@ PLANTED_YAW_TAPER_START_M = 0.260      # Full 1.0 zero-stomp pure 4-wheel plante
 PLANTED_YAW_END_M = 0.300              # Smooth unit-sum crossfade 0.26-0.30 m into tall whisper-glide zone
 WHISPER_YAW_TARGET_LIFT_M = 0.012      # Micro-skim 1.2 cm ceiling for 0.30-0.52 m whisper weight-shift (zero high-stepping / loud slams!)
 
-# Command mode probabilities (sum to 1.0; v0.4.3 adds dedicated pure-carving & boosts long straight endurance)
-VEL_STANDSTILL_PROB = 0.10
+# Command mode probabilities (sum to 1.0; v0.4.7 boosts straight sprint sampling for 3.0-4.2 m/s extreme speed)
+VEL_STANDSTILL_PROB = 0.08
 VEL_PURE_YAW_PROB = 0.20
 VEL_PURE_LATERAL_PROB = 0.12
-VEL_STRAIGHT_PROB = 0.18
+VEL_STRAIGHT_PROB = 0.24
 VEL_CARVE_PROB = 0.10
-VEL_OMNI_PROB = 0.12
+VEL_OMNI_PROB = 0.08
 VEL_BURST_PROB = 0.18
 VEL_BURST_MIN_ITER = 200.0
-VEL_LOW_SPEED_BAND_PROB = 0.30
+VEL_LOW_SPEED_BAND_PROB = 0.20
 VEL_LOW_SPEED_RANGE_MPS = (0.20, 0.80)
+VEL_SPRINT_BAND_PROB = 0.42
+VEL_SPRINT_BAND_RANGE_MPS = (2.60, 4.20)
 
 # Calm, soft-landing diagonal stepping for elevated lateral strafing (v0.4.4: 0.08-0.25 m spot-yaw & curves 100% planted; 0.29-0.52 m whisper-soft 1.6 cm skim)
 YAW_STALL_MIN_CMD_RAD_S = 0.25
@@ -169,24 +181,24 @@ PURE_YAW_UNLOAD_REF_FORCE_N = 140.0    # Static per-wheel load (~120.5 N) refere
 OMNI_RELAX_VY_STD = 0.25
 OMNI_RELAX_WZ_STD = 0.55
 
-# All-terrain 16-terrain, 32-column layout (v0.4.6):
-#   28.1% flat (preserves 0.08-0.52 m, planted spin, whisper skim & strafe)
-#   25.0% stairs up & down (5-22 cm pyramid, long corridor, wide-tread)
-#   12.5% urban curbs (5-22 cm) & discrete stepping blocks
-#   34.4% 32-deg slopes, deep gravel/rough, pavers, gutters, waves, crossfall & skewed thresholds
+# All-terrain 16-terrain, 32-column layout (v0.4.7):
+#   31.25% flat (0.08-0.52 m + extreme 4.2 m/s straight sprint, planted spin, whisper skim & strafe)
+#   18.75% steep 35-deg smooth / 30-deg rough uphill & downhill slopes (6 cols)
+#   31.25% stairs up/down (5-22 cm), urban curbs (5-22 cm) & discrete stepping blocks (10 cols)
+#   18.75% deep gravel/rough, pavers, gutters, waves, crossfall & skewed thresholds (6 cols)
 BODYHEIGHT_TERRAIN_NUM_ROWS = 10
 BODYHEIGHT_TERRAIN_NUM_COLS = 32
 BODYHEIGHT_TERRAIN_COL_COUNTS: dict[str, int] = {
-    "flat": 9,
-    "pyramid_stairs_inv": 2,
-    "pyramid_stairs": 2,
+    "flat": 10,
+    "hf_pyramid_slope": 3,
+    "hf_pyramid_slope_inv": 3,
+    "pyramid_stairs_inv": 1,
+    "pyramid_stairs": 1,
     "long_stairs_up": 2,
     "wide_stairs_up": 1,
     "wide_stairs_down": 1,
     "single_curb_step": 2,
-    "boxes": 2,
-    "hf_pyramid_slope": 2,
-    "hf_pyramid_slope_inv": 2,
+    "boxes": 1,
     "random_rough": 2,
     "offset_pavers": 1,
     "shallow_gutter": 1,
@@ -197,7 +209,7 @@ BODYHEIGHT_TERRAIN_COL_COUNTS: dict[str, int] = {
 BODYHEIGHT_TERRAIN_PROPORTIONS: dict[str, float] = {
     name: cols / float(BODYHEIGHT_TERRAIN_NUM_COLS) for name, cols in BODYHEIGHT_TERRAIN_COL_COUNTS.items()
 }
-BODYHEIGHT_MAX_INIT_TERRAIN_LEVEL = 2
+BODYHEIGHT_MAX_INIT_TERRAIN_LEVEL = 3
 BODYHEIGHT_EVAL_TERRAIN_MAP: dict[str, str] = {
     "flat": "flat",
     "stairs_up": "pyramid_stairs_inv",
@@ -227,7 +239,7 @@ BODYHEIGHT_CLIMB_TERRAINS = BODYHEIGHT_STAIR_TERRAINS + ("single_curb_step", "bo
 BODYHEIGHT_CLIMB_STEP_TERRAINS = BODYHEIGHT_STAIRS_UP_TERRAINS + ("single_curb_step", "boxes")
 
 # Height tracker & reward hyperparameters
-HEIGHT_GROUND_MAX_REF_SPEED_MPS = 2.0
+HEIGHT_GROUND_MAX_REF_SPEED_MPS = 3.0
 HEIGHT_GROUND_MAX_REF_LAG_M = 0.15
 HEIGHT_GROUND_MIN_NORMAL_COS = math.cos(math.radians(45.0))
 HEIGHT_TRACK_NARROW_STD_M = 0.028
@@ -276,6 +288,8 @@ BODYHEIGHT_REGEN_JOINT_THRESHOLD_W = 65.0
 BODYHEIGHT_REGEN_JOINT_SCALE_W = 50.0
 BODYHEIGHT_STAIRS_DOWN_REGEN_BUS_THRESHOLD_W = 420.0   # Physical m*g*vz headroom for brisk 49 kg downstairs descent
 BODYHEIGHT_STAIRS_DOWN_REGEN_JOINT_THRESHOLD_W = 160.0
+BODYHEIGHT_SLOPE_REGEN_BUS_THRESHOLD_W = 520.0         # Physical m*g*v*sin(35 deg) headroom for controlled 2.5 m/s steep downhill braking
+BODYHEIGHT_SLOPE_REGEN_JOINT_THRESHOLD_W = 190.0
 BODYHEIGHT_REGEN_TRANSIENT_SCALE = 2.20            # 2.2x regen barrier strictly during e-stop / reversal / speed-shift / fast-drop transients
 
 # Smooth / slippery showroom floor friction DR (55% of all envs see slick uniform or L/R split-mu surfaces!)
@@ -483,7 +497,7 @@ def low_height_velocity_caps(heights_m: torch.Tensor) -> tuple[torch.Tensor, tor
     h = heights_m.reshape(-1)
     span = max(LOW_HEIGHT_ATTEN_START_M - LOW_HEIGHT_ATTEN_MIN_M, 1.0e-6)
     alpha = ((h - LOW_HEIGHT_ATTEN_MIN_M) / span).clamp(0.0, 1.0)
-    max_vx = LOW_HEIGHT_MIN_VX_CAP_MPS + alpha * (3.0 - LOW_HEIGHT_MIN_VX_CAP_MPS)
+    max_vx = LOW_HEIGHT_MIN_VX_CAP_MPS + alpha * (FLAT_MAX_VX_MPS - LOW_HEIGHT_MIN_VX_CAP_MPS)
     vy_mid_alpha = ((h - LOW_HEIGHT_VY_ZERO_END_M) / max(LOW_HEIGHT_VY_MID_M - LOW_HEIGHT_VY_ZERO_END_M, 1.0e-6)).clamp(0.0, 1.0)
     vy_hi_alpha = ((h - LOW_HEIGHT_VY_MID_M) / max(LOW_HEIGHT_VY_FULL_M - LOW_HEIGHT_VY_MID_M, 1.0e-6)).clamp(0.0, 1.0)
     max_vy = (
@@ -520,6 +534,14 @@ def steady_straight_gate(cmd_vel: torch.Tensor) -> torch.Tensor:
     vx_g = _smoothstep(0.20, 0.45, cmd_vel[:, 0].abs())
     vy_clean = 1.0 - _smoothstep(0.08, 0.18, cmd_vel[:, 1].abs())
     wz_clean = 1.0 - _smoothstep(0.10, 0.25, cmd_vel[:, 2].abs())
+    return vx_g * vy_clean * wz_clean
+
+
+def high_speed_sprint_gate(cmd_vel: torch.Tensor) -> torch.Tensor:
+    """Smooth [0, 1] gate strictly 0.0 for |vx| <= 2.4 m/s and 1.0 for >= 2.8 m/s straight flat sprints."""
+    vx_g = _smoothstep(2.40, 2.80, cmd_vel[:, 0].abs())
+    vy_clean = 1.0 - _smoothstep(0.12, 0.25, cmd_vel[:, 1].abs())
+    wz_clean = 1.0 - _smoothstep(0.15, 0.30, cmd_vel[:, 2].abs())
     return vx_g * vy_clean * wz_clean
 
 
