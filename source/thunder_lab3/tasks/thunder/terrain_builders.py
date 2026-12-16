@@ -776,3 +776,72 @@ def build_multiscale_rough_mesh(
     mesh = build_closed_surface_mesh(Xc + hx, Yc + hy, Z, base_thickness=base_thickness)
     origin = np.array((hx, hy, float(Z[nx // 2, ny // 2])), dtype=np.float64)
     return mesh, origin
+
+
+def build_ramp_jump_drop_mesh(
+    size: tuple[float, float],
+    difficulty: float,
+    *,
+    drop_height_range: tuple[float, float] = (0.18, 0.72),
+    ramp_length: float = 1.80,
+    crest_length: float = 0.35,
+    drop_only: bool = False,
+    base_thickness: float = 0.10,
+):
+    """Build watertight +X high-speed ramp launch / cliff drop-off tile for crest suppression & drop absorption.
+
+    - ``drop_only=False`` (Launch Ramp + Crest + Vertical Drop):
+        2.45 m flat acceleration pad -> 1.80 m uphill launch ramp (5.7 -> 21.8 deg) ->
+        0.35 m short tabletop crest -> sharp 0.18..0.72 m drop -> 3.40 m flat landing runway.
+    - ``drop_only=True`` (High-Plateau Cliff Drop):
+        2.90 m elevated flat runway at z = H (0.18..0.72 m) -> sharp vertical cliff drop ->
+        4.50 m flat landing runway.
+    All outer borders lie strictly at z = 0.0 with sloped lateral bevels.
+    """
+    d = _clamp01(difficulty)
+    sx, sy = float(size[0]), float(size[1])
+    hx, hy = 0.5 * sx, 0.5 * sy
+    h = _lerp(drop_height_range[0], drop_height_range[1], d)
+    bottom_z = -float(base_thickness)
+    cy = min(3.00, hy - 0.80)
+    y_bevel = min(cy + 0.45, hy - 0.25)
+
+    prisms: list[tuple[float, float, float, float, float, float, float, float]] = []
+
+    def add_prism(x0: float, x1: float, y0: float, y1: float, z00: float, z10: float, z01: float, z11: float) -> None:
+        if x1 - x0 > 1.0e-9 and y1 - y0 > 1.0e-9:
+            prisms.append((x0 + hx, x1 + hx, y0 + hy, y1 + hy, z00, z10, z01, z11))
+
+    # Flat side borders (|y| >= y_bevel) strictly at z = 0.0
+    add_prism(-hx, hx, -hy, -y_bevel, 0.0, 0.0, 0.0, 0.0)
+    add_prism(-hx, hx, y_bevel, hy, 0.0, 0.0, 0.0, 0.0)
+
+    def add_band(x0: float, x1: float, zx0: float, zx1: float) -> None:
+        # Center corridor [-cy, +cy] + smooth side bevels down to z = 0 at +-y_bevel
+        add_prism(x0, x1, -cy, cy, zx0, zx1, zx0, zx1)
+        add_prism(x0, x1, cy, y_bevel, zx0, zx1, 0.0, 0.0)
+        add_prism(x0, x1, -y_bevel, -cy, 0.0, 0.0, zx0, zx1)
+
+    if not drop_only:
+        x_ramp0 = -1.55
+        x_ramp1 = min(x_ramp0 + float(ramp_length), 1.50)
+        x_crest1 = min(x_ramp1 + float(crest_length), 2.00)
+        add_band(-hx, x_ramp0, 0.0, 0.0)
+        add_band(x_ramp0, x_ramp1, 0.0, h)
+        add_band(x_ramp1, x_crest1, h, h)
+        add_band(x_crest1, hx, 0.0, 0.0)
+        # Spawn at x_center = -2.85 (origin_x = 1.15 m) -> 1.30 m flat run-up before ramp
+        origin = np.array((1.15, hy, 0.0), dtype=np.float64)
+    else:
+        x_b0 = -hx + 0.20
+        x_up1 = -hx + 0.60
+        x_drop = -0.50
+        add_band(-hx, x_b0, 0.0, 0.0)
+        add_band(x_b0, x_up1, 0.0, h)
+        add_band(x_up1, x_drop, h, h)
+        add_band(x_drop, hx, 0.0, 0.0)
+        # Spawn at x_center = -2.40 (origin_x = 1.60 m, z = h) -> 1.90 m elevated runway before drop
+        origin = np.array((1.60, hy, h), dtype=np.float64)
+
+    mesh = build_hex_prisms_mesh(prisms, bottom_z=bottom_z)
+    return mesh, origin

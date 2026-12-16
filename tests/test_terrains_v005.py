@@ -18,6 +18,8 @@ from thunder_lab3.tasks.thunder.config import (
     BOXES_MAX_ADJACENT_DROP_M,
     DESIRED_KL_FINAL,
     DESIRED_KL_INIT,
+    ENTROPY_ANNEAL_END_LOCAL_ITER,
+    ENTROPY_ANNEAL_START_LOCAL_ITER,
     ENTROPY_COEF,
     ENTROPY_COEF_FINAL,
     EVAL_TERRAIN_MAP,
@@ -49,6 +51,7 @@ from thunder_lab3.tasks.thunder.terrain_builders import (
     build_moguls_wave_mesh,
     build_multiscale_rough_mesh,
     build_offset_pavers_mesh,
+    build_ramp_jump_drop_mesh,
     build_ramp_stair_split_mesh,
     build_rough_pyramid_slope_mesh,
     build_shallow_gutter_mesh,
@@ -84,10 +87,10 @@ def _assert_tile_mesh_valid(
 
 class TerrainsV005OfflineTests(unittest.TestCase):
     def test_v005_30col_layout_and_training_constants(self):
-        self.assertEqual(VERSION, "0.0.15b")
-        self.assertEqual(TERRAIN_SCHEMA, "thunder_locomotion_v0_0_15b")
+        self.assertEqual(VERSION, "0.0.16a")
+        self.assertEqual(TERRAIN_SCHEMA, "thunder_locomotion_v0_0_16a")
         self.assertEqual(FRESH_TERRAIN_NUM_COLS, 32)
-        self.assertEqual(len(FRESH_TERRAIN_COL_COUNTS), 18)
+        self.assertEqual(len(FRESH_TERRAIN_COL_COUNTS), 19)
         self.assertEqual(sum(FRESH_TERRAIN_COL_COUNTS.values()), 32)
         self.assertAlmostEqual(sum(FRESH_TERRAIN_PROPORTIONS.values()), 1.0, places=12)
         self.assertEqual(set(FRESH_TERRAIN_COL_COUNTS.keys()), set(EVAL_TERRAIN_MAP.values()))
@@ -150,6 +153,21 @@ class TerrainsV005OfflineTests(unittest.TestCase):
                     else:
                         self.assertGreater(float(origin[2]), 0.0)
                         self.assertAlmostEqual(float(mesh.bounds[0, 2]), -0.10, places=9)
+        for name, drop_only, exp_ox in (
+            ("ramp_jump_launch", False, 1.15),
+            ("ramp_jump_cliff", True, 1.60),
+        ):
+            for idx, d in enumerate(difficulties):
+                with self.subTest(terrain=name, level=idx):
+                    mesh, origin = build_ramp_jump_drop_mesh(size, d, drop_only=drop_only)
+                    _assert_tile_mesh_valid(self, mesh, origin, size=size, expect_center_origin=False)
+                    self.assertAlmostEqual(float(origin[0]), exp_ox, places=9)
+                    exp_h = 0.18 + (0.72 - 0.18) * d
+                    self.assertAlmostEqual(float(mesh.bounds[1, 2]), exp_h, places=6)
+                    if drop_only:
+                        self.assertAlmostEqual(float(origin[2]), exp_h, places=6)
+                    else:
+                        self.assertAlmostEqual(float(origin[2]), 0.0, places=9)
 
     def test_ramp_stair_split_exact_rise_and_left_right_asymmetry(self):
         mesh_up, origin_up = build_ramp_stair_split_mesh((8.0, 8.0), 1.0, inverted=True)
@@ -189,6 +207,10 @@ class TerrainsV005OfflineTests(unittest.TestCase):
             "ramp_stair_split_up": len(build_ramp_stair_split_mesh(size, d, inverted=True)[0].faces),
             "ramp_stair_split_down": len(build_ramp_stair_split_mesh(size, d, inverted=False)[0].faces),
             "single_curb_step": len(build_single_curb_step_mesh(size, d)[0].faces),
+            "ramp_jump_drop": max(
+                len(build_ramp_jump_drop_mesh(size, d, drop_only=False)[0].faces),
+                len(build_ramp_jump_drop_mesh(size, d, drop_only=True)[0].faces),
+            ),
             "boxes": len(build_bounded_boxes_mesh(size, d)[0].faces),
             "random_rough": len(build_multiscale_rough_mesh(size, d)[0].faces),
             "hf_pyramid_slope": 20 + len(build_rough_pyramid_slope_mesh(size, d, inverted=False)[0].faces),
@@ -208,25 +230,28 @@ class TerrainsV005OfflineTests(unittest.TestCase):
         self.assertLess(total_v005_tris, 340_000, f"Unexpectedly high static tri count: {total_v005_tris}")
 
     def test_scheduled_ppo_hyperparams_warmstart_and_fresh_windows(self):
-        # Warmstart: start at WARMSTART_ENTROPY_COEF [0, 200], linearly anneal [200, 1800], hold floor > 1800.
+        # Warmstart: start at WARMSTART_ENTROPY_COEF [0, start], linearly anneal [start, end], hold floor > end.
+        s_it = ENTROPY_ANNEAL_START_LOCAL_ITER
+        e_it = ENTROPY_ANNEAL_END_LOCAL_ITER
+        m_it = 0.5 * (s_it + e_it)
         self.assertEqual(
             scheduled_ppo_hyperparams(0, prior_updates=35013),
             (WARMSTART_ENTROPY_COEF, DESIRED_KL_INIT, STUDENT_ENC_LR_INIT),
         )
         self.assertEqual(
-            scheduled_ppo_hyperparams(200, prior_updates=35013),
+            scheduled_ppo_hyperparams(s_it, prior_updates=35013),
             (WARMSTART_ENTROPY_COEF, DESIRED_KL_INIT, STUDENT_ENC_LR_INIT),
         )
-        mid_e, mid_kl, mid_lr = scheduled_ppo_hyperparams(1000, prior_updates=35013)
+        mid_e, mid_kl, mid_lr = scheduled_ppo_hyperparams(m_it, prior_updates=35013)
         self.assertAlmostEqual(mid_e, 0.5 * (WARMSTART_ENTROPY_COEF + ENTROPY_COEF_FINAL), places=9)
         self.assertAlmostEqual(mid_kl, 0.5 * (DESIRED_KL_INIT + DESIRED_KL_FINAL), places=9)
         self.assertAlmostEqual(mid_lr, 0.5 * (STUDENT_ENC_LR_INIT + STUDENT_ENC_LR_FINAL), places=9)
         self.assertEqual(
-            scheduled_ppo_hyperparams(1800, prior_updates=35013),
+            scheduled_ppo_hyperparams(e_it, prior_updates=35013),
             (ENTROPY_COEF_FINAL, DESIRED_KL_FINAL, STUDENT_ENC_LR_FINAL),
         )
         self.assertEqual(
-            scheduled_ppo_hyperparams(5000, prior_updates=35013),
+            scheduled_ppo_hyperparams(e_it + 2000, prior_updates=35013),
             (ENTROPY_COEF_FINAL, DESIRED_KL_FINAL, STUDENT_ENC_LR_FINAL),
         )
         # Fresh from-scratch: stays at initial exploration until 15,000 updates.
@@ -280,7 +305,7 @@ class TerrainsV005OfflineTests(unittest.TestCase):
         self.assertAlmostEqual(stu40, WARMSTART_STUDENT_ENC_LR_PEAK, places=12)
         self.assertAlmostEqual(mir40, SYMMETRY_MIRROR_LOSS_COEF, places=12)
 
-        cap_late, stu_late, mir_late = scheduled_warmstart_protection(1800)
+        cap_late, stu_late, mir_late = scheduled_warmstart_protection(ENTROPY_ANNEAL_END_LOCAL_ITER)
         self.assertIsNone(cap_late)
         self.assertAlmostEqual(stu_late, WARMSTART_STUDENT_ENC_LR_FINAL, places=12)
         self.assertAlmostEqual(mir_late, SYMMETRY_MIRROR_LOSS_COEF, places=12)

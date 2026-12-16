@@ -41,6 +41,13 @@ from .config import (
     BASE_CONTACT_UPRIGHT_MIN_GZ,
     BRAKING_PITCH_ROLL_RATE_L2_WEIGHT,
     CONTACT_FORCE_THRESHOLD_N,
+    DROP_RESET_FLAT_PROB,
+    DROP_RESET_HEIGHT_RANGE_M,
+    DROP_RESET_PITCH_MAX_RAD,
+    DROP_RESET_RAMP_PROB,
+    DROP_RESET_ROLL_MAX_RAD,
+    DROP_RESET_VX_RANGE_MPS,
+    DROP_RESET_VY_RANGE_MPS,
     EVAL_TERRAIN_MAP,
     FLAT_HIGHSPEED_HIP_MIN_SCALE,
     FLAT_LATERAL_SMOOTHNESS_SCALE,
@@ -230,6 +237,7 @@ from .config import (
     OMNI_TROT_MIN_FREQ_HZ,
     OMNI_TROT_MIN_LIFT_M,
     OMNI_TROT_MIN_VY_MPS,
+    OMNI_TROT_OVER_FREQ_PENALTY,
     OMNI_TROT_PAIR_SYNC_MAX_S,
     OMNI_TROT_PERIOD_STD_FRAC,
     OMNI_TROT_PHASE_STD_FRAC,
@@ -246,6 +254,15 @@ from .config import (
     PURE_YAW_TARGET_AIR_TIME_S,
     PURE_YAW_TARGET_LIFT_M,
     PURE_YAW_TROT_RHYTHM_WEIGHT,
+    RAMP_AIR_TILT_DEADBAND_DEG,
+    RAMP_CREST_MAX_VZ_UP_MPS,
+    RAMP_FLIGHT_CONTROL_MAX_PENALTY,
+    RAMP_FLIGHT_CONTROL_WEIGHT,
+    RAMP_LANDING_IMPACT_SCALE_N,
+    RAMP_LANDING_IMPACT_THRESH_N,
+    RAMP_LANDING_MIN_AIR_S,
+    RAMP_LANDING_REBOUND_VZ_MPS,
+    RAMP_LANDING_WINDOW_S,
     RAMP_STAIR_OBLIQUE_MAX_RAD,
     REGEN_BUS_POWER_SCALE_W,
     REGEN_BUS_POWER_THRESHOLD_W,
@@ -788,7 +805,8 @@ class FreshRewardsCfg(RewardsCfg):
                 'lift_cap_m':OMNI_TROT_LIFT_CAP_M,
                 'period_std_frac':OMNI_TROT_PERIOD_STD_FRAC,
                 'phase_std_frac':OMNI_TROT_PHASE_STD_FRAC,
-                'pair_sync_max_s':OMNI_TROT_PAIR_SYNC_MAX_S})
+                'pair_sync_max_s':OMNI_TROT_PAIR_SYNC_MAX_S,
+                'over_freq_penalty':OMNI_TROT_OVER_FREQ_PENALTY})
     omni_bad_gait_penalty_l2=RewardTermCfg(func=mdp.omni_bad_gait_penalty_l2,weight=OMNI_BAD_GAIT_PENALTY_WEIGHT,
         params={'sensor_cfg':WHEEL_CONTACTS,'command_name':'base_velocity',
                 'force_threshold':FRESH_WHEEL_CONTACT_THRESHOLD_N,
@@ -923,6 +941,17 @@ class FreshRewardsCfg(RewardsCfg):
                 'emergency_pitch_deg':STAIRS_DOWN_EMERGENCY_PITCH_DEG,
                 'up_target_front_h_m':STAIR_UPRIGHT_UP_TARGET_FRONT_H_M,
                 'up_front_h_std_m':STAIR_UPRIGHT_UP_FRONT_H_STD_M})
+    ramp_flight_control_l2=RewardTermCfg(func=mdp.RampFlightAndLandingControl,weight=RAMP_FLIGHT_CONTROL_WEIGHT,
+        params={'asset_cfg':LEGS,'sensor_cfg':WHEEL_CONTACTS,'command_name':'base_velocity',
+                'force_threshold':FRESH_WHEEL_CONTACT_THRESHOLD_N,
+                'crest_max_vz_up_mps':RAMP_CREST_MAX_VZ_UP_MPS,
+                'air_tilt_deadband_deg':RAMP_AIR_TILT_DEADBAND_DEG,
+                'landing_window_s':RAMP_LANDING_WINDOW_S,
+                'landing_min_air_s':RAMP_LANDING_MIN_AIR_S,
+                'landing_impact_thresh_n':RAMP_LANDING_IMPACT_THRESH_N,
+                'landing_impact_scale_n':RAMP_LANDING_IMPACT_SCALE_N,
+                'landing_rebound_vz_mps':RAMP_LANDING_REBOUND_VZ_MPS,
+                'max_penalty':RAMP_FLIGHT_CONTROL_MAX_PENALTY})
 
 
 @configclass
@@ -1136,6 +1165,13 @@ class ThunderFreshEnvCfg(ThunderNewposeEnvCfg):
             'oblique_max_rad': STAIR_OBLIQUE_MAX_RAD,
             'ramp_stair_oblique_max_rad': RAMP_STAIR_OBLIQUE_MAX_RAD,
             'cross_slope_prob': STAIR_CROSS_SLOPE_YAW_SPAWN_PROB,
+            'drop_reset_flat_prob': DROP_RESET_FLAT_PROB,
+            'drop_reset_ramp_prob': DROP_RESET_RAMP_PROB,
+            'drop_height_range': DROP_RESET_HEIGHT_RANGE_M,
+            'drop_vx_range': DROP_RESET_VX_RANGE_MPS,
+            'drop_vy_range': DROP_RESET_VY_RANGE_MPS,
+            'drop_roll_max_rad': DROP_RESET_ROLL_MAX_RAD,
+            'drop_pitch_max_rad': DROP_RESET_PITCH_MAX_RAD,
         })
         self.scene.contact_forces.update_period=self.sim.dt
         self.scene.contact_forces.history_length=self.decimation
@@ -1165,6 +1201,9 @@ class ThunderFreshPlayEnvCfg(ThunderFreshEnvCfg):
                 self.actions.joint_vel.packet_drop_prob=0.0
         if getattr(self.commands,'base_velocity',None) is not None and hasattr(self.commands.base_velocity,'enable_aggressive_bursts'):
             self.commands.base_velocity.enable_aggressive_bursts=False
+        if getattr(self.events,'reset_root',None) is not None and isinstance(getattr(self.events.reset_root,'params',None),dict):
+            self.events.reset_root.params['drop_reset_flat_prob']=0.0
+            self.events.reset_root.params['drop_reset_ramp_prob']=0.0
         for name in vars(self.events):
             if name.startswith('randomize_'):
                 setattr(self.events,name,None)

@@ -27,6 +27,11 @@ from ..config import (
     BASE_CONTACT_NON_PYRAMID_THRESHOLD_N,
     BASE_CONTACT_PYRAMID_THRESHOLD_N,
     BASE_CONTACT_UPRIGHT_MIN_GZ,
+    DROP_RESET_HEIGHT_RANGE_M,
+    DROP_RESET_PITCH_MAX_RAD,
+    DROP_RESET_ROLL_MAX_RAD,
+    DROP_RESET_VX_RANGE_MPS,
+    DROP_RESET_VY_RANGE_MPS,
     FLAT_LATERAL_SMOOTHNESS_SCALE,
     FLAT_LEG_TORQUE_STRAIGHT_SCALE,
     FLAT_MOVE_HIP_FRONT_OUTWARD_SCALE,
@@ -111,6 +116,7 @@ from ..config import (
     OMNI_TROT_MIN_FREQ_HZ,
     OMNI_TROT_MIN_LIFT_M,
     OMNI_TROT_MIN_VY_MPS,
+    OMNI_TROT_OVER_FREQ_PENALTY,
     OMNI_TROT_PAIR_SYNC_MAX_S,
     OMNI_TROT_PERIOD_STD_FRAC,
     OMNI_TROT_PHASE_STD_FRAC,
@@ -127,6 +133,14 @@ from ..config import (
     PURE_YAW_STAIR_TARGET_LIFT_M,
     PURE_YAW_TARGET_AIR_TIME_S,
     PURE_YAW_TARGET_LIFT_M,
+    RAMP_AIR_TILT_DEADBAND_DEG,
+    RAMP_CREST_MAX_VZ_UP_MPS,
+    RAMP_FLIGHT_CONTROL_MAX_PENALTY,
+    RAMP_LANDING_IMPACT_SCALE_N,
+    RAMP_LANDING_IMPACT_THRESH_N,
+    RAMP_LANDING_MIN_AIR_S,
+    RAMP_LANDING_REBOUND_VZ_MPS,
+    RAMP_LANDING_WINDOW_S,
     REGEN_BUS_POWER_SCALE_W,
     REGEN_BUS_POWER_THRESHOLD_W,
     REGEN_JOINT_POWER_SCALE_W,
@@ -242,7 +256,7 @@ from ..config import (
     YAW_STALL_STAIR_SCALE,
     YAW_STALL_TARGET_PROGRESS_RATIO,
 )
-from .privileged import tensor
+from .privileged import WHEEL_BODIES, tensor
 
 
 @dataclass
@@ -412,7 +426,11 @@ class CroppedGroundHeight(ManagerTermBase):
                 torch.full_like(base_z, float(stair_yaw_up_bonus_m)),
                 torch.zeros_like(base_z),
             )
-        return self.reference.step(base_z, hits_z, normal_cos=normal_cos, up_bonus=up_bonus)
+        cost = self.reference.step(base_z, hits_z, normal_cos=normal_cos, up_bonus=up_bonus)
+        exempt_any, exempt_air, exempt_land = _airborne_landing_exempt_mask(env, command_name)
+        if exempt_any is not None:
+            cost = torch.where(exempt_air, torch.zeros_like(cost), torch.where(exempt_land, 0.15 * cost, cost))
+        return cost
 
 
 def follow_play_camera(env, env_ids, eye_offset=(2.,-2.,1.2)):
@@ -455,6 +473,16 @@ def corridor_stairs(env,assigned=False):
     masks=(get_assigned_terrain_masks if assigned else get_terrain_masks)(env)
     zero=torch.zeros(env.num_envs,device=env.device,dtype=torch.bool)
     return masks.get('long_stairs_up',zero)|masks.get('wide_stairs_up',zero)|masks.get('wide_stairs_down',zero)
+
+
+def ramp_jump_drops(env,assigned=False):
+    zero=torch.zeros(env.num_envs,device=env.device,dtype=torch.bool)
+    scene=getattr(env, 'scene', None)
+    terrain=getattr(scene, 'terrain', None) if scene is not None else None
+    if terrain is None or not hasattr(getattr(terrain, 'cfg', None), 'terrain_type'):
+        return zero
+    masks=(get_assigned_terrain_masks if assigned else get_terrain_masks)(env)
+    return masks.get('ramp_jump_drop',zero)
 
 
 def upright_scale(env):
@@ -657,7 +685,11 @@ def flat_lin_vel_z_l2(
                 1.0 - (tilt - math.radians(float(shove_tilt_deg))).clamp_min(0.0) / math.radians(10.0)
             ).clamp(0.0, 1.0)
             vz_sq = vz_sq * shove_gate
-    return torch.where(_locally_flat_ground_mask(env), vz_sq, 0.0)
+    active = _locally_flat_ground_mask(env)
+    exempt_any, _, _ = _airborne_landing_exempt_mask(env)
+    if exempt_any is not None:
+        active = active & (~exempt_any)
+    return torch.where(active, vz_sq, 0.0)
 
 
 def lateral_rate(env):
@@ -706,6 +738,7 @@ SLOPE_TERRAINS = ('hf_pyramid_slope', 'hf_pyramid_slope_inv')
 STAIRS_UP_TERRAINS = ('pyramid_stairs_inv', 'long_stairs_up', 'wide_stairs_up', 'ramp_stair_split_up')
 STAIRS_DOWN_TERRAINS = ('pyramid_stairs', 'wide_stairs_down', 'ramp_stair_split_down')
 RAMP_STAIR_TERRAINS = ('ramp_stair_split_up', 'ramp_stair_split_down')
+RAMP_JUMP_TERRAINS = ('ramp_jump_drop',)
 CORRIDOR_STAIR_TERRAINS = ('long_stairs_up', 'wide_stairs_up', 'wide_stairs_down')
 CLIMBING_OBSTACLE_TERRAINS = (
     'pyramid_stairs_inv',
@@ -981,7 +1014,194 @@ def _flat_rolling_lock_gate(
             t_span = math.radians(10.0)
             shove_gate = (1.0 - (tilt - t_lo).clamp_min(0.0) / t_span).clamp(0.0, 1.0).to(dtype=dtype)
             gate = gate * shove_gate
+    exempt_any, _, _ = _airborne_landing_exempt_mask(env, command_name)
+    if exempt_any is not None:
+        gate = torch.where(exempt_any, torch.zeros_like(gate), gate)
     return gate
+
+
+def _resolve_wheel_contact_ids(sensor) -> list[int] | None:
+    cache_attr = "_thunder_wheel_contact_ids"
+    cached = getattr(sensor, cache_attr, None)
+    if cached is not None:
+        return cached
+    bnames = getattr(sensor, "body_names", None)
+    if bnames is not None:
+        name_to_idx = {n: i for i, n in enumerate(bnames)}
+        if all(w in name_to_idx for w in WHEEL_BODIES):
+            ids = [name_to_idx[w] for w in WHEEL_BODIES]
+            try:
+                setattr(sensor, cache_attr, ids)
+            except Exception:
+                pass
+            return ids
+        foot_ids = [i for i, n in enumerate(bnames) if str(n).endswith("_foot_Link")]
+        if len(foot_ids) == 4:
+            try:
+                setattr(sensor, cache_attr, foot_ids)
+            except Exception:
+                pass
+            return foot_ids
+    return None
+
+
+def _update_and_get_airborne_state(
+    env,
+    sensor_cfg=None,
+    force_threshold: float = 10.0,
+    min_air_s: float = RAMP_LANDING_MIN_AIR_S,
+    landing_window_s: float = RAMP_LANDING_WINDOW_S,
+) -> dict | None:
+    """Track per-env 4-wheel flight duration and post-flight compliant landing window (shared once per step)."""
+    if not (hasattr(env, "num_envs") and hasattr(env, "device")):
+        return None
+    scene = getattr(env, "scene", None)
+    sensors = getattr(scene, "sensors", None) if scene is not None else None
+    if sensors is None:
+        return None
+    sname = sensor_cfg.name if sensor_cfg is not None else "contact_forces"
+    sensor = sensors.get(sname) if isinstance(sensors, dict) else getattr(sensors, sname, None)
+    if sensor is None:
+        return None
+    sdata = getattr(sensor, "data", None)
+    if sdata is None:
+        return None
+    raw_f = getattr(sdata, "net_normal_forces_w", None)
+    if raw_f is None:
+        raw_f = getattr(sdata, "net_forces_w", None)
+    if raw_f is None:
+        return None
+    f_all = tensor(raw_f)
+    if f_all.ndim < 3 or f_all.shape[0] != int(env.num_envs):
+        return None
+    if sensor_cfg is not None:
+        w_ids = sensor_cfg.body_ids
+    else:
+        w_ids = _resolve_wheel_contact_ids(sensor)
+        if w_ids is None:
+            if f_all.shape[1] == 4:
+                w_ids = [0, 1, 2, 3]
+            else:
+                return None
+    forces = f_all[:, w_ids, :].norm(dim=-1)
+    dev = forces.device
+    dt_t = forces.dtype
+    n = forces.shape[0]
+    step = getattr(env, "common_step_counter", None)
+    state = getattr(env, "_thunder_airborne_state", None)
+    if state is None or state["air_time"].shape[0] != n or state["air_time"].device != dev:
+        state = {
+            "step": None,
+            "air_time": torch.zeros(n, device=dev, dtype=dt_t),
+            "landing_timer": torch.zeros(n, device=dev, dtype=dt_t),
+            "all4_air": torch.zeros(n, device=dev, dtype=torch.bool),
+            "in_landing": torch.zeros(n, device=dev, dtype=torch.bool),
+            "n_gnd": torch.full((n,), 4, device=dev, dtype=torch.long),
+            "forces": forces,
+            "drop_active": torch.zeros(n, device=dev, dtype=torch.bool),
+        }
+        try:
+            env._thunder_airborne_state = state
+        except Exception:
+            pass
+    if step is not None and state["step"] == step:
+        return state
+    if step is None and sensor_cfg is None and state["step"] is not None:
+        return state
+
+    step_dt = float(getattr(env, "step_dt", 0.02))
+    ep_len = getattr(env, "episode_length_buf", None)
+    prev_air = state["air_time"]
+    prev_land = state["landing_timer"]
+    if ep_len is not None:
+        just_reset = (ep_len <= 0).to(device=dev)
+        if bool(just_reset.any()):
+            prev_air = torch.where(just_reset, torch.zeros_like(prev_air), prev_air)
+            prev_land = torch.where(just_reset, torch.zeros_like(prev_land), prev_land)
+
+    grounded = forces >= float(force_threshold)
+    n_gnd = grounded.sum(dim=1)
+    all4_air = n_gnd == 0
+
+    drop_timer = getattr(env, "_thunder_drop_reset_timer", None)
+    if drop_timer is not None and drop_timer.shape[0] == n:
+        if drop_timer.device != dev:
+            drop_timer = drop_timer.to(device=dev, dtype=dt_t)
+            env._thunder_drop_reset_timer = drop_timer
+        drop_active = drop_timer > 0.0
+        drop_timer.sub_(step_dt).clamp_(min=0.0)
+    else:
+        drop_active = torch.zeros(n, device=dev, dtype=torch.bool)
+
+    just_landed = (~all4_air) & ((prev_air >= float(min_air_s)) | (drop_active & (prev_air > 0.0)))
+    new_land = torch.where(
+        just_landed,
+        torch.full_like(prev_land, float(landing_window_s)),
+        torch.where(all4_air, torch.zeros_like(prev_land), (prev_land - step_dt).clamp_min(0.0)),
+    )
+    new_air = torch.where(all4_air, prev_air + step_dt, torch.zeros_like(prev_air))
+
+    state["air_time"] = new_air
+    state["landing_timer"] = new_land
+    state["all4_air"] = all4_air
+    state["in_landing"] = new_land > 0.0
+    state["n_gnd"] = n_gnd
+    state["forces"] = forces
+    state["drop_active"] = drop_active
+    state["step"] = step if step is not None else ("__mock_step__" if sensor_cfg is not None else "__mock_init__")
+    return state
+
+
+def _airborne_landing_exempt_mask(
+    env,
+    command_name: str = "base_velocity",
+    slope_min_speed_mps: float = 1.20,
+) -> tuple[torch.Tensor | None, torch.Tensor | None, torch.Tensor | None]:
+    """Return (exempt_any, exempt_air, exempt_land) for ramp launches, fast slopes, and drop landings.
+
+    Strictly False on normal grounded flat cruising, omni strafing, pure yaw, and all stairs
+    so there is zero flat bunny-hop loophole and zero stair interference.
+    """
+    state = _update_and_get_airborne_state(env)
+    if state is None:
+        return None, None, None
+    all4_air = state["all4_air"]
+    in_landing = state["in_landing"]
+    drop_active = state["drop_active"]
+    if not (bool(all4_air.any()) or bool(in_landing.any())):
+        return None, None, None
+    on_ramp = _terrain_type_mask(env, RAMP_JUMP_TERRAINS)
+    on_slope = _terrain_type_mask(env, SLOPE_TERRAINS)
+    on_flat_t = _terrain_type_mask(env, ("flat",))
+    on_fast_slope = torch.zeros_like(on_slope)
+    if bool(on_slope.any()):
+        fast = torch.zeros_like(on_slope)
+        cmd_mgr = getattr(env, "command_manager", None)
+        get_cmd = getattr(cmd_mgr, "get_command", None) if cmd_mgr is not None else None
+        if callable(get_cmd):
+            try:
+                cmd = get_cmd(command_name)
+                if cmd is not None and cmd.shape[1] >= 1:
+                    fast = fast | (cmd[:, 0].abs() >= float(slope_min_speed_mps))
+            except Exception:
+                pass
+        scene = getattr(env, "scene", None)
+        robot = scene.get("robot") if isinstance(scene, dict) else getattr(scene, "robot", None)
+        if robot is None and scene is not None:
+            try:
+                robot = scene["robot"]
+            except Exception:
+                robot = None
+        lv_raw = getattr(getattr(robot, "data", None), "root_lin_vel_b", None) if robot is not None else None
+        if lv_raw is not None:
+            fast = fast | (tensor(lv_raw)[:, 0].abs() >= float(slope_min_speed_mps))
+        on_fast_slope = on_slope & fast
+    exempt_air = all4_air & (on_ramp | on_fast_slope | (on_flat_t & drop_active))
+    exempt_land = in_landing & (on_ramp | on_slope | on_flat_t)
+    exempt_any = exempt_air | exempt_land
+    if not bool(exempt_any.any()):
+        return None, None, None
+    return exempt_any, exempt_air, exempt_land
 
 
 def flat_rolling_posture_l1(env, asset_cfg, command_name='base_velocity', flat_moving_scale=8.0,
@@ -1108,6 +1328,9 @@ def flat_rolling_posture_l1(env, asset_cfg, command_name='base_velocity', flat_m
             ),
         ),
     )
+    exempt_any, _, _ = _airborne_landing_exempt_mask(env, command_name)
+    if exempt_any is not None:
+        scale = torch.where(exempt_any, torch.minimum(scale, torch.full_like(scale, 2.0)), scale)
     return scale * dev
 
 
@@ -1174,6 +1397,9 @@ def smooth_terrain_leg_vel_l2(env, asset_cfg, smooth_scale=20.0,
         if pure_yaw_scale is not None:
             py_tgt = torch.full_like(s_scale, float(pure_yaw_scale))
             s_scale = s_scale + alpha_yaw * (py_tgt - s_scale)
+    exempt_any, _, _ = _airborne_landing_exempt_mask(env, command_name)
+    if exempt_any is not None:
+        s_scale = torch.where(exempt_any, torch.minimum(s_scale, torch.full_like(s_scale, 2.0)), s_scale)
     return torch.where(on_smooth, s_scale, torch.ones_like(s_scale)) * vel_sq
 
 
@@ -1407,6 +1633,9 @@ def smooth_terrain_wheel_airborne(env, sensor_cfg, force_threshold=10.0,
             ),
         ),
     )
+    exempt_any, _, _ = _airborne_landing_exempt_mask(env, command_name)
+    if exempt_any is not None:
+        scale = torch.where(exempt_any, torch.zeros_like(scale), scale)
     return scale * airborne
 
 
@@ -1474,6 +1703,7 @@ class PureYawTrotRhythm(ManagerTermBase):
         period_std_frac: float = OMNI_TROT_PERIOD_STD_FRAC,
         phase_std_frac: float = OMNI_TROT_PHASE_STD_FRAC,
         pair_sync_max_s: float = OMNI_TROT_PAIR_SYNC_MAX_S,
+        over_freq_penalty: float = 0.0,
     ) -> torch.Tensor:
         ep_len = getattr(env, "episode_length_buf", None)
         if ep_len is not None:
@@ -1647,6 +1877,13 @@ class PureYawTrotRhythm(ManagerTermBase):
         flat_td_q = beat * (0.15 + 0.50 * period_score + 0.35 * phase_score) * sync_mult
         rhythm_flat = 3.6 * (flat_td_q * td_lift_scale * first_contact).sum(dim=1)
         rhythm_stair = 2.5 * (beat * td_lift_scale * first_contact).sum(dim=1)
+        over_freq_cost = torch.zeros_like(rhythm_flat)
+        if float(over_freq_penalty) > 0.0:
+            t_min_ok = 0.83 * t_stride_star.unsqueeze(1)
+            short_exc = ((t_min_ok - dt_stride) / (0.25 * t_stride_star.unsqueeze(1)).clamp_min(0.05)).clamp(0.0, 2.5)
+            over_freq_cost = float(over_freq_penalty) * (
+                torch.where(valid_td, short_exc.square(), torch.zeros_like(short_exc)) * first_contact
+            ).sum(dim=1)
 
         # Update touchdown timestamps after scoring current step (clear when inactive so re-entry starts fresh)
         fc_bool = (first_contact > 0.5) & active.unsqueeze(1)
@@ -1661,7 +1898,7 @@ class PureYawTrotRhythm(ManagerTermBase):
         new_p1 = torch.where(active, torch.where(pair_b_hit, self.sim_time, self.last_pair_td_time[:, 1]), -10.0)
         self.last_pair_td_time = torch.stack((new_p0, new_p1), dim=1)
 
-        flat_total = (0.15 * trot_f + 1.00 * lift_score + 0.75 * rhythm_flat) * balance * track_quality
+        flat_total = (0.15 * trot_f + 1.00 * lift_score + 0.75 * rhythm_flat) * balance * track_quality - over_freq_cost
         stair_total = (0.15 * trot_f + 1.00 * lift_score + 0.65 * rhythm_stair) * balance * track_quality
         total = torch.where(on_stairs, stair_total, flat_total)
         if float(lateral_scale) != 1.0 and float(lateral_scale) > 0.0:
@@ -1718,6 +1955,9 @@ def omni_bad_gait_penalty_l2(
     is_omni = (cmd[:, 1].abs() >= float(min_vy_mps)) | _pure_yaw_cmd_mask(env, command_name)
     on_local_flat = _locally_flat_ground_mask(env)
     active = on_local_flat & is_omni
+    exempt_any, _, _ = _airborne_landing_exempt_mask(env, command_name)
+    if exempt_any is not None:
+        active = active & (~exempt_any)
 
     robot = env.scene.get("robot") if isinstance(env.scene, dict) else getattr(env.scene, "robot", None)
     if robot is None:
@@ -1824,6 +2064,10 @@ class OmniKinematicRefTrack(ManagerTermBase):
             & ((act_vy.abs() >= 0.12) | ((act_lin_xy < 0.25) & (act_wz.abs() >= 0.22)))
         )
         active_any = active_cmd | is_stopping
+        exempt_any, _, _ = _airborne_landing_exempt_mask(env, command_name)
+        if exempt_any is not None:
+            active_any = active_any & (~exempt_any)
+            active_cmd = active_cmd & (~exempt_any)
 
         vy_ref = torch.where(is_stopping, act_vy, cmd[:, 1].to(dtype=dt))
         wz_ref = torch.where(is_stopping, act_wz, cmd[:, 2].to(dtype=dt))
@@ -2345,7 +2589,7 @@ def base_contact(
     on_other_guarded = (
         corridor_stairs(env)
         | ramp_stairs(env)
-        | _terrain_type_mask(env, ('flat', 'single_curb_step', 'crossfall', 'hf_pyramid_slope', 'hf_pyramid_slope_inv'))
+        | _terrain_type_mask(env, ('flat', 'single_curb_step', 'crossfall', 'hf_pyramid_slope', 'hf_pyramid_slope_inv', 'ramp_jump_drop'))
     ) & (~on_pyramid)
     hit_pyramid = on_pyramid & lab_mdp.illegal_contact(env, float(threshold), sensor_cfg)
     hit_hard = on_other_guarded & lab_mdp.illegal_contact(env, float(non_pyramid_threshold), sensor_cfg)
@@ -2976,6 +3220,13 @@ def reset_stair_aligned(
     oblique_max_rad: float = 0.0,
     ramp_stair_oblique_max_rad: float = 0.0,
     cross_slope_prob: float = 0.0,
+    drop_reset_flat_prob: float = 0.0,
+    drop_reset_ramp_prob: float = 0.0,
+    drop_height_range: tuple[float, float] = DROP_RESET_HEIGHT_RANGE_M,
+    drop_vx_range: tuple[float, float] = DROP_RESET_VX_RANGE_MPS,
+    drop_vy_range: tuple[float, float] = DROP_RESET_VY_RANGE_MPS,
+    drop_roll_max_rad: float = DROP_RESET_ROLL_MAX_RAD,
+    drop_pitch_max_rad: float = DROP_RESET_PITCH_MAX_RAD,
 ):
     ids=env_indices(env_ids,env.num_envs,env.device)
     # Lab 3's namesake is a manager class; Go2 supplies the reusable function.
@@ -3035,6 +3286,73 @@ def reset_stair_aligned(
                 yaw = torch.where(oblique_mask, jitter, yaw)
         pose[:, 3:7] = quat_from_euler_xyz(roll, pitch, yaw)
         robot.write_root_pose_to_sim_index(root_pose=pose, env_ids=cs_ids)
+    # Ramp-launch & cliff-drop lanes run strictly along +X from a flat run-up / elevated plateau.
+    rj_ids = ids[ramp_jump_drops(env, assigned=True)[ids]]
+    if len(rj_ids):
+        pose = robot.data.root_pose_w.torch[rj_ids].clone()
+        origins = getattr(env.scene, "env_origins", None)
+        if origins is not None:
+            ox = origins[rj_ids, 0]
+            oy = origins[rj_ids, 1]
+            pose[:, 0] = pose[:, 0].clamp(ox - 0.25, ox + 0.25)
+            pose[:, 1] = pose[:, 1].clamp(oy - 1.20, oy + 1.20)
+        roll, pitch, yaw = euler_xyz_from_quat(pose[:, 3:7])
+        yaw = torch.zeros_like(yaw)
+        ob_mask = torch.rand(len(rj_ids), device=env.device) < 0.30
+        if bool(ob_mask.any()):
+            jitter = torch.empty(len(rj_ids), device=env.device, dtype=yaw.dtype).uniform_(
+                -math.radians(10.0), math.radians(10.0)
+            )
+            yaw = torch.where(ob_mask, jitter, yaw)
+        pose[:, 3:7] = quat_from_euler_xyz(roll, pitch, yaw)
+        robot.write_root_pose_to_sim_index(root_pose=pose, env_ids=rj_ids)
+    # Clear drop-reset timer for all reset envs, then inject mid-air drop landings on flat & ramp_jump_drop.
+    drop_timer = getattr(env, "_thunder_drop_reset_timer", None)
+    if drop_timer is not None and drop_timer.shape[0] == env.num_envs:
+        drop_timer[ids] = 0.0
+    if float(drop_reset_flat_prob) > 0.0 or float(drop_reset_ramp_prob) > 0.0:
+        if drop_timer is None or drop_timer.shape[0] != env.num_envs or drop_timer.device != env.device:
+            drop_timer = torch.zeros(env.num_envs, device=env.device, dtype=torch.float32)
+            env._thunder_drop_reset_timer = drop_timer
+        assigned_masks = get_assigned_terrain_masks(env)
+        zero_m = torch.zeros(env.num_envs, device=env.device, dtype=torch.bool)
+        is_flat_id = assigned_masks.get("flat", zero_m)[ids]
+        is_ramp_id = assigned_masks.get("ramp_jump_drop", zero_m)[ids]
+        u_drop = torch.rand(len(ids), device=env.device)
+        drop_sel = (is_flat_id & (u_drop < float(drop_reset_flat_prob))) | (
+            is_ramp_id & (u_drop < float(drop_reset_ramp_prob))
+        )
+        if bool(drop_sel.any()):
+            drop_ids = ids[drop_sel]
+            drop_is_ramp = is_ramp_id[drop_sel]
+            pose = robot.data.root_pose_w.torch[drop_ids].clone()
+            h_lo, h_hi = float(drop_height_range[0]), float(drop_height_range[1])
+            dh = torch.empty(len(drop_ids), device=env.device, dtype=pose.dtype).uniform_(h_lo, h_hi)
+            pose[:, 2] = pose[:, 2] + dh
+            _, _, yaw = euler_xyz_from_quat(pose[:, 3:7])
+            r_lim = max(0.0, float(drop_roll_max_rad))
+            p_lim = max(0.0, float(drop_pitch_max_rad))
+            roll = torch.empty(len(drop_ids), device=env.device, dtype=yaw.dtype).uniform_(-r_lim, r_lim)
+            pitch = torch.empty(len(drop_ids), device=env.device, dtype=yaw.dtype).uniform_(-p_lim, p_lim)
+            pose[:, 3:7] = quat_from_euler_xyz(roll, pitch, yaw)
+            robot.write_root_pose_to_sim_index(root_pose=pose, env_ids=drop_ids)
+            if hasattr(robot, "write_root_velocity_to_sim_index") and getattr(robot.data, "root_vel_w", None) is not None:
+                vel_w = robot.data.root_vel_w.torch[drop_ids].clone()
+                vx_lo, vx_hi = float(drop_vx_range[0]), float(drop_vx_range[1])
+                vy_lo, vy_hi = float(drop_vy_range[0]), float(drop_vy_range[1])
+                vx_flat = torch.empty(len(drop_ids), device=env.device, dtype=vel_w.dtype).uniform_(vx_lo, vx_hi)
+                vx_ramp = torch.empty(len(drop_ids), device=env.device, dtype=vel_w.dtype).uniform_(
+                    max(0.5, vx_lo), min(2.2, vx_hi)
+                )
+                vx_b = torch.where(drop_is_ramp, vx_ramp, vx_flat)
+                vy_b = torch.empty(len(drop_ids), device=env.device, dtype=vel_w.dtype).uniform_(vy_lo, vy_hi)
+                vy_b = torch.where(drop_is_ramp, 0.5 * vy_b, vy_b)
+                cy, sy = torch.cos(yaw).to(vel_w.dtype), torch.sin(yaw).to(vel_w.dtype)
+                vel_w[:, 0] = cy * vx_b - sy * vy_b
+                vel_w[:, 1] = sy * vx_b + cy * vy_b
+                vel_w[:, 2] = 0.0
+                robot.write_root_velocity_to_sim_index(root_velocity=vel_w, env_ids=drop_ids)
+            drop_timer[drop_ids] = 1.20
 
 
 class TerrainProgress:
@@ -3201,24 +3519,27 @@ def terrain_tile_exit(env):
 
 
 def corridor_tile_exit(env, exit_margin_m: float = 0.50, pad_origin_x_m: float = 1.20):
-    """Gracefully conclude completed one-way corridor stair runs on the flat exit landing (time_out=True).
+    """Gracefully conclude completed one-way corridor stair & ramp-jump runs on the flat exit landing (time_out=True).
 
-    Prevents fast climbers (0.85 m/s finishing a 4.8 m corridor flight in 7.5 s) from driving off
-    the +X tile border into the adjacent row's 4.75 m depressed approach pit (false body_inverted
-    demotion of long_stairs_up / wide_stairs_up / wide_stairs_down), while remaining strictly False
-    on all non-corridor terrains (flat, slopes, pyramid stairs, curbs, etc.).
+    Prevents fast climbers (0.85 m/s finishing a 4.8 m corridor flight in 7.5 s) and fast ramp-jump
+    sprinters (3.0 m/s finishing the 4.5 m landing runway) from driving off the +X tile border into
+    the adjacent row's pit/ramp, while remaining strictly False on flat, slopes, pyramid stairs, curbs, etc.
     """
     on_corr = corridor_stairs(env, assigned=True)
-    if not bool(on_corr.any()):
-        return on_corr
+    on_ramp = ramp_jump_drops(env, assigned=True)
+    on_any = on_corr | on_ramp
+    if not bool(on_any.any()):
+        return on_any
     gen = env.scene.terrain.cfg.terrain_generator
     sz_x, sz_y = float(gen.size[0]), float(gen.size[1])
-    front_limit = sz_x - float(pad_origin_x_m) - float(exit_margin_m)
+    corr_front_limit = sz_x - float(pad_origin_x_m) - float(exit_margin_m)
+    ramp_front_limit = sz_x - 1.60 - float(exit_margin_m)
+    front_limit = torch.where(on_ramp, ramp_front_limit, corr_front_limit)
     lat_limit = 0.5 * sz_y - float(exit_margin_m)
     xy = env.scene['robot'].data.root_pos_w.torch[:, :2]
     offset = xy - env.scene.env_origins[:, :2]
     exited = (offset[:, 0] >= front_limit) | (offset[:, 1].abs() >= lat_limit)
-    return on_corr & exited
+    return on_any & exited
 
 
 def body_inverted(env):
@@ -4242,6 +4563,9 @@ def knee_collapse_guard_l2(
             lat_a = on_sm_k * alpha_lat
             lat_tgt = torch.minimum(min_calf, torch.full_like(min_calf, float(lateral_min_calf_rad)))
             min_calf = min_calf + lat_a * (lat_tgt - min_calf)
+    exempt_any, _, _ = _airborne_landing_exempt_mask(env, command_name)
+    if exempt_any is not None:
+        min_calf = torch.where(exempt_any, torch.minimum(min_calf, torch.full_like(min_calf, 1.05)), min_calf)
     min_calf = min_calf.unsqueeze(1)
     deficit = (min_calf - signed_calf).clamp_min(0.0)
     hyper_exc = (
@@ -5192,3 +5516,123 @@ class LegTorqueRateL2(ManagerTermBase):
         self.prev_torque.copy_(tau.detach())
         self._step_seen.add_(1)
         return torch.where(valid, cost, 0.0)
+
+
+class RampFlightAndLandingControl(ManagerTermBase):
+    """Unified ramp-crest launch suppression ("飞坡压制"), mid-air stabilization, and drop-landing shock absorption.
+
+    Active exclusively on:
+      - ``ramp_jump_drop`` (launch ramps + crest drops + high-plateau cliff drops),
+      - ``SLOPE_TERRAINS`` during high-speed cresting (``|cmd_vx| >= slope_min_speed_mps`` or ``|act_vx| >= slope_min_speed_mps``),
+      - ``flat`` during mid-air drop-resets or post-flight (>=80 ms 4-wheel flight) landing absorption.
+    Strictly 0.0 on all stairs, boxes, rough, wave, crossfall, and normal grounded flat cruising/omni/yaw/standing.
+    """
+
+    def __init__(self, cfg, env):
+        super().__init__(cfg, env)
+
+    def reset(self, env_ids=None):
+        state = getattr(self._env, "_thunder_airborne_state", None)
+        if state is not None:
+            ids = env_indices(env_ids, state["air_time"].shape[0], state["air_time"].device)
+            state["air_time"][ids] = 0.0
+            state["landing_timer"][ids] = 0.0
+            state["all4_air"][ids] = False
+            state["in_landing"][ids] = False
+
+    def __call__(
+        self,
+        env,
+        asset_cfg,
+        sensor_cfg,
+        command_name: str = "base_velocity",
+        force_threshold: float = 10.0,
+        crest_max_vz_up_mps: float = RAMP_CREST_MAX_VZ_UP_MPS,
+        air_tilt_deadband_deg: float = RAMP_AIR_TILT_DEADBAND_DEG,
+        landing_window_s: float = RAMP_LANDING_WINDOW_S,
+        landing_min_air_s: float = RAMP_LANDING_MIN_AIR_S,
+        landing_impact_thresh_n: float = RAMP_LANDING_IMPACT_THRESH_N,
+        landing_impact_scale_n: float = RAMP_LANDING_IMPACT_SCALE_N,
+        landing_rebound_vz_mps: float = RAMP_LANDING_REBOUND_VZ_MPS,
+        slope_min_speed_mps: float = 1.50,
+        max_penalty: float = RAMP_FLIGHT_CONTROL_MAX_PENALTY,
+    ) -> torch.Tensor:
+        state = _update_and_get_airborne_state(
+            env,
+            sensor_cfg=sensor_cfg,
+            force_threshold=force_threshold,
+            min_air_s=landing_min_air_s,
+            landing_window_s=landing_window_s,
+        )
+        rdata = env.scene[asset_cfg.name].data
+        q_leg = tensor(rdata.joint_pos)[:, asset_cfg.joint_ids]
+        q_def = tensor(rdata.default_joint_pos)[:, asset_cfg.joint_ids]
+        dev, dt = q_leg.device, q_leg.dtype
+        n = q_leg.shape[0]
+        if state is None:
+            return torch.zeros(n, device=dev, dtype=dt)
+
+        all4_air = state["all4_air"]
+        in_landing = state["in_landing"]
+        air_time = state["air_time"]
+        n_gnd = state["n_gnd"]
+        drop_active = state["drop_active"]
+
+        on_ramp = _terrain_type_mask(env, RAMP_JUMP_TERRAINS)
+        on_slope = _terrain_type_mask(env, SLOPE_TERRAINS)
+        on_flat_t = _terrain_type_mask(env, ("flat",))
+
+        lv_b = tensor(rdata.root_lin_vel_b)
+        act_vx = lv_b[:, 0].to(dtype=dt)
+        lv_w_raw = getattr(rdata, "root_lin_vel_w", None)
+        vz_w = tensor(lv_w_raw)[:, 2].to(dtype=dt) if lv_w_raw is not None else lv_b[:, 2].to(dtype=dt)
+        wxy_sq = tensor(rdata.root_ang_vel_b)[:, :2].to(dtype=dt).square().sum(dim=1)
+
+        fast = act_vx.abs() >= float(slope_min_speed_mps)
+        cmd_mgr = getattr(env, "command_manager", None)
+        if cmd_mgr is not None:
+            cmd = cmd_mgr.get_command(command_name)
+            if cmd is not None and cmd.shape[1] >= 1:
+                fast = fast | (cmd[:, 0].abs() >= float(slope_min_speed_mps))
+        fast_slope = on_slope & fast
+
+        crest_domain = on_ramp | fast_slope
+        flight_domain = on_ramp | fast_slope | (on_flat_t & (drop_active | (air_time >= 0.06)))
+        landing_domain = on_ramp | on_slope | on_flat_t
+
+        # 1. Crest launch suppression ("飞坡压制"): curb upward ballistic pop-off & crest pitch/roll whip.
+        vz_up_exc = (vz_w - float(crest_max_vz_up_mps)).clamp_min(0.0)
+        crest_cost = 0.80 * vz_up_exc.square() + torch.where(n_gnd <= 2, 0.25 * wxy_sq, torch.zeros_like(wxy_sq))
+
+        # 2. Mid-air attitude & ready-to-land leg posture stabilization during 4-wheel flight.
+        grav_raw = getattr(rdata, "projected_gravity_b", None)
+        if grav_raw is not None:
+            g = tensor(grav_raw)
+            tilt = torch.atan2(torch.hypot(g[:, 0], g[:, 1]), (-g[:, 2]).clamp_min(1.0e-6))
+            tilt_exc = (tilt - math.radians(float(air_tilt_deadband_deg))).clamp_min(0.0) / math.radians(20.0)
+            air_tilt_cost = 2.50 * tilt_exc.square()
+        else:
+            air_tilt_cost = torch.zeros_like(wxy_sq)
+        air_pose_cost = 0.40 * (q_leg - q_def).square().mean(dim=1)
+        air_cost = air_tilt_cost + air_pose_cost + 0.20 * wxy_sq
+
+        # 3. Post-flight compliant landing shock absorption: peak wheel impact + anti-rebound bounce + rate damp.
+        sdata = env.scene.sensors[sensor_cfg.name].data
+        raw_hist = getattr(sdata, "net_normal_forces_w_history", None)
+        if raw_hist is not None:
+            peak_f = tensor(raw_hist)[:, :, sensor_cfg.body_ids, :].norm(dim=-1).amax(dim=1).to(dtype=dt)
+        else:
+            peak_f = state["forces"].to(dtype=dt)
+        imp_exc = ((peak_f - float(landing_impact_thresh_n)).clamp_min(0.0) / max(float(landing_impact_scale_n), 1.0)).square().sum(dim=1)
+        reb_exc = ((vz_w - float(landing_rebound_vz_mps)).clamp_min(0.0) / 0.60).square()
+        land_cost = 1.20 * imp_exc + 1.50 * reb_exc + 0.15 * wxy_sq
+
+        total = (
+            torch.where(crest_domain, crest_cost, torch.zeros_like(wxy_sq))
+            + torch.where(flight_domain & all4_air, air_cost, torch.zeros_like(wxy_sq))
+            + torch.where(landing_domain & in_landing, land_cost, torch.zeros_like(wxy_sq))
+        ).clamp(max=float(max_penalty))
+        ep_len = getattr(env, "episode_length_buf", None)
+        if ep_len is not None:
+            total = torch.where(ep_len <= 0, torch.zeros_like(total), total)
+        return total

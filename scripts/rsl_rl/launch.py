@@ -33,6 +33,7 @@ EVAL_TERRAINS = (
     "ramp_stair_split_up",
     "ramp_stair_split_down",
     "single_curb_step",
+    "ramp_jump_drop",
     "boxes",
     "random_rough",
     "slope_down",

@@ -33,6 +33,7 @@ from .terrain_builders import (
     build_moguls_wave_mesh,
     build_multiscale_rough_mesh,
     build_offset_pavers_mesh,
+    build_ramp_jump_drop_mesh,
     build_ramp_stair_split_mesh,
     build_rough_pyramid_slope_mesh,
     build_shallow_gutter_mesh,
@@ -76,6 +77,10 @@ class ThunderMeshTerrainCfg(terrain_gen.SubTerrainBaseCfg):
     max_stair_run: float = 4.80
     num_steps: int = 6
     curb_height_range: tuple[float, float] = (0.05, 0.22)
+    drop_height_range: tuple[float, float] = (0.18, 0.72)
+    ramp_length: float = 1.80
+    crest_length: float = 0.35
+    drop_only: bool = False
     angle_deg_range: tuple[float, float] = (2.0, 14.0)
     height_range: tuple[float, float] = (0.025, 0.085)
     depth_range: tuple[float, float] = (0.02, 0.07)
@@ -129,6 +134,18 @@ def single_curb_step_terrain(difficulty, cfg):
         size=tuple(float(v) for v in cfg.size),
         difficulty=difficulty,
         curb_height_range=tuple(float(v) for v in cfg.curb_height_range),
+    )
+    return [mesh], origin
+
+
+def ramp_jump_drop_terrain(difficulty, cfg):
+    mesh, origin = build_ramp_jump_drop_mesh(
+        size=tuple(float(v) for v in cfg.size),
+        difficulty=difficulty,
+        drop_height_range=tuple(float(v) for v in cfg.drop_height_range),
+        ramp_length=float(getattr(cfg, "ramp_length", 1.80)),
+        crest_length=float(getattr(cfg, "crest_length", 0.35)),
+        drop_only=bool(getattr(cfg, "drop_only", False)),
     )
     return [mesh], origin
 
@@ -261,6 +278,18 @@ class ThunderExactStairsGenerator(PerSubTerrainSlopeThresholdGenerator):
                 transform[:2, 3] = -float(cfg.size[0]) * 0.5, -float(cfg.size[1]) * 0.5
                 mesh.apply_transform(transform)
                 return mesh, np.asarray(origin, dtype=np.float64) + transform[:3, 3]
+
+        if getattr(cfg, "function", None) is ramp_jump_drop_terrain:
+            counts = getattr(self, "_ramp_jump_counts", None)
+            if counts is None:
+                counts = {}
+                self._ramp_jump_counts = counts
+            key = (id(cfg), round(float(difficulty), 6))
+            col_idx = counts.get(key, 0)
+            counts[key] = col_idx + 1
+            local_cfg = copy.copy(cfg)
+            local_cfg.drop_only = (col_idx % 2) == 1
+            return super()._get_terrain_mesh(difficulty, local_cfg)
 
         if getattr(cfg, "function", None) in (bounded_boxes_terrain, multiscale_rough_terrain, corridor_stairs_terrain):
             local_cfg = copy.copy(cfg)
@@ -466,6 +495,13 @@ def fresh_terrain_cfg():
                 proportion=p["single_curb_step"],
                 function=single_curb_step_terrain,
                 curb_height_range=(0.05, 0.22),
+            ),
+            "ramp_jump_drop": ThunderMeshTerrainCfg(
+                proportion=p["ramp_jump_drop"],
+                function=ramp_jump_drop_terrain,
+                drop_height_range=(0.18, 0.72),
+                ramp_length=1.80,
+                crest_length=0.35,
             ),
             "boxes": ThunderMeshTerrainCfg(
                 proportion=p["boxes"],

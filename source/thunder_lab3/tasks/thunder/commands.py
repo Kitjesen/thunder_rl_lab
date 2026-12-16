@@ -32,6 +32,7 @@ from .config import (
     FLAT_LOW_SPEED_BAND_PROB,
     FLAT_LOW_SPEED_RANGE_MPS,
     FLAT_OMNI_STRAFE_PROB,
+    FLAT_PURE_YAW_BAND_PROB,
     OMNI_TO_STOP_SNAP_PROB,
     PURE_YAW_SPIN_PROB,
     STAIR_COMMAND_RANGES,
@@ -71,6 +72,7 @@ from .config import (
 )
 from .mdp.terms import (
     CROSSFALL_TERRAINS,
+    RAMP_JUMP_TERRAINS,
     SLOPE_TERRAINS,
     TerrainProgress,
     _terrain_type_mask,
@@ -94,6 +96,7 @@ TERRAIN_COMMAND_SOURCE = {
     "ramp_stair_split_up": "stairs_up",
     "ramp_stair_split_down": "stairs_down",
     "single_curb_step": "small_squares",
+    "ramp_jump_drop": "flat",
     "boxes": "small_squares",
     "random_rough": "rough_slope",
     "hf_pyramid_slope": "slope_down",
@@ -125,6 +128,9 @@ TERRAIN_COMMAND_OVERRIDES = {
     "ramp_stair_split_up": {"lin_vel_x": (-0.75, 1.0), "lin_vel_y": (-0.4, 0.4), "ang_vel_yaw": (-0.8, 0.8)},
     "ramp_stair_split_down": {"lin_vel_x": (-0.75, 1.0), "lin_vel_y": (-0.4, 0.4), "ang_vel_yaw": (-0.8, 0.8)},
     "single_curb_step": {"lin_vel_x": (-1.2, 1.5), "lin_vel_y": (-0.5, 0.5), "ang_vel_yaw": (-1.0, 1.0)},
+    "ramp_jump_drop": {"lin_vel_x": (0.8, 3.5), "lin_vel_y": (-0.30, 0.30), "ang_vel_yaw": (-0.45, 0.45)},
+    "hf_pyramid_slope": {"lin_vel_x": (-2.0, 3.2), "lin_vel_y": (-0.6, 0.6), "ang_vel_yaw": (-1.5, 1.5)},
+    "hf_pyramid_slope_inv": {"lin_vel_x": (-2.0, 3.2), "lin_vel_y": (-0.6, 0.6), "ang_vel_yaw": (-1.5, 1.5)},
     "crossfall": {"lin_vel_x": (-1.2, 1.4), "lin_vel_y": (-0.4, 0.4), "ang_vel_yaw": (-0.8, 0.8)},
     "skew_threshold": {"lin_vel_x": (-1.2, 1.4), "lin_vel_y": (-0.35, 0.35), "ang_vel_yaw": (-0.8, 0.8)},
     "shallow_gutter": {"lin_vel_x": (-1.2, 1.3), "lin_vel_y": (-0.35, 0.35), "ang_vel_yaw": (-0.8, 0.8)},
@@ -482,13 +488,13 @@ class ThunderRLGymVelocityCommand(TerrainProgress, RLGymVelCommand):
                     ).uniform_(1.5, 2.5)
                     burst_mask = burst_mask | omni_stop_mask
 
-        # Dedicated flat low-speed straight cruising band ([0.25, 1.15] m/s) shattering the 24:1
-        # stair-only blind prior inside cmd_vx <= 1.0 m/s, plus dedicated flat omnidirectional
-        # pure-lateral (+-0.25..1.00 m/s) and 4-quadrant diagonal (+-vx, +-vy) sampling so |vy| > 0.6
-        # never starves under limit_vel(vy=[0]) / aggressive_bursts / command_clip_rules.
+        # Dedicated flat low-speed straight cruising band ([0.25, 1.15] m/s), dense omnidirectional
+        # pure-lateral (+-0.25..1.00 m/s) & 4-quadrant diagonals, AND dedicated full-spectrum flat pure-yaw
+        # (+-0.35..2.20 rad/s) sampling so slow/mid/fast strafe & spin never starve under limit_vel or bursts.
         flat_low_prob = float(getattr(self.cfg, "flat_low_speed_band_prob", FLAT_LOW_SPEED_BAND_PROB))
         flat_omni_prob = float(getattr(self.cfg, "flat_omni_strafe_prob", FLAT_OMNI_STRAFE_PROB))
-        if flat_low_prob > 0.0 or flat_omni_prob > 0.0:
+        flat_yaw_prob = float(getattr(self.cfg, "flat_pure_yaw_band_prob", FLAT_PURE_YAW_BAND_PROB))
+        if flat_low_prob > 0.0 or flat_omni_prob > 0.0 or flat_yaw_prob > 0.0:
             on_flat = _terrain_type_mask(self._env, ("flat",))[ids] & (~stair_mask)
             flat_band_elig = (
                 on_flat
@@ -521,11 +527,11 @@ class ThunderRLGymVelocityCommand(TerrainProgress, RLGymVelCommand):
                 om_ids = ids[flat_omni_mask]
                 k_om = len(om_ids)
                 dt_om = self.velocity_command_b.dtype
-                is_pure_lat = torch.rand(k_om, device=self.device, dtype=dt_om) < 0.50
+                is_pure_lat = torch.rand(k_om, device=self.device, dtype=dt_om) < 0.55
                 vy_sign = torch.where(torch.rand(k_om, device=self.device, dtype=dt_om) < 0.5, -1.0, 1.0)
-                hi_lat = torch.rand(k_om, device=self.device, dtype=dt_om) < 0.65
-                lat_lo = 0.25 + 0.30 * torch.rand(k_om, device=self.device, dtype=dt_om)
-                lat_hi = 0.55 + 0.45 * torch.rand(k_om, device=self.device, dtype=dt_om)
+                hi_lat = torch.rand(k_om, device=self.device, dtype=dt_om) < 0.60
+                lat_lo = 0.25 + 0.25 * torch.rand(k_om, device=self.device, dtype=dt_om)
+                lat_hi = 0.50 + 0.50 * torch.rand(k_om, device=self.device, dtype=dt_om)
                 pure_vy = vy_sign * torch.where(hi_lat, lat_hi, lat_lo)
                 diag_vx_sign = torch.where(torch.rand(k_om, device=self.device, dtype=dt_om) < 0.5, -1.0, 1.0)
                 diag_vx = diag_vx_sign * (0.40 + 1.40 * torch.rand(k_om, device=self.device, dtype=dt_om))
@@ -550,6 +556,64 @@ class ThunderRLGymVelocityCommand(TerrainProgress, RLGymVelCommand):
                         self.velocity_command_b, om_ids, self.cfg.command_clip_rules
                     )
                     self._requested_velocity_command_b[om_ids] = self.velocity_command_b[om_ids]
+
+            flat_yaw_mask = (
+                flat_band_elig
+                & (u_fb >= flat_low_prob + flat_omni_prob)
+                & (u_fb < flat_low_prob + flat_omni_prob + flat_yaw_prob)
+                if flat_yaw_prob > 0.0
+                else torch.zeros(len(ids), dtype=torch.bool, device=self.device)
+            )
+            if bool(flat_yaw_mask.any()):
+                fy_ids = ids[flat_yaw_mask]
+                k_fy = len(fy_ids)
+                dt_fy = self.velocity_command_b.dtype
+                fy_sign = torch.where(torch.rand(k_fy, device=self.device, dtype=dt_fy) < 0.5, -1.0, 1.0)
+                fy_fast = torch.rand(k_fy, device=self.device, dtype=dt_fy) < 0.50
+                fy_lo = 0.35 + 0.95 * torch.rand(k_fy, device=self.device, dtype=dt_fy)
+                fy_hi = 1.30 + 0.95 * torch.rand(k_fy, device=self.device, dtype=dt_fy)
+                fy_cmd = torch.zeros((k_fy, 3), device=self.device, dtype=dt_fy)
+                fy_cmd[:, 2] = (fy_sign * torch.where(fy_fast, fy_hi, fy_lo)).clamp(
+                    self._env_command_ranges[fy_ids, 2, 0], self._env_command_ranges[fy_ids, 2, 1]
+                )
+                self.velocity_command_b[fy_ids] = fy_cmd
+                self._requested_velocity_command_b[fy_ids] = fy_cmd
+                if getattr(self.cfg, "command_clip_rules", None):
+                    _apply_command_clip_rules(
+                        self.velocity_command_b, fy_ids, self.cfg.command_clip_rules
+                    )
+                    self._requested_velocity_command_b[fy_ids] = self.velocity_command_b[fy_ids]
+
+        # Dedicated +X high-speed charging commands on ramp_jump_drop corridors (1.2..3.5 m/s)
+        on_rjd = _terrain_type_mask(self._env, RAMP_JUMP_TERRAINS)[ids]
+        if bool(on_rjd.any()):
+            rjd_ids = ids[on_rjd]
+            k_rjd = len(rjd_ids)
+            dt_rjd = self.velocity_command_b.dtype
+            rjd_vx = 1.20 + 2.30 * torch.rand(k_rjd, device=self.device, dtype=dt_rjd)
+            rjd_straight = torch.rand(k_rjd, device=self.device, dtype=dt_rjd) < 0.75
+            rjd_vy = torch.where(
+                rjd_straight,
+                torch.zeros_like(rjd_vx),
+                (-0.25 + 0.50 * torch.rand(k_rjd, device=self.device, dtype=dt_rjd)),
+            )
+            rjd_wz = torch.where(
+                rjd_straight,
+                torch.zeros_like(rjd_vx),
+                (-0.30 + 0.60 * torch.rand(k_rjd, device=self.device, dtype=dt_rjd)),
+            )
+            rjd_cmd = torch.zeros((k_rjd, 3), device=self.device, dtype=dt_rjd)
+            rjd_cmd[:, 0] = rjd_vx.clamp(
+                self._env_command_ranges[rjd_ids, 0, 0], self._env_command_ranges[rjd_ids, 0, 1]
+            )
+            rjd_cmd[:, 1] = rjd_vy.clamp(
+                self._env_command_ranges[rjd_ids, 1, 0], self._env_command_ranges[rjd_ids, 1, 1]
+            )
+            rjd_cmd[:, 2] = rjd_wz.clamp(
+                self._env_command_ranges[rjd_ids, 2, 0], self._env_command_ranges[rjd_ids, 2, 1]
+            )
+            self.velocity_command_b[rjd_ids] = rjd_cmd
+            self._requested_velocity_command_b[rjd_ids] = rjd_cmd
 
         # Real mid-stair operator maneuvers (e-stop, instant +vx <-> -vx reversal, spot yaw, slow creep).
         # Short initial approach hold (2.2-4.2 s) ensures mid-stair resamples actually fire while ON steps 3-9
@@ -957,4 +1021,5 @@ class ThunderRLGymVelocityCommandCfg(RLGymVelCommandCfg):
     stair_straight_cmd_prob: float = STAIR_STRAIGHT_CMD_PROB
     flat_low_speed_band_prob: float = FLAT_LOW_SPEED_BAND_PROB
     flat_omni_strafe_prob: float = FLAT_OMNI_STRAFE_PROB
+    flat_pure_yaw_band_prob: float = FLAT_PURE_YAW_BAND_PROB
     omni_to_stop_snap_prob: float = OMNI_TO_STOP_SNAP_PROB
