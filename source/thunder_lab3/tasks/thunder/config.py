@@ -13,11 +13,11 @@ import numpy as np
 import torch
 
 # Release version, task & schema identifiers
-VERSION = "0.0.17a"
+VERSION = "0.0.17b"
 LOCOMOTION_TASK_ID = "Thunder-Locomotion-v0"
 LEGACY_TASK_ID = "Thunder-Newpose-Newton3-v0"
 EXPERIMENT_NAME = "thunder_locomotion"
-TERRAIN_SCHEMA = "thunder_locomotion_v0_0_17a"
+TERRAIN_SCHEMA = "thunder_locomotion_v0_0_17b"
 PHYSICS_SCHEMA = "newton_mjwarp_triangle_v1"
 
 # PPO / MoE-CTS anti-divergence, annealing & blind-student balance
@@ -85,7 +85,7 @@ SPLIT_FRICTION_LOW_RANGE = (0.25, 0.45)    # Slick side of L/R split-mu contact 
 SPLIT_FRICTION_HIGH_RANGE = (0.85, 1.25)   # Dry high-grip side of L/R split-mu contact surface
 NORMAL_FLOOR_FRICTION_RANGE = (0.70, 1.60) # Covers dry indoor floor, asphalt, concrete, and rough stone
 PER_SHAPE_FRICTION_JITTER_RANGE = (0.95, 1.05)  # Shared per-env floor mu across all 4 wheels + subtle per-tire wear jitter
-BASE_MASS_ADD_RANGE_KG = (-3.0, 16.0)      # Taishan porter & C6_03 endurance payload DR (46-65 kg total, covers +15 kg mountain pack!)
+BASE_MASS_ADD_RANGE_KG = (-3.0, 8.0)       # Balanced Taishan payload DR (46-57 kg, +8 kg real pack) without +0.25 rad nominal preload bias!
 OTHER_MASS_SCALE_RANGE = (0.85, 1.15)      # Link mass uncertainty
 INERTIA_SCALE_RANGE = (0.80, 1.20)         # Diagonal inertia uncertainty affecting pitch/roll angular inertia
 BODY_COM_X_RANGE_M = (-0.08, 0.08)         # Aggressive forward/aft CoM shift (battery/payload mount tolerances)
@@ -94,7 +94,7 @@ BODY_COM_Z_RANGE_M = (-0.04, 0.04)
 LEG_STIFFNESS_SCALE_RANGE = (0.75, 1.35)   # Wide Kp DR covering stiff/high-gain hardware & thermal drift
 LEG_DAMPING_SCALE_RANGE = (0.55, 1.35)     # Down to 0.55x Kd forces active virtual damping against 4-5 Hz buzz
 WHEEL_DAMPING_SCALE_RANGE = (0.65, 1.35)   # Wider wheel velocity-loop damping robustness
-MOTOR_STRENGTH_EFFORT_SCALE_RANGE = (0.80, 1.10)  # Realistic 44V sag headroom paired safely with +16 kg Taishan payload DR
+MOTOR_STRENGTH_EFFORT_SCALE_RANGE = (0.85, 1.15)  # Symmetric mean-1.00 motor-strength DR (zero systematic motor-weakness bias)
 # Official RoboStride RS04 (12 legs, 9:1 planetary, 48V) & RS02 (4 wheels, 7.75:1 planetary, 48V) datasheet parameters
 LEG_NOMINAL_EFFORT_LIMIT_NM = 120.0        # RS04 peak torque (90 Apk, MIT T_MAX=120 Nm; rated continuous 40 Nm @ 27 Apk)
 LEG_SATURATION_EFFORT_NM = 240.0           # RS04 48V DC-motor stall intercept (120 Nm plateau to 10.47 rad/s, 39.4 Nm @ 167 rpm, 0 @ 200 rpm)
@@ -143,7 +143,8 @@ STANDSTILL_TO_STRAFE_MAX_MPS = 1.00
 FLAT_LOW_SPEED_BAND_PROB = 0.18            # 18% of flat non-burst moving resamples sample straight [0.25, 1.15] m/s, preserving 32% high-speed flat sprint share
 FLAT_LOW_SPEED_RANGE_MPS = (0.25, 1.15)    # Exact overlap band with stair commands (0.3/0.6/0.8/1.0 m/s) eliminating flat crouch & phantom-wall retreat
 FLAT_OMNI_STRAFE_PROB = 0.32               # 32% of flat non-burst moving resamples cover pure lateral +-0.25..1.00 & 4-quadrant diagonals
-FLAT_PURE_YAW_BAND_PROB = 0.18             # 18% of flat non-burst moving resamples cover full +-0.35..2.20 rad/s pure-yaw spectrum (leaves 32% for high-speed vx=1.5..4.2)
+FLAT_PURE_YAW_BAND_PROB = 0.18             # 18% of flat non-burst moving resamples cover full +-0.35..2.20 rad/s pure-yaw spectrum
+FLAT_HIGH_SPEED_STRAIGHT_PROB = 0.18       # 18% pure straight flat sprints (vx=+2.0..+3.6 / -2.0..-1.5, vy=wz=0) immunizing (v=0,cmd=3.0) step launch!
 OMNI_TO_STOP_SNAP_PROB = 0.24              # 24% of flat resamples from active lateral/pure-yaw snap directly to (0,0,0) for velvet zero-jolt stops
 STAIR_MID_STOP_PROB = 0.12                 # Legacy mid-stair stop-and-go probability retained for CLI/unit compatibility
 STAIR_MID_STOP_MIN_S = 1.5
@@ -473,24 +474,24 @@ OMNI_REF_TRACK_CONTACT_GRACE = 0.05          # +-5% cycle transition grace aroun
 OMNI_REF_TRACK_LIFT_STD_M = 0.025            # 2.5 cm Gaussian width on wheel lift arc tracking (4.0 -> 7.0 cm)
 OMNI_REF_TRACK_JOINT_STD_RAD = 0.26          # 0.26 rad (~15 deg) crisp Gaussian width on 12-DOF analytical IK tracking (physics-safe compliance)
 
-# High-speed ramp launch crest suppression ("飞坡压制"), gap anti-plunge, & active deep-knee drop absorption (v0.0.17a)
-DROP_RESET_FLAT_PROB = 0.08                  # 8% of flat resets drop from 0.22-0.72 m (keeps 92% clean flat sprints/stops & lowers body_inverted)
+# High-speed ramp launch crest suppression ("飞坡压制"), gap anti-plunge, & active deep-knee drop absorption (v0.0.17b)
+DROP_RESET_FLAT_PROB = 0.10                  # 10% of flat resets drop upright from 0.22-0.72 m to drill deep cat-crouch shock absorption
 DROP_RESET_RAMP_PROB = 0.22                  # 22% of ramp_jump_drop resets start mid-air above landing runway to drill deep knee-flex landings
 DROP_RESET_HEIGHT_RANGE_M = (0.22, 0.72)     # Full airborne drop height range above ground (m) covering 35/55/70 cm shock-absorption landings
 DROP_RESET_VX_RANGE_MPS = (0.0, 2.6)         # Initial forward launch speed range on airborne drop resets (leaves 3.0+ grounded sprint unpolluted)
 DROP_RESET_VY_RANGE_MPS = (-0.40, 0.40)      # Initial lateral drift speed range on airborne drop resets
-DROP_RESET_ROLL_MAX_RAD = math.radians(12.0) # Controlled airborne roll perturbation on drop resets (reduces unrecoverable freak drop flips)
-DROP_RESET_PITCH_MAX_RAD = math.radians(14.0)# Controlled airborne pitch perturbation on drop resets
+DROP_RESET_ROLL_MAX_RAD = math.radians(10.0) # Controlled upright airborne roll perturbation on drop resets
+DROP_RESET_PITCH_MAX_RAD = math.radians(12.0)# Controlled upright airborne pitch perturbation on drop resets
 RAMP_FLIGHT_CONTROL_WEIGHT = -1.15           # Stronger unsaturated Huber impact + active knee-flex landing cushion + gap single-axle anti-plunge guard
 RAMP_CREST_MAX_VZ_UP_MPS = 0.45              # Free uphill rolling (n_gnd>=3 pays 0.0); curbs >0.45 m/s upward ballistic pop-off strictly when n_gnd<=2
 RAMP_AIR_TILT_DEADBAND_DEG = 16.0            # Free mid-air pitch/roll up to 16 deg; suppresses backflip/endo-flip beyond 16 deg
-RAMP_AIR_PREFLEX_CALF_DELTA_RAD = 0.22       # Pre-flexes |calf| by -0.22 rad during vz<-0.80 m/s free fall so PD spring doesn't lock straight on touchdown
+RAMP_AIR_PREFLEX_CALF_DELTA_RAD = 0.34       # Exact IK +5 cm cat-crouch pre-flex (-0.34 calf, +0.15 thigh) during vz<-0.60 free fall beating 40 ms PD lag!
 RAMP_LANDING_WINDOW_S = 0.45                 # Post-flight compliant knee-flex shock-absorption window (s)
 RAMP_LANDING_MIN_AIR_S = 0.08                # Minimum 4-wheel flight duration (80 ms) qualifying as a jump/drop landing on flat/slopes
 RAMP_LANDING_IMPACT_THRESH_N = 380.0         # Sharper per-wheel impact threshold (N) driving active knee yield from 7000-11800 N -> <4500 N
 RAMP_LANDING_IMPACT_SCALE_N = 380.0          # C1 Huber linear-knee scale (live unsaturated gradient from 380 N all the way past 11000 N!)
-RAMP_LANDING_STIFF_CALF_MAX_RAD = 1.48       # Active landing knee-flex guide: penalizes stiff |calf|>1.48 rad during >650 N drop impact (floor 1.00 rad prevents belly slam)
-RAMP_GAP_FRONT_PLUNGE_CALF_MARGIN_RAD = 0.10 # Single-axle gap anti-plunge margin: prevents unloaded front wheels extending downward into 35-40 cm chasm gaps!
+RAMP_LANDING_STIFF_CALF_MAX_RAD = 1.45       # Active landing knee-flex guide: penalizes stiff |calf|>1.45 rad during drop impact (floor 1.00 rad guards belly)
+RAMP_GAP_FRONT_PLUNGE_CALF_MARGIN_RAD = 0.36 # Single-axle chasm tuck: pulls unloaded front calves <=1.60 rad (+6.5 cm wheel lift above 35 cm far lip!)
 RAMP_LANDING_REBOUND_VZ_MPS = 0.25           # Post-landing upward rebound velocity threshold curbing pogo-stick bounce after drop touchdown
 RAMP_FLIGHT_CONTROL_MAX_PENALTY = 160.0      # High unsaturated cap so 10000 N rigid slam strongly loses to 3500 N compliant knee-flex catch
 RAMP_LANDING_REGEN_BUS_THRESH_W = 1200.0     # Realistic drop-absorption bus regen ceiling (338 J / 0.14 s knee stroke) during compliant landing window

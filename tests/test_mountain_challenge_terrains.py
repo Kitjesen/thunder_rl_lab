@@ -74,12 +74,12 @@ class MountainChallengeTerrainsTests(unittest.TestCase):
         self.assertGreater(float(m9.bounds[1, 2]), float(m0.bounds[1, 2]) + 0.08)
         self.assertGreaterEqual(float(m9.bounds[1, 2]), 0.15)
 
-        # 3. Elevated platform + chasm gaps grow from 0.25 -> 0.80 m height & 0.14 -> 0.40 m gap
+        # 3. Elevated platform + chasm gaps grow from 0.25 -> 0.70 m height & 0.14 -> 0.38 m gap
         p0, po0 = build_mountain_platform_gap_mesh(size, 0.0)
         p9, po9 = build_mountain_platform_gap_mesh(size, 1.0)
         self.assertAlmostEqual(float(po0[2]), 0.25, places=6)
-        self.assertAlmostEqual(float(po9[2]), 0.80, places=6)
-        self.assertAlmostEqual(float(p9.bounds[1, 2]), 0.80, places=6)
+        self.assertAlmostEqual(float(po9[2]), 0.70, places=6)
+        self.assertAlmostEqual(float(p9.bounds[1, 2]), 0.70, places=6)
 
         # 4. Taishan ancient irregular stairs: non-uniform step widths & heights, clean z=0 exit
         t0, to0 = build_taishan_irregular_stairs_mesh(size, 0.0, inverted=True)

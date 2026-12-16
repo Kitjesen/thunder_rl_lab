@@ -601,15 +601,15 @@ def fresh_terrain_cfg():
             "mountain_platform_gap": ThunderMeshTerrainCfg(
                 proportion=p["mountain_platform_gap"],
                 function=mountain_platform_gap_terrain,
-                platform_height_range=(0.25, 0.75),
-                gap_width_range=(0.14, 0.40),
+                platform_height_range=(0.25, 0.70),
+                gap_width_range=(0.14, 0.38),
                 gap_depth=0.35,
             ),
             "mountain_boulder_log": ThunderMeshTerrainCfg(
                 proportion=p["mountain_boulder_log"],
                 function=mountain_boulder_log_terrain,
                 boulder_height_range=(0.05, 0.17),
-                log_height_range=(0.07, 0.18),
+                log_height_range=(0.07, 0.20),
             ),
             "mountain_scree_slope": ThunderMeshTerrainCfg(
                 proportion=p["mountain_scree_slope"],

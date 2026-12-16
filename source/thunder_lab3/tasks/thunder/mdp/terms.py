@@ -1223,11 +1223,20 @@ def _airborne_landing_exempt_mask(
     all4_air = state["all4_air"]
     in_landing = state["in_landing"]
     drop_active = state["drop_active"]
-    if not (bool(all4_air.any()) or bool(in_landing.any())):
+    n_gnd = state["n_gnd"]
+    if not (bool(all4_air.any()) or bool(in_landing.any()) or bool((n_gnd <= 2).any())):
         return None, None, None
     on_ramp = _terrain_type_mask(env, RAMP_JUMP_TERRAINS)
+    on_gap = _terrain_type_mask(env, ("mountain_platform_gap",))
     on_slope = _terrain_type_mask(env, SLOPE_TERRAINS)
     on_flat_t = _terrain_type_mask(env, ("flat",))
+    forces_now = state["forces"]
+    front_air_gap = (
+        on_gap
+        & (forces_now[:, 0] < 10.0)
+        & (forces_now[:, 1] < 10.0)
+        & ((forces_now[:, 2] >= 10.0) | (forces_now[:, 3] >= 10.0))
+    ) if forces_now.shape[1] >= 4 else torch.zeros_like(all4_air)
     on_fast_slope = torch.zeros_like(on_slope)
     if bool(on_slope.any()):
         fast = torch.zeros_like(on_slope)
@@ -1251,7 +1260,7 @@ def _airborne_landing_exempt_mask(
         if lv_raw is not None:
             fast = fast | (tensor(lv_raw)[:, 0].abs() >= float(slope_min_speed_mps))
         on_fast_slope = on_slope & fast
-    exempt_air = all4_air & (on_ramp | on_fast_slope | (on_flat_t & drop_active))
+    exempt_air = (all4_air & (on_ramp | on_fast_slope | (on_flat_t & drop_active))) | front_air_gap
     exempt_land = in_landing & (on_ramp | on_slope | on_flat_t)
     exempt_any = exempt_air | exempt_land
     if not bool(exempt_any.any()):
@@ -1385,8 +1394,7 @@ def flat_rolling_posture_l1(env, asset_cfg, command_name='base_velocity', flat_m
     )
     exempt_any, exempt_air, exempt_land = _airborne_landing_exempt_mask(env, command_name)
     if exempt_any is not None:
-        scale = torch.where(exempt_land, torch.zeros_like(scale), scale)
-        scale = torch.where(exempt_air, torch.minimum(scale, torch.full_like(scale, 1.5)), scale)
+        scale = torch.where(exempt_any, torch.zeros_like(scale), scale)
     return scale * dev
 
 
@@ -5785,11 +5793,11 @@ class RampFlightAndLandingControl(ManagerTermBase):
             front_air_rear_gnd = on_ramp & (~gnd_w[:, 0]) & (~gnd_w[:, 1]) & (gnd_w[:, 2] | gnd_w[:, 3]) & (act_vx >= 1.20)
             plunge_lim = c_def_ext[:, :2] - float(gap_front_plunge_calf_margin_rad)
             plunge_exc = (c_ext[:, :2] - plunge_lim).clamp_min(0.0)
-            gap_plunge_cost = torch.where(front_air_rear_gnd, 12.0 * plunge_exc.square().sum(dim=1), torch.zeros_like(wxy_sq))
+            gap_plunge_cost = torch.where(front_air_rear_gnd, 28.0 * plunge_exc.square().sum(dim=1), torch.zeros_like(wxy_sq))
         else:
             gap_plunge_cost = torch.zeros_like(wxy_sq)
 
-        # 2. Mid-air attitude & pre-cushioned ready-to-absorb knee posture during 4-wheel flight.
+        # 2. Mid-air attitude & exact-IK pre-cushioned ready-to-absorb cat-crouch posture during 4-wheel flight.
         grav_raw = getattr(rdata, "projected_gravity_b", None)
         if grav_raw is not None:
             g = tensor(grav_raw)
@@ -5803,12 +5811,15 @@ class RampFlightAndLandingControl(ManagerTermBase):
             land_tilt_cost = torch.zeros_like(wxy_sq)
         if has_calves and float(air_preflex_calf_delta_rad) > 0.0:
             q_air_tgt = q_def.clone()
-            falling = (vz_w < -0.80).unsqueeze(1)
-            preflex_shift = float(air_preflex_calf_delta_rad) * calf_signs.unsqueeze(0)
-            q_air_tgt[:, calf_idx] = torch.where(falling, q_def[:, calf_idx] - preflex_shift, q_def[:, calf_idx])
-            air_pose_cost = 1.0 * (q_leg - q_air_tgt).square().mean(dim=1)
+            falling = (vz_w < -0.60).unsqueeze(1)
+            preflex_calf = float(air_preflex_calf_delta_rad) * calf_signs.unsqueeze(0)
+            preflex_thigh = (0.45 * float(air_preflex_calf_delta_rad)) * calf_signs.unsqueeze(0)
+            thigh_idx = (1, 4, 7, 10)
+            q_air_tgt[:, calf_idx] = torch.where(falling, q_def[:, calf_idx] - preflex_calf, q_def[:, calf_idx])
+            q_air_tgt[:, thigh_idx] = torch.where(falling, q_def[:, thigh_idx] + preflex_thigh, q_def[:, thigh_idx])
+            air_pose_cost = 8.0 * (q_leg - q_air_tgt).square().mean(dim=1)
         else:
-            air_pose_cost = 1.0 * (q_leg - q_def).square().mean(dim=1)
+            air_pose_cost = 4.0 * (q_leg - q_def).square().mean(dim=1)
         air_cost = air_tilt_cost + air_pose_cost + 0.60 * wxy_sq
 
         # 3. Post-flight active deep-knee compliant landing shock absorption:
@@ -5822,11 +5833,11 @@ class RampFlightAndLandingControl(ManagerTermBase):
         u_imp = (peak_f - float(landing_impact_thresh_n)).clamp_min(0.0) / max(float(landing_impact_scale_n), 1.0)
         imp_huber = torch.where(u_imp <= 1.0, u_imp.square(), 2.0 * u_imp - 1.0).sum(dim=1)
         if has_calves and float(landing_stiff_calf_max_rad) > 0.0:
-            # During initial impact absorption (first ~0.23 s of landing window OR any >650 N wheel impact),
-            # penalize rigid straight knees (> landing_stiff_calf_max_rad) so PD target yields smoothly to absorb energy.
-            in_absorb_phase = (peak_f.amax(dim=1) > 650.0) | ((land_timer > 0.22) & (drop_active | on_ramp))
+            # During initial impact absorption (first ~0.23 s of landing window OR any >550 N wheel impact),
+            # strongly penalize rigid straight knees (> landing_stiff_calf_max_rad) so PD target yields smoothly to absorb energy.
+            in_absorb_phase = (peak_f.amax(dim=1) > 550.0) | ((land_timer > 0.22) & (drop_active | on_ramp))
             stiff_exc = (c_ext - float(landing_stiff_calf_max_rad)).clamp_min(0.0)
-            stiff_knee_cost = torch.where(in_absorb_phase, 6.0 * stiff_exc.square().mean(dim=1), torch.zeros_like(wxy_sq))
+            stiff_knee_cost = torch.where(in_absorb_phase, 24.0 * stiff_exc.square().mean(dim=1), torch.zeros_like(wxy_sq))
         else:
             stiff_knee_cost = torch.zeros_like(wxy_sq)
         reb_exc = ((vz_w - float(landing_rebound_vz_mps)).clamp_min(0.0) / 0.50).square()

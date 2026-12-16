@@ -29,6 +29,7 @@ from .config import (
     AGGRESSIVE_BURST_MIN_SPEED_ITER,
     AGGRESSIVE_BURST_PROB,
     CORRIDOR_APPROACH_MAX_WZ_RAD_S,
+    FLAT_HIGH_SPEED_STRAIGHT_PROB,
     FLAT_LOW_SPEED_BAND_PROB,
     FLAT_LOW_SPEED_RANGE_MPS,
     FLAT_OMNI_STRAFE_PROB,
@@ -508,7 +509,8 @@ class ThunderRLGymVelocityCommand(TerrainProgress, RLGymVelCommand):
         flat_low_prob = float(getattr(self.cfg, "flat_low_speed_band_prob", FLAT_LOW_SPEED_BAND_PROB))
         flat_omni_prob = float(getattr(self.cfg, "flat_omni_strafe_prob", FLAT_OMNI_STRAFE_PROB))
         flat_yaw_prob = float(getattr(self.cfg, "flat_pure_yaw_band_prob", FLAT_PURE_YAW_BAND_PROB))
-        if flat_low_prob > 0.0 or flat_omni_prob > 0.0 or flat_yaw_prob > 0.0:
+        flat_sprint_prob = float(getattr(self.cfg, "flat_high_speed_straight_prob", FLAT_HIGH_SPEED_STRAIGHT_PROB))
+        if flat_low_prob > 0.0 or flat_omni_prob > 0.0 or flat_yaw_prob > 0.0 or flat_sprint_prob > 0.0:
             on_flat = _terrain_type_mask(self._env, ("flat",))[ids] & (~stair_mask)
             flat_band_elig = (
                 on_flat
@@ -598,8 +600,32 @@ class ThunderRLGymVelocityCommand(TerrainProgress, RLGymVelCommand):
                     )
                     self._requested_velocity_command_b[fy_ids] = self.velocity_command_b[fy_ids]
 
-        # Dedicated +X high-speed charging commands on ramp_jump_drop & mountain_platform_gap corridors
-        # (1.8..3.0 m/s on ramps; 2.0..3.1 m/s on chasm-gap platforms to carry clean bridging momentum).
+            flat_sprint_mask = (
+                flat_band_elig
+                & (u_fb >= flat_low_prob + flat_omni_prob + flat_yaw_prob)
+                & (u_fb < flat_low_prob + flat_omni_prob + flat_yaw_prob + flat_sprint_prob)
+                if flat_sprint_prob > 0.0
+                else torch.zeros(len(ids), dtype=torch.bool, device=self.device)
+            )
+            if bool(flat_sprint_mask.any()):
+                fs_ids = ids[flat_sprint_mask]
+                k_fs = len(fs_ids)
+                dt_fs = self.velocity_command_b.dtype
+                fs_fwd = torch.rand(k_fs, device=self.device, dtype=dt_fs) < 0.85
+                fs_vx = torch.where(
+                    fs_fwd,
+                    2.00 + 1.60 * torch.rand(k_fs, device=self.device, dtype=dt_fs),
+                    -(1.50 + 0.50 * torch.rand(k_fs, device=self.device, dtype=dt_fs)),
+                )
+                fs_cmd = torch.zeros((k_fs, 3), device=self.device, dtype=dt_fs)
+                fs_cmd[:, 0] = fs_vx.clamp(
+                    self._env_command_ranges[fs_ids, 0, 0], self._env_command_ranges[fs_ids, 0, 1]
+                )
+                self.velocity_command_b[fs_ids] = fs_cmd
+                self._requested_velocity_command_b[fs_ids] = fs_cmd
+
+        # Dedicated +X high-speed charging commands on ramp_jump_drop (1.8..3.0 m/s) &
+        # mountain_platform_gap (1.85..2.65 m/s, disjoint from >=2.8 m/s flat sprints!).
         on_rjd = _terrain_type_mask(self._env, RAMP_JUMP_TERRAINS)[ids]
         if bool(on_rjd.any()):
             rjd_ids = ids[on_rjd]
@@ -608,7 +634,7 @@ class ThunderRLGymVelocityCommand(TerrainProgress, RLGymVelCommand):
             on_gap_sub = _terrain_type_mask(self._env, ("mountain_platform_gap",))[rjd_ids]
             rjd_vx = torch.where(
                 on_gap_sub,
-                2.00 + 1.10 * torch.rand(k_rjd, device=self.device, dtype=dt_rjd),
+                1.85 + 0.80 * torch.rand(k_rjd, device=self.device, dtype=dt_rjd),
                 1.80 + 1.20 * torch.rand(k_rjd, device=self.device, dtype=dt_rjd),
             )
             rjd_straight = torch.rand(k_rjd, device=self.device, dtype=dt_rjd) < 0.85

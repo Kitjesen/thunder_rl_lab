@@ -134,8 +134,8 @@ except ImportError:
 
 class CeramicTileV006OfflineTests(unittest.TestCase):
     def test_v006_constants_target_ceramic_tile_and_bidirectional_stairs(self):
-        self.assertEqual(VERSION, "0.0.17a")
-        self.assertEqual(TERRAIN_SCHEMA, "thunder_locomotion_v0_0_17a")
+        self.assertEqual(VERSION, "0.0.17b")
+        self.assertEqual(TERRAIN_SCHEMA, "thunder_locomotion_v0_0_17b")
         self.assertEqual(TERRAIN_BASE_FRICTION, 0.01)
         self.assertEqual(DEFAULT_ROBOT_FRICTION, 0.85)
         self.assertEqual(CERAMIC_TILE_FRICTION_RANGE, (0.22, 0.58))
@@ -147,7 +147,7 @@ class CeramicTileV006OfflineTests(unittest.TestCase):
         self.assertEqual(GYRO_BIAS_RAD_S, 0.015)
         self.assertEqual(NORMAL_FLOOR_FRICTION_RANGE, (0.70, 1.60))
         self.assertEqual(PER_SHAPE_FRICTION_JITTER_RANGE, (0.95, 1.05))
-        self.assertEqual(MOTOR_STRENGTH_EFFORT_SCALE_RANGE, (0.80, 1.10))
+        self.assertEqual(MOTOR_STRENGTH_EFFORT_SCALE_RANGE, (0.85, 1.15))
         self.assertEqual(STAIR_COMMAND_RANGES["lin_vel_x"], (-0.75, 1.0))
         self.assertEqual(STAIR_COMMAND_RANGES["ang_vel_yaw"], (-1.4, 1.4))
         self.assertEqual(STAIR_OBLIQUE_SPAWN_PROB, 0.25)
@@ -3939,8 +3939,8 @@ class CeramicTileV006IsaacLabTests(unittest.TestCase):
         from thunder_lab3.tasks.thunder.mdp import terms as mdp_terms
         from thunder_lab3.tasks.thunder.terrain import ThunderTerrainImporter
 
-        self.assertEqual(BASE_MASS_ADD_RANGE_KG, (-3.0, 16.0))
-        self.assertEqual(MOTOR_STRENGTH_EFFORT_SCALE_RANGE, (0.80, 1.10))
+        self.assertEqual(BASE_MASS_ADD_RANGE_KG, (-3.0, 8.0))
+        self.assertEqual(MOTOR_STRENGTH_EFFORT_SCALE_RANGE, (0.85, 1.15))
         self.assertEqual(BASE_CONTACT_UPRIGHT_HOLD_STEPS, 4)
         self.assertEqual(BASE_CONTACT_UPRIGHT_MIN_GZ, 0.70)
         self.assertEqual(TERRAIN_L9_RECYCLE_HIGH_PROB, 0.85)
@@ -5595,18 +5595,18 @@ class CeramicTileV006IsaacLabTests(unittest.TestCase):
             self.assertGreater(c_stiff, c_flex + 0.8)
             q_pos[3, [2, 5, 8, 11]] = torch.tensor([1.20, -1.20, -1.20, 1.20])
 
-            # Verify v0.0.17a single-axle chasm-gap anti-plunge guard: on env 1 (ramp/gap, vx=2.0), when front
+            # Verify v0.0.17b single-axle chasm-gap anti-plunge guard: on env 1 (ramp/gap, vx=2.0), when front
             # axle loses contact while rear axle stays grounded, extending front calves downward (2.25 rad)
-            # pays strong anti-plunge penalty while tucking up (1.70 rad) pays 0.0!
+            # pays strong anti-plunge penalty while tucking up (1.55 rad <= 1.60) pays 0.0!
             q_def[1, [2, 5, 8, 11]] = torch.tensor([1.96, -1.96, -1.96, 1.96])
             forces[1, :2, 2] = 0.0; forces[1, 2:, 2] = 200.0
             lv_w[1, 2] = 0.0
-            q_pos[1, [2, 5]] = torch.tensor([1.70, -1.70])
+            q_pos[1, [2, 5]] = torch.tensor([1.55, -1.55])
             rf_env.common_step_counter = 12; c_tuck = float(rf_term(rf_env, lcfg, wcfg)[1])
             q_pos[1, [2, 5]] = torch.tensor([2.25, -2.25])
             rf_env.common_step_counter = 13; c_plunge = float(rf_term(rf_env, lcfg, wcfg)[1])
             self.assertAlmostEqual(c_tuck, 0.0, places=5)
-            self.assertGreater(c_plunge, 2.5)
+            self.assertGreater(c_plunge, 5.0)
             forces[1, :, 2] = 120.0; lv_w[1, 2] = 1.35; q_pos[1, [2, 5]] = torch.tensor([1.20, -1.20])
 
             # Verify v0.0.17a asymmetric_joint_power relaxes to 0.10x during drop landing (env 3 vs env 5)

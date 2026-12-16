@@ -917,7 +917,7 @@ def build_mountain_boulder_log_mesh(
     difficulty: float,
     *,
     boulder_height_range: tuple[float, float] = (0.05, 0.17),
-    log_height_range: tuple[float, float] = (0.07, 0.18),
+    log_height_range: tuple[float, float] = (0.07, 0.20),
     nx: int = 41,
     ny: int = 23,
     seed: int = 2027,
@@ -944,7 +944,7 @@ def build_mountain_boulder_log_mesh(
     # Two transverse fallen logs with opposite slight skew angles (+10 deg, -12 deg)
     log_specs = [
         (-0.85, math.tan(math.radians(10.0)), 0.14, 0.85 * h_log),
-        (1.45, -math.tan(math.radians(12.0)), 0.17, 1.00 * h_log),
+        (1.45, -math.tan(math.radians(12.0)), 0.15, 1.00 * h_log),
     ]
     for lx0, t_skew, half_w, lh in log_specs:
         dist = np.abs(Xc - (lx0 + np.clip(Yc, -2.0, 2.0) * t_skew))
@@ -981,8 +981,8 @@ def build_mountain_platform_gap_mesh(
     size: tuple[float, float],
     difficulty: float,
     *,
-    platform_height_range: tuple[float, float] = (0.25, 0.80),
-    gap_width_range: tuple[float, float] = (0.14, 0.40),
+    platform_height_range: tuple[float, float] = (0.25, 0.70),
+    gap_width_range: tuple[float, float] = (0.14, 0.38),
     gap_depth: float = 0.35,
     base_thickness: float = 0.12,
 ):
