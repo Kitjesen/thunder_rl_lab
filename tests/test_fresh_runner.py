@@ -512,9 +512,12 @@ class FreshRunnerTests(unittest.TestCase):
         cfg = runner_config()
         cfg["algorithm"]["num_learning_epochs"] = 2
         cfg["algorithm"]["num_mini_batches"] = 2
+        cfg["algorithm"]["min_policy_std"] = 0.10
         with tempfile.TemporaryDirectory(prefix="thunder_dualclip_cpu_") as directory:
             runner = ThunderMoeCtsRunner(env, cfg, directory, "cpu")
             alg = runner.alg
+            with torch.no_grad():
+                alg.policy.std.fill_(0.05)
             obs = env.get_observations()
             for _ in range(cfg["num_steps_per_env"]):
                 actions = alg.act(obs)
@@ -528,7 +531,7 @@ class FreshRunnerTests(unittest.TestCase):
             self.assertTrue(all(math.isfinite(v) for v in losses.values()))
             self.assertLess(losses["surrogate"], 10.0)
             self.assertTrue(all(torch.isfinite(p).all() for p in alg.policy.parameters()))
-            self.assertTrue(bool((alg.policy.std >= 0.02).all()))
+            self.assertTrue(bool((alg.policy.std >= 0.10 - 1e-6).all()))
 
 
 if __name__ == "__main__":

@@ -62,6 +62,7 @@ class RslRlMoeCtsAlgorithmCfg:
     mirror_loss_l1_scale: float = 0.0
     student_ppo_grad_coef: float = 0.0
     student_distill_teacher_ratio: float = 0.0
+    min_policy_std: float = 0.02
     use_clipped_value_loss: bool = MISSING
     clip_param: float = MISSING
     teacher_env_ratio: float = MISSING

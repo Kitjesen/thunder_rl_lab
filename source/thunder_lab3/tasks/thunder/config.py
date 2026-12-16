@@ -22,8 +22,8 @@ PHYSICS_SCHEMA = "newton_mjwarp_triangle_v1"
 
 # PPO / MoE-CTS anti-divergence, annealing, symmetry lock & blind-student tactile reflex balance
 ENTROPY_COEF = 0.005                  # Initial entropy coef for exploration on fresh runs
-WARMSTART_ENTROPY_COEF_INIT = 0.0011  # v0.7.4: calm zero-shock polish preserving v0.6.7 native L7 8/8, L9 4/8 & 4/9 composure
-ENTROPY_COEF_FINAL = 0.0006           # v0.7.4: restored v0.6.7 final floor (prevents v0.7.3 m2000 over-annealing & flat vx+0.8 sag)
+WARMSTART_ENTROPY_COEF_INIT = 0.0025  # v0.1.3: balances exact mirrored PPO gradients at unlocked LR (prevents leg std collapse below 0.10)
+ENTROPY_COEF_FINAL = 0.0015           # v0.1.3: keeps late-training per-joint std naturally in [0.11, 0.15] without surrogate/mirror blow-up
 ENTROPY_ANNEAL_START_LOCAL_ITER = 200
 ENTROPY_ANNEAL_END_LOCAL_ITER = 1800
 ENTROPY_ANNEAL_FRESH_START_ITER = 5000
@@ -39,6 +39,7 @@ MIRROR_LOSS_COEF = 8.0                # v0.7.10: restored exact v0.7.7 L2 mirror
 MIRROR_LOSS_L1_SCALE = 0.07           # v0.1.1: balanced mu-only Charbonnier L1 (slope 0.56: cures -4..-7 deg right drift while preserving full L7-L9 agility)
 STUDENT_PPO_GRAD_COEF = 0.30          # v0.7.4: proven calm tactile PPO gradient into student_moe_encoder (matches v0.6.7 stability)
 STUDENT_DISTILL_TEACHER_RATIO = 0.25  # v0.1.3: mix 25% L/R-paired teacher rollouts into student distillation (6x more L7-L9 climb targets)
+MIN_POLICY_STD = 0.10                 # v0.1.3: per-joint std floor preventing 1/(2*std^2) ratio/mirror blow-up when leg std collapses to 0.02
 WARMSTART_MAX_LEARNING_RATE = 1.6e-4  # v0.7.4: gentle polish LR cap preserving v0.6.7 L7 8/8, L9 4/8 & 4/9-5/9 4-wheel rolling
 WARMSTART_STAIR_HIGH_LEVEL_FRACTION = 0.50  # v0.5.6+: heavy L7-L9 stair stratification so blind Student masters L9 Step 1-2 belly clearance
 WARMSTART_STAIR_HIGH_LEVEL_RANGE = (7, 9)

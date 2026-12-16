@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from collections.abc import Generator
 from contextlib import nullcontext
+import math
 from typing import Any
 
 import torch
@@ -44,6 +45,7 @@ class MoECTS(BaseAlgorithm):
         mirror_loss_l1_scale: float = 0.0,
         student_ppo_grad_coef: float = 0.0,
         student_distill_teacher_ratio: float = 0.0,
+        min_policy_std: float = 0.02,
         learning_rate: float = 0.001,
         student_encoder_learning_rate: float = 0.001,
         max_grad_norm: float = 1.0,
@@ -129,6 +131,9 @@ class MoECTS(BaseAlgorithm):
                 f"student_distill_teacher_ratio must be in [0, 1], got {student_distill_teacher_ratio}."
             )
         self.student_distill_teacher_ratio = float(student_distill_teacher_ratio)
+        if not math.isfinite(min_policy_std) or min_policy_std <= 0.0:
+            raise ValueError(f"min_policy_std must be finite and positive, got {min_policy_std}.")
+        self.min_policy_std = float(min_policy_std)
         self.gamma = gamma
         self.lam = lam
         self.max_grad_norm = max_grad_norm
@@ -438,13 +443,12 @@ class MoECTS(BaseAlgorithm):
                 ppo_grad_norm = nn.utils.clip_grad_norm_(ppo_params, self.max_grad_norm)
                 if torch.isfinite(loss) and torch.isfinite(ppo_grad_norm):
                     self.optimizer.step()
-                    if (
-                        not self.policy.state_dependent_std
-                        and self.policy.noise_std_type == "scalar"
-                        and hasattr(self.policy, "std")
-                    ):
+                    if not self.policy.state_dependent_std:
                         with torch.no_grad():
-                            self.policy.std.clamp_(min=0.02)
+                            if self.policy.noise_std_type == "scalar" and hasattr(self.policy, "std"):
+                                self.policy.std.clamp_(min=self.min_policy_std)
+                            elif self.policy.noise_std_type == "log" and hasattr(self.policy, "log_std"):
+                                self.policy.log_std.clamp_(min=math.log(self.min_policy_std))
                 if use_student_ppo_grad:
                     stu_grad_norm = nn.utils.clip_grad_norm_(stu_params, self.max_grad_norm)
                     if torch.isfinite(loss) and torch.isfinite(stu_grad_norm):
