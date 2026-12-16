@@ -107,6 +107,103 @@ def apply_warmstart_stair_stratification(
     return int(len(selected))
 
 
+def apply_warmstart_bodyheight_stratification(
+    raw_env,
+    *,
+    teacher_env_idxs: torch.Tensor | None = None,
+    student_env_idxs: torch.Tensor | None = None,
+    flat_fraction: float = 0.50,
+    flat_range: tuple[int, int] = (3, 9),
+    slope_fraction: float = 0.60,
+    slope_range: tuple[int, int] = (4, 9),
+    climb_fraction: float = 0.45,
+    climb_range: tuple[int, int] = (4, 8),
+) -> dict[str, int]:
+    """Stratify bodyheight flat (hyper-sprint L3-L9), steep slopes (L4-L9 = 15-35 deg) & climbs (L4-L8) on warmstart."""
+    scene = getattr(raw_env, "scene", None)
+    terrain = getattr(scene, "terrain", None) if scene is not None else None
+    if terrain is None or getattr(getattr(terrain, "cfg", None), "fixed_level", None) is not None:
+        return {"flat": 0, "slope": 0, "climb": 0}
+    if not (
+        hasattr(terrain, "terrain_levels")
+        and hasattr(terrain, "terrain_types")
+        and hasattr(terrain, "terrain_origins")
+        and hasattr(terrain, "env_origins")
+    ):
+        return {"flat": 0, "slope": 0, "climb": 0}
+    try:
+        from go2_rl_lab.utils.terrains import get_assigned_terrain_masks
+        masks = get_assigned_terrain_masks(raw_env)
+    except Exception:
+        return {"flat": 0, "slope": 0, "climb": 0}
+
+    num_rows = int(terrain.terrain_origins.shape[0])
+    zero = torch.zeros_like(terrain.terrain_levels, dtype=torch.bool)
+    buckets = (
+        ("flat", masks.get("flat", zero), flat_fraction, flat_range),
+        (
+            "slope",
+            masks.get("hf_pyramid_slope", zero) | masks.get("hf_pyramid_slope_inv", zero),
+            slope_fraction,
+            slope_range,
+        ),
+        (
+            "climb",
+            masks.get("pyramid_stairs", zero)
+            | masks.get("pyramid_stairs_inv", zero)
+            | masks.get("long_stairs_up", zero)
+            | masks.get("wide_stairs_up", zero)
+            | masks.get("wide_stairs_down", zero)
+            | masks.get("single_curb_step", zero)
+            | masks.get("boxes", zero),
+            climb_fraction,
+            climb_range,
+        ),
+    )
+
+    counts: dict[str, int] = {"flat": 0, "slope": 0, "climb": 0}
+    all_selected: list[torch.Tensor] = []
+    for name, mask, frac, (lo, hi) in buckets:
+        lo_i, hi_i = int(lo), min(int(hi), num_rows - 1)
+        if not bool(mask.any()) or float(frac) <= 0.0 or lo_i > hi_i:
+            continue
+        if teacher_env_idxs is not None and student_env_idxs is not None:
+            t_idxs = teacher_env_idxs.to(device=mask.device, dtype=torch.long)
+            s_idxs = student_env_idxs.to(device=mask.device, dtype=torch.long)
+            groups = (t_idxs[mask[t_idxs]], s_idxs[mask[s_idxs]])
+        else:
+            groups = (torch.nonzero(mask, as_tuple=False).flatten(),)
+        chunks = []
+        for grp in groups:
+            k = int(round(len(grp) * float(frac)))
+            if k > 0:
+                step_idx = torch.linspace(0, len(grp) - 1, steps=k, device=grp.device).round().long()
+                chunks.append(grp[step_idx])
+        if not chunks:
+            continue
+        selected = torch.unique(torch.cat(chunks))
+        span = hi_i - lo_i + 1
+        target_levels = lo_i + (torch.arange(len(selected), device=selected.device, dtype=terrain.terrain_levels.dtype) % span)
+        terrain.terrain_levels[selected] = target_levels
+        terrain.env_origins[selected] = terrain.terrain_origins[target_levels, terrain.terrain_types[selected]]
+        counts[name] = int(len(selected))
+        all_selected.append(selected)
+    if all_selected:
+        merged = torch.unique(torch.cat(all_selected))
+        if hasattr(raw_env, "_reset_idx"):
+            try:
+                raw_env._reset_idx(merged)
+            except Exception:
+                pass
+        print(
+            f"NEWPOSE_WARMSTART_BODYHEIGHT_STRATIFICATION flat={counts['flat']}({flat_range[0]}..{flat_range[1]}) "
+            f"slope={counts['slope']}({slope_range[0]}..{slope_range[1]}) "
+            f"climb={counts['climb']}({climb_range[0]}..{climb_range[1]})",
+            flush=True,
+        )
+    return counts
+
+
 class ThunderMoeCtsRunner(MoeCtsRunner):
     def __init__(self, env, train_cfg, log_dir=None, device="cpu"):
         train_cfg = copy.deepcopy(train_cfg)  # upstream consumes class_name keys
@@ -399,25 +496,35 @@ class ThunderMoeCtsRunner(MoeCtsRunner):
                             cmd._update_env_command_ranges()
                         if hasattr(cmd, "reset"):
                             cmd.reset()
-                strat_env = os.environ.get("NEWPOSE_WARMSTART_STAIR_FRACTION")
-                if strat_env is not None:
-                    strat_frac = float(strat_env)
-                elif (
+                if (
                     self._physics_schema == "newton_mjwarp_bodyheight_v1"
-                    and getattr(self, "_warmstart_source_terrain_schema", None)
-                    != (self._training_contract or {}).get("terrain_schema")
+                    and os.environ.get("NEWPOSE_WARMSTART_BODYHEIGHT_STRAT", "0") == "1"
                 ):
-                    # First-time stair introduction from a non-stair checkpoint: start at gentle L0-L2 curriculum!
-                    strat_frac = 0.0
-                else:
-                    strat_frac = float(WARMSTART_STAIR_HIGH_LEVEL_FRACTION)
-                if strat_frac > 0.0:
-                    apply_warmstart_stair_stratification(
+                    apply_warmstart_bodyheight_stratification(
                         raw_env,
                         teacher_env_idxs=getattr(self.alg, "teacher_env_idxs", None),
                         student_env_idxs=getattr(self.alg, "student_env_idxs", None),
-                        fraction=strat_frac,
                     )
+                else:
+                    strat_env = os.environ.get("NEWPOSE_WARMSTART_STAIR_FRACTION")
+                    if strat_env is not None:
+                        strat_frac = float(strat_env)
+                    elif (
+                        self._physics_schema == "newton_mjwarp_bodyheight_v1"
+                        and getattr(self, "_warmstart_source_terrain_schema", None)
+                        != (self._training_contract or {}).get("terrain_schema")
+                    ):
+                        # First-time stair introduction from a non-stair checkpoint: start at gentle L0-L2 curriculum!
+                        strat_frac = 0.0
+                    else:
+                        strat_frac = float(WARMSTART_STAIR_HIGH_LEVEL_FRACTION)
+                    if strat_frac > 0.0:
+                        apply_warmstart_stair_stratification(
+                            raw_env,
+                            teacher_env_idxs=getattr(self.alg, "teacher_env_idxs", None),
+                            student_env_idxs=getattr(self.alg, "student_env_idxs", None),
+                            fraction=strat_frac,
+                        )
                 self._warmstart_sync_pending = False
         else:
             self._validate_formal_continuation()

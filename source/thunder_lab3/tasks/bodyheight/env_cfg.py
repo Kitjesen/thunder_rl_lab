@@ -89,6 +89,7 @@ from .config import (
     BODYHEIGHT_CLIMB_TERRAINS,
     BODYHEIGHT_COM_Z_RANGE_M,
     BODYHEIGHT_EVAL_TERRAIN_MAP,
+    BODYHEIGHT_HYPER_LEG_TORQUE_BARRIER_NM,
     BODYHEIGHT_LEG_TORQUE_BARRIER_NM,
     BODYHEIGHT_LEG_TORQUE_BARRIER_SCALE_NM,
     BODYHEIGHT_MAX_INIT_TERRAIN_LEVEL,
@@ -151,10 +152,13 @@ from .mdp.rewards import (
     bodyheight_foot_x_excursion_l2,
     bodyheight_hip_torque_deadband_l2,
     bodyheight_hip_tuck_l1,
+    bodyheight_hyper_sprint_stride_bonus,
     bodyheight_joint_acc_l2,
+    bodyheight_joint_power,
     bodyheight_leg_action_rate_l2,
     bodyheight_leg_symmetry_l2,
     bodyheight_leg_torque_barrier_l2,
+    bodyheight_leg_torques_l2,
     bodyheight_leg_vel_l2,
     bodyheight_low_yaw_wheel_drive_deficit_l2,
     bodyheight_regen_bus_power_barrier_l2,
@@ -280,24 +284,35 @@ class BodyHeightRewardsCfg:
     )
     track_lin_vel_xy_exp = RewardTermCfg(
         func=thunder_mdp.track_lin_vel_xy_dual_exp,
-        weight=4.5,
+        weight=5.2,
         params={
             "command_name": "base_velocity",
             "std": 0.35,
-            "wide_std": 2.40,
-            "wide_weight": 0.35,
+            "wide_std": 3.40,
+            "wide_weight": 0.42,
             "wide_min_cmd": 0.30,
         },
     )
     sprint_slope_progress_bonus = RewardTermCfg(
         func=bodyheight_sprint_slope_progress_bonus,
-        weight=1.6,
-        params={"command_name": "base_velocity"},
+        weight=2.6,
+        params={"command_name": "base_velocity", "height_command_name": "body_height"},
     )
     sprint_slope_stall_l2 = RewardTermCfg(
         func=bodyheight_sprint_slope_stall_l2,
-        weight=-2.8,
-        params={"command_name": "base_velocity"},
+        weight=-3.5,
+        params={"command_name": "base_velocity", "height_command_name": "body_height"},
+    )
+    hyper_sprint_stride_bonus = RewardTermCfg(
+        func=bodyheight_hyper_sprint_stride_bonus,
+        weight=1.6,
+        params={
+            "asset_cfg": LEGS,
+            "wheel_asset_cfg": WHEELS,
+            "sensor_cfg": WHEEL_CONTACTS,
+            "vel_command_name": "base_velocity",
+            "height_command_name": "body_height",
+        },
     )
     track_ang_vel_z_exp = RewardTermCfg(
         func=bodyheight_track_ang_vel_z_exp,
@@ -530,13 +545,15 @@ class BodyHeightRewardsCfg:
     # 3.2x straight torque discipline targets THIGH_CALF only; hips use calibrated load-adaptive gravity deadband + light baseline.
     joint_pos_limits = RewardTermCfg(func=lab_mdp.joint_pos_limits, weight=-5.0, params={"asset_cfg": LEGS})
     leg_torques_l2 = RewardTermCfg(
-        func=thunder_mdp.terrain_aware_leg_torques_l2,
+        func=bodyheight_leg_torques_l2,
         weight=-2.6e-5,
         params={
             "asset_cfg": THIGH_CALF,
             "command_name": "base_velocity",
+            "height_command_name": "body_height",
             "flat_straight_scale": 3.2,
             "lateral_std": 0.35,
+            "hyper_scale": 0.15,
         },
     )
     hip_torques_base_l2 = RewardTermCfg(
@@ -561,6 +578,7 @@ class BodyHeightRewardsCfg:
             "asset_cfg": LEGS,
             "torque_threshold_nm": BODYHEIGHT_LEG_TORQUE_BARRIER_NM,
             "climb_torque_threshold_nm": BODYHEIGHT_CLIMB_LEG_TORQUE_BARRIER_NM,
+            "hyper_torque_threshold_nm": BODYHEIGHT_HYPER_LEG_TORQUE_BARRIER_NM,
             "scale_nm": BODYHEIGHT_LEG_TORQUE_BARRIER_SCALE_NM,
             "max_penalty": LEG_TORQUE_BARRIER_MAX_PENALTY,
         },
@@ -590,9 +608,15 @@ class BodyHeightRewardsCfg:
         params={"asset_cfg": LEGS, "climb_scale": 0.20, "max_penalty": 2.0e5},
     )
     joint_power = RewardTermCfg(
-        func=thunder_mdp.asymmetric_joint_power,
+        func=bodyheight_joint_power,
         weight=-5.5e-5,
-        params={"asset_cfg": LEGS, "neg_power_scale": 2.0},
+        params={
+            "asset_cfg": LEGS,
+            "vel_command_name": "base_velocity",
+            "height_command_name": "body_height",
+            "neg_power_scale": 2.0,
+            "hyper_scale": 0.15,
+        },
     )
     wheel_power = RewardTermCfg(
         func=bodyheight_wheel_power,

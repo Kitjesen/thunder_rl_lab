@@ -47,6 +47,7 @@ from .config import (
     VEL_STRAIGHT_PROB,
     current_flat_height_bounds,
     flat_level_difficulty_scales,
+    hyper_sprint_gate,
     interpolate_velocity_ranges,
     low_height_velocity_caps,
 )
@@ -363,6 +364,7 @@ class BodyHeightVelocityCommand(CommandTerm):
         self.commanded_move_distance = torch.zeros(n, device=dev)
         self.commanded_yaw_angle = torch.zeros(n, device=dev)
         self.achieved_yaw_angle = torch.zeros(n, device=dev)
+        self.ep_hyper_steps = torch.zeros(n, device=dev)
         self.transient_timer = torch.zeros(n, device=dev)
         self._prev_cmd = torch.zeros((n, 3), device=dev)
         self._low_yaw_overspeed_obs = torch.zeros(n, device=dev, dtype=torch.bool)
@@ -475,6 +477,7 @@ class BodyHeightVelocityCommand(CommandTerm):
         self.commanded_move_distance[ids] = 0.0
         self.commanded_yaw_angle[ids] = 0.0
         self.achieved_yaw_angle[ids] = 0.0
+        self.ep_hyper_steps[ids] = 0.0
         self.transient_timer[ids] = 0.0
         # Zero _cmd & _raw_cmd before super().reset so step-0 burst sampling never inherits stale episode velocity
         self._cmd[ids] = 0.0
@@ -515,7 +518,7 @@ class BodyHeightVelocityCommand(CommandTerm):
         is_str = (u >= p2) & (u < p3)
         is_carve = (u >= p3) & (u < p4)
         is_omni = (u >= p4) & (u < p5)
-        # Boost pure-yaw sampling on flat low-stance (<0.22 m, covering transition band 0.15-0.22 m too!)
+        # Boost pure-yaw sampling on flat low-stance (<0.22 m) & hyper-sprint straight runs on tall flat (>=0.30 m)
         if getattr(self._env, "command_manager", None) is not None and "body_height" in getattr(
             self._env.command_manager, "_terms", {}
         ):
@@ -526,6 +529,19 @@ class BodyHeightVelocityCommand(CommandTerm):
             is_still = is_still & (~boost_low_yaw)
             is_lat = is_lat & (~boost_low_yaw)
             is_omni = is_omni & (~boost_low_yaw)
+            boost_hyper_str = (
+                is_flat_ids
+                & (h_cur >= 0.30)
+                & (~is_str)
+                & (~is_yaw)
+                & (~is_lat)
+                & (u < p5)
+                & (torch.rand(k, device=dev) < 0.22)
+            )
+            is_str = is_str | boost_hyper_str
+            is_still = is_still & (~boost_hyper_str)
+            is_carve = is_carve & (~boost_hyper_str)
+            is_omni = is_omni & (~boost_hyper_str)
         # On flat ground, aggressive burst frequency ramps smoothly with flat terrain level L0 (10%) -> L9 (18%)
         terrain = getattr(getattr(self._env, "scene", None), "terrain", None)
         levels = getattr(terrain, "terrain_levels", None)
@@ -561,10 +577,10 @@ class BodyHeightVelocityCommand(CommandTerm):
             sign = torch.where(torch.rand(n_s, device=dev) < 0.5, -1.0, 1.0)
             lo_s, hi_s = VEL_LOW_SPEED_RANGE_MPS
             low_v = sign * (lo_s + (hi_s - lo_s) * torch.rand(n_s, device=dev))
-            # High-speed straight sprint band (2.6..4.2 m/s, 85% fwd / 15% fast reverse)
+            # High-speed straight hyper-sprint band (3.6..6.5 m/s, 90% fwd / 10% fast reverse)
             sp_lo = min(float(VEL_SPRINT_BAND_RANGE_MPS[0]), float(vx_hi))
             sp_hi = max(sp_lo, min(float(VEL_SPRINT_BAND_RANGE_MPS[1]), float(vx_hi)))
-            sp_fwd = torch.rand(n_s, device=dev) < 0.85
+            sp_fwd = torch.rand(n_s, device=dev) < 0.90
             sp_fwd_v = sp_lo + (sp_hi - sp_lo) * torch.rand(n_s, device=dev)
             rev_lo = min(1.8, -float(vx_lo))
             rev_hi = max(rev_lo, -float(vx_lo))
@@ -574,12 +590,13 @@ class BodyHeightVelocityCommand(CommandTerm):
             cmd[is_str, 0] = torch.where(low_b, low_v, torch.where(sprint_b, sprint_v, full_v))
 
         if bool(is_carve.any()):
-            # Dedicated pure rolling curve mode (vx != 0, vy = 0, wz != 0) teaching smooth 4-wheel carving across all heights
+            # Dedicated pure rolling curve mode (vx <= 3.4 m/s, vy = 0, wz != 0) preventing unphysical 6 m/s lateral rollover
             n_c = int(is_carve.sum().item())
+            carve_vx_hi = min(float(vx_hi), 3.4)
             fwd_c = torch.rand(n_c, device=dev) < 0.85
-            vx_fwd = 0.65 + max(vx_hi - 0.65, 0.2) * torch.rand(n_c, device=dev)
+            vx_fwd = 0.65 + max(carve_vx_hi - 0.65, 0.2) * torch.rand(n_c, device=dev)
             vx_rev = -(0.50 + max(-vx_lo - 0.50, 0.2) * torch.rand(n_c, device=dev))
-            cmd[is_carve, 0] = torch.where(fwd_c, vx_fwd, vx_rev).clamp(vx_lo, vx_hi)
+            cmd[is_carve, 0] = torch.where(fwd_c, vx_fwd, vx_rev).clamp(vx_lo, carve_vx_hi)
             wz_sign = torch.where(torch.rand(n_c, device=dev) < 0.5, -1.0, 1.0)
             wz_max_c = min(float(wz_hi), 1.40)
             wz_mag = 0.30 + max(wz_max_c - 0.30, 0.1) * torch.rand(n_c, device=dev)
@@ -587,7 +604,8 @@ class BodyHeightVelocityCommand(CommandTerm):
 
         if bool(is_omni.any()):
             n_o = int(is_omni.sum().item())
-            cmd[is_omni, 0] = vx_lo + (vx_hi - vx_lo) * torch.rand(n_o, device=dev)
+            omni_vx_hi = min(float(vx_hi), 3.0)
+            cmd[is_omni, 0] = vx_lo + (omni_vx_hi - vx_lo) * torch.rand(n_o, device=dev)
             cmd[is_omni, 1] = vy_lo + (vy_hi - vy_lo) * torch.rand(n_o, device=dev)
             cmd[is_omni, 2] = wz_lo + (wz_hi - wz_lo) * torch.rand(n_o, device=dev)
 
@@ -828,6 +846,7 @@ class BodyHeightVelocityCommand(CommandTerm):
             h_cmd = self._env.command_manager.get_command("body_height")[:, 0]
             _, _, h_wz = low_height_velocity_caps(h_cmd)
             cmd_wz = cmd_wz.clamp(-h_wz, h_wz)
+            self.ep_hyper_steps += (hyper_sprint_gate(h_cmd, self._cmd) > 0.25).to(dtype=self.ep_hyper_steps.dtype)
 
         cmd_mag = torch.linalg.vector_norm(cmd_xy, dim=1)
         self.commanded_move_distance += cmd_mag * dt
@@ -913,18 +932,23 @@ def bodyheight_terrain_levels(env, env_ids) -> dict[str, torch.Tensor]:
         is_slope = _is_slope_mask(env)[ids]
         is_climb = _is_climb_mask(env)[ids]
         # Flat ground promotes on strong move/yaw mastery + tight height error + clean wheel-track geometry!
+        # Hyper-sprint (>3.6 m/s wheel-leg gallop) episodes allow natural vertical flight bounce without unfair demotion.
+        had_hyper = vel_term.ep_hyper_steps[ids] >= 25.0
         yaw_ok = (cmd_yaw < 1.5) | (ach_yaw >= 0.55 * cmd_yaw)
         yaw_fail = (cmd_yaw >= 1.5) & (ach_yaw < 0.25 * cmd_yaw)
-        flat_wedge_ok = (~has_wedge) | (mean_wedge <= 0.032)
+        flat_wedge_lim = torch.where(had_hyper, 0.065, 0.032)
+        flat_h_lim = torch.where(had_hyper, 0.085, 0.035)
+        flat_h_down = torch.where(had_hyper, 0.16, 0.09)
+        flat_wedge_ok = (~has_wedge) | (mean_wedge <= flat_wedge_lim)
         uneven_wedge_ok = (~has_wedge) | (mean_wedge <= 0.048)
-        flat_moving_ok = h_valid & flat_wedge_ok & (cmd_dist >= 2.0) & (proj_dist >= 0.70 * cmd_dist) & yaw_ok & (mean_h_err <= 0.035)
+        flat_moving_ok = h_valid & flat_wedge_ok & (cmd_dist >= 2.0) & (proj_dist >= 0.70 * cmd_dist) & yaw_ok & (mean_h_err <= flat_h_lim)
         flat_still_ok = h_valid & flat_wedge_ok & (cmd_dist < 2.0) & yaw_ok & (mean_h_err <= 0.030)
         flat_up = (~fell) & (flat_moving_ok | flat_still_ok)
-        flat_down = fell | yaw_fail | ((cmd_dist >= 2.0) & (proj_dist < 0.40 * cmd_dist)) | (mean_h_err > 0.09)
+        flat_down = fell | yaw_fail | ((cmd_dist >= 2.0) & (proj_dist < 0.40 * cmd_dist)) | (mean_h_err > flat_h_down)
 
-        # Steep uphill/downhill slopes (up to 35 deg smooth / 30 deg rough): promote on brisk climb/descent & <=6.5 cm normal h err
-        slope_up = (~fell) & h_valid & (cmd_dist >= 2.0) & (proj_dist >= 0.65 * cmd_dist) & yaw_ok & (mean_h_err <= 0.065)
-        slope_down = fell | yaw_fail | ((cmd_dist >= 2.0) & (proj_dist < 0.35 * cmd_dist)) | (mean_h_err > 0.14)
+        # Steep uphill/downhill slopes (up to 35 deg smooth / 30 deg rough): promote cleanly through L7-L9 (25-35 deg)
+        slope_up = (~fell) & h_valid & (cmd_dist >= 2.0) & (proj_dist >= 0.55 * cmd_dist) & yaw_ok & (mean_h_err <= 0.10)
+        slope_down = fell | yaw_fail | ((cmd_dist >= 2.0) & (proj_dist < 0.30 * cmd_dist)) | (mean_h_err > 0.18)
 
         # Mild uneven terrains (waves, rough, crossfall, pavers, gutters, thresholds)
         uneven_up = (~fell) & h_valid & uneven_wedge_ok & (cmd_dist >= 2.0) & (proj_dist >= 0.65 * cmd_dist) & yaw_ok & (mean_h_err <= 0.055)

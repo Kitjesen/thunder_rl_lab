@@ -11,10 +11,10 @@ import math
 import torch
 
 # Task, experiment & schema identifiers
-VERSION = "0.4.7"
+VERSION = "0.4.8"
 BODYHEIGHT_TASK_ID = "Thunder-BodyHeight-v0"
 EXPERIMENT_NAME = "thunder_bodyheight"
-TERRAIN_SCHEMA = "thunder_bodyheight_v0_4_7"
+TERRAIN_SCHEMA = "thunder_bodyheight_v0_4_8"
 PHYSICS_SCHEMA = "newton_mjwarp_bodyheight_v1"
 BODYHEIGHT_WHEEL_CMD_LIMIT_RAD_S = 44.0  # Exact RS02 MIT V_MAX matching Brainstem firmware (48V back-EMF still caps at 42.93 rad/s)
 
@@ -111,7 +111,13 @@ VEL_INITIAL_RANGES: dict[str, tuple[float, float]] = {
     "ang_vel_yaw": (-1.2, 1.2),
 }
 FLAT_MIN_VX_MPS = -2.80
-FLAT_MAX_VX_MPS = 4.20
+PURE_ROLL_MAX_VX_MPS = 4.20
+FLAT_MAX_VX_MPS = 6.50
+HYPER_SPRINT_VX_START_MPS = 3.60         # Strictly 0.0 hyper-sprint gate for vx <= 3.60 m/s (100% pure 4-wheel rolling!)
+HYPER_SPRINT_VX_FULL_MPS = 4.30          # Full 1.0 wheel-leg collaborative galloping/skating gate at vx >= 4.30 m/s
+HYPER_SPRINT_HEIGHT_START_M = 0.24       # Below 0.24 m stays pure 4-wheel supercar rolling (<= 4.20 m/s, zero belly scrape)
+HYPER_SPRINT_HEIGHT_GATE_FULL_M = 0.30   # Gate reaches 1.0 at h >= 0.30 m
+HYPER_SPRINT_HEIGHT_FULL_M = 0.34        # Full 6.50 m/s forward hyper-sprint cap unlocked from 0.34 m upward
 VEL_CURRICULUM_STAGES: tuple[dict[str, object], ...] = (
     {"iter": 1500, "lin_vel_x": (-2.0, 2.8), "lin_vel_y": (-0.65, 0.65), "ang_vel_yaw": (-1.3, 1.3)},
     {"iter": 4000, "lin_vel_x": (FLAT_MIN_VX_MPS, FLAT_MAX_VX_MPS), "lin_vel_y": (-0.80, 0.80), "ang_vel_yaw": (-1.5, 1.5)},
@@ -151,19 +157,19 @@ PLANTED_YAW_TAPER_START_M = 0.260      # Full 1.0 zero-stomp pure 4-wheel plante
 PLANTED_YAW_END_M = 0.300              # Smooth unit-sum crossfade 0.26-0.30 m into tall whisper-glide zone
 WHISPER_YAW_TARGET_LIFT_M = 0.012      # Micro-skim 1.2 cm ceiling for 0.30-0.52 m whisper weight-shift (zero high-stepping / loud slams!)
 
-# Command mode probabilities (sum to 1.0; v0.4.7 boosts straight sprint sampling for 3.0-4.2 m/s extreme speed)
+# Command mode probabilities (sum to 1.0; v0.4.8 boosts straight hyper-sprint sampling for 3.6-6.5 m/s wheel-leg gallop)
 VEL_STANDSTILL_PROB = 0.08
 VEL_PURE_YAW_PROB = 0.20
 VEL_PURE_LATERAL_PROB = 0.12
-VEL_STRAIGHT_PROB = 0.24
-VEL_CARVE_PROB = 0.10
-VEL_OMNI_PROB = 0.08
+VEL_STRAIGHT_PROB = 0.28
+VEL_CARVE_PROB = 0.08
+VEL_OMNI_PROB = 0.06
 VEL_BURST_PROB = 0.18
 VEL_BURST_MIN_ITER = 200.0
-VEL_LOW_SPEED_BAND_PROB = 0.20
+VEL_LOW_SPEED_BAND_PROB = 0.18
 VEL_LOW_SPEED_RANGE_MPS = (0.20, 0.80)
-VEL_SPRINT_BAND_PROB = 0.42
-VEL_SPRINT_BAND_RANGE_MPS = (2.60, 4.20)
+VEL_SPRINT_BAND_PROB = 0.50
+VEL_SPRINT_BAND_RANGE_MPS = (3.60, 6.50)
 
 # Calm, soft-landing diagonal stepping for elevated lateral strafing (v0.4.4: 0.08-0.25 m spot-yaw & curves 100% planted; 0.29-0.52 m whisper-soft 1.6 cm skim)
 YAW_STALL_MIN_CMD_RAD_S = 0.25
@@ -279,6 +285,7 @@ HIP_GRAVITY_DEADBAND_HIGH_NM = 17.5                # Calibrated gravity floor @ 
 HIP_TORQUE_BALANCE_SCALE = 0.30                    # Penalizes unequal L/R or diagonal hip clamping on flat straight/still
 BODYHEIGHT_LEG_TORQUE_BARRIER_NM = 75.0            # Tighter RS04 ceiling keeping continuous thermal headroom under +15 kg
 BODYHEIGHT_CLIMB_LEG_TORQUE_BARRIER_NM = 90.0      # Stair/curb/box climbing torque headroom (120 Nm RS04 peak)
+BODYHEIGHT_HYPER_LEG_TORQUE_BARRIER_NM = 105.0     # >3.6 m/s wheel-leg hyper-sprint push-off headroom (within 120 Nm RS04 peak)
 BODYHEIGHT_LEG_TORQUE_BARRIER_SCALE_NM = 16.0
 WHEEL_RS02_THERMAL_BARRIER_NM = 11.5               # Soft RS02 wheel torque thermal/saturation guard (peak limit 17 Nm)
 WHEEL_RS02_THERMAL_SCALE_NM = 3.5                  # Smooth quadratic ramp curbing 15-17 Nm continuous rubber-spin heat
@@ -302,7 +309,7 @@ DRY_FLOOR_FRICTION_RANGE = (0.65, 1.60)    # 45% dry indoor concrete -> rough ou
 FLOOR_FRICTION_CLAMP_RANGE = (0.10, 1.80)  # Allows true mu = 0.12 without being clamped to 0.18
 
 # Flat terrain-level (L0..L9) meaningful difficulty scaling
-FLAT_LEVEL_SPEED_MIN_SCALE = 0.65          # L0 = 65% speed -> L9 = 100% full 3.0 m/s showcase sprint
+FLAT_LEVEL_SPEED_MIN_SCALE = 0.60          # L0 = 60% (3.90 m/s) -> L3 = 73% (4.77 m/s) -> L9 = 100% (6.50 m/s hyper-sprint)
 FLAT_LEVEL_RAMP_MAX_LO_MPS = 0.30          # L0 max height ramp 0.30 m/s -> L9 full 0.55 m/s drop
 FLAT_LEVEL_BURST_PROB_RANGE = (0.10, 0.18) # L0 10% -> L9 18% rapid e-stop/launch/reversal/speed-shift/yaw-reversal bursts
 
@@ -488,16 +495,24 @@ def omni_stall_deficit_sq(
 
 
 def low_height_velocity_caps(heights_m: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-    """Return smooth per-env (max_vx, max_vy, max_wz) safety attenuation for slammed crouch heights.
+    """Return smooth per-env (max_vx, max_vy, max_wz) safety attenuation across 0.08-0.52 m.
 
-    Lateral strafing vy is strictly 0.0 across 0.08-0.18 m (planted 4-wheel supercar zone),
-    ramps smoothly 0.0 -> 0.50 m/s across 0.18-0.22 m (0.25 m/s at 0.20 m), and 0.50 -> 0.80 m/s
-    across 0.22-0.34 m (full +-0.80 m/s stepping for 0.34-0.52 m).
+    Forward speed max_vx ramps 3.40 -> 4.20 m/s across 0.08-0.22 m (pure 4-wheel supercar rolling),
+    holds 4.20 m/s through 0.24 m, and unlocks 4.20 -> 6.50 m/s wheel-leg hyper-sprint across 0.24-0.34 m
+    (full 6.50 m/s across 0.34-0.52 m with >=22 cm belly clearance).
+    Lateral strafing vy is strictly 0.0 across 0.08-0.18 m, ramps 0.0 -> 0.50 m/s across 0.18-0.22 m,
+    and 0.50 -> 0.80 m/s across 0.22-0.34 m.
     """
     h = heights_m.reshape(-1)
     span = max(LOW_HEIGHT_ATTEN_START_M - LOW_HEIGHT_ATTEN_MIN_M, 1.0e-6)
     alpha = ((h - LOW_HEIGHT_ATTEN_MIN_M) / span).clamp(0.0, 1.0)
-    max_vx = LOW_HEIGHT_MIN_VX_CAP_MPS + alpha * (FLAT_MAX_VX_MPS - LOW_HEIGHT_MIN_VX_CAP_MPS)
+    hyper_span = max(HYPER_SPRINT_HEIGHT_FULL_M - HYPER_SPRINT_HEIGHT_START_M, 1.0e-6)
+    hyper_alpha = ((h - HYPER_SPRINT_HEIGHT_START_M) / hyper_span).clamp(0.0, 1.0)
+    max_vx = (
+        LOW_HEIGHT_MIN_VX_CAP_MPS
+        + alpha * (PURE_ROLL_MAX_VX_MPS - LOW_HEIGHT_MIN_VX_CAP_MPS)
+        + hyper_alpha * (FLAT_MAX_VX_MPS - PURE_ROLL_MAX_VX_MPS)
+    )
     vy_mid_alpha = ((h - LOW_HEIGHT_VY_ZERO_END_M) / max(LOW_HEIGHT_VY_MID_M - LOW_HEIGHT_VY_ZERO_END_M, 1.0e-6)).clamp(0.0, 1.0)
     vy_hi_alpha = ((h - LOW_HEIGHT_VY_MID_M) / max(LOW_HEIGHT_VY_FULL_M - LOW_HEIGHT_VY_MID_M, 1.0e-6)).clamp(0.0, 1.0)
     max_vy = (
@@ -543,6 +558,20 @@ def high_speed_sprint_gate(cmd_vel: torch.Tensor) -> torch.Tensor:
     vy_clean = 1.0 - _smoothstep(0.12, 0.25, cmd_vel[:, 1].abs())
     wz_clean = 1.0 - _smoothstep(0.15, 0.30, cmd_vel[:, 2].abs())
     return vx_g * vy_clean * wz_clean
+
+
+def hyper_sprint_gate(heights_m: torch.Tensor, cmd_vel: torch.Tensor) -> torch.Tensor:
+    """Smooth [0, 1] dual-regime gate unlocking wheel-leg galloping/skating strictly above 3.60 m/s & h > 0.24 m.
+
+    Strictly 0.0 for ALL vx <= 3.60 m/s (including reverse, spot-yaw, carving, strafing) and ALL slammed
+    heights h <= 0.24 m, guaranteeing zero leakage into the pure 4-wheel silent rolling regime.
+    """
+    h = heights_m.reshape(-1)
+    h_g = _smoothstep(HYPER_SPRINT_HEIGHT_START_M, HYPER_SPRINT_HEIGHT_GATE_FULL_M, h)
+    vx_g = _smoothstep(HYPER_SPRINT_VX_START_MPS, HYPER_SPRINT_VX_FULL_MPS, cmd_vel[:, 0])
+    vy_clean = 1.0 - _smoothstep(0.12, 0.25, cmd_vel[:, 1].abs())
+    wz_clean = 1.0 - _smoothstep(0.15, 0.30, cmd_vel[:, 2].abs())
+    return h_g * vx_g * vy_clean * wz_clean
 
 
 def planted_yaw_gate(

@@ -14,8 +14,10 @@ from thunder_lab3.tasks.thunder.mdp.terms import (
     TouchdownVelocity as _ThunderTouchdownVelocity,
     _surface_normal_cos,
     airborne_wheel_spin_l2 as _thunder_airborne_wheel_spin_l2,
+    asymmetric_joint_power as _thunder_asymmetric_joint_power,
     env_indices,
     regen_bus_power_barrier_l2 as _thunder_regen_bus_power_barrier_l2,
+    terrain_aware_leg_torques_l2 as _thunder_terrain_aware_leg_torques_l2,
 )
 from ..config import (
     BASE_CONTACT_TERM_GRACE_STEPS,
@@ -23,6 +25,7 @@ from ..config import (
     BODYHEIGHT_CLIMB_LEG_TORQUE_BARRIER_NM,
     BODYHEIGHT_CLIMB_STEP_TERRAINS,
     BODYHEIGHT_CLIMB_TERRAINS,
+    BODYHEIGHT_HYPER_LEG_TORQUE_BARRIER_NM,
     BODYHEIGHT_LEG_TORQUE_BARRIER_NM,
     BODYHEIGHT_LEG_TORQUE_BARRIER_SCALE_NM,
     BODYHEIGHT_SLOPE_REGEN_BUS_THRESHOLD_W,
@@ -74,6 +77,7 @@ from ..config import (
     high_speed_sprint_gate,
     high_whisper_yaw_gate,
     hip_gravity_deadband_nm,
+    hyper_sprint_gate,
     low_height_velocity_caps,
     low_stance_yaw_gate,
     omni_stall_deficit_sq,
@@ -92,6 +96,23 @@ def _is_split_mu_mask(env, dtype: torch.dtype) -> torch.Tensor:
     if raw is None:
         return torch.zeros(env.num_envs, device=env.device, dtype=dtype)
     return raw.to(device=env.device, dtype=dtype)
+
+
+def _flat_hyper_sprint_gate(
+    env,
+    height_command_name: str = "body_height",
+    vel_command_name: str = "base_velocity",
+    dtype: torch.dtype = torch.float32,
+) -> torch.Tensor:
+    """Return [0, 1] wheel-leg hyper-sprint gate strictly on flat ground for cmd_vx > 3.60 m/s & h > 0.24 m."""
+    cm = getattr(env, "command_manager", None)
+    terms = getattr(cm, "_terms", {}) if cm is not None else {}
+    if height_command_name not in terms or vel_command_name not in terms:
+        return torch.zeros(env.num_envs, device=env.device, dtype=dtype)
+    h_cmd = cm.get_command(height_command_name)[:, 0]
+    cmd_vel = cm.get_command(vel_command_name)
+    is_flat = _bodyheight_terrain_mask(env, ("flat",)).to(dtype=dtype)
+    return hyper_sprint_gate(h_cmd, cmd_vel).to(dtype=dtype) * is_flat
 
 
 def _eff_planted_whisper_gates(
@@ -349,15 +370,18 @@ def _upright_gate(env) -> torch.Tensor:
 def track_body_height_exp(
     env,
     command_name: str = "body_height",
+    vel_command_name: str = "base_velocity",
     narrow_std: float = HEIGHT_TRACK_NARROW_STD_M,
     wide_std: float = HEIGHT_TRACK_WIDE_STD_M,
     narrow_weight: float = HEIGHT_TRACK_NARROW_WEIGHT,
 ) -> torch.Tensor:
-    """Dual-scale Gaussian body-height tracking reward (narrow 3.5 cm precision + wide 12 cm pull)."""
+    """Dual-scale Gaussian body-height tracking reward (narrow 2.8 cm precision + wide 16 cm pull; softens on >3.6 m/s gallop)."""
     h_actual, active = get_bodyheight_ground_tracker(env).update(env)
     h_cmd = env.command_manager.get_command(command_name)[:, 0]
+    hg = _flat_hyper_sprint_gate(env, command_name, vel_command_name, dtype=h_cmd.dtype)
+    eff_narrow = float(narrow_std) + 0.045 * hg
     err_sq = (h_actual - h_cmd).square()
-    narrow = torch.exp(-err_sq / (float(narrow_std) ** 2))
+    narrow = torch.exp(-err_sq / eff_narrow.square())
     wide = torch.exp(-err_sq / (float(wide_std) ** 2))
     score = float(narrow_weight) * narrow + (1.0 - float(narrow_weight)) * wide
     return torch.where(active, score * _upright_gate(env), torch.zeros_like(score))
@@ -366,6 +390,7 @@ def track_body_height_exp(
 def body_height_error_l2(
     env,
     command_name: str = "body_height",
+    vel_command_name: str = "base_velocity",
     deadband_m: float = HEIGHT_ERROR_L2_DEADBAND_M,
     scale_m: float = HEIGHT_ERROR_L2_SCALE_M,
     climb_deadband_m: float = 0.035,
@@ -375,14 +400,17 @@ def body_height_error_l2(
 ) -> torch.Tensor:
     """Cm-normalized deadbanded L2 height residual pulling steady-state error below 1 cm across 0.08-0.52 m.
 
-    On discrete stairs/curbs/boxes, widens the deadband to 3.5 cm so natural riser ripples never fight climbing.
+    On discrete stairs/curbs/boxes and >3.6 m/s flat wheel-leg hyper-sprint, widens the deadband so
+    riser ripples and natural gallop apex oscillations never fight propulsion.
     """
     h_actual, active = get_bodyheight_ground_tracker(env).update(env)
     h_cmd = env.command_manager.get_command(command_name)[:, 0]
     is_climb = _bodyheight_terrain_mask(env, BODYHEIGHT_CLIMB_TERRAINS)
-    eff_db = torch.where(is_climb, float(climb_deadband_m), float(deadband_m))
-    eff_sc = torch.where(is_climb, max(float(climb_scale_m), 1.0e-4), max(float(scale_m), 1.0e-4))
-    eff_w = torch.where(is_climb, float(climb_weight_scale), 1.0)
+    hg = _flat_hyper_sprint_gate(env, command_name, vel_command_name, dtype=h_cmd.dtype)
+    eff_db = torch.where(is_climb, float(climb_deadband_m), float(deadband_m) + (0.065 - float(deadband_m)) * hg)
+    base_sc = max(float(scale_m), 1.0e-4)
+    eff_sc = torch.where(is_climb, max(float(climb_scale_m), 1.0e-4), base_sc + (0.080 - base_sc) * hg)
+    eff_w = torch.where(is_climb, float(climb_weight_scale), 1.0 - 0.80 * hg)
     excess = (torch.abs(h_actual - h_cmd) - eff_db).clamp_min(0.0)
     cost = (eff_w * (excess / eff_sc).square()).clamp(max=float(max_penalty))
     return torch.where(active, cost, torch.zeros_like(cost))
@@ -391,6 +419,7 @@ def body_height_error_l2(
 def body_height_vz_tracking(
     env,
     command_name: str = "body_height",
+    vel_command_name: str = "base_velocity",
     kp_vz: float = 2.0,
     max_ref_vz: float = 0.60,
     climb_scale: float = 0.25,
@@ -408,7 +437,8 @@ def body_height_vz_tracking(
     vz_norm = tracker.normal_height_rate
     err_sq = (vz_norm - vz_ref).square().clamp(max=float(max_penalty))
     is_climb = _bodyheight_terrain_mask(env, BODYHEIGHT_CLIMB_TERRAINS)
-    err_sq = torch.where(is_climb, err_sq * float(climb_scale), err_sq)
+    hg = _flat_hyper_sprint_gate(env, command_name, vel_command_name, dtype=err_sq.dtype)
+    err_sq = torch.where(is_climb, err_sq * float(climb_scale), err_sq * (1.0 - 0.85 * hg))
     return torch.where(active, err_sq, torch.zeros_like(err_sq))
 
 
@@ -457,10 +487,11 @@ def height_adaptive_posture_l2(
     yaw_exp = torch.exp(-(cmd_vel[:, 2] / float(OMNI_RELAX_WZ_STD)).square())
     trot_term = elev_trot_g * (1.0 - yaw_exp * (1.0 - strafe_g))
 
-    # Keep hips firm on straight, curving & all spot-yaw; relax thigh/calf gently on tall 1.6 cm whisper-yaw & strafe.
-    hip_relax = 1.0 - 0.65 * strafe_g
-    thigh_relax = 1.0 - torch.maximum(0.18 * trot_term, 0.12 * whisper_yaw_g)
-    calf_relax = 1.0 - torch.maximum(0.38 * trot_term, 0.22 * whisper_yaw_g)
+    # Keep hips firm on straight, curving & all spot-yaw; relax thigh/calf gently on whisper-yaw/strafe and freely on >3.6 m/s gallop.
+    hg = _flat_hyper_sprint_gate(env, height_command_name, vel_command_name, dtype=h_cmd.dtype)
+    hip_relax = (1.0 - 0.65 * strafe_g) * (1.0 - 0.45 * hg)
+    thigh_relax = (1.0 - torch.maximum(0.18 * trot_term, 0.12 * whisper_yaw_g)) * (1.0 - 0.94 * hg)
+    calf_relax = (1.0 - torch.maximum(0.38 * trot_term, 0.22 * whisper_yaw_g)) * (1.0 - 0.94 * hg)
 
     posture_err = 0.34 * hip_err * hip_relax + 0.36 * thigh_err * thigh_relax + 0.30 * calf_err * calf_relax
     scale = scale * (1.0 + 0.25 * planted_yaw_g)
@@ -532,7 +563,8 @@ def bodyheight_thigh_antiflip_l2(
     yaw_scale = 1.0 - (1.0 - float(low_yaw_scale)) * low_yaw_g
     is_flat = _bodyheight_terrain_mask(env, ("flat",))
     is_climb = _bodyheight_terrain_mask(env, BODYHEIGHT_CLIMB_TERRAINS)
-    t_scale = torch.where(is_flat, 1.0, torch.where(is_climb, 0.0, float(uneven_scale)))
+    hg = _flat_hyper_sprint_gate(env, height_command_name, vel_command_name, dtype=cost.dtype)
+    t_scale = torch.where(is_flat, 1.0 - hg, torch.where(is_climb, 0.0, float(uneven_scale)))
     return cost * yaw_scale * t_scale
 
 
@@ -586,7 +618,8 @@ def bodyheight_foot_x_excursion_l2(
     shear_cost = 1.0 * (0.5 * shear_ex + shear_ex.square())
 
     cost = pocket_cost + scis_cost + shear_cost
-    t_scale = _terrain_tier_scale(env, 1.0, smooth_slope_scale, uneven_scale, climb_scale=0.0).to(dtype=cost.dtype)
+    hg = _flat_hyper_sprint_gate(env, height_command_name, vel_command_name, dtype=cost.dtype)
+    t_scale = _terrain_tier_scale(env, 1.0 - hg, smooth_slope_scale, uneven_scale, climb_scale=0.0).to(dtype=cost.dtype)
     return (cost * t_scale).clamp(max=float(max_penalty))
 
 
@@ -647,8 +680,9 @@ def bodyheight_foot_track_geometry_l2(
         + 1.0 * (0.5 * e_width + e_width.square())
         + 0.7 * (0.5 * e_center + e_center.square())
     )
-    # Mode gate: 1.0 straight/still, 0.60 rolling carve, 0.65 all-height planted yaw (zero hip splay), 0.20 strafe
-    mode_scale = (1.0 - 0.40 * carve_g) * (1.0 - 0.35 * planted_yaw_g) * (1.0 - 0.80 * step_g)
+    # Mode gate: 1.0 straight/still, 0.60 rolling carve, 0.65 all-height planted yaw (zero hip splay), 0.20 strafe, 0.30 >3.6 m/s gallop
+    hg = _flat_hyper_sprint_gate(env, height_command_name, vel_command_name, dtype=cost.dtype)
+    mode_scale = (1.0 - 0.40 * carve_g) * (1.0 - 0.35 * planted_yaw_g) * (1.0 - 0.80 * step_g) * (1.0 - 0.70 * hg)
     t_scale = _terrain_tier_scale(env, 1.0, smooth_slope_scale, uneven_scale, climb_scale=0.0).to(dtype=cost.dtype)
     return (cost * mode_scale * t_scale).clamp(max=float(max_penalty))
 
@@ -682,8 +716,9 @@ def bodyheight_hip_tuck_l1(
     out_db = float(deadband_rad) if deadband_rad is not None else float(outward_deadband_rad)
     in_db = float(deadband_rad) if deadband_rad is not None else float(inward_deadband_rad)
     is_climb = _bodyheight_terrain_mask(env, BODYHEIGHT_CLIMB_TERRAINS)
-    eff_out_db = torch.where(is_climb, 0.06, out_db).unsqueeze(1)
-    eff_in_db = torch.where(is_climb, 0.06, in_db).unsqueeze(1)
+    hg = _flat_hyper_sprint_gate(env, height_command_name, vel_command_name)
+    eff_out_db = torch.where(is_climb, 0.06, out_db + (0.055 - out_db) * hg).unsqueeze(1)
+    eff_in_db = torch.where(is_climb, 0.06, in_db + (0.055 - in_db) * hg).unsqueeze(1)
     h_cmd = env.command_manager.get_command(height_command_name)[:, 0]
     q_hip_ref = fk_reference_leg_pose(h_cmd)[:, env._bh_hip_local_t]
     q_hip = tensor(robot.data.joint_pos)[:, env._bh_hip_ids_t]
@@ -699,8 +734,8 @@ def bodyheight_hip_tuck_l1(
 
     cmd_vel = env.command_manager.get_command(vel_command_name)
     strafe_g = strafe_motion_gate(h_cmd, cmd_vel)
-    # Keep 1.0x strict hip camber lock on straight, curving, still & spot-yaw; relax smoothly on active strafing & climb terrains
-    gate = (1.0 - 0.72 * strafe_g) * torch.where(is_climb, 0.20, 1.0)
+    # Keep 1.0x strict hip camber lock on straight, curving, still & spot-yaw; relax smoothly on strafe, climb & >3.6 m/s gallop
+    gate = (1.0 - 0.72 * strafe_g) * (1.0 - 0.60 * hg) * torch.where(is_climb, 0.20, 1.0)
     return (cost * gate).clamp(max=float(max_penalty))
 
 
@@ -732,8 +767,9 @@ def bodyheight_hip_torque_deadband_l2(
     planted_yaw_g = planted_yaw_gate(h_cmd, cmd_vel).to(dtype=tau.dtype)
     whisper_yaw_g = high_whisper_yaw_gate(h_cmd, cmd_vel).to(dtype=tau.dtype)
     carve_g = rolling_carve_gate(cmd_vel).to(dtype=tau.dtype)
+    hg = _flat_hyper_sprint_gate(env, height_command_name, vel_command_name, dtype=tau.dtype)
     h_lever = (h_cmd / 0.46).clamp(0.15, 1.15).to(dtype=tau.dtype)
-    deadband = deadband + (36.0 * planted_yaw_g + 18.0 * whisper_yaw_g + 16.0 * carve_g) * h_lever
+    deadband = deadband + (36.0 * planted_yaw_g + 18.0 * whisper_yaw_g + 16.0 * carve_g) * h_lever + 35.0 * hg
     excess_sq = (tau.abs() - deadband.unsqueeze(1)).clamp_min(0.0).square().sum(dim=1)
 
     is_flat = _bodyheight_terrain_mask(env, ("flat",))
@@ -745,9 +781,9 @@ def bodyheight_hip_torque_deadband_l2(
     balance_sq = (tau_signed - mean_signed).square().sum(dim=1)
 
     is_climb = _bodyheight_terrain_mask(env, BODYHEIGHT_CLIMB_TERRAINS)
-    raw = excess_sq + float(balance_scale) * is_flat.to(dtype=tau.dtype) * straight_gate * balance_sq
+    raw = excess_sq + float(balance_scale) * is_flat.to(dtype=tau.dtype) * straight_gate * (1.0 - hg) * balance_sq
     base_scale = torch.where(is_flat, float(flat_straight_scale), torch.where(is_climb, 0.25, 1.0))
-    scale = float(turning_scale) + (base_scale - float(turning_scale)) * straight_gate
+    scale = (float(turning_scale) + (base_scale - float(turning_scale)) * straight_gate) * (1.0 - 0.80 * hg)
     return (scale * raw).clamp(max=float(max_penalty))
 
 
@@ -780,7 +816,8 @@ def bodyheight_flat_wheel_torque_fight_l2(
     if height_command_name in getattr(env.command_manager, "_terms", {}):
         h_cmd = env.command_manager.get_command(height_command_name)[:, 0]
         any_yaw_g = torch.maximum(planted_yaw_gate(h_cmd, cmd), high_whisper_yaw_gate(h_cmd, cmd))
-        yaw_gate = yaw_gate * (1.0 - any_yaw_g)
+        hg = hyper_sprint_gate(h_cmd, cmd).to(dtype=tau.dtype)
+        yaw_gate = yaw_gate * (1.0 - any_yaw_g) * (1.0 - hg)
     return is_flat * lat_gate * yaw_gate * var_cost
 
 
@@ -838,7 +875,8 @@ def bodyheight_same_side_wheel_fight_l2(
         h_cmd = env.command_manager.get_command(height_command_name)[:, 0]
         cmd_vel = env.command_manager.get_command(vel_command_name)
         any_yaw_g = torch.maximum(planted_yaw_gate(h_cmd, cmd_vel), high_whisper_yaw_gate(h_cmd, cmd_vel))
-        scale = scale * (1.0 - (1.0 - float(yaw_scale)) * any_yaw_g)
+        hg = _flat_hyper_sprint_gate(env, height_command_name, vel_command_name, dtype=cost.dtype)
+        scale = scale * (1.0 - (1.0 - float(yaw_scale)) * any_yaw_g) * (1.0 - hg)
     return cost * scale
 
 
@@ -886,6 +924,8 @@ def bodyheight_leg_vel_l2(
     flat_scale = torch.where(is_still, torch.full_like(flat_scale, float(stand_boost)), flat_scale)
     flat_scale = flat_scale * (1.0 - (1.0 - float(yaw_scale)) * step_g)
     flat_scale = flat_scale * (1.0 - 0.45 * high_carve_g)
+    hg = _flat_hyper_sprint_gate(env, height_command_name, vel_command_name, dtype=raw.dtype)
+    flat_scale = flat_scale * (1.0 - 0.92 * hg)
 
     t_scale = _terrain_tier_scale(env, 1.0, smooth_slope_scale, uneven_scale, climb_scale=0.10).to(dtype=raw.dtype)
     return raw * flat_scale * t_scale
@@ -951,7 +991,8 @@ def bodyheight_leg_symmetry_l2(
     rear_mean_hip = 0.5 * (rr[:, 0] - rl[:, 0])
     fr_mean_hip_cost = (front_mean_hip - rear_mean_hip).square() * (1.0 - 0.70 * strafe_g)
 
-    t_gate = _terrain_tier_scale(env, 1.0, smooth_slope_scale, uneven_scale, climb_scale=0.0).to(dtype=q.dtype)
+    hg = _flat_hyper_sprint_gate(env, height_command_name, vel_command_name, dtype=q.dtype)
+    t_gate = _terrain_tier_scale(env, 1.0 - hg, smooth_slope_scale, uneven_scale, climb_scale=0.0).to(dtype=q.dtype)
     planted_yaw_g, whisper_yaw_g = _eff_planted_whisper_gates(env, h_cmd, cmd_vel)
     high_carve_g = high_carve_gate(h_cmd, cmd_vel)
     # Keep 80% mirror on low rolling curves & 75% on 0.08-0.25 m planted yaw; blend cleanly to diagonal on tall whisper-yaw/strafe
@@ -979,7 +1020,12 @@ def bodyheight_flat_orientation_l2(
     flat_cost = (grav_xy_sq + float(l1_scale) * tilt_ex).clamp(max=float(max_penalty))
     is_flat = _bodyheight_terrain_mask(env, ("flat",))
     is_free_pitch = _bodyheight_terrain_mask(env, BODYHEIGHT_CLIMB_TERRAINS) | _bodyheight_terrain_mask(env, BODYHEIGHT_SLOPE_TERRAINS)
-    return torch.where(is_flat, flat_cost, torch.where(is_free_pitch, torch.zeros_like(grav_xy_sq), grav_xy_sq * float(uneven_scale)))
+    hg = _flat_hyper_sprint_gate(env, dtype=flat_cost.dtype)
+    return torch.where(
+        is_flat,
+        flat_cost * (1.0 - 0.85 * hg),
+        torch.where(is_free_pitch, torch.zeros_like(grav_xy_sq), grav_xy_sq * float(uneven_scale)),
+    )
 
 
 def bodyheight_excess_tilt_l2(
@@ -1152,9 +1198,10 @@ def bodyheight_wheel_airborne(
     is_crossfall = _bodyheight_terrain_mask(env, ("crossfall",))
     is_climb = _bodyheight_terrain_mask(env, BODYHEIGHT_CLIMB_TERRAINS)
     climb_moving = is_climb & (~is_still_cmd)
+    hg = _flat_hyper_sprint_gate(env, height_command_name, vel_command_name, dtype=base_cost.dtype)
     t_scale = torch.where(
         is_flat,
-        1.0,
+        1.0 - hg,
         torch.where(
             climb_moving,
             0.0,
@@ -1208,20 +1255,23 @@ class BodyHeightWheelImpactForce(ManagerTermBase):
         h_cmd = env.command_manager.get_command(height_command_name)[:, 0]
         cmd_vel = env.command_manager.get_command(vel_command_name)
         strafe_g = strafe_motion_gate(h_cmd, cmd_vel).to(dtype=peak.dtype)
+        hg = _flat_hyper_sprint_gate(env, height_command_name, vel_command_name, dtype=peak.dtype)
         eff_td_base = (
             float(touchdown_threshold_n)
             + (float(strafe_touchdown_threshold_n) - float(touchdown_threshold_n)) * strafe_g
-        ).unsqueeze(1)
+        )
+        eff_td_base = (eff_td_base + (750.0 - eff_td_base) * hg).unsqueeze(1)
+        eff_st_base = (float(threshold_n) + (750.0 - float(threshold_n)) * hg).unsqueeze(1)
 
         first_contact = tensor(sensor.compute_first_contact(env.step_dt))[:, sensor_cfg.body_ids] > 0.5
-        steady_thresh = float(threshold_n) * load_scale
+        steady_thresh = eff_st_base * load_scale
         td_thresh = eff_td_base * load_scale
         thresh = torch.where(first_contact, td_thresh, steady_thresh)
         td_weight = torch.where(first_contact, 1.50, 1.00).to(dtype=peak.dtype)
 
         excess = (peak - thresh).clamp_min(0.0) / max(float(scale_n), 1.0)
         cost = (td_weight * (0.35 * excess + excess.square())).sum(dim=1).clamp(max=float(max_penalty))
-        mode_scale = 1.0 - (1.0 - float(strafe_scale)) * strafe_g
+        mode_scale = (1.0 - (1.0 - float(strafe_scale)) * strafe_g) * (1.0 - 0.90 * hg)
         t_scale = _terrain_tier_scale(env, 1.0, smooth_slope_scale, uneven_scale, climb_scale=0.05).to(dtype=cost.dtype)
         return cost * mode_scale * t_scale
 
@@ -1254,7 +1304,8 @@ class BodyHeightTouchdownVelocity(_ThunderTouchdownVelocity):
         h_cmd = env.command_manager.get_command(height_command_name)[:, 0]
         cmd_vel = env.command_manager.get_command(vel_command_name)
         strafe_g = strafe_motion_gate(h_cmd, cmd_vel).to(dtype=raw.dtype)
-        mode_s = 1.0 - (1.0 - float(strafe_scale)) * strafe_g
+        hg = _flat_hyper_sprint_gate(env, height_command_name, vel_command_name, dtype=raw.dtype)
+        mode_s = (1.0 - (1.0 - float(strafe_scale)) * strafe_g) * (1.0 - 0.92 * hg)
         is_step = _bodyheight_terrain_mask(env, BODYHEIGHT_CLIMB_STEP_TERRAINS)
         is_sd = _bodyheight_terrain_mask(env, BODYHEIGHT_STAIRS_DOWN_TERRAINS)
         t_s = torch.where(is_step, float(climb_step_scale), torch.where(is_sd, float(stairs_down_terrain_scale), 1.0))
@@ -1290,7 +1341,8 @@ def bodyheight_airborne_wheel_spin_l2(
         h_cmd = env.command_manager.get_command(height_command_name)[:, 0]
         cmd_vel = env.command_manager.get_command(command_name)
         any_yaw_g = torch.maximum(planted_yaw_gate(h_cmd, cmd_vel), high_whisper_yaw_gate(h_cmd, cmd_vel))
-        raw = raw * (1.0 - (1.0 - float(low_yaw_scale)) * any_yaw_g)
+        hg = _flat_hyper_sprint_gate(env, height_command_name, command_name, dtype=raw.dtype)
+        raw = raw * (1.0 - (1.0 - float(low_yaw_scale)) * any_yaw_g) * (1.0 - 0.85 * hg)
     return raw
 
 
@@ -1502,9 +1554,11 @@ class BodyHeightLowYawAntiVibration(ManagerTermBase):
             * steady_h
             * _terrain_tier_scale(env, 1.0, 0.80, 0.30, climb_scale=0.0).to(dtype=h_cmd.dtype)
         )
+        hg = _flat_hyper_sprint_gate(env, height_command_name, vel_command_name, dtype=h_cmd.dtype)
         straight_g = (
             float(straight_scale)
             * steady_straight_gate(cmd_vel)
+            * (1.0 - hg)
             * steady_h
             * _terrain_tier_scale(env, 1.0, 0.65, 0.15, climb_scale=0.0).to(dtype=h_cmd.dtype)
         )
@@ -1641,19 +1695,21 @@ def bodyheight_regen_bus_power_barrier_l2(
         raw = torch.where(is_slope, raw_slope, raw)
     cmd_vel = env.command_manager.get_command(vel_command_name)
     carve_g = rolling_carve_gate(cmd_vel).to(dtype=raw.dtype)
-    # High-speed braking headroom above 2.8 m/s (0.5*50*4.2^2 = 441 J kinetic energy needs decisive wheel braking)
+    # High-speed braking headroom above 2.8 m/s + wheel-leg gallop landing absorption headroom above 3.6 m/s
     v_act = tensor(env.scene[asset_cfg.name].data.root_lin_vel_b)[:, 0].abs()
     hi_spd = ((v_act - 2.8) / 1.2).clamp(0.0, 1.0)
     spd_scale = 1.0 - 0.70 * hi_spd
-    return raw * (1.0 - (1.0 - float(carve_scale)) * carve_g) * spd_scale
+    hg = _flat_hyper_sprint_gate(env, vel_command_name=vel_command_name, dtype=raw.dtype)
+    return raw * (1.0 - (1.0 - float(carve_scale)) * carve_g) * spd_scale * (1.0 - 0.90 * hg)
 
 
-def bodyheight_leg_action_rate_l2(env, climb_scale: float = 0.25, max_penalty: float = 20.0) -> torch.Tensor:
-    """1st-order action-rate smoothness on the 12 leg joints only (relaxes to 0.25x on stairs/curbs/boxes)."""
+def bodyheight_leg_action_rate_l2(env, climb_scale: float = 0.25, hyper_scale: float = 0.20, max_penalty: float = 20.0) -> torch.Tensor:
+    """1st-order action-rate smoothness on the 12 leg joints only (relaxes on stairs/curbs & >3.6 m/s gallop)."""
     da = env.action_manager.action[:, :12] - env.action_manager.prev_action[:, :12]
     cost = da.square().sum(dim=1).clamp(max=float(max_penalty))
     is_climb = _bodyheight_terrain_mask(env, BODYHEIGHT_CLIMB_TERRAINS)
-    return torch.where(is_climb, cost * float(climb_scale), cost)
+    hg = _flat_hyper_sprint_gate(env, dtype=cost.dtype)
+    return torch.where(is_climb, cost * float(climb_scale), cost * (1.0 - (1.0 - float(hyper_scale)) * hg))
 
 
 class BodyHeightLegActionSmoothness(ManagerTermBase):
@@ -1669,7 +1725,7 @@ class BodyHeightLegActionSmoothness(ManagerTermBase):
         self.prev_prev_leg[ids] = 0.0
         self.has_history[ids] = False
 
-    def __call__(self, env, climb_scale: float = 0.25, max_penalty: float = 50.0) -> torch.Tensor:
+    def __call__(self, env, climb_scale: float = 0.25, hyper_scale: float = 0.20, max_penalty: float = 50.0) -> torch.Tensor:
         a_cur = env.action_manager.action[:, :12]
         a_prev = env.action_manager.prev_action[:, :12]
         d2a = a_cur - 2.0 * a_prev + self.prev_prev_leg
@@ -1681,20 +1737,58 @@ class BodyHeightLegActionSmoothness(ManagerTermBase):
         self.prev_prev_leg = a_prev.detach().clone()
         self.has_history = torch.ones_like(self.has_history)
         is_climb = _bodyheight_terrain_mask(env, BODYHEIGHT_CLIMB_TERRAINS)
-        return torch.where(is_climb, cost * float(climb_scale), cost)
+        hg = _flat_hyper_sprint_gate(env, dtype=cost.dtype)
+        return torch.where(is_climb, cost * float(climb_scale), cost * (1.0 - (1.0 - float(hyper_scale)) * hg))
 
 
 def bodyheight_joint_acc_l2(
     env,
     asset_cfg: SceneEntityCfg,
     climb_scale: float = 0.20,
+    hyper_scale: float = 0.15,
     max_penalty: float = 2.0e5,
 ) -> torch.Tensor:
-    """Terrain-aware leg joint acceleration smoothness (1.0x flat/mild uneven, 0.20x fast stair/curb stepping)."""
+    """Terrain-aware leg joint acceleration smoothness (1.0x flat/mild uneven, 0.20x climb, 0.15x >3.6 m/s gallop)."""
     acc = tensor(env.scene[asset_cfg.name].data.joint_acc)[:, asset_cfg.joint_ids]
     cost = acc.square().sum(dim=1).clamp(max=float(max_penalty))
     is_climb = _bodyheight_terrain_mask(env, BODYHEIGHT_CLIMB_TERRAINS)
-    return torch.where(is_climb, cost * float(climb_scale), cost)
+    hg = _flat_hyper_sprint_gate(env, dtype=cost.dtype)
+    return torch.where(is_climb, cost * float(climb_scale), cost * (1.0 - (1.0 - float(hyper_scale)) * hg))
+
+
+def bodyheight_leg_torques_l2(
+    env,
+    asset_cfg: SceneEntityCfg,
+    command_name: str = "base_velocity",
+    height_command_name: str = "body_height",
+    flat_straight_scale: float = 3.2,
+    lateral_std: float = 0.35,
+    hyper_scale: float = 0.15,
+) -> torch.Tensor:
+    """Thigh/calf torque L2 preserving 3.2x straight eco-discipline <=3.6 m/s while releasing >3.6 m/s gallop thrust."""
+    raw = _thunder_terrain_aware_leg_torques_l2(
+        env,
+        asset_cfg=asset_cfg,
+        command_name=command_name,
+        flat_straight_scale=flat_straight_scale,
+        lateral_std=lateral_std,
+    )
+    hg = _flat_hyper_sprint_gate(env, height_command_name, command_name, dtype=raw.dtype)
+    return raw * (1.0 - (1.0 - float(hyper_scale)) * hg)
+
+
+def bodyheight_joint_power(
+    env,
+    asset_cfg: SceneEntityCfg,
+    vel_command_name: str = "base_velocity",
+    height_command_name: str = "body_height",
+    neg_power_scale: float = 2.0,
+    hyper_scale: float = 0.15,
+) -> torch.Tensor:
+    """Asymmetric leg mechanical power preserving ultra-low cruise power <=3.6 m/s while unlocking >3.6 m/s gallop."""
+    raw = _thunder_asymmetric_joint_power(env, asset_cfg=asset_cfg, neg_power_scale=neg_power_scale)
+    hg = _flat_hyper_sprint_gate(env, height_command_name, vel_command_name, dtype=raw.dtype)
+    return raw * (1.0 - (1.0 - float(hyper_scale)) * hg)
 
 
 def bodyheight_leg_torque_barrier_l2(
@@ -1702,15 +1796,18 @@ def bodyheight_leg_torque_barrier_l2(
     asset_cfg: SceneEntityCfg,
     torque_threshold_nm: float = BODYHEIGHT_LEG_TORQUE_BARRIER_NM,
     climb_torque_threshold_nm: float = BODYHEIGHT_CLIMB_LEG_TORQUE_BARRIER_NM,
+    hyper_torque_threshold_nm: float = BODYHEIGHT_HYPER_LEG_TORQUE_BARRIER_NM,
     scale_nm: float = BODYHEIGHT_LEG_TORQUE_BARRIER_SCALE_NM,
     max_penalty: float = 16.0,
 ) -> torch.Tensor:
-    """Soft RS04 torque ceiling: 75 Nm on flat/mild uneven, 90 Nm climbing headroom on stairs/curbs/boxes."""
+    """Soft RS04 torque ceiling: 75 Nm flat/uneven, 90 Nm climbs, 105 Nm >3.6 m/s wheel-leg gallop headroom."""
     tau = tensor(env.scene[asset_cfg.name].data.applied_torque)[:, asset_cfg.joint_ids]
     is_climb = _bodyheight_terrain_mask(env, BODYHEIGHT_CLIMB_TERRAINS)
-    thresh = torch.where(is_climb, float(climb_torque_threshold_nm), float(torque_threshold_nm)).unsqueeze(1)
+    hg = _flat_hyper_sprint_gate(env, dtype=tau.dtype)
+    flat_thresh = float(torque_threshold_nm) + (float(hyper_torque_threshold_nm) - float(torque_threshold_nm)) * hg
+    thresh = torch.where(is_climb, float(climb_torque_threshold_nm), flat_thresh).unsqueeze(1)
     excess = (tau.abs() - thresh).clamp_min(0.0) / max(float(scale_nm), 1.0)
-    return excess.square().sum(dim=1).clamp(max=float(max_penalty))
+    return (excess.square().sum(dim=1) * (1.0 - 0.70 * hg)).clamp(max=float(max_penalty))
 
 
 def bodyheight_low_yaw_wheel_drive_bonus(
@@ -1786,10 +1883,11 @@ def bodyheight_wheel_torques_l2(
         * (1.0 - (1.0 - float(sprint_scale)) * fast_g)
         * torch.where(is_slope, float(slope_scale), 1.0)
     )
-    # Soft RS02 thermal barrier stays 100% active on planted/rubber spins, relaxed to 0.20-0.25x on climbs, slopes & hard launches
+    # Soft RS02 thermal barrier stays 100% active on planted/rubber spins, relaxed to 0.20x on climbs, slopes, launches & >3.6 m/s gallop
     th_ex = ((tau.abs() - float(thermal_barrier_nm)).clamp_min(0.0) / max(float(thermal_scale_nm), 1.0e-3)).square().sum(dim=1)
     is_climb = _bodyheight_terrain_mask(env, BODYHEIGHT_CLIMB_TERRAINS)
-    th_scale = torch.where(is_climb | is_slope, 0.20, 1.0 - 0.80 * accel_g)
+    hg = _flat_hyper_sprint_gate(env, height_command_name, vel_command_name, dtype=tau.dtype)
+    th_scale = torch.where(is_climb | is_slope, 0.20, 1.0 - 0.80 * torch.maximum(accel_g, hg))
     return raw * scale + float(thermal_weight) * th_scale * th_ex.clamp(max=16.0)
 
 
@@ -1878,7 +1976,8 @@ def bodyheight_wheel_slip_l2(
     yaw_target_scale = float(planted_yaw_scale) * planted_g + float(whisper_yaw_scale) * whisper_g
     eff_gate = base_gate * (1.0 - any_yaw_g) + yaw_target_scale
     is_slope = _bodyheight_terrain_mask(env, BODYHEIGHT_SLOPE_TERRAINS)
-    eff_gate = torch.where(is_slope, eff_gate * 0.35, eff_gate)
+    hg = _flat_hyper_sprint_gate(env, height_command_name, command_name, dtype=cost.dtype)
+    eff_gate = torch.where(is_slope, eff_gate * 0.35, eff_gate * (1.0 - 0.70 * hg))
     return cost * eff_gate
 
 
@@ -1982,9 +2081,10 @@ def bodyheight_strafe_progress_bonus(
 def bodyheight_sprint_slope_progress_bonus(
     env,
     command_name: str = "base_velocity",
+    height_command_name: str = "body_height",
     min_slope_vx_cmd: float = 0.35,
 ) -> torch.Tensor:
-    """Linear velocity-progress reward strictly on >2.4 m/s flat sprints AND uphill/downhill slopes (0.0 on normal flat)."""
+    """Linear velocity-progress reward on >2.4 m/s flat sprints & slopes + super-rolling bonus strictly above 3.90 m/s."""
     cmd_vel = env.command_manager.get_command(command_name)
     cmd_vx = cmd_vel[:, 0]
     act_vx = tensor(env.scene["robot"].data.root_lin_vel_b)[:, 0]
@@ -1993,25 +2093,49 @@ def bodyheight_sprint_slope_progress_bonus(
     sprint_gate = high_speed_sprint_gate(cmd_vel)
     gate = torch.maximum(slope_gate, sprint_gate)
     progress = ((act_vx * torch.sign(cmd_vx)) / cmd_vx.abs().clamp_min(float(min_slope_vx_cmd))).clamp(0.0, 1.0)
-    return gate * progress * _upright_gate(env)
+    hg = _flat_hyper_sprint_gate(env, height_command_name, command_name, dtype=cmd_vx.dtype)
+    super_roll = ((act_vx - 3.90) / (cmd_vx - 3.90).clamp_min(0.50)).clamp(0.0, 1.0)
+    return (gate * progress + 0.90 * hg * super_roll) * _upright_gate(env)
 
 
 def bodyheight_sprint_slope_stall_l2(
     env,
     command_name: str = "base_velocity",
+    height_command_name: str = "body_height",
     min_slope_vx_cmd: float = 0.35,
     target_ratio: float = 0.80,
+    hyper_target_ratio: float = 0.90,
+    slope_ref_action: float = 3.5,
+    slope_drive_weight: float = 0.85,
     grace_steps: int = 35,
 ) -> torch.Tensor:
-    """Break uphill slope rollback and >2.8 m/s straight-sprint timid plateau (strictly 0.0 on normal flat/spin/strafe)."""
+    """Break uphill slope rollback (with explicit uphill wheel-drive feedforward) & >3.6 m/s pure-rolling ceiling."""
     cmd_vel = env.command_manager.get_command(command_name)
     cmd_vx = cmd_vel[:, 0]
     act_vx = tensor(env.scene["robot"].data.root_lin_vel_b)[:, 0]
     is_slope = _bodyheight_terrain_mask(env, BODYHEIGHT_SLOPE_TERRAINS)
     slope_gate = (is_slope & (cmd_vx.abs() >= float(min_slope_vx_cmd))).to(dtype=cmd_vx.dtype)
     sprint_gate = high_speed_sprint_gate(cmd_vel)
+    hg = _flat_hyper_sprint_gate(env, height_command_name, command_name, dtype=cmd_vx.dtype)
     gate = torch.maximum(slope_gate, sprint_gate)
-    cost = omni_stall_deficit_sq(cmd_vx, act_vx, min_cmd=min_slope_vx_cmd, target_ratio=target_ratio, max_deficit=2.0)
+
+    cmd_abs = cmd_vx.abs()
+    active = cmd_abs >= float(min_slope_vx_cmd)
+    signed_prog = act_vx * torch.sign(cmd_vx)
+    eff_ratio = float(target_ratio) + (float(hyper_target_ratio) - float(target_ratio)) * hg
+    target = (eff_ratio * cmd_abs).clamp_min(1.0e-4)
+    deficit = ((target - signed_prog) / target).clamp(0.0, 2.0)
+    stall_cost = torch.where(active, deficit.square(), torch.zeros_like(deficit))
+
+    # Explicit uphill gravity-compensation wheel-drive feedforward strictly on slopes when lagging behind target
+    act_wh = env.action_manager.action[:, 12:16]
+    fwd_signs = act_wh.new_tensor(URDF_WHEEL_AXIS_SIGNS) * torch.sign(cmd_vx).unsqueeze(1)
+    slope_prog = (signed_prog / cmd_abs.clamp_min(float(min_slope_vx_cmd))).clamp(0.0, 1.0)
+    slope_lag = ((0.75 - slope_prog) / 0.75).clamp(0.0, 1.0)
+    wh_frac = ((act_wh * fwd_signs) / float(slope_ref_action)).clamp(-1.0, 1.0)
+    slope_drive_def = (1.0 - wh_frac).square().mean(dim=1)
+    total_cost = gate * stall_cost + float(slope_drive_weight) * slope_gate * slope_lag * slope_drive_def
+
     past_grace = env.episode_length_buf >= int(grace_steps)
     try:
         v_term = env.command_manager.get_term(command_name)
@@ -2020,7 +2144,62 @@ def bodyheight_sprint_slope_stall_l2(
             past_grace = past_grace & (t_timer <= 0.35)
     except Exception:
         pass
-    return torch.where(past_grace, gate * cost, torch.zeros_like(cost))
+    return torch.where(past_grace, total_cost, torch.zeros_like(total_cost))
+
+
+def bodyheight_hyper_sprint_stride_bonus(
+    env,
+    asset_cfg: SceneEntityCfg,
+    wheel_asset_cfg: SceneEntityCfg,
+    sensor_cfg: SceneEntityCfg,
+    vel_command_name: str = "base_velocity",
+    height_command_name: str = "body_height",
+    axis_signs: tuple[float, ...] = URDF_WHEEL_AXIS_SIGNS,
+    force_threshold: float = 10.0,
+    target_air_time_s: float = 0.16,
+    air_time_half_width_s: float = 0.10,
+) -> torch.Tensor:
+    """Break the 4.21 m/s pure-rolling 48V back-EMF local optimum via wheel-leg collaborative galloping/skating.
+
+    Strictly 0.0 for all cmd_vx <= 3.60 m/s, h <= 0.24 m, or non-flat terrain. Rewards combining
+    fast-spinning RS02 wheels (rim >= 2.4 -> 3.7 m/s) with active RS04 sagittal leg strokes and crisp
+    0.06-0.26 s swing phases ONLY when already moving > 2.6 m/s and pushing past the pure-rolling cap.
+    """
+    hg = _flat_hyper_sprint_gate(env, height_command_name, vel_command_name)
+    robot_data = env.scene[asset_cfg.name].data
+    cmd_vx = env.command_manager.get_command(vel_command_name)[:, 0]
+    act_vx = tensor(robot_data.root_lin_vel_b)[:, 0]
+
+    speed_gate = ((act_vx - 2.60) / 1.40).clamp(0.0, 1.0)
+    speed_deficit = ((cmd_vx - act_vx) / 1.50).clamp(0.0, 1.0)
+
+    dq_wh = tensor(robot_data.joint_vel)[:, wheel_asset_cfg.joint_ids]
+    w_signs = dq_wh.new_tensor(axis_signs)
+    rim_fwd = (dq_wh * w_signs * float(THUNDER_WHEEL_RADIUS_M)).mean(dim=1)
+    wheel_synergy = ((rim_fwd - 2.40) / 1.30).clamp(0.0, 1.0)
+
+    dq_legs = tensor(robot_data.joint_vel)[:, asset_cfg.joint_ids]
+    thigh_dq_mean = dq_legs[:, (1, 4, 7, 10)].abs().mean(dim=1)
+    swing_drive = ((thigh_dq_mean - 0.80) / 4.20).clamp(0.0, 1.0)
+
+    sensor = env.scene.sensors[sensor_cfg.name]
+    forces = _contact_force_norm(sensor.data, sensor_cfg.body_ids)
+    in_air_frac = (forces < float(force_threshold)).to(dtype=hg.dtype).mean(dim=1)
+    lift_bridge = (in_air_frac / 0.50).clamp(0.0, 1.0)
+
+    first_contact = tensor(sensor.compute_first_contact(env.step_dt))[:, sensor_cfg.body_ids].to(dtype=hg.dtype)
+    last_air = tensor(sensor.data.last_air_time)[:, sensor_cfg.body_ids]
+    hw = max(float(air_time_half_width_s), 1.0e-3)
+    stride_beat = (1.0 - (last_air - float(target_air_time_s)).abs() / hw).clamp(0.0, 1.0)
+    td_bonus = (stride_beat * first_contact).sum(dim=1).clamp(max=2.0)
+
+    return (
+        hg
+        * _upright_gate(env)
+        * speed_gate
+        * wheel_synergy
+        * (0.45 * speed_deficit * swing_drive + 0.35 * speed_deficit * lift_bridge + 0.85 * td_bonus)
+    )
 
 
 def bodyheight_undesired_contacts(
