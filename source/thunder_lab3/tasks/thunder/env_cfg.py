@@ -1214,6 +1214,7 @@ class ThunderFreshPlayEnvCfg(ThunderFreshEnvCfg):
             if name.startswith('randomize_'):
                 setattr(self.events,name,None)
         self.sim.physics.solver_cfg.body_com_buckets=None
+        self.sim.physics.solver_cfg.back_mounted_cargo=None
         eval_mu=os.environ.get('NEWPOSE_EVAL_FRICTION')
         if eval_mu is not None and getattr(self.sim.physics.solver_cfg,'terrain_friction_floor',None) is not None:
             mu_val=float(eval_mu)

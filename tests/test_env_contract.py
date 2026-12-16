@@ -271,7 +271,9 @@ class FullContractTest(unittest.TestCase):
         self.assertFalse(play.observations.single_obs.enable_corruption)
         self.assertTrue(train.observations.policy.enable_corruption)
         self.assertIsNone(play.sim.physics.solver_cfg.body_com_buckets)
-        self.assertIsNotNone(train.sim.physics.solver_cfg.body_com_buckets)
+        self.assertIsNone(train.sim.physics.solver_cfg.body_com_buckets)
+        self.assertIsNone(play.sim.physics.solver_cfg.back_mounted_cargo)
+        self.assertIsNotNone(train.sim.physics.solver_cfg.back_mounted_cargo)
         for name in vars(train.events):
             if name.startswith('randomize_'):
                 self.assertIsNotNone(getattr(train.events,name))

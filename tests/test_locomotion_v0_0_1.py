@@ -113,8 +113,8 @@ from thunder_lab3.tasks.thunder.config import (
 
 class LocomotionV001OfflineTests(unittest.TestCase):
     def test_release_version_identifiers_and_cli_terrain_parity(self):
-        self.assertEqual(thunder_lab3.__version__, "0.0.17b")
-        self.assertEqual(VERSION, "0.0.17b")
+        self.assertEqual(thunder_lab3.__version__, "0.0.18a")
+        self.assertEqual(VERSION, "0.0.18a")
         self.assertEqual(LOCOMOTION_TASK_ID, "Thunder-Locomotion-v0")
         self.assertEqual(FRESH_TASK_ID, "Thunder-Locomotion-v0")
         self.assertEqual(LEGACY_TASK_ID, "Thunder-Newpose-Newton3-v0")
@@ -247,6 +247,82 @@ class LocomotionV001OfflineTests(unittest.TestCase):
         q_zero, z_zero, _, _, _, _ = compute_omni_gait_reference(phi, vy, wz, amp_scale=0.0)
         torch.testing.assert_close(q_zero[0], q_true.float(), atol=1e-4, rtol=0)
         torch.testing.assert_close(z_zero, torch.zeros_like(z_zero), atol=1e-6, rtol=0)
+
+    def test_v0018a_back_mounted_cargo_steiner_rigid_body_offline(self):
+        from thunder_lab3.tasks.thunder.config import (
+            BACK_CARGO_DECK_TOP_Z_M,
+            BACK_CARGO_EMPTY_PROB,
+            BACK_CARGO_HEAVY_MASS_RANGE_KG,
+            BACK_CARGO_HEAVY_PROB,
+            BACK_CARGO_MEDIUM_PROB,
+            sample_back_mounted_cargo_rigid_body,
+        )
+
+        # Exact thunder_v5.urdf base_link inertial properties
+        n = 1000
+        m0 = np.full(n, 18.699307, dtype=np.float64)
+        c0 = np.tile(np.array([0.000814, 0.005326, 0.074539], dtype=np.float64), (n, 1))
+        I0_single = np.array([
+            [0.134870, -0.000974, 0.006292],
+            [-0.000974, 0.614439, 0.000799],
+            [0.006292, 0.000799, 0.674927],
+        ], dtype=np.float64)
+        I0 = np.tile(I0_single, (n, 1, 1))
+
+        res = sample_back_mounted_cargo_rigid_body(m0, c0, I0, seed=42)
+        tiers = res["tier_ids"]
+        # Exact stratified 40/20/40 mixture
+        self.assertEqual(int((tiers == 0).sum()), int(round(n * BACK_CARGO_EMPTY_PROB)))
+        self.assertEqual(int((tiers == 1).sum()), int(round(n * BACK_CARGO_MEDIUM_PROB)))
+        self.assertEqual(int((tiers == 2).sum()), int(round(n * BACK_CARGO_HEAVY_PROB)))
+
+        # Empty tier preserves nominal mass & low CoM Z
+        t0 = tiers == 0
+        self.assertTrue(np.all((res["payload_masses"][t0] >= -2.0 - 1e-9) & (res["payload_masses"][t0] <= 4.0 + 1e-9)))
+        self.assertLess(float(res["new_coms"][t0, 2].max()), 0.115)
+
+        # Heavy tier elevates CoM Z significantly and multiplies roll inertia I_xx by ~6x-10x via Steiner
+        t2 = tiers == 2
+        self.assertTrue(np.all(
+            (res["payload_masses"][t2] >= BACK_CARGO_HEAVY_MASS_RANGE_KG[0] - 1e-9)
+            & (res["payload_masses"][t2] <= BACK_CARGO_HEAVY_MASS_RANGE_KG[1] + 1e-9)
+        ))
+        self.assertGreater(float(res["new_coms"][t2, 2].mean()), 0.180)
+        self.assertGreater(float(res["new_inertias"][t2, 0, 0].mean()), 0.85)  # ~7x-8.5x nominal 0.135!
+        self.assertGreater(float(res["new_inertias"][t2, 1, 1].mean()), 1.45)
+
+        # Exact inverse & symmetry across all worlds
+        prod = res["new_inertias"] @ res["new_inv_inertias"]
+        np.testing.assert_allclose(prod, np.broadcast_to(np.eye(3), (n, 3, 3)), atol=1e-10)
+        np.testing.assert_allclose(res["new_inertias"], np.swapaxes(res["new_inertias"], -1, -2), atol=1e-12)
+
+        # Deterministic analytical check: single 20 kg 0.44x0.34x0.34 box centered on deck with zero jitter
+        det = sample_back_mounted_cargo_rigid_body(
+            m0[:1], c0[:1], I0[:1],
+            empty_prob=0.0, medium_prob=0.0, heavy_prob=1.0,
+            heavy_mass_range_kg=(20.0, 20.0),
+            heavy_box_l_range_m=(0.44, 0.44),
+            heavy_box_w_range_m=(0.34, 0.34),
+            heavy_box_h_range_m=(0.34, 0.34),
+            heavy_x_offset_range_m=(0.0, 0.0),
+            heavy_y_offset_range_m=(0.0, 0.0),
+            heavy_z_fill_offset_range_m=(0.0, 0.0),
+            base_inertia_jitter_range=(1.0, 1.0),
+        )
+        m_b, m_p = 18.699307, 20.0
+        c_p = np.array([0.0, 0.0, BACK_CARGO_DECK_TOP_Z_M + 0.17])
+        c_exp = (m_b * c0[0] + m_p * c_p) / (m_b + m_p)
+        d = c_p - c0[0]
+        I_box = np.diag([
+            m_p * (0.34**2 + 0.34**2) / 12.0,
+            m_p * (0.44**2 + 0.34**2) / 12.0,
+            m_p * (0.44**2 + 0.34**2) / 12.0,
+        ])
+        I_exp = I0_single + I_box + (m_b * m_p / (m_b + m_p)) * (np.dot(d, d) * np.eye(3) - np.outer(d, d))
+        self.assertAlmostEqual(float(det["new_masses"][0]), m_b + m_p, places=8)
+        np.testing.assert_allclose(det["new_coms"][0], c_exp, atol=1e-10)
+        np.testing.assert_allclose(det["new_inertias"][0], I_exp, atol=1e-10)
+        self.assertGreater(float(det["new_inertias"][0, 0, 0]) / I0_single[0, 0], 8.0)
 
     def test_interpolate_command_ranges_linear_ramp_and_clamping(self):
         initial = {"lin_vel_x": (-0.5, 0.5), "lin_vel_y": (-0.5, 0.5), "ang_vel_yaw": (-1.0, 1.0)}

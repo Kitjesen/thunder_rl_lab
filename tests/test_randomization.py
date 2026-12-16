@@ -38,7 +38,9 @@ from thunder_lab3.tasks.thunder.config import (
     WHEEL_RADIUS_MARGIN_COMPENSATION_M,
 )
 from thunder_lab3.tasks.thunder.mdp.randomization import (
+    BackMountedCargoPayloadCfg,
     NewtonThunderMJWarpManager,
+    apply_back_mounted_cargo_payload,
     apply_terrain_friction_floor,
     apply_wheel_radius_margin_compensation,
     configure_randomization,
@@ -95,21 +97,19 @@ class RandomizationTest(unittest.TestCase):
         previous = (cfg.events.reset_scene, cfg.events.reset_root)
         configure_randomization(cfg)
         self.assertEqual((cfg.events.reset_scene, cfg.events.reset_root), previous)
-        base = cfg.events.randomize_rigid_body_mass_base
-        self.assertEqual(base.mode, "startup")
-        self.assertEqual(base.params["mass_distribution_params"], BASE_MASS_ADD_RANGE_KG)
-        self.assertEqual(base.params["operation"], "add")
-        self.assertTrue(base.params["recompute_inertia"])
+        # v0.0.18a: base_link mass, high-CoM shift, and full 3x3 Steiner inertia are unified pre-finalize
+        # via back_mounted_cargo (no conflicting startup base mass/inertia events or body_com_buckets).
+        self.assertFalse(hasattr(cfg.events, "randomize_rigid_body_mass_base"))
+        self.assertFalse(hasattr(cfg.events, "randomize_rigid_body_inertia"))
+        self.assertIsNone(cfg.sim.physics.solver_cfg.body_com_buckets)
+        cargo = cfg.sim.physics.solver_cfg.back_mounted_cargo
+        self.assertIsInstance(cargo, BackMountedCargoPayloadCfg)
+        self.assertAlmostEqual(cargo.empty_prob + cargo.medium_prob + cargo.heavy_prob, 1.0, places=9)
         others = cfg.events.randomize_rigid_body_mass_others
         self.assertEqual(others.mode, "startup")
         self.assertEqual(others.params["mass_distribution_params"], OTHER_MASS_SCALE_RANGE)
         self.assertEqual(others.params["operation"], "scale")
         self.assertTrue(others.params["recompute_inertia"])
-        inertia = cfg.events.randomize_rigid_body_inertia
-        self.assertEqual(inertia.mode, "startup")
-        self.assertEqual(inertia.params["inertia_distribution_params"], INERTIA_SCALE_RANGE)
-        self.assertEqual(inertia.params["operation"], "scale")
-        self.assertTrue(inertia.params["diagonal_only"])
         pattern = others.params["asset_cfg"].body_names
         self.assertIsNone(re.fullmatch(pattern, "base_link"))
         self.assertIsNotNone(re.fullmatch(pattern, "fr_foot_Link"))
@@ -187,27 +187,44 @@ class RandomizationTest(unittest.TestCase):
         })
         self.assertEqual(cfg.events.randomize_push_robot.interval_range_s, (3.0, 5.0))
 
-    def test_actual_com_bucket_assignment_is_bounded_and_idempotent(self):
-        cfg = configured().sim.physics.solver_cfg.body_com_buckets
-        count = 1001
-        builder = NS(world_count=count, body_world=list(range(count)) + [-1],
-                     body_label=[f"/World/envs/env_{i}/Robot/Geometry/base_link" for i in range(count)] + ["ground"],
-                     body_com=[(0., 0., 0.) for _ in range(count)] + [(9., 9., 9.)])
-        report = apply_body_com_buckets(builder, cfg)
-        values = np.asarray([list(v) for v in builder.body_com[:count]])
-        self.assertTrue(np.all((values >= [BODY_COM_X_RANGE_M[0], BODY_COM_Y_RANGE_M[0], BODY_COM_Z_RANGE_M[0]])
-                               & (values <= [BODY_COM_X_RANGE_M[1], BODY_COM_Y_RANGE_M[1], BODY_COM_Z_RANGE_M[1]])))
-        self.assertTrue(np.any(values[:, 0] < 0.) and np.any(values[:, 0] > 0.))
-        self.assertLessEqual(max(report.joint_bucket_counts) - min(report.joint_bucket_counts), 1)
-        self.assertEqual(builder.body_com[-1], (9., 9., 9.))
-        self.assertTrue(apply_body_com_buckets(builder, cfg).already_applied)
-        np.testing.assert_array_equal(values, np.asarray([list(v) for v in builder.body_com[:count]]))
+    def test_actual_back_cargo_steiner_assignment_is_coupled_bounded_and_idempotent(self):
+        cfg = configured().sim.physics.solver_cfg.back_mounted_cargo
+        count = 100
+        I0 = np.diag([0.134870, 0.614439, 0.674927])
+        builder = NS(
+            world_count=count,
+            body_world=list(range(count)) + [-1],
+            body_label=[f"/World/envs/env_{i}/Robot/Geometry/base_link" for i in range(count)] + ["ground"],
+            body_mass=[18.699307 for _ in range(count)] + [0.0],
+            body_inv_mass=[1.0 / 18.699307 for _ in range(count)] + [0.0],
+            body_com=[(0.000814, 0.005326, 0.074539) for _ in range(count)] + [(9.0, 9.0, 9.0)],
+            body_inertia=[I0.copy() for _ in range(count)] + [np.eye(3)],
+            body_inv_inertia=[np.linalg.inv(I0) for _ in range(count)] + [np.eye(3)],
+        )
+        report = apply_back_mounted_cargo_payload(builder, cfg)
+        self.assertEqual(report.tier_counts, (40, 20, 40))
+        self.assertFalse(report.already_applied)
+        self.assertGreater(report.mass_range_kg[1], 36.0)   # heavy tier reaches ~38-41 kg base_link
+        self.assertGreater(report.com_z_range_m[1], 0.19)   # high CoM on top-mounted heavy box
+        self.assertGreater(report.ixx_range_kg_m2[1], 0.95) # Steiner roll inertia jump (~8x)
+        self.assertEqual(builder.body_com[-1], (9.0, 9.0, 9.0))
+        self.assertEqual(builder.body_mass[-1], 0.0)
+        # Idempotent second call must not double-add payload.
+        masses_snap = list(builder.body_mass[:count])
+        coms_snap = list(builder.body_com[:count])
+        self.assertTrue(apply_back_mounted_cargo_payload(builder, cfg).already_applied)
+        self.assertEqual(builder.body_mass[:count], masses_snap)
+        self.assertEqual(builder.body_com[:count], coms_snap)
 
-    def test_com_bucket_rejects_unmatched_robot_asset(self):
-        cfg = configured().sim.physics.solver_cfg.body_com_buckets
-        builder = NS(world_count=1, body_world=[0], body_label=["/Robot/base"], body_com=[(0., 0., 0.)])
+    def test_back_cargo_rejects_unmatched_robot_asset(self):
+        cfg = configured().sim.physics.solver_cfg.back_mounted_cargo
+        builder = NS(
+            world_count=1, body_world=[0], body_label=["/Robot/base"],
+            body_mass=[18.7], body_inv_mass=[1.0 / 18.7], body_com=[(0., 0., 0.)],
+            body_inertia=[np.eye(3)], body_inv_inertia=[np.eye(3)],
+        )
         with self.assertRaisesRegex(ValueError, "exactly one body"):
-            apply_body_com_buckets(builder, cfg)
+            apply_back_mounted_cargo_payload(builder, cfg)
 
     def test_wheel_radius_margin_compensation_is_exact_idempotent_and_scoped(self):
         from newton import GeoType, ShapeFlags

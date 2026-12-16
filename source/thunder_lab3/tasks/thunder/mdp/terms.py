@@ -74,6 +74,7 @@ from ..config import (
     HIP_TORQUE_FLAT_SCALE,
     HIP_TORQUE_NON_SMOOTH_DEADBAND_NM,
     HIP_TORQUE_NON_SMOOTH_SCALE,
+    NOMINAL_ROBOT_TOTAL_MASS_KG,
     KNEE_COLLAPSE_LATERAL_MIN_CALF_RAD,
     KNEE_COLLAPSE_MAX_CALF_RAD,
     KNEE_COLLAPSE_MIN_CALF_RAD,
@@ -3901,6 +3902,36 @@ def flat_wheel_torque_fight_l2(
     return gate * var_cost
 
 
+def _robot_load_scale(env, asset, device: torch.device, dtype: torch.dtype) -> torch.Tensor | None:
+    """Return cached per-env gravitational load factor ``(total_mass / 49.152 kg).clamp(1.0, 1.60)``.
+
+    Exact ``1.0`` on unloaded/light worlds (zero change to nominal 49 kg thresholds) and scales
+    proportionally on heavy-cargo worlds (e.g. ``1.41x`` at +20 kg) so static upright hip support
+    is never penalized as wasteful inward tire clamping. Returns ``None`` for mocks without masses.
+    """
+    cache_key = "_thunder_robot_load_scale"
+    cached = getattr(env, cache_key, None)
+    if isinstance(cached, torch.Tensor) and cached.device == device and cached.dtype == dtype:
+        return cached
+    data = getattr(asset, "data", None)
+    raw_mass = getattr(data, "default_mass", None) if data is not None else None
+    if raw_mass is None:
+        return None
+    try:
+        m = tensor(raw_mass)
+    except TypeError:
+        return None
+    if m.ndim != 2 or m.shape[1] < 1:
+        return None
+    total_mass = m.to(device=device, dtype=dtype).sum(dim=1)
+    scale = (total_mass / float(NOMINAL_ROBOT_TOTAL_MASS_KG)).clamp(min=1.0, max=1.60)
+    try:
+        setattr(env, cache_key, scale)
+    except Exception:
+        pass
+    return scale
+
+
 def hip_torque_deadband_l2(
     env,
     asset_cfg,
@@ -3915,18 +3946,27 @@ def hip_torque_deadband_l2(
 ) -> torch.Tensor:
     """Penalize wasteful inward hip squeezing on straight cruising & stairs without damping turns.
 
-    Uses a tight ``deadband_nm`` (5 Nm) with ``flat_scale`` (2.5x) on straight flat cruising,
-    and a gentler ``non_smooth_scale`` (0.25x) above ``non_smooth_deadband_nm`` (10 Nm) on straight
-    stairs/obstacles so the blind Student stops pre-loading 20-24 Nm static inward hip clamping at
-    vx = 0.6-1.0 m/s while keeping <=10 Nm lateral bracing and all cornering/strafe/yaw free.
+    Uses a tight ``deadband_nm`` (15 Nm) with ``flat_scale`` (1.45x) on straight flat cruising,
+    and a gentler ``non_smooth_scale`` (0.25x) above ``non_smooth_deadband_nm`` (15.5 Nm) on straight
+    stairs/obstacles so the blind Student stops pre-loading static inward hip clamping while keeping
+    all cornering/strafe/yaw and legitimate heavy-cargo (+12..22 kg) upright hip support free.
     """
-    tau = tensor(env.scene[asset_cfg.name].data.applied_torque)[:, asset_cfg.joint_ids]
+    asset = env.scene[asset_cfg.name]
+    tau = tensor(asset.data.applied_torque)[:, asset_cfg.joint_ids]
     cmd = env.command_manager.get_command(command_name)
     lat_sq = cmd[:, 1].square() + (0.5 * cmd[:, 2]).square()
     straight_gate = torch.exp(-lat_sq / (float(lateral_std) ** 2))
     on_smooth = _terrain_type_mask(env, smooth_terrains)
 
-    smooth_excess = (tau.abs() - float(deadband_nm)).clamp_min(0.0)
+    load_scale = _robot_load_scale(env, asset, tau.device, tau.dtype)
+    if load_scale is not None and load_scale.shape[0] == tau.shape[0]:
+        eff_deadband = float(deadband_nm) * load_scale[:, None]
+        eff_ns_deadband = float(non_smooth_deadband_nm) * load_scale[:, None]
+    else:
+        eff_deadband = float(deadband_nm)
+        eff_ns_deadband = float(non_smooth_deadband_nm)
+
+    smooth_excess = (tau.abs() - eff_deadband).clamp_min(0.0)
     smooth_raw = smooth_excess.square().sum(dim=1).clamp(max=float(max_penalty))
     if float(flat_scale) != 1.0:
         on_flat = _terrain_type_mask(env, ('flat',))
@@ -3935,7 +3975,7 @@ def hip_torque_deadband_l2(
         smooth_scale = torch.ones_like(smooth_raw)
 
     if float(non_smooth_scale) > 0.0:
-        ns_excess = (tau.abs() - float(non_smooth_deadband_nm)).clamp_min(0.0)
+        ns_excess = (tau.abs() - eff_ns_deadband).clamp_min(0.0)
         ns_raw = ns_excess.square().sum(dim=1).clamp(max=float(max_penalty))
         cost = torch.where(on_smooth, smooth_scale * smooth_raw, float(non_smooth_scale) * ns_raw)
     else:

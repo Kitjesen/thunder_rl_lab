@@ -13,7 +13,7 @@ import numpy as np
 import torch
 
 # Release version, task & schema identifiers
-VERSION = "0.0.17b"
+VERSION = "0.0.18a"
 LOCOMOTION_TASK_ID = "Thunder-Locomotion-v0"
 LEGACY_TASK_ID = "Thunder-Newpose-Newton3-v0"
 EXPERIMENT_NAME = "thunder_locomotion"
@@ -85,12 +85,38 @@ SPLIT_FRICTION_LOW_RANGE = (0.25, 0.45)    # Slick side of L/R split-mu contact 
 SPLIT_FRICTION_HIGH_RANGE = (0.85, 1.25)   # Dry high-grip side of L/R split-mu contact surface
 NORMAL_FLOOR_FRICTION_RANGE = (0.70, 1.60) # Covers dry indoor floor, asphalt, concrete, and rough stone
 PER_SHAPE_FRICTION_JITTER_RANGE = (0.95, 1.05)  # Shared per-env floor mu across all 4 wheels + subtle per-tire wear jitter
-BASE_MASS_ADD_RANGE_KG = (-3.0, 8.0)       # Balanced Taishan payload DR (46-57 kg, +8 kg real pack) without +0.25 rad nominal preload bias!
+BASE_MASS_ADD_RANGE_KG = (-3.0, 8.0)       # Legacy scalar range retained for backward-compat references
 OTHER_MASS_SCALE_RANGE = (0.85, 1.15)      # Link mass uncertainty
-INERTIA_SCALE_RANGE = (0.80, 1.20)         # Diagonal inertia uncertainty affecting pitch/roll angular inertia
-BODY_COM_X_RANGE_M = (-0.08, 0.08)         # Aggressive forward/aft CoM shift (battery/payload mount tolerances)
+INERTIA_SCALE_RANGE = (0.80, 1.20)         # Legacy diagonal inertia scale retained for backward-compat references
+BODY_COM_X_RANGE_M = (-0.08, 0.08)         # Legacy CoM x range retained for backward-compat references
 BODY_COM_Y_RANGE_M = (-0.05, 0.05)
 BODY_COM_Z_RANGE_M = (-0.04, 0.04)
+# Physically-coupled 3-tier back-mounted cargo box DR (v0.0.18a-test: 15-20 kg permanent deck box + 2 kg headroom)
+# Exact rigid-body mass + high CoM + Steiner parallel-axis 3x3 inertia tensor (I_xx 0.135 -> ~1.15 kg*m^2 at 20 kg)
+NOMINAL_ROBOT_TOTAL_MASS_KG = 49.152119    # Exact thunder_v5.urdf unloaded total robot mass (kg)
+BACK_CARGO_DECK_TOP_Z_M = 0.158            # Exact thunder_v5.urdf base_link top deck Z (0.079 + 0.079 m)
+BACK_CARGO_EMPTY_PROB = 0.40               # 40% empty/light (-2..+4 kg) protecting unloaded 49 kg height/heat/track/regen
+BACK_CARGO_MEDIUM_PROB = 0.20              # 20% medium back pack (+5..+12 kg) bridging empty and heavy regimes cleanly
+BACK_CARGO_HEAVY_PROB = 0.40               # 40% heavy tall aluminum cargo box (+12..+22 kg, centered on 15-20 kg + headroom)
+BACK_CARGO_EMPTY_MASS_RANGE_KG = (-2.0, 4.0)
+BACK_CARGO_EMPTY_COM_X_RANGE_M = (-0.06, 0.06)
+BACK_CARGO_EMPTY_COM_Y_RANGE_M = (-0.04, 0.04)
+BACK_CARGO_EMPTY_COM_Z_RANGE_M = (-0.03, 0.03)
+BACK_CARGO_MEDIUM_MASS_RANGE_KG = (5.0, 12.0)
+BACK_CARGO_MEDIUM_BOX_L_RANGE_M = (0.36, 0.46)
+BACK_CARGO_MEDIUM_BOX_W_RANGE_M = (0.26, 0.34)
+BACK_CARGO_MEDIUM_BOX_H_RANGE_M = (0.18, 0.28)
+BACK_CARGO_MEDIUM_X_OFFSET_RANGE_M = (-0.05, 0.05)
+BACK_CARGO_MEDIUM_Y_OFFSET_RANGE_M = (-0.04, 0.04)
+BACK_CARGO_HEAVY_MASS_RANGE_KG = (12.0, 22.0)
+BACK_CARGO_HEAVY_BOX_L_RANGE_M = (0.40, 0.48)
+BACK_CARGO_HEAVY_BOX_W_RANGE_M = (0.30, 0.38)
+BACK_CARGO_HEAVY_BOX_H_RANGE_M = (0.28, 0.38)
+BACK_CARGO_HEAVY_X_OFFSET_RANGE_M = (-0.06, 0.06)
+BACK_CARGO_HEAVY_Y_OFFSET_RANGE_M = (-0.05, 0.05)
+BACK_CARGO_HEAVY_Z_FILL_OFFSET_RANGE_M = (-0.03, 0.03)
+BACK_CARGO_BASE_INERTIA_JITTER_RANGE = (0.90, 1.10)
+BACK_CARGO_SEED = 42
 LEG_STIFFNESS_SCALE_RANGE = (0.75, 1.35)   # Wide Kp DR covering stiff/high-gain hardware & thermal drift
 LEG_DAMPING_SCALE_RANGE = (0.55, 1.35)     # Down to 0.55x Kd forces active virtual damping against 4-5 Hz buzz
 WHEEL_DAMPING_SCALE_RANGE = (0.65, 1.35)   # Wider wheel velocity-loop damping robustness
@@ -1600,3 +1626,199 @@ def compute_omni_gait_reference(
     p_ref[:, :, 2] = p_ref[:, :, 2] + z_lift
     q_ref = thunder_v5_analytical_ik(p_ref)
     return q_ref, z_lift, is_stance, ph, freq, duty
+
+
+def sample_back_mounted_cargo_rigid_body(
+    base_masses: np.ndarray,
+    base_coms: np.ndarray,
+    base_inertias: np.ndarray,
+    *,
+    empty_prob: float = BACK_CARGO_EMPTY_PROB,
+    medium_prob: float = BACK_CARGO_MEDIUM_PROB,
+    heavy_prob: float = BACK_CARGO_HEAVY_PROB,
+    empty_mass_range_kg: tuple[float, float] = BACK_CARGO_EMPTY_MASS_RANGE_KG,
+    empty_com_x_range_m: tuple[float, float] = BACK_CARGO_EMPTY_COM_X_RANGE_M,
+    empty_com_y_range_m: tuple[float, float] = BACK_CARGO_EMPTY_COM_Y_RANGE_M,
+    empty_com_z_range_m: tuple[float, float] = BACK_CARGO_EMPTY_COM_Z_RANGE_M,
+    medium_mass_range_kg: tuple[float, float] = BACK_CARGO_MEDIUM_MASS_RANGE_KG,
+    medium_box_l_range_m: tuple[float, float] = BACK_CARGO_MEDIUM_BOX_L_RANGE_M,
+    medium_box_w_range_m: tuple[float, float] = BACK_CARGO_MEDIUM_BOX_W_RANGE_M,
+    medium_box_h_range_m: tuple[float, float] = BACK_CARGO_MEDIUM_BOX_H_RANGE_M,
+    medium_x_offset_range_m: tuple[float, float] = BACK_CARGO_MEDIUM_X_OFFSET_RANGE_M,
+    medium_y_offset_range_m: tuple[float, float] = BACK_CARGO_MEDIUM_Y_OFFSET_RANGE_M,
+    heavy_mass_range_kg: tuple[float, float] = BACK_CARGO_HEAVY_MASS_RANGE_KG,
+    heavy_box_l_range_m: tuple[float, float] = BACK_CARGO_HEAVY_BOX_L_RANGE_M,
+    heavy_box_w_range_m: tuple[float, float] = BACK_CARGO_HEAVY_BOX_W_RANGE_M,
+    heavy_box_h_range_m: tuple[float, float] = BACK_CARGO_HEAVY_BOX_H_RANGE_M,
+    heavy_x_offset_range_m: tuple[float, float] = BACK_CARGO_HEAVY_X_OFFSET_RANGE_M,
+    heavy_y_offset_range_m: tuple[float, float] = BACK_CARGO_HEAVY_Y_OFFSET_RANGE_M,
+    heavy_z_fill_offset_range_m: tuple[float, float] = BACK_CARGO_HEAVY_Z_FILL_OFFSET_RANGE_M,
+    deck_top_z_m: float = BACK_CARGO_DECK_TOP_Z_M,
+    base_inertia_jitter_range: tuple[float, float] = BACK_CARGO_BASE_INERTIA_JITTER_RANGE,
+    seed: int = BACK_CARGO_SEED,
+) -> dict[str, np.ndarray]:
+    """Sample physically coupled 3-tier back-mounted cargo rigid-body properties via Steiner's theorem.
+
+    Combines base chassis ``(m0, c0, I0)`` with a stratified mixture of:
+      - Tier 0 (empty/light): small chassis mass/CoM tolerance around nominal 49.15 kg robot.
+      - Tier 1 (medium back pack): solid cuboid sitting on ``deck_top_z_m`` (+5..+12 kg).
+      - Tier 2 (heavy tall cargo box): solid cuboid sitting on ``deck_top_z_m`` (+12..+22 kg),
+        producing exact combined mass, elevated CoM, and full 3x3 Steiner parallel-axis inertia.
+    """
+    m0 = np.asarray(base_masses, dtype=np.float64)
+    c0 = np.asarray(base_coms, dtype=np.float64)
+    I0 = np.asarray(base_inertias, dtype=np.float64)
+    if m0.ndim != 1 or m0.shape[0] < 1:
+        raise ValueError(f"base_masses must be 1D with >=1 world, got shape {m0.shape}")
+    n = int(m0.shape[0])
+    if c0.shape != (n, 3) or I0.shape != (n, 3, 3):
+        raise ValueError(f"Expected base_coms ({n}, 3) and base_inertias ({n}, 3, 3), got {c0.shape} / {I0.shape}")
+    if not (np.isfinite(m0).all() and np.isfinite(c0).all() and np.isfinite(I0).all()):
+        raise ValueError("Base rigid-body properties must be finite.")
+    if np.any(m0 <= 0.0):
+        raise ValueError("Base masses must be strictly positive.")
+
+    probs = np.array([float(empty_prob), float(medium_prob), float(heavy_prob)], dtype=np.float64)
+    if np.any(probs < 0.0) or not np.isfinite(probs).all() or abs(float(probs.sum()) - 1.0) > 1e-6:
+        raise ValueError(f"Tier probabilities must be non-negative and sum to 1.0, got {probs.tolist()}")
+
+    def _chk_rng(name: str, r: tuple[float, float], pos: bool = False) -> tuple[float, float]:
+        lo, hi = float(r[0]), float(r[1])
+        if not (math.isfinite(lo) and math.isfinite(hi)) or lo > hi:
+            raise ValueError(f"{name} must be finite and ordered, got {r!r}")
+        if pos and lo <= 0.0:
+            raise ValueError(f"{name} must be strictly positive, got {r!r}")
+        return lo, hi
+
+    em_lo, em_hi = _chk_rng("empty_mass_range_kg", empty_mass_range_kg)
+    ex_lo, ex_hi = _chk_rng("empty_com_x_range_m", empty_com_x_range_m)
+    ey_lo, ey_hi = _chk_rng("empty_com_y_range_m", empty_com_y_range_m)
+    ez_lo, ez_hi = _chk_rng("empty_com_z_range_m", empty_com_z_range_m)
+    mm_lo, mm_hi = _chk_rng("medium_mass_range_kg", medium_mass_range_kg, pos=True)
+    ml_lo, ml_hi = _chk_rng("medium_box_l_range_m", medium_box_l_range_m, pos=True)
+    mw_lo, mw_hi = _chk_rng("medium_box_w_range_m", medium_box_w_range_m, pos=True)
+    mh_lo, mh_hi = _chk_rng("medium_box_h_range_m", medium_box_h_range_m, pos=True)
+    mx_lo, mx_hi = _chk_rng("medium_x_offset_range_m", medium_x_offset_range_m)
+    my_lo, my_hi = _chk_rng("medium_y_offset_range_m", medium_y_offset_range_m)
+    hm_lo, hm_hi = _chk_rng("heavy_mass_range_kg", heavy_mass_range_kg, pos=True)
+    hl_lo, hl_hi = _chk_rng("heavy_box_l_range_m", heavy_box_l_range_m, pos=True)
+    hw_lo, hw_hi = _chk_rng("heavy_box_w_range_m", heavy_box_w_range_m, pos=True)
+    hh_lo, hh_hi = _chk_rng("heavy_box_h_range_m", heavy_box_h_range_m, pos=True)
+    hx_lo, hx_hi = _chk_rng("heavy_x_offset_range_m", heavy_x_offset_range_m)
+    hy_lo, hy_hi = _chk_rng("heavy_y_offset_range_m", heavy_y_offset_range_m)
+    hz_lo, hz_hi = _chk_rng("heavy_z_fill_offset_range_m", heavy_z_fill_offset_range_m)
+    ij_lo, ij_hi = _chk_rng("base_inertia_jitter_range", base_inertia_jitter_range, pos=True)
+    z_deck = float(deck_top_z_m)
+    if not math.isfinite(z_deck):
+        raise ValueError(f"deck_top_z_m must be finite, got {deck_top_z_m!r}")
+
+    rng = np.random.default_rng(int(seed))
+
+    # Stratified exact-ratio tier counts using largest-remainder allocation, then shuffled across worlds.
+    exact = probs * n
+    counts = np.floor(exact).astype(np.int64)
+    rem = int(n - int(counts.sum()))
+    if rem > 0:
+        order = np.argsort(-(exact - counts), kind="stable")
+        counts[order[:rem]] += 1
+    tier_ids = np.repeat(np.array([0, 1, 2], dtype=np.int64), counts)
+    rng.shuffle(tier_ids)
+
+    I0_sym = 0.5 * (I0 + np.swapaxes(I0, -1, -2))
+    s_jitter = rng.uniform(ij_lo, ij_hi, size=n)
+    I0_jit = I0_sym * s_jitter[:, None, None]
+
+    new_masses = np.empty(n, dtype=np.float64)
+    new_coms = np.empty((n, 3), dtype=np.float64)
+    new_inertias = np.empty((n, 3, 3), dtype=np.float64)
+    payload_masses = np.zeros(n, dtype=np.float64)
+
+    # Tier 0: empty / light chassis tolerance
+    idx0 = np.flatnonzero(tier_ids == 0)
+    if idx0.size > 0:
+        dm = rng.uniform(em_lo, em_hi, size=idx0.size)
+        m_t0 = np.maximum(m0[idx0] + dm, 0.5 * m0[idx0])
+        dc = np.column_stack((
+            rng.uniform(ex_lo, ex_hi, size=idx0.size),
+            rng.uniform(ey_lo, ey_hi, size=idx0.size),
+            rng.uniform(ez_lo, ez_hi, size=idx0.size),
+        ))
+        new_masses[idx0] = m_t0
+        payload_masses[idx0] = m_t0 - m0[idx0]
+        new_coms[idx0] = c0[idx0] + dc
+        new_inertias[idx0] = I0_jit[idx0] * (m_t0 / m0[idx0])[:, None, None]
+
+    eye3 = np.eye(3, dtype=np.float64)[None, :, :]
+
+    def _fuse_box_tier(
+        idx: np.ndarray,
+        m_lo: float, m_hi: float,
+        l_lo: float, l_hi: float,
+        w_lo: float, w_hi: float,
+        h_lo: float, h_hi: float,
+        x_lo: float, x_hi: float,
+        y_lo: float, y_hi: float,
+        zf_lo: float, zf_hi: float,
+    ) -> None:
+        if idx.size == 0:
+            return
+        k = idx.size
+        mp = rng.uniform(m_lo, m_hi, size=k)
+        L = rng.uniform(l_lo, l_hi, size=k)
+        W = rng.uniform(w_lo, w_hi, size=k)
+        H = rng.uniform(h_lo, h_hi, size=k)
+        xp = rng.uniform(x_lo, x_hi, size=k)
+        yp = rng.uniform(y_lo, y_hi, size=k)
+        zf = rng.uniform(zf_lo, zf_hi, size=k) if zf_lo < zf_hi else np.full(k, zf_lo, dtype=np.float64)
+        zp = z_deck + 0.5 * H + zf
+        cp = np.column_stack((xp, yp, zp))
+
+        mb = m0[idx]
+        cb = c0[idx]
+        m_tot = mb + mp
+        c_tot = (mb[:, None] * cb + mp[:, None] * cp) / m_tot[:, None]
+
+        # Solid cuboid inertia about its own CoM
+        Ip = np.zeros((k, 3, 3), dtype=np.float64)
+        Ip[:, 0, 0] = mp * (W * W + H * H) / 12.0
+        Ip[:, 1, 1] = mp * (L * L + H * H) / 12.0
+        Ip[:, 2, 2] = mp * (L * L + W * W) / 12.0
+
+        # Exact parallel-axis (Steiner) shift: mu_red * (||d||^2 I_3 - d d^T), d = cp - cb
+        d = cp - cb
+        d2 = np.sum(d * d, axis=1)
+        mu_red = (mb * mp) / m_tot
+        I_steiner = mu_red[:, None, None] * (d2[:, None, None] * eye3 - d[:, :, None] * d[:, None, :])
+        I_tot = I0_jit[idx] + Ip + I_steiner
+        I_tot = 0.5 * (I_tot + np.swapaxes(I_tot, -1, -2))
+
+        new_masses[idx] = m_tot
+        payload_masses[idx] = mp
+        new_coms[idx] = c_tot
+        new_inertias[idx] = I_tot
+
+    _fuse_box_tier(
+        np.flatnonzero(tier_ids == 1),
+        mm_lo, mm_hi, ml_lo, ml_hi, mw_lo, mw_hi, mh_lo, mh_hi, mx_lo, mx_hi, my_lo, my_hi, 0.0, 0.0,
+    )
+    _fuse_box_tier(
+        np.flatnonzero(tier_ids == 2),
+        hm_lo, hm_hi, hl_lo, hl_hi, hw_lo, hw_hi, hh_lo, hh_hi, hx_lo, hx_hi, hy_lo, hy_hi, hz_lo, hz_hi,
+    )
+
+    # Guarantee every resulting inertia tensor is finite and strictly SPD before inverting.
+    eig_min = float(np.linalg.eigvalsh(new_inertias).min())
+    if not math.isfinite(eig_min) or eig_min <= 1e-6:
+        raise ValueError(f"Resulting back-cargo inertia tensor not SPD (min eigenvalue={eig_min!r})")
+    new_inv_inertias = np.linalg.inv(new_inertias)
+    new_inv_inertias = 0.5 * (new_inv_inertias + np.swapaxes(new_inv_inertias, -1, -2))
+
+    return {
+        "tier_ids": tier_ids,
+        "payload_masses": payload_masses,
+        "new_masses": new_masses,
+        "new_inv_masses": 1.0 / new_masses,
+        "new_coms": new_coms,
+        "new_inertias": new_inertias,
+        "new_inv_inertias": new_inv_inertias,
+    }

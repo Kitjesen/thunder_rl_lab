@@ -23,15 +23,33 @@ from go2_rl_lab.physics import (
 from go2_rl_lab.tasks.mixed.mdp.events import randomize_action_joint_pos_offset
 
 from ..config import (
-    BASE_MASS_ADD_RANGE_KG,
-    BODY_COM_X_RANGE_M,
-    BODY_COM_Y_RANGE_M,
-    BODY_COM_Z_RANGE_M,
+    BACK_CARGO_BASE_INERTIA_JITTER_RANGE,
+    BACK_CARGO_DECK_TOP_Z_M,
+    BACK_CARGO_EMPTY_COM_X_RANGE_M,
+    BACK_CARGO_EMPTY_COM_Y_RANGE_M,
+    BACK_CARGO_EMPTY_COM_Z_RANGE_M,
+    BACK_CARGO_EMPTY_MASS_RANGE_KG,
+    BACK_CARGO_EMPTY_PROB,
+    BACK_CARGO_HEAVY_BOX_H_RANGE_M,
+    BACK_CARGO_HEAVY_BOX_L_RANGE_M,
+    BACK_CARGO_HEAVY_BOX_W_RANGE_M,
+    BACK_CARGO_HEAVY_MASS_RANGE_KG,
+    BACK_CARGO_HEAVY_PROB,
+    BACK_CARGO_HEAVY_X_OFFSET_RANGE_M,
+    BACK_CARGO_HEAVY_Y_OFFSET_RANGE_M,
+    BACK_CARGO_HEAVY_Z_FILL_OFFSET_RANGE_M,
+    BACK_CARGO_MEDIUM_BOX_H_RANGE_M,
+    BACK_CARGO_MEDIUM_BOX_L_RANGE_M,
+    BACK_CARGO_MEDIUM_BOX_W_RANGE_M,
+    BACK_CARGO_MEDIUM_MASS_RANGE_KG,
+    BACK_CARGO_MEDIUM_PROB,
+    BACK_CARGO_MEDIUM_X_OFFSET_RANGE_M,
+    BACK_CARGO_MEDIUM_Y_OFFSET_RANGE_M,
+    BACK_CARGO_SEED,
     CERAMIC_TILE_FRICTION_PROB,
     CERAMIC_TILE_FRICTION_RANGE,
     DEFAULT_ROBOT_FRICTION,
     FRICTION_RANGE,
-    INERTIA_SCALE_RANGE,
     LEG_DAMPING_SCALE_RANGE,
     LEG_JOINT_FRICTION_RANGE_NM,
     LEG_STIFFNESS_SCALE_RANGE,
@@ -54,6 +72,7 @@ from ..config import (
     WHEEL_DAMPING_SCALE_RANGE,
     WHEEL_JOINT_FRICTION_RANGE_NM,
     WHEEL_RADIUS_MARGIN_COMPENSATION_M,
+    sample_back_mounted_cargo_rigid_body,
     sample_ceramic_tile_floor_friction,
 )
 from .privileged import LEG_JOINTS, JOINTS
@@ -61,6 +80,7 @@ from .privileged import LEG_JOINTS, JOINTS
 logger = logging.getLogger(__name__)
 _BUILDER_WHEEL_MARKER = "_thunder_wheel_radius_margin_compensation"
 _BUILDER_TERRAIN_FRICTION_MARKER = "_thunder_terrain_friction_floor"
+_BUILDER_BACK_CARGO_MARKER = "_thunder_back_mounted_cargo_payload"
 
 
 @configclass
@@ -278,15 +298,202 @@ def apply_terrain_friction_floor(
 
 
 @configclass
+class BackMountedCargoPayloadCfg:
+    """Physically-coupled 3-tier back-mounted cargo box DR applied before Newton finalize.
+
+    Replaces decoupled mass + CoM + diagonal-inertia startup randomization with exact rigid-body
+    parallel-axis (Steiner) fusion of the base chassis and a top-deck cargo box (15-20 kg real
+    aluminum case + 2 kg headroom), preserving unloaded nominal behavior via a 40/20/40 mixture.
+    """
+
+    body_name_pattern: str = r"(?:^|/)Robot/Geometry/base_link$"
+    empty_prob: float = BACK_CARGO_EMPTY_PROB
+    medium_prob: float = BACK_CARGO_MEDIUM_PROB
+    heavy_prob: float = BACK_CARGO_HEAVY_PROB
+    empty_mass_range_kg: tuple[float, float] = BACK_CARGO_EMPTY_MASS_RANGE_KG
+    empty_com_x_range_m: tuple[float, float] = BACK_CARGO_EMPTY_COM_X_RANGE_M
+    empty_com_y_range_m: tuple[float, float] = BACK_CARGO_EMPTY_COM_Y_RANGE_M
+    empty_com_z_range_m: tuple[float, float] = BACK_CARGO_EMPTY_COM_Z_RANGE_M
+    medium_mass_range_kg: tuple[float, float] = BACK_CARGO_MEDIUM_MASS_RANGE_KG
+    medium_box_l_range_m: tuple[float, float] = BACK_CARGO_MEDIUM_BOX_L_RANGE_M
+    medium_box_w_range_m: tuple[float, float] = BACK_CARGO_MEDIUM_BOX_W_RANGE_M
+    medium_box_h_range_m: tuple[float, float] = BACK_CARGO_MEDIUM_BOX_H_RANGE_M
+    medium_x_offset_range_m: tuple[float, float] = BACK_CARGO_MEDIUM_X_OFFSET_RANGE_M
+    medium_y_offset_range_m: tuple[float, float] = BACK_CARGO_MEDIUM_Y_OFFSET_RANGE_M
+    heavy_mass_range_kg: tuple[float, float] = BACK_CARGO_HEAVY_MASS_RANGE_KG
+    heavy_box_l_range_m: tuple[float, float] = BACK_CARGO_HEAVY_BOX_L_RANGE_M
+    heavy_box_w_range_m: tuple[float, float] = BACK_CARGO_HEAVY_BOX_W_RANGE_M
+    heavy_box_h_range_m: tuple[float, float] = BACK_CARGO_HEAVY_BOX_H_RANGE_M
+    heavy_x_offset_range_m: tuple[float, float] = BACK_CARGO_HEAVY_X_OFFSET_RANGE_M
+    heavy_y_offset_range_m: tuple[float, float] = BACK_CARGO_HEAVY_Y_OFFSET_RANGE_M
+    heavy_z_fill_offset_range_m: tuple[float, float] = BACK_CARGO_HEAVY_Z_FILL_OFFSET_RANGE_M
+    deck_top_z_m: float = BACK_CARGO_DECK_TOP_Z_M
+    base_inertia_jitter_range: tuple[float, float] = BACK_CARGO_BASE_INERTIA_JITTER_RANGE
+    seed: int = BACK_CARGO_SEED
+
+
+@dataclass(frozen=True)
+class BackMountedCargoPayloadReport:
+    num_worlds: int
+    tier_counts: tuple[int, int, int]
+    mass_range_kg: tuple[float, float]
+    payload_mass_range_kg: tuple[float, float]
+    com_z_range_m: tuple[float, float]
+    ixx_range_kg_m2: tuple[float, float]
+    iyy_range_kg_m2: tuple[float, float]
+    izz_range_kg_m2: tuple[float, float]
+    already_applied: bool = False
+
+
+def _mat33_to_np(val) -> np.ndarray:
+    arr = np.asarray(val, dtype=np.float64)
+    if arr.shape == (3, 3):
+        return arr
+    if arr.size == 9:
+        return arr.reshape(3, 3)
+    return np.array([[float(val[r, c]) for c in range(3)] for r in range(3)], dtype=np.float64)
+
+
+def apply_back_mounted_cargo_payload(
+    builder: ModelBuilder,
+    cfg: BackMountedCargoPayloadCfg,
+) -> BackMountedCargoPayloadReport:
+    """Apply exact 3-tier coupled back-mounted cargo mass, CoM, and 3x3 Steiner inertia before finalize."""
+    if builder.world_count < 1:
+        raise ValueError("Cannot apply back-mounted cargo payload to a builder without Newton worlds.")
+
+    signature = (
+        cfg.body_name_pattern,
+        float(cfg.empty_prob), float(cfg.medium_prob), float(cfg.heavy_prob),
+        tuple(cfg.empty_mass_range_kg), tuple(cfg.medium_mass_range_kg), tuple(cfg.heavy_mass_range_kg),
+        tuple(cfg.heavy_box_l_range_m), tuple(cfg.heavy_box_w_range_m), tuple(cfg.heavy_box_h_range_m),
+        float(cfg.deck_top_z_m), tuple(cfg.base_inertia_jitter_range), int(cfg.seed),
+    )
+    previous = getattr(builder, _BUILDER_BACK_CARGO_MARKER, None)
+    if previous is not None:
+        if previous["signature"] != signature:
+            raise RuntimeError("Back-mounted cargo payload was already applied with a different configuration.")
+        return replace(previous["report"], already_applied=True)
+
+    matcher = re.compile(cfg.body_name_pattern)
+    n_worlds = int(builder.world_count)
+    body_world = builder.body_world
+    body_label = builder.body_label
+    matched_by_world: list[list[int]] = [[] for _ in range(n_worlds)]
+    for b_idx, (w_idx, label) in enumerate(zip(body_world, body_label)):
+        if 0 <= int(w_idx) < n_worlds and label is not None and matcher.search(label) is not None:
+            matched_by_world[int(w_idx)].append(b_idx)
+
+    invalid = {w: len(ids) for w, ids in enumerate(matched_by_world) if len(ids) != 1}
+    if invalid:
+        sample = ", ".join(f"world {w}: {c} matches" for w, c in list(invalid.items())[:6])
+        raise ValueError(
+            f"Back-cargo pattern {cfg.body_name_pattern!r} must match exactly one body per Newton world; {sample}."
+        )
+
+    body_ids = [ids[0] for ids in matched_by_world]
+    base_masses = np.array([float(builder.body_mass[bid]) for bid in body_ids], dtype=np.float64)
+    base_coms = np.array([[float(builder.body_com[bid][a]) for a in range(3)] for bid in body_ids], dtype=np.float64)
+    base_inertias = np.stack([_mat33_to_np(builder.body_inertia[bid]) for bid in body_ids], axis=0)
+
+    res = sample_back_mounted_cargo_rigid_body(
+        base_masses=base_masses,
+        base_coms=base_coms,
+        base_inertias=base_inertias,
+        empty_prob=cfg.empty_prob,
+        medium_prob=cfg.medium_prob,
+        heavy_prob=cfg.heavy_prob,
+        empty_mass_range_kg=cfg.empty_mass_range_kg,
+        empty_com_x_range_m=cfg.empty_com_x_range_m,
+        empty_com_y_range_m=cfg.empty_com_y_range_m,
+        empty_com_z_range_m=cfg.empty_com_z_range_m,
+        medium_mass_range_kg=cfg.medium_mass_range_kg,
+        medium_box_l_range_m=cfg.medium_box_l_range_m,
+        medium_box_w_range_m=cfg.medium_box_w_range_m,
+        medium_box_h_range_m=cfg.medium_box_h_range_m,
+        medium_x_offset_range_m=cfg.medium_x_offset_range_m,
+        medium_y_offset_range_m=cfg.medium_y_offset_range_m,
+        heavy_mass_range_kg=cfg.heavy_mass_range_kg,
+        heavy_box_l_range_m=cfg.heavy_box_l_range_m,
+        heavy_box_w_range_m=cfg.heavy_box_w_range_m,
+        heavy_box_h_range_m=cfg.heavy_box_h_range_m,
+        heavy_x_offset_range_m=cfg.heavy_x_offset_range_m,
+        heavy_y_offset_range_m=cfg.heavy_y_offset_range_m,
+        heavy_z_fill_offset_range_m=cfg.heavy_z_fill_offset_range_m,
+        deck_top_z_m=cfg.deck_top_z_m,
+        base_inertia_jitter_range=cfg.base_inertia_jitter_range,
+        seed=cfg.seed,
+    )
+
+    has_inv_mass = hasattr(builder, "body_inv_mass") and builder.body_inv_mass is not None
+    has_inv_inertia = hasattr(builder, "body_inv_inertia") and builder.body_inv_inertia is not None
+    for w_idx, bid in enumerate(body_ids):
+        m_new = float(res["new_masses"][w_idx])
+        im_new = float(res["new_inv_masses"][w_idx])
+        c_new = res["new_coms"][w_idx]
+        I_new = res["new_inertias"][w_idx]
+        I_inv = res["new_inv_inertias"][w_idx]
+
+        builder.body_mass[bid] = m_new
+        if has_inv_mass and bid < len(builder.body_inv_mass):
+            builder.body_inv_mass[bid] = im_new
+
+        orig_com = builder.body_com[bid]
+        if isinstance(orig_com, tuple):
+            builder.body_com[bid] = (float(c_new[0]), float(c_new[1]), float(c_new[2]))
+        elif isinstance(orig_com, np.ndarray):
+            builder.body_com[bid] = c_new.astype(orig_com.dtype, copy=True)
+        else:
+            builder.body_com[bid] = wp.vec3(float(c_new[0]), float(c_new[1]), float(c_new[2]))
+
+        orig_I = builder.body_inertia[bid]
+        if isinstance(orig_I, np.ndarray):
+            builder.body_inertia[bid] = I_new.astype(orig_I.dtype, copy=True)
+            if has_inv_inertia and bid < len(builder.body_inv_inertia):
+                builder.body_inv_inertia[bid] = I_inv.astype(orig_I.dtype, copy=True)
+        else:
+            builder.body_inertia[bid] = wp.mat33(*I_new.ravel().tolist())
+            if has_inv_inertia and bid < len(builder.body_inv_inertia):
+                builder.body_inv_inertia[bid] = wp.mat33(*I_inv.ravel().tolist())
+
+    tier_ids = res["tier_ids"]
+    report = BackMountedCargoPayloadReport(
+        num_worlds=n_worlds,
+        tier_counts=(int((tier_ids == 0).sum()), int((tier_ids == 1).sum()), int((tier_ids == 2).sum())),
+        mass_range_kg=(float(res["new_masses"].min()), float(res["new_masses"].max())),
+        payload_mass_range_kg=(float(res["payload_masses"].min()), float(res["payload_masses"].max())),
+        com_z_range_m=(float(res["new_coms"][:, 2].min()), float(res["new_coms"][:, 2].max())),
+        ixx_range_kg_m2=(float(res["new_inertias"][:, 0, 0].min()), float(res["new_inertias"][:, 0, 0].max())),
+        iyy_range_kg_m2=(float(res["new_inertias"][:, 1, 1].min()), float(res["new_inertias"][:, 1, 1].max())),
+        izz_range_kg_m2=(float(res["new_inertias"][:, 2, 2].min()), float(res["new_inertias"][:, 2, 2].max())),
+    )
+    setattr(builder, _BUILDER_BACK_CARGO_MARKER, {"signature": signature, "report": report})
+    msg = (
+        "Applied 3-tier Steiner back-mounted cargo payload DR before finalize: "
+        f"worlds={report.num_worlds} tiers(empty/med/heavy)={report.tier_counts}, "
+        f"base_mass=[{report.mass_range_kg[0]:.2f}, {report.mass_range_kg[1]:.2f}] kg "
+        f"(payload=[{report.payload_mass_range_kg[0]:+.2f}, {report.payload_mass_range_kg[1]:+.2f}] kg), "
+        f"com_z=[{report.com_z_range_m[0]:.4f}, {report.com_z_range_m[1]:.4f}] m, "
+        f"I_xx=[{report.ixx_range_kg_m2[0]:.3f}, {report.ixx_range_kg_m2[1]:.3f}] "
+        f"I_yy=[{report.iyy_range_kg_m2[0]:.3f}, {report.iyy_range_kg_m2[1]:.3f}] "
+        f"I_zz=[{report.izz_range_kg_m2[0]:.3f}, {report.izz_range_kg_m2[1]:.3f}] kg*m^2"
+    )
+    logger.info(msg)
+    print(f"[INFO] {msg}", flush=True)
+    return report
+
+
+@configclass
 class ThunderMJWarpSolverCfg(RandomizedMJWarpSolverCfg):
-    """MuJoCo Warp solver cfg with CoM buckets, 1:1 wheel margin compensation, and terrain friction floor."""
+    """MuJoCo Warp solver cfg with coupled Steiner back-cargo DR, 1:1 wheel margin compensation, and terrain friction floor."""
 
     wheel_radius_compensation: WheelRadiusMarginCompensationCfg | None = None
     terrain_friction_floor: TerrainFrictionFloorCfg | None = None
+    back_mounted_cargo: BackMountedCargoPayloadCfg | None = None
 
 
 class NewtonThunderMJWarpManager(NewtonMJWarpResettableManager):
-    """Newton/MJWarp manager applying CoM buckets, wheel margin compensation, and terrain friction floor.
+    """Newton/MJWarp manager applying coupled back-cargo DR, wheel margin compensation, and terrain friction floor.
 
     Class name intentionally starts with ``Newton`` for Isaac Lab backend dispatch.
     """
@@ -295,6 +502,9 @@ class NewtonThunderMJWarpManager(NewtonMJWarpResettableManager):
     def _prepare_builder_for_finalize(cls, builder: ModelBuilder) -> None:
         super()._prepare_builder_for_finalize(builder)
         solver_cfg = PhysicsManager._cfg.solver_cfg
+        cargo_cfg = getattr(solver_cfg, "back_mounted_cargo", None)
+        if cargo_cfg is not None:
+            apply_back_mounted_cargo_payload(builder, cargo_cfg)
         wheel_cfg = getattr(solver_cfg, "wheel_radius_compensation", None)
         if wheel_cfg is not None:
             apply_wheel_radius_margin_compensation(builder, wheel_cfg)
@@ -781,17 +991,9 @@ def apply_sustained_stair_shove(
 
 
 def configure_randomization(cfg):
-    """Add startup/reset/interval Sim2Real domain randomization for braking and rapid velocity changes."""
-    cfg.events.randomize_rigid_body_mass_base = EventTermCfg(
-        func=mdp.randomize_rigid_body_mass,
-        mode="startup",
-        params={
-            "asset_cfg": SceneEntityCfg("robot", body_names="base_link"),
-            "mass_distribution_params": BASE_MASS_ADD_RANGE_KG,
-            "operation": "add",
-            "recompute_inertia": True,
-        },
-    )
+    """Add startup/reset/interval Sim2Real domain randomization for braking, rapid velocity changes, and 20 kg back cargo."""
+    # Base-link mass, high-CoM shift, and full 3x3 Steiner inertia are applied coherently pre-finalize
+    # via ThunderMJWarpSolverCfg.back_mounted_cargo (no conflicting startup base mass/inertia overwrite).
     cfg.events.randomize_rigid_body_mass_others = EventTermCfg(
         func=mdp.randomize_rigid_body_mass,
         mode="startup",
@@ -800,17 +1002,6 @@ def configure_randomization(cfg):
             "mass_distribution_params": OTHER_MASS_SCALE_RANGE,
             "operation": "scale",
             "recompute_inertia": True,
-        },
-    )
-    cfg.events.randomize_rigid_body_inertia = EventTermCfg(
-        func=mdp.randomize_rigid_body_inertia,
-        mode="startup",
-        params={
-            "asset_cfg": SceneEntityCfg("robot", body_names="base_link"),
-            "inertia_distribution_params": INERTIA_SCALE_RANGE,
-            "operation": "scale",
-            "distribution": "uniform",
-            "diagonal_only": True,
         },
     )
     cfg.events.randomize_rigid_body_material = EventTermCfg(
@@ -927,7 +1118,7 @@ def configure_randomization(cfg):
         resample_interval_on_reset=False,
         params={"asset_cfg": SceneEntityCfg("robot")},
     )
-    # CoM & wheel margin compensation must precede model finalization so MJWarp builds exact geometry & mass matrices.
+    # Coupled back-cargo Steiner DR & wheel margin compensation must precede model finalization so MJWarp builds exact mass/inertia matrices.
     solver = ThunderMJWarpSolverCfg(
         class_type="thunder_lab3.tasks.thunder.mdp.randomization:NewtonThunderMJWarpManager",
         njmax=SOLVER_NJMAX,
@@ -938,13 +1129,9 @@ def configure_randomization(cfg):
         update_data_interval=1,
         use_mujoco_contacts=False,
         sensor_bvh_shape_flags=int(ShapeFlags.COLLIDE_SHAPES),
-        body_com_buckets=BodyComBucketRandomizationCfg(
+        body_com_buckets=None,
+        back_mounted_cargo=BackMountedCargoPayloadCfg(
             body_name_pattern=r"(?:^|/)Robot/Geometry/base_link$",
-            x_offset_range=BODY_COM_X_RANGE_M,
-            y_offset_range=BODY_COM_Y_RANGE_M,
-            z_offset_range=BODY_COM_Z_RANGE_M,
-            num_buckets=16,
-            seed=42,
         ),
         wheel_radius_compensation=WheelRadiusMarginCompensationCfg(
             radius_offset_m=WHEEL_RADIUS_MARGIN_COMPENSATION_M,

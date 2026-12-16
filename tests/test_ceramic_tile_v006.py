@@ -134,7 +134,7 @@ except ImportError:
 
 class CeramicTileV006OfflineTests(unittest.TestCase):
     def test_v006_constants_target_ceramic_tile_and_bidirectional_stairs(self):
-        self.assertEqual(VERSION, "0.0.17b")
+        self.assertEqual(VERSION, "0.0.18a")
         self.assertEqual(TERRAIN_SCHEMA, "thunder_locomotion_v0_0_17b")
         self.assertEqual(TERRAIN_BASE_FRICTION, 0.01)
         self.assertEqual(DEFAULT_ROBOT_FRICTION, 0.85)
@@ -5732,6 +5732,38 @@ class CeramicTileV006IsaacLabTests(unittest.TestCase):
         self.assertGreater(len(written_vel), 0)
         self.assertGreater(float(vel_buf[:, :2].norm(dim=1).mean().item()), 0.5)
         torch.testing.assert_close(dr_env._thunder_drop_reset_timer, torch.full((n_dr,), 1.20), atol=1e-5, rtol=0)
+
+    def test_v0018a_hip_torque_deadband_scales_for_heavy_cargo_only(self):
+        from isaaclab.managers import SceneEntityCfg
+        from thunder_lab3.tasks.thunder.mdp import terms as mdp_terms
+
+        # Env 0: unloaded 49.15 kg -> load_scale = 1.00 (deadband = 15.0 Nm)
+        # Env 1: +20 kg heavy cargo 69.15 kg -> load_scale = 1.407 (deadband = 21.1 Nm)
+        # Both exert 20.0 Nm hip torque on all 4 hips on straight flat cruise.
+        mass = torch.zeros((2, 17), dtype=torch.float32)
+        mass[0, 0] = 49.152119
+        mass[1, 0] = 69.152119
+        tau = torch.full((2, 16), 20.0, dtype=torch.float32)
+        cmd = torch.tensor([[1.0, 0.0, 0.0], [1.0, 0.0, 0.0]], dtype=torch.float32)
+        robot = NS(data=NS(applied_torque=tau, default_mass=mass))
+        env = NS(
+            num_envs=2,
+            device="cpu",
+            scene={"robot": robot},
+            command_manager=NS(get_command=lambda _n: cmd),
+        )
+        hips = SceneEntityCfg("robot")
+        hips.joint_ids = [0, 3, 6, 9]
+        with patch.object(mdp_terms, "_terrain_type_mask", lambda _e, _t: torch.tensor([True, True])):
+            val = mdp_terms.hip_torque_deadband_l2(env, hips)
+        # Unloaded env pays 1.45 * 4 * (20 - 15)^2 = 145.0; heavy 20 kg env pays 0.0 for 20 Nm static upright support!
+        self.assertAlmostEqual(float(val[0]), 1.45 * 4.0 * 25.0, places=3)
+        self.assertAlmostEqual(float(val[1]), 0.0, places=5)
+        # At 25 Nm (above 21.1 Nm deadband), heavy cargo still pays positive inward-pinch penalty.
+        tau[1] = 25.0
+        with patch.object(mdp_terms, "_terrain_type_mask", lambda _e, _t: torch.tensor([True, True])):
+            val2 = mdp_terms.hip_torque_deadband_l2(env, hips)
+        self.assertGreater(float(val2[1]), 50.0)
 
 
 if __name__ == "__main__":
