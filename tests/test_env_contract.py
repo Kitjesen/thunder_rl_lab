@@ -392,7 +392,7 @@ class FullContractTest(unittest.TestCase):
         self.assertEqual(fresh.total_power_cap_l2.params['climb_cap_w'],FRESH_TOTAL_POWER_CAP_CLIMB_W)
         self.assertEqual(fresh.total_power_cap_l2.params['climb_terrains'],('hf_pyramid_slope_inv','slope_bridge'))
         self.assertEqual(fresh.total_power_cap_l2.params['climb_level_gated_terrains'],mdp.STAIRS_UP_TERRAINS)
-        self.assertEqual(fresh.total_power_cap_l2.params['climb_max_level'],6)
+        self.assertEqual(fresh.total_power_cap_l2.params['climb_max_level'],9)
         self.assertEqual(fresh.excess_tilt_l2.params,{
             'max_pitch_deg':FRESH_MAX_PITCH_DEG,'max_roll_deg':FRESH_MAX_ROLL_DEG,
             'max_pitch_down_deg':FRESH_MAX_PITCH_DOWN_DEG,'pitch_down_scale':FRESH_PITCH_DOWN_SCALE,

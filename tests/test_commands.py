@@ -638,6 +638,7 @@ class CommandTests(unittest.TestCase):
         names = list(TERRAIN_COMMAND_SOURCE)
         up_idx = names.index("pyramid_stairs_inv")
         terrain = env.scene.terrain
+        terrain.cfg.terrain_generator.num_rows = 10
         terrain.terrain_types = torch.full((n,), up_idx, dtype=torch.long)
         terrain.terrain_levels = torch.full((n,), 7, dtype=torch.long)
         terrain.terrain_origins = torch.zeros((10, len(names), 3), dtype=torch.float)
