@@ -340,7 +340,7 @@ class FullContractTest(unittest.TestCase):
             stairs_down_terrains=mdp.STAIRS_DOWN_TERRAINS,
             stairs_up_low_target_ratio=0.54,
             stairs_up_low_terrains=mdp.STAIRS_UP_TERRAINS,
-            stairs_up_low_max_level=9,
+            stairs_up_low_max_level=6,
             deep_stall_ratio=0.30,
             deep_stall_scale=0.70,
             deep_stall_terrains=mdp.STAIRS_DOWN_TERRAINS + ('slope_bridge', 'crossfall', 'single_curb_step'),
