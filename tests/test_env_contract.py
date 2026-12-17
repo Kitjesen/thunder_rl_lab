@@ -2525,7 +2525,7 @@ class FullContractTest(unittest.TestCase):
             STAIR_UP_REVERSE_MAX_LEVEL,
         )
         self.assertAlmostEqual(FRESH_TRACK_LIN_VEL_XY_WEIGHT, 3.5, places=6)
-        self.assertAlmostEqual(FRESH_TRACK_LIN_VEL_XY_STD, 0.46, places=6)
+        self.assertAlmostEqual(FRESH_TRACK_LIN_VEL_XY_STD, 0.50, places=6)
         self.assertAlmostEqual(FRESH_TRACK_LIN_VEL_XY_SMOOTH_STD, 0.30, places=6)
         self.assertAlmostEqual(FRESH_TRACK_ANG_VEL_Z_WEIGHT, 1.5, places=6)
         self.assertAlmostEqual(FRESH_ANG_VEL_Z_ERR_L2_WEIGHT, -0.5, places=6)
@@ -3264,16 +3264,16 @@ class FullContractTest(unittest.TestCase):
         self.assertAlmostEqual(float(trk[0]), float(trk[1]), places=6)  # exact L/R mirror!
         self.assertAlmostEqual(float(trk[2]), math.exp(-(0.8**2) / (0.38**2)), places=6)
         self.assertAlmostEqual(float(trk[3]), math.exp(-(0.8**2) / (0.38**2)), places=6)
-        self.assertAlmostEqual(float(trk[4]), math.exp(-(0.8**2) / (0.46**2)), places=6)  # L7 sharper v0.1.7!
-        self.assertAlmostEqual(float(trk[5]), math.exp(-(0.8**2) / (0.46**2)), places=6)  # pavers!
+        self.assertAlmostEqual(float(trk[4]), math.exp(-(0.8**2) / (0.50**2)), places=6)  # L7 calm v0.1.8 (preserves 32/32 Teacher!)
+        self.assertAlmostEqual(float(trk[5]), math.exp(-(0.8**2) / (0.50**2)), places=6)  # pavers!
         self.assertLess(float(trk[3]), float(trk[4]))  # sharper gradient on L6 than L7
 
-        # Stall exactness & level gating (L7+ stairs use 0.54 floor without deep_stall; pavers stay 0.50)
+        # Stall exactness & level gating (L7+ stairs & pavers stay calm 0.50 without deep_stall)
         self.assertAlmostEqual(float(stl[0]), float(stl[1]), places=6)  # exact L/R mirror!
         deep_kicker = FRESH_VELOCITY_STALL_DEEP_SCALE * ((1.0 - 0.20 / FRESH_VELOCITY_STALL_DEEP_RATIO) ** 2)
         self.assertAlmostEqual(float(stl[2]), (1.0 - 0.20 / 0.75) + deep_kicker, places=5)
         self.assertAlmostEqual(float(stl[3]), (1.0 - 0.20 / 0.54) + deep_kicker, places=5)
-        self.assertAlmostEqual(float(stl[4]), 1.0 - 0.20 / 0.54, places=5)  # L7 0.54 floor, deep_stall exempt!
+        self.assertAlmostEqual(float(stl[4]), 1.0 - 0.20 / 0.50, places=5)  # L7 calm 0.50 floor, deep_stall exempt!
         self.assertAlmostEqual(float(stl[5]), 1.0 - 0.20 / 0.50, places=5)  # pavers exempt!
         self.assertGreater(float(stl[3]), float(stl[4]))
 
@@ -3373,7 +3373,7 @@ class FullContractTest(unittest.TestCase):
             STAIR_UP_HIGH_LEVEL_MIN_LEVEL,
             VERSION,
         )
-        self.assertEqual(VERSION, "0.1.7")
+        self.assertEqual(VERSION, "0.1.8")
         self.assertAlmostEqual(MIRROR_LOSS_L1_SCALE, 0.07, places=6)
         self.assertEqual(STAIR_UP_COMMAND_RANGES["lin_vel_x"], (-0.75, 1.50))
         self.assertEqual(STAIR_DOWN_COMMAND_RANGES["lin_vel_x"], (-0.75, 1.35))
@@ -3513,6 +3513,42 @@ class FullContractTest(unittest.TestCase):
             )
             self.assertAlmostEqual(float(out_reset[0]), 0.0, places=6)
             self.assertGreater(float(out_reset[1]), 0.0)
+
+    def test_v018_base_belly_contact_soft_guard_and_min_std(self):
+        from thunder_lab3.tasks.thunder.config import (
+            FRESH_BASE_BELLY_CONTACT_FORCE_SCALE_N,
+            FRESH_BASE_BELLY_CONTACT_MAX_PENALTY,
+            FRESH_BASE_BELLY_CONTACT_THRESHOLD_N,
+            FRESH_BASE_BELLY_CONTACT_WEIGHT,
+            MIN_POLICY_STD,
+        )
+        self.assertAlmostEqual(MIN_POLICY_STD, 0.115, places=6)
+        with patch('thunder_lab3.tasks.thunder.env_cfg.robot_cfg', return_value=None), \
+                patch('thunder_lab3.tasks.thunder.env_cfg.fresh_actions_cfg', return_value=None):
+            fresh_v018 = ThunderFreshEnvCfg()
+        term = fresh_v018.rewards.base_belly_contact
+        self.assertIs(term.func, mdp.base_belly_contact_penalty)
+        self.assertAlmostEqual(term.weight, FRESH_BASE_BELLY_CONTACT_WEIGHT, places=6)
+        self.assertAlmostEqual(term.params['threshold'], FRESH_BASE_BELLY_CONTACT_THRESHOLD_N, places=6)
+        self.assertAlmostEqual(term.params['force_scale'], FRESH_BASE_BELLY_CONTACT_FORCE_SCALE_N, places=6)
+        self.assertAlmostEqual(term.params['max_penalty'], FRESH_BASE_BELLY_CONTACT_MAX_PENALTY, places=6)
+        self.assertEqual(term.params['sensor_cfg'].body_names, 'base_link')
+
+        # 4 envs: 0 N (clear), 4.9 N (below 5 N), 65 N (1 + 60/60 = 2.0), 400 N (capped at 4.0)
+        hist = torch.zeros(4, 4, 1, 3)
+        hist[1, 2, 0, 2] = 4.9
+        hist[2, 1, 0, 2] = 65.0
+        hist[3, 0, 0, 0] = 400.0
+        sc = NS(sensors={'contact_forces': NS(data=NS(net_forces_w_history=NS(torch=hist)))})
+        env_b = NS(scene=sc, num_envs=4, device='cpu')
+        vals = mdp.base_belly_contact_penalty(
+            env_b,
+            NS(name='contact_forces', body_ids=[0]),
+            threshold=5.0,
+            force_scale=60.0,
+            max_penalty=4.0,
+        )
+        torch.testing.assert_close(vals, torch.tensor([0.0, 0.0, 2.0, 4.0]), atol=1e-5, rtol=0.0)
 
 
 if __name__=='__main__':unittest.main()

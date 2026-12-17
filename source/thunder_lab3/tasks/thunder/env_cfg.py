@@ -31,6 +31,10 @@ from .config import (
     FRESH_ANG_VEL_Z_ERR_L2_MAX,
     FRESH_ANG_VEL_Z_ERR_L2_WEIGHT,
     FRESH_ASYMMETRIC_MAX_ROLL_DEG,
+    FRESH_BASE_BELLY_CONTACT_FORCE_SCALE_N,
+    FRESH_BASE_BELLY_CONTACT_MAX_PENALTY,
+    FRESH_BASE_BELLY_CONTACT_THRESHOLD_N,
+    FRESH_BASE_BELLY_CONTACT_WEIGHT,
     FRESH_BASE_CONTACT_TERM_THRESHOLD_N,
     FRESH_CALF_OVEREXT_SCALE,
     FRESH_CALF_SPLAY_WEIGHT,
@@ -285,6 +289,7 @@ HEIGHT_SCANNER=SceneEntityCfg('height_scanner')
 WHEEL_SLIP_ROBOT=SceneEntityCfg('robot',joint_names=list(JOINTS[12:]),body_names=list(WHEEL_BODIES),preserve_order=True)
 WHEEL_CONTACTS=SceneEntityCfg('contact_forces',body_names=list(WHEEL_BODIES),preserve_order=True)
 LEG_CONTACTS=SceneEntityCfg('contact_forces',body_names=['.*_(thigh|calf)_Link'])
+BASE_CONTACT=SceneEntityCfg('contact_forces',body_names='base_link')
 NONWHEEL_CONTACTS=SceneEntityCfg('contact_forces',body_names=['^(?!.*_foot_Link).*'])
 
 
@@ -453,6 +458,12 @@ class FreshRewardsCfg(RewardsCfg):
                 'smooth_threshold':UNDESIRED_CONTACT_SMOOTH_THRESHOLD_N,'smooth_scale':UNDESIRED_CONTACT_SMOOTH_SCALE,
                 'force_scale':UNDESIRED_CONTACT_FORCE_SCALE_N,'max_force_penalty':UNDESIRED_CONTACT_MAX_FORCE_PENALTY,
                 'max_total_penalty':UNDESIRED_CONTACT_MAX_TOTAL})
+    # v0.1.8 dedicated low-threshold continuous belly guard (5 N -> 150 N kill ramp; 0 whenever belly clears stair nose).
+    base_belly_contact=RewardTermCfg(func=mdp.base_belly_contact_penalty,weight=FRESH_BASE_BELLY_CONTACT_WEIGHT,
+        params={'sensor_cfg':BASE_CONTACT,
+                'threshold':FRESH_BASE_BELLY_CONTACT_THRESHOLD_N,
+                'force_scale':FRESH_BASE_BELLY_CONTACT_FORCE_SCALE_N,
+                'max_penalty':FRESH_BASE_BELLY_CONTACT_MAX_PENALTY})
     # v0.6.0 bidirectional anti-splay/anti-pinch hip centering + +-2.58 deg smooth-ground static-torque compliance deadband.
     hip_pos_penalty_l1=RewardTermCfg(func=mdp.hip_deviation_l1,weight=FRESH_HIP_POS_PENALTY_WEIGHT,
         params={'command_name':'base_velocity','asset_cfg':HIPS,

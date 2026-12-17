@@ -1308,6 +1308,31 @@ def terrain_aware_undesired_contacts(
     return total
 
 
+def base_belly_contact_penalty(
+    env,
+    sensor_cfg,
+    threshold: float = 5.0,
+    force_scale: float = 60.0,
+    max_penalty: float = 4.0,
+):
+    """Low-threshold continuous penalty on base_link belly contact using net_forces_w_history.
+
+    Matches `base_contact` termination's exact sensor tensor (`net_forces_w_history`) so even
+    light Step-1/Step-2 stair belly grazes (5-149 N) emit a smooth, bounded upward-clearance
+    gradient well before hitting the 150 N fatal `stair_base_contact` wall, with 0 penalty
+    whenever the belly stays clear (< 5 N).
+    """
+    data = env.scene.sensors[sensor_cfg.name].data
+    raw = getattr(data, "net_forces_w_history", None)
+    if raw is None:
+        raw = data.net_normal_forces_w_history
+    forces = tensor(raw)
+    peak = torch.linalg.norm(forces[:, :, sensor_cfg.body_ids], dim=-1).amax(dim=1)
+    touched = (peak > float(threshold)).float()
+    excess = (peak - float(threshold)).clamp_min(0.0) / max(float(force_scale), 1.0e-6)
+    return (touched + excess).sum(dim=1).clamp(max=float(max_penalty))
+
+
 def excess_tilt_l2(
     env,
     max_pitch_deg=42.0,
