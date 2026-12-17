@@ -13,7 +13,7 @@ import numpy as np
 import torch
 
 # Release version, task & schema identifiers
-VERSION = "0.1.4"
+VERSION = "0.1.5"
 LOCOMOTION_TASK_ID = "Thunder-Locomotion-v0"
 LEGACY_TASK_ID = "Thunder-Newpose-Newton3-v0"
 EXPERIMENT_NAME = "thunder_locomotion"
@@ -132,14 +132,14 @@ UNDESIRED_CONTACT_FINAL_WEIGHT = -2.0
 UNDESIRED_CONTACT_FINAL_UPDATE = 5000
 FRESH_JOINT_TORQUES_L2_WEIGHT = -3.0e-5  # v0.6.2: thigh+calf everywhere + balanced standing/smooth hip relief without weakening lateral/yaw reflexes
 FRESH_SMOOTH_HIP_TORQUE_SCALE = 6.0      # -1.8e-4 on smooth straight hips (3x v0.5.8; keeps cruise hips cool & preserves R3/E1/E14/S2 authority)
-FRESH_STAND_HIP_TORQUE_SCALE = 12.0      # -3.6e-4 on smooth standing hips (keeps standing hips cool ~3-5 Nm without over-slackening to 1 Nm!)
+FRESH_STAND_HIP_TORQUE_SCALE = 16.0      # v0.1.5: -4.8e-4 on smooth standing hips (curbs 9.3 Nm rear-hip thermal drift at unlocked LR)
 FRESH_LEG_TORQUE_EXCESS_WEIGHT = -1.5    # v0.6.3: soft quadratic wall above 102 Nm (frees +10-12 kg heavy 22 cm climbs, keeps exact -6.0 wall @ 120 Nm!)
 FRESH_LEG_TORQUE_EXCESS_THRESHOLD_NM = 102.0
 FRESH_LEG_TORQUE_EXCESS_SCALE_NM = 9.0
 FRESH_LEG_TORQUE_EXCESS_MAX_PENALTY = 8.0
 FRESH_WHEEL_TORQUES_L2_WEIGHT = -2.5e-4  # v0.5.8+: uphill thrust sweet spot (0 speed drop on 28-40 deg ramps)
 FRESH_WHEEL_OPPOSING_BRAKE_SCALE = 8.0   # -2.0e-3 quadratic opposing-brake guard on level/uphill straight cruise
-FRESH_WHEEL_OPPOSING_BRAKE_POWER_SCALE = 100.0  # v0.6.0: -0.025/W linear negative/fighting mechanical power guard (kills 33-41W flat wheel fight!)
+FRESH_WHEEL_OPPOSING_BRAKE_POWER_SCALE = 140.0  # v0.1.5: -0.035/W linear negative/fighting mechanical power guard (sweeps 4.8-7.6 W flat wheel fight to 0 W)
 FRESH_WHEEL_OPPOSING_BRAKE_MAX_W = 80.0  # Bounded cap on opposing/fighting wattage
 FRESH_WHEEL_STAND_TORQUE_SCALE = 15.0    # v0.6.0: -3.75e-3 level standing wheel tug-of-war guard (slopes exempt for hill-hold)
 FRESH_JOINT_POWER_WEIGHT = -1.8e-4       # v0.5.7+: leg |tau*qd| cost (cuts 22cm stair peak recoil)
@@ -224,7 +224,7 @@ FRESH_VELOCITY_STALL_DEEP_MAX_LEVEL = None  # v0.7.12: disabled on upstairs (v0.
 FRESH_VELOCITY_STALL_MAX_DEFICIT = 1.5   # Bounded penalty even under backward pushback
 FRESH_VELOCITY_STALL_GRACE_STEPS = 20    # 0.40 s post-reset settle grace @ 50 Hz
 FRESH_HILL_HOLD_DRIFT_SCALE = 2.0        # v0.5.8+: active wheel-lock hill-hold quadratic term on stairs & slopes when commanded [0,0,0]
-FRESH_HILL_HOLD_L1_SCALE = 2.0           # v0.6.1: sharp linear anti-creep gradient at 0.015-0.12 m/s (locks 28-deg ramp & 22 cm stair hold < 0.08 m)
+FRESH_HILL_HOLD_L1_SCALE = 3.5           # v0.1.5: firmer linear anti-creep gradient on stairs/slopes at 0.015-0.12 m/s (locks H1/A1/A2/A5 <= 0.05 m)
 FRESH_HILL_HOLD_CMD_MAX = 0.05           # Command speed threshold defining an E-stop / stationary hill-hold
 FRESH_HILL_HOLD_DEADBAND_MPS = 0.015     # Tight 1.5 cm/s deadband before hill-hold drift penalty activates
 FRESH_BASE_CONTACT_TERM_THRESHOLD_N = 150.0  # Terminate real belly slams (~31% of 482 N weight), not 1 N exploratory stair grazes
@@ -280,7 +280,7 @@ FRESH_ROUGH_TROT_GAIT_WEIGHT = 0.90          # Pure 2-wheel diagonal trot reward
 FRESH_ROUGH_SWING_CLEARANCE_WEIGHT = 3.5     # Terrain-relative 2.5 cm exact stair swing clearance above approaching riser (0 on stairs_down & >max_air_s)
 FRESH_ROUGH_SWING_CLEARANCE_TARGET_M = 0.12  # Floor target swing clearance (12 cm on L0-L1/boxes/rough/wave; rises to 23-27 cm on L7/L9 risers)
 FRESH_ROUGH_SWING_CLEARANCE_AHEAD_M = 0.18   # Forward lookahead from wheel center (8 cm ahead of R=0.10m tire face)
-FRESH_ROUGH_SWING_CLEARANCE_OVER_TREAD_M = 0.05  # Target tire-bottom clearance above next stair tread (clears 5-22 cm risers cleanly)
+FRESH_ROUGH_SWING_CLEARANCE_OVER_TREAD_M = 0.06  # v0.1.5: +1 cm tire-bottom clearance above next stair tread (lifts blind L7/L9 from 7.1 -> 8.2+ cm & cuts 1.2 m/s Step-1 impact)
 FRESH_ROUGH_SWING_CLEARANCE_ALLOW_SINGLE = True  # Rewards adaptive single-leg Step-1 lift as well as clean diagonal trot (still bans hops/pace)
 FRESH_ROUGH_SWING_CLEARANCE_SINGLE_SCALE = 1.0   # v0.7.5: restored full single-leg bonus (v0.7.4 0.5 starved rear-leg single lifts -> RL stuck on Step 1, belly on nose)
 FRESH_ROUGH_SWING_CLEARANCE_MAX_DOWN_PITCH_DEG = 5.0  # Disables swing-lift bonus whenever descending (pitch > +5 deg) or on pyramid_stairs
@@ -305,7 +305,7 @@ FRESH_STAIR_WHEEL_LOCK_REVERSE_SCALE = 5.0   # 5.0x (-4.0) lock on grounded stai
 FRESH_STAIR_WHEEL_LOCK_REVERSE_DEADBAND_MPS = 0.02  # Tight 2 cm/s reverse-roll deadband on grounded stair wheels
 FRESH_STAIR_WHEEL_LOCK_REVERSE_YAW_SCALE = 0.8      # v0.5.7+: lets inner wheels pivot smoothly during Climb+Yaw on stairs (straight stays 100% locked)
 FRESH_STAIR_WHEEL_LOCK_HILL_HOLD_SCALE = 8.0        # v0.6.0+: 8.0x (-6.4) quadratic zero-cmd wheel lock across stairs/slopes/crossfall
-FRESH_STAIR_WHEEL_LOCK_HILL_HOLD_L1_SCALE = 2.5     # v0.6.1: linear rim-creep lock (6x sharper gradient at 0.01-0.10 m/s slow downhill slide)
+FRESH_STAIR_WHEEL_LOCK_HILL_HOLD_L1_SCALE = 4.0     # v0.1.5: sharper linear rim-creep lock (counters unlocked-LR loose zero-cmd roll on 18-22 cm stairs)
 FRESH_STAIR_WHEEL_LOCK_HILL_HOLD_CMD_MAX = 0.05     # Command norm below which active wheel-lock hill-hold engages
 FRESH_STAIR_WHEEL_LOCK_HILL_HOLD_DEADBAND_MPS = 0.008  # Tight 8 mm/s rim speed deadband for zero-cmd hill-hold
 FRESH_STAIR_DROP_EDGE_WEIGHT = 0.0           # Delayed cliff-edge guard: ramps 0.0 -> -1.0 over 100..1000 cumulative updates
@@ -339,7 +339,7 @@ STAIR_OMNI_CMD_PROB = 0.22                   # v0.7.3: exact v0.6.7 dedicated om
 STAIR_COUPLED_MAX_VX_MPS = 0.80              # v0.1.3: cap coupled (vx+vy or vx+wz) stair speed to prevent (1.50, +-0.50, +-1.20) corner slams
 STAIR_UP_HIGH_LEVEL_COUPLED_MAX_VY_MPS = 0.35    # v0.1.3: clean L7-L9 diagonal climb lateral cap (pure omni keeps full 0.50)
 STAIR_UP_HIGH_LEVEL_COUPLED_MAX_WZ_RAD_S = 0.75  # v0.1.3: clean L7-L9 curved climb yaw cap (pure omni keeps full 1.20)
-STAIR_TRANSIENT_BURST_PROB = 0.22            # v0.6.0: 22% mid-stair & mid-slope E-stop hill-hold / instant reverse / brisk spot-yaw bursts (demotion-exempt!)
+STAIR_TRANSIENT_BURST_PROB = 0.26            # v0.1.5: 26% mid-stair & mid-slope E-stop hill-hold / instant reverse / brisk spot-yaw bursts (demotion-exempt!)
 STAIR_TRANSIENT_MIN_S = 1.8                  # Fast transient hold window (s) so policy experiences stop->hold->restart & instant reversal mid-climb
 STAIR_TRANSIENT_MAX_S = 3.2
 STAIR_STRAIGHT_COURSE_WEIGHT = -1.50         # v0.5.7+: firm +-1 deg deadband zero-crab heading hold on straight commands (0 on omni turns/strafe)
@@ -487,9 +487,11 @@ STAIR_UP_MIN_FWD_VX = 0.25
 STAIR_EFFECTIVE_TRACK_MAX_SPEED_MPS = 0.78   # v0.1.2: self-governed physical stair target speed (0.50*0.78=0.39 m/s demotion floor clears 18/22/25 cm climbs under 1.0-1.5 m/s joystick inputs!)
 STAIR_UP_HIGH_LEVEL_MIN_LEVEL = 7
 STAIR_UP_HIGH_LEVEL_MAX_FWD_VX = 0.85        # v0.1.2: exact v0.7.12 L7-L9 (23-25 cm) ceiling (resampled uniformly into [0.35, 0.85] so no pile-up spike) while L0-L6 train full 0.25-1.50 m/s!
-STAIR_UP_REVERSE_CLIMB_PROB = 0.15
-STAIR_UP_REVERSE_MAX_LEVEL = 5
-STAIR_UP_REVERSE_VX_RANGE = (-0.65, -0.35)
+STAIR_UP_LOW_LEVEL_FAST_STRAIGHT_PROB = 0.25          # v0.1.5: restore L0-L6 straight [1.00, 1.50] m/s entry share (~19% of L0-L6 stairs) after coupled <= 0.80 cap
+STAIR_UP_LOW_LEVEL_FAST_STRAIGHT_VX_RANGE = (1.00, 1.50)
+STAIR_UP_REVERSE_CLIMB_PROB = 0.22
+STAIR_UP_REVERSE_MAX_LEVEL = 6
+STAIR_UP_REVERSE_VX_RANGE = (-0.75, -0.40)
 STAIR_UP_COMMAND_RANGES = {
     "lin_vel_x": (-0.75, 1.50),              # v0.1.1: full 0.25-1.50 m/s stair obs coverage on L0-L6 with 0.85 m/s physical self-governing reward/curriculum cap!
     "lin_vel_y": (-0.5, 0.5),

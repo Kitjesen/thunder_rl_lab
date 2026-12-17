@@ -457,14 +457,14 @@ class CommandTests(unittest.TestCase):
         term, env, _ = fixture(("pyramid_stairs_inv",) * (n_lo + n_hi), counter=5000 * 24, cfg=cfg)
         names = list(TERRAIN_COMMAND_SOURCE)
         env.scene.terrain.terrain_types = torch.full((n_lo + n_hi,), names.index("pyramid_stairs_inv"), dtype=torch.long)
-        # v0.7.1: L0-L5 (<=16 cm) include demotion-exempt pure reverse climb drills; L6-L9 (18-25 cm) stay 100% forward/omni.
+        # v0.1.5: L0-L6 (<=18 cm) include demotion-exempt pure reverse climb drills; L7-L9 (21-25 cm) stay 100% forward/omni.
         env.scene.terrain.terrain_levels = torch.tensor(
-            [i % 6 for i in range(n_lo)] + [6 + (i % 4) for i in range(n_hi)], dtype=torch.long
+            [i % 7 for i in range(n_lo)] + [7 + (i % 3) for i in range(n_hi)], dtype=torch.long
         )
         term.reset()
-        # L6-L9 upstairs envs stay 100% forward (vx >= 0).
+        # L7-L9 upstairs envs stay 100% forward (vx >= 0).
         self.assertTrue(bool((term.command[n_lo:, 0] >= -1.0e-6).all()))
-        # L0-L5 upstairs envs retain pure straight reverse-climb drills (-0.75..-0.40, vy=wz=0)
+        # L0-L6 upstairs envs retain pure straight reverse-climb drills (-0.75..-0.40, vy=wz=0)
         # with had_disruptive_burst preserved across reset() so they never falsely demote!
         lo_cmd = term.command[:n_lo]
         rev = lo_cmd[:, 0] < -0.10
@@ -596,6 +596,39 @@ class CommandTests(unittest.TestCase):
         self.assertGreater(int(hi_coupled.sum()), 10)
         self.assertTrue(bool((hi_cmd[hi_coupled, 1].abs() <= 0.351).all()))
         self.assertTrue(bool((hi_cmd[hi_coupled, 2].abs() <= 0.751).all()))
+
+    def test_v015_omni_compensation_fast_straight_and_l6_reverse(self):
+        torch.manual_seed(2027)
+        cfg = ThunderRLGymVelocityCommandCfg(debug_vis=False)
+        cfg.stair_transient_burst_prob = 0.0
+        n_lo, n_hi = 700, 300
+        term, env, _ = fixture(("pyramid_stairs_inv",) * (n_lo + n_hi), counter=8000 * 24, cfg=cfg)
+        names = list(TERRAIN_COMMAND_SOURCE)
+        env.scene.terrain.terrain_types = torch.full((n_lo + n_hi,), names.index("pyramid_stairs_inv"), dtype=torch.long)
+        env.scene.terrain.terrain_levels = torch.tensor(
+            [i % 7 for i in range(n_lo)] + [7 + (i % 3) for i in range(n_hi)], dtype=torch.long
+        )
+        # Mid-episode resample so omni_mask exercises all 3 modes (pure lat, pure yaw, diag)
+        env.episode_length_buf[:] = 120
+        term._resample(torch.arange(n_lo + n_hi))
+        cmd = term.command
+        lo_cmd = cmd[:n_lo]
+        hi_cmd = cmd[n_lo:]
+        # 1) Compensated omni_mask yields substantial pure-lateral & pure-yaw stair drills
+        pure_lat = (cmd[:, 0].abs() < 0.05) & (cmd[:, 1].abs() >= 0.24) & (cmd[:, 2].abs() < 0.05)
+        pure_yaw = (cmd[:, 0].abs() < 0.05) & (cmd[:, 1].abs() < 0.05) & (cmd[:, 2].abs() >= 0.49)
+        self.assertGreater(int(pure_lat.sum()), 35)
+        self.assertGreater(int(pure_yaw.sum()), 35)
+        # 2) L0-L6 fast-straight boost gives strong [1.00, 1.50] pure-straight exposure (>=14% of L0-L6)
+        lo_fast_straight = (lo_cmd[:, 0] >= 1.00) & (lo_cmd[:, 1].abs() <= 0.05) & (lo_cmd[:, 2].abs() <= 0.05)
+        self.assertGreater(int(lo_fast_straight.sum()), int(0.14 * n_lo))
+        # 3) L6 specifically receives pure reverse climbs in [-0.75, -0.40]; L7-L9 stay strictly >= 0 and <= 0.85
+        l6_mask = env.scene.terrain.terrain_levels[:n_lo] == 6
+        l6_rev = l6_mask & (lo_cmd[:, 0] < -0.10)
+        self.assertGreater(int(l6_rev.sum()), 0)
+        self.assertTrue(bool(((lo_cmd[l6_rev, 0] >= -0.751) & (lo_cmd[l6_rev, 0] <= -0.399)).all()))
+        self.assertTrue(bool((hi_cmd[:, 0] >= -1.0e-6).all()))
+        self.assertTrue(bool((hi_cmd[:, 0] <= 0.851).all()))
 
 
 if __name__ == "__main__":

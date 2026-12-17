@@ -46,6 +46,8 @@ from .config import (
     STAIR_UP_HIGH_LEVEL_COUPLED_MAX_WZ_RAD_S,
     STAIR_UP_HIGH_LEVEL_MAX_FWD_VX,
     STAIR_UP_HIGH_LEVEL_MIN_LEVEL,
+    STAIR_UP_LOW_LEVEL_FAST_STRAIGHT_PROB,
+    STAIR_UP_LOW_LEVEL_FAST_STRAIGHT_VX_RANGE,
     STAIR_UP_MIN_FWD_VX,
     STAIR_UP_REVERSE_CLIMB_PROB,
     STAIR_UP_REVERSE_MAX_LEVEL,
@@ -428,11 +430,43 @@ class ThunderRLGymVelocityCommand(TerrainProgress, RLGymVelCommand):
                 self.velocity_command_b[s_ids, 2] = 0.0
                 self._requested_velocity_command_b[s_ids, 1] = 0.0
                 self._requested_velocity_command_b[s_ids, 2] = 0.0
+                # v0.1.5: Restore L0-L6 high-speed straight blind stair entry exposure ([1.00, 1.50] m/s)
+                # after coupled commands are capped <= 0.80 m/s, without touching L7-L9 <= 0.85 or [0.25, 0.50].
+                fast_p = float(
+                    getattr(self.cfg, "stair_up_low_level_fast_straight_prob", STAIR_UP_LOW_LEVEL_FAST_STRAIGHT_PROB)
+                )
+                if fast_p > 0.0 and bool(stairs_up_mask.any()):
+                    terrain_obj = getattr(getattr(self._env, "scene", None), "terrain", None)
+                    t_levels = getattr(terrain_obj, "terrain_levels", None) if terrain_obj is not None else None
+                    if t_levels is not None:
+                        hi_min_lvl = int(
+                            getattr(self.cfg, "stair_up_high_level_min_level", STAIR_UP_HIGH_LEVEL_MIN_LEVEL)
+                        )
+                        lo_s = (
+                            straight_mask
+                            & stairs_up_mask
+                            & (t_levels[ids] < hi_min_lvl)
+                            & (self.velocity_command_b[ids, 0] > 0.20)
+                        )
+                        fast_boost = lo_s & (torch.rand(len(ids), device=self.device) < fast_p)
+                        if bool(fast_boost.any()):
+                            fb_ids = ids[fast_boost]
+                            lo_f, hi_f = STAIR_UP_LOW_LEVEL_FAST_STRAIGHT_VX_RANGE
+                            hi_cap = self._env_command_ranges[fb_ids, 0, 1]
+                            lo_cap = torch.minimum(torch.full_like(hi_cap, float(lo_f)), hi_cap)
+                            hi_val = torch.minimum(torch.full_like(hi_cap, float(hi_f)), hi_cap)
+                            fb_vx = lo_cap + torch.rand(
+                                len(fb_ids), device=self.device, dtype=self.velocity_command_b.dtype
+                            ) * (hi_val - lo_cap)
+                            self.velocity_command_b[fb_ids, 0] = fb_vx
+                            self._requested_velocity_command_b[fb_ids, 0] = fb_vx
         new_moving = torch.linalg.vector_norm(self.velocity_command_b[ids, :2], dim=1) > 0.1
         if omni_prob > 0.0:
             # Only convert moving resamples into omni drills so upstream's standing [0,0,0] budget stays intact!
+            # v0.1.5: Compensate conditional probability for (~straight_mask) so effective stair omni share equals omni_prob.
             omni_elig = stair_or_curb & new_moving & (~straight_mask) & (~rev_climb_mask)
-            omni_mask = omni_elig & (torch.rand(len(ids), device=self.device) < omni_prob)
+            omni_eff_p = min(0.60, omni_prob / max(0.15, 1.0 - straight_prob))
+            omni_mask = omni_elig & (torch.rand(len(ids), device=self.device) < omni_eff_p)
             if bool(omni_mask.any()):
                 o_ids = ids[omni_mask]
                 n_o = len(o_ids)
@@ -476,7 +510,7 @@ class ThunderRLGymVelocityCommand(TerrainProgress, RLGymVelCommand):
                 ).uniform_(2.5, 4.0)
             # Only override moving resamples so upstream's standing-time budget reservation stays intact.
             trans_elig = trans_base & mid_ep & new_moving & (~straight_mask) & (~omni_mask)
-            stair_eff_p = min(0.65, stair_trans_prob / max(0.15, (1.0 - straight_prob) * (1.0 - omni_prob)))
+            stair_eff_p = min(0.80, stair_trans_prob / max(0.15, 1.0 - straight_prob - omni_prob))
             trans_p = torch.where(stair_mask, torch.full((len(ids),), stair_eff_p, device=self.device),
                                   torch.full((len(ids),), stair_trans_prob, device=self.device))
             stair_trans_fired = trans_elig & (torch.rand(len(ids), device=self.device) < trans_p)
@@ -833,6 +867,7 @@ class ThunderRLGymVelocityCommandCfg(RLGymVelCommandCfg):
     stair_resampling_time: float = STAIR_COMMAND_RESAMPLING_TIME_S
     stair_up_reverse_climb_prob: float = STAIR_UP_REVERSE_CLIMB_PROB
     stair_up_reverse_max_level: int = STAIR_UP_REVERSE_MAX_LEVEL
+    stair_up_low_level_fast_straight_prob: float = STAIR_UP_LOW_LEVEL_FAST_STRAIGHT_PROB
     stair_straight_cmd_prob: float = STAIR_STRAIGHT_CMD_PROB
     stair_omni_cmd_prob: float = STAIR_OMNI_CMD_PROB
     stair_transient_burst_prob: float = STAIR_TRANSIENT_BURST_PROB

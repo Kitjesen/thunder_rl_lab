@@ -2540,8 +2540,8 @@ class FullContractTest(unittest.TestCase):
         self.assertAlmostEqual(FRESH_WHEEL_GND_LAT_MANEUVER_DEADBAND, 0.22, places=6)
         self.assertAlmostEqual(STAIR_STRAIGHT_CMD_PROB, 0.45, places=6)
         self.assertAlmostEqual(STAIR_OMNI_CMD_PROB, 0.22, places=6)
-        self.assertEqual(STAIR_UP_REVERSE_MAX_LEVEL, 5)
-        self.assertAlmostEqual(STAIR_UP_REVERSE_CLIMB_PROB, 0.15, places=6)
+        self.assertEqual(STAIR_UP_REVERSE_MAX_LEVEL, 6)
+        self.assertAlmostEqual(STAIR_UP_REVERSE_CLIMB_PROB, 0.22, places=6)
         self.assertEqual(STAIR_UP_COMMAND_RANGES["lin_vel_x"], (-0.75, 1.50))
         self.assertAlmostEqual(FRESH_HEIGHT_CLIMB_NOSE_MARGIN_M, 0.0, places=6)
         self.assertAlmostEqual(RAMP_STAIR_SEAM_SPAWN_PROB, 0.50, places=6)
@@ -3373,7 +3373,7 @@ class FullContractTest(unittest.TestCase):
             STAIR_UP_HIGH_LEVEL_MIN_LEVEL,
             VERSION,
         )
-        self.assertEqual(VERSION, "0.1.4")
+        self.assertEqual(VERSION, "0.1.5")
         self.assertAlmostEqual(MIRROR_LOSS_L1_SCALE, 0.07, places=6)
         self.assertEqual(STAIR_UP_COMMAND_RANGES["lin_vel_x"], (-0.75, 1.50))
         self.assertEqual(STAIR_DOWN_COMMAND_RANGES["lin_vel_x"], (-0.75, 1.35))
