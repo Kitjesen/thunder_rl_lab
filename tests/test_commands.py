@@ -601,6 +601,7 @@ class CommandTests(unittest.TestCase):
         torch.manual_seed(2027)
         cfg = ThunderRLGymVelocityCommandCfg(debug_vis=False)
         cfg.stair_transient_burst_prob = 0.0
+        cfg.stair_up_low_level_fast_straight_prob = 0.25
         n_lo, n_hi = 700, 300
         term, env, _ = fixture(("pyramid_stairs_inv",) * (n_lo + n_hi), counter=8000 * 24, cfg=cfg)
         names = list(TERRAIN_COMMAND_SOURCE)
@@ -629,6 +630,52 @@ class CommandTests(unittest.TestCase):
         self.assertTrue(bool(((lo_cmd[l6_rev, 0] >= -0.751) & (lo_cmd[l6_rev, 0] <= -0.399)).all()))
         self.assertTrue(bool((hi_cmd[:, 0] >= -1.0e-6).all()))
         self.assertTrue(bool((hi_cmd[:, 0] <= 0.851).all()))
+
+    def test_v016_l7_l9_anchor_slice_and_free_student_telemetry(self):
+        torch.manual_seed(2028)
+        n = 40
+        term, env, _ = fixture(("pyramid_stairs_inv",) * n, counter=8000 * 24)
+        names = list(TERRAIN_COMMAND_SOURCE)
+        up_idx = names.index("pyramid_stairs_inv")
+        terrain = env.scene.terrain
+        terrain.terrain_types = torch.full((n,), up_idx, dtype=torch.long)
+        terrain.terrain_levels = torch.full((n,), 7, dtype=torch.long)
+        terrain.terrain_origins = torch.zeros((10, len(names), 3), dtype=torch.float)
+        for r in range(10):
+            terrain.terrain_origins[r, up_idx, 2] = float(r)
+        terrain.env_origins = terrain.terrain_origins[terrain.terrain_levels, terrain.terrain_types].clone()
+
+        def _update(ids, up, down):
+            lv = terrain.terrain_levels[ids] + up.long() - down.long()
+            terrain.terrain_levels[ids] = lv.clamp(0, 9)
+            terrain.env_origins[ids] = terrain.terrain_origins[terrain.terrain_levels[ids], terrain.terrain_types[ids]]
+
+        terrain.update_env_origins = _update
+        env.command_manager = NS(get_term=lambda _: term)
+        # Simulate real Runner lifecycle: ThunderTerrainLevels.__init__ runs BEFORE _thunder_teacher_env_mask
+        # is attached with period-5 interleaved 40% Teacher / 60% Student indices!
+        course = ThunderTerrainLevels(CurriculumTermCfg(func=ThunderTerrainLevels), env)
+        env._thunder_teacher_env_mask = torch.tensor([(i % 5) in (2, 4) for i in range(n)], dtype=torch.bool)
+        # Force all 40 envs to demote (terminated=True at L7 -> would drop to L6)
+        term.max_move_distance[:] = 0.5
+        term.projected_move_distance[:] = 0.5
+        term.commanded_move_distance[:] = 5.0
+        env.reset_terminated = torch.ones(n, dtype=torch.bool)
+        env.episode_length_buf[:] = 100
+        env.common_step_counter += 1
+        stats = course(env, torch.arange(n))
+        # Exactly 30% anchored independently inside Teacher (5/16) and Student (7/24) = 12/40 total!
+        amask = course._high_stair_anchor_mask
+        t_mask = env._thunder_teacher_env_mask
+        self.assertEqual(int((amask & t_mask).sum()), 5)
+        self.assertEqual(int((amask & (~t_mask)).sum()), 7)
+        self.assertEqual(int(amask.sum()), 12)
+        self.assertTrue(bool(((terrain.terrain_levels[amask] >= 7) & (terrain.terrain_levels[amask] <= 9)).all()))
+        self.assertTrue(bool((terrain.terrain_levels[~amask] == 6).all()))
+        torch.testing.assert_close(terrain.env_origins[amask, 2], terrain.terrain_levels[amask].float())
+        # Honest free-student mean level reports exact 6.0 (uninflated by anchor!)
+        self.assertIn("pyramid_stairs_inv/free_student_mean_level", stats)
+        self.assertAlmostEqual(float(stats["pyramid_stairs_inv/free_student_mean_level"]), 6.0, places=5)
 
 
 if __name__ == "__main__":

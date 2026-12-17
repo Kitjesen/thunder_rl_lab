@@ -340,7 +340,7 @@ class FullContractTest(unittest.TestCase):
             stairs_down_terrains=mdp.STAIRS_DOWN_TERRAINS,
             stairs_up_low_target_ratio=0.54,
             stairs_up_low_terrains=mdp.STAIRS_UP_TERRAINS,
-            stairs_up_low_max_level=6,
+            stairs_up_low_max_level=9,
             deep_stall_ratio=0.30,
             deep_stall_scale=0.70,
             deep_stall_terrains=mdp.STAIRS_DOWN_TERRAINS + ('slope_bridge', 'crossfall', 'single_curb_step'),
@@ -2374,7 +2374,7 @@ class FullContractTest(unittest.TestCase):
             STAIR_STRAIGHT_WZ_L2_SCALE,
         )
         self.assertAlmostEqual(FRESH_HEIGHT_CLIMB_BOOST_M, 0.0, places=6)
-        self.assertAlmostEqual(FRESH_HEIGHT_CLIMB_UPPER_TOL_M, 0.020, places=6)
+        self.assertAlmostEqual(FRESH_HEIGHT_CLIMB_UPPER_TOL_M, 0.045, places=6)
         self.assertAlmostEqual(STAIR_STRAIGHT_WZ_L2_SCALE, 1.8, places=6)
 
         # Crossfall must keep 2.5x 4-wheel planted penalty BOTH when driving straight AND when turning/strafing,
@@ -2525,7 +2525,7 @@ class FullContractTest(unittest.TestCase):
             STAIR_UP_REVERSE_MAX_LEVEL,
         )
         self.assertAlmostEqual(FRESH_TRACK_LIN_VEL_XY_WEIGHT, 3.5, places=6)
-        self.assertAlmostEqual(FRESH_TRACK_LIN_VEL_XY_STD, 0.50, places=6)
+        self.assertAlmostEqual(FRESH_TRACK_LIN_VEL_XY_STD, 0.44, places=6)
         self.assertAlmostEqual(FRESH_TRACK_LIN_VEL_XY_SMOOTH_STD, 0.30, places=6)
         self.assertAlmostEqual(FRESH_TRACK_ANG_VEL_Z_WEIGHT, 1.5, places=6)
         self.assertAlmostEqual(FRESH_ANG_VEL_Z_ERR_L2_WEIGHT, -0.5, places=6)
@@ -2541,7 +2541,7 @@ class FullContractTest(unittest.TestCase):
         self.assertAlmostEqual(STAIR_STRAIGHT_CMD_PROB, 0.45, places=6)
         self.assertAlmostEqual(STAIR_OMNI_CMD_PROB, 0.22, places=6)
         self.assertEqual(STAIR_UP_REVERSE_MAX_LEVEL, 6)
-        self.assertAlmostEqual(STAIR_UP_REVERSE_CLIMB_PROB, 0.22, places=6)
+        self.assertAlmostEqual(STAIR_UP_REVERSE_CLIMB_PROB, 0.20, places=6)
         self.assertEqual(STAIR_UP_COMMAND_RANGES["lin_vel_x"], (-0.75, 1.50))
         self.assertAlmostEqual(FRESH_HEIGHT_CLIMB_NOSE_MARGIN_M, 0.0, places=6)
         self.assertAlmostEqual(RAMP_STAIR_SEAM_SPAWN_PROB, 0.50, places=6)
@@ -3264,16 +3264,16 @@ class FullContractTest(unittest.TestCase):
         self.assertAlmostEqual(float(trk[0]), float(trk[1]), places=6)  # exact L/R mirror!
         self.assertAlmostEqual(float(trk[2]), math.exp(-(0.8**2) / (0.38**2)), places=6)
         self.assertAlmostEqual(float(trk[3]), math.exp(-(0.8**2) / (0.38**2)), places=6)
-        self.assertAlmostEqual(float(trk[4]), math.exp(-(0.8**2) / (0.50**2)), places=6)  # L7 calm!
-        self.assertAlmostEqual(float(trk[5]), math.exp(-(0.8**2) / (0.50**2)), places=6)  # pavers calm!
+        self.assertAlmostEqual(float(trk[4]), math.exp(-(0.8**2) / (0.44**2)), places=6)  # L7 sharper v0.1.6!
+        self.assertAlmostEqual(float(trk[5]), math.exp(-(0.8**2) / (0.44**2)), places=6)  # pavers!
         self.assertLess(float(trk[3]), float(trk[4]))  # sharper gradient on L6 than L7
 
-        # Stall exactness & level gating (L7+ and pavers stay 100% calm without deep_stall)
+        # Stall exactness & level gating (L7+ stairs use 0.54 floor without deep_stall; pavers stay 0.50)
         self.assertAlmostEqual(float(stl[0]), float(stl[1]), places=6)  # exact L/R mirror!
         deep_kicker = FRESH_VELOCITY_STALL_DEEP_SCALE * ((1.0 - 0.20 / FRESH_VELOCITY_STALL_DEEP_RATIO) ** 2)
         self.assertAlmostEqual(float(stl[2]), (1.0 - 0.20 / 0.75) + deep_kicker, places=5)
         self.assertAlmostEqual(float(stl[3]), (1.0 - 0.20 / 0.54) + deep_kicker, places=5)
-        self.assertAlmostEqual(float(stl[4]), 1.0 - 0.20 / 0.50, places=5)  # L7 exempt!
+        self.assertAlmostEqual(float(stl[4]), 1.0 - 0.20 / 0.54, places=5)  # L7 0.54 floor, deep_stall exempt!
         self.assertAlmostEqual(float(stl[5]), 1.0 - 0.20 / 0.50, places=5)  # pavers exempt!
         self.assertGreater(float(stl[3]), float(stl[4]))
 
@@ -3292,7 +3292,7 @@ class FullContractTest(unittest.TestCase):
         self.assertEqual(FRESH_TERRAIN_COL_COUNTS['pyramid_stairs'], 2)
         self.assertEqual(sum(FRESH_TERRAIN_COL_COUNTS.values()), 32)
         self.assertAlmostEqual(FRESH_TOTAL_POWER_CAP_CLIMB_W, 620.0, places=6)
-        self.assertEqual(FRESH_TOTAL_POWER_CAP_CLIMB_MAX_LEVEL, 6)
+        self.assertEqual(FRESH_TOTAL_POWER_CAP_CLIMB_MAX_LEVEL, 9)
         self.assertAlmostEqual(FRESH_STAIR_WHEEL_LOCK_LOW_LEVEL_DEADBAND_MPS, 1.05, places=6)
         self.assertEqual(FRESH_STAIR_WHEEL_LOCK_LOW_LEVEL_MAX_LEVEL, 6)
 
@@ -3356,7 +3356,7 @@ class FullContractTest(unittest.TestCase):
                 low_level_max_level=FRESH_STAIR_WHEEL_LOCK_LOW_LEVEL_MAX_LEVEL,
             )
         self.assertAlmostEqual(float(pwr[0]), 0.0, places=6)   # L6 stairs_up <= 620 W
-        self.assertAlmostEqual(float(pwr[1]), 0.25, places=6)  # L7 stairs_up stays 450 W!
+        self.assertAlmostEqual(float(pwr[1]), 0.0, places=6)   # v0.1.6: L7-L9 stairs_up also get 620 W climb headroom!
         self.assertAlmostEqual(float(pwr[2]), 0.0, places=6)   # slope_bridge <= 620 W
         self.assertAlmostEqual(float(pwr[3]), 0.25, places=6)  # offset_pavers stays 450 W!
         self.assertAlmostEqual(float(wlk[0]), 0.0, places=6)   # L6 stairs_up <= 1.35 m/s
@@ -3373,7 +3373,7 @@ class FullContractTest(unittest.TestCase):
             STAIR_UP_HIGH_LEVEL_MIN_LEVEL,
             VERSION,
         )
-        self.assertEqual(VERSION, "0.1.5")
+        self.assertEqual(VERSION, "0.1.6")
         self.assertAlmostEqual(MIRROR_LOSS_L1_SCALE, 0.07, places=6)
         self.assertEqual(STAIR_UP_COMMAND_RANGES["lin_vel_x"], (-0.75, 1.50))
         self.assertEqual(STAIR_DOWN_COMMAND_RANGES["lin_vel_x"], (-0.75, 1.35))

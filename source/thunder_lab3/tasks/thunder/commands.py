@@ -42,6 +42,8 @@ from .config import (
     STAIR_TRANSIENT_MAX_S,
     STAIR_TRANSIENT_MIN_S,
     STAIR_UP_COMMAND_RANGES,
+    STAIR_UP_HIGH_LEVEL_ANCHOR_FRACTION,
+    STAIR_UP_HIGH_LEVEL_ANCHOR_MIN_LEVEL,
     STAIR_UP_HIGH_LEVEL_COUPLED_MAX_VY_MPS,
     STAIR_UP_HIGH_LEVEL_COUPLED_MAX_WZ_RAD_S,
     STAIR_UP_HIGH_LEVEL_MAX_FWD_VX,
@@ -730,8 +732,54 @@ class ThunderTerrainLevels(TerrainLevelsVelGym):
         self._up_rate = torch.zeros(n_terrains, dtype=torch.float, device=env.device)
         self._down_rate = torch.zeros(n_terrains, dtype=torch.float, device=env.device)
         self._rate_seen = torch.zeros(n_terrains, dtype=torch.bool, device=env.device)
+        self._high_stair_anchor_mask = torch.zeros(env.num_envs, dtype=torch.bool, device=env.device)
+        self._high_stair_anchor_split_synced = False
+        self._sync_high_stair_anchor_mask(env)
+
+    def _sync_high_stair_anchor_mask(self, env) -> None:
+        psi_mask = self._terrain_masks.get("pyramid_stairs_inv")
+        frac = float(STAIR_UP_HIGH_LEVEL_ANCHOR_FRACTION)
+        if psi_mask is None or frac <= 0.0:
+            self._high_stair_anchor_split_synced = True
+            return
+        psi_idx = torch.nonzero(psi_mask, as_tuple=False).flatten()
+        if len(psi_idx) < 10:
+            self._high_stair_anchor_split_synced = True
+            return
+        teacher_mask = getattr(env, "_thunder_teacher_env_mask", None)
+        has_split = (
+            teacher_mask is not None
+            and isinstance(teacher_mask, torch.Tensor)
+            and teacher_mask.shape == psi_mask.shape
+        )
+        mask = torch.zeros(env.num_envs, dtype=torch.bool, device=psi_mask.device)
+        if has_split:
+            t_mask = teacher_mask.to(device=psi_mask.device, dtype=torch.bool)
+            for part_mask in (psi_mask & t_mask, psi_mask & (~t_mask)):
+                sub_idx = torch.nonzero(part_mask, as_tuple=False).flatten()
+                n_sub = len(sub_idx)
+                if n_sub > 0:
+                    keep = max(1, min(n_sub, int(round(frac * n_sub))))
+                    pick = torch.div(
+                        torch.arange(keep, device=sub_idx.device) * n_sub,
+                        keep,
+                        rounding_mode="floor",
+                    )
+                    mask[sub_idx[pick]] = True
+            self._high_stair_anchor_split_synced = True
+        else:
+            keep = max(1, min(len(psi_idx), int(round(frac * len(psi_idx)))))
+            pick = torch.div(
+                torch.arange(keep, device=psi_idx.device) * len(psi_idx),
+                keep,
+                rounding_mode="floor",
+            )
+            mask[psi_idx[pick]] = True
+        self._high_stair_anchor_mask = mask
 
     def __call__(self, env, env_ids):
+        if not self._high_stair_anchor_split_synced:
+            self._sync_high_stair_anchor_mask(env)
         ids = env_indices(env_ids, env.num_envs, env.device)
         terrain = env.scene.terrain
         command = env.command_manager.get_term("base_velocity")
@@ -790,6 +838,32 @@ class ThunderTerrainLevels(TerrainLevelsVelGym):
         )
         terrain.update_env_origins(ids, move_up, move_down)
 
+        # v0.1.6: Keep a permanent 30% L7-L9 practice anchor slice on pyramid_stairs_inv (evenly split
+        # across Teacher & Student) so blind Students never starve of 22-25 cm Step-1/Step-2 drills,
+        # while the remaining 70% runs the untouched L0-L9 free curriculum.
+        if (
+            bool(self._high_stair_anchor_mask.any())
+            and hasattr(terrain, "terrain_origins")
+            and hasattr(terrain, "env_origins")
+        ):
+            anchor_ids = ids[self._high_stair_anchor_mask[ids]]
+            if len(anchor_ids) > 0:
+                min_lvl = int(STAIR_UP_HIGH_LEVEL_ANCHOR_MIN_LEVEL)
+                max_row = int(terrain_generator.num_rows) - 1
+                if max_row >= min_lvl:
+                    below = terrain.terrain_levels[anchor_ids] < min_lvl
+                    if bool(below.any()):
+                        ra_ids = anchor_ids[below]
+                        new_lvls = torch.randint(
+                            min_lvl,
+                            max_row + 1,
+                            (len(ra_ids),),
+                            device=terrain.terrain_levels.device,
+                            dtype=terrain.terrain_levels.dtype,
+                        )
+                        terrain.terrain_levels[ra_ids] = new_lvls
+                        terrain.env_origins[ra_ids] = terrain.terrain_origins[new_lvls, terrain.terrain_types[ra_ids]]
+
         active_episode = env.episode_length_buf[ids] > 0
         levels = terrain.terrain_levels.float()
         max_level = float(max(0, terrain_generator.num_rows - 1))
@@ -843,6 +917,10 @@ class ThunderTerrainLevels(TerrainLevelsVelGym):
                         statistics[f"{terrain_name}/student_l9_ratio"] = torch.mean(
                             (s_lvls >= max_level - 0.5).float()
                         )
+                        if terrain_name == "pyramid_stairs_inv" and bool(self._high_stair_anchor_mask.any()):
+                            free_sm = sm_sub & (~self._high_stair_anchor_mask)
+                            if bool(free_sm.any()):
+                                statistics["pyramid_stairs_inv/free_student_mean_level"] = torch.mean(levels[free_sm])
             else:
                 mean_level = torch.tensor(-1.0, device=env.device)
                 l9_ratio = torch.tensor(0.0, device=env.device)
