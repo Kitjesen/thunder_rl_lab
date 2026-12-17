@@ -13,7 +13,7 @@ import numpy as np
 import torch
 
 # Release version, task & schema identifiers
-VERSION = "0.1.6"
+VERSION = "0.1.7"
 LOCOMOTION_TASK_ID = "Thunder-Locomotion-v0"
 LEGACY_TASK_ID = "Thunder-Newpose-Newton3-v0"
 EXPERIMENT_NAME = "thunder_locomotion"
@@ -30,15 +30,15 @@ ENTROPY_ANNEAL_FRESH_START_ITER = 5000
 ENTROPY_ANNEAL_FRESH_END_ITER = 9000
 DESIRED_KL_INIT = 0.01
 WARMSTART_DESIRED_KL_INIT = 0.0075    # v0.7.4: calm trust-region window (0.0075 -> 0.006 over 200..1800) matching v0.6.7 stability
-DESIRED_KL_FINAL = 0.005
+DESIRED_KL_FINAL = 0.006
 STUDENT_ENC_LR_INIT = 1.0e-3
 STUDENT_ENC_LR_FINAL = 3.0e-4
-WARMSTART_STUDENT_ENC_LR_FINAL = 1.4e-4  # v0.1.6: keeps blind MoE encoder sharp for L9 Step-1/2 distillation (1.6e-4 -> 1.4e-4)
+WARMSTART_STUDENT_ENC_LR_FINAL = 1.0e-4  # v0.1.7: restored proven v0.1.4 calm MoE encoder polish (1.6e-4 -> 1.0e-4; avoids v0.1.6 1.4e-4 divergence)
 TEACHER_ENV_RATIO = 0.40              # v0.7.4: proven 40% full-radar L9 Teacher + 60% blind Student tactile ratio
 MIRROR_LOSS_COEF = 8.0                # v0.7.10: restored exact v0.7.7 L2 mirror weight (v0.7.8/7.9 12.0+0.15 L1 drowned late-anneal PPO gradients)
 MIRROR_LOSS_L1_SCALE = 0.07           # v0.1.1: balanced mu-only Charbonnier L1 (slope 0.56: cures -4..-7 deg right drift while preserving full L7-L9 agility)
-STUDENT_PPO_GRAD_COEF = 0.25          # v0.1.6: stronger blind tactile PPO reflex on L7-L9 Step-2 clearance (safe under Dual-Clip + min_std=0.10 + KL 0.005)
-STUDENT_DISTILL_TEACHER_RATIO = 0.35  # v0.1.6: mix 35% L/R-paired teacher rollouts into student distillation to cut L9 latent error (0.627 -> <0.45)
+STUDENT_PPO_GRAD_COEF = 0.15          # v0.1.7: restored proven v0.1.4 MoE-safe PPO grad (v0.1.6 0.25 triggered iter-100 2.1x load_balance spike & LR collapse)
+STUDENT_DISTILL_TEACHER_RATIO = 0.30  # v0.1.7: gentle +20% L/R-paired teacher rollout boost (preserves 32/32 Teacher & on-policy balance)
 MIN_POLICY_STD = 0.10                 # v0.1.3: per-joint std floor preventing 1/(2*std^2) ratio/mirror blow-up when leg std collapses to 0.02
 WARMSTART_MAX_LEARNING_RATE = 1.6e-4  # v0.7.4: gentle polish LR cap preserving v0.6.7 L7 8/8, L9 4/8 & 4/9-5/9 4-wheel rolling
 WARMSTART_STAIR_HIGH_LEVEL_FRACTION = 0.50  # v0.5.6+: heavy L7-L9 stair stratification so blind Student masters L9 Step 1-2 belly clearance
@@ -184,7 +184,7 @@ FRESH_LEVEL_PITCH_DEG = 2.5              # v0.5.6: razor-level +-2.5 deg horizon
 FRESH_LEVEL_PITCH_SCALE = 2.0            # 2.0x pitch stiffness on macro-level terrains while keeping stairs/slopes free in [-42, +26] deg
 FRESH_FLAT_ORIENTATION_L2_WEIGHT = -5.0  # Retained constant (unused in v0.5.0 FreshRewardsCfg)
 FRESH_TRACK_LIN_VEL_XY_WEIGHT = 3.5      # v0.7.12: +17% tracking dominance matching v0.7.1 fluidity (stalled net reward remains strictly < 0!)
-FRESH_TRACK_LIN_VEL_XY_STD = 0.44        # v0.1.6: 29% sharper L7-L9 velocity pull (lifts blind L9 mean_vx 0.45 -> 0.54+ m/s, curing NearTop timeouts!)
+FRESH_TRACK_LIN_VEL_XY_STD = 0.46        # v0.1.7: balanced +18% L7-L9 velocity pull (keeps 11->1 timeout cure from v0.1.6 m501 without rushing Step 1-2)
 FRESH_TRACK_LIN_VEL_XY_SMOOTH_STD = 0.30 # v0.7.11+: razor-sharp flat-only Gaussian (pulls +0.4/+1.5/-1.0/vy tight onto target <=4.5%)
 FRESH_TRACK_LIN_VEL_XY_MEDIUM_STD = 0.38 # v0.7.12: 1.73x sharper tracking on slopes, crossfall, curbs, downstairs & L0-L6 (12-22 cm) upstairs
 FRESH_TRACK_LIN_VEL_XY_MEDIUM_TERRAINS = (
@@ -443,7 +443,7 @@ FRESH_WHEEL_CONTACT_THRESHOLD_N = 10.0
 FRESH_TARGET_HEIGHT = 0.430                  # Exact all-elbow static POSE_CONTACT_HEIGHT (0.4300 m)
 FRESH_HEIGHT_TOLERANCE = 0.02                # Balanced deadband [0.410, 0.450] m centered on POSE (matches v0.2.5 stair flexibility)
 FRESH_HEIGHT_CLIMB_BOOST_M = 0.0             # v0.6.5: keep target continuous at 0.430 m everywhere (eliminates teacher-student height gap & crest hang)
-FRESH_HEIGHT_CLIMB_UPPER_TOL_M = 0.045       # v0.1.6: +4.5 cm passive upper belly clearance strictly on non-flat STAIRS_UP ([0.410, 0.495] m; cures x=1.67m L9 Step-1 corner belly slams, flat stays 0.430+-0.02 m!)
+FRESH_HEIGHT_CLIMB_UPPER_TOL_M = 0.035       # v0.1.7: balanced +3.5 cm passive upper belly clearance strictly on non-flat STAIRS_UP ([0.410, 0.485] m; flat stays 0.430+-0.02 m)
 FRESH_HEIGHT_CLIMB_MIN_PTP_M = 0.03          # Require footprint height ptp > 3 cm so flat stair pit/landings stay strictly at 0.430 m
 FRESH_HEIGHT_CLIMB_NOSE_MARGIN_M = 0.0       # v0.7.7: restored exact v0.7.5/v0.6.7 0.0 (eliminates v0.7.6 0.52 s Step-1 hesitation & S1 nw=39)
 FRESH_HEIGHT_L1_SCALE = 0.10                 # Gentle L1 slope outside deadband (curbs stilt drift without choking stair climb)
@@ -489,7 +489,7 @@ STAIR_UP_HIGH_LEVEL_MIN_LEVEL = 7
 STAIR_UP_HIGH_LEVEL_MAX_FWD_VX = 0.85        # v0.1.2: exact v0.7.12 L7-L9 (23-25 cm) ceiling (resampled uniformly into [0.35, 0.85] so no pile-up spike) while L0-L6 train full 0.25-1.50 m/s!
 STAIR_UP_LOW_LEVEL_FAST_STRAIGHT_PROB = 0.0           # v0.1.6: disabled extra forced fast-straight shift (v0.1.4 naturally passes 18cm 0.35-1.50 & 22cm 0.35-1.35 without hurting L9)
 STAIR_UP_LOW_LEVEL_FAST_STRAIGHT_VX_RANGE = (1.00, 1.50)
-STAIR_UP_HIGH_LEVEL_ANCHOR_FRACTION = 0.30            # v0.1.6: 30% permanent L7-L9 practice slice on pyramid_stairs_inv (13x more blind L9 Step-1/2 data; 70% stays free L0-L9)
+STAIR_UP_HIGH_LEVEL_ANCHOR_FRACTION = 0.12            # v0.1.7: gentle 12% permanent L7-L9 practice slice on pyramid_stairs_inv (~5.3x blind L9 data without dragging 88% free curriculum!)
 STAIR_UP_HIGH_LEVEL_ANCHOR_MIN_LEVEL = 7
 STAIR_UP_REVERSE_CLIMB_PROB = 0.20
 STAIR_UP_REVERSE_MAX_LEVEL = 6
