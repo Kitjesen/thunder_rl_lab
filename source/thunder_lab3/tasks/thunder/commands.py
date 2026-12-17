@@ -139,7 +139,7 @@ TERRAIN_COMMAND_OVERRIDES = {
     "ramp_jump_drop": {"lin_vel_x": (1.5, 3.0), "lin_vel_y": (-0.25, 0.25), "ang_vel_yaw": (-0.35, 0.35)},
     "mountain_platform_gap": {"lin_vel_x": (1.8, 3.1), "lin_vel_y": (-0.20, 0.20), "ang_vel_yaw": (-0.25, 0.25)},
     "mountain_boulder_log": {"lin_vel_x": (0.45, 1.45), "lin_vel_y": (-0.35, 0.35), "ang_vel_yaw": (-0.8, 0.8)},
-    "mountain_scree_slope": {"lin_vel_x": (0.60, 1.80), "lin_vel_y": (-0.35, 0.35), "ang_vel_yaw": (-0.7, 0.7)},
+    "mountain_scree_slope": {"lin_vel_x": (0.60, 2.40), "lin_vel_y": (-0.35, 0.35), "ang_vel_yaw": (-0.7, 0.7)},
     "mountain_narrow_bridge": {"lin_vel_x": (0.50, 1.60), "lin_vel_y": (-0.10, 0.10), "ang_vel_yaw": (-0.20, 0.20)},
     "hf_pyramid_slope": {"lin_vel_x": (-2.0, 3.2), "lin_vel_y": (-0.6, 0.6), "ang_vel_yaw": (-1.5, 1.5)},
     "hf_pyramid_slope_inv": {"lin_vel_x": (-2.0, 3.2), "lin_vel_y": (-0.6, 0.6), "ang_vel_yaw": (-1.5, 1.5)},
@@ -671,7 +671,7 @@ class ThunderRLGymVelocityCommand(TerrainProgress, RLGymVelCommand):
             is_bridge = _terrain_type_mask(self._env, ("mountain_narrow_bridge",))[mtn_ids]
             mtn_vx = torch.where(
                 is_scree,
-                0.70 + 1.10 * torch.rand(k_mtn, device=self.device, dtype=dt_mtn),
+                0.75 + 1.65 * torch.rand(k_mtn, device=self.device, dtype=dt_mtn),
                 torch.where(
                     is_bridge,
                     0.55 + 1.05 * torch.rand(k_mtn, device=self.device, dtype=dt_mtn),

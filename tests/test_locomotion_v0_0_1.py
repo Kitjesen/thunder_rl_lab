@@ -113,8 +113,8 @@ from thunder_lab3.tasks.thunder.config import (
 
 class LocomotionV001OfflineTests(unittest.TestCase):
     def test_release_version_identifiers_and_cli_terrain_parity(self):
-        self.assertEqual(thunder_lab3.__version__, "0.0.18a")
-        self.assertEqual(VERSION, "0.0.18a")
+        self.assertEqual(thunder_lab3.__version__, "0.0.18b")
+        self.assertEqual(VERSION, "0.0.18b")
         self.assertEqual(LOCOMOTION_TASK_ID, "Thunder-Locomotion-v0")
         self.assertEqual(FRESH_TASK_ID, "Thunder-Locomotion-v0")
         self.assertEqual(LEGACY_TASK_ID, "Thunder-Newpose-Newton3-v0")
@@ -232,13 +232,13 @@ class LocomotionV001OfflineTests(unittest.TestCase):
         )
         torch.testing.assert_close(q_rec, q_true, atol=1e-4, rtol=0)
 
-        # 2. Monotonic speed-coupled cadence: 0.3 m/s -> 1.85 Hz / 61.5% duty, 1.0 m/s -> 2.90 Hz / 51% duty
+        # 2. Monotonic speed-coupled cadence in v0.0.18b comfort band: 0.3 m/s -> 2.125 Hz / 60.875% duty, 1.0 m/s -> 2.65 Hz / 53% duty
         phi = torch.tensor([0.75, 0.75, 0.25], dtype=torch.float32)
         vy = torch.tensor([0.30, 1.00, 0.00], dtype=torch.float32)
         wz = torch.tensor([0.00, 0.00, 2.00], dtype=torch.float32)
         q_ref, z_lift, is_st, _, freq, duty = compute_omni_gait_reference(phi, vy, wz)
-        torch.testing.assert_close(freq, torch.tensor([1.85, 2.90, 2.90]), atol=1e-4, rtol=0)
-        torch.testing.assert_close(duty, torch.tensor([0.615, 0.51, 0.51]), atol=1e-4, rtol=0)
+        torch.testing.assert_close(freq, torch.tensor([2.125, 2.65, 2.65]), atol=1e-4, rtol=0)
+        torch.testing.assert_close(duty, torch.tensor([0.60875, 0.53, 0.53]), atol=1e-4, rtol=0)
         # At phi=0.75: Pair A (FR=0, RL=3) is in swing, Pair B (FL=1, RR=2) is in stance
         self.assertEqual(is_st[1].tolist(), [False, True, True, False])
         self.assertGreater(float(z_lift[1, 0]), 0.055)
