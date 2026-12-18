@@ -13,7 +13,7 @@ import numpy as np
 import torch
 
 # Release version, task & schema identifiers
-VERSION = "0.1.8"
+VERSION = "0.1.9"
 LOCOMOTION_TASK_ID = "Thunder-Locomotion-v0"
 LEGACY_TASK_ID = "Thunder-Newpose-Newton3-v0"
 EXPERIMENT_NAME = "thunder_locomotion"
@@ -36,7 +36,7 @@ STUDENT_ENC_LR_FINAL = 3.0e-4
 WARMSTART_STUDENT_ENC_LR_FINAL = 1.0e-4  # v0.1.7: restored proven v0.1.4 calm MoE encoder polish (1.6e-4 -> 1.0e-4; avoids v0.1.6 1.4e-4 divergence)
 TEACHER_ENV_RATIO = 0.40              # v0.7.4: proven 40% full-radar L9 Teacher + 60% blind Student tactile ratio
 MIRROR_LOSS_COEF = 8.0                # v0.7.10: restored exact v0.7.7 L2 mirror weight (v0.7.8/7.9 12.0+0.15 L1 drowned late-anneal PPO gradients)
-MIRROR_LOSS_L1_SCALE = 0.07           # v0.1.1: balanced mu-only Charbonnier L1 (slope 0.56: cures -4..-7 deg right drift while preserving full L7-L9 agility)
+MIRROR_LOSS_L1_SCALE = 0.085          # v0.1.9: firmer mu-only Charbonnier L1 (slope 0.68: cures 30s@2.0m/s +2.6 deg drift & sum_dy=+0.22 while keeping L9 agility)
 STUDENT_PPO_GRAD_COEF = 0.15          # v0.1.7: restored proven v0.1.4 MoE-safe PPO grad (v0.1.6 0.25 triggered iter-100 2.1x load_balance spike & LR collapse)
 STUDENT_DISTILL_TEACHER_RATIO = 0.30  # v0.1.7: gentle +20% L/R-paired teacher rollout boost (preserves 32/32 Teacher & on-policy balance)
 MIN_POLICY_STD = 0.115                # v0.1.8: raised from 0.10 to prevent m1501->m2000 front-calf floor lockup & L7/fast-entry stiffness
@@ -158,13 +158,13 @@ FRESH_HIP_TUCK_TARGET_RAD = 0.08         # Retained for offline helper/test comp
 FRESH_HIP_STRAIGHT_SCALE = 4.0           # 4x straight hip centering
 FRESH_HIP_LATERAL_STD = 0.22             # v0.5.5+: unlocks smooth hip swing on low-speed vy>=0.2/wz>=0.3 while holding 100% straight lock
 FRESH_HIP_L2_SCALE = 0.0
-FRESH_HIP_SMOOTH_DEADBAND_RAD = 0.045    # v0.6.0: +-2.58 deg smooth-ground hip compliance deadband (sheds standing gravity torque; stairs/crossfall 0.0)
+FRESH_HIP_SMOOTH_DEADBAND_RAD = 0.030    # v0.1.9: +-1.72 deg smooth hip deadband (sheds standing torque while curing 5.5 deg cruise outward hip splay!)
 FRESH_HIP_OUTWARD_L1_SCALE = 2.5         # v0.5.4: firmer L1 outward slope past vertical 0.0 rad (keeps stair front hips near 0 deg)
 FRESH_HIP_OUTWARD_L2_SCALE = 20.0        # v0.5.4: 2.5x stiffer quadratic wall past vertical 0.0 rad (caps stair flare <= +2..4 deg)
 FRESH_HIP_OVER_INWARD_RAD = 0.175        # 10.0 deg inward cap (clears 6.9 deg standing pose, blocks 22 deg downstairs pinch)
 FRESH_HIP_OVER_INWARD_L2_SCALE = 17.0    # v0.7.10: sweet spot eliminating v0.7.9 m2000 0.9%/1.7% >20 deg blips while keeping C3 +12kg & 6/9 0% nw
 FRESH_HIP_WALL_LATERAL_FLOOR = 0.05      # v0.7.0: freer lateral/yaw hip swing (unlocks brisk flat & on-stair vy/wz; straight hip lock unchanged)
-FRESH_HIP_SPLAY_L2_WEIGHT = -3.0         # v0.5.4: 1.5x straight hip centering (-3.0 straight, smoothly relaxes on lateral/yaw via lateral_std)
+FRESH_HIP_SPLAY_L2_WEIGHT = -4.0         # v0.1.9: firmer straight hip centering (-4.0 straight, smoothly relaxes via lateral_scale=0.06 on omni)
 FRESH_HIP_LATERAL_L2_SCALE = 0.06        # v0.6.0: unlocks responsive lateral stair ascent & brisk narrow-landing 90-deg turns
 FRESH_HIP_SYM_L2_SCALE = 1.0             # Extra straight-motion L/R hip centering (blocks same-sign pelvis shift)
 FRESH_HIP_VEL_L2_WEIGHT = -0.015         # Straight-motion hip damping on stairs/slopes without stiffening balance recovery
@@ -178,10 +178,12 @@ FRESH_CLIMB_MAX_PITCH_DOWN_DEG = 1.0     # v0.5.7: blocks +3.8 deg nose-dip on p
 FRESH_CLIMB_PITCH_DOWN_SCALE = 8.0       # v0.5.7: crisp nose-up poise when climbing stairs (nose-up -42 deg stays 100% free)
 FRESH_MAX_ROLL_DEG = 1.5                 # v0.5.7+: gimbal-calm 1.5 deg roll deadband on straight walking/stairs/crossfall
 FRESH_MANEUVER_MAX_ROLL_DEG = 5.0        # v0.7.0: natural 5.0 deg roll clearance during active lateral/yaw trotting (||(vy,wz)|| >= 0.15)
-FRESH_ASYMMETRIC_MAX_ROLL_DEG = 8.0      # v0.7.0: 8.0 deg roll clearance strictly on asymmetric ramp_stair_split (unlocks B2/B3 left/right leg compliance)
+FRESH_ASYMMETRIC_MAX_ROLL_DEG = 14.0     # v0.1.9: 14.0 deg roll clearance strictly on asymmetric ramp_stair_split (unlocks B2/B3 18cm ramp+stair compliance)
 FRESH_ROLL_TILT_SCALE = 4.5              # v0.5.7+: firmer quadratic roll poise across all 9 terrains
 FRESH_LEVEL_PITCH_DEG = 2.5              # v0.5.6: razor-level +-2.5 deg horizontal pitch poise on macro-level terrains (flat/bumps/pavers/gutter/crossfall)
 FRESH_LEVEL_PITCH_SCALE = 2.0            # 2.0x pitch stiffness on macro-level terrains while keeping stairs/slopes free in [-42, +26] deg
+FRESH_FLAT_PITCH_DEG = 1.2               # v0.1.9: tight +-1.2 deg pitch poise strictly on flat ground (cures +6.9 deg nose-down at 1.5-2.5 m/s!)
+FRESH_FLAT_PITCH_SCALE = 10.0            # v0.1.9: 10.0x (-100/rad^2) flat-only pitch stiffness beyond 1.2 deg (0 inside +-1.2 deg; pavers/stairs untouched)
 FRESH_FLAT_ORIENTATION_L2_WEIGHT = -5.0  # Retained constant (unused in v0.5.0 FreshRewardsCfg)
 FRESH_TRACK_LIN_VEL_XY_WEIGHT = 3.5      # v0.7.12: +17% tracking dominance matching v0.7.1 fluidity (stalled net reward remains strictly < 0!)
 FRESH_TRACK_LIN_VEL_XY_STD = 0.50        # v0.1.8: restored v0.1.4 calm L7-L9 Gaussian (preserves 32/32 Teacher & 18/22cm fast entry; 620W alone cures timeouts!)
@@ -228,7 +230,7 @@ FRESH_HILL_HOLD_L1_SCALE = 3.5           # v0.1.5: firmer linear anti-creep grad
 FRESH_HILL_HOLD_CMD_MAX = 0.05           # Command speed threshold defining an E-stop / stationary hill-hold
 FRESH_HILL_HOLD_DEADBAND_MPS = 0.015     # Tight 1.5 cm/s deadband before hill-hold drift penalty activates
 FRESH_BASE_CONTACT_TERM_THRESHOLD_N = 150.0  # Terminate real belly slams (~31% of 482 N weight), not 1 N exploratory stair grazes
-FRESH_BASE_BELLY_CONTACT_WEIGHT = -3.5       # v0.1.8: dedicated low-threshold soft belly guard (0 when <5N; -3.5..-14.0 continuous ramp before 150N kill)
+FRESH_BASE_BELLY_CONTACT_WEIGHT = -4.5       # v0.1.9: firmer low-threshold soft belly guard (0 when <5N; -4.5..-18.0 continuous ramp before 150N kill)
 FRESH_BASE_BELLY_CONTACT_THRESHOLD_N = 5.0   # Catches light Step-1/Step-2 belly grazes well before fatal 150 N stair_base_contact slam
 FRESH_BASE_BELLY_CONTACT_FORCE_SCALE_N = 60.0
 FRESH_BASE_BELLY_CONTACT_MAX_PENALTY = 4.0
@@ -242,7 +244,7 @@ FRESH_STAIRS_DOWN_POSTURE_SCALE = 1.0        # Retained for helper/test compatib
 FRESH_POSTURE_L2_SCALE = 0.0                 # Pure L1 matching v0.2.5
 FRESH_LOCAL_FLAT_MAX_PTP_M = 0.03            # Height-scanner footprint ptp < 3 cm activates flat lock (covers stair/slope pit floors)
 FRESH_LOCAL_FLAT_X = (-0.5, 0.55)            # Frontmost 0.1m ray (+0.50m) releases Step-1 lock early enough for blind touch-and-lift
-FRESH_LOCAL_FLAT_LEG_LOCK_L2_WEIGHT = -1.5   # Quadratic thigh/calf POSE lock + L/R symmetry on local flat (released on turns/strafe)
+FRESH_LOCAL_FLAT_LEG_LOCK_L2_WEIGHT = -2.8   # v0.1.9: 1.87x firmer parallel (>>) thigh/calf POSE lock on flat straight cruise (cures 29 deg rear-calf collapse at 2.0 m/s; turn_scale=0)
 FRESH_LOCAL_FLAT_SYM_SCALE = 0.5             # Extra L/R mirror-symmetry weight on local flat when driving straight/standing
 FRESH_LOCAL_FLAT_TURN_SCALE = 0.0            # Fully releases flat thigh/calf POSE lock during active turning/sidestepping for crisp diagonal stepping
 FRESH_SMOOTH_SYMMETRY_WEIGHT = -0.80         # Retained constant (mirror_loss_coef=4.0 + local_flat_leg_lock_l2 enforce L/R symmetry)
@@ -450,7 +452,7 @@ FRESH_HEIGHT_CLIMB_BOOST_M = 0.0             # v0.6.5: keep target continuous at
 FRESH_HEIGHT_CLIMB_UPPER_TOL_M = 0.035       # v0.1.7: balanced +3.5 cm passive upper belly clearance strictly on non-flat STAIRS_UP ([0.410, 0.485] m; flat stays 0.430+-0.02 m)
 FRESH_HEIGHT_CLIMB_MIN_PTP_M = 0.03          # Require footprint height ptp > 3 cm so flat stair pit/landings stay strictly at 0.430 m
 FRESH_HEIGHT_CLIMB_NOSE_MARGIN_M = 0.0       # v0.7.7: restored exact v0.7.5/v0.6.7 0.0 (eliminates v0.7.6 0.52 s Step-1 hesitation & S1 nw=39)
-FRESH_HEIGHT_L1_SCALE = 0.10                 # Gentle L1 slope outside deadband (curbs stilt drift without choking stair climb)
+FRESH_HEIGHT_L1_SCALE = 0.16                 # v0.1.9: crisper L1 slope strictly outside deadband (lifts 22-25cm stair belly sag back to 0.43m; flat deadband 0.0)
 FRESH_HEIGHT_INIT_WEIGHT = -1.5              # Ramps -1.5 -> -12.0 over 0..5000 (surface-normal height keeps 40-deg slopes exact)
 FRESH_HEIGHT_FINAL_SCALE = 8.0               # Final weight -12.0 (matching v0.2.5's -10.0 scale with anti-stilt discipline)
 FRESH_HEIGHT_MAX_REF_SPEED = 2.0             # Clears 1.29 m/s vertical rate at 2.0 m/s on 40-deg downslopes without lag dropout

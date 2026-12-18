@@ -377,6 +377,8 @@ class FullContractTest(unittest.TestCase):
         self.assertEqual(fresh.excess_tilt_l2.weight,FRESH_EXCESS_TILT_WEIGHT)
         from thunder_lab3.tasks.thunder.config import (
             FRESH_ASYMMETRIC_MAX_ROLL_DEG,
+            FRESH_FLAT_PITCH_DEG,
+            FRESH_FLAT_PITCH_SCALE,
             FRESH_MANEUVER_MAX_ROLL_DEG,
             FRESH_SMOOTH_WHEEL_AIRBORNE_TURN_CMD,
             FRESH_TOTAL_POWER_CAP_CLIMB_W,
@@ -405,7 +407,9 @@ class FullContractTest(unittest.TestCase):
             'maneuver_max_roll_deg':FRESH_MANEUVER_MAX_ROLL_DEG,
             'maneuver_cmd_threshold':FRESH_SMOOTH_WHEEL_AIRBORNE_TURN_CMD,
             'asymmetric_max_roll_deg':FRESH_ASYMMETRIC_MAX_ROLL_DEG,
-            'asymmetric_terrains':mdp.ASYMMETRIC_SPLIT_TERRAINS})
+            'asymmetric_terrains':mdp.ASYMMETRIC_SPLIT_TERRAINS,
+            'flat_pitch_deg':FRESH_FLAT_PITCH_DEG,
+            'flat_pitch_scale':FRESH_FLAT_PITCH_SCALE})
         self.assertFalse(hasattr(old,'excess_tilt_l2'))
         self.assertIs(fresh.lin_vel_z_l2.func,mdp.non_climbing_lin_vel_z_l2)
         self.assertEqual(fresh.lin_vel_z_l2.weight,-2.)
@@ -2535,7 +2539,7 @@ class FullContractTest(unittest.TestCase):
         self.assertAlmostEqual(FRESH_TOTAL_POWER_CAP_CLIMB_W, 620.0, places=6)
         self.assertAlmostEqual(FRESH_STAIR_WHEEL_LOCK_DEADBAND_MPS, 0.85, places=6)
         self.assertAlmostEqual(FRESH_MANEUVER_MAX_ROLL_DEG, 5.0, places=6)
-        self.assertAlmostEqual(FRESH_ASYMMETRIC_MAX_ROLL_DEG, 8.0, places=6)
+        self.assertAlmostEqual(FRESH_ASYMMETRIC_MAX_ROLL_DEG, 14.0, places=6)
         self.assertAlmostEqual(FRESH_WHEEL_GND_LAT_DEADBAND, 0.12, places=6)
         self.assertAlmostEqual(FRESH_WHEEL_GND_LAT_MANEUVER_DEADBAND, 0.22, places=6)
         self.assertAlmostEqual(STAIR_STRAIGHT_CMD_PROB, 0.45, places=6)
@@ -2966,7 +2970,7 @@ class FullContractTest(unittest.TestCase):
         from thunder_lab3.tasks.thunder.rsl_rl_cfg import ThunderFreshMoeCtsRunnerCfg
 
         self.assertAlmostEqual(MIRROR_LOSS_COEF, 8.0, places=6)
-        self.assertAlmostEqual(MIRROR_LOSS_L1_SCALE, 0.07, places=6)
+        self.assertAlmostEqual(MIRROR_LOSS_L1_SCALE, 0.085, places=6)
         self.assertAlmostEqual(FRESH_HIP_OVER_INWARD_L2_SCALE, 17.0, places=6)
         self.assertAlmostEqual(FRESH_WHEEL_GND_LAT_DEADBAND, 0.12, places=6)
         self.assertAlmostEqual(STAIR_STRAIGHT_YAW_DEADBAND_RAD, math.radians(1.0), places=6)
@@ -3373,8 +3377,8 @@ class FullContractTest(unittest.TestCase):
             STAIR_UP_HIGH_LEVEL_MIN_LEVEL,
             VERSION,
         )
-        self.assertEqual(VERSION, "0.1.8")
-        self.assertAlmostEqual(MIRROR_LOSS_L1_SCALE, 0.07, places=6)
+        self.assertEqual(VERSION, "0.1.9")
+        self.assertAlmostEqual(MIRROR_LOSS_L1_SCALE, 0.085, places=6)
         self.assertEqual(STAIR_UP_COMMAND_RANGES["lin_vel_x"], (-0.75, 1.50))
         self.assertEqual(STAIR_DOWN_COMMAND_RANGES["lin_vel_x"], (-0.75, 1.35))
         self.assertAlmostEqual(FRESH_STAIR_WHEEL_LOCK_LOW_LEVEL_DEADBAND_MPS, 1.05, places=6)
@@ -3549,6 +3553,61 @@ class FullContractTest(unittest.TestCase):
             max_penalty=4.0,
         )
         torch.testing.assert_close(vals, torch.tensor([0.0, 0.0, 2.0, 4.0]), atol=1e-5, rtol=0.0)
+
+    def test_v019_flat_pitch_poise_and_posture_fixes(self):
+        from thunder_lab3.tasks.thunder.config import (
+            FRESH_ASYMMETRIC_MAX_ROLL_DEG,
+            FRESH_BASE_BELLY_CONTACT_WEIGHT,
+            FRESH_FLAT_PITCH_DEG,
+            FRESH_FLAT_PITCH_SCALE,
+            FRESH_HEIGHT_L1_SCALE,
+            FRESH_HIP_SMOOTH_DEADBAND_RAD,
+            FRESH_HIP_SPLAY_L2_WEIGHT,
+            FRESH_LOCAL_FLAT_LEG_LOCK_L2_WEIGHT,
+            MIRROR_LOSS_L1_SCALE,
+        )
+        self.assertAlmostEqual(FRESH_FLAT_PITCH_DEG, 1.2, places=6)
+        self.assertAlmostEqual(FRESH_FLAT_PITCH_SCALE, 10.0, places=6)
+        self.assertAlmostEqual(FRESH_LOCAL_FLAT_LEG_LOCK_L2_WEIGHT, -2.8, places=6)
+        self.assertAlmostEqual(FRESH_HIP_SMOOTH_DEADBAND_RAD, 0.030, places=6)
+        self.assertAlmostEqual(FRESH_HIP_SPLAY_L2_WEIGHT, -4.0, places=6)
+        self.assertAlmostEqual(FRESH_ASYMMETRIC_MAX_ROLL_DEG, 14.0, places=6)
+        self.assertAlmostEqual(FRESH_BASE_BELLY_CONTACT_WEIGHT, -4.5, places=6)
+        self.assertAlmostEqual(FRESH_HEIGHT_L1_SCALE, 0.16, places=6)
+        self.assertAlmostEqual(MIRROR_LOSS_L1_SCALE, 0.085, places=6)
+
+        # Verify flat_pitch_deg/scale acts ONLY on flat (not offset_pavers or pyramid_stairs_inv)
+        # 4 envs all tilted +5.0 deg nose-down: [0]=flat (+5d), [1]=flat (+1.0d, inside 1.2d), [2]=offset_pavers (+5d), [3]=pyramid_stairs_inv (-20d nose-up)
+        p5 = math.radians(5.0)
+        p1 = math.radians(1.0)
+        p20 = math.radians(-20.0)
+        grav = torch.tensor([
+            [math.sin(p5), 0.0, -math.cos(p5)],
+            [math.sin(p1), 0.0, -math.cos(p1)],
+            [math.sin(p5), 0.0, -math.cos(p5)],
+            [math.sin(p20), 0.0, -math.cos(p20)],
+        ], dtype=torch.float32)
+        class _Scene(dict):
+            pass
+        sc = _Scene(robot=NS(data=NS(projected_gravity_b=NS(torch=grav))))
+        env_p = NS(scene=sc, num_envs=4, device='cpu', command_manager=None)
+        masks = {
+            'flat': torch.tensor([True, True, False, False]),
+            'offset_pavers': torch.tensor([False, False, True, False]),
+            'pyramid_stairs_inv': torch.tensor([False, False, False, True]),
+        }
+        with patch.object(mdp, 'get_terrain_masks', return_value=masks):
+            out = mdp.excess_tilt_l2(
+                env_p,
+                max_pitch_deg=42.0, max_roll_deg=1.5,
+                level_pitch_deg=2.5, level_pitch_scale=2.0,
+                level_terrains=('flat', 'offset_pavers'),
+                flat_pitch_deg=1.2, flat_pitch_scale=10.0,
+            )
+        self.assertAlmostEqual(float(out[0]), 10.0 * (math.radians(5.0 - 1.2) ** 2), places=5)
+        self.assertAlmostEqual(float(out[1]), 0.0, places=6)
+        self.assertAlmostEqual(float(out[2]), 2.0 * (math.radians(5.0 - 2.5) ** 2), places=5)
+        self.assertAlmostEqual(float(out[3]), 0.0, places=6)
 
 
 if __name__=='__main__':unittest.main()

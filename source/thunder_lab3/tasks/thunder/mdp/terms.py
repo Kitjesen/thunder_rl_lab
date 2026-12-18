@@ -1351,6 +1351,9 @@ def excess_tilt_l2(
     maneuver_cmd_threshold: float = 0.15,
     asymmetric_max_roll_deg: float | None = None,
     asymmetric_terrains=None,
+    flat_pitch_deg: float | None = None,
+    flat_pitch_scale: float = 1.0,
+    flat_pitch_terrains=('flat',),
 ):
     """Quadratic penalty for pitch/roll exceeding comfortable stair/slope deadbands.
 
@@ -1431,6 +1434,12 @@ def excess_tilt_l2(
         level_excess = (pitch_abs - math.radians(level_pitch_deg)).clamp_min(0.0)
         level_cost = float(level_pitch_scale) * level_excess.square()
         pitch_cost = torch.where(on_level, level_cost, pitch_cost)
+    if flat_pitch_deg is not None and flat_pitch_terrains:
+        on_flat_p = _terrain_type_mask(env, flat_pitch_terrains)
+        pitch_abs = torch.atan2(g[:, 0].abs(), torch.hypot(g[:, 1], down))
+        flat_excess = (pitch_abs - math.radians(flat_pitch_deg)).clamp_min(0.0)
+        flat_cost = float(flat_pitch_scale) * flat_excess.square()
+        pitch_cost = torch.where(on_flat_p, flat_cost, pitch_cost)
     return pitch_cost + roll_cost
 
 
