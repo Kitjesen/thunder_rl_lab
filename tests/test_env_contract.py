@@ -2970,7 +2970,7 @@ class FullContractTest(unittest.TestCase):
         from thunder_lab3.tasks.thunder.rsl_rl_cfg import ThunderFreshMoeCtsRunnerCfg
 
         self.assertAlmostEqual(MIRROR_LOSS_COEF, 8.0, places=6)
-        self.assertAlmostEqual(MIRROR_LOSS_L1_SCALE, 0.085, places=6)
+        self.assertAlmostEqual(MIRROR_LOSS_L1_SCALE, 0.07, places=6)
         self.assertAlmostEqual(FRESH_HIP_OVER_INWARD_L2_SCALE, 17.0, places=6)
         self.assertAlmostEqual(FRESH_WHEEL_GND_LAT_DEADBAND, 0.12, places=6)
         self.assertAlmostEqual(STAIR_STRAIGHT_YAW_DEADBAND_RAD, math.radians(1.0), places=6)
@@ -2982,7 +2982,7 @@ class FullContractTest(unittest.TestCase):
 
         runner_cfg = ThunderFreshMoeCtsRunnerCfg()
         self.assertAlmostEqual(runner_cfg.algorithm.mirror_loss_coef, 8.0, places=6)
-        self.assertAlmostEqual(runner_cfg.algorithm.mirror_loss_l1_scale, 0.085, places=6)
+        self.assertAlmostEqual(runner_cfg.algorithm.mirror_loss_l1_scale, 0.07, places=6)
 
         with patch('thunder_lab3.tasks.thunder.env_cfg.robot_cfg', return_value=None), \
                 patch('thunder_lab3.tasks.thunder.env_cfg.fresh_actions_cfg', return_value=None):
@@ -3377,8 +3377,8 @@ class FullContractTest(unittest.TestCase):
             STAIR_UP_HIGH_LEVEL_MIN_LEVEL,
             VERSION,
         )
-        self.assertEqual(VERSION, "0.1.9")
-        self.assertAlmostEqual(MIRROR_LOSS_L1_SCALE, 0.085, places=6)
+        self.assertEqual(VERSION, "0.1.10")
+        self.assertAlmostEqual(MIRROR_LOSS_L1_SCALE, 0.07, places=6)
         self.assertEqual(STAIR_UP_COMMAND_RANGES["lin_vel_x"], (-0.75, 1.50))
         self.assertEqual(STAIR_DOWN_COMMAND_RANGES["lin_vel_x"], (-0.75, 1.35))
         self.assertAlmostEqual(FRESH_STAIR_WHEEL_LOCK_LOW_LEVEL_DEADBAND_MPS, 1.05, places=6)
@@ -3561,29 +3561,32 @@ class FullContractTest(unittest.TestCase):
             FRESH_FLAT_PITCH_DEG,
             FRESH_FLAT_PITCH_SCALE,
             FRESH_HEIGHT_L1_SCALE,
+            FRESH_HIP_FLAT_MOVE_DEADBAND_RAD,
             FRESH_HIP_SMOOTH_DEADBAND_RAD,
             FRESH_HIP_SPLAY_L2_WEIGHT,
+            FRESH_LOCAL_FLAT_LEG_LOCK_FLAT_SCALE,
             FRESH_LOCAL_FLAT_LEG_LOCK_L2_WEIGHT,
             MIRROR_LOSS_L1_SCALE,
         )
-        self.assertAlmostEqual(FRESH_FLAT_PITCH_DEG, 1.2, places=6)
-        self.assertAlmostEqual(FRESH_FLAT_PITCH_SCALE, 10.0, places=6)
-        self.assertAlmostEqual(FRESH_LOCAL_FLAT_LEG_LOCK_L2_WEIGHT, -2.8, places=6)
-        self.assertAlmostEqual(FRESH_HIP_SMOOTH_DEADBAND_RAD, 0.030, places=6)
-        self.assertAlmostEqual(FRESH_HIP_SPLAY_L2_WEIGHT, -4.0, places=6)
+        self.assertAlmostEqual(FRESH_FLAT_PITCH_DEG, 1.0, places=6)
+        self.assertAlmostEqual(FRESH_FLAT_PITCH_SCALE, 8.0, places=6)
+        self.assertAlmostEqual(FRESH_LOCAL_FLAT_LEG_LOCK_L2_WEIGHT, -1.5, places=6)
+        self.assertAlmostEqual(FRESH_LOCAL_FLAT_LEG_LOCK_FLAT_SCALE, 2.0, places=6)
+        self.assertAlmostEqual(FRESH_HIP_SMOOTH_DEADBAND_RAD, 0.045, places=6)
+        self.assertAlmostEqual(FRESH_HIP_FLAT_MOVE_DEADBAND_RAD, 0.015, places=6)
+        self.assertAlmostEqual(FRESH_HIP_SPLAY_L2_WEIGHT, -3.0, places=6)
         self.assertAlmostEqual(FRESH_ASYMMETRIC_MAX_ROLL_DEG, 14.0, places=6)
-        self.assertAlmostEqual(FRESH_BASE_BELLY_CONTACT_WEIGHT, -4.5, places=6)
-        self.assertAlmostEqual(FRESH_HEIGHT_L1_SCALE, 0.16, places=6)
-        self.assertAlmostEqual(MIRROR_LOSS_L1_SCALE, 0.085, places=6)
+        self.assertAlmostEqual(FRESH_BASE_BELLY_CONTACT_WEIGHT, -3.5, places=6)
+        self.assertAlmostEqual(FRESH_HEIGHT_L1_SCALE, 0.10, places=6)
+        self.assertAlmostEqual(MIRROR_LOSS_L1_SCALE, 0.07, places=6)
 
         # Verify flat_pitch_deg/scale acts ONLY on flat (not offset_pavers or pyramid_stairs_inv)
-        # 4 envs all tilted +5.0 deg nose-down: [0]=flat (+5d), [1]=flat (+1.0d, inside 1.2d), [2]=offset_pavers (+5d), [3]=pyramid_stairs_inv (-20d nose-up)
         p5 = math.radians(5.0)
-        p1 = math.radians(1.0)
+        p08 = math.radians(0.8)
         p20 = math.radians(-20.0)
         grav = torch.tensor([
             [math.sin(p5), 0.0, -math.cos(p5)],
-            [math.sin(p1), 0.0, -math.cos(p1)],
+            [math.sin(p08), 0.0, -math.cos(p08)],
             [math.sin(p5), 0.0, -math.cos(p5)],
             [math.sin(p20), 0.0, -math.cos(p20)],
         ], dtype=torch.float32)
@@ -3606,12 +3609,34 @@ class FullContractTest(unittest.TestCase):
                 max_pitch_deg=42.0, max_roll_deg=1.5,
                 level_pitch_deg=2.5, level_pitch_scale=2.0,
                 level_terrains=('flat', 'offset_pavers'),
-                flat_pitch_deg=1.2, flat_pitch_scale=10.0,
+                flat_pitch_deg=1.0, flat_pitch_scale=8.0,
             )
-        self.assertAlmostEqual(float(out[0]), 10.0 * (math.radians(5.0 - 1.2) ** 2), places=5)
+        self.assertAlmostEqual(float(out[0]), 8.0 * (math.radians(5.0 - 1.0) ** 2), places=5)
         self.assertAlmostEqual(float(out[1]), 0.0, places=6)
         self.assertAlmostEqual(float(out[2]), 2.0 * (math.radians(5.0 - 2.5) ** 2), places=5)
         self.assertAlmostEqual(float(out[3]), 0.0, places=6)
+
+        # Verify hip_deviation_l2 flat_move_deadband_rad: tightens ONLY moving flat (env 1), NOT standing flat (env 0) or moving slope (env 2)
+        q_hip = torch.tensor([[-0.085, 0.085, 0.085, -0.085]] * 3)
+        def_hip = torch.tensor([[-0.12, 0.12, 0.12, -0.12]] * 3)
+        sc_h = _Scene(robot=NS(data=NS(joint_pos=NS(torch=q_hip), default_joint_pos=NS(torch=def_hip))))
+        sc_h.terrain = NS(
+            cfg=NS(terrain_type='generator', terrain_generator=NS(sub_terrains={'flat': None, 'slope_bridge': None})),
+            terrain_types=torch.tensor([0, 0, 1]),
+        )
+        cmds_h = torch.tensor([[0.0, 0.0, 0.0], [1.5, 0.0, 0.0], [1.5, 0.0, 0.0]])
+        env_h = NS(scene=sc_h, num_envs=3, device='cpu', command_manager=NS(get_command=lambda _: cmds_h))
+        h_masks = {'flat': torch.tensor([True, True, False]), 'slope_bridge': torch.tensor([False, False, True])}
+        with patch.object(mdp, 'get_terrain_masks', return_value=h_masks):
+            hl2 = mdp.hip_deviation_l2(
+                env_h, NS(name='robot', joint_ids=[0, 1, 2, 3]),
+                lateral_scale=0.06, sym_scale=1.0, lateral_std=0.22,
+                smooth_deadband_rad=0.045, flat_move_deadband_rad=0.015,
+                smooth_terrains=('flat', 'slope_bridge'),
+            )
+        self.assertAlmostEqual(float(hl2[0]), 0.0, places=6)
+        self.assertAlmostEqual(float(hl2[1]), 4.0 * (0.020 ** 2), places=6)
+        self.assertAlmostEqual(float(hl2[2]), 0.0, places=6)
 
 
 if __name__=='__main__':unittest.main()

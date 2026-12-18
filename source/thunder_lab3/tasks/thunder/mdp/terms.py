@@ -2144,12 +2144,14 @@ def local_flat_leg_lock_l2(env, asset_cfg, command_name='base_velocity', sensor_
                            local_flat_x=(-0.5, 0.55), local_flat_y=(-0.4, 0.4),
                            local_flat_max_ptp_m=0.03, sym_scale=0.5,
                            lateral_cmd_idxs=(1, 2), lateral_threshold=0.05,
-                           turn_scale=1.0, turn_cmd_threshold=0.25):
+                           turn_scale=1.0, turn_cmd_threshold=0.25,
+                           flat_scale=1.0):
     """Quadratic thigh/calf POSE lock and L/R mirror symmetry strictly on flat / local-flat ground."""
     data = env.scene[asset_cfg.name].data
     ids = asset_cfg.joint_ids
     dq = data.joint_pos.torch[:, ids] - data.default_joint_pos.torch[:, ids]
-    on_flat = _terrain_type_mask(env, ('flat',)) | _local_flat_mask_cfg(
+    on_true_flat = _terrain_type_mask(env, ('flat',))
+    on_flat = on_true_flat | _local_flat_mask_cfg(
         env, sensor_cfg, local_flat_x, local_flat_y, local_flat_max_ptp_m
     )
     cost = dq.square().sum(dim=1)
@@ -2160,6 +2162,8 @@ def local_flat_leg_lock_l2(env, asset_cfg, command_name='base_velocity', sensor_
         front_asym = (dq[:, 0:2] + dq[:, 2:4]).square().sum(dim=1)
         rear_asym = (dq[:, 4:6] + dq[:, 6:8]).square().sum(dim=1)
         cost = cost + torch.where(straight, float(sym_scale) * (front_asym + rear_asym), 0.0)
+    if float(flat_scale) != 1.0:
+        cost = torch.where(on_true_flat, float(flat_scale) * cost, cost)
     if float(turn_scale) != 1.0:
         if cmd_lat is None:
             cmd_lat = env.command_manager.get_command(command_name)[:, list(lateral_cmd_idxs)]
@@ -2171,7 +2175,8 @@ def local_flat_leg_lock_l2(env, asset_cfg, command_name='base_velocity', sensor_
 def hip_deviation_l2(env, asset_cfg, command_name='base_velocity', lateral_cmd_idxs=(1, 2),
                      lateral_scale=0.25, lateral_threshold=0.05, sym_scale=0.0, lateral_std=None,
                      smooth_deadband_rad=0.0, smooth_terrains=None, height_sensor_cfg=None,
-                     local_flat_x=(-0.5, 0.55), local_flat_y=(-0.4, 0.4), local_flat_max_ptp_m=0.03):
+                     local_flat_x=(-0.5, 0.55), local_flat_y=(-0.4, 0.4), local_flat_max_ptp_m=0.03,
+                     flat_move_deadband_rad=None, flat_move_cmd_min=0.25):
     """Quadratic hip anti-splay and straight-motion L/R centering guard (canonical [FR, FL, RR, RL] hips)."""
     data = env.scene[asset_cfg.name].data
     ids = asset_cfg.joint_ids
@@ -2181,7 +2186,13 @@ def hip_deviation_l2(env, asset_cfg, command_name='base_velocity', lateral_cmd_i
         on_smooth = _terrain_type_mask(env, s_terrains) | _local_flat_mask_cfg(
             env, height_sensor_cfg, local_flat_x, local_flat_y, local_flat_max_ptp_m
         )
-        dq_db = (dq.abs() - float(smooth_deadband_rad)).clamp_min(0.0) * dq.sign()
+        eff_db = torch.full((dq.shape[0],), float(smooth_deadband_rad), device=dq.device, dtype=dq.dtype)
+        if flat_move_deadband_rad is not None and float(flat_move_deadband_rad) < float(smooth_deadband_rad):
+            on_true_flat = _terrain_type_mask(env, ('flat',))
+            cmd_vx = env.command_manager.get_command(command_name)[:, 0].abs()
+            flat_moving = on_true_flat & (cmd_vx >= float(flat_move_cmd_min))
+            eff_db = torch.where(flat_moving, torch.full_like(eff_db, float(flat_move_deadband_rad)), eff_db)
+        dq_db = (dq.abs() - eff_db[:, None]).clamp_min(0.0) * dq.sign()
         dq_for_dev = torch.where(on_smooth[:, None], dq_db, dq)
     else:
         dq_for_dev = dq

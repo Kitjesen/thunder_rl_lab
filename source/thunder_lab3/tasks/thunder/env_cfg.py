@@ -64,6 +64,7 @@ from .config import (
     FRESH_HILL_HOLD_DEADBAND_MPS,
     FRESH_HILL_HOLD_DRIFT_SCALE,
     FRESH_HILL_HOLD_L1_SCALE,
+    FRESH_HIP_FLAT_MOVE_DEADBAND_RAD,
     FRESH_HIP_LATERAL_L2_SCALE,
     FRESH_HIP_LATERAL_STD,
     FRESH_HIP_OUTWARD_L1_SCALE,
@@ -91,6 +92,7 @@ from .config import (
     FRESH_LEVEL_PITCH_SCALE,
     FRESH_LIN_VEL_Z_END_IT,
     FRESH_LIN_VEL_Z_FINAL_WEIGHT,
+    FRESH_LOCAL_FLAT_LEG_LOCK_FLAT_SCALE,
     FRESH_LOCAL_FLAT_LEG_LOCK_L2_WEIGHT,
     FRESH_LOCAL_FLAT_MAX_PTP_M,
     FRESH_LOCAL_FLAT_SYM_SCALE,
@@ -486,6 +488,7 @@ class FreshRewardsCfg(RewardsCfg):
                 'lateral_scale':FRESH_HIP_LATERAL_L2_SCALE,'sym_scale':FRESH_HIP_SYM_L2_SCALE,
                 'lateral_std':FRESH_HIP_LATERAL_STD,
                 'smooth_deadband_rad':FRESH_HIP_SMOOTH_DEADBAND_RAD,
+                'flat_move_deadband_rad':FRESH_HIP_FLAT_MOVE_DEADBAND_RAD,
                 'smooth_terrains':mdp.SMOOTH_ROLLING_TERRAINS,
                 'height_sensor_cfg':HEIGHT_SCANNER,
                 'local_flat_x':FRESH_LOCAL_FLAT_X,
@@ -520,6 +523,7 @@ class FreshRewardsCfg(RewardsCfg):
         params={'command_name':'base_velocity','asset_cfg':THIGH_CALF,'sensor_cfg':HEIGHT_SCANNER,
                 'local_flat_x':FRESH_LOCAL_FLAT_X,'local_flat_max_ptp_m':FRESH_LOCAL_FLAT_MAX_PTP_M,
                 'sym_scale':FRESH_LOCAL_FLAT_SYM_SCALE,
+                'flat_scale':FRESH_LOCAL_FLAT_LEG_LOCK_FLAT_SCALE,
                 'turn_scale':FRESH_LOCAL_FLAT_TURN_SCALE,
                 'turn_cmd_threshold':FRESH_SMOOTH_WHEEL_AIRBORNE_TURN_CMD})
     # Direct parallel-elbow (>>) stair-posture guards: calf [+8,+52] deg forward ([-20,+52] reverse), wheel retreat & knee roof cap.
