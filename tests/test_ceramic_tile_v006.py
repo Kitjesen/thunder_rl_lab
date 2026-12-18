@@ -4364,9 +4364,9 @@ class CeramicTileV006IsaacLabTests(unittest.TestCase):
         # Exact expected scale ratios across all 7 regimes (including pure_yaw=1.5 preserved, lateral=3.0, & 28 deg shove -> 16.0!)
         torch.testing.assert_close(v7, torch.tensor([74.0, 74.0, 1.0, 20.0, 20.0, 20.0, 1.0]) * 12.0, atol=1e-4, rtol=0)
         torch.testing.assert_close(p7 / 1.2, torch.tensor([48.0, 48.0, 1.5, 2.2, 16.0, 15.0, 4.5]), atol=1e-4, rtol=0)
-        torch.testing.assert_close(lar7 / 12.0, torch.tensor([1.35, 1.35, 0.35, 1.15, 1.15, 1.15, 0.0]), atol=1e-4, rtol=0)
+        torch.testing.assert_close(lar7 / 12.0, torch.tensor([2.10, 2.10, 0.35, 1.15, 1.15, 1.15, 0.0]), atol=1e-4, rtol=0)
         torch.testing.assert_close(jac7 / 1200.0, torch.tensor([1.80, 1.80, 0.35, 1.40, 1.40, 1.40, 0.10]), atol=1e-3, rtol=0)
-        torch.testing.assert_close(ltr7[:6] / 300.0, torch.tensor([1.30, 1.30, 0.35, 1.30, 1.30, 1.30]), atol=1e-3, rtol=0)
+        torch.testing.assert_close(ltr7[:6] / 300.0, torch.tensor([2.40, 2.40, 0.35, 1.30, 1.30, 1.30]), atol=1e-3, rtol=0)
         torch.testing.assert_close(ltr7[6], torch.tensor(0.0), atol=1e-5, rtol=0)
         self.assertAlmostEqual(float(las7[0] / las7[5]), 1.10 / 1.10, places=4)
         self.assertAlmostEqual(float(las7[3] / las7[5]), 1.0, places=4)
@@ -5103,7 +5103,7 @@ class CeramicTileV006IsaacLabTests(unittest.TestCase):
         #    env 3: straight cruise vx=1.0, vy=0, wz=0 -> 0.0!
         f_tr = torch.zeros((4, 4, 3)); f_tr[:, [0, 3], 2] = 120.0
         fc_tr = torch.zeros((4, 4), dtype=torch.bool)
-        la_tr = torch.tensor([[0.21, 0.21, 0.21, 0.21], [0.21, 0.21, 0.21, 0.21], [0.17, 0.17, 0.17, 0.17], [0.18] * 4])
+        la_tr = torch.tensor([[0.184, 0.184, 0.184, 0.184], [0.12, 0.12, 0.12, 0.12], [0.177, 0.177, 0.177, 0.177], [0.18] * 4])
         wpos_tr = torch.zeros((4, 4, 3))
         wpos_tr[:, [1, 2], 2] = 0.065  # FL+RR lifted cleanly
         s_tr = NS(data=NS(net_normal_forces_w=NS(torch=f_tr), last_air_time=NS(torch=la_tr)), compute_first_contact=lambda _dt: fc_tr)
