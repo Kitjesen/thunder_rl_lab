@@ -549,7 +549,7 @@ class FullContractTest(unittest.TestCase):
         self.assertIn('offset_pavers',fresh.stair_straight_course_l2.params['terrains'])
         self.assertIn('random_rough',fresh.stair_straight_course_l2.params['terrains'])
         self.assertIn('wave',fresh.stair_straight_course_l2.params['terrains'])
-        self.assertNotIn('flat',fresh.stair_straight_course_l2.params['terrains'])
+        self.assertIn('flat',fresh.stair_straight_course_l2.params['terrains'])
 
     def test_velocity_stall_penalty_semantics_and_mirror_invariance(self):
         # Envs: 0=stalled fwd, 1=moving >=50% fwd, 2=standing, 3=spot turn,
@@ -3379,7 +3379,7 @@ class FullContractTest(unittest.TestCase):
             STAIR_UP_HIGH_LEVEL_MIN_LEVEL,
             VERSION,
         )
-        self.assertEqual(VERSION, "0.1.10")
+        self.assertEqual(VERSION, "0.1.11")
         self.assertAlmostEqual(MIRROR_LOSS_L1_SCALE, 0.07, places=6)
         self.assertEqual(STAIR_UP_COMMAND_RANGES["lin_vel_x"], (-0.75, 1.50))
         self.assertEqual(STAIR_DOWN_COMMAND_RANGES["lin_vel_x"], (-0.75, 1.35))

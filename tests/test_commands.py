@@ -492,9 +492,21 @@ class CommandTests(unittest.TestCase):
         self.assertGreater(int(moving_obs.sum()), n_obs // 2)
         # Every moving non-burst obstacle env must get exact pure-straight (vy=0, wz=0) when straight_prob=1.0!
         torch.testing.assert_close(obs_cmd[moving_obs, 1:], torch.zeros_like(obs_cmd[moving_obs, 1:]))
-        # Flat terrain stays exempt from obstacle straight-course forcing (retains full omnidirectional vy/wz).
+        # v0.1.11: Flat terrain ALSO receives pure-straight (vy=0, wz=0) sampling when straight_prob=1.0
+        # so flat high-speed cruise (1.0-2.5 m/s) trains under local_flat_leg_lock_l2, hip_splay_l2 & StairStraightCourse;
+        # under default straight_prob (0.45), flat retains both pure-straight and full omnidirectional vy/wz!
         flat_cmd = term.command[n_obs:]
-        self.assertTrue(bool((flat_cmd[:, 1:].abs().sum(dim=1) > 0.1).any()))
+        moving_flat = flat_cmd[:, 0].abs() > 0.20
+        self.assertGreater(int(moving_flat.sum()), 0)
+        torch.testing.assert_close(flat_cmd[moving_flat, 1:], torch.zeros_like(flat_cmd[moving_flat, 1:]))
+        cfg_def = ThunderRLGymVelocityCommandCfg(debug_vis=False)
+        cfg_def.enable_aggressive_bursts = False
+        term_def, env_def, _ = fixture(("flat",) * 64, counter=5000 * 24, cfg=cfg_def)
+        env_def.scene.terrain.terrain_types = torch.full((64,), names.index("flat"), dtype=torch.long)
+        term_def.reset()
+        f_def = term_def.command
+        self.assertTrue(bool(((f_def[:, 0].abs() > 0.20) & (f_def[:, 1:].abs().sum(dim=1) < 1e-5)).any()))
+        self.assertTrue(bool((f_def[:, 1:].abs().sum(dim=1) > 0.1).any()))
 
     def test_v010_level_gated_stair_speed_ceiling(self):
         torch.manual_seed(123)
