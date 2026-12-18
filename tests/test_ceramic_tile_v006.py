@@ -2706,7 +2706,7 @@ class CeramicTileV006IsaacLabTests(unittest.TestCase):
         self.assertGreater(float(c_val[0]), 0.25)
         self.assertEqual(float(c_val[1]), 0.0)
         self.assertEqual(float(c_val[2]), 0.0)
-        self.assertGreater(float(c_val[3]), float(c_val[0]) * 1.15)  # stairs_up gets 1.0x + roll_cost vs flat 1.05x
+        self.assertGreater(float(c_val[3]), (float(c_val[0]) / FLAT_STRAIGHT_COURSE_SCALE) * 1.15)  # stairs_up gets 1.0x + roll_cost vs flat zero roll_cost
         self.assertEqual(float(a_val[0]), 0.0)  # alignment bonus remains stairs-only
         self.assertGreater(float(a_val[3]), 0.0)
 
@@ -4167,10 +4167,10 @@ class CeramicTileV006IsaacLabTests(unittest.TestCase):
         self.assertEqual(FRESH_FLAT_LATERAL_POSTURE_SCALE, 2.2)
         self.assertEqual(FRESH_FLAT_ORIENTATION_L2_WEIGHT, -21.0)
         self.assertEqual(FRESH_FLAT_ONLY_LEG_VEL_SCALE, 74.0)
-        self.assertEqual(LEG_ACTION_RATE_FLAT_ONLY_SCALE, 1.35)
+        self.assertEqual(LEG_ACTION_RATE_FLAT_ONLY_SCALE, 2.10)
         self.assertEqual(LEG_ACTION_SMOOTHNESS_FLAT_ONLY_SCALE, 1.10)
         self.assertEqual(LEG_JOINT_ACC_FLAT_ONLY_SCALE, 1.80)
-        self.assertEqual(LEG_TORQUE_RATE_FLAT_ONLY_SCALE, 1.30)
+        self.assertEqual(LEG_TORQUE_RATE_FLAT_ONLY_SCALE, 2.40)
         self.assertEqual(STAIR_UPRIGHT_DOWN_TARGET_PITCH_DEG, 35.0)
         self.assertEqual(STAIR_UPRIGHT_DOWN_PITCH_STD_DEG, 4.5)
         self.assertEqual(STAIR_UPRIGHT_DOWN_TARGET_REAR_H_M, 0.35)
@@ -5084,7 +5084,7 @@ class CeramicTileV006IsaacLabTests(unittest.TestCase):
 
         rew = FreshRewardsCfg()
         self.assertIs(rew.omni_bad_gait_penalty_l2.func, mdp_terms.omni_bad_gait_penalty_l2)
-        self.assertEqual(rew.omni_bad_gait_penalty_l2.weight, -1.60)
+        self.assertEqual(rew.omni_bad_gait_penalty_l2.weight, -2.20)
         self.assertIs(rew.flat_lin_vel_z_l2.func, mdp_terms.flat_lin_vel_z_l2)
         self.assertEqual(rew.flat_lin_vel_z_l2.weight, -3.0)
         self.assertIs(rew.braking_pitch_roll_rate_l2.func, mdp_terms.braking_pitch_roll_rate_l2)
@@ -5125,12 +5125,12 @@ class CeramicTileV006IsaacLabTests(unittest.TestCase):
         # Seed prior touchdown history & swing peak lift at t_now = 1.00s (sim_time starts 0.98 + 0.02 = 1.00)
         tr_term.sim_time[:] = 0.98
         tr_term.peak_lift[:, [0, 3]] = 1.0
-        tr_term.last_td_time[0, :] = 1.00 - 0.54  # env 0: ideal 1.85 Hz stride
-        tr_term.last_pair_td_time[0, 1] = 1.00 - 0.27  # ideal half-cycle from Pair B
+        tr_term.last_td_time[0, :] = 1.00 - 0.47  # env 0: ideal ~2.13 Hz slow stride
+        tr_term.last_pair_td_time[0, 1] = 1.00 - 0.235  # ideal half-cycle from Pair B
         tr_term.last_td_time[1, :] = 1.00 - 0.30  # env 1: choppy 3.3 Hz shuffle on slow 0.3 m/s!
         tr_term.last_pair_td_time[1, 1] = 1.00 - 0.15
-        tr_term.last_td_time[2, :] = 1.00 - 0.345  # env 2: ideal 2.90 Hz fast stride
-        tr_term.last_pair_td_time[2, 1] = 1.00 - 0.1725
+        tr_term.last_td_time[2, :] = 1.00 - 0.377  # env 2: ideal 2.65 Hz fast stride
+        tr_term.last_pair_td_time[2, 1] = 1.00 - 0.1885
         fc_tr[:, 0] = True; fc_tr[:, 3] = True  # simultaneous FR+RL touchdown
         with patch.object(mdp_terms, "_terrain_type_mask", side_effect=lambda _e, ts: torch.ones(4, dtype=torch.bool) if "flat" in ts else torch.zeros(4, dtype=torch.bool)):
             r_tr = tr_term(tr_env, tr_rcfg, wcfg, lateral_scale=OMNI_TROT_LATERAL_SCALE)

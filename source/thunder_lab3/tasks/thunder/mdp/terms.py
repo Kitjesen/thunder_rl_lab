@@ -3242,7 +3242,7 @@ class StairStraightCourse(ManagerTermBase):
             )
             cost = torch.where(on_flat, cost * float(flat_scale), cost)
         if float(scree_scale) != 1.0:
-            on_scree = _terrain_type_mask(env, SCREE_SLOPE_TERRAINS)
+            on_scree = _terrain_type_mask(env, SCREE_SLOPE_TERRAINS) & (~(on_stairs_up | on_stairs_down))
             cost = torch.where(on_scree, cost * float(scree_scale), cost)
         if getattr(data, "projected_gravity_b", None) is not None:
             cost = cost * (-tensor(data.projected_gravity_b)[:, 2]).clamp(0.0, 0.7) / 0.7
@@ -6005,7 +6005,8 @@ class RampFlightAndLandingControl(ManagerTermBase):
             min_air_s=landing_min_air_s,
             landing_window_s=landing_window_s,
         )
-        rdata = env.scene[asset_cfg.name].data
+        robot = env.scene[asset_cfg.name]
+        rdata = robot.data
         q_leg = tensor(rdata.joint_pos)[:, asset_cfg.joint_ids]
         q_def = tensor(rdata.default_joint_pos)[:, asset_cfg.joint_ids]
         dev, dt = q_leg.device, q_leg.dtype
