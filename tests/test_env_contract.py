@@ -2982,7 +2982,7 @@ class FullContractTest(unittest.TestCase):
 
         runner_cfg = ThunderFreshMoeCtsRunnerCfg()
         self.assertAlmostEqual(runner_cfg.algorithm.mirror_loss_coef, 8.0, places=6)
-        self.assertAlmostEqual(runner_cfg.algorithm.mirror_loss_l1_scale, 0.07, places=6)
+        self.assertAlmostEqual(runner_cfg.algorithm.mirror_loss_l1_scale, 0.085, places=6)
 
         with patch('thunder_lab3.tasks.thunder.env_cfg.robot_cfg', return_value=None), \
                 patch('thunder_lab3.tasks.thunder.env_cfg.fresh_actions_cfg', return_value=None):
@@ -3590,6 +3590,10 @@ class FullContractTest(unittest.TestCase):
         class _Scene(dict):
             pass
         sc = _Scene(robot=NS(data=NS(projected_gravity_b=NS(torch=grav))))
+        sc.terrain = NS(
+            cfg=NS(terrain_type='generator', terrain_generator=NS(sub_terrains={'flat': None, 'offset_pavers': None, 'pyramid_stairs_inv': None})),
+            terrain_types=torch.tensor([0, 0, 1, 2]),
+        )
         env_p = NS(scene=sc, num_envs=4, device='cpu', command_manager=None)
         masks = {
             'flat': torch.tensor([True, True, False, False]),
