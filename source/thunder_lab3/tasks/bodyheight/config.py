@@ -11,10 +11,10 @@ import math
 import torch
 
 # Task, experiment & schema identifiers
-VERSION = "0.4.8"
+VERSION = "0.5.1"
 BODYHEIGHT_TASK_ID = "Thunder-BodyHeight-v0"
 EXPERIMENT_NAME = "thunder_bodyheight"
-TERRAIN_SCHEMA = "thunder_bodyheight_v0_4_8"
+TERRAIN_SCHEMA = "thunder_bodyheight_v0_5_1"
 PHYSICS_SCHEMA = "newton_mjwarp_bodyheight_v1"
 BODYHEIGHT_WHEEL_CMD_LIMIT_RAD_S = 44.0  # Exact RS02 MIT V_MAX matching Brainstem firmware (48V back-EMF still caps at 42.93 rad/s)
 
@@ -45,6 +45,8 @@ HEIGHT_INIT_MIN_M = 0.160
 HEIGHT_INIT_MAX_M = 0.500
 HEIGHT_FLAT_MIN_M = 0.080
 HEIGHT_FLAT_MAX_M = 0.520
+HEIGHT_BUMP_MIN_M = 0.130  # Hardware-safe >=7.0 cm belly clearance over 3.5 cm speed bumps (+15 kg sag + pitch margin)
+HEIGHT_BUMP_MAX_M = 0.500
 HEIGHT_SLOPE_MIN_M = 0.200
 HEIGHT_SLOPE_MAX_M = 0.500
 HEIGHT_UNEVEN_MIN_M = 0.220
@@ -112,18 +114,23 @@ VEL_INITIAL_RANGES: dict[str, tuple[float, float]] = {
 }
 FLAT_MIN_VX_MPS = -2.80
 PURE_ROLL_MAX_VX_MPS = 4.20
-FLAT_MAX_VX_MPS = 6.50
-HYPER_SPRINT_VX_START_MPS = 3.60         # Strictly 0.0 hyper-sprint gate for vx <= 3.60 m/s (100% pure 4-wheel rolling!)
-HYPER_SPRINT_VX_FULL_MPS = 4.30          # Full 1.0 wheel-leg collaborative galloping/skating gate at vx >= 4.30 m/s
-HYPER_SPRINT_HEIGHT_START_M = 0.24       # Below 0.24 m stays pure 4-wheel supercar rolling (<= 4.20 m/s, zero belly scrape)
-HYPER_SPRINT_HEIGHT_GATE_FULL_M = 0.30   # Gate reaches 1.0 at h >= 0.30 m
-HYPER_SPRINT_HEIGHT_FULL_M = 0.34        # Full 6.50 m/s forward hyper-sprint cap unlocked from 0.34 m upward
+FLAT_MAX_VX_MPS = 4.20
+HYPER_SPRINT_VX_START_MPS = 4.50         # Inactive in v0.5.1 pure-wheel mainline (reserved for Stage-2 Skate specialist)
+HYPER_SPRINT_VX_FULL_MPS = 5.20
+HYPER_SPRINT_HEIGHT_START_M = 0.24
+HYPER_SPRINT_HEIGHT_GATE_FULL_M = 0.30
+HYPER_SPRINT_HEIGHT_FULL_M = 0.34
 VEL_CURRICULUM_STAGES: tuple[dict[str, object], ...] = (
     {"iter": 1500, "lin_vel_x": (-2.0, 2.8), "lin_vel_y": (-0.65, 0.65), "ang_vel_yaw": (-1.3, 1.3)},
-    {"iter": 4000, "lin_vel_x": (FLAT_MIN_VX_MPS, FLAT_MAX_VX_MPS), "lin_vel_y": (-0.80, 0.80), "ang_vel_yaw": (-1.5, 1.5)},
+    {"iter": 2500, "lin_vel_x": (FLAT_MIN_VX_MPS, FLAT_MAX_VX_MPS), "lin_vel_y": (-0.80, 0.80), "ang_vel_yaw": (-1.5, 1.5)},
 )
+BUMP_VEL_CAP: dict[str, tuple[float, float]] = {
+    "lin_vel_x": (-2.4, 3.4),
+    "lin_vel_y": (-0.50, 0.50),
+    "ang_vel_yaw": (-1.3, 1.3),
+}
 SLOPE_VEL_CAP: dict[str, tuple[float, float]] = {
-    "lin_vel_x": (-2.2, 3.2),
+    "lin_vel_x": (-2.0, 2.8),
     "lin_vel_y": (-0.50, 0.50),
     "ang_vel_yaw": (-1.2, 1.2),
 }
@@ -157,19 +164,19 @@ PLANTED_YAW_TAPER_START_M = 0.260      # Full 1.0 zero-stomp pure 4-wheel plante
 PLANTED_YAW_END_M = 0.300              # Smooth unit-sum crossfade 0.26-0.30 m into tall whisper-glide zone
 WHISPER_YAW_TARGET_LIFT_M = 0.012      # Micro-skim 1.2 cm ceiling for 0.30-0.52 m whisper weight-shift (zero high-stepping / loud slams!)
 
-# Command mode probabilities (sum to 1.0; v0.4.8 boosts straight hyper-sprint sampling for 3.6-6.5 m/s wheel-leg gallop)
+# Command mode probabilities (sum to 1.0; v0.5.1 restores balanced lateral strafe & carving + crisp 2.6-4.2 m/s sprint)
 VEL_STANDSTILL_PROB = 0.08
 VEL_PURE_YAW_PROB = 0.20
-VEL_PURE_LATERAL_PROB = 0.12
-VEL_STRAIGHT_PROB = 0.30
-VEL_CARVE_PROB = 0.07
-VEL_OMNI_PROB = 0.05
+VEL_PURE_LATERAL_PROB = 0.14
+VEL_STRAIGHT_PROB = 0.24
+VEL_CARVE_PROB = 0.10
+VEL_OMNI_PROB = 0.06
 VEL_BURST_PROB = 0.18
 VEL_BURST_MIN_ITER = 200.0
-VEL_LOW_SPEED_BAND_PROB = 0.16
+VEL_LOW_SPEED_BAND_PROB = 0.20
 VEL_LOW_SPEED_RANGE_MPS = (0.20, 0.80)
-VEL_SPRINT_BAND_PROB = 0.58
-VEL_SPRINT_BAND_RANGE_MPS = (4.20, 6.50)
+VEL_SPRINT_BAND_PROB = 0.40
+VEL_SPRINT_BAND_RANGE_MPS = (2.60, 4.20)
 
 # Calm, soft-landing diagonal stepping for elevated lateral strafing (v0.4.4: 0.08-0.25 m spot-yaw & curves 100% planted; 0.29-0.52 m whisper-soft 1.6 cm skim)
 YAW_STALL_MIN_CMD_RAD_S = 0.25
@@ -187,15 +194,17 @@ PURE_YAW_UNLOAD_REF_FORCE_N = 140.0    # Static per-wheel load (~120.5 N) refere
 OMNI_RELAX_VY_STD = 0.25
 OMNI_RELAX_WZ_STD = 0.55
 
-# All-terrain 16-terrain, 32-column layout (v0.4.7):
-#   31.25% flat (0.08-0.52 m + extreme 4.2 m/s straight sprint, planted spin, whisper skim & strafe)
+# All-terrain 17-terrain, 32-column unified layout (v0.5.1):
+#   25.00% flat (0.08-0.52 m + 4.2 m/s pure-wheel sprint, wet/peel/split-mu, planted spin, whisper skim & strafe)
+#    6.25% urban speed bumps (1.2-3.5 cm rounded bumps, 0.13-0.50 m low-stance rollover)
 #   18.75% steep 35-deg smooth / 30-deg rough uphill & downhill slopes (6 cols)
-#   31.25% stairs up/down (5-22 cm), urban curbs (5-22 cm) & discrete stepping blocks (10 cols)
-#   18.75% deep gravel/rough, pavers, gutters, waves, crossfall & skewed thresholds (6 cols)
+#   28.125% stairs up/down (5-22 cm), urban curbs (5-22 cm) & discrete stepping blocks (9 cols)
+#   21.875% deep gravel/rough, pavers, gutters, waves, crossfall & skewed thresholds (7 cols)
 BODYHEIGHT_TERRAIN_NUM_ROWS = 10
 BODYHEIGHT_TERRAIN_NUM_COLS = 32
 BODYHEIGHT_TERRAIN_COL_COUNTS: dict[str, int] = {
-    "flat": 10,
+    "flat": 8,
+    "speed_bump": 2,
     "hf_pyramid_slope": 3,
     "hf_pyramid_slope_inv": 3,
     "pyramid_stairs_inv": 1,
@@ -218,6 +227,7 @@ BODYHEIGHT_TERRAIN_PROPORTIONS: dict[str, float] = {
 BODYHEIGHT_MAX_INIT_TERRAIN_LEVEL = 3
 BODYHEIGHT_EVAL_TERRAIN_MAP: dict[str, str] = {
     "flat": "flat",
+    "speed_bump": "speed_bump",
     "stairs_up": "pyramid_stairs_inv",
     "stairs_down": "pyramid_stairs",
     "long_stairs_up": "long_stairs_up",
@@ -234,7 +244,8 @@ BODYHEIGHT_EVAL_TERRAIN_MAP: dict[str, str] = {
     "crossfall": "crossfall",
     "skew_threshold": "skew_threshold",
 }
-BODYHEIGHT_SMOOTH_TERRAINS = ("flat", "hf_pyramid_slope", "hf_pyramid_slope_inv", "crossfall")
+BODYHEIGHT_FLAT_OR_BUMP_TERRAINS = ("flat", "speed_bump")
+BODYHEIGHT_SMOOTH_TERRAINS = ("flat", "speed_bump", "hf_pyramid_slope", "hf_pyramid_slope_inv", "crossfall")
 BODYHEIGHT_SLOPE_TERRAINS = ("hf_pyramid_slope", "hf_pyramid_slope_inv")
 BODYHEIGHT_STAIRS_UP_TERRAINS = ("pyramid_stairs_inv", "long_stairs_up", "wide_stairs_up")
 BODYHEIGHT_STAIRS_DOWN_TERRAINS = ("pyramid_stairs", "wide_stairs_down")
@@ -267,8 +278,8 @@ MOTOR_ZERO_OFFSET_RANGE_RAD = (-0.035, 0.035)
 BODYHEIGHT_BASE_MASS_ADD_RANGE_KG = (-3.0, 20.0)   # Full 0-20 kg working payload envelope
 BODYHEIGHT_COM_Z_RANGE_M = (-0.04, 0.12)           # High-CoM backpack/gimbal/arm payload vertical shift (+12 cm)
 BODYHEIGHT_WHEEL_FRICTION_RANGE_NM = (0.0, 2.8)    # Gravel / grass / thick-carpet rolling resistance drag (Nm/wheel)
-SINGLE_WHEEL_SLICK_PROB = 0.15                     # 15% envs with 1 random wheel on loose gravel / oil / wet manhole
-SINGLE_WHEEL_SLICK_RANGE = (0.12, 0.25)
+SINGLE_WHEEL_SLICK_PROB = 0.22                     # 22% envs with 1 random wheel on banana-peel / oil / wet manhole
+SINGLE_WHEEL_SLICK_RANGE = (0.04, 0.15)            # True peel friction (unclamped via FLOOR_FRICTION_CLAMP_RANGE[0]=0.04)
 SUSTAINED_PULL_START_RATE_HZ = 0.14                # ~1 sustained 2-4 s external pull/crosswind every 7 s
 SUSTAINED_PULL_DURATION_RANGE_S = (2.0, 4.0)
 SUSTAINED_PULL_ACCEL_RANGE_MPS2 = (0.40, 1.50)     # ~20-75 N continuous horizontal tug/wind force on 50 kg robot
@@ -279,8 +290,8 @@ SINGLE_MOTOR_DERATE_RANGE = (0.48, 0.68)
 SINGLE_MOTOR_DERATE_MAX_JOINTS = 2
 OBS_PACKET_DROP_PROB = 0.02                        # 2%/step stale CAN sensor packet drop (50 Hz bus jitter hardening)
 
-# Height-adaptive pure-gravity hip torque deadband (calibrated to 49.15 kg static Jacobian + contact load scaling)
-HIP_GRAVITY_DEADBAND_LOW_NM = 21.5                 # Calibrated gravity floor @ 0.08-0.22 m (~21.3 Nm max)
+# Height-adaptive pure-gravity hip torque deadband (tracks outward FK_FOOT_Y bulge across 0.08-0.16 m)
+HIP_GRAVITY_DEADBAND_LOW_NM = 21.8                 # Flat gravity plateau across 0.08-0.16 m wide-track bulge (~0.300 m)
 HIP_GRAVITY_DEADBAND_HIGH_NM = 17.5                # Calibrated gravity floor @ 0.46-0.52 m (~16.7 Nm + margin; no outward-sag bribe)
 HIP_TORQUE_BALANCE_SCALE = 0.30                    # Penalizes unequal L/R or diagonal hip clamping on flat straight/still
 BODYHEIGHT_LEG_TORQUE_BARRIER_NM = 75.0            # Tighter RS04 ceiling keeping continuous thermal headroom under +15 kg
@@ -299,17 +310,20 @@ BODYHEIGHT_SLOPE_REGEN_BUS_THRESHOLD_W = 520.0         # Physical m*g*v*sin(35 d
 BODYHEIGHT_SLOPE_REGEN_JOINT_THRESHOLD_W = 190.0
 BODYHEIGHT_REGEN_TRANSIENT_SCALE = 2.20            # 2.2x regen barrier strictly during e-stop / reversal / speed-shift / fast-drop transients
 
-# Smooth / slippery showroom floor friction DR (55% of all envs see slick uniform or L/R split-mu surfaces!)
-SLICK_FLOOR_FRICTION_PROB = 0.35          # 35% uniform polished epoxy / wet marble / smooth tile
-SLICK_FLOOR_FRICTION_RANGE = (0.12, 0.55)  # Covers ultra-slick epoxy (0.12) -> wet tile (0.25) -> smooth indoor (0.55)
+# Smooth / slippery showroom floor friction DR (reset-mode per episode; terrain-guarded on steep slopes & stairs)
+SLICK_FLOOR_FRICTION_PROB = 0.30           # 30% uniform wet paint / water film / polished epoxy
+SLICK_FLOOR_FRICTION_RANGE = (0.10, 0.45)  # Covers wet epoxy (0.10) -> wet tile (0.20) -> smooth indoor (0.45)
 SPLIT_FLOOR_FRICTION_PROB = 0.20           # 20% L/R asymmetric split-mu (one side slick patch, opposite dry/rubber grip)
-SPLIT_FLOOR_LOW_RANGE = (0.14, 0.38)
+SPLIT_FLOOR_LOW_RANGE = (0.12, 0.38)
 SPLIT_FLOOR_HIGH_RANGE = (0.85, 1.35)
-DRY_FLOOR_FRICTION_RANGE = (0.65, 1.60)    # 45% dry indoor concrete -> rough outdoor asphalt / high-grip rubber
-FLOOR_FRICTION_CLAMP_RANGE = (0.10, 1.80)  # Allows true mu = 0.12 without being clamped to 0.18
+DRY_FLOOR_FRICTION_RANGE = (0.65, 1.60)    # 50% dry indoor concrete -> rough outdoor asphalt / high-grip rubber
+FLOOR_FRICTION_CLAMP_RANGE = (0.04, 1.80)  # Allows true mu = 0.04 single-wheel peel without clipping at 0.10
+BODYHEIGHT_RESTITUTION_RANGE = (0.0, 0.08) # Real vulcanized rubber damping (eliminates 0.5 bounce chatter on wet floors)
+BODYHEIGHT_SLOPE_MIN_FRICTION = 0.78       # L9 35-deg physical traction floor (>= 1.1 * tan(35 deg) = 0.77)
+BODYHEIGHT_CLIMB_MIN_FRICTION = 0.35       # Wet stone stairs floor (prevents unphysical mu=0.04 oil on vertical risers)
 
 # Flat terrain-level (L0..L9) meaningful difficulty scaling
-FLAT_LEVEL_SPEED_MIN_SCALE = 0.72          # L0 = 72% (4.68 m/s) -> L5 = 88% (5.69 m/s) -> L9 = 100% (6.50 m/s hyper-sprint)
+FLAT_LEVEL_SPEED_MIN_SCALE = 0.65          # L0 = 65% (2.73 m/s) -> L9 = 100% (4.20 m/s pure-wheel supercar sprint)
 FLAT_LEVEL_RAMP_MAX_LO_MPS = 0.30          # L0 max height ramp 0.30 m/s -> L9 full 0.55 m/s drop
 FLAT_LEVEL_BURST_PROB_RANGE = (0.10, 0.18) # L0 10% -> L9 18% rapid e-stop/launch/reversal/speed-shift/yaw-reversal bursts
 
@@ -685,14 +699,15 @@ def pure_yaw_target_lift_m(heights_m: torch.Tensor, cmd_wz_abs: torch.Tensor) ->
 
 
 def hip_gravity_deadband_nm(heights_m: torch.Tensor) -> torch.Tensor:
-    """Exact height-adaptive static gravity hip torque deadband [N] (19.5 Nm @ 0.08 m -> 14.5 Nm @ >=0.46 m).
+    """Exact height-adaptive static gravity hip torque deadband [N] matching outward FK_FOOT_Y bulge.
 
-    Leaves pure-gravity Style A Wide-Track Supercar holding torque strictly unpenalized (0.0 cost)
-    while applying a clean quadratic gradient to lateral tire pinching & over-clamping (22-38 Nm).
+    Holds a flat 21.8 Nm gravity plateau across 0.08-0.16 m where FK_FOOT_Y peaks (~0.300 m) so low-stance
+    hips are never pinched on wet floors, then linearly tapers 21.8 -> 17.5 Nm across 0.16-0.46 m.
     """
     h = heights_m.reshape(-1)
-    span = max(HEIGHT_DOCK_M - HEIGHT_FLAT_MIN_M, 1.0e-6)
-    alpha = ((h - HEIGHT_FLAT_MIN_M) / span).clamp(0.0, 1.0)
+    plateau_end = 0.16
+    span = max(HEIGHT_DOCK_M - plateau_end, 1.0e-6)
+    alpha = ((h - plateau_end) / span).clamp(0.0, 1.0)
     return HIP_GRAVITY_DEADBAND_LOW_NM + alpha * (HIP_GRAVITY_DEADBAND_HIGH_NM - HIP_GRAVITY_DEADBAND_LOW_NM)
 
 
@@ -715,17 +730,22 @@ def scheduled_bodyheight_ppo_hyperparams(
     if not math.isfinite(it):
         raise ValueError(f"local_iteration must be finite, got {local_iteration!r}")
     if int(prior_updates) > 0:
-        # Warmstart adaptation: bounded entropy (0.003 -> 0.0012 over 1500..6000) prevents action-std blowup
-        ent_start = 0.003
-        ent_final = 0.0012
-        alpha = max(0.0, min(1.0, (it - 1500.0) / 4500.0))
-    else:
-        ent_start = ENTROPY_COEF
-        ent_final = ENTROPY_COEF_FINAL
-        alpha = max(
-            0.0,
-            min(1.0, (it - float(ENTROPY_ANNEAL_START_ITER)) / max(float(ENTROPY_ANNEAL_END_ITER - ENTROPY_ANNEAL_START_ITER), 1.0)),
-        )
+        # Warmstart adaptation: actively anneal across local_iter 200..2200 so 1.5k-3k fine-tunes converge cleanly
+        ent_start = 0.0025
+        ent_final = 0.0010
+        stu_start = 8.0e-4
+        stu_final = 2.5e-4
+        alpha = max(0.0, min(1.0, (it - 200.0) / 2000.0))
+        ent = ent_start + alpha * (ent_final - ent_start)
+        kl = DESIRED_KL_INIT + alpha * (DESIRED_KL_FINAL - DESIRED_KL_INIT)
+        stu_lr = stu_start + alpha * (stu_final - stu_start)
+        return float(ent), float(kl), float(stu_lr)
+    ent_start = ENTROPY_COEF
+    ent_final = ENTROPY_COEF_FINAL
+    alpha = max(
+        0.0,
+        min(1.0, (it - float(ENTROPY_ANNEAL_START_ITER)) / max(float(ENTROPY_ANNEAL_END_ITER - ENTROPY_ANNEAL_START_ITER), 1.0)),
+    )
     ent = ent_start + alpha * (ent_final - ent_start)
     kl = DESIRED_KL_INIT + alpha * (DESIRED_KL_FINAL - DESIRED_KL_INIT)
     stu_lr = STUDENT_ENC_LR_INIT + alpha * (STUDENT_ENC_LR_FINAL - STUDENT_ENC_LR_INIT)

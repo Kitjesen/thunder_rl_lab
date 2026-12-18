@@ -30,11 +30,14 @@ from thunder_lab3.tasks.bodyheight.config import (
     BODYHEIGHT_WHEEL_CMD_LIMIT_RAD_S,
     BODYHEIGHT_BASE_MASS_ADD_RANGE_KG,
     BODYHEIGHT_COM_Z_RANGE_M,
+    BODYHEIGHT_RESTITUTION_RANGE,
     BODYHEIGHT_WHEEL_FRICTION_RANGE_NM,
     COHERENT_BUS_SAG_PROB,
     FLAT_MAX_VX_MPS,
     FLAT_MIN_VX_MPS,
     FLOOR_FRICTION_CLAMP_RANGE,
+    HEIGHT_BUMP_MAX_M,
+    HEIGHT_BUMP_MIN_M,
     HEIGHT_CLIMB_MAX_M,
     HEIGHT_CLIMB_MIN_M,
     HEIGHT_DOCK_M,
@@ -139,17 +142,17 @@ def test_bodyheight_config_and_fk_symmetry():
 
     r0 = interpolate_velocity_ranges(0)
     r1 = interpolate_velocity_ranges(1500)
-    r2 = interpolate_velocity_ranges(4000)
+    r2 = interpolate_velocity_ranges(2500)
     assert r0["lin_vel_x"][1] < r1["lin_vel_x"][1] < r2["lin_vel_x"][1]
-    assert r2["lin_vel_x"] == (FLAT_MIN_VX_MPS, FLAT_MAX_VX_MPS) == (-2.8, 6.5)
+    assert r2["lin_vel_x"] == (FLAT_MIN_VX_MPS, FLAT_MAX_VX_MPS) == (-2.8, 4.2)
     assert r2["ang_vel_yaw"] == (-1.5, 1.5)
-    assert SLOPE_VEL_CAP["lin_vel_x"] == (-2.2, 3.2)
+    assert SLOPE_VEL_CAP["lin_vel_x"] == (-2.0, 2.8)
     assert abs(BODYHEIGHT_WHEEL_CMD_LIMIT_RAD_S - 44.0) < 1e-6
 
     vx_lo, vy_lo, wz_lo = low_height_velocity_caps(torch.tensor([0.08, 0.18, 0.20, 0.22, 0.24, 0.34, 0.46]))
     assert abs(vx_lo[0].item() - 3.40) < 1e-5
     assert abs(vx_lo[3].item() - 4.20) < 1e-5 and abs(vx_lo[4].item() - 4.20) < 1e-5
-    assert abs(vx_lo[5].item() - 6.50) < 1e-5 and abs(vx_lo[6].item() - 6.50) < 1e-5
+    assert abs(vx_lo[5].item() - 4.20) < 1e-5 and abs(vx_lo[6].item() - 4.20) < 1e-5
     # Height-staged lateral strafing: strictly 0.0 across 0.08-0.18 m, 0.25 @ 0.20 m, 0.50 @ 0.22 m, 0.80 @ >=0.34 m
     assert vy_lo[0].item() == 0.0 and vy_lo[1].item() == 0.0
     assert abs(vy_lo[2].item() - 0.25) < 1e-5
@@ -182,9 +185,11 @@ def test_bodyheight_config_and_fk_symmetry():
     assert ent0 > ent1 > 0.0
     assert kl0 > kl1 > 0.0
     assert lr0 > lr1 > 0.0
-    ent_ws0, _, _ = scheduled_bodyheight_ppo_hyperparams(0, prior_updates=2251)
-    ent_ws1, _, _ = scheduled_bodyheight_ppo_hyperparams(6000, prior_updates=2251)
-    assert 0.0 < ent_ws1 < ent_ws0 <= 0.0035
+    ent_ws0, kl_ws0, lr_ws0 = scheduled_bodyheight_ppo_hyperparams(0, prior_updates=2251)
+    ent_ws1, kl_ws1, lr_ws1 = scheduled_bodyheight_ppo_hyperparams(1500, prior_updates=2251)
+    ent_ws2, kl_ws2, lr_ws2 = scheduled_bodyheight_ppo_hyperparams(2500, prior_updates=2251)
+    assert 0.0 < ent_ws2 < ent_ws1 < ent_ws0 <= 0.003
+    assert kl_ws2 < kl_ws1 < kl_ws0 and lr_ws2 < lr_ws1 < lr_ws0
 
     # v0.3.5 RS04/RS02 official motor datasheet parity & hardware-hardening checks
     from thunder_lab3.tasks.thunder.config import (
@@ -196,14 +201,16 @@ def test_bodyheight_config_and_fk_symmetry():
         WHEEL_ROTOR_ARMATURE_KG_M2,
         WHEEL_VISCOUS_FRICTION_NMS_RAD,
     )
-    assert VERSION == "0.4.8"
+    assert VERSION == "0.5.1"
     assert abs(SPLIT_FLOOR_FRICTION_PROB - 0.20) < 1e-6
     assert abs(WHEEL_RS02_THERMAL_BARRIER_NM - 11.5) < 1e-6
     assert abs(WHEEL_RS02_THERMAL_SCALE_NM - 3.5) < 1e-6
+    assert abs(HEIGHT_BUMP_MIN_M - 0.13) < 1e-6 and abs(HEIGHT_BUMP_MAX_M - 0.50) < 1e-6
     assert abs(HEIGHT_CLIMB_MIN_M - 0.36) < 1e-6 and abs(HEIGHT_CLIMB_MAX_M - 0.50) < 1e-6
     assert abs(HEIGHT_SLOPE_MIN_M - 0.20) < 1e-6 and abs(HEIGHT_SLOPE_MAX_M - 0.50) < 1e-6
-    assert len(BODYHEIGHT_TERRAIN_PROPORTIONS) == 16
-    assert BODYHEIGHT_TERRAIN_PROPORTIONS["flat"] >= 0.30
+    assert len(BODYHEIGHT_TERRAIN_PROPORTIONS) == 17
+    assert "speed_bump" in BODYHEIGHT_TERRAIN_PROPORTIONS and BODYHEIGHT_TERRAIN_PROPORTIONS["speed_bump"] >= 0.06
+    assert BODYHEIGHT_TERRAIN_PROPORTIONS["flat"] >= 0.25
     assert (BODYHEIGHT_TERRAIN_PROPORTIONS["hf_pyramid_slope"] + BODYHEIGHT_TERRAIN_PROPORTIONS["hf_pyramid_slope_inv"]) >= 0.18
     for cname in BODYHEIGHT_CLIMB_TERRAINS:
         assert cname in BODYHEIGHT_TERRAIN_PROPORTIONS and BODYHEIGHT_TERRAIN_PROPORTIONS[cname] > 0.0
@@ -261,10 +268,10 @@ def test_bodyheight_config_and_fk_symmetry():
     sp_test = high_speed_sprint_gate(torch.tensor([[2.4, 0.0, 0.0], [2.6, 0.0, 0.0], [3.8, 0.0, 0.0], [3.5, 0.0, 0.5], [0.0, 0.8, 0.0]]))
     assert sp_test[0].item() == 0.0 and abs(sp_test[1].item() - 0.5) < 1e-5 and abs(sp_test[2].item() - 1.0) < 1e-5
     assert sp_test[3].item() == 0.0 and sp_test[4].item() == 0.0
-    # Dual-regime hyper_sprint_gate: strictly 0.0 for <=3.60 m/s, reverse, slammed h<=0.24 m, or carving/strafe; 1.0 for >=4.30 m/s @ >=0.30 m
+    # Dual-regime hyper_sprint_gate: strictly 0.0 across all v0.5.1 pure-wheel speeds (<=4.50 m/s), reverse, slammed h<=0.24 m, or carving/strafe
     hg_test = hyper_sprint_gate(
         torch.tensor([0.46, 0.46, 0.24, 0.40, 0.46, 0.46, 0.46]),
-        torch.tensor([[3.6, 0.0, 0.0], [-2.8, 0.0, 0.0], [5.5, 0.0, 0.0], [3.95, 0.0, 0.0], [4.5, 0.0, 0.0], [5.5, 0.0, 0.4], [5.5, 0.3, 0.0]]),
+        torch.tensor([[4.2, 0.0, 0.0], [-2.8, 0.0, 0.0], [5.5, 0.0, 0.0], [4.85, 0.0, 0.0], [5.5, 0.0, 0.0], [5.5, 0.0, 0.4], [5.5, 0.3, 0.0]]),
     )
     assert hg_test[0].item() == 0.0 and hg_test[1].item() == 0.0 and hg_test[2].item() == 0.0
     assert abs(hg_test[3].item() - 0.5) < 1e-5 and abs(hg_test[4].item() - 1.0) < 1e-5
@@ -291,11 +298,12 @@ def test_bodyheight_config_and_fk_symmetry():
     assert sum(BODYHEIGHT_TERRAIN_PROPORTIONS[k] for k in BODYHEIGHT_CLIMB_TERRAINS) >= 0.25
     assert COHERENT_BUS_SAG_PROB > 0.0 and SINGLE_MOTOR_DERATE_PROB > 0.0
     assert 0.0 < OBS_PACKET_DROP_PROB <= 0.05
-    db = hip_gravity_deadband_nm(torch.tensor([0.08, 0.22, 0.46, 0.52]))
+    db = hip_gravity_deadband_nm(torch.tensor([0.08, 0.16, 0.26, 0.46, 0.52]))
     assert abs(db[0].item() - HIP_GRAVITY_DEADBAND_LOW_NM) < 1e-5
-    assert abs(db[2].item() - HIP_GRAVITY_DEADBAND_HIGH_NM) < 1e-5
+    assert abs(db[1].item() - HIP_GRAVITY_DEADBAND_LOW_NM) < 1e-5  # Flat 0.08-0.16 m wide-track plateau
     assert abs(db[3].item() - HIP_GRAVITY_DEADBAND_HIGH_NM) < 1e-5
-    assert db[0].item() > db[1].item() > db[2].item()
+    assert abs(db[4].item() - HIP_GRAVITY_DEADBAND_HIGH_NM) < 1e-5
+    assert db[1].item() > db[2].item() > db[3].item()
     assert abs(LEG_SATURATION_EFFORT_NM - 240.0) < 1e-6
     assert abs(LEG_ACTUATOR_VELOCITY_LIMIT_RAD_S - 20.94) < 1e-6
     assert abs(LEG_ROTOR_ARMATURE_KG_M2 - 0.032) < 1e-6
@@ -360,13 +368,15 @@ def test_bodyheight_config_and_fk_symmetry():
     d_freeze = omni_stall_deficit_sq(torch.tensor([1.0, -1.0]), torch.tensor([0.0, 0.0]), min_cmd=0.2, target_ratio=0.65)
     assert abs(d_freeze[0].item() - 1.0) < 1e-5 and abs(d_freeze[1].item() - 1.0) < 1e-5
 
-    # v0.3.0 flat L0..L9 difficulty scales and slippery-floor DR bounds
+    # v0.5.1 flat L0..L9 difficulty scales, true 0.04 peel clamp, and damped rubber restitution
     sp, rm, bp = flat_level_difficulty_scales(torch.tensor([0, 9]))
-    assert abs(sp[0].item() - 0.72) < 1e-5 and abs(sp[1].item() - 1.0) < 1e-5
+    assert abs(sp[0].item() - 0.65) < 1e-5 and abs(sp[1].item() - 1.0) < 1e-5
     assert rm[0].item() < rm[1].item()
     assert bp[0].item() < bp[1].item()
-    assert abs((SLICK_FLOOR_FRICTION_PROB + SPLIT_FLOOR_FRICTION_PROB) - 0.55) < 1e-6
-    assert FLOOR_FRICTION_CLAMP_RANGE[0] <= SLICK_FLOOR_FRICTION_RANGE[0] <= 0.12 + 1e-6
+    assert abs((SLICK_FLOOR_FRICTION_PROB + SPLIT_FLOOR_FRICTION_PROB) - 0.50) < 1e-6
+    assert FLOOR_FRICTION_CLAMP_RANGE[0] <= 0.04 + 1e-6
+    assert SLICK_FLOOR_FRICTION_RANGE[0] <= 0.10 + 1e-6
+    assert BODYHEIGHT_RESTITUTION_RANGE[1] <= 0.10 + 1e-6
 
 
 def test_bodyheight_obs_layout_and_shared_noise_delay():

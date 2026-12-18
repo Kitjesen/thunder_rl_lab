@@ -36,6 +36,7 @@ from thunder_lab3.tasks.thunder.terrain import (
     single_curb_step_terrain,
     skew_threshold_terrain,
 )
+from thunder_lab3.tasks.thunder.terrain_builders import build_speed_bump_mesh
 
 from .config import (
     BODYHEIGHT_TERRAIN_NUM_COLS,
@@ -44,8 +45,17 @@ from .config import (
 )
 
 
+def speed_bump_terrain(difficulty, cfg):
+    mesh, origin = build_speed_bump_mesh(
+        size=tuple(float(v) for v in cfg.size),
+        difficulty=difficulty,
+        height_range=tuple(float(v) for v in cfg.height_range),
+    )
+    return [mesh], origin
+
+
 def bodyheight_terrain_cfg() -> TerrainGeneratorCfg:
-    """All-terrain curriculum: flat + 35-deg steep slopes + stairs up/down + curbs + blocks + outdoor rough."""
+    """Unified 17-terrain curriculum: flat + urban speed bumps + 35-deg steep slopes + stairs/curbs/boxes + outdoor rough."""
     p = BODYHEIGHT_TERRAIN_PROPORTIONS
     max_slope_tan = math.tan(math.radians(35.0))
     return TerrainGeneratorCfg(
@@ -64,6 +74,12 @@ def bodyheight_terrain_cfg() -> TerrainGeneratorCfg:
         color_scheme="none",
         sub_terrains={
             "flat": MeshFlatSlabTerrainCfg(proportion=p["flat"]),
+            "speed_bump": ThunderMeshTerrainCfg(
+                function=speed_bump_terrain,
+                proportion=p["speed_bump"],
+                height_range=(0.012, 0.035),
+                border_width=0.25,
+            ),
             "pyramid_stairs_inv": ThunderInvertedPyramidStairsTerrainCfg(
                 proportion=p["pyramid_stairs_inv"],
                 border_width=STAIR_PYRAMID_BORDER_WIDTH_M,

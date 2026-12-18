@@ -112,35 +112,38 @@ def apply_warmstart_bodyheight_stratification(
     *,
     teacher_env_idxs: torch.Tensor | None = None,
     student_env_idxs: torch.Tensor | None = None,
-    flat_fraction: float = 0.65,
-    flat_range: tuple[int, int] = (5, 9),
-    slope_fraction: float = 0.70,
-    slope_range: tuple[int, int] = (5, 9),
-    climb_fraction: float = 0.45,
+    flat_fraction: float = 0.55,
+    flat_range: tuple[int, int] = (3, 8),
+    bump_fraction: float = 0.50,
+    bump_range: tuple[int, int] = (2, 7),
+    slope_fraction: float = 0.65,
+    slope_range: tuple[int, int] = (4, 9),
+    climb_fraction: float = 0.55,
     climb_range: tuple[int, int] = (4, 8),
 ) -> dict[str, int]:
-    """Stratify bodyheight flat (hyper-sprint L3-L9), steep slopes (L4-L9 = 15-35 deg) & climbs (L4-L8) on warmstart."""
+    """Stratify unified v0.5.1 flat, speed_bump, steep slopes (L4-L9 = 15-35 deg) & climbs (L4-L8) on warmstart."""
     scene = getattr(raw_env, "scene", None)
     terrain = getattr(scene, "terrain", None) if scene is not None else None
     if terrain is None or getattr(getattr(terrain, "cfg", None), "fixed_level", None) is not None:
-        return {"flat": 0, "slope": 0, "climb": 0}
+        return {"flat": 0, "bump": 0, "slope": 0, "climb": 0}
     if not (
         hasattr(terrain, "terrain_levels")
         and hasattr(terrain, "terrain_types")
         and hasattr(terrain, "terrain_origins")
         and hasattr(terrain, "env_origins")
     ):
-        return {"flat": 0, "slope": 0, "climb": 0}
+        return {"flat": 0, "bump": 0, "slope": 0, "climb": 0}
     try:
         from go2_rl_lab.utils.terrains import get_assigned_terrain_masks
         masks = get_assigned_terrain_masks(raw_env)
     except Exception:
-        return {"flat": 0, "slope": 0, "climb": 0}
+        return {"flat": 0, "bump": 0, "slope": 0, "climb": 0}
 
     num_rows = int(terrain.terrain_origins.shape[0])
     zero = torch.zeros_like(terrain.terrain_levels, dtype=torch.bool)
     buckets = (
         ("flat", masks.get("flat", zero), flat_fraction, flat_range),
+        ("bump", masks.get("speed_bump", zero), bump_fraction, bump_range),
         (
             "slope",
             masks.get("hf_pyramid_slope", zero) | masks.get("hf_pyramid_slope_inv", zero),
@@ -161,7 +164,7 @@ def apply_warmstart_bodyheight_stratification(
         ),
     )
 
-    counts: dict[str, int] = {"flat": 0, "slope": 0, "climb": 0}
+    counts: dict[str, int] = {"flat": 0, "bump": 0, "slope": 0, "climb": 0}
     all_selected: list[torch.Tensor] = []
     for name, mask, frac, (lo, hi) in buckets:
         lo_i, hi_i = int(lo), min(int(hi), num_rows - 1)
@@ -197,6 +200,7 @@ def apply_warmstart_bodyheight_stratification(
                 pass
         print(
             f"NEWPOSE_WARMSTART_BODYHEIGHT_STRATIFICATION flat={counts['flat']}({flat_range[0]}..{flat_range[1]}) "
+            f"bump={counts['bump']}({bump_range[0]}..{bump_range[1]}) "
             f"slope={counts['slope']}({slope_range[0]}..{slope_range[1]}) "
             f"climb={counts['climb']}({climb_range[0]}..{climb_range[1]})",
             flush=True,

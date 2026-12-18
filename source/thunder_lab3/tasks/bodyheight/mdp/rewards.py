@@ -25,6 +25,7 @@ from ..config import (
     BODYHEIGHT_CLIMB_LEG_TORQUE_BARRIER_NM,
     BODYHEIGHT_CLIMB_STEP_TERRAINS,
     BODYHEIGHT_CLIMB_TERRAINS,
+    BODYHEIGHT_FLAT_OR_BUMP_TERRAINS,
     BODYHEIGHT_HYPER_LEG_TORQUE_BARRIER_NM,
     BODYHEIGHT_LEG_TORQUE_BARRIER_NM,
     BODYHEIGHT_LEG_TORQUE_BARRIER_SCALE_NM,
@@ -508,12 +509,13 @@ def bodyheight_thigh_antiflip_l2(
     low_yaw_max_signed_rad: float = 0.22,
     rel_thigh_margin_rad: float = THIGH_HEIGHT_REL_MARGIN_RAD,
     yaw_thigh_margin_rad: float = THIGH_HEIGHT_REL_YAW_MARGIN_RAD,
-    low_yaw_thigh_margin_rad: float = 0.18,
+    low_yaw_thigh_margin_rad: float = 0.12,
     calf_overflex_margin_rad: float = CALF_OVERFLEX_MARGIN_RAD,
     calf_underflex_margin_rad: float = CALF_UNDERFLEX_MARGIN_RAD,
     yaw_calf_underflex_margin_rad: float = CALF_UNDERFLEX_YAW_MARGIN_RAD,
-    low_yaw_calf_underflex_margin_rad: float = 0.14,
-    low_yaw_scale: float = 0.45,
+    low_yaw_calf_underflex_margin_rad: float = 0.12,
+    low_yaw_scale: float = 0.85,
+    bump_scale: float = 0.85,
     uneven_scale: float = 0.35,
     max_penalty: float = 8.0,
 ) -> torch.Tensor:
@@ -563,9 +565,14 @@ def bodyheight_thigh_antiflip_l2(
     )
     yaw_scale = 1.0 - (1.0 - float(low_yaw_scale)) * low_yaw_g
     is_flat = _bodyheight_terrain_mask(env, ("flat",))
+    is_bump = _bodyheight_terrain_mask(env, ("speed_bump",))
     is_climb = _bodyheight_terrain_mask(env, BODYHEIGHT_CLIMB_TERRAINS)
     hg = _flat_hyper_sprint_gate(env, height_command_name, vel_command_name, dtype=cost.dtype)
-    t_scale = torch.where(is_flat, 1.0 - hg, torch.where(is_climb, 0.0, float(uneven_scale)))
+    t_scale = torch.where(
+        is_flat,
+        1.0 - hg,
+        torch.where(is_bump, float(bump_scale), torch.where(is_climb, 0.0, float(uneven_scale))),
+    )
     return cost * yaw_scale * t_scale
 
 
@@ -811,7 +818,7 @@ def bodyheight_flat_wheel_torque_fight_l2(
     var_cost = (tau_fwd - mean_fwd).square().sum(dim=1).clamp(max=float(max_penalty))
 
     cmd = env.command_manager.get_command(command_name)
-    is_flat = _bodyheight_terrain_mask(env, ("flat",)).to(dtype=tau.dtype)
+    is_flat = _bodyheight_terrain_mask(env, BODYHEIGHT_FLAT_OR_BUMP_TERRAINS).to(dtype=tau.dtype)
     lat_gate = torch.exp(-(cmd[:, 1] / float(lateral_std)).square())
     yaw_gate = torch.exp(-(cmd[:, 2] / float(yaw_std)).square())
     if height_command_name in getattr(env.command_manager, "_terms", {}):
@@ -868,7 +875,7 @@ def bodyheight_same_side_wheel_fight_l2(
     right_fight = (4.0 * right_opp + 0.35 * right_imb + vw * right_v_imb) * right_gnd
     left_fight = (4.0 * left_opp + 0.35 * left_imb + vw * left_v_imb) * left_gnd
     cost = (right_fight + left_fight).clamp(max=float(max_penalty))
-    is_flat = _bodyheight_terrain_mask(env, ("flat",))
+    is_flat = _bodyheight_terrain_mask(env, BODYHEIGHT_FLAT_OR_BUMP_TERRAINS)
     is_climb = _bodyheight_terrain_mask(env, BODYHEIGHT_CLIMB_TERRAINS)
     scale = torch.where(is_flat, 1.0, torch.where(is_climb, 0.0, float(uneven_scale)))
     terms = getattr(env.command_manager, "_terms", {})
@@ -929,6 +936,8 @@ def bodyheight_leg_vel_l2(
     flat_scale = flat_scale * (1.0 - 0.92 * hg)
 
     t_scale = _terrain_tier_scale(env, 1.0, smooth_slope_scale, uneven_scale, climb_scale=0.10).to(dtype=raw.dtype)
+    is_bump = _bodyheight_terrain_mask(env, ("speed_bump",))
+    t_scale = torch.where(is_bump, torch.full_like(t_scale, 0.85), t_scale)
     return raw * flat_scale * t_scale
 
 
@@ -1176,6 +1185,11 @@ def bodyheight_wheel_airborne(
     # Relax micro-unload flicker to 0.45x on planted skid-steer, BUT strictly ban physical >=8 mm wheel lifting on uniform 0.08-0.26 m!
     low_yaw_mult = 1.0 - (1.0 - float(low_yaw_scale)) * planted_yaw_g
     base_cost = eff_air * still_mult * low_yaw_mult
+    # v0.5.1 anti-chatter: penalize high-frequency contact bounce (first_contact) strictly in planted all-4 modes (0.0 when glued!)
+    sensor = env.scene.sensors[sensor_cfg.name]
+    first_contact = tensor(sensor.compute_first_contact(env.step_dt))[:, sensor_cfg.body_ids].to(dtype=forces.dtype)
+    planted_strict = (allowed_air < 0.05).to(dtype=forces.dtype) * (1.0 - 0.50 * planted_yaw_g)
+    base_cost = base_cost + 1.8 * planted_strict * first_contact.sum(dim=1)
 
     if asset_cfg is not None:
         foot_b = _wheel_pos_body(env, asset_cfg)
@@ -1195,6 +1209,7 @@ def bodyheight_wheel_airborne(
             base_cost = base_cost + 2.2 * skim_g * skim_pen
 
     is_flat = _bodyheight_terrain_mask(env, ("flat",))
+    is_bump = _bodyheight_terrain_mask(env, ("speed_bump",))
     is_slope = _bodyheight_terrain_mask(env, BODYHEIGHT_SLOPE_TERRAINS)
     is_crossfall = _bodyheight_terrain_mask(env, ("crossfall",))
     is_climb = _bodyheight_terrain_mask(env, BODYHEIGHT_CLIMB_TERRAINS)
@@ -1204,9 +1219,13 @@ def bodyheight_wheel_airborne(
         is_flat,
         1.0 - hg,
         torch.where(
-            climb_moving,
-            0.0,
-            torch.where(is_slope | is_crossfall, 0.25, float(uneven_scale)),
+            is_bump,
+            0.85,
+            torch.where(
+                climb_moving,
+                0.0,
+                torch.where(is_slope | is_crossfall, 0.25, float(uneven_scale)),
+            ),
         ),
     )
     return base_cost * t_scale
@@ -1518,7 +1537,7 @@ class BodyHeightLowYawAntiVibration(ManagerTermBase):
         carve_scale: float = 0.75,
         high_carve_scale: float = 0.25,
         stand_scale: float = 0.85,
-        straight_scale: float = 0.35,
+        straight_scale: float = 0.65,
         max_penalty: float = 16.0,
     ) -> torch.Tensor:
         robot = env.scene[asset_cfg.name]
@@ -1556,12 +1575,15 @@ class BodyHeightLowYawAntiVibration(ManagerTermBase):
             * _terrain_tier_scale(env, 1.0, 0.80, 0.30, climb_scale=0.0).to(dtype=h_cmd.dtype)
         )
         hg = _flat_hyper_sprint_gate(env, height_command_name, vel_command_name, dtype=h_cmd.dtype)
+        is_bump = _bodyheight_terrain_mask(env, ("speed_bump",))
+        straight_t = _terrain_tier_scale(env, 1.0, 0.65, 0.15, climb_scale=0.0).to(dtype=h_cmd.dtype)
+        straight_t = torch.where(is_bump, torch.full_like(straight_t, 0.85), straight_t)
         straight_g = (
             float(straight_scale)
             * steady_straight_gate(cmd_vel)
             * (1.0 - hg)
             * steady_h
-            * _terrain_tier_scale(env, 1.0, 0.65, 0.15, climb_scale=0.0).to(dtype=h_cmd.dtype)
+            * straight_t
         )
         common_g = torch.maximum(carve_g, torch.maximum(stand_g, straight_g))
         leg_gate = torch.maximum(torch.maximum(planted_leg_g, whisper_leg_g), common_g)
@@ -1622,9 +1644,13 @@ def bodyheight_low_yaw_wheel_drive_deficit_l2(
     act_wh = env.action_manager.action[:, 12:16]
     yaw_signs = act_wh.new_tensor(axis_signs) * act_wh.new_tensor(side_signs)
     dir_signs = yaw_signs * wz_sign.unsqueeze(1)
-    # Per-wheel squared deficit forces ALL 4 wheels symmetrically above static friction (no 2-wheel freeloading or 0-grad plateau)
+    # Per-wheel squared deficit forces ALL 4 wheels symmetrically above static friction on dry floors,
+    # while backing off smoothly when wheels are already spinning fast (>12 rad/s) on slick mu=0.10-0.20 floors.
+    dq_wh = tensor(robot_data.joint_vel)[:, asset_cfg.joint_ids]
+    dq_dir = dq_wh * dir_signs
+    slick_backoff = 1.0 - ((dq_dir.mean(dim=1) - 12.0) / 8.0).clamp(0.0, 0.75)
     wheel_frac = ((act_wh * dir_signs) / float(ref_action)).clamp(-1.0, 1.0)
-    drive_deficit_sq = (1.0 - wheel_frac).square().mean(dim=1)
+    drive_deficit_sq = (1.0 - wheel_frac).square().mean(dim=1) * slick_backoff
 
     # Differential yaw drive on rolling curves (common-mode +vx/-vx cancels identically in mean across FR,FL,RR,RL)
     carve_diff = (act_wh * dir_signs).mean(dim=1)
@@ -1966,8 +1992,15 @@ def bodyheight_wheel_slip_l2(
     slip_slope = 0.55 * (1.0 - whisper_g) + 0.30 * whisper_g
     eff_deadband = (float(deadband) + slip_slope * eff_wz_abs).unsqueeze(1)
     slip = ((rim_vel_x - hub_vel_x).abs() - eff_deadband).clamp_min(0.0)
-    forces = _contact_force_norm(env.scene.sensors[sensor_cfg.name].data, sensor_cfg.body_ids)
-    grounded = (forces > float(force_threshold)).to(dtype=slip.dtype)
+    sensor_data = env.scene.sensors[sensor_cfg.name].data
+    forces = _contact_force_norm(sensor_data, sensor_cfg.body_ids)
+    # v0.5.1 anti-chatter: keep slip active across <60 ms micro-unloads so 13 Hz micro-hopping cannot dodge wet slip penalty!
+    cur_air = getattr(sensor_data, "current_air_time", None)
+    if cur_air is not None:
+        air_t = tensor(cur_air)[:, sensor_cfg.body_ids]
+        grounded = ((forces > float(force_threshold)) | (air_t < 0.06)).to(dtype=slip.dtype)
+    else:
+        grounded = (forces > float(force_threshold)).to(dtype=slip.dtype)
     cost = (slip.square() * grounded).sum(dim=1).clamp(max=float(max_penalty))
     cmd_wz_abs = cmd_vel[:, 2].abs()
     base_gate = 0.25 + 0.75 * torch.exp(-(cmd_wz_abs / 0.50).square())

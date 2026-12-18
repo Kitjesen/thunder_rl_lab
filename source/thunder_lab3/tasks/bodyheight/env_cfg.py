@@ -85,6 +85,7 @@ from .config import (
     BASE_CONTACT_TERM_THRESHOLD_N,
     BODYHEIGHT_BASE_MASS_ADD_RANGE_KG,
     BODYHEIGHT_CLIMB_LEG_TORQUE_BARRIER_NM,
+    BODYHEIGHT_CLIMB_MIN_FRICTION,
     BODYHEIGHT_CLIMB_STEP_TERRAINS,
     BODYHEIGHT_CLIMB_TERRAINS,
     BODYHEIGHT_COM_Z_RANGE_M,
@@ -98,8 +99,11 @@ from .config import (
     BODYHEIGHT_REGEN_JOINT_SCALE_W,
     BODYHEIGHT_REGEN_JOINT_THRESHOLD_W,
     BODYHEIGHT_REGEN_TRANSIENT_SCALE,
+    BODYHEIGHT_RESTITUTION_RANGE,
+    BODYHEIGHT_SLOPE_MIN_FRICTION,
     BODYHEIGHT_SLOPE_REGEN_BUS_THRESHOLD_W,
     BODYHEIGHT_SLOPE_REGEN_JOINT_THRESHOLD_W,
+    BODYHEIGHT_SLOPE_TERRAINS,
     BODYHEIGHT_STAIRS_DOWN_REGEN_BUS_THRESHOLD_W,
     BODYHEIGHT_STAIRS_DOWN_REGEN_JOINT_THRESHOLD_W,
     BODYHEIGHT_STAIRS_UP_TERRAINS,
@@ -284,36 +288,26 @@ class BodyHeightRewardsCfg:
     )
     track_lin_vel_xy_exp = RewardTermCfg(
         func=thunder_mdp.track_lin_vel_xy_dual_exp,
-        weight=5.2,
+        weight=4.8,
         params={
             "command_name": "base_velocity",
             "std": 0.35,
-            "wide_std": 3.40,
-            "wide_weight": 0.42,
+            "wide_std": 2.60,
+            "wide_weight": 0.38,
             "wide_min_cmd": 0.30,
         },
     )
     sprint_slope_progress_bonus = RewardTermCfg(
         func=bodyheight_sprint_slope_progress_bonus,
-        weight=2.6,
+        weight=2.2,
         params={"command_name": "base_velocity", "height_command_name": "body_height"},
     )
     sprint_slope_stall_l2 = RewardTermCfg(
         func=bodyheight_sprint_slope_stall_l2,
-        weight=-3.5,
+        weight=-3.2,
         params={"command_name": "base_velocity", "height_command_name": "body_height"},
     )
-    hyper_sprint_stride_bonus = RewardTermCfg(
-        func=bodyheight_hyper_sprint_stride_bonus,
-        weight=3.2,
-        params={
-            "asset_cfg": LEGS,
-            "wheel_asset_cfg": WHEEL_SLIP_ROBOT,
-            "sensor_cfg": WHEEL_CONTACTS,
-            "vel_command_name": "base_velocity",
-            "height_command_name": "body_height",
-        },
-    )
+    hyper_sprint_stride_bonus = None
     track_ang_vel_z_exp = RewardTermCfg(
         func=bodyheight_track_ang_vel_z_exp,
         weight=3.0,
@@ -338,12 +332,12 @@ class BodyHeightRewardsCfg:
     )
     strafe_progress_bonus = RewardTermCfg(
         func=bodyheight_strafe_progress_bonus,
-        weight=3.2,
+        weight=3.6,
         params={"command_name": "base_velocity", "height_command_name": "body_height"},
     )
     strafe_stall_l2 = RewardTermCfg(
         func=bodyheight_strafe_stall_penalty_l2,
-        weight=-2.4,
+        weight=-2.8,
         params={"command_name": "base_velocity", "height_command_name": "body_height"},
     )
     pure_yaw_trot_rhythm = RewardTermCfg(
@@ -504,7 +498,7 @@ class BodyHeightRewardsCfg:
     )
     wheel_slip_l2 = RewardTermCfg(
         func=bodyheight_wheel_slip_l2,
-        weight=-0.18,
+        weight=-0.55,
         params={
             "asset_cfg": WHEEL_SLIP_ROBOT,
             "sensor_cfg": WHEEL_CONTACTS,
@@ -604,7 +598,7 @@ class BodyHeightRewardsCfg:
     )
     joint_acc_l2 = RewardTermCfg(
         func=bodyheight_joint_acc_l2,
-        weight=-3.2e-6,
+        weight=-8.0e-6,
         params={"asset_cfg": LEGS, "climb_scale": 0.20, "max_penalty": 2.0e5},
     )
     joint_power = RewardTermCfg(
@@ -656,10 +650,10 @@ class BodyHeightRewardsCfg:
     )
     action_smoothness_l2 = RewardTermCfg(
         func=BodyHeightLegActionSmoothness,
-        weight=-0.055,
+        weight=-0.080,
         params={"max_penalty": 50.0},
     )
-    wheel_action_rate_l2 = RewardTermCfg(func=thunder_mdp.wheel_action_rate_l2, weight=-0.008)
+    wheel_action_rate_l2 = RewardTermCfg(func=thunder_mdp.wheel_action_rate_l2, weight=-0.020)
 
     # All-terrain stairs/curbs/boxes climbing rewards (v0.4.6; strictly 0.0 on flat & original 8 mild terrains!)
     obstacle_trot_cadence = RewardTermCfg(
@@ -844,7 +838,9 @@ class ThunderBodyHeightEnvCfg(ManagerBasedRLEnvCfg):
         w_lim = float(BODYHEIGHT_WHEEL_CMD_LIMIT_RAD_S)
         self.actions.joint_vel.clip = {name: (-w_lim, w_lim) for name in JOINTS[12:]}
         configure_randomization(self)
-        # Harden smooth / polished / wet-tile floor, L/R split-mu & single-wheel gravel/oil slip DR
+        # v0.5.1 terrain-aware reset-mode wet/peel/split-mu friction DR + damped rubber restitution + higher solver impratio
+        self.sim.physics.solver_cfg.impratio = 5
+        self.events.randomize_rigid_body_material.mode = "reset"
         self.events.randomize_rigid_body_material.params.update(
             {
                 "low_friction_prob": SLICK_FLOOR_FRICTION_PROB,
@@ -855,7 +851,12 @@ class ThunderBodyHeightEnvCfg(ManagerBasedRLEnvCfg):
                 "split_high_range": SPLIT_FLOOR_HIGH_RANGE,
                 "single_wheel_slick_prob": SINGLE_WHEEL_SLICK_PROB,
                 "single_wheel_slick_range": SINGLE_WHEEL_SLICK_RANGE,
+                "restitution_range": BODYHEIGHT_RESTITUTION_RANGE,
                 "clamp_range": FLOOR_FRICTION_CLAMP_RANGE,
+                "slope_terrain_names": BODYHEIGHT_SLOPE_TERRAINS,
+                "slope_min_friction": BODYHEIGHT_SLOPE_MIN_FRICTION,
+                "climb_terrain_names": BODYHEIGHT_CLIMB_TERRAINS,
+                "climb_min_friction": BODYHEIGHT_CLIMB_MIN_FRICTION,
             }
         )
         self.events.randomize_motor_zero_offset.params["offset_range"] = MOTOR_ZERO_OFFSET_RANGE_RAD
@@ -903,8 +904,7 @@ class ThunderBodyHeightEnvCfg(ManagerBasedRLEnvCfg):
                 "single_motor_derate_max_joints": 1,
             }
         )
-        # Body-height task has no stairs; replace stair shove with stronger general/slick-floor push bounds.
-        self.events.randomize_stair_shove = None
+        # Keep randomize_stair_shove active for the 9 climb columns (stairs/curbs/boxes) + strong flat/slick push bounds.
         self.events.randomize_push_robot.params["velocity_range"] = {
             "x": (-PUSH_VEL_RANGE_MPS, PUSH_VEL_RANGE_MPS),
             "y": (-PUSH_VEL_RANGE_MPS, PUSH_VEL_RANGE_MPS),

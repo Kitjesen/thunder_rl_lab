@@ -776,3 +776,42 @@ def build_multiscale_rough_mesh(
     mesh = build_closed_surface_mesh(Xc + hx, Yc + hy, Z, base_thickness=base_thickness)
     origin = np.array((hx, hy, float(Z[nx // 2, ny // 2])), dtype=np.float64)
     return mesh, origin
+
+
+def build_speed_bump_mesh(
+    size: tuple[float, float],
+    difficulty: float,
+    *,
+    height_range: tuple[float, float] = (0.012, 0.035),
+    half_width_range: tuple[float, float] = (0.30, 0.22),
+    centers: tuple[float, ...] = (-2.2, 2.2),
+    border_taper: float = 0.25,
+    base_thickness: float = 0.10,
+):
+    """Two rounded speed bumps across the lane; height & sharpness scale smoothly with terrain difficulty."""
+    d = _clamp01(difficulty)
+    sx, sy = float(size[0]), float(size[1])
+    hx, hy = 0.5 * sx, 0.5 * sy
+    h = _lerp(height_range[0], height_range[1], d)
+    hw = _lerp(half_width_range[0], half_width_range[1], d)
+    x_parts = [np.array([-hx, 0.0, hx], dtype=np.float64)]
+    for xc in centers:
+        lo = max(-hx + 1.0e-3, float(xc) - hw)
+        hi = min(hx - 1.0e-3, float(xc) + hw)
+        if hi > lo + 1.0e-3:
+            x_parts.append(np.linspace(lo, hi, 25, dtype=np.float64))
+    xs = np.unique(np.concatenate(x_parts))
+    bt = min(float(border_taper), max(0.05, hy - 0.1))
+    t_steps = np.linspace(0.0, bt, 5, dtype=np.float64)
+    ys = np.unique(np.concatenate((-hy + t_steps, np.array([0.0], dtype=np.float64), hy - t_steps[::-1])))
+    Xc, Yc = np.meshgrid(xs, ys, indexing="ij")
+    Z = np.zeros_like(Xc)
+    for xc in centers:
+        u = np.clip(np.abs(Xc - float(xc)) / hw, 0.0, 1.0)
+        Z = np.maximum(Z, h * 0.5 * (1.0 + np.cos(np.pi * u)))
+    ty = np.clip((np.abs(Yc) - (hy - bt)) / max(bt, 1.0e-6), 0.0, 1.0)
+    Z *= 1.0 - ty * ty * (3.0 - 2.0 * ty)
+    Z[0, :] = 0.0; Z[-1, :] = 0.0; Z[:, 0] = 0.0; Z[:, -1] = 0.0
+    mesh = build_closed_surface_mesh(Xc + hx, Yc + hy, Z, base_thickness=base_thickness)
+    origin = np.array((hx, hy, 0.0), dtype=np.float64)
+    return mesh, origin

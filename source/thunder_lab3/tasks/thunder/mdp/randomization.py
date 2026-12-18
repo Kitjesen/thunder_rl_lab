@@ -597,6 +597,10 @@ class randomize_floor_material(ManagerTermBase):
         shape_jitter_range: tuple[float, float] = PER_SHAPE_FRICTION_JITTER_RANGE,
         restitution_range: tuple[float, float] = (0.0, 0.5),
         clamp_range: tuple[float, float] = (0.18, 1.80),
+        slope_terrain_names: tuple[str, ...] | None = None,
+        slope_min_friction: float = 0.78,
+        climb_terrain_names: tuple[str, ...] | None = None,
+        climb_min_friction: float = 0.35,
     ):
         del asset_cfg
         device = env.device
@@ -648,6 +652,45 @@ class randomize_floor_material(ManagerTermBase):
                     if bool(row_m.any()):
                         wm = wmask.to(device=device).unsqueeze(0)
                         friction_samples = torch.where(row_m.unsqueeze(1) & wm, sw_mu, friction_samples)
+        # Optional terrain-aware minimum friction floor so steep 25-35 deg slopes & wet stairs remain physically climbable
+        # while flat / speed_bump / mild uneven keep the full 0.04 peel & 0.10-0.45 wet film envelope.
+        if slope_terrain_names or climb_terrain_names:
+            try:
+                from go2_rl_lab.utils.terrains import get_assigned_terrain_masks
+                t_masks = get_assigned_terrain_masks(env)
+            except Exception:
+                t_masks = {}
+            if t_masks:
+                idx_1d = (
+                    torch.arange(env.num_envs, device=device, dtype=torch.long)[env_ids]
+                    if isinstance(env_ids, slice)
+                    else env_ids.to(device=device, dtype=torch.long)
+                )
+                min_mu = torch.zeros(num_envs, device=device, dtype=friction_samples.dtype)
+                if slope_terrain_names:
+                    is_sl = torch.zeros(num_envs, device=device, dtype=torch.bool)
+                    for nm in slope_terrain_names:
+                        if nm in t_masks:
+                            is_sl = is_sl | t_masks[nm][idx_1d]
+                    if bool(is_sl.any()):
+                        terrain = getattr(getattr(env, "scene", None), "terrain", None)
+                        levels = getattr(terrain, "terrain_levels", None)
+                        if levels is not None:
+                            lvl_frac = (levels[idx_1d].to(dtype=friction_samples.dtype) / 9.0).clamp(0.0, 1.0)
+                            sl_floor = 0.35 + (float(slope_min_friction) - 0.35) * lvl_frac
+                        else:
+                            sl_floor = torch.full_like(min_mu, float(slope_min_friction))
+                        min_mu = torch.where(is_sl, torch.maximum(min_mu, sl_floor), min_mu)
+                if climb_terrain_names:
+                    is_cl = torch.zeros(num_envs, device=device, dtype=torch.bool)
+                    for nm in climb_terrain_names:
+                        if nm in t_masks:
+                            is_cl = is_cl | t_masks[nm][idx_1d]
+                    if bool(is_cl.any()):
+                        cl_floor = torch.full_like(min_mu, float(climb_min_friction))
+                        min_mu = torch.where(is_cl, torch.maximum(min_mu, cl_floor), min_mu)
+                if bool((min_mu > 0.0).any()):
+                    friction_samples = torch.maximum(friction_samples, min_mu.unsqueeze(1))
         r_lo, r_hi = float(restitution_range[0]), float(restitution_range[1])
         restitution_samples = r_lo + (r_hi - r_lo) * torch.rand(
             (num_envs, num_shapes), device=device, dtype=restitution_view.dtype
