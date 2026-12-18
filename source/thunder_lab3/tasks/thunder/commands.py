@@ -24,6 +24,7 @@ from .config import (
     AGGRESSIVE_BURST_MIN_SPEED_ITER,
     AGGRESSIVE_BURST_PROB,
     ENABLE_AGGRESSIVE_BURSTS,
+    FLAT_STRAIGHT_CMD_PROB,
     FRESH_COMMAND_RANGE_CURRICULUM,
     FRESH_HEADING_STRAIGHT_WZ_THRESHOLD,
     FRESH_HEADING_TURN_LEAK_RATE,
@@ -413,19 +414,27 @@ class ThunderRLGymVelocityCommand(TerrainProgress, RLGymVelCommand):
         # trains straight-line obstacle tracking (not just stairs + single curbs!), while keeping
         # dedicated omnidirectional stair drills and mid-stair / mid-slope transient bursts intact.
         straight_prob = float(getattr(self.cfg, "stair_straight_cmd_prob", STAIR_STRAIGHT_CMD_PROB))
+        flat_straight_prob = float(getattr(self.cfg, "flat_straight_cmd_prob", FLAT_STRAIGHT_CMD_PROB))
         omni_prob = float(getattr(self.cfg, "stair_omni_cmd_prob", STAIR_OMNI_CMD_PROB))
         stair_trans_prob = float(getattr(self.cfg, "stair_transient_burst_prob", STAIR_TRANSIENT_BURST_PROB))
         curb_mask = _terrain_type_mask(self._env, ("single_curb_step",))[ids]
         slope_mask = _terrain_type_mask(self._env, ("hf_pyramid_slope", "hf_pyramid_slope_inv", "slope_bridge"))[ids]
         course_mask = _terrain_type_mask(self._env, STAIR_STRAIGHT_COURSE_TERRAINS)[ids]
+        flat_mask = _terrain_type_mask(self._env, ("flat",))[ids]
         stair_or_curb = stair_mask | curb_mask
         straight_mask = torch.zeros(len(ids), dtype=torch.bool, device=self.device)
         omni_mask = torch.zeros(len(ids), dtype=torch.bool, device=self.device)
         stair_trans_fired = torch.zeros(len(ids), dtype=torch.bool, device=self.device)
         stair_trans_mask = torch.zeros(len(ids), dtype=torch.bool, device=self.device)
         if straight_prob > 0.0:
+            eff_flat_p = max(straight_prob, flat_straight_prob) if straight_prob >= 1.0 else flat_straight_prob
+            eff_straight_p = torch.where(
+                flat_mask,
+                torch.full((len(ids),), eff_flat_p, device=self.device),
+                torch.full((len(ids),), straight_prob, device=self.device),
+            )
             straight_elig = course_mask & (~burst_mask) & (~rev_climb_mask) & (self.velocity_command_b[ids, 0].abs() > 0.20)
-            straight_mask = straight_elig & (torch.rand(len(ids), device=self.device) < straight_prob)
+            straight_mask = straight_elig & (torch.rand(len(ids), device=self.device) < eff_straight_p)
             if bool(straight_mask.any()):
                 s_ids = ids[straight_mask]
                 self.velocity_command_b[s_ids, 1] = 0.0
@@ -947,6 +956,7 @@ class ThunderRLGymVelocityCommandCfg(RLGymVelCommandCfg):
     stair_up_reverse_max_level: int = STAIR_UP_REVERSE_MAX_LEVEL
     stair_up_low_level_fast_straight_prob: float = STAIR_UP_LOW_LEVEL_FAST_STRAIGHT_PROB
     stair_straight_cmd_prob: float = STAIR_STRAIGHT_CMD_PROB
+    flat_straight_cmd_prob: float = FLAT_STRAIGHT_CMD_PROB
     stair_omni_cmd_prob: float = STAIR_OMNI_CMD_PROB
     stair_transient_burst_prob: float = STAIR_TRANSIENT_BURST_PROB
     stair_transient_min_s: float = STAIR_TRANSIENT_MIN_S

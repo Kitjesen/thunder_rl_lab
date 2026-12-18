@@ -378,6 +378,7 @@ class FullContractTest(unittest.TestCase):
         from thunder_lab3.tasks.thunder.config import (
             FRESH_ASYMMETRIC_MAX_ROLL_DEG,
             FRESH_FLAT_PITCH_DEG,
+            FRESH_FLAT_PITCH_L1_SCALE,
             FRESH_FLAT_PITCH_MAX_COST,
             FRESH_FLAT_PITCH_SCALE,
             FRESH_MANEUVER_MAX_ROLL_DEG,
@@ -411,6 +412,7 @@ class FullContractTest(unittest.TestCase):
             'asymmetric_terrains':mdp.ASYMMETRIC_SPLIT_TERRAINS,
             'flat_pitch_deg':FRESH_FLAT_PITCH_DEG,
             'flat_pitch_scale':FRESH_FLAT_PITCH_SCALE,
+            'flat_pitch_l1_scale':FRESH_FLAT_PITCH_L1_SCALE,
             'flat_pitch_max_cost':FRESH_FLAT_PITCH_MAX_COST})
         self.assertFalse(hasattr(old,'excess_tilt_l2'))
         self.assertIs(fresh.lin_vel_z_l2.func,mdp.non_climbing_lin_vel_z_l2)
@@ -3379,7 +3381,7 @@ class FullContractTest(unittest.TestCase):
             STAIR_UP_HIGH_LEVEL_MIN_LEVEL,
             VERSION,
         )
-        self.assertEqual(VERSION, "0.1.11")
+        self.assertEqual(VERSION, "0.1.12")
         self.assertAlmostEqual(MIRROR_LOSS_L1_SCALE, 0.07, places=6)
         self.assertEqual(STAIR_UP_COMMAND_RANGES["lin_vel_x"], (-0.75, 1.50))
         self.assertEqual(STAIR_DOWN_COMMAND_RANGES["lin_vel_x"], (-0.75, 1.35))
@@ -3558,15 +3560,19 @@ class FullContractTest(unittest.TestCase):
 
     def test_v019_flat_pitch_poise_and_posture_fixes(self):
         from thunder_lab3.tasks.thunder.config import (
+            FLAT_STRAIGHT_CMD_PROB,
             FRESH_ASYMMETRIC_MAX_ROLL_DEG,
             FRESH_BASE_BELLY_CONTACT_WEIGHT,
             FRESH_FLAT_PITCH_DEG,
+            FRESH_FLAT_PITCH_L1_SCALE,
             FRESH_FLAT_PITCH_MAX_COST,
             FRESH_FLAT_PITCH_SCALE,
             FRESH_HEIGHT_L1_SCALE,
             FRESH_HIP_FLAT_MOVE_DEADBAND_RAD,
+            FRESH_HIP_FLAT_MOVE_SCALE,
             FRESH_HIP_SMOOTH_DEADBAND_RAD,
             FRESH_HIP_SPLAY_L2_WEIGHT,
+            FRESH_LOCAL_FLAT_LEG_LOCK_FLAT_L1_SCALE,
             FRESH_LOCAL_FLAT_LEG_LOCK_FLAT_SCALE,
             FRESH_LOCAL_FLAT_LEG_LOCK_L2_WEIGHT,
             MIRROR_LOSS_L1_SCALE,
@@ -3575,28 +3581,32 @@ class FullContractTest(unittest.TestCase):
         )
         self.assertIn('flat', STAIR_STRAIGHT_COURSE_TERRAINS)
         self.assertIn('flat', STAIR_STRAIGHT_FIRM_TERRAINS)
-        self.assertAlmostEqual(FRESH_FLAT_PITCH_DEG, 1.5, places=6)
+        self.assertAlmostEqual(FLAT_STRAIGHT_CMD_PROB, 0.60, places=6)
+        self.assertAlmostEqual(FRESH_FLAT_PITCH_DEG, 0.8, places=6)
         self.assertAlmostEqual(FRESH_FLAT_PITCH_SCALE, 4.0, places=6)
-        self.assertAlmostEqual(FRESH_FLAT_PITCH_MAX_COST, 0.15, places=6)
+        self.assertAlmostEqual(FRESH_FLAT_PITCH_L1_SCALE, 1.5, places=6)
+        self.assertAlmostEqual(FRESH_FLAT_PITCH_MAX_COST, 0.25, places=6)
         self.assertAlmostEqual(FRESH_LOCAL_FLAT_LEG_LOCK_L2_WEIGHT, -1.5, places=6)
-        self.assertAlmostEqual(FRESH_LOCAL_FLAT_LEG_LOCK_FLAT_SCALE, 1.5, places=6)
+        self.assertAlmostEqual(FRESH_LOCAL_FLAT_LEG_LOCK_FLAT_SCALE, 2.5, places=6)
+        self.assertAlmostEqual(FRESH_LOCAL_FLAT_LEG_LOCK_FLAT_L1_SCALE, 0.30, places=6)
         self.assertAlmostEqual(FRESH_HIP_SMOOTH_DEADBAND_RAD, 0.045, places=6)
-        self.assertAlmostEqual(FRESH_HIP_FLAT_MOVE_DEADBAND_RAD, 0.015, places=6)
+        self.assertAlmostEqual(FRESH_HIP_FLAT_MOVE_DEADBAND_RAD, 0.010, places=6)
+        self.assertAlmostEqual(FRESH_HIP_FLAT_MOVE_SCALE, 2.5, places=6)
         self.assertAlmostEqual(FRESH_HIP_SPLAY_L2_WEIGHT, -3.0, places=6)
         self.assertAlmostEqual(FRESH_ASYMMETRIC_MAX_ROLL_DEG, 14.0, places=6)
         self.assertAlmostEqual(FRESH_BASE_BELLY_CONTACT_WEIGHT, -3.5, places=6)
         self.assertAlmostEqual(FRESH_HEIGHT_L1_SCALE, 0.10, places=6)
         self.assertAlmostEqual(MIRROR_LOSS_L1_SCALE, 0.07, places=6)
 
-        # Verify flat_pitch_deg/scale/max_cost acts ONLY on steady flat (bypassed during braking transient_timer > 0)
+        # Verify flat_pitch_deg/scale/l1/max_cost acts ONLY on steady flat (bypassed during braking transient_timer > 0)
         p5 = math.radians(5.0)
         p18 = math.radians(18.0)
         p20 = math.radians(-20.0)
         grav = torch.tensor([
-            [math.sin(p5), 0.0, -math.cos(p5)],   # 0: flat steady (5 deg -> 4*(3.5 deg)^2)
-            [math.sin(p18), 0.0, -math.cos(p18)], # 1: flat steady extreme (capped at 0.15)
-            [math.sin(p5), 0.0, -math.cos(p5)],   # 2: flat braking transient -> falls back to level_pitch (2*(2.5 deg)^2)
-            [math.sin(p5), 0.0, -math.cos(p5)],   # 3: offset_pavers -> level_pitch (2*(2.5 deg)^2)
+            [math.sin(p5), 0.0, -math.cos(p5)],   # 0: flat steady (5 deg -> 4*(4.2d)^2 + 1.5*(4.2d))
+            [math.sin(p18), 0.0, -math.cos(p18)], # 1: flat steady extreme (capped at 0.25)
+            [math.sin(p5), 0.0, -math.cos(p5)],   # 2: flat braking transient -> falls back to level_pitch (2*(2.5d)^2)
+            [math.sin(p5), 0.0, -math.cos(p5)],   # 3: offset_pavers -> level_pitch (2*(2.5d)^2)
             [math.sin(p20), 0.0, -math.cos(p20)], # 4: pyramid_stairs_inv -> 0.0
         ], dtype=torch.float32)
         class _Scene(dict):
@@ -3624,35 +3634,68 @@ class FullContractTest(unittest.TestCase):
                 level_pitch_deg=2.5, level_pitch_scale=2.0,
                 level_terrains=('flat', 'offset_pavers'),
                 command_name='base_velocity',
-                flat_pitch_deg=1.5, flat_pitch_scale=4.0, flat_pitch_max_cost=0.15,
+                flat_pitch_deg=0.8, flat_pitch_scale=4.0, flat_pitch_l1_scale=1.5, flat_pitch_max_cost=0.25,
             )
-        self.assertAlmostEqual(float(out[0]), 4.0 * (math.radians(5.0 - 1.5) ** 2), places=5)
-        self.assertAlmostEqual(float(out[1]), 0.15, places=6)
+        ex5 = math.radians(5.0 - 0.8)
+        self.assertAlmostEqual(float(out[0]), 4.0 * (ex5 ** 2) + 1.5 * ex5, places=5)
+        self.assertAlmostEqual(float(out[1]), 0.25, places=6)
         self.assertAlmostEqual(float(out[2]), 2.0 * (math.radians(5.0 - 2.5) ** 2), places=5)
         self.assertAlmostEqual(float(out[3]), 2.0 * (math.radians(5.0 - 2.5) ** 2), places=5)
         self.assertAlmostEqual(float(out[4]), 0.0, places=6)
 
-        # Verify hip_deviation_l2 flat_move_deadband_rad: tightens ONLY moving flat (env 1), NOT standing flat (env 0) or moving slope (env 2)
-        q_hip = torch.tensor([[-0.085, 0.085, 0.085, -0.085]] * 3)
-        def_hip = torch.tensor([[-0.12, 0.12, 0.12, -0.12]] * 3)
+        # Verify hip_deviation_l2 flat_move_deadband_rad + flat_move_scale:
+        # env 0 standing flat -> 0.0; env 1 steady moving flat -> 2.5x with 0.010 db;
+        # env 2 braking transient moving flat -> 0.0 (falls back to 0.045 db); env 3 moving slope -> 0.0
+        q_hip = torch.tensor([[-0.085, 0.085, 0.085, -0.085]] * 4)
+        def_hip = torch.tensor([[-0.12, 0.12, 0.12, -0.12]] * 4)
         sc_h = _Scene(robot=NS(data=NS(joint_pos=NS(torch=q_hip), default_joint_pos=NS(torch=def_hip))))
         sc_h.terrain = NS(
             cfg=NS(terrain_type='generator', terrain_generator=NS(sub_terrains={'flat': None, 'slope_bridge': None})),
-            terrain_types=torch.tensor([0, 0, 1]),
+            terrain_types=torch.tensor([0, 0, 0, 1]),
         )
-        cmds_h = torch.tensor([[0.0, 0.0, 0.0], [1.5, 0.0, 0.0], [1.5, 0.0, 0.0]])
-        env_h = NS(scene=sc_h, num_envs=3, device='cpu', command_manager=NS(get_command=lambda _: cmds_h))
-        h_masks = {'flat': torch.tensor([True, True, False]), 'slope_bridge': torch.tensor([False, False, True])}
+        cmds_h = torch.tensor([[0.0, 0.0, 0.0], [1.5, 0.0, 0.0], [1.5, 0.0, 0.0], [1.5, 0.0, 0.0]])
+        t_h = NS(transient_timer=torch.tensor([0.0, 0.0, 0.8, 0.0]))
+        env_h = NS(
+            scene=sc_h, num_envs=4, device='cpu',
+            command_manager=NS(get_command=lambda _: cmds_h, get_term=lambda _: t_h),
+        )
+        h_masks = {'flat': torch.tensor([True, True, True, False]), 'slope_bridge': torch.tensor([False, False, False, True])}
         with patch.object(mdp, 'get_terrain_masks', return_value=h_masks):
             hl2 = mdp.hip_deviation_l2(
                 env_h, NS(name='robot', joint_ids=[0, 1, 2, 3]),
                 lateral_scale=0.06, sym_scale=1.0, lateral_std=0.22,
-                smooth_deadband_rad=0.045, flat_move_deadband_rad=0.015,
+                smooth_deadband_rad=0.045, flat_move_deadband_rad=0.010, flat_move_scale=2.5,
                 smooth_terrains=('flat', 'slope_bridge'),
             )
         self.assertAlmostEqual(float(hl2[0]), 0.0, places=6)
-        self.assertAlmostEqual(float(hl2[1]), 4.0 * (0.020 ** 2), places=6)
+        self.assertAlmostEqual(float(hl2[1]), 2.5 * 4.0 * (0.025 ** 2), places=6)
         self.assertAlmostEqual(float(hl2[2]), 0.0, places=6)
+        self.assertAlmostEqual(float(hl2[3]), 0.0, places=6)
+
+        # Verify local_flat_leg_lock_l2 flat_scale + flat_l1_scale bypassed on braking transient & turns
+        q_tc = torch.tensor([[0.10, -0.10, -0.10, 0.10, 0.10, -0.10, -0.10, 0.10]] * 3)
+        def_tc = torch.zeros_like(q_tc)
+        sc_l = _Scene(robot=NS(data=NS(joint_pos=NS(torch=q_tc), default_joint_pos=NS(torch=def_tc))))
+        sc_l.terrain = NS(
+            cfg=NS(terrain_type='generator', terrain_generator=NS(sub_terrains={'flat': None})),
+            terrain_types=torch.tensor([0, 0, 0]),
+        )
+        cmds_l = torch.tensor([[1.5, 0.0, 0.0], [1.5, 0.0, 0.0], [1.5, 0.5, 0.0]])
+        t_l = NS(transient_timer=torch.tensor([0.0, 0.9, 0.0]))
+        env_l = NS(
+            scene=sc_l, num_envs=3, device='cpu',
+            command_manager=NS(get_command=lambda _: cmds_l, get_term=lambda _: t_l),
+        )
+        with patch.object(mdp, 'get_terrain_masks', return_value={'flat': torch.tensor([True, True, True])}):
+            ll = mdp.local_flat_leg_lock_l2(
+                env_l, NS(name='robot', joint_ids=list(range(8))),
+                sym_scale=0.5, turn_scale=0.0, turn_cmd_threshold=0.15,
+                flat_scale=2.5, flat_l1_scale=0.30,
+            )
+        base_sq = 8.0 * (0.10 ** 2)
+        self.assertAlmostEqual(float(ll[0]), 2.5 * base_sq + 0.30 * 0.80, places=5)
+        self.assertAlmostEqual(float(ll[1]), base_sq, places=5)  # transient -> calm 1.0x
+        self.assertAlmostEqual(float(ll[2]), 0.0, places=6)      # turning -> 0.0
 
 
 if __name__=='__main__':unittest.main()

@@ -42,6 +42,7 @@ from .config import (
     FRESH_CLIMB_PITCH_DOWN_SCALE,
     FRESH_EXCESS_TILT_WEIGHT,
     FRESH_FLAT_PITCH_DEG,
+    FRESH_FLAT_PITCH_L1_SCALE,
     FRESH_FLAT_PITCH_MAX_COST,
     FRESH_FLAT_PITCH_SCALE,
     FRESH_FLAT_POSTURE_SCALE,
@@ -66,6 +67,7 @@ from .config import (
     FRESH_HILL_HOLD_DRIFT_SCALE,
     FRESH_HILL_HOLD_L1_SCALE,
     FRESH_HIP_FLAT_MOVE_DEADBAND_RAD,
+    FRESH_HIP_FLAT_MOVE_SCALE,
     FRESH_HIP_LATERAL_L2_SCALE,
     FRESH_HIP_LATERAL_STD,
     FRESH_HIP_OUTWARD_L1_SCALE,
@@ -93,6 +95,7 @@ from .config import (
     FRESH_LEVEL_PITCH_SCALE,
     FRESH_LIN_VEL_Z_END_IT,
     FRESH_LIN_VEL_Z_FINAL_WEIGHT,
+    FRESH_LOCAL_FLAT_LEG_LOCK_FLAT_L1_SCALE,
     FRESH_LOCAL_FLAT_LEG_LOCK_FLAT_SCALE,
     FRESH_LOCAL_FLAT_LEG_LOCK_L2_WEIGHT,
     FRESH_LOCAL_FLAT_MAX_PTP_M,
@@ -490,6 +493,7 @@ class FreshRewardsCfg(RewardsCfg):
                 'lateral_std':FRESH_HIP_LATERAL_STD,
                 'smooth_deadband_rad':FRESH_HIP_SMOOTH_DEADBAND_RAD,
                 'flat_move_deadband_rad':FRESH_HIP_FLAT_MOVE_DEADBAND_RAD,
+                'flat_move_scale':FRESH_HIP_FLAT_MOVE_SCALE,
                 'smooth_terrains':mdp.SMOOTH_ROLLING_TERRAINS,
                 'height_sensor_cfg':HEIGHT_SCANNER,
                 'local_flat_x':FRESH_LOCAL_FLAT_X,
@@ -515,6 +519,7 @@ class FreshRewardsCfg(RewardsCfg):
                 'asymmetric_terrains':mdp.ASYMMETRIC_SPLIT_TERRAINS,
                 'flat_pitch_deg':FRESH_FLAT_PITCH_DEG,
                 'flat_pitch_scale':FRESH_FLAT_PITCH_SCALE,
+                'flat_pitch_l1_scale':FRESH_FLAT_PITCH_L1_SCALE,
                 'flat_pitch_max_cost':FRESH_FLAT_PITCH_MAX_COST})
     # Flat & local-flat rolling suspension discipline (straight flat/pit/slopes 4-wheel locked; flat turns/strafe diagonal stepping).
     joint_pos_penalty_l1=RewardTermCfg(func=mdp.flat_rolling_posture_l1,weight=FRESH_JOINT_POS_PENALTY_WEIGHT,
@@ -526,6 +531,7 @@ class FreshRewardsCfg(RewardsCfg):
                 'local_flat_x':FRESH_LOCAL_FLAT_X,'local_flat_max_ptp_m':FRESH_LOCAL_FLAT_MAX_PTP_M,
                 'sym_scale':FRESH_LOCAL_FLAT_SYM_SCALE,
                 'flat_scale':FRESH_LOCAL_FLAT_LEG_LOCK_FLAT_SCALE,
+                'flat_l1_scale':FRESH_LOCAL_FLAT_LEG_LOCK_FLAT_L1_SCALE,
                 'turn_scale':FRESH_LOCAL_FLAT_TURN_SCALE,
                 'turn_cmd_threshold':FRESH_SMOOTH_WHEEL_AIRBORNE_TURN_CMD})
     # Direct parallel-elbow (>>) stair-posture guards: calf [+8,+52] deg forward ([-20,+52] reverse), wheel retreat & knee roof cap.

@@ -1353,6 +1353,7 @@ def excess_tilt_l2(
     asymmetric_terrains=None,
     flat_pitch_deg: float | None = None,
     flat_pitch_scale: float = 1.0,
+    flat_pitch_l1_scale: float = 0.0,
     flat_pitch_max_cost: float | None = None,
     flat_pitch_terrains=('flat',),
 ):
@@ -1436,20 +1437,12 @@ def excess_tilt_l2(
         level_cost = float(level_pitch_scale) * level_excess.square()
         pitch_cost = torch.where(on_level, level_cost, pitch_cost)
     if flat_pitch_deg is not None and flat_pitch_terrains:
-        on_flat_p = _terrain_type_mask(env, flat_pitch_terrains)
-        if command_name is not None and getattr(env, 'command_manager', None) is not None:
-            get_term = getattr(env.command_manager, 'get_term', None)
-            if callable(get_term):
-                try:
-                    cmd_term = get_term(command_name)
-                    t_timer = getattr(cmd_term, 'transient_timer', None)
-                    if t_timer is not None:
-                        on_flat_p = on_flat_p & (tensor(t_timer) <= 0.0)
-                except Exception:
-                    pass
+        on_flat_p = _terrain_type_mask(env, flat_pitch_terrains) & _steady_mask(env, command_name, g.shape[0], g.device)
         pitch_abs = torch.atan2(g[:, 0].abs(), torch.hypot(g[:, 1], down))
         flat_excess = (pitch_abs - math.radians(flat_pitch_deg)).clamp_min(0.0)
         flat_cost = float(flat_pitch_scale) * flat_excess.square()
+        if float(flat_pitch_l1_scale) > 0.0:
+            flat_cost = flat_cost + float(flat_pitch_l1_scale) * flat_excess
         if flat_pitch_max_cost is not None:
             flat_cost = flat_cost.clamp(max=float(flat_pitch_max_cost))
         pitch_cost = torch.where(on_flat_p, flat_cost, pitch_cost)
@@ -2153,12 +2146,27 @@ def _local_flat_mask_cfg(env, sensor_cfg=None, x_range=(-0.5, 0.55), y_range=(-0
     return res_mask
 
 
+def _steady_mask(env, command_name: str | None, n: int, device) -> torch.Tensor:
+    """Return True for envs not in an active command-jump / braking transient window."""
+    if command_name is not None and getattr(env, 'command_manager', None) is not None:
+        get_term = getattr(env.command_manager, 'get_term', None)
+        if callable(get_term):
+            try:
+                cmd_term = get_term(command_name)
+                t_timer = getattr(cmd_term, 'transient_timer', None)
+                if t_timer is not None:
+                    return tensor(t_timer) <= 0.0
+            except Exception:
+                pass
+    return torch.ones(n, dtype=torch.bool, device=device)
+
+
 def local_flat_leg_lock_l2(env, asset_cfg, command_name='base_velocity', sensor_cfg=None,
                            local_flat_x=(-0.5, 0.55), local_flat_y=(-0.4, 0.4),
                            local_flat_max_ptp_m=0.03, sym_scale=0.5,
                            lateral_cmd_idxs=(1, 2), lateral_threshold=0.05,
                            turn_scale=1.0, turn_cmd_threshold=0.25,
-                           flat_scale=1.0):
+                           flat_scale=1.0, flat_l1_scale=0.0):
     """Quadratic thigh/calf POSE lock and L/R mirror symmetry strictly on flat / local-flat ground."""
     data = env.scene[asset_cfg.name].data
     ids = asset_cfg.joint_ids
@@ -2175,8 +2183,12 @@ def local_flat_leg_lock_l2(env, asset_cfg, command_name='base_velocity', sensor_
         front_asym = (dq[:, 0:2] + dq[:, 2:4]).square().sum(dim=1)
         rear_asym = (dq[:, 4:6] + dq[:, 6:8]).square().sum(dim=1)
         cost = cost + torch.where(straight, float(sym_scale) * (front_asym + rear_asym), 0.0)
-    if float(flat_scale) != 1.0:
-        cost = torch.where(on_true_flat, float(flat_scale) * cost, cost)
+    if float(flat_scale) != 1.0 or float(flat_l1_scale) > 0.0:
+        steady_flat = on_true_flat & _steady_mask(env, command_name, dq.shape[0], dq.device)
+        flat_cost = float(flat_scale) * cost
+        if float(flat_l1_scale) > 0.0:
+            flat_cost = flat_cost + float(flat_l1_scale) * dq.abs().sum(dim=1)
+        cost = torch.where(steady_flat, flat_cost, cost)
     if float(turn_scale) != 1.0:
         if cmd_lat is None:
             cmd_lat = env.command_manager.get_command(command_name)[:, list(lateral_cmd_idxs)]
@@ -2189,27 +2201,35 @@ def hip_deviation_l2(env, asset_cfg, command_name='base_velocity', lateral_cmd_i
                      lateral_scale=0.25, lateral_threshold=0.05, sym_scale=0.0, lateral_std=None,
                      smooth_deadband_rad=0.0, smooth_terrains=None, height_sensor_cfg=None,
                      local_flat_x=(-0.5, 0.55), local_flat_y=(-0.4, 0.4), local_flat_max_ptp_m=0.03,
-                     flat_move_deadband_rad=None, flat_move_cmd_min=0.25):
+                     flat_move_deadband_rad=None, flat_move_cmd_min=0.25, flat_move_scale=1.0):
     """Quadratic hip anti-splay and straight-motion L/R centering guard (canonical [FR, FL, RR, RL] hips)."""
     data = env.scene[asset_cfg.name].data
     ids = asset_cfg.joint_ids
     dq = data.joint_pos.torch[:, ids] - data.default_joint_pos.torch[:, ids]
+    flat_moving_steady = None
+    if (flat_move_deadband_rad is not None and float(flat_move_deadband_rad) < float(smooth_deadband_rad)) or float(flat_move_scale) != 1.0:
+        on_true_flat = _terrain_type_mask(env, ('flat',))
+        cmd_vx = env.command_manager.get_command(command_name)[:, 0].abs()
+        flat_moving_steady = (
+            on_true_flat
+            & (cmd_vx >= float(flat_move_cmd_min))
+            & _steady_mask(env, command_name, dq.shape[0], dq.device)
+        )
     if float(smooth_deadband_rad) > 0.0:
         s_terrains = SMOOTH_ROLLING_TERRAINS if smooth_terrains is None else smooth_terrains
         on_smooth = _terrain_type_mask(env, s_terrains) | _local_flat_mask_cfg(
             env, height_sensor_cfg, local_flat_x, local_flat_y, local_flat_max_ptp_m
         )
         eff_db = torch.full((dq.shape[0],), float(smooth_deadband_rad), device=dq.device, dtype=dq.dtype)
-        if flat_move_deadband_rad is not None and float(flat_move_deadband_rad) < float(smooth_deadband_rad):
-            on_true_flat = _terrain_type_mask(env, ('flat',))
-            cmd_vx = env.command_manager.get_command(command_name)[:, 0].abs()
-            flat_moving = on_true_flat & (cmd_vx >= float(flat_move_cmd_min))
-            eff_db = torch.where(flat_moving, torch.full_like(eff_db, float(flat_move_deadband_rad)), eff_db)
+        if flat_moving_steady is not None and flat_move_deadband_rad is not None and float(flat_move_deadband_rad) < float(smooth_deadband_rad):
+            eff_db = torch.where(flat_moving_steady, torch.full_like(eff_db, float(flat_move_deadband_rad)), eff_db)
         dq_db = (dq.abs() - eff_db[:, None]).clamp_min(0.0) * dq.sign()
         dq_for_dev = torch.where(on_smooth[:, None], dq_db, dq)
     else:
         dq_for_dev = dq
     dev_sq = dq_for_dev.square().sum(dim=1)
+    if flat_moving_steady is not None and float(flat_move_scale) != 1.0:
+        dev_sq = torch.where(flat_moving_steady, float(flat_move_scale) * dev_sq, dev_sq)
     gate = _lateral_maneuver_gate(env, command_name, lateral_cmd_idxs, lateral_std=lateral_std)
     if gate is not None:
         scale = float(lateral_scale) + (1.0 - float(lateral_scale)) * gate

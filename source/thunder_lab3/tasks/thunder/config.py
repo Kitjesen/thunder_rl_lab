@@ -13,7 +13,7 @@ import numpy as np
 import torch
 
 # Release version, task & schema identifiers
-VERSION = "0.1.11"
+VERSION = "0.1.12"
 LOCOMOTION_TASK_ID = "Thunder-Locomotion-v0"
 LEGACY_TASK_ID = "Thunder-Newpose-Newton3-v0"
 EXPERIMENT_NAME = "thunder_locomotion"
@@ -158,8 +158,9 @@ FRESH_HIP_TUCK_TARGET_RAD = 0.08         # Retained for offline helper/test comp
 FRESH_HIP_STRAIGHT_SCALE = 4.0           # 4x straight hip centering
 FRESH_HIP_LATERAL_STD = 0.22             # v0.5.5+: unlocks smooth hip swing on low-speed vy>=0.2/wz>=0.3 while holding 100% straight lock
 FRESH_HIP_L2_SCALE = 0.0
-FRESH_HIP_SMOOTH_DEADBAND_RAD = 0.045    # v0.1.10: restored +-2.58 deg smooth/standing compliance deadband; moving flat straight tightens to 0.015 rad
-FRESH_HIP_FLAT_MOVE_DEADBAND_RAD = 0.015 # v0.1.10: tight +-0.86 deg hip deadband strictly when moving on flat (|vx|>=0.25; cures 5.5 deg cruise splay with zero non-flat shock!)
+FRESH_HIP_SMOOTH_DEADBAND_RAD = 0.045    # v0.1.10+: +-2.58 deg smooth/standing compliance deadband; moving flat straight tightens below
+FRESH_HIP_FLAT_MOVE_DEADBAND_RAD = 0.010 # v0.1.12: tight +-0.57 deg hip deadband strictly on steady moving flat (|vx|>=0.25)
+FRESH_HIP_FLAT_MOVE_SCALE = 2.5          # v0.1.12: 2.5x (-7.5) hip centering strictly on steady moving flat (overcomes static hip-torque splay pull; stand/slopes/stairs untouched!)
 FRESH_HIP_OUTWARD_L1_SCALE = 2.5         # v0.5.4: firmer L1 outward slope past vertical 0.0 rad (keeps stair front hips near 0 deg)
 FRESH_HIP_OUTWARD_L2_SCALE = 20.0        # v0.5.4: 2.5x stiffer quadratic wall past vertical 0.0 rad (caps stair flare <= +2..4 deg)
 FRESH_HIP_OVER_INWARD_RAD = 0.175        # 10.0 deg inward cap (clears 6.9 deg standing pose, blocks 22 deg downstairs pinch)
@@ -183,9 +184,10 @@ FRESH_ASYMMETRIC_MAX_ROLL_DEG = 14.0     # v0.1.9: 14.0 deg roll clearance stric
 FRESH_ROLL_TILT_SCALE = 4.5              # v0.5.7+: firmer quadratic roll poise across all 9 terrains
 FRESH_LEVEL_PITCH_DEG = 2.5              # v0.5.6: razor-level +-2.5 deg horizontal pitch poise on macro-level terrains (flat/bumps/pavers/gutter/crossfall)
 FRESH_LEVEL_PITCH_SCALE = 2.0            # 2.0x pitch stiffness on macro-level terrains while keeping stairs/slopes free in [-42, +26] deg
-FRESH_FLAT_PITCH_DEG = 1.5               # v0.1.11: clean +-1.5 deg steady-cruise pitch poise strictly on flat ground (bypassed during 1.5s braking transients)
-FRESH_FLAT_PITCH_SCALE = 4.0             # v0.1.11: 4.0x (-40/rad^2) bounded flat-only steady-cruise pitch stiffness (zero braking shock!)
-FRESH_FLAT_PITCH_MAX_COST = 0.15         # v0.1.11: caps raw flat pitch cost at 0.15 (-1.5/step) so violent gusts/landings never spike value/KL
+FRESH_FLAT_PITCH_DEG = 0.8               # v0.1.12: crisp +-0.8 deg steady-cruise pitch poise strictly on flat ground (bypassed during 1.5s braking transients)
+FRESH_FLAT_PITCH_SCALE = 4.0             # v0.1.12: 4.0x (-40/rad^2) quadratic flat-only steady-cruise pitch stiffness
+FRESH_FLAT_PITCH_L1_SCALE = 1.5          # v0.1.12: linear -15/rad flat-only steady-cruise pitch pull (8x stronger at 2-6 deg without braking KL spikes!)
+FRESH_FLAT_PITCH_MAX_COST = 0.25         # v0.1.12: caps raw flat pitch cost at 0.25 (-2.5/step) so violent gusts/landings never spike value/KL
 FRESH_FLAT_ORIENTATION_L2_WEIGHT = -5.0  # Retained constant (unused in v0.5.0 FreshRewardsCfg)
 FRESH_TRACK_LIN_VEL_XY_WEIGHT = 3.5      # v0.7.12: +17% tracking dominance matching v0.7.1 fluidity (stalled net reward remains strictly < 0!)
 FRESH_TRACK_LIN_VEL_XY_STD = 0.50        # v0.1.8: restored v0.1.4 calm L7-L9 Gaussian (preserves 32/32 Teacher & 18/22cm fast entry; 620W alone cures timeouts!)
@@ -246,8 +248,9 @@ FRESH_STAIRS_DOWN_POSTURE_SCALE = 1.0        # Retained for helper/test compatib
 FRESH_POSTURE_L2_SCALE = 0.0                 # Pure L1 matching v0.2.5
 FRESH_LOCAL_FLAT_MAX_PTP_M = 0.03            # Height-scanner footprint ptp < 3 cm activates flat lock (covers stair/slope pit floors)
 FRESH_LOCAL_FLAT_X = (-0.5, 0.55)            # Frontmost 0.1m ray (+0.50m) releases Step-1 lock early enough for blind touch-and-lift
-FRESH_LOCAL_FLAT_LEG_LOCK_L2_WEIGHT = -1.5   # v0.1.11: proven v0.1.8 -1.5 on stair/slope pit floors (zero shock); flat gets 1.5x (-2.25) via FRESH_LOCAL_FLAT_LEG_LOCK_FLAT_SCALE
-FRESH_LOCAL_FLAT_LEG_LOCK_FLAT_SCALE = 1.5   # v0.1.11: gentle 1.5x (-2.25) strictly on pure flat straight cruise (paired with flat pure-straight command sampling; turn_scale=0)
+FRESH_LOCAL_FLAT_LEG_LOCK_L2_WEIGHT = -1.5   # v0.1.12: proven v0.1.8 -1.5 on stair/slope pit floors (zero shock); steady flat straight gets 2.5x + L1
+FRESH_LOCAL_FLAT_LEG_LOCK_FLAT_SCALE = 2.5   # v0.1.12: 2.5x (-3.75) strictly on steady pure-flat straight cruise (bypassed on braking transients & turns)
+FRESH_LOCAL_FLAT_LEG_LOCK_FLAT_L1_SCALE = 0.30  # v0.1.12: linear -0.45/rad leg centering on steady pure-flat straight cruise (eliminates residual 18-24 deg rear-calf drift!)
 FRESH_LOCAL_FLAT_SYM_SCALE = 0.5             # Extra L/R mirror-symmetry weight on local flat when driving straight/standing
 FRESH_LOCAL_FLAT_TURN_SCALE = 0.0            # Fully releases flat thigh/calf POSE lock during active turning/sidestepping for crisp diagonal stepping
 FRESH_SMOOTH_SYMMETRY_WEIGHT = -0.80         # Retained constant (mirror_loss_coef=4.0 + local_flat_leg_lock_l2 enforce L/R symmetry)
@@ -344,6 +347,7 @@ STAIRS_DOWN_IMPACT_SCALE_N = 300.0
 STAIRS_DOWN_MAX_VZ_MPS = 0.85
 STAIRS_DOWN_SOFT_DESCENT_MAX_PENALTY = 6.0
 STAIR_STRAIGHT_CMD_PROB = 0.45               # v0.1.4: balanced straight share with zero 3-axis (vx+vy+wz) pollution and full oblique/E-stop coverage
+FLAT_STRAIGHT_CMD_PROB = 0.60                # v0.1.12: higher pure-straight share strictly on flat (~47% effective after bursts, leaving ~53% omni/burst/stand)
 STAIR_OMNI_CMD_PROB = 0.22                   # v0.7.3: exact v0.6.7 dedicated omnidirectional stair drills share
 STAIR_COUPLED_MAX_VX_MPS = 0.80              # v0.1.3: cap coupled (vx+vy or vx+wz) stair speed to prevent (1.50, +-0.50, +-1.20) corner slams
 STAIR_UP_HIGH_LEVEL_COUPLED_MAX_VY_MPS = 0.35    # v0.1.3: clean L7-L9 diagonal climb lateral cap (pure omni keeps full 0.50)
