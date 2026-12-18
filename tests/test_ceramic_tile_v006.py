@@ -134,7 +134,7 @@ except ImportError:
 
 class CeramicTileV006OfflineTests(unittest.TestCase):
     def test_v006_constants_target_ceramic_tile_and_bidirectional_stairs(self):
-        self.assertEqual(VERSION, "0.0.18b")
+        self.assertEqual(VERSION, "0.0.18c")
         self.assertEqual(TERRAIN_SCHEMA, "thunder_locomotion_v0_0_17b")
         self.assertEqual(TERRAIN_BASE_FRICTION, 0.01)
         self.assertEqual(DEFAULT_ROBOT_FRICTION, 0.85)
@@ -3875,7 +3875,7 @@ class CeramicTileV006IsaacLabTests(unittest.TestCase):
         )
         from thunder_lab3.tasks.thunder.mdp import terms as mdp_terms
 
-        self.assertEqual(STANDSTILL_TO_SPRINT_SNAP_PROB, 0.35)
+        self.assertEqual(STANDSTILL_TO_SPRINT_SNAP_PROB, 0.45)
         self.assertEqual(STANDSTILL_TO_SPRINT_MIN_MPS, 2.0)
         self.assertEqual(STANDSTILL_TO_SPRINT_MAX_MPS, 3.8)
 
@@ -4768,7 +4768,7 @@ class CeramicTileV006IsaacLabTests(unittest.TestCase):
         self.assertEqual(STANDSTILL_TO_STRAFE_SNAP_PROB, 0.28)
         self.assertEqual(FLAT_OMNI_STRAFE_PROB, 0.32)
         self.assertEqual(YAW_STALL_FLAT_HIGH_YAW_SCALE, 1.50)
-        self.assertEqual(FLAT_VEL_STALL_PENALTY_WEIGHT, -2.0)
+        self.assertEqual(FLAT_VEL_STALL_PENALTY_WEIGHT, -2.6)
         self.assertEqual(FLAT_VEL_STALL_MIN_VY_MPS, 0.25)
         self.assertEqual(FLAT_VEL_STALL_VY_PROGRESS_RATIO, 0.72)
         self.assertEqual(FLAT_VEL_STALL_MIN_VX_MPS, 1.50)
@@ -4786,7 +4786,7 @@ class CeramicTileV006IsaacLabTests(unittest.TestCase):
 
         rew = FreshRewardsCfg()
         self.assertIs(rew.flat_vel_stall_penalty_l2.func, mdp_terms.flat_vel_stall_penalty_l2)
-        self.assertEqual(rew.flat_vel_stall_penalty_l2.weight, -2.0)
+        self.assertEqual(rew.flat_vel_stall_penalty_l2.weight, -2.6)
         self.assertEqual(rew.hip_pos_penalty_l1.params["lateral_wall_scale"], 0.15)
         self.assertEqual(rew.hip_pos_penalty_l1.params["lateral_hip_scale"], 0.25)
         self.assertEqual(rew.smooth_wheel_airborne.params["lateral_allow_air_wheels"], 2.0)
@@ -5957,6 +5957,141 @@ class CeramicTileV006IsaacLabTests(unittest.TestCase):
             sd_val = mdp_terms.stairs_down_soft_descent(sd_env, wcfg, impact_threshold_n=560.0, impact_scale_n=300.0)
         self.assertGreater(float(sd_val[0]), 0.5)              # 0 kg: 700 N > 560 N penalized
         self.assertAlmostEqual(float(sd_val[1]), 0.0, places=6) # +20 kg: 700 N < 788 N free!
+
+    def test_v0018c_long_standstill_calf_hyperextension_guard_and_tight_diag_balance(self):
+        from isaaclab.managers import SceneEntityCfg
+        from tests.test_commands import fixture as cmd_fixture
+        from thunder_lab3.tasks.thunder.config import (
+            FLAT_DIAG_ACTION_DEADBAND,
+            FLAT_DIAG_ACTION_WEIGHT,
+            FLAT_DIAG_BALANCE_MAX_PENALTY,
+            FLAT_DIAG_FORCE_DEADBAND_N,
+            FLAT_DIAG_FORCE_SCALE_N,
+            FLAT_DIAG_MAX_CALF_RAD,
+            FLAT_DIAG_MAX_CALF_WEIGHT,
+            FLAT_LONG_STANDSTILL_FRESH_PROB,
+            FLAT_LONG_STANDSTILL_MAX_S,
+            FLAT_LONG_STANDSTILL_MIN_S,
+            FLAT_LONG_STANDSTILL_PROB,
+            FLAT_STRAIGHT_DIAG_BALANCE_WEIGHT,
+            FLAT_VEL_STALL_PENALTY_WEIGHT,
+            STAIR_STALL_SCREE_SCALE,
+            STANDSTILL_TO_SPRINT_SNAP_PROB,
+        )
+        from thunder_lab3.tasks.thunder.env_cfg import CALVES, FreshRewardsCfg
+        from thunder_lab3.tasks.thunder.mdp import terms as mdp_terms
+
+        # 1. Verify v0.0.18c constants & FreshRewardsCfg wiring.
+        self.assertEqual(FLAT_STRAIGHT_DIAG_BALANCE_WEIGHT, -1.60)
+        self.assertEqual(FLAT_DIAG_FORCE_DEADBAND_N, 12.0)
+        self.assertEqual(FLAT_DIAG_FORCE_SCALE_N, 70.0)
+        self.assertEqual(FLAT_DIAG_ACTION_DEADBAND, 0.05)
+        self.assertEqual(FLAT_DIAG_ACTION_WEIGHT, 1.80)
+        self.assertEqual(FLAT_DIAG_MAX_CALF_RAD, 2.08)
+        self.assertEqual(FLAT_DIAG_MAX_CALF_WEIGHT, 1.50)
+        self.assertEqual(FLAT_DIAG_BALANCE_MAX_PENALTY, 18.0)
+        self.assertEqual(FLAT_LONG_STANDSTILL_PROB, 0.45)
+        self.assertEqual(FLAT_LONG_STANDSTILL_FRESH_PROB, 0.08)
+        self.assertEqual(FLAT_LONG_STANDSTILL_MIN_S, 6.5)
+        self.assertEqual(FLAT_LONG_STANDSTILL_MAX_S, 10.5)
+        self.assertEqual(STANDSTILL_TO_SPRINT_SNAP_PROB, 0.45)
+        self.assertEqual(FLAT_VEL_STALL_PENALTY_WEIGHT, -2.6)
+        self.assertEqual(STAIR_STALL_SCREE_SCALE, 1.15)
+
+        rew = FreshRewardsCfg()
+        p_db = rew.flat_straight_diag_balance_l2.params
+        self.assertEqual(rew.flat_straight_diag_balance_l2.weight, -1.60)
+        self.assertEqual(p_db["asset_cfg"].joint_names, CALVES.joint_names)
+        self.assertEqual(p_db["max_calf_rad"], 2.08)
+        self.assertEqual(p_db["max_calf_weight"], 1.50)
+        self.assertEqual(p_db["force_deadband_n"], 12.0)
+        self.assertEqual(p_db["action_deadband"], 0.05)
+        self.assertEqual(rew.stair_stall_penalty_l2.params["scree_scale"], 1.15)
+        self.assertEqual(rew.flat_vel_stall_penalty_l2.weight, -2.6)
+
+        # 2. Straight-flat calf over-extension ceiling & tightened +20 kg diagonal seed guard:
+        #    Env 0: +20 kg settled calves 2.07 rad (118.6 deg <= 2.08) + 10 N diagF -> 0.0
+        #    Env 1: +20 kg straight-leg creep 2.18 rad (124.9 deg > 2.08) + 0 N diagF -> strong penalty (>5.0)
+        #    Env 2: +20 kg early 27 N diagonal seed (> 12*1.407 = 16.9 N!) at nominal 1.96 rad -> penalized!
+        #    Env 3: 2.18 rad calves on STAIRS (not local flat) -> 0.0
+        #    Env 4: 2.18 rad calves during lateral strafe (vy=0.6) -> 0.0
+        n = 5
+        forces = torch.zeros((n, 4, 3), dtype=torch.float32)
+        forces[0, :, 2] = torch.tensor([172.0, 167.0, 167.0, 172.0])  # diagDiff = 10 N < 16.9 N -> 0
+        forces[1, :, 2] = torch.tensor([170.0, 170.0, 170.0, 170.0])  # diagDiff = 0 N
+        forces[2, :, 2] = torch.tensor([177.0, 163.5, 163.5, 177.0])  # diagDiff = 27 N > 16.9 N -> penalized!
+        forces[3, :, 2] = torch.tensor([170.0, 170.0, 170.0, 170.0])
+        forces[4, :, 2] = torch.tensor([170.0, 170.0, 170.0, 170.0])
+        # Signed calf angles: FR(+), FL(-), RR(-), RL(+)
+        q_pos = torch.zeros((n, 4), dtype=torch.float32)
+        q_pos[0] = torch.tensor([+2.07, -2.07, -2.07, +2.07])
+        q_pos[1] = torch.tensor([+2.18, -2.18, -2.18, +2.18])
+        q_pos[2] = torch.tensor([+1.96, -1.96, -1.96, +1.96])
+        q_pos[3] = torch.tensor([+2.18, -2.18, -2.18, +2.18])
+        q_pos[4] = torch.tensor([+2.18, -2.18, -2.18, +2.18])
+        cmds = torch.tensor([
+            [0.0, 0.0, 0.0],
+            [0.0, 0.0, 0.0],
+            [0.0, 0.0, 0.0],
+            [0.8, 0.0, 0.0],
+            [0.0, 0.6, 0.0],
+        ], dtype=torch.float32)
+        mass = torch.zeros((n, 17), dtype=torch.float32)
+        mass[:, 0] = 69.152119  # +20 kg heavy cargo (load_s = 1.407)
+        sensor = NS(data=NS(net_normal_forces_w=NS(torch=forces)))
+        class _C18Scene(dict):
+            sensors = {"contact_forces": sensor}
+        c18_env = NS(
+            num_envs=n, device="cpu",
+            episode_length_buf=torch.full((n,), 20, dtype=torch.long),
+            scene=_C18Scene(robot=NS(
+                joint_names=["fr_calf_joint", "fl_calf_joint", "rr_calf_joint", "rl_calf_joint"],
+                data=NS(
+                    default_mass=mass,
+                    joint_pos=NS(torch=q_pos),
+                    projected_gravity_b=NS(torch=torch.tensor([[0.0, 0.0, -1.0]] * n)),
+                    root_lin_vel_b=NS(torch=cmds.clone()),
+                    root_ang_vel_b=NS(torch=torch.zeros(n, 3)),
+                ),
+            )),
+            command_manager=NS(get_command=lambda _: cmds),
+            action_manager=NS(action=torch.zeros((n, 16), dtype=torch.float32)),
+        )
+        wcfg = SceneEntityCfg("contact_forces"); wcfg.body_ids = [0, 1, 2, 3]
+        ccfg = SceneEntityCfg("robot"); ccfg.joint_ids = [0, 1, 2, 3]
+        loc_flat = torch.tensor([True, True, True, False, True])
+        with patch.object(mdp_terms, "_locally_flat_ground_mask", return_value=loc_flat):
+            val = mdp_terms.flat_straight_diag_balance_l2(
+                c18_env, wcfg, asset_cfg=ccfg,
+                max_calf_rad=FLAT_DIAG_MAX_CALF_RAD,
+                max_calf_weight=FLAT_DIAG_MAX_CALF_WEIGHT,
+            )
+        self.assertAlmostEqual(float(val[0]), 0.0, places=6)
+        self.assertGreater(float(val[1]), 5.0)
+        self.assertGreater(float(val[2]), 0.03)
+        self.assertAlmostEqual(float(val[3]), 0.0, places=6)
+        self.assertAlmostEqual(float(val[4]), 0.0, places=6)
+
+        # 3. Long standstill hold sampling fires 6.5-10.5 s holds on flat (both fresh & extended) and never on stairs.
+        torch.manual_seed(18)
+        terrains = ["flat"] * 256 + ["pyramid_stairs_inv"] * 64
+        cf_ls, ls_env, _ = cmd_fixture(terrain_names=terrains, counter=26000 * 24)
+        cf_ls.cfg.enable_aggressive_bursts = True
+        cf_ls.cfg.aggressive_burst_prob = 0.0
+        cf_ls.cfg.omni_to_stop_snap_prob = 0.24
+        cf_ls.cfg.flat_long_standstill_prob = 0.45
+        cf_ls.cfg.flat_long_standstill_fresh_prob = 0.08
+        ls_env.episode_length_buf[:] = 40
+        cf_ls.velocity_command_b[:] = torch.tensor([0.0, 0.80, 0.0])
+        cf_ls.time_left[:] = 2.0
+        cf_ls._resample(torch.arange(320))
+        flat_zero = torch.linalg.vector_norm(cf_ls.velocity_command_b[:256], dim=1) < 0.05
+        flat_long = flat_zero & (cf_ls.time_left[:256] >= 6.5) & (cf_ls.time_left[:256] <= 10.5)
+        stair_long = (torch.linalg.vector_norm(cf_ls.velocity_command_b[256:], dim=1) < 0.05) & (
+            cf_ls.time_left[256:] >= 6.5
+        )
+        self.assertGreater(int(flat_long.sum().item()), 20)
+        self.assertEqual(int(stair_long.sum().item()), 0)
 
 
 if __name__ == "__main__":

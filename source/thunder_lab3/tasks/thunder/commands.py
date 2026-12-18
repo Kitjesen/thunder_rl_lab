@@ -30,6 +30,10 @@ from .config import (
     AGGRESSIVE_BURST_PROB,
     CORRIDOR_APPROACH_MAX_WZ_RAD_S,
     FLAT_HIGH_SPEED_STRAIGHT_PROB,
+    FLAT_LONG_STANDSTILL_FRESH_PROB,
+    FLAT_LONG_STANDSTILL_MAX_S,
+    FLAT_LONG_STANDSTILL_MIN_S,
+    FLAT_LONG_STANDSTILL_PROB,
     FLAT_LOW_SPEED_BAND_PROB,
     FLAT_LOW_SPEED_RANGE_MPS,
     FLAT_OMNI_STRAFE_PROB,
@@ -510,8 +514,22 @@ class ThunderRLGymVelocityCommand(TerrainProgress, RLGymVelCommand):
         flat_omni_prob = float(getattr(self.cfg, "flat_omni_strafe_prob", FLAT_OMNI_STRAFE_PROB))
         flat_yaw_prob = float(getattr(self.cfg, "flat_pure_yaw_band_prob", FLAT_PURE_YAW_BAND_PROB))
         flat_sprint_prob = float(getattr(self.cfg, "flat_high_speed_straight_prob", FLAT_HIGH_SPEED_STRAIGHT_PROB))
-        if flat_low_prob > 0.0 or flat_omni_prob > 0.0 or flat_yaw_prob > 0.0 or flat_sprint_prob > 0.0:
-            on_flat = _terrain_type_mask(self._env, ("flat",))[ids] & (~stair_mask)
+        flat_long_fresh_prob = float(
+            getattr(self.cfg, "flat_long_standstill_fresh_prob", FLAT_LONG_STANDSTILL_FRESH_PROB)
+        )
+        flat_long_min_s = float(getattr(self.cfg, "flat_long_standstill_min_s", FLAT_LONG_STANDSTILL_MIN_S))
+        flat_long_max_s = max(
+            flat_long_min_s,
+            float(getattr(self.cfg, "flat_long_standstill_max_s", FLAT_LONG_STANDSTILL_MAX_S)),
+        )
+        on_flat = _terrain_type_mask(self._env, ("flat",))[ids] & (~stair_mask)
+        if (
+            flat_low_prob > 0.0
+            or flat_omni_prob > 0.0
+            or flat_yaw_prob > 0.0
+            or flat_sprint_prob > 0.0
+            or flat_long_fresh_prob > 0.0
+        ):
             flat_band_elig = (
                 on_flat
                 & (~burst_mask)
@@ -623,6 +641,38 @@ class ThunderRLGymVelocityCommand(TerrainProgress, RLGymVelCommand):
                 )
                 self.velocity_command_b[fs_ids] = fs_cmd
                 self._requested_velocity_command_b[fs_ids] = fs_cmd
+
+            p_flat_cum = flat_low_prob + flat_omni_prob + flat_yaw_prob + flat_sprint_prob
+            flat_long_fresh_mask = (
+                flat_band_elig
+                & (u_fb >= p_flat_cum)
+                & (u_fb < p_flat_cum + flat_long_fresh_prob)
+                if flat_long_fresh_prob > 0.0
+                else torch.zeros(len(ids), dtype=torch.bool, device=self.device)
+            )
+            if bool(flat_long_fresh_mask.any()):
+                lf_ids = ids[flat_long_fresh_mask]
+                self.velocity_command_b[lf_ids] = 0.0
+                self._requested_velocity_command_b[lf_ids] = 0.0
+                self.time_left[lf_ids] = torch.empty(
+                    len(lf_ids), device=self.device, dtype=self.time_left.dtype
+                ).uniform_(flat_long_min_s, flat_long_max_s)
+
+        # Extend a substantial share of flat standstill holds to 6.5-10.5 s so delayed t>6.5 s
+        # straight-leg calf creep & heavy-load diagonal buckling are fully exposed during training.
+        flat_long_prob = float(getattr(self.cfg, "flat_long_standstill_prob", FLAT_LONG_STANDSTILL_PROB))
+        if flat_long_prob > 0.0:
+            flat_stand_elig = (
+                on_flat
+                & (torch.linalg.vector_norm(self.velocity_command_b[ids], dim=1) < 0.05)
+                & (self.time_left[ids] < flat_long_min_s)
+            )
+            flat_long_mask = flat_stand_elig & (torch.rand(len(ids), device=self.device) < flat_long_prob)
+            if bool(flat_long_mask.any()):
+                fls_ids = ids[flat_long_mask]
+                self.time_left[fls_ids] = torch.empty(
+                    len(fls_ids), device=self.device, dtype=self.time_left.dtype
+                ).uniform_(flat_long_min_s, flat_long_max_s)
 
         # Dedicated +X high-speed charging commands on ramp_jump_drop (1.8..3.0 m/s) &
         # mountain_platform_gap (1.85..2.65 m/s, disjoint from >=2.8 m/s flat sprints!).
@@ -1110,3 +1160,7 @@ class ThunderRLGymVelocityCommandCfg(RLGymVelCommandCfg):
     flat_omni_strafe_prob: float = FLAT_OMNI_STRAFE_PROB
     flat_pure_yaw_band_prob: float = FLAT_PURE_YAW_BAND_PROB
     omni_to_stop_snap_prob: float = OMNI_TO_STOP_SNAP_PROB
+    flat_long_standstill_prob: float = FLAT_LONG_STANDSTILL_PROB
+    flat_long_standstill_fresh_prob: float = FLAT_LONG_STANDSTILL_FRESH_PROB
+    flat_long_standstill_min_s: float = FLAT_LONG_STANDSTILL_MIN_S
+    flat_long_standstill_max_s: float = FLAT_LONG_STANDSTILL_MAX_S

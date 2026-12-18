@@ -37,6 +37,8 @@ from ..config import (
     FLAT_DIAG_BALANCE_MAX_PENALTY,
     FLAT_DIAG_FORCE_DEADBAND_N,
     FLAT_DIAG_FORCE_SCALE_N,
+    FLAT_DIAG_MAX_CALF_RAD,
+    FLAT_DIAG_MAX_CALF_WEIGHT,
     FLAT_LATERAL_SMOOTHNESS_SCALE,
     FLAT_LEG_TORQUE_STRAIGHT_SCALE,
     FLAT_MOVE_HIP_FRONT_OUTWARD_SCALE,
@@ -3974,12 +3976,16 @@ def flat_wheel_torque_fight_l2(
 def flat_straight_diag_balance_l2(
     env,
     sensor_cfg,
+    asset_cfg=None,
     command_name: str = "base_velocity",
     force_threshold: float = 10.0,
     force_deadband_n: float = FLAT_DIAG_FORCE_DEADBAND_N,
     force_scale_n: float = FLAT_DIAG_FORCE_SCALE_N,
     action_deadband: float = FLAT_DIAG_ACTION_DEADBAND,
     action_weight: float = FLAT_DIAG_ACTION_WEIGHT,
+    max_calf_rad: float | None = None,
+    max_calf_weight: float = FLAT_DIAG_MAX_CALF_WEIGHT,
+    calf_signs: tuple[float, ...] = (1.0, -1.0, -1.0, 1.0),
     flat_lateral_min_vy: float = FLAT_ROLLING_LOCK_MAX_VY_MPS,
     shove_tilt_deg: float = FLAT_ROLLING_LOCK_SHOVE_TILT_DEG,
     max_penalty: float = FLAT_DIAG_BALANCE_MAX_PENALTY,
@@ -3987,9 +3993,12 @@ def flat_straight_diag_balance_l2(
     """Close the 4-wheel static-indeterminacy diagonal pumping nullspace strictly on straight local flat.
 
     Penalizes (1) grounded diagonal normal-force imbalance ``|(F_FR + F_RL) - (F_FL + F_RR)|``
-    (which is mathematically orthogonal to both fore-aft and left-right off-center cargo shifts!)
-    and (2) leg action-target L/R anti-symmetry ``(a_R + a_L)`` above a small deadband (clearing
-    off-center cargo trim while crushing 15-deg 3.7 Hz diagonal TGT pumping and -2.5 deg static bias).
+    (which is mathematically orthogonal to both fore-aft and left-right off-center cargo shifts!),
+    (2) leg action-target L/R anti-symmetry ``(a_R + a_L)`` above a small deadband (clearing
+    off-center cargo trim while crushing 15-deg 3.7 Hz diagonal TGT pumping and -2.5 deg static bias),
+    and (3) straight-flat calf over-extension beyond ``max_calf_rad`` (2.08 rad / 119.2 deg), blocking
+    the delayed heavy-load straight-leg stiffness singularity at ~122-125 deg while leaving 0 kg (112.3 deg)
+    and loaded nominal (118.7 deg) completely untouched.
     Strictly 0.0 on stairs (releases 20 cm before Step 1), slopes, omni strafe/yaw, air/landing, and shoves.
     """
     sensor_data = env.scene.sensors[sensor_cfg.name].data
@@ -4031,12 +4040,40 @@ def flat_straight_diag_balance_l2(
             exc_a = ((right_a + left_a).abs() - float(action_deadband)).clamp_min(0.0)
             cost_a = float(action_weight) * (0.25 * exc_a.sum(dim=1) + exc_a.square().sum(dim=1))
 
+    cost_calf = torch.zeros_like(cost_f)
+    if asset_cfg is not None and max_calf_rad is not None and float(max_calf_weight) > 0.0:
+        c_robot = env.scene[asset_cfg.name]
+        c_ids = tuple(asset_cfg.joint_ids)
+        q_c = tensor(c_robot.data.joint_pos)[:, c_ids]
+        joint_names = getattr(c_robot, "joint_names", None)
+        cache = _robot_cache(c_robot)
+        ckey = (
+            "flat_diag_calf_signs_v1",
+            c_ids,
+            tuple(joint_names) if joint_names is not None else None,
+            tuple(calf_signs),
+            q_c.device,
+            q_c.dtype,
+        )
+        signs = cache.get(ckey)
+        if signs is None:
+            if joint_names is not None and all(
+                joint_names[idx].startswith(("fr_", "fl_", "rr_", "rl_")) for idx in c_ids
+            ):
+                sign_list = [(1.0 if joint_names[idx].startswith(("fr_", "rl_")) else -1.0) for idx in c_ids]
+            else:
+                sign_list = list(calf_signs[: len(c_ids)])
+            signs = q_c.new_tensor(sign_list)
+            cache[ckey] = signs
+        u_c = (q_c * signs - float(max_calf_rad)).clamp_min(0.0) / 0.10
+        cost_calf = float(max_calf_weight) * (0.25 * u_c.sum(dim=1) + u_c.square().sum(dim=1))
+
     gate = _flat_rolling_lock_gate(
         env, command_name, max_vy_mps=flat_lateral_min_vy, shove_tilt_deg=shove_tilt_deg, dtype=dt
     )
     if gate is None:
         gate = torch.ones_like(cost_f)
-    total = (cost_f + cost_a).clamp(max=float(max_penalty)) * gate * all4_gnd.to(dtype=dt)
+    total = (cost_f + cost_a + cost_calf).clamp(max=float(max_penalty)) * gate * all4_gnd.to(dtype=dt)
     ep_len = getattr(env, "episode_length_buf", None)
     if ep_len is not None:
         total = torch.where(ep_len >= 2, total, torch.zeros_like(total))

@@ -13,7 +13,7 @@ import numpy as np
 import torch
 
 # Release version, task & schema identifiers
-VERSION = "0.0.18b"
+VERSION = "0.0.18c"
 LOCOMOTION_TASK_ID = "Thunder-Locomotion-v0"
 LEGACY_TASK_ID = "Thunder-Newpose-Newton3-v0"
 EXPERIMENT_NAME = "thunder_locomotion"
@@ -160,7 +160,7 @@ PURE_YAW_SPIN_MAX_RAD_S = 2.4              # Puts +-2.0 rad/s squarely inside tr
 STANDSTILL_TO_YAW_SNAP_PROB = 0.35         # Direct (0,0,0) -> (0,0,+-wz) step-snap chance on burst terrains (leaves room for sprint step launches)
 STANDSTILL_TO_YAW_SNAP_MIN_RAD_S = 1.0
 STANDSTILL_TO_YAW_SNAP_MAX_RAD_S = 2.4     # Covers +-2.0..+-2.4 rad/s standstill pure-yaw snaps cleanly
-STANDSTILL_TO_SPRINT_SNAP_PROB = 0.35      # Direct (0,0,0) -> (+2.0..+3.8,0,0) straight flat step-launch snap curing Student MoE reverse attractor
+STANDSTILL_TO_SPRINT_SNAP_PROB = 0.45      # Direct (0,0,0) -> (+2.0..+3.8,0,0) straight flat step-launch snap restoring 0->3.0 step sprint
 STANDSTILL_TO_SPRINT_MIN_MPS = 2.0
 STANDSTILL_TO_SPRINT_MAX_MPS = 3.8
 STANDSTILL_TO_STRAFE_SNAP_PROB = 0.28      # Direct (0,0,0) -> (0,+-0.30..1.00,0) flat standstill-to-strafe snap eliminating |vy|>0.6 in-place twitch
@@ -172,6 +172,10 @@ FLAT_OMNI_STRAFE_PROB = 0.32               # 32% of flat non-burst moving resamp
 FLAT_PURE_YAW_BAND_PROB = 0.18             # 18% of flat non-burst moving resamples cover full +-0.35..2.20 rad/s pure-yaw spectrum
 FLAT_HIGH_SPEED_STRAIGHT_PROB = 0.18       # 18% pure straight flat sprints (vx=+2.0..+3.6 / -2.0..-1.5, vy=wz=0) immunizing (v=0,cmd=3.0) step launch!
 OMNI_TO_STOP_SNAP_PROB = 0.24              # 24% of flat resamples from active lateral/pure-yaw snap directly to (0,0,0) for velvet zero-jolt stops
+FLAT_LONG_STANDSTILL_PROB = 0.45           # Extend 45% of flat standstill holds to 6.5-10.5 s exposing late t>6.5 s +20 kg creep/buckling
+FLAT_LONG_STANDSTILL_FRESH_PROB = 0.08     # 8% of flat non-burst moving resamples snap directly to pure (0,0,0) for 6.5-10.5 s long hold
+FLAT_LONG_STANDSTILL_MIN_S = 6.5           # Covers delayed t=6.5-9.5 s straight-leg relaxation oscillation onset cleanly inside training
+FLAT_LONG_STANDSTILL_MAX_S = 10.5          # Upper long-standstill hold window (s) on flat ground (0 on stairs/slopes)
 STAIR_MID_STOP_PROB = 0.12                 # Legacy mid-stair stop-and-go probability retained for CLI/unit compatibility
 STAIR_MID_STOP_MIN_S = 1.5
 STAIR_MID_STOP_MAX_S = 2.5
@@ -219,7 +223,7 @@ STAIR_STANDSTILL_GRACE_S = 0.45            # Free post-e-stop braking & single s
 STAIR_STANDSTILL_MAX_PENALTY = 6.0         # Per-env cap on stair standstill hold penalty
 STAIR_STALL_PENALTY_WEIGHT = -4.2          # Strong anti-freeze guard un-freezing dn17_095 & dn24 top edges immediately on 13u warmstart
 STAIR_STALL_STAIRS_UP_SCALE = 1.00         # Neutral 1.00x (-4.20 eff; 14o sweet spot without rushing blind Step-1 approaches)
-STAIR_STALL_SCREE_SCALE = 0.75             # Strong uphill progress drive on 28-deg wet scree (-3.15 eff) using full rear-wheel grip
+STAIR_STALL_SCREE_SCALE = 1.15             # High-authority uphill drive on 28-deg wet scree (-4.83 eff) unlocking unused +80 N rear grip
 STAIR_STALL_SLOPE_UP_SCALE = 0.60          # Smooth uphill progress drive on steep hf_pyramid_slope_inv (-2.52 eff)
 STAIR_STALL_SLOPE_PROGRESS_RATIO = 0.72    # Zero slope stall penalty once climbing >=72% of commanded speed
 STAIR_STALL_MIN_CMD_MPS = 0.10             # Covers slow 0.15 m/s stair creep while keeping standing/e-stop strictly exempt
@@ -233,7 +237,7 @@ YAW_STALL_FLAT_HIGH_YAW_SCALE = 1.50       # Flat-only 1.5x (-2.25 eff) boost st
 YAW_STALL_STAIR_SCALE = 2.5                # Strong 2.5x (-3.75) stair spot-yaw unlock breaking mid-stair riser freeze
 YAW_STALL_STAIR_PROGRESS_RATIO = 0.65      # Require >=65% commanded yaw rate on stairs (blocks 4-wheel scrubbing trap on gentle 0.5-0.6 rad/s & 24 cm turns)
 YAW_STALL_STAIR_MOVING_SCALE = 1.5         # 1.5x (-2.25) stair moving-turn stall guard breaking the 5-14% moving-stair-turn lock (0 on flat)
-FLAT_VEL_STALL_PENALTY_WEIGHT = -2.0       # Breaks flat |vy|>=0.25 omni strafe deadzone (>0.20s grace) & flat |vx|>=1.50 sprint plateau (>1.0s grace); 0 on stairs/standing/C5_01!
+FLAT_VEL_STALL_PENALTY_WEIGHT = -2.6       # Stronger flat sprint (>1.0s grace) & omni strafe (>0.20s grace) anti-stall restoring 0->3.0 step sprint; 0 on stairs/standing/C5_01!
 FLAT_VEL_STALL_MIN_VY_MPS = 0.25           # Covers pure lateral +-0.3..1.0 & 4-quadrant diagonals (0 on straight flat cruise)
 FLAT_VEL_STALL_VY_PROGRESS_RATIO = 0.72    # Zero lateral stall penalty once |vy| reaches >=72% in right sign (lifts vy=+-1.0 from 86% -> 95%+)
 FLAT_VEL_STALL_MIN_VX_MPS = 1.50           # High-speed flat sprint anti-sandbagging threshold (exempts C5_01 slick tile <=1.0 m/s!)
@@ -476,13 +480,15 @@ STAIRS_POSTURE_PITCH_CLAMP_RAD = 0.62        # +-35.5 deg pitch clamp for gravit
 FRESH_STAIRS_DOWN_SYMMETRY_SCALE = 0.0       # Zero L/R symmetry lock on stairs_down so alternating legs step cleanly under hips without tug-of-war
 FRESH_STAIRS_UP_SYMMETRY_SCALE = 0.06        # 0.06x (-0.228 eff) L/R symmetry on straight stairs_up keeping exact stair stepping while flat gets -3.80
 FRESH_SCREE_SYMMETRY_SCALE = 0.25            # Mild 0.25x (-0.95 eff) L/R coherence on scree slopes while letting wheels conform over staggered cobbles
-# Straight-flat 4-wheel static-nullspace anti-oscillation guard (v0.0.18b-test: kills 3.7 Hz diagonal pumping & -2.5 deg bias)
-FLAT_STRAIGHT_DIAG_BALANCE_WEIGHT = -0.85    # Strictly on local_flat straight 4-wheel stance (0 on stairs/slopes/omni/shoves)
-FLAT_DIAG_FORCE_DEADBAND_N = 35.0            # Load-scaled diagonal force deadband |(F_FR+F_RL)-(F_FL+F_RR)| (orthogonal to off-center cargo!)
-FLAT_DIAG_FORCE_SCALE_N = 100.0              # Normalized scale for grounded diagonal force imbalance
-FLAT_DIAG_ACTION_DEADBAND = 0.10             # ~1.4 deg L/R target deadband clearing off-center cargo trim while crushing 15 deg TGT pumping
-FLAT_DIAG_ACTION_WEIGHT = 1.25               # Multiplier on L/R action-target asymmetry (a_R + a_L) inside flat_straight_diag_balance_l2
-FLAT_DIAG_BALANCE_MAX_PENALTY = 12.0         # Per-env cap bounding rare transient spikes
+# Straight-flat 4-wheel static-nullspace & calf-overextension anti-oscillation guard (v0.0.18c-test: kills delayed t>6.5s +20 kg buckling & 3.7 Hz pumping)
+FLAT_STRAIGHT_DIAG_BALANCE_WEIGHT = -1.60    # Strictly on local_flat straight 4-wheel stance (0 on stairs/slopes/omni/shoves)
+FLAT_DIAG_FORCE_DEADBAND_N = 12.0            # Load-scaled diagonal force deadband (16.9 N @ +20 kg: catches 27-38 N seed at t=4-6 s, orthogonal to off-center cargo!)
+FLAT_DIAG_FORCE_SCALE_N = 70.0               # Tighter normalized scale for grounded diagonal force imbalance
+FLAT_DIAG_ACTION_DEADBAND = 0.05             # ~0.7 deg L/R target deadband clearing 0.04 off-center cargo trim while crushing diagonal TGT pumping
+FLAT_DIAG_ACTION_WEIGHT = 1.80               # Stronger multiplier on L/R action-target asymmetry (a_R + a_L) inside flat_straight_diag_balance_l2
+FLAT_DIAG_MAX_CALF_RAD = 2.08                # 119.2 deg straight-flat calf ceiling: free at 112.3 deg (0 kg) & 118.7 deg (+20 kg), blocks 122-125 deg buckling singularity!
+FLAT_DIAG_MAX_CALF_WEIGHT = 1.50             # Smooth linear+quadratic ceiling overpowering 4x flat torque savings above 2.08 rad (0 on stairs/slopes/omni)
+FLAT_DIAG_BALANCE_MAX_PENALTY = 18.0         # Per-env cap preserving live gradient on 1000 N diagonal snaps & >125 deg creep
 # Steep-slope fore-aft wheelbase sprawl & crouch guard (v0.0.18b-test: pulls 107 cm scree split -> 75-84 cm & lifts 40 -> 44 cm)
 STEEP_SLOPE_SPRAWL_GUARD_WEIGHT = -4.5       # Active strictly on non-flat steep slopes (hf_pyramid_slope/_inv + mountain_scree_slope)
 STEEP_SLOPE_MAX_FRONT_REACH_M = 0.16         # Free up to +16 cm ahead of hip (clears nominal +11.3 & uphill lean +3.3; crushes +27.5 cm sprawl)
