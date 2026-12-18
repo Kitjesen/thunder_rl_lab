@@ -514,8 +514,13 @@ class ThunderRLGymVelocityCommand(TerrainProgress, RLGymVelCommand):
         flat_omni_prob = float(getattr(self.cfg, "flat_omni_strafe_prob", FLAT_OMNI_STRAFE_PROB))
         flat_yaw_prob = float(getattr(self.cfg, "flat_pure_yaw_band_prob", FLAT_PURE_YAW_BAND_PROB))
         flat_sprint_prob = float(getattr(self.cfg, "flat_high_speed_straight_prob", FLAT_HIGH_SPEED_STRAIGHT_PROB))
-        flat_long_fresh_prob = float(
-            getattr(self.cfg, "flat_long_standstill_fresh_prob", FLAT_LONG_STANDSTILL_FRESH_PROB)
+        flat_bursts_active = getattr(self.cfg, "enable_aggressive_bursts", False) and (
+            speed_iter >= float(getattr(self.cfg, "aggressive_burst_min_speed_iter", 0.0))
+        )
+        flat_long_fresh_prob = (
+            float(getattr(self.cfg, "flat_long_standstill_fresh_prob", FLAT_LONG_STANDSTILL_FRESH_PROB))
+            if flat_bursts_active
+            else 0.0
         )
         flat_long_min_s = float(getattr(self.cfg, "flat_long_standstill_min_s", FLAT_LONG_STANDSTILL_MIN_S))
         flat_long_max_s = max(
@@ -660,7 +665,11 @@ class ThunderRLGymVelocityCommand(TerrainProgress, RLGymVelCommand):
 
         # Extend a substantial share of flat standstill holds to 6.5-10.5 s so delayed t>6.5 s
         # straight-leg calf creep & heavy-load diagonal buckling are fully exposed during training.
-        flat_long_prob = float(getattr(self.cfg, "flat_long_standstill_prob", FLAT_LONG_STANDSTILL_PROB))
+        flat_long_prob = (
+            float(getattr(self.cfg, "flat_long_standstill_prob", FLAT_LONG_STANDSTILL_PROB))
+            if flat_bursts_active
+            else 0.0
+        )
         if flat_long_prob > 0.0:
             flat_stand_elig = (
                 on_flat
