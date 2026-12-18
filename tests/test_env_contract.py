@@ -378,6 +378,7 @@ class FullContractTest(unittest.TestCase):
         from thunder_lab3.tasks.thunder.config import (
             FRESH_ASYMMETRIC_MAX_ROLL_DEG,
             FRESH_FLAT_PITCH_DEG,
+            FRESH_FLAT_PITCH_MAX_COST,
             FRESH_FLAT_PITCH_SCALE,
             FRESH_MANEUVER_MAX_ROLL_DEG,
             FRESH_SMOOTH_WHEEL_AIRBORNE_TURN_CMD,
@@ -409,7 +410,8 @@ class FullContractTest(unittest.TestCase):
             'asymmetric_max_roll_deg':FRESH_ASYMMETRIC_MAX_ROLL_DEG,
             'asymmetric_terrains':mdp.ASYMMETRIC_SPLIT_TERRAINS,
             'flat_pitch_deg':FRESH_FLAT_PITCH_DEG,
-            'flat_pitch_scale':FRESH_FLAT_PITCH_SCALE})
+            'flat_pitch_scale':FRESH_FLAT_PITCH_SCALE,
+            'flat_pitch_max_cost':FRESH_FLAT_PITCH_MAX_COST})
         self.assertFalse(hasattr(old,'excess_tilt_l2'))
         self.assertIs(fresh.lin_vel_z_l2.func,mdp.non_climbing_lin_vel_z_l2)
         self.assertEqual(fresh.lin_vel_z_l2.weight,-2.)
@@ -2439,7 +2441,7 @@ class FullContractTest(unittest.TestCase):
             pass
 
         # Envs: 0=offset_pavers (+0.25m left drift), 1=offset_pavers (-0.25m right drift, exact mirror!),
-        #       2=deep_trench (+0.02m within 3cm deadband -> 0.0), 3=flat (+0.50m drift -> 0.0 off course)
+        #       2=deep_trench (+0.02m within 3cm deadband -> 0.0), 3=off_course_test (+0.50m drift -> 0.0 off course)
         q0 = torch.tensor([[0.0, 0.0, 0.0, 1.0]] * 4)
         g_up = torch.tensor([[0.0, 0.0, -1.0]] * 4)
         pos0 = torch.tensor([[1.0, 0.0, 0.43], [1.0, 0.0, 0.43], [1.0, 0.0, 0.43], [1.0, 0.0, 0.43]])
@@ -2450,7 +2452,7 @@ class FullContractTest(unittest.TestCase):
         )))
         sc.terrain = NS(
             cfg=NS(terrain_type='generator', terrain_generator=NS(sub_terrains={
-                'offset_pavers': None, 'deep_trench': None, 'flat': None,
+                'offset_pavers': None, 'deep_trench': None, 'off_course_test': None,
             })),
             terrain_types=torch.tensor([0, 0, 1, 2]),
         )
@@ -2468,7 +2470,7 @@ class FullContractTest(unittest.TestCase):
         masks = {
             'offset_pavers': torch.tensor([True, True, False, False]),
             'deep_trench': torch.tensor([False, False, True, False]),
-            'flat': torch.tensor([False, False, False, True]),
+            'off_course_test': torch.tensor([False, False, False, True]),
         }
         kw = dict(
             terrains=STAIR_STRAIGHT_COURSE_TERRAINS,
@@ -3559,6 +3561,7 @@ class FullContractTest(unittest.TestCase):
             FRESH_ASYMMETRIC_MAX_ROLL_DEG,
             FRESH_BASE_BELLY_CONTACT_WEIGHT,
             FRESH_FLAT_PITCH_DEG,
+            FRESH_FLAT_PITCH_MAX_COST,
             FRESH_FLAT_PITCH_SCALE,
             FRESH_HEIGHT_L1_SCALE,
             FRESH_HIP_FLAT_MOVE_DEADBAND_RAD,
@@ -3567,11 +3570,16 @@ class FullContractTest(unittest.TestCase):
             FRESH_LOCAL_FLAT_LEG_LOCK_FLAT_SCALE,
             FRESH_LOCAL_FLAT_LEG_LOCK_L2_WEIGHT,
             MIRROR_LOSS_L1_SCALE,
+            STAIR_STRAIGHT_COURSE_TERRAINS,
+            STAIR_STRAIGHT_FIRM_TERRAINS,
         )
-        self.assertAlmostEqual(FRESH_FLAT_PITCH_DEG, 1.0, places=6)
-        self.assertAlmostEqual(FRESH_FLAT_PITCH_SCALE, 8.0, places=6)
+        self.assertIn('flat', STAIR_STRAIGHT_COURSE_TERRAINS)
+        self.assertIn('flat', STAIR_STRAIGHT_FIRM_TERRAINS)
+        self.assertAlmostEqual(FRESH_FLAT_PITCH_DEG, 1.5, places=6)
+        self.assertAlmostEqual(FRESH_FLAT_PITCH_SCALE, 4.0, places=6)
+        self.assertAlmostEqual(FRESH_FLAT_PITCH_MAX_COST, 0.15, places=6)
         self.assertAlmostEqual(FRESH_LOCAL_FLAT_LEG_LOCK_L2_WEIGHT, -1.5, places=6)
-        self.assertAlmostEqual(FRESH_LOCAL_FLAT_LEG_LOCK_FLAT_SCALE, 2.0, places=6)
+        self.assertAlmostEqual(FRESH_LOCAL_FLAT_LEG_LOCK_FLAT_SCALE, 1.5, places=6)
         self.assertAlmostEqual(FRESH_HIP_SMOOTH_DEADBAND_RAD, 0.045, places=6)
         self.assertAlmostEqual(FRESH_HIP_FLAT_MOVE_DEADBAND_RAD, 0.015, places=6)
         self.assertAlmostEqual(FRESH_HIP_SPLAY_L2_WEIGHT, -3.0, places=6)
@@ -3580,28 +3588,34 @@ class FullContractTest(unittest.TestCase):
         self.assertAlmostEqual(FRESH_HEIGHT_L1_SCALE, 0.10, places=6)
         self.assertAlmostEqual(MIRROR_LOSS_L1_SCALE, 0.07, places=6)
 
-        # Verify flat_pitch_deg/scale acts ONLY on flat (not offset_pavers or pyramid_stairs_inv)
+        # Verify flat_pitch_deg/scale/max_cost acts ONLY on steady flat (bypassed during braking transient_timer > 0)
         p5 = math.radians(5.0)
-        p08 = math.radians(0.8)
+        p18 = math.radians(18.0)
         p20 = math.radians(-20.0)
         grav = torch.tensor([
-            [math.sin(p5), 0.0, -math.cos(p5)],
-            [math.sin(p08), 0.0, -math.cos(p08)],
-            [math.sin(p5), 0.0, -math.cos(p5)],
-            [math.sin(p20), 0.0, -math.cos(p20)],
+            [math.sin(p5), 0.0, -math.cos(p5)],   # 0: flat steady (5 deg -> 4*(3.5 deg)^2)
+            [math.sin(p18), 0.0, -math.cos(p18)], # 1: flat steady extreme (capped at 0.15)
+            [math.sin(p5), 0.0, -math.cos(p5)],   # 2: flat braking transient -> falls back to level_pitch (2*(2.5 deg)^2)
+            [math.sin(p5), 0.0, -math.cos(p5)],   # 3: offset_pavers -> level_pitch (2*(2.5 deg)^2)
+            [math.sin(p20), 0.0, -math.cos(p20)], # 4: pyramid_stairs_inv -> 0.0
         ], dtype=torch.float32)
         class _Scene(dict):
             pass
         sc = _Scene(robot=NS(data=NS(projected_gravity_b=NS(torch=grav))))
         sc.terrain = NS(
             cfg=NS(terrain_type='generator', terrain_generator=NS(sub_terrains={'flat': None, 'offset_pavers': None, 'pyramid_stairs_inv': None})),
-            terrain_types=torch.tensor([0, 0, 1, 2]),
+            terrain_types=torch.tensor([0, 0, 0, 1, 2]),
         )
-        env_p = NS(scene=sc, num_envs=4, device='cpu', command_manager=None)
+        t_term = NS(transient_timer=torch.tensor([0.0, 0.0, 0.8, 0.0, 0.0]))
+        cmds_p = torch.tensor([[1.5, 0.0, 0.0]] * 5)
+        env_p = NS(
+            scene=sc, num_envs=5, device='cpu',
+            command_manager=NS(get_command=lambda _: cmds_p, get_term=lambda _: t_term),
+        )
         masks = {
-            'flat': torch.tensor([True, True, False, False]),
-            'offset_pavers': torch.tensor([False, False, True, False]),
-            'pyramid_stairs_inv': torch.tensor([False, False, False, True]),
+            'flat': torch.tensor([True, True, True, False, False]),
+            'offset_pavers': torch.tensor([False, False, False, True, False]),
+            'pyramid_stairs_inv': torch.tensor([False, False, False, False, True]),
         }
         with patch.object(mdp, 'get_terrain_masks', return_value=masks):
             out = mdp.excess_tilt_l2(
@@ -3609,12 +3623,14 @@ class FullContractTest(unittest.TestCase):
                 max_pitch_deg=42.0, max_roll_deg=1.5,
                 level_pitch_deg=2.5, level_pitch_scale=2.0,
                 level_terrains=('flat', 'offset_pavers'),
-                flat_pitch_deg=1.0, flat_pitch_scale=8.0,
+                command_name='base_velocity',
+                flat_pitch_deg=1.5, flat_pitch_scale=4.0, flat_pitch_max_cost=0.15,
             )
-        self.assertAlmostEqual(float(out[0]), 8.0 * (math.radians(5.0 - 1.0) ** 2), places=5)
-        self.assertAlmostEqual(float(out[1]), 0.0, places=6)
+        self.assertAlmostEqual(float(out[0]), 4.0 * (math.radians(5.0 - 1.5) ** 2), places=5)
+        self.assertAlmostEqual(float(out[1]), 0.15, places=6)
         self.assertAlmostEqual(float(out[2]), 2.0 * (math.radians(5.0 - 2.5) ** 2), places=5)
-        self.assertAlmostEqual(float(out[3]), 0.0, places=6)
+        self.assertAlmostEqual(float(out[3]), 2.0 * (math.radians(5.0 - 2.5) ** 2), places=5)
+        self.assertAlmostEqual(float(out[4]), 0.0, places=6)
 
         # Verify hip_deviation_l2 flat_move_deadband_rad: tightens ONLY moving flat (env 1), NOT standing flat (env 0) or moving slope (env 2)
         q_hip = torch.tensor([[-0.085, 0.085, 0.085, -0.085]] * 3)

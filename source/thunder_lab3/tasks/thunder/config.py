@@ -13,7 +13,7 @@ import numpy as np
 import torch
 
 # Release version, task & schema identifiers
-VERSION = "0.1.10"
+VERSION = "0.1.11"
 LOCOMOTION_TASK_ID = "Thunder-Locomotion-v0"
 LEGACY_TASK_ID = "Thunder-Newpose-Newton3-v0"
 EXPERIMENT_NAME = "thunder_locomotion"
@@ -183,8 +183,9 @@ FRESH_ASYMMETRIC_MAX_ROLL_DEG = 14.0     # v0.1.9: 14.0 deg roll clearance stric
 FRESH_ROLL_TILT_SCALE = 4.5              # v0.5.7+: firmer quadratic roll poise across all 9 terrains
 FRESH_LEVEL_PITCH_DEG = 2.5              # v0.5.6: razor-level +-2.5 deg horizontal pitch poise on macro-level terrains (flat/bumps/pavers/gutter/crossfall)
 FRESH_LEVEL_PITCH_SCALE = 2.0            # 2.0x pitch stiffness on macro-level terrains while keeping stairs/slopes free in [-42, +26] deg
-FRESH_FLAT_PITCH_DEG = 1.0               # v0.1.10: tight +-1.0 deg pitch poise strictly on flat ground (cures +6.9 deg nose-down at 1.0-2.5 m/s with zero non-flat shock!)
-FRESH_FLAT_PITCH_SCALE = 8.0             # v0.1.10: 8.0x (-80/rad^2) flat-only pitch stiffness beyond 1.0 deg (0 inside +-1.0 deg; pavers/stairs/slopes untouched)
+FRESH_FLAT_PITCH_DEG = 1.5               # v0.1.11: clean +-1.5 deg steady-cruise pitch poise strictly on flat ground (bypassed during 1.5s braking transients)
+FRESH_FLAT_PITCH_SCALE = 4.0             # v0.1.11: 4.0x (-40/rad^2) bounded flat-only steady-cruise pitch stiffness (zero braking shock!)
+FRESH_FLAT_PITCH_MAX_COST = 0.15         # v0.1.11: caps raw flat pitch cost at 0.15 (-1.5/step) so violent gusts/landings never spike value/KL
 FRESH_FLAT_ORIENTATION_L2_WEIGHT = -5.0  # Retained constant (unused in v0.5.0 FreshRewardsCfg)
 FRESH_TRACK_LIN_VEL_XY_WEIGHT = 3.5      # v0.7.12: +17% tracking dominance matching v0.7.1 fluidity (stalled net reward remains strictly < 0!)
 FRESH_TRACK_LIN_VEL_XY_STD = 0.50        # v0.1.8: restored v0.1.4 calm L7-L9 Gaussian (preserves 32/32 Teacher & 18/22cm fast entry; 620W alone cures timeouts!)
@@ -245,8 +246,8 @@ FRESH_STAIRS_DOWN_POSTURE_SCALE = 1.0        # Retained for helper/test compatib
 FRESH_POSTURE_L2_SCALE = 0.0                 # Pure L1 matching v0.2.5
 FRESH_LOCAL_FLAT_MAX_PTP_M = 0.03            # Height-scanner footprint ptp < 3 cm activates flat lock (covers stair/slope pit floors)
 FRESH_LOCAL_FLAT_X = (-0.5, 0.55)            # Frontmost 0.1m ray (+0.50m) releases Step-1 lock early enough for blind touch-and-lift
-FRESH_LOCAL_FLAT_LEG_LOCK_L2_WEIGHT = -1.5   # v0.1.10: restored v0.1.8 -1.5 on stair/slope pit floors (zero shock); flat gets 2.0x (-3.0) via FRESH_LOCAL_FLAT_LEG_LOCK_FLAT_SCALE
-FRESH_LOCAL_FLAT_LEG_LOCK_FLAT_SCALE = 2.0   # v0.1.10: 2.0x (-3.0) strictly on pure flat straight cruise (cures 29 deg rear-calf collapse at 2.0 m/s; turn_scale=0)
+FRESH_LOCAL_FLAT_LEG_LOCK_L2_WEIGHT = -1.5   # v0.1.11: proven v0.1.8 -1.5 on stair/slope pit floors (zero shock); flat gets 1.5x (-2.25) via FRESH_LOCAL_FLAT_LEG_LOCK_FLAT_SCALE
+FRESH_LOCAL_FLAT_LEG_LOCK_FLAT_SCALE = 1.5   # v0.1.11: gentle 1.5x (-2.25) strictly on pure flat straight cruise (paired with flat pure-straight command sampling; turn_scale=0)
 FRESH_LOCAL_FLAT_SYM_SCALE = 0.5             # Extra L/R mirror-symmetry weight on local flat when driving straight/standing
 FRESH_LOCAL_FLAT_TURN_SCALE = 0.0            # Fully releases flat thigh/calf POSE lock during active turning/sidestepping for crisp diagonal stepping
 FRESH_SMOOTH_SYMMETRY_WEIGHT = -0.80         # Retained constant (mirror_loss_coef=4.0 + local_flat_leg_lock_l2 enforce L/R symmetry)
@@ -352,6 +353,7 @@ STAIR_TRANSIENT_MIN_S = 1.8                  # Fast transient hold window (s) so
 STAIR_TRANSIENT_MAX_S = 3.2
 STAIR_STRAIGHT_COURSE_WEIGHT = -1.50         # v0.5.7+: firm +-1 deg deadband zero-crab heading hold on straight commands (0 on omni turns/strafe)
 STAIR_STRAIGHT_COURSE_TERRAINS = (
+    "flat",
     "pyramid_stairs_inv",
     "pyramid_stairs",
     "wide_stairs_up",
@@ -378,6 +380,7 @@ STAIR_STRAIGHT_YAW_L1_SCALE = 1.5
 STAIR_STRAIGHT_WZ_L2_SCALE = 1.8             # v0.7.9: restored exact v0.6.7/v0.7.7 stair yaw-rate damping (v0.7.8 2.3/1.3/0.5 deg choked blind L9 6/8->0/8)
 STAIR_STRAIGHT_VY_L2_SCALE = 1.0             # v0.7.9: restored exact v0.6.7/v0.7.7 side-slip damping (preserves 9.6 cm L9 leg lift; symmetry comes from L1+L2 mirror lock)
 STAIR_STRAIGHT_FIRM_TERRAINS = (
+    "flat",
     "pyramid_stairs",
     "wide_stairs_down",
     "single_curb_step",

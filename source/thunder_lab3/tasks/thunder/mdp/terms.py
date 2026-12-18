@@ -1353,6 +1353,7 @@ def excess_tilt_l2(
     asymmetric_terrains=None,
     flat_pitch_deg: float | None = None,
     flat_pitch_scale: float = 1.0,
+    flat_pitch_max_cost: float | None = None,
     flat_pitch_terrains=('flat',),
 ):
     """Quadratic penalty for pitch/roll exceeding comfortable stair/slope deadbands.
@@ -1436,9 +1437,21 @@ def excess_tilt_l2(
         pitch_cost = torch.where(on_level, level_cost, pitch_cost)
     if flat_pitch_deg is not None and flat_pitch_terrains:
         on_flat_p = _terrain_type_mask(env, flat_pitch_terrains)
+        if command_name is not None and getattr(env, 'command_manager', None) is not None:
+            get_term = getattr(env.command_manager, 'get_term', None)
+            if callable(get_term):
+                try:
+                    cmd_term = get_term(command_name)
+                    t_timer = getattr(cmd_term, 'transient_timer', None)
+                    if t_timer is not None:
+                        on_flat_p = on_flat_p & (tensor(t_timer) <= 0.0)
+                except Exception:
+                    pass
         pitch_abs = torch.atan2(g[:, 0].abs(), torch.hypot(g[:, 1], down))
         flat_excess = (pitch_abs - math.radians(flat_pitch_deg)).clamp_min(0.0)
         flat_cost = float(flat_pitch_scale) * flat_excess.square()
+        if flat_pitch_max_cost is not None:
+            flat_cost = flat_cost.clamp(max=float(flat_pitch_max_cost))
         pitch_cost = torch.where(on_flat_p, flat_cost, pitch_cost)
     return pitch_cost + roll_cost
 

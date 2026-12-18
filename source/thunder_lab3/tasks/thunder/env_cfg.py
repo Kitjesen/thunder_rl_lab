@@ -42,6 +42,7 @@ from .config import (
     FRESH_CLIMB_PITCH_DOWN_SCALE,
     FRESH_EXCESS_TILT_WEIGHT,
     FRESH_FLAT_PITCH_DEG,
+    FRESH_FLAT_PITCH_MAX_COST,
     FRESH_FLAT_PITCH_SCALE,
     FRESH_FLAT_POSTURE_SCALE,
     FRESH_FLAT_TURN_LEG_VEL_SCALE,
@@ -513,7 +514,8 @@ class FreshRewardsCfg(RewardsCfg):
                 'asymmetric_max_roll_deg':FRESH_ASYMMETRIC_MAX_ROLL_DEG,
                 'asymmetric_terrains':mdp.ASYMMETRIC_SPLIT_TERRAINS,
                 'flat_pitch_deg':FRESH_FLAT_PITCH_DEG,
-                'flat_pitch_scale':FRESH_FLAT_PITCH_SCALE})
+                'flat_pitch_scale':FRESH_FLAT_PITCH_SCALE,
+                'flat_pitch_max_cost':FRESH_FLAT_PITCH_MAX_COST})
     # Flat & local-flat rolling suspension discipline (straight flat/pit/slopes 4-wheel locked; flat turns/strafe diagonal stepping).
     joint_pos_penalty_l1=RewardTermCfg(func=mdp.flat_rolling_posture_l1,weight=FRESH_JOINT_POS_PENALTY_WEIGHT,
         params={'command_name':'base_velocity','asset_cfg':THIGH_CALF,
