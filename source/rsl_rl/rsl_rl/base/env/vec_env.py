@@ -211,7 +211,7 @@ class RslRlVecEnvWrapper(VecEnv):
 
         # Isaac Lab computes observations and rewards after its termination check. Catch
         # non-finite outputs here, before they are forwarded to the policy and rollout storage.
-        invalid_mask, invalid_sources = self._find_nonfinite_envs(obs, rewards)
+        invalid_mask, invalid_sources = self._find_nonfinite_envs(obs, rewards, extras)
 
         # Keep this key present on every step so the logger can aggregate this sparse
         # termination event over its logging window. The value is the fraction of
@@ -240,6 +240,19 @@ class RslRlVecEnvWrapper(VecEnv):
             terminated[invalid_mask] = True
             truncated = truncated.clone()
             truncated[invalid_mask] = False
+            final_obs = extras.get("final_obs")
+            if isinstance(final_obs, (dict, TensorDict)):
+                sanitized_final = {}
+                for fkey, fval in final_obs.items():
+                    if isinstance(fval, torch.Tensor) and (fval.is_floating_point() or fval.is_complex()):
+                        clean_val = fval.clone()
+                        clean_val[invalid_env_ids] = torch.nan_to_num(
+                            clean_val[invalid_env_ids], nan=0.0, posinf=0.0, neginf=0.0
+                        )
+                        sanitized_final[fkey] = clean_val
+                    else:
+                        sanitized_final[fkey] = fval
+                extras["final_obs"] = sanitized_final
 
             # The base environment has already passed its automatic-reset stage, so
             # reset the affected environments explicitly and return their fresh state.
@@ -275,9 +288,9 @@ class RslRlVecEnvWrapper(VecEnv):
         return obs, rewards, dones, extras
 
     def _find_nonfinite_envs(
-        self, obs: TensorDict, rewards: torch.Tensor
+        self, obs: TensorDict, rewards: torch.Tensor, extras: dict | None = None
     ) -> tuple[torch.Tensor, dict[str, torch.Tensor]]:
-        """Return per-environment masks for non-finite observations and rewards."""
+        """Return per-environment masks for non-finite observations, final_obs, and rewards."""
         invalid_mask = torch.zeros(self.num_envs, dtype=torch.bool, device=rewards.device)
         invalid_sources = {}
 
@@ -288,6 +301,18 @@ class RslRlVecEnvWrapper(VecEnv):
             source_name = "/".join(key) if isinstance(key, tuple) else key
             invalid_sources[f"obs/{source_name}"] = source_mask
             invalid_mask |= source_mask
+
+        final_obs = extras.get("final_obs") if isinstance(extras, dict) else None
+        if isinstance(final_obs, (dict, TensorDict)):
+            for key, value in final_obs.items():
+                if not isinstance(value, torch.Tensor) or not (value.is_floating_point() or value.is_complex()):
+                    continue
+                if value.shape[0] != self.num_envs:
+                    continue
+                source_mask = ~torch.isfinite(value).reshape(self.num_envs, -1).all(dim=1)
+                source_name = "/".join(key) if isinstance(key, tuple) else str(key)
+                invalid_sources[f"final_obs/{source_name}"] = source_mask
+                invalid_mask |= source_mask
 
         reward_mask = ~torch.isfinite(rewards).reshape(self.num_envs, -1).all(dim=1)
         invalid_sources["rewards"] = reward_mask

@@ -1645,10 +1645,10 @@ def bodyheight_low_yaw_wheel_drive_deficit_l2(
     yaw_signs = act_wh.new_tensor(axis_signs) * act_wh.new_tensor(side_signs)
     dir_signs = yaw_signs * wz_sign.unsqueeze(1)
     # Per-wheel squared deficit forces ALL 4 wheels symmetrically above static friction on dry floors,
-    # while backing off smoothly when wheels are already spinning fast (>12 rad/s) on slick mu=0.10-0.20 floors.
+    # while backing off smoothly only on true wet spinout (>18 rad/s) so dry 0.08 m spot-yaw keeps full drive.
     dq_wh = tensor(robot_data.joint_vel)[:, asset_cfg.joint_ids]
     dq_dir = dq_wh * dir_signs
-    slick_backoff = 1.0 - ((dq_dir.mean(dim=1) - 12.0) / 8.0).clamp(0.0, 0.75)
+    slick_backoff = 1.0 - ((dq_dir.mean(dim=1) - 18.0) / 12.0).clamp(0.0, 0.75)
     wheel_frac = ((act_wh * dir_signs) / float(ref_action)).clamp(-1.0, 1.0)
     drive_deficit_sq = (1.0 - wheel_frac).square().mean(dim=1) * slick_backoff
 
@@ -1955,7 +1955,7 @@ def bodyheight_wheel_slip_l2(
     wheel_radius: float = THUNDER_WHEEL_RADIUS_M,
     axis_signs: tuple[float, ...] = URDF_WHEEL_AXIS_SIGNS,
     deadband: float = 0.20,
-    planted_yaw_scale: float = 0.75,
+    planted_yaw_scale: float = 0.35,
     whisper_yaw_scale: float = 0.65,
     force_threshold: float = 10.0,
     max_penalty: float = 16.0,

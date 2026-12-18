@@ -325,12 +325,20 @@ def bodyheight_critic_frame(env) -> torch.Tensor:
         - 0.5
     ).clamp(-1.0, 1.0)
     kp, kd = actuator_ratios(robot, ids)
-    privileged = normalized_features(
-        robot.data.joint_acc.torch[:, ids],
-        robot.actuators.applied_effort.torch[:, ids],
-        sensor.data.net_normal_forces_w.torch[:, env._bodyheight_wheel_order],
-        env.episode_length_buf == 0,
+    acc = robot.data.joint_acc.torch[:, ids]
+    eff = robot.actuators.applied_effort.torch[:, ids]
+    fw = sensor.data.net_normal_forces_w.torch[:, env._bodyheight_wheel_order]
+    bad_env = (
+        (~torch.isfinite(acc)).any(dim=-1)
+        | (~torch.isfinite(eff)).any(dim=-1)
+        | (~torch.isfinite(fw)).reshape(env.num_envs, -1).any(dim=-1)
     )
+    has_bad = bool(bad_env.any().item())
+    if has_bad:
+        acc = torch.nan_to_num(acc, nan=0.0, posinf=0.0, neginf=0.0)
+        eff = torch.nan_to_num(eff, nan=0.0, posinf=0.0, neginf=0.0)
+        fw = torch.nan_to_num(fw, nan=0.0, posinf=0.0, neginf=0.0)
+    privileged = normalized_features(acc, eff, fw, env.episode_length_buf == 0)
     h_cmd = env.command_manager.get_command("body_height")
     if h_cmd.ndim == 1:
         h_cmd = h_cmd.unsqueeze(-1)
@@ -348,6 +356,10 @@ def bodyheight_critic_frame(env) -> torch.Tensor:
         dim=-1,
     ).clamp(-100.0, 100.0)
     result = torch.cat((core, height_scan, kp, kd, env._bodyheight_material_reader.read(), privileged), dim=-1)
-    if result.shape != (env.num_envs, BODYHEIGHT_CRITIC_DIM) or not torch.isfinite(result).all():
-        raise RuntimeError(f"Expected finite bodyheight critic obs [N,{BODYHEIGHT_CRITIC_DIM}], got {result.shape}")
+    if result.shape != (env.num_envs, BODYHEIGHT_CRITIC_DIM):
+        raise RuntimeError(f"Expected bodyheight critic obs [N,{BODYHEIGHT_CRITIC_DIM}], got {result.shape}")
+    if has_bad:
+        # Mark only affected env(s) non-finite so RslRlVecEnvWrapper._find_nonfinite_envs resets them cleanly.
+        result = result.clone()
+        result[bad_env, :] = float("nan")
     return result

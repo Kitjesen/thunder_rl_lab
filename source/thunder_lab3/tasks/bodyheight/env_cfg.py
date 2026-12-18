@@ -838,8 +838,8 @@ class ThunderBodyHeightEnvCfg(ManagerBasedRLEnvCfg):
         w_lim = float(BODYHEIGHT_WHEEL_CMD_LIMIT_RAD_S)
         self.actions.joint_vel.clip = {name: (-w_lim, w_lim) for name in JOINTS[12:]}
         configure_randomization(self)
-        # v0.5.1 terrain-aware reset-mode wet/peel/split-mu friction DR + damped rubber restitution + higher solver impratio
-        self.sim.physics.solver_cfg.impratio = 5
+        # v0.5.1 terrain-aware reset-mode wet/peel/split-mu friction DR + damped rubber restitution + balanced impratio=2
+        self.sim.physics.solver_cfg.impratio = 2
         self.events.randomize_rigid_body_material.mode = "reset"
         self.events.randomize_rigid_body_material.params.update(
             {
