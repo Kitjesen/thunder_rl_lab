@@ -6,6 +6,7 @@ promotion (no promotion on early termination), and per-terrain L9 / L7+ / up-dow
 """
 
 from copy import deepcopy
+import math
 
 import torch
 from isaaclab.utils import configclass
