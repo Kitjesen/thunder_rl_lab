@@ -546,10 +546,11 @@ class BodyHeightRewardsCfg:
             "command_name": "base_velocity",
             "height_command_name": "body_height",
             "flat_straight_scale": 3.8,
+            "sprint_straight_scale": 1.2,
             "turn_yaw_scale": 0.55,
-            "slope_scale": 0.35,
-            "climb_scale": 0.25,
-            "uneven_scale": 0.65,
+            "slope_scale": 0.15,
+            "climb_scale": 0.20,
+            "uneven_scale": 0.60,
             "lateral_std": 0.35,
             "hyper_scale": 0.15,
         },
@@ -579,12 +580,12 @@ class BodyHeightRewardsCfg:
     )
     wheel_torques_l2 = RewardTermCfg(
         func=bodyheight_wheel_torques_l2,
-        weight=-8.5e-4,
+        weight=-6.0e-4,
         params={
             "asset_cfg": WHEELS,
             "vel_command_name": "base_velocity",
             "height_command_name": "body_height",
-            "low_yaw_scale": 0.28,
+            "low_yaw_scale": 0.22,
         },
     )
     leg_joint_vel_l2 = RewardTermCfg(
@@ -603,26 +604,26 @@ class BodyHeightRewardsCfg:
     )
     joint_power = RewardTermCfg(
         func=bodyheight_joint_power,
-        weight=-9.5e-5,
+        weight=-8.0e-5,
         params={
             "asset_cfg": LEGS,
             "vel_command_name": "base_velocity",
             "height_command_name": "body_height",
             "neg_power_scale": 2.0,
-            "slope_scale": 0.25,
-            "climb_scale": 0.20,
+            "slope_scale": 0.20,
+            "climb_scale": 0.18,
             "hyper_scale": 0.15,
         },
     )
     wheel_power = RewardTermCfg(
         func=bodyheight_wheel_power,
-        weight=-8.0e-5,
+        weight=-5.5e-5,
         params={
             "asset_cfg": WHEELS,
             "vel_command_name": "base_velocity",
             "height_command_name": "body_height",
             "neg_power_scale": 1.8,
-            "low_yaw_scale": 0.40,
+            "low_yaw_scale": 0.35,
         },
     )
     regen_bus_power_barrier_l2 = RewardTermCfg(

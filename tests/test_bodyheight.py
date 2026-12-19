@@ -209,7 +209,7 @@ def test_bodyheight_config_and_fk_symmetry():
     assert abs(HIP_GRAVITY_DEADBAND_LOW_NM - 18.8) < 1e-6
     assert abs(HIP_GRAVITY_DEADBAND_HIGH_NM - 13.8) < 1e-6
     assert abs(SPLIT_FLOOR_FRICTION_PROB - 0.20) < 1e-6
-    assert abs(WHEEL_RS02_THERMAL_BARRIER_NM - 10.5) < 1e-6
+    assert abs(WHEEL_RS02_THERMAL_BARRIER_NM - 11.5) < 1e-6
     assert abs(WHEEL_RS02_THERMAL_SCALE_NM - 3.5) < 1e-6
     assert abs(HEIGHT_BUMP_MIN_M - 0.13) < 1e-6 and abs(HEIGHT_BUMP_MAX_M - 0.50) < 1e-6
     assert abs(HEIGHT_CLIMB_MIN_M - 0.36) < 1e-6 and abs(HEIGHT_CLIMB_MAX_M - 0.50) < 1e-6
