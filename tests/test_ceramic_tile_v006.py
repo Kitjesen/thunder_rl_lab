@@ -5599,13 +5599,13 @@ class CeramicTileV006IsaacLabTests(unittest.TestCase):
             self.assertGreater(c_stiff, c_flex + 0.8)
             q_pos[3, [2, 5, 8, 11]] = torch.tensor([1.20, -1.20, -1.20, 1.20])
 
-            # Verify v0.0.17b single-axle chasm-gap anti-plunge guard: on env 1 (ramp/gap, vx=2.0), when front
+            # Verify v0.0.17b/18d single-axle chasm-gap anti-plunge guard: on env 1 (ramp/gap, vx=2.0), when front
             # axle loses contact while rear axle stays grounded, extending front calves downward (2.25 rad)
-            # pays strong anti-plunge penalty while tucking up (1.55 rad <= 1.60) pays 0.0!
+            # pays strong anti-plunge penalty while tucking up (1.48 rad <= 1.52) pays 0.0!
             q_def[1, [2, 5, 8, 11]] = torch.tensor([1.96, -1.96, -1.96, 1.96])
             forces[1, :2, 2] = 0.0; forces[1, 2:, 2] = 200.0
             lv_w[1, 2] = 0.0
-            q_pos[1, [2, 5]] = torch.tensor([1.55, -1.55])
+            q_pos[1, [2, 5]] = torch.tensor([1.48, -1.48])
             rf_env.common_step_counter = 12; c_tuck = float(rf_term(rf_env, lcfg, wcfg)[1])
             q_pos[1, [2, 5]] = torch.tensor([2.25, -2.25])
             rf_env.common_step_counter = 13; c_plunge = float(rf_term(rf_env, lcfg, wcfg)[1])
