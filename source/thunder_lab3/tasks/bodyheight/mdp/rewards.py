@@ -57,6 +57,7 @@ from ..config import (
     PURE_YAW_TROT_MIN_HEIGHT_M,
     PURE_YAW_TROT_TARGET_AIR_S,
     PURE_YAW_UNLOAD_REF_FORCE_N,
+    RS04_COPPER_W_PER_NM2,
     STRAFE_STALL_MIN_CMD_MPS,
     STRAFE_STALL_TARGET_PROGRESS_RATIO,
     THIGH_ANTIFLIP_MAX_SIGNED_RAD,
@@ -760,7 +761,7 @@ def bodyheight_hip_torque_deadband_l2(
     vel_command_name: str = "base_velocity",
     sensor_cfg: SceneEntityCfg | None = None,
     balance_scale: float = HIP_TORQUE_BALANCE_SCALE,
-    flat_straight_scale: float = 1.4,
+    flat_straight_scale: float = 1.8,
     turning_scale: float = 0.20,
     max_penalty: float = 2000.0,
 ) -> torch.Tensor:
@@ -1799,20 +1800,59 @@ def bodyheight_leg_torques_l2(
     asset_cfg: SceneEntityCfg,
     command_name: str = "base_velocity",
     height_command_name: str = "body_height",
-    flat_straight_scale: float = 3.2,
+    flat_straight_scale: float = 3.8,
+    turn_yaw_scale: float = 0.55,
+    slope_scale: float = 0.35,
+    climb_scale: float = 0.25,
+    uneven_scale: float = 0.65,
     lateral_std: float = 0.35,
     hyper_scale: float = 0.15,
+    copper_w_per_nm2: float = RS04_COPPER_W_PER_NM2,
+    max_watts: float = 1500.0,
 ) -> torch.Tensor:
-    """Thigh/calf torque L2 preserving 3.2x straight eco-discipline <=3.6 m/s while releasing >3.6 m/s gallop thrust."""
-    raw = _thunder_terrain_aware_leg_torques_l2(
-        env,
-        asset_cfg=asset_cfg,
-        command_name=command_name,
-        flat_straight_scale=flat_straight_scale,
-        lateral_std=lateral_std,
+    """True RS04 I^2*R leg copper loss [W] across ALL 12 leg joints (hips + thighs + calves).
+
+    v0.5.3 unifies hips with thighs/calves in physical Watts (0.0544 * sum(tau^2)) so hip
+    antagonistic splay (+25..39 W in v0.5.2) gets the exact same per-Watt discipline as thigh/calf
+    on flat straight/standstill (3.8x), while relaxing smoothly on spot-yaw/strafe (0.55x),
+    steep slopes (0.35x), stairs/curbs/boxes (0.25x), and >3.6 m/s gallop (0.15x).
+    """
+    tau = tensor(env.scene[asset_cfg.name].data.applied_torque)[:, asset_cfg.joint_ids]
+    p_cu_w = (float(copper_w_per_nm2) * tau.square().sum(dim=1)).clamp(max=float(max_watts))
+
+    cmd = env.command_manager.get_command(command_name)
+    lat_sq = cmd[:, 1].square() + (0.5 * cmd[:, 2]).square()
+    straight_g = torch.exp(-lat_sq / (max(float(lateral_std), 1.0e-3) ** 2)).to(dtype=p_cu_w.dtype)
+
+    h_cmd = env.command_manager.get_command(height_command_name)[:, 0]
+    any_yaw_g = torch.maximum(planted_yaw_gate(h_cmd, cmd), high_whisper_yaw_gate(h_cmd, cmd)).to(dtype=p_cu_w.dtype)
+    strafe_g = strafe_motion_gate(h_cmd, cmd).to(dtype=p_cu_w.dtype)
+    active_turn_g = torch.maximum(any_yaw_g, strafe_g)
+
+    flat_mode = (1.0 + (float(flat_straight_scale) - 1.0) * straight_g) * (
+        1.0 - (1.0 - float(turn_yaw_scale)) * active_turn_g
     )
-    hg = _flat_hyper_sprint_gate(env, height_command_name, command_name, dtype=raw.dtype)
-    return raw * (1.0 - (1.0 - float(hyper_scale)) * hg)
+    hg = _flat_hyper_sprint_gate(env, height_command_name, command_name, dtype=p_cu_w.dtype)
+    flat_scale = flat_mode * (1.0 - (1.0 - float(hyper_scale)) * hg)
+
+    is_flat = _bodyheight_terrain_mask(env, ("flat",))
+    is_bump = _bodyheight_terrain_mask(env, ("speed_bump",))
+    is_slope = _bodyheight_terrain_mask(env, BODYHEIGHT_SLOPE_TERRAINS)
+    is_climb = _bodyheight_terrain_mask(env, BODYHEIGHT_CLIMB_TERRAINS)
+    scale = torch.where(
+        is_flat,
+        flat_scale,
+        torch.where(
+            is_bump,
+            torch.full_like(flat_scale, 1.0),
+            torch.where(
+                is_climb,
+                torch.full_like(flat_scale, float(climb_scale)),
+                torch.where(is_slope, torch.full_like(flat_scale, float(slope_scale)), float(uneven_scale)),
+            ),
+        ),
+    )
+    return p_cu_w * scale
 
 
 def bodyheight_joint_power(
@@ -1821,14 +1861,20 @@ def bodyheight_joint_power(
     vel_command_name: str = "base_velocity",
     height_command_name: str = "body_height",
     neg_power_scale: float = 2.0,
-    slope_scale: float = 0.30,
+    slope_scale: float = 0.25,
+    climb_scale: float = 0.20,
     hyper_scale: float = 0.15,
 ) -> torch.Tensor:
-    """Asymmetric leg mechanical power preserving ultra-low cruise power <=3.6 m/s while releasing slopes & gallop."""
+    """Asymmetric leg mechanical power preserving ultra-low cruise power <=3.6 m/s while releasing slopes, climbs & gallop."""
     raw = _thunder_asymmetric_joint_power(env, asset_cfg=asset_cfg, neg_power_scale=neg_power_scale)
     is_slope = _bodyheight_terrain_mask(env, BODYHEIGHT_SLOPE_TERRAINS)
+    is_climb = _bodyheight_terrain_mask(env, BODYHEIGHT_CLIMB_TERRAINS)
     hg = _flat_hyper_sprint_gate(env, height_command_name, vel_command_name, dtype=raw.dtype)
-    scale = torch.where(is_slope, float(slope_scale), 1.0 - (1.0 - float(hyper_scale)) * hg)
+    scale = torch.where(
+        is_climb,
+        float(climb_scale),
+        torch.where(is_slope, float(slope_scale), 1.0 - (1.0 - float(hyper_scale)) * hg),
+    )
     return raw * scale
 
 
@@ -1898,10 +1944,10 @@ def bodyheight_wheel_torques_l2(
     asset_cfg: SceneEntityCfg,
     vel_command_name: str = "base_velocity",
     height_command_name: str = "body_height",
-    low_yaw_scale: float = 0.22,
-    carve_scale: float = 0.25,
-    slope_scale: float = 0.15,
-    sprint_scale: float = 0.20,
+    low_yaw_scale: float = 0.28,
+    carve_scale: float = 0.28,
+    slope_scale: float = 0.12,
+    sprint_scale: float = 0.18,
     thermal_barrier_nm: float = WHEEL_RS02_THERMAL_BARRIER_NM,
     thermal_scale_nm: float = WHEEL_RS02_THERMAL_SCALE_NM,
     thermal_weight: float = 120.0,

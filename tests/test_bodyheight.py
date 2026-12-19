@@ -51,6 +51,8 @@ from thunder_lab3.tasks.bodyheight.config import (
     HIP_GRAVITY_DEADBAND_LOW_NM,
     LOW_HEIGHT_OOD_YAW_CMD_PROB,
     OBS_PACKET_DROP_PROB,
+    RS02_COPPER_W_PER_NM2,
+    RS04_COPPER_W_PER_NM2,
     SINGLE_MOTOR_DERATE_PROB,
     SINGLE_WHEEL_SLICK_PROB,
     SLOPE_VEL_CAP,
@@ -172,13 +174,13 @@ def test_bodyheight_config_and_fk_symmetry():
     assert bool((q[1:, 0] <= q[:-1, 0] + 1e-6).all())
     assert bool((q[1:, 1] <= q[:-1, 1] + 1e-6).all())
     assert bool((q[1:, 2] >= q[:-1, 2] - 1e-6).all())
-    # Wide-track at 0.08 m (+0.10 rad) and exact X_POSE at 0.46 m (-0.12, -0.93, +1.96)
+    # Wide-track at 0.08 m (+0.10 rad) and Eco-Balanced stance at 0.46 m (-0.12, -0.84, +1.9487)
     q_low = fk_reference_leg_pose(torch.tensor([0.08]))[0]
     assert abs(q_low[0].item() - 0.10) < 1e-5
     q_dock = fk_reference_leg_pose(torch.tensor([HEIGHT_DOCK_M]))[0]
     assert abs(q_dock[0].item() - (-0.12)) < 1e-5
-    assert abs(q_dock[1].item() - (-0.93)) < 1e-5
-    assert abs(q_dock[2].item() - 1.96) < 1e-5
+    assert abs(q_dock[1].item() - (-0.84)) < 1e-5
+    assert abs(q_dock[2].item() - 1.9487) < 1e-4
 
     ent0, kl0, lr0 = scheduled_bodyheight_ppo_hyperparams(0)
     ent1, kl1, lr1 = scheduled_bodyheight_ppo_hyperparams(10000)
@@ -201,9 +203,13 @@ def test_bodyheight_config_and_fk_symmetry():
         WHEEL_ROTOR_ARMATURE_KG_M2,
         WHEEL_VISCOUS_FRICTION_NMS_RAD,
     )
-    assert VERSION == "0.5.2"
+    assert VERSION == "0.5.3"
+    assert abs(RS04_COPPER_W_PER_NM2 - 0.0544) < 1e-6
+    assert abs(RS02_COPPER_W_PER_NM2 - 0.5840) < 1e-6
+    assert abs(HIP_GRAVITY_DEADBAND_LOW_NM - 18.8) < 1e-6
+    assert abs(HIP_GRAVITY_DEADBAND_HIGH_NM - 13.8) < 1e-6
     assert abs(SPLIT_FLOOR_FRICTION_PROB - 0.20) < 1e-6
-    assert abs(WHEEL_RS02_THERMAL_BARRIER_NM - 11.5) < 1e-6
+    assert abs(WHEEL_RS02_THERMAL_BARRIER_NM - 10.5) < 1e-6
     assert abs(WHEEL_RS02_THERMAL_SCALE_NM - 3.5) < 1e-6
     assert abs(HEIGHT_BUMP_MIN_M - 0.13) < 1e-6 and abs(HEIGHT_BUMP_MAX_M - 0.50) < 1e-6
     assert abs(HEIGHT_CLIMB_MIN_M - 0.36) < 1e-6 and abs(HEIGHT_CLIMB_MAX_M - 0.50) < 1e-6

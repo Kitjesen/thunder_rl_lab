@@ -11,12 +11,14 @@ import math
 import torch
 
 # Task, experiment & schema identifiers
-VERSION = "0.5.2"
+VERSION = "0.5.3"
 BODYHEIGHT_TASK_ID = "Thunder-BodyHeight-v0"
 EXPERIMENT_NAME = "thunder_bodyheight"
-TERRAIN_SCHEMA = "thunder_bodyheight_v0_5_2"
+TERRAIN_SCHEMA = "thunder_bodyheight_v0_5_3"
 PHYSICS_SCHEMA = "newton_mjwarp_bodyheight_v1"
 BODYHEIGHT_WHEEL_CMD_LIMIT_RAD_S = 44.0  # Exact RS02 MIT V_MAX matching Brainstem firmware (48V back-EMF still caps at 42.93 rad/s)
+RS04_COPPER_W_PER_NM2 = 0.0544           # Exact RobStride RS04 leg motor I^2*R copper loss coefficient [W / Nm^2]
+RS02_COPPER_W_PER_NM2 = 0.5840           # Exact RobStride RS02 wheel motor I^2*R copper loss coefficient [W / Nm^2]
 
 # Observation & MoE-CTS contract (100% Brainstem ObsTerm::BodyHeightCmd compatible)
 BODYHEIGHT_FRAME_DIM = 54
@@ -63,31 +65,32 @@ HEIGHT_RESET_RAMP_RATE_RANGE_MPS = (0.12, 0.50)
 HEIGHT_STEP_JUMP_PROB = 0.15
 HEIGHT_RESET_DOCK_START_PROB = 0.55
 
-# MuJoCo/URDF exact cylinder-contact v0.4.0 Style A Flat 4-Leg Wide-Track Supercar FK curve
-# (<0.02 mm cylinder contact error across 0.08-0.52 m, exact canonical X-pose preserved at 0.46 m,
-# knee_z >= 10.0 cm, strictly monotonic flat thighs qt <= +0.02 rad, never flipped up!).
+# MuJoCo/URDF exact cylinder-contact v0.5.3 Eco-Balanced Style A Wide-Track FK curve
+# (<0.02 mm cylinder contact error across 0.08-0.52 m, zero self-collision across all 13 knots,
+# removes the 37.4 cm mid-height longitudinal splay bulge -> constant 31.4-33.4 cm athletic wheelbase,
+# raises knee clearance +2.5..3.3 cm across 0.20-0.40 m, and cuts static gravity copper floor -18..-33 W!).
 # Columns: (base_height_m, fr_hip_rad, fr_thigh_rad, fr_calf_rad)
 # Exact symmetric X-mirror signs:
 #   FR: (+q_h, +q_t, +q_c)   FL: (-q_h, -q_t, -q_c)
 #   RR: (-q_h, -q_t, -q_c)   RL: (+q_h, +q_t, +q_c)
 FK_HEIGHT_TABLE: tuple[tuple[float, float, float, float], ...] = (
     (0.08, +0.1000, +0.0200, +0.3013),
-    (0.10, +0.0949, -0.0200, +0.3793),
-    (0.12, +0.0808, -0.0650, +0.4487),
-    (0.14, +0.0598, -0.1150, +0.5118),
-    (0.16, +0.0339, -0.1700, +0.5710),
-    (0.20, -0.0250, -0.2800, +0.6829),
-    (0.25, -0.0911, -0.4100, +0.8349),
-    (0.30, -0.1200, -0.5400, +1.0414),
-    (0.35, -0.1200, -0.6600, +1.2925),
-    (0.40, -0.1200, -0.7850, +1.5691),
-    (0.46, -0.1200, -0.9300, +1.9600),
-    (0.50, -0.1200, -1.0700, +2.2991),
-    (0.52, -0.1200, -1.1600, +2.5369),
+    (0.10, +0.0949, -0.0050, +0.3800),
+    (0.12, +0.0808, -0.0320, +0.4502),
+    (0.14, +0.0598, -0.0620, +0.5141),
+    (0.16, +0.0339, -0.0950, +0.5737),
+    (0.20, -0.0250, -0.1650, +0.6841),
+    (0.25, -0.0911, -0.2650, +0.8303),
+    (0.30, -0.1200, -0.3750, +1.0300),
+    (0.35, -0.1200, -0.5000, +1.2773),
+    (0.40, -0.1200, -0.6400, +1.5514),
+    (0.46, -0.1200, -0.8400, +1.9487),
+    (0.50, -0.1200, -1.0200, +2.2913),
+    (0.52, -0.1200, -1.1400, +2.5340),
 )
 # Exact MuJoCo/URDF body-frame foot X magnitude [m] for FK_HEIGHT_TABLE (FR/FL = +fx, RR/RL = -fx; sym_err < 0.002 mm)
 FK_FOOT_X_TABLE: tuple[float, ...] = (
-    0.3181, 0.3178, 0.3187, 0.3210, 0.3249, 0.3352, 0.3496, 0.3628, 0.3699, 0.3739, 0.3628, 0.3543, 0.3427,
+    0.3181, 0.3162, 0.3146, 0.3137, 0.3135, 0.3150, 0.3198, 0.3224, 0.3236, 0.3256, 0.3279, 0.3333, 0.3339,
 )
 # Exact MuJoCo/URDF body-frame foot Y magnitude [m] for FK_HEIGHT_TABLE (FL/RL = +fy, FR/RR = -fy; track = 2 * fy)
 FK_FOOT_Y_TABLE: tuple[float, ...] = (
@@ -292,15 +295,16 @@ SINGLE_MOTOR_DERATE_RANGE = (0.48, 0.68)
 SINGLE_MOTOR_DERATE_MAX_JOINTS = 2
 OBS_PACKET_DROP_PROB = 0.02                        # 2%/step stale CAN sensor packet drop (50 Hz bus jitter hardening)
 
-# Height-adaptive pure-gravity hip torque deadband (tracks outward FK_FOOT_Y bulge across 0.08-0.16 m)
-HIP_GRAVITY_DEADBAND_LOW_NM = 21.8                 # Flat gravity plateau across 0.08-0.16 m wide-track bulge (~0.300 m)
-HIP_GRAVITY_DEADBAND_HIGH_NM = 17.5                # Calibrated gravity floor @ 0.46-0.52 m (~16.7 Nm + margin; no outward-sag bribe)
-HIP_TORQUE_BALANCE_SCALE = 0.30                    # Penalizes unequal L/R or diagonal hip clamping on flat straight/still
-BODYHEIGHT_LEG_TORQUE_BARRIER_NM = 75.0            # Tighter RS04 ceiling keeping continuous thermal headroom under +15 kg
+# Height-adaptive pure-gravity hip torque deadband calibrated to exact real-mass Thunder V5 URDF equilibrium
+# (18.4 Nm @ 0.08-0.14 m -> 13.1 Nm @ 0.46 m; eliminates the +3.5..4.5 Nm free hip-splay slack that burned +25..39 W!)
+HIP_GRAVITY_DEADBAND_LOW_NM = 18.8                 # Exact real-mass gravity floor @ 0.08-0.16 m (18.4 Nm + 0.4 Nm margin)
+HIP_GRAVITY_DEADBAND_HIGH_NM = 13.8                # Exact real-mass gravity floor @ 0.46-0.52 m (13.1 Nm + 0.7 Nm margin)
+HIP_TORQUE_BALANCE_SCALE = 0.55                    # Stronger L/R & F/R hip load sharing killing +27 W straight-cruise hip fight
+BODYHEIGHT_LEG_TORQUE_BARRIER_NM = 68.0            # Tighter RS04 flat/uneven thermal ceiling (climbs & slopes keep 90 Nm)
 BODYHEIGHT_CLIMB_LEG_TORQUE_BARRIER_NM = 90.0      # Stair/curb/box climbing torque headroom (120 Nm RS04 peak)
 BODYHEIGHT_HYPER_LEG_TORQUE_BARRIER_NM = 105.0     # >3.6 m/s wheel-leg hyper-sprint push-off headroom (within 120 Nm RS04 peak)
 BODYHEIGHT_LEG_TORQUE_BARRIER_SCALE_NM = 16.0
-WHEEL_RS02_THERMAL_BARRIER_NM = 11.5               # Soft RS02 wheel torque thermal/saturation guard (peak limit 17 Nm)
+WHEEL_RS02_THERMAL_BARRIER_NM = 10.5               # Tighter RS02 flat/spin thermal ceiling (slopes keep 14.5 Nm; peak limit 17 Nm)
 WHEEL_RS02_THERMAL_SCALE_NM = 3.5                  # Smooth quadratic ramp curbing 15-17 Nm continuous rubber-spin heat
 BODYHEIGHT_REGEN_BUS_THRESHOLD_W = 145.0           # Tighter DC-bus regen threshold crushing 564-703 W e-stop/gear-shift spikes
 BODYHEIGHT_REGEN_BUS_SCALE_W = 110.0

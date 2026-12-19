@@ -273,12 +273,12 @@ class BodyHeightRewardsCfg:
     # Primary objectives: wide-range body-height tracking (0.08-0.52 m) + showcase omni velocity tracking
     track_body_height_exp = RewardTermCfg(
         func=track_body_height_exp,
-        weight=4.5,
+        weight=4.8,
         params={"command_name": "body_height"},
     )
     body_height_error_l2 = RewardTermCfg(
         func=body_height_error_l2,
-        weight=-1.80,
+        weight=-2.25,
         params={"command_name": "body_height"},
     )
     body_height_vz_tracking = RewardTermCfg(
@@ -535,29 +535,29 @@ class BodyHeightRewardsCfg:
         },
     )
 
-    # Hardware-safe ultra-low power, copper-heat, torque, transient regen & limits for 49.15 kg Thunder V5 (v0.4.3)
-    # 3.2x straight torque discipline targets THIGH_CALF only; hips use calibrated load-adaptive gravity deadband + light baseline.
+    # Hardware-safe ultra-low power, unified RS04/RS02 I^2*R copper heat, torque & transient regen discipline (v0.5.3)
+    # Unified real-Watt copper loss covers ALL 12 LEGS (hips + thighs + calves) so hips get identical per-Watt discipline.
     joint_pos_limits = RewardTermCfg(func=lab_mdp.joint_pos_limits, weight=-5.0, params={"asset_cfg": LEGS})
     leg_torques_l2 = RewardTermCfg(
         func=bodyheight_leg_torques_l2,
-        weight=-2.6e-5,
+        weight=-7.5e-4,
         params={
-            "asset_cfg": THIGH_CALF,
+            "asset_cfg": LEGS,
             "command_name": "base_velocity",
             "height_command_name": "body_height",
-            "flat_straight_scale": 3.2,
+            "flat_straight_scale": 3.8,
+            "turn_yaw_scale": 0.55,
+            "slope_scale": 0.35,
+            "climb_scale": 0.25,
+            "uneven_scale": 0.65,
             "lateral_std": 0.35,
             "hyper_scale": 0.15,
         },
     )
-    hip_torques_base_l2 = RewardTermCfg(
-        func=lab_mdp.joint_torques_l2,
-        weight=-8.0e-6,
-        params={"asset_cfg": HIPS},
-    )
+    hip_torques_base_l2 = None
     hip_torque_deadband_l2 = RewardTermCfg(
         func=bodyheight_hip_torque_deadband_l2,
-        weight=-3.2e-3,
+        weight=-3.6e-3,
         params={
             "asset_cfg": HIPS,
             "sensor_cfg": WHEEL_CONTACTS,
@@ -579,12 +579,12 @@ class BodyHeightRewardsCfg:
     )
     wheel_torques_l2 = RewardTermCfg(
         func=bodyheight_wheel_torques_l2,
-        weight=-6.0e-4,
+        weight=-8.5e-4,
         params={
             "asset_cfg": WHEELS,
             "vel_command_name": "base_velocity",
             "height_command_name": "body_height",
-            "low_yaw_scale": 0.22,
+            "low_yaw_scale": 0.28,
         },
     )
     leg_joint_vel_l2 = RewardTermCfg(
@@ -603,24 +603,26 @@ class BodyHeightRewardsCfg:
     )
     joint_power = RewardTermCfg(
         func=bodyheight_joint_power,
-        weight=-5.5e-5,
+        weight=-9.5e-5,
         params={
             "asset_cfg": LEGS,
             "vel_command_name": "base_velocity",
             "height_command_name": "body_height",
             "neg_power_scale": 2.0,
+            "slope_scale": 0.25,
+            "climb_scale": 0.20,
             "hyper_scale": 0.15,
         },
     )
     wheel_power = RewardTermCfg(
         func=bodyheight_wheel_power,
-        weight=-5.5e-5,
+        weight=-8.0e-5,
         params={
             "asset_cfg": WHEELS,
             "vel_command_name": "base_velocity",
             "height_command_name": "body_height",
             "neg_power_scale": 1.8,
-            "low_yaw_scale": 0.35,
+            "low_yaw_scale": 0.40,
         },
     )
     regen_bus_power_barrier_l2 = RewardTermCfg(
