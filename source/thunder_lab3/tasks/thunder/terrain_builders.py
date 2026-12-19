@@ -815,3 +815,78 @@ def build_speed_bump_mesh(
     mesh = build_closed_surface_mesh(Xc + hx, Yc + hy, Z, base_thickness=base_thickness)
     origin = np.array((hx, hy, 0.0), dtype=np.float64)
     return mesh, origin
+
+
+def build_bidirectional_ramp_mesh(
+    size: tuple[float, float],
+    difficulty: float,
+    *,
+    slope_deg_range: tuple[float, float] = (8.0, 35.0),
+    bump_range: tuple[float, float] = (0.010, 0.028),
+    border_taper: float = 0.35,
+    seed: int = 0,
+    base_thickness: float = 0.10,
+):
+    """Build watertight continuous flat -> ramp-up -> flat-crest -> ramp-down -> flat corridor hill.
+
+    Spawns on flat approach pad x_c = -2.9 m facing +x so every episode exercises concave bottom entry,
+    2.3 m uphill climb (8-35 deg), convex crest transition, 1.3 m flat crest, convex downhill drop-in,
+    2.3 m downhill descent, and concave bottom exit back to flat ground.
+    """
+    d = _clamp01(difficulty)
+    sx, sy = float(size[0]), float(size[1])
+    hx, hy = 0.5 * sx, 0.5 * sy
+    deg = _lerp(slope_deg_range[0], slope_deg_range[1], d)
+    tan_s = math.tan(math.radians(deg))
+
+    # Longitudinal profile (8 m tile, x in [-4.0, +4.0]):
+    #   [-4.0, -2.1] flat approach (z=0, spawn at -2.9)
+    #   [-2.1, +0.2] 2.3 m uphill ramp
+    #   [+0.2, +1.5] 1.3 m flat crest (full 0.73 m wheelbase rests flat)
+    #   [+1.5, +3.8] 2.3 m downhill ramp
+    #   [+3.8, +4.0] flat exit border (z=0)
+    x_u0, x_u1 = -2.1, 0.2
+    x_d0, x_d1 = 1.5, 3.8
+    run = x_u1 - x_u0
+    z_top = run * tan_s
+
+    xs = np.unique(
+        np.concatenate(
+            (
+                np.array([-hx, -3.5, -2.9, x_u0], dtype=np.float64),
+                np.linspace(x_u0, x_u1, 15, dtype=np.float64),
+                np.linspace(x_u1, x_d0, 7, dtype=np.float64),
+                np.linspace(x_d0, x_d1, 15, dtype=np.float64),
+                np.array([x_d1, hx], dtype=np.float64),
+            )
+        )
+    )
+    bt = min(float(border_taper), max(0.08, hy - 0.5))
+    t_steps = np.linspace(0.0, bt, 4, dtype=np.float64)
+    ys = np.unique(
+        np.concatenate((-hy + t_steps, np.linspace(-hy + bt, hy - bt, 9, dtype=np.float64), hy - t_steps[::-1]))
+    )
+    Xc, Yc = np.meshgrid(xs, ys, indexing="ij")
+
+    # Piecewise-linear hill profile along X
+    up_frac = np.clip((Xc - x_u0) / run, 0.0, 1.0)
+    dn_frac = np.clip((x_d1 - Xc) / run, 0.0, 1.0)
+    Z_base = z_top * np.minimum(up_frac, dn_frac)
+
+    # 40% of tiles add gentle natural outdoor dirt undulations on ramp faces (zero on spawn pad & edges)
+    rng = np.random.default_rng(int(seed) + int(round(d * 1000)) * 53 + 11)
+    if float(rng.random()) < 0.40:
+        amp = _lerp(bump_range[0], bump_range[1], d)
+        p1, p2 = rng.uniform(0.0, 2.0 * math.pi, size=2)
+        on_hill = _smoothstep(x_u0, x_u0 + 0.35, Xc) * (1.0 - _smoothstep(x_d1 - 0.35, x_d1, Xc))
+        undul = 0.65 * np.sin(Xc * 3.1 + Yc * 2.1 + p1) + 0.35 * np.cos(Xc * 4.7 - Yc * 2.9 + p2)
+        Z = Z_base + amp * on_hill * undul
+    else:
+        Z = Z_base.copy()
+
+    ty = np.clip((np.abs(Yc) - (hy - bt)) / max(bt, 1.0e-6), 0.0, 1.0)
+    Z *= 1.0 - ty * ty * (3.0 - 2.0 * ty)
+    Z[0, :] = 0.0; Z[-1, :] = 0.0; Z[:, 0] = 0.0; Z[:, -1] = 0.0
+    mesh = build_closed_surface_mesh(Xc + hx, Yc + hy, Z, base_thickness=base_thickness)
+    origin = np.array((hx - 2.9, hy, 0.0), dtype=np.float64)
+    return mesh, origin

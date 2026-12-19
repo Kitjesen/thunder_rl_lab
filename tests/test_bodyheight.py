@@ -201,17 +201,22 @@ def test_bodyheight_config_and_fk_symmetry():
         WHEEL_ROTOR_ARMATURE_KG_M2,
         WHEEL_VISCOUS_FRICTION_NMS_RAD,
     )
-    assert VERSION == "0.5.1"
+    assert VERSION == "0.5.2"
     assert abs(SPLIT_FLOOR_FRICTION_PROB - 0.20) < 1e-6
     assert abs(WHEEL_RS02_THERMAL_BARRIER_NM - 11.5) < 1e-6
     assert abs(WHEEL_RS02_THERMAL_SCALE_NM - 3.5) < 1e-6
     assert abs(HEIGHT_BUMP_MIN_M - 0.13) < 1e-6 and abs(HEIGHT_BUMP_MAX_M - 0.50) < 1e-6
     assert abs(HEIGHT_CLIMB_MIN_M - 0.36) < 1e-6 and abs(HEIGHT_CLIMB_MAX_M - 0.50) < 1e-6
     assert abs(HEIGHT_SLOPE_MIN_M - 0.20) < 1e-6 and abs(HEIGHT_SLOPE_MAX_M - 0.50) < 1e-6
-    assert len(BODYHEIGHT_TERRAIN_PROPORTIONS) == 17
+    assert len(BODYHEIGHT_TERRAIN_PROPORTIONS) == 18
     assert "speed_bump" in BODYHEIGHT_TERRAIN_PROPORTIONS and BODYHEIGHT_TERRAIN_PROPORTIONS["speed_bump"] >= 0.06
+    assert "bidirectional_ramp" in BODYHEIGHT_TERRAIN_PROPORTIONS and BODYHEIGHT_TERRAIN_PROPORTIONS["bidirectional_ramp"] >= 0.09
     assert BODYHEIGHT_TERRAIN_PROPORTIONS["flat"] >= 0.25
-    assert (BODYHEIGHT_TERRAIN_PROPORTIONS["hf_pyramid_slope"] + BODYHEIGHT_TERRAIN_PROPORTIONS["hf_pyramid_slope_inv"]) >= 0.18
+    assert (
+        BODYHEIGHT_TERRAIN_PROPORTIONS["hf_pyramid_slope"]
+        + BODYHEIGHT_TERRAIN_PROPORTIONS["hf_pyramid_slope_inv"]
+        + BODYHEIGHT_TERRAIN_PROPORTIONS["bidirectional_ramp"]
+    ) >= 0.21
     for cname in BODYHEIGHT_CLIMB_TERRAINS:
         assert cname in BODYHEIGHT_TERRAIN_PROPORTIONS and BODYHEIGHT_TERRAIN_PROPORTIONS[cname] > 0.0
     assert 0.15 <= LOW_HEIGHT_OOD_YAW_CMD_PROB <= 0.50
@@ -294,7 +299,7 @@ def test_bodyheight_config_and_fk_symmetry():
     assert abs(VEL_BURST_PROB - 0.18) < 1e-6
     assert "offset_pavers" in BODYHEIGHT_TERRAIN_PROPORTIONS
     assert "shallow_gutter" in BODYHEIGHT_TERRAIN_PROPORTIONS
-    assert BODYHEIGHT_TERRAIN_PROPORTIONS["random_rough"] >= 0.06
+    assert BODYHEIGHT_TERRAIN_PROPORTIONS["random_rough"] >= 0.03
     assert sum(BODYHEIGHT_TERRAIN_PROPORTIONS[k] for k in BODYHEIGHT_CLIMB_TERRAINS) >= 0.25
     assert COHERENT_BUS_SAG_PROB > 0.0 and SINGLE_MOTOR_DERATE_PROB > 0.0
     assert 0.0 < OBS_PACKET_DROP_PROB <= 0.05
@@ -368,9 +373,9 @@ def test_bodyheight_config_and_fk_symmetry():
     d_freeze = omni_stall_deficit_sq(torch.tensor([1.0, -1.0]), torch.tensor([0.0, 0.0]), min_cmd=0.2, target_ratio=0.65)
     assert abs(d_freeze[0].item() - 1.0) < 1e-5 and abs(d_freeze[1].item() - 1.0) < 1e-5
 
-    # v0.5.1 flat L0..L9 difficulty scales, true 0.04 peel clamp, and damped rubber restitution
+    # v0.5.2 flat L0..L9 difficulty scales (0.80x floor preserving sprint headroom), true 0.04 peel clamp, and damped rubber restitution
     sp, rm, bp = flat_level_difficulty_scales(torch.tensor([0, 9]))
-    assert abs(sp[0].item() - 0.65) < 1e-5 and abs(sp[1].item() - 1.0) < 1e-5
+    assert abs(sp[0].item() - 0.80) < 1e-5 and abs(sp[1].item() - 1.0) < 1e-5
     assert rm[0].item() < rm[1].item()
     assert bp[0].item() < bp[1].item()
     assert abs((SLICK_FLOOR_FRICTION_PROB + SPLIT_FLOOR_FRICTION_PROB) - 0.50) < 1e-6

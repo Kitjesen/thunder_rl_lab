@@ -203,8 +203,19 @@ class BodyHeightCommand(CommandTerm):
         bump_low = lo + r * (torch.full_like(hi, 0.25).clamp(lo, hi) - lo).clamp_min(0.01)
         bump_hi = torch.full_like(lo, 0.25).clamp(lo, hi) + r * (hi - torch.full_like(lo, 0.25).clamp(lo, hi)).clamp_min(0.01)
         bump_target = torch.where(u < 0.65, bump_low, bump_hi)
+        # v0.5.2 slope stance balance: 30% low (0.20-0.28 m), 35% mid (0.28-0.40 m), 35% tall (0.40-0.50 m)
+        slope_low_hi = torch.full_like(hi, 0.28).clamp(lo, hi)
+        slope_mid_hi = torch.full_like(hi, 0.40).clamp(lo, hi)
+        slope_low = lo + r * (slope_low_hi - lo).clamp_min(0.01)
+        slope_mid = slope_low_hi + r * (slope_mid_hi - slope_low_hi).clamp_min(0.01)
+        slope_tall = slope_mid_hi + r * (hi - slope_mid_hi).clamp_min(0.01)
+        slope_target = torch.where(u < 0.30, slope_low, torch.where(u < 0.65, slope_mid, slope_tall))
         climb_target = torch.where(u < 0.55, dock_band, unif)
-        target = torch.where(is_climb, climb_target, torch.where(is_bump, bump_target, std_target))
+        target = torch.where(
+            is_climb,
+            climb_target,
+            torch.where(is_bump, bump_target, torch.where(is_slope, slope_target, std_target)),
+        )
         return target.clamp(lo, hi), lo, hi
 
     def reset(self, env_ids=None):
@@ -785,28 +796,61 @@ class BodyHeightVelocityCommand(CommandTerm):
                 )
             cmd[is_climb_other] = o_cmd
 
-        # Dedicated fast uphill/downhill & dead-stop restart profile strictly on steep slopes (v0.4.7)
+        # Dedicated bidirectional hill-transition & steep-slope profile (v0.5.2 Slope-Master)
         is_slope = _is_slope_mask(self._env)[ids]
-        if bool(is_slope.any()):
-            n_sl = int(is_slope.sum().item())
-            sl_ids = ids[is_slope]
+        is_bidir_ramp = _terrain_names_mask(self._env, ("bidirectional_ramp",))[ids]
+        is_pyr_slope = is_slope & (~is_bidir_ramp)
+        if bool(is_bidir_ramp.any()):
+            n_br = int(is_bidir_ramp.sum().item())
+            br_ids = ids[is_bidir_ramp]
+            u_br = torch.rand(n_br, device=dev)
+            br_cmd = torch.zeros((n_br, 3), device=dev)
+            # 70% steady forward flat->up->crest->down->flat traversal, 15% mid-hill E-stop/restart, 10% gentle carve, 5% hill-hold
+            br_fwd = u_br < 0.70
+            br_burst = (u_br >= 0.70) & (u_br < 0.85)
+            br_crv = (u_br >= 0.85) & (u_br < 0.95)
+            br_hold = u_br >= 0.95
+            if bool(br_fwd.any()):
+                nf = int(br_fwd.sum().item())
+                br_cmd[br_fwd, 0] = 0.80 + 1.80 * torch.rand(nf, device=dev)
+            if bool(br_burst.any()):
+                nb = int(br_burst.sum().item())
+                prev_br_vx = self._cmd[br_ids[br_burst], 0]
+                was_moving = prev_br_vx.abs() >= 0.6
+                restart_v = 1.20 + 1.20 * torch.rand(nb, device=dev)
+                br_cmd[br_burst, 0] = torch.where(was_moving, torch.zeros_like(restart_v), restart_v)
+                self.time_left[br_ids[br_burst]] = 1.6 + 1.4 * torch.rand(nb, device=dev)
+            if bool(br_crv.any()):
+                nc = int(br_crv.sum().item())
+                br_cmd[br_crv, 0] = 0.80 + 1.20 * torch.rand(nc, device=dev)
+                br_cmd[br_crv, 2] = torch.where(torch.rand(nc, device=dev) < 0.5, -1.0, 1.0) * (
+                    0.15 + 0.25 * torch.rand(nc, device=dev)
+                )
+            if bool(br_hold.any()):
+                nh = int(br_hold.sum().item())
+                self.time_left[br_ids[br_hold]] = 2.0 + 1.5 * torch.rand(nh, device=dev)
+            cmd[is_bidir_ramp] = br_cmd
+        if bool(is_pyr_slope.any()):
+            n_sl = int(is_pyr_slope.sum().item())
+            sl_ids = ids[is_pyr_slope]
             u_sl = torch.rand(n_sl, device=dev)
             sl_cmd = torch.zeros((n_sl, 3), device=dev)
-            sl_str = u_sl < 0.60
-            sl_crv = (u_sl >= 0.60) & (u_sl < 0.78)
-            sl_burst = (u_sl >= 0.78) & (u_sl < 0.93)
-            # Remaining 7%: steep-slope standstill hold (zero uphill/downhill rollback!)
+            # 50% steady climb/descent, 18% slope carve, 16% mid-slope E-stop/restart, 16% pure steep hill-hold
+            sl_str = u_sl < 0.50
+            sl_crv = (u_sl >= 0.50) & (u_sl < 0.68)
+            sl_burst = (u_sl >= 0.68) & (u_sl < 0.84)
+            sl_hold = u_sl >= 0.84
             if bool(sl_str.any()):
                 ns = int(sl_str.sum().item())
-                fwd = torch.rand(ns, device=dev) < 0.82
+                fwd = torch.rand(ns, device=dev) < 0.80
                 sl_cmd[sl_str, 0] = torch.where(
                     fwd,
-                    0.80 + 2.40 * torch.rand(ns, device=dev),
-                    -(0.80 + 1.40 * torch.rand(ns, device=dev)),
+                    0.80 + 1.80 * torch.rand(ns, device=dev),
+                    -(0.80 + 1.20 * torch.rand(ns, device=dev)),
                 )
             if bool(sl_crv.any()):
                 nc = int(sl_crv.sum().item())
-                sl_cmd[sl_crv, 0] = 0.80 + 1.60 * torch.rand(nc, device=dev)
+                sl_cmd[sl_crv, 0] = 0.80 + 1.20 * torch.rand(nc, device=dev)
                 sl_cmd[sl_crv, 2] = torch.where(torch.rand(nc, device=dev) < 0.5, -1.0, 1.0) * (
                     0.25 + 0.60 * torch.rand(nc, device=dev)
                 )
@@ -814,11 +858,13 @@ class BodyHeightVelocityCommand(CommandTerm):
                 nb = int(sl_burst.sum().item())
                 prev_sl_vx = self._cmd[sl_ids[sl_burst], 0]
                 was_moving = prev_sl_vx.abs() >= 0.6
-                # Alternate between mid-slope dead-stop brake (0.0) and crisp uphill dead-stop restart (1.2..3.0 m/s)
-                restart_v = 1.20 + 1.80 * torch.rand(nb, device=dev)
+                restart_v = 1.20 + 1.40 * torch.rand(nb, device=dev)
                 sl_cmd[sl_burst, 0] = torch.where(was_moving, torch.zeros_like(restart_v), restart_v)
                 self.time_left[sl_ids[sl_burst]] = 1.6 + 1.4 * torch.rand(nb, device=dev)
-            cmd[is_slope] = sl_cmd
+            if bool(sl_hold.any()):
+                nh = int(sl_hold.sum().item())
+                self.time_left[sl_ids[sl_hold]] = 2.0 + 1.5 * torch.rand(nh, device=dev)
+            cmd[is_pyr_slope] = sl_cmd
 
         # Zero tiny deadband noise so standstill is cleanly zero
         tiny = (cmd[:, :2].norm(dim=1) < 0.08) & (cmd[:, 2].abs() < 0.08)
@@ -971,7 +1017,7 @@ def bodyheight_terrain_levels(env, env_ids) -> dict[str, torch.Tensor]:
         # Flat ground promotes on strong move/yaw mastery + tight height error + clean wheel-track geometry!
         had_hyper = vel_term.ep_hyper_steps[ids] >= 25.0
         yaw_ok = (cmd_yaw < 1.5) | (ach_yaw >= 0.55 * cmd_yaw)
-        yaw_fail = (cmd_yaw >= 1.5) & (ach_yaw < 0.25 * cmd_yaw)
+        yaw_fail = (cmd_yaw >= 1.5) & (ach_yaw < 0.15 * cmd_yaw)
         flat_wedge_lim = torch.where(had_hyper, 0.065, 0.032)
         flat_h_lim = torch.where(had_hyper, 0.085, 0.035)
         flat_h_down = torch.where(had_hyper, 0.16, 0.09)

@@ -1615,8 +1615,13 @@ def reset_stair_aligned(
                     yaw = torch.where(oblique_mask, yaw + jitter, yaw)
             pose[:, 3:7] = quat_from_euler_xyz(roll, pitch, yaw)
             robot.write_root_pose_to_sim_index(root_pose=pose, env_ids=rs_ids)
-    # One-way corridor stairs (long_stairs_up / wide_stairs_up) climb along +X from a 1.6 m depressed approach pad.
-    cs_ids = ids[corridor_stairs(env, assigned=True)[ids]]
+    # One-way corridor stairs (long_stairs_up / wide_stairs_up) & bidirectional corridor ramps align along +X.
+    assigned_masks = get_assigned_terrain_masks(env)
+    bidir_mask = assigned_masks.get(
+        "bidirectional_ramp", torch.zeros(env.num_envs, device=env.device, dtype=torch.bool)
+    )
+    corridor_mask = corridor_stairs(env, assigned=True) | bidir_mask
+    cs_ids = ids[corridor_mask[ids]]
     if len(cs_ids):
         pose = robot.data.root_pose_w.torch[cs_ids].clone()
         origins = getattr(env.scene, "env_origins", None)

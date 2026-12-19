@@ -11,10 +11,10 @@ import math
 import torch
 
 # Task, experiment & schema identifiers
-VERSION = "0.5.1"
+VERSION = "0.5.2"
 BODYHEIGHT_TASK_ID = "Thunder-BodyHeight-v0"
 EXPERIMENT_NAME = "thunder_bodyheight"
-TERRAIN_SCHEMA = "thunder_bodyheight_v0_5_1"
+TERRAIN_SCHEMA = "thunder_bodyheight_v0_5_2"
 PHYSICS_SCHEMA = "newton_mjwarp_bodyheight_v1"
 BODYHEIGHT_WHEEL_CMD_LIMIT_RAD_S = 44.0  # Exact RS02 MIT V_MAX matching Brainstem firmware (48V back-EMF still caps at 42.93 rad/s)
 
@@ -194,19 +194,20 @@ PURE_YAW_UNLOAD_REF_FORCE_N = 140.0    # Static per-wheel load (~120.5 N) refere
 OMNI_RELAX_VY_STD = 0.25
 OMNI_RELAX_WZ_STD = 0.55
 
-# All-terrain 17-terrain, 32-column unified layout (v0.5.1):
+# All-terrain 18-terrain, 32-column unified layout (v0.5.2 Slope-Master):
 #   25.00% flat (0.08-0.52 m + 4.2 m/s pure-wheel sprint, wet/peel/split-mu, planted spin, whisper skim & strafe)
 #    6.25% urban speed bumps (1.2-3.5 cm rounded bumps, 0.13-0.50 m low-stance rollover)
-#   18.75% steep 35-deg smooth / 30-deg rough uphill & downhill slopes (6 cols)
+#   21.875% slopes (7 cols: 2 downhill + 2 uphill 35-deg/30-deg rough pyramids + 3 continuous 8-35 deg bidirectional up+crest+down hills)
 #   28.125% stairs up/down (5-22 cm), urban curbs (5-22 cm) & discrete stepping blocks (9 cols)
-#   21.875% deep gravel/rough, pavers, gutters, waves, crossfall & skewed thresholds (7 cols)
+#   18.75% deep gravel/rough, pavers, gutters, waves, crossfall & skewed thresholds (6 cols)
 BODYHEIGHT_TERRAIN_NUM_ROWS = 10
 BODYHEIGHT_TERRAIN_NUM_COLS = 32
 BODYHEIGHT_TERRAIN_COL_COUNTS: dict[str, int] = {
     "flat": 8,
     "speed_bump": 2,
-    "hf_pyramid_slope": 3,
-    "hf_pyramid_slope_inv": 3,
+    "hf_pyramid_slope": 2,
+    "hf_pyramid_slope_inv": 2,
+    "bidirectional_ramp": 3,
     "pyramid_stairs_inv": 1,
     "pyramid_stairs": 1,
     "long_stairs_up": 2,
@@ -214,7 +215,7 @@ BODYHEIGHT_TERRAIN_COL_COUNTS: dict[str, int] = {
     "wide_stairs_down": 1,
     "single_curb_step": 2,
     "boxes": 1,
-    "random_rough": 2,
+    "random_rough": 1,
     "offset_pavers": 1,
     "shallow_gutter": 1,
     "wave": 1,
@@ -228,6 +229,7 @@ BODYHEIGHT_MAX_INIT_TERRAIN_LEVEL = 3
 BODYHEIGHT_EVAL_TERRAIN_MAP: dict[str, str] = {
     "flat": "flat",
     "speed_bump": "speed_bump",
+    "bidirectional_ramp": "bidirectional_ramp",
     "stairs_up": "pyramid_stairs_inv",
     "stairs_down": "pyramid_stairs",
     "long_stairs_up": "long_stairs_up",
@@ -245,8 +247,8 @@ BODYHEIGHT_EVAL_TERRAIN_MAP: dict[str, str] = {
     "skew_threshold": "skew_threshold",
 }
 BODYHEIGHT_FLAT_OR_BUMP_TERRAINS = ("flat", "speed_bump")
-BODYHEIGHT_SMOOTH_TERRAINS = ("flat", "speed_bump", "hf_pyramid_slope", "hf_pyramid_slope_inv", "crossfall")
-BODYHEIGHT_SLOPE_TERRAINS = ("hf_pyramid_slope", "hf_pyramid_slope_inv")
+BODYHEIGHT_SMOOTH_TERRAINS = ("flat", "speed_bump", "hf_pyramid_slope", "hf_pyramid_slope_inv", "bidirectional_ramp", "crossfall")
+BODYHEIGHT_SLOPE_TERRAINS = ("hf_pyramid_slope", "hf_pyramid_slope_inv", "bidirectional_ramp")
 BODYHEIGHT_STAIRS_UP_TERRAINS = ("pyramid_stairs_inv", "long_stairs_up", "wide_stairs_up")
 BODYHEIGHT_STAIRS_DOWN_TERRAINS = ("pyramid_stairs", "wide_stairs_down")
 BODYHEIGHT_CORRIDOR_STAIR_TERRAINS = ("long_stairs_up", "wide_stairs_up", "wide_stairs_down")
@@ -306,8 +308,8 @@ BODYHEIGHT_REGEN_JOINT_THRESHOLD_W = 65.0
 BODYHEIGHT_REGEN_JOINT_SCALE_W = 50.0
 BODYHEIGHT_STAIRS_DOWN_REGEN_BUS_THRESHOLD_W = 420.0   # Physical m*g*vz headroom for brisk 49 kg downstairs descent
 BODYHEIGHT_STAIRS_DOWN_REGEN_JOINT_THRESHOLD_W = 160.0
-BODYHEIGHT_SLOPE_REGEN_BUS_THRESHOLD_W = 520.0         # Physical m*g*v*sin(35 deg) headroom for controlled 2.5 m/s steep downhill braking
-BODYHEIGHT_SLOPE_REGEN_JOINT_THRESHOLD_W = 190.0
+BODYHEIGHT_SLOPE_REGEN_BUS_THRESHOLD_W = 560.0         # Physical m*g*v*sin(35 deg) headroom for brisk 2.0-2.5 m/s steep downhill braking
+BODYHEIGHT_SLOPE_REGEN_JOINT_THRESHOLD_W = 200.0
 BODYHEIGHT_REGEN_TRANSIENT_SCALE = 2.20            # 2.2x regen barrier strictly during e-stop / reversal / speed-shift / fast-drop transients
 
 # Smooth / slippery showroom floor friction DR (reset-mode per episode; terrain-guarded on steep slopes & stairs)
@@ -323,7 +325,7 @@ BODYHEIGHT_SLOPE_MIN_FRICTION = 0.78       # L9 35-deg physical traction floor (
 BODYHEIGHT_CLIMB_MIN_FRICTION = 0.35       # Wet stone stairs floor (prevents unphysical mu=0.04 oil on vertical risers)
 
 # Flat terrain-level (L0..L9) meaningful difficulty scaling
-FLAT_LEVEL_SPEED_MIN_SCALE = 0.65          # L0 = 65% (2.73 m/s) -> L9 = 100% (4.20 m/s pure-wheel supercar sprint)
+FLAT_LEVEL_SPEED_MIN_SCALE = 0.80          # L0 = 80% (3.36 m/s) -> L9 = 100% (4.20 m/s; preserves 4.2 m/s sprint even under harsh wet DR)
 FLAT_LEVEL_RAMP_MAX_LO_MPS = 0.30          # L0 max height ramp 0.30 m/s -> L9 full 0.55 m/s drop
 FLAT_LEVEL_BURST_PROB_RANGE = (0.10, 0.18) # L0 10% -> L9 18% rapid e-stop/launch/reversal/speed-shift/yaw-reversal bursts
 

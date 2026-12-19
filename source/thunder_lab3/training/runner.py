@@ -116,12 +116,12 @@ def apply_warmstart_bodyheight_stratification(
     flat_range: tuple[int, int] = (3, 8),
     bump_fraction: float = 0.50,
     bump_range: tuple[int, int] = (2, 7),
-    slope_fraction: float = 0.65,
+    slope_fraction: float = 0.70,
     slope_range: tuple[int, int] = (4, 9),
     climb_fraction: float = 0.55,
     climb_range: tuple[int, int] = (4, 8),
 ) -> dict[str, int]:
-    """Stratify unified v0.5.1 flat, speed_bump, steep slopes (L4-L9 = 15-35 deg) & climbs (L4-L8) on warmstart."""
+    """Stratify unified v0.5.2 flat, speed_bump, steep slopes + bidirectional hills (L4-L9 = 15-35 deg) & climbs (L4-L8) on warmstart."""
     scene = getattr(raw_env, "scene", None)
     terrain = getattr(scene, "terrain", None) if scene is not None else None
     if terrain is None or getattr(getattr(terrain, "cfg", None), "fixed_level", None) is not None:
@@ -146,7 +146,9 @@ def apply_warmstart_bodyheight_stratification(
         ("bump", masks.get("speed_bump", zero), bump_fraction, bump_range),
         (
             "slope",
-            masks.get("hf_pyramid_slope", zero) | masks.get("hf_pyramid_slope_inv", zero),
+            masks.get("hf_pyramid_slope", zero)
+            | masks.get("hf_pyramid_slope_inv", zero)
+            | masks.get("bidirectional_ramp", zero),
             slope_fraction,
             slope_range,
         ),

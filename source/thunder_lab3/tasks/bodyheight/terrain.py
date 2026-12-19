@@ -36,7 +36,7 @@ from thunder_lab3.tasks.thunder.terrain import (
     single_curb_step_terrain,
     skew_threshold_terrain,
 )
-from thunder_lab3.tasks.thunder.terrain_builders import build_speed_bump_mesh
+from thunder_lab3.tasks.thunder.terrain_builders import build_bidirectional_ramp_mesh, build_speed_bump_mesh
 
 from .config import (
     BODYHEIGHT_TERRAIN_NUM_COLS,
@@ -54,8 +54,21 @@ def speed_bump_terrain(difficulty, cfg):
     return [mesh], origin
 
 
+def bidirectional_ramp_terrain(difficulty, cfg):
+    rng = getattr(cfg, "_thunder_rng", None)
+    seed = int(rng.integers(0, 100000)) if rng is not None else 0
+    mesh, origin = build_bidirectional_ramp_mesh(
+        size=tuple(float(v) for v in cfg.size),
+        difficulty=difficulty,
+        slope_deg_range=tuple(float(v) for v in cfg.angle_deg_range),
+        bump_range=tuple(float(v) for v in cfg.amp_range),
+        seed=seed,
+    )
+    return [mesh], origin
+
+
 def bodyheight_terrain_cfg() -> TerrainGeneratorCfg:
-    """Unified 17-terrain curriculum: flat + urban speed bumps + 35-deg steep slopes + stairs/curbs/boxes + outdoor rough."""
+    """Unified 18-terrain curriculum: flat + speed bumps + 35-deg bidirectional & pyramid slopes + stairs/curbs/boxes + rough."""
     p = BODYHEIGHT_TERRAIN_PROPORTIONS
     max_slope_tan = math.tan(math.radians(35.0))
     return TerrainGeneratorCfg(
@@ -159,6 +172,13 @@ def bodyheight_terrain_cfg() -> TerrainGeneratorCfg:
                 hybrid_rough_slope=True,
                 rough_slope_deg_range=(0.0, 30.0),
                 rough_bump_range=(0.012, 0.036),
+            ),
+            "bidirectional_ramp": ThunderMeshTerrainCfg(
+                function=bidirectional_ramp_terrain,
+                proportion=p["bidirectional_ramp"],
+                angle_deg_range=(8.0, 35.0),
+                amp_range=(0.010, 0.028),
+                border_width=0.35,
             ),
             "random_rough": ThunderMeshTerrainCfg(
                 function=multiscale_rough_terrain,
