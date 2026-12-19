@@ -13,7 +13,7 @@ import numpy as np
 import torch
 
 # Release version, task & schema identifiers
-VERSION = "0.1.12"
+VERSION = "0.1.13"
 LOCOMOTION_TASK_ID = "Thunder-Locomotion-v0"
 LEGACY_TASK_ID = "Thunder-Newpose-Newton3-v0"
 EXPERIMENT_NAME = "thunder_locomotion"
@@ -131,7 +131,7 @@ UNDESIRED_CONTACT_WEIGHT = -1.0
 UNDESIRED_CONTACT_FINAL_WEIGHT = -2.0
 UNDESIRED_CONTACT_FINAL_UPDATE = 5000
 FRESH_JOINT_TORQUES_L2_WEIGHT = -3.0e-5  # v0.6.2: thigh+calf everywhere + balanced standing/smooth hip relief without weakening lateral/yaw reflexes
-FRESH_SMOOTH_HIP_TORQUE_SCALE = 6.0      # -1.8e-4 on smooth straight hips (3x v0.5.8; keeps cruise hips cool & preserves R3/E1/E14/S2 authority)
+FRESH_SMOOTH_HIP_TORQUE_SCALE = 2.0      # v0.1.13: lowered 6.0->2.0 so high-speed flat cruise no longer rewards hip splay for torque relief (standing stays 16.0!)
 FRESH_STAND_HIP_TORQUE_SCALE = 16.0      # v0.1.5: -4.8e-4 on smooth standing hips (curbs 9.3 Nm rear-hip thermal drift at unlocked LR)
 FRESH_LEG_TORQUE_EXCESS_WEIGHT = -1.5    # v0.6.3: soft quadratic wall above 102 Nm (frees +10-12 kg heavy 22 cm climbs, keeps exact -6.0 wall @ 120 Nm!)
 FRESH_LEG_TORQUE_EXCESS_THRESHOLD_NM = 102.0
@@ -159,16 +159,18 @@ FRESH_HIP_STRAIGHT_SCALE = 4.0           # 4x straight hip centering
 FRESH_HIP_LATERAL_STD = 0.22             # v0.5.5+: unlocks smooth hip swing on low-speed vy>=0.2/wz>=0.3 while holding 100% straight lock
 FRESH_HIP_L2_SCALE = 0.0
 FRESH_HIP_SMOOTH_DEADBAND_RAD = 0.045    # v0.1.10+: +-2.58 deg smooth/standing compliance deadband; moving flat straight tightens below
-FRESH_HIP_FLAT_MOVE_DEADBAND_RAD = 0.010 # v0.1.12: tight +-0.57 deg hip deadband strictly on steady moving flat (|vx|>=0.25)
-FRESH_HIP_FLAT_MOVE_SCALE = 2.5          # v0.1.12: 2.5x (-7.5) hip centering strictly on steady moving flat (overcomes static hip-torque splay pull; stand/slopes/stairs untouched!)
-FRESH_HIP_OUTWARD_L1_SCALE = 2.5         # v0.5.4: firmer L1 outward slope past vertical 0.0 rad (keeps stair front hips near 0 deg)
-FRESH_HIP_OUTWARD_L2_SCALE = 20.0        # v0.5.4: 2.5x stiffer quadratic wall past vertical 0.0 rad (caps stair flare <= +2..4 deg)
+FRESH_HIP_FLAT_MOVE_DEADBAND_RAD = 0.010 # v0.1.12+: tight +-0.57 deg hip deadband strictly on steady moving flat (|vx|>=0.25)
+FRESH_HIP_FLAT_MOVE_SCALE = 2.5          # v0.1.12+: 2.5x (-7.5) L2 hip centering strictly on steady moving flat
+FRESH_HIP_FLAT_MOVE_L1_SCALE = 2.0       # v0.1.13: 2.0x (-1.20/rad) L1 hip centering strictly on steady moving flat (eliminates residual 5.2 deg cruise splay!)
+FRESH_HIP_OUTWARD_START_INWARD_RAD = 0.050  # v0.1.13: outward wall engages past +4.0 deg outward from 6.9 deg default stance (3.6x firmer vs Step-1 +10..14 deg hip flare; 95% relaxed on turns)
+FRESH_HIP_OUTWARD_L1_SCALE = 2.5         # v0.5.4: firmer L1 outward slope past outward wall threshold
+FRESH_HIP_OUTWARD_L2_SCALE = 20.0        # v0.5.4: 2.5x stiffer quadratic wall past outward wall threshold
 FRESH_HIP_OVER_INWARD_RAD = 0.175        # 10.0 deg inward cap (clears 6.9 deg standing pose, blocks 22 deg downstairs pinch)
 FRESH_HIP_OVER_INWARD_L2_SCALE = 17.0    # v0.7.10: sweet spot eliminating v0.7.9 m2000 0.9%/1.7% >20 deg blips while keeping C3 +12kg & 6/9 0% nw
 FRESH_HIP_WALL_LATERAL_FLOOR = 0.05      # v0.7.0: freer lateral/yaw hip swing (unlocks brisk flat & on-stair vy/wz; straight hip lock unchanged)
 FRESH_HIP_SPLAY_L2_WEIGHT = -3.0         # v0.1.10: restored v0.1.8 zero-shock straight hip centering (-3.0 straight, relaxes via lateral_scale=0.06 on omni)
 FRESH_HIP_LATERAL_L2_SCALE = 0.06        # v0.6.0: unlocks responsive lateral stair ascent & brisk narrow-landing 90-deg turns
-FRESH_HIP_SYM_L2_SCALE = 1.0             # Extra straight-motion L/R hip centering (blocks same-sign pelvis shift)
+FRESH_HIP_SYM_L2_SCALE = 2.5             # v0.1.13: 2.5x straight-motion L/R hip centering (blocks 11-16 deg Step-1 same-sign pelvis twist; relaxes via lateral gate on omni)
 FRESH_HIP_VEL_L2_WEIGHT = -0.015         # Straight-motion hip damping on stairs/slopes without stiffening balance recovery
 FRESH_HIP_VEL_LATERAL_SCALE = 0.15
 FRESH_STRAIGHT_VY_L2_WEIGHT = -0.30      # Gentle sideways sway damping during straight climbing (0 on turns/strafe)
@@ -184,10 +186,10 @@ FRESH_ASYMMETRIC_MAX_ROLL_DEG = 14.0     # v0.1.9: 14.0 deg roll clearance stric
 FRESH_ROLL_TILT_SCALE = 4.5              # v0.5.7+: firmer quadratic roll poise across all 9 terrains
 FRESH_LEVEL_PITCH_DEG = 2.5              # v0.5.6: razor-level +-2.5 deg horizontal pitch poise on macro-level terrains (flat/bumps/pavers/gutter/crossfall)
 FRESH_LEVEL_PITCH_SCALE = 2.0            # 2.0x pitch stiffness on macro-level terrains while keeping stairs/slopes free in [-42, +26] deg
-FRESH_FLAT_PITCH_DEG = 0.8               # v0.1.12: crisp +-0.8 deg steady-cruise pitch poise strictly on flat ground (bypassed during 1.5s braking transients)
-FRESH_FLAT_PITCH_SCALE = 4.0             # v0.1.12: 4.0x (-40/rad^2) quadratic flat-only steady-cruise pitch stiffness
-FRESH_FLAT_PITCH_L1_SCALE = 1.5          # v0.1.12: linear -15/rad flat-only steady-cruise pitch pull (8x stronger at 2-6 deg without braking KL spikes!)
-FRESH_FLAT_PITCH_MAX_COST = 0.25         # v0.1.12: caps raw flat pitch cost at 0.25 (-2.5/step) so violent gusts/landings never spike value/KL
+FRESH_FLAT_PITCH_DEG = 0.5               # v0.1.13: razor-flat +-0.5 deg steady-cruise pitch poise on flat + non-slope local-flat platforms (transient-bypassed)
+FRESH_FLAT_PITCH_SCALE = 4.0             # v0.1.12+: 4.0x (-40/rad^2) quadratic steady flat pitch stiffness
+FRESH_FLAT_PITCH_L1_SCALE = 2.5          # v0.1.13: linear -25/rad steady flat pitch pull (pushes residual +3.0..+4.4 deg nose-down below 2 deg!)
+FRESH_FLAT_PITCH_MAX_COST = 0.38         # v0.1.13: caps raw steady flat pitch cost at 0.38 (-3.8/step) so rare gusts never spike critic/KL
 FRESH_FLAT_ORIENTATION_L2_WEIGHT = -5.0  # Retained constant (unused in v0.5.0 FreshRewardsCfg)
 FRESH_TRACK_LIN_VEL_XY_WEIGHT = 3.5      # v0.7.12: +17% tracking dominance matching v0.7.1 fluidity (stalled net reward remains strictly < 0!)
 FRESH_TRACK_LIN_VEL_XY_STD = 0.50        # v0.1.8: restored v0.1.4 calm L7-L9 Gaussian (preserves 32/32 Teacher & 18/22cm fast entry; 620W alone cures timeouts!)
@@ -248,9 +250,9 @@ FRESH_STAIRS_DOWN_POSTURE_SCALE = 1.0        # Retained for helper/test compatib
 FRESH_POSTURE_L2_SCALE = 0.0                 # Pure L1 matching v0.2.5
 FRESH_LOCAL_FLAT_MAX_PTP_M = 0.03            # Height-scanner footprint ptp < 3 cm activates flat lock (covers stair/slope pit floors)
 FRESH_LOCAL_FLAT_X = (-0.5, 0.55)            # Frontmost 0.1m ray (+0.50m) releases Step-1 lock early enough for blind touch-and-lift
-FRESH_LOCAL_FLAT_LEG_LOCK_L2_WEIGHT = -1.5   # v0.1.12: proven v0.1.8 -1.5 on stair/slope pit floors (zero shock); steady flat straight gets 2.5x + L1
-FRESH_LOCAL_FLAT_LEG_LOCK_FLAT_SCALE = 2.5   # v0.1.12: 2.5x (-3.75) strictly on steady pure-flat straight cruise (bypassed on braking transients & turns)
-FRESH_LOCAL_FLAT_LEG_LOCK_FLAT_L1_SCALE = 0.30  # v0.1.12: linear -0.45/rad leg centering on steady pure-flat straight cruise (eliminates residual 18-24 deg rear-calf drift!)
+FRESH_LOCAL_FLAT_LEG_LOCK_L2_WEIGHT = -1.5   # v0.1.12+: proven v0.1.8 -1.5 baseline; steady flat & non-slope local-flat straight gets 2.5x + L1
+FRESH_LOCAL_FLAT_LEG_LOCK_FLAT_SCALE = 2.5   # v0.1.12+: 2.5x (-3.75) on steady flat & non-slope local-flat straight cruise (bypassed on braking transients & turns)
+FRESH_LOCAL_FLAT_LEG_LOCK_FLAT_L1_SCALE = 0.55  # v0.1.13: linear -0.825/rad leg centering on steady flat & local-flat straight (sweeps residual 11-17 deg rear-calf drift!)
 FRESH_LOCAL_FLAT_SYM_SCALE = 0.5             # Extra L/R mirror-symmetry weight on local flat when driving straight/standing
 FRESH_LOCAL_FLAT_TURN_SCALE = 0.0            # Fully releases flat thigh/calf POSE lock during active turning/sidestepping for crisp diagonal stepping
 FRESH_SMOOTH_SYMMETRY_WEIGHT = -0.80         # Retained constant (mirror_loss_coef=4.0 + local_flat_leg_lock_l2 enforce L/R symmetry)
@@ -263,15 +265,23 @@ FRESH_LEG_JOINT_VEL_L2_WEIGHT = -1.0e-3      # 1x light global damping on stairs
 FRESH_SMOOTH_LEG_VEL_SCALE = 20.0            # -0.02 on flat straight, local-flat pit floors & smooth slopes (kills startup kick & pumping)
 FRESH_FLAT_TURN_LEG_VEL_SCALE = 2.0          # -0.002 strictly on non-slope flat active turns/strafe (allows brisk diagonal stepping)
 
-# v0.2.5 proven parallel-elbow (>>) stair-posture guards
-FRESH_CALF_SPLAY_WEIGHT = -3.0               # Two-sided [+8, +52] deg calf window: blocks backward fold-back & downhill stiff-crutch (+80 deg)
+# v0.1.13 parallel-elbow (>>) Step-1 anti-contortion guards (blocks backward calf inversion & same-side FR-RR tire collision!)
+FRESH_CALF_SPLAY_WEIGHT = -6.0               # v0.1.13: 2x weight + L1 anti-inversion wall below +8 deg (kills 130-146 frame Step-1 backward calf fold!)
+FRESH_CALF_SPLAY_L1_SCALE = 0.55             # v0.1.13: crisp linear pull whenever calf folds below +8 deg (5.3x stronger at cX=-0.26; 0 above +8 deg; reverse -20 deg preserved!)
+FRESH_CALF_SPLAY_MAX_PENALTY = 2.0           # v0.1.13: bounded cap (-12/step max) so rare tumbles never spike critic/KL
 FRESH_MIN_CALF_FWD_DEG = 8.0                 # Blocks backward calf-jam rebound on stair risers while clearing normal rear pushoff
 FRESH_REVERSE_MIN_CALF_FWD_DEG = -20.0       # v0.6.0: relaxes rear-calf swing clearance during reverse stair climbing (cmd_vx < -0.10)
 FRESH_MAX_CALF_FWD_DEG = 52.0                # Blocks horizontal stiff-crutch extension on L9 stairs_down; clears POSE +46 deg & 40-deg ramps
-FRESH_CALF_OVEREXT_SCALE = 2.5               # 2.5x (-7.5) on >52 deg front crutch over-extension during downhill & ramp braking
-FRESH_WHEEL_RETREAT_WEIGHT = -4.0            # Penalizes wheels retreating > 16 cm behind their hip (blocks belly tuck without choking L9 stairs)
+FRESH_CALF_OVEREXT_SCALE = 1.25              # v0.1.13: preserves exact v0.1.8/v0.1.12 effective downhill over-ext wall (-6.0 * 1.25 = -7.5)
+FRESH_WHEEL_RETREAT_WEIGHT = -8.0            # v0.1.13: 2x + L1 retreat guard past 16 cm behind hip (stops riser shoving front wheel under belly)
+FRESH_WHEEL_RETREAT_L1_SCALE = 0.20          # v0.1.13: linear pull past 16 cm behind hip (0 inside 16 cm; reverse 28 cm preserved!)
+FRESH_WHEEL_RETREAT_MAX_PENALTY = 1.5        # v0.1.13: bounded cap
 FRESH_MAX_WHEEL_BEHIND_HIP_M = 0.16          # Clears flat (+0.056 m), 4-wheel-planted 40-deg slopes, and clean L7/L9 stairs
 FRESH_REVERSE_MAX_WHEEL_BEHIND_HIP_M = 0.28  # v0.6.0: unlocks rear-wheel backward reach over 18-22 cm risers during reverse climb (cmd_vx < -0.10)
+FRESH_SAME_SIDE_WHEEL_CLEARANCE_WEIGHT = -15.0  # v0.1.13: same-side front-to-rear wheel separation guard (kills 20 cm FR-RR Step-1 tire collision!)
+FRESH_SAME_SIDE_WHEEL_MIN_DX_M = 0.36        # Normal standing wheelbase is 0.60 m; clears brisk stair steps >=0.36 m, blocks 0.20 m belly-tuck jam
+FRESH_SAME_SIDE_WHEEL_L1_SCALE = 0.25        # Linear + quadratic clearance restoring gradient below 0.36 m
+FRESH_SAME_SIDE_WHEEL_MAX_PENALTY = 1.5      # Bounded cap (-22.5/step max) preserving critic/KL stability
 FRESH_KNEE_ABOVE_CHASSIS_WEIGHT = -30.0      # Balanced knee roof guard without forcing front hips to splay 23 deg outward
 FRESH_MAX_KNEE_ABOVE_HIP_M = 0.04            # Knee center <= hip + 4 cm (still 3.7 cm below +7.7 cm roof; restores straight L9 lift)
 

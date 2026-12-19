@@ -1190,7 +1190,9 @@ def hip_deviation_l1(env, asset_cfg, command_name='base_velocity', lateral_cmd_i
                      outward_l2_scale=0.0, over_inward_rad=None, over_inward_l2_scale=0.0,
                      wall_lateral_floor=1.0, smooth_deadband_rad=0.0, smooth_terrains=None,
                      height_sensor_cfg=None, local_flat_x=(-0.5, 0.55), local_flat_y=(-0.4, 0.4),
-                     local_flat_max_ptp_m=0.03):
+                     local_flat_max_ptp_m=0.03,
+                     flat_move_deadband_rad=None, flat_move_cmd_min=0.25, flat_move_scale=1.0,
+                     outward_start_inward_rad=0.0):
     """Penalize hip abduction deviation across all terrains, with stronger inward anti-pinch.
 
     Defaults preserve historical behavior; setting ``target_pos=0.0``, ``inward_scale=1.5``,
@@ -1235,12 +1237,26 @@ def hip_deviation_l1(env, asset_cfg, command_name='base_velocity', lateral_cmd_i
         ref = float(target_pos)
     err = q - ref
     mag = err.abs()
+    flat_moving_steady = None
+    if (flat_move_deadband_rad is not None and float(flat_move_deadband_rad) < float(smooth_deadband_rad)) or float(flat_move_scale) != 1.0:
+        on_true_flat = _terrain_type_mask(env, ('flat',))
+        cmd_vx = env.command_manager.get_command(command_name)[:, 0].abs()
+        flat_moving_steady = (
+            on_true_flat
+            & (cmd_vx >= float(flat_move_cmd_min))
+            & _steady_mask(env, command_name, q.shape[0], q.device)
+        )
     if float(smooth_deadband_rad) > 0.0:
         s_terrains = SMOOTH_ROLLING_TERRAINS if smooth_terrains is None else smooth_terrains
         on_smooth = _terrain_type_mask(env, s_terrains) | _local_flat_mask_cfg(
             env, height_sensor_cfg, local_flat_x, local_flat_y, local_flat_max_ptp_m
         )
-        mag = torch.where(on_smooth[:, None], (mag - float(smooth_deadband_rad)).clamp_min(0.0), mag)
+        eff_db = torch.full((q.shape[0],), float(smooth_deadband_rad), device=q.device, dtype=q.dtype)
+        if flat_moving_steady is not None and flat_move_deadband_rad is not None and float(flat_move_deadband_rad) < float(smooth_deadband_rad):
+            eff_db = torch.where(flat_moving_steady, torch.full_like(eff_db, float(flat_move_deadband_rad)), eff_db)
+        mag = torch.where(on_smooth[:, None], (mag - eff_db[:, None]).clamp_min(0.0), mag)
+    if flat_moving_steady is not None and float(flat_move_scale) != 1.0:
+        mag = torch.where(flat_moving_steady[:, None], float(flat_move_scale) * mag, mag)
     if float(inward_scale) != 1.0:
         inward = (q * signs) > 0.0
         mag = torch.where(inward, float(inward_scale) * mag, mag)
@@ -1260,7 +1276,7 @@ def hip_deviation_l1(env, asset_cfg, command_name='base_velocity', lateral_cmd_i
         q_in = q * signs
         wall_extra = torch.zeros_like(per_joint)
         if float(outward_l1_scale) != 1.0 or float(outward_l2_scale) != 0.0:
-            out = (-q_in).clamp(min=0.0)
+            out = (float(outward_start_inward_rad) - q_in).clamp(min=0.0)
             if float(outward_l1_scale) != 1.0:
                 wall_extra = wall_extra + (float(outward_l1_scale) - 1.0) * out
             if float(outward_l2_scale) != 0.0:
@@ -1356,6 +1372,11 @@ def excess_tilt_l2(
     flat_pitch_l1_scale: float = 0.0,
     flat_pitch_max_cost: float | None = None,
     flat_pitch_terrains=('flat',),
+    flat_pitch_height_sensor_cfg=None,
+    flat_pitch_local_flat_x=(-0.5, 0.55),
+    flat_pitch_local_flat_y=(-0.4, 0.4),
+    flat_pitch_local_flat_max_ptp_m: float = 0.03,
+    flat_pitch_exclude_terrains=None,
 ):
     """Quadratic penalty for pitch/roll exceeding comfortable stair/slope deadbands.
 
@@ -1437,7 +1458,19 @@ def excess_tilt_l2(
         level_cost = float(level_pitch_scale) * level_excess.square()
         pitch_cost = torch.where(on_level, level_cost, pitch_cost)
     if flat_pitch_deg is not None and flat_pitch_terrains:
-        on_flat_p = _terrain_type_mask(env, flat_pitch_terrains) & _steady_mask(env, command_name, g.shape[0], g.device)
+        on_flat_p = _terrain_type_mask(env, flat_pitch_terrains)
+        if flat_pitch_height_sensor_cfg is not None:
+            on_loc_flat = _local_flat_mask_cfg(
+                env,
+                flat_pitch_height_sensor_cfg,
+                flat_pitch_local_flat_x,
+                flat_pitch_local_flat_y,
+                flat_pitch_local_flat_max_ptp_m,
+            )
+            if flat_pitch_exclude_terrains:
+                on_loc_flat = on_loc_flat & (~_terrain_type_mask(env, flat_pitch_exclude_terrains))
+            on_flat_p = on_flat_p | on_loc_flat
+        on_flat_p = on_flat_p & _steady_mask(env, command_name, g.shape[0], g.device)
         pitch_abs = torch.atan2(g[:, 0].abs(), torch.hypot(g[:, 1], down))
         flat_excess = (pitch_abs - math.radians(flat_pitch_deg)).clamp_min(0.0)
         flat_cost = float(flat_pitch_scale) * flat_excess.square()
@@ -2166,15 +2199,17 @@ def local_flat_leg_lock_l2(env, asset_cfg, command_name='base_velocity', sensor_
                            local_flat_max_ptp_m=0.03, sym_scale=0.5,
                            lateral_cmd_idxs=(1, 2), lateral_threshold=0.05,
                            turn_scale=1.0, turn_cmd_threshold=0.25,
-                           flat_scale=1.0, flat_l1_scale=0.0):
+                           flat_scale=1.0, flat_l1_scale=0.0,
+                           apply_flat_scale_to_local_flat=False):
     """Quadratic thigh/calf POSE lock and L/R mirror symmetry strictly on flat / local-flat ground."""
     data = env.scene[asset_cfg.name].data
     ids = asset_cfg.joint_ids
     dq = data.joint_pos.torch[:, ids] - data.default_joint_pos.torch[:, ids]
     on_true_flat = _terrain_type_mask(env, ('flat',))
-    on_flat = on_true_flat | _local_flat_mask_cfg(
+    on_local_flat = _local_flat_mask_cfg(
         env, sensor_cfg, local_flat_x, local_flat_y, local_flat_max_ptp_m
     )
+    on_flat = on_true_flat | on_local_flat
     cost = dq.square().sum(dim=1)
     cmd_lat = None
     if sym_scale > 0.0 and dq.shape[1] == 8:
@@ -2184,7 +2219,10 @@ def local_flat_leg_lock_l2(env, asset_cfg, command_name='base_velocity', sensor_
         rear_asym = (dq[:, 4:6] + dq[:, 6:8]).square().sum(dim=1)
         cost = cost + torch.where(straight, float(sym_scale) * (front_asym + rear_asym), 0.0)
     if float(flat_scale) != 1.0 or float(flat_l1_scale) > 0.0:
-        steady_flat = on_true_flat & _steady_mask(env, command_name, dq.shape[0], dq.device)
+        flat_region = on_true_flat
+        if bool(apply_flat_scale_to_local_flat):
+            flat_region = flat_region | (on_local_flat & (~_terrain_type_mask(env, SLOPE_TERRAINS)))
+        steady_flat = flat_region & _steady_mask(env, command_name, dq.shape[0], dq.device)
         flat_cost = float(flat_scale) * cost
         if float(flat_l1_scale) > 0.0:
             flat_cost = flat_cost + float(flat_l1_scale) * dq.abs().sum(dim=1)
@@ -2286,8 +2324,8 @@ def _body_frame_link_vectors(env, from_cfg, to_cfg):
 
 def calf_backward_splay_l2(env, calf_cfg, wheel_cfg, min_calf_fwd_deg=8.0, max_calf_fwd_deg=None,
                            upper_scale=1.0, command_name=None, reverse_min_calf_fwd_deg=None,
-                           reverse_cmd_threshold=0.10):
-    """Deadbanded two-sided quadratic guard keeping calves inside the parallel-elbow forward-down window.
+                           reverse_cmd_threshold=0.10, l1_scale=0.0, max_penalty=None):
+    """Deadbanded two-sided quadratic (+ optional lower L1) guard keeping calves in parallel-elbow forward-down window.
 
     When ``reverse_min_calf_fwd_deg`` and ``command_name`` are supplied, relaxes the lower calf floor
     strictly during active reverse motion (``cmd_vx < -reverse_cmd_threshold``) so rear legs can clear
@@ -2306,17 +2344,22 @@ def calf_backward_splay_l2(env, calf_cfg, wheel_cfg, min_calf_fwd_deg=8.0, max_c
         min_sin = min_sin_fwd
     deficit = (min_sin - fwd_sin).clamp_min(0.0)
     cost = deficit.square()
+    if float(l1_scale) > 0.0:
+        cost = cost + float(l1_scale) * deficit
     if max_calf_fwd_deg is not None:
         max_sin = math.sin(math.radians(float(max_calf_fwd_deg)))
         excess = (fwd_sin - max_sin).clamp_min(0.0)
         cost = cost + float(upper_scale) * excess.square()
-    return cost.sum(dim=1)
+    total = cost.sum(dim=1)
+    if max_penalty is not None:
+        total = total.clamp(max=float(max_penalty))
+    return total
 
 
 def wheel_backward_retreat_l2(env, thigh_cfg, wheel_cfg, max_behind_hip_m=0.16,
                               command_name=None, reverse_max_behind_hip_m=None,
-                              reverse_cmd_threshold=0.10):
-    """One-sided quadratic guard preventing wheels from retreating far behind their hips.
+                              reverse_cmd_threshold=0.10, l1_scale=0.0, max_penalty=None):
+    """One-sided quadratic (+ optional L1) guard preventing wheels from retreating far behind their hips.
 
     Relaxes ``max_behind_hip_m`` to ``reverse_max_behind_hip_m`` strictly during active reverse motion
     (``cmd_vx < -reverse_cmd_threshold``) so rear wheels can step backward onto 18-22 cm stair risers.
@@ -2333,7 +2376,48 @@ def wheel_backward_retreat_l2(env, thigh_cfg, wheel_cfg, max_behind_hip_m=0.16,
     else:
         lim = float(max_behind_hip_m)
     retreat = (-lim - rel_b[..., 0]).clamp_min(0.0)
-    return retreat.square().sum(dim=1)
+    cost = retreat.square()
+    if float(l1_scale) > 0.0:
+        cost = cost + float(l1_scale) * retreat
+    total = cost.sum(dim=1)
+    if max_penalty is not None:
+        total = total.clamp(max=float(max_penalty))
+    return total
+
+
+def same_side_wheel_clearance_l2(
+    env,
+    wheel_cfg,
+    min_wheel_dx_m: float = 0.36,
+    l1_scale: float = 0.25,
+    max_penalty: float | None = 1.5,
+) -> torch.Tensor:
+    """Guard longitudinal separation between same-side front & rear wheels in body frame ([FR, FL, RR, RL]).
+
+    Standing wheelbase is ~0.60 m; clean climbing keeps ``x_front - x_rear >= 0.36 m`` (exact 0.0 cost).
+    Directly penalizes Step-1 riser jams where a front wheel folds backward under the belly toward the
+    same-side rear wheel (~0.20 m tire collision), with exact L/R mirror invariance and bounded cap.
+    """
+    data = env.scene[wheel_cfg.name].data
+    body_pos_w = tensor(data.body_pos_w)[:, wheel_cfg.body_ids, :]
+    if body_pos_w.shape[1] != 4:
+        raise ValueError(f"Expected 4 wheels in [FR, FL, RR, RL] order, got {body_pos_w.shape[1]}")
+    root_pos_w = tensor(data.root_pos_w)
+    root_q = tensor(data.root_quat_w)[:, None, :].expand(-1, 4, -1)
+    rel_w = body_pos_w - root_pos_w[:, None, :]
+    pos_b = quat_apply_inverse(root_q.reshape(-1, 4), rel_w.reshape(-1, 3)).reshape(rel_w.shape)
+    dx_r = pos_b[:, 0, 0] - pos_b[:, 2, 0]
+    dx_l = pos_b[:, 1, 0] - pos_b[:, 3, 0]
+    def_r = (float(min_wheel_dx_m) - dx_r).clamp_min(0.0)
+    def_l = (float(min_wheel_dx_m) - dx_l).clamp_min(0.0)
+    total = def_r.square() + def_l.square()
+    if float(l1_scale) > 0.0:
+        total = total + float(l1_scale) * (def_r + def_l)
+    if max_penalty is not None:
+        total = total.clamp(max=float(max_penalty))
+    if getattr(data, 'projected_gravity_b', None) is not None:
+        total = total * upright_scale(env)
+    return total
 
 
 def knee_above_chassis_l2(env, thigh_cfg, calf_cfg, max_knee_above_hip_m=-0.02):

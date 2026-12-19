@@ -413,7 +413,11 @@ class FullContractTest(unittest.TestCase):
             'flat_pitch_deg':FRESH_FLAT_PITCH_DEG,
             'flat_pitch_scale':FRESH_FLAT_PITCH_SCALE,
             'flat_pitch_l1_scale':FRESH_FLAT_PITCH_L1_SCALE,
-            'flat_pitch_max_cost':FRESH_FLAT_PITCH_MAX_COST})
+            'flat_pitch_max_cost':FRESH_FLAT_PITCH_MAX_COST,
+            'flat_pitch_height_sensor_cfg':HEIGHT_SCANNER,
+            'flat_pitch_local_flat_x':FRESH_LOCAL_FLAT_X,
+            'flat_pitch_local_flat_max_ptp_m':FRESH_LOCAL_FLAT_MAX_PTP_M,
+            'flat_pitch_exclude_terrains':mdp.SLOPE_TERRAINS})
         self.assertFalse(hasattr(old,'excess_tilt_l2'))
         self.assertIs(fresh.lin_vel_z_l2.func,mdp.non_climbing_lin_vel_z_l2)
         self.assertEqual(fresh.lin_vel_z_l2.weight,-2.)
@@ -499,8 +503,8 @@ class FullContractTest(unittest.TestCase):
         self.assertEqual(fresh.action_rate_l2.params,{'max_penalty':20.})
         self.assertEqual(fresh.action_smoothness_l2.params,{'max_penalty':50.})
         self.assertEqual(old.touchdown_velocity_l2.weight,fresh.touchdown_velocity_l2.weight)
-        # 43 non-zero initial terms (+ stair_drop_edge_penalty starting at 0.0 -> -1.0 via curriculum)
-        self.assertEqual(len(weights(fresh)),43)
+        # 44 non-zero initial terms (+ stair_drop_edge_penalty starting at 0.0 -> -1.0 via curriculum)
+        self.assertEqual(len(weights(fresh)),44)
         self.assertIs(fresh.joint_torques_l2.func,mdp.terrain_aware_joint_torques_l2)
         self.assertEqual(fresh.joint_torques_l2.params['smooth_hip_scale'],FRESH_SMOOTH_HIP_TORQUE_SCALE)
         self.assertEqual(fresh.joint_torques_l2.params['stand_hip_scale'],FRESH_STAND_HIP_TORQUE_SCALE)
@@ -3381,7 +3385,7 @@ class FullContractTest(unittest.TestCase):
             STAIR_UP_HIGH_LEVEL_MIN_LEVEL,
             VERSION,
         )
-        self.assertEqual(VERSION, "0.1.12")
+        self.assertEqual(VERSION, "0.1.13")
         self.assertAlmostEqual(MIRROR_LOSS_L1_SCALE, 0.07, places=6)
         self.assertEqual(STAIR_UP_COMMAND_RANGES["lin_vel_x"], (-0.75, 1.50))
         self.assertEqual(STAIR_DOWN_COMMAND_RANGES["lin_vel_x"], (-0.75, 1.35))
@@ -3582,13 +3586,13 @@ class FullContractTest(unittest.TestCase):
         self.assertIn('flat', STAIR_STRAIGHT_COURSE_TERRAINS)
         self.assertIn('flat', STAIR_STRAIGHT_FIRM_TERRAINS)
         self.assertAlmostEqual(FLAT_STRAIGHT_CMD_PROB, 0.60, places=6)
-        self.assertAlmostEqual(FRESH_FLAT_PITCH_DEG, 0.8, places=6)
+        self.assertAlmostEqual(FRESH_FLAT_PITCH_DEG, 0.5, places=6)
         self.assertAlmostEqual(FRESH_FLAT_PITCH_SCALE, 4.0, places=6)
-        self.assertAlmostEqual(FRESH_FLAT_PITCH_L1_SCALE, 1.5, places=6)
-        self.assertAlmostEqual(FRESH_FLAT_PITCH_MAX_COST, 0.25, places=6)
+        self.assertAlmostEqual(FRESH_FLAT_PITCH_L1_SCALE, 2.5, places=6)
+        self.assertAlmostEqual(FRESH_FLAT_PITCH_MAX_COST, 0.38, places=6)
         self.assertAlmostEqual(FRESH_LOCAL_FLAT_LEG_LOCK_L2_WEIGHT, -1.5, places=6)
         self.assertAlmostEqual(FRESH_LOCAL_FLAT_LEG_LOCK_FLAT_SCALE, 2.5, places=6)
-        self.assertAlmostEqual(FRESH_LOCAL_FLAT_LEG_LOCK_FLAT_L1_SCALE, 0.30, places=6)
+        self.assertAlmostEqual(FRESH_LOCAL_FLAT_LEG_LOCK_FLAT_L1_SCALE, 0.55, places=6)
         self.assertAlmostEqual(FRESH_HIP_SMOOTH_DEADBAND_RAD, 0.045, places=6)
         self.assertAlmostEqual(FRESH_HIP_FLAT_MOVE_DEADBAND_RAD, 0.010, places=6)
         self.assertAlmostEqual(FRESH_HIP_FLAT_MOVE_SCALE, 2.5, places=6)
@@ -3696,6 +3700,137 @@ class FullContractTest(unittest.TestCase):
         self.assertAlmostEqual(float(ll[0]), 2.5 * base_sq + 0.30 * 0.80, places=5)
         self.assertAlmostEqual(float(ll[1]), base_sq, places=5)  # transient -> calm 1.0x
         self.assertAlmostEqual(float(ll[2]), 0.0, places=6)      # turning -> 0.0
+
+    def test_v0113_step1_anti_contortion_and_flat_level_guards(self):
+        from thunder_lab3.tasks.thunder.config import (
+            FRESH_CALF_OVEREXT_SCALE,
+            FRESH_CALF_SPLAY_L1_SCALE,
+            FRESH_CALF_SPLAY_MAX_PENALTY,
+            FRESH_CALF_SPLAY_WEIGHT,
+            FRESH_HIP_FLAT_MOVE_L1_SCALE,
+            FRESH_HIP_OUTWARD_START_INWARD_RAD,
+            FRESH_HIP_SYM_L2_SCALE,
+            FRESH_SAME_SIDE_WHEEL_CLEARANCE_WEIGHT,
+            FRESH_SAME_SIDE_WHEEL_L1_SCALE,
+            FRESH_SAME_SIDE_WHEEL_MAX_PENALTY,
+            FRESH_SAME_SIDE_WHEEL_MIN_DX_M,
+            FRESH_SMOOTH_HIP_TORQUE_SCALE,
+            FRESH_WHEEL_RETREAT_L1_SCALE,
+            FRESH_WHEEL_RETREAT_MAX_PENALTY,
+            FRESH_WHEEL_RETREAT_WEIGHT,
+        )
+        self.assertAlmostEqual(FRESH_SMOOTH_HIP_TORQUE_SCALE, 2.0, places=6)
+        self.assertAlmostEqual(FRESH_HIP_FLAT_MOVE_L1_SCALE, 2.0, places=6)
+        self.assertAlmostEqual(FRESH_HIP_OUTWARD_START_INWARD_RAD, 0.050, places=6)
+        self.assertAlmostEqual(FRESH_HIP_SYM_L2_SCALE, 2.5, places=6)
+        self.assertAlmostEqual(FRESH_CALF_SPLAY_WEIGHT, -6.0, places=6)
+        self.assertAlmostEqual(FRESH_CALF_SPLAY_L1_SCALE, 0.55, places=6)
+        self.assertAlmostEqual(FRESH_CALF_SPLAY_MAX_PENALTY, 2.0, places=6)
+        self.assertAlmostEqual(FRESH_CALF_OVEREXT_SCALE, 1.25, places=6)
+        self.assertAlmostEqual(FRESH_WHEEL_RETREAT_WEIGHT, -8.0, places=6)
+        self.assertAlmostEqual(FRESH_WHEEL_RETREAT_L1_SCALE, 0.20, places=6)
+        self.assertAlmostEqual(FRESH_WHEEL_RETREAT_MAX_PENALTY, 1.5, places=6)
+        self.assertAlmostEqual(FRESH_SAME_SIDE_WHEEL_CLEARANCE_WEIGHT, -15.0, places=6)
+        self.assertAlmostEqual(FRESH_SAME_SIDE_WHEEL_MIN_DX_M, 0.36, places=6)
+        self.assertAlmostEqual(FRESH_SAME_SIDE_WHEEL_L1_SCALE, 0.25, places=6)
+        self.assertAlmostEqual(FRESH_SAME_SIDE_WHEEL_MAX_PENALTY, 1.5, places=6)
+
+        # 1. same_side_wheel_clearance_l2: 0 at 60cm/36cm, fires at 20cm collision, exact L/R symmetry & cap
+        class _Scene(dict):
+            pass
+        q_id = mdp.quat_from_euler_xyz(torch.zeros(4), torch.zeros(4), torch.zeros(4))
+        rpos = torch.zeros(4, 3)
+        grav_up = torch.tensor([[0.0, 0.0, -1.0]] * 4)
+        # body order: [FR, FL, RR, RL]
+        wpos = torch.tensor([
+            [[0.30, -0.25, -0.4], [0.30, 0.25, -0.4], [-0.30, -0.25, -0.4], [-0.30, 0.25, -0.4]],  # 0: 60cm normal
+            [[0.00, -0.25, -0.4], [0.30, 0.25, -0.4], [-0.20, -0.25, -0.4], [-0.30, 0.25, -0.4]],  # 1: FR-RR 20cm jam
+            [[0.30, -0.25, -0.4], [0.00, 0.25, -0.4], [-0.30, -0.25, -0.4], [-0.20, 0.25, -0.4]],  # 2: FL-RL mirror of 1
+            [[-0.80, -0.25, -0.4], [-0.80, 0.25, -0.4], [0.50, -0.25, -0.4], [0.50, 0.25, -0.4]], # 3: extreme -> capped 1.5
+        ], dtype=torch.float32)
+        env_w = NS(scene=_Scene(robot=NS(data=NS(
+            body_pos_w=NS(torch=wpos), root_pos_w=NS(torch=rpos),
+            root_quat_w=NS(torch=q_id), projected_gravity_b=NS(torch=grav_up),
+        ))))
+        wc = mdp.same_side_wheel_clearance_l2(
+            env_w, NS(name='robot', body_ids=[0, 1, 2, 3]),
+            min_wheel_dx_m=0.36, l1_scale=0.25, max_penalty=1.5,
+        )
+        d_jam = 0.36 - 0.20
+        self.assertAlmostEqual(float(wc[0]), 0.0, places=6)
+        self.assertAlmostEqual(float(wc[1]), d_jam ** 2 + 0.25 * d_jam, places=5)
+        self.assertAlmostEqual(float(wc[1]), float(wc[2]), places=6)
+        self.assertAlmostEqual(float(wc[3]), 1.5, places=6)
+
+        # 2. calf_backward_splay_l2 L1+L2 anti-inversion + bounded cap
+        bpos = torch.zeros(3, 8, 3)
+        bpos[:, 4:8, 0] = math.sin(math.radians(30.0)); bpos[:, 4:8, 2] = -math.cos(math.radians(30.0))
+        bpos[1, 4, 0] = -0.26; bpos[1, 4, 2] = -math.sqrt(1.0 - 0.26 ** 2)
+        bpos[2, 4:8, 0] = -0.95; bpos[2, 4:8, 2] = -math.sqrt(1.0 - 0.95 ** 2)
+        env_c = NS(scene=_Scene(robot=NS(data=NS(body_pos_w=NS(torch=bpos), root_quat_w=NS(torch=q_id[:3])))))
+        cv = mdp.calf_backward_splay_l2(
+            env_c, NS(name='robot', body_ids=[0, 1, 2, 3]), NS(name='robot', body_ids=[4, 5, 6, 7]),
+            min_calf_fwd_deg=8.0, max_calf_fwd_deg=52.0, upper_scale=1.25, l1_scale=0.55, max_penalty=2.0,
+        )
+        df = math.sin(math.radians(8.0)) + 0.26
+        self.assertAlmostEqual(float(cv[0]), 0.0, places=6)
+        self.assertAlmostEqual(float(cv[1]), df ** 2 + 0.55 * df, places=5)
+        self.assertAlmostEqual(float(cv[2]), 2.0, places=6)
+
+        # 3. hip_deviation_l1 outward_start_inward_rad=0.050 + flat_move_deadband_rad=0.010/scale=2.0
+        def_h = torch.tensor([[-0.12, 0.12, 0.12, -0.12]] * 3)
+        q_h = torch.tensor([
+            [-0.12, 0.12, 0.12, -0.12],    # 0: standing pose -> 0.0 (inside 0.050 inward wall!)
+            [-0.085, 0.085, 0.085, -0.085],# 1: steady moving flat (0.035 outward -> still inward +0.085 > 0.050, pays 2x L1 past 0.010)
+            [0.055, -0.055, -0.055, 0.055],# 2: +10 deg outward flare on stairs (q_in=-0.055 -> out=0.105 past 0.050 wall!)
+        ], dtype=torch.float32)
+        sc_h = _Scene(robot=NS(data=NS(joint_pos=NS(torch=q_h), default_joint_pos=NS(torch=def_h)),
+                               joint_names=['fr_hip_joint', 'fl_hip_joint', 'rr_hip_joint', 'rl_hip_joint']))
+        sc_h.terrain = NS(
+            cfg=NS(terrain_type='generator', terrain_generator=NS(sub_terrains={'flat': None, 'pyramid_stairs_inv': None})),
+            terrain_types=torch.tensor([0, 0, 1]),
+        )
+        cmds_h = torch.tensor([[0.0, 0.0, 0.0], [1.5, 0.0, 0.0], [0.8, 0.0, 0.0]])
+        t_h = NS(transient_timer=torch.zeros(3))
+        env_h = NS(scene=sc_h, num_envs=3, device='cpu', command_manager=NS(get_command=lambda _: cmds_h, get_term=lambda _: t_h))
+        with patch.object(mdp, 'get_terrain_masks', return_value={'flat': torch.tensor([True, True, False]), 'pyramid_stairs_inv': torch.tensor([False, False, True])}):
+            hl1 = mdp.hip_deviation_l1(
+                env_h, NS(name='robot', joint_ids=[0, 1, 2, 3]),
+                straight_scale=4.0, lateral_std=0.22,
+                outward_l1_scale=2.5, outward_l2_scale=20.0, outward_start_inward_rad=0.050,
+                over_inward_rad=0.175, over_inward_l2_scale=17.0, wall_lateral_floor=0.05,
+                smooth_deadband_rad=0.045, flat_move_deadband_rad=0.010, flat_move_scale=2.0,
+                smooth_terrains=('flat',),
+            )
+        self.assertAlmostEqual(float(hl1[0]), 0.0, places=6)
+        self.assertAlmostEqual(float(hl1[1]), 4.0 * 4.0 * 2.0 * (0.035 - 0.010), places=5)
+        out2 = 0.050 - (-0.055)
+        self.assertAlmostEqual(float(hl1[2]), 4.0 * 4.0 * (0.175 + 1.5 * out2 + 20.0 * (out2 ** 2)), places=4)
+
+        # 4. excess_tilt_l2 flat_pitch extends to non-slope steady local_flat and excludes slopes
+        p5 = math.radians(5.0)
+        grav_l = torch.tensor([[math.sin(p5), 0.0, -math.cos(p5)]] * 3, dtype=torch.float32)
+        sc_p = _Scene(robot=NS(data=NS(projected_gravity_b=NS(torch=grav_l))))
+        sc_p.terrain = NS(
+            cfg=NS(terrain_type='generator', terrain_generator=NS(sub_terrains={'flat': None, 'pyramid_stairs_inv': None, 'hf_pyramid_slope': None})),
+            terrain_types=torch.tensor([0, 1, 2]),
+        )
+        env_p = NS(scene=sc_p, num_envs=3, device='cpu', command_manager=NS(get_command=lambda _: torch.tensor([[1.0, 0.0, 0.0]] * 3), get_term=lambda _: NS(transient_timer=torch.zeros(3))))
+        pmasks = {'flat': torch.tensor([True, False, False]), 'pyramid_stairs_inv': torch.tensor([False, True, False]), 'hf_pyramid_slope': torch.tensor([False, False, True])}
+        with patch.object(mdp, 'get_terrain_masks', return_value=pmasks), patch.object(mdp, '_local_flat_mask_cfg', return_value=torch.tensor([True, True, True])):
+            tp = mdp.excess_tilt_l2(
+                env_p, max_pitch_deg=42.0, max_roll_deg=1.5,
+                flat_pitch_deg=0.5, flat_pitch_scale=4.0, flat_pitch_l1_scale=2.5, flat_pitch_max_cost=0.38,
+                command_name='base_velocity',
+                flat_pitch_height_sensor_cfg=NS(name='height_scanner'),
+                flat_pitch_exclude_terrains=('hf_pyramid_slope',),
+            )
+        ex = math.radians(5.0 - 0.5)
+        want_flat = 4.0 * (ex ** 2) + 2.5 * ex
+        self.assertAlmostEqual(float(tp[0]), want_flat, places=5)
+        self.assertAlmostEqual(float(tp[1]), want_flat, places=5)  # stair flat approach -> flat pitch active!
+        self.assertAlmostEqual(float(tp[2]), 0.0, places=6)        # slope excluded -> 0.0!
+
 
 
 if __name__=='__main__':unittest.main()
