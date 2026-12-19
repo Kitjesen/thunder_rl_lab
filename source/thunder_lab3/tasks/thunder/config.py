@@ -13,7 +13,7 @@ import numpy as np
 import torch
 
 # Release version, task & schema identifiers
-VERSION = "0.0.18d"
+VERSION = "0.0.18e"
 LOCOMOTION_TASK_ID = "Thunder-Locomotion-v0"
 LEGACY_TASK_ID = "Thunder-Newpose-Newton3-v0"
 EXPERIMENT_NAME = "thunder_locomotion"
@@ -487,12 +487,14 @@ FLAT_DIAG_FORCE_DEADBAND_N = 12.0            # Load-scaled diagonal force deadba
 FLAT_DIAG_FORCE_SCALE_N = 70.0               # Tighter normalized scale for grounded diagonal force imbalance
 FLAT_DIAG_ACTION_DEADBAND = 0.05             # ~0.7 deg L/R target deadband clearing 0.04 off-center cargo trim while crushing diagonal TGT pumping
 FLAT_DIAG_ACTION_WEIGHT = 1.80               # Stronger multiplier on L/R action-target asymmetry (a_R + a_L) inside flat_straight_diag_balance_l2
-FLAT_DIAG_MAX_CALF_RAD = 2.08                # 119.2 deg straight-flat calf ceiling: free at 112.3 deg (0 kg) & 118.7 deg (+20 kg), blocks 122-125 deg buckling singularity!
+FLAT_DIAG_MAX_CALF_RAD = 2.08                # 119.2 deg moving straight-flat calf ceiling (pure standstill uses smooth symmetric bowl!)
 FLAT_DIAG_MAX_CALF_WEIGHT = 1.50             # Smooth linear+quadratic ceiling overpowering 4x flat torque savings above 2.08 rad (0 on stairs/slopes/omni)
-FLAT_DIAG_STAND_ANCHOR_LOAD_SLOPE = 0.18     # Load-scaled standstill calf drift ceiling slope: 1.96 @ 0 kg -> 2.033 @ +20 kg (below 2.08 hard ceiling)
-FLAT_DIAG_STAND_ANCHOR_DEADBAND_RAD = 0.040  # Free deadband above anchor (allows +20 kg resting 2.073 rad / 118.8 deg with zero cost)
-FLAT_DIAG_STAND_CREEP_VEL_WEIGHT = 1.20      # Pure-standstill anti-creep penalty on ||v_xy|| & |w_wheel| killing +-0.02 m/s slow wheel slide
-FLAT_DIAG_BALANCE_MAX_PENALTY = 18.0         # Per-env cap preserving live gradient on 1000 N diagonal snaps & >125 deg creep
+FLAT_DIAG_STAND_ANCHOR_LOAD_SLOPE = 0.10     # Smooth standstill calf bowl center slope: 1.96 @ 0 kg (112.3d) -> 2.00 @ +20 kg (114.6d)
+FLAT_DIAG_STAND_ANCHOR_DEADBAND_RAD = 0.0    # Zero deadband on symmetric standstill bowl (unique globally stable equilibrium, zero kink bounce!)
+FLAT_DIAG_STAND_CALF_BOWL_WEIGHT = 1.80      # Dominant smooth quadratic restoring bowl eliminating t>20s +20 kg relaxation oscillation
+FLAT_DIAG_STAND_WHEEL_ACTION_WEIGHT = 4.00   # Zero-deadband wheel velocity target penalty on settled standstill -> action[12:16] == 0.000
+FLAT_DIAG_STAND_CREEP_VEL_WEIGHT = 3.00      # Stronger pure-standstill anti-creep penalty on ||v_xy|| & |w_wheel| (kills 0.8-1.2 m/min slide)
+FLAT_DIAG_BALANCE_MAX_PENALTY = 24.0         # Per-env cap preserving live gradient on diagonal snaps, wheel creep & calf drift
 # Steep-slope fore-aft wheelbase sprawl & crouch guard (v0.0.18b-test: pulls 107 cm scree split -> 75-84 cm & lifts 40 -> 44 cm)
 STEEP_SLOPE_SPRAWL_GUARD_WEIGHT = -4.5       # Active strictly on non-flat steep slopes (hf_pyramid_slope/_inv + mountain_scree_slope)
 STEEP_SLOPE_MAX_FRONT_REACH_M = 0.16         # Free up to +16 cm ahead of hip (clears nominal +11.3 & uphill lean +3.3; crushes +27.5 cm sprawl)
