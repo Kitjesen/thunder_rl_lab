@@ -333,7 +333,7 @@ _FK_CACHE: dict[tuple[torch.device, torch.dtype], tuple[torch.Tensor, torch.Tens
 
 
 def current_flat_height_bounds(iteration: float) -> tuple[float, float]:
-    """Linearly widen flat height bounds from [0.24, 0.50] to [0.14, 0.52] over curriculum."""
+    """Linearly widen flat-ground height bounds in meters from initial to final limits."""
     it = max(0.0, float(iteration))
     alpha = min(1.0, it / max(float(HEIGHT_CURRICULUM_END_ITER), 1.0))
     lo = HEIGHT_INIT_MIN_M + alpha * (HEIGHT_FLAT_MIN_M - HEIGHT_INIT_MIN_M)

@@ -40,6 +40,7 @@ from thunder_lab3.tasks.bodyheight.config import (
     HEIGHT_BUMP_MIN_M,
     HEIGHT_CLIMB_MAX_M,
     HEIGHT_CLIMB_MIN_M,
+    HEIGHT_CURRICULUM_END_ITER,
     HEIGHT_DOCK_M,
     HEIGHT_FLAT_MAX_M,
     HEIGHT_FLAT_MIN_M,
@@ -125,6 +126,12 @@ def _ensure_isaaclab_stub():
     sys.modules["go2_rl_lab"] = go2_mod
     sys.modules["go2_rl_lab.utils"] = go2_utils
     sys.modules["go2_rl_lab.utils.symmetry"] = go2_sym
+
+
+def test_flat_height_curriculum_midpoint():
+    lo, hi = current_flat_height_bounds(HEIGHT_CURRICULUM_END_ITER / 2)
+    assert abs(lo - (HEIGHT_INIT_MIN_M + HEIGHT_FLAT_MIN_M) / 2) < 1e-9
+    assert abs(hi - (HEIGHT_INIT_MAX_M + HEIGHT_FLAT_MAX_M) / 2) < 1e-9
 
 
 def test_bodyheight_config_and_fk_symmetry():
