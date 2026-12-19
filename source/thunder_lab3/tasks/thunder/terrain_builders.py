@@ -871,14 +871,30 @@ def build_mountain_scree_slope_mesh(
     slope_deg = _lerp(slope_deg_range[0], slope_deg_range[1], d)
     scree_amp = _lerp(scree_amp_range[0], scree_amp_range[1], d)
 
-    xs_c = np.linspace(-hx, hx, int(nx), dtype=np.float64)
-    ys_c = np.linspace(-hy, hy, int(ny), dtype=np.float64)
+    # Concentrate grid resolution strictly onto the inclined cobble lane ([-2.0, 2.4] x [-2.3, 2.3])
+    # while keeping exact outer cheek/border vertices and identical triangle count.
+    x_back, x_pad0, x_pad1, x_top = -3.50, -3.30, -2.00, 2.40
+    if int(nx) >= 15 and int(ny) >= 11 and hx >= 3.6 and hy >= 3.6:
+        n_ramp = int(nx) - 4  # [-hx, x_pad0, x_pad1..x_top, +hx]
+        xs_c = np.concatenate([
+            np.array([-hx, x_pad0], dtype=np.float64),
+            np.linspace(x_pad1, x_top, n_ramp, dtype=np.float64),
+            np.array([x_top + 0.35, hx], dtype=np.float64),
+        ])
+        n_lane_y = int(ny) - 4  # [-hy, -3.55, -2.30..+2.30, +3.55, +hy]
+        ys_c = np.concatenate([
+            np.array([-hy, -3.55], dtype=np.float64),
+            np.linspace(-2.30, 2.30, n_lane_y, dtype=np.float64),
+            np.array([3.55, hy], dtype=np.float64),
+        ])
+    else:
+        xs_c = np.linspace(-hx, hx, int(nx), dtype=np.float64)
+        ys_c = np.linspace(-hy, hy, int(ny), dtype=np.float64)
     Xc, Yc = np.meshgrid(xs_c, ys_c, indexing="ij")
 
     # Corridor layout along X:
-    # [-4.0, -3.5] back transition from 0 -> -H, [-3.5, -2.0] flat spawn pad at -H,
+    # [-4.0, -3.3] back transition from 0 -> -H, [-3.3, -2.0] flat spawn pad at -H,
     # [-2.0, +2.4] 4.4 m scree incline climbing from -H -> 0, [+2.4, +4.0] flat summit exit at 0.
-    x_back, x_pad0, x_pad1, x_top = -3.50, -3.30, -2.00, 2.40
     run = x_top - x_pad1
     total_h = run * math.tan(math.radians(slope_deg))
 
@@ -895,16 +911,24 @@ def build_mountain_scree_slope_mesh(
     y_env = 1.0 - _smoothstep(2.30, 3.55, np.abs(Yc))
     Z_base = prof * y_env
 
-    # Multi-scale cobbles & loose scree pockets strictly inside the slope corridor.
+    # Discrete proud ellipsoid cobbles on the hard inclined slab (matching ATEC-2026 scree_slope eval)
+    # plus subtle loose gravel micro-roughness so wheels feel crisp bumps rather than smooth sine waves.
     rng = np.random.default_rng(int(seed) + int(round(d * 1000)) * 19)
-    p1, p2, p3 = rng.uniform(0.0, 2.0 * math.pi, size=3)
-    cobble = (
-        0.48 * np.sin(Xc * 5.8 + Yc * 4.7 + p1) * np.cos(Xc * 3.1 - Yc * 5.3 + p2)
-        + 0.32 * np.sin(Xc * 9.5 - Yc * 8.1 + p3)
-        + 0.20 * rng.uniform(-1.0, 1.0, size=Xc.shape)
-    )
-    scree_env = _smoothstep(x_pad1 - 0.15, x_pad1 + 0.35, Xc) * (1.0 - _smoothstep(x_top - 0.35, x_top + 0.15, Xc)) * y_env
-    Z = Z_base + scree_amp * scree_env * cobble
+    scree_env = _smoothstep(x_pad1 - 0.05, x_pad1 + 0.18, Xc) * (1.0 - _smoothstep(x_top - 0.18, x_top + 0.05, Xc)) * y_env
+    cobble_h = np.zeros_like(Xc)
+    n_cobbles = 28
+    max_cob_z = max(0.025, 0.90 * scree_amp)
+    for _ in range(n_cobbles):
+        cx = float(rng.uniform(x_pad1 + 0.25, x_top - 0.25))
+        cy = float(rng.uniform(-1.65, 1.65))
+        rx = float(rng.uniform(0.16, 0.28))
+        ry = float(rng.uniform(0.15, 0.27))
+        rz = float(rng.uniform(0.55, 1.00)) * max_cob_z
+        r2 = ((Xc - cx) / rx) ** 2 + ((Yc - cy) / ry) ** 2
+        dome = np.sqrt(np.clip(1.0 - r2, 0.0, 1.0))
+        cobble_h = np.maximum(cobble_h, rz * dome)
+    gravel = 0.010 * d * rng.uniform(-1.0, 1.0, size=Xc.shape)
+    Z = Z_base + scree_env * (cobble_h + gravel)
     Z[0, :] = 0.0; Z[-1, :] = 0.0; Z[:, 0] = 0.0; Z[:, -1] = 0.0
 
     mesh = build_closed_surface_mesh(Xc + hx, Yc + hy, Z, base_thickness=base_thickness)
@@ -925,8 +949,9 @@ def build_mountain_boulder_log_mesh(
 ):
     """Build ATEC-2026 style boulder scree field + two skewed fallen timber logs (+X corridor).
 
-    Features flat spawn/exit zones, two transverse skewed cylindrical-arch logs across the trail,
-    and scattered irregular boulders/cobbles with flush ``z = 0.0`` outer tile borders.
+    Uses a curvilinear X(y) grid sheared parallel to both skewed round log axes so the 14-18 cm
+    cylindrical logs render razor-crisp steep circular profiles with zero sawtooth stair-stepping
+    inside the same triangle budget, plus guaranteed post-log boulder pincer clusters.
     """
     d = _clamp01(difficulty)
     sx, sy = float(size[0]), float(size[1])
@@ -934,30 +959,38 @@ def build_mountain_boulder_log_mesh(
     h_boulder = _lerp(boulder_height_range[0], boulder_height_range[1], d)
     h_log = _lerp(log_height_range[0], log_height_range[1], d)
 
+    # Two transverse fallen logs with opposite slight skew angles (+10 deg, -12 deg)
+    # Radii match rigid 14 cm / 18 cm capsules closely (half_w = 0.080 / 0.100 m).
+    log_specs = [
+        (-0.85, math.tan(math.radians(10.0)), 0.080, 0.85 * h_log),
+        (1.45, -math.tan(math.radians(12.0)), 0.100, 1.00 * h_log),
+    ]
+    ys_c = np.linspace(-hy, hy, int(ny), dtype=np.float64)
     if hx >= 2.2:
-        # Cluster x columns (dx ~ 0.069 m) across both skewed fallen-log bands while keeping total
-        # triangle budget ~equal to a 41x23 uniform grid (3x sharper round log face vs dx=0.20 m!).
-        xs_c = np.unique(np.concatenate([
-            np.linspace(-hx, -1.30, 8),
-            np.linspace(-1.30, -0.40, 14),
-            np.linspace(-0.40, 1.00, 6),
-            np.linspace(1.00, 1.90, 14),
-            np.linspace(1.90, hx, 8),
-        ])).astype(np.float64)
+        # Curvilinear X(y) columns aligned exactly with both skewed log cylinders (42 cols -> <2,000 faces!).
+        y_clip = np.clip(ys_c, -2.0, 2.0)
+        x1_c = log_specs[0][0] + y_clip * log_specs[0][1]
+        hw1 = log_specs[0][2]
+        x2_c = log_specs[1][0] + y_clip * log_specs[1][1]
+        hw2 = log_specs[1][2]
+        prof_u = np.array([-1.0, -0.86, -0.55, 0.0, 0.55, 0.86, 1.0], dtype=np.float64)
+        pre_u = np.array([0.0, 0.35, 0.58, 0.75, 0.88, 0.95], dtype=np.float64)
+        mid_u = np.linspace(0.0, 1.0, 16, dtype=np.float64)[1:-1]  # 14 interior boulder-zone columns
+        post_u = np.array([0.06, 0.14, 0.25, 0.38, 0.53, 0.69, 0.84, 1.0], dtype=np.float64)
+        x_pre = -hx + pre_u[:, None] * ((x1_c - hw1) + hx)[None, :]
+        x_log1 = x1_c[None, :] + prof_u[:, None] * hw1
+        x_mid = (x1_c + hw1)[None, :] + mid_u[:, None] * ((x2_c - hw2) - (x1_c + hw1))[None, :]
+        x_log2 = x2_c[None, :] + prof_u[:, None] * hw2
+        x_post = (x2_c + hw2)[None, :] + post_u[:, None] * (hx - (x2_c + hw2))[None, :]
+        Xc = np.concatenate([x_pre, x_log1, x_mid, x_log2, x_post], axis=0)
+        Yc = np.broadcast_to(ys_c[None, :], Xc.shape).copy()
     else:
         xs_c = np.linspace(-hx, hx, int(nx), dtype=np.float64)
-    ys_c = np.linspace(-hy, hy, int(ny), dtype=np.float64)
-    Xc, Yc = np.meshgrid(xs_c, ys_c, indexing="ij")
+        Xc, Yc = np.meshgrid(xs_c, ys_c, indexing="ij")
     Z = np.zeros_like(Xc)
 
     y_fade = 1.0 - _smoothstep(2.40, 3.45, np.abs(Yc))
 
-    # Two transverse fallen logs with opposite slight skew angles (+10 deg, -12 deg)
-    # Sharper cylinder profile (half_w=0.105/0.115 m, steeper exponent) matches real 14-18 cm round logs.
-    log_specs = [
-        (-0.85, math.tan(math.radians(10.0)), 0.105, 0.85 * h_log),
-        (1.45, -math.tan(math.radians(12.0)), 0.115, 1.00 * h_log),
-    ]
     for lx0, t_skew, half_w, lh in log_specs:
         dist = np.abs(Xc - (lx0 + np.clip(Yc, -2.0, 2.0) * t_skew))
         arch = np.sqrt(np.clip(1.0 - (dist / half_w) ** 2, 0.0, 1.0))
@@ -966,22 +999,41 @@ def build_mountain_boulder_log_mesh(
     # Scattered mountain boulders & cobbles in [-1.9, +2.8] x [-2.3, +2.3]
     rng = np.random.default_rng(int(seed) + int(round(d * 1000)) * 29)
     n_boulders = 22
-    for bi in range(n_boulders):
+    for _ in range(n_boulders):
         bx = float(rng.uniform(-1.85, 2.75))
         by = float(rng.uniform(-2.10, 2.10))
-        # Avoid burying the exact log centerline so both logs stay crisp obstacles
-        if min(abs(bx - (-0.85)), abs(bx - 1.45)) < 0.30:
-            bx += 0.42 if bx < 1.45 else -0.42
-        rx = float(rng.uniform(0.16, 0.32))
-        ry = float(rng.uniform(0.16, 0.34))
+        # Keep log crests clear while allowing realistic boulders right past each log's exit toe.
+        c1 = log_specs[0][0] + max(-2.0, min(2.0, by)) * log_specs[0][1]
+        c2 = log_specs[1][0] + max(-2.0, min(2.0, by)) * log_specs[1][1]
+        if abs(bx - c1) < 0.26:
+            bx = c1 + (0.34 if bx >= c1 else -0.34)
+        elif abs(bx - c2) < 0.28:
+            bx = c2 + (0.36 if bx >= c2 else -0.36)
+        rx = float(rng.uniform(0.16, 0.30))
+        ry = float(rng.uniform(0.16, 0.32))
         bh = float(rng.uniform(0.55, 1.00)) * h_boulder
         r2 = ((Xc - bx) / rx) ** 2 + ((Yc - by) / ry) ** 2
-        dome = np.clip(1.0 - r2, 0.0, 1.0) ** 0.75
+        dome = np.clip(1.0 - r2, 0.0, 1.0) ** 0.70
         Z = np.maximum(Z, bh * dome * y_fade)
+
+    # 4 guaranteed post-log trap boulders (0.34-0.64 m past Log 1 & Log 2 inside |y|<=0.75 m)
+    # matching real-world log+boulder pincer traps where front calves contact a boulder behind the log.
+    for log_i in (0, 1):
+        lx0, t_skew, _hw, _lh = log_specs[log_i]
+        for slot in range(2):
+            by = float(rng.uniform(-0.72, 0.72)) if slot == 0 else float(rng.uniform(-0.45, 0.45))
+            c_log = lx0 + by * t_skew
+            bx = c_log + float(rng.uniform(0.36, 0.62))
+            rx = float(rng.uniform(0.18, 0.26))
+            ry = float(rng.uniform(0.18, 0.28))
+            bh = float(rng.uniform(0.70, 1.00)) * h_boulder
+            r2 = ((Xc - bx) / rx) ** 2 + ((Yc - by) / ry) ** 2
+            dome = np.clip(1.0 - r2, 0.0, 1.0) ** 0.70
+            Z = np.maximum(Z, bh * dome * y_fade)
 
     # Mild soil micro-roughness in active obstacle zone
     active_env = _smoothstep(-2.10, -1.50, Xc) * (1.0 - _smoothstep(2.60, 3.20, Xc)) * y_fade
-    Z = Z + 0.015 * d * active_env * (np.sin(Xc * 4.1 + Yc * 3.2) * np.cos(Xc * 2.5 - Yc * 4.8))
+    Z = Z + 0.012 * d * active_env * (np.sin(Xc * 4.1 + Yc * 3.2) * np.cos(Xc * 2.5 - Yc * 4.8))
     Z[0, :] = 0.0; Z[-1, :] = 0.0; Z[:, 0] = 0.0; Z[:, -1] = 0.0
 
     mesh = build_closed_surface_mesh(Xc + hx, Yc + hy, Z, base_thickness=base_thickness)

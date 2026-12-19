@@ -6117,9 +6117,9 @@ class CeramicTileV006IsaacLabTests(unittest.TestCase):
 
         # 1. Constants & config wiring
         self.assertEqual(FLAT_LONG_STANDSTILL_MAX_S, 18.0)
-        self.assertEqual(STAIR_STALL_SCREE_SCALE, 1.40)
+        self.assertEqual(STAIR_STALL_SCREE_SCALE, 1.70)
         self.assertEqual(STAIR_STALL_SLOPE_UP_SCALE, 1.00)
-        self.assertEqual(STAIR_STALL_BOULDER_LOG_SCALE, 1.00)
+        self.assertEqual(STAIR_STALL_BOULDER_LOG_SCALE, 1.35)
         self.assertEqual(RAMP_GAP_FRONT_PLUNGE_CALF_MARGIN_RAD, 0.44)
         self.assertEqual(RAMP_GAP_FRONT_PLUNGE_WEIGHT, 45.0)
         self.assertNotIn("hf_pyramid_slope", AGGRESSIVE_BURST_TERRAINS)
@@ -6138,7 +6138,7 @@ class CeramicTileV006IsaacLabTests(unittest.TestCase):
         self.assertEqual(rew.flat_straight_diag_balance_l2.params["stand_anchor_load_slope"], FLAT_DIAG_STAND_ANCHOR_LOAD_SLOPE)
         self.assertEqual(rew.flat_straight_diag_balance_l2.params["stand_anchor_deadband_rad"], FLAT_DIAG_STAND_ANCHOR_DEADBAND_RAD)
         self.assertEqual(rew.flat_straight_diag_balance_l2.params["stand_creep_vel_weight"], FLAT_DIAG_STAND_CREEP_VEL_WEIGHT)
-        self.assertEqual(rew.stair_stall_penalty_l2.params["boulder_log_scale"], 1.00)
+        self.assertEqual(rew.stair_stall_penalty_l2.params["boulder_log_scale"], 1.35)
         self.assertEqual(rew.ramp_flight_control_l2.params["gap_front_plunge_weight"], 45.0)
         self.assertEqual(rew.ramp_flight_control_l2.params["gap_front_plunge_calf_margin_rad"], 0.44)
 
@@ -6271,15 +6271,15 @@ class CeramicTileV006IsaacLabTests(unittest.TestCase):
         self.assertEqual(FLAT_DIAG_STAND_ANCHOR_LOAD_SLOPE, 0.18)
         self.assertEqual(FLAT_DIAG_STAND_ANCHOR_DEADBAND_RAD, 0.040)
         self.assertEqual(FLAT_DIAG_STAND_CALF_BOWL_WEIGHT, 0.0)
-        self.assertEqual(FLAT_DIAG_STAND_WHEEL_ACTION_WEIGHT, 2.00)
-        self.assertEqual(FLAT_DIAG_STAND_CREEP_VEL_WEIGHT, 1.50)
+        self.assertEqual(FLAT_DIAG_STAND_WHEEL_ACTION_WEIGHT, 0.0)
+        self.assertEqual(FLAT_DIAG_STAND_CREEP_VEL_WEIGHT, 1.20)
         self.assertEqual(FLAT_DIAG_BALANCE_MAX_PENALTY, 18.0)
 
         rew = FreshRewardsCfg()
         p_db = rew.flat_straight_diag_balance_l2.params
         self.assertEqual(p_db["stand_calf_bowl_weight"], 0.0)
-        self.assertEqual(p_db["stand_wheel_action_weight"], 2.00)
-        self.assertEqual(p_db["stand_creep_vel_weight"], 1.50)
+        self.assertEqual(p_db["stand_wheel_action_weight"], 0.0)
+        self.assertEqual(p_db["stand_creep_vel_weight"], 1.20)
         self.assertEqual(p_db["wheel_asset_cfg"].joint_names, WHEELS.joint_names)
 
         # 1. terrain_aware_leg_torques_l2 restores 4.0x damper at pure standstill & straight flat cruise;
@@ -6358,12 +6358,80 @@ class CeramicTileV006IsaacLabTests(unittest.TestCase):
             res = mdp_terms.flat_straight_diag_balance_l2(
                 f18_env, fc, asset_cfg=cc, wheel_asset_cfg=wc,
                 max_calf_rad=2.08, max_calf_weight=1.50,
+                stand_wheel_action_weight=2.00, stand_creep_vel_weight=1.50,
             )
         self.assertAlmostEqual(float(res[0]), 0.0, places=6)
         self.assertAlmostEqual(float(res[1]), 0.50, places=4)
         self.assertAlmostEqual(float(res[2]), 0.02, places=4)
         self.assertAlmostEqual(float(res[3]), 6.00, places=4)
         self.assertAlmostEqual(float(res[4]), 0.0, places=6)
+
+    def test_v0018g_scree_boulder_log_and_zero_wheel_lock(self):
+        """v0.0.18g: disables aw lock (18d zero-osc), boosts scree/log drive, sharpens curvilinear logs & cobbles."""
+        from thunder_lab3.tasks.thunder.config import (
+            FLAT_DIAG_STAND_CREEP_VEL_WEIGHT,
+            FLAT_DIAG_STAND_WHEEL_ACTION_WEIGHT,
+            FRESH_TERRAIN_COL_COUNTS,
+            SCREE_POSTURE_PITCH_COMP_FRONT,
+            SCREE_POSTURE_PITCH_COMP_REAR,
+            STAIR_STALL_BOULDER_LOG_SCALE,
+            STAIR_STALL_SCREE_SCALE,
+            STATIC_TERRAIN_ENV_MULTIPLIERS,
+            VERSION,
+        )
+        from thunder_lab3.tasks.thunder.terrain_builders import (
+            build_mountain_boulder_log_mesh,
+            build_mountain_scree_slope_mesh,
+        )
+
+        self.assertEqual(VERSION, "0.0.18g")
+        self.assertEqual(FLAT_DIAG_STAND_WHEEL_ACTION_WEIGHT, 0.0)
+        self.assertEqual(FLAT_DIAG_STAND_CREEP_VEL_WEIGHT, 1.20)
+        self.assertEqual(STAIR_STALL_SCREE_SCALE, 1.70)
+        self.assertEqual(STAIR_STALL_BOULDER_LOG_SCALE, 1.35)
+        self.assertEqual(SCREE_POSTURE_PITCH_COMP_FRONT, 0.55)
+        self.assertEqual(SCREE_POSTURE_PITCH_COMP_REAR, 0.60)
+        total_w = sum(FRESH_TERRAIN_COL_COUNTS[k] * STATIC_TERRAIN_ENV_MULTIPLIERS[k] for k in FRESH_TERRAIN_COL_COUNTS)
+        flat_share = FRESH_TERRAIN_COL_COUNTS["flat"] * STATIC_TERRAIN_ENV_MULTIPLIERS["flat"] / total_w
+        self.assertGreaterEqual(flat_share, 0.20)
+
+        for lvl in range(10):
+            d = lvl / 9.0
+            ml, ol = build_mountain_boulder_log_mesh((8.0, 8.0), d)
+            self.assertTrue(ml.is_watertight and ml.is_volume and float(ml.volume) > 0.0)
+            self.assertAlmostEqual(float(ol[1]), 4.0, places=9)
+            ms, os_ = build_mountain_scree_slope_mesh((8.0, 8.0), d)
+            self.assertTrue(ms.is_watertight and ms.is_volume and float(ms.volume) > 0.0)
+            self.assertAlmostEqual(float(os_[1]), 4.0, places=9)
+
+        # At L9 (d=1.0), verify steep circular skewed log faces (|nx/nz| > 1.5 on top log faces) and
+        # guaranteed post-log boulder bump right behind Log 1 (x_tile ~ 3.15 + [0.34..0.72] = [3.49..3.87]).
+        import numpy as np
+        ml9, _ = build_mountain_boulder_log_mesh((8.0, 8.0), 1.0)
+        self.assertLess(len(ml9.faces), 2100)
+        log1_faces = (
+            (ml9.triangles_center[:, 0] > 2.85) & (ml9.triangles_center[:, 0] < 3.45)
+            & (np.abs(ml9.triangles_center[:, 1] - 4.0) < 1.5)
+            & (ml9.face_normals[:, 2] > 0.05)
+        )
+        self.assertTrue(bool(log1_faces.any()))
+        max_slope = float(np.max(np.abs(ml9.face_normals[log1_faces, 0]) / ml9.face_normals[log1_faces, 2]))
+        self.assertGreater(max_slope, 1.5)
+        post_log_v = (
+            (ml9.vertices[:, 0] >= 3.45) & (ml9.vertices[:, 0] <= 3.92)
+            & (np.abs(ml9.vertices[:, 1] - 4.0) <= 0.85)
+        )
+        self.assertGreater(float(np.max(ml9.vertices[post_log_v, 2])), 0.05)
+
+        # At L9, scree slope has discrete protruding cobbles >= 2.5 cm above the planar 32-deg ramp.
+        ms9, _ = build_mountain_scree_slope_mesh((8.0, 8.0), 1.0)
+        self.assertLessEqual(len(ms9.faces), 1650)
+        import math
+        run, slope_h = 4.40, 4.40 * math.tan(math.radians(32.0))
+        vx, vy, vz = ms9.vertices[:, 0] - 4.0, ms9.vertices[:, 1] - 4.0, ms9.vertices[:, 2]
+        ramp_top = (vx > -1.75) & (vx < 2.15) & (np.abs(vy) < 1.80) & (vz > ms9.bounds[0, 2] + 0.05)
+        z_plane = -slope_h * (1.0 - (vx[ramp_top] - (-2.00)) / run)
+        self.assertGreater(float(np.max(vz[ramp_top] - z_plane)), 0.025)
 
 
 if __name__ == "__main__":

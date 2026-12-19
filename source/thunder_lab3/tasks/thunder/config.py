@@ -13,7 +13,7 @@ import numpy as np
 import torch
 
 # Release version, task & schema identifiers
-VERSION = "0.0.18f"
+VERSION = "0.0.18g"
 LOCOMOTION_TASK_ID = "Thunder-Locomotion-v0"
 LEGACY_TASK_ID = "Thunder-Newpose-Newton3-v0"
 EXPERIMENT_NAME = "thunder_locomotion"
@@ -223,9 +223,9 @@ STAIR_STANDSTILL_GRACE_S = 0.45            # Free post-e-stop braking & single s
 STAIR_STANDSTILL_MAX_PENALTY = 6.0         # Per-env cap on stair standstill hold penalty
 STAIR_STALL_PENALTY_WEIGHT = -4.2          # Strong anti-freeze guard un-freezing dn17_095 & dn24 top edges immediately on 13u warmstart
 STAIR_STALL_STAIRS_UP_SCALE = 1.00         # Neutral 1.00x (-4.20 eff; 14o sweet spot without rushing blind Step-1 approaches)
-STAIR_STALL_SCREE_SCALE = 1.40             # High-authority uphill drive on 28-deg wet scree (-5.88 eff) unlocking unused front-wheel torque
+STAIR_STALL_SCREE_SCALE = 1.70             # Stronger uphill drive on 28-deg wet scree (-7.14 eff) unlocking +20 kg front/rear wheel torque
 STAIR_STALL_SLOPE_UP_SCALE = 1.00          # Full uphill progress drive on steep hf_pyramid_slope_inv (-4.20 eff)
-STAIR_STALL_BOULDER_LOG_SCALE = 1.00       # Anti-parking reflex on mountain_boulder_log (-4.20 eff) breaking 2.1-2.9 Nm 14 cm log dead-stops
+STAIR_STALL_BOULDER_LOG_SCALE = 1.35       # Stronger anti-parking reflex on mountain_boulder_log (-5.67 eff) breaking log+boulder dead-stops
 STAIR_STALL_SLOPE_PROGRESS_RATIO = 0.72    # Zero slope stall penalty once climbing >=72% of commanded speed
 STAIR_STALL_MIN_CMD_MPS = 0.10             # Covers slow 0.15 m/s stair creep while keeping standing/e-stop strictly exempt
 STAIR_STALL_TARGET_PROGRESS_RATIO = 0.80   # Precision 80% progress floor lifting 17cm DN 0.95 & 24cm DN 0.65 tracking without rush slams
@@ -471,8 +471,8 @@ LOCAL_FLAT_SCAN_Y_RANGE_M = (-0.30, 0.30)    # Lateral wheel-track footprint for
 LOCAL_FLAT_MAX_Z_SPAN_M = 0.030              # Max local height span (3 cm) qualifying stair approach/exit pads as locally flat ground
 FRESH_SLOPE_POSTURE_SCALE = 15.0             # -0.15 on slopes (holds symmetric knee clearance on 40-deg ramps)
 FRESH_SCREE_POSTURE_SCALE = 11.0             # -0.11 on 28-deg scree slopes with uphill pitch compensation preventing thigh-flat sprawl
-SCREE_POSTURE_PITCH_COMP_FRONT = 0.40        # Gentle uphill CoM shift (-8 cm wheels back) lifting front chest & boosting front-wheel grip
-SCREE_POSTURE_PITCH_COMP_REAR = 0.45         # Matching rear-thigh slope compensation keeping exact 72.6 cm wheelbase on 28-deg scree
+SCREE_POSTURE_PITCH_COMP_FRONT = 0.55        # Uphill CoM shift loading front wheels on 28-deg wet scree under +20 kg cargo
+SCREE_POSTURE_PITCH_COMP_REAR = 0.60         # Matching rear-thigh slope compensation keeping balanced wheelbase on 28-deg scree
 FRESH_STAIRS_DOWN_POSTURE_SCALE = 0.0        # Zero joint-space thigh/calf conflict on stairs_down (positive stair_upright_progress_bonus owns descent posture)
 FRESH_STAIRS_UP_POSTURE_SCALE = 4.5          # Crisp level gravity-aligned X-pose bias on stairs_up (-0.045 eff) keeping roll <=1.8 deg & brisk 0.77/0.72 climb speed
 STAIRS_POSTURE_PITCH_COMP_FRONT = 0.85       # Pitch-to-thigh gravity compensation for front legs keeping wheels vertically under hips on 17-24 cm stairs
@@ -492,8 +492,8 @@ FLAT_DIAG_MAX_CALF_WEIGHT = 1.50             # Smooth linear+quadratic ceiling o
 FLAT_DIAG_STAND_ANCHOR_LOAD_SLOPE = 0.18     # Restored v0.0.18d load-scaled standstill upper calf anchor: 1.96 @ 0 kg -> 2.033 @ +20 kg
 FLAT_DIAG_STAND_ANCHOR_DEADBAND_RAD = 0.040  # Free deadband above anchor (0 kg <=2.00 rad, +20 kg <=2.073 rad; zero oscillation in 18d m2001/m2501)
 FLAT_DIAG_STAND_CALF_BOWL_WEIGHT = 0.0       # Disabled after 18e m1251 proved removing 4x torque + aggressive bowl caused 2.4 Hz marching
-FLAT_DIAG_STAND_WHEEL_ACTION_WEIGHT = 2.00   # C2-smooth zero-deadband quadratic wheel lock: min((aw/0.10)^2, 3.0) -> crushes DC creep with zero 25 Hz chatter
-FLAT_DIAG_STAND_CREEP_VEL_WEIGHT = 1.50      # Smooth C2 pure-standstill anti-creep on ||v_xy|| & |w_wheel| (individually capped so gradients never saturate)
+FLAT_DIAG_STAND_WHEEL_ACTION_WEIGHT = 0.0    # Disabled after 18e/18f proved aw lock forces 2.4-2.6 Hz diagonal marching by iter 1001-1500
+FLAT_DIAG_STAND_CREEP_VEL_WEIGHT = 1.20      # Restored v0.0.18d pure-standstill anti-creep on ||v_xy|| & |w_wheel| (15/15 zero-osc in m2001..m3000)
 FLAT_DIAG_BALANCE_MAX_PENALTY = 18.0         # Restored v0.0.18d per-env cap preserving live gradient across all terms
 # Steep-slope fore-aft wheelbase sprawl & crouch guard (v0.0.18b-test: pulls 107 cm scree split -> 75-84 cm & lifts 40 -> 44 cm)
 STEEP_SLOPE_SPRAWL_GUARD_WEIGHT = -4.5       # Active strictly on non-flat steep slopes (hf_pyramid_slope/_inv + mountain_scree_slope)
@@ -688,7 +688,7 @@ FRESH_TERRAIN_PROPORTIONS: dict[str, float] = {
 # Immutable static env-share multipliers applied once at iter=0 (0% mesh change, 0% mid-run mutation):
 # ~22.6% flat + ~46.5% stairs (incl. Taishan) + ~21.5% ramp/gap/boulder-log/scree/bridge + ~9.4% slopes/rough/crossfall.
 STATIC_TERRAIN_ENV_MULTIPLIERS: dict[str, float] = {
-    "flat": 2.28,
+    "flat": 2.34,
     "pyramid_stairs": 1.60,
     "pyramid_stairs_inv": 1.60,
     "long_stairs_up": 2.28,
@@ -700,8 +700,8 @@ STATIC_TERRAIN_ENV_MULTIPLIERS: dict[str, float] = {
     "single_curb_step": 0.45,
     "ramp_jump_drop": 1.38,
     "mountain_platform_gap": 2.30,
-    "mountain_boulder_log": 2.30,
-    "mountain_scree_slope": 2.15,
+    "mountain_boulder_log": 2.50,
+    "mountain_scree_slope": 2.40,
     "mountain_narrow_bridge": 0.96,
     "hf_pyramid_slope": 1.85,
     "hf_pyramid_slope_inv": 2.05,
