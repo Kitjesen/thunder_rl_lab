@@ -3970,7 +3970,7 @@ def terrain_aware_leg_torques_l2(
     raw = tau.square().sum(dim=1)
     if float(flat_straight_scale) <= 1.0:
         return raw
-    gate = _flat_steady_straight_gate(env, command_name, lateral_std, raw.dtype, exempt_standstill=True)
+    gate = _flat_steady_straight_gate(env, command_name, lateral_std, raw.dtype, exempt_standstill=False)
     return raw * (1.0 + (float(flat_straight_scale) - 1.0) * gate)
 
 
@@ -4128,13 +4128,27 @@ def flat_straight_diag_balance_l2(
                 cost_calf = torch.where(is_stand, c_bowl, cost_calf_move)
             else:
                 cost_calf = cost_calf_move
+        elif cmd_st is not None and float(stand_anchor_load_slope) > 0.0:
+            # Proven v0.0.18d load-adaptive pure-standstill upper calf anchor (zero oscillation in m2001/m2501).
+            is_stand = torch.linalg.vector_norm(cmd_st, dim=1) < 0.05
+            if bool(is_stand.any()):
+                ls = load_s if load_s is not None else torch.ones_like(cost_f)
+                anc = (1.96 + float(stand_anchor_load_slope) * (ls - 1.0).clamp_min(0.0)).clamp_max(2.035)
+                ceil_st = (anc + float(stand_anchor_deadband_rad)).unsqueeze(1)
+                u_st = (q_c * signs - ceil_st).clamp_min(0.0) / 0.08
+                c_st = float(max_calf_weight) * (0.30 * u_st.sum(dim=1) + u_st.square().sum(dim=1))
+                cost_calf = cost_calf_move + torch.where(is_stand, c_st, torch.zeros_like(c_st))
+            else:
+                cost_calf = cost_calf_move
         else:
             cost_calf = cost_calf_move
 
-    # Strict settled-standstill zero-drift lock:
-    #   (a) zero-deadband wheel velocity target penalty action[:, 12:16] -> 0.000 rad/s,
-    #   (b) tight velocity/wheel-vel anti-creep (0.001 m/s, 0.02 rad/s).
-    # Gated on ||vel_xy|| < 0.20 so hard braking (3.0 -> 0) keeps full wheel-brake authority.
+    # C2-smooth settled-standstill zero-drift lock (v0.0.18f):
+    #   (a) purely quadratic normalized wheel-action penalty (aw/0.10)^2 capped at 3.0 per env —
+    #       zero slope at aw==0 (eliminates 18e 25 Hz |aw| chatter), 32x stronger than raw aw^2 at 0.02-0.10!
+    #   (b) purely quadratic velocity/wheel-vel anti-creep (0.002 m/s, 0.03 rad/s), individually capped at 6.0
+    #       so braking/settling transients never saturate max_penalty and kill leg-balance gradients.
+    # Both gated on ||vel_xy|| < 0.15 so hard braking (3.0 -> 0) keeps full wheel-brake authority.
     cost_creep = torch.zeros_like(cost_f)
     if (float(stand_creep_vel_weight) > 0.0 or float(stand_wheel_action_weight) > 0.0) and robot is not None:
         cmd_mgr_cr = getattr(env, "command_manager", None)
@@ -4149,34 +4163,31 @@ def flat_straight_diag_balance_l2(
                 lv_cr = getattr(getattr(robot, "data", None), "root_lin_vel_b", None)
                 if lv_cr is not None:
                     vxy_spd = torch.linalg.vector_norm(tensor(lv_cr)[:, :2], dim=1)
-                    is_settled = is_stand_cr & (vxy_spd < 0.20)
+                    is_settled = is_stand_cr & (vxy_spd < 0.15)
                 else:
                     vxy_spd = None
                     is_settled = is_stand_cr
-                if bool(is_stand_cr.any()):
+                if bool(is_settled.any()):
                     c_v = torch.zeros_like(cost_f)
                     if float(stand_creep_vel_weight) > 0.0:
                         if vxy_spd is not None:
-                            u_v = (vxy_spd - 0.001).clamp_min(0.0) / 0.03
-                            c_v = c_v + 0.30 * u_v + u_v.square()
+                            u_v = (vxy_spd - 0.002).clamp_min(0.0) / 0.03
+                            c_v = c_v + u_v.square()
                         if wheel_asset_cfg is not None:
                             w_robot = env.scene[wheel_asset_cfg.name]
                             jv_cr = getattr(getattr(w_robot, "data", None), "joint_vel", None)
                             if jv_cr is not None:
                                 wv = tensor(jv_cr)[:, wheel_asset_cfg.joint_ids].abs()
-                                u_w = (wv - 0.02).clamp_min(0.0) / 0.40
-                                c_v = c_v + 0.30 * u_w.mean(dim=1) + u_w.square().mean(dim=1)
-                        cost_creep = cost_creep + float(stand_creep_vel_weight) * torch.where(
-                            is_stand_cr, c_v, torch.zeros_like(c_v)
-                        )
+                                u_w = (wv - 0.03).clamp_min(0.0) / 0.40
+                                c_v = c_v + u_w.square().mean(dim=1)
+                        c_v_term = (float(stand_creep_vel_weight) * c_v).clamp(max=6.0)
+                        cost_creep = cost_creep + torch.where(is_settled, c_v_term, torch.zeros_like(c_v_term))
                     if float(stand_wheel_action_weight) > 0.0 and act_raw is not None:
                         act_w = tensor(act_raw)
                         if act_w.shape[1] >= 16:
-                            aw_abs = act_w[:, 12:16].abs()
-                            c_wa = 0.20 * aw_abs.mean(dim=1) + aw_abs.square().mean(dim=1)
-                            cost_creep = cost_creep + float(stand_wheel_action_weight) * torch.where(
-                                is_settled, c_wa, torch.zeros_like(c_wa)
-                            )
+                            aw_scaled = (act_w[:, 12:16] / 0.10).square().mean(dim=1).clamp(max=3.0)
+                            c_wa = float(stand_wheel_action_weight) * aw_scaled
+                            cost_creep = cost_creep + torch.where(is_settled, c_wa, torch.zeros_like(c_wa))
 
     gate = _flat_rolling_lock_gate(
         env, command_name, max_vy_mps=flat_lateral_min_vy, shove_tilt_deg=shove_tilt_deg, dtype=dt

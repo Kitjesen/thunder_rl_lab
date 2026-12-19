@@ -134,7 +134,7 @@ except ImportError:
 
 class CeramicTileV006OfflineTests(unittest.TestCase):
     def test_v006_constants_target_ceramic_tile_and_bidirectional_stairs(self):
-        self.assertEqual(VERSION, "0.0.18e")
+        self.assertEqual(VERSION, "0.0.18f")
         self.assertEqual(TERRAIN_SCHEMA, "thunder_locomotion_v0_0_17b")
         self.assertEqual(TERRAIN_BASE_FRICTION, 0.01)
         self.assertEqual(DEFAULT_ROBOT_FRICTION, 0.85)
@@ -5989,7 +5989,7 @@ class CeramicTileV006IsaacLabTests(unittest.TestCase):
         self.assertEqual(FLAT_DIAG_ACTION_WEIGHT, 1.80)
         self.assertEqual(FLAT_DIAG_MAX_CALF_RAD, 2.08)
         self.assertEqual(FLAT_DIAG_MAX_CALF_WEIGHT, 1.50)
-        self.assertEqual(FLAT_DIAG_BALANCE_MAX_PENALTY, 24.0)
+        self.assertEqual(FLAT_DIAG_BALANCE_MAX_PENALTY, 18.0)
         self.assertEqual(FLAT_LONG_STANDSTILL_PROB, 0.45)
         self.assertEqual(FLAT_LONG_STANDSTILL_FRESH_PROB, 0.08)
         self.assertEqual(FLAT_LONG_STANDSTILL_MIN_S, 6.5)
@@ -6009,12 +6009,7 @@ class CeramicTileV006IsaacLabTests(unittest.TestCase):
         self.assertEqual(rew.stair_stall_penalty_l2.params["scree_scale"], 1.40)
         self.assertEqual(rew.flat_vel_stall_penalty_l2.weight, -2.6)
 
-        # 2. Standstill symmetric calf bowl (v0.0.18e) & tightened +20 kg diagonal seed guard:
-        #    Env 0: +20 kg resting at bowl center 2.00 rad (114.6 deg) + 10 N diagF -> ~0.0
-        #    Env 1: +20 kg straight-leg creep 2.18 rad (124.9 deg > 2.14) + 0 N diagF -> strong penalty (>5.0)
-        #    Env 2: +20 kg early 27 N diagonal seed (> 12*1.407 = 16.9 N!) at bowl center 2.00 rad -> penalized!
-        #    Env 3: 2.18 rad calves on STAIRS (not local flat) -> 0.0
-        #    Env 4: 2.18 rad calves during lateral strafe (vy=0.6) -> 0.0
+        # 2. v0.0.18f restored 18d load-adaptive upper anchor (0 kg <=2.00, +20 kg <=2.073) & diagonal seed guard:
         n = 5
         forces = torch.zeros((n, 4, 3), dtype=torch.float32)
         forces[0, :, 2] = torch.tensor([172.0, 167.0, 167.0, 172.0])  # diagDiff = 10 N < 16.9 N -> 0
@@ -6022,11 +6017,10 @@ class CeramicTileV006IsaacLabTests(unittest.TestCase):
         forces[2, :, 2] = torch.tensor([177.0, 163.5, 163.5, 177.0])  # diagDiff = 27 N > 16.9 N -> penalized!
         forces[3, :, 2] = torch.tensor([170.0, 170.0, 170.0, 170.0])
         forces[4, :, 2] = torch.tensor([170.0, 170.0, 170.0, 170.0])
-        # Signed calf angles: FR(+), FL(-), RR(-), RL(+)
         q_pos = torch.zeros((n, 4), dtype=torch.float32)
-        q_pos[0] = torch.tensor([+2.00, -2.00, -2.00, +2.00])
+        q_pos[0] = torch.tensor([+2.07, -2.07, -2.07, +2.07])
         q_pos[1] = torch.tensor([+2.18, -2.18, -2.18, +2.18])
-        q_pos[2] = torch.tensor([+2.00, -2.00, -2.00, +2.00])
+        q_pos[2] = torch.tensor([+1.96, -1.96, -1.96, +1.96])
         q_pos[3] = torch.tensor([+2.18, -2.18, -2.18, +2.18])
         q_pos[4] = torch.tensor([+2.18, -2.18, -2.18, +2.18])
         cmds = torch.tensor([
@@ -6148,14 +6142,14 @@ class CeramicTileV006IsaacLabTests(unittest.TestCase):
         self.assertEqual(rew.ramp_flight_control_l2.params["gap_front_plunge_weight"], 45.0)
         self.assertEqual(rew.ramp_flight_control_l2.params["gap_front_plunge_calf_margin_rad"], 0.44)
 
-        # 2. Pure-standstill anti-creep + smooth symmetric calf bowl (zero cost at ~2.00 @ +20kg, penalizes 2.07 & 2.04 @ 0kg)
+        # 2. Pure-standstill anti-creep + restored 18d load-adaptive upper anchor (0.0 at 2.07 @ +20kg, penalizes 2.04 @ 0kg)
         n = 3
         forces = torch.full((n, 4, 3), 0.0)
         forces[:, :, 2] = 170.0
         q_pos = torch.tensor([
-            [+2.00, -2.00, -2.00, +2.00],  # settled +20 kg at bowl center (2.0007 rad)
-            [+2.00, -2.00, -2.00, +2.00],  # +20 kg creeping at vx=+0.02, w=1.4
-            [+2.04, -2.04, -2.04, +2.04],  # 0 kg off bowl center 1.96 rad
+            [+2.07, -2.07, -2.07, +2.07],  # settled +20 kg (<=2.073)
+            [+2.07, -2.07, -2.07, +2.07],  # +20 kg creeping at vx=+0.02, w=1.4
+            [+2.04, -2.04, -2.04, +2.04],  # 0 kg past 2.00 rad anchor
         ])
         lv = torch.tensor([[0.0, 0.0, 0.0], [0.02, 0.0, 0.0], [0.0, 0.0, 0.0]])
         jv = torch.tensor([[0.0]*4, [1.4, -1.4, 1.4, -1.4], [0.0]*4])
@@ -6258,8 +6252,8 @@ class CeramicTileV006IsaacLabTests(unittest.TestCase):
         # Verify tan helper sanity
         self.assertAlmostEqual(math.tan(math.radians(35.0)), 0.7002075, places=5)
 
-    def test_v0018e_strict_standstill_no_4x_torque_bowl_and_zero_wheel_action(self):
-        """v0.0.18e: exempt standstill from 4x leg torque, smooth symmetric calf bowl, zero-deadband wheel action lock."""
+    def test_v0018f_strict_standstill_4x_damper_and_c2_wheel_lock(self):
+        """v0.0.18f: restores 4x standstill leg torque damper & 18d calf anchor, C2-smooth quadratic wheel lock."""
         from types import SimpleNamespace as NS
         from unittest.mock import patch
         from isaaclab.managers import SceneEntityCfg
@@ -6274,21 +6268,21 @@ class CeramicTileV006IsaacLabTests(unittest.TestCase):
         from thunder_lab3.tasks.thunder.env_cfg import FreshRewardsCfg, WHEELS
         from thunder_lab3.tasks.thunder.mdp import terms as mdp_terms
 
-        self.assertEqual(FLAT_DIAG_STAND_ANCHOR_LOAD_SLOPE, 0.10)
-        self.assertEqual(FLAT_DIAG_STAND_ANCHOR_DEADBAND_RAD, 0.0)
-        self.assertEqual(FLAT_DIAG_STAND_CALF_BOWL_WEIGHT, 1.80)
-        self.assertEqual(FLAT_DIAG_STAND_WHEEL_ACTION_WEIGHT, 4.00)
-        self.assertEqual(FLAT_DIAG_STAND_CREEP_VEL_WEIGHT, 3.00)
-        self.assertEqual(FLAT_DIAG_BALANCE_MAX_PENALTY, 24.0)
+        self.assertEqual(FLAT_DIAG_STAND_ANCHOR_LOAD_SLOPE, 0.18)
+        self.assertEqual(FLAT_DIAG_STAND_ANCHOR_DEADBAND_RAD, 0.040)
+        self.assertEqual(FLAT_DIAG_STAND_CALF_BOWL_WEIGHT, 0.0)
+        self.assertEqual(FLAT_DIAG_STAND_WHEEL_ACTION_WEIGHT, 2.00)
+        self.assertEqual(FLAT_DIAG_STAND_CREEP_VEL_WEIGHT, 1.50)
+        self.assertEqual(FLAT_DIAG_BALANCE_MAX_PENALTY, 18.0)
 
         rew = FreshRewardsCfg()
         p_db = rew.flat_straight_diag_balance_l2.params
-        self.assertEqual(p_db["stand_calf_bowl_weight"], 1.80)
-        self.assertEqual(p_db["stand_wheel_action_weight"], 4.00)
-        self.assertEqual(p_db["stand_creep_vel_weight"], 3.00)
+        self.assertEqual(p_db["stand_calf_bowl_weight"], 0.0)
+        self.assertEqual(p_db["stand_wheel_action_weight"], 2.00)
+        self.assertEqual(p_db["stand_creep_vel_weight"], 1.50)
         self.assertEqual(p_db["wheel_asset_cfg"].joint_names, WHEELS.joint_names)
 
-        # 1. terrain_aware_leg_torques_l2 stays 1.0x at pure standstill & 4.0x on straight flat cruise;
+        # 1. terrain_aware_leg_torques_l2 restores 4.0x damper at pure standstill & straight flat cruise;
         #    flat_wheel_torque_fight_l2 stays active at pure standstill.
         n = 2
         cmds = torch.tensor([[0.0, 0.0, 0.0], [2.0, 0.0, 0.0]])
@@ -6308,26 +6302,21 @@ class CeramicTileV006IsaacLabTests(unittest.TestCase):
         with patch.object(mdp_terms, "_locally_flat_ground_mask", return_value=torch.tensor([True, True])):
             leg_c = mdp_terms.terrain_aware_leg_torques_l2(tq_env, lcfg, flat_straight_scale=4.0)
             wf_c = mdp_terms.flat_wheel_torque_fight_l2(tq_env, wcfg)
-        self.assertAlmostEqual(float(leg_c[0]), 400.0, places=4)
+        self.assertAlmostEqual(float(leg_c[0]), 1600.0, places=4)
         self.assertAlmostEqual(float(leg_c[1]), 1600.0, places=4)
         self.assertGreater(float(wf_c[0]), 60.0)
 
-        # 2. Symmetric bowl (0 kg @ 1.96, +20 kg @ 2.00) + zero-deadband wheel action lock gated on ||v_xy|| < 0.20.
-        #    Env 0: +20 kg at 2.00, v=0, act_w=0       -> ~0.0
-        #    Env 1: +20 kg at 2.07 (+0.07), v=0, aw=0  -> symmetric with Env 2
-        #    Env 2: +20 kg at 1.93 (-0.07), v=0, aw=0  -> symmetric with Env 1
-        #    Env 3: +20 kg at 2.00, v=0, aw=0.20       -> wheel-action penalty > 0.30
-        #    Env 4: +20 kg at 2.00, v=1.0, aw=-1.0     -> wheel-action term OFF during braking (cost == v-only creep)
+        # 2. C2-smooth quadratic wheel action lock (aw/0.10)^2 capped at 3.0 * weight=2.0 -> 6.0,
+        #    gated strictly on ||v_xy|| < 0.15 so hard braking keeps full authority.
+        #    Env 0: +20 kg at 2.07 (<=2.073), v=0, aw=0     -> 0.0
+        #    Env 1: +20 kg at 2.07, v=0, aw=0.05            -> 2.0 * 0.25 = 0.50 (C2 smooth!)
+        #    Env 2: +20 kg at 2.07, v=0, aw=0.01            -> 2.0 * 0.01 = 0.02 (gentle near 0!)
+        #    Env 3: +20 kg at 2.07, v=0, aw=0.50            -> capped at 6.0 (never saturates 18.0!)
+        #    Env 4: +20 kg at 2.07, v=1.0, aw=-1.0          -> 0.0 during braking!
         m = 5
         forces = torch.full((m, 4, 3), 0.0)
         forces[:, :, 2] = 170.0
-        q_pos = torch.tensor([
-            [+2.00, -2.00, -2.00, +2.00],
-            [+2.07, -2.07, -2.07, +2.07],
-            [+1.93, -1.93, -1.93, +1.93],
-            [+2.00, -2.00, -2.00, +2.00],
-            [+2.00, -2.00, -2.00, +2.00],
-        ])
+        q_pos = torch.tensor([[+2.07, -2.07, -2.07, +2.07]] * m)
         lv = torch.tensor([
             [0.0, 0.0, 0.0],
             [0.0, 0.0, 0.0],
@@ -6336,17 +6325,19 @@ class CeramicTileV006IsaacLabTests(unittest.TestCase):
             [1.0, 0.0, 0.0],
         ])
         act = torch.zeros((m, 16))
-        act[3, 12:16] = 0.20
+        act[1, 12:16] = 0.05
+        act[2, 12:16] = 0.01
+        act[3, 12:16] = 0.50
         act[4, 12:16] = -1.00
         mass = torch.zeros((m, 17))
         mass[:, 0] = 69.152119
         cmds5 = torch.zeros((m, 3))
-        class _E18Scene(dict):
+        class _F18Scene(dict):
             sensors = {"contact_forces": NS(data=NS(net_normal_forces_w=NS(torch=forces)))}
-        e18_env = NS(
+        f18_env = NS(
             num_envs=m, device="cpu",
             episode_length_buf=torch.full((m,), 20, dtype=torch.long),
-            scene=_E18Scene(robot=NS(
+            scene=_F18Scene(robot=NS(
                 joint_names=["fr_calf_joint", "fl_calf_joint", "rr_calf_joint", "rl_calf_joint"],
                 data=NS(
                     default_mass=mass,
@@ -6365,20 +6356,14 @@ class CeramicTileV006IsaacLabTests(unittest.TestCase):
         wc = SceneEntityCfg("robot"); wc.joint_ids = [0, 1, 2, 3]
         with patch.object(mdp_terms, "_locally_flat_ground_mask", return_value=torch.ones(m, dtype=torch.bool)):
             res = mdp_terms.flat_straight_diag_balance_l2(
-                e18_env, fc, asset_cfg=cc, wheel_asset_cfg=wc,
+                f18_env, fc, asset_cfg=cc, wheel_asset_cfg=wc,
                 max_calf_rad=2.08, max_calf_weight=1.50,
             )
-            res_wa_only = mdp_terms.flat_straight_diag_balance_l2(
-                e18_env, fc, asset_cfg=cc, wheel_asset_cfg=wc,
-                max_calf_rad=2.08, max_calf_weight=1.50,
-                stand_creep_vel_weight=0.0,
-            )
-        self.assertLess(float(res[0]), 0.001)
-        self.assertGreater(float(res[1]), 3.0)
-        self.assertAlmostEqual(float(res[1]), float(res[2]), delta=0.20)
-        self.assertGreater(float(res[3]), 0.30)
-        self.assertGreater(float(res_wa_only[3]), 0.30)
-        self.assertLess(float(res_wa_only[4]), 0.001)
+        self.assertAlmostEqual(float(res[0]), 0.0, places=6)
+        self.assertAlmostEqual(float(res[1]), 0.50, places=4)
+        self.assertAlmostEqual(float(res[2]), 0.02, places=4)
+        self.assertAlmostEqual(float(res[3]), 6.00, places=4)
+        self.assertAlmostEqual(float(res[4]), 0.0, places=6)
 
 
 if __name__ == "__main__":
