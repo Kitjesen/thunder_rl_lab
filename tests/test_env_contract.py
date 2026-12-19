@@ -413,11 +413,7 @@ class FullContractTest(unittest.TestCase):
             'flat_pitch_deg':FRESH_FLAT_PITCH_DEG,
             'flat_pitch_scale':FRESH_FLAT_PITCH_SCALE,
             'flat_pitch_l1_scale':FRESH_FLAT_PITCH_L1_SCALE,
-            'flat_pitch_max_cost':FRESH_FLAT_PITCH_MAX_COST,
-            'flat_pitch_height_sensor_cfg':HEIGHT_SCANNER,
-            'flat_pitch_local_flat_x':FRESH_LOCAL_FLAT_X,
-            'flat_pitch_local_flat_max_ptp_m':FRESH_LOCAL_FLAT_MAX_PTP_M,
-            'flat_pitch_exclude_terrains':mdp.SLOPE_TERRAINS})
+            'flat_pitch_max_cost':FRESH_FLAT_PITCH_MAX_COST})
         self.assertFalse(hasattr(old,'excess_tilt_l2'))
         self.assertIs(fresh.lin_vel_z_l2.func,mdp.non_climbing_lin_vel_z_l2)
         self.assertEqual(fresh.lin_vel_z_l2.weight,-2.)
@@ -503,8 +499,8 @@ class FullContractTest(unittest.TestCase):
         self.assertEqual(fresh.action_rate_l2.params,{'max_penalty':20.})
         self.assertEqual(fresh.action_smoothness_l2.params,{'max_penalty':50.})
         self.assertEqual(old.touchdown_velocity_l2.weight,fresh.touchdown_velocity_l2.weight)
-        # 44 non-zero initial terms (+ stair_drop_edge_penalty starting at 0.0 -> -1.0 via curriculum)
-        self.assertEqual(len(weights(fresh)),44)
+        # 43 non-zero initial terms (+ stair_drop_edge_penalty starting at 0.0 -> -1.0 via curriculum)
+        self.assertEqual(len(weights(fresh)),43)
         self.assertIs(fresh.joint_torques_l2.func,mdp.terrain_aware_joint_torques_l2)
         self.assertEqual(fresh.joint_torques_l2.params['smooth_hip_scale'],FRESH_SMOOTH_HIP_TORQUE_SCALE)
         self.assertEqual(fresh.joint_torques_l2.params['stand_hip_scale'],FRESH_STAND_HIP_TORQUE_SCALE)
@@ -3385,7 +3381,7 @@ class FullContractTest(unittest.TestCase):
             STAIR_UP_HIGH_LEVEL_MIN_LEVEL,
             VERSION,
         )
-        self.assertEqual(VERSION, "0.1.13")
+        self.assertEqual(VERSION, "0.1.14")
         self.assertAlmostEqual(MIRROR_LOSS_L1_SCALE, 0.07, places=6)
         self.assertEqual(STAIR_UP_COMMAND_RANGES["lin_vel_x"], (-0.75, 1.50))
         self.assertEqual(STAIR_DOWN_COMMAND_RANGES["lin_vel_x"], (-0.75, 1.35))
@@ -3721,16 +3717,16 @@ class FullContractTest(unittest.TestCase):
         )
         self.assertAlmostEqual(FRESH_SMOOTH_HIP_TORQUE_SCALE, 2.0, places=6)
         self.assertAlmostEqual(FRESH_HIP_FLAT_MOVE_L1_SCALE, 2.0, places=6)
-        self.assertAlmostEqual(FRESH_HIP_OUTWARD_START_INWARD_RAD, 0.050, places=6)
-        self.assertAlmostEqual(FRESH_HIP_SYM_L2_SCALE, 2.5, places=6)
-        self.assertAlmostEqual(FRESH_CALF_SPLAY_WEIGHT, -6.0, places=6)
-        self.assertAlmostEqual(FRESH_CALF_SPLAY_L1_SCALE, 0.55, places=6)
-        self.assertAlmostEqual(FRESH_CALF_SPLAY_MAX_PENALTY, 2.0, places=6)
-        self.assertAlmostEqual(FRESH_CALF_OVEREXT_SCALE, 1.25, places=6)
-        self.assertAlmostEqual(FRESH_WHEEL_RETREAT_WEIGHT, -8.0, places=6)
-        self.assertAlmostEqual(FRESH_WHEEL_RETREAT_L1_SCALE, 0.20, places=6)
-        self.assertAlmostEqual(FRESH_WHEEL_RETREAT_MAX_PENALTY, 1.5, places=6)
-        self.assertAlmostEqual(FRESH_SAME_SIDE_WHEEL_CLEARANCE_WEIGHT, -15.0, places=6)
+        self.assertAlmostEqual(FRESH_HIP_OUTWARD_START_INWARD_RAD, 0.0, places=6)
+        self.assertAlmostEqual(FRESH_HIP_SYM_L2_SCALE, 1.0, places=6)
+        self.assertAlmostEqual(FRESH_CALF_SPLAY_WEIGHT, -3.0, places=6)
+        self.assertAlmostEqual(FRESH_CALF_SPLAY_L1_SCALE, 0.0, places=6)
+        self.assertIsNone(FRESH_CALF_SPLAY_MAX_PENALTY)
+        self.assertAlmostEqual(FRESH_CALF_OVEREXT_SCALE, 2.5, places=6)
+        self.assertAlmostEqual(FRESH_WHEEL_RETREAT_WEIGHT, -4.0, places=6)
+        self.assertAlmostEqual(FRESH_WHEEL_RETREAT_L1_SCALE, 0.0, places=6)
+        self.assertIsNone(FRESH_WHEEL_RETREAT_MAX_PENALTY)
+        self.assertAlmostEqual(FRESH_SAME_SIDE_WHEEL_CLEARANCE_WEIGHT, 0.0, places=6)
         self.assertAlmostEqual(FRESH_SAME_SIDE_WHEEL_MIN_DX_M, 0.36, places=6)
         self.assertAlmostEqual(FRESH_SAME_SIDE_WHEEL_L1_SCALE, 0.25, places=6)
         self.assertAlmostEqual(FRESH_SAME_SIDE_WHEEL_MAX_PENALTY, 1.5, places=6)

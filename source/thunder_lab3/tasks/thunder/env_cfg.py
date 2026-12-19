@@ -37,8 +37,6 @@ from .config import (
     FRESH_BASE_BELLY_CONTACT_WEIGHT,
     FRESH_BASE_CONTACT_TERM_THRESHOLD_N,
     FRESH_CALF_OVEREXT_SCALE,
-    FRESH_CALF_SPLAY_L1_SCALE,
-    FRESH_CALF_SPLAY_MAX_PENALTY,
     FRESH_CALF_SPLAY_WEIGHT,
     FRESH_CLIMB_MAX_PITCH_DOWN_DEG,
     FRESH_CLIMB_PITCH_DOWN_SCALE,
@@ -75,7 +73,6 @@ from .config import (
     FRESH_HIP_LATERAL_STD,
     FRESH_HIP_OUTWARD_L1_SCALE,
     FRESH_HIP_OUTWARD_L2_SCALE,
-    FRESH_HIP_OUTWARD_START_INWARD_RAD,
     FRESH_HIP_OVER_INWARD_L2_SCALE,
     FRESH_HIP_OVER_INWARD_RAD,
     FRESH_HIP_POS_PENALTY_WEIGHT,
@@ -140,10 +137,6 @@ from .config import (
     FRESH_ROUGH_SWING_CLEARANCE_TARGET_M,
     FRESH_ROUGH_SWING_CLEARANCE_WEIGHT,
     FRESH_ROUGH_TROT_GAIT_WEIGHT,
-    FRESH_SAME_SIDE_WHEEL_CLEARANCE_WEIGHT,
-    FRESH_SAME_SIDE_WHEEL_L1_SCALE,
-    FRESH_SAME_SIDE_WHEEL_MAX_PENALTY,
-    FRESH_SAME_SIDE_WHEEL_MIN_DX_M,
     FRESH_SMOOTH_HIP_TORQUE_SCALE,
     FRESH_SMOOTH_LEG_VEL_SCALE,
     FRESH_SMOOTH_WHEEL_AIRBORNE_FLAT_LATERAL_SCALE,
@@ -224,8 +217,6 @@ from .config import (
     FRESH_WHEEL_OPPOSING_BRAKE_SCALE,
     FRESH_WHEEL_POWER_WEIGHT,
     FRESH_WHEEL_RADIUS_M,
-    FRESH_WHEEL_RETREAT_L1_SCALE,
-    FRESH_WHEEL_RETREAT_MAX_PENALTY,
     FRESH_WHEEL_RETREAT_WEIGHT,
     FRESH_WHEEL_REVERSE_SCALE,
     FRESH_WHEEL_REVERSE_YAW_SCALE,
@@ -482,14 +473,13 @@ class FreshRewardsCfg(RewardsCfg):
                 'threshold':FRESH_BASE_BELLY_CONTACT_THRESHOLD_N,
                 'force_scale':FRESH_BASE_BELLY_CONTACT_FORCE_SCALE_N,
                 'max_penalty':FRESH_BASE_BELLY_CONTACT_MAX_PENALTY})
-    # v0.1.13 bidirectional anti-splay/anti-pinch hip centering + steady moving-flat L1 tightening + earlier outward wall.
+    # v0.1.14 bidirectional anti-splay/anti-pinch hip centering + steady moving-flat L1 tightening (0% stair change vs v0.1.12).
     hip_pos_penalty_l1=RewardTermCfg(func=mdp.hip_deviation_l1,weight=FRESH_HIP_POS_PENALTY_WEIGHT,
         params={'command_name':'base_velocity','asset_cfg':HIPS,
                 'straight_scale':FRESH_HIP_STRAIGHT_SCALE,
                 'lateral_std':FRESH_HIP_LATERAL_STD,
                 'outward_l1_scale':FRESH_HIP_OUTWARD_L1_SCALE,
                 'outward_l2_scale':FRESH_HIP_OUTWARD_L2_SCALE,
-                'outward_start_inward_rad':FRESH_HIP_OUTWARD_START_INWARD_RAD,
                 'over_inward_rad':FRESH_HIP_OVER_INWARD_RAD,
                 'over_inward_l2_scale':FRESH_HIP_OVER_INWARD_L2_SCALE,
                 'wall_lateral_floor':FRESH_HIP_WALL_LATERAL_FLOOR,
@@ -533,11 +523,7 @@ class FreshRewardsCfg(RewardsCfg):
                 'flat_pitch_deg':FRESH_FLAT_PITCH_DEG,
                 'flat_pitch_scale':FRESH_FLAT_PITCH_SCALE,
                 'flat_pitch_l1_scale':FRESH_FLAT_PITCH_L1_SCALE,
-                'flat_pitch_max_cost':FRESH_FLAT_PITCH_MAX_COST,
-                'flat_pitch_height_sensor_cfg':HEIGHT_SCANNER,
-                'flat_pitch_local_flat_x':FRESH_LOCAL_FLAT_X,
-                'flat_pitch_local_flat_max_ptp_m':FRESH_LOCAL_FLAT_MAX_PTP_M,
-                'flat_pitch_exclude_terrains':mdp.SLOPE_TERRAINS})
+                'flat_pitch_max_cost':FRESH_FLAT_PITCH_MAX_COST})
     # Flat & local-flat rolling suspension discipline (straight flat/pit/slopes 4-wheel locked; flat turns/strafe diagonal stepping).
     joint_pos_penalty_l1=RewardTermCfg(func=mdp.flat_rolling_posture_l1,weight=FRESH_JOINT_POS_PENALTY_WEIGHT,
         params={'command_name':'base_velocity','asset_cfg':THIGH_CALF,
@@ -549,23 +535,16 @@ class FreshRewardsCfg(RewardsCfg):
                 'sym_scale':FRESH_LOCAL_FLAT_SYM_SCALE,
                 'flat_scale':FRESH_LOCAL_FLAT_LEG_LOCK_FLAT_SCALE,
                 'flat_l1_scale':FRESH_LOCAL_FLAT_LEG_LOCK_FLAT_L1_SCALE,
-                'apply_flat_scale_to_local_flat':True,
                 'turn_scale':FRESH_LOCAL_FLAT_TURN_SCALE,
                 'turn_cmd_threshold':FRESH_SMOOTH_WHEEL_AIRBORNE_TURN_CMD})
-    # Direct parallel-elbow (>>) Step-1 anti-contortion guards: L1+L2 calf [+8,+52] deg, wheel retreat, same-side FR-RR clearance & knee roof cap.
+    # Direct parallel-elbow (>>) stair-posture guards (exact v0.1.8/v0.1.12; zero blind Step-1 interference!).
     calf_backward_splay_l2=RewardTermCfg(func=mdp.calf_backward_splay_l2,weight=FRESH_CALF_SPLAY_WEIGHT,
         params={'calf_cfg':CALF_LINKS,'wheel_cfg':FOOT_LINKS,'min_calf_fwd_deg':FRESH_MIN_CALF_FWD_DEG,
                 'max_calf_fwd_deg':FRESH_MAX_CALF_FWD_DEG,'upper_scale':FRESH_CALF_OVEREXT_SCALE,
-                'command_name':'base_velocity','reverse_min_calf_fwd_deg':FRESH_REVERSE_MIN_CALF_FWD_DEG,
-                'l1_scale':FRESH_CALF_SPLAY_L1_SCALE,'max_penalty':FRESH_CALF_SPLAY_MAX_PENALTY})
+                'command_name':'base_velocity','reverse_min_calf_fwd_deg':FRESH_REVERSE_MIN_CALF_FWD_DEG})
     wheel_backward_retreat_l2=RewardTermCfg(func=mdp.wheel_backward_retreat_l2,weight=FRESH_WHEEL_RETREAT_WEIGHT,
         params={'thigh_cfg':THIGH_LINKS,'wheel_cfg':FOOT_LINKS,'max_behind_hip_m':FRESH_MAX_WHEEL_BEHIND_HIP_M,
-                'command_name':'base_velocity','reverse_max_behind_hip_m':FRESH_REVERSE_MAX_WHEEL_BEHIND_HIP_M,
-                'l1_scale':FRESH_WHEEL_RETREAT_L1_SCALE,'max_penalty':FRESH_WHEEL_RETREAT_MAX_PENALTY})
-    same_side_wheel_clearance_l2=RewardTermCfg(func=mdp.same_side_wheel_clearance_l2,
-        weight=FRESH_SAME_SIDE_WHEEL_CLEARANCE_WEIGHT,
-        params={'wheel_cfg':FOOT_LINKS,'min_wheel_dx_m':FRESH_SAME_SIDE_WHEEL_MIN_DX_M,
-                'l1_scale':FRESH_SAME_SIDE_WHEEL_L1_SCALE,'max_penalty':FRESH_SAME_SIDE_WHEEL_MAX_PENALTY})
+                'command_name':'base_velocity','reverse_max_behind_hip_m':FRESH_REVERSE_MAX_WHEEL_BEHIND_HIP_M})
     knee_above_chassis_l2=RewardTermCfg(func=mdp.knee_above_chassis_l2,weight=FRESH_KNEE_ABOVE_CHASSIS_WEIGHT,
         params={'thigh_cfg':THIGH_LINKS,'calf_cfg':CALF_LINKS,'max_knee_above_hip_m':FRESH_MAX_KNEE_ABOVE_HIP_M})
     leg_joint_vel_l2=RewardTermCfg(func=mdp.smooth_terrain_leg_vel_l2,weight=FRESH_LEG_JOINT_VEL_L2_WEIGHT,
