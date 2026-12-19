@@ -919,7 +919,7 @@ def build_mountain_boulder_log_mesh(
     boulder_height_range: tuple[float, float] = (0.05, 0.17),
     log_height_range: tuple[float, float] = (0.07, 0.20),
     nx: int = 41,
-    ny: int = 23,
+    ny: int = 21,
     seed: int = 2027,
     base_thickness: float = 0.10,
 ):
@@ -934,7 +934,18 @@ def build_mountain_boulder_log_mesh(
     h_boulder = _lerp(boulder_height_range[0], boulder_height_range[1], d)
     h_log = _lerp(log_height_range[0], log_height_range[1], d)
 
-    xs_c = np.linspace(-hx, hx, int(nx), dtype=np.float64)
+    if hx >= 2.2:
+        # Cluster x columns (dx ~ 0.069 m) across both skewed fallen-log bands while keeping total
+        # triangle budget ~equal to a 41x23 uniform grid (3x sharper round log face vs dx=0.20 m!).
+        xs_c = np.unique(np.concatenate([
+            np.linspace(-hx, -1.30, 8),
+            np.linspace(-1.30, -0.40, 14),
+            np.linspace(-0.40, 1.00, 6),
+            np.linspace(1.00, 1.90, 14),
+            np.linspace(1.90, hx, 8),
+        ])).astype(np.float64)
+    else:
+        xs_c = np.linspace(-hx, hx, int(nx), dtype=np.float64)
     ys_c = np.linspace(-hy, hy, int(ny), dtype=np.float64)
     Xc, Yc = np.meshgrid(xs_c, ys_c, indexing="ij")
     Z = np.zeros_like(Xc)
@@ -942,9 +953,10 @@ def build_mountain_boulder_log_mesh(
     y_fade = 1.0 - _smoothstep(2.40, 3.45, np.abs(Yc))
 
     # Two transverse fallen logs with opposite slight skew angles (+10 deg, -12 deg)
+    # Sharper cylinder profile (half_w=0.105/0.115 m, steeper exponent) matches real 14-18 cm round logs.
     log_specs = [
-        (-0.85, math.tan(math.radians(10.0)), 0.14, 0.85 * h_log),
-        (1.45, -math.tan(math.radians(12.0)), 0.15, 1.00 * h_log),
+        (-0.85, math.tan(math.radians(10.0)), 0.105, 0.85 * h_log),
+        (1.45, -math.tan(math.radians(12.0)), 0.115, 1.00 * h_log),
     ]
     for lx0, t_skew, half_w, lh in log_specs:
         dist = np.abs(Xc - (lx0 + np.clip(Yc, -2.0, 2.0) * t_skew))

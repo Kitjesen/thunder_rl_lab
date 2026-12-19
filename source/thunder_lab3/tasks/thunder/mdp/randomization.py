@@ -809,6 +809,13 @@ class randomize_floor_material(ManagerTermBase):
         )
         friction_view[env_rows, shape_idx] = friction_samples
         restitution_view[env_rows, shape_idx] = restitution_samples
+        min_mu_buf = getattr(env, "_thunder_env_min_mu", None)
+        if min_mu_buf is None or min_mu_buf.shape[0] != env.num_envs or min_mu_buf.device != device:
+            min_mu_buf = torch.full(
+                (env.num_envs,), float(DEFAULT_ROBOT_FRICTION), device=device, dtype=friction_samples.dtype
+            )
+            env._thunder_env_min_mu = min_mu_buf
+        min_mu_buf[env_ids] = friction_samples.amin(dim=1)
         self._newton_manager.add_model_change(ModelFlags.SHAPE_PROPERTIES)
 
 

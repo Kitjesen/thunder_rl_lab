@@ -13,7 +13,7 @@ import numpy as np
 import torch
 
 # Release version, task & schema identifiers
-VERSION = "0.0.18c"
+VERSION = "0.0.18d"
 LOCOMOTION_TASK_ID = "Thunder-Locomotion-v0"
 LEGACY_TASK_ID = "Thunder-Newpose-Newton3-v0"
 EXPERIMENT_NAME = "thunder_locomotion"
@@ -175,7 +175,7 @@ OMNI_TO_STOP_SNAP_PROB = 0.24              # 24% of flat resamples from active l
 FLAT_LONG_STANDSTILL_PROB = 0.45           # Extend 45% of flat standstill holds to 6.5-10.5 s exposing late t>6.5 s +20 kg creep/buckling
 FLAT_LONG_STANDSTILL_FRESH_PROB = 0.08     # 8% of flat non-burst moving resamples snap directly to pure (0,0,0) for 6.5-10.5 s long hold
 FLAT_LONG_STANDSTILL_MIN_S = 6.5           # Covers delayed t=6.5-9.5 s straight-leg relaxation oscillation onset cleanly inside training
-FLAT_LONG_STANDSTILL_MAX_S = 10.5          # Upper long-standstill hold window (s) on flat ground (0 on stairs/slopes)
+FLAT_LONG_STANDSTILL_MAX_S = 18.0          # Upper long-standstill hold window (s) covering full 20 s eval (0 on stairs/slopes)
 STAIR_MID_STOP_PROB = 0.12                 # Legacy mid-stair stop-and-go probability retained for CLI/unit compatibility
 STAIR_MID_STOP_MIN_S = 1.5
 STAIR_MID_STOP_MAX_S = 2.5
@@ -223,8 +223,9 @@ STAIR_STANDSTILL_GRACE_S = 0.45            # Free post-e-stop braking & single s
 STAIR_STANDSTILL_MAX_PENALTY = 6.0         # Per-env cap on stair standstill hold penalty
 STAIR_STALL_PENALTY_WEIGHT = -4.2          # Strong anti-freeze guard un-freezing dn17_095 & dn24 top edges immediately on 13u warmstart
 STAIR_STALL_STAIRS_UP_SCALE = 1.00         # Neutral 1.00x (-4.20 eff; 14o sweet spot without rushing blind Step-1 approaches)
-STAIR_STALL_SCREE_SCALE = 1.15             # High-authority uphill drive on 28-deg wet scree (-4.83 eff) unlocking unused +80 N rear grip
-STAIR_STALL_SLOPE_UP_SCALE = 0.60          # Smooth uphill progress drive on steep hf_pyramid_slope_inv (-2.52 eff)
+STAIR_STALL_SCREE_SCALE = 1.40             # High-authority uphill drive on 28-deg wet scree (-5.88 eff) unlocking unused front-wheel torque
+STAIR_STALL_SLOPE_UP_SCALE = 1.00          # Full uphill progress drive on steep hf_pyramid_slope_inv (-4.20 eff)
+STAIR_STALL_BOULDER_LOG_SCALE = 1.00       # Anti-parking reflex on mountain_boulder_log (-4.20 eff) breaking 2.1-2.9 Nm 14 cm log dead-stops
 STAIR_STALL_SLOPE_PROGRESS_RATIO = 0.72    # Zero slope stall penalty once climbing >=72% of commanded speed
 STAIR_STALL_MIN_CMD_MPS = 0.10             # Covers slow 0.15 m/s stair creep while keeping standing/e-stop strictly exempt
 STAIR_STALL_TARGET_PROGRESS_RATIO = 0.80   # Precision 80% progress floor lifting 17cm DN 0.95 & 24cm DN 0.65 tracking without rush slams
@@ -488,6 +489,9 @@ FLAT_DIAG_ACTION_DEADBAND = 0.05             # ~0.7 deg L/R target deadband clea
 FLAT_DIAG_ACTION_WEIGHT = 1.80               # Stronger multiplier on L/R action-target asymmetry (a_R + a_L) inside flat_straight_diag_balance_l2
 FLAT_DIAG_MAX_CALF_RAD = 2.08                # 119.2 deg straight-flat calf ceiling: free at 112.3 deg (0 kg) & 118.7 deg (+20 kg), blocks 122-125 deg buckling singularity!
 FLAT_DIAG_MAX_CALF_WEIGHT = 1.50             # Smooth linear+quadratic ceiling overpowering 4x flat torque savings above 2.08 rad (0 on stairs/slopes/omni)
+FLAT_DIAG_STAND_ANCHOR_LOAD_SLOPE = 0.18     # Load-scaled standstill calf drift ceiling slope: 1.96 @ 0 kg -> 2.033 @ +20 kg (below 2.08 hard ceiling)
+FLAT_DIAG_STAND_ANCHOR_DEADBAND_RAD = 0.040  # Free deadband above anchor (allows +20 kg resting 2.073 rad / 118.8 deg with zero cost)
+FLAT_DIAG_STAND_CREEP_VEL_WEIGHT = 1.20      # Pure-standstill anti-creep penalty on ||v_xy|| & |w_wheel| killing +-0.02 m/s slow wheel slide
 FLAT_DIAG_BALANCE_MAX_PENALTY = 18.0         # Per-env cap preserving live gradient on 1000 N diagonal snaps & >125 deg creep
 # Steep-slope fore-aft wheelbase sprawl & crouch guard (v0.0.18b-test: pulls 107 cm scree split -> 75-84 cm & lifts 40 -> 44 cm)
 STEEP_SLOPE_SPRAWL_GUARD_WEIGHT = -4.5       # Active strictly on non-flat steep slopes (hf_pyramid_slope/_inv + mountain_scree_slope)
@@ -548,7 +552,8 @@ RAMP_LANDING_MIN_AIR_S = 0.08                # Minimum 4-wheel flight duration (
 RAMP_LANDING_IMPACT_THRESH_N = 380.0         # Sharper per-wheel impact threshold (N) driving active knee yield from 7000-11800 N -> <4500 N
 RAMP_LANDING_IMPACT_SCALE_N = 380.0          # C1 Huber linear-knee scale (live unsaturated gradient from 380 N all the way past 11000 N!)
 RAMP_LANDING_STIFF_CALF_MAX_RAD = 1.45       # Active landing knee-flex guide: penalizes stiff |calf|>1.45 rad during drop impact (floor 1.00 rad guards belly)
-RAMP_GAP_FRONT_PLUNGE_CALF_MARGIN_RAD = 0.36 # Single-axle chasm tuck: pulls unloaded front calves <=1.60 rad (+6.5 cm wheel lift above 35 cm far lip!)
+RAMP_GAP_FRONT_PLUNGE_CALF_MARGIN_RAD = 0.44 # Single-axle chasm tuck: pulls unloaded front calves <=1.52 rad (~87 deg, clearing 35 cm far lip!)
+RAMP_GAP_FRONT_PLUNGE_WEIGHT = 45.0          # Strong front-axle tuck restoring 18a m2251 83-93 deg gap clearance without endo-flip
 RAMP_LANDING_REBOUND_VZ_MPS = 0.25           # Post-landing upward rebound velocity threshold curbing pogo-stick bounce after drop touchdown
 RAMP_FLIGHT_CONTROL_MAX_PENALTY = 160.0      # High unsaturated cap so 10000 N rigid slam strongly loses to 3500 N compliant knee-flex catch
 RAMP_LANDING_REGEN_BUS_THRESH_W = 1200.0     # Realistic drop-absorption bus regen ceiling (338 J / 0.14 s knee stroke) during compliant landing window
@@ -681,8 +686,8 @@ FRESH_TERRAIN_PROPORTIONS: dict[str, float] = {
 # Immutable static env-share multipliers applied once at iter=0 (0% mesh change, 0% mid-run mutation):
 # ~22.6% flat + ~46.5% stairs (incl. Taishan) + ~21.5% ramp/gap/boulder-log/scree/bridge + ~9.4% slopes/rough/crossfall.
 STATIC_TERRAIN_ENV_MULTIPLIERS: dict[str, float] = {
-    "flat": 2.15,
-    "pyramid_stairs": 1.45,
+    "flat": 2.00,
+    "pyramid_stairs": 1.55,
     "pyramid_stairs_inv": 1.50,
     "long_stairs_up": 2.10,
     "wide_stairs_up": 1.80,
@@ -690,15 +695,15 @@ STATIC_TERRAIN_ENV_MULTIPLIERS: dict[str, float] = {
     "taishan_irregular_stairs": 1.90,
     "ramp_stair_split_up": 0.90,
     "ramp_stair_split_down": 0.90,
-    "single_curb_step": 0.70,
-    "ramp_jump_drop": 1.25,
-    "mountain_platform_gap": 1.90,
-    "mountain_boulder_log": 1.65,
-    "mountain_scree_slope": 1.75,
-    "mountain_narrow_bridge": 0.90,
-    "hf_pyramid_slope": 1.00,
-    "hf_pyramid_slope_inv": 1.05,
-    "crossfall": 0.80,
+    "single_curb_step": 0.60,
+    "ramp_jump_drop": 1.15,
+    "mountain_platform_gap": 2.35,
+    "mountain_boulder_log": 2.35,
+    "mountain_scree_slope": 2.15,
+    "mountain_narrow_bridge": 0.75,
+    "hf_pyramid_slope": 1.85,
+    "hf_pyramid_slope_inv": 2.05,
+    "crossfall": 0.70,
     "boxes": 0.45,
     "random_rough": 0.45,
     "skew_threshold": 0.45,
@@ -894,6 +899,7 @@ def compute_terrain_level_updates(
     stall_progress_ratio: float | torch.Tensor = 0.5,
     maneuver_mask: torch.Tensor | None = None,
     maneuver_promote_ratio: float = STAIR_MANEUVER_PROMOTE_PROGRESS_RATIO,
+    stall_exempt_mask: torch.Tensor | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """Yaw-aware clean-climb curriculum rule (ported from lope_rl_lab).
 
@@ -901,8 +907,8 @@ def compute_terrain_level_updates(
     mid-stair stop/reversal/spot-yaw maneuver deliberately prevented net origin displacement)
     faithfully tracking at least ``maneuver_promote_ratio`` of commanded XY distance without falling.
     Demotion triggers on early termination (falls/leg-contact failure) or genuine stalling along the
-    commanded XY direction, preventing false demotions on curved yaw paths, mid-stair reversals, or
-    steady wet-tile climbing.
+    commanded XY direction, preventing false demotions on curved yaw paths, mid-stair reversals,
+    steady wet-tile climbing, or physically unclimbed low-friction slope episodes (mu < tan(theta)).
     """
     move_up = (maximum_distance > (terrain_length / 2.0)) & (~terminated)
     stalled = (commanded_move_distance >= min_commanded_distance) & (
@@ -920,6 +926,9 @@ def compute_terrain_level_updates(
         # Never demote a non-terminated episode whose XY distance was reduced by an injected
         # mid-stair e-stop, reversal, or 180-deg spot-yaw maneuver (prevents L5->L2 collapse).
         stalled = stalled & (~m_mask)
+    if stall_exempt_mask is not None:
+        ex_mask = stall_exempt_mask.to(device=move_up.device, dtype=torch.bool)
+        stalled = stalled & (~ex_mask)
     move_down = (terminated | stalled) & (~move_up)
     return move_up, move_down
 

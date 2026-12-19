@@ -125,8 +125,6 @@ AGGRESSIVE_BURST_TERRAINS = (
     "flat",
     "boxes",
     "random_rough",
-    "hf_pyramid_slope",
-    "hf_pyramid_slope_inv",
     "wave",
 )
 
@@ -145,8 +143,8 @@ TERRAIN_COMMAND_OVERRIDES = {
     "mountain_boulder_log": {"lin_vel_x": (0.45, 1.45), "lin_vel_y": (-0.35, 0.35), "ang_vel_yaw": (-0.8, 0.8)},
     "mountain_scree_slope": {"lin_vel_x": (0.60, 2.40), "lin_vel_y": (-0.35, 0.35), "ang_vel_yaw": (-0.7, 0.7)},
     "mountain_narrow_bridge": {"lin_vel_x": (0.50, 1.60), "lin_vel_y": (-0.10, 0.10), "ang_vel_yaw": (-0.20, 0.20)},
-    "hf_pyramid_slope": {"lin_vel_x": (-2.0, 3.2), "lin_vel_y": (-0.6, 0.6), "ang_vel_yaw": (-1.5, 1.5)},
-    "hf_pyramid_slope_inv": {"lin_vel_x": (-2.0, 3.2), "lin_vel_y": (-0.6, 0.6), "ang_vel_yaw": (-1.5, 1.5)},
+    "hf_pyramid_slope": {"lin_vel_x": (-1.2, 2.0), "lin_vel_y": (-0.3, 0.3), "ang_vel_yaw": (-0.8, 0.8)},
+    "hf_pyramid_slope_inv": {"lin_vel_x": (-1.2, 2.0), "lin_vel_y": (-0.3, 0.3), "ang_vel_yaw": (-0.8, 0.8)},
     "crossfall": {"lin_vel_x": (-1.2, 1.4), "lin_vel_y": (-0.4, 0.4), "ang_vel_yaw": (-0.8, 0.8)},
     "skew_threshold": {"lin_vel_x": (-1.2, 1.4), "lin_vel_y": (-0.35, 0.35), "ang_vel_yaw": (-0.8, 0.8)},
     "shallow_gutter": {"lin_vel_x": (-1.2, 1.3), "lin_vel_y": (-0.35, 0.35), "ang_vel_yaw": (-0.8, 0.8)},
@@ -164,6 +162,7 @@ STAIR_STALL_RELAXED_TERRAINS = (
     "taishan_irregular_stairs",
     "ramp_stair_split_up",
     "ramp_stair_split_down",
+    "hf_pyramid_slope",
     "hf_pyramid_slope_inv",
     "mountain_scree_slope",
     "mountain_boulder_log",
@@ -1073,6 +1072,22 @@ class ThunderTerrainLevels(TerrainLevelsVelGym):
 
         maneuver_buf = getattr(command, "had_stair_maneuver", None)
         maneuver_mask = maneuver_buf[ids] if maneuver_buf is not None else None
+        # Exempt physically unclimbed low-friction slope episodes (mu < tan(theta)) from stall-only
+        # demotion (actual falls/terminations still demote normally).
+        stall_exempt_mask = torch.zeros(len(ids), dtype=torch.bool, device=env.device)
+        env_min_mu = getattr(env, "_thunder_env_min_mu", None)
+        if env_min_mu is not None and env_min_mu.shape[0] == env.num_envs:
+            mu_sub = env_min_mu[ids].to(device=env.device, dtype=projected.dtype)
+            lvl_sub = terrain.terrain_levels[ids].to(device=env.device, dtype=projected.dtype)
+            tan_hf = 0.95 * (lvl_sub / 10.0) * math.tan(math.radians(35.0))
+            tan_sc = torch.tan(torch.deg2rad(10.0 + (lvl_sub / 10.0) * 22.0))
+            for tname in ("hf_pyramid_slope", "hf_pyramid_slope_inv"):
+                tmask = self._terrain_masks.get(tname)
+                if tmask is not None:
+                    stall_exempt_mask |= tmask[ids] & (mu_sub < tan_hf)
+            sc_mask = self._terrain_masks.get("mountain_scree_slope")
+            if sc_mask is not None:
+                stall_exempt_mask |= sc_mask[ids] & (mu_sub < tan_sc)
         move_up, move_down = compute_terrain_level_updates(
             maximum_distance=command.max_move_distance[ids],
             terrain_length=terrain_length,
@@ -1082,6 +1097,7 @@ class ThunderTerrainLevels(TerrainLevelsVelGym):
             stall_progress_ratio=stall_ratio,
             maneuver_mask=maneuver_mask,
             maneuver_promote_ratio=STAIR_MANEUVER_PROMOTE_PROGRESS_RATIO,
+            stall_exempt_mask=stall_exempt_mask,
         )
         terrain.update_env_origins(ids, move_up, move_down)
 

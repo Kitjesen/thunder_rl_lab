@@ -39,6 +39,9 @@ from ..config import (
     FLAT_DIAG_FORCE_SCALE_N,
     FLAT_DIAG_MAX_CALF_RAD,
     FLAT_DIAG_MAX_CALF_WEIGHT,
+    FLAT_DIAG_STAND_ANCHOR_DEADBAND_RAD,
+    FLAT_DIAG_STAND_ANCHOR_LOAD_SLOPE,
+    FLAT_DIAG_STAND_CREEP_VEL_WEIGHT,
     FLAT_LATERAL_SMOOTHNESS_SCALE,
     FLAT_LEG_TORQUE_STRAIGHT_SCALE,
     FLAT_MOVE_HIP_FRONT_OUTWARD_SCALE,
@@ -150,6 +153,7 @@ from ..config import (
     RAMP_CREST_MAX_VZ_UP_MPS,
     RAMP_FLIGHT_CONTROL_MAX_PENALTY,
     RAMP_GAP_FRONT_PLUNGE_CALF_MARGIN_RAD,
+    RAMP_GAP_FRONT_PLUNGE_WEIGHT,
     RAMP_LANDING_IMPACT_SCALE_N,
     RAMP_LANDING_IMPACT_THRESH_N,
     RAMP_LANDING_MIN_AIR_S,
@@ -1074,6 +1078,21 @@ def _flat_rolling_lock_gate(
             t_span = math.radians(10.0)
             shove_gate = (1.0 - (tilt - t_lo).clamp_min(0.0) / t_span).clamp(0.0, 1.0).to(dtype=dtype)
             gate = gate * shove_gate
+    # Release flat suspension/standstill lock on mountain_boulder_log when commanded forward
+    # but blocked by a sharp log/boulder (|vx| < 0.35 m/s) so blind Student lifts legs & drives torque.
+    on_bl = _terrain_type_mask(env, ("mountain_boulder_log",))
+    if bool(on_bl.any()) and cmd.shape[1] >= 1:
+        scene = getattr(env, "scene", None)
+        robot = (scene.get("robot") if isinstance(scene, dict) else getattr(scene, "robot", None)) if scene is not None else None
+        if robot is None and scene is not None and not isinstance(scene, dict):
+            try:
+                robot = scene["robot"]
+            except Exception:
+                robot = None
+        lv_raw = getattr(getattr(robot, "data", None), "root_lin_vel_b", None) if robot is not None else None
+        if lv_raw is not None:
+            blocked_bl = on_bl & (cmd[:, 0] >= 0.30) & (tensor(lv_raw)[:, 0].abs() < 0.35)
+            gate = torch.where(blocked_bl, torch.zeros_like(gate), gate)
     exempt_any, _, _ = _airborne_landing_exempt_mask(env, command_name)
     if exempt_any is not None:
         gate = torch.where(exempt_any, torch.zeros_like(gate), gate)
@@ -3818,7 +3837,9 @@ def wheel_slip_l2(
         hub_vel_x = tensor(robot.data.root_lin_vel_b)[:, 0:1].expand_as(rim_vel_x)
     eff_deadband: float | torch.Tensor = float(deadband)
     if scree_deadband is not None and float(scree_deadband) > float(deadband) and hasattr(env, "num_envs") and hasattr(env, "device"):
-        on_loose = _terrain_type_mask(env, ("mountain_scree_slope", "mountain_boulder_log"))
+        on_loose = _terrain_type_mask(
+            env, ("mountain_scree_slope", "mountain_boulder_log", "hf_pyramid_slope", "hf_pyramid_slope_inv")
+        )
         eff_deadband = torch.where(
             on_loose,
             torch.full((wheel_vel.shape[0],), float(scree_deadband), device=wheel_vel.device, dtype=wheel_vel.dtype),
@@ -3977,6 +3998,7 @@ def flat_straight_diag_balance_l2(
     env,
     sensor_cfg,
     asset_cfg=None,
+    wheel_asset_cfg=None,
     command_name: str = "base_velocity",
     force_threshold: float = 10.0,
     force_deadband_n: float = FLAT_DIAG_FORCE_DEADBAND_N,
@@ -3985,6 +4007,9 @@ def flat_straight_diag_balance_l2(
     action_weight: float = FLAT_DIAG_ACTION_WEIGHT,
     max_calf_rad: float | None = None,
     max_calf_weight: float = FLAT_DIAG_MAX_CALF_WEIGHT,
+    stand_anchor_load_slope: float = FLAT_DIAG_STAND_ANCHOR_LOAD_SLOPE,
+    stand_anchor_deadband_rad: float = FLAT_DIAG_STAND_ANCHOR_DEADBAND_RAD,
+    stand_creep_vel_weight: float = FLAT_DIAG_STAND_CREEP_VEL_WEIGHT,
     calf_signs: tuple[float, ...] = (1.0, -1.0, -1.0, 1.0),
     flat_lateral_min_vy: float = FLAT_ROLLING_LOCK_MAX_VY_MPS,
     shove_tilt_deg: float = FLAT_ROLLING_LOCK_SHOVE_TILT_DEG,
@@ -4067,13 +4092,59 @@ def flat_straight_diag_balance_l2(
             cache[ckey] = signs
         u_c = (q_c * signs - float(max_calf_rad)).clamp_min(0.0) / 0.10
         cost_calf = float(max_calf_weight) * (0.25 * u_c.sum(dim=1) + u_c.square().sum(dim=1))
+        # Load-adaptive pure-standstill upper calf drift ceiling preventing +0.5 deg/s creep
+        # toward the 2.08 rad (119.2 deg) hard wall (0 kg: <=2.00 rad, +20 kg: <=2.073 rad).
+        cmd_mgr_st = getattr(env, "command_manager", None)
+        get_cmd_st = getattr(cmd_mgr_st, "get_command", None) if cmd_mgr_st is not None else None
+        if callable(get_cmd_st) and float(stand_anchor_load_slope) > 0.0:
+            try:
+                cmd_st = get_cmd_st(command_name)
+            except Exception:
+                cmd_st = None
+            if cmd_st is not None:
+                is_stand = (torch.linalg.vector_norm(cmd_st, dim=1) < 0.05)
+                if bool(is_stand.any()):
+                    ls = load_s if load_s is not None else torch.ones_like(cost_f)
+                    anc = (1.96 + float(stand_anchor_load_slope) * (ls - 1.0).clamp_min(0.0)).clamp_max(2.035)
+                    ceil_st = (anc + float(stand_anchor_deadband_rad)).unsqueeze(1)
+                    u_st = (q_c * signs - ceil_st).clamp_min(0.0) / 0.08
+                    c_st = float(max_calf_weight) * (0.30 * u_st.sum(dim=1) + u_st.square().sum(dim=1))
+                    cost_calf = cost_calf + torch.where(is_stand, c_st, torch.zeros_like(c_st))
+
+    # Pure-standstill anti-creep guard killing slow +-0.02 m/s wheel drift & nonzero wheel-vel bias.
+    cost_creep = torch.zeros_like(cost_f)
+    if float(stand_creep_vel_weight) > 0.0 and robot is not None:
+        cmd_mgr_cr = getattr(env, "command_manager", None)
+        get_cmd_cr = getattr(cmd_mgr_cr, "get_command", None) if cmd_mgr_cr is not None else None
+        if callable(get_cmd_cr):
+            try:
+                cmd_cr = get_cmd_cr(command_name)
+            except Exception:
+                cmd_cr = None
+            if cmd_cr is not None:
+                is_stand_cr = torch.linalg.vector_norm(cmd_cr, dim=1) < 0.05
+                if bool(is_stand_cr.any()):
+                    lv_cr = getattr(getattr(robot, "data", None), "root_lin_vel_b", None)
+                    c_v = torch.zeros_like(cost_f)
+                    if lv_cr is not None:
+                        vxy_spd = torch.linalg.vector_norm(tensor(lv_cr)[:, :2], dim=1)
+                        u_v = (vxy_spd - 0.004).clamp_min(0.0) / 0.03
+                        c_v = c_v + 0.25 * u_v + u_v.square()
+                    if wheel_asset_cfg is not None:
+                        w_robot = env.scene[wheel_asset_cfg.name]
+                        jv_cr = getattr(getattr(w_robot, "data", None), "joint_vel", None)
+                        if jv_cr is not None:
+                            wv = tensor(jv_cr)[:, wheel_asset_cfg.joint_ids].abs()
+                            u_w = (wv - 0.05).clamp_min(0.0) / 0.50
+                            c_v = c_v + 0.25 * u_w.mean(dim=1) + u_w.square().mean(dim=1)
+                    cost_creep = float(stand_creep_vel_weight) * torch.where(is_stand_cr, c_v, torch.zeros_like(c_v))
 
     gate = _flat_rolling_lock_gate(
         env, command_name, max_vy_mps=flat_lateral_min_vy, shove_tilt_deg=shove_tilt_deg, dtype=dt
     )
     if gate is None:
         gate = torch.ones_like(cost_f)
-    total = (cost_f + cost_a + cost_calf).clamp(max=float(max_penalty)) * gate * all4_gnd.to(dtype=dt)
+    total = (cost_f + cost_a + cost_calf + cost_creep).clamp(max=float(max_penalty)) * gate * all4_gnd.to(dtype=dt)
     ep_len = getattr(env, "episode_length_buf", None)
     if ep_len is not None:
         total = torch.where(ep_len >= 2, total, torch.zeros_like(total))
@@ -4390,6 +4461,7 @@ def stair_stall_penalty_l2(
     stairs_up_scale: float = 1.0,
     scree_scale: float = 0.0,
     slope_up_scale: float = 0.0,
+    boulder_log_scale: float = 0.0,
     slope_target_progress_ratio: float = STAIR_STALL_SLOPE_PROGRESS_RATIO,
     grace_steps: int = 20,
     transient_grace_s: float = 0.40,
@@ -4438,7 +4510,7 @@ def stair_stall_penalty_l2(
         on_up = _terrain_type_mask(env, STAIRS_UP_TERRAINS)
         cost = torch.where(on_up, cost * float(stairs_up_scale), cost)
     out = torch.where(on_stairs & active, cost, 0.0)
-    if float(scree_scale) > 0.0 or float(slope_up_scale) > 0.0:
+    if float(scree_scale) > 0.0 or float(slope_up_scale) > 0.0 or float(boulder_log_scale) > 0.0:
         slp_target = (float(slope_target_progress_ratio) * cmd_speed).clamp_min(0.05)
         slp_def = ((slp_target - progress) / slp_target).clamp(0.0, float(max_deficit))
         slp_cost = slp_def.square()
@@ -4451,6 +4523,9 @@ def stair_stall_penalty_l2(
         if float(slope_up_scale) > 0.0:
             on_su_slp = _terrain_type_mask(env, ("hf_pyramid_slope_inv",)) & uphill_cmd
             out = torch.where(on_su_slp, float(slope_up_scale) * slp_cost, out)
+        if float(boulder_log_scale) > 0.0:
+            on_bl_st = _terrain_type_mask(env, ("mountain_boulder_log",)) & uphill_cmd
+            out = torch.where(on_bl_st, float(boulder_log_scale) * slp_cost, out)
     return out
 
 
@@ -6031,6 +6106,7 @@ class RampFlightAndLandingControl(ManagerTermBase):
         landing_impact_scale_n: float = RAMP_LANDING_IMPACT_SCALE_N,
         landing_stiff_calf_max_rad: float = RAMP_LANDING_STIFF_CALF_MAX_RAD,
         gap_front_plunge_calf_margin_rad: float = RAMP_GAP_FRONT_PLUNGE_CALF_MARGIN_RAD,
+        gap_front_plunge_weight: float = RAMP_GAP_FRONT_PLUNGE_WEIGHT,
         landing_rebound_vz_mps: float = RAMP_LANDING_REBOUND_VZ_MPS,
         slope_min_speed_mps: float = 1.50,
         max_penalty: float = RAMP_FLIGHT_CONTROL_MAX_PENALTY,
@@ -6111,7 +6187,11 @@ class RampFlightAndLandingControl(ManagerTermBase):
             front_air_rear_gnd = on_ramp & (~gnd_w[:, 0]) & (~gnd_w[:, 1]) & (gnd_w[:, 2] | gnd_w[:, 3]) & (act_vx >= 1.20)
             plunge_lim = c_def_ext[:, :2] - float(gap_front_plunge_calf_margin_rad)
             plunge_exc = (c_ext[:, :2] - plunge_lim).clamp_min(0.0)
-            gap_plunge_cost = torch.where(front_air_rear_gnd, 28.0 * plunge_exc.square().sum(dim=1), torch.zeros_like(wxy_sq))
+            gap_plunge_cost = torch.where(
+                front_air_rear_gnd,
+                float(gap_front_plunge_weight) * plunge_exc.square().sum(dim=1),
+                torch.zeros_like(wxy_sq),
+            )
         else:
             gap_plunge_cost = torch.zeros_like(wxy_sq)
 

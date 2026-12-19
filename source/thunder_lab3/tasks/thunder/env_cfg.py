@@ -56,6 +56,9 @@ from .config import (
     FLAT_DIAG_FORCE_SCALE_N,
     FLAT_DIAG_MAX_CALF_RAD,
     FLAT_DIAG_MAX_CALF_WEIGHT,
+    FLAT_DIAG_STAND_ANCHOR_DEADBAND_RAD,
+    FLAT_DIAG_STAND_ANCHOR_LOAD_SLOPE,
+    FLAT_DIAG_STAND_CREEP_VEL_WEIGHT,
     FLAT_HIGHSPEED_HIP_MIN_SCALE,
     FLAT_LATERAL_SMOOTHNESS_SCALE,
     FLAT_LEG_TORQUE_STRAIGHT_SCALE,
@@ -272,6 +275,7 @@ from .config import (
     RAMP_FLIGHT_CONTROL_MAX_PENALTY,
     RAMP_FLIGHT_CONTROL_WEIGHT,
     RAMP_GAP_FRONT_PLUNGE_CALF_MARGIN_RAD,
+    RAMP_GAP_FRONT_PLUNGE_WEIGHT,
     RAMP_LANDING_IMPACT_SCALE_N,
     RAMP_LANDING_IMPACT_THRESH_N,
     RAMP_LANDING_MIN_AIR_S,
@@ -317,6 +321,7 @@ from .config import (
     STAIR_RISER_IMPACT_SCALE_N,
     STAIR_RISER_IMPACT_THRESHOLD_N,
     STAIR_RISER_IMPACT_WEIGHT,
+    STAIR_STALL_BOULDER_LOG_SCALE,
     STAIR_STALL_MIN_CMD_MPS,
     STAIR_STALL_PENALTY_WEIGHT,
     STAIR_STALL_SCREE_SCALE,
@@ -804,7 +809,7 @@ class FreshRewardsCfg(RewardsCfg):
                 'l1_scale':FRESH_SMOOTH_SYMMETRY_L1_SCALE})
     flat_straight_diag_balance_l2=RewardTermCfg(func=mdp.flat_straight_diag_balance_l2,
         weight=FLAT_STRAIGHT_DIAG_BALANCE_WEIGHT,
-        params={'sensor_cfg':WHEEL_CONTACTS,'asset_cfg':CALVES,'command_name':'base_velocity',
+        params={'sensor_cfg':WHEEL_CONTACTS,'asset_cfg':CALVES,'wheel_asset_cfg':WHEELS,'command_name':'base_velocity',
                 'force_threshold':FRESH_WHEEL_CONTACT_THRESHOLD_N,
                 'force_deadband_n':FLAT_DIAG_FORCE_DEADBAND_N,
                 'force_scale_n':FLAT_DIAG_FORCE_SCALE_N,
@@ -812,6 +817,9 @@ class FreshRewardsCfg(RewardsCfg):
                 'action_weight':FLAT_DIAG_ACTION_WEIGHT,
                 'max_calf_rad':FLAT_DIAG_MAX_CALF_RAD,
                 'max_calf_weight':FLAT_DIAG_MAX_CALF_WEIGHT,
+                'stand_anchor_load_slope':FLAT_DIAG_STAND_ANCHOR_LOAD_SLOPE,
+                'stand_anchor_deadband_rad':FLAT_DIAG_STAND_ANCHOR_DEADBAND_RAD,
+                'stand_creep_vel_weight':FLAT_DIAG_STAND_CREEP_VEL_WEIGHT,
                 'flat_lateral_min_vy':FLAT_ROLLING_LOCK_MAX_VY_MPS,
                 'shove_tilt_deg':FLAT_ROLLING_LOCK_SHOVE_TILT_DEG,
                 'max_penalty':FLAT_DIAG_BALANCE_MAX_PENALTY})
@@ -903,6 +911,7 @@ class FreshRewardsCfg(RewardsCfg):
                 'stairs_up_scale':STAIR_STALL_STAIRS_UP_SCALE,
                 'scree_scale':STAIR_STALL_SCREE_SCALE,
                 'slope_up_scale':STAIR_STALL_SLOPE_UP_SCALE,
+                'boulder_log_scale':STAIR_STALL_BOULDER_LOG_SCALE,
                 'slope_target_progress_ratio':STAIR_STALL_SLOPE_PROGRESS_RATIO})
     stair_standstill_hold_l2=RewardTermCfg(func=mdp.stair_standstill_hold_l2,weight=STAIR_STANDSTILL_HOLD_WEIGHT,
         params={'asset_cfg':LEGS,'sensor_cfg':WHEEL_CONTACTS,'command_name':'base_velocity',
@@ -1013,6 +1022,7 @@ class FreshRewardsCfg(RewardsCfg):
                 'landing_impact_scale_n':RAMP_LANDING_IMPACT_SCALE_N,
                 'landing_stiff_calf_max_rad':RAMP_LANDING_STIFF_CALF_MAX_RAD,
                 'gap_front_plunge_calf_margin_rad':RAMP_GAP_FRONT_PLUNGE_CALF_MARGIN_RAD,
+                'gap_front_plunge_weight':RAMP_GAP_FRONT_PLUNGE_WEIGHT,
                 'landing_rebound_vz_mps':RAMP_LANDING_REBOUND_VZ_MPS,
                 'max_penalty':RAMP_FLIGHT_CONTROL_MAX_PENALTY})
 

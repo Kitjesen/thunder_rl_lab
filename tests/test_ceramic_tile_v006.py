@@ -134,7 +134,7 @@ except ImportError:
 
 class CeramicTileV006OfflineTests(unittest.TestCase):
     def test_v006_constants_target_ceramic_tile_and_bidirectional_stairs(self):
-        self.assertEqual(VERSION, "0.0.18c")
+        self.assertEqual(VERSION, "0.0.18d")
         self.assertEqual(TERRAIN_SCHEMA, "thunder_locomotion_v0_0_17b")
         self.assertEqual(TERRAIN_BASE_FRICTION, 0.01)
         self.assertEqual(DEFAULT_ROBOT_FRICTION, 0.85)
@@ -5993,10 +5993,10 @@ class CeramicTileV006IsaacLabTests(unittest.TestCase):
         self.assertEqual(FLAT_LONG_STANDSTILL_PROB, 0.45)
         self.assertEqual(FLAT_LONG_STANDSTILL_FRESH_PROB, 0.08)
         self.assertEqual(FLAT_LONG_STANDSTILL_MIN_S, 6.5)
-        self.assertEqual(FLAT_LONG_STANDSTILL_MAX_S, 10.5)
+        self.assertEqual(FLAT_LONG_STANDSTILL_MAX_S, 18.0)
         self.assertEqual(STANDSTILL_TO_SPRINT_SNAP_PROB, 0.45)
         self.assertEqual(FLAT_VEL_STALL_PENALTY_WEIGHT, -2.6)
-        self.assertEqual(STAIR_STALL_SCREE_SCALE, 1.15)
+        self.assertEqual(STAIR_STALL_SCREE_SCALE, 1.40)
 
         rew = FreshRewardsCfg()
         p_db = rew.flat_straight_diag_balance_l2.params
@@ -6006,7 +6006,7 @@ class CeramicTileV006IsaacLabTests(unittest.TestCase):
         self.assertEqual(p_db["max_calf_weight"], 1.50)
         self.assertEqual(p_db["force_deadband_n"], 12.0)
         self.assertEqual(p_db["action_deadband"], 0.05)
-        self.assertEqual(rew.stair_stall_penalty_l2.params["scree_scale"], 1.15)
+        self.assertEqual(rew.stair_stall_penalty_l2.params["scree_scale"], 1.40)
         self.assertEqual(rew.flat_vel_stall_penalty_l2.weight, -2.6)
 
         # 2. Straight-flat calf over-extension ceiling & tightened +20 kg diagonal seed guard:
@@ -6086,12 +6086,177 @@ class CeramicTileV006IsaacLabTests(unittest.TestCase):
         cf_ls.time_left[:] = 2.0
         cf_ls._resample(torch.arange(320))
         flat_zero = torch.linalg.vector_norm(cf_ls.velocity_command_b[:256], dim=1) < 0.05
-        flat_long = flat_zero & (cf_ls.time_left[:256] >= 6.5) & (cf_ls.time_left[:256] <= 10.5)
+        flat_long = flat_zero & (cf_ls.time_left[:256] >= 6.5) & (cf_ls.time_left[:256] <= 18.0)
         stair_long = (torch.linalg.vector_norm(cf_ls.velocity_command_b[256:], dim=1) < 0.05) & (
             cf_ls.time_left[256:] >= 6.5
         )
         self.assertGreater(int(flat_long.sum().item()), 20)
         self.assertEqual(int(stair_long.sum().item()), 0)
+
+    def test_v0018d_mountain_standstill_and_slope_unlock(self):
+        """v0.0.18d-test: 18s standstill anti-creep/anchor, boulder_log anti-park, gap tuck, slope curriculum."""
+        import math
+        from types import SimpleNamespace as NS
+        from unittest.mock import patch
+        from isaaclab.managers import SceneEntityCfg
+        from thunder_lab3.tasks.thunder.commands import (
+            AGGRESSIVE_BURST_TERRAINS,
+            STAIR_STALL_RELAXED_TERRAINS,
+            TERRAIN_COMMAND_OVERRIDES,
+        )
+        from thunder_lab3.tasks.thunder.config import (
+            FLAT_DIAG_STAND_ANCHOR_DEADBAND_RAD,
+            FLAT_DIAG_STAND_ANCHOR_LOAD_SLOPE,
+            FLAT_DIAG_STAND_CREEP_VEL_WEIGHT,
+            FLAT_LONG_STANDSTILL_MAX_S,
+            RAMP_GAP_FRONT_PLUNGE_CALF_MARGIN_RAD,
+            RAMP_GAP_FRONT_PLUNGE_WEIGHT,
+            STAIR_STALL_BOULDER_LOG_SCALE,
+            STAIR_STALL_SCREE_SCALE,
+            STAIR_STALL_SLOPE_UP_SCALE,
+            STATIC_TERRAIN_ENV_MULTIPLIERS,
+            WHEEL_SLIP_SCREE_DEADBAND_MPS,
+            compute_terrain_level_updates,
+        )
+        from thunder_lab3.tasks.thunder.env_cfg import FreshRewardsCfg, WHEELS
+        from thunder_lab3.tasks.thunder.mdp import terms as mdp_terms
+
+        # 1. Constants & config wiring
+        self.assertEqual(FLAT_LONG_STANDSTILL_MAX_S, 18.0)
+        self.assertEqual(STAIR_STALL_SCREE_SCALE, 1.40)
+        self.assertEqual(STAIR_STALL_SLOPE_UP_SCALE, 1.00)
+        self.assertEqual(STAIR_STALL_BOULDER_LOG_SCALE, 1.00)
+        self.assertEqual(RAMP_GAP_FRONT_PLUNGE_CALF_MARGIN_RAD, 0.44)
+        self.assertEqual(RAMP_GAP_FRONT_PLUNGE_WEIGHT, 45.0)
+        self.assertNotIn("hf_pyramid_slope", AGGRESSIVE_BURST_TERRAINS)
+        self.assertNotIn("hf_pyramid_slope_inv", AGGRESSIVE_BURST_TERRAINS)
+        self.assertIn("hf_pyramid_slope", STAIR_STALL_RELAXED_TERRAINS)
+        self.assertEqual(TERRAIN_COMMAND_OVERRIDES["hf_pyramid_slope"]["lin_vel_x"], (-1.2, 2.0))
+        self.assertEqual(TERRAIN_COMMAND_OVERRIDES["hf_pyramid_slope_inv"]["lin_vel_x"], (-1.2, 2.0))
+        self.assertEqual(TERRAIN_COMMAND_OVERRIDES["hf_pyramid_slope"]["lin_vel_y"], (-0.3, 0.3))
+        self.assertGreaterEqual(STATIC_TERRAIN_ENV_MULTIPLIERS["hf_pyramid_slope"], 1.8)
+        self.assertGreaterEqual(STATIC_TERRAIN_ENV_MULTIPLIERS["hf_pyramid_slope_inv"], 2.0)
+        self.assertGreaterEqual(STATIC_TERRAIN_ENV_MULTIPLIERS["mountain_boulder_log"], 2.2)
+        self.assertGreaterEqual(STATIC_TERRAIN_ENV_MULTIPLIERS["mountain_platform_gap"], 2.2)
+
+        rew = FreshRewardsCfg()
+        self.assertEqual(rew.flat_straight_diag_balance_l2.params["wheel_asset_cfg"].joint_names, WHEELS.joint_names)
+        self.assertEqual(rew.flat_straight_diag_balance_l2.params["stand_anchor_load_slope"], FLAT_DIAG_STAND_ANCHOR_LOAD_SLOPE)
+        self.assertEqual(rew.flat_straight_diag_balance_l2.params["stand_anchor_deadband_rad"], FLAT_DIAG_STAND_ANCHOR_DEADBAND_RAD)
+        self.assertEqual(rew.flat_straight_diag_balance_l2.params["stand_creep_vel_weight"], FLAT_DIAG_STAND_CREEP_VEL_WEIGHT)
+        self.assertEqual(rew.stair_stall_penalty_l2.params["boulder_log_scale"], 1.00)
+        self.assertEqual(rew.ramp_flight_control_l2.params["gap_front_plunge_weight"], 45.0)
+        self.assertEqual(rew.ramp_flight_control_l2.params["gap_front_plunge_calf_margin_rad"], 0.44)
+
+        # 2. Pure-standstill anti-creep + load-adaptive upper calf anchor (zero cost when still & <=2.073 @ +20kg)
+        n = 3
+        forces = torch.full((n, 4, 3), 0.0)
+        forces[:, :, 2] = 170.0
+        q_pos = torch.tensor([
+            [+2.07, -2.07, -2.07, +2.07],  # settled +20 kg
+            [+2.07, -2.07, -2.07, +2.07],  # +20 kg creeping at vx=+0.02, w=1.4
+            [+2.04, -2.04, -2.04, +2.04],  # 0 kg over-extended past 2.00 rad anchor
+        ])
+        lv = torch.tensor([[0.0, 0.0, 0.0], [0.02, 0.0, 0.0], [0.0, 0.0, 0.0]])
+        jv = torch.tensor([[0.0]*4, [1.4, -1.4, 1.4, -1.4], [0.0]*4])
+        mass = torch.zeros((n, 17))
+        mass[:2, 0] = 69.152119
+        mass[2, 0] = 49.152119
+        cmds = torch.zeros((n, 3))
+        sensor = NS(data=NS(net_normal_forces_w=NS(torch=forces)))
+        class _D18Scene(dict):
+            sensors = {"contact_forces": sensor}
+        d18_env = NS(
+            num_envs=n, device="cpu",
+            episode_length_buf=torch.full((n,), 20, dtype=torch.long),
+            scene=_D18Scene(robot=NS(
+                joint_names=["fr_calf_joint", "fl_calf_joint", "rr_calf_joint", "rl_calf_joint"],
+                data=NS(
+                    default_mass=mass,
+                    joint_pos=NS(torch=q_pos),
+                    joint_vel=NS(torch=jv),
+                    projected_gravity_b=NS(torch=torch.tensor([[0.0, 0.0, -1.0]] * n)),
+                    root_lin_vel_b=NS(torch=lv),
+                    root_ang_vel_b=NS(torch=torch.zeros(n, 3)),
+                ),
+            )),
+            command_manager=NS(get_command=lambda _: cmds),
+            action_manager=NS(action=torch.zeros((n, 16))),
+        )
+        wcfg = SceneEntityCfg("contact_forces"); wcfg.body_ids = [0, 1, 2, 3]
+        ccfg = SceneEntityCfg("robot"); ccfg.joint_ids = [0, 1, 2, 3]
+        wwcfg = SceneEntityCfg("robot"); wwcfg.joint_ids = [0, 1, 2, 3]
+        with patch.object(mdp_terms, "_locally_flat_ground_mask", return_value=torch.ones(n, dtype=torch.bool)):
+            v = mdp_terms.flat_straight_diag_balance_l2(
+                d18_env, wcfg, asset_cfg=ccfg, wheel_asset_cfg=wwcfg, max_calf_rad=2.08, max_calf_weight=1.50
+            )
+        self.assertAlmostEqual(float(v[0]), 0.0, places=6)
+        self.assertGreater(float(v[1]), 1.0)
+        self.assertGreater(float(v[2]), 1.0)
+
+        # 3. Physically impossible stall exemption keeps falls demoting and dry stalls demoting
+        up, down = compute_terrain_level_updates(
+            maximum_distance=torch.tensor([1.0, 1.0, 1.0]),
+            terrain_length=8.0,
+            terminated=torch.tensor([False, True, False]),
+            projected_move_distance=torch.tensor([0.5, 0.5, 0.5]),
+            commanded_move_distance=torch.tensor([5.0, 5.0, 5.0]),
+            stall_progress_ratio=0.42,
+            stall_exempt_mask=torch.tensor([True, True, False]),
+        )
+        self.assertEqual(up.tolist(), [False, False, False])
+        self.assertEqual(down.tolist(), [False, True, True])
+
+        # 4. Boulder-log anti-park: stair_stall_penalty_l2 fires on mountain_boulder_log when stalled
+        bl_env = NS(
+            num_envs=2, device="cpu",
+            episode_length_buf=torch.tensor([40, 40], dtype=torch.long),
+            command_manager=NS(get_command=lambda _: torch.tensor([[0.95, 0.0, 0.0], [0.95, 0.0, 0.0]]), get_term=lambda _: None),
+            scene={"robot": NS(data=NS(
+                root_lin_vel_b=NS(torch=torch.tensor([[0.0, 0.0, 0.0], [0.85, 0.0, 0.0]])),
+                projected_gravity_b=NS(torch=torch.tensor([[0.0, 0.0, -1.0], [0.0, 0.0, -1.0]])),
+            ))},
+        )
+        with patch.object(mdp_terms, "_terrain_type_mask", side_effect=lambda e, names: torch.tensor([True, True]) if "mountain_boulder_log" in names else torch.tensor([False, False])):
+            bl_pen = mdp_terms.stair_stall_penalty_l2(bl_env, boulder_log_scale=1.00)
+        self.assertAlmostEqual(float(bl_pen[0]), 1.00, places=5)
+        self.assertAlmostEqual(float(bl_pen[1]), 0.00, places=5)
+
+        # 5. wheel_slip_l2 gives steep slopes the wider scree_deadband (0.65 m/s)
+        class _WScene(dict):
+            sensors = {"contact_forces": NS(data=NS(net_normal_forces_w=NS(torch=torch.full((2, 4, 3), 100.0))))}
+        wslip_env = NS(
+            num_envs=2, device="cpu",
+            scene=_WScene(robot=NS(data=NS(
+                joint_vel=NS(torch=torch.full((2, 4), 5.0)),  # rim speed = 0.50 m/s
+                root_lin_vel_b=NS(torch=torch.zeros((2, 3))),
+            ))),
+        )
+        wrcfg = SceneEntityCfg("robot"); wrcfg.joint_ids = [0, 1, 2, 3]; wrcfg.body_ids = None
+        wccfg = SceneEntityCfg("contact_forces"); wccfg.body_ids = [0, 1, 2, 3]
+        with patch.object(mdp_terms, "_terrain_type_mask", side_effect=lambda e, names: torch.tensor([True, False]) if "hf_pyramid_slope_inv" in names else torch.tensor([False, False])):
+            ws = mdp_terms.wheel_slip_l2(wslip_env, wrcfg, wccfg, wheel_radius=0.10, axis_signs=(1.0, 1.0, 1.0, 1.0), deadband=0.25, scree_deadband=WHEEL_SLIP_SCREE_DEADBAND_MPS)
+        self.assertAlmostEqual(float(ws[0]), 0.0, places=5)
+        self.assertGreater(float(ws[1]), 0.20)
+
+        # 6. _flat_rolling_lock_gate releases on mountain_boulder_log when blocked forward
+        bl_gate_env = NS(
+            num_envs=2, device="cpu",
+            command_manager=NS(get_command=lambda _: torch.tensor([[0.95, 0.0, 0.0], [0.95, 0.0, 0.0]])),
+            scene={"robot": NS(data=NS(
+                root_lin_vel_b=NS(torch=torch.tensor([[0.0, 0.0, 0.0], [0.85, 0.0, 0.0]])),
+                projected_gravity_b=NS(torch=torch.tensor([[0.0, 0.0, -1.0], [0.0, 0.0, -1.0]])),
+            ))},
+        )
+        with patch.object(mdp_terms, "_locally_flat_ground_mask", return_value=torch.tensor([True, True])), \
+             patch.object(mdp_terms, "_terrain_type_mask", side_effect=lambda e, names: torch.tensor([True, True]) if names == ("mountain_boulder_log",) else torch.tensor([False, False])), \
+             patch.object(mdp_terms, "_airborne_landing_exempt_mask", return_value=(None, None, None)):
+            g = mdp_terms._flat_rolling_lock_gate(bl_gate_env, "base_velocity")
+        self.assertAlmostEqual(float(g[0]), 0.0, places=6)
+        self.assertAlmostEqual(float(g[1]), 1.0, places=6)
+
+        # Verify tan helper sanity
+        self.assertAlmostEqual(math.tan(math.radians(35.0)), 0.7002075, places=5)
 
 
 if __name__ == "__main__":
