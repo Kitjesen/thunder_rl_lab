@@ -706,12 +706,12 @@ STATIC_TERRAIN_ENV_MULTIPLIERS: dict[str, float] = {
     "hf_pyramid_slope": 1.85,
     "hf_pyramid_slope_inv": 2.05,
     "crossfall": 0.40,
-    "boxes": 0.36,
-    "random_rough": 0.36,
-    "skew_threshold": 0.36,
-    "shallow_gutter": 0.36,
-    "offset_pavers": 0.36,
-    "wave": 0.36,
+    "boxes": 0.32,
+    "random_rough": 0.32,
+    "skew_threshold": 0.32,
+    "shallow_gutter": 0.32,
+    "offset_pavers": 0.32,
+    "wave": 0.32,
 }
 FLAT_PROPORTION = FRESH_TERRAIN_PROPORTIONS["flat"]
 BOXES_PROPORTION = FRESH_TERRAIN_PROPORTIONS["boxes"]
