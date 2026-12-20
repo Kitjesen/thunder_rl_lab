@@ -78,6 +78,8 @@ from .config import (
     FLAT_MOVE_HIP_OUTWARD_MARGIN_RAD,
     FLAT_MOVE_HIP_REAR_OUTWARD_SCALE,
     FLAT_OMNI_TOUCHDOWN_SCALE,
+    FLAT_PURE_YAW_HIP_OUTWARD_MARGIN_RAD,
+    FLAT_PURE_YAW_HIP_OUTWARD_SCALE,
     FLAT_PURE_YAW_SMOOTHNESS_SCALE,
     FLAT_ROLLING_LOCK_MAX_VY_MPS,
     FLAT_ROLLING_LOCK_SHOVE_TILT_DEG,
@@ -785,6 +787,8 @@ class FreshRewardsCfg(RewardsCfg):
                 'flat_move_front_outward_scale':FLAT_MOVE_HIP_FRONT_OUTWARD_SCALE,
                 'flat_move_rear_outward_scale':FLAT_MOVE_HIP_REAR_OUTWARD_SCALE,
                 'flat_move_max_vy_mps':FLAT_ROLLING_LOCK_MAX_VY_MPS,
+                'flat_pure_yaw_outward_scale':FLAT_PURE_YAW_HIP_OUTWARD_SCALE,
+                'flat_pure_yaw_outward_margin_rad':FLAT_PURE_YAW_HIP_OUTWARD_MARGIN_RAD,
                 'stair_up_outward_l1_extra':STAIR_UP_HIP_OUTWARD_L1_EXTRA,
                 'stair_up_outward_l2_extra':STAIR_UP_HIP_OUTWARD_L2_EXTRA,
                 'stair_up_outward_margin_rad':STAIR_UP_HIP_OUTWARD_MARGIN_RAD,
@@ -995,7 +999,8 @@ class FreshRewardsCfg(RewardsCfg):
                 'stair_turn_scale':REGEN_STAIR_TURN_SCALE,
                 'ovp_bus_threshold_w':REGEN_OVP_BUS_THRESHOLD_W,
                 'ovp_bus_scale_w':REGEN_OVP_BUS_SCALE_W,
-                'ovp_bus_weight':REGEN_OVP_BUS_WEIGHT})
+                'ovp_bus_weight':REGEN_OVP_BUS_WEIGHT,
+                'emergency_pitch_deg':STAIRS_DOWN_EMERGENCY_PITCH_DEG})
     knee_collapse_guard_l2=RewardTermCfg(func=mdp.knee_collapse_guard_l2,weight=KNEE_COLLAPSE_GUARD_L2_WEIGHT,
         params={'asset_cfg':CALVES,'thigh_asset_cfg':THIGHS,'min_calf_rad':KNEE_COLLAPSE_MIN_CALF_RAD,
                 'max_calf_rad':KNEE_COLLAPSE_MAX_CALF_RAD,

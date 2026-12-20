@@ -2411,7 +2411,9 @@ def hip_deviation_l1(env, asset_cfg, command_name='base_velocity', lateral_cmd_i
                      lateral_relax_min_vy=0.15, lateral_relax_full_vy=0.35,
                      stair_up_outward_l1_extra=0.0, stair_up_outward_l2_extra=0.0,
                      stair_up_outward_margin_rad=0.0, stair_up_max_wz=0.20,
-                     flat_highspeed_min_scale=0.0):
+                     flat_highspeed_min_scale=0.0,
+                     flat_pure_yaw_outward_scale=0.0,
+                     flat_pure_yaw_outward_margin_rad=0.0):
     """Penalize hip abduction deviation across all terrains, with stronger inward anti-pinch.
 
     Defaults preserve historical behavior; setting ``stair_yaw_wall_scale`` (0.15) and
@@ -2428,6 +2430,7 @@ def hip_deviation_l1(env, asset_cfg, command_name='base_velocity', lateral_cmd_i
         or float(outward_l2_scale) != 0.0
         or float(flat_move_outward_l1_extra) != 0.0
         or float(flat_move_outward_l2_extra) != 0.0
+        or float(flat_pure_yaw_outward_scale) != 0.0
         or float(stair_up_outward_l1_extra) != 0.0
         or float(stair_up_outward_l2_extra) != 0.0
         or (over_inward_rad is not None and float(over_inward_l2_scale) != 0.0)
@@ -2498,6 +2501,7 @@ def hip_deviation_l1(env, asset_cfg, command_name='base_velocity', lateral_cmd_i
             or float(outward_l2_scale) != 0.0
             or float(flat_move_outward_l1_extra) != 0.0
             or float(flat_move_outward_l2_extra) != 0.0
+            or float(flat_pure_yaw_outward_scale) != 0.0
             or float(stair_up_outward_l1_extra) != 0.0
             or float(stair_up_outward_l2_extra) != 0.0
         ):
@@ -2507,26 +2511,33 @@ def hip_deviation_l1(env, asset_cfg, command_name='base_velocity', lateral_cmd_i
             if float(outward_l2_scale) != 0.0:
                 per_joint = per_joint + wall_mult * float(outward_l2_scale) * out.square()
             if (
-                (float(flat_move_outward_l1_extra) != 0.0 or float(flat_move_outward_l2_extra) != 0.0)
+                (
+                    float(flat_move_outward_l1_extra) != 0.0
+                    or float(flat_move_outward_l2_extra) != 0.0
+                )
                 and full_cmd.shape[1] >= 2
                 and hasattr(env, 'num_envs')
                 and hasattr(env, 'device')
             ):
+                locally_flat = _locally_flat_ground_mask(env)
                 lin_spd_xy = torch.linalg.vector_norm(full_cmd[:, :2], dim=1)
-                on_flat_move = _locally_flat_ground_mask(env) & (
+                on_flat_move = locally_flat & (
                     lin_spd_xy >= float(flat_move_min_speed_mps)
                 )
                 fm_mask = on_flat_move.to(dtype=q.dtype)
+                vy_fade = None
                 if float(flat_move_max_vy_mps) > 0.0:
                     vy_hi = max(float(flat_move_max_vy_mps), 0.15)
                     vy_lo = max(0.05, vy_hi - 0.07)
                     vy_fade = 1.0 - ((eff_vy - vy_lo) / max(vy_hi - vy_lo, 1.0e-3)).clamp(0.0, 1.0).to(dtype=q.dtype)
                     fm_mask = fm_mask * vy_fade
+                py_weight = None
                 if full_cmd.shape[1] >= 3:
                     py_lin_gate = ((0.25 - eff_lin_xy) / 0.05).clamp(0.0, 1.0)
-                    py_fade = 1.0 - (((eff_wz - 0.10) / 0.15).clamp(0.0, 1.0) * py_lin_gate).to(dtype=q.dtype)
-                    fm_mask = fm_mask * py_fade
+                    py_weight = (((eff_wz - 0.10) / 0.15).clamp(0.0, 1.0) * py_lin_gate).to(dtype=q.dtype)
+                    fm_mask = fm_mask * (1.0 - py_weight)
                 fm_mask = fm_mask.unsqueeze(1)
+                axle_mult = None
                 if float(flat_move_rear_outward_scale) != 1.0 or float(flat_move_front_outward_scale) != 1.0:
                     robot = env.scene[asset_cfg.name]
                     jnames = getattr(robot, 'joint_names', None)
@@ -2553,6 +2564,16 @@ def hip_deviation_l1(env, asset_cfg, command_name='base_velocity', lateral_cmd_i
                     per_joint = per_joint + fm_mask * float(flat_move_outward_l1_extra) * flat_out
                 if float(flat_move_outward_l2_extra) != 0.0:
                     per_joint = per_joint + fm_mask * float(flat_move_outward_l2_extra) * flat_out.square()
+                if float(flat_pure_yaw_outward_scale) != 0.0 and py_weight is not None:
+                    py_mask = locally_flat.to(dtype=q.dtype) * py_weight
+                    if vy_fade is not None:
+                        py_mask = py_mask * vy_fade
+                    py_mask = py_mask.unsqueeze(1)
+                    if axle_mult is not None:
+                        py_mask = py_mask * axle_mult
+                    py_out = (float(flat_pure_yaw_outward_margin_rad) - q_in).clamp(min=0.0)
+                    py_pen = float(flat_move_outward_l1_extra) * py_out + float(flat_move_outward_l2_extra) * py_out.square()
+                    per_joint = per_joint + py_mask * float(flat_pure_yaw_outward_scale) * py_pen
             if (
                 (float(stair_up_outward_l1_extra) != 0.0 or float(stair_up_outward_l2_extra) != 0.0)
                 and full_cmd.shape[1] >= 3
@@ -4568,6 +4589,7 @@ def regen_bus_power_barrier_l2(
     ovp_bus_threshold_w: float = REGEN_OVP_BUS_THRESHOLD_W,
     ovp_bus_scale_w: float = REGEN_OVP_BUS_SCALE_W,
     ovp_bus_weight: float = REGEN_OVP_BUS_WEIGHT,
+    emergency_pitch_deg: float = STAIRS_DOWN_EMERGENCY_PITCH_DEG,
     command_name: str = "base_velocity",
 ) -> torch.Tensor:
     """Unilateral C1 quadratic-to-linear DC-bus regenerative power barrier across all 16 motors.
@@ -4635,12 +4657,12 @@ def regen_bus_power_barrier_l2(
         if boost_mask is not None:
             eff_scale = torch.full_like(raw, float(stairs_down_transient_scale))
             if on_sd is not None and getattr(data, "projected_gravity_b", None) is not None:
-                # Release extra transient regen boost during extreme downhill nose-dive (>42 deg)
+                # Release extra transient regen boost during extreme downhill nose-dive (>emergency_pitch_deg)
                 # so emergency shove recovery keeps full base barrier without paralyzing anti-flip catch.
                 g = tensor(data.projected_gravity_b)
                 down = (-g[:, 2]).clamp_min(1.0e-6)
                 pitch = torch.atan2(g[:, 0].abs(), torch.hypot(g[:, 1], down))
-                p_lo = math.radians(42.0)
+                p_lo = math.radians(float(emergency_pitch_deg))
                 p_span = math.radians(14.0)
                 emerg_gate = (1.0 - (pitch - p_lo).clamp_min(0.0) / p_span).clamp(0.0, 1.0)
                 sd_scale = 1.0 + (float(stairs_down_transient_scale) - 1.0) * emerg_gate

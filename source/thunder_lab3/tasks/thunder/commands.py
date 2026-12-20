@@ -30,6 +30,7 @@ from .config import (
     AGGRESSIVE_BURST_MIN_SPEED_ITER,
     AGGRESSIVE_BURST_PROB,
     CORRIDOR_APPROACH_MAX_WZ_RAD_S,
+    FLAT_ARC_TURN_PROB,
     FLAT_HIGH_SPEED_STRAIGHT_PROB,
     FLAT_LONG_STANDSTILL_FRESH_PROB,
     FLAT_LONG_STANDSTILL_MAX_S,
@@ -514,6 +515,7 @@ class ThunderRLGymVelocityCommand(TerrainProgress, RLGymVelCommand):
         flat_omni_prob = float(getattr(self.cfg, "flat_omni_strafe_prob", FLAT_OMNI_STRAFE_PROB))
         flat_yaw_prob = float(getattr(self.cfg, "flat_pure_yaw_band_prob", FLAT_PURE_YAW_BAND_PROB))
         flat_sprint_prob = float(getattr(self.cfg, "flat_high_speed_straight_prob", FLAT_HIGH_SPEED_STRAIGHT_PROB))
+        flat_arc_prob = float(getattr(self.cfg, "flat_arc_turn_prob", FLAT_ARC_TURN_PROB))
         flat_bursts_active = getattr(self.cfg, "enable_aggressive_bursts", False) and (
             speed_iter >= float(getattr(self.cfg, "aggressive_burst_min_speed_iter", 0.0))
         )
@@ -533,6 +535,7 @@ class ThunderRLGymVelocityCommand(TerrainProgress, RLGymVelCommand):
             or flat_omni_prob > 0.0
             or flat_yaw_prob > 0.0
             or flat_sprint_prob > 0.0
+            or flat_arc_prob > 0.0
             or flat_long_fresh_prob > 0.0
         ):
             flat_band_elig = (
@@ -647,7 +650,42 @@ class ThunderRLGymVelocityCommand(TerrainProgress, RLGymVelCommand):
                 self.velocity_command_b[fs_ids] = fs_cmd
                 self._requested_velocity_command_b[fs_ids] = fs_cmd
 
-            p_flat_cum = flat_low_prob + flat_omni_prob + flat_yaw_prob + flat_sprint_prob
+            p_before_arc = flat_low_prob + flat_omni_prob + flat_yaw_prob + flat_sprint_prob
+            flat_arc_mask = (
+                flat_band_elig
+                & (u_fb >= p_before_arc)
+                & (u_fb < p_before_arc + flat_arc_prob)
+                if flat_arc_prob > 0.0
+                else torch.zeros(len(ids), dtype=torch.bool, device=self.device)
+            )
+            if bool(flat_arc_mask.any()):
+                fa_ids = ids[flat_arc_mask]
+                k_fa = len(fa_ids)
+                dt_fa = self.velocity_command_b.dtype
+                fa_fwd = torch.rand(k_fa, device=self.device, dtype=dt_fa) < 0.80
+                fa_vx = torch.where(
+                    fa_fwd,
+                    0.40 + 1.80 * torch.rand(k_fa, device=self.device, dtype=dt_fa),
+                    -(0.40 + 0.80 * torch.rand(k_fa, device=self.device, dtype=dt_fa)),
+                )
+                fa_wz_sign = torch.where(torch.rand(k_fa, device=self.device, dtype=dt_fa) < 0.5, -1.0, 1.0)
+                fa_wz = fa_wz_sign * (0.30 + 1.00 * torch.rand(k_fa, device=self.device, dtype=dt_fa))
+                fa_cmd = torch.zeros((k_fa, 3), device=self.device, dtype=dt_fa)
+                fa_cmd[:, 0] = fa_vx.clamp(
+                    self._env_command_ranges[fa_ids, 0, 0], self._env_command_ranges[fa_ids, 0, 1]
+                )
+                fa_cmd[:, 2] = fa_wz.clamp(
+                    self._env_command_ranges[fa_ids, 2, 0], self._env_command_ranges[fa_ids, 2, 1]
+                )
+                self.velocity_command_b[fa_ids] = fa_cmd
+                self._requested_velocity_command_b[fa_ids] = fa_cmd
+                if getattr(self.cfg, "command_clip_rules", None):
+                    _apply_command_clip_rules(
+                        self.velocity_command_b, fa_ids, self.cfg.command_clip_rules
+                    )
+                    self._requested_velocity_command_b[fa_ids] = self.velocity_command_b[fa_ids]
+
+            p_flat_cum = p_before_arc + flat_arc_prob
             flat_long_fresh_mask = (
                 flat_band_elig
                 & (u_fb >= p_flat_cum)
@@ -1185,6 +1223,7 @@ class ThunderRLGymVelocityCommandCfg(RLGymVelCommandCfg):
     flat_low_speed_band_prob: float = FLAT_LOW_SPEED_BAND_PROB
     flat_omni_strafe_prob: float = FLAT_OMNI_STRAFE_PROB
     flat_pure_yaw_band_prob: float = FLAT_PURE_YAW_BAND_PROB
+    flat_arc_turn_prob: float = FLAT_ARC_TURN_PROB
     omni_to_stop_snap_prob: float = OMNI_TO_STOP_SNAP_PROB
     flat_long_standstill_prob: float = FLAT_LONG_STANDSTILL_PROB
     flat_long_standstill_fresh_prob: float = FLAT_LONG_STANDSTILL_FRESH_PROB

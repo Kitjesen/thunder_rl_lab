@@ -320,7 +320,7 @@ class V0013cRewardTermsTests(unittest.TestCase):
         tau = torch.tensor([
             [-19.0, -19.0, -19.0, -19.0],  # env 0 (up): 380W tot (95W/jnt) -> penalized (>220W)
             [-9.0,  -9.0,  -9.0,  -9.0],   # env 1 (stairs_down): 180W tot (45W/jnt) -> 0.0 (steady descent <=230/85W!)
-            [-19.0, -19.0, -19.0, -19.0],  # env 2 (up + transient): 380W -> 2.15x env 0
+            [-19.0, -19.0, -19.0, -19.0],  # env 2 (up + transient): 380W -> 1.75x env 0
             [-140.0, -10.0, -10.0, -10.0], # env 3 (stairs_down single-calf slam 700W): strongly penalized (>15.0)
         ])
         vel = torch.tensor([[5.0, 5.0, 5.0, 5.0]] * 4)
@@ -336,14 +336,14 @@ class V0013cRewardTermsTests(unittest.TestCase):
             reg = mdp_terms.regen_bus_power_barrier_l2(r_env, rcfg)
         self.assertGreater(float(reg[0]), 1.0)
         torch.testing.assert_close(reg[1], torch.tensor(0.0), atol=1e-6, rtol=0)
-        torch.testing.assert_close(reg[2], reg[0] * 2.15, atol=1e-4, rtol=0)
+        torch.testing.assert_close(reg[2], reg[0] * 1.75, atol=1e-4, rtol=0)
         self.assertGreater(float(reg[3]), 15.0)
 
-        # 2b. v0.0.18h stairs_down_soft_descent leg compression velocity guard (4.0 rad/s deadband, scale=2.0) +
+        # 2b. v0.0.18j stairs_down_soft_descent leg compression velocity guard (4.8 rad/s deadband, scale=2.3) +
         #     stair pure-yaw 2.5x boost + stair_riser_impact_l2 pure-yaw exemption.
         sd_forces = torch.zeros(2, 4, 3)
         sd_forces[:, :, 2] = 300.0
-        sd_dq = torch.tensor([[3.5, -4.0, 3.0, -3.0], [6.0, -4.0, 0.0, 0.0]])  # env1: (6.0-4.0)/2.0 = 1 -> +1.0
+        sd_dq = torch.tensor([[3.5, -4.8, 3.0, -3.0], [7.1, -4.8, 0.0, 0.0]])  # env1: (7.1-4.8)/2.3 = 1 -> +1.0
         sd_env = NS(
             num_envs=2,
             device="cpu",
@@ -451,7 +451,7 @@ class V0013cRewardTermsTests(unittest.TestCase):
         torch.testing.assert_close(loss, torch.tensor([1.0, 1.35 ** 2, 0.0]), atol=1e-5, rtol=0)
 
         # 2. Config bounds & reset_stair_aligned cross_slope_prob=1.0 preserves full cross-slope yaw (e.g. 0.72 rad)
-        self.assertGreaterEqual(FLAT_LOW_SPEED_BAND_PROB, 0.18)
+        self.assertGreaterEqual(FLAT_LOW_SPEED_BAND_PROB, 0.14)
         self.assertLessEqual(FLAT_LOW_SPEED_RANGE_MPS[0], 0.30)
         self.assertGreaterEqual(FLAT_LOW_SPEED_RANGE_MPS[1], 1.10)
         self.assertGreater(STAIR_CROSS_SLOPE_YAW_SPAWN_PROB, 0.0)
@@ -554,10 +554,10 @@ class V0013cRewardTermsTests(unittest.TestCase):
         torch.testing.assert_close(knee_pen[0], torch.tensor(0.0), atol=1e-6, rtol=0)
         self.assertGreater(float(knee_pen[1]), 0.05)
 
-        # 2. stairs_down_soft_descent emergency nose-dive attenuation: at pitch=28 deg leg_vel=6.0 pays 1.0;
-        #    at pitch=58 deg (>56 deg emergency anti-flip) leg_vel penalty attenuates to 0.0.
+        # 2. stairs_down_soft_descent emergency nose-dive attenuation: at pitch=28 deg leg_vel=7.1 pays 1.0;
+        #    at pitch=58 deg (>47 deg emergency anti-flip) leg_vel penalty attenuates to 0.0.
         sd_f = torch.zeros(2, 4, 3); sd_f[:, :, 2] = 300.0
-        sd_dq = torch.tensor([[6.0, 0.0, 0.0, 0.0], [6.0, 0.0, 0.0, 0.0]])
+        sd_dq = torch.tensor([[7.1, 0.0, 0.0, 0.0], [7.1, 0.0, 0.0, 0.0]])
         g_em = torch.tensor([
             [math.sin(math.radians(28.0)), 0.0, -math.cos(math.radians(28.0))],
             [math.sin(math.radians(58.0)), 0.0, -math.cos(math.radians(58.0))],
