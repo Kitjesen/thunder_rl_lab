@@ -61,6 +61,13 @@ from .config import (
     FLAT_DIAG_STAND_CALF_BOWL_WEIGHT,
     FLAT_DIAG_STAND_CREEP_VEL_WEIGHT,
     FLAT_DIAG_STAND_WHEEL_ACTION_WEIGHT,
+    FLAT_ORIENTATION_STAND_LEVEL_SCALE,
+    FLAT_STAND_ANCHOR_DRIFT_WEIGHT,
+    FLAT_STAND_ANCHOR_MAX_PENALTY,
+    FLAT_STAND_ANCHOR_POS_EPS_M,
+    FLAT_STAND_ANCHOR_POS_SCALE_M,
+    FLAT_STAND_ANCHOR_SETTLE_S,
+    FLAT_STAND_ANCHOR_YAW_WEIGHT,
     FLAT_HIGHSPEED_HIP_MIN_SCALE,
     FLAT_LATERAL_SMOOTHNESS_SCALE,
     FLAT_LEG_TORQUE_STRAIGHT_SCALE,
@@ -85,6 +92,8 @@ from .config import (
     FLAT_VEL_STALL_VY_PROGRESS_RATIO,
     FLAT_WHEEL_TORQUE_FIGHT_WEIGHT,
     FLAT_WHEEL_TORQUE_STAND_FIGHT_SCALE,
+    FLAT_WHEEL_TORQUE_STAND_MEAN_EPS_NM,
+    FLAT_WHEEL_TORQUE_STAND_MEAN_HUBER_SCALE,
     FLAT_WHEEL_TORQUE_STAND_MEAN_SCALE,
     FRESH_ACTION_RATE_L2_WEIGHT,
     FRESH_ACTION_SMOOTHNESS_L2_WEIGHT,
@@ -622,7 +631,9 @@ class FreshRewardsCfg(RewardsCfg):
         params={'asset_cfg':WHEELS,'command_name':'base_velocity','axis_signs':URDF_WHEEL_AXIS_SIGNS,
                 'lateral_std':FRESH_HIP_LATERAL_STD,
                 'stand_fight_scale':FLAT_WHEEL_TORQUE_STAND_FIGHT_SCALE,
-                'stand_mean_torque_scale':FLAT_WHEEL_TORQUE_STAND_MEAN_SCALE})
+                'stand_mean_torque_scale':FLAT_WHEEL_TORQUE_STAND_MEAN_SCALE,
+                'stand_mean_huber_scale':FLAT_WHEEL_TORQUE_STAND_MEAN_HUBER_SCALE,
+                'stand_mean_eps_nm':FLAT_WHEEL_TORQUE_STAND_MEAN_EPS_NM})
     joint_power=RewardTermCfg(func=mdp.asymmetric_joint_power,weight=FRESH_JOINT_POWER_WEIGHT,
         params={'asset_cfg':LEGS,'neg_power_scale':FRESH_JOINT_NEG_POWER_SCALE})
     joint_pos_limits=RewardTermCfg(func=lab_mdp.joint_pos_limits,weight=FRESH_JOINT_POS_LIMITS_WEIGHT,params={'asset_cfg':LEGS})
@@ -786,7 +797,9 @@ class FreshRewardsCfg(RewardsCfg):
     flat_orientation_l2=RewardTermCfg(func=mdp.flat_orientation_l2,weight=FRESH_FLAT_ORIENTATION_L2_WEIGHT,
         params={'l1_scale':FRESH_FLAT_ORIENTATION_L1_SCALE,
                 'deadband_rad':FRESH_FLAT_ORIENTATION_DEADBAND_RAD,
-                'shove_tilt_deg':FLAT_ROLLING_LOCK_SHOVE_TILT_DEG})
+                'shove_tilt_deg':FLAT_ROLLING_LOCK_SHOVE_TILT_DEG,
+                'command_name':'base_velocity',
+                'stand_level_scale':FLAT_ORIENTATION_STAND_LEVEL_SCALE})
     joint_pos_penalty_l1=RewardTermCfg(func=mdp.flat_rolling_posture_l1,weight=FRESH_JOINT_POS_PENALTY_WEIGHT,
         params={'command_name':'base_velocity','asset_cfg':SceneEntityCfg('robot',joint_names=['.*_(thigh|calf)_joint']),
                 'flat_moving_scale':FRESH_FLAT_POSTURE_SCALE,'stand_still_scale':FRESH_STAND_STILL_POSTURE_SCALE,
@@ -831,6 +844,15 @@ class FreshRewardsCfg(RewardsCfg):
                 'flat_lateral_min_vy':FLAT_ROLLING_LOCK_MAX_VY_MPS,
                 'shove_tilt_deg':FLAT_ROLLING_LOCK_SHOVE_TILT_DEG,
                 'max_penalty':FLAT_DIAG_BALANCE_MAX_PENALTY})
+    flat_stand_anchor_drift=RewardTermCfg(func=mdp.FlatStandAnchorDrift,
+        weight=FLAT_STAND_ANCHOR_DRIFT_WEIGHT,
+        params={'command_name':'base_velocity',
+                'pos_eps_m':FLAT_STAND_ANCHOR_POS_EPS_M,
+                'pos_scale_m':FLAT_STAND_ANCHOR_POS_SCALE_M,
+                'yaw_weight':FLAT_STAND_ANCHOR_YAW_WEIGHT,
+                'settle_s':FLAT_STAND_ANCHOR_SETTLE_S,
+                'shove_tilt_deg':FLAT_ROLLING_LOCK_SHOVE_TILT_DEG,
+                'max_penalty':FLAT_STAND_ANCHOR_MAX_PENALTY})
     steep_slope_sprawl_guard_l2=RewardTermCfg(func=mdp.steep_slope_sprawl_guard_l2,
         weight=STEEP_SLOPE_SPRAWL_GUARD_WEIGHT,
         params={'asset_cfg':STAIR_POSTURE_BODIES,'command_name':'base_velocity',

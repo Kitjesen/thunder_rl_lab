@@ -44,6 +44,12 @@ from ..config import (
     FLAT_DIAG_STAND_CALF_BOWL_WEIGHT,
     FLAT_DIAG_STAND_CREEP_VEL_WEIGHT,
     FLAT_DIAG_STAND_WHEEL_ACTION_WEIGHT,
+    FLAT_ORIENTATION_STAND_LEVEL_SCALE,
+    FLAT_STAND_ANCHOR_MAX_PENALTY,
+    FLAT_STAND_ANCHOR_POS_EPS_M,
+    FLAT_STAND_ANCHOR_POS_SCALE_M,
+    FLAT_STAND_ANCHOR_SETTLE_S,
+    FLAT_STAND_ANCHOR_YAW_WEIGHT,
     FLAT_LATERAL_SMOOTHNESS_SCALE,
     FLAT_LEG_TORQUE_STRAIGHT_SCALE,
     FLAT_MOVE_HIP_FRONT_OUTWARD_SCALE,
@@ -60,6 +66,8 @@ from ..config import (
     FLAT_VEL_STALL_VX_PROGRESS_RATIO,
     FLAT_VEL_STALL_VY_PROGRESS_RATIO,
     FLAT_WHEEL_TORQUE_STAND_FIGHT_SCALE,
+    FLAT_WHEEL_TORQUE_STAND_MEAN_EPS_NM,
+    FLAT_WHEEL_TORQUE_STAND_MEAN_HUBER_SCALE,
     FLAT_WHEEL_TORQUE_STAND_MEAN_SCALE,
     FRESH_ANG_VEL_XY_FLAT_ONLY_SCALE,
     FRESH_ANG_VEL_XY_FLAT_SCALE,
@@ -1469,11 +1477,15 @@ def flat_orientation_l2(
     l1_scale: float = 0.0,
     deadband_rad: float = 0.0,
     shove_tilt_deg: float = 0.0,
+    command_name: str = 'base_velocity',
+    stand_level_scale: float = 1.0,
 ):
     """Penalize chassis pitch/roll (gx^2 + gy^2, plus optional L1 gimbal pull above deadband) strictly on local flat."""
     g = env.scene['robot'].data.projected_gravity_b.torch
     tilt_sq = g[:, 0].square() + g[:, 1].square()
     cost = tilt_sq
+    tilt_norm = None
+    tilt_ang = None
     if float(l1_scale) > 0.0:
         tilt_norm = torch.hypot(g[:, 0], g[:, 1])
         l1_exc = (tilt_norm - float(deadband_rad)).clamp_min(0.0)
@@ -1485,6 +1497,28 @@ def flat_orientation_l2(
             ).clamp(0.0, 1.0)
             l1_term = l1_term * shove_gate
         cost = cost + l1_term
+    if float(stand_level_scale) > 1.0:
+        cmd_mgr = getattr(env, 'command_manager', None)
+        get_cmd = getattr(cmd_mgr, 'get_command', None) if cmd_mgr is not None else None
+        cmd = None
+        if callable(get_cmd):
+            try:
+                cmd = get_cmd(command_name)
+            except Exception:
+                cmd = None
+        if cmd is not None:
+            is_stand = torch.linalg.vector_norm(cmd, dim=1) < 0.05
+            lv_raw = getattr(env.scene['robot'].data, 'root_lin_vel_b', None)
+            if lv_raw is not None:
+                is_settled = is_stand & (torch.linalg.vector_norm(tensor(lv_raw)[:, :2], dim=1) < 0.15)
+            else:
+                is_settled = is_stand
+            if float(shove_tilt_deg) > 0.0:
+                if tilt_ang is None:
+                    tilt_norm = torch.hypot(g[:, 0], g[:, 1])
+                    tilt_ang = torch.atan2(tilt_norm, (-g[:, 2]).clamp_min(1.0e-6))
+                is_settled = is_settled & (tilt_ang < math.radians(float(shove_tilt_deg)))
+            cost = torch.where(is_settled, cost * float(stand_level_scale), cost)
     out = torch.where(_locally_flat_ground_mask(env), cost, 0.0)
     exempt_any, _, _ = _airborne_landing_exempt_mask(env)
     if exempt_any is not None:
@@ -3985,14 +4019,16 @@ def flat_wheel_torque_fight_l2(
     max_penalty: float = 200.0,
     stand_fight_scale: float = FLAT_WHEEL_TORQUE_STAND_FIGHT_SCALE,
     stand_mean_torque_scale: float = FLAT_WHEEL_TORQUE_STAND_MEAN_SCALE,
+    stand_mean_huber_scale: float = FLAT_WHEEL_TORQUE_STAND_MEAN_HUBER_SCALE,
+    stand_mean_eps_nm: float = FLAT_WHEEL_TORQUE_STAND_MEAN_EPS_NM,
 ) -> torch.Tensor:
     """Penalize opposing wheel torque fighting on straight steady flat cruise, and both fighting + DC mean torque at settled standstill.
 
     Transforms applied wheel torques into forward-drive signs ``tau_fwd = tau * axis_signs``.
     On moving straight flat cruise, penalizes only variance across the 4 wheels (equal drive pays 0).
     At settled pure standstill (``||cmd|| < 0.05`` and ``||v_xy|| < 0.15``), amplifies variance by
-    ``stand_fight_scale`` and adds ``stand_mean_torque_scale * 4 * mean_fwd^2`` to eliminate front/rear
-    opposing torque couples and 0.005-0.03 m/s 60 s slow drift while keeping passive ``kd*w_dq`` damping intact.
+    ``stand_fight_scale`` and adds quadratic + C-inf pseudo-Huber DC mean torque penalties to kill
+    0.005-0.04 m/s slow drift without 25 Hz chatter while keeping passive ``kd*w_dq`` damping intact.
     """
     robot = env.scene[asset_cfg.name]
     tau = tensor(robot.data.applied_torque)[:, asset_cfg.joint_ids]
@@ -4005,7 +4041,7 @@ def flat_wheel_torque_fight_l2(
     tau_fwd = tau * signs
     mean_fwd = tau_fwd.mean(dim=1, keepdim=True)
     var_cost = (tau_fwd - mean_fwd).square().sum(dim=1)
-    if float(stand_fight_scale) > 1.0 or float(stand_mean_torque_scale) > 0.0:
+    if float(stand_fight_scale) > 1.0 or float(stand_mean_torque_scale) > 0.0 or float(stand_mean_huber_scale) > 0.0:
         cmd_mgr = getattr(env, "command_manager", None)
         get_cmd = getattr(cmd_mgr, "get_command", None) if cmd_mgr is not None else None
         cmd = None
@@ -4022,10 +4058,15 @@ def flat_wheel_torque_fight_l2(
             else:
                 is_settled = is_stand
             if bool(is_settled.any()):
+                mean_sq = mean_fwd.squeeze(1).square()
                 stand_cost = (
                     float(stand_fight_scale) * var_cost
-                    + float(stand_mean_torque_scale) * (4.0 * mean_fwd.squeeze(1).square())
+                    + float(stand_mean_torque_scale) * (4.0 * mean_sq)
                 )
+                if float(stand_mean_huber_scale) > 0.0:
+                    eps = max(float(stand_mean_eps_nm), 1.0e-5)
+                    huber_dc = torch.sqrt(mean_sq + eps * eps) - eps
+                    stand_cost = stand_cost + float(stand_mean_huber_scale) * (4.0 * huber_dc)
                 var_cost = torch.where(is_settled, stand_cost, var_cost)
     var_cost = var_cost.clamp(max=float(max_penalty))
     gate = _flat_steady_straight_gate(env, command_name, lateral_std, var_cost.dtype)
@@ -4199,8 +4240,9 @@ def flat_straight_diag_balance_l2(
                     c_v = torch.zeros_like(cost_f)
                     if float(stand_creep_vel_weight) > 0.0:
                         if vxy_spd is not None:
-                            u_v = (vxy_spd - 0.002).clamp_min(0.0) / 0.03
-                            c_v = c_v + u_v.square()
+                            u_v = (vxy_spd - 0.001).clamp_min(0.0) / 0.03
+                            h_v = (torch.sqrt(vxy_spd.square() + 0.003 * 0.003) - 0.003) / 0.03
+                            c_v = c_v + u_v.square() + 0.50 * h_v
                         if wheel_asset_cfg is not None:
                             w_robot = env.scene[wheel_asset_cfg.name]
                             jv_cr = getattr(getattr(w_robot, "data", None), "joint_vel", None)
@@ -4227,6 +4269,96 @@ def flat_straight_diag_balance_l2(
     if ep_len is not None:
         total = torch.where(ep_len >= 2, total, torch.zeros_like(total))
     return total
+
+
+class FlatStandAnchorDrift(ManagerTermBase):
+    """Low-pass world-frame standstill anchor drift penalty strictly on settled local flat.
+
+    After ``||cmd|| < 0.05``, ``||v_xy|| < 0.10 m/s``, and ``|wz| < 0.15 rad/s`` hold for
+    ``settle_s`` (0.50 s) on locally-flat ground without shove tilt, latches ``(x0, y0, yaw0)``
+    and applies a C-inf pseudo-Huber penalty on cumulative XY displacement and yaw drift.
+    Releases and resets immediately on any nonzero command, off-flat terrain, shove tilt, or
+    external push (``||v_xy|| >= 0.25 m/s``). Zero high-frequency derivative, zero 25 Hz chatter.
+    """
+
+    def __init__(self, cfg, env):
+        super().__init__(cfg, env)
+        n = int(env.num_envs)
+        dev = env.device
+        self.anchor_xy = torch.zeros(n, 2, device=dev, dtype=torch.float32)
+        self.anchor_yaw = torch.zeros(n, device=dev, dtype=torch.float32)
+        self.settled_steps = torch.zeros(n, device=dev, dtype=torch.int32)
+        self.anchored = torch.zeros(n, device=dev, dtype=torch.bool)
+
+    def reset(self, env_ids=None):
+        ids = env_indices(env_ids, self.anchored.shape[0], self.anchored.device)
+        self.anchor_xy[ids] = 0.0
+        self.anchor_yaw[ids] = 0.0
+        self.settled_steps[ids] = 0
+        self.anchored[ids] = False
+
+    def __call__(
+        self,
+        env,
+        command_name: str = "base_velocity",
+        pos_eps_m: float = FLAT_STAND_ANCHOR_POS_EPS_M,
+        pos_scale_m: float = FLAT_STAND_ANCHOR_POS_SCALE_M,
+        yaw_weight: float = FLAT_STAND_ANCHOR_YAW_WEIGHT,
+        yaw_eps_rad: float = 0.005,
+        yaw_scale_rad: float = 0.08,
+        settle_s: float = FLAT_STAND_ANCHOR_SETTLE_S,
+        shove_tilt_deg: float = FLAT_ROLLING_LOCK_SHOVE_TILT_DEG,
+        max_penalty: float = FLAT_STAND_ANCHOR_MAX_PENALTY,
+    ) -> torch.Tensor:
+        cmd = env.command_manager.get_command(command_name)
+        data = env.scene["robot"].data
+        pos_xy = tensor(data.root_pos_w)[:, :2].to(dtype=torch.float32)
+        _, _, yaw = euler_xyz_from_quat(tensor(data.root_quat_w))
+        yaw = yaw.to(dtype=torch.float32)
+        vxy_spd = torch.linalg.vector_norm(tensor(data.root_lin_vel_b)[:, :2], dim=1)
+        wz_abs = tensor(data.root_ang_vel_b)[:, 2].abs()
+        on_flat = _locally_flat_ground_mask(env)
+        is_stand = torch.linalg.vector_norm(cmd, dim=1) < 0.05
+
+        not_shoved = torch.ones_like(is_stand)
+        g_raw = getattr(data, "projected_gravity_b", None)
+        if g_raw is not None and float(shove_tilt_deg) > 0.0:
+            g = tensor(g_raw)
+            tilt_ang = torch.atan2(torch.hypot(g[:, 0], g[:, 1]), (-g[:, 2]).clamp_min(1.0e-6))
+            not_shoved = tilt_ang < math.radians(float(shove_tilt_deg))
+
+        ep_len = getattr(env, "episode_length_buf", None)
+        ep_ok = torch.ones_like(is_stand)
+        if ep_len is not None:
+            just_reset = ep_len <= 1
+            if bool(just_reset.any()):
+                self.settled_steps = torch.where(just_reset, torch.zeros_like(self.settled_steps), self.settled_steps)
+                self.anchored = torch.where(just_reset, torch.zeros_like(self.anchored), self.anchored)
+            ep_ok = ep_len >= 2
+
+        qualify = on_flat & is_stand & not_shoved & ep_ok & (vxy_spd < 0.25)
+        quiet = qualify & (vxy_spd < 0.10) & (wz_abs < 0.15)
+        step_dt = float(getattr(env, "step_dt", 0.02))
+        settle_n = max(1, int(round(float(settle_s) / max(step_dt, 1.0e-4))))
+        self.settled_steps = torch.where(
+            quiet,
+            (self.settled_steps + 1).clamp_max(settle_n),
+            torch.where(qualify, self.settled_steps, torch.zeros_like(self.settled_steps)),
+        )
+        newly_anchored = qualify & (~self.anchored) & (self.settled_steps >= settle_n)
+        if bool(newly_anchored.any()):
+            self.anchor_xy = torch.where(newly_anchored.unsqueeze(1), pos_xy, self.anchor_xy)
+            self.anchor_yaw = torch.where(newly_anchored, yaw, self.anchor_yaw)
+        self.anchored = torch.where(qualify, self.anchored | newly_anchored, torch.zeros_like(self.anchored))
+
+        d_pos = torch.linalg.vector_norm(pos_xy - self.anchor_xy, dim=1)
+        ep_p = max(float(pos_eps_m), 1.0e-5)
+        pos_h = (torch.sqrt(d_pos.square() + ep_p * ep_p) - ep_p) / max(float(pos_scale_m), 1.0e-3)
+        d_yaw = wrap_to_pi(yaw - self.anchor_yaw).abs()
+        ep_y = max(float(yaw_eps_rad), 1.0e-5)
+        yaw_h = (torch.sqrt(d_yaw.square() + ep_y * ep_y) - ep_y) / max(float(yaw_scale_rad), 1.0e-3)
+        cost = (pos_h + float(yaw_weight) * yaw_h).clamp(max=float(max_penalty))
+        return torch.where(self.anchored, cost, torch.zeros_like(cost))
 
 
 def steep_slope_sprawl_guard_l2(

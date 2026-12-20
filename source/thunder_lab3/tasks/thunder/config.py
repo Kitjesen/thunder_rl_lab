@@ -13,7 +13,7 @@ import numpy as np
 import torch
 
 # Release version, task & schema identifiers
-VERSION = "0.0.18h"
+VERSION = "0.0.18i"
 LOCOMOTION_TASK_ID = "Thunder-Locomotion-v0"
 LEGACY_TASK_ID = "Thunder-Newpose-Newton3-v0"
 EXPERIMENT_NAME = "thunder_locomotion"
@@ -316,7 +316,9 @@ FLAT_LEG_TORQUE_STRAIGHT_SCALE = 4.0       # 4.0x thigh/calf torque L2 strictly 
 FLAT_STEADY_VEL_ERR_STD = 0.0              # Disabled (vel_gate let policy sandbag vx30 to 54-75% to dodge 4x torque/wheel-fight; transient_timer protects launches)
 FLAT_WHEEL_TORQUE_FIGHT_WEIGHT = -0.020    # Clean internal front/rear & L/R wheel torque fighting guard with zero 3.0 m/s speed drag
 FLAT_WHEEL_TORQUE_STAND_FIGHT_SCALE = 15.0 # Settled pure-standstill multiplier killing opposing front/rear wheel-torque couples (keeps kd damping)
-FLAT_WHEEL_TORQUE_STAND_MEAN_SCALE = 25.0  # Settled pure-standstill DC mean wheel-torque multiplier killing 0.005-0.03 m/s 60 s slow drift
+FLAT_WHEEL_TORQUE_STAND_MEAN_SCALE = 25.0  # Settled pure-standstill DC mean wheel-torque quadratic multiplier
+FLAT_WHEEL_TORQUE_STAND_MEAN_HUBER_SCALE = 80.0  # C-inf pseudo-Huber DC torque pull eliminating residual +-0.05 Nm creep (zero slope at 0)
+FLAT_WHEEL_TORQUE_STAND_MEAN_EPS_NM = 0.005      # Smooth C-inf corner (Nm) preventing 25 Hz chatter around zero torque
 FRESH_JOINT_POWER_WEIGHT = -5.0e-5         # Gentle real-motor power discipline trimming negative fighting work without hurting climb
 FRESH_JOINT_NEG_POWER_SCALE = 1.5          # 1.5x penalty on dissipative/fighting negative work while preserving climbing lift
 REGEN_BUS_POWER_THRESHOLD_W = 220.0        # Free <=220 W normal bus regen; sharply curbs 500-4500 W landing/shove/e-stop bus slams
@@ -446,6 +448,7 @@ FRESH_STAIR_YAW_MAX_ROLL_DEG = 13.5      # Crisp level-chassis guard (<=13.5 deg
 FRESH_FLAT_ORIENTATION_L2_WEIGHT = -21.0 # Flat-only gimbal levelness keeping roll/pitch <=1.2 deg during strafe/yaw & stops (0 on slopes/steps)
 FRESH_FLAT_ORIENTATION_L1_SCALE = 0.15   # Linear restoring slope above 0.5 deg deadband on local flat (auto-released >16 deg shove)
 FRESH_FLAT_ORIENTATION_DEADBAND_RAD = 0.009  # +-0.5 deg quiet gimbal deadband eliminating micro-noise chatter
+FLAT_ORIENTATION_STAND_LEVEL_SCALE = 3.0 # Settled pure-standstill levelness multiplier pulling +2.2..+4.1 deg pitch bias back to <=0.5 deg
 FRESH_FLAT_LIN_VEL_Z_WEIGHT = -3.0       # Permanent flat-only vertical bounce damper (kills +3.5 cm stop pop-up & strafe hop; 0 on stairs/slopes)
 FRESH_ANG_VEL_XY_WEIGHT = -0.05          # Base chassis roll/pitch angular-velocity damping ("gliding suspension" poise)
 FRESH_ANG_VEL_XY_FLAT_SCALE = 2.80       # Glass-smooth 2.80x (-0.14 eff) floating chassis on slopes
@@ -497,6 +500,13 @@ FLAT_DIAG_STAND_CALF_BOWL_WEIGHT = 0.0       # Disabled after 18e m1251 proved r
 FLAT_DIAG_STAND_WHEEL_ACTION_WEIGHT = 0.0    # Disabled after 18e/18f proved aw lock forces 2.4-2.6 Hz diagonal marching by iter 1001-1500
 FLAT_DIAG_STAND_CREEP_VEL_WEIGHT = 1.20      # Restored v0.0.18d pure-standstill anti-creep on ||v_xy|| & |w_wheel| (15/15 zero-osc in m2001..m3000)
 FLAT_DIAG_BALANCE_MAX_PENALTY = 18.0         # Restored v0.0.18d per-env cap preserving live gradient across all terms
+# World-frame settled pure-standstill anchor drift lock (v0.0.18i): low-pass C-inf pseudo-Huber integral killing DC slow drift
+FLAT_STAND_ANCHOR_DRIFT_WEIGHT = -3.0        # Strong integral drift penalty strictly when anchored on flat standstill (0 moving/stairs/shove)
+FLAT_STAND_ANCHOR_POS_EPS_M = 0.005          # C-inf smooth zero-slope core (m) eliminating 25 Hz chatter around exact lock point
+FLAT_STAND_ANCHOR_POS_SCALE_M = 0.10         # 10 cm drift -> 0.95 normalized (-2.85 eff), 20 cm -> 1.95 (-5.85 eff)
+FLAT_STAND_ANCHOR_YAW_WEIGHT = 0.35          # Coupled yaw-drift anchor weight (prevents slow spinning in place)
+FLAT_STAND_ANCHOR_SETTLE_S = 0.50            # Require 0.50 s settled (||v_xy||<0.10, |wz|<0.15) before locking world anchor
+FLAT_STAND_ANCHOR_MAX_PENALTY = 10.0         # Per-env cap bounding extreme displacement spikes
 # Steep-slope fore-aft wheelbase sprawl & crouch guard (v0.0.18b-test: pulls 107 cm scree split -> 75-84 cm & lifts 40 -> 44 cm)
 STEEP_SLOPE_SPRAWL_GUARD_WEIGHT = -4.5       # Active strictly on non-flat steep slopes (hf_pyramid_slope/_inv + mountain_scree_slope)
 STEEP_SLOPE_MAX_FRONT_REACH_M = 0.16         # Free up to +16 cm ahead of hip (clears nominal +11.3 & uphill lean +3.3; crushes +27.5 cm sprawl)

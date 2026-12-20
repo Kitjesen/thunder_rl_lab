@@ -134,7 +134,7 @@ except ImportError:
 
 class CeramicTileV006OfflineTests(unittest.TestCase):
     def test_v006_constants_target_ceramic_tile_and_bidirectional_stairs(self):
-        self.assertEqual(VERSION, "0.0.18h")
+        self.assertEqual(VERSION, "0.0.18i")
         self.assertEqual(TERRAIN_SCHEMA, "thunder_locomotion_v0_0_17b")
         self.assertEqual(TERRAIN_BASE_FRICTION, 0.01)
         self.assertEqual(DEFAULT_ROBOT_FRICTION, 0.85)
@@ -6384,7 +6384,7 @@ class CeramicTileV006IsaacLabTests(unittest.TestCase):
             build_mountain_scree_slope_mesh,
         )
 
-        self.assertEqual(VERSION, "0.0.18h")
+        self.assertEqual(VERSION, "0.0.18i")
         self.assertEqual(FLAT_DIAG_STAND_WHEEL_ACTION_WEIGHT, 0.0)
         self.assertEqual(FLAT_DIAG_STAND_CREEP_VEL_WEIGHT, 1.20)
         self.assertEqual(STAIR_STALL_SCREE_SCALE, 1.70)
@@ -6452,7 +6452,7 @@ class CeramicTileV006IsaacLabTests(unittest.TestCase):
         from thunder_lab3.tasks.thunder.env_cfg import FreshRewardsCfg
         from thunder_lab3.tasks.thunder.mdp import terms as mdp_terms
 
-        self.assertEqual(VERSION, "0.0.18h")
+        self.assertEqual(VERSION, "0.0.18i")
         self.assertEqual(FLAT_DIAG_STAND_WHEEL_ACTION_WEIGHT, 0.0)
         self.assertEqual(FLAT_WHEEL_TORQUE_STAND_FIGHT_SCALE, 15.0)
         self.assertEqual(FLAT_WHEEL_TORQUE_STAND_MEAN_SCALE, 25.0)
@@ -6504,11 +6504,122 @@ class CeramicTileV006IsaacLabTests(unittest.TestCase):
         wcfg = SceneEntityCfg("robot")
         wcfg.joint_ids = [0, 1, 2, 3]
         with patch.object(mdp_terms, "_terrain_type_mask", return_value=torch.tensor([True, True, True, True])):
-            wf = mdp_terms.flat_wheel_torque_fight_l2(w_env, wcfg)
+            wf = mdp_terms.flat_wheel_torque_fight_l2(w_env, wcfg, stand_mean_huber_scale=0.0)
         self.assertGreater(float(wf[0]), 14.0)
         self.assertAlmostEqual(float(wf[1]), 25.0, places=4)
         self.assertAlmostEqual(float(wf[2]), 0.0, places=6)
         self.assertAlmostEqual(float(wf[3]), 0.0, places=6)
+
+    def test_v0018i_pure_standstill_anchor_huber_and_level_lock(self):
+        """v0.0.18i: C-inf Huber DC torque pull, 3x standstill level lock, and world-frame FlatStandAnchorDrift."""
+        import math
+        from isaaclab.managers import SceneEntityCfg
+        from isaaclab.utils.math import quat_from_euler_xyz
+        from thunder_lab3.tasks.thunder.config import (
+            FLAT_DIAG_STAND_WHEEL_ACTION_WEIGHT,
+            FLAT_ORIENTATION_STAND_LEVEL_SCALE,
+            FLAT_STAND_ANCHOR_DRIFT_WEIGHT,
+            FLAT_STAND_ANCHOR_SETTLE_S,
+            FLAT_WHEEL_TORQUE_STAND_MEAN_EPS_NM,
+            FLAT_WHEEL_TORQUE_STAND_MEAN_HUBER_SCALE,
+            VERSION,
+        )
+        from thunder_lab3.tasks.thunder.env_cfg import FreshRewardsCfg
+        from thunder_lab3.tasks.thunder.mdp import terms as mdp_terms
+
+        self.assertEqual(VERSION, "0.0.18i")
+        self.assertEqual(FLAT_DIAG_STAND_WHEEL_ACTION_WEIGHT, 0.0)
+        self.assertEqual(FLAT_WHEEL_TORQUE_STAND_MEAN_HUBER_SCALE, 80.0)
+        self.assertEqual(FLAT_WHEEL_TORQUE_STAND_MEAN_EPS_NM, 0.005)
+        self.assertEqual(FLAT_ORIENTATION_STAND_LEVEL_SCALE, 3.0)
+        self.assertEqual(FLAT_STAND_ANCHOR_DRIFT_WEIGHT, -3.0)
+
+        rew = FreshRewardsCfg()
+        self.assertEqual(rew.flat_orientation_l2.params["stand_level_scale"], 3.0)
+        self.assertEqual(rew.flat_wheel_torque_fight_l2.params["stand_mean_huber_scale"], 80.0)
+        self.assertIs(rew.flat_stand_anchor_drift.func, mdp_terms.FlatStandAnchorDrift)
+
+        # 1. Pseudo-Huber DC residual boost on tiny +0.0125 Nm/wheel (+0.05 Nm total) at settled standstill.
+        tau_w = torch.tensor([
+            [+0.0125, -0.0125, +0.0125, -0.0125],  # env 0: pure tiny +0.0125 Nm DC residual
+            [0.0, 0.0, 0.0, 0.0],                   # env 1: exact zero -> 0.0
+            [+0.0125, -0.0125, +0.0125, -0.0125],  # env 2: moving cruise -> 0.0
+        ])
+        cmds_w = torch.tensor([[0.0, 0.0, 0.0], [0.0, 0.0, 0.0], [1.5, 0.0, 0.0]])
+        vels_w = torch.tensor([[0.01, 0.0, 0.0], [0.0, 0.0, 0.0], [1.5, 0.0, 0.0]])
+        w_env = NS(
+            num_envs=3, device="cpu",
+            scene={"robot": NS(data=NS(applied_torque=NS(torch=tau_w), root_lin_vel_b=NS(torch=vels_w)))},
+            command_manager=NS(get_command=lambda _: cmds_w, get_term=lambda _: NS(transient_timer=torch.zeros(3))),
+        )
+        wcfg = SceneEntityCfg("robot"); wcfg.joint_ids = [0, 1, 2, 3]
+        with patch.object(mdp_terms, "_terrain_type_mask", return_value=torch.tensor([True, True, True])):
+            wf = mdp_terms.flat_wheel_torque_fight_l2(w_env, wcfg)
+        self.assertGreater(float(wf[0]), 2.5)  # ~2.72 vs 0.016 quadratic-only
+        self.assertAlmostEqual(float(wf[1]), 0.0, places=6)
+        self.assertAlmostEqual(float(wf[2]), 0.0, places=6)
+
+        # 2. flat_orientation_l2 3x standstill levelness lock (4 deg stand == 3x 4 deg move; 20 deg shove unscaled).
+        p4, p20 = math.radians(4.0), math.radians(20.0)
+        grav = torch.tensor([
+            [math.sin(p4), 0.0, -math.cos(p4)],
+            [math.sin(p4), 0.0, -math.cos(p4)],
+            [math.sin(p20), 0.0, -math.cos(p20)],
+        ])
+        fo_env = NS(
+            num_envs=3, device="cpu",
+            scene={"robot": NS(data=NS(projected_gravity_b=NS(torch=grav), root_lin_vel_b=NS(torch=torch.tensor([[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 0.0]]))))},
+            command_manager=NS(get_command=lambda _: torch.tensor([[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 0.0]])),
+        )
+        with patch.object(mdp_terms, "_locally_flat_ground_mask", return_value=torch.ones(3, dtype=torch.bool)), \
+             patch.object(mdp_terms, "_airborne_landing_exempt_mask", return_value=(None, None, None)):
+            fo = mdp_terms.flat_orientation_l2(fo_env, l1_scale=0.15, deadband_rad=0.009, shove_tilt_deg=16.0, stand_level_scale=3.0)
+            fo_base = mdp_terms.flat_orientation_l2(fo_env, l1_scale=0.15, deadband_rad=0.009, shove_tilt_deg=16.0, stand_level_scale=1.0)
+        torch.testing.assert_close(fo[0], fo_base[0] * 3.0, atol=1e-5, rtol=0)
+        torch.testing.assert_close(fo[1], fo_base[1], atol=1e-5, rtol=0)
+        torch.testing.assert_close(fo[2], fo_base[2], atol=1e-5, rtol=0)
+
+        # 3. FlatStandAnchorDrift latches after settle_s=0.50 s (25 steps @ 0.02 s), penalizes drift, resets on cmd/shove/non-flat.
+        n = 4
+        pos = torch.zeros(n, 3)
+        yaw_t = torch.zeros(n)
+        lv = torch.zeros(n, 3)
+        av = torch.zeros(n, 3)
+        cmds = torch.zeros(n, 3)
+        g_ok = torch.tensor([[0.0, 0.0, -1.0]] * n)
+        ep = torch.full((n,), 50, dtype=torch.long)
+        on_flat = torch.tensor([True, True, True, False])
+        a_env = NS(
+            num_envs=n, device="cpu", step_dt=0.02, episode_length_buf=ep,
+            scene={"robot": NS(data=NS(
+                root_pos_w=NS(torch=pos),
+                root_quat_w=NS(torch=quat_from_euler_xyz(torch.zeros(n), torch.zeros(n), yaw_t)),
+                root_lin_vel_b=NS(torch=lv),
+                root_ang_vel_b=NS(torch=av),
+                projected_gravity_b=NS(torch=g_ok),
+            ))},
+            command_manager=NS(get_command=lambda _: cmds),
+        )
+        term = mdp_terms.FlatStandAnchorDrift(cfg=NS(), env=a_env)
+        with patch.object(mdp_terms, "_locally_flat_ground_mask", return_value=on_flat):
+            for _ in range(int(round(FLAT_STAND_ANCHOR_SETTLE_S / 0.02))):
+                out0 = term(a_env)
+        torch.testing.assert_close(out0, torch.zeros(n), atol=1e-6, rtol=0)
+        self.assertTrue(bool(term.anchored[:3].all()))
+        self.assertFalse(bool(term.anchored[3]))
+
+        # Drift env 0 by 0.10 m + 0.08 rad yaw; send nonzero cmd on env 1; shove env 2 (v=0.30 m/s)
+        pos[0, 0] = 0.10
+        yaw_t[0] = 0.08
+        cmds[1, 0] = 0.50
+        lv[2, 0] = 0.30
+        a_env.scene["robot"].data.root_quat_w = NS(torch=quat_from_euler_xyz(torch.zeros(n), torch.zeros(n), yaw_t))
+        with patch.object(mdp_terms, "_locally_flat_ground_mask", return_value=on_flat):
+            out1 = term(a_env)
+        self.assertGreater(float(out1[0]), 1.2)
+        torch.testing.assert_close(out1[1:], torch.zeros(3), atol=1e-6, rtol=0)
+        self.assertFalse(bool(term.anchored[1]))
+        self.assertFalse(bool(term.anchored[2]))
 
 
 if __name__ == "__main__":
