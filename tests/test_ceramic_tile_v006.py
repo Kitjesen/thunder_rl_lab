@@ -134,7 +134,7 @@ except ImportError:
 
 class CeramicTileV006OfflineTests(unittest.TestCase):
     def test_v006_constants_target_ceramic_tile_and_bidirectional_stairs(self):
-        self.assertEqual(VERSION, "0.0.18g")
+        self.assertEqual(VERSION, "0.0.18h")
         self.assertEqual(TERRAIN_SCHEMA, "thunder_locomotion_v0_0_17b")
         self.assertEqual(TERRAIN_BASE_FRICTION, 0.01)
         self.assertEqual(DEFAULT_ROBOT_FRICTION, 0.85)
@@ -968,7 +968,7 @@ class CeramicTileV006IsaacLabTests(unittest.TestCase):
         x_tot2 = (560.0 - 220.0) / 150.0
         x_j160 = (160.0 - 90.0) / 70.0
         x_j120 = (120.0 - 90.0) / 70.0
-        x_ovp2 = max(0.0, (560.0 - 500.0) / 130.0)
+        x_ovp2 = max(0.0, (560.0 - 440.0) / 130.0)
         exp2 = (2.0 * x_tot2 - 1.0) + 2.0 * (x_j160 ** 2) + 2.0 * (x_j120 ** 2) + 1.8 * (x_ovp2 ** 2)
         torch.testing.assert_close(reg[2], torch.tensor(exp2), atol=1e-4, rtol=0)
         self.assertGreater(float(reg[4]), float(reg[3]) + 30.0)
@@ -1588,7 +1588,7 @@ class CeramicTileV006IsaacLabTests(unittest.TestCase):
         acfg_all = SceneEntityCfg("robot"); acfg_all.joint_ids = list(range(16))
         with patch.object(mdp_terms, "_terrain_type_mask", return_value=torch.ones(2, dtype=torch.bool)):
             reg_c = mdp_terms.regen_bus_power_barrier_l2(r_env, acfg_all)
-        torch.testing.assert_close(reg_c[0] / reg_c[1], torch.tensor(1.55), atol=1e-4, rtol=0)
+        torch.testing.assert_close(reg_c[0] / reg_c[1], torch.tensor(2.15), atol=1e-4, rtol=0)
 
         # 3. stair_riser_impact_l2 exempts moving stair turns (|cmd_wz| >= 0.25), and
         #    stair_misstep_guard_l2 exempts 0011 front_pair_air ONLY on pure spot yaw (keeps straight blocked).
@@ -1968,7 +1968,7 @@ class CeramicTileV006IsaacLabTests(unittest.TestCase):
         self.assertEqual(STAIRS_POSTURE_PITCH_COMP_REAR, 1.00)
         self.assertEqual(FRESH_STAIRS_DOWN_SYMMETRY_SCALE, 0.0)
         self.assertEqual(FRESH_STAIRS_DOWN_WHEEL_AIR_SCALE, 0.0)
-        self.assertEqual(STAIRS_DOWN_MAX_LEG_VEL_RAD_S, 5.2)
+        self.assertEqual(STAIRS_DOWN_MAX_LEG_VEL_RAD_S, 4.0)
         self.assertEqual(STAIR_STRAIGHT_ROLL_DEADBAND, 0.030)
         self.assertEqual(STAIR_STRAIGHT_ROLL_L1_WEIGHT, 4.75)
         self.assertEqual(STAIR_STRAIGHT_ROLL_WEIGHT, 48.0)
@@ -2346,11 +2346,11 @@ class CeramicTileV006IsaacLabTests(unittest.TestCase):
         from thunder_lab3.tasks.thunder.mdp import terms as mdp_terms
 
         self.assertEqual(REGEN_STAIR_TURN_SCALE, 0.45)
-        self.assertEqual(REGEN_STAIRS_DOWN_BUS_THRESHOLD_W, 230.0)
-        self.assertEqual(REGEN_STAIRS_DOWN_JOINT_THRESHOLD_W, 72.0)
-        self.assertEqual(REGEN_STAIRS_DOWN_TRANSIENT_SCALE, 1.55)
-        self.assertEqual(STAIRS_DOWN_MAX_LEG_VEL_RAD_S, 5.2)
-        self.assertEqual(STAIRS_DOWN_LEG_VEL_SCALE_RAD_S, 2.5)
+        self.assertEqual(REGEN_STAIRS_DOWN_BUS_THRESHOLD_W, 190.0)
+        self.assertEqual(REGEN_STAIRS_DOWN_JOINT_THRESHOLD_W, 50.0)
+        self.assertEqual(REGEN_STAIRS_DOWN_TRANSIENT_SCALE, 2.15)
+        self.assertEqual(STAIRS_DOWN_MAX_LEG_VEL_RAD_S, 4.0)
+        self.assertEqual(STAIRS_DOWN_LEG_VEL_SCALE_RAD_S, 2.0)
 
         # regen_bus_power_barrier_l2 scales by REGEN_STAIR_TURN_SCALE (0.45x) strictly on active stair turns
         # (|cmd_wz| >= 0.25 on STAIRS_UP/STAIRS_DOWN), while keeping straight stairs and flat turns at 1.0x.
@@ -2461,13 +2461,13 @@ class CeramicTileV006IsaacLabTests(unittest.TestCase):
         self.assertEqual(ACTION_PACKET_DROP_PROB, 0.0)
         self.assertEqual(IMU_GRAVITY_LPF_MAX_MS, 15.0)
         self.assertEqual(MOTOR_ZERO_OFFSET_RANGE_RAD, (-0.025, 0.025))
-        self.assertEqual(REGEN_OVP_BUS_THRESHOLD_W, 500.0)
+        self.assertEqual(REGEN_OVP_BUS_THRESHOLD_W, 440.0)
         self.assertEqual(REGEN_OVP_BUS_SCALE_W, 130.0)
         self.assertEqual(REGEN_OVP_BUS_WEIGHT, 1.8)
 
         # 1. Soft 48V OVP bus-power barrier: zero extra cost <= 560 W, smooth quadratic/linear wall above 560 W.
         tau = torch.zeros(2, 16); vel = torch.zeros(2, 16)
-        tau[0, 2] = -50.0; vel[0, 2] = 10.0  # 500 W (below 560 W OVP rail)
+        tau[0, 2] = -40.0; vel[0, 2] = 10.0  # 400 W (below 440 W OVP rail)
         tau[1, 2] = -95.0; vel[1, 2] = 10.0  # 950 W (RS04 single-calf spike above 560 W)
         env = NS(
             num_envs=2,
@@ -3183,9 +3183,9 @@ class CeramicTileV006IsaacLabTests(unittest.TestCase):
         self.assertEqual(FLAT_LOW_SPEED_BAND_PROB, 0.18)
         self.assertEqual(KNEE_COLLAPSE_STAIRS_UP_MIN_CALF_RAD, 1.06)
         self.assertEqual(FRESH_HEIGHT_MAX_REF_LAG, 0.26)
-        self.assertEqual(REGEN_STAIRS_DOWN_JOINT_THRESHOLD_W, 72.0)
-        self.assertEqual(STAIRS_DOWN_MAX_LEG_VEL_RAD_S, 5.2)
-        self.assertEqual(STAIRS_DOWN_LEG_VEL_SCALE_RAD_S, 2.5)
+        self.assertEqual(REGEN_STAIRS_DOWN_JOINT_THRESHOLD_W, 50.0)
+        self.assertEqual(STAIRS_DOWN_MAX_LEG_VEL_RAD_S, 4.0)
+        self.assertEqual(STAIRS_DOWN_LEG_VEL_SCALE_RAD_S, 2.0)
         self.assertEqual(CONTACT_FORCE_THRESHOLD_N, 1000.0)
         self.assertEqual(FRESH_TOUCHDOWN_VEL_THRESHOLD_MPS, 0.12)
         self.assertEqual(FRESH_TOUCHDOWN_L1_SCALE, 0.30)
@@ -5080,7 +5080,7 @@ class CeramicTileV006IsaacLabTests(unittest.TestCase):
         self.assertEqual(FLAT_MOVE_HIP_OUTWARD_MARGIN_RAD, 0.105)
         self.assertEqual(FLAT_MOVE_HIP_OUTWARD_L1_EXTRA, 3.5)
         self.assertEqual(FLAT_MOVE_HIP_OUTWARD_L2_EXTRA, 30.0)
-        self.assertEqual(REGEN_STAIRS_DOWN_JOINT_THRESHOLD_W, 72.0)
+        self.assertEqual(REGEN_STAIRS_DOWN_JOINT_THRESHOLD_W, 50.0)
 
         rew = FreshRewardsCfg()
         self.assertIs(rew.omni_bad_gait_penalty_l2.func, mdp_terms.omni_bad_gait_penalty_l2)
@@ -6384,7 +6384,7 @@ class CeramicTileV006IsaacLabTests(unittest.TestCase):
             build_mountain_scree_slope_mesh,
         )
 
-        self.assertEqual(VERSION, "0.0.18g")
+        self.assertEqual(VERSION, "0.0.18h")
         self.assertEqual(FLAT_DIAG_STAND_WHEEL_ACTION_WEIGHT, 0.0)
         self.assertEqual(FLAT_DIAG_STAND_CREEP_VEL_WEIGHT, 1.20)
         self.assertEqual(STAIR_STALL_SCREE_SCALE, 1.70)
@@ -6432,6 +6432,83 @@ class CeramicTileV006IsaacLabTests(unittest.TestCase):
         ramp_top = (vx > -1.75) & (vx < 2.15) & (np.abs(vy) < 1.80) & (vz > ms9.bounds[0, 2] + 0.05)
         z_plane = -slope_h * (1.0 - (vx[ramp_top] - (-2.00)) / run)
         self.assertGreater(float(np.max(vz[ramp_top] - z_plane)), 0.025)
+
+    def test_v0018h_stand_wheel_torque_dc_and_downhill_calf_regen(self):
+        """v0.0.18h: torque-level standstill fight+DC drift fix (keeps kd damping) & tighter downhill single-calf regen."""
+        from isaaclab.managers import SceneEntityCfg
+        from thunder_lab3.tasks.thunder.config import (
+            FLAT_DIAG_STAND_WHEEL_ACTION_WEIGHT,
+            FLAT_WHEEL_TORQUE_STAND_FIGHT_SCALE,
+            FLAT_WHEEL_TORQUE_STAND_MEAN_SCALE,
+            REGEN_OVP_BUS_THRESHOLD_W,
+            REGEN_STAIRS_DOWN_BUS_THRESHOLD_W,
+            REGEN_STAIRS_DOWN_JOINT_THRESHOLD_W,
+            REGEN_STAIRS_DOWN_TRANSIENT_SCALE,
+            STAIR_SHOVE_DOWN_PROB,
+            STAIRS_DOWN_LEG_VEL_SCALE_RAD_S,
+            STAIRS_DOWN_MAX_LEG_VEL_RAD_S,
+            VERSION,
+        )
+        from thunder_lab3.tasks.thunder.env_cfg import FreshRewardsCfg
+        from thunder_lab3.tasks.thunder.mdp import terms as mdp_terms
+
+        self.assertEqual(VERSION, "0.0.18h")
+        self.assertEqual(FLAT_DIAG_STAND_WHEEL_ACTION_WEIGHT, 0.0)
+        self.assertEqual(FLAT_WHEEL_TORQUE_STAND_FIGHT_SCALE, 15.0)
+        self.assertEqual(FLAT_WHEEL_TORQUE_STAND_MEAN_SCALE, 25.0)
+        self.assertEqual(REGEN_STAIRS_DOWN_BUS_THRESHOLD_W, 190.0)
+        self.assertEqual(REGEN_STAIRS_DOWN_JOINT_THRESHOLD_W, 50.0)
+        self.assertEqual(REGEN_STAIRS_DOWN_TRANSIENT_SCALE, 2.15)
+        self.assertEqual(REGEN_OVP_BUS_THRESHOLD_W, 440.0)
+        self.assertEqual(STAIRS_DOWN_MAX_LEG_VEL_RAD_S, 4.0)
+        self.assertEqual(STAIRS_DOWN_LEG_VEL_SCALE_RAD_S, 2.0)
+        self.assertEqual(STAIR_SHOVE_DOWN_PROB, 0.44)
+
+        rew = FreshRewardsCfg()
+        wf_p = rew.flat_wheel_torque_fight_l2.params
+        self.assertEqual(wf_p["stand_fight_scale"], 15.0)
+        self.assertEqual(wf_p["stand_mean_torque_scale"], 25.0)
+
+        # Env 0: settled stand, exact v0018f_m251 opposing front/rear couple -> tau_fwd=[-0.15,-0.70,+0.59,+0.33]
+        # Env 1: settled stand, pure equal DC creep -> tau_fwd=[+0.5,+0.5,+0.5,+0.5]
+        # Env 2: moving cruise, pure equal drive -> tau_fwd=[+2,+2,+2,+2] -> 0.0
+        # Env 3: braking transient (||v_xy||=0.80 >= 0.15) -> tau_fwd=[+0.5,+0.5,+0.5,+0.5] -> 0.0 (unamplified var=0)
+        # Note axis_signs=(1,-1,1,-1) converts applied_torque -> tau_fwd.
+        tau_w = torch.tensor([
+            [-0.15, +0.70, +0.59, -0.33],
+            [+0.50, -0.50, +0.50, -0.50],
+            [+2.00, -2.00, +2.00, -2.00],
+            [+0.50, -0.50, +0.50, -0.50],
+        ])
+        cmds = torch.tensor([
+            [0.0, 0.0, 0.0],
+            [0.0, 0.0, 0.0],
+            [2.0, 0.0, 0.0],
+            [0.0, 0.0, 0.0],
+        ])
+        vel = torch.tensor([
+            [0.02, 0.0, 0.0],
+            [0.01, 0.0, 0.0],
+            [2.00, 0.0, 0.0],
+            [0.80, 0.0, 0.0],
+        ])
+        w_env = NS(
+            num_envs=4,
+            device="cpu",
+            scene={"robot": NS(data=NS(applied_torque=NS(torch=tau_w), root_lin_vel_b=NS(torch=vel)))},
+            command_manager=NS(
+                get_command=lambda _: cmds,
+                get_term=lambda _: NS(transient_timer=torch.zeros(4)),
+            ),
+        )
+        wcfg = SceneEntityCfg("robot")
+        wcfg.joint_ids = [0, 1, 2, 3]
+        with patch.object(mdp_terms, "_terrain_type_mask", return_value=torch.tensor([True, True, True, True])):
+            wf = mdp_terms.flat_wheel_torque_fight_l2(w_env, wcfg)
+        self.assertGreater(float(wf[0]), 14.0)
+        self.assertAlmostEqual(float(wf[1]), 25.0, places=4)
+        self.assertAlmostEqual(float(wf[2]), 0.0, places=6)
+        self.assertAlmostEqual(float(wf[3]), 0.0, places=6)
 
 
 if __name__ == "__main__":

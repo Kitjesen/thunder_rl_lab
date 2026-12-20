@@ -13,7 +13,7 @@ import numpy as np
 import torch
 
 # Release version, task & schema identifiers
-VERSION = "0.0.18g"
+VERSION = "0.0.18h"
 LOCOMOTION_TASK_ID = "Thunder-Locomotion-v0"
 LEGACY_TASK_ID = "Thunder-Newpose-Newton3-v0"
 EXPERIMENT_NAME = "thunder_locomotion"
@@ -137,7 +137,7 @@ WHEEL_JOINT_FRICTION_RANGE_NM = (0.0, 0.30)  # RS02 planetary gearbox Coulomb dr
 PUSH_VEL_RANGE_MPS = 0.8                   # Stronger linear push recovery (+-0.8 m/s)
 PUSH_ANG_RANGE_RAD_S = 0.9                 # Stronger angular impulse recovery (+-0.9 rad/s)
 STAIR_SHOVE_INTERVAL_S = (3.5, 6.0)        # Targeted stair shove / riser-snag external disturbance cadence (s)
-STAIR_SHOVE_DOWN_PROB = 0.38               # Full C8_02 downhill shove density (up to +1.80 m/s & +2.80 rad/s pitch whip) without hurting stair curriculum
+STAIR_SHOVE_DOWN_PROB = 0.44               # Extra C8_02 downhill shove density preventing late checkpoint regression (18g_m1001)
 STAIR_SHOVE_UP_PROB = 0.25                 # Uphill riser-snag & lateral shove probability (C8_04 / C8_01 parity)
 ACTION_DELAY_MAX_STEPS = 2                 # 0..40 ms motor CAN TX / execution latency @ 50 Hz
 ACTION_PACKET_DROP_PROB = 0.0              # Disabled (4% drops in 14b inflated 2.0 m/s flat heat 1293->2088 & slowed stairs)
@@ -264,8 +264,8 @@ STAIRS_DOWN_SOFT_DESCENT_WEIGHT = -3.0     # Strong stairs_down guard: >=3-wheel
 STAIRS_DOWN_IMPACT_THRESHOLD_N = 560.0     # Safely above 482 N static robot weight (kills 12 deg roll-cheat) while curbing 650-4598 N slams
 STAIRS_DOWN_IMPACT_SCALE_N = 300.0         # Normalized excess scale for per-wheel landing impact on stairs_down
 STAIRS_DOWN_MAX_VZ_MPS = 0.72              # Clears smooth 0.95 m/s 17cm & 0.65 m/s 24cm steady descent while curbing ballistic plunges & bounces
-STAIRS_DOWN_MAX_LEG_VEL_RAD_S = 5.2        # Cushions 5.2-9.0 rad/s eccentric calf snaps into soft yielding landings (released >40 deg shove)
-STAIRS_DOWN_LEG_VEL_SCALE_RAD_S = 2.5      # Smooth damping scale above 5.2 rad/s cushioning RS04 step-down landings (released >40 deg shove pitch)
+STAIRS_DOWN_MAX_LEG_VEL_RAD_S = 4.0        # Tighter calf-velocity ceiling curbing 9.7-14.8 rad/s top/bottom landing snaps (released >40 deg shove)
+STAIRS_DOWN_LEG_VEL_SCALE_RAD_S = 2.0      # Crisp damping scale above 4.0 rad/s cushioning RS04 step-down landings (released >40 deg shove pitch)
 WHEEL_IMPACT_RATE_WEIGHT = -0.35           # Direct 200 Hz (5 ms substep) positive contact force-jump (dF+/dt) acoustic thud suppressor
 WHEEL_IMPACT_RATE_THRESHOLD_N = 210.0      # 42 kN/s deadband: zero cost on flat & normal step transfers, sharply curbs 210-920 kN/s slams
 WHEEL_IMPACT_RATE_SCALE_N = 220.0          # Normalized excess scale for substep positive contact force jump (N / 5 ms)
@@ -315,20 +315,22 @@ HIP_TORQUE_DEADBAND_MAX_PENALTY = 5000.0   # Per-env cap bounding extreme collis
 FLAT_LEG_TORQUE_STRAIGHT_SCALE = 4.0       # 4.0x thigh/calf torque L2 strictly on steady straight flat cruise locking flat heat <1050/1350/1550
 FLAT_STEADY_VEL_ERR_STD = 0.0              # Disabled (vel_gate let policy sandbag vx30 to 54-75% to dodge 4x torque/wheel-fight; transient_timer protects launches)
 FLAT_WHEEL_TORQUE_FIGHT_WEIGHT = -0.020    # Clean internal front/rear & L/R wheel torque fighting guard with zero 3.0 m/s speed drag
+FLAT_WHEEL_TORQUE_STAND_FIGHT_SCALE = 15.0 # Settled pure-standstill multiplier killing opposing front/rear wheel-torque couples (keeps kd damping)
+FLAT_WHEEL_TORQUE_STAND_MEAN_SCALE = 25.0  # Settled pure-standstill DC mean wheel-torque multiplier killing 0.005-0.03 m/s 60 s slow drift
 FRESH_JOINT_POWER_WEIGHT = -5.0e-5         # Gentle real-motor power discipline trimming negative fighting work without hurting climb
 FRESH_JOINT_NEG_POWER_SCALE = 1.5          # 1.5x penalty on dissipative/fighting negative work while preserving climbing lift
 REGEN_BUS_POWER_THRESHOLD_W = 220.0        # Free <=220 W normal bus regen; sharply curbs 500-4500 W landing/shove/e-stop bus slams
 REGEN_BUS_POWER_SCALE_W = 150.0            # Tight total bus regen excess scale
 REGEN_JOINT_POWER_THRESHOLD_W = 90.0       # Free <=90 W single-motor regen; curbs 250-2600 W calf/wheel back-EMF spikes
 REGEN_JOINT_POWER_SCALE_W = 70.0           # Balanced per-joint regen excess scale curbing single-calf landing snaps without inducing stairs_down stall
-REGEN_STAIRS_DOWN_BUS_THRESHOLD_W = 230.0  # Balanced RS04 stairs_down bus threshold trimming landing spikes while preserving fast descent tracking
-REGEN_STAIRS_DOWN_JOINT_THRESHOLD_W = 72.0 # Tighter single-calf downhill regen trim pulling S2 & 17cm/24cm DN spikes back <=1000 W without slowing descent
+REGEN_STAIRS_DOWN_BUS_THRESHOLD_W = 190.0  # Tighter RS04 stairs_down bus threshold trimming top/bottom landing spikes without slowing descent
+REGEN_STAIRS_DOWN_JOINT_THRESHOLD_W = 50.0 # Tight single-calf downhill regen cap attacking 874-1779 W single-calf landing snaps (70-75% of S2/C1/C2 peaks)
 REGEN_POWER_BARRIER_WEIGHT = -1.95         # Gentle +5% over 14o (-1.85) trimming S2 without 14p's -2.15 stiff-calf hard-landing rebound
 REGEN_POWER_BARRIER_LINEAR_KNEE = 1.0      # Quadratic for x <= 1, continuous linear slope 2*x-1 above
 REGEN_POWER_BARRIER_MAX_PENALTY = 140.0    # High cap preserving live gradient past 2000 W single-joint / 3500+ W bus slams
-REGEN_STAIRS_DOWN_TRANSIENT_SCALE = 1.55   # Smooth stairs_down transient regen damping curbing single-step calf snap spikes under RS04 240 Nm curve
+REGEN_STAIRS_DOWN_TRANSIENT_SCALE = 2.15   # Stronger stairs_down transient regen damping on top/bottom step-drops (releases >42 deg shove)
 REGEN_STAIR_TURN_SCALE = 0.45              # Extra compliance headroom strictly during active stair turns (|cmd_wz|>=0.25) unlocking 16/16 zero-fall turns
-REGEN_OVP_BUS_THRESHOLD_W = 500.0          # Tighter C1 48V OVP peak clipper: trims >500 W bus slams while leaving 100-350 W soft knee cushioning 100% free
+REGEN_OVP_BUS_THRESHOLD_W = 440.0          # Tighter C1 48V OVP peak clipper: trims >440 W bus slams while leaving normal descent absorption free
 REGEN_OVP_BUS_SCALE_W = 130.0              # Normalized excess scale above 560 W OVP rail
 REGEN_OVP_BUS_WEIGHT = 1.8                 # Gentle multiplier on C1 OVP excess above 560 W (relaxed by stair_turn_scale during turns)
 BASE_CONTACT_PYRAMID_THRESHOLD_N = 300.0   # Balanced belly-slam guard stopping 3500+ N hangs while clearing light Newton Step-1 grazes

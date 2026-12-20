@@ -84,6 +84,8 @@ from .config import (
     FLAT_VEL_STALL_VX_PROGRESS_RATIO,
     FLAT_VEL_STALL_VY_PROGRESS_RATIO,
     FLAT_WHEEL_TORQUE_FIGHT_WEIGHT,
+    FLAT_WHEEL_TORQUE_STAND_FIGHT_SCALE,
+    FLAT_WHEEL_TORQUE_STAND_MEAN_SCALE,
     FRESH_ACTION_RATE_L2_WEIGHT,
     FRESH_ACTION_SMOOTHNESS_L2_WEIGHT,
     FRESH_ANG_VEL_XY_FLAT_ONLY_SCALE,
@@ -618,7 +620,9 @@ class FreshRewardsCfg(RewardsCfg):
     wheel_torques_l2=RewardTermCfg(func=lab_mdp.joint_torques_l2,weight=FRESH_WHEEL_TORQUES_L2_WEIGHT,params={'asset_cfg':WHEELS})
     flat_wheel_torque_fight_l2=RewardTermCfg(func=mdp.flat_wheel_torque_fight_l2,weight=FLAT_WHEEL_TORQUE_FIGHT_WEIGHT,
         params={'asset_cfg':WHEELS,'command_name':'base_velocity','axis_signs':URDF_WHEEL_AXIS_SIGNS,
-                'lateral_std':FRESH_HIP_LATERAL_STD})
+                'lateral_std':FRESH_HIP_LATERAL_STD,
+                'stand_fight_scale':FLAT_WHEEL_TORQUE_STAND_FIGHT_SCALE,
+                'stand_mean_torque_scale':FLAT_WHEEL_TORQUE_STAND_MEAN_SCALE})
     joint_power=RewardTermCfg(func=mdp.asymmetric_joint_power,weight=FRESH_JOINT_POWER_WEIGHT,
         params={'asset_cfg':LEGS,'neg_power_scale':FRESH_JOINT_NEG_POWER_SCALE})
     joint_pos_limits=RewardTermCfg(func=lab_mdp.joint_pos_limits,weight=FRESH_JOINT_POS_LIMITS_WEIGHT,params={'asset_cfg':LEGS})

@@ -59,6 +59,8 @@ from ..config import (
     FLAT_VEL_STALL_MIN_VY_MPS,
     FLAT_VEL_STALL_VX_PROGRESS_RATIO,
     FLAT_VEL_STALL_VY_PROGRESS_RATIO,
+    FLAT_WHEEL_TORQUE_STAND_FIGHT_SCALE,
+    FLAT_WHEEL_TORQUE_STAND_MEAN_SCALE,
     FRESH_ANG_VEL_XY_FLAT_ONLY_SCALE,
     FRESH_ANG_VEL_XY_FLAT_SCALE,
     FRESH_ANG_VEL_XY_STAIRS_DOWN_SCALE,
@@ -3981,13 +3983,16 @@ def flat_wheel_torque_fight_l2(
     axis_signs: tuple[float, ...] = URDF_WHEEL_AXIS_SIGNS,
     lateral_std: float = 0.35,
     max_penalty: float = 200.0,
+    stand_fight_scale: float = FLAT_WHEEL_TORQUE_STAND_FIGHT_SCALE,
+    stand_mean_torque_scale: float = FLAT_WHEEL_TORQUE_STAND_MEAN_SCALE,
 ) -> torch.Tensor:
-    """Penalize opposing front/rear or left/right wheel torque fighting on straight steady flat cruise.
+    """Penalize opposing wheel torque fighting on straight steady flat cruise, and both fighting + DC mean torque at settled standstill.
 
-    Transforms applied wheel torques into forward-drive signs ``tau_fwd = tau * axis_signs`` and
-    penalizes variance across the 4 wheels. Equal forward drive ``[+T, -T, +T, -T]`` pays exactly
-    zero (zero speed drag), while internal wheel opposition (e.g. RL braking against RR driving)
-    pays a smooth quadratic cost that eliminates diagonal chassis twist and thigh/calf fighting.
+    Transforms applied wheel torques into forward-drive signs ``tau_fwd = tau * axis_signs``.
+    On moving straight flat cruise, penalizes only variance across the 4 wheels (equal drive pays 0).
+    At settled pure standstill (``||cmd|| < 0.05`` and ``||v_xy|| < 0.15``), amplifies variance by
+    ``stand_fight_scale`` and adds ``stand_mean_torque_scale * 4 * mean_fwd^2`` to eliminate front/rear
+    opposing torque couples and 0.005-0.03 m/s 60 s slow drift while keeping passive ``kd*w_dq`` damping intact.
     """
     robot = env.scene[asset_cfg.name]
     tau = tensor(robot.data.applied_torque)[:, asset_cfg.joint_ids]
@@ -3999,7 +4004,30 @@ def flat_wheel_torque_fight_l2(
         cache[skey] = signs
     tau_fwd = tau * signs
     mean_fwd = tau_fwd.mean(dim=1, keepdim=True)
-    var_cost = (tau_fwd - mean_fwd).square().sum(dim=1).clamp(max=float(max_penalty))
+    var_cost = (tau_fwd - mean_fwd).square().sum(dim=1)
+    if float(stand_fight_scale) > 1.0 or float(stand_mean_torque_scale) > 0.0:
+        cmd_mgr = getattr(env, "command_manager", None)
+        get_cmd = getattr(cmd_mgr, "get_command", None) if cmd_mgr is not None else None
+        cmd = None
+        if callable(get_cmd):
+            try:
+                cmd = get_cmd(command_name)
+            except Exception:
+                cmd = None
+        if cmd is not None:
+            is_stand = torch.linalg.vector_norm(cmd, dim=1) < 0.05
+            lv_b = getattr(getattr(robot, "data", None), "root_lin_vel_b", None)
+            if lv_b is not None:
+                is_settled = is_stand & (torch.linalg.vector_norm(tensor(lv_b)[:, :2], dim=1) < 0.15)
+            else:
+                is_settled = is_stand
+            if bool(is_settled.any()):
+                stand_cost = (
+                    float(stand_fight_scale) * var_cost
+                    + float(stand_mean_torque_scale) * (4.0 * mean_fwd.squeeze(1).square())
+                )
+                var_cost = torch.where(is_settled, stand_cost, var_cost)
+    var_cost = var_cost.clamp(max=float(max_penalty))
     gate = _flat_steady_straight_gate(env, command_name, lateral_std, var_cost.dtype)
     return gate * var_cost
 
