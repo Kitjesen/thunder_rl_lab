@@ -688,17 +688,17 @@ FRESH_TERRAIN_PROPORTIONS: dict[str, float] = {
 # Immutable static env-share multipliers applied once at iter=0 (0% mesh change, 0% mid-run mutation):
 # ~22.6% flat + ~46.5% stairs (incl. Taishan) + ~21.5% ramp/gap/boulder-log/scree/bridge + ~9.4% slopes/rough/crossfall.
 STATIC_TERRAIN_ENV_MULTIPLIERS: dict[str, float] = {
-    "flat": 2.34,
-    "pyramid_stairs": 1.60,
-    "pyramid_stairs_inv": 1.60,
-    "long_stairs_up": 2.28,
-    "wide_stairs_up": 1.95,
+    "flat": 2.38,
+    "pyramid_stairs": 1.64,
+    "pyramid_stairs_inv": 1.64,
+    "long_stairs_up": 2.34,
+    "wide_stairs_up": 1.98,
     "wide_stairs_down": 1.15,
-    "taishan_irregular_stairs": 2.08,
+    "taishan_irregular_stairs": 2.12,
     "ramp_stair_split_up": 0.65,
     "ramp_stair_split_down": 0.65,
     "single_curb_step": 0.40,
-    "ramp_jump_drop": 1.38,
+    "ramp_jump_drop": 1.42,
     "mountain_platform_gap": 2.30,
     "mountain_boulder_log": 2.50,
     "mountain_scree_slope": 2.40,
@@ -706,12 +706,12 @@ STATIC_TERRAIN_ENV_MULTIPLIERS: dict[str, float] = {
     "hf_pyramid_slope": 1.85,
     "hf_pyramid_slope_inv": 2.05,
     "crossfall": 0.40,
-    "boxes": 0.32,
-    "random_rough": 0.32,
-    "skew_threshold": 0.32,
-    "shallow_gutter": 0.32,
-    "offset_pavers": 0.32,
-    "wave": 0.32,
+    "boxes": 0.40,
+    "random_rough": 0.40,
+    "skew_threshold": 0.40,
+    "shallow_gutter": 0.40,
+    "offset_pavers": 0.40,
+    "wave": 0.40,
 }
 FLAT_PROPORTION = FRESH_TERRAIN_PROPORTIONS["flat"]
 BOXES_PROPORTION = FRESH_TERRAIN_PROPORTIONS["boxes"]
