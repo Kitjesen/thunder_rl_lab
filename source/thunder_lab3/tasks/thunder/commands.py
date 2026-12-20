@@ -61,6 +61,7 @@ from .config import (
     STAIR_SLOW_CREEP_RANGE_MPS,
     STAIR_STALL_PROGRESS_RATIO,
     STAIR_STRAIGHT_CMD_PROB,
+    STANDSTILL_TO_ARC_SNAP_PROB,
     STANDSTILL_TO_SPRINT_MAX_MPS,
     STANDSTILL_TO_SPRINT_MIN_MPS,
     STANDSTILL_TO_SPRINT_SNAP_PROB,
@@ -453,6 +454,7 @@ class ThunderRLGymVelocityCommand(TerrainProgress, RLGymVelCommand):
                     ).uniform_(2.0, 3.5)
                     burst_mask = burst_mask | sprint_mask
 
+            strafe_snap_mask = torch.zeros(len(ids), dtype=torch.bool, device=self.device)
             if strafe_snap_prob > 0.0:
                 on_flat_strafe_stand = (
                     was_standing
@@ -483,6 +485,42 @@ class ThunderRLGymVelocityCommand(TerrainProgress, RLGymVelCommand):
                         k_st, device=self.device, dtype=self.time_left.dtype
                     ).uniform_(2.0, 3.5)
                     burst_mask = burst_mask | strafe_snap_mask
+
+            arc_snap_prob = float(getattr(self.cfg, "standstill_to_arc_snap_prob", STANDSTILL_TO_ARC_SNAP_PROB))
+            if arc_snap_prob > 0.0:
+                on_flat_arc_stand = (
+                    was_standing
+                    & (~snap_mask)
+                    & (~sprint_mask)
+                    & (~strafe_snap_mask)
+                    & _terrain_type_mask(self._env, ("flat",))[ids]
+                )
+                arc_snap_mask = on_flat_arc_stand & (torch.rand(len(ids), device=self.device) < arc_snap_prob)
+                if bool(arc_snap_mask.any()):
+                    as_ids = ids[arc_snap_mask]
+                    k_as = len(as_ids)
+                    dt_as = self.velocity_command_b.dtype
+                    as_vx = 1.00 + 1.00 * torch.rand(k_as, device=self.device, dtype=dt_as)
+                    as_wz_sign = torch.where(torch.rand(k_as, device=self.device) < 0.5, -1.0, 1.0).to(dt_as)
+                    as_wz = as_wz_sign * (0.40 + 0.60 * torch.rand(k_as, device=self.device, dtype=dt_as))
+                    as_cmd = torch.zeros((k_as, 3), device=self.device, dtype=dt_as)
+                    as_cmd[:, 0] = as_vx.clamp(
+                        self._env_command_ranges[as_ids, 0, 0], self._env_command_ranges[as_ids, 0, 1]
+                    )
+                    as_cmd[:, 2] = as_wz.clamp(
+                        self._env_command_ranges[as_ids, 2, 0], self._env_command_ranges[as_ids, 2, 1]
+                    )
+                    self.velocity_command_b[as_ids] = as_cmd
+                    self._requested_velocity_command_b[as_ids] = as_cmd
+                    if getattr(self.cfg, "command_clip_rules", None):
+                        _apply_command_clip_rules(
+                            self.velocity_command_b, as_ids, self.cfg.command_clip_rules
+                        )
+                        self._requested_velocity_command_b[as_ids] = self.velocity_command_b[as_ids]
+                    self.time_left[as_ids] = torch.empty(
+                        k_as, device=self.device, dtype=self.time_left.dtype
+                    ).uniform_(2.5, 4.0)
+                    burst_mask = burst_mask | arc_snap_mask
 
             # Direct active lateral/pure-yaw -> (0,0,0) velvet-stop snaps on flat ground so stopping from
             # strafing & spinning is densely practiced with smooth velocity-aware stiffness handoff.
@@ -662,12 +700,12 @@ class ThunderRLGymVelocityCommand(TerrainProgress, RLGymVelCommand):
                 fa_ids = ids[flat_arc_mask]
                 k_fa = len(fa_ids)
                 dt_fa = self.velocity_command_b.dtype
-                fa_fwd = torch.rand(k_fa, device=self.device, dtype=dt_fa) < 0.80
-                fa_fast = torch.rand(k_fa, device=self.device, dtype=dt_fa) < 0.60
+                fa_fwd = torch.rand(k_fa, device=self.device, dtype=dt_fa) < 0.82
+                fa_fast = torch.rand(k_fa, device=self.device, dtype=dt_fa) < 0.70
                 fa_vx_fwd = torch.where(
                     fa_fast,
-                    0.90 + 1.30 * torch.rand(k_fa, device=self.device, dtype=dt_fa),
-                    0.25 + 0.65 * torch.rand(k_fa, device=self.device, dtype=dt_fa),
+                    0.95 + 1.05 * torch.rand(k_fa, device=self.device, dtype=dt_fa),
+                    0.25 + 0.70 * torch.rand(k_fa, device=self.device, dtype=dt_fa),
                 )
                 fa_vx = torch.where(
                     fa_fwd,
@@ -676,7 +714,7 @@ class ThunderRLGymVelocityCommand(TerrainProgress, RLGymVelCommand):
                 )
                 fa_wz_sign = torch.where(torch.rand(k_fa, device=self.device, dtype=dt_fa) < 0.5, -1.0, 1.0)
                 fa_gentle = torch.rand(k_fa, device=self.device, dtype=dt_fa) < 0.50
-                fa_wz_lo = 0.20 + 0.50 * torch.rand(k_fa, device=self.device, dtype=dt_fa)
+                fa_wz_lo = 0.25 + 0.45 * torch.rand(k_fa, device=self.device, dtype=dt_fa)
                 fa_wz_hi = 0.70 + 0.60 * torch.rand(k_fa, device=self.device, dtype=dt_fa)
                 fa_wz = fa_wz_sign * torch.where(fa_gentle, fa_wz_lo, fa_wz_hi)
                 fa_cmd = torch.zeros((k_fa, 3), device=self.device, dtype=dt_fa)
@@ -1225,6 +1263,7 @@ class ThunderRLGymVelocityCommandCfg(RLGymVelCommandCfg):
     standstill_to_yaw_snap_prob: float = STANDSTILL_TO_YAW_SNAP_PROB
     standstill_to_sprint_snap_prob: float = STANDSTILL_TO_SPRINT_SNAP_PROB
     standstill_to_strafe_snap_prob: float = STANDSTILL_TO_STRAFE_SNAP_PROB
+    standstill_to_arc_snap_prob: float = STANDSTILL_TO_ARC_SNAP_PROB
     stair_mid_stop_prob: float = STAIR_MID_STOP_PROB
     stair_maneuver_prob: float = STAIR_MANEUVER_PROB
     stair_slow_creep_prob: float = STAIR_SLOW_CREEP_PROB

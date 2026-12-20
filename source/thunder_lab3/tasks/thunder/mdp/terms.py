@@ -44,6 +44,7 @@ from ..config import (
     FLAT_DIAG_STAND_ANCHOR_LOAD_SLOPE,
     FLAT_DIAG_STAND_CALF_BOWL_WEIGHT,
     FLAT_DIAG_STAND_CREEP_VEL_WEIGHT,
+    FLAT_DIAG_STAND_FORCE_SCALE,
     FLAT_DIAG_STAND_WHEEL_ACTION_WEIGHT,
     FLAT_ORIENTATION_STAND_LEVEL_SCALE,
     FLAT_STAND_ANCHOR_MAX_PENALTY,
@@ -4213,6 +4214,7 @@ def flat_straight_diag_balance_l2(
     stand_calf_bowl_weight: float = FLAT_DIAG_STAND_CALF_BOWL_WEIGHT,
     stand_wheel_action_weight: float = FLAT_DIAG_STAND_WHEEL_ACTION_WEIGHT,
     stand_creep_vel_weight: float = FLAT_DIAG_STAND_CREEP_VEL_WEIGHT,
+    stand_force_scale: float = FLAT_DIAG_STAND_FORCE_SCALE,
     calf_signs: tuple[float, ...] = (1.0, -1.0, -1.0, 1.0),
     flat_lateral_min_vy: float = FLAT_ROLLING_LOCK_MAX_VY_MPS,
     shove_tilt_deg: float = FLAT_ROLLING_LOCK_SHOVE_TILT_DEG,
@@ -4341,7 +4343,11 @@ def flat_straight_diag_balance_l2(
     #       so braking/settling transients never saturate max_penalty and kill leg-balance gradients.
     # Both gated on ||vel_xy|| < 0.15 so hard braking (3.0 -> 0) keeps full wheel-brake authority.
     cost_creep = torch.zeros_like(cost_f)
-    if (float(stand_creep_vel_weight) > 0.0 or float(stand_wheel_action_weight) > 0.0) and robot is not None:
+    if (
+        float(stand_creep_vel_weight) > 0.0
+        or float(stand_wheel_action_weight) > 0.0
+        or float(stand_force_scale) != 1.0
+    ) and robot is not None:
         cmd_mgr_cr = getattr(env, "command_manager", None)
         get_cmd_cr = getattr(cmd_mgr_cr, "get_command", None) if cmd_mgr_cr is not None else None
         if callable(get_cmd_cr):
@@ -4359,6 +4365,8 @@ def flat_straight_diag_balance_l2(
                     vxy_spd = None
                     is_settled = is_stand_cr
                 if bool(is_settled.any()):
+                    if float(stand_force_scale) != 1.0:
+                        cost_f = torch.where(is_settled, cost_f * float(stand_force_scale), cost_f)
                     c_v = torch.zeros_like(cost_f)
                     if float(stand_creep_vel_weight) > 0.0:
                         if vxy_spd is not None:
@@ -5389,6 +5397,7 @@ def knee_collapse_guard_l2(
     stairs_down_leading_min_calf_rad: float | None = None,
     stairs_down_trailing_thigh_margin_rad: float | None = None,
     stairs_down_scale: float = 0.0,
+    stairs_down_crash_min_calf_rad: float | None = None,
     stairs_up_min_calf_rad: float | None = None,
     stairs_up_scale: float = 0.0,
     scree_min_calf_rad: float | None = None,
@@ -5527,13 +5536,20 @@ def knee_collapse_guard_l2(
             sd_cost = sd_cost * upright_gate
         on_sd = (~on_smooth) & _terrain_type_mask(env, STAIRS_DOWN_TERRAINS)
         out = torch.where(on_sd, float(stairs_down_scale) * sd_cost, out)
-    elif max_calf_rad is not None:
-        sd_hyper = hyper_exc.square().sum(dim=1).clamp(max=float(max_penalty))
+    elif max_calf_rad is not None or (stairs_down_crash_min_calf_rad is not None and float(stairs_down_crash_min_calf_rad) > 0.0):
+        sd_hyper = hyper_exc.square().sum(dim=1).clamp(max=float(max_penalty)) if max_calf_rad is not None else torch.zeros_like(cost)
         sd_hyper = torch.where(turning, 0.0, sd_hyper)
+        sd_pen = 0.25 * sd_hyper
+        if stairs_down_crash_min_calf_rad is not None and float(stairs_down_crash_min_calf_rad) > 0.0:
+            # Deep-collapse survival floor on stairs_down (unattenuated by emergency_pitch_deg):
+            # 0 on normal >=60 deg alternating steps, guards C8_02 shove-landing 9 deg belly-tucks!
+            sd_crash = (float(stairs_down_crash_min_calf_rad) - signed_calf).clamp_min(0.0).square().sum(dim=1).clamp(max=float(max_penalty))
+            sd_crash = torch.where(turning, 0.0, sd_crash)
+            sd_pen = sd_pen + 0.35 * sd_crash
         if upright_gate is not None:
-            sd_hyper = sd_hyper * upright_gate
+            sd_pen = sd_pen * upright_gate
         on_sd = (~on_smooth) & _terrain_type_mask(env, STAIRS_DOWN_TERRAINS)
-        out = torch.where(on_sd, 0.25 * sd_hyper, out)
+        out = torch.where(on_sd, sd_pen, out)
     if float(stairs_up_scale) > 0.0 and stairs_up_min_calf_rad is not None:
         su_cost = ((float(stairs_up_min_calf_rad) - signed_calf).clamp_min(0.0).square() + hyper_exc.square()).sum(dim=1).clamp(max=float(max_penalty))
         su_cost = torch.where(turning, 0.0, su_cost)
@@ -5683,6 +5699,7 @@ def stair_upright_progress_bonus(
     down_target_rear_h_m: float = STAIR_UPRIGHT_DOWN_TARGET_REAR_H_M,
     down_target_front_h_m: float = STAIR_UPRIGHT_DOWN_TARGET_FRONT_H_M,
     down_min_leg_h_m: float = STAIR_UPRIGHT_DOWN_MIN_LEG_H_M,
+    down_min_front_h_m: float | None = None,
     down_rear_h_std_m: float = STAIR_UPRIGHT_DOWN_REAR_H_STD_M,
     calf_asset_cfg=None,
     down_target_rear_calf_rad: float = STAIR_UPRIGHT_DOWN_TARGET_REAR_CALF_RAD,
@@ -5824,8 +5841,9 @@ def stair_upright_progress_bonus(
         fh_dn_std = max(float(down_rear_h_std_m), 1.0e-3)
         fh_def_m = (float(down_target_front_h_m) - lead_h_dn.mean(dim=1)).clamp_min(0.0)
         s_fhd_mean = 0.85 * torch.exp(-(fh_def_m / fh_dn_std).square()) + 0.15 * (1.0 - fh_def_m / (2.5 * fh_dn_std)).clamp(0.0, 1.0)
-        if float(down_min_leg_h_m) > 0.0:
-            fh_def_f = (float(down_min_leg_h_m) - lead_h_dn.amin(dim=1)).clamp_min(0.0)
+        front_min_h = float(down_min_leg_h_m if down_min_front_h_m is None else down_min_front_h_m)
+        if front_min_h > 0.0:
+            fh_def_f = (front_min_h - lead_h_dn.amin(dim=1)).clamp_min(0.0)
             s_fhd_flr = 0.85 * torch.exp(-(fh_def_f / fh_dn_std).square()) + 0.15 * (1.0 - fh_def_f / (2.5 * fh_dn_std)).clamp(0.0, 1.0)
             s_fhd = s_fhd_mean * s_fhd_flr
         else:

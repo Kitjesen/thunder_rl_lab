@@ -13,7 +13,7 @@ import numpy as np
 import torch
 
 # Release version, task & schema identifiers
-VERSION = "0.0.18l"
+VERSION = "0.0.18m"
 LOCOMOTION_TASK_ID = "Thunder-Locomotion-v0"
 LEGACY_TASK_ID = "Thunder-Newpose-Newton3-v0"
 EXPERIMENT_NAME = "thunder_locomotion"
@@ -35,15 +35,15 @@ STUDENT_ENC_LR_FINAL = 6.0e-4         # Keeps blind Student MoE encoder tracking
 TEACHER_ENV_RATIO = 0.32              # 32/68 split preserves L7-L9 24cm Teacher demos while giving blind Student strong rollout share
 SYMMETRY_MIRROR_LOSS_COEF = 0.035     # Proven 14j/14k gentle high-speed + high-yaw planar mirror (0 on stairs/standing)
 SYMMETRY_MIRROR_PLANAR_TOL_M = 0.03   # Max height-scan least-squares plane residual (m) qualifying as planar terrain for mirror loss
-SYMMETRY_MIRROR_MIN_SPEED_MPS = 1.15  # Exceeds max stair cmd_vx (1.0 m/s): 0% leakage onto flat stair approach platforms & Step-1 wet climbs!
+SYMMETRY_MIRROR_MIN_SPEED_MPS = 1.02  # Strictly > max stair cmd_vx (1.0 m/s): 0% stair leakage while mirroring >=1.02 m/s bidirectional fast arc turns!
 SYMMETRY_MIRROR_MIN_YAW_RAD_S = 1.45  # Exceeds max stair |cmd_wz| (1.40 rad/s): 0% stair leakage while sealing +-1.45..+-3.0 pure-yaw symmetry!
 SYMMETRY_MIRROR_MIN_LAT_MPS = 0.55    # Exceeds max stair |cmd_vy| (0.50 m/s): 0% stair leakage while enforcing exact +vy <-> -vy omni strafe symmetry!
 WARMSTART_INIT_LR = 1.0e-4            # Cold-Adam warmstart start LR preventing it=1 KL=23.21 weight scramble
 WARMSTART_LR_CAP = 1.5e-4             # Adaptive-KL actor LR ceiling during initial warmstart Adam-moment fill
 WARMSTART_LR_CAP_ITERS = 30           # Local warmstart updates subject to WARMSTART_LR_CAP
 WARMSTART_STUDENT_ENC_LR_START = 1.0e-4  # Cool cold-Adam start for Student MoE encoder (eliminates it=5 router flip & stu_m=38.15)
-WARMSTART_STUDENT_ENC_LR_PEAK = 3.0e-4   # Steady warmstart Student MoE encoder LR (3.3x cooler than 1e-3 fresh LR)
-WARMSTART_STUDENT_ENC_LR_FINAL = 2.0e-4  # Late fine-tune Student MoE encoder floor
+WARMSTART_STUDENT_ENC_LR_PEAK = 4.5e-4   # Responsive warmstart Student MoE router LR unlocking >=1.0 m/s arc-turn routing cleanly (still <0.5x fresh)
+WARMSTART_STUDENT_ENC_LR_FINAL = 3.0e-4  # Late fine-tune Student MoE encoder floor
 WARMSTART_STUDENT_ENC_WARMUP_ITERS = 40  # Linear warmup window [1e-4 -> 3e-4] for Student MoE encoder
 WARMSTART_MIRROR_WARMUP_ITERS = 30    # Linear warmup [0 -> SYMMETRY_MIRROR_LOSS_COEF] preventing early mirror_loss shock
 TERRAIN_L9_RECYCLE_HIGH_PROB = 0.85   # Recycle 85% of graduated L9 envs into L6..L9 (15% -> L0..L5 keeps ~35% step share on low levels; breaks 6.00 ceiling -> 7.15)
@@ -166,12 +166,13 @@ STANDSTILL_TO_SPRINT_MAX_MPS = 3.8
 STANDSTILL_TO_STRAFE_SNAP_PROB = 0.28      # Direct (0,0,0) -> (0,+-0.30..1.00,0) flat standstill-to-strafe snap eliminating |vy|>0.6 in-place twitch
 STANDSTILL_TO_STRAFE_MIN_MPS = 0.30
 STANDSTILL_TO_STRAFE_MAX_MPS = 1.00
+STANDSTILL_TO_ARC_SNAP_PROB = 0.30         # Direct (0,0,0) -> (1.0..2.0, 0, +-0.40..1.00) flat standstill-to-fast-arc snap breaking nav launch lock
 FLAT_LOW_SPEED_BAND_PROB = 0.12            # 12% of flat non-burst moving resamples sample straight [0.25, 1.15] m/s
 FLAT_LOW_SPEED_RANGE_MPS = (0.25, 1.15)    # Exact overlap band with stair commands (0.3/0.6/0.8/1.0 m/s) eliminating flat crouch & phantom-wall retreat
-FLAT_OMNI_STRAFE_PROB = 0.18               # 18% of flat non-burst moving resamples cover pure lateral +-0.25..1.00 & 4-quadrant diagonals
-FLAT_PURE_YAW_BAND_PROB = 0.16             # 16% of flat non-burst moving resamples cover full +-0.35..2.20 rad/s pure-yaw spectrum
+FLAT_OMNI_STRAFE_PROB = 0.16               # 16% of flat non-burst moving resamples cover pure lateral +-0.25..1.00 & 4-quadrant diagonals
+FLAT_PURE_YAW_BAND_PROB = 0.14             # 14% of flat non-burst moving resamples cover full +-0.35..2.20 rad/s pure-yaw spectrum
 FLAT_HIGH_SPEED_STRAIGHT_PROB = 0.14       # 14% pure straight flat sprints (vx=+2.0..+3.6 / -2.0..-1.5, vy=wz=0) immunizing (v=0,cmd=3.0) step launch!
-FLAT_ARC_TURN_PROB = 0.28                  # 28% dedicated bidirectional flat arc turns (60% fast [0.90,2.20] + 40% gentle [0.25,0.90], wz=+-0.20..1.30)
+FLAT_ARC_TURN_PROB = 0.32                  # 32% dedicated bidirectional flat arc turns (70% fast [0.95,2.00] + 30% gentle [0.25,0.95], wz=+-0.25..1.30)
 OMNI_TO_STOP_SNAP_PROB = 0.24              # 24% of flat resamples from active lateral/pure-yaw snap directly to (0,0,0) for velvet zero-jolt stops
 FLAT_LONG_STANDSTILL_PROB = 0.45           # Extend 45% of flat standstill holds to 6.5-10.5 s exposing late t>6.5 s +20 kg creep/buckling
 FLAT_LONG_STANDSTILL_FRESH_PROB = 0.08     # 8% of flat non-burst moving resamples snap directly to pure (0,0,0) for 6.5-10.5 s long hold
@@ -208,9 +209,9 @@ STAIR_MISSTEP_GUARD_WEIGHT = -1.2          # Anti-misstep guard on stairs: block
 STAIR_MISSTEP_MAX_AIR_TIME_S = 0.34        # Free normal 0.12-0.34 s step clearance; penalizes 0.50-0.70 s mid-air wheel dangling ("踩空悬脚")
 STAIR_MISSTEP_AIR_TIME_SCALE_S = 0.15      # Normalized excess scale for single-wheel prolonged air hover
 STAIR_MISSTEP_FRONT_PAIR_PENALTY = 0.60    # Penalty when BOTH front wheels (FR & FL) go airborne together on stairs_up (0 cost on diagonal 1001/0110)
-STAIR_MISSTEP_DOWN_PAIR_PENALTY = 0.65     # Gentle anti-bunny-hop guard on straight stairs_down (avoids 14w's 5 deg roll-cheat while cutting 1100 hops)
+STAIR_MISSTEP_DOWN_PAIR_PENALTY = 1.15     # Crisp anti-bunny-hop guard on straight stairs_down cutting double-rear air hops cleanly (exempt on turns/shoves)
 STAIR_MISSTEP_MAX_PENALTY = 8.0            # Per-env cap on stair misstep guard penalty
-STAIRS_DOWN_ALT_STEP_WEIGHT = 1.00         # Positive alternating rear/front stepping cadence on straight stairs_down (requires true Z separation & level roll)
+STAIRS_DOWN_ALT_STEP_WEIGHT = 1.45         # Reinforced alternating rear/front stepping cadence on straight stairs_down (smooth 3-4 wheel planted descent)
 STAIRS_DOWN_ALT_MIN_AIR_S = 0.06           # Minimum clean single-wheel swing duration (60 ms) for alternating step credit
 STAIRS_DOWN_ALT_MAX_AIR_S = 0.34           # Maximum swing duration (340 ms; no reward for prolonged air dangling)
 STAIRS_DOWN_ALT_PAIR_AIR_COOLDOWN_STEPS = 8  # 160 ms cooldown after 1100/0011 pair-air closing 1-tick staggered bunny-hop exploit
@@ -240,7 +241,7 @@ YAW_STALL_FLAT_HIGH_YAW_SCALE = 1.50       # Flat-only 1.5x (-2.25 eff) boost st
 YAW_STALL_STAIR_SCALE = 2.5                # Strong 2.5x (-3.75) stair spot-yaw unlock breaking mid-stair riser freeze
 YAW_STALL_STAIR_PROGRESS_RATIO = 0.65      # Require >=65% commanded yaw rate on stairs (blocks 4-wheel scrubbing trap on gentle 0.5-0.6 rad/s & 24 cm turns)
 YAW_STALL_STAIR_MOVING_SCALE = 1.5         # 1.5x (-2.25) stair moving-turn stall guard breaking the 5-14% moving-stair-turn lock (0 on flat)
-YAW_STALL_FLAT_ARC_SCALE = 3.2             # 3.2x (-4.80 eff) flat/slope moving-turn anti-stall sweeping MoE arc boundary past vx=1.0..2.2 m/s
+YAW_STALL_FLAT_ARC_SCALE = 4.2             # 4.2x (-6.30 eff) flat/slope moving-turn anti-stall breaking vx>=1.0 m/s bidirectional arc-turn lock (0 once >=68% tracked)
 YAW_STALL_FLAT_ARC_PROGRESS_RATIO = 0.68   # Zero flat arc-turn stall penalty once spinning >=68% of commanded yaw rate in right sign
 FLAT_VEL_STALL_PENALTY_WEIGHT = -2.6       # Stronger flat sprint (>1.0s grace) & omni strafe (>0.20s grace) anti-stall restoring 0->3.0 step sprint; 0 on stairs/standing/C5_01!
 FLAT_VEL_STALL_MIN_VY_MPS = 0.25           # Covers pure lateral +-0.3..1.0 & 4-quadrant diagonals (0 on straight flat cruise)
@@ -310,9 +311,9 @@ STAIR_RISER_IMPACT_THRESHOLD_N = 300.0     # Free <=300 N brisk climbing touches
 STAIR_RISER_IMPACT_SCALE_N = 250.0         # Smooth quadratic excess scale curbing heavy riser ramming on long/wide stairs
 STAIR_RISER_IMPACT_WEIGHT = -0.25          # Balanced riser anti-slam discipline without inducing airborne hover-dodging or Step-1 belly slams
 STAIR_RISER_IMPACT_MAX_PENALTY = 8.0
-HIP_TORQUE_DEADBAND_NM = 15.0              # Sweet spot: clears 10-15 Nm upright holding torque for <=53.5 cm track while cutting >15 Nm 1.0 m/s static clamping heat
-HIP_TORQUE_DEADBAND_WEIGHT = -2.0e-3       # Balanced hip clamping guard above 15.0 Nm deadband (trims flat_hip_10 <320 without widening 20s track)
-HIP_TORQUE_FLAT_SCALE = 1.45               # 1.45x flat-only anti-pinch balancing low heat with <=53.5 cm zero-splay track
+HIP_TORQUE_DEADBAND_NM = 12.0              # Load-scaled (16.9 Nm @ +20 kg): clears upright holding torque while crushing 21 Nm flat hip-clamping heat
+HIP_TORQUE_DEADBAND_WEIGHT = -2.0e-3       # Balanced hip clamping guard above 12.0 Nm deadband (trims 2.0 m/s flat hip heat 1789 -> ~950)
+HIP_TORQUE_FLAT_SCALE = 2.60               # 2.60x flat-only anti-pinch cutting wasteful static inward tire clamping without widening track
 HIP_TORQUE_NON_SMOOTH_SCALE = 0.25         # Gentle 0.25x straight-stair hip anti-pinch above 15.5 Nm eliminating static inward tire clamping
 HIP_TORQUE_NON_SMOOTH_DEADBAND_NM = 15.5   # Clears normal <=15.5 Nm stair lateral bracing while trimming heavy static inward tire clamping
 HIP_TORQUE_DEADBAND_MAX_PENALTY = 5000.0   # Per-env cap bounding extreme collision torque spikes
@@ -322,9 +323,9 @@ FLAT_STEADY_VEL_ERR_STD = 0.0              # Disabled (vel_gate let policy sandb
 FLAT_WHEEL_TORQUE_FIGHT_WEIGHT = -0.020    # Clean internal front/rear & L/R wheel torque fighting guard with zero 3.0 m/s speed drag
 FLAT_WHEEL_TORQUE_FIGHT_YAW_STD = 0.08     # Tight yaw gate killing differential-torque fight penalty cleanly by |cmd_wz|>=0.15 (eliminates -2.40 steering killer!)
 FLAT_WHEEL_TORQUE_STAND_FIGHT_SCALE = 15.0 # Settled pure-standstill multiplier killing opposing front/rear wheel-torque couples (keeps kd damping)
-FLAT_WHEEL_TORQUE_STAND_MEAN_SCALE = 25.0  # Settled pure-standstill DC mean wheel-torque quadratic multiplier
-FLAT_WHEEL_TORQUE_STAND_MEAN_HUBER_SCALE = 80.0  # C-inf pseudo-Huber DC torque pull eliminating residual +-0.05 Nm creep (zero slope at 0)
-FLAT_WHEEL_TORQUE_STAND_MEAN_EPS_NM = 0.005      # Smooth C-inf corner (Nm) preventing 25 Hz chatter around zero torque
+FLAT_WHEEL_TORQUE_STAND_MEAN_SCALE = 12.0  # Gentle settled pure-standstill DC wheel-torque quadratic (eliminates +20 kg blind control conflict)
+FLAT_WHEEL_TORQUE_STAND_MEAN_HUBER_SCALE = 20.0  # Balanced C-inf pseudo-Huber DC torque pull avoiding +20 kg 1176 N diagonal stomping exploit
+FLAT_WHEEL_TORQUE_STAND_MEAN_EPS_NM = 0.025      # Smooth C-inf corner (Nm) letting gentle passive kd holding torque stabilize +20 kg cleanly
 FRESH_JOINT_POWER_WEIGHT = -5.0e-5         # Gentle real-motor power discipline trimming negative fighting work without hurting climb
 FRESH_JOINT_NEG_POWER_SCALE = 1.5          # 1.5x penalty on dissipative/fighting negative work while preserving climbing lift
 REGEN_BUS_POWER_THRESHOLD_W = 220.0        # Free <=220 W normal bus regen; sharply curbs 500-4500 W landing/shove/e-stop bus slams
@@ -356,7 +357,8 @@ KNEE_COLLAPSE_LATERAL_MIN_CALF_RAD = 1.30  # Unlocks 5-8 cm swing-leg knee flexi
 KNEE_COLLAPSE_STAIRS_DOWN_TRAILING_MIN_CALF_RAD = 1.30  # Trailing knee floor unblocking upright upper-tread tuck (~1.45-1.60 rad) under hip while blocking collapse
 KNEE_COLLAPSE_STAIRS_DOWN_LEADING_MIN_CALF_RAD = 1.25   # Leading (downhill) axle soft-absorption floor on stairs_down (clears 24 cm step-down cushion)
 KNEE_COLLAPSE_STAIRS_DOWN_TRAILING_THIGH_MARGIN_RAD = 0.45  # Generous thigh backup margin (world-frame stair_world_posture_l2 owns exact wheel-under-hip geometry)
-KNEE_COLLAPSE_STAIRS_DOWN_SCALE = 0.0      # Disabled lower-calf/thigh conflict on stairs_down (keeps only >2.82 rad anti-inversion ceiling; positive upright progress owns descent posture)
+KNEE_COLLAPSE_STAIRS_DOWN_SCALE = 0.0      # Disabled normal lower-calf/thigh conflict on stairs_down (deep crash floor below still guards shove landings)
+KNEE_COLLAPSE_STAIRS_DOWN_CRASH_MIN_CALF_RAD = 0.80  # 46 deg survival floor on stairs_down (0 on normal >=60 deg steps; blocks C8_02 9 deg belly-tuck!)
 KNEE_COLLAPSE_STAIRS_UP_MIN_CALF_RAD = 1.06  # Restored 14k floor preserving 0/10 24cm climb & 8/10 wet mu045 while blocking <1.0 rad crush
 KNEE_COLLAPSE_STAIRS_UP_SCALE = 0.25       # Restored 14a 0.25x (-3.75 eff) stairs_up safety floor (exempt on |wz|>=0.25 turns)
 KNEE_COLLAPSE_SCREE_MIN_CALF_RAD = 1.40    # Steep scree knee floor clearing 6 cm cobble flexion while blocking crouch collapse
@@ -373,14 +375,15 @@ STAIR_UPRIGHT_LAG_SPAN_M = 0.42            # Non-vanishing linear gradient span 
 STAIR_UPRIGHT_DOWN_MAX_LEAD_M = 0.01       # Bilateral forward-tuck limit (+1 cm): blocks cramming rear wheels forward under the belly
 STAIR_UPRIGHT_DOWN_LEAD_STD_M = 0.055      # Smooth Gaussian + 15% linear slope pulling forward-tucked rear wheels back under hips
 STAIR_UPRIGHT_DOWN_LEAD_MAX_LAG_M = 0.04   # Leading (front) wheel anti-tuck limit (-4 cm): eliminates -9.5 cm praying-mantis front wheel sweep
-STAIR_UPRIGHT_DOWN_TARGET_PITCH_DEG = 35.0 # Crisp slope-parallel downhill ceiling preventing 14w's 39.4 deg DN24 nose-dive while clearing 35 deg steps
-STAIR_UPRIGHT_DOWN_PITCH_STD_DEG = 4.5     # Tighter Gaussian poise taper above 35 deg downhill pitch (exempt >40 deg shove)
-STAIR_UPRIGHT_DOWN_TARGET_REAR_H_M = 0.35  # Restored proud 35 cm axle-mean trailing hip height (cures 14w's 28.8 cm DN24 sag)
-STAIR_UPRIGHT_DOWN_TARGET_FRONT_H_M = 0.35 # Restored proud 35 cm axle-mean leading hip height preventing nose-dive
-STAIR_UPRIGHT_DOWN_MIN_LEG_H_M = 0.25      # Raised per-leg collapse floor (25 cm vs 14w's 20 cm) clearing alternating 42/24 cm steps while blocking sag
+STAIR_UPRIGHT_DOWN_TARGET_PITCH_DEG = 26.0 # Level-biased downhill pitch target lifting chassis 7-12 deg flatter than steep 24 cm stairs (clears 24-28 deg poised stance)
+STAIR_UPRIGHT_DOWN_PITCH_STD_DEG = 5.5     # Smooth Gaussian poise taper above 26 deg downhill pitch (shifts +20 kg CoM safely back from front axle)
+STAIR_UPRIGHT_DOWN_TARGET_REAR_H_M = 0.23  # Athletic crouched trailing hip height (23 cm vs 34 cm front = 11 cm nose-up leveling; eliminates butt-high nose-dive!)
+STAIR_UPRIGHT_DOWN_TARGET_FRONT_H_M = 0.34 # Proud 34 cm leading hip height keeping front chest tall on steep 24 cm descents
+STAIR_UPRIGHT_DOWN_MIN_LEG_H_M = 0.16      # Trailing per-leg crouch floor (16 cm clears deep 24 cm alternating crouch while blocking <=14 cm belly collapse)
+STAIR_UPRIGHT_DOWN_MIN_FRONT_H_M = 0.24    # Leading per-leg height floor (24 cm keeps front legs tall and prevents front nose-dive collapse)
 STAIR_UPRIGHT_DOWN_REAR_H_STD_M = 0.065    # Smooth Gaussian + 15% linear slope lifting crouched hips without negative stall cliff
-STAIR_UPRIGHT_DOWN_TARGET_REAR_CALF_RAD = 1.50  # Open axle-mean trailing-knee target (>=1.50 rad) matching athletic 1.85/1.15 alternating stride
-STAIR_UPRIGHT_DOWN_MIN_LEG_CALF_RAD = 1.15      # Raised per-leg knee floor (66 deg vs 14w's 54 deg) blocking folded knees while clearing alternating steps
+STAIR_UPRIGHT_DOWN_TARGET_REAR_CALF_RAD = 1.25  # Athletic crouched trailing-knee target (>=1.25 rad / 72 deg) matching level-chassis downhill gait
+STAIR_UPRIGHT_DOWN_MIN_LEG_CALF_RAD = 0.95      # Per-leg trailing knee floor (54 deg) allowing deep alternating crouch while blocking belly-fold
 STAIR_UPRIGHT_DOWN_REAR_CALF_STD_RAD = 0.28     # Smooth Gaussian + 15% linear slope opening collapsed rear knees without top-edge freeze
 STAIR_UPRIGHT_TARGET_ROLL_DEG = 3.0        # Crisp 3.0 deg stairs_up roll poise band keeping UP24 roll <=3.0 deg & wet mu045=9-10/10
 STAIR_UPRIGHT_ROLL_STD_DEG = 4.0           # Restored 14k stairs_up roll poise scale
@@ -439,12 +442,12 @@ FRESH_HIP_LATERAL_WALL_SCALE = 0.15      # Relaxes outward/over-inward hip walls
 FRESH_HIP_LATERAL_SCALE = 0.25           # Relaxes overall hip centering cost to 0.25x during lateral strafing (1.0x on straight flat, unlocks +-0.40 rad sidestep!)
 FLAT_MOVE_HIP_OUTWARD_MARGIN_RAD = 0.105 # Crisp 50.6 cm rolling track margin locking both trkF/trkR<=53.5 cm and 20s 3.0 m/s front hip anti-drift
 FLAT_MOVE_HIP_OUTWARD_L1_EXTRA = 3.5     # Restoring L1 slope pulling both front & rear flat tracks cleanly inside <=54 cm
-FLAT_MOVE_HIP_OUTWARD_L2_EXTRA = 30.0    # Balanced quadratic anti-splay preventing 20s high-speed front drift without pinching heat
+FLAT_MOVE_HIP_OUTWARD_L2_EXTRA = 20.0    # Balanced quadratic anti-splay preventing high-speed front drift without 21 Nm tire-clamping heat
 FLAT_MOVE_HIP_FRONT_OUTWARD_SCALE = 1.42 # Crisp front-hip outward guard locking 20s 2.0/3.0 m/s trkF<=53.5 cm without static clamping heat
 FLAT_MOVE_HIP_REAR_OUTWARD_SCALE = 1.38  # Rear-hip anti-splay guard holding dry & wet-tile trkR <= 53.5 cm without hip pinching heat
 FLAT_MOVE_HIP_MIN_SPEED_MPS = 0.0        # Active across full flat speed range (standstill through 3.5 m/s)
-FLAT_PURE_YAW_HIP_OUTWARD_SCALE = 1.35   # Stronger anti-splay wall scale on flat pure yaw pulling 57-62 cm track cleanly toward <=54 cm (0 on stairs)
-FLAT_PURE_YAW_HIP_OUTWARD_MARGIN_RAD = 0.075  # ~52.5 cm free stepping track on flat pure yaw; walls off outward splay past 0.075 rad inward
+FLAT_PURE_YAW_HIP_OUTWARD_SCALE = 1.00   # Balanced anti-splay wall scale on flat pure yaw trimming track without triggering straight-cruise hip pinching
+FLAT_PURE_YAW_HIP_OUTWARD_MARGIN_RAD = 0.060  # ~53.5 cm free stepping track on flat pure yaw; walls off outward splay past 0.060 rad inward
 STAIR_UP_HIP_OUTWARD_MARGIN_RAD = 0.0    # Neutral vertical margin (disabled extra wall on stairs_up to restore wet mu045 & C5_04 bracing)
 STAIR_UP_HIP_OUTWARD_L1_EXTRA = 0.0      # Disabled extra stairs_up hip wall restoring full lateral bracing on wet mu045 / split-mu C5_04
 STAIR_UP_HIP_OUTWARD_L2_EXTRA = 0.0      # Disabled extra stairs_up hip wall restoring full lateral bracing on wet mu045 / split-mu C5_04
@@ -472,7 +475,7 @@ FRESH_TRACK_YAW_WIDE_MIN_CMD_RAD_S = 0.15  # Straight cmd_wz=0 keeps 100% narrow
 TRACK_YAW_STAIR_PURE_SCALE = 2.5         # 2.5x (3.75 eff) yaw-tracking strictly during mid-stair pure spot-yaw (C3_05)
 TRACK_YAW_STAIR_MOVING_SCALE = 2.0       # 2.0x (3.00 eff) yaw-tracking during moving stair turns (matching lin_vel 3.05, breaking 5-14% lock)
 TRACK_YAW_STAIR_MOVING_MIN_CMD_RAD_S = 0.20  # Min |cmd_wz| activating stair moving-turn tracking boost
-TRACK_YAW_FLAT_ARC_SCALE = 1.60              # 1.60x (2.80 eff) yaw-tracking strictly on flat/slope moving arc turns (|cmd_wz|>=0.15, cmd_lin>=0.20)
+TRACK_YAW_FLAT_ARC_SCALE = 1.85              # 1.85x (3.24 eff) yaw-tracking strictly on flat/slope moving arc turns (|cmd_wz|>=0.15, cmd_lin>=0.20)
 
 # Wheeled-legged rolling suspension discipline (hold tight posture on flat/slopes/stairs_down without restricting climb)
 FRESH_JOINT_POS_PENALTY_WEIGHT = -0.01       # 1x moving baseline on stairs_up/boxes/rough/wave
@@ -509,11 +512,12 @@ FLAT_DIAG_STAND_ANCHOR_DEADBAND_RAD = 0.040  # Free deadband above anchor (0 kg 
 FLAT_DIAG_STAND_CALF_BOWL_WEIGHT = 0.0       # Disabled after 18e m1251 proved removing 4x torque + aggressive bowl caused 2.4 Hz marching
 FLAT_DIAG_STAND_WHEEL_ACTION_WEIGHT = 0.0    # Disabled after 18e/18f proved aw lock forces 2.4-2.6 Hz diagonal marching by iter 1001-1500
 FLAT_DIAG_STAND_CREEP_VEL_WEIGHT = 1.20      # Restored v0.0.18d pure-standstill anti-creep on ||v_xy|| & |w_wheel| (15/15 zero-osc in m2001..m3000)
+FLAT_DIAG_STAND_FORCE_SCALE = 2.50           # 2.5x diagonal normal-force imbalance guard strictly at settled standstill (kills +20 kg 1176 N rocking; orthogonal to off-center cargo!)
 FLAT_DIAG_BALANCE_MAX_PENALTY = 18.0         # Restored v0.0.18d per-env cap preserving live gradient across all terms
-# World-frame settled pure-standstill anchor drift lock (v0.0.18i): low-pass C-inf pseudo-Huber integral killing DC slow drift
-FLAT_STAND_ANCHOR_DRIFT_WEIGHT = -3.0        # Strong integral drift penalty strictly when anchored on flat standstill (0 moving/stairs/shove)
-FLAT_STAND_ANCHOR_POS_EPS_M = 0.005          # C-inf smooth zero-slope core (m) eliminating 25 Hz chatter around exact lock point
-FLAT_STAND_ANCHOR_POS_SCALE_M = 0.10         # 10 cm drift -> 0.95 normalized (-2.85 eff), 20 cm -> 1.95 (-5.85 eff)
+# World-frame settled pure-standstill anchor drift lock (v0.0.18i/m): low-pass C-inf pseudo-Huber integral killing DC slow drift without +20 kg rocking
+FLAT_STAND_ANCHOR_DRIFT_WEIGHT = -1.6        # Balanced integral drift penalty strictly when anchored on flat standstill (0 moving/stairs/shove)
+FLAT_STAND_ANCHOR_POS_EPS_M = 0.015          # Smooth C-inf zero-slope core (m) eliminating +20 kg blind-control rocking around lock point
+FLAT_STAND_ANCHOR_POS_SCALE_M = 0.16         # 16 cm drift -> 0.91 normalized (-1.46 eff); kills >0.5 m slow drift without triggering diagonal stomping
 FLAT_STAND_ANCHOR_YAW_WEIGHT = 0.35          # Coupled yaw-drift anchor weight (prevents slow spinning in place)
 FLAT_STAND_ANCHOR_SETTLE_S = 0.50            # Require 0.50 s settled (||v_xy||<0.10, |wz|<0.15) before locking world anchor
 FLAT_STAND_ANCHOR_MAX_PENALTY = 10.0         # Per-env cap bounding extreme displacement spikes
