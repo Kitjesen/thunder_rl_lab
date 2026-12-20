@@ -665,11 +665,14 @@ class ThunderRLGymVelocityCommand(TerrainProgress, RLGymVelCommand):
                 fa_fwd = torch.rand(k_fa, device=self.device, dtype=dt_fa) < 0.80
                 fa_vx = torch.where(
                     fa_fwd,
-                    0.40 + 1.80 * torch.rand(k_fa, device=self.device, dtype=dt_fa),
-                    -(0.40 + 0.80 * torch.rand(k_fa, device=self.device, dtype=dt_fa)),
+                    0.25 + 1.95 * torch.rand(k_fa, device=self.device, dtype=dt_fa),
+                    -(0.25 + 0.95 * torch.rand(k_fa, device=self.device, dtype=dt_fa)),
                 )
                 fa_wz_sign = torch.where(torch.rand(k_fa, device=self.device, dtype=dt_fa) < 0.5, -1.0, 1.0)
-                fa_wz = fa_wz_sign * (0.30 + 1.00 * torch.rand(k_fa, device=self.device, dtype=dt_fa))
+                fa_gentle = torch.rand(k_fa, device=self.device, dtype=dt_fa) < 0.50
+                fa_wz_lo = 0.20 + 0.50 * torch.rand(k_fa, device=self.device, dtype=dt_fa)
+                fa_wz_hi = 0.70 + 0.60 * torch.rand(k_fa, device=self.device, dtype=dt_fa)
+                fa_wz = fa_wz_sign * torch.where(fa_gentle, fa_wz_lo, fa_wz_hi)
                 fa_cmd = torch.zeros((k_fa, 3), device=self.device, dtype=dt_fa)
                 fa_cmd[:, 0] = fa_vx.clamp(
                     self._env_command_ranges[fa_ids, 0, 0], self._env_command_ranges[fa_ids, 0, 1]

@@ -13,7 +13,7 @@ import numpy as np
 import torch
 
 # Release version, task & schema identifiers
-VERSION = "0.0.18j"
+VERSION = "0.0.18k"
 LOCOMOTION_TASK_ID = "Thunder-Locomotion-v0"
 LEGACY_TASK_ID = "Thunder-Newpose-Newton3-v0"
 EXPERIMENT_NAME = "thunder_locomotion"
@@ -168,10 +168,10 @@ STANDSTILL_TO_STRAFE_MIN_MPS = 0.30
 STANDSTILL_TO_STRAFE_MAX_MPS = 1.00
 FLAT_LOW_SPEED_BAND_PROB = 0.14            # 14% of flat non-burst moving resamples sample straight [0.25, 1.15] m/s
 FLAT_LOW_SPEED_RANGE_MPS = (0.25, 1.15)    # Exact overlap band with stair commands (0.3/0.6/0.8/1.0 m/s) eliminating flat crouch & phantom-wall retreat
-FLAT_OMNI_STRAFE_PROB = 0.24               # 24% of flat non-burst moving resamples cover pure lateral +-0.25..1.00 & 4-quadrant diagonals
+FLAT_OMNI_STRAFE_PROB = 0.22               # 22% of flat non-burst moving resamples cover pure lateral +-0.25..1.00 & 4-quadrant diagonals
 FLAT_PURE_YAW_BAND_PROB = 0.16             # 16% of flat non-burst moving resamples cover full +-0.35..2.20 rad/s pure-yaw spectrum
 FLAT_HIGH_SPEED_STRAIGHT_PROB = 0.14       # 14% pure straight flat sprints (vx=+2.0..+3.6 / -2.0..-1.5, vy=wz=0) immunizing (v=0,cmd=3.0) step launch!
-FLAT_ARC_TURN_PROB = 0.20                  # 20% dedicated bidirectional flat arc turns (vx in [+0.40,+2.20]/[-1.20,-0.40], vy=0, wz=+-0.30..1.30)
+FLAT_ARC_TURN_PROB = 0.22                  # 22% dedicated bidirectional flat arc turns (vx in [+0.25,+2.20]/[-1.20,-0.25], 50% gentle nav wz=+-0.20..0.70 + 50% sharp +-0.70..1.30)
 OMNI_TO_STOP_SNAP_PROB = 0.24              # 24% of flat resamples from active lateral/pure-yaw snap directly to (0,0,0) for velvet zero-jolt stops
 FLAT_LONG_STANDSTILL_PROB = 0.45           # Extend 45% of flat standstill holds to 6.5-10.5 s exposing late t>6.5 s +20 kg creep/buckling
 FLAT_LONG_STANDSTILL_FRESH_PROB = 0.08     # 8% of flat non-burst moving resamples snap directly to pure (0,0,0) for 6.5-10.5 s long hold
@@ -199,6 +199,7 @@ BRAKING_PITCH_ROLL_RATE_L2_WEIGHT = -0.45  # Stronger flat-only transient pitch/
 WHEEL_SLIP_L2_WEIGHT = -0.12               # Restored v0.0.5 baseline; real MJWarp friction drives slip control naturally
 WHEEL_SLIP_DEADBAND_MPS = 0.25             # Preserves natural step-up micro-slip allowance while curbing burnouts
 WHEEL_SLIP_SCREE_DEADBAND_MPS = 0.65       # Wider micro-slip allowance on wet 28-deg scree & boulder fields so rear wheels use full traction
+WHEEL_SLIP_TURN_DEADBAND_MPS = 0.55        # Skid-steer turning deadband on active yaw commands (|cmd_wz|>=0.20) freeing differential cornering without touching straight cruise
 AIRBORNE_WHEEL_SPIN_L2_WEIGHT = -0.10      # Balanced airborne wheel free-spin brake trimming 25+ rad/s runaway without inducing timid step lifts
 AIRBORNE_WHEEL_SPIN_MARGIN_MPS = 0.40      # Clean headroom above |cmd_xy| + 0.35*|wz| so normal step swing pays zero penalty
 AIRBORNE_WHEEL_SPIN_YAW_LEVER_M = 0.35     # Effective wheel track half-lever (m) for yaw-spin rim speed allowance
@@ -239,6 +240,8 @@ YAW_STALL_FLAT_HIGH_YAW_SCALE = 1.50       # Flat-only 1.5x (-2.25 eff) boost st
 YAW_STALL_STAIR_SCALE = 2.5                # Strong 2.5x (-3.75) stair spot-yaw unlock breaking mid-stair riser freeze
 YAW_STALL_STAIR_PROGRESS_RATIO = 0.65      # Require >=65% commanded yaw rate on stairs (blocks 4-wheel scrubbing trap on gentle 0.5-0.6 rad/s & 24 cm turns)
 YAW_STALL_STAIR_MOVING_SCALE = 1.5         # 1.5x (-2.25) stair moving-turn stall guard breaking the 5-14% moving-stair-turn lock (0 on flat)
+YAW_STALL_FLAT_ARC_SCALE = 2.2             # 2.2x (-3.30 eff) flat/slope moving-turn anti-stall breaking wz=0% lock on nav (0.5,+-0.5) through fast (1.5,+-0.6) arcs
+YAW_STALL_FLAT_ARC_PROGRESS_RATIO = 0.68   # Zero flat arc-turn stall penalty once spinning >=68% of commanded yaw rate in right sign
 FLAT_VEL_STALL_PENALTY_WEIGHT = -2.6       # Stronger flat sprint (>1.0s grace) & omni strafe (>0.20s grace) anti-stall restoring 0->3.0 step sprint; 0 on stairs/standing/C5_01!
 FLAT_VEL_STALL_MIN_VY_MPS = 0.25           # Covers pure lateral +-0.3..1.0 & 4-quadrant diagonals (0 on straight flat cruise)
 FLAT_VEL_STALL_VY_PROGRESS_RATIO = 0.72    # Zero lateral stall penalty once |vy| reaches >=72% in right sign (lifts vy=+-1.0 from 86% -> 95%+)
@@ -265,8 +268,8 @@ STAIRS_DOWN_SOFT_DESCENT_WEIGHT = -3.0     # Strong stairs_down guard: >=3-wheel
 STAIRS_DOWN_IMPACT_THRESHOLD_N = 560.0     # Safely above 482 N static robot weight (kills 12 deg roll-cheat) while curbing 650-4598 N slams
 STAIRS_DOWN_IMPACT_SCALE_N = 300.0         # Normalized excess scale for per-wheel landing impact on stairs_down
 STAIRS_DOWN_MAX_VZ_MPS = 0.72              # Clears smooth 0.95 m/s 17cm & 0.65 m/s 24cm steady descent while curbing ballistic plunges & bounces
-STAIRS_DOWN_MAX_LEG_VEL_RAD_S = 4.8        # Sweet-spot calf-velocity ceiling curbing top/bottom landing snaps without softening 30-42 deg shove catch
-STAIRS_DOWN_LEG_VEL_SCALE_RAD_S = 2.3      # Balanced damping scale above 4.8 rad/s cushioning RS04 step-down landings (released >33 deg shove pitch)
+STAIRS_DOWN_MAX_LEG_VEL_RAD_S = 5.2        # Restored 18d calf-velocity ceiling restoring +20 kg down24 & C8_02 shove bracing (released >33 deg)
+STAIRS_DOWN_LEG_VEL_SCALE_RAD_S = 2.5      # Restored 18d damping scale above 5.2 rad/s cushioning RS04 step-down landings (released >33 deg shove pitch)
 WHEEL_IMPACT_RATE_WEIGHT = -0.35           # Direct 200 Hz (5 ms substep) positive contact force-jump (dF+/dt) acoustic thud suppressor
 WHEEL_IMPACT_RATE_THRESHOLD_N = 210.0      # 42 kN/s deadband: zero cost on flat & normal step transfers, sharply curbs 210-920 kN/s slams
 WHEEL_IMPACT_RATE_SCALE_N = 220.0          # Normalized excess scale for substep positive contact force jump (N / 5 ms)
@@ -314,8 +317,10 @@ HIP_TORQUE_NON_SMOOTH_SCALE = 0.25         # Gentle 0.25x straight-stair hip ant
 HIP_TORQUE_NON_SMOOTH_DEADBAND_NM = 15.5   # Clears normal <=15.5 Nm stair lateral bracing while trimming heavy static inward tire clamping
 HIP_TORQUE_DEADBAND_MAX_PENALTY = 5000.0   # Per-env cap bounding extreme collision torque spikes
 FLAT_LEG_TORQUE_STRAIGHT_SCALE = 4.0       # 4.0x thigh/calf torque L2 strictly on steady straight flat cruise locking flat heat <1050/1350/1550
+FLAT_LEG_TORQUE_YAW_STD = 0.20             # Relaxes 4x straight leg-torque penalty cleanly during moving turns (100% unchanged at wz==0)
 FLAT_STEADY_VEL_ERR_STD = 0.0              # Disabled (vel_gate let policy sandbag vx30 to 54-75% to dodge 4x torque/wheel-fight; transient_timer protects launches)
 FLAT_WHEEL_TORQUE_FIGHT_WEIGHT = -0.020    # Clean internal front/rear & L/R wheel torque fighting guard with zero 3.0 m/s speed drag
+FLAT_WHEEL_TORQUE_FIGHT_YAW_STD = 0.08     # Tight yaw gate killing differential-torque fight penalty cleanly by |cmd_wz|>=0.15 (eliminates -2.40 steering killer!)
 FLAT_WHEEL_TORQUE_STAND_FIGHT_SCALE = 15.0 # Settled pure-standstill multiplier killing opposing front/rear wheel-torque couples (keeps kd damping)
 FLAT_WHEEL_TORQUE_STAND_MEAN_SCALE = 25.0  # Settled pure-standstill DC mean wheel-torque quadratic multiplier
 FLAT_WHEEL_TORQUE_STAND_MEAN_HUBER_SCALE = 80.0  # C-inf pseudo-Huber DC torque pull eliminating residual +-0.05 Nm creep (zero slope at 0)
@@ -326,12 +331,12 @@ REGEN_BUS_POWER_THRESHOLD_W = 220.0        # Free <=220 W normal bus regen; shar
 REGEN_BUS_POWER_SCALE_W = 150.0            # Tight total bus regen excess scale
 REGEN_JOINT_POWER_THRESHOLD_W = 90.0       # Free <=90 W single-motor regen; curbs 250-2600 W calf/wheel back-EMF spikes
 REGEN_JOINT_POWER_SCALE_W = 70.0           # Balanced per-joint regen excess scale curbing single-calf landing snaps without inducing stairs_down stall
-REGEN_STAIRS_DOWN_BUS_THRESHOLD_W = 210.0  # Sweet-spot RS04 stairs_down bus threshold keeping S2 <=1 kW without softening shove catch
-REGEN_STAIRS_DOWN_JOINT_THRESHOLD_W = 60.0 # Sweet-spot single-calf downhill regen cap curbing landing snaps without C8_02/20kg endo-flip
+REGEN_STAIRS_DOWN_BUS_THRESHOLD_W = 225.0  # Restored 18d RS04 stairs_down bus threshold preserving +20 kg down24 & C8_02 survival
+REGEN_STAIRS_DOWN_JOINT_THRESHOLD_W = 70.0 # Restored 18d single-calf downhill regen cap preserving +20 kg down24 & C8_02 bracing
 REGEN_POWER_BARRIER_WEIGHT = -1.95         # Gentle +5% over 14o (-1.85) trimming S2 without 14p's -2.15 stiff-calf hard-landing rebound
 REGEN_POWER_BARRIER_LINEAR_KNEE = 1.0      # Quadratic for x <= 1, continuous linear slope 2*x-1 above
 REGEN_POWER_BARRIER_MAX_PENALTY = 140.0    # High cap preserving live gradient past 2000 W single-joint / 3500+ W bus slams
-REGEN_STAIRS_DOWN_TRANSIENT_SCALE = 1.75   # Balanced stairs_down transient regen damping on step-drops (releases >33 deg shove)
+REGEN_STAIRS_DOWN_TRANSIENT_SCALE = 1.55   # Restored 18d stairs_down transient regen damping on step-drops (releases >33 deg shove)
 REGEN_STAIR_TURN_SCALE = 0.45              # Extra compliance headroom strictly during active stair turns (|cmd_wz|>=0.25) unlocking 16/16 zero-fall turns
 REGEN_OVP_BUS_THRESHOLD_W = 440.0          # Tighter C1 48V OVP peak clipper: trims >440 W bus slams while leaving normal descent absorption free
 REGEN_OVP_BUS_SCALE_W = 130.0              # Normalized excess scale above 560 W OVP rail
@@ -438,8 +443,8 @@ FLAT_MOVE_HIP_OUTWARD_L2_EXTRA = 30.0    # Balanced quadratic anti-splay prevent
 FLAT_MOVE_HIP_FRONT_OUTWARD_SCALE = 1.42 # Crisp front-hip outward guard locking 20s 2.0/3.0 m/s trkF<=53.5 cm without static clamping heat
 FLAT_MOVE_HIP_REAR_OUTWARD_SCALE = 1.38  # Rear-hip anti-splay guard holding dry & wet-tile trkR <= 53.5 cm without hip pinching heat
 FLAT_MOVE_HIP_MIN_SPEED_MPS = 0.0        # Active across full flat speed range (standstill through 3.5 m/s)
-FLAT_PURE_YAW_HIP_OUTWARD_SCALE = 0.60   # Soft anti-splay wall scale on flat pure yaw blocking 58-62 cm widening while leaving stairs untouched
-FLAT_PURE_YAW_HIP_OUTWARD_MARGIN_RAD = 0.055  # Free <=53-54 cm stepping track on flat pure yaw; walls off outward splay past 0.055 rad inward
+FLAT_PURE_YAW_HIP_OUTWARD_SCALE = 1.35   # Stronger anti-splay wall scale on flat pure yaw pulling 57-62 cm track cleanly toward <=54 cm (0 on stairs)
+FLAT_PURE_YAW_HIP_OUTWARD_MARGIN_RAD = 0.075  # ~52.5 cm free stepping track on flat pure yaw; walls off outward splay past 0.075 rad inward
 STAIR_UP_HIP_OUTWARD_MARGIN_RAD = 0.0    # Neutral vertical margin (disabled extra wall on stairs_up to restore wet mu045 & C5_04 bracing)
 STAIR_UP_HIP_OUTWARD_L1_EXTRA = 0.0      # Disabled extra stairs_up hip wall restoring full lateral bracing on wet mu045 / split-mu C5_04
 STAIR_UP_HIP_OUTWARD_L2_EXTRA = 0.0      # Disabled extra stairs_up hip wall restoring full lateral bracing on wet mu045 / split-mu C5_04
@@ -467,12 +472,14 @@ FRESH_TRACK_YAW_WIDE_MIN_CMD_RAD_S = 0.15  # Straight cmd_wz=0 keeps 100% narrow
 TRACK_YAW_STAIR_PURE_SCALE = 2.5         # 2.5x (3.75 eff) yaw-tracking strictly during mid-stair pure spot-yaw (C3_05)
 TRACK_YAW_STAIR_MOVING_SCALE = 2.0       # 2.0x (3.00 eff) yaw-tracking during moving stair turns (matching lin_vel 3.05, breaking 5-14% lock)
 TRACK_YAW_STAIR_MOVING_MIN_CMD_RAD_S = 0.20  # Min |cmd_wz| activating stair moving-turn tracking boost
+TRACK_YAW_FLAT_ARC_SCALE = 1.35              # 1.35x (2.36 eff) yaw-tracking strictly on flat/slope moving arc turns (|cmd_wz|>=0.15, cmd_lin>=0.20)
 
 # Wheeled-legged rolling suspension discipline (hold tight posture on flat/slopes/stairs_down without restricting climb)
 FRESH_JOINT_POS_PENALTY_WEIGHT = -0.01       # 1x moving baseline on stairs_up/boxes/rough/wave
 FRESH_FLAT_POSTURE_SCALE = 48.0              # Crisp physical X-POSE suspension lock on local flat (trims 3->0 thigh whip while keeping vx30>=96%)
 FRESH_FLAT_HIGHSPEED_POSTURE_SCALE = 48.0    # Exact 48x parity across 0..3.5 m/s with smooth velocity-aware omni stop handoff
 FRESH_STAND_STILL_POSTURE_SCALE = 48.0       # Exact parity with flat_moving_scale (48.0) eliminating standstill vs rolling equilibrium jump
+FLAT_ARC_TURN_POSTURE_SCALE = 12.0           # Relaxes flat thigh/calf posture lock (48x -> 12x) during moving turns keeping crisp upright cornering without steel lock
 FRESH_FLAT_LATERAL_POSTURE_SCALE = 2.2       # Unlocks crisp side-stepping knee/thigh lift during flat lateral/diagonal strafing (smoothly ramped on stop)
 LOCAL_FLAT_SCAN_X_RANGE_M = (-0.45, 0.55)    # Local wheel-to-nose footprint (20 cm lead ahead of front wheel -> releases 12 steps before Step 1)
 LOCAL_FLAT_SCAN_Y_RANGE_M = (-0.30, 0.30)    # Lateral wheel-track footprint for local flatness check

@@ -32,6 +32,7 @@ from ..config import (
     DROP_RESET_ROLL_MAX_RAD,
     DROP_RESET_VX_RANGE_MPS,
     DROP_RESET_VY_RANGE_MPS,
+    FLAT_ARC_TURN_POSTURE_SCALE,
     FLAT_DIAG_ACTION_DEADBAND,
     FLAT_DIAG_ACTION_WEIGHT,
     FLAT_DIAG_BALANCE_MAX_PENALTY,
@@ -52,6 +53,7 @@ from ..config import (
     FLAT_STAND_ANCHOR_YAW_WEIGHT,
     FLAT_LATERAL_SMOOTHNESS_SCALE,
     FLAT_LEG_TORQUE_STRAIGHT_SCALE,
+    FLAT_LEG_TORQUE_YAW_STD,
     FLAT_MOVE_HIP_FRONT_OUTWARD_SCALE,
     FLAT_OMNI_TOUCHDOWN_SCALE,
     FLAT_PURE_YAW_SMOOTHNESS_SCALE,
@@ -65,6 +67,7 @@ from ..config import (
     FLAT_VEL_STALL_MIN_VY_MPS,
     FLAT_VEL_STALL_VX_PROGRESS_RATIO,
     FLAT_VEL_STALL_VY_PROGRESS_RATIO,
+    FLAT_WHEEL_TORQUE_FIGHT_YAW_STD,
     FLAT_WHEEL_TORQUE_STAND_FIGHT_SCALE,
     FLAT_WHEEL_TORQUE_STAND_MEAN_EPS_NM,
     FLAT_WHEEL_TORQUE_STAND_MEAN_HUBER_SCALE,
@@ -281,6 +284,7 @@ from ..config import (
     STEEP_SLOPE_SPRAWL_MAX_PENALTY,
     STEEP_SLOPE_SPRAWL_SCALE_M,
     THUNDER_WHEEL_RADIUS_M,
+    TRACK_YAW_FLAT_ARC_SCALE,
     TRACK_YAW_STAIR_MOVING_MIN_CMD_RAD_S,
     TRACK_YAW_STAIR_MOVING_SCALE,
     TRACK_YAW_STAIR_PURE_SCALE,
@@ -295,6 +299,9 @@ from ..config import (
     WHEEL_IMPACT_RATE_THRESHOLD_N,
     WHEEL_SLIP_DEADBAND_MPS,
     WHEEL_SLIP_SCREE_DEADBAND_MPS,
+    WHEEL_SLIP_TURN_DEADBAND_MPS,
+    YAW_STALL_FLAT_ARC_PROGRESS_RATIO,
+    YAW_STALL_FLAT_ARC_SCALE,
     YAW_STALL_FLAT_HIGH_YAW_SCALE,
     YAW_STALL_MAX_LIN_CMD_MPS,
     YAW_STALL_MIN_CMD_RAD_S,
@@ -615,6 +622,9 @@ def track_ang_vel_z_dual_exp(
     stair_pure_yaw_scale: float = TRACK_YAW_STAIR_PURE_SCALE,
     stair_moving_yaw_scale: float = TRACK_YAW_STAIR_MOVING_SCALE,
     stair_moving_min_cmd: float = TRACK_YAW_STAIR_MOVING_MIN_CMD_RAD_S,
+    flat_arc_yaw_scale: float = TRACK_YAW_FLAT_ARC_SCALE,
+    flat_arc_min_cmd: float = 0.15,
+    flat_arc_min_lin: float = 0.20,
     command_name: str = "base_velocity",
     asset_cfg: SceneEntityCfg = SceneEntityCfg("robot"),
 ) -> torch.Tensor:
@@ -624,11 +634,13 @@ def track_ang_vel_z_dual_exp(
     100% pure narrow Gaussian stiffness, while large step-jump yaw commands blend ``wide_weight``
     of the wide basin for instant 60-80 ms standstill launch. On stairs, multiplies tracking reward by
     ``stair_pure_yaw_scale`` (2.5x) during pure spot-yaw turns and by ``stair_moving_yaw_scale`` (2.0x)
-    during moving stair turns (``|cmd_wz| >= stair_moving_min_cmd``) to break the 5-14% lock without
-    affecting flat or straight stair climbing.
+    during moving stair turns (``|cmd_wz| >= stair_moving_min_cmd``). On flat/slopes, multiplies by
+    ``flat_arc_yaw_scale`` (1.35x) strictly during moving arc turns (``|cmd_wz| >= 0.15`` and
+    ``||cmd_xy|| >= 0.20``) so gentle navigation steering and fast curves track crisply.
     """
     asset = env.scene[asset_cfg.name]
-    cmd_wz = env.command_manager.get_command(command_name)[:, 2]
+    cmd = env.command_manager.get_command(command_name)
+    cmd_wz = cmd[:, 2]
     act_wz = tensor(asset.data.root_ang_vel_b)[:, 2]
     err_sq = torch.square(cmd_wz - act_wz)
     if float(wide_min_cmd) > 0.0:
@@ -641,7 +653,11 @@ def track_ang_vel_z_dual_exp(
     wide = torch.exp(-err_sq / (float(wide_std) ** 2))
     rew = (1.0 - w_wide) * narrow + w_wide * wide
     if (
-        (float(stair_pure_yaw_scale) != 1.0 or float(stair_moving_yaw_scale) != 1.0)
+        (
+            float(stair_pure_yaw_scale) != 1.0
+            or float(stair_moving_yaw_scale) != 1.0
+            or float(flat_arc_yaw_scale) != 1.0
+        )
         and hasattr(env, "num_envs")
         and hasattr(env, "device")
     ):
@@ -649,10 +665,21 @@ def track_ang_vel_z_dual_exp(
         pure_yaw = _pure_yaw_cmd_mask(env, command_name)
         on_stair_pure = on_stairs & pure_yaw
         on_stair_moving = on_stairs & (~pure_yaw) & (cmd_wz.abs() >= float(stair_moving_min_cmd))
+        cmd_lin = torch.linalg.vector_norm(cmd[:, :2], dim=1) if cmd.shape[1] >= 2 else cmd[:, 0].abs()
+        on_flat_arc = (
+            (~on_stairs)
+            & (~pure_yaw)
+            & (cmd_wz.abs() >= float(flat_arc_min_cmd))
+            & (cmd_lin >= float(flat_arc_min_lin))
+        )
         scale = torch.where(
             on_stair_pure,
             float(stair_pure_yaw_scale),
-            torch.where(on_stair_moving, float(stair_moving_yaw_scale), 1.0),
+            torch.where(
+                on_stair_moving,
+                float(stair_moving_yaw_scale),
+                torch.where(on_flat_arc, float(flat_arc_yaw_scale), 1.0),
+            ),
         )
         rew = rew * scale
     return rew
@@ -963,6 +990,31 @@ def _omni_relax_alphas(
     return alpha_lat, alpha_yaw, cmd, eff_vy, eff_wz
 
 
+def _arc_turn_relax_alpha(
+    env,
+    command_name: str,
+    yaw_lo: float = 0.10,
+    yaw_hi: float = 0.25,
+    lin_lo: float = 0.15,
+    lin_hi: float = 0.25,
+    act_scale: float = OMNI_VEL_HANDOFF_ACT_SCALE,
+    dtype: torch.dtype | None = None,
+) -> torch.Tensor:
+    """Return smooth [0, 1] relaxation ramp strictly for moving arc turns (eff_lin_xy>=0.15 & eff_wz>=0.10).
+
+    Strictly 0.0 on pure standstill, straight cruising (wz==0), and pure spot-yaw (lin_xy==0).
+    """
+    cmd, _, eff_wz, eff_lin_xy = _effective_omni_motion(env, command_name, act_scale=act_scale)
+    out_dt = cmd.dtype if dtype is None else dtype
+    if cmd.shape[1] < 3:
+        return torch.zeros(cmd.shape[0], device=cmd.device, dtype=out_dt)
+    yaw_span = max(float(yaw_hi) - float(yaw_lo), 1.0e-3)
+    lin_span = max(float(lin_hi) - float(lin_lo), 1.0e-3)
+    yaw_on = ((eff_wz - float(yaw_lo)) / yaw_span).clamp(0.0, 1.0)
+    lin_on = ((eff_lin_xy - float(lin_lo)) / lin_span).clamp(0.0, 1.0)
+    return (yaw_on * lin_on).to(dtype=out_dt)
+
+
 def _locally_flat_ground_mask(
     env,
     x_range: tuple[float, float] = LOCAL_FLAT_SCAN_X_RANGE_M,
@@ -1070,7 +1122,8 @@ def _flat_rolling_lock_gate(
     if float(max_vy_mps) > 0.0:
         gate = gate * (1.0 - alpha_lat)
     if cmd.shape[1] >= 3:
-        gate = gate * (1.0 - alpha_yaw)
+        alpha_arc = _arc_turn_relax_alpha(env, command_name, dtype=dtype)
+        gate = gate * (1.0 - alpha_yaw) * (1.0 - alpha_arc)
     if float(shove_tilt_deg) > 0.0:
         scene = getattr(env, "scene", None)
         robot = None
@@ -1330,6 +1383,7 @@ def flat_rolling_posture_l1(env, asset_cfg, command_name='base_velocity', flat_m
                             stairs_up_scale=1.0,
                             stand_cmd_idxs=(0, 1, 2), l2_scale=0.0, pure_yaw_scale=None,
                             flat_lateral_scale=None, flat_lateral_min_vy=0.20,
+                            arc_turn_scale=None,
                             flat_shove_tilt_deg=0.0, flat_shove_floor_scale=16.0,
                             flat_highspeed_scale=0.0, flat_highspeed_min_mps=1.0,
                             flat_highspeed_full_mps=2.0,
@@ -1426,6 +1480,10 @@ def flat_rolling_posture_l1(env, asset_cfg, command_name='base_velocity', flat_m
         slope_scale_t = slope_scale_t + alpha_lat * (torch.minimum(slope_scale_t, lat_t) - slope_scale_t)
         scree_scale_t = scree_scale_t + alpha_lat * (torch.minimum(scree_scale_t, lat_t) - scree_scale_t)
         stand_scale_t = stand_scale_t + alpha_lat * (torch.minimum(stand_scale_t, lat_t) - stand_scale_t)
+    if arc_turn_scale is not None and full_cmd.shape[1] >= 3:
+        alpha_arc = _arc_turn_relax_alpha(env, command_name, dtype=dev.dtype)
+        arc_t = torch.full_like(flat_scale_t, float(arc_turn_scale))
+        flat_scale_t = flat_scale_t + alpha_arc * (torch.minimum(flat_scale_t, arc_t) - flat_scale_t)
     if float(flat_shove_tilt_deg) > 0.0 and grav_raw is not None:
         g_s = tensor(grav_raw)
         tilt_s = torch.atan2(torch.hypot(g_s[:, 0], g_s[:, 1]), (-g_s[:, 2]).clamp_min(1.0e-6))
@@ -1657,11 +1715,16 @@ def smooth_leg_symmetry_l2(env, asset_cfg, command_name='base_velocity', lateral
             else cmd.square().sum(dim=1)
         )
     lat_gate = torch.exp(-lat_sq / (float(lateral_std) ** 2))
+    if full_cmd.shape[1] >= 3:
+        alpha_arc = _arc_turn_relax_alpha(env, command_name, dtype=lat_gate.dtype)
+        lat_gate = lat_gate * (1.0 - 0.85 * alpha_arc)
     if float(flat_highspeed_min_gate) > 0.0 and full_cmd.shape[1] >= 2:
         on_flat_sym = _terrain_type_mask(env, ('flat',))
         lin_spd = torch.linalg.vector_norm(full_cmd[:, :2], dim=1)
         hs_ramp = ((lin_spd - float(flat_highspeed_min_speed_mps) * 0.8) / max(float(flat_highspeed_min_speed_mps) * 0.6, 0.1)).clamp(0.0, 1.0)
         not_strafing = eff_vy < float(flat_highspeed_max_vy_mps)
+        if full_cmd.shape[1] >= 3:
+            not_strafing = not_strafing & (eff_wz < 0.15)
         hs_floor = torch.where(on_flat_sym & not_strafing, float(flat_highspeed_min_gate) * hs_ramp, 0.0)
         lat_gate = torch.maximum(lat_gate, hs_floor)
     pure_yaw = None
@@ -2535,7 +2598,8 @@ def hip_deviation_l1(env, asset_cfg, command_name='base_velocity', lateral_cmd_i
                 if full_cmd.shape[1] >= 3:
                     py_lin_gate = ((0.25 - eff_lin_xy) / 0.05).clamp(0.0, 1.0)
                     py_weight = (((eff_wz - 0.10) / 0.15).clamp(0.0, 1.0) * py_lin_gate).to(dtype=q.dtype)
-                    fm_mask = fm_mask * (1.0 - py_weight)
+                    alpha_arc_h = _arc_turn_relax_alpha(env, command_name, dtype=q.dtype)
+                    fm_mask = fm_mask * (1.0 - py_weight) * (1.0 - 0.65 * alpha_arc_h)
                 fm_mask = fm_mask.unsqueeze(1)
                 axle_mult = None
                 if float(flat_move_rear_outward_scale) != 1.0 or float(flat_move_front_outward_scale) != 1.0:
@@ -2619,6 +2683,8 @@ def hip_deviation_l1(env, asset_cfg, command_name='base_velocity', lateral_cmd_i
                 if float(flat_move_max_vy_mps) > 0.0
                 else torch.ones(q.shape[0], device=q.device, dtype=torch.bool)
             )
+            if full_cmd.shape[1] >= 3:
+                not_strafing_hs = not_strafing_hs & (eff_wz < 0.15)
             on_flat_hs = (
                 _terrain_type_mask(env, ('flat',))
                 & (torch.linalg.vector_norm(full_cmd[:, :2], dim=1) >= 1.2)
@@ -3872,6 +3938,8 @@ def wheel_slip_l2(
     axis_signs: tuple[float, ...] = URDF_WHEEL_AXIS_SIGNS,
     deadband: float = WHEEL_SLIP_DEADBAND_MPS,
     scree_deadband: float | None = None,
+    turn_deadband: float | None = None,
+    command_name: str = "base_velocity",
     force_threshold: float = 10.0,
 ) -> torch.Tensor:
     """Penalize grounded wheel rim speed vs hub ground speed excess beyond deadband."""
@@ -3904,6 +3972,22 @@ def wheel_slip_l2(
             torch.full((wheel_vel.shape[0],), float(scree_deadband), device=wheel_vel.device, dtype=wheel_vel.dtype),
             torch.full((wheel_vel.shape[0],), float(deadband), device=wheel_vel.device, dtype=wheel_vel.dtype),
         ).unsqueeze(1)
+    if turn_deadband is not None and float(turn_deadband) > float(deadband):
+        cmd_mgr = getattr(env, "command_manager", None)
+        get_cmd = getattr(cmd_mgr, "get_command", None) if cmd_mgr is not None else None
+        if callable(get_cmd):
+            try:
+                cmd_ws = get_cmd(command_name)
+            except Exception:
+                cmd_ws = None
+            if cmd_ws is not None and cmd_ws.shape[1] >= 3:
+                turning_ws = (cmd_ws[:, 2].abs() >= 0.20).unsqueeze(1)
+                turn_t = torch.where(
+                    turning_ws,
+                    torch.full((wheel_vel.shape[0], 1), float(turn_deadband), device=wheel_vel.device, dtype=wheel_vel.dtype),
+                    torch.full((wheel_vel.shape[0], 1), float(deadband), device=wheel_vel.device, dtype=wheel_vel.dtype),
+                )
+                eff_deadband = torch.maximum(eff_deadband, turn_t) if isinstance(eff_deadband, torch.Tensor) else turn_t
     slip = (rim_vel_x - hub_vel_x).abs() - eff_deadband
     excess_slip_sq = slip.clamp_min(0.0).square()
     sensor_data = env.scene.sensors[sensor_cfg.name].data
@@ -3964,15 +4048,22 @@ def _flat_steady_straight_gate(
     dtype: torch.dtype,
     vel_err_std: float = FLAT_STEADY_VEL_ERR_STD,
     exempt_standstill: bool = False,
+    yaw_straight_std: float | None = None,
 ) -> torch.Tensor:
     """Return [0, 1] gate active strictly on flat straight steady cruising (relaxes during launches/turns/braking).
 
     When ``exempt_standstill=True``, disables the gate on pure zero commands (``||cmd|| < 0.05``) so
     4x thigh/calf torque-savings penalties cannot push resting knees toward straight-leg buckling.
+    When ``yaw_straight_std`` is provided, uses an independent tight yaw Gaussian ``(cmd_wz / yaw_straight_std)^2``
+    so differential-steering turns (including gentle 0.2-0.5 rad/s navigation turns) pay zero straight-fight cost.
     """
     cmd = env.command_manager.get_command(command_name)
-    lat_sq = cmd[:, 1].square() + (0.5 * cmd[:, 2]).square()
-    straight_gate = torch.exp(-lat_sq / (float(lateral_std) ** 2)).to(dtype)
+    if yaw_straight_std is not None and float(yaw_straight_std) > 0.0 and cmd.shape[1] >= 3:
+        norm_lat_sq = (cmd[:, 1] / float(lateral_std)).square() + (cmd[:, 2] / float(yaw_straight_std)).square()
+        straight_gate = torch.exp(-norm_lat_sq).to(dtype)
+    else:
+        lat_sq = cmd[:, 1].square() + (0.5 * cmd[:, 2]).square()
+        straight_gate = torch.exp(-lat_sq / (float(lateral_std) ** 2)).to(dtype)
     on_flat = _terrain_type_mask(env, ('flat',)).to(dtype)
     not_transient = torch.ones_like(straight_gate)
     cmd_manager = getattr(env, "command_manager", None)
@@ -4015,6 +4106,7 @@ def terrain_aware_leg_torques_l2(
     command_name: str = "base_velocity",
     flat_straight_scale: float = FLAT_LEG_TORQUE_STRAIGHT_SCALE,
     lateral_std: float = 0.35,
+    yaw_straight_std: float | None = FLAT_LEG_TORQUE_YAW_STD,
 ) -> torch.Tensor:
     """Squared thigh/calf torque with extra discipline strictly on steady straight flat cruising.
 
@@ -4027,7 +4119,9 @@ def terrain_aware_leg_torques_l2(
     raw = tau.square().sum(dim=1)
     if float(flat_straight_scale) <= 1.0:
         return raw
-    gate = _flat_steady_straight_gate(env, command_name, lateral_std, raw.dtype, exempt_standstill=False)
+    gate = _flat_steady_straight_gate(
+        env, command_name, lateral_std, raw.dtype, exempt_standstill=False, yaw_straight_std=yaw_straight_std
+    )
     return raw * (1.0 + (float(flat_straight_scale) - 1.0) * gate)
 
 
@@ -4037,6 +4131,7 @@ def flat_wheel_torque_fight_l2(
     command_name: str = "base_velocity",
     axis_signs: tuple[float, ...] = URDF_WHEEL_AXIS_SIGNS,
     lateral_std: float = 0.35,
+    yaw_straight_std: float | None = FLAT_WHEEL_TORQUE_FIGHT_YAW_STD,
     max_penalty: float = 200.0,
     stand_fight_scale: float = FLAT_WHEEL_TORQUE_STAND_FIGHT_SCALE,
     stand_mean_torque_scale: float = FLAT_WHEEL_TORQUE_STAND_MEAN_SCALE,
@@ -4090,7 +4185,9 @@ def flat_wheel_torque_fight_l2(
                     stand_cost = stand_cost + float(stand_mean_huber_scale) * (4.0 * huber_dc)
                 var_cost = torch.where(is_settled, stand_cost, var_cost)
     var_cost = var_cost.clamp(max=float(max_penalty))
-    gate = _flat_steady_straight_gate(env, command_name, lateral_std, var_cost.dtype)
+    gate = _flat_steady_straight_gate(
+        env, command_name, lateral_std, var_cost.dtype, yaw_straight_std=yaw_straight_std
+    )
     return gate * var_cost
 
 
@@ -5116,13 +5213,17 @@ def yaw_stall_penalty_l2(
     stair_scale: float = YAW_STALL_STAIR_SCALE,
     stair_target_progress_ratio: float = YAW_STALL_STAIR_PROGRESS_RATIO,
     stair_moving_scale: float = YAW_STALL_STAIR_MOVING_SCALE,
+    flat_arc_scale: float = YAW_STALL_FLAT_ARC_SCALE,
+    flat_arc_progress_ratio: float = YAW_STALL_FLAT_ARC_PROGRESS_RATIO,
+    flat_arc_min_yaw: float = 0.20,
     grace_steps: int = 10,
     transient_grace_s: float = 0.20,
 ) -> torch.Tensor:
-    """Penalize freezing or wrong-sign twitching on pure yaw commands AND moving stair turns after 200 ms grace.
+    """Penalize freezing or wrong-sign twitching on pure yaw, moving stair turns, AND flat/slope moving arc turns.
 
-    Uses full 1.0x weight on normal flat/slope pure yaw, ``flat_high_yaw_scale`` (1.5x) strictly on flat
-    high-rate pure yaw (``|cmd_wz| >= 1.75`` rad/s, unlocking +-2.0 without disturbing C5_01 or stairs),
+    Uses full 1.0x weight on normal flat/slope pure yaw, ``flat_high_yaw_scale`` (1.5x) on flat high-rate
+    pure yaw (``|cmd_wz| >= 1.75`` rad/s), ``flat_arc_scale`` (2.2x) on flat/slope moving arc turns
+    (``|cmd_wz| >= 0.20``, ``||cmd_xy|| >= 0.25``, zero penalty once ``>= 68%`` tracking is reached),
     ``stair_scale`` (2.5x) on mid-stair pure spot yaw, and ``stair_moving_scale`` (1.5x) on moving stair turns.
     """
     cmd = env.command_manager.get_command(command_name)
@@ -5134,12 +5235,22 @@ def yaw_stall_penalty_l2(
     moving_stair_active = (
         on_stairs & (cmd_wz_abs > float(min_yaw_cmd)) & (cmd_lin >= float(max_lin_cmd)) & (float(stair_moving_scale) > 0.0)
     )
-    active = pure_active | moving_stair_active
+    flat_arc_active = (
+        (~on_stairs)
+        & (cmd_wz_abs >= float(flat_arc_min_yaw))
+        & (cmd_lin >= float(max_lin_cmd))
+        & (float(flat_arc_scale) > 0.0)
+    )
+    active = pure_active | moving_stair_active | flat_arc_active
 
     eff_ratio = torch.where(
         on_stairs,
         torch.full_like(cmd_wz_abs, float(stair_target_progress_ratio)),
-        torch.full_like(cmd_wz_abs, float(target_progress_ratio)),
+        torch.where(
+            flat_arc_active,
+            torch.full_like(cmd_wz_abs, float(flat_arc_progress_ratio)),
+            torch.full_like(cmd_wz_abs, float(target_progress_ratio)),
+        ),
     )
     data = env.scene["robot"].data
     act_wz = tensor(data.root_ang_vel_b)[:, 2]
@@ -5169,7 +5280,11 @@ def yaw_stall_penalty_l2(
         & _terrain_type_mask(env, ("flat",))
         & (float(flat_high_yaw_scale) != 1.0)
     )
-    non_stair_scale = torch.where(flat_hi_yaw, float(flat_high_yaw_scale), 1.0)
+    non_stair_scale = torch.where(
+        flat_arc_active,
+        float(flat_arc_scale),
+        torch.where(flat_hi_yaw, float(flat_high_yaw_scale), 1.0),
+    )
     terrain_scale = torch.where(
         moving_stair_active,
         float(stair_moving_scale),

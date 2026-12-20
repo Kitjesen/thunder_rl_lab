@@ -49,6 +49,7 @@ from .config import (
     DROP_RESET_VX_RANGE_MPS,
     DROP_RESET_VY_RANGE_MPS,
     EVAL_TERRAIN_MAP,
+    FLAT_ARC_TURN_POSTURE_SCALE,
     FLAT_DIAG_ACTION_DEADBAND,
     FLAT_DIAG_ACTION_WEIGHT,
     FLAT_DIAG_BALANCE_MAX_PENALTY,
@@ -71,6 +72,7 @@ from .config import (
     FLAT_HIGHSPEED_HIP_MIN_SCALE,
     FLAT_LATERAL_SMOOTHNESS_SCALE,
     FLAT_LEG_TORQUE_STRAIGHT_SCALE,
+    FLAT_LEG_TORQUE_YAW_STD,
     FLAT_MOVE_HIP_FRONT_OUTWARD_SCALE,
     FLAT_MOVE_HIP_MIN_SPEED_MPS,
     FLAT_MOVE_HIP_OUTWARD_L1_EXTRA,
@@ -93,6 +95,7 @@ from .config import (
     FLAT_VEL_STALL_VX_PROGRESS_RATIO,
     FLAT_VEL_STALL_VY_PROGRESS_RATIO,
     FLAT_WHEEL_TORQUE_FIGHT_WEIGHT,
+    FLAT_WHEEL_TORQUE_FIGHT_YAW_STD,
     FLAT_WHEEL_TORQUE_STAND_FIGHT_SCALE,
     FLAT_WHEEL_TORQUE_STAND_MEAN_EPS_NM,
     FLAT_WHEEL_TORQUE_STAND_MEAN_HUBER_SCALE,
@@ -421,6 +424,7 @@ from .config import (
     TERRAIN_BASE_FRICTION,
     TERRAIN_SCHEMA,
     THUNDER_WHEEL_RADIUS_M,
+    TRACK_YAW_FLAT_ARC_SCALE,
     TRACK_YAW_STAIR_MOVING_MIN_CMD_RAD_S,
     TRACK_YAW_STAIR_MOVING_SCALE,
     TRACK_YAW_STAIR_PURE_SCALE,
@@ -448,7 +452,10 @@ from .config import (
     WHEEL_SLIP_DEADBAND_MPS,
     WHEEL_SLIP_L2_WEIGHT,
     WHEEL_SLIP_SCREE_DEADBAND_MPS,
+    WHEEL_SLIP_TURN_DEADBAND_MPS,
     WHEEL_VISCOUS_FRICTION_NMS_RAD,
+    YAW_STALL_FLAT_ARC_PROGRESS_RATIO,
+    YAW_STALL_FLAT_ARC_SCALE,
     YAW_STALL_FLAT_HIGH_YAW_SCALE,
     YAW_STALL_MAX_LIN_CMD_MPS,
     YAW_STALL_MIN_CMD_RAD_S,
@@ -615,13 +622,15 @@ class FreshRewardsCfg(RewardsCfg):
                 'wide_min_cmd':FRESH_TRACK_YAW_WIDE_MIN_CMD_RAD_S,
                 'stair_pure_yaw_scale':TRACK_YAW_STAIR_PURE_SCALE,
                 'stair_moving_yaw_scale':TRACK_YAW_STAIR_MOVING_SCALE,
-                'stair_moving_min_cmd':TRACK_YAW_STAIR_MOVING_MIN_CMD_RAD_S})
+                'stair_moving_min_cmd':TRACK_YAW_STAIR_MOVING_MIN_CMD_RAD_S,
+                'flat_arc_yaw_scale':TRACK_YAW_FLAT_ARC_SCALE})
     lin_vel_z_l2=RewardTermCfg(func=go2_rewards.lin_vel_z_l2,weight=-2.)
     # Scaled for 49.15 kg Thunder V5 (120 Nm legs, 17 Nm wheels); thigh/calf add 4x straight flat cruise
     # discipline, hips use 8 Nm deadband + 2x flat scale, and flat wheels penalize opposing torque fight.
     joint_torques_l2=RewardTermCfg(func=mdp.terrain_aware_leg_torques_l2,weight=FRESH_JOINT_TORQUES_L2_WEIGHT,
         params={'asset_cfg':THIGH_CALF,'command_name':'base_velocity',
-                'flat_straight_scale':FLAT_LEG_TORQUE_STRAIGHT_SCALE,'lateral_std':FRESH_HIP_LATERAL_STD})
+                'flat_straight_scale':FLAT_LEG_TORQUE_STRAIGHT_SCALE,'lateral_std':FRESH_HIP_LATERAL_STD,
+                'yaw_straight_std':FLAT_LEG_TORQUE_YAW_STD})
     hip_torque_deadband_l2=RewardTermCfg(func=mdp.hip_torque_deadband_l2,weight=HIP_TORQUE_DEADBAND_WEIGHT,
         params={'asset_cfg':HIPS,'command_name':'base_velocity','deadband_nm':HIP_TORQUE_DEADBAND_NM,
                 'lateral_std':FRESH_HIP_LATERAL_STD,'flat_scale':HIP_TORQUE_FLAT_SCALE,
@@ -632,6 +641,7 @@ class FreshRewardsCfg(RewardsCfg):
     flat_wheel_torque_fight_l2=RewardTermCfg(func=mdp.flat_wheel_torque_fight_l2,weight=FLAT_WHEEL_TORQUE_FIGHT_WEIGHT,
         params={'asset_cfg':WHEELS,'command_name':'base_velocity','axis_signs':URDF_WHEEL_AXIS_SIGNS,
                 'lateral_std':FRESH_HIP_LATERAL_STD,
+                'yaw_straight_std':FLAT_WHEEL_TORQUE_FIGHT_YAW_STD,
                 'stand_fight_scale':FLAT_WHEEL_TORQUE_STAND_FIGHT_SCALE,
                 'stand_mean_torque_scale':FLAT_WHEEL_TORQUE_STAND_MEAN_SCALE,
                 'stand_mean_huber_scale':FLAT_WHEEL_TORQUE_STAND_MEAN_HUBER_SCALE,
@@ -811,6 +821,7 @@ class FreshRewardsCfg(RewardsCfg):
                 'stairs_up_scale':FRESH_STAIRS_UP_POSTURE_SCALE,
                 'l2_scale':FRESH_POSTURE_L2_SCALE,'pure_yaw_scale':FRESH_PURE_YAW_POSTURE_SCALE,
                 'flat_lateral_scale':FRESH_FLAT_LATERAL_POSTURE_SCALE,
+                'arc_turn_scale':FLAT_ARC_TURN_POSTURE_SCALE,
                 'flat_shove_tilt_deg':FLAT_ROLLING_LOCK_SHOVE_TILT_DEG,
                 'flat_highspeed_scale':FRESH_FLAT_HIGHSPEED_POSTURE_SCALE,
                 'stairs_pitch_comp_front':STAIRS_POSTURE_PITCH_COMP_FRONT,
@@ -933,6 +944,7 @@ class FreshRewardsCfg(RewardsCfg):
         params={'asset_cfg':WHEEL_SLIP_ROBOT,'sensor_cfg':WHEEL_CONTACTS,
                 'wheel_radius':THUNDER_WHEEL_RADIUS_M,'axis_signs':URDF_WHEEL_AXIS_SIGNS,
                 'deadband':WHEEL_SLIP_DEADBAND_MPS,'scree_deadband':WHEEL_SLIP_SCREE_DEADBAND_MPS,
+                'turn_deadband':WHEEL_SLIP_TURN_DEADBAND_MPS,'command_name':'base_velocity',
                 'force_threshold':FRESH_WHEEL_CONTACT_THRESHOLD_N})
     airborne_wheel_spin_l2=RewardTermCfg(func=mdp.airborne_wheel_spin_l2,weight=AIRBORNE_WHEEL_SPIN_L2_WEIGHT,
         params={'asset_cfg':WHEELS,'sensor_cfg':WHEEL_CONTACTS,'command_name':'base_velocity',
@@ -980,7 +992,9 @@ class FreshRewardsCfg(RewardsCfg):
                 'flat_high_yaw_scale':YAW_STALL_FLAT_HIGH_YAW_SCALE,
                 'stair_scale':YAW_STALL_STAIR_SCALE,
                 'stair_target_progress_ratio':YAW_STALL_STAIR_PROGRESS_RATIO,
-                'stair_moving_scale':YAW_STALL_STAIR_MOVING_SCALE})
+                'stair_moving_scale':YAW_STALL_STAIR_MOVING_SCALE,
+                'flat_arc_scale':YAW_STALL_FLAT_ARC_SCALE,
+                'flat_arc_progress_ratio':YAW_STALL_FLAT_ARC_PROGRESS_RATIO})
     flat_vel_stall_penalty_l2=RewardTermCfg(func=mdp.flat_vel_stall_penalty_l2,weight=FLAT_VEL_STALL_PENALTY_WEIGHT,
         params={'command_name':'base_velocity',
                 'min_vy_mps':FLAT_VEL_STALL_MIN_VY_MPS,
