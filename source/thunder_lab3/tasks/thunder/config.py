@@ -13,7 +13,7 @@ import numpy as np
 import torch
 
 # Release version, task & schema identifiers
-VERSION = "0.0.18k"
+VERSION = "0.0.18l"
 LOCOMOTION_TASK_ID = "Thunder-Locomotion-v0"
 LEGACY_TASK_ID = "Thunder-Newpose-Newton3-v0"
 EXPERIMENT_NAME = "thunder_locomotion"
@@ -137,7 +137,7 @@ WHEEL_JOINT_FRICTION_RANGE_NM = (0.0, 0.30)  # RS02 planetary gearbox Coulomb dr
 PUSH_VEL_RANGE_MPS = 0.8                   # Stronger linear push recovery (+-0.8 m/s)
 PUSH_ANG_RANGE_RAD_S = 0.9                 # Stronger angular impulse recovery (+-0.9 rad/s)
 STAIR_SHOVE_INTERVAL_S = (3.5, 6.0)        # Targeted stair shove / riser-snag external disturbance cadence (s)
-STAIR_SHOVE_DOWN_PROB = 0.44               # Extra C8_02 downhill shove density preventing late checkpoint regression (18g_m1001)
+STAIR_SHOVE_DOWN_PROB = 0.50               # Reinforced C8_02 downhill shove density locking zero-fall forward-catch reflex
 STAIR_SHOVE_UP_PROB = 0.25                 # Uphill riser-snag & lateral shove probability (C8_04 / C8_01 parity)
 ACTION_DELAY_MAX_STEPS = 2                 # 0..40 ms motor CAN TX / execution latency @ 50 Hz
 ACTION_PACKET_DROP_PROB = 0.0              # Disabled (4% drops in 14b inflated 2.0 m/s flat heat 1293->2088 & slowed stairs)
@@ -166,12 +166,12 @@ STANDSTILL_TO_SPRINT_MAX_MPS = 3.8
 STANDSTILL_TO_STRAFE_SNAP_PROB = 0.28      # Direct (0,0,0) -> (0,+-0.30..1.00,0) flat standstill-to-strafe snap eliminating |vy|>0.6 in-place twitch
 STANDSTILL_TO_STRAFE_MIN_MPS = 0.30
 STANDSTILL_TO_STRAFE_MAX_MPS = 1.00
-FLAT_LOW_SPEED_BAND_PROB = 0.14            # 14% of flat non-burst moving resamples sample straight [0.25, 1.15] m/s
+FLAT_LOW_SPEED_BAND_PROB = 0.12            # 12% of flat non-burst moving resamples sample straight [0.25, 1.15] m/s
 FLAT_LOW_SPEED_RANGE_MPS = (0.25, 1.15)    # Exact overlap band with stair commands (0.3/0.6/0.8/1.0 m/s) eliminating flat crouch & phantom-wall retreat
-FLAT_OMNI_STRAFE_PROB = 0.22               # 22% of flat non-burst moving resamples cover pure lateral +-0.25..1.00 & 4-quadrant diagonals
+FLAT_OMNI_STRAFE_PROB = 0.18               # 18% of flat non-burst moving resamples cover pure lateral +-0.25..1.00 & 4-quadrant diagonals
 FLAT_PURE_YAW_BAND_PROB = 0.16             # 16% of flat non-burst moving resamples cover full +-0.35..2.20 rad/s pure-yaw spectrum
 FLAT_HIGH_SPEED_STRAIGHT_PROB = 0.14       # 14% pure straight flat sprints (vx=+2.0..+3.6 / -2.0..-1.5, vy=wz=0) immunizing (v=0,cmd=3.0) step launch!
-FLAT_ARC_TURN_PROB = 0.22                  # 22% dedicated bidirectional flat arc turns (vx in [+0.25,+2.20]/[-1.20,-0.25], 50% gentle nav wz=+-0.20..0.70 + 50% sharp +-0.70..1.30)
+FLAT_ARC_TURN_PROB = 0.28                  # 28% dedicated bidirectional flat arc turns (60% fast [0.90,2.20] + 40% gentle [0.25,0.90], wz=+-0.20..1.30)
 OMNI_TO_STOP_SNAP_PROB = 0.24              # 24% of flat resamples from active lateral/pure-yaw snap directly to (0,0,0) for velvet zero-jolt stops
 FLAT_LONG_STANDSTILL_PROB = 0.45           # Extend 45% of flat standstill holds to 6.5-10.5 s exposing late t>6.5 s +20 kg creep/buckling
 FLAT_LONG_STANDSTILL_FRESH_PROB = 0.08     # 8% of flat non-burst moving resamples snap directly to pure (0,0,0) for 6.5-10.5 s long hold
@@ -240,7 +240,7 @@ YAW_STALL_FLAT_HIGH_YAW_SCALE = 1.50       # Flat-only 1.5x (-2.25 eff) boost st
 YAW_STALL_STAIR_SCALE = 2.5                # Strong 2.5x (-3.75) stair spot-yaw unlock breaking mid-stair riser freeze
 YAW_STALL_STAIR_PROGRESS_RATIO = 0.65      # Require >=65% commanded yaw rate on stairs (blocks 4-wheel scrubbing trap on gentle 0.5-0.6 rad/s & 24 cm turns)
 YAW_STALL_STAIR_MOVING_SCALE = 1.5         # 1.5x (-2.25) stair moving-turn stall guard breaking the 5-14% moving-stair-turn lock (0 on flat)
-YAW_STALL_FLAT_ARC_SCALE = 2.2             # 2.2x (-3.30 eff) flat/slope moving-turn anti-stall breaking wz=0% lock on nav (0.5,+-0.5) through fast (1.5,+-0.6) arcs
+YAW_STALL_FLAT_ARC_SCALE = 3.2             # 3.2x (-4.80 eff) flat/slope moving-turn anti-stall sweeping MoE arc boundary past vx=1.0..2.2 m/s
 YAW_STALL_FLAT_ARC_PROGRESS_RATIO = 0.68   # Zero flat arc-turn stall penalty once spinning >=68% of commanded yaw rate in right sign
 FLAT_VEL_STALL_PENALTY_WEIGHT = -2.6       # Stronger flat sprint (>1.0s grace) & omni strafe (>0.20s grace) anti-stall restoring 0->3.0 step sprint; 0 on stairs/standing/C5_01!
 FLAT_VEL_STALL_MIN_VY_MPS = 0.25           # Covers pure lateral +-0.3..1.0 & 4-quadrant diagonals (0 on straight flat cruise)
@@ -456,7 +456,7 @@ FRESH_STAIR_YAW_MAX_ROLL_DEG = 13.5      # Crisp level-chassis guard (<=13.5 deg
 FRESH_FLAT_ORIENTATION_L2_WEIGHT = -21.0 # Flat-only gimbal levelness keeping roll/pitch <=1.2 deg during strafe/yaw & stops (0 on slopes/steps)
 FRESH_FLAT_ORIENTATION_L1_SCALE = 0.15   # Linear restoring slope above 0.5 deg deadband on local flat (auto-released >16 deg shove)
 FRESH_FLAT_ORIENTATION_DEADBAND_RAD = 0.009  # +-0.5 deg quiet gimbal deadband eliminating micro-noise chatter
-FLAT_ORIENTATION_STAND_LEVEL_SCALE = 4.0 # Settled pure-standstill levelness multiplier pulling +1.3..+2.7 deg pitch bias toward <=1.0 deg
+FLAT_ORIENTATION_STAND_LEVEL_SCALE = 2.0 # Gentle settled pure-standstill levelness multiplier trimming pitch bias without -7 deg +20 kg overshoot
 FRESH_FLAT_LIN_VEL_Z_WEIGHT = -3.0       # Permanent flat-only vertical bounce damper (kills +3.5 cm stop pop-up & strafe hop; 0 on stairs/slopes)
 FRESH_ANG_VEL_XY_WEIGHT = -0.05          # Base chassis roll/pitch angular-velocity damping ("gliding suspension" poise)
 FRESH_ANG_VEL_XY_FLAT_SCALE = 2.80       # Glass-smooth 2.80x (-0.14 eff) floating chassis on slopes
@@ -472,7 +472,7 @@ FRESH_TRACK_YAW_WIDE_MIN_CMD_RAD_S = 0.15  # Straight cmd_wz=0 keeps 100% narrow
 TRACK_YAW_STAIR_PURE_SCALE = 2.5         # 2.5x (3.75 eff) yaw-tracking strictly during mid-stair pure spot-yaw (C3_05)
 TRACK_YAW_STAIR_MOVING_SCALE = 2.0       # 2.0x (3.00 eff) yaw-tracking during moving stair turns (matching lin_vel 3.05, breaking 5-14% lock)
 TRACK_YAW_STAIR_MOVING_MIN_CMD_RAD_S = 0.20  # Min |cmd_wz| activating stair moving-turn tracking boost
-TRACK_YAW_FLAT_ARC_SCALE = 1.35              # 1.35x (2.36 eff) yaw-tracking strictly on flat/slope moving arc turns (|cmd_wz|>=0.15, cmd_lin>=0.20)
+TRACK_YAW_FLAT_ARC_SCALE = 1.60              # 1.60x (2.80 eff) yaw-tracking strictly on flat/slope moving arc turns (|cmd_wz|>=0.15, cmd_lin>=0.20)
 
 # Wheeled-legged rolling suspension discipline (hold tight posture on flat/slopes/stairs_down without restricting climb)
 FRESH_JOINT_POS_PENALTY_WEIGHT = -0.01       # 1x moving baseline on stairs_up/boxes/rough/wave

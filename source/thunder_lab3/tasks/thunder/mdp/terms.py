@@ -3190,9 +3190,13 @@ def stairs_down_soft_descent(
             nose_pitch = torch.atan2(g[:, 0], torch.hypot(g[:, 1], down))
             vx_b = tensor(data.root_lin_vel_b)[:, 0]
             wy_b = tensor(data.root_ang_vel_b)[:, 1]
+            rear_pair_air = (forces[:, 2] < float(force_threshold)) & (forces[:, 3] < float(force_threshold))
             nose_diving = (
-                ((nose_pitch > math.radians(36.5)) & (wy_b > 0.85) & (vx_b > 0.75))
+                ((nose_pitch > math.radians(31.5)) & rear_pair_air & (wy_b > 0.45) & (vx_b > 0.72))
+                | ((nose_pitch > math.radians(36.5)) & (wy_b > 0.85) & (vx_b > 0.75))
                 | ((nose_pitch > math.radians(41.0)) & (vx_b > 0.80))
+                | ((nose_pitch > math.radians(42.0)) & (rear_pair_air | (wy_b > 0.35)))
+                | (nose_pitch > math.radians(45.0))
             )
             fr_fwd = w_vel[:, 0] * float(wheel_axis_signs[0])
             fl_fwd = w_vel[:, 1] * float(wheel_axis_signs[1])
@@ -4695,7 +4699,8 @@ def regen_bus_power_barrier_l2(
     so brisk 0.65-0.95 m/s descent (m*g*vz = 200-420 W for 49.15 kg) pays zero crawl-inducing penalty,
     while slamming past 420 W (or >220 W elsewhere / on reversal transients) hits the steep C1 barrier.
     """
-    data = env.scene[asset_cfg.name].data
+    asset = env.scene[asset_cfg.name]
+    data = asset.data
     tau = tensor(data.applied_torque)[:, asset_cfg.joint_ids]
     vel = tensor(data.joint_vel)[:, asset_cfg.joint_ids]
     p_reg = (-tau * vel).clamp_min(0.0)
@@ -4705,16 +4710,23 @@ def regen_bus_power_barrier_l2(
         if (hasattr(env, "num_envs") and hasattr(env, "device"))
         else None
     )
+    sd_load = _robot_load_scale(env, asset, p_tot.device, p_tot.dtype)
     if on_sd is not None and (
         float(stairs_down_total_threshold_w) != float(total_threshold_w)
         or float(stairs_down_joint_threshold_w) != float(joint_threshold_w)
+        or sd_load is not None
     ):
-        eff_tot_th = torch.where(on_sd, float(stairs_down_total_threshold_w), float(total_threshold_w))
-        eff_jnt_th = torch.where(on_sd, float(stairs_down_joint_threshold_w), float(joint_threshold_w)).unsqueeze(1)
+        sd_tot_th = float(stairs_down_total_threshold_w) * (sd_load if sd_load is not None else 1.0)
+        sd_jnt_th = float(stairs_down_joint_threshold_w) * (sd_load if sd_load is not None else 1.0)
+        eff_tot_th = torch.where(on_sd, sd_tot_th, torch.full_like(p_tot, float(total_threshold_w)))
+        eff_jnt_th = torch.where(on_sd, sd_jnt_th, torch.full_like(p_tot, float(joint_threshold_w))).unsqueeze(1)
     else:
         eff_tot_th = torch.full_like(p_tot, float(total_threshold_w))
         eff_jnt_th = torch.full_like(p_reg, float(joint_threshold_w))
-    eff_ovp_th = torch.full_like(p_tot, float(ovp_bus_threshold_w))
+    if on_sd is not None and sd_load is not None:
+        eff_ovp_th = torch.where(on_sd, float(ovp_bus_threshold_w) * sd_load, torch.full_like(p_tot, float(ovp_bus_threshold_w)))
+    else:
+        eff_ovp_th = torch.full_like(p_tot, float(ovp_bus_threshold_w))
 
     _, _, exempt_land = _airborne_landing_exempt_mask(env, command_name)
     if exempt_land is not None:
