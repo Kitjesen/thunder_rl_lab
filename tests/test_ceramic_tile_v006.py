@@ -134,7 +134,7 @@ except ImportError:
 
 class CeramicTileV006OfflineTests(unittest.TestCase):
     def test_v006_constants_target_ceramic_tile_and_bidirectional_stairs(self):
-        self.assertEqual(VERSION, "0.0.18f")
+        self.assertEqual(VERSION, "0.0.18g")
         self.assertEqual(TERRAIN_SCHEMA, "thunder_locomotion_v0_0_17b")
         self.assertEqual(TERRAIN_BASE_FRICTION, 0.01)
         self.assertEqual(DEFAULT_ROBOT_FRICTION, 0.85)
@@ -5996,7 +5996,7 @@ class CeramicTileV006IsaacLabTests(unittest.TestCase):
         self.assertEqual(FLAT_LONG_STANDSTILL_MAX_S, 18.0)
         self.assertEqual(STANDSTILL_TO_SPRINT_SNAP_PROB, 0.45)
         self.assertEqual(FLAT_VEL_STALL_PENALTY_WEIGHT, -2.6)
-        self.assertEqual(STAIR_STALL_SCREE_SCALE, 1.40)
+        self.assertEqual(STAIR_STALL_SCREE_SCALE, 1.70)
 
         rew = FreshRewardsCfg()
         p_db = rew.flat_straight_diag_balance_l2.params
@@ -6006,7 +6006,7 @@ class CeramicTileV006IsaacLabTests(unittest.TestCase):
         self.assertEqual(p_db["max_calf_weight"], 1.50)
         self.assertEqual(p_db["force_deadband_n"], 12.0)
         self.assertEqual(p_db["action_deadband"], 0.05)
-        self.assertEqual(rew.stair_stall_penalty_l2.params["scree_scale"], 1.40)
+        self.assertEqual(rew.stair_stall_penalty_l2.params["scree_scale"], 1.70)
         self.assertEqual(rew.flat_vel_stall_penalty_l2.weight, -2.6)
 
         # 2. v0.0.18f restored 18d load-adaptive upper anchor (0 kg <=2.00, +20 kg <=2.073) & diagonal seed guard:
