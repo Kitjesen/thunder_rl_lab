@@ -44,7 +44,9 @@ from ..config import (
     FLAT_DIAG_STAND_ANCHOR_LOAD_SLOPE,
     FLAT_DIAG_STAND_CALF_BOWL_WEIGHT,
     FLAT_DIAG_STAND_CREEP_VEL_WEIGHT,
+    FLAT_DIAG_STAND_FORCE_KNEE,
     FLAT_DIAG_STAND_FORCE_SCALE,
+    FLAT_DIAG_STAND_MAX_PENALTY,
     FLAT_DIAG_STAND_WHEEL_ACTION_WEIGHT,
     FLAT_ORIENTATION_STAND_LEVEL_SCALE,
     FLAT_STAND_ANCHOR_MAX_PENALTY,
@@ -301,8 +303,10 @@ from ..config import (
     WHEEL_SLIP_DEADBAND_MPS,
     WHEEL_SLIP_SCREE_DEADBAND_MPS,
     WHEEL_SLIP_TURN_DEADBAND_MPS,
+    YAW_STALL_FLAT_ARC_MAX_DEFICIT,
     YAW_STALL_FLAT_ARC_PROGRESS_RATIO,
     YAW_STALL_FLAT_ARC_SCALE,
+    YAW_STALL_FLAT_ARC_WHEEL_DIFF_GAIN,
     YAW_STALL_FLAT_HIGH_YAW_SCALE,
     YAW_STALL_MAX_LIN_CMD_MPS,
     YAW_STALL_MIN_CMD_RAD_S,
@@ -1784,6 +1788,7 @@ def smooth_terrain_wheel_airborne(env, sensor_cfg, force_threshold=10.0,
                                   crossfall_terrains=CROSSFALL_TERRAINS,
                                   command_name='base_velocity', pure_yaw_allow_air_wheels=0.0,
                                   lateral_allow_air_wheels=0.0, lateral_min_vy=0.20,
+                                  flat_arc_allow_air_wheels=0.0,
                                   flat_stand_scale=1.0,
                                   flat_stand_vel_std=FLAT_STAND_WHEEL_AIR_VEL_STD):
     """Count airborne wheels (< force_threshold) on flat (1x, or ``flat_stand_scale`` when stopped), slopes, crossfall, and stairs_down.
@@ -1808,7 +1813,11 @@ def smooth_terrain_wheel_airborne(env, sensor_cfg, force_threshold=10.0,
         on_crossfall = torch.zeros_like(on_smooth)
     omni_alpha_max = torch.zeros_like(airborne)
     if (
-        (float(pure_yaw_allow_air_wheels) > 0.0 or float(lateral_allow_air_wheels) > 0.0)
+        (
+            float(pure_yaw_allow_air_wheels) > 0.0
+            or float(lateral_allow_air_wheels) > 0.0
+            or float(flat_arc_allow_air_wheels) > 0.0
+        )
         and getattr(env, 'command_manager', None) is not None
     ):
         alpha_lat, alpha_yaw, cmd_all, _, _ = _omni_relax_alphas(
@@ -1834,6 +1843,14 @@ def smooth_terrain_wheel_airborne(env, sensor_cfg, force_threshold=10.0,
                 torch.zeros_like(allow_n),
             )
             allow_n = torch.maximum(allow_n, lat_allow)
+        if float(flat_arc_allow_air_wheels) > 0.0 and cmd_all.shape[1] >= 3:
+            alpha_arc = _arc_turn_relax_alpha(env, command_name, dtype=airborne.dtype)
+            arc_allow = torch.where(
+                on_smooth | on_crossfall,
+                float(flat_arc_allow_air_wheels) * alpha_arc,
+                torch.zeros_like(allow_n),
+            )
+            allow_n = torch.maximum(allow_n, arc_allow)
         airborne = (airborne - allow_n).clamp_min(0.0)
     flat_scale = torch.ones_like(airborne)
     if float(flat_stand_scale) != 1.0 and getattr(env, 'command_manager', None) is not None:
@@ -3201,8 +3218,11 @@ def stairs_down_soft_descent(
             )
             fr_fwd = w_vel[:, 0] * float(wheel_axis_signs[0])
             fl_fwd = w_vel[:, 1] * float(wheel_axis_signs[1])
-            min_w_cmd = float(endo_min_wheel_rad_s)
-            min_w_vel = max(2.0, min_w_cmd - 1.5)
+            min_w_cmd = torch.maximum(
+                torch.full_like(vx_b, float(endo_min_wheel_rad_s)),
+                vx_b / float(THUNDER_WHEEL_RADIUS_M) + 2.0,
+            ).clamp(max=22.0)
+            min_w_vel = (min_w_cmd - 1.5).clamp_min(2.0)
             def_fr = ((min_w_vel - fr_fwd).clamp_min(0.0) / 3.5).square()
             def_fl = ((min_w_vel - fl_fwd).clamp_min(0.0) / 3.5).square()
             cmd_def = torch.zeros_like(def_fr)
@@ -4215,6 +4235,8 @@ def flat_straight_diag_balance_l2(
     stand_wheel_action_weight: float = FLAT_DIAG_STAND_WHEEL_ACTION_WEIGHT,
     stand_creep_vel_weight: float = FLAT_DIAG_STAND_CREEP_VEL_WEIGHT,
     stand_force_scale: float = FLAT_DIAG_STAND_FORCE_SCALE,
+    stand_force_knee: float = FLAT_DIAG_STAND_FORCE_KNEE,
+    stand_max_penalty: float = FLAT_DIAG_STAND_MAX_PENALTY,
     calf_signs: tuple[float, ...] = (1.0, -1.0, -1.0, 1.0),
     flat_lateral_min_vy: float = FLAT_ROLLING_LOCK_MAX_VY_MPS,
     shove_tilt_deg: float = FLAT_ROLLING_LOCK_SHOVE_TILT_DEG,
@@ -4237,7 +4259,8 @@ def flat_straight_diag_balance_l2(
         raw_f = sensor_data.net_forces_w
     forces = tensor(raw_f)[:, sensor_cfg.body_ids, :].norm(dim=-1)
     dev, dt = forces.device, forces.dtype
-    all4_gnd = (forces >= float(force_threshold)).all(dim=1)
+    n_gnd = (forces >= float(force_threshold)).sum(dim=1)
+    all4_gnd = n_gnd == forces.shape[1]
 
     robot = env.scene["robot"] if isinstance(env.scene, dict) else getattr(env.scene, "robot", None)
     if robot is None:
@@ -4343,11 +4366,8 @@ def flat_straight_diag_balance_l2(
     #       so braking/settling transients never saturate max_penalty and kill leg-balance gradients.
     # Both gated on ||vel_xy|| < 0.15 so hard braking (3.0 -> 0) keeps full wheel-brake authority.
     cost_creep = torch.zeros_like(cost_f)
-    if (
-        float(stand_creep_vel_weight) > 0.0
-        or float(stand_wheel_action_weight) > 0.0
-        or float(stand_force_scale) != 1.0
-    ) and robot is not None:
+    is_settled_stand = torch.zeros(forces.shape[0], dtype=torch.bool, device=dev)
+    if robot is not None:
         cmd_mgr_cr = getattr(env, "command_manager", None)
         get_cmd_cr = getattr(cmd_mgr_cr, "get_command", None) if cmd_mgr_cr is not None else None
         if callable(get_cmd_cr):
@@ -4364,9 +4384,12 @@ def flat_straight_diag_balance_l2(
                 else:
                     vxy_spd = None
                     is_settled = is_stand_cr
+                is_settled_stand = is_settled
                 if bool(is_settled.any()):
-                    if float(stand_force_scale) != 1.0:
-                        cost_f = torch.where(is_settled, cost_f * float(stand_force_scale), cost_f)
+                    k_st = max(float(stand_force_knee), 0.1)
+                    u_f_st = torch.where(u_f <= k_st, u_f.square(), 2.0 * k_st * u_f - k_st * k_st)
+                    cost_f_st = (0.25 * u_f + u_f_st) * float(stand_force_scale)
+                    cost_f = torch.where(is_settled, cost_f_st, cost_f)
                     c_v = torch.zeros_like(cost_f)
                     if float(stand_creep_vel_weight) > 0.0:
                         if vxy_spd is not None:
@@ -4394,7 +4417,15 @@ def flat_straight_diag_balance_l2(
     )
     if gate is None:
         gate = torch.ones_like(cost_f)
-    total = (cost_f + cost_a + cost_calf + cost_creep).clamp(max=float(max_penalty)) * gate * all4_gnd.to(dtype=dt)
+    eff_max_pen = torch.where(
+        is_settled_stand,
+        torch.full_like(cost_f, float(stand_max_penalty)),
+        torch.full_like(cost_f, float(max_penalty)),
+    )
+    # Close the +20 kg standstill diagonal-stomping loophole: unloading 1-2 wheels (<10 N) at settled
+    # standstill must NOT zero out the balance guard, while moving cruise & mid-air drops keep all4_gnd.
+    gnd_mask = all4_gnd | (is_settled_stand & (n_gnd >= 2))
+    total = torch.minimum(cost_f + cost_a + cost_calf + cost_creep, eff_max_pen) * gate * gnd_mask.to(dtype=dt)
     ep_len = getattr(env, "episode_length_buf", None)
     if ep_len is not None:
         total = torch.where(ep_len >= 2, total, torch.zeros_like(total))
@@ -5236,6 +5267,10 @@ def yaw_stall_penalty_l2(
     flat_arc_scale: float = YAW_STALL_FLAT_ARC_SCALE,
     flat_arc_progress_ratio: float = YAW_STALL_FLAT_ARC_PROGRESS_RATIO,
     flat_arc_min_yaw: float = 0.20,
+    flat_arc_max_deficit: float = YAW_STALL_FLAT_ARC_MAX_DEFICIT,
+    flat_arc_wheel_diff_weight: float = 0.0,
+    flat_arc_wheel_diff_gain: float = YAW_STALL_FLAT_ARC_WHEEL_DIFF_GAIN,
+    wheel_axis_signs: tuple[float, ...] = URDF_WHEEL_AXIS_SIGNS,
     grace_steps: int = 10,
     transient_grace_s: float = 0.20,
 ) -> torch.Tensor:
@@ -5276,10 +5311,58 @@ def yaw_stall_penalty_l2(
     act_wz = tensor(data.root_ang_vel_b)[:, 2]
     progress = act_wz * torch.sign(cmd_wz)
     min_target = (eff_ratio * cmd_wz_abs).clamp_min(0.10)
-    deficit = ((min_target - progress) / min_target).clamp(0.0, 1.0)
+    raw_deficit = (min_target - progress) / min_target
+    def_cap = torch.where(
+        flat_arc_active,
+        torch.full_like(raw_deficit, max(1.0, float(flat_arc_max_deficit))),
+        torch.ones_like(raw_deficit),
+    )
+    deficit = torch.minimum(raw_deficit.clamp_min(0.0), def_cap)
     cost = deficit.square()
+    upright_g = None
     if getattr(data, "projected_gravity_b", None) is not None:
-        cost = cost * (-tensor(data.projected_gravity_b)[:, 2]).clamp(0.0, 0.7) / 0.7
+        upright_g = (-tensor(data.projected_gravity_b)[:, 2]).clamp(0.0, 0.7) / 0.7
+        cost = cost * upright_g
+
+    # Zero-lag direct wheel-differential bootstrap strictly when stalled on flat/slope moving arc turns:
+    # breaks the 4-wheel static-scrub zero-gradient valley (wR-wL=-0.14 @ vx>=1.0) and vanishes to exact 0
+    # once actual yaw rate reaches >= flat_arc_progress_ratio of cmd_wz.
+    wd_cost = torch.zeros_like(cost)
+    if float(flat_arc_wheel_diff_weight) > 0.0 and bool(flat_arc_active.any()):
+        act_mgr = getattr(env, "action_manager", None)
+        w_cmd = None
+        if act_mgr is not None:
+            get_term = getattr(act_mgr, "get_term", None)
+            if callable(get_term):
+                try:
+                    w_term = get_term("joint_vel")
+                    raw_w = getattr(w_term, "raw_actions", None)
+                    if raw_w is not None and raw_w.shape[-1] >= 4:
+                        scale = getattr(w_term, "_scale", 5.0)
+                        w_cmd = tensor(raw_w)[:, :4] * (float(scale) if isinstance(scale, (int, float)) else 5.0)
+                except Exception:
+                    w_cmd = None
+            if w_cmd is None and getattr(act_mgr, "action", None) is not None:
+                act_t = tensor(act_mgr.action)
+                if act_t.shape[-1] >= 16:
+                    w_cmd = act_t[:, 12:16] * 5.0
+        if w_cmd is not None:
+            w_fr = w_cmd[:, 0] * float(wheel_axis_signs[0])
+            w_fl = w_cmd[:, 1] * float(wheel_axis_signs[1])
+            w_rr = w_cmd[:, 2] * float(wheel_axis_signs[2])
+            w_rl = w_cmd[:, 3] * float(wheel_axis_signs[3])
+            signed_w_diff = (0.5 * (w_fr + w_rr) - 0.5 * (w_fl + w_rl)) * torch.sign(cmd_wz)
+            tgt_w_diff = (float(flat_arc_wheel_diff_gain) * cmd_wz_abs).clamp(min=1.5, max=12.0)
+            u_wd = (tgt_w_diff - signed_w_diff).clamp_min(0.0) / 3.0
+            stall_gate = deficit.clamp(0.0, 1.0)
+            wd_cost = (
+                float(flat_arc_wheel_diff_weight)
+                * (0.35 * u_wd + u_wd.square()).clamp(max=4.0)
+                * stall_gate
+            )
+            if upright_g is not None:
+                wd_cost = wd_cost * upright_g
+            wd_cost = torch.where(flat_arc_active, wd_cost, 0.0)
 
     ep_len = getattr(env, "episode_length_buf", None)
     if ep_len is not None and int(grace_steps) > 0:
@@ -5310,7 +5393,7 @@ def yaw_stall_penalty_l2(
         float(stair_moving_scale),
         torch.where(on_stairs, float(stair_scale), non_stair_scale),
     )
-    return torch.where(active, cost * terrain_scale, 0.0)
+    return torch.where(active, cost * terrain_scale + wd_cost, 0.0)
 
 
 def flat_vel_stall_penalty_l2(

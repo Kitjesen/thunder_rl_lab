@@ -13,7 +13,7 @@ import numpy as np
 import torch
 
 # Release version, task & schema identifiers
-VERSION = "0.0.18m"
+VERSION = "0.0.18n"
 LOCOMOTION_TASK_ID = "Thunder-Locomotion-v0"
 LEGACY_TASK_ID = "Thunder-Newpose-Newton3-v0"
 EXPERIMENT_NAME = "thunder_locomotion"
@@ -243,6 +243,9 @@ YAW_STALL_STAIR_PROGRESS_RATIO = 0.65      # Require >=65% commanded yaw rate on
 YAW_STALL_STAIR_MOVING_SCALE = 1.5         # 1.5x (-2.25) stair moving-turn stall guard breaking the 5-14% moving-stair-turn lock (0 on flat)
 YAW_STALL_FLAT_ARC_SCALE = 4.2             # 4.2x (-6.30 eff) flat/slope moving-turn anti-stall breaking vx>=1.0 m/s bidirectional arc-turn lock (0 once >=68% tracked)
 YAW_STALL_FLAT_ARC_PROGRESS_RATIO = 0.68   # Zero flat arc-turn stall penalty once spinning >=68% of commanded yaw rate in right sign
+YAW_STALL_FLAT_ARC_MAX_DEFICIT = 1.50      # Eliminates zero-gradient saturation at act_wz<=0 (breaks wrong-sign wR-wL=-0.14 straight-lock basin)
+YAW_STALL_FLAT_ARC_WHEEL_DIFF_WEIGHT = 1.60  # Zero-lag direct wheel-differential bootstrap strictly when stalled on flat arc turns (0 once >=68% tracked)
+YAW_STALL_FLAT_ARC_WHEEL_DIFF_GAIN = 6.50  # Kinematic+scrub wheel speed differential target (rad/s per rad/s of |cmd_wz|, clamped [1.5, 12.0])
 FLAT_VEL_STALL_PENALTY_WEIGHT = -2.6       # Stronger flat sprint (>1.0s grace) & omni strafe (>0.20s grace) anti-stall restoring 0->3.0 step sprint; 0 on stairs/standing/C5_01!
 FLAT_VEL_STALL_MIN_VY_MPS = 0.25           # Covers pure lateral +-0.3..1.0 & 4-quadrant diagonals (0 on straight flat cruise)
 FLAT_VEL_STALL_VY_PROGRESS_RATIO = 0.72    # Zero lateral stall penalty once |vy| reaches >=72% in right sign (lifts vy=+-1.0 from 86% -> 95%+)
@@ -311,9 +314,9 @@ STAIR_RISER_IMPACT_THRESHOLD_N = 300.0     # Free <=300 N brisk climbing touches
 STAIR_RISER_IMPACT_SCALE_N = 250.0         # Smooth quadratic excess scale curbing heavy riser ramming on long/wide stairs
 STAIR_RISER_IMPACT_WEIGHT = -0.25          # Balanced riser anti-slam discipline without inducing airborne hover-dodging or Step-1 belly slams
 STAIR_RISER_IMPACT_MAX_PENALTY = 8.0
-HIP_TORQUE_DEADBAND_NM = 12.0              # Load-scaled (16.9 Nm @ +20 kg): clears upright holding torque while crushing 21 Nm flat hip-clamping heat
-HIP_TORQUE_DEADBAND_WEIGHT = -2.0e-3       # Balanced hip clamping guard above 12.0 Nm deadband (trims 2.0 m/s flat hip heat 1789 -> ~950)
-HIP_TORQUE_FLAT_SCALE = 2.60               # 2.60x flat-only anti-pinch cutting wasteful static inward tire clamping without widening track
+HIP_TORQUE_DEADBAND_NM = 10.5              # Load-scaled (14.8 Nm @ +20 kg): clears upright holding torque while preventing late-run flat hip-clamping heat rebound
+HIP_TORQUE_DEADBAND_WEIGHT = -2.0e-3       # Balanced hip clamping guard above 10.5 Nm deadband (holds 2.0 m/s flat heat near m501 ~1500)
+HIP_TORQUE_FLAT_SCALE = 3.20               # 3.20x flat-only anti-pinch locking low hip clamping heat without widening wheel track
 HIP_TORQUE_NON_SMOOTH_SCALE = 0.25         # Gentle 0.25x straight-stair hip anti-pinch above 15.5 Nm eliminating static inward tire clamping
 HIP_TORQUE_NON_SMOOTH_DEADBAND_NM = 15.5   # Clears normal <=15.5 Nm stair lateral bracing while trimming heavy static inward tire clamping
 HIP_TORQUE_DEADBAND_MAX_PENALTY = 5000.0   # Per-env cap bounding extreme collision torque spikes
@@ -512,8 +515,10 @@ FLAT_DIAG_STAND_ANCHOR_DEADBAND_RAD = 0.040  # Free deadband above anchor (0 kg 
 FLAT_DIAG_STAND_CALF_BOWL_WEIGHT = 0.0       # Disabled after 18e m1251 proved removing 4x torque + aggressive bowl caused 2.4 Hz marching
 FLAT_DIAG_STAND_WHEEL_ACTION_WEIGHT = 0.0    # Disabled after 18e/18f proved aw lock forces 2.4-2.6 Hz diagonal marching by iter 1001-1500
 FLAT_DIAG_STAND_CREEP_VEL_WEIGHT = 1.20      # Restored v0.0.18d pure-standstill anti-creep on ||v_xy|| & |w_wheel| (15/15 zero-osc in m2001..m3000)
-FLAT_DIAG_STAND_FORCE_SCALE = 2.50           # 2.5x diagonal normal-force imbalance guard strictly at settled standstill (kills +20 kg 1176 N rocking; orthogonal to off-center cargo!)
-FLAT_DIAG_BALANCE_MAX_PENALTY = 18.0         # Restored v0.0.18d per-env cap preserving live gradient across all terms
+FLAT_DIAG_STAND_FORCE_SCALE = 2.50           # 2.5x diagonal normal-force imbalance guard strictly at settled standstill (kills +20 kg 1200 N rocking; orthogonal to off-center cargo!)
+FLAT_DIAG_STAND_FORCE_KNEE = 2.0             # Continuous C1 Huber knee on settled-standstill u_f keeping live unsaturated gradient up to 1400 N ptp
+FLAT_DIAG_STAND_MAX_PENALTY = 65.0           # Unsaturated settled-standstill cap (moving cruise keeps 18.0) so +20 kg 1200 N stomping keeps strong downward gradient
+FLAT_DIAG_BALANCE_MAX_PENALTY = 18.0         # Restored v0.0.18d moving-cruise per-env cap preserving live gradient across all terms
 # World-frame settled pure-standstill anchor drift lock (v0.0.18i/m): low-pass C-inf pseudo-Huber integral killing DC slow drift without +20 kg rocking
 FLAT_STAND_ANCHOR_DRIFT_WEIGHT = -1.6        # Balanced integral drift penalty strictly when anchored on flat standstill (0 moving/stairs/shove)
 FLAT_STAND_ANCHOR_POS_EPS_M = 0.015          # Smooth C-inf zero-slope core (m) eliminating +20 kg blind-control rocking around lock point
@@ -541,6 +546,7 @@ FRESH_PURE_YAW_LEG_VEL_SCALE = 1.0           # Relaxes flat leg-vel damping (74x
 FRESH_FLAT_LATERAL_LEG_VEL_SCALE = 2.0       # Relaxes flat leg-vel damping (74x -> 2x) during lateral/diagonal strafing (smoothly ramped on stop)
 FRESH_PURE_YAW_ALLOW_AIR_WHEELS = 2.0        # Exempts up to 2 airborne wheels (diagonal trot) during flat pure yaw while curbing >=3 wheel hops
 FRESH_FLAT_LATERAL_ALLOW_AIR_WHEELS = 2.0    # Exempts up to 2 airborne wheels (diagonal sidestep trot) during flat lateral strafing (|vy|>=0.20)
+FRESH_FLAT_ARC_ALLOW_AIR_WHEELS = 1.0        # Allows at most 1 lightly unloaded wheel during heavy-load high-mu flat arc turns while still penalizing >=2-wheel hopping
 OMNI_VEL_HANDOFF_ACT_SCALE = 0.85            # Velocity-aware stop handoff max(|cmd|, 0.85*|act|) eliminating 1-frame 34x stiffness shockwave on stop
 OMNI_TROT_LATERAL_SCALE = 1.00               # Unifies flat/slope lateral & diagonal strafing under speed-coupled diagonal trot rhythm (1.0x parity with pure yaw)
 OMNI_TROT_MIN_VY_MPS = 0.20                  # Lateral strafe speed threshold activating speed-coupled diagonal trot rhythm

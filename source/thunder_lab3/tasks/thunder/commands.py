@@ -502,7 +502,7 @@ class ThunderRLGymVelocityCommand(TerrainProgress, RLGymVelCommand):
                     dt_as = self.velocity_command_b.dtype
                     as_vx = 1.00 + 1.00 * torch.rand(k_as, device=self.device, dtype=dt_as)
                     as_wz_sign = torch.where(torch.rand(k_as, device=self.device) < 0.5, -1.0, 1.0).to(dt_as)
-                    as_wz = as_wz_sign * (0.40 + 0.60 * torch.rand(k_as, device=self.device, dtype=dt_as))
+                    as_wz = as_wz_sign * (0.40 + 0.50 * torch.rand(k_as, device=self.device, dtype=dt_as))
                     as_cmd = torch.zeros((k_as, 3), device=self.device, dtype=dt_as)
                     as_cmd[:, 0] = as_vx.clamp(
                         self._env_command_ranges[as_ids, 0, 0], self._env_command_ranges[as_ids, 0, 1]
@@ -700,11 +700,11 @@ class ThunderRLGymVelocityCommand(TerrainProgress, RLGymVelCommand):
                 fa_ids = ids[flat_arc_mask]
                 k_fa = len(fa_ids)
                 dt_fa = self.velocity_command_b.dtype
-                fa_fwd = torch.rand(k_fa, device=self.device, dtype=dt_fa) < 0.82
-                fa_fast = torch.rand(k_fa, device=self.device, dtype=dt_fa) < 0.70
+                fa_fwd = torch.rand(k_fa, device=self.device, dtype=dt_fa) < 0.85
+                fa_fast = torch.rand(k_fa, device=self.device, dtype=dt_fa) < 0.75
                 fa_vx_fwd = torch.where(
                     fa_fast,
-                    0.95 + 1.05 * torch.rand(k_fa, device=self.device, dtype=dt_fa),
+                    0.95 + 1.25 * torch.rand(k_fa, device=self.device, dtype=dt_fa),
                     0.25 + 0.70 * torch.rand(k_fa, device=self.device, dtype=dt_fa),
                 )
                 fa_vx = torch.where(
@@ -713,9 +713,9 @@ class ThunderRLGymVelocityCommand(TerrainProgress, RLGymVelCommand):
                     -(0.25 + 0.95 * torch.rand(k_fa, device=self.device, dtype=dt_fa)),
                 )
                 fa_wz_sign = torch.where(torch.rand(k_fa, device=self.device, dtype=dt_fa) < 0.5, -1.0, 1.0)
-                fa_gentle = torch.rand(k_fa, device=self.device, dtype=dt_fa) < 0.50
-                fa_wz_lo = 0.25 + 0.45 * torch.rand(k_fa, device=self.device, dtype=dt_fa)
-                fa_wz_hi = 0.70 + 0.60 * torch.rand(k_fa, device=self.device, dtype=dt_fa)
+                fa_gentle = torch.rand(k_fa, device=self.device, dtype=dt_fa) < 0.65
+                fa_wz_lo = 0.30 + 0.55 * torch.rand(k_fa, device=self.device, dtype=dt_fa)
+                fa_wz_hi = 0.85 + 0.45 * torch.rand(k_fa, device=self.device, dtype=dt_fa)
                 fa_wz = fa_wz_sign * torch.where(fa_gentle, fa_wz_lo, fa_wz_hi)
                 fa_cmd = torch.zeros((k_fa, 3), device=self.device, dtype=dt_fa)
                 fa_cmd[:, 0] = fa_vx.clamp(
