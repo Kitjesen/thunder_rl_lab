@@ -13,7 +13,7 @@ import numpy as np
 import torch
 
 # Release version, task & schema identifiers
-VERSION = "0.0.18n"
+VERSION = "0.0.18o"
 LOCOMOTION_TASK_ID = "Thunder-Locomotion-v0"
 LEGACY_TASK_ID = "Thunder-Newpose-Newton3-v0"
 EXPERIMENT_NAME = "thunder_locomotion"
@@ -250,7 +250,12 @@ FLAT_VEL_STALL_PENALTY_WEIGHT = -2.6       # Stronger flat sprint (>1.0s grace) 
 FLAT_VEL_STALL_MIN_VY_MPS = 0.25           # Covers pure lateral +-0.3..1.0 & 4-quadrant diagonals (0 on straight flat cruise)
 FLAT_VEL_STALL_VY_PROGRESS_RATIO = 0.72    # Zero lateral stall penalty once |vy| reaches >=72% in right sign (lifts vy=+-1.0 from 86% -> 95%+)
 FLAT_VEL_STALL_MIN_VX_MPS = 1.50           # High-speed flat sprint anti-sandbagging threshold (exempts C5_01 slick tile <=1.0 m/s!)
-FLAT_VEL_STALL_VX_PROGRESS_RATIO = 0.78    # Zero sprint penalty once |vx| reaches >=78% after 1.0s launch grace (restores 0->3.0 >=95%)
+FLAT_VEL_STALL_VX_PROGRESS_RATIO = 0.78    # Zero sprint penalty once |vx| reaches >=78% after launch grace (restores 0->3.0/3.5 >=98%)
+FLAT_VEL_STALL_VX_GRACE_S = 0.35           # Short 0.35 s step-launch grace closing the 0->3.0/3.5 1.0 s sandbagging window
+FLAT_VEL_STALL_VX_SCALE = 2.20             # 2.20x (-5.72 eff) sprint anti-sandbagging authority overpowering high-speed hip torque savings
+FLAT_VEL_STALL_VX_WHEEL_BOOST_WEIGHT = 1.50        # Zero-lag forward wheel-accel bootstrap strictly when stalled on flat sprints (0 once >=78% tracked)
+FLAT_VEL_STALL_VX_WHEEL_BOOST_MARGIN_RAD_S = 3.5   # Brisk +3.5 rad/s wheel lead above vx/R (safe on wet tile, reaches 3.0 m/s in ~1.1 s on dry)
+FLAT_VEL_STALL_MAX_PENALTY = 6.0           # Unsaturated cap preserving live gradient on high-speed sprint boost + deficit
 WHEEL_ACTION_RATE_L2_WEIGHT = -0.005       # Restored v0.0.7b baseline preserving 60-80 ms instant zero-ramp yaw snap
 FRESH_TOUCHDOWN_VEL_WEIGHT = -1.45         # Terrain-gated wheel-to-ground impact cushioning (soft on flat/DN, 0.0x on UP & turns!)
 FRESH_TOUCHDOWN_VEL_THRESHOLD_MPS = 0.12   # Lowered 0.15->0.12 m/s deadband catching soft-audible tread slaps cleanly
@@ -317,6 +322,7 @@ STAIR_RISER_IMPACT_MAX_PENALTY = 8.0
 HIP_TORQUE_DEADBAND_NM = 10.5              # Load-scaled (14.8 Nm @ +20 kg): clears upright holding torque while preventing late-run flat hip-clamping heat rebound
 HIP_TORQUE_DEADBAND_WEIGHT = -2.0e-3       # Balanced hip clamping guard above 10.5 Nm deadband (holds 2.0 m/s flat heat near m501 ~1500)
 HIP_TORQUE_FLAT_SCALE = 3.20               # 3.20x flat-only anti-pinch locking low hip clamping heat without widening wheel track
+HIP_TORQUE_TRANSIENT_SCALE = 0.25          # Relaxes smooth-terrain hip clamping penalty to 0.25x during 1.5 s step-launch transients (0 steady heat cost)
 HIP_TORQUE_NON_SMOOTH_SCALE = 0.25         # Gentle 0.25x straight-stair hip anti-pinch above 15.5 Nm eliminating static inward tire clamping
 HIP_TORQUE_NON_SMOOTH_DEADBAND_NM = 15.5   # Clears normal <=15.5 Nm stair lateral bracing while trimming heavy static inward tire clamping
 HIP_TORQUE_DEADBAND_MAX_PENALTY = 5000.0   # Per-env cap bounding extreme collision torque spikes

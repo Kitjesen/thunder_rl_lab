@@ -69,6 +69,7 @@ from ..config import (
     FLAT_VEL_STALL_MIN_VX_MPS,
     FLAT_VEL_STALL_MIN_VY_MPS,
     FLAT_VEL_STALL_VX_PROGRESS_RATIO,
+    FLAT_VEL_STALL_VX_WHEEL_BOOST_MARGIN_RAD_S,
     FLAT_VEL_STALL_VY_PROGRESS_RATIO,
     FLAT_WHEEL_TORQUE_FIGHT_YAW_STD,
     FLAT_WHEEL_TORQUE_STAND_FIGHT_SCALE,
@@ -4632,14 +4633,15 @@ def hip_torque_deadband_l2(
     flat_scale: float = HIP_TORQUE_FLAT_SCALE,
     non_smooth_scale: float = HIP_TORQUE_NON_SMOOTH_SCALE,
     non_smooth_deadband_nm: float = HIP_TORQUE_NON_SMOOTH_DEADBAND_NM,
+    transient_scale: float = 1.0,
     max_penalty: float = HIP_TORQUE_DEADBAND_MAX_PENALTY,
 ) -> torch.Tensor:
     """Penalize wasteful inward hip squeezing on straight cruising & stairs without damping turns.
 
-    Uses a tight ``deadband_nm`` (15 Nm) with ``flat_scale`` (1.45x) on straight flat cruising,
-    and a gentler ``non_smooth_scale`` (0.25x) above ``non_smooth_deadband_nm`` (15.5 Nm) on straight
-    stairs/obstacles so the blind Student stops pre-loading static inward hip clamping while keeping
-    all cornering/strafe/yaw and legitimate heavy-cargo (+12..22 kg) upright hip support free.
+    Uses a tight ``deadband_nm`` (10.5 Nm) with ``flat_scale`` (3.20x) on straight flat cruising,
+    relaxes smooth-terrain clamping by ``transient_scale`` (0.25x) during 1.5 s step-launch transients
+    so high-speed sprint launches never collide with static tire-clamping cost, and keeps a gentler
+    ``non_smooth_scale`` (0.25x) above ``non_smooth_deadband_nm`` (15.5 Nm) on straight stairs/obstacles.
     """
     asset = env.scene[asset_cfg.name]
     tau = tensor(asset.data.applied_torque)[:, asset_cfg.joint_ids]
@@ -4663,6 +4665,15 @@ def hip_torque_deadband_l2(
         smooth_scale = torch.where(on_flat, float(flat_scale), 1.0)
     else:
         smooth_scale = torch.ones_like(smooth_raw)
+    if float(transient_scale) != 1.0:
+        timer = None
+        try:
+            cmd_term = env.command_manager.get_term(command_name)
+            timer = getattr(cmd_term, "transient_timer", None)
+        except Exception:
+            timer = None
+        if timer is not None:
+            smooth_scale = torch.where(timer > 0.0, smooth_scale * float(transient_scale), smooth_scale)
 
     if float(non_smooth_scale) > 0.0:
         ns_excess = (tau.abs() - eff_ns_deadband).clamp_min(0.0)
@@ -5405,6 +5416,10 @@ def flat_vel_stall_penalty_l2(
     min_vx_mps: float = FLAT_VEL_STALL_MIN_VX_MPS,
     vx_progress_ratio: float = FLAT_VEL_STALL_VX_PROGRESS_RATIO,
     vx_transient_grace_s: float = 1.00,
+    vx_scale: float = 1.0,
+    vx_wheel_boost_weight: float = 0.0,
+    vx_wheel_boost_margin_rad_s: float = FLAT_VEL_STALL_VX_WHEEL_BOOST_MARGIN_RAD_S,
+    wheel_axis_signs: tuple[float, ...] = URDF_WHEEL_AXIS_SIGNS,
     grace_steps: int = 10,
     max_deficit: float = 1.35,
     max_penalty: float = 2.5,
@@ -5412,8 +5427,9 @@ def flat_vel_stall_penalty_l2(
     """Break flat omnidirectional lateral-strafe deadzones (|vy|>=0.25) & high-speed sprint plateaus (|vx|>=1.50).
 
     Strictly zero on stairs/boxes/rough/wave, zero at standstill, and zero on straight low/mid-speed flat
-    cruise (|vx|<1.50, |vy|<0.25 -> 100% exempt on C5_01 slick tile). Hands off smoothly to the sharp
-    ``track_lin_vel_xy_dual_exp`` core once >=55% lateral or >=78% sprint progress is reached.
+    cruise (|vx|<1.50, |vy|<0.25 -> 100% exempt on C5_01 slick tile). When ``vx_wheel_boost_weight > 0``,
+    adds a zero-lag common-mode wheel-acceleration bootstrap gated by ``vx_def`` so 0->3.0/3.5 m/s step
+    launches break out of sub-target sandbagging plateaus and vanish to exact 0 once >=78% progress is reached.
     """
     cmd = env.command_manager.get_command(command_name)
     data = env.scene["robot"].data
@@ -5441,7 +5457,7 @@ def flat_vel_stall_penalty_l2(
     vy_def = ((vy_tgt - vy_prog) / vy_tgt).clamp(0.0, float(max_deficit))
     vy_cost = torch.where(vy_active, vy_def.square(), 0.0)
 
-    # Branch B: High-speed flat sprint & ramp_jump_drop anti-sandbagging (closes ramp stop/rollback exploit!).
+    # Branch B: High-speed flat sprint & ramp_jump_drop anti-sandbagging (closes ramp stop/rollback & 0->3.0/3.5 stall!).
     on_ramp_jump = _terrain_type_mask(env, RAMP_JUMP_TERRAINS)
     cmd_vx = cmd[:, 0]
     vx_abs = cmd_vx.abs()
@@ -5455,7 +5471,42 @@ def flat_vel_stall_penalty_l2(
     vx_ratio = torch.where(on_ramp_jump, torch.full_like(vx_abs, 0.72), torch.full_like(vx_abs, float(vx_progress_ratio)))
     vx_tgt = (vx_ratio * vx_abs).clamp_min(0.25)
     vx_def = ((vx_tgt - vx_prog) / vx_tgt).clamp(0.0, float(max_deficit))
-    vx_cost = torch.where(vx_active, vx_def.square(), 0.0)
+
+    # Zero-lag forward wheel-acceleration bootstrap strictly when stalled on high-speed flat/ramp sprints:
+    # orthogonal to wR-wL arc steering and vanishes to exact 0 once vx_prog >= vx_tgt (78% of cmd_vx).
+    wb_cost = torch.zeros_like(vx_def)
+    if float(vx_wheel_boost_weight) > 0.0 and bool(vx_active.any()):
+        act_mgr = getattr(env, "action_manager", None)
+        w_cmd = None
+        if act_mgr is not None:
+            get_term = getattr(act_mgr, "get_term", None)
+            if callable(get_term):
+                try:
+                    w_term = get_term("joint_vel")
+                    raw_w = getattr(w_term, "raw_actions", None)
+                    if raw_w is not None and raw_w.shape[-1] >= 4:
+                        scale = getattr(w_term, "_scale", 5.0)
+                        w_cmd = tensor(raw_w)[:, :4] * (float(scale) if isinstance(scale, (int, float)) else 5.0)
+                except Exception:
+                    w_cmd = None
+            if w_cmd is None and getattr(act_mgr, "action", None) is not None:
+                act_t = tensor(act_mgr.action)
+                if act_t.shape[-1] >= 16:
+                    w_cmd = act_t[:, 12:16] * 5.0
+        if w_cmd is not None:
+            signs = torch.tensor(wheel_axis_signs, device=w_cmd.device, dtype=w_cmd.dtype)
+            signed_w_fwd = (w_cmd * signs).mean(dim=1) * torch.sign(cmd_vx)
+            min_accel_w = torch.minimum(
+                vx_abs / float(THUNDER_WHEEL_RADIUS_M),
+                vx_prog.clamp_min(0.0) / float(THUNDER_WHEEL_RADIUS_M) + float(vx_wheel_boost_margin_rad_s),
+            )
+            u_wb = (min_accel_w - signed_w_fwd).clamp_min(0.0) / 3.0
+            wb_cost = (
+                float(vx_wheel_boost_weight)
+                * (0.35 * u_wb + u_wb.square()).clamp(max=3.0)
+                * vx_def.clamp(0.0, 1.0)
+            )
+    vx_cost = torch.where(vx_active, float(vx_scale) * vx_def.square() + wb_cost, 0.0)
 
     cost = (vy_cost + vx_cost).clamp(max=float(max_penalty))
     if getattr(data, "projected_gravity_b", None) is not None:

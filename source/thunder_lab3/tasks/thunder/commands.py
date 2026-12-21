@@ -437,7 +437,13 @@ class ThunderRLGymVelocityCommand(TerrainProgress, RLGymVelCommand):
                     sp_sign = torch.where(torch.rand(k_sp, device=self.device) < 0.80, 1.0, -1.0)
                     lo_s = float(STANDSTILL_TO_SPRINT_MIN_MPS)
                     hi_s = float(STANDSTILL_TO_SPRINT_MAX_MPS)
-                    sp_mag = lo_s + (hi_s - lo_s) * torch.rand(k_sp, device=self.device)
+                    mid_s = min(max(2.60, lo_s), hi_s)
+                    sp_hi = torch.rand(k_sp, device=self.device) < 0.70
+                    sp_mag = torch.where(
+                        sp_hi,
+                        mid_s + (hi_s - mid_s) * torch.rand(k_sp, device=self.device),
+                        lo_s + (mid_s - lo_s) * torch.rand(k_sp, device=self.device),
+                    )
                     vx_lo = self._env_command_ranges[sp_ids, 0, 0]
                     vx_hi = self._env_command_ranges[sp_ids, 0, 1]
                     sp_cmd = torch.zeros((k_sp, 3), device=self.device, dtype=self.velocity_command_b.dtype)
@@ -676,9 +682,15 @@ class ThunderRLGymVelocityCommand(TerrainProgress, RLGymVelCommand):
                 k_fs = len(fs_ids)
                 dt_fs = self.velocity_command_b.dtype
                 fs_fwd = torch.rand(k_fs, device=self.device, dtype=dt_fs) < 0.85
+                fs_fast = torch.rand(k_fs, device=self.device, dtype=dt_fs) < 0.65
+                fs_vx_pos = torch.where(
+                    fs_fast,
+                    2.60 + 1.00 * torch.rand(k_fs, device=self.device, dtype=dt_fs),
+                    2.00 + 0.60 * torch.rand(k_fs, device=self.device, dtype=dt_fs),
+                )
                 fs_vx = torch.where(
                     fs_fwd,
-                    2.00 + 1.60 * torch.rand(k_fs, device=self.device, dtype=dt_fs),
+                    fs_vx_pos,
                     -(1.50 + 0.50 * torch.rand(k_fs, device=self.device, dtype=dt_fs)),
                 )
                 fs_cmd = torch.zeros((k_fs, 3), device=self.device, dtype=dt_fs)

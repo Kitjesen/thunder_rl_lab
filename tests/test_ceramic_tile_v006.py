@@ -134,7 +134,7 @@ except ImportError:
 
 class CeramicTileV006OfflineTests(unittest.TestCase):
     def test_v006_constants_target_ceramic_tile_and_bidirectional_stairs(self):
-        self.assertEqual(VERSION, "0.0.18n")
+        self.assertEqual(VERSION, "0.0.18o")
         self.assertEqual(TERRAIN_SCHEMA, "thunder_locomotion_v0_0_17b")
         self.assertEqual(TERRAIN_BASE_FRICTION, 0.01)
         self.assertEqual(DEFAULT_ROBOT_FRICTION, 0.85)
@@ -6400,7 +6400,7 @@ class CeramicTileV006IsaacLabTests(unittest.TestCase):
             build_mountain_scree_slope_mesh,
         )
 
-        self.assertEqual(VERSION, "0.0.18n")
+        self.assertEqual(VERSION, "0.0.18o")
         self.assertEqual(FLAT_DIAG_STAND_WHEEL_ACTION_WEIGHT, 0.0)
         self.assertEqual(FLAT_DIAG_STAND_CREEP_VEL_WEIGHT, 1.20)
         self.assertEqual(STAIR_STALL_SCREE_SCALE, 1.70)
@@ -6468,7 +6468,7 @@ class CeramicTileV006IsaacLabTests(unittest.TestCase):
         from thunder_lab3.tasks.thunder.env_cfg import FreshRewardsCfg
         from thunder_lab3.tasks.thunder.mdp import terms as mdp_terms
 
-        self.assertEqual(VERSION, "0.0.18n")
+        self.assertEqual(VERSION, "0.0.18o")
         self.assertEqual(FLAT_DIAG_STAND_WHEEL_ACTION_WEIGHT, 0.0)
         self.assertEqual(FLAT_WHEEL_TORQUE_STAND_FIGHT_SCALE, 15.0)
         self.assertEqual(FLAT_WHEEL_TORQUE_STAND_MEAN_SCALE, 12.0)
@@ -6543,7 +6543,7 @@ class CeramicTileV006IsaacLabTests(unittest.TestCase):
         from thunder_lab3.tasks.thunder.env_cfg import FreshRewardsCfg
         from thunder_lab3.tasks.thunder.mdp import terms as mdp_terms
 
-        self.assertEqual(VERSION, "0.0.18n")
+        self.assertEqual(VERSION, "0.0.18o")
         self.assertEqual(FLAT_DIAG_STAND_WHEEL_ACTION_WEIGHT, 0.0)
         self.assertEqual(FLAT_WHEEL_TORQUE_STAND_MEAN_HUBER_SCALE, 20.0)
         self.assertEqual(FLAT_WHEEL_TORQUE_STAND_MEAN_EPS_NM, 0.025)
@@ -6663,7 +6663,7 @@ class CeramicTileV006IsaacLabTests(unittest.TestCase):
         from thunder_lab3.tasks.thunder.mdp import terms as mdp_terms
         from tests.test_commands import fixture as cmd_fixture
 
-        self.assertEqual(VERSION, "0.0.18n")
+        self.assertEqual(VERSION, "0.0.18o")
         self.assertEqual(FLAT_LOW_SPEED_BAND_PROB, 0.12)
         self.assertEqual(FLAT_OMNI_STRAFE_PROB, 0.16)
         self.assertEqual(FLAT_PURE_YAW_BAND_PROB, 0.14)
@@ -7261,6 +7261,126 @@ class CeramicTileV006IsaacLabTests(unittest.TestCase):
         with patch.object(mdp_terms, "_terrain_type_mask", return_value=torch.ones(2, dtype=torch.bool)):
             sc = mdp_terms.stairs_down_soft_descent(s_env, wcfg, wheel_asset_cfg=wh_cfg)
         self.assertGreater(float(sc[0] - sc[1]), 15.0)
+
+    def test_v0018o_sprint_launch_wheel_boost_and_hip_transient_relax(self):
+        """v0.0.18o: 0->3.0/3.5 m/s step-launch wheel-accel bootstrap + 0.35s sprint grace + 0.25x hip transient relax."""
+        from isaaclab.managers import SceneEntityCfg
+        from thunder_lab3.tasks.thunder.config import (
+            FLAT_VEL_STALL_MAX_PENALTY,
+            FLAT_VEL_STALL_VX_GRACE_S,
+            FLAT_VEL_STALL_VX_SCALE,
+            FLAT_VEL_STALL_VX_WHEEL_BOOST_MARGIN_RAD_S,
+            FLAT_VEL_STALL_VX_WHEEL_BOOST_WEIGHT,
+            HIP_TORQUE_TRANSIENT_SCALE,
+            VERSION,
+        )
+        from thunder_lab3.tasks.thunder.env_cfg import FreshRewardsCfg
+        from thunder_lab3.tasks.thunder.mdp import terms as mdp_terms
+
+        self.assertEqual(VERSION, "0.0.18o")
+        self.assertEqual(FLAT_VEL_STALL_VX_GRACE_S, 0.35)
+        self.assertEqual(FLAT_VEL_STALL_VX_SCALE, 2.20)
+        self.assertEqual(FLAT_VEL_STALL_VX_WHEEL_BOOST_WEIGHT, 1.50)
+        self.assertEqual(FLAT_VEL_STALL_VX_WHEEL_BOOST_MARGIN_RAD_S, 3.5)
+        self.assertEqual(FLAT_VEL_STALL_MAX_PENALTY, 6.0)
+        self.assertEqual(HIP_TORQUE_TRANSIENT_SCALE, 0.25)
+
+        rew = FreshRewardsCfg()
+        self.assertEqual(rew.hip_torque_deadband_l2.params["transient_scale"], HIP_TORQUE_TRANSIENT_SCALE)
+        fv_p = rew.flat_vel_stall_penalty_l2.params
+        self.assertEqual(fv_p["vx_transient_grace_s"], FLAT_VEL_STALL_VX_GRACE_S)
+        self.assertEqual(fv_p["vx_scale"], FLAT_VEL_STALL_VX_SCALE)
+        self.assertEqual(fv_p["vx_wheel_boost_weight"], FLAT_VEL_STALL_VX_WHEEL_BOOST_WEIGHT)
+        self.assertEqual(fv_p["vx_wheel_boost_margin_rad_s"], FLAT_VEL_STALL_VX_WHEEL_BOOST_MARGIN_RAD_S)
+        self.assertEqual(fv_p["max_penalty"], FLAT_VEL_STALL_MAX_PENALTY)
+
+        # 1. hip_torque_deadband_l2 relaxes flat clamping to 0.25x during transient_timer > 0,
+        #    keeps 1.0x on steady cruise (timer == 0), and leaves stairs unchanged.
+        tau_h = torch.full((3, 4), 20.0)
+        cmds_h = torch.tensor([[3.0, 0.0, 0.0], [3.0, 0.0, 0.0], [0.6, 0.0, 0.0]])
+        timers_h = torch.tensor([1.0, 0.0, 1.0])
+        h_env = NS(
+            num_envs=3,
+            device="cpu",
+            scene={"robot": NS(data=NS(applied_torque=NS(torch=tau_h)))},
+            command_manager=NS(get_command=lambda _: cmds_h, get_term=lambda _: NS(transient_timer=timers_h)),
+        )
+        hcfg = SceneEntityCfg("robot")
+        hcfg.joint_ids = [0, 1, 2, 3]
+        on_smooth = torch.tensor([True, True, False])
+        on_flat = torch.tensor([True, True, False])
+        with patch.object(
+            mdp_terms,
+            "_terrain_type_mask",
+            side_effect=lambda _e, ts: on_flat if ts == ("flat",) else on_smooth,
+        ):
+            ht_new = mdp_terms.hip_torque_deadband_l2(h_env, hcfg, transient_scale=HIP_TORQUE_TRANSIENT_SCALE)
+            ht_old = mdp_terms.hip_torque_deadband_l2(h_env, hcfg, transient_scale=1.0)
+        torch.testing.assert_close(ht_new[0], ht_old[0] * HIP_TORQUE_TRANSIENT_SCALE, atol=1e-4, rtol=0)
+        torch.testing.assert_close(ht_new[1], ht_old[1], atol=1e-4, rtol=0)
+        torch.testing.assert_close(ht_new[2], ht_old[2], atol=1e-4, rtol=0)
+
+        # 2. flat_vel_stall_penalty_l2 with v0.0.18o sprint wheel-accel bootstrap:
+        #    Env 0: (3.0,0,0) stalled @ vx=1.36, wCmd=+12.2 rad/s, t=0.40s (timer=1.10) -> heavy deficit + wheel boost
+        #    Env 1: (3.0,0,0) stalled @ vx=1.36, wCmd=+17.5 rad/s, t=0.40s (timer=1.10) -> wheel boost satisfied, strictly < env 0
+        #    Env 2: (3.0,0,0) at t=0.20s (timer=1.30, inside 0.35s grace) -> 0.0
+        #    Env 3: (3.0,0,0) at vx=2.40 (>=78% = 2.34 m/s) -> 0.0 (zero steady distortion!)
+        #    Env 4: (-2.0,0,0) stalled @ vx=-0.80, wCmd=-8.0 rad/s -> active symmetric reverse boost!
+        #    Env 5: (1.0,0,1.2) slick tile C5_01 (<1.50 m/s) -> 0.0!
+        cmds_v = torch.tensor([
+            [3.0, 0.0, 0.0],
+            [3.0, 0.0, 0.0],
+            [3.0, 0.0, 0.0],
+            [3.0, 0.0, 0.0],
+            [-2.0, 0.0, 0.0],
+            [1.0, 0.0, 1.2],
+        ])
+        vels_v = torch.tensor([
+            [1.36, 0.0, 0.0],
+            [1.36, 0.0, 0.0],
+            [0.50, 0.0, 0.0],
+            [2.40, 0.0, 0.0],
+            [-0.80, 0.0, 0.0],
+            [0.30, 0.0, 0.0],
+        ])
+        timers_v = torch.tensor([1.10, 1.10, 1.30, 0.0, 0.0, 0.0])
+        # Wheel axis signs = (+1, -1, +1, -1); raw_actions * 5.0 = wheel velocity cmd.
+        raw_wv = torch.tensor([
+            [+2.44, -2.44, +2.44, -2.44],  # +12.2 rad/s (< 17.1 target)
+            [+3.50, -3.50, +3.50, -3.50],  # +17.5 rad/s (>= 17.1 target)
+            [+1.00, -1.00, +1.00, -1.00],  # inside grace -> 0
+            [+2.40, -2.40, +2.40, -2.40],  # vx >= 78% -> 0
+            [-1.60, +1.60, -1.60, +1.60],  # -8.0 rad/s (reverse; target -11.5)
+            [+0.60, -0.60, +0.60, -0.60],  # C5_01 < 1.50 -> 0
+        ])
+        am_v = NS(get_term=lambda name: NS(raw_actions=raw_wv, _scale=5.0) if name == "joint_vel" else None)
+        v_env = NS(
+            num_envs=6,
+            device="cpu",
+            episode_length_buf=torch.full((6,), 50, dtype=torch.long),
+            action_manager=am_v,
+            scene={"robot": NS(data=NS(root_lin_vel_b=NS(torch=vels_v), projected_gravity_b=NS(torch=torch.tensor([[0.0, 0.0, -1.0]] * 6))))},
+            command_manager=NS(get_command=lambda _: cmds_v, get_term=lambda _: NS(transient_timer=timers_v)),
+        )
+        with patch.object(
+            mdp_terms,
+            "_terrain_type_mask",
+            side_effect=lambda _e, ts: torch.ones(6, dtype=torch.bool) if "flat" in ts else torch.zeros(6, dtype=torch.bool),
+        ):
+            fv = mdp_terms.flat_vel_stall_penalty_l2(
+                v_env,
+                vx_transient_grace_s=FLAT_VEL_STALL_VX_GRACE_S,
+                vx_scale=FLAT_VEL_STALL_VX_SCALE,
+                vx_wheel_boost_weight=FLAT_VEL_STALL_VX_WHEEL_BOOST_WEIGHT,
+                vx_wheel_boost_margin_rad_s=FLAT_VEL_STALL_VX_WHEEL_BOOST_MARGIN_RAD_S,
+                max_penalty=FLAT_VEL_STALL_MAX_PENALTY,
+            )
+        self.assertGreater(float(fv[0]), float(fv[1]) + 1.2)
+        self.assertGreater(float(fv[1]), 0.30)
+        torch.testing.assert_close(fv[2], torch.tensor(0.0), atol=1e-6, rtol=0)
+        torch.testing.assert_close(fv[3], torch.tensor(0.0), atol=1e-6, rtol=0)
+        self.assertGreater(float(fv[4]), 1.50)
+        torch.testing.assert_close(fv[5], torch.tensor(0.0), atol=1e-6, rtol=0)
 
 
 if __name__ == "__main__":
