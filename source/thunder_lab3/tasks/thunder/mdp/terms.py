@@ -4234,7 +4234,10 @@ def flat_straight_diag_balance_l2(
     stand_anchor_deadband_rad: float = FLAT_DIAG_STAND_ANCHOR_DEADBAND_RAD,
     stand_calf_bowl_weight: float = FLAT_DIAG_STAND_CALF_BOWL_WEIGHT,
     stand_wheel_action_weight: float = FLAT_DIAG_STAND_WHEEL_ACTION_WEIGHT,
+    stand_wheel_mean_action_weight: float = 0.0,
     stand_creep_vel_weight: float = FLAT_DIAG_STAND_CREEP_VEL_WEIGHT,
+    stand_creep_vel_scale_mps: float = 0.03,
+    wheel_axis_signs: tuple[float, ...] = URDF_WHEEL_AXIS_SIGNS,
     stand_force_scale: float = FLAT_DIAG_STAND_FORCE_SCALE,
     stand_force_knee: float = FLAT_DIAG_STAND_FORCE_KNEE,
     stand_max_penalty: float = FLAT_DIAG_STAND_MAX_PENALTY,
@@ -4393,16 +4396,21 @@ def flat_straight_diag_balance_l2(
                     cost_f = torch.where(is_settled, cost_f_st, cost_f)
                     c_v = torch.zeros_like(cost_f)
                     if float(stand_creep_vel_weight) > 0.0:
+                        v_sc = max(float(stand_creep_vel_scale_mps), 1.0e-3)
+                        v_ratio = v_sc / 0.03
+                        v_eps = 0.003 * min(1.0, max(0.5, v_ratio))
                         if vxy_spd is not None:
-                            u_v = (vxy_spd - 0.001).clamp_min(0.0) / 0.03
-                            h_v = (torch.sqrt(vxy_spd.square() + 0.003 * 0.003) - 0.003) / 0.03
+                            u_v = (vxy_spd - 0.001).clamp_min(0.0) / v_sc
+                            h_v = (torch.sqrt(vxy_spd.square() + v_eps * v_eps) - v_eps) / v_sc
                             c_v = c_v + u_v.square() + 0.50 * h_v
                         if wheel_asset_cfg is not None:
                             w_robot = env.scene[wheel_asset_cfg.name]
                             jv_cr = getattr(getattr(w_robot, "data", None), "joint_vel", None)
                             if jv_cr is not None:
                                 wv = tensor(jv_cr)[:, wheel_asset_cfg.joint_ids].abs()
-                                u_w = (wv - 0.03).clamp_min(0.0) / 0.40
+                                w_db = 0.03 * min(1.0, max(0.5, v_ratio))
+                                w_sc = max(0.40 * v_ratio, 0.05)
+                                u_w = (wv - w_db).clamp_min(0.0) / w_sc
                                 c_v = c_v + u_w.square().mean(dim=1)
                         c_v_term = (float(stand_creep_vel_weight) * c_v).clamp(max=6.0)
                         cost_creep = cost_creep + torch.where(is_settled, c_v_term, torch.zeros_like(c_v_term))
@@ -4412,6 +4420,34 @@ def flat_straight_diag_balance_l2(
                             aw_scaled = (act_w[:, 12:16] / 0.10).square().mean(dim=1).clamp(max=3.0)
                             c_wa = float(stand_wheel_action_weight) * aw_scaled
                             cost_creep = cost_creep + torch.where(is_settled, c_wa, torch.zeros_like(c_wa))
+                    if float(stand_wheel_mean_action_weight) > 0.0 and act_mgr is not None:
+                        aw_raw = None
+                        get_term = getattr(act_mgr, "get_term", None)
+                        if callable(get_term):
+                            try:
+                                w_term = get_term("joint_vel")
+                                rw = getattr(w_term, "raw_actions", None)
+                                if rw is not None and rw.shape[-1] >= 4:
+                                    aw_raw = tensor(rw)[:, :4]
+                            except Exception:
+                                aw_raw = None
+                        if aw_raw is None and act_raw is not None:
+                            act_w = tensor(act_raw)
+                            if act_w.shape[1] >= 16:
+                                aw_raw = act_w[:, 12:16]
+                        if aw_raw is not None:
+                            w_signs = aw_raw.new_tensor(wheel_axis_signs[:4])
+                            aw_fwd = aw_raw * w_signs
+                            # Common-mode forward/reverse bias & yaw-mode twist ONLY — orthogonal to
+                            # front-vs-rear pitch balance so wheels keep full balancing compliance!
+                            aw_mean = aw_fwd.mean(dim=1)
+                            aw_yaw = 0.5 * (aw_fwd[:, 0] + aw_fwd[:, 2]) - 0.5 * (aw_fwd[:, 1] + aw_fwd[:, 3])
+                            u_m = (torch.sqrt(aw_mean.square() + 0.003 * 0.003) - 0.003) / 0.015
+                            c_wm = (u_m + 0.50 * (aw_mean / 0.015).square()).clamp(max=3.5)
+                            u_y = (torch.sqrt(aw_yaw.square() + 0.006 * 0.006) - 0.006) / 0.030
+                            c_wy = (0.50 * u_y).clamp(max=1.5)
+                            c_wmean = float(stand_wheel_mean_action_weight) * (c_wm + c_wy)
+                            cost_creep = cost_creep + torch.where(is_settled, c_wmean, torch.zeros_like(c_wmean))
 
     gate = _flat_rolling_lock_gate(
         env, command_name, max_vy_mps=flat_lateral_min_vy, shove_tilt_deg=shove_tilt_deg, dtype=dt

@@ -134,7 +134,7 @@ except ImportError:
 
 class CeramicTileV006OfflineTests(unittest.TestCase):
     def test_v006_constants_target_ceramic_tile_and_bidirectional_stairs(self):
-        self.assertEqual(VERSION, "0.0.18o")
+        self.assertEqual(VERSION, "0.0.18p")
         self.assertEqual(TERRAIN_SCHEMA, "thunder_locomotion_v0_0_17b")
         self.assertEqual(TERRAIN_BASE_FRICTION, 0.01)
         self.assertEqual(DEFAULT_ROBOT_FRICTION, 0.85)
@@ -176,8 +176,8 @@ class CeramicTileV006OfflineTests(unittest.TestCase):
         self.assertEqual(FRESH_TRACK_YAW_WIDE_WEIGHT, 0.30)
         self.assertEqual(WARMSTART_STAIR_HIGH_LEVEL_FRACTION, 0.65)
         self.assertEqual(WARMSTART_STAIR_HIGH_LEVEL_RANGE, (6, 9))
-        self.assertEqual(ENTROPY_ANNEAL_START_LOCAL_ITER, 300)
-        self.assertEqual(ENTROPY_ANNEAL_END_LOCAL_ITER, 2700)
+        self.assertEqual(ENTROPY_ANNEAL_START_LOCAL_ITER, 150)
+        self.assertEqual(ENTROPY_ANNEAL_END_LOCAL_ITER, 1000)
         self.assertEqual(WHEEL_SLIP_L2_WEIGHT, -0.12)
         self.assertEqual(WHEEL_SLIP_DEADBAND_MPS, 0.25)
         self.assertEqual(AIRBORNE_WHEEL_SPIN_L2_WEIGHT, -0.10)
@@ -3561,7 +3561,7 @@ class CeramicTileV006IsaacLabTests(unittest.TestCase):
         from thunder_lab3.tasks.thunder.mdp import terms as mdp_terms
 
         self.assertEqual(FLAT_STEADY_VEL_ERR_STD, 0.0)
-        self.assertEqual(WARMSTART_ENTROPY_COEF, 0.0019)
+        self.assertEqual(WARMSTART_ENTROPY_COEF, 0.0010)
         self.assertEqual(STAIR_UPRIGHT_TARGET_ROLL_DEG, 3.0)
         self.assertEqual(STAIR_UPRIGHT_DOWN_TARGET_ROLL_DEG, 2.8)
         rew = FreshRewardsCfg()
@@ -6400,7 +6400,7 @@ class CeramicTileV006IsaacLabTests(unittest.TestCase):
             build_mountain_scree_slope_mesh,
         )
 
-        self.assertEqual(VERSION, "0.0.18o")
+        self.assertEqual(VERSION, "0.0.18p")
         self.assertEqual(FLAT_DIAG_STAND_WHEEL_ACTION_WEIGHT, 0.0)
         self.assertEqual(FLAT_DIAG_STAND_CREEP_VEL_WEIGHT, 1.20)
         self.assertEqual(STAIR_STALL_SCREE_SCALE, 1.70)
@@ -6468,7 +6468,7 @@ class CeramicTileV006IsaacLabTests(unittest.TestCase):
         from thunder_lab3.tasks.thunder.env_cfg import FreshRewardsCfg
         from thunder_lab3.tasks.thunder.mdp import terms as mdp_terms
 
-        self.assertEqual(VERSION, "0.0.18o")
+        self.assertEqual(VERSION, "0.0.18p")
         self.assertEqual(FLAT_DIAG_STAND_WHEEL_ACTION_WEIGHT, 0.0)
         self.assertEqual(FLAT_WHEEL_TORQUE_STAND_FIGHT_SCALE, 15.0)
         self.assertEqual(FLAT_WHEEL_TORQUE_STAND_MEAN_SCALE, 12.0)
@@ -6543,12 +6543,12 @@ class CeramicTileV006IsaacLabTests(unittest.TestCase):
         from thunder_lab3.tasks.thunder.env_cfg import FreshRewardsCfg
         from thunder_lab3.tasks.thunder.mdp import terms as mdp_terms
 
-        self.assertEqual(VERSION, "0.0.18o")
+        self.assertEqual(VERSION, "0.0.18p")
         self.assertEqual(FLAT_DIAG_STAND_WHEEL_ACTION_WEIGHT, 0.0)
         self.assertEqual(FLAT_WHEEL_TORQUE_STAND_MEAN_HUBER_SCALE, 20.0)
         self.assertEqual(FLAT_WHEEL_TORQUE_STAND_MEAN_EPS_NM, 0.025)
         self.assertEqual(FLAT_ORIENTATION_STAND_LEVEL_SCALE, 2.0)
-        self.assertEqual(FLAT_STAND_ANCHOR_DRIFT_WEIGHT, -1.6)
+        self.assertEqual(FLAT_STAND_ANCHOR_DRIFT_WEIGHT, -3.0)
 
         rew = FreshRewardsCfg()
         self.assertEqual(rew.flat_orientation_l2.params["stand_level_scale"], 2.0)
@@ -6663,7 +6663,7 @@ class CeramicTileV006IsaacLabTests(unittest.TestCase):
         from thunder_lab3.tasks.thunder.mdp import terms as mdp_terms
         from tests.test_commands import fixture as cmd_fixture
 
-        self.assertEqual(VERSION, "0.0.18o")
+        self.assertEqual(VERSION, "0.0.18p")
         self.assertEqual(FLAT_LOW_SPEED_BAND_PROB, 0.12)
         self.assertEqual(FLAT_OMNI_STRAFE_PROB, 0.16)
         self.assertEqual(FLAT_PURE_YAW_BAND_PROB, 0.14)
@@ -7277,7 +7277,7 @@ class CeramicTileV006IsaacLabTests(unittest.TestCase):
         from thunder_lab3.tasks.thunder.env_cfg import FreshRewardsCfg
         from thunder_lab3.tasks.thunder.mdp import terms as mdp_terms
 
-        self.assertEqual(VERSION, "0.0.18o")
+        self.assertEqual(VERSION, "0.0.18p")
         self.assertEqual(FLAT_VEL_STALL_VX_GRACE_S, 0.35)
         self.assertEqual(FLAT_VEL_STALL_VX_SCALE, 2.20)
         self.assertEqual(FLAT_VEL_STALL_VX_WHEEL_BOOST_WEIGHT, 1.50)
@@ -7381,6 +7381,131 @@ class CeramicTileV006IsaacLabTests(unittest.TestCase):
         torch.testing.assert_close(fv[3], torch.tensor(0.0), atol=1e-6, rtol=0)
         self.assertGreater(float(fv[4]), 1.50)
         torch.testing.assert_close(fv[5], torch.tensor(0.0), atol=1e-6, rtol=0)
+
+    def test_v0018p_standstill_common_mode_wheel_bias_and_tight_anchor(self):
+        """v0.0.18p: zero-lag common-mode/yaw wheel bias centering (F-R pitch free!) & 5 cm standstill anchor."""
+        from isaaclab.managers import SceneEntityCfg
+        from isaaclab.utils.math import quat_from_euler_xyz
+        from thunder_lab3.tasks.thunder.config import (
+            ENTROPY_ANNEAL_END_LOCAL_ITER,
+            ENTROPY_ANNEAL_START_LOCAL_ITER,
+            FLAT_DIAG_STAND_CREEP_VEL_SCALE_MPS,
+            FLAT_DIAG_STAND_WHEEL_MEAN_ACTION_WEIGHT,
+            FLAT_STAND_ANCHOR_DRIFT_WEIGHT,
+            FLAT_STAND_ANCHOR_POS_EPS_M,
+            FLAT_STAND_ANCHOR_POS_SCALE_M,
+            FLAT_STAND_ANCHOR_SETTLE_S,
+            VERSION,
+            WARMSTART_ENTROPY_COEF,
+        )
+        from thunder_lab3.tasks.thunder.env_cfg import FreshRewardsCfg
+        from thunder_lab3.tasks.thunder.mdp import terms as mdp_terms
+
+        self.assertEqual(VERSION, "0.0.18p")
+        self.assertEqual(FLAT_DIAG_STAND_WHEEL_MEAN_ACTION_WEIGHT, 2.80)
+        self.assertEqual(FLAT_DIAG_STAND_CREEP_VEL_SCALE_MPS, 0.015)
+        self.assertEqual(FLAT_STAND_ANCHOR_DRIFT_WEIGHT, -3.0)
+        self.assertEqual(FLAT_STAND_ANCHOR_POS_EPS_M, 0.005)
+        self.assertEqual(FLAT_STAND_ANCHOR_POS_SCALE_M, 0.05)
+        self.assertEqual(WARMSTART_ENTROPY_COEF, 0.0010)
+        self.assertEqual(ENTROPY_ANNEAL_START_LOCAL_ITER, 150)
+        self.assertEqual(ENTROPY_ANNEAL_END_LOCAL_ITER, 1000)
+
+        rew = FreshRewardsCfg()
+        db_p = rew.flat_straight_diag_balance_l2.params
+        self.assertEqual(db_p["stand_wheel_mean_action_weight"], FLAT_DIAG_STAND_WHEEL_MEAN_ACTION_WEIGHT)
+        self.assertEqual(db_p["stand_creep_vel_scale_mps"], FLAT_DIAG_STAND_CREEP_VEL_SCALE_MPS)
+        an_p = rew.flat_stand_anchor_drift.params
+        self.assertEqual(an_p["pos_eps_m"], FLAT_STAND_ANCHOR_POS_EPS_M)
+        self.assertEqual(an_p["pos_scale_m"], FLAT_STAND_ANCHOR_POS_SCALE_M)
+
+        # 1. Common-mode & yaw-mode wheel centering strictly at settled standstill:
+        #    Env 0: settled stand, aw_fwd = [+0.025]*4 (exact 18o_m501 0 kg drift bias!) -> strong penalty
+        #    Env 1: settled stand, pure F-R pitch balance aw_fwd = [+0.15, +0.15, -0.15, -0.15] -> 0.0 (unblocked!)
+        #    Env 2: settled stand, pure yaw twist aw_fwd = [+0.05, -0.05, +0.05, -0.05] -> penalized
+        #    Env 3: braking transient (||v_xy|| = 0.50 >= 0.15) with aw_fwd = [+0.025]*4 -> 0.0
+        #    Env 4: moving cruise (cmd_vx = 1.0) with aw_fwd = [+0.20]*4 -> 0.0
+        f_eq = torch.zeros(5, 4, 3)
+        f_eq[:, :, 2] = 120.0
+        # Raw wheel actions before signs=(+1, -1, +1, -1):
+        raw_w = torch.tensor([
+            [+0.025, -0.025, +0.025, -0.025],  # aw_fwd = [+0.025, +0.025, +0.025, +0.025] -> mean=+0.025
+            [+0.150, -0.150, -0.150, +0.150],  # aw_fwd = [+0.150, +0.150, -0.150, -0.150] -> mean=0, yaw=0!
+            [+0.050, +0.050, +0.050, +0.050],  # aw_fwd = [+0.050, -0.050, +0.050, -0.050] -> mean=0, yaw=+0.10
+            [+0.025, -0.025, +0.025, -0.025],  # braking -> 0
+            [+0.200, -0.200, +0.200, -0.200],  # moving -> 0
+        ])
+        cmds = torch.tensor([
+            [0.0, 0.0, 0.0],
+            [0.0, 0.0, 0.0],
+            [0.0, 0.0, 0.0],
+            [0.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+        ])
+        vels = torch.tensor([
+            [0.0, 0.0, 0.0],
+            [0.0, 0.0, 0.0],
+            [0.0, 0.0, 0.0],
+            [0.50, 0.0, 0.0],
+            [1.00, 0.0, 0.0],
+        ])
+        am = NS(action=None, get_term=lambda name: NS(raw_actions=raw_w) if name == "joint_vel" else None)
+        d_env = NS(
+            num_envs=5,
+            device="cpu",
+            episode_length_buf=torch.full((5,), 50, dtype=torch.long),
+            action_manager=am,
+            scene=type("S", (dict,), {"sensors": {"contact_forces": NS(data=NS(net_normal_forces_w=NS(torch=f_eq)))}})(
+                robot=NS(data=NS(root_lin_vel_b=NS(torch=vels)))
+            ),
+            command_manager=NS(get_command=lambda _: cmds),
+        )
+        wcfg = SceneEntityCfg("contact_forces")
+        wcfg.body_ids = [0, 1, 2, 3]
+        with patch.object(mdp_terms, "_flat_rolling_lock_gate", return_value=torch.ones(5)):
+            dc = mdp_terms.flat_straight_diag_balance_l2(
+                d_env,
+                wcfg,
+                action_weight=0.0,
+                stand_creep_vel_weight=0.0,
+                stand_wheel_action_weight=0.0,
+                stand_wheel_mean_action_weight=FLAT_DIAG_STAND_WHEEL_MEAN_ACTION_WEIGHT,
+            )
+        self.assertGreater(float(dc[0]), 6.0)
+        torch.testing.assert_close(dc[1], torch.tensor(0.0), atol=1e-6, rtol=0)
+        self.assertGreater(float(dc[2]), 1.5)
+        torch.testing.assert_close(dc[3], torch.tensor(0.0), atol=1e-6, rtol=0)
+        torch.testing.assert_close(dc[4], torch.tensor(0.0), atol=1e-6, rtol=0)
+
+        # 2. Tightened 5 cm FlatStandAnchorDrift strongly penalizes 5 cm drift after settle.
+        pos = torch.zeros(2, 3)
+        yaw_t = torch.zeros(2)
+        lv = torch.zeros(2, 3)
+        av = torch.zeros(2, 3)
+        c2 = torch.zeros(2, 3)
+        g2 = torch.tensor([[0.0, 0.0, -1.0]] * 2)
+        a_env = NS(
+            num_envs=2,
+            device="cpu",
+            step_dt=0.02,
+            episode_length_buf=torch.full((2,), 50, dtype=torch.long),
+            scene={"robot": NS(data=NS(
+                root_pos_w=NS(torch=pos),
+                root_quat_w=NS(torch=quat_from_euler_xyz(torch.zeros(2), torch.zeros(2), yaw_t)),
+                root_lin_vel_b=NS(torch=lv),
+                root_ang_vel_b=NS(torch=av),
+                projected_gravity_b=NS(torch=g2),
+            ))},
+            command_manager=NS(get_command=lambda _: c2),
+        )
+        term = mdp_terms.FlatStandAnchorDrift(cfg=NS(), env=a_env)
+        with patch.object(mdp_terms, "_locally_flat_ground_mask", return_value=torch.ones(2, dtype=torch.bool)):
+            for _ in range(int(round(FLAT_STAND_ANCHOR_SETTLE_S / 0.02))):
+                term(a_env)
+            pos[0, 0] = 0.05
+            out = term(a_env)
+        self.assertGreater(float(out[0]), 0.85)
+        torch.testing.assert_close(out[1], torch.tensor(0.0), atol=1e-6, rtol=0)
 
 
 if __name__ == "__main__":

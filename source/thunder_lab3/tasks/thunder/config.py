@@ -13,7 +13,7 @@ import numpy as np
 import torch
 
 # Release version, task & schema identifiers
-VERSION = "0.0.18o"
+VERSION = "0.0.18p"
 LOCOMOTION_TASK_ID = "Thunder-Locomotion-v0"
 LEGACY_TASK_ID = "Thunder-Newpose-Newton3-v0"
 EXPERIMENT_NAME = "thunder_locomotion"
@@ -22,10 +22,10 @@ PHYSICS_SCHEMA = "newton_mjwarp_triangle_v1"
 
 # PPO / MoE-CTS anti-divergence, annealing & blind-student balance
 ENTROPY_COEF = 0.005                  # Initial entropy coef for fresh from-scratch exploration
-WARMSTART_ENTROPY_COEF = 0.0019       # Tighter warmstart exploration (std ~0.22 -> 0.16 over 3000 iters) curbing mid-run S2/vx30 drift
+WARMSTART_ENTROPY_COEF = 0.0010       # Low-noise surgical polish exploration (std ~0.12-0.14) preventing late-run m750 overshoot & resolving 0.025 wheel bias
 ENTROPY_COEF_FINAL = 0.0005           # Crisp late fine-tuning floor cutting stochastic chatter without numbing stair reflexes
-ENTROPY_ANNEAL_START_LOCAL_ITER = 300
-ENTROPY_ANNEAL_END_LOCAL_ITER = 2700
+ENTROPY_ANNEAL_START_LOCAL_ITER = 150
+ENTROPY_ANNEAL_END_LOCAL_ITER = 1000
 ENTROPY_ANNEAL_FRESH_START_ITER = 15000
 ENTROPY_ANNEAL_FRESH_END_ITER = 35000
 DESIRED_KL_INIT = 0.01
@@ -519,16 +519,18 @@ FLAT_DIAG_MAX_CALF_WEIGHT = 1.50             # Smooth linear+quadratic ceiling o
 FLAT_DIAG_STAND_ANCHOR_LOAD_SLOPE = 0.18     # Restored v0.0.18d load-scaled standstill upper calf anchor: 1.96 @ 0 kg -> 2.033 @ +20 kg
 FLAT_DIAG_STAND_ANCHOR_DEADBAND_RAD = 0.040  # Free deadband above anchor (0 kg <=2.00 rad, +20 kg <=2.073 rad; zero oscillation in 18d m2001/m2501)
 FLAT_DIAG_STAND_CALF_BOWL_WEIGHT = 0.0       # Disabled after 18e m1251 proved removing 4x torque + aggressive bowl caused 2.4 Hz marching
-FLAT_DIAG_STAND_WHEEL_ACTION_WEIGHT = 0.0    # Disabled after 18e/18f proved aw lock forces 2.4-2.6 Hz diagonal marching by iter 1001-1500
+FLAT_DIAG_STAND_WHEEL_ACTION_WEIGHT = 0.0    # Disabled after 18e/18f proved per-wheel aw lock forces 2.4-2.6 Hz diagonal marching
+FLAT_DIAG_STAND_WHEEL_MEAN_ACTION_WEIGHT = 2.80  # Zero-lag common-mode + yaw-mode wheel bias centering at settled standstill (leaves F-R pitch balance 100% free!)
 FLAT_DIAG_STAND_CREEP_VEL_WEIGHT = 1.20      # Restored v0.0.18d pure-standstill anti-creep on ||v_xy|| & |w_wheel| (15/15 zero-osc in m2001..m3000)
+FLAT_DIAG_STAND_CREEP_VEL_SCALE_MPS = 0.015  # 2x sharper velocity & wheel micro-creep scale targeting 0.2-1.5 cm/s standstill drift
 FLAT_DIAG_STAND_FORCE_SCALE = 2.50           # 2.5x diagonal normal-force imbalance guard strictly at settled standstill (kills +20 kg 1200 N rocking; orthogonal to off-center cargo!)
 FLAT_DIAG_STAND_FORCE_KNEE = 2.0             # Continuous C1 Huber knee on settled-standstill u_f keeping live unsaturated gradient up to 1400 N ptp
 FLAT_DIAG_STAND_MAX_PENALTY = 65.0           # Unsaturated settled-standstill cap (moving cruise keeps 18.0) so +20 kg 1200 N stomping keeps strong downward gradient
 FLAT_DIAG_BALANCE_MAX_PENALTY = 18.0         # Restored v0.0.18d moving-cruise per-env cap preserving live gradient across all terms
-# World-frame settled pure-standstill anchor drift lock (v0.0.18i/m): low-pass C-inf pseudo-Huber integral killing DC slow drift without +20 kg rocking
-FLAT_STAND_ANCHOR_DRIFT_WEIGHT = -1.6        # Balanced integral drift penalty strictly when anchored on flat standstill (0 moving/stairs/shove)
-FLAT_STAND_ANCHOR_POS_EPS_M = 0.015          # Smooth C-inf zero-slope core (m) eliminating +20 kg blind-control rocking around lock point
-FLAT_STAND_ANCHOR_POS_SCALE_M = 0.16         # 16 cm drift -> 0.91 normalized (-1.46 eff); kills >0.5 m slow drift without triggering diagonal stomping
+# World-frame settled pure-standstill anchor drift lock (v0.0.18p): sharp 5 cm C-inf pseudo-Huber integral killing 0/+20 kg slow drift without rocking
+FLAT_STAND_ANCHOR_DRIFT_WEIGHT = -3.0        # Strong integral drift penalty strictly when anchored on flat standstill (0 moving/stairs/shove)
+FLAT_STAND_ANCHOR_POS_EPS_M = 0.005          # Smooth 5 mm C-inf zero-slope core eliminating 25 Hz chatter while resolving sub-cm drift
+FLAT_STAND_ANCHOR_POS_SCALE_M = 0.05         # 5 cm drift -> 0.90 normalized (-2.70 eff); eliminates 0.7 m 60s slow creep across 0/+20 kg
 FLAT_STAND_ANCHOR_YAW_WEIGHT = 0.35          # Coupled yaw-drift anchor weight (prevents slow spinning in place)
 FLAT_STAND_ANCHOR_SETTLE_S = 0.50            # Require 0.50 s settled (||v_xy||<0.10, |wz|<0.15) before locking world anchor
 FLAT_STAND_ANCHOR_MAX_PENALTY = 10.0         # Per-env cap bounding extreme displacement spikes
