@@ -2324,12 +2324,20 @@ def _body_frame_link_vectors(env, from_cfg, to_cfg):
 
 def calf_backward_splay_l2(env, calf_cfg, wheel_cfg, min_calf_fwd_deg=8.0, max_calf_fwd_deg=None,
                            upper_scale=1.0, command_name=None, reverse_min_calf_fwd_deg=None,
-                           reverse_cmd_threshold=0.10, l1_scale=0.0, max_penalty=None):
-    """Deadbanded two-sided quadratic (+ optional lower L1) guard keeping calves in parallel-elbow forward-down window.
+                           reverse_cmd_threshold=0.10, l1_scale=0.0, max_penalty=None,
+                           climb_terrains=None, climb_min_pitch_up_deg=10.0,
+                           climb_lower_scale=1.0, climb_lower_l1_scale=0.0,
+                           down_terrains=None, down_max_calf_fwd_deg=None,
+                           down_upper_scale=None, down_upper_l1_scale=0.0):
+    """Deadbanded two-sided quadratic (+ optional terrain/pitch-gated L1) parallel-elbow calf guard.
 
-    When ``reverse_min_calf_fwd_deg`` and ``command_name`` are supplied, relaxes the lower calf floor
-    strictly during active reverse motion (``cmd_vx < -reverse_cmd_threshold``) so rear legs can clear
-    stair risers backward without changing forward/standing posture locking.
+    - Relaxes lower calf floor during active reverse motion (``cmd_vx < -reverse_cmd_threshold``).
+    - Optional ``climb_terrains`` + ``climb_min_pitch_up_deg`` strengthens anti-inversion strictly
+      AFTER Step 1 (once nose-up pitch >= ``climb_min_pitch_up_deg``), breaking mid-stair one-side
+      backward-fold attractors with exact 0.0 extra cost during Step-1 blind tactile trigger.
+    - Optional ``down_terrains`` + ``down_max_calf_fwd_deg``/``down_upper_scale``/``down_upper_l1_scale``
+      curbs downhill rear-leg stiff-crutch over-extension (+68..70 deg) strictly on downstairs without
+      affecting uphill push-off or ramps. Exact L/R mirror invariant.
     """
     calf_vec_b = _body_frame_link_vectors(env, calf_cfg, wheel_cfg)
     calf_len = torch.linalg.vector_norm(calf_vec_b, dim=-1).clamp_min(1.0e-6)
@@ -2343,13 +2351,41 @@ def calf_backward_splay_l2(env, calf_cfg, wheel_cfg, min_calf_fwd_deg=8.0, max_c
     else:
         min_sin = min_sin_fwd
     deficit = (min_sin - fwd_sin).clamp_min(0.0)
-    cost = deficit.square()
+    lower_cost = deficit.square()
     if float(l1_scale) > 0.0:
-        cost = cost + float(l1_scale) * deficit
+        lower_cost = lower_cost + float(l1_scale) * deficit
+    if climb_terrains and (float(climb_lower_scale) != 1.0 or float(climb_lower_l1_scale) > 0.0):
+        data = env.scene[calf_cfg.name].data
+        g_raw = getattr(data, 'projected_gravity_b', None)
+        if g_raw is not None:
+            g = tensor(g_raw)
+            down = (-g[:, 2]).clamp_min(1.0e-6)
+            pitch_up = -torch.atan2(g[:, 0], torch.hypot(g[:, 1], down))
+            on_mid_climb = _terrain_type_mask(env, climb_terrains) & (
+                pitch_up >= math.radians(float(climb_min_pitch_up_deg))
+            )
+            eff_l1 = max(float(l1_scale), float(climb_lower_l1_scale))
+            climb_cost = float(climb_lower_scale) * deficit.square() + eff_l1 * deficit
+            lower_cost = torch.where(on_mid_climb[:, None], climb_cost, lower_cost)
+    cost = lower_cost
     if max_calf_fwd_deg is not None:
         max_sin = math.sin(math.radians(float(max_calf_fwd_deg)))
         excess = (fwd_sin - max_sin).clamp_min(0.0)
-        cost = cost + float(upper_scale) * excess.square()
+        upper_cost = float(upper_scale) * excess.square()
+        if down_terrains and (
+            down_max_calf_fwd_deg is not None
+            or down_upper_scale is not None
+            or float(down_upper_l1_scale) > 0.0
+        ):
+            on_down = _terrain_type_mask(env, down_terrains)
+            d_max_deg = float(max_calf_fwd_deg) if down_max_calf_fwd_deg is None else float(down_max_calf_fwd_deg)
+            d_scale = float(upper_scale) if down_upper_scale is None else float(down_upper_scale)
+            d_excess = (fwd_sin - math.sin(math.radians(d_max_deg))).clamp_min(0.0)
+            d_upper = d_scale * d_excess.square()
+            if float(down_upper_l1_scale) > 0.0:
+                d_upper = d_upper + float(down_upper_l1_scale) * d_excess
+            upper_cost = torch.where(on_down[:, None], d_upper, upper_cost)
+        cost = cost + upper_cost
     total = cost.sum(dim=1)
     if max_penalty is not None:
         total = total.clamp(max=float(max_penalty))
@@ -3143,6 +3179,7 @@ def stairs_down_soft_descent(
     force_threshold: float = 10.0,
     impact_threshold_n: float = STAIRS_DOWN_IMPACT_THRESHOLD_N,
     impact_scale_n: float = STAIRS_DOWN_IMPACT_SCALE_N,
+    impact_l1_scale: float = 0.0,
     max_vz_mps: float = STAIRS_DOWN_MAX_VZ_MPS,
     max_penalty: float = STAIRS_DOWN_SOFT_DESCENT_MAX_PENALTY,
 ) -> torch.Tensor:
@@ -3160,7 +3197,11 @@ def stairs_down_soft_descent(
         peak_f = tensor(raw_hist)[:, :, sensor_cfg.body_ids, :].norm(dim=-1).amax(dim=1)
     else:
         peak_f = forces
-    impact_cost = ((peak_f - float(impact_threshold_n)).clamp_min(0.0) / max(float(impact_scale_n), 1.0e-6)).square().sum(dim=1)
+    imp_ex = (peak_f - float(impact_threshold_n)).clamp_min(0.0) / max(float(impact_scale_n), 1.0e-6)
+    impact_per_wheel = imp_ex.square()
+    if float(impact_l1_scale) > 0.0:
+        impact_per_wheel = impact_per_wheel + float(impact_l1_scale) * imp_ex
+    impact_cost = impact_per_wheel.sum(dim=1)
 
     data = env.scene["robot"].data
     vz_b = tensor(data.root_lin_vel_b)[:, 2]

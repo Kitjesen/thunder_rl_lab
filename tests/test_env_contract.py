@@ -413,7 +413,11 @@ class FullContractTest(unittest.TestCase):
             'flat_pitch_deg':FRESH_FLAT_PITCH_DEG,
             'flat_pitch_scale':FRESH_FLAT_PITCH_SCALE,
             'flat_pitch_l1_scale':FRESH_FLAT_PITCH_L1_SCALE,
-            'flat_pitch_max_cost':FRESH_FLAT_PITCH_MAX_COST})
+            'flat_pitch_max_cost':FRESH_FLAT_PITCH_MAX_COST,
+            'flat_pitch_height_sensor_cfg':HEIGHT_SCANNER,
+            'flat_pitch_local_flat_x':FRESH_LOCAL_FLAT_X,
+            'flat_pitch_local_flat_max_ptp_m':FRESH_LOCAL_FLAT_MAX_PTP_M,
+            'flat_pitch_exclude_terrains':mdp.SLOPE_TERRAINS+mdp.STAIRS_UP_TERRAINS})
         self.assertFalse(hasattr(old,'excess_tilt_l2'))
         self.assertIs(fresh.lin_vel_z_l2.func,mdp.non_climbing_lin_vel_z_l2)
         self.assertEqual(fresh.lin_vel_z_l2.weight,-2.)
@@ -3381,7 +3385,7 @@ class FullContractTest(unittest.TestCase):
             STAIR_UP_HIGH_LEVEL_MIN_LEVEL,
             VERSION,
         )
-        self.assertEqual(VERSION, "0.1.14")
+        self.assertEqual(VERSION, "0.1.15")
         self.assertAlmostEqual(MIRROR_LOSS_L1_SCALE, 0.07, places=6)
         self.assertEqual(STAIR_UP_COMMAND_RANGES["lin_vel_x"], (-0.75, 1.50))
         self.assertEqual(STAIR_DOWN_COMMAND_RANGES["lin_vel_x"], (-0.75, 1.35))
@@ -3721,7 +3725,7 @@ class FullContractTest(unittest.TestCase):
         self.assertAlmostEqual(FRESH_HIP_SYM_L2_SCALE, 1.0, places=6)
         self.assertAlmostEqual(FRESH_CALF_SPLAY_WEIGHT, -3.0, places=6)
         self.assertAlmostEqual(FRESH_CALF_SPLAY_L1_SCALE, 0.0, places=6)
-        self.assertIsNone(FRESH_CALF_SPLAY_MAX_PENALTY)
+        self.assertAlmostEqual(FRESH_CALF_SPLAY_MAX_PENALTY, 2.5, places=6)
         self.assertAlmostEqual(FRESH_CALF_OVEREXT_SCALE, 2.5, places=6)
         self.assertAlmostEqual(FRESH_WHEEL_RETREAT_WEIGHT, -4.0, places=6)
         self.assertAlmostEqual(FRESH_WHEEL_RETREAT_L1_SCALE, 0.0, places=6)
@@ -3826,6 +3830,126 @@ class FullContractTest(unittest.TestCase):
         self.assertAlmostEqual(float(tp[0]), want_flat, places=5)
         self.assertAlmostEqual(float(tp[1]), want_flat, places=5)  # stair flat approach -> flat pitch active!
         self.assertAlmostEqual(float(tp[2]), 0.0, places=6)        # slope excluded -> 0.0!
+
+    def test_v0115_stair_gait_isolation_and_soft_descent(self):
+        from thunder_lab3.tasks.thunder.config import (
+            FRESH_CALF_CLIMB_LOWER_L1_SCALE,
+            FRESH_CALF_CLIMB_LOWER_SCALE,
+            FRESH_CALF_CLIMB_MIN_PITCH_UP_DEG,
+            FRESH_CALF_DOWN_MAX_FWD_DEG,
+            FRESH_CALF_DOWN_UPPER_L1_SCALE,
+            FRESH_CALF_DOWN_UPPER_SCALE,
+            FRESH_ROUGH_STRIDE_STUTTER_SCALE,
+            FRESH_STAIR_EDGE_SLIP_WEIGHT,
+            STAIRS_DOWN_IMPACT_L1_SCALE,
+            STAIRS_DOWN_IMPACT_SCALE_N,
+            STAIRS_DOWN_IMPACT_THRESHOLD_N,
+            STAIRS_DOWN_MAX_VZ_MPS,
+            STAIRS_DOWN_SOFT_DESCENT_MAX_PENALTY,
+            STAIRS_DOWN_SOFT_DESCENT_WEIGHT,
+        )
+        self.assertAlmostEqual(FRESH_CALF_CLIMB_MIN_PITCH_UP_DEG, 10.0, places=6)
+        self.assertAlmostEqual(FRESH_CALF_CLIMB_LOWER_SCALE, 2.0, places=6)
+        self.assertAlmostEqual(FRESH_CALF_CLIMB_LOWER_L1_SCALE, 0.35, places=6)
+        self.assertAlmostEqual(FRESH_CALF_DOWN_MAX_FWD_DEG, 48.0, places=6)
+        self.assertAlmostEqual(FRESH_CALF_DOWN_UPPER_SCALE, 5.5, places=6)
+        self.assertAlmostEqual(FRESH_CALF_DOWN_UPPER_L1_SCALE, 0.45, places=6)
+        self.assertAlmostEqual(FRESH_ROUGH_STRIDE_STUTTER_SCALE, 1.40, places=6)
+        self.assertAlmostEqual(FRESH_STAIR_EDGE_SLIP_WEIGHT, -3.6, places=6)
+        self.assertAlmostEqual(STAIRS_DOWN_SOFT_DESCENT_WEIGHT, -1.10, places=6)
+        self.assertAlmostEqual(STAIRS_DOWN_IMPACT_THRESHOLD_N, 520.0, places=6)
+        self.assertAlmostEqual(STAIRS_DOWN_IMPACT_SCALE_N, 260.0, places=6)
+        self.assertAlmostEqual(STAIRS_DOWN_IMPACT_L1_SCALE, 0.55, places=6)
+        self.assertAlmostEqual(STAIRS_DOWN_MAX_VZ_MPS, 0.65, places=6)
+        self.assertAlmostEqual(STAIRS_DOWN_SOFT_DESCENT_MAX_PENALTY, 8.0, places=6)
+
+        class _Scene(dict):
+            pass
+
+        # 5 envs for calf_backward_splay_l2:
+        # 0: stairs_up at Step 1 (pitch=-5d, FL folded -20d) -> base L2 only (0% Step-1 extra!)
+        # 1: stairs_up mid-climb (pitch=-15d, FL folded -20d) -> 2.0*def^2 + 0.35*def
+        # 2: stairs_up mid-climb mirror (pitch=-15d, FR folded -20d) -> exact mirror of env 1
+        # 3: stairs_down (+68d rear-crutch on RR/RL) -> 2*(5.5*ex^2 + 0.45*ex)
+        # 4: stairs_down (+46d healthy bent calves) -> exact 0.0
+        p_deg = [-5.0, -15.0, -15.0, 20.0, 20.0]
+        grav = torch.tensor(
+            [[math.sin(math.radians(p)), 0.0, -math.cos(math.radians(p))] for p in p_deg],
+            dtype=torch.float32,
+        )
+        q_id = mdp.quat_from_euler_xyz(torch.zeros(5), torch.zeros(5), torch.zeros(5))
+        bpos = torch.zeros(5, 8, 3)
+        bpos[:, 4:8, 0] = math.sin(math.radians(30.0))
+        bpos[:, 4:8, 2] = -math.cos(math.radians(30.0))
+        s20, c20 = math.sin(math.radians(-20.0)), math.cos(math.radians(-20.0))
+        bpos[0, 5, 0], bpos[0, 5, 2] = s20, -c20
+        bpos[1, 5, 0], bpos[1, 5, 2] = s20, -c20
+        bpos[2, 4, 0], bpos[2, 4, 2] = s20, -c20
+        s68, c68 = math.sin(math.radians(68.0)), math.cos(math.radians(68.0))
+        bpos[3, 6, 0], bpos[3, 6, 2] = s68, -c68
+        bpos[3, 7, 0], bpos[3, 7, 2] = s68, -c68
+        s46, c46 = math.sin(math.radians(46.0)), math.cos(math.radians(46.0))
+        bpos[4, 4:8, 0], bpos[4, 4:8, 2] = s46, -c46
+
+        sc = _Scene(robot=NS(data=NS(body_pos_w=NS(torch=bpos), root_quat_w=NS(torch=q_id), projected_gravity_b=NS(torch=grav))))
+        sc.terrain = NS(
+            cfg=NS(terrain_type='generator', terrain_generator=NS(sub_terrains={'pyramid_stairs_inv': None, 'pyramid_stairs': None})),
+            terrain_types=torch.tensor([0, 0, 0, 1, 1]),
+        )
+        env = NS(scene=sc, num_envs=5, device='cpu', command_manager=NS(get_command=lambda _: torch.tensor([[0.8, 0.0, 0.0]] * 5)))
+        tmasks = {
+            'pyramid_stairs_inv': torch.tensor([True, True, True, False, False]),
+            'pyramid_stairs': torch.tensor([False, False, False, True, True]),
+        }
+        with patch.object(mdp, 'get_terrain_masks', return_value=tmasks):
+            out = mdp.calf_backward_splay_l2(
+                env, NS(name='robot', body_ids=[0, 1, 2, 3]), NS(name='robot', body_ids=[4, 5, 6, 7]),
+                min_calf_fwd_deg=8.0, max_calf_fwd_deg=52.0, upper_scale=2.5,
+                command_name='base_velocity', reverse_min_calf_fwd_deg=-20.0,
+                max_penalty=2.5,
+                climb_terrains=('pyramid_stairs_inv',), climb_min_pitch_up_deg=10.0,
+                climb_lower_scale=2.0, climb_lower_l1_scale=0.35,
+                down_terrains=('pyramid_stairs',), down_max_calf_fwd_deg=48.0,
+                down_upper_scale=5.5, down_upper_l1_scale=0.45,
+            )
+        df = math.sin(math.radians(8.0)) - s20
+        ex68 = s68 - math.sin(math.radians(48.0))
+        self.assertAlmostEqual(float(out[0]), df ** 2, places=5)
+        self.assertAlmostEqual(float(out[1]), 2.0 * (df ** 2) + 0.35 * df, places=5)
+        self.assertAlmostEqual(float(out[1]), float(out[2]), places=6)
+        self.assertAlmostEqual(float(out[3]), 2.0 * (5.5 * (ex68 ** 2) + 0.45 * ex68), places=5)
+        self.assertAlmostEqual(float(out[4]), 0.0, places=6)
+
+        # Verify stairs_down_soft_descent impact_l1_scale=0.55 & strict stairs_down isolation
+        f_hist = torch.zeros(3, 2, 4, 3)
+        f_hist[:, :, :, 2] = 200.0
+        f_hist[0, 0, 0, 2] = 780.0  # 1.0*scale excess above 520N on stairs_down -> 1.0^2 + 0.55*1.0 = 1.55
+        f_hist[1, 0, 0, 2] = 780.0  # same impact on stairs_up -> exact 0.0!
+        f_hist[2, 0, 0, 2] = 480.0  # soft landing < 520N on stairs_down -> 0.0
+        sd_sensor = NS(data=NS(net_normal_forces_w=NS(torch=f_hist[:, 0]), net_normal_forces_w_history=NS(torch=f_hist)))
+        sc_sd = _Scene(robot=NS(data=NS(
+            root_lin_vel_b=NS(torch=torch.zeros(3, 3)),
+            root_ang_vel_b=NS(torch=torch.zeros(3, 3)),
+            projected_gravity_b=NS(torch=torch.tensor([[0.0, 0.0, -1.0]] * 3)),
+        )))
+        sc_sd.sensors = {'contact_forces': sd_sensor}
+        sc_sd.terrain = NS(
+            cfg=NS(terrain_type='generator', terrain_generator=NS(sub_terrains={'pyramid_stairs': None, 'pyramid_stairs_inv': None})),
+            terrain_types=torch.tensor([0, 1, 0]),
+        )
+        env_sd = NS(scene=sc_sd, num_envs=3, device='cpu')
+        with patch.object(mdp, 'get_terrain_masks', return_value={
+            'pyramid_stairs': torch.tensor([True, False, True]),
+            'pyramid_stairs_inv': torch.tensor([False, True, False]),
+        }):
+            sd_out = mdp.stairs_down_soft_descent(
+                env_sd, NS(name='contact_forces', body_ids=[0, 1, 2, 3]),
+                force_threshold=10.0, impact_threshold_n=520.0, impact_scale_n=260.0,
+                impact_l1_scale=0.55, max_vz_mps=0.65, max_penalty=8.0,
+            )
+        self.assertAlmostEqual(float(sd_out[0]), 1.55, places=5)
+        self.assertAlmostEqual(float(sd_out[1]), 0.0, places=6)
+        self.assertAlmostEqual(float(sd_out[2]), 0.0, places=6)
 
 
 

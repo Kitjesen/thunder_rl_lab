@@ -13,7 +13,7 @@ import numpy as np
 import torch
 
 # Release version, task & schema identifiers
-VERSION = "0.1.14"
+VERSION = "0.1.15"
 LOCOMOTION_TASK_ID = "Thunder-Locomotion-v0"
 LEGACY_TASK_ID = "Thunder-Newpose-Newton3-v0"
 EXPERIMENT_NAME = "thunder_locomotion"
@@ -265,14 +265,20 @@ FRESH_LEG_JOINT_VEL_L2_WEIGHT = -1.0e-3      # 1x light global damping on stairs
 FRESH_SMOOTH_LEG_VEL_SCALE = 20.0            # -0.02 on flat straight, local-flat pit floors & smooth slopes (kills startup kick & pumping)
 FRESH_FLAT_TURN_LEG_VEL_SCALE = 2.0          # -0.002 strictly on non-slope flat active turns/strafe (allows brisk diagonal stepping)
 
-# v0.1.14: restored exact v0.1.8/v0.1.12 parallel-elbow (>>) stair-posture guards (zero blind-tactile Step-1 choking!)
-FRESH_CALF_SPLAY_WEIGHT = -3.0               # Exact v0.1.8/v0.1.12 two-sided [+8, +52] deg calf window
-FRESH_CALF_SPLAY_L1_SCALE = 0.0              # v0.1.14: disabled heavy L1 (v0.1.13 0.55 choked blind Step-1 tactile climb!)
-FRESH_CALF_SPLAY_MAX_PENALTY = None
+# v0.1.15: surgical mid-climb anti-fold (pitch<=-10d, 0% Step-1 touch) & downhill soft rear-knee guard
+FRESH_CALF_SPLAY_WEIGHT = -3.0               # Exact v0.1.8/v0.1.14 base weight (Step 1 stays 100% untouched!)
+FRESH_CALF_SPLAY_L1_SCALE = 0.0              # Base L1 stays 0.0 so Step-1 blind tactile trigger is never choked
+FRESH_CALF_SPLAY_MAX_PENALTY = 2.5           # Bounded cap preventing rare extreme-angle critic/KL spikes
 FRESH_MIN_CALF_FWD_DEG = 8.0                 # Blocks backward calf-jam rebound on stair risers while clearing normal rear pushoff
 FRESH_REVERSE_MIN_CALF_FWD_DEG = -20.0       # v0.6.0: relaxes rear-calf swing clearance during reverse stair climbing (cmd_vx < -0.10)
-FRESH_MAX_CALF_FWD_DEG = 52.0                # Blocks horizontal stiff-crutch extension on L9 stairs_down; clears POSE +46 deg & 40-deg ramps
-FRESH_CALF_OVEREXT_SCALE = 2.5               # Exact v0.1.8/v0.1.12 2.5x (-7.5) on >52 deg front crutch over-extension during downhill & ramp braking
+FRESH_MAX_CALF_FWD_DEG = 52.0                # Clears POSE +44.6 deg, 40-deg ramps, and normal upstairs rear push-off
+FRESH_CALF_OVEREXT_SCALE = 2.5               # Exact v0.1.8/v0.1.14 2.5x (-7.5) outside downstairs
+FRESH_CALF_CLIMB_MIN_PITCH_UP_DEG = 10.0     # v0.1.15: engages ONLY after Step 1 (nose-up pitch >= 10 deg on STAIRS_UP_TERRAINS)
+FRESH_CALF_CLIMB_LOWER_SCALE = 2.0           # v0.1.15: 2.0x mid-climb anti-inversion breaks one-side -26d fold lock cleanly
+FRESH_CALF_CLIMB_LOWER_L1_SCALE = 0.35       # v0.1.15: linear mid-climb unfolding pull strictly at pitch <= -10 deg
+FRESH_CALF_DOWN_MAX_FWD_DEG = 48.0           # v0.1.15: downhill-only rear-calf bend target (clears +44.6d POSE, blocks +70d stiff crutch!)
+FRESH_CALF_DOWN_UPPER_SCALE = 5.5            # v0.1.15: 5.5x downhill-only upper quadratic wall (cures 11f calf scrapes & frees cushion stroke)
+FRESH_CALF_DOWN_UPPER_L1_SCALE = 0.45        # v0.1.15: linear downhill-only rear-crutch pull (counteracts sin(theta) flattening near 70 deg)
 FRESH_WHEEL_RETREAT_WEIGHT = -4.0            # Exact v0.1.8/v0.1.12 wheel retreat guard > 16 cm behind hip
 FRESH_WHEEL_RETREAT_L1_SCALE = 0.0           # v0.1.14: disabled L1 (preserves blind Step-1 tactile compression)
 FRESH_WHEEL_RETREAT_MAX_PENALTY = None
@@ -315,7 +321,7 @@ FRESH_ROUGH_STRIDE_RHYTHM_WEIGHT = 2.5       # Positive touchdown stride-duratio
 FRESH_ROUGH_STRIDE_MIN_AIR_S = 0.10          # Minimum swing duration (s) before stride reward turns positive
 FRESH_ROUGH_STRIDE_MAX_AIR_S = 0.28          # Upper cap (s) on rewarded swing duration (aligned with overhang cutoff for crisp cadence)
 FRESH_ROUGH_STRIDE_REAR_SCALE = 2.0          # 2x rear-leg stride weight (L/R symmetric) so RR/RL lift in diagonal lockstep with FR/FL
-FRESH_ROUGH_STRIDE_STUTTER_SCALE = 0.60      # Anti-chatter guard: curbs 20-60 ms edge-graze bounce taps
+FRESH_ROUGH_STRIDE_STUTTER_SCALE = 1.40      # v0.1.15: firmer anti-chatter guard curbing 20-60 ms 22/25cm micro-bounce taps (0 on clean >=100 ms steps)
 FRESH_STAIR_WHEEL_LOCK_WEIGHT = -0.8         # Directional stair wheel discipline: level-gated <=1.05 L0-L6 / <=0.85 L7-L9, 5x back-roll lock & 0.15 airborne stop
 FRESH_STAIR_WHEEL_LOCK_DEADBAND_MPS = 0.85   # v0.7.7+: exact 0.85 m/s rim cap on L7-L9 extreme stairs, downstairs & boxes (protects blind L7-L9 & E13)
 FRESH_STAIR_WHEEL_LOCK_LOW_LEVEL_DEADBAND_MPS = 1.05  # v0.1.1: restored proven v0.7.12 1.05 m/s L0-L6 wheel cap (stops 1.35 m/s riser ramming!)
@@ -337,7 +343,7 @@ FRESH_STAIR_DROP_EDGE_FINAL_UPDATE = 1000
 STAIR_EXACT_GRID_RES_M = 0.025               # 2.5 cm exact stair height & drop-edge raster resolution (4x finer than 10 cm scanner)
 STAIR_DROP_EDGE_MARGIN_M = 0.055             # 5.5 cm cliff-edge lip zone around every >8 cm stair drop-off
 STAIR_DROP_EDGE_MIN_DROP_M = 0.08            # Minimum vertical drop (m) defining a real stair cliff edge (L2+ >=8 cm)
-FRESH_STAIR_EDGE_SLIP_WEIGHT = -3.0          # Complementary penalty on brief <80 ms edge-graze slip-offs
+FRESH_STAIR_EDGE_SLIP_WEIGHT = -3.6          # v0.1.15: +20% firmer guard on brief <80 ms edge-graze bounce/slip-offs
 FRESH_STAIR_EDGE_SLIP_MIN_CONTACT_S = 0.08
 FRESH_UNEVEN_STUMBLE_WEIGHT = -0.50          # 90-deg riser squeeze + forward/reverse wall-scrub penalty (ramps -0.50 -> -1.00 over 0..1000)
 FRESH_UNEVEN_STUMBLE_FINAL_WEIGHT = -1.00
@@ -350,12 +356,13 @@ FRESH_UNEVEN_STUMBLE_ORTHO_GRACE_STEPS = 2   # 40 ms (2x20 ms) blind tactile-tou
 FRESH_UNEVEN_STUMBLE_WALL_SCRUB_SCALE = 1.5  # 1.5x penalty when spinning wheels forward against a vertical riser
 FRESH_UNEVEN_STUMBLE_REVERSE_SCRUB_SCALE = 2.0  # 2.0x penalty when back-spinning wheels while jammed against a riser
 
-# v0.5.2 soft downstairs cushion & velocity-independent straight-stair heading hold (proven in v0.0.9b)
-STAIRS_DOWN_SOFT_DESCENT_WEIGHT = -0.35
-STAIRS_DOWN_IMPACT_THRESHOLD_N = 750.0
-STAIRS_DOWN_IMPACT_SCALE_N = 300.0
-STAIRS_DOWN_MAX_VZ_MPS = 0.85
-STAIRS_DOWN_SOFT_DESCENT_MAX_PENALTY = 6.0
+# v0.1.15 soft downstairs cushion (100% isolated to STAIRS_DOWN_TERRAINS: cuts 2445-3141 N hard slams & frees knee cushion)
+STAIRS_DOWN_SOFT_DESCENT_WEIGHT = -1.10
+STAIRS_DOWN_IMPACT_THRESHOLD_N = 520.0
+STAIRS_DOWN_IMPACT_SCALE_N = 260.0
+STAIRS_DOWN_IMPACT_L1_SCALE = 0.55
+STAIRS_DOWN_MAX_VZ_MPS = 0.65
+STAIRS_DOWN_SOFT_DESCENT_MAX_PENALTY = 8.0
 STAIR_STRAIGHT_CMD_PROB = 0.45               # v0.1.4: balanced straight share with zero 3-axis (vx+vy+wz) pollution and full oblique/E-stop coverage
 FLAT_STRAIGHT_CMD_PROB = 0.60                # v0.1.12: higher pure-straight share strictly on flat (~47% effective after bursts, leaving ~53% omni/burst/stand)
 STAIR_OMNI_CMD_PROB = 0.22                   # v0.7.3: exact v0.6.7 dedicated omnidirectional stair drills share
