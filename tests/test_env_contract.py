@@ -417,7 +417,7 @@ class FullContractTest(unittest.TestCase):
             'flat_pitch_height_sensor_cfg':HEIGHT_SCANNER,
             'flat_pitch_local_flat_x':FRESH_LOCAL_FLAT_X,
             'flat_pitch_local_flat_max_ptp_m':FRESH_LOCAL_FLAT_MAX_PTP_M,
-            'flat_pitch_exclude_terrains':mdp.SLOPE_TERRAINS+mdp.STAIRS_UP_TERRAINS})
+            'flat_pitch_exclude_terrains':mdp.SLOPE_TERRAINS+mdp.CROSSFALL_TERRAINS+mdp.STAIRS_UP_TERRAINS})
         self.assertFalse(hasattr(old,'excess_tilt_l2'))
         self.assertIs(fresh.lin_vel_z_l2.func,mdp.non_climbing_lin_vel_z_l2)
         self.assertEqual(fresh.lin_vel_z_l2.weight,-2.)
@@ -3385,7 +3385,7 @@ class FullContractTest(unittest.TestCase):
             STAIR_UP_HIGH_LEVEL_MIN_LEVEL,
             VERSION,
         )
-        self.assertEqual(VERSION, "0.1.15")
+        self.assertEqual(VERSION, "0.1.16")
         self.assertAlmostEqual(MIRROR_LOSS_L1_SCALE, 0.07, places=6)
         self.assertEqual(STAIR_UP_COMMAND_RANGES["lin_vel_x"], (-0.75, 1.50))
         self.assertEqual(STAIR_DOWN_COMMAND_RANGES["lin_vel_x"], (-0.75, 1.35))
@@ -3725,7 +3725,7 @@ class FullContractTest(unittest.TestCase):
         self.assertAlmostEqual(FRESH_HIP_SYM_L2_SCALE, 1.0, places=6)
         self.assertAlmostEqual(FRESH_CALF_SPLAY_WEIGHT, -3.0, places=6)
         self.assertAlmostEqual(FRESH_CALF_SPLAY_L1_SCALE, 0.0, places=6)
-        self.assertAlmostEqual(FRESH_CALF_SPLAY_MAX_PENALTY, 2.5, places=6)
+        self.assertIsNone(FRESH_CALF_SPLAY_MAX_PENALTY)
         self.assertAlmostEqual(FRESH_CALF_OVEREXT_SCALE, 2.5, places=6)
         self.assertAlmostEqual(FRESH_WHEEL_RETREAT_WEIGHT, -4.0, places=6)
         self.assertAlmostEqual(FRESH_WHEEL_RETREAT_L1_SCALE, 0.0, places=6)
@@ -3849,19 +3849,19 @@ class FullContractTest(unittest.TestCase):
             STAIRS_DOWN_SOFT_DESCENT_WEIGHT,
         )
         self.assertAlmostEqual(FRESH_CALF_CLIMB_MIN_PITCH_UP_DEG, 10.0, places=6)
-        self.assertAlmostEqual(FRESH_CALF_CLIMB_LOWER_SCALE, 2.0, places=6)
-        self.assertAlmostEqual(FRESH_CALF_CLIMB_LOWER_L1_SCALE, 0.35, places=6)
+        self.assertAlmostEqual(FRESH_CALF_CLIMB_LOWER_SCALE, 1.0, places=6)
+        self.assertAlmostEqual(FRESH_CALF_CLIMB_LOWER_L1_SCALE, 0.0, places=6)
         self.assertAlmostEqual(FRESH_CALF_DOWN_MAX_FWD_DEG, 48.0, places=6)
         self.assertAlmostEqual(FRESH_CALF_DOWN_UPPER_SCALE, 5.5, places=6)
         self.assertAlmostEqual(FRESH_CALF_DOWN_UPPER_L1_SCALE, 0.45, places=6)
-        self.assertAlmostEqual(FRESH_ROUGH_STRIDE_STUTTER_SCALE, 1.40, places=6)
-        self.assertAlmostEqual(FRESH_STAIR_EDGE_SLIP_WEIGHT, -3.6, places=6)
-        self.assertAlmostEqual(STAIRS_DOWN_SOFT_DESCENT_WEIGHT, -1.10, places=6)
-        self.assertAlmostEqual(STAIRS_DOWN_IMPACT_THRESHOLD_N, 520.0, places=6)
-        self.assertAlmostEqual(STAIRS_DOWN_IMPACT_SCALE_N, 260.0, places=6)
-        self.assertAlmostEqual(STAIRS_DOWN_IMPACT_L1_SCALE, 0.55, places=6)
-        self.assertAlmostEqual(STAIRS_DOWN_MAX_VZ_MPS, 0.65, places=6)
-        self.assertAlmostEqual(STAIRS_DOWN_SOFT_DESCENT_MAX_PENALTY, 8.0, places=6)
+        self.assertAlmostEqual(FRESH_ROUGH_STRIDE_STUTTER_SCALE, 0.60, places=6)
+        self.assertAlmostEqual(FRESH_STAIR_EDGE_SLIP_WEIGHT, -3.0, places=6)
+        self.assertAlmostEqual(STAIRS_DOWN_SOFT_DESCENT_WEIGHT, -0.75, places=6)
+        self.assertAlmostEqual(STAIRS_DOWN_IMPACT_THRESHOLD_N, 550.0, places=6)
+        self.assertAlmostEqual(STAIRS_DOWN_IMPACT_SCALE_N, 280.0, places=6)
+        self.assertAlmostEqual(STAIRS_DOWN_IMPACT_L1_SCALE, 0.40, places=6)
+        self.assertAlmostEqual(STAIRS_DOWN_MAX_VZ_MPS, 0.72, places=6)
+        self.assertAlmostEqual(STAIRS_DOWN_SOFT_DESCENT_MAX_PENALTY, 7.0, places=6)
 
         class _Scene(dict):
             pass

@@ -36,14 +36,10 @@ from .config import (
     FRESH_BASE_BELLY_CONTACT_THRESHOLD_N,
     FRESH_BASE_BELLY_CONTACT_WEIGHT,
     FRESH_BASE_CONTACT_TERM_THRESHOLD_N,
-    FRESH_CALF_CLIMB_LOWER_L1_SCALE,
-    FRESH_CALF_CLIMB_LOWER_SCALE,
-    FRESH_CALF_CLIMB_MIN_PITCH_UP_DEG,
     FRESH_CALF_DOWN_MAX_FWD_DEG,
     FRESH_CALF_DOWN_UPPER_L1_SCALE,
     FRESH_CALF_DOWN_UPPER_SCALE,
     FRESH_CALF_OVEREXT_SCALE,
-    FRESH_CALF_SPLAY_MAX_PENALTY,
     FRESH_CALF_SPLAY_WEIGHT,
     FRESH_CLIMB_MAX_PITCH_DOWN_DEG,
     FRESH_CLIMB_PITCH_DOWN_SCALE,
@@ -535,7 +531,7 @@ class FreshRewardsCfg(RewardsCfg):
                 'flat_pitch_height_sensor_cfg':HEIGHT_SCANNER,
                 'flat_pitch_local_flat_x':FRESH_LOCAL_FLAT_X,
                 'flat_pitch_local_flat_max_ptp_m':FRESH_LOCAL_FLAT_MAX_PTP_M,
-                'flat_pitch_exclude_terrains':mdp.SLOPE_TERRAINS+mdp.STAIRS_UP_TERRAINS})
+                'flat_pitch_exclude_terrains':mdp.SLOPE_TERRAINS+mdp.CROSSFALL_TERRAINS+mdp.STAIRS_UP_TERRAINS})
     # Flat & local-flat rolling suspension discipline (straight flat/pit/slopes 4-wheel locked; flat turns/strafe diagonal stepping).
     joint_pos_penalty_l1=RewardTermCfg(func=mdp.flat_rolling_posture_l1,weight=FRESH_JOINT_POS_PENALTY_WEIGHT,
         params={'command_name':'base_velocity','asset_cfg':THIGH_CALF,
@@ -549,16 +545,11 @@ class FreshRewardsCfg(RewardsCfg):
                 'flat_l1_scale':FRESH_LOCAL_FLAT_LEG_LOCK_FLAT_L1_SCALE,
                 'turn_scale':FRESH_LOCAL_FLAT_TURN_SCALE,
                 'turn_cmd_threshold':FRESH_SMOOTH_WHEEL_AIRBORNE_TURN_CMD})
-    # v0.1.15 parallel-elbow stair guards: Step 1 untouched (pitch > -10d), mid-climb anti-fold (pitch <= -10d), downhill soft rear-knee <= 48d.
+    # v0.1.16 parallel-elbow stair guards: exact v0.1.14 on stairs_up/slopes (0% blind L7-L9 touch) + downhill soft rear-knee <= 48d.
     calf_backward_splay_l2=RewardTermCfg(func=mdp.calf_backward_splay_l2,weight=FRESH_CALF_SPLAY_WEIGHT,
         params={'calf_cfg':CALF_LINKS,'wheel_cfg':FOOT_LINKS,'min_calf_fwd_deg':FRESH_MIN_CALF_FWD_DEG,
                 'max_calf_fwd_deg':FRESH_MAX_CALF_FWD_DEG,'upper_scale':FRESH_CALF_OVEREXT_SCALE,
                 'command_name':'base_velocity','reverse_min_calf_fwd_deg':FRESH_REVERSE_MIN_CALF_FWD_DEG,
-                'max_penalty':FRESH_CALF_SPLAY_MAX_PENALTY,
-                'climb_terrains':mdp.STAIRS_UP_TERRAINS,
-                'climb_min_pitch_up_deg':FRESH_CALF_CLIMB_MIN_PITCH_UP_DEG,
-                'climb_lower_scale':FRESH_CALF_CLIMB_LOWER_SCALE,
-                'climb_lower_l1_scale':FRESH_CALF_CLIMB_LOWER_L1_SCALE,
                 'down_terrains':mdp.STAIRS_DOWN_TERRAINS,
                 'down_max_calf_fwd_deg':FRESH_CALF_DOWN_MAX_FWD_DEG,
                 'down_upper_scale':FRESH_CALF_DOWN_UPPER_SCALE,
