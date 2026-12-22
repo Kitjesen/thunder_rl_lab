@@ -1,0 +1,733 @@
+"""Full eight-terrain Thunder task using pinned Go2/Lab3 utilities.
+
+Nominal Newton dynamics are the comparison baseline, not a claim that the entire
+19538 PhysX randomization/solver distribution has been migrated unchanged.
+"""
+import math
+import os
+from collections.abc import Mapping
+import isaaclab.sim as sim_utils
+from isaaclab.envs import ManagerBasedRLEnvCfg,mdp as lab_mdp
+from isaaclab.managers import (ObservationGroupCfg,ObservationTermCfg,EventTermCfg,
+    RewardTermCfg,CurriculumTermCfg,TerminationTermCfg,SceneEntityCfg)
+from isaaclab.terrains import TerrainImporterCfg
+from isaaclab.utils import configclass
+from isaaclab_newton.physics import NewtonCfg,MJWarpSolverCfg,NewtonCollisionPipelineCfg,NewtonShapeCfg
+from thunder_lab3.assets.robot import robot_cfg
+from thunder_lab3.assets.contract import POSE,POSE_CONTACT_HEIGHT,POSE_SPAWN_HEIGHT
+from go2_rl_lab.tasks.mixed.mdp import rewards as go2_rewards
+from .commands import (
+    ThunderRLGymVelocityCommandCfg,
+    ThunderTerrainLevels,
+    thunder_gradual_reward_weight_modification,
+)
+from .config import (
+    ACTION_DELAY_MAX_STEPS,
+    AIRBORNE_WHEEL_SPIN_L2_WEIGHT,
+    AIRBORNE_WHEEL_SPIN_MARGIN_MPS,
+    AIRBORNE_WHEEL_SPIN_MAX_PENALTY,
+    AIRBORNE_WHEEL_SPIN_YAW_LEVER_M,
+    BASE_CONTACT_PYRAMID_THRESHOLD_N,
+    BRAKING_PITCH_ROLL_RATE_L2_WEIGHT,
+    CONTACT_FORCE_THRESHOLD_N,
+    EVAL_TERRAIN_MAP,
+    FLAT_LEG_TORQUE_STRAIGHT_SCALE,
+    FLAT_STAND_WHEEL_AIR_SCALE,
+    FLAT_STAND_WHEEL_AIR_VEL_STD,
+    FLAT_WHEEL_TORQUE_FIGHT_WEIGHT,
+    FRESH_ACTION_RATE_L2_WEIGHT,
+    FRESH_ACTION_SMOOTHNESS_L2_WEIGHT,
+    FRESH_CROSSFALL_WHEEL_AIR_SCALE,
+    FRESH_EXCESS_TILT_WEIGHT,
+    FRESH_FLAT_ORIENTATION_L2_WEIGHT,
+    FRESH_FLAT_POSTURE_SCALE,
+    FRESH_HEIGHT_FINAL_SCALE,
+    FRESH_HEIGHT_MAX_REF_LAG,
+    FRESH_HEIGHT_MAX_REF_SPEED,
+    FRESH_HEIGHT_MIN_NORMAL_COS,
+    FRESH_HEIGHT_STAIR_YAW_UP_BONUS_M,
+    FRESH_HEIGHT_TOLERANCE,
+    FRESH_HIP_DEADBAND_RAD,
+    FRESH_HIP_L2_SCALE,
+    FRESH_HIP_LATERAL_STD,
+    FRESH_HIP_OUTWARD_L1_SCALE,
+    FRESH_HIP_OUTWARD_L2_SCALE,
+    FRESH_HIP_OVER_INWARD_L2_SCALE,
+    FRESH_HIP_OVER_INWARD_RAD,
+    FRESH_HIP_POS_PENALTY_WEIGHT,
+    FRESH_HIP_STAIR_YAW_SCALE,
+    FRESH_HIP_STAIR_YAW_WALL_SCALE,
+    FRESH_HIP_STRAIGHT_SCALE,
+    FRESH_HIP_TUCK_TARGET_RAD,
+    FRESH_JOINT_NEG_POWER_SCALE,
+    FRESH_JOINT_POS_LIMITS_WEIGHT,
+    FRESH_JOINT_POS_PENALTY_WEIGHT,
+    FRESH_JOINT_POWER_WEIGHT,
+    FRESH_JOINT_TORQUES_L2_WEIGHT,
+    FRESH_LEG_JOINT_VEL_L2_WEIGHT,
+    FRESH_MAX_PITCH_DEG,
+    FRESH_MAX_ROLL_DEG,
+    FRESH_OBSTACLE_STRIDE_MAX_S,
+    FRESH_OBSTACLE_STRIDE_MIN_S,
+    FRESH_OBSTACLE_STRIDE_WEIGHT,
+    FRESH_OBSTACLE_TROT_WEIGHT,
+    FRESH_POSTURE_L2_SCALE,
+    FRESH_PURE_YAW_ALLOW_AIR_WHEELS,
+    FRESH_PURE_YAW_LEG_VEL_SCALE,
+    FRESH_PURE_YAW_POSTURE_SCALE,
+    FRESH_SLOPE_POSTURE_SCALE,
+    FRESH_SLOPE_WHEEL_AIR_SCALE,
+    FRESH_SMOOTH_LEG_VEL_SCALE,
+    FRESH_SMOOTH_SYMMETRY_LAT_STD,
+    FRESH_SMOOTH_SYMMETRY_PURE_YAW_DIAG_SCALE,
+    FRESH_SMOOTH_SYMMETRY_PURE_YAW_FLOOR,
+    FRESH_SMOOTH_SYMMETRY_WEIGHT,
+    FRESH_SMOOTH_WHEEL_AIR_WEIGHT,
+    FRESH_STAIR_YAW_MAX_ROLL_DEG,
+    FRESH_STAIRS_DOWN_POSTURE_SCALE,
+    FRESH_STAIRS_DOWN_WHEEL_AIR_SCALE,
+    FRESH_STAND_STILL_POSTURE_SCALE,
+    FRESH_TARGET_HEIGHT,
+    FRESH_TOUCHDOWN_STAIRS_DOWN_SCALE,
+    FRESH_TOUCHDOWN_VEL_WEIGHT,
+    FRESH_TRACK_LIN_STD,
+    FRESH_TRACK_LIN_WEIGHT,
+    FRESH_TRACK_LIN_WIDE_MIN_CMD_MPS,
+    FRESH_TRACK_LIN_WIDE_STD,
+    FRESH_TRACK_LIN_WIDE_WEIGHT,
+    FRESH_TRACK_YAW_STD,
+    FRESH_TRACK_YAW_WEIGHT,
+    FRESH_TRACK_YAW_WIDE_MIN_CMD_RAD_S,
+    FRESH_TRACK_YAW_WIDE_STD,
+    FRESH_TRACK_YAW_WIDE_WEIGHT,
+    FRESH_WHEEL_CONTACT_THRESHOLD_N,
+    FRESH_WHEEL_TORQUES_L2_WEIGHT,
+    HIP_TORQUE_DEADBAND_MAX_PENALTY,
+    HIP_TORQUE_DEADBAND_NM,
+    HIP_TORQUE_DEADBAND_WEIGHT,
+    HIP_TORQUE_FLAT_SCALE,
+    HIP_TORQUE_NON_SMOOTH_DEADBAND_NM,
+    HIP_TORQUE_NON_SMOOTH_SCALE,
+    KNEE_COLLAPSE_GUARD_L2_WEIGHT,
+    KNEE_COLLAPSE_MIN_CALF_RAD,
+    KNEE_COLLAPSE_PURE_YAW_MIN_CALF_RAD,
+    LEG_ACTUATOR_VELOCITY_LIMIT_RAD_S,
+    LEG_TORQUE_BARRIER_MAX_PENALTY,
+    LEG_TORQUE_BARRIER_NM,
+    LEG_TORQUE_BARRIER_SCALE_NM,
+    LEG_TORQUE_BARRIER_WEIGHT,
+    MAX_INIT_TERRAIN_LEVEL,
+    OBS_DELAY_MAX_STEPS,
+    PHYSICS_SCHEMA,
+    PURE_YAW_AIR_TIME_HALF_WIDTH_S,
+    PURE_YAW_MAX_LIN_CMD_MPS,
+    PURE_YAW_MIN_CMD_RAD_S,
+    PURE_YAW_SLOPE_SCALE,
+    PURE_YAW_STAIR_MAX_LIFT_M,
+    PURE_YAW_STAIR_MIN_WZ_RAD_S,
+    PURE_YAW_STAIR_MOVING_SCALE,
+    PURE_YAW_STAIR_SCALE,
+    PURE_YAW_STAIR_TARGET_LIFT_M,
+    PURE_YAW_TARGET_AIR_TIME_S,
+    PURE_YAW_TARGET_LIFT_M,
+    PURE_YAW_TROT_RHYTHM_WEIGHT,
+    RAMP_STAIR_OBLIQUE_MAX_RAD,
+    REGEN_BUS_POWER_SCALE_W,
+    REGEN_BUS_POWER_THRESHOLD_W,
+    REGEN_JOINT_POWER_SCALE_W,
+    REGEN_JOINT_POWER_THRESHOLD_W,
+    REGEN_POWER_BARRIER_LINEAR_KNEE,
+    REGEN_POWER_BARRIER_MAX_PENALTY,
+    REGEN_POWER_BARRIER_WEIGHT,
+    REGEN_STAIRS_DOWN_BUS_THRESHOLD_W,
+    REGEN_STAIRS_DOWN_JOINT_THRESHOLD_W,
+    REGEN_STAIRS_DOWN_TRANSIENT_SCALE,
+    STAIR_MISSTEP_AIR_TIME_SCALE_S,
+    STAIR_MISSTEP_FRONT_PAIR_PENALTY,
+    STAIR_MISSTEP_GUARD_WEIGHT,
+    STAIR_MISSTEP_MAX_AIR_TIME_S,
+    STAIR_MISSTEP_MAX_PENALTY,
+    STAIR_NORMAL_REALIGN_PROB,
+    STAIR_OBLIQUE_MAX_RAD,
+    STAIR_OBLIQUE_SPAWN_PROB,
+    STAIR_CROSS_SLOPE_YAW_SPAWN_PROB,
+    STAIR_RISER_IMPACT_MAX_PENALTY,
+    STAIR_RISER_IMPACT_SCALE_N,
+    STAIR_RISER_IMPACT_THRESHOLD_N,
+    STAIR_RISER_IMPACT_WEIGHT,
+    STAIR_STALL_MIN_CMD_MPS,
+    STAIR_STALL_PENALTY_WEIGHT,
+    STAIR_STALL_TARGET_PROGRESS_RATIO,
+    STAIR_STANDSTILL_AIR_WHEEL_WEIGHT,
+    STAIR_STANDSTILL_GRACE_S,
+    STAIR_STANDSTILL_HOLD_WEIGHT,
+    STAIR_STANDSTILL_LEG_VEL_WEIGHT,
+    STAIR_STANDSTILL_MAX_PENALTY,
+    STAIR_STANDSTILL_VEL_SCALE_MPS,
+    STAIR_STRAIGHT_ALIGN_BONUS_WEIGHT,
+    STAIR_STRAIGHT_ALIGN_YAW_STD_RAD,
+    STAIR_STRAIGHT_COURSE_WEIGHT,
+    STAIR_STRAIGHT_DOWN_SCALE,
+    STAIR_STRAIGHT_MAX_PENALTY,
+    STAIR_STRAIGHT_ROLL_DEADBAND,
+    STAIR_STRAIGHT_ROLL_WEIGHT,
+    STAIR_STRAIGHT_VY_WEIGHT,
+    STAIR_STRAIGHT_WZ_DEADBAND_RAD_S,
+    STAIR_STRAIGHT_WZ_WEIGHT,
+    STAIR_STRAIGHT_YAW_DEADBAND_RAD,
+    STAIR_STRAIGHT_YAW_L1_WEIGHT,
+    STAIR_STRAIGHT_YAW_WEIGHT,
+    STAIRS_DOWN_EMERGENCY_PITCH_DEG,
+    STAIRS_DOWN_IMPACT_SCALE_N,
+    STAIRS_DOWN_IMPACT_THRESHOLD_N,
+    STAIRS_DOWN_LEG_VEL_SCALE_RAD_S,
+    STAIRS_DOWN_MAX_LEG_VEL_RAD_S,
+    STAIRS_DOWN_MAX_VZ_MPS,
+    STAIRS_DOWN_SOFT_DESCENT_MAX_PENALTY,
+    STAIRS_DOWN_SOFT_DESCENT_WEIGHT,
+    TERRAIN_BASE_FRICTION,
+    TERRAIN_SCHEMA,
+    THUNDER_WHEEL_RADIUS_M,
+    TRACK_YAW_STAIR_MOVING_MIN_CMD_RAD_S,
+    TRACK_YAW_STAIR_MOVING_SCALE,
+    TRACK_YAW_STAIR_PURE_SCALE,
+    UNDESIRED_CONTACT_FINAL_UPDATE,
+    UNDESIRED_CONTACT_FINAL_WEIGHT,
+    UNDESIRED_CONTACT_FORCE_SCALE_N,
+    UNDESIRED_CONTACT_MAX_FORCE_PENALTY,
+    UNDESIRED_CONTACT_MAX_TOTAL,
+    UNDESIRED_CONTACT_SMOOTH_SCALE,
+    UNDESIRED_CONTACT_SMOOTH_THRESHOLD_N,
+    UNDESIRED_CONTACT_THRESHOLD_N,
+    UNDESIRED_CONTACT_WEIGHT,
+    URDF_WHEEL_AXIS_SIGNS,
+    WHEEL_ACTION_RATE_L2_WEIGHT,
+    WHEEL_SLIP_DEADBAND_MPS,
+    WHEEL_SLIP_L2_WEIGHT,
+    YAW_STALL_MAX_LIN_CMD_MPS,
+    YAW_STALL_MIN_CMD_RAD_S,
+    YAW_STALL_PENALTY_WEIGHT,
+    YAW_STALL_STAIR_MOVING_SCALE,
+    YAW_STALL_STAIR_PROGRESS_RATIO,
+    YAW_STALL_STAIR_SCALE,
+    YAW_STALL_TARGET_PROGRESS_RATIO,
+)
+from .scene_cfg import SceneCfg,ActionsCfg,fresh_actions_cfg
+from thunder_lab3.tasks.thunder.mdp.observations import policy_frame,critic_frame,NoisyPolicyFrame
+from .mdp.randomization import configure_randomization
+from thunder_lab3.tasks.thunder.mdp.privileged import LEG_JOINTS,JOINTS,WHEEL_BODIES
+from .terrain import (
+    ThunderTerrainImporterCfg,
+    bounded_boxes_terrain,
+    fresh_terrain_cfg,
+    gradual_random_grid_terrain,
+    terrain_cfg,
+)
+from .mdp import terms as mdp
+
+
+LEGS=SceneEntityCfg('robot',joint_names=list(LEG_JOINTS),preserve_order=True)
+ALL_ACTUATED=SceneEntityCfg('robot',joint_names=list(JOINTS),preserve_order=True)
+HIPS=SceneEntityCfg('robot',joint_names=['fr_hip_joint','fl_hip_joint','rr_hip_joint','rl_hip_joint'],preserve_order=True)
+CALVES=SceneEntityCfg('robot',joint_names=['fr_calf_joint','fl_calf_joint','rr_calf_joint','rl_calf_joint'],preserve_order=True)
+THIGH_CALF=SceneEntityCfg('robot',joint_names=[j for j in LEG_JOINTS if not j.endswith('_hip_joint')],preserve_order=True)
+WHEELS=SceneEntityCfg('robot',joint_names=list(JOINTS[12:]),preserve_order=True)
+WHEEL_SLIP_ROBOT=SceneEntityCfg('robot',joint_names=list(JOINTS[12:]),body_names=list(WHEEL_BODIES),preserve_order=True)
+WHEEL_CONTACTS=SceneEntityCfg('contact_forces',body_names=list(WHEEL_BODIES),preserve_order=True)
+LEG_CONTACTS=SceneEntityCfg('contact_forces',body_names=['.*_(thigh|calf)_Link'])
+NONWHEEL_CONTACTS=SceneEntityCfg('contact_forces',body_names=['^(?!.*_foot_Link).*'])
+
+
+@configclass
+class ObservationsCfg:
+    @configclass
+    class Policy(ObservationGroupCfg):
+        frame=ObservationTermCfg(func=policy_frame,history_length=10,flatten_history_dim=True)
+        enable_corruption=False
+        concatenate_terms=True
+    @configclass
+    class SingleObs(ObservationGroupCfg):
+        frame=ObservationTermCfg(func=policy_frame)
+        enable_corruption=False
+        concatenate_terms=True
+    @configclass
+    class Critic(ObservationGroupCfg):
+        frame=ObservationTermCfg(func=critic_frame)
+        enable_corruption=False
+        concatenate_terms=True
+    policy=Policy()
+    single_obs=SingleObs()
+    critic=Critic()
+
+
+@configclass
+class CommandsCfg:
+    base_velocity=mdp.ThunderVelocityCommandCfg(asset_name='robot',resampling_time_range=(10.,10.),
+        rel_standing_envs=.1,rel_pure_yaw_envs=.1,rel_pure_lateral_envs=.1,heading_command=False,
+        rel_heading_envs=0.,debug_vis=False,
+        ranges=lab_mdp.UniformVelocityCommandCfg.Ranges(lin_vel_x=(-1.,1.),lin_vel_y=(-1.,1.),ang_vel_z=(-1.5,1.5)))
+
+
+@configclass
+class FreshCommandsCfg:
+    base_velocity=ThunderRLGymVelocityCommandCfg(debug_vis=False)
+
+
+@configclass
+class EventsCfg:
+    reset_scene=EventTermCfg(func=lab_mdp.reset_scene_to_default,mode='reset')
+    reset_root=EventTermCfg(func=mdp.reset_stair_aligned,mode='reset',params={
+        'pose_range':{'x':(-.5,.5),'y':(-.5,.5),'z':(0.,.05),'roll':(-.1,.1),'pitch':(-.1,.1),'yaw':(-3.14,3.14)},
+        'velocity_range':{key:(0.,0.) for key in ('x','y','z','roll','pitch','yaw')}})
+
+
+@configclass
+class RewardsCfg:
+    lin_vel_z_l2=RewardTermCfg(func=mdp.vertical,weight=-2.)
+    ang_vel_xy_l2=RewardTermCfg(func=mdp.angular_xy,weight=-.05)
+    joint_torques_l2=RewardTermCfg(func=lab_mdp.joint_torques_l2,weight=-3.e-5,params={'asset_cfg':LEGS})
+    joint_acc_l2=RewardTermCfg(func=lab_mdp.joint_acc_l2,weight=-1.e-7,params={'asset_cfg':LEGS})
+    joint_acc_wheel_l2=RewardTermCfg(func=lab_mdp.joint_acc_l2,weight=-2.5e-10,params={'asset_cfg':WHEELS})
+    joint_pos_limits=RewardTermCfg(func=lab_mdp.joint_pos_limits,weight=-5.,params={'asset_cfg':LEGS})
+    joint_power=RewardTermCfg(func=mdp.power,weight=-1.e-5,params={'asset_cfg':LEGS})
+    wheel_torques_l2=RewardTermCfg(func=lab_mdp.joint_torques_l2,weight=-.0015,params={'asset_cfg':WHEELS})
+    wheel_power=RewardTermCfg(func=mdp.power,weight=-3.e-5,params={'asset_cfg':WHEELS})
+    stand_still=RewardTermCfg(func=mdp.stand_still,weight=-2.,params={'asset_cfg':LEGS})
+    joint_pos_penalty=RewardTermCfg(func=mdp.posture,weight=-1.,params={'asset_cfg':LEGS})
+    joint_mirror=RewardTermCfg(func=mdp.diagonal_mirror,weight=-.05)
+    action_rate_l2=RewardTermCfg(func=lab_mdp.action_rate_l2,weight=-.01)
+    undesired_contacts=RewardTermCfg(func=mdp.nonwheel_contact_cost,weight=-1.,params={'threshold':1.,'sensor_cfg':NONWHEEL_CONTACTS})
+    contact_forces=RewardTermCfg(func=lab_mdp.contact_forces,weight=-.01,params={'threshold':450.,'sensor_cfg':WHEEL_CONTACTS})
+    touchdown_velocity_l2=RewardTermCfg(func=mdp.TouchdownVelocity,weight=-.2,params={'velocity_threshold':.15,
+        'sensor_cfg':WHEEL_CONTACTS,'asset_cfg':SceneEntityCfg('robot',body_names=list(WHEEL_BODIES),preserve_order=True)})
+    track_lin_vel_xy_exp=RewardTermCfg(func=mdp.track_xy,weight=3.75)
+    track_ang_vel_z_exp=RewardTermCfg(func=mdp.track_yaw,weight=1.875)
+    upward=RewardTermCfg(func=mdp.upward,weight=3.)
+    feet_contact_without_cmd=RewardTermCfg(func=mdp.feet_contact_without_cmd,weight=.1,params={'sensor_cfg':WHEEL_CONTACTS})
+    flat_lateral_ang_vel_l2=RewardTermCfg(func=mdp.lateral_rate,weight=-.02)
+
+
+@configclass
+class FreshRewardsCfg(RewardsCfg):
+    # Contact onsets reward bouncing, and diagonal joint signs are not a verified symmetry.
+    feet_contact_without_cmd=None
+    joint_mirror=None
+    # Velocity rewards already gate on uprightness; avoid a large stand-still survival bonus.
+    upward=None
+    track_lin_vel_xy_exp=RewardTermCfg(func=mdp.track_lin_vel_xy_dual_exp,weight=FRESH_TRACK_LIN_WEIGHT,
+        params={'command_name':'base_velocity','std':FRESH_TRACK_LIN_STD,
+                'wide_std':FRESH_TRACK_LIN_WIDE_STD,'wide_weight':FRESH_TRACK_LIN_WIDE_WEIGHT,
+                'wide_min_cmd':FRESH_TRACK_LIN_WIDE_MIN_CMD_MPS})
+    track_ang_vel_z_exp=RewardTermCfg(func=mdp.track_ang_vel_z_dual_exp,weight=FRESH_TRACK_YAW_WEIGHT,
+        params={'command_name':'base_velocity','std':FRESH_TRACK_YAW_STD,
+                'wide_std':FRESH_TRACK_YAW_WIDE_STD,'wide_weight':FRESH_TRACK_YAW_WIDE_WEIGHT,
+                'wide_min_cmd':FRESH_TRACK_YAW_WIDE_MIN_CMD_RAD_S,
+                'stair_pure_yaw_scale':TRACK_YAW_STAIR_PURE_SCALE,
+                'stair_moving_yaw_scale':TRACK_YAW_STAIR_MOVING_SCALE,
+                'stair_moving_min_cmd':TRACK_YAW_STAIR_MOVING_MIN_CMD_RAD_S})
+    lin_vel_z_l2=RewardTermCfg(func=go2_rewards.lin_vel_z_l2,weight=-2.)
+    # Scaled for 49.15 kg Thunder V5 (120 Nm legs, 17 Nm wheels); thigh/calf add 4x straight flat cruise
+    # discipline, hips use 8 Nm deadband + 2x flat scale, and flat wheels penalize opposing torque fight.
+    joint_torques_l2=RewardTermCfg(func=mdp.terrain_aware_leg_torques_l2,weight=FRESH_JOINT_TORQUES_L2_WEIGHT,
+        params={'asset_cfg':THIGH_CALF,'command_name':'base_velocity',
+                'flat_straight_scale':FLAT_LEG_TORQUE_STRAIGHT_SCALE,'lateral_std':FRESH_HIP_LATERAL_STD})
+    hip_torque_deadband_l2=RewardTermCfg(func=mdp.hip_torque_deadband_l2,weight=HIP_TORQUE_DEADBAND_WEIGHT,
+        params={'asset_cfg':HIPS,'command_name':'base_velocity','deadband_nm':HIP_TORQUE_DEADBAND_NM,
+                'lateral_std':FRESH_HIP_LATERAL_STD,'flat_scale':HIP_TORQUE_FLAT_SCALE,
+                'non_smooth_scale':HIP_TORQUE_NON_SMOOTH_SCALE,
+                'non_smooth_deadband_nm':HIP_TORQUE_NON_SMOOTH_DEADBAND_NM,
+                'max_penalty':HIP_TORQUE_DEADBAND_MAX_PENALTY})
+    wheel_torques_l2=RewardTermCfg(func=lab_mdp.joint_torques_l2,weight=FRESH_WHEEL_TORQUES_L2_WEIGHT,params={'asset_cfg':WHEELS})
+    flat_wheel_torque_fight_l2=RewardTermCfg(func=mdp.flat_wheel_torque_fight_l2,weight=FLAT_WHEEL_TORQUE_FIGHT_WEIGHT,
+        params={'asset_cfg':WHEELS,'command_name':'base_velocity','axis_signs':URDF_WHEEL_AXIS_SIGNS,
+                'lateral_std':FRESH_HIP_LATERAL_STD})
+    joint_acc_l2=RewardTermCfg(func=go2_rewards.clipped_joint_acc_l2,weight=-3.e-7,
+        params={'asset_cfg':LEGS,'max_penalty':1.e8})
+    joint_power=RewardTermCfg(func=mdp.asymmetric_joint_power,weight=FRESH_JOINT_POWER_WEIGHT,
+        params={'asset_cfg':LEGS,'neg_power_scale':FRESH_JOINT_NEG_POWER_SCALE})
+    joint_pos_limits=RewardTermCfg(func=lab_mdp.joint_pos_limits,weight=FRESH_JOINT_POS_LIMITS_WEIGHT,params={'asset_cfg':LEGS})
+    action_rate_l2=RewardTermCfg(func=go2_rewards.clipped_action_rate_l2,weight=FRESH_ACTION_RATE_L2_WEIGHT,
+        params={'max_penalty':20.})
+    action_smoothness_l2=RewardTermCfg(func=go2_rewards.clipped_action_smoothness_l2,
+        weight=FRESH_ACTION_SMOOTHNESS_L2_WEIGHT,params={'max_penalty':50.})
+    # Wheel impact guard scaled to ~2.07x static weight (482 N): clears normal L7/L9 climb load (<889 N p99.5).
+    contact_forces=RewardTermCfg(func=lab_mdp.contact_forces,weight=-.01,
+        params={'threshold':CONTACT_FORCE_THRESHOLD_N,'sensor_cfg':WHEEL_CONTACTS})
+    touchdown_velocity_l2=RewardTermCfg(func=mdp.TouchdownVelocity,weight=FRESH_TOUCHDOWN_VEL_WEIGHT,
+        params={'velocity_threshold':.15,'sensor_cfg':WHEEL_CONTACTS,
+                'asset_cfg':SceneEntityCfg('robot',body_names=list(WHEEL_BODIES),preserve_order=True),
+                'stairs_down_scale':FRESH_TOUCHDOWN_STAIRS_DOWN_SCALE,'max_penalty':16.0})
+    stairs_down_soft_descent=RewardTermCfg(func=mdp.stairs_down_soft_descent,weight=STAIRS_DOWN_SOFT_DESCENT_WEIGHT,
+        params={'sensor_cfg':WHEEL_CONTACTS,'force_threshold':FRESH_WHEEL_CONTACT_THRESHOLD_N,
+                'impact_threshold_n':STAIRS_DOWN_IMPACT_THRESHOLD_N,'impact_scale_n':STAIRS_DOWN_IMPACT_SCALE_N,
+                'max_vz_mps':STAIRS_DOWN_MAX_VZ_MPS,'max_penalty':STAIRS_DOWN_SOFT_DESCENT_MAX_PENALTY,
+                'asset_cfg':THIGH_CALF,'max_leg_vel_rad_s':STAIRS_DOWN_MAX_LEG_VEL_RAD_S,
+                'leg_vel_scale_rad_s':STAIRS_DOWN_LEG_VEL_SCALE_RAD_S,
+                'emergency_pitch_deg':STAIRS_DOWN_EMERGENCY_PITCH_DEG})
+    stair_straight_course_l2=RewardTermCfg(func=mdp.StairStraightCourse,weight=STAIR_STRAIGHT_COURSE_WEIGHT,
+        params={'command_name':'base_velocity','yaw_deadband_rad':STAIR_STRAIGHT_YAW_DEADBAND_RAD,
+                'roll_deadband':STAIR_STRAIGHT_ROLL_DEADBAND,'roll_weight':STAIR_STRAIGHT_ROLL_WEIGHT,
+                'yaw_l1_weight':STAIR_STRAIGHT_YAW_L1_WEIGHT,
+                'yaw_weight':STAIR_STRAIGHT_YAW_WEIGHT,'vy_weight':STAIR_STRAIGHT_VY_WEIGHT,
+                'wz_deadband_rad_s':STAIR_STRAIGHT_WZ_DEADBAND_RAD_S,'wz_weight':STAIR_STRAIGHT_WZ_WEIGHT,
+                'normal_realign_prob':STAIR_NORMAL_REALIGN_PROB,'stairs_down_scale':STAIR_STRAIGHT_DOWN_SCALE,
+                'max_penalty':STAIR_STRAIGHT_MAX_PENALTY})
+    stair_straight_alignment_bonus=RewardTermCfg(func=mdp.StairStraightAlignmentBonus,
+        weight=STAIR_STRAIGHT_ALIGN_BONUS_WEIGHT,
+        params={'command_name':'base_velocity','yaw_std_rad':STAIR_STRAIGHT_ALIGN_YAW_STD_RAD})
+    stair_riser_impact_l2=RewardTermCfg(func=mdp.stair_riser_impact_l2,weight=STAIR_RISER_IMPACT_WEIGHT,
+        params={'sensor_cfg':WHEEL_CONTACTS,'threshold_n':STAIR_RISER_IMPACT_THRESHOLD_N,
+                'scale_n':STAIR_RISER_IMPACT_SCALE_N,'max_penalty':STAIR_RISER_IMPACT_MAX_PENALTY})
+    # 25 N threshold + bounded force-proportional impulse on stairs/rough/curbs; tightened 10 N x 2x on flat/slopes/crossfall.
+    undesired_contacts=RewardTermCfg(func=mdp.terrain_aware_undesired_contacts,weight=UNDESIRED_CONTACT_WEIGHT,
+        params={'threshold':UNDESIRED_CONTACT_THRESHOLD_N,'sensor_cfg':NONWHEEL_CONTACTS,
+                'smooth_threshold':UNDESIRED_CONTACT_SMOOTH_THRESHOLD_N,'smooth_scale':UNDESIRED_CONTACT_SMOOTH_SCALE,
+                'smooth_terrains':mdp.SMOOTH_ROLLING_TERRAINS + mdp.CROSSFALL_TERRAINS,
+                'force_scale':UNDESIRED_CONTACT_FORCE_SCALE_N,'max_force_penalty':UNDESIRED_CONTACT_MAX_FORCE_PENALTY,
+                'max_total_penalty':UNDESIRED_CONTACT_MAX_TOTAL})
+    # Replace the old whole-leg posture costs instead of stacking both objectives.
+    stand_still=None
+    joint_pos_penalty=None
+    # All-terrain hip anti-splay/anti-pinch centered on vertical 0.0 rad (1.5x inward, Gaussian lateral relaxation).
+    hip_pos_penalty_l1=RewardTermCfg(func=mdp.hip_deviation_l1,weight=FRESH_HIP_POS_PENALTY_WEIGHT,
+        params={'command_name':'base_velocity','asset_cfg':HIPS,
+                'straight_scale':FRESH_HIP_STRAIGHT_SCALE,'tuck_target_rad':FRESH_HIP_TUCK_TARGET_RAD,
+                'deadband_rad':FRESH_HIP_DEADBAND_RAD,
+                'lateral_std':FRESH_HIP_LATERAL_STD,'l2_scale':FRESH_HIP_L2_SCALE,
+                'outward_l1_scale':FRESH_HIP_OUTWARD_L1_SCALE,'outward_l2_scale':FRESH_HIP_OUTWARD_L2_SCALE,
+                'over_inward_rad':FRESH_HIP_OVER_INWARD_RAD,'over_inward_l2_scale':FRESH_HIP_OVER_INWARD_L2_SCALE,
+                'stair_yaw_wall_scale':FRESH_HIP_STAIR_YAW_WALL_SCALE,
+                'stair_yaw_scale':FRESH_HIP_STAIR_YAW_SCALE})
+    # Deadbanded anti-rearing & roll guard: free up to 48 deg pitch / 10 deg roll (38 deg during mid-stair yaw turns).
+    excess_tilt_l2=RewardTermCfg(func=mdp.excess_tilt_l2,weight=FRESH_EXCESS_TILT_WEIGHT,
+        params={'max_pitch_deg':FRESH_MAX_PITCH_DEG,'max_roll_deg':FRESH_MAX_ROLL_DEG,
+                'stair_yaw_max_roll_deg':FRESH_STAIR_YAW_MAX_ROLL_DEG,'command_name':'base_velocity'})
+    # Flat-only body levelness so high-speed runs stay horizontal without resisting 40-deg slopes.
+    flat_orientation_l2=RewardTermCfg(func=mdp.flat_orientation_l2,weight=FRESH_FLAT_ORIENTATION_L2_WEIGHT)
+    joint_pos_penalty_l1=RewardTermCfg(func=mdp.flat_rolling_posture_l1,weight=FRESH_JOINT_POS_PENALTY_WEIGHT,
+        params={'command_name':'base_velocity','asset_cfg':SceneEntityCfg('robot',joint_names=['.*_(thigh|calf)_joint']),
+                'flat_moving_scale':FRESH_FLAT_POSTURE_SCALE,'stand_still_scale':FRESH_STAND_STILL_POSTURE_SCALE,
+                'slope_scale':FRESH_SLOPE_POSTURE_SCALE,'stairs_down_scale':FRESH_STAIRS_DOWN_POSTURE_SCALE,
+                'l2_scale':FRESH_POSTURE_L2_SCALE,'pure_yaw_scale':FRESH_PURE_YAW_POSTURE_SCALE})
+    smooth_leg_symmetry_l2=RewardTermCfg(func=mdp.smooth_leg_symmetry_l2,weight=FRESH_SMOOTH_SYMMETRY_WEIGHT,
+        params={'command_name':'base_velocity','asset_cfg':LEGS,'lateral_std':FRESH_SMOOTH_SYMMETRY_LAT_STD,
+                'pure_yaw_min_gate':FRESH_SMOOTH_SYMMETRY_PURE_YAW_FLOOR,
+                'pure_yaw_diag_scale':FRESH_SMOOTH_SYMMETRY_PURE_YAW_DIAG_SCALE})
+    leg_joint_vel_l2=RewardTermCfg(func=mdp.smooth_terrain_leg_vel_l2,weight=FRESH_LEG_JOINT_VEL_L2_WEIGHT,
+        params={'asset_cfg':LEGS,'smooth_scale':FRESH_SMOOTH_LEG_VEL_SCALE,
+                'command_name':'base_velocity','pure_yaw_scale':FRESH_PURE_YAW_LEG_VEL_SCALE})
+    smooth_wheel_airborne=RewardTermCfg(func=mdp.smooth_terrain_wheel_airborne,weight=FRESH_SMOOTH_WHEEL_AIR_WEIGHT,
+        params={'sensor_cfg':WHEEL_CONTACTS,'force_threshold':FRESH_WHEEL_CONTACT_THRESHOLD_N,
+                'slope_scale':FRESH_SLOPE_WHEEL_AIR_SCALE,'stairs_down_scale':FRESH_STAIRS_DOWN_WHEEL_AIR_SCALE,
+                'crossfall_scale':FRESH_CROSSFALL_WHEEL_AIR_SCALE,
+                'command_name':'base_velocity','pure_yaw_allow_air_wheels':FRESH_PURE_YAW_ALLOW_AIR_WHEELS,
+                'flat_stand_scale':FLAT_STAND_WHEEL_AIR_SCALE,
+                'flat_stand_vel_std':FLAT_STAND_WHEEL_AIR_VEL_STD})
+    pure_yaw_trot_rhythm=RewardTermCfg(func=mdp.PureYawTrotRhythm,weight=PURE_YAW_TROT_RHYTHM_WEIGHT,
+        params={'asset_cfg':WHEEL_SLIP_ROBOT,'sensor_cfg':WHEEL_CONTACTS,'command_name':'base_velocity',
+                'force_threshold':FRESH_WHEEL_CONTACT_THRESHOLD_N,'min_yaw_cmd':PURE_YAW_MIN_CMD_RAD_S,
+                'max_lin_cmd':PURE_YAW_MAX_LIN_CMD_MPS,'target_air_time_s':PURE_YAW_TARGET_AIR_TIME_S,
+                'air_time_half_width_s':PURE_YAW_AIR_TIME_HALF_WIDTH_S,'target_lift_m':PURE_YAW_TARGET_LIFT_M,
+                'stair_min_wz':PURE_YAW_STAIR_MIN_WZ_RAD_S,'stair_scale':PURE_YAW_STAIR_SCALE,
+                'slope_scale':PURE_YAW_SLOPE_SCALE,
+                'stair_target_lift_m':PURE_YAW_STAIR_TARGET_LIFT_M,
+                'stair_max_lift_m':PURE_YAW_STAIR_MAX_LIFT_M,
+                'stair_moving_scale':PURE_YAW_STAIR_MOVING_SCALE})
+    obstacle_trot_cadence=RewardTermCfg(func=mdp.obstacle_trot_cadence,weight=FRESH_OBSTACLE_TROT_WEIGHT,
+        params={'command_name':'base_velocity','sensor_cfg':WHEEL_CONTACTS,'force_threshold':FRESH_WHEEL_CONTACT_THRESHOLD_N})
+    obstacle_stride_clearance=RewardTermCfg(func=mdp.obstacle_stride_clearance,weight=FRESH_OBSTACLE_STRIDE_WEIGHT,
+        params={'command_name':'base_velocity','sensor_cfg':WHEEL_CONTACTS,
+                'min_air_time':FRESH_OBSTACLE_STRIDE_MIN_S,'max_air_time':FRESH_OBSTACLE_STRIDE_MAX_S})
+    braking_pitch_roll_rate_l2=RewardTermCfg(func=mdp.braking_pitch_roll_rate_l2,weight=BRAKING_PITCH_ROLL_RATE_L2_WEIGHT,
+        params={'command_name':'base_velocity','transient_boost':1.5})
+    wheel_slip_l2=RewardTermCfg(func=mdp.wheel_slip_l2,weight=WHEEL_SLIP_L2_WEIGHT,
+        params={'asset_cfg':WHEEL_SLIP_ROBOT,'sensor_cfg':WHEEL_CONTACTS,
+                'wheel_radius':THUNDER_WHEEL_RADIUS_M,'axis_signs':URDF_WHEEL_AXIS_SIGNS,
+                'deadband':WHEEL_SLIP_DEADBAND_MPS,'force_threshold':FRESH_WHEEL_CONTACT_THRESHOLD_N})
+    airborne_wheel_spin_l2=RewardTermCfg(func=mdp.airborne_wheel_spin_l2,weight=AIRBORNE_WHEEL_SPIN_L2_WEIGHT,
+        params={'asset_cfg':WHEELS,'sensor_cfg':WHEEL_CONTACTS,'command_name':'base_velocity',
+                'wheel_radius':THUNDER_WHEEL_RADIUS_M,'margin_mps':AIRBORNE_WHEEL_SPIN_MARGIN_MPS,
+                'yaw_lever_m':AIRBORNE_WHEEL_SPIN_YAW_LEVER_M,'force_threshold':FRESH_WHEEL_CONTACT_THRESHOLD_N,
+                'max_penalty':AIRBORNE_WHEEL_SPIN_MAX_PENALTY})
+    stair_stall_penalty_l2=RewardTermCfg(func=mdp.stair_stall_penalty_l2,weight=STAIR_STALL_PENALTY_WEIGHT,
+        params={'command_name':'base_velocity','min_cmd_mps':STAIR_STALL_MIN_CMD_MPS,
+                'target_progress_ratio':STAIR_STALL_TARGET_PROGRESS_RATIO})
+    stair_standstill_hold_l2=RewardTermCfg(func=mdp.stair_standstill_hold_l2,weight=STAIR_STANDSTILL_HOLD_WEIGHT,
+        params={'asset_cfg':LEGS,'sensor_cfg':WHEEL_CONTACTS,'command_name':'base_velocity',
+                'force_threshold':FRESH_WHEEL_CONTACT_THRESHOLD_N,
+                'vel_scale_mps':STAIR_STANDSTILL_VEL_SCALE_MPS,
+                'air_wheel_weight':STAIR_STANDSTILL_AIR_WHEEL_WEIGHT,
+                'leg_vel_weight':STAIR_STANDSTILL_LEG_VEL_WEIGHT,
+                'transient_grace_s':STAIR_STANDSTILL_GRACE_S,
+                'max_penalty':STAIR_STANDSTILL_MAX_PENALTY})
+    stair_misstep_guard_l2=RewardTermCfg(func=mdp.stair_misstep_guard_l2,weight=STAIR_MISSTEP_GUARD_WEIGHT,
+        params={'sensor_cfg':WHEEL_CONTACTS,'command_name':'base_velocity',
+                'force_threshold':FRESH_WHEEL_CONTACT_THRESHOLD_N,
+                'max_air_time_s':STAIR_MISSTEP_MAX_AIR_TIME_S,
+                'air_time_scale_s':STAIR_MISSTEP_AIR_TIME_SCALE_S,
+                'front_pair_penalty':STAIR_MISSTEP_FRONT_PAIR_PENALTY,
+                'max_penalty':STAIR_MISSTEP_MAX_PENALTY})
+    yaw_stall_penalty_l2=RewardTermCfg(func=mdp.yaw_stall_penalty_l2,weight=YAW_STALL_PENALTY_WEIGHT,
+        params={'command_name':'base_velocity','min_yaw_cmd':YAW_STALL_MIN_CMD_RAD_S,
+                'max_lin_cmd':YAW_STALL_MAX_LIN_CMD_MPS,
+                'target_progress_ratio':YAW_STALL_TARGET_PROGRESS_RATIO,
+                'stair_scale':YAW_STALL_STAIR_SCALE,
+                'stair_target_progress_ratio':YAW_STALL_STAIR_PROGRESS_RATIO,
+                'stair_moving_scale':YAW_STALL_STAIR_MOVING_SCALE})
+    wheel_action_rate_l2=RewardTermCfg(func=mdp.wheel_action_rate_l2,weight=WHEEL_ACTION_RATE_L2_WEIGHT)
+    leg_torque_barrier_l2=RewardTermCfg(func=mdp.leg_torque_barrier_l2,weight=LEG_TORQUE_BARRIER_WEIGHT,
+        params={'asset_cfg':LEGS,'torque_threshold_nm':LEG_TORQUE_BARRIER_NM,
+                'scale_nm':LEG_TORQUE_BARRIER_SCALE_NM,
+                'max_penalty':LEG_TORQUE_BARRIER_MAX_PENALTY})
+    regen_bus_power_barrier_l2=RewardTermCfg(func=mdp.regen_bus_power_barrier_l2,weight=REGEN_POWER_BARRIER_WEIGHT,
+        params={'asset_cfg':ALL_ACTUATED,'total_threshold_w':REGEN_BUS_POWER_THRESHOLD_W,
+                'total_scale_w':REGEN_BUS_POWER_SCALE_W,'joint_threshold_w':REGEN_JOINT_POWER_THRESHOLD_W,
+                'joint_scale_w':REGEN_JOINT_POWER_SCALE_W,
+                'stairs_down_total_threshold_w':REGEN_STAIRS_DOWN_BUS_THRESHOLD_W,
+                'stairs_down_joint_threshold_w':REGEN_STAIRS_DOWN_JOINT_THRESHOLD_W,
+                'linear_knee':REGEN_POWER_BARRIER_LINEAR_KNEE,
+                'max_penalty':REGEN_POWER_BARRIER_MAX_PENALTY,
+                'stairs_down_transient_scale':REGEN_STAIRS_DOWN_TRANSIENT_SCALE})
+    knee_collapse_guard_l2=RewardTermCfg(func=mdp.knee_collapse_guard_l2,weight=KNEE_COLLAPSE_GUARD_L2_WEIGHT,
+        params={'asset_cfg':CALVES,'min_calf_rad':KNEE_COLLAPSE_MIN_CALF_RAD,
+                'smooth_terrains':mdp.SMOOTH_ROLLING_TERRAINS + mdp.CROSSFALL_TERRAINS,
+                'command_name':'base_velocity','pure_yaw_min_calf_rad':KNEE_COLLAPSE_PURE_YAW_MIN_CALF_RAD})
+
+
+@configclass
+class TerminationsCfg:
+    time_out=TerminationTermCfg(func=lab_mdp.time_out,time_out=True)
+    terrain_out_of_bounds=TerminationTermCfg(func=mdp.terrain_out_of_bounds,time_out=True)
+    stair_base_contact=TerminationTermCfg(func=mdp.base_contact,params={'threshold':1.,'sensor_cfg':SceneEntityCfg('contact_forces',body_names='base_link')})
+    leg_contact=TerminationTermCfg(func=mdp.leg_contact_failure,params={'sensor_cfg':LEG_CONTACTS})
+
+
+@configclass
+class FreshTerminationsCfg(TerminationsCfg):
+    # Box-ring 90-deg stairs amplify single-step calf impulses under Newton; use soft
+    # undesired_contacts (-1 -> -2.5, 25 N) instead of instant calf-spike kill, matching lope_rl_lab.
+    # Pyramid stair chassis termination uses 80 N belly-crash threshold (eliminating 12.6% 1 N graze deaths).
+    stair_base_contact=TerminationTermCfg(func=mdp.base_contact,params={
+        'threshold':BASE_CONTACT_PYRAMID_THRESHOLD_N,
+        'sensor_cfg':SceneEntityCfg('contact_forces',body_names='base_link')})
+    corridor_tile_exit=TerminationTermCfg(func=mdp.corridor_tile_exit,time_out=True)
+    leg_contact=None
+    body_inverted=TerminationTermCfg(func=mdp.body_inverted)
+
+
+@configclass
+class CurriculumCfg:
+    terrain_levels=CurriculumTermCfg(func=mdp.terrain_levels)
+
+
+@configclass
+class FreshCurriculumCfg(CurriculumCfg):
+    terrain_levels=CurriculumTermCfg(func=ThunderTerrainLevels)
+    base_linear_velocity_z=CurriculumTermCfg(func=thunder_gradual_reward_weight_modification,
+        params={'term_name':'lin_vel_z_l2','initial_weight':-2.,'final_weight':0.,
+                'start_it':0,'end_it':1500})
+    base_height=CurriculumTermCfg(func=thunder_gradual_reward_weight_modification,
+        params={'term_name':'cropped_ground_height','initial_weight':-1.,'final_weight':-FRESH_HEIGHT_FINAL_SCALE,
+                'start_it':0,'end_it':5000})
+    undesired_contacts=CurriculumTermCfg(func=thunder_gradual_reward_weight_modification,
+        params={'term_name':'undesired_contacts','initial_weight':UNDESIRED_CONTACT_WEIGHT,
+                'final_weight':UNDESIRED_CONTACT_FINAL_WEIGHT,'start_it':0,
+                'end_it':UNDESIRED_CONTACT_FINAL_UPDATE})
+
+
+@configclass
+class ThunderNewposeEnvCfg(ManagerBasedRLEnvCfg):
+    scene=SceneCfg(num_envs=4096,env_spacing=2.5,lazy_sensor_update=False)
+    observations=ObservationsCfg()
+    actions=ActionsCfg()
+    commands=CommandsCfg()
+    events=EventsCfg()
+    rewards=RewardsCfg()
+    terminations=TerminationsCfg()
+    curriculum=CurriculumCfg()
+    newpose_history_layout: str='frame_major_current_last'
+    newpose_timeout_bootstrap: str='terminal_observation'
+    compute_final_obs: bool=True
+    gradual_boxes: bool=False
+    height_weight: float=0.
+    height_options: object=None
+    height_stair_yaw_up_bonus_m: float=0.
+    hip_extra_weight: float=0.
+    def __post_init__(self):
+        self.scene.robot=robot_cfg()
+        self.scene.terrain=ThunderTerrainImporterCfg(prim_path='/World/ground',
+            terrain_type='generator',terrain_generator=terrain_cfg(),max_init_terrain_level=5,
+            collision_group=-1,visual_material=None,
+            physics_material=sim_utils.RigidBodyMaterialCfg(static_friction=1.,dynamic_friction=1.,restitution=0.))
+        self.scene.height_scanner.mesh_prim_paths=['/World/ground/terrain/mesh']
+        self.scene.contact_forces.track_air_time=True
+        self.scene.contact_forces.update_period=.005
+        self.scene.contact_forces.history_length=3
+        self.decimation=8;self.episode_length_s=20.
+        # Match Go2's triangle-mesh collision path; keep other contact settings unchanged.
+        self.sim=sim_utils.SimulationCfg(dt=.0025,render_interval=8,use_newton_actuators=False,
+            physics=NewtonCfg(solver_cfg=MJWarpSolverCfg(use_mujoco_contacts=False),num_substeps=1))
+        self.apply_candidate_features()
+
+    def apply_candidate_features(self):
+        """Idempotently resolve explicit candidates after composition, before gym.make."""
+        if self.hip_extra_weight>0 or not math.isfinite(self.hip_extra_weight):
+            raise ValueError('hip_extra_weight must be finite/nonpositive')
+        if not isinstance(self.gradual_boxes,bool):raise TypeError('gradual_boxes must be boolean')
+        options=mdp.HeightOptions(**self.height_options) if isinstance(self.height_options,Mapping) else self.height_options
+        if not math.isfinite(self.height_weight) or self.height_weight>0:
+            raise ValueError('height_weight must be finite and nonpositive')
+        if self.height_weight and not isinstance(options,mdp.HeightOptions):
+            raise ValueError('an enabled height cost requires explicit HeightOptions')
+        generator=self.scene.terrain.terrain_generator
+        boxes=generator.sub_terrains.get('boxes')
+        if self.gradual_boxes and boxes is None:raise ValueError('gradual_boxes requires a boxes terrain')
+        # Construct before assignment so an invalid override cannot erase the existing reward.
+        height_params={'options':options,'asset_cfg':SceneEntityCfg('robot'),
+                       'sensor_cfg':SceneEntityCfg('height_scanner'),
+                       'x_range':(-.2,.2),'y_range':(-.15,.15)}
+        if float(getattr(self, 'height_stair_yaw_up_bonus_m', 0.0)) > 0.0:
+            height_params['stair_yaw_up_bonus_m']=float(getattr(self, 'height_stair_yaw_up_bonus_m', 0.0))
+            height_params['command_name']='base_velocity'
+        height_term=(RewardTermCfg(func=mdp.CroppedGroundHeight,weight=self.height_weight,
+            params=height_params) if self.height_weight else None)
+        self.height_options=options
+        if height_term is not None:self.rewards.cropped_ground_height=height_term
+        elif hasattr(self.rewards,'cropped_ground_height'):delattr(self.rewards,'cropped_ground_height')
+        if isinstance(self.curriculum,FreshCurriculumCfg):
+            self.curriculum.base_height=(CurriculumTermCfg(func=thunder_gradual_reward_weight_modification,
+                params={'term_name':'cropped_ground_height','initial_weight':self.height_weight,
+                        'final_weight':FRESH_HEIGHT_FINAL_SCALE*self.height_weight,'start_it':0,'end_it':5000})
+                if self.height_weight else None)
+        if self.gradual_boxes:
+            if boxes.function is not bounded_boxes_terrain:
+                if boxes.function is not gradual_random_grid_terrain:
+                    self._baseline_boxes_function=boxes.function
+                boxes.function=gradual_random_grid_terrain
+            generator.use_cache=False
+        elif boxes is not None and boxes.function is gradual_random_grid_terrain:
+            boxes.function=self._baseline_boxes_function
+        if self.hip_extra_weight:
+            self.rewards.hip_extra=RewardTermCfg(func=lab_mdp.joint_deviation_l1,weight=self.hip_extra_weight,
+                params={'asset_cfg':SceneEntityCfg('robot',joint_names=['.*_hip_joint'])})
+        elif hasattr(self.rewards,'hip_extra'):delattr(self.rewards,'hip_extra')
+        return self
+
+
+def configure_playback(cfg):
+    cfg.scene.num_envs=64
+    cfg.curriculum=None
+    cfg.events.play_camera_reset=EventTermCfg(func=mdp.follow_play_camera,mode='reset')
+    cfg.events.play_camera_interval=EventTermCfg(func=mdp.follow_play_camera,mode='interval',
+        interval_range_s=(.02,.02),is_global_time=True,resample_interval_on_reset=False)
+    choice=os.environ.get('NEWPOSE_EVAL_TERRAIN','mixed')
+    if choice!='mixed':
+        if choice not in EVAL_TERRAIN_MAP:raise ValueError('unknown NEWPOSE_EVAL_TERRAIN')
+        key=EVAL_TERRAIN_MAP[choice];selected=cfg.scene.terrain.terrain_generator.sub_terrains[key]
+        selected.proportion=1.;cfg.scene.terrain.terrain_generator.sub_terrains={key:selected}
+        if key!='boxes':
+            cfg.gradual_boxes=False
+    level=os.environ.get('NEWPOSE_EVAL_LEVEL')
+    if level is not None:
+        level=int(level)
+        if not 0<=level<=9:raise ValueError('NEWPOSE_EVAL_LEVEL must be 0..9')
+        cfg.scene.terrain.fixed_level=level
+
+
+@configclass
+class ThunderNewposePlayEnvCfg(ThunderNewposeEnvCfg):
+    def __post_init__(self):
+        super().__post_init__()
+        configure_playback(self)
+
+
+@configclass
+class ThunderFreshEnvCfg(ThunderNewposeEnvCfg):
+    """Independent from-scratch baseline; old policy playback retains its original contract."""
+    scene=SceneCfg(num_envs=16384,env_spacing=2.5,lazy_sensor_update=False)
+    commands=FreshCommandsCfg()
+    curriculum=FreshCurriculumCfg()
+    rewards=FreshRewardsCfg()
+    terminations=FreshTerminationsCfg()
+    gradual_boxes: bool=True
+    height_weight: float=-1.
+    height_stair_yaw_up_bonus_m: float=FRESH_HEIGHT_STAIR_YAW_UP_BONUS_M
+    height_options: object=mdp.HeightOptions(
+        target_height=FRESH_TARGET_HEIGHT,tolerance=FRESH_HEIGHT_TOLERANCE,
+        max_reference_speed=FRESH_HEIGHT_MAX_REF_SPEED,max_reference_lag=FRESH_HEIGHT_MAX_REF_LAG,
+        min_valid_fraction=.8,use_surface_normal=True,min_normal_cos=FRESH_HEIGHT_MIN_NORMAL_COS)
+    newpose_terrain_schema: str=TERRAIN_SCHEMA
+    newpose_physics_schema: str=PHYSICS_SCHEMA
+
+    def __post_init__(self):
+        super().__post_init__()
+        self.scene.robot=robot_cfg(pose=POSE,spawn_height=POSE_SPAWN_HEIGHT,
+            leg_velocity_limit=LEG_ACTUATOR_VELOCITY_LIMIT_RAD_S)
+        self.scene.terrain.physics_material=sim_utils.RigidBodyMaterialCfg(
+            friction_combine_mode='average',restitution_combine_mode='average',
+            static_friction=TERRAIN_BASE_FRICTION,dynamic_friction=TERRAIN_BASE_FRICTION,restitution=0.)
+        self.decimation=4
+        self.episode_length_s=25.
+        self.sim.dt=.005
+        self.sim.render_interval=self.decimation
+        self.sim.physics_material=self.scene.terrain.physics_material
+        self.observations.policy.frame.func=NoisyPolicyFrame
+        self.observations.single_obs.frame.func=NoisyPolicyFrame
+        # Shared sensor-only delay lives inside NoisyPolicyFrame/_SharedFrameNoise so
+        # single_obs == policy[:, -53:] holds 100% while host cmd/last_action stay undelayed.
+        self.observations.policy.frame.params={'max_delay_steps':OBS_DELAY_MAX_STEPS}
+        self.observations.single_obs.frame.params={'max_delay_steps':OBS_DELAY_MAX_STEPS}
+        self.observations.policy.frame.delay_min_lag=0
+        self.observations.policy.frame.delay_max_lag=0
+        self.observations.single_obs.frame.delay_min_lag=0
+        self.observations.single_obs.frame.delay_max_lag=0
+        self.observations.policy.enable_corruption=True
+        self.observations.single_obs.enable_corruption=True
+        # Match Go2's allocation: the 1M default overflows contact hashing at 16384 environments.
+        self.sim.physics.collision_cfg=NewtonCollisionPipelineCfg(max_triangle_pairs=2_500_000)
+        self.sim.physics.solver_cfg.integrator='implicitfast'
+        self.sim.physics.solver_cfg.nconmax=128
+        self.sim.physics.default_shape_cfg=NewtonShapeCfg(margin=.01)
+        self.actions=fresh_actions_cfg()
+        self.scene.terrain.max_init_terrain_level=MAX_INIT_TERRAIN_LEVEL
+        self.scene.terrain.terrain_generator=fresh_terrain_cfg()
+        self.events.reset_root.params.update({
+            'oblique_prob': STAIR_OBLIQUE_SPAWN_PROB,
+            'oblique_max_rad': STAIR_OBLIQUE_MAX_RAD,
+            'ramp_stair_oblique_max_rad': RAMP_STAIR_OBLIQUE_MAX_RAD,
+            'cross_slope_prob': STAIR_CROSS_SLOPE_YAW_SPAWN_PROB,
+        })
+        self.scene.contact_forces.update_period=self.sim.dt
+        self.scene.contact_forces.history_length=self.decimation
+        configure_randomization(self)
+
+
+@configclass
+class ThunderFreshPlayEnvCfg(ThunderFreshEnvCfg):
+    def __post_init__(self):
+        super().__post_init__()
+        configure_playback(self)
+        self.observations.policy.enable_corruption=False
+        self.observations.single_obs.enable_corruption=False
+        self.observations.policy.frame.params={'max_delay_steps':0}
+        self.observations.single_obs.frame.params={'max_delay_steps':0}
+        self.observations.policy.frame.delay_min_lag=0
+        self.observations.policy.frame.delay_max_lag=0
+        self.observations.single_obs.frame.delay_min_lag=0
+        self.observations.single_obs.frame.delay_max_lag=0
+        if getattr(self.actions,'joint_pos',None) is not None and hasattr(self.actions.joint_pos,'max_delay_steps'):
+            self.actions.joint_pos.max_delay_steps=0
+        if getattr(self.actions,'joint_vel',None) is not None and hasattr(self.actions.joint_vel,'max_delay_steps'):
+            self.actions.joint_vel.max_delay_steps=0
+        if getattr(self.commands,'base_velocity',None) is not None and hasattr(self.commands.base_velocity,'enable_aggressive_bursts'):
+            self.commands.base_velocity.enable_aggressive_bursts=False
+        for name in vars(self.events):
+            if name.startswith('randomize_'):
+                setattr(self.events,name,None)
+        self.sim.physics.solver_cfg.body_com_buckets=None
+        eval_mu=os.environ.get('NEWPOSE_EVAL_FRICTION')
+        if eval_mu is not None and getattr(self.sim.physics.solver_cfg,'terrain_friction_floor',None) is not None:
+            mu_val=float(eval_mu)
+            if not math.isfinite(mu_val) or mu_val<=0.:
+                raise ValueError('NEWPOSE_EVAL_FRICTION must be finite and positive')
+            self.sim.physics.solver_cfg.terrain_friction_floor.default_robot_mu=mu_val

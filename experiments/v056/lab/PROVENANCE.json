@@ -1,0 +1,90 @@
+{
+  "project": "thunder_rl_lab",
+  "version": "0.0.1",
+  "release_tag": "v0.0.1",
+  "decision_date": "2026-11-30",
+  "task": {
+    "id": "Thunder-Locomotion-v0",
+    "legacy_playback_id": "Thunder-Newpose-Newton3-v0",
+    "experiment_name": "thunder_locomotion",
+    "terrain_schema": "thunder_locomotion_v0_0_1",
+    "physics_schema": "newton_mjwarp_triangle_v1"
+  },
+  "training": {
+    "start_update": 0,
+    "target_updates": 100000,
+    "default_num_envs": 16384,
+    "episode_length_s": 25.0,
+    "physics_dt_s": 0.005,
+    "decimation": 4,
+    "ppo_noise_std_type": "scalar",
+    "entropy_coef": 0.005,
+    "teacher_env_ratio": 0.5,
+    "clip_rewards": 10.0,
+    "save_interval": 500,
+    "warmstart_weights_only_supported": true,
+    "formal_training_started": false,
+    "accepted_formal_checkpoint": null
+  },
+  "terrain_and_sim2real": {
+    "max_init_terrain_level": 1,
+    "stair_step_height_range_m": [0.05, 0.25],
+    "stair_step_width_range_m": [0.26, 0.30],
+    "stair_command_ranges": {"lin_vel_x": [-0.6, 1.0], "lin_vel_y": [-0.5, 0.5], "ang_vel_yaw": [-1.0, 1.0]},
+    "stair_command_resampling_time_s": 10.0,
+    "stairs_up_proportion": 0.20,
+    "leg_contact_termination_enabled": false,
+    "slope_max_deg": 40.0,
+    "friction_range": [0.25, 2.0],
+    "imu_tilt_bias_rad": 0.04,
+    "undesired_contacts_threshold_n": 10.0,
+    "undesired_contacts_weight_schedule": [-1.0, -2.0],
+    "undesired_contacts_final_update": 5000,
+    "command_curriculum": "linear_interpolation",
+    "terrain_grading": "clean_climb_and_yaw_invariant_demotion_guard",
+    "physics": {
+      "integrator": "implicitfast",
+      "njmax": 512,
+      "nconmax": 128,
+      "max_triangle_pairs": 2500000,
+      "margin_m": 0.01,
+      "friction_combine_mode": "average",
+      "restitution_combine_mode": "average"
+    }
+  },
+  "robot": {
+    "name": "thunder_16dof",
+    "urdf": "source/thunder_lab3/assets/thunder/urdf/thunder_v5.urdf",
+    "sha256": "6205b5d0c710b6b03c6b326d5cd670268fc08a2b5b41801f66902317f363a3d3",
+    "total_mass_kg": 49.152118914,
+    "wheel_velocity_limit_rad_s": 37.699112,
+    "mesh_count": 21,
+    "default_pose": "POSE (symmetric X-mirror ><)",
+    "pose_contact_height_m": 0.46064236667480085,
+    "pose_spawn_height_m": 0.48064236667480085,
+    "four_wheel_coplanarity_m": 0.0,
+    "front_wheel_leads_nose_m": 0.0218
+  },
+  "go2": {
+    "url": "https://github.com/wty-yy/go2_rl_lab",
+    "commit": "6c95d9feef4814c25eb6536e61bb38e1d1d718d4",
+    "path": "upstream/go2_rl_lab",
+    "vendored_rsl_rl": "3.3.0"
+  },
+  "isaac_lab": {
+    "tag": "v3.0.0",
+    "commit": "e3f7d9ff1f5d7f8280de3ece9000b7117f66bcf4",
+    "backend": "Newton / MJWarp"
+  },
+  "excluded": [
+    "checkpoints",
+    "results",
+    "generated USD",
+    "videos",
+    "trajectories",
+    "remote access helpers",
+    "credentials"
+  ],
+  "source_manifest": "docs/source_manifest.json",
+  "baseline_manifest": "docs/baseline_manifest.json"
+}

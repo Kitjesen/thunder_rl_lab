@@ -1,0 +1,810 @@
+"""Go2 command sampling with smooth linear speed curriculum and yaw-aware terrain grading.
+
+Combines Thunder's exact elapsed-interval command budget with lope_rl_lab's
+linearly interpolated speed milestones, yaw-invariant demotion guard, clean-climb
+promotion (no promotion on early termination), and per-terrain L9 / L7+ / up-down telemetry.
+"""
+
+from copy import deepcopy
+
+import torch
+from isaaclab.utils import configclass
+from go2_rl_lab.cmd_utils.rl_gym_cmd import (
+    RLGymVelCommand,
+    RLGymVelCommandCfg,
+    _apply_command_clip_rules,
+)
+from go2_rl_lab.tasks.mixed.env_cfg import CommandsCfg as Go2CommandsCfg
+from go2_rl_lab.tasks.mixed.mdp.curriculums import TerrainLevelsVelGym
+from go2_rl_lab.utils.terrains import get_assigned_terrain_masks
+
+from .dynamic_sampler import (
+    DEFAULT_STAIR_SUBMIX_PROBS,
+    rebalance_reset_env_terrains,
+)
+
+from .config import (
+    AGGRESSIVE_BURST_MAX_S,
+    AGGRESSIVE_BURST_MIN_S,
+    AGGRESSIVE_BURST_MIN_SPEED_ITER,
+    AGGRESSIVE_BURST_PROB,
+    FLAT_LOW_SPEED_BAND_PROB,
+    FLAT_LOW_SPEED_RANGE_MPS,
+    PURE_YAW_SPIN_PROB,
+    STAIR_COMMAND_RANGES,
+    STAIR_COMMAND_RESAMPLING_TIME_S,
+    STAIR_MANEUVER_APPROACH_MAX_S,
+    STAIR_MANEUVER_APPROACH_MIN_S,
+    STAIR_MANEUVER_CORRIDOR_REV_MAX_S,
+    STAIR_MANEUVER_CORRIDOR_REV_MIN_X_M,
+    STAIR_MANEUVER_HOLD_MAX_S,
+    STAIR_MANEUVER_HOLD_MIN_S,
+    STAIR_MANEUVER_PROB,
+    STAIR_MANEUVER_PROMOTE_PROGRESS_RATIO,
+    STAIR_MANEUVER_YAW_HOLD_MAX_S,
+    STAIR_MANEUVER_YAW_HOLD_MIN_S,
+    STAIR_MID_STOP_MAX_S,
+    STAIR_MID_STOP_MIN_S,
+    STAIR_MID_STOP_PROB,
+    STAIR_SLOW_CREEP_PROB,
+    STAIR_SLOW_CREEP_RANGE_MPS,
+    STAIR_STALL_PROGRESS_RATIO,
+    STAIR_STRAIGHT_CMD_PROB,
+    STANDSTILL_TO_YAW_SNAP_MAX_RAD_S,
+    STANDSTILL_TO_YAW_SNAP_MIN_RAD_S,
+    STANDSTILL_TO_YAW_SNAP_PROB,
+    WARMSTART_SPEED_CATCHUP_RATE,
+    compute_terrain_level_updates,
+    effective_speed_curriculum_iter,
+    interpolate_command_ranges,
+    sample_aggressive_maneuver_commands,
+    sample_stair_maneuver_commands,
+)
+from .mdp.terms import (
+    CROSSFALL_TERRAINS,
+    SLOPE_TERRAINS,
+    TerrainProgress,
+    _terrain_type_mask,
+    corridor_stairs,
+    env_indices,
+    ramp_stairs,
+    stairs,
+)
+
+_AXES = ("lin_vel_x", "lin_vel_y", "ang_vel_yaw")
+
+# Both pyramid families start in the centre: the inverted one climbs outward.
+# New v0.0.5 terrains map to an existing Go2 upstream key, then receive exact range overrides below.
+TERRAIN_COMMAND_SOURCE = {
+    "flat": "flat",
+    "pyramid_stairs": "stairs_down",
+    "pyramid_stairs_inv": "stairs_up",
+    "long_stairs_up": "stairs_up",
+    "wide_stairs_up": "stairs_up",
+    "wide_stairs_down": "stairs_down",
+    "ramp_stair_split_up": "stairs_up",
+    "ramp_stair_split_down": "stairs_down",
+    "single_curb_step": "small_squares",
+    "boxes": "small_squares",
+    "random_rough": "rough_slope",
+    "hf_pyramid_slope": "slope_down",
+    "hf_pyramid_slope_inv": "slope_up",
+    "crossfall": "slope_down",
+    "skew_threshold": "wave",
+    "shallow_gutter": "wave",
+    "offset_pavers": "small_squares",
+    "wave": "wave",
+}
+
+# Only the six original non-stair terrains receive 35% aggressive braking/reversal bursts;
+# new specialized obstacle/crossfall/ramp-stair terrains stay on steady traversal commands.
+AGGRESSIVE_BURST_TERRAINS = (
+    "flat",
+    "boxes",
+    "random_rough",
+    "hf_pyramid_slope",
+    "hf_pyramid_slope_inv",
+    "wave",
+)
+
+TERRAIN_COMMAND_OVERRIDES = {
+    "pyramid_stairs": STAIR_COMMAND_RANGES,
+    "pyramid_stairs_inv": STAIR_COMMAND_RANGES,
+    "long_stairs_up": {"lin_vel_x": (-0.75, 1.0), "lin_vel_y": (-0.35, 0.35), "ang_vel_yaw": (-1.4, 1.4)},
+    "wide_stairs_up": {"lin_vel_x": (-0.75, 1.0), "lin_vel_y": (-0.35, 0.35), "ang_vel_yaw": (-1.4, 1.4)},
+    "wide_stairs_down": {"lin_vel_x": (-0.75, 1.0), "lin_vel_y": (-0.35, 0.35), "ang_vel_yaw": (-1.4, 1.4)},
+    "ramp_stair_split_up": {"lin_vel_x": (-0.75, 1.0), "lin_vel_y": (-0.4, 0.4), "ang_vel_yaw": (-0.8, 0.8)},
+    "ramp_stair_split_down": {"lin_vel_x": (-0.75, 1.0), "lin_vel_y": (-0.4, 0.4), "ang_vel_yaw": (-0.8, 0.8)},
+    "single_curb_step": {"lin_vel_x": (-1.2, 1.5), "lin_vel_y": (-0.5, 0.5), "ang_vel_yaw": (-1.0, 1.0)},
+    "crossfall": {"lin_vel_x": (-1.2, 1.4), "lin_vel_y": (-0.4, 0.4), "ang_vel_yaw": (-0.8, 0.8)},
+    "skew_threshold": {"lin_vel_x": (-1.2, 1.4), "lin_vel_y": (-0.35, 0.35), "ang_vel_yaw": (-0.8, 0.8)},
+    "shallow_gutter": {"lin_vel_x": (-1.2, 1.3), "lin_vel_y": (-0.35, 0.35), "ang_vel_yaw": (-0.8, 0.8)},
+    "offset_pavers": {"lin_vel_x": (-1.2, 1.2), "lin_vel_y": (-0.35, 0.35), "ang_vel_yaw": (-0.8, 0.8)},
+}
+
+# Terrains where low-friction ceramic-tile climbing naturally runs at 0.35-0.55x max command speed
+# without stalling; relax stall demotion threshold from 0.50 -> STAIR_STALL_PROGRESS_RATIO (0.35).
+STAIR_STALL_RELAXED_TERRAINS = (
+    "pyramid_stairs",
+    "pyramid_stairs_inv",
+    "long_stairs_up",
+    "wide_stairs_up",
+    "wide_stairs_down",
+    "ramp_stair_split_up",
+    "ramp_stair_split_down",
+    "hf_pyramid_slope_inv",
+)
+
+
+def terrain_command_ranges():
+    """Translate Thunder names and apply exact velocity bounds across all 15 v0.0.5 terrains."""
+    source = RLGymVelCommandCfg().terrain_max_command_ranges
+    ranges = {name: deepcopy(source[upstream_name]) for name, upstream_name in TERRAIN_COMMAND_SOURCE.items()}
+    for name, override in TERRAIN_COMMAND_OVERRIDES.items():
+        ranges[name] = deepcopy(override)
+    return ranges
+
+
+def curriculum_progress(env, num_steps_per_iter: int = 24) -> tuple[float, float]:
+    """Return ``(cumulative_iter, effective_speed_iter)`` from step counter and warmstart schedule."""
+    local_iter = float(env.common_step_counter) / float(num_steps_per_iter)
+    state = getattr(env, "_thunder_curriculum_schedule", None)
+    prior_updates = int(state.get("prior_updates", 0)) if state else 0
+    speed_start_iter = float(state.get("speed_start_iter", 0.0)) if state else 0.0
+    catchup_rate = float(state.get("speed_catchup_rate", WARMSTART_SPEED_CATCHUP_RATE)) if state else WARMSTART_SPEED_CATCHUP_RATE
+    cumulative_iter = float(prior_updates) + local_iter
+    speed_iter = effective_speed_curriculum_iter(local_iter, prior_updates, speed_start_iter, catchup_rate)
+    return cumulative_iter, speed_iter
+
+
+def thunder_gradual_reward_weight_modification(
+    env,
+    env_ids,
+    term_name: str,
+    initial_weight: float,
+    final_weight: float,
+    start_it: int,
+    end_it: int,
+    num_steps_per_iter: int = 24,
+) -> float:
+    """Linearly ramp a reward weight over cumulative iterations across warmstarts."""
+    del env_ids
+    if end_it <= start_it:
+        raise ValueError(f"end_it must be greater than start_it, got {start_it=} and {end_it=}.")
+
+    state = getattr(env, "_thunder_curriculum_schedule", None)
+    prior_updates = int(state.get("prior_updates", 0)) if state else 0
+    current_iteration = prior_updates + (int(env.common_step_counter) // int(num_steps_per_iter))
+    progress = (current_iteration - start_it) / (end_it - start_it)
+    progress = max(0.0, min(float(progress), 1.0))
+    weight = initial_weight + progress * (final_weight - initial_weight)
+
+    term_cfg = env.reward_manager.get_term_cfg(term_name)
+    term_cfg.weight = weight
+    env.reward_manager.set_term_cfg(term_name, term_cfg)
+    return weight
+
+
+class ThunderRLGymVelocityCommand(TerrainProgress, RLGymVelCommand):
+    """Smoothly interpolated velocity curriculum with yaw-invariant progress tracking."""
+
+    def __init__(self, cfg, env):
+        # Upstream consumes curriculum lists with pop(). Keep declarative env.cfg
+        # unchanged for hashes/resume and store an immutable copy of stages for linear interpolation.
+        self._initial_command_ranges = {
+            axis: tuple(getattr(cfg.ranges, axis)) for axis in _AXES
+        }
+        self._curriculum_stages = [dict(stage) for stage in cfg.command_range_curriculum]
+        self._limit_vel_stages = sorted(
+            [dict(stage) for stage in cfg.limit_vel_curriculum],
+            key=lambda item: float(item["iter"]),
+        )
+        self._active_limit_vel_idx = None
+        super().__init__(deepcopy(cfg), env)
+        self._init_travel_statistics()
+        self.projected_move_distance = torch.zeros(self.num_envs, dtype=torch.float, device=self.device)
+        self.commanded_move_distance = torch.zeros(self.num_envs, dtype=torch.float, device=self.device)
+        self.speed_curriculum_iter = torch.zeros(self.num_envs, dtype=torch.float, device=self.device)
+        self.cumulative_updates_metric = torch.zeros(self.num_envs, dtype=torch.float, device=self.device)
+        self.transient_timer = torch.zeros(self.num_envs, dtype=torch.float, device=self.device)
+        self._prev_command_b = torch.zeros(self.num_envs, 3, dtype=torch.float, device=self.device)
+        self.had_stair_maneuver = torch.zeros(self.num_envs, dtype=torch.bool, device=self.device)
+        self.pending_stair_maneuver = torch.zeros(self.num_envs, dtype=torch.bool, device=self.device)
+
+    def _update_command_range_curriculum(self):
+        if self._curriculum_stages:
+            _, speed_iter = curriculum_progress(self._env, self.cfg.num_steps_per_iter)
+            self.command_ranges = interpolate_command_ranges(
+                speed_iter,
+                self._initial_command_ranges,
+                self._curriculum_stages,
+            )
+            self.max_lin_vel = self._get_max_lin_vel()
+        # Advance upstream's zero-command and limit-vel schedules without letting it
+        # pop/overwrite our smoothly interpolated command_ranges.
+        saved_ranges = dict(self.command_ranges)
+        saved_max = self.max_lin_vel
+        saved_stages = self.cfg.command_range_curriculum
+        self.cfg.command_range_curriculum = []
+        try:
+            super()._update_command_range_curriculum()
+        finally:
+            self.cfg.command_range_curriculum = saved_stages
+            self.command_ranges = saved_ranges
+            self.max_lin_vel = saved_max
+
+    def _update_limit_vel_curriculum(self):
+        if not self._limit_vel_stages:
+            return
+        _, speed_iter = curriculum_progress(self._env, self.cfg.num_steps_per_iter)
+        current_iteration = int(speed_iter + 1.0e-9)
+        selected_idx = None
+        for idx, stage in enumerate(self._limit_vel_stages):
+            if float(stage["iter"]) <= current_iteration:
+                selected_idx = idx
+        if selected_idx is not None and selected_idx != self._active_limit_vel_idx:
+            stage = self._limit_vel_stages[selected_idx]
+            self.limit_vel = self._resolve_limit_vel_stage(stage)
+            self.limit_vel_comb = self._build_limit_vel_comb()
+            self._active_limit_vel_idx = selected_idx
+
+    def _get_current_scale(self, config: dict) -> float:
+        state = getattr(self._env, "_thunder_curriculum_schedule", None)
+        prior_updates = int(state.get("prior_updates", 0)) if state else 0
+        current_iteration = prior_updates + (int(self._env.common_step_counter) // int(self.cfg.num_steps_per_iter))
+        percentage = (current_iteration - config["start_iter"]) / (
+            config["end_iter"] - config["start_iter"]
+        )
+        percentage = max(min(percentage, 1.0), 0.0)
+        return (1.0 - percentage) * config["start_value"] + percentage * config["end_value"]
+
+    def _add_limit_yaw_to_zero_commands(self, env_ids: torch.Tensor):
+        """Sample realistic joystick pure-yaw snaps in +- [1.0, 2.2] rad/s instead of only +-3.0."""
+        if self.cfg.limit_ang_vel_at_zero_command_prob <= 0.0 or len(env_ids) == 0:
+            return
+        add_yaw_mask = (
+            torch.rand(len(env_ids), device=self.device) < self.cfg.limit_ang_vel_at_zero_command_prob
+        )
+        add_yaw_env_ids = env_ids[add_yaw_mask]
+        if len(add_yaw_env_ids) == 0:
+            return
+        k = len(add_yaw_env_ids)
+        sign = torch.where(torch.rand(k, device=self.device) < 0.5, -1.0, 1.0)
+        lo_m = float(STANDSTILL_TO_YAW_SNAP_MIN_RAD_S)
+        hi_m = float(STANDSTILL_TO_YAW_SNAP_MAX_RAD_S)
+        mag = lo_m + (hi_m - lo_m) * torch.rand(k, device=self.device)
+        wz_lo = self.env_command_ranges["ang_vel_yaw"][add_yaw_env_ids, 0]
+        wz_hi = self.env_command_ranges["ang_vel_yaw"][add_yaw_env_ids, 1]
+        self.velocity_command_b[add_yaw_env_ids, 2] = (sign * mag).clamp(wz_lo, wz_hi)
+
+    def _resample(self, env_ids):
+        ids = env_indices(env_ids, self.num_envs, self.device)
+        if not len(ids):
+            return
+        prev_cmd = self.velocity_command_b[ids].clone()
+        self._update_command_range_curriculum()
+        self._update_env_command_ranges()
+        global_max = self.max_lin_vel
+        elapsed_budget = self.commands_xy_accumulation[ids].clone()
+        try:
+            self.max_lin_vel = self._env_command_ranges[ids, :2].abs().amax(dim=(1, 2))
+            super()._resample(ids)
+        finally:
+            self.max_lin_vel = global_max
+            # Parent adds a prospective five-second command. Integrate actual
+            # control intervals instead, including short stops and tile changes.
+            self.commands_xy_accumulation[ids] = elapsed_budget
+
+        corridor_mask = corridor_stairs(self._env)[ids]
+        stair_mask = (stairs(self._env) | ramp_stairs(self._env))[ids] | corridor_mask
+        # On one-way corridor stairs, steady non-maneuver commands always traverse +X onto the stairs
+        # rather than reversing 10 s into the 0.4 m rear transition cliff wall (only bounded <=1.6 s
+        # mid-stair maneuvers with rel_x >= STAIR_MANEUVER_CORRIDOR_REV_MIN_X_M may command -vx).
+        ep_len = self._env.episode_length_buf[ids]
+        origins = getattr(getattr(self._env, "scene", None), "env_origins", None)
+        pos_attr = getattr(getattr(self.robot, "data", None), "root_pos_w", None)
+        if origins is not None and pos_attr is not None:
+            pos_t = pos_attr.torch if hasattr(pos_attr, "torch") else pos_attr
+            corridor_rel_x = pos_t[ids, 0] - origins[ids, 0]
+            corridor_rel_y = pos_t[ids, 1] - origins[ids, 1]
+            corridor_near_back = corridor_mask & ((ep_len < 80) | (corridor_rel_x < float(STAIR_MANEUVER_CORRIDOR_REV_MIN_X_M)))
+            corridor_safe_spot_yaw = (
+                corridor_mask
+                & (ep_len >= 80)
+                & (corridor_rel_x >= float(STAIR_MANEUVER_CORRIDOR_REV_MIN_X_M))
+                & (corridor_rel_x <= 4.4)
+                & (corridor_rel_y.abs() <= 1.3)
+            )
+        else:
+            corridor_near_back = corridor_mask & (ep_len < 80)
+            corridor_safe_spot_yaw = torch.zeros_like(corridor_mask)
+        corridor_neg_vx = corridor_mask & (self.velocity_command_b[ids, 0] < 0.0)
+        if bool(corridor_neg_vx.any()):
+            cs_ids = ids[corridor_neg_vx]
+            self.velocity_command_b[cs_ids, 0] = self.velocity_command_b[cs_ids, 0].abs().clamp(
+                max=self._env_command_ranges[cs_ids, 0, 1]
+            )
+            self._requested_velocity_command_b[cs_ids, 0] = self.velocity_command_b[cs_ids, 0]
+
+        burst_eligible = _terrain_type_mask(self._env, AGGRESSIVE_BURST_TERRAINS)[ids] & (~stair_mask)
+        burst_mask = torch.zeros(len(ids), dtype=torch.bool, device=self.device)
+        _, speed_iter = curriculum_progress(self._env, self.cfg.num_steps_per_iter)
+        if getattr(self.cfg, "enable_aggressive_bursts", False) and speed_iter >= float(
+            getattr(self.cfg, "aggressive_burst_min_speed_iter", 0.0)
+        ):
+            prob = float(getattr(self.cfg, "aggressive_burst_prob", 0.0))
+            if prob > 0.0:
+                burst_mask = burst_eligible & (torch.rand(len(ids), device=self.device) < prob)
+                if bool(burst_mask.any()):
+                    burst_ids = ids[burst_mask]
+                    burst_cmd = sample_aggressive_maneuver_commands(
+                        prev_cmd[burst_mask],
+                        self._env_command_ranges[burst_ids],
+                        pure_yaw_spin_prob=float(getattr(self.cfg, "pure_yaw_spin_prob", PURE_YAW_SPIN_PROB)),
+                    )
+                    self.velocity_command_b[burst_ids] = burst_cmd
+                    self._requested_velocity_command_b[burst_ids] = burst_cmd
+                    if getattr(self.cfg, "command_clip_rules", None):
+                        _apply_command_clip_rules(
+                            self.velocity_command_b, burst_ids, self.cfg.command_clip_rules
+                        )
+                        self._requested_velocity_command_b[burst_ids] = self.velocity_command_b[burst_ids]
+                    min_s = float(getattr(self.cfg, "aggressive_burst_min_s", AGGRESSIVE_BURST_MIN_S))
+                    max_s = max(min_s, float(getattr(self.cfg, "aggressive_burst_max_s", AGGRESSIVE_BURST_MAX_S)))
+                    self.time_left[burst_ids] = torch.empty(
+                        len(burst_ids), device=self.device, dtype=self.time_left.dtype
+                    ).uniform_(min_s, max_s)
+
+            # Direct standstill -> single-tick pure-yaw snap so 10-frame history densely covers
+            # (0,0,0) -> (0,0,+-1.0..+-2.2) instant joystick commands in both directions.
+            snap_prob = float(getattr(self.cfg, "standstill_to_yaw_snap_prob", STANDSTILL_TO_YAW_SNAP_PROB))
+            if snap_prob > 0.0:
+                was_standing = (
+                    burst_eligible
+                    & (torch.linalg.vector_norm(prev_cmd, dim=1) < 0.15)
+                    & (self._env.episode_length_buf[ids] >= 15)
+                )
+                snap_mask = was_standing & (torch.rand(len(ids), device=self.device) < snap_prob)
+                if bool(snap_mask.any()):
+                    snap_ids = ids[snap_mask]
+                    k_snap = len(snap_ids)
+                    snap_dir = torch.where(torch.rand(k_snap, device=self.device) < 0.5, -1.0, 1.0)
+                    lo_m = float(STANDSTILL_TO_YAW_SNAP_MIN_RAD_S)
+                    hi_m = float(STANDSTILL_TO_YAW_SNAP_MAX_RAD_S)
+                    snap_mag = lo_m + (hi_m - lo_m) * torch.rand(k_snap, device=self.device)
+                    wz_lo = self._env_command_ranges[snap_ids, 2, 0]
+                    wz_hi = self._env_command_ranges[snap_ids, 2, 1]
+                    snap_cmd = torch.zeros((k_snap, 3), device=self.device, dtype=self.velocity_command_b.dtype)
+                    snap_cmd[:, 2] = (snap_dir * snap_mag).clamp(wz_lo, wz_hi)
+                    self.velocity_command_b[snap_ids] = snap_cmd
+                    self._requested_velocity_command_b[snap_ids] = snap_cmd
+                    if getattr(self.cfg, "command_clip_rules", None):
+                        _apply_command_clip_rules(
+                            self.velocity_command_b, snap_ids, self.cfg.command_clip_rules
+                        )
+                        self._requested_velocity_command_b[snap_ids] = self.velocity_command_b[snap_ids]
+                    self.time_left[snap_ids] = torch.empty(
+                        k_snap, device=self.device, dtype=self.time_left.dtype
+                    ).uniform_(1.5, 3.0)
+                    burst_mask = burst_mask | snap_mask
+
+        # Dedicated flat low-speed straight cruising band ([0.25, 1.15] m/s) shattering the 24:1
+        # stair-only blind prior inside cmd_vx <= 1.0 m/s (eliminates flat 0.6/1.0 m/s crouch,
+        # hip preload, and phantom-wall retreat while preserving high-speed 1.2-4.2 m/s sprints).
+        flat_low_prob = float(getattr(self.cfg, "flat_low_speed_band_prob", FLAT_LOW_SPEED_BAND_PROB))
+        if flat_low_prob > 0.0:
+            on_flat = _terrain_type_mask(self._env, ("flat",))[ids] & (~stair_mask)
+            flat_low_elig = (
+                on_flat
+                & (~burst_mask)
+                & (torch.linalg.vector_norm(self.velocity_command_b[ids, :2], dim=1) > 0.10)
+            )
+            flat_low_mask = flat_low_elig & (torch.rand(len(ids), device=self.device) < flat_low_prob)
+            if bool(flat_low_mask.any()):
+                fl_ids = ids[flat_low_mask]
+                k_fl = len(fl_ids)
+                lo_v, hi_v = float(FLAT_LOW_SPEED_RANGE_MPS[0]), float(FLAT_LOW_SPEED_RANGE_MPS[1])
+                fl_mag = lo_v + (hi_v - lo_v) * torch.rand(
+                    k_fl, device=self.device, dtype=self.velocity_command_b.dtype
+                )
+                fl_sign = torch.where(torch.rand(k_fl, device=self.device) < 0.65, 1.0, -1.0)
+                self.velocity_command_b[fl_ids, 0] = (fl_sign * fl_mag).clamp(
+                    self._env_command_ranges[fl_ids, 0, 0], self._env_command_ranges[fl_ids, 0, 1]
+                )
+                self.velocity_command_b[fl_ids, 1] = 0.0
+                self.velocity_command_b[fl_ids, 2] = 0.0
+                self._requested_velocity_command_b[fl_ids] = self.velocity_command_b[fl_ids]
+
+        # Real mid-stair operator maneuvers (e-stop, instant +vx <-> -vx reversal, spot yaw, slow creep).
+        # Short initial approach hold (2.2-4.2 s) ensures mid-stair resamples actually fire while ON steps 3-9
+        # instead of being starved until t = 10 s after exiting the stairs.
+        stair_bursts_active = getattr(self.cfg, "enable_aggressive_bursts", False) and (
+            speed_iter >= float(getattr(self.cfg, "aggressive_burst_min_speed_iter", 0.0))
+        )
+        mid_stop_prob = float(getattr(self.cfg, "stair_mid_stop_prob", STAIR_MID_STOP_PROB))
+        dyn_man = getattr(self._env, "_thunder_dynamic_maneuver_cfg", None)
+        stair_maneuver_prob = float(
+            dyn_man.get("stair_maneuver_prob", getattr(self.cfg, "stair_maneuver_prob", STAIR_MANEUVER_PROB))
+            if isinstance(dyn_man, dict)
+            else getattr(self.cfg, "stair_maneuver_prob", STAIR_MANEUVER_PROB)
+        )
+        stair_submix_probs = tuple(
+            dyn_man.get("stair_submix_probs", DEFAULT_STAIR_SUBMIX_PROBS)
+            if isinstance(dyn_man, dict)
+            else DEFAULT_STAIR_SUBMIX_PROBS
+        )
+        stair_short_approach = torch.zeros(len(ids), dtype=torch.bool, device=self.device)
+        if stair_bursts_active:
+            # Explicit pure mid-stop mode (e.g. deterministic unit tests setting mid_stop_prob=1.0, maneuver_prob=0.0)
+            if mid_stop_prob > 0.0 and (stair_maneuver_prob <= 0.0 or mid_stop_prob >= 0.999):
+                mid_eligible = (
+                    stair_mask
+                    & (torch.linalg.vector_norm(prev_cmd[:, :2], dim=1) > 0.25)
+                    & (ep_len >= 100)
+                )
+                mid_stop_mask = mid_eligible & (torch.rand(len(ids), device=self.device) < mid_stop_prob)
+                if bool(mid_stop_mask.any()):
+                    stop_ids = ids[mid_stop_mask]
+                    self.velocity_command_b[stop_ids] = 0.0
+                    self._requested_velocity_command_b[stop_ids] = 0.0
+                    self.time_left[stop_ids] = torch.empty(
+                        len(stop_ids), device=self.device, dtype=self.time_left.dtype
+                    ).uniform_(float(STAIR_MID_STOP_MIN_S), float(STAIR_MID_STOP_MAX_S))
+                    self.had_stair_maneuver[stop_ids] = True
+                    burst_mask = burst_mask | mid_stop_mask
+            elif stair_maneuver_prob > 0.0:
+                mid_maneuver_eligible = stair_mask & (ep_len >= 80)
+                pending_here = self.pending_stair_maneuver[ids]
+                self.pending_stair_maneuver[ids] = False
+                # Fire deterministically on envs that were scheduled via stair_short_approach (eliminates
+                # double-roll p^2 starvation), while still allowing fresh mid-flight rolls on later resamples.
+                mid_maneuver_mask = mid_maneuver_eligible & (
+                    pending_here | (torch.rand(len(ids), device=self.device) < stair_maneuver_prob)
+                )
+                if bool(mid_maneuver_mask.any()):
+                    m_ids = ids[mid_maneuver_mask]
+                    m_cmd = sample_stair_maneuver_commands(
+                        prev_cmd[mid_maneuver_mask],
+                        self._env_command_ranges[m_ids],
+                        submix_probs=stair_submix_probs,
+                    )
+                    # Prevent corridor stairs near the rear boundary from reversing into the back cliff wall.
+                    # Allow mid-stair spot_yaw on wide 4.8 m corridors whenever safely mid-flight (rel_x in [1.8, 4.4] m,
+                    # |rel_y| <= 1.3 m -> >1.1 m clearance from side cheeks), dramatically multiplying real on-step pitched
+                    # spot_yaw exposure (C3_05); only remap spot_yaw near corridor pad/cheeks to e-stop/creep.
+                    near_back_rev = corridor_near_back[mid_maneuver_mask] & (m_cmd[:, 0] < 0.0)
+                    if bool(near_back_rev.any()):
+                        m_cmd[near_back_rev] = 0.0
+                    is_spot_yaw = (m_cmd[:, 0].abs() < 0.05) & (m_cmd[:, 2].abs() > 0.30)
+                    corr_yaw_unsafe = corridor_mask[mid_maneuver_mask] & (~corridor_safe_spot_yaw[mid_maneuver_mask]) & is_spot_yaw
+                    if bool(corr_yaw_unsafe.any()):
+                        m_cmd[corr_yaw_unsafe] = 0.0
+                        c_creep = corr_yaw_unsafe & (torch.rand(len(m_ids), device=self.device) < 0.5)
+                        if bool(c_creep.any()):
+                            m_cmd[c_creep, 0] = 0.20
+                        is_spot_yaw = is_spot_yaw & (~corr_yaw_unsafe)
+                    # On moving curve turns near a corridor side cheek (|rel_y| > 1.1 m), steer inward
+                    # toward the centerline so corridor curves train active yaw without exiting the side border.
+                    if origins is not None and pos_attr is not None:
+                        m_rel_y = corridor_rel_y[mid_maneuver_mask]
+                        corr_curve_edge = (
+                            corridor_mask[mid_maneuver_mask]
+                            & (~is_spot_yaw)
+                            & (m_cmd[:, 2].abs() > 0.25)
+                            & (m_rel_y.abs() > 1.1)
+                        )
+                        if bool(corr_curve_edge.any()):
+                            inward_sign = -torch.sign(m_rel_y[corr_curve_edge])
+                            m_cmd[corr_curve_edge, 2] = inward_sign * m_cmd[corr_curve_edge, 2].abs()
+                    self.velocity_command_b[m_ids] = m_cmd
+                    self._requested_velocity_command_b[m_ids] = m_cmd
+                    hold = torch.empty(
+                        len(m_ids), device=self.device, dtype=self.time_left.dtype
+                    ).uniform_(float(STAIR_MANEUVER_HOLD_MIN_S), float(STAIR_MANEUVER_HOLD_MAX_S))
+                    if bool(is_spot_yaw.any()):
+                        yaw_hold = torch.empty(
+                            len(m_ids), device=self.device, dtype=self.time_left.dtype
+                        ).uniform_(float(STAIR_MANEUVER_YAW_HOLD_MIN_S), float(STAIR_MANEUVER_YAW_HOLD_MAX_S))
+                        hold = torch.where(is_spot_yaw, yaw_hold, hold)
+                    corr_rev = corridor_mask[mid_maneuver_mask] & (m_cmd[:, 0] < 0.0)
+                    if bool(corr_rev.any()):
+                        hold = torch.where(corr_rev, hold.clamp(max=float(STAIR_MANEUVER_CORRIDOR_REV_MAX_S)), hold)
+                    self.time_left[m_ids] = hold
+                    self.had_stair_maneuver[m_ids] = True
+                    burst_mask = burst_mask | mid_maneuver_mask
+
+                # Schedule a short 2.2-4.2 s approach window on stair_maneuver_prob of early stair starts
+                # so the mid-stair resample actually fires mid-flight instead of at t = 10 s.
+                early_moving_stair = (
+                    stair_mask
+                    & (~burst_mask)
+                    & (ep_len < 80)
+                    & (torch.linalg.vector_norm(self.velocity_command_b[ids, :2], dim=1) > 0.1)
+                )
+                stair_short_approach = early_moving_stair & (
+                    torch.rand(len(ids), device=self.device) < stair_maneuver_prob
+                )
+                if bool(stair_short_approach.any()):
+                    sa_ids = ids[stair_short_approach]
+                    self.time_left[sa_ids] = torch.empty(
+                        len(sa_ids), device=self.device, dtype=self.time_left.dtype
+                    ).uniform_(float(STAIR_MANEUVER_APPROACH_MIN_S), float(STAIR_MANEUVER_APPROACH_MAX_S))
+                    self.pending_stair_maneuver[sa_ids] = True
+
+            # Inject explicit slow-creep stair climbs/descents (0.12-0.25 m/s) eliminating 0.15 m/s creep stall.
+            creep_prob = float(getattr(self.cfg, "stair_slow_creep_prob", STAIR_SLOW_CREEP_PROB))
+            if creep_prob > 0.0:
+                creep_elig = (
+                    stair_mask
+                    & (~burst_mask)
+                    & (~stair_short_approach)
+                    & (torch.linalg.vector_norm(self.velocity_command_b[ids, :2], dim=1) > 0.1)
+                )
+                creep_mask = creep_elig & (torch.rand(len(ids), device=self.device) < creep_prob)
+                if bool(creep_mask.any()):
+                    c_ids = ids[creep_mask]
+                    c_lo, c_hi = float(STAIR_SLOW_CREEP_RANGE_MPS[0]), float(STAIR_SLOW_CREEP_RANGE_MPS[1])
+                    c_mag = c_lo + (c_hi - c_lo) * torch.rand(len(c_ids), device=self.device, dtype=self.velocity_command_b.dtype)
+                    cur_vx = self.velocity_command_b[c_ids, 0]
+                    c_sign = torch.where(cur_vx < 0.0, -1.0, 1.0)
+                    c_sign = torch.where(corridor_mask[creep_mask] & (ep_len[creep_mask] < 80), torch.ones_like(c_sign), c_sign)
+                    self.velocity_command_b[c_ids, 0] = (c_sign * c_mag).clamp(
+                        self._env_command_ranges[c_ids, 0, 0], self._env_command_ranges[c_ids, 0, 1]
+                    )
+                    self.velocity_command_b[c_ids, 1] = 0.0
+                    self.velocity_command_b[c_ids, 2] = 0.0
+                    self._requested_velocity_command_b[c_ids] = self.velocity_command_b[c_ids]
+                    self.had_stair_maneuver[c_ids] = True
+
+        straight_prob = float(
+            dyn_man.get("stair_straight_cmd_prob", getattr(self.cfg, "stair_straight_cmd_prob", STAIR_STRAIGHT_CMD_PROB))
+            if isinstance(dyn_man, dict)
+            else getattr(self.cfg, "stair_straight_cmd_prob", STAIR_STRAIGHT_CMD_PROB)
+        )
+        if straight_prob > 0.0:
+            course_mask = stair_mask | _terrain_type_mask(self._env, CROSSFALL_TERRAINS + SLOPE_TERRAINS)[ids]
+            straight_elig = course_mask & (~burst_mask) & (self.velocity_command_b[ids, 0].abs() > 0.10)
+            straight_mask = straight_elig & (torch.rand(len(ids), device=self.device) < straight_prob)
+            if bool(straight_mask.any()):
+                s_ids = ids[straight_mask]
+                self.velocity_command_b[s_ids, 1] = 0.0
+                self.velocity_command_b[s_ids, 2] = 0.0
+                self._requested_velocity_command_b[s_ids, 1] = 0.0
+                self._requested_velocity_command_b[s_ids, 2] = 0.0
+
+        stair_hold = float(getattr(self.cfg, "stair_resampling_time", 0.0) or 0.0)
+        if stair_hold > float(self.cfg.resampling_time):
+            moving_mask = torch.linalg.vector_norm(self.velocity_command_b[ids, :2], dim=1) > 0.1
+            hold_ids = ids[stair_mask & moving_mask & (~burst_mask) & (~stair_short_approach)]
+            if len(hold_ids) > 0:
+                self.time_left[hold_ids] = torch.maximum(
+                    self.time_left[hold_ids],
+                    torch.full((len(hold_ids),), stair_hold, device=self.device, dtype=self.time_left.dtype),
+                )
+
+        cmd_delta_xy = torch.linalg.vector_norm(self.velocity_command_b[ids, :2] - prev_cmd[:, :2], dim=1)
+        cmd_delta_yaw = (self.velocity_command_b[ids, 2] - prev_cmd[:, 2]).abs()
+        transient_mask = (cmd_delta_xy > 0.25) | (cmd_delta_yaw > 0.8) | burst_mask
+        if bool(transient_mask.any()):
+            self.transient_timer[ids] = torch.where(
+                transient_mask,
+                torch.full_like(self.transient_timer[ids], 1.5),
+                self.transient_timer[ids],
+            )
+        self._prev_command_b[ids] = self.velocity_command_b[ids]
+
+    def accumulate(self, env_ids):
+        ids = env_indices(env_ids, self.num_envs, self.device)
+        ids = ids[(self._env.episode_length_buf[ids] > 0)
+                  & (self.travel_step[ids] != self._env.common_step_counter)]
+        if not len(ids):
+            return
+        self.transient_timer[ids] = (self.transient_timer[ids] - float(self._env.step_dt)).clamp(min=0.0)
+        # Preserve upstream units: its sampler multiplies this by resampling_time
+        # to get commanded displacement.
+        self.commands_xy_accumulation[ids] += self.command[ids, :2] * (
+            self._env.step_dt / self.cfg.resampling_time)
+        distance = (self.robot.data.root_pos_w.torch[ids, :2]
+                    - self._env.scene.env_origins[ids, :2]).norm(dim=1)
+        self.max_move_distance[ids] = self.max_move_distance[ids].maximum(distance)
+
+        # Yaw-invariant progress along body-frame commanded XY direction (from lope_rl_lab)
+        cmd_xy = self.command[ids, :2]
+        cmd_speed = torch.linalg.vector_norm(cmd_xy, dim=1)
+        valid_cmd = cmd_speed > 0.1
+        lin_vel_attr = getattr(self.robot.data, "root_lin_vel_b", None)
+        if lin_vel_attr is not None:
+            cmd_dir = torch.where(
+                valid_cmd.unsqueeze(1),
+                cmd_xy / cmd_speed.clamp(min=1.0e-6).unsqueeze(1),
+                torch.zeros_like(cmd_xy),
+            )
+            vel_xy = lin_vel_attr.torch[ids, :2]
+            progress_speed = torch.clamp(torch.sum(vel_xy * cmd_dir, dim=1), min=0.0)
+            dt = float(self._env.step_dt)
+            zeros = torch.zeros_like(progress_speed)
+            self.projected_move_distance[ids] += torch.where(valid_cmd, progress_speed * dt, zeros)
+            self.commanded_move_distance[ids] += torch.where(valid_cmd, cmd_speed * dt, zeros)
+        else:
+            prev_prog = self.travel_progress[ids].clone()
+            prev_exp = self.travel_expected[ids].clone()
+            super().accumulate(ids)
+            self.projected_move_distance[ids] += (self.travel_progress[ids] - prev_prog)
+            self.commanded_move_distance[ids] += (self.travel_expected[ids] - prev_exp)
+            return
+
+        super().accumulate(ids)
+
+    def _update_metrics(self):
+        super()._update_metrics()
+        self.accumulate(None)
+        cumulative_iter, speed_iter = curriculum_progress(self._env, self.cfg.num_steps_per_iter)
+        self.speed_curriculum_iter.fill_(speed_iter)
+        self.cumulative_updates_metric.fill_(cumulative_iter)
+        self.metrics["speed_curriculum_iter"] = self.speed_curriculum_iter
+        self.metrics["cumulative_updates"] = self.cumulative_updates_metric
+
+    def reset(self, env_ids=None):
+        ids = env_indices(env_ids, self.num_envs, self.device)
+        previous_lengths = self._env.episode_length_buf[ids].clone()
+        self._env.episode_length_buf[ids] = 0
+        try:
+            result = super().reset(ids)
+        finally:
+            self._env.episode_length_buf[ids] = previous_lengths
+        self._reset_travel_statistics(ids)
+        self.projected_move_distance[ids] = 0.0
+        self.commanded_move_distance[ids] = 0.0
+        self.transient_timer[ids] = 0.0
+        self._prev_command_b[ids] = 0.0
+        self.had_stair_maneuver[ids] = False
+        self.pending_stair_maneuver[ids] = False
+        return result
+
+
+class ThunderTerrainLevels(TerrainLevelsVelGym):
+    """Yaw-aware clean-climb terrain curriculum with L9/L7+ and up/down rate telemetry."""
+
+    def __init__(self, cfg, env):
+        super().__init__(cfg, env)
+        n_terrains = len(self._terrain_names)
+        self._up_rate = torch.zeros(n_terrains, dtype=torch.float, device=env.device)
+        self._down_rate = torch.zeros(n_terrains, dtype=torch.float, device=env.device)
+        self._rate_seen = torch.zeros(n_terrains, dtype=torch.bool, device=env.device)
+
+    def __call__(self, env, env_ids):
+        ids = env_indices(env_ids, env.num_envs, env.device)
+        terrain = env.scene.terrain
+        command = env.command_manager.get_term("base_velocity")
+        command.accumulate(ids)
+
+        terrain_generator = terrain.cfg.terrain_generator
+        if terrain_generator is None:
+            return {"mean_level": torch.tensor(0.0, device=env.device)}
+
+        sub_border = getattr(terrain_generator, "sub_terrain_border_width", 0.0) or 0.0
+        terrain_length = max(0.0, float(terrain_generator.size[0]) - 2.0 * float(sub_border))
+
+        terminated_buf = getattr(env, "reset_terminated", None)
+        if terminated_buf is None:
+            tm = getattr(env, "termination_manager", None)
+            terminated_buf = getattr(tm, "terminated", None) if tm is not None else None
+        if terminated_buf is None:
+            terminated = torch.zeros(len(ids), dtype=torch.bool, device=env.device)
+        else:
+            terminated = terminated_buf[ids].bool()
+
+        # Use projected/commanded distance when tracked; fall back if a synthetic fixture pre-seeded commands_xy_accumulation.
+        projected = command.projected_move_distance[ids]
+        commanded = command.commanded_move_distance[ids]
+        if hasattr(command, "commands_xy_accumulation"):
+            fallback_cmd = torch.norm(command.commands_xy_accumulation[ids], dim=1) * float(command.cfg.resampling_time)
+            preseeded = fallback_cmd > commanded + 1.0e-3
+            if bool(preseeded.any()):
+                commanded = torch.where(preseeded, fallback_cmd, commanded)
+                projected = torch.where(preseeded, command.max_move_distance[ids], projected)
+
+        relaxed_mask = torch.zeros(len(ids), dtype=torch.bool, device=env.device)
+        for tname in STAIR_STALL_RELAXED_TERRAINS:
+            tmask = self._terrain_masks.get(tname)
+            if tmask is not None:
+                relaxed_mask |= tmask[ids]
+        stall_ratio = torch.where(
+            relaxed_mask,
+            torch.full((len(ids),), float(STAIR_STALL_PROGRESS_RATIO), dtype=projected.dtype, device=env.device),
+            torch.full((len(ids),), 0.5, dtype=projected.dtype, device=env.device),
+        )
+
+        maneuver_buf = getattr(command, "had_stair_maneuver", None)
+        maneuver_mask = maneuver_buf[ids] if maneuver_buf is not None else None
+        move_up, move_down = compute_terrain_level_updates(
+            maximum_distance=command.max_move_distance[ids],
+            terrain_length=terrain_length,
+            terminated=terminated,
+            projected_move_distance=projected,
+            commanded_move_distance=commanded,
+            stall_progress_ratio=stall_ratio,
+            maneuver_mask=maneuver_mask,
+            maneuver_promote_ratio=STAIR_MANEUVER_PROMOTE_PROGRESS_RATIO,
+        )
+        terrain.update_env_origins(ids, move_up, move_down)
+
+        # Record episode up/down rates against the terrain family each env just finished, BEFORE dynamic migration.
+        pre_masks = self._terrain_masks
+        active_episode = env.episode_length_buf[ids] > 0
+        for terrain_index, terrain_name in enumerate(self._terrain_names):
+            pre_mask = pre_masks.get(terrain_name)
+            if pre_mask is not None and self._terrain_has_envs.get(terrain_name, False):
+                reset_mask = pre_mask[ids] & active_episode
+                if bool(reset_mask.any()):
+                    batch_up = move_up[reset_mask].float().mean()
+                    batch_down = move_down[reset_mask].float().mean()
+                    if not bool(self._rate_seen[terrain_index]):
+                        self._up_rate[terrain_index] = batch_up
+                        self._down_rate[terrain_index] = batch_down
+                        self._rate_seen[terrain_index] = True
+                    else:
+                        self._up_rate[terrain_index] = 0.9 * self._up_rate[terrain_index] + 0.1 * batch_up
+                        self._down_rate[terrain_index] = 0.9 * self._down_rate[terrain_index] + 0.1 * batch_down
+
+        # Rebalance resetting envs across terrain columns when live dynamic_weights.json is active.
+        if rebalance_reset_env_terrains(env, ids, self._terrain_names):
+            fresh_masks = get_assigned_terrain_masks(env)
+            if fresh_masks:
+                self._terrain_masks = fresh_masks
+                self._terrain_has_envs = {
+                    name: bool(fresh_masks[name].any().item())
+                    for name in self._terrain_names
+                    if name in fresh_masks
+                }
+
+        levels = terrain.terrain_levels.float()
+        max_level = float(max(0, terrain_generator.num_rows - 1))
+        total_envs = float(max(1, env.num_envs))
+        statistics = {"mean_level": torch.mean(levels)}
+        for terrain_index, terrain_name in enumerate(self._terrain_names):
+            terrain_mask = self._terrain_masks[terrain_name]
+            if self._terrain_has_envs.get(terrain_name, False):
+                terrain_levels = levels[terrain_mask]
+                mean_level = torch.mean(terrain_levels)
+                current_max = torch.max(terrain_levels)
+                self._max_levels_reached[terrain_index] = torch.maximum(
+                    self._max_levels_reached[terrain_index], current_max
+                )
+                l9_ratio = torch.mean((terrain_levels >= max_level - 0.5).float())
+                l7_plus_ratio = torch.mean((terrain_levels >= max(0.0, max_level - 2.5)).float())
+                env_share = terrain_mask.float().sum() / total_envs
+            else:
+                mean_level = torch.tensor(-1.0, device=env.device)
+                l9_ratio = torch.tensor(0.0, device=env.device)
+                l7_plus_ratio = torch.tensor(0.0, device=env.device)
+                env_share = torch.tensor(0.0, device=env.device)
+
+            statistics[f"{terrain_name}/mean_level"] = mean_level
+            statistics[f"{terrain_name}/max_level_reached"] = self._max_levels_reached[terrain_index]
+            statistics[f"{terrain_name}/l9_ratio"] = l9_ratio
+            statistics[f"{terrain_name}/l7_plus_ratio"] = l7_plus_ratio
+            statistics[f"{terrain_name}/up_rate"] = self._up_rate[terrain_index]
+            statistics[f"{terrain_name}/down_rate"] = self._down_rate[terrain_index]
+            statistics[f"{terrain_name}/env_share"] = env_share
+        return statistics
+
+
+@configclass
+class ThunderRLGymVelocityCommandCfg(RLGymVelCommandCfg):
+    class_type: type = ThunderRLGymVelocityCommand
+    limit_vel_curriculum: list[dict] = deepcopy(Go2CommandsCfg().base_velocity.limit_vel_curriculum)
+    terrain_max_command_ranges: dict = terrain_command_ranges()
+    stair_resampling_time: float = STAIR_COMMAND_RESAMPLING_TIME_S
+    enable_aggressive_bursts: bool = True
+    aggressive_burst_prob: float = AGGRESSIVE_BURST_PROB
+    aggressive_burst_min_s: float = AGGRESSIVE_BURST_MIN_S
+    aggressive_burst_max_s: float = AGGRESSIVE_BURST_MAX_S
+    aggressive_burst_min_speed_iter: float = AGGRESSIVE_BURST_MIN_SPEED_ITER
+    pure_yaw_spin_prob: float = PURE_YAW_SPIN_PROB
+    standstill_to_yaw_snap_prob: float = STANDSTILL_TO_YAW_SNAP_PROB
+    stair_mid_stop_prob: float = STAIR_MID_STOP_PROB
+    stair_maneuver_prob: float = STAIR_MANEUVER_PROB
+    stair_slow_creep_prob: float = STAIR_SLOW_CREEP_PROB
+    stair_straight_cmd_prob: float = STAIR_STRAIGHT_CMD_PROB
+    flat_low_speed_band_prob: float = FLAT_LOW_SPEED_BAND_PROB
