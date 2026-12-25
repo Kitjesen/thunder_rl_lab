@@ -963,13 +963,16 @@ def smooth_terrain_leg_vel_l2(env, asset_cfg, smooth_scale=20.0,
                               command_name='base_velocity', lateral_cmd_idxs=(1, 2), lateral_std=None,
                               yaw_weight=0.5, sensor_cfg=None, local_flat_x=(-0.5, 0.55),
                               local_flat_y=(-0.4, 0.4), local_flat_max_ptp_m=0.03,
-                              flat_turn_smooth_scale=None, turn_cmd_threshold=0.25):
-    """Damp oscillatory leg pumping strongly on straight flat/pit/slopes, releasing cleanly on turns/stairs."""
+                              flat_turn_smooth_scale=None, turn_cmd_threshold=0.25,
+                              hill_hold_terrains=None, hill_hold_cmd_max=0.05,
+                              hill_hold_scale=0.0):
+    """Damp oscillatory leg pumping strongly on straight flat/pit/slopes and zero-cmd stair hill-hold."""
     data = env.scene[asset_cfg.name].data
     vel_sq = data.joint_vel.torch[:, asset_cfg.joint_ids].square().sum(dim=1).clamp(max=float(max_penalty))
     on_smooth = _terrain_type_mask(env, smooth_terrains)
     if sensor_cfg is not None:
         on_smooth = on_smooth | _local_flat_mask_cfg(env, sensor_cfg, local_flat_x, local_flat_y, local_flat_max_ptp_m)
+    cmd = None
     if flat_turn_smooth_scale is not None:
         on_slope = _terrain_type_mask(env, SLOPE_TERRAINS)
         cmd = env.command_manager.get_command(command_name)
@@ -977,10 +980,18 @@ def smooth_terrain_leg_vel_l2(env, asset_cfg, smooth_scale=20.0,
         eff_smooth = torch.where(
             on_smooth & (~on_slope) & turning, float(flat_turn_smooth_scale), float(smooth_scale)
         )
-        return torch.where(on_smooth, eff_smooth, 1.0) * vel_sq
-    lat_gate = _lateral_maneuver_gate(env, command_name, lateral_cmd_idxs, lateral_std, yaw_weight=yaw_weight)
-    smooth_eff = float(smooth_scale) if lat_gate is None else (1.0 + (float(smooth_scale) - 1.0) * lat_gate)
-    return torch.where(on_smooth, smooth_eff, 1.0) * vel_sq
+        mult = torch.where(on_smooth, eff_smooth, 1.0)
+    else:
+        lat_gate = _lateral_maneuver_gate(env, command_name, lateral_cmd_idxs, lateral_std, yaw_weight=yaw_weight)
+        smooth_eff = float(smooth_scale) if lat_gate is None else (1.0 + (float(smooth_scale) - 1.0) * lat_gate)
+        mult = torch.where(on_smooth, smooth_eff, 1.0)
+    if float(hill_hold_scale) > 0.0 and hill_hold_terrains:
+        if cmd is None:
+            cmd = env.command_manager.get_command(command_name)
+        holding = torch.linalg.vector_norm(cmd, dim=1) < float(hill_hold_cmd_max)
+        on_hold = _terrain_type_mask(env, hill_hold_terrains) & holding
+        mult = torch.where(on_hold, torch.clamp_min(mult, float(hill_hold_scale)), mult)
+    return mult * vel_sq
 
 
 def smooth_leg_symmetry_l2(env, asset_cfg, command_name='base_velocity', lateral_cmd_idxs=(1, 2),
@@ -2327,14 +2338,19 @@ def calf_backward_splay_l2(env, calf_cfg, wheel_cfg, min_calf_fwd_deg=8.0, max_c
                            reverse_cmd_threshold=0.10, l1_scale=0.0, max_penalty=None,
                            climb_terrains=None, climb_min_pitch_up_deg=10.0,
                            climb_lower_scale=1.0, climb_lower_l1_scale=0.0,
+                           climb_inv_terrains=None, climb_inv_deg=0.0,
+                           climb_inv_l2_scale=0.0, climb_inv_l1_scale=0.0,
+                           climb_inv_max_penalty=None,
                            down_terrains=None, down_max_calf_fwd_deg=None,
                            down_upper_scale=None, down_upper_l1_scale=0.0):
-    """Deadbanded two-sided quadratic (+ optional terrain/pitch-gated L1) parallel-elbow calf guard.
+    """Deadbanded two-sided quadratic (+ optional terrain/inversion/downhill L1) parallel-elbow calf guard.
 
     - Relaxes lower calf floor during active reverse motion (``cmd_vx < -reverse_cmd_threshold``).
-    - Optional ``climb_terrains`` + ``climb_min_pitch_up_deg`` strengthens anti-inversion strictly
-      AFTER Step 1 (once nose-up pitch >= ``climb_min_pitch_up_deg``), breaking mid-stair one-side
-      backward-fold attractors with exact 0.0 extra cost during Step-1 blind tactile trigger.
+    - Optional ``climb_inv_terrains`` + ``climb_inv_deg``/``climb_inv_l2_scale``/``climb_inv_l1_scale``
+      penalizes true backward calf inversion (``calf < climb_inv_deg``, e.g. ``0 deg``) strictly during
+      forward/omni climbing on ``climb_inv_terrains`` (0% interference on ``[0, +8] deg`` Step-1 touch
+      compression and reverse climbs!). Paired with climbing knee-roof release so forward-elbow legs
+      clear 22-25 cm risers symmetrically without locking backward.
     - Optional ``down_terrains`` + ``down_max_calf_fwd_deg``/``down_upper_scale``/``down_upper_l1_scale``
       curbs downhill rear-leg stiff-crutch over-extension (+68..70 deg) strictly on downstairs without
       affecting uphill push-off or ramps. Exact L/R mirror invariant.
@@ -2343,9 +2359,11 @@ def calf_backward_splay_l2(env, calf_cfg, wheel_cfg, min_calf_fwd_deg=8.0, max_c
     calf_len = torch.linalg.vector_norm(calf_vec_b, dim=-1).clamp_min(1.0e-6)
     fwd_sin = calf_vec_b[..., 0] / calf_len
     min_sin_fwd = math.sin(math.radians(float(min_calf_fwd_deg)))
-    if command_name is not None and reverse_min_calf_fwd_deg is not None:
+    reversing = None
+    if command_name is not None and (reverse_min_calf_fwd_deg is not None or climb_inv_terrains):
         cmd = env.command_manager.get_command(command_name)
         reversing = (cmd[:, 0] < -float(reverse_cmd_threshold)).unsqueeze(1)
+    if reversing is not None and reverse_min_calf_fwd_deg is not None:
         min_sin_rev = math.sin(math.radians(float(reverse_min_calf_fwd_deg)))
         min_sin = torch.where(reversing, torch.full_like(fwd_sin, min_sin_rev), torch.full_like(fwd_sin, min_sin_fwd))
     else:
@@ -2367,6 +2385,18 @@ def calf_backward_splay_l2(env, calf_cfg, wheel_cfg, min_calf_fwd_deg=8.0, max_c
             eff_l1 = max(float(l1_scale), float(climb_lower_l1_scale))
             climb_cost = float(climb_lower_scale) * deficit.square() + eff_l1 * deficit
             lower_cost = torch.where(on_mid_climb[:, None], climb_cost, lower_cost)
+    inv_extra = None
+    if climb_inv_terrains and (float(climb_inv_l2_scale) > 0.0 or float(climb_inv_l1_scale) > 0.0):
+        inv_sin = math.sin(math.radians(float(climb_inv_deg)))
+        inv_def = (inv_sin - fwd_sin).clamp_min(0.0)
+        inv_per_leg = float(climb_inv_l2_scale) * inv_def.square() + float(climb_inv_l1_scale) * inv_def
+        on_inv_climb = _terrain_type_mask(env, climb_inv_terrains)[:, None]
+        if reversing is not None:
+            on_inv_climb = on_inv_climb & (~reversing)
+        inv_sum = torch.where(on_inv_climb, inv_per_leg, 0.0).sum(dim=1)
+        if climb_inv_max_penalty is not None:
+            inv_sum = inv_sum.clamp(max=float(climb_inv_max_penalty))
+        inv_extra = inv_sum
     cost = lower_cost
     if max_calf_fwd_deg is not None:
         max_sin = math.sin(math.radians(float(max_calf_fwd_deg)))
@@ -2387,6 +2417,8 @@ def calf_backward_splay_l2(env, calf_cfg, wheel_cfg, min_calf_fwd_deg=8.0, max_c
             upper_cost = torch.where(on_down[:, None], d_upper, upper_cost)
         cost = cost + upper_cost
     total = cost.sum(dim=1)
+    if inv_extra is not None:
+        total = total + inv_extra
     if max_penalty is not None:
         total = total.clamp(max=float(max_penalty))
     return total
@@ -2456,10 +2488,24 @@ def same_side_wheel_clearance_l2(
     return total
 
 
-def knee_above_chassis_l2(env, thigh_cfg, calf_cfg, max_knee_above_hip_m=-0.02):
-    """One-sided quadratic guard preventing thighs/knees from rising above the chassis roof."""
+def knee_above_chassis_l2(env, thigh_cfg, calf_cfg, max_knee_above_hip_m=-0.02,
+                          climb_terrains=None, climb_max_knee_above_hip_m=None):
+    """One-sided quadratic guard preventing knees from rising excessively above hips.
+
+    Optionally relaxes the ceiling strictly on ``climb_terrains`` (e.g. ``+11 cm`` on ``STAIRS_UP``)
+    so forward-elbow legs can lift wheels cleanly over 22-25 cm risers without folding calves backward.
+    """
     rel_b = _body_frame_link_vectors(env, thigh_cfg, calf_cfg)
-    excess = (rel_b[..., 2] - float(max_knee_above_hip_m)).clamp_min(0.0)
+    if climb_terrains and climb_max_knee_above_hip_m is not None:
+        on_climb = _terrain_type_mask(env, climb_terrains)[:, None]
+        lim = torch.where(
+            on_climb,
+            torch.full_like(rel_b[..., 2], float(climb_max_knee_above_hip_m)),
+            torch.full_like(rel_b[..., 2], float(max_knee_above_hip_m)),
+        )
+    else:
+        lim = float(max_knee_above_hip_m)
+    excess = (rel_b[..., 2] - lim).clamp_min(0.0)
     return excess.square().sum(dim=1)
 
 
@@ -2499,13 +2545,17 @@ def smooth_wheel_airborne_penalty(env, sensor_cfg, height_sensor_cfg=None,
                                   local_flat_max_ptp_m=0.03, contact_threshold_n=10.0,
                                   command_name='base_velocity', flat_turn_scale=1.0,
                                   turn_cmd_threshold=0.25, slope_scale=1.0,
-                                  flat_turn_multi_scale=None, flat_lateral_scale=None):
-    """Penalize airborne wheels on straight flat, local-flat platforms, and slopes; release flat turns/strafe."""
+                                  flat_turn_multi_scale=None, flat_lateral_scale=None,
+                                  hill_hold_terrains=None, hill_hold_cmd_max=0.05,
+                                  hill_hold_scale=0.0):
+    """Penalize airborne wheels on straight flat, local-flat platforms, slopes, and zero-cmd stair/slope hill-hold."""
     c = _wheel_contact_mask(env, sensor_cfg, contact_threshold_n)
     on_smooth = _terrain_type_mask(env, smooth_terrains) | _local_flat_mask_cfg(
         env, height_sensor_cfg, local_flat_x, local_flat_y, local_flat_max_ptp_m
     )
-    air_count = (1.0 - c).sum(dim=1)
+    raw_air = (1.0 - c).sum(dim=1)
+    air_count = raw_air
+    cmd = None
     if (
         float(flat_turn_scale) != 1.0
         or float(slope_scale) != 1.0
@@ -2519,13 +2569,20 @@ def smooth_wheel_airborne_penalty(env, sensor_cfg, height_sensor_cfg=None,
             on_flat_only = on_smooth & (~on_slope)
             turning = torch.hypot(cmd[:, 1], cmd[:, 2]) >= float(turn_cmd_threshold)
             multi_scale = float(flat_turn_scale) if flat_turn_multi_scale is None else float(flat_turn_multi_scale)
-            turn_scale = torch.where(air_count <= 1.0, float(flat_turn_scale), multi_scale)
+            turn_scale = torch.where(raw_air <= 1.0, float(flat_turn_scale), multi_scale)
             scale = torch.where(on_flat_only & turning, turn_scale, scale)
             if flat_lateral_scale is not None:
                 lateral = cmd[:, 1].abs() >= float(turn_cmd_threshold)
                 scale = torch.where(on_flat_only & lateral, float(flat_lateral_scale), scale)
-        air_count = scale * air_count
-    return torch.where(on_smooth, air_count, 0.0)
+        air_count = scale * raw_air
+    out = torch.where(on_smooth, air_count, 0.0)
+    if float(hill_hold_scale) > 0.0 and hill_hold_terrains:
+        if cmd is None:
+            cmd = env.command_manager.get_command(command_name)
+        holding = torch.linalg.vector_norm(cmd, dim=1) < float(hill_hold_cmd_max)
+        on_hold = _terrain_type_mask(env, hill_hold_terrains) & holding
+        out = torch.where(on_hold, torch.maximum(out, float(hill_hold_scale) * raw_air), out)
+    return out
 
 
 def _rising_entry_mask(env, command_name, height_sensor_cfg, smooth_terrains,

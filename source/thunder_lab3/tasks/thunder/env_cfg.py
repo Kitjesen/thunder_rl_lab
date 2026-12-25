@@ -36,11 +36,16 @@ from .config import (
     FRESH_BASE_BELLY_CONTACT_THRESHOLD_N,
     FRESH_BASE_BELLY_CONTACT_WEIGHT,
     FRESH_BASE_CONTACT_TERM_THRESHOLD_N,
+    FRESH_CALF_CLIMB_INV_DEG,
+    FRESH_CALF_CLIMB_INV_L1_SCALE,
+    FRESH_CALF_CLIMB_INV_L2_SCALE,
+    FRESH_CALF_CLIMB_INV_MAX_PENALTY,
     FRESH_CALF_DOWN_MAX_FWD_DEG,
     FRESH_CALF_DOWN_UPPER_L1_SCALE,
     FRESH_CALF_DOWN_UPPER_SCALE,
     FRESH_CALF_OVEREXT_SCALE,
     FRESH_CALF_SPLAY_WEIGHT,
+    FRESH_CLIMB_MAX_KNEE_ABOVE_HIP_M,
     FRESH_CLIMB_MAX_PITCH_DOWN_DEG,
     FRESH_CLIMB_PITCH_DOWN_SCALE,
     FRESH_EXCESS_TILT_WEIGHT,
@@ -65,10 +70,12 @@ from .config import (
     FRESH_HEIGHT_MAX_REF_SPEED,
     FRESH_HEIGHT_MIN_NORMAL_COS,
     FRESH_HEIGHT_TOLERANCE,
+    FRESH_HILL_HOLD_AIRBORNE_SCALE,
     FRESH_HILL_HOLD_CMD_MAX,
     FRESH_HILL_HOLD_DEADBAND_MPS,
     FRESH_HILL_HOLD_DRIFT_SCALE,
     FRESH_HILL_HOLD_L1_SCALE,
+    FRESH_HILL_HOLD_LEG_VEL_SCALE,
     FRESH_HIP_FLAT_MOVE_DEADBAND_RAD,
     FRESH_HIP_FLAT_MOVE_L1_SCALE,
     FRESH_HIP_FLAT_MOVE_SCALE,
@@ -545,11 +552,16 @@ class FreshRewardsCfg(RewardsCfg):
                 'flat_l1_scale':FRESH_LOCAL_FLAT_LEG_LOCK_FLAT_L1_SCALE,
                 'turn_scale':FRESH_LOCAL_FLAT_TURN_SCALE,
                 'turn_cmd_threshold':FRESH_SMOOTH_WHEEL_AIRBORNE_TURN_CMD})
-    # v0.1.16 parallel-elbow stair guards: exact v0.1.14 on stairs_up/slopes (0% blind L7-L9 touch) + downhill soft rear-knee <= 48d.
+    # v0.1.17 parallel-elbow stair guards: coupled +11 cm knee-roof release + true-inversion (<0 deg) anti-fold + downhill soft rear-knee <= 48d.
     calf_backward_splay_l2=RewardTermCfg(func=mdp.calf_backward_splay_l2,weight=FRESH_CALF_SPLAY_WEIGHT,
         params={'calf_cfg':CALF_LINKS,'wheel_cfg':FOOT_LINKS,'min_calf_fwd_deg':FRESH_MIN_CALF_FWD_DEG,
                 'max_calf_fwd_deg':FRESH_MAX_CALF_FWD_DEG,'upper_scale':FRESH_CALF_OVEREXT_SCALE,
                 'command_name':'base_velocity','reverse_min_calf_fwd_deg':FRESH_REVERSE_MIN_CALF_FWD_DEG,
+                'climb_inv_terrains':mdp.STAIRS_UP_TERRAINS,
+                'climb_inv_deg':FRESH_CALF_CLIMB_INV_DEG,
+                'climb_inv_l2_scale':FRESH_CALF_CLIMB_INV_L2_SCALE,
+                'climb_inv_l1_scale':FRESH_CALF_CLIMB_INV_L1_SCALE,
+                'climb_inv_max_penalty':FRESH_CALF_CLIMB_INV_MAX_PENALTY,
                 'down_terrains':mdp.STAIRS_DOWN_TERRAINS,
                 'down_max_calf_fwd_deg':FRESH_CALF_DOWN_MAX_FWD_DEG,
                 'down_upper_scale':FRESH_CALF_DOWN_UPPER_SCALE,
@@ -558,13 +570,18 @@ class FreshRewardsCfg(RewardsCfg):
         params={'thigh_cfg':THIGH_LINKS,'wheel_cfg':FOOT_LINKS,'max_behind_hip_m':FRESH_MAX_WHEEL_BEHIND_HIP_M,
                 'command_name':'base_velocity','reverse_max_behind_hip_m':FRESH_REVERSE_MAX_WHEEL_BEHIND_HIP_M})
     knee_above_chassis_l2=RewardTermCfg(func=mdp.knee_above_chassis_l2,weight=FRESH_KNEE_ABOVE_CHASSIS_WEIGHT,
-        params={'thigh_cfg':THIGH_LINKS,'calf_cfg':CALF_LINKS,'max_knee_above_hip_m':FRESH_MAX_KNEE_ABOVE_HIP_M})
+        params={'thigh_cfg':THIGH_LINKS,'calf_cfg':CALF_LINKS,'max_knee_above_hip_m':FRESH_MAX_KNEE_ABOVE_HIP_M,
+                'climb_terrains':mdp.STAIRS_UP_TERRAINS,
+                'climb_max_knee_above_hip_m':FRESH_CLIMB_MAX_KNEE_ABOVE_HIP_M})
     leg_joint_vel_l2=RewardTermCfg(func=mdp.smooth_terrain_leg_vel_l2,weight=FRESH_LEG_JOINT_VEL_L2_WEIGHT,
         params={'asset_cfg':LEGS,'smooth_scale':FRESH_SMOOTH_LEG_VEL_SCALE,
                 'sensor_cfg':HEIGHT_SCANNER,'local_flat_x':FRESH_LOCAL_FLAT_X,'local_flat_max_ptp_m':FRESH_LOCAL_FLAT_MAX_PTP_M,
                 'command_name':'base_velocity','flat_turn_smooth_scale':FRESH_FLAT_TURN_LEG_VEL_SCALE,
-                'turn_cmd_threshold':FRESH_SMOOTH_WHEEL_AIRBORNE_TURN_CMD})
-    # Smooth-terrain 4-wheel contact (2.5x slopes, 1.0x straight flat/landings/crossfall; 0.0 on flat turns/strafe).
+                'turn_cmd_threshold':FRESH_SMOOTH_WHEEL_AIRBORNE_TURN_CMD,
+                'hill_hold_terrains':mdp.HILL_HOLD_TERRAINS,
+                'hill_hold_cmd_max':FRESH_HILL_HOLD_CMD_MAX,
+                'hill_hold_scale':FRESH_HILL_HOLD_LEG_VEL_SCALE})
+    # Smooth-terrain 4-wheel contact (2.5x slopes, 1.0x straight flat/landings/crossfall; 0.0 on flat turns/strafe) + 2.0x zero-cmd hill-hold lock.
     smooth_wheel_airborne_penalty=RewardTermCfg(func=mdp.smooth_wheel_airborne_penalty,
         weight=FRESH_SMOOTH_WHEEL_AIRBORNE_WEIGHT,
         params={'sensor_cfg':WHEEL_CONTACTS,'height_sensor_cfg':HEIGHT_SCANNER,
@@ -576,7 +593,10 @@ class FreshRewardsCfg(RewardsCfg):
                 'flat_turn_multi_scale':FRESH_SMOOTH_WHEEL_AIRBORNE_FLAT_TURN_MULTI_SCALE,
                 'flat_lateral_scale':FRESH_SMOOTH_WHEEL_AIRBORNE_FLAT_LATERAL_SCALE,
                 'turn_cmd_threshold':FRESH_SMOOTH_WHEEL_AIRBORNE_TURN_CMD,
-                'slope_scale':FRESH_SMOOTH_WHEEL_AIRBORNE_SLOPE_SCALE})
+                'slope_scale':FRESH_SMOOTH_WHEEL_AIRBORNE_SLOPE_SCALE,
+                'hill_hold_terrains':mdp.HILL_HOLD_TERRAINS,
+                'hill_hold_cmd_max':FRESH_HILL_HOLD_CMD_MAX,
+                'hill_hold_scale':FRESH_HILL_HOLD_AIRBORNE_SCALE})
     # Unified diagonal trot rhythm, 2.5 cm exact stair clearance & anti-overhang/anti-stutter shaping.
     rough_double_flight_penalty=RewardTermCfg(func=mdp.rough_double_flight_penalty,
         weight=FRESH_ROUGH_DOUBLE_FLIGHT_WEIGHT,

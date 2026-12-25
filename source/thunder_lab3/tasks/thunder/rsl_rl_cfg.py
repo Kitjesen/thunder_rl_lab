@@ -11,6 +11,7 @@ from rsl_rl.utils.robogauge_evaluator import RoboGaugeEvaluatorCfg
 from .config import (
     ENTROPY_COEF,
     EXPERIMENT_NAME,
+    MIN_LEARNING_RATE,
     MIN_POLICY_STD,
     MIRROR_LOSS_COEF,
     MIRROR_LOSS_L1_SCALE,
@@ -95,6 +96,7 @@ class ThunderFreshMoeCtsRunnerCfg(ThunderMoeCtsRunnerCfg):
         self.algorithm.student_ppo_grad_coef = STUDENT_PPO_GRAD_COEF
         self.algorithm.student_distill_teacher_ratio = STUDENT_DISTILL_TEACHER_RATIO
         self.algorithm.min_policy_std = MIN_POLICY_STD
+        self.algorithm.min_learning_rate = MIN_LEARNING_RATE
         self.newpose_compat['cumulative_target'] = 100000
         self.algorithm.symmetry_cfg = MoeCtsSymmetryCfg(
             symmetry_class='thunder_lab3.tasks.thunder.mdp.symmetry:ThunderSymmetry')

@@ -2386,7 +2386,7 @@ class FullContractTest(unittest.TestCase):
             STAIR_STRAIGHT_WZ_L2_SCALE,
         )
         self.assertAlmostEqual(FRESH_HEIGHT_CLIMB_BOOST_M, 0.0, places=6)
-        self.assertAlmostEqual(FRESH_HEIGHT_CLIMB_UPPER_TOL_M, 0.035, places=6)
+        self.assertAlmostEqual(FRESH_HEIGHT_CLIMB_UPPER_TOL_M, 0.045, places=6)
         self.assertAlmostEqual(STAIR_STRAIGHT_WZ_L2_SCALE, 1.8, places=6)
 
         # Crossfall must keep 2.5x 4-wheel planted penalty BOTH when driving straight AND when turning/strafing,
@@ -3385,7 +3385,7 @@ class FullContractTest(unittest.TestCase):
             STAIR_UP_HIGH_LEVEL_MIN_LEVEL,
             VERSION,
         )
-        self.assertEqual(VERSION, "0.1.16")
+        self.assertEqual(VERSION, "0.1.17")
         self.assertAlmostEqual(MIRROR_LOSS_L1_SCALE, 0.07, places=6)
         self.assertEqual(STAIR_UP_COMMAND_RANGES["lin_vel_x"], (-0.75, 1.50))
         self.assertEqual(STAIR_DOWN_COMMAND_RANGES["lin_vel_x"], (-0.75, 1.35))
@@ -3598,7 +3598,7 @@ class FullContractTest(unittest.TestCase):
         self.assertAlmostEqual(FRESH_HIP_FLAT_MOVE_SCALE, 2.5, places=6)
         self.assertAlmostEqual(FRESH_HIP_SPLAY_L2_WEIGHT, -3.0, places=6)
         self.assertAlmostEqual(FRESH_ASYMMETRIC_MAX_ROLL_DEG, 14.0, places=6)
-        self.assertAlmostEqual(FRESH_BASE_BELLY_CONTACT_WEIGHT, -3.5, places=6)
+        self.assertAlmostEqual(FRESH_BASE_BELLY_CONTACT_WEIGHT, -4.2, places=6)
         self.assertAlmostEqual(FRESH_HEIGHT_L1_SCALE, 0.10, places=6)
         self.assertAlmostEqual(MIRROR_LOSS_L1_SCALE, 0.07, places=6)
 
@@ -3950,6 +3950,128 @@ class FullContractTest(unittest.TestCase):
         self.assertAlmostEqual(float(sd_out[0]), 1.55, places=5)
         self.assertAlmostEqual(float(sd_out[1]), 0.0, places=6)
         self.assertAlmostEqual(float(sd_out[2]), 0.0, places=6)
+
+    def test_v0117_knee_release_true_inv_hill_hold_and_lr_floor(self):
+        from thunder_lab3.tasks.thunder.config import (
+            DESIRED_KL_FINAL,
+            FRESH_BASE_BELLY_CONTACT_WEIGHT,
+            FRESH_CALF_CLIMB_INV_DEG,
+            FRESH_CALF_CLIMB_INV_L1_SCALE,
+            FRESH_CALF_CLIMB_INV_L2_SCALE,
+            FRESH_CALF_CLIMB_INV_MAX_PENALTY,
+            FRESH_CLIMB_MAX_KNEE_ABOVE_HIP_M,
+            FRESH_HEIGHT_CLIMB_UPPER_TOL_M,
+            FRESH_HILL_HOLD_AIRBORNE_SCALE,
+            FRESH_HILL_HOLD_LEG_VEL_SCALE,
+            MIN_LEARNING_RATE,
+            STAIR_UP_LOW_LEVEL_FAST_STRAIGHT_PROB,
+            WARMSTART_DESIRED_KL_INIT,
+        )
+        from thunder_lab3.tasks.thunder.rsl_rl_cfg import ThunderFreshMoeCtsRunnerCfg
+
+        self.assertAlmostEqual(MIN_LEARNING_RATE, 2.0e-5, places=8)
+        self.assertAlmostEqual(WARMSTART_DESIRED_KL_INIT, 0.0080, places=6)
+        self.assertAlmostEqual(DESIRED_KL_FINAL, 0.0068, places=6)
+        self.assertAlmostEqual(FRESH_CLIMB_MAX_KNEE_ABOVE_HIP_M, 0.11, places=6)
+        self.assertAlmostEqual(FRESH_CALF_CLIMB_INV_DEG, 0.0, places=6)
+        self.assertAlmostEqual(FRESH_CALF_CLIMB_INV_L2_SCALE, 2.0, places=6)
+        self.assertAlmostEqual(FRESH_CALF_CLIMB_INV_L1_SCALE, 0.25, places=6)
+        self.assertAlmostEqual(FRESH_CALF_CLIMB_INV_MAX_PENALTY, 4.0, places=6)
+        self.assertAlmostEqual(FRESH_HILL_HOLD_AIRBORNE_SCALE, 2.0, places=6)
+        self.assertAlmostEqual(FRESH_HILL_HOLD_LEG_VEL_SCALE, 8.0, places=6)
+        self.assertAlmostEqual(FRESH_HEIGHT_CLIMB_UPPER_TOL_M, 0.045, places=6)
+        self.assertAlmostEqual(FRESH_BASE_BELLY_CONTACT_WEIGHT, -4.2, places=6)
+        self.assertAlmostEqual(STAIR_UP_LOW_LEVEL_FAST_STRAIGHT_PROB, 0.12, places=6)
+        self.assertAlmostEqual(ThunderFreshMoeCtsRunnerCfg().algorithm.min_learning_rate, 2.0e-5, places=8)
+
+        class _Scene(dict):
+            pass
+
+        q_id = mdp.quat_from_euler_xyz(torch.zeros(4), torch.zeros(4), torch.zeros(4))
+        # 1. knee_above_chassis_l2: +10cm knee is 0 on stairs_up (+11cm cap) but penalized on flat (+4cm cap)
+        kpos = torch.zeros(4, 8, 3)
+        kpos[:, 4:8, 2] = 0.10  # all 4 knees at +10 cm above hip
+        kpos[3, 4, 2] = 0.13    # one knee at +13 cm on stairs_up -> (0.02)^2
+        sc_k = _Scene(robot=NS(data=NS(body_pos_w=NS(torch=kpos), root_quat_w=NS(torch=q_id))))
+        sc_k.terrain = NS(
+            cfg=NS(terrain_type='generator', terrain_generator=NS(sub_terrains={'flat': None, 'pyramid_stairs_inv': None})),
+            terrain_types=torch.tensor([0, 1, 1, 1]),
+        )
+        env_k = NS(scene=sc_k, num_envs=4, device='cpu')
+        with patch.object(mdp, 'get_terrain_masks', return_value={
+            'flat': torch.tensor([True, False, False, False]),
+            'pyramid_stairs_inv': torch.tensor([False, True, True, True]),
+        }):
+            kv = mdp.knee_above_chassis_l2(
+                env_k, NS(name='robot', body_ids=[0, 1, 2, 3]), NS(name='robot', body_ids=[4, 5, 6, 7]),
+                max_knee_above_hip_m=0.04, climb_terrains=('pyramid_stairs_inv',),
+                climb_max_knee_above_hip_m=0.11,
+            )
+        self.assertAlmostEqual(float(kv[0]), 4.0 * (0.06 ** 2), places=6)
+        self.assertAlmostEqual(float(kv[1]), 0.0, places=6)
+        self.assertAlmostEqual(float(kv[3]), 0.02 ** 2, places=6)
+
+        # 2. calf_backward_splay_l2 climb_inv: 0 extra at +4 deg (Step-1), fires at -25 deg fwd, 0 extra on reverse & L/R mirror
+        bpos = torch.zeros(4, 8, 3)
+        bpos[:, 4:8, 0] = math.sin(math.radians(30.0)); bpos[:, 4:8, 2] = -math.cos(math.radians(30.0))
+        s4, c4 = math.sin(math.radians(4.0)), math.cos(math.radians(4.0))
+        s25, c25 = math.sin(math.radians(-25.0)), math.cos(math.radians(-25.0))
+        bpos[0, 4, 0], bpos[0, 4, 2] = s4, -c4     # +4 deg -> base L2 only, 0 extra climb_inv!
+        bpos[1, 4, 0], bpos[1, 4, 2] = s25, -c25   # FR -25 deg fwd stairs_up -> base + extra inv
+        bpos[2, 5, 0], bpos[2, 5, 2] = s25, -c25   # FL -25 deg mirror of env 1
+        bpos[3, 4, 0], bpos[3, 4, 2] = s25, -c25   # FR -25 deg reverse climb (-0.5 m/s) -> 0 extra inv
+        sc_c = _Scene(robot=NS(data=NS(body_pos_w=NS(torch=bpos), root_quat_w=NS(torch=q_id))))
+        sc_c.terrain = NS(
+            cfg=NS(terrain_type='generator', terrain_generator=NS(sub_terrains={'pyramid_stairs_inv': None})),
+            terrain_types=torch.zeros(4, dtype=torch.long),
+        )
+        cmds_c = torch.tensor([[0.8, 0.0, 0.0], [0.8, 0.0, 0.0], [0.8, 0.0, 0.0], [-0.5, 0.0, 0.0]])
+        env_c = NS(scene=sc_c, num_envs=4, device='cpu', command_manager=NS(get_command=lambda _: cmds_c))
+        with patch.object(mdp, 'get_terrain_masks', return_value={'pyramid_stairs_inv': torch.tensor([True, True, True, True])}):
+            cv = mdp.calf_backward_splay_l2(
+                env_c, NS(name='robot', body_ids=[0, 1, 2, 3]), NS(name='robot', body_ids=[4, 5, 6, 7]),
+                min_calf_fwd_deg=8.0, max_calf_fwd_deg=52.0, upper_scale=2.5,
+                command_name='base_velocity', reverse_min_calf_fwd_deg=-20.0,
+                climb_inv_terrains=('pyramid_stairs_inv',), climb_inv_deg=0.0,
+                climb_inv_l2_scale=2.0, climb_inv_l1_scale=0.25, climb_inv_max_penalty=4.0,
+            )
+        d4 = math.sin(math.radians(8.0)) - s4
+        d25 = math.sin(math.radians(8.0)) - s25
+        inv25 = -s25
+        d25_rev = math.sin(math.radians(-20.0)) - s25
+        self.assertAlmostEqual(float(cv[0]), d4 ** 2, places=6)
+        self.assertAlmostEqual(float(cv[1]), d25 ** 2 + 2.0 * (inv25 ** 2) + 0.25 * inv25, places=5)
+        self.assertAlmostEqual(float(cv[1]), float(cv[2]), places=6)
+        self.assertAlmostEqual(float(cv[3]), d25_rev ** 2, places=6)
+
+        # 3. Hill-hold airborne & leg-vel lock: fires on parked stair (cmd=0), exact 0 extra when moving on stair
+        f_w = torch.zeros(2, 4, 3)
+        f_w[:, :3, 2] = 120.0  # 1 wheel airborne in both envs
+        jvel = torch.ones(2, 12)
+        sc_hh = _Scene(robot=NS(data=NS(joint_vel=NS(torch=jvel))))
+        sc_hh.sensors = {'contact_forces': NS(data=NS(net_normal_forces_w=NS(torch=f_w)))}
+        sc_hh.terrain = NS(
+            cfg=NS(terrain_type='generator', terrain_generator=NS(sub_terrains={'pyramid_stairs_inv': None})),
+            terrain_types=torch.zeros(2, dtype=torch.long),
+        )
+        cmds_hh = torch.tensor([[0.0, 0.0, 0.0], [0.8, 0.0, 0.0]])
+        env_hh = NS(scene=sc_hh, num_envs=2, device='cpu', command_manager=NS(get_command=lambda _: cmds_hh))
+        with patch.object(mdp, 'get_terrain_masks', return_value={'pyramid_stairs_inv': torch.tensor([True, True])}):
+            air_v = mdp.smooth_wheel_airborne_penalty(
+                env_hh, NS(name='contact_forces', body_ids=[0, 1, 2, 3]),
+                smooth_terrains=('flat',), command_name='base_velocity',
+                hill_hold_terrains=('pyramid_stairs_inv',), hill_hold_cmd_max=0.05, hill_hold_scale=2.0,
+            )
+            vel_v = mdp.smooth_terrain_leg_vel_l2(
+                env_hh, NS(name='robot', joint_ids=list(range(12))),
+                smooth_scale=20.0, smooth_terrains=('flat',), command_name='base_velocity',
+                flat_turn_smooth_scale=2.0, turn_cmd_threshold=0.15,
+                hill_hold_terrains=('pyramid_stairs_inv',), hill_hold_cmd_max=0.05, hill_hold_scale=8.0,
+            )
+        self.assertAlmostEqual(float(air_v[0]), 2.0, places=6)
+        self.assertAlmostEqual(float(air_v[1]), 0.0, places=6)
+        self.assertAlmostEqual(float(vel_v[0]), 8.0 * 12.0, places=6)
+        self.assertAlmostEqual(float(vel_v[1]), 1.0 * 12.0, places=6)
 
 
 

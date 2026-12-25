@@ -46,6 +46,7 @@ class MoECTS(BaseAlgorithm):
         student_ppo_grad_coef: float = 0.0,
         student_distill_teacher_ratio: float = 0.0,
         min_policy_std: float = 0.02,
+        min_learning_rate: float = 1.0e-5,
         learning_rate: float = 0.001,
         student_encoder_learning_rate: float = 0.001,
         max_grad_norm: float = 1.0,
@@ -134,6 +135,9 @@ class MoECTS(BaseAlgorithm):
         if not math.isfinite(min_policy_std) or min_policy_std <= 0.0:
             raise ValueError(f"min_policy_std must be finite and positive, got {min_policy_std}.")
         self.min_policy_std = float(min_policy_std)
+        if not math.isfinite(min_learning_rate) or min_learning_rate <= 0.0:
+            raise ValueError(f"min_learning_rate must be finite and positive, got {min_learning_rate}.")
+        self.min_learning_rate = float(min_learning_rate)
         self.gamma = gamma
         self.lam = lam
         self.max_grad_norm = max_grad_norm
@@ -594,7 +598,7 @@ class MoECTS(BaseAlgorithm):
         with torch.inference_mode():
             if self.gpu_global_rank == 0 and torch.isfinite(kl_mean):
                 if kl_mean > self.desired_kl * 2.0:
-                    self.learning_rate = max(1.0e-5, self.learning_rate / 1.5)
+                    self.learning_rate = max(self.min_learning_rate, self.learning_rate / 1.5)
                 elif 0.0 < kl_mean < self.desired_kl / 2.0:
                     self.learning_rate = min(1.0e-2, self.learning_rate * 1.5)
             if self.is_multi_gpu:
