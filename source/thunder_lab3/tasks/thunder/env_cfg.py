@@ -65,12 +65,10 @@ from .config import (
     FRESH_HEIGHT_MAX_REF_SPEED,
     FRESH_HEIGHT_MIN_NORMAL_COS,
     FRESH_HEIGHT_TOLERANCE,
-    FRESH_HILL_HOLD_AIRBORNE_SCALE,
     FRESH_HILL_HOLD_CMD_MAX,
     FRESH_HILL_HOLD_DEADBAND_MPS,
     FRESH_HILL_HOLD_DRIFT_SCALE,
     FRESH_HILL_HOLD_L1_SCALE,
-    FRESH_HILL_HOLD_LEG_VEL_SCALE,
     FRESH_HIP_FLAT_MOVE_DEADBAND_RAD,
     FRESH_HIP_FLAT_MOVE_L1_SCALE,
     FRESH_HIP_FLAT_MOVE_SCALE,
@@ -565,11 +563,8 @@ class FreshRewardsCfg(RewardsCfg):
         params={'asset_cfg':LEGS,'smooth_scale':FRESH_SMOOTH_LEG_VEL_SCALE,
                 'sensor_cfg':HEIGHT_SCANNER,'local_flat_x':FRESH_LOCAL_FLAT_X,'local_flat_max_ptp_m':FRESH_LOCAL_FLAT_MAX_PTP_M,
                 'command_name':'base_velocity','flat_turn_smooth_scale':FRESH_FLAT_TURN_LEG_VEL_SCALE,
-                'turn_cmd_threshold':FRESH_SMOOTH_WHEEL_AIRBORNE_TURN_CMD,
-                'hill_hold_terrains':mdp.HILL_HOLD_TERRAINS,
-                'hill_hold_cmd_max':FRESH_HILL_HOLD_CMD_MAX,
-                'hill_hold_scale':FRESH_HILL_HOLD_LEG_VEL_SCALE})
-    # Smooth-terrain 4-wheel contact (2.5x slopes, 1.0x straight flat/landings/crossfall; 0.0 on flat turns/strafe) + 2.0x zero-cmd hill-hold lock.
+                'turn_cmd_threshold':FRESH_SMOOTH_WHEEL_AIRBORNE_TURN_CMD})
+    # Smooth-terrain 4-wheel contact (2.5x slopes, 1.0x straight flat/landings/crossfall; 0.0 on flat turns/strafe).
     smooth_wheel_airborne_penalty=RewardTermCfg(func=mdp.smooth_wheel_airborne_penalty,
         weight=FRESH_SMOOTH_WHEEL_AIRBORNE_WEIGHT,
         params={'sensor_cfg':WHEEL_CONTACTS,'height_sensor_cfg':HEIGHT_SCANNER,
@@ -581,10 +576,7 @@ class FreshRewardsCfg(RewardsCfg):
                 'flat_turn_multi_scale':FRESH_SMOOTH_WHEEL_AIRBORNE_FLAT_TURN_MULTI_SCALE,
                 'flat_lateral_scale':FRESH_SMOOTH_WHEEL_AIRBORNE_FLAT_LATERAL_SCALE,
                 'turn_cmd_threshold':FRESH_SMOOTH_WHEEL_AIRBORNE_TURN_CMD,
-                'slope_scale':FRESH_SMOOTH_WHEEL_AIRBORNE_SLOPE_SCALE,
-                'hill_hold_terrains':mdp.HILL_HOLD_TERRAINS,
-                'hill_hold_cmd_max':FRESH_HILL_HOLD_CMD_MAX,
-                'hill_hold_scale':FRESH_HILL_HOLD_AIRBORNE_SCALE})
+                'slope_scale':FRESH_SMOOTH_WHEEL_AIRBORNE_SLOPE_SCALE})
     # Unified diagonal trot rhythm, 2.5 cm exact stair clearance & anti-overhang/anti-stutter shaping.
     rough_double_flight_penalty=RewardTermCfg(func=mdp.rough_double_flight_penalty,
         weight=FRESH_ROUGH_DOUBLE_FLIGHT_WEIGHT,

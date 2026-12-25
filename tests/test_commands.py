@@ -677,12 +677,12 @@ class CommandTests(unittest.TestCase):
         env.episode_length_buf[:] = 100
         env.common_step_counter += 1
         stats = course(env, torch.arange(n))
-        # Exactly STAIR_UP_HIGH_LEVEL_ANCHOR_FRACTION (12%) anchored independently inside Teacher (2/16) and Student (3/24) = 5/40 total!
+        # Exactly STAIR_UP_HIGH_LEVEL_ANCHOR_FRACTION (18%) anchored independently inside Teacher (3/16) and Student (4/24) = 7/40 total!
         amask = course._high_stair_anchor_mask
         t_mask = env._thunder_teacher_env_mask
-        self.assertEqual(int((amask & t_mask).sum()), 2)
-        self.assertEqual(int((amask & (~t_mask)).sum()), 3)
-        self.assertEqual(int(amask.sum()), 5)
+        self.assertEqual(int((amask & t_mask).sum()), 3)
+        self.assertEqual(int((amask & (~t_mask)).sum()), 4)
+        self.assertEqual(int(amask.sum()), 7)
         self.assertTrue(bool(((terrain.terrain_levels[amask] >= 7) & (terrain.terrain_levels[amask] <= 9)).all()))
         self.assertTrue(bool((terrain.terrain_levels[~amask] == 6).all()))
         torch.testing.assert_close(terrain.env_origins[amask, 2], terrain.terrain_levels[amask].float())

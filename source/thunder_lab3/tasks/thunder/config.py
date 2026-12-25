@@ -13,7 +13,7 @@ import numpy as np
 import torch
 
 # Release version, task & schema identifiers
-VERSION = "0.1.18"
+VERSION = "0.1.19"
 LOCOMOTION_TASK_ID = "Thunder-Locomotion-v0"
 LEGACY_TASK_ID = "Thunder-Newpose-Newton3-v0"
 EXPERIMENT_NAME = "thunder_locomotion"
@@ -38,7 +38,7 @@ TEACHER_ENV_RATIO = 0.40              # v0.7.4: proven 40% full-radar L9 Teacher
 MIRROR_LOSS_COEF = 8.0                # v0.7.10: restored exact v0.7.7 L2 mirror weight (v0.7.8/7.9 12.0+0.15 L1 drowned late-anneal PPO gradients)
 MIRROR_LOSS_L1_SCALE = 0.07           # v0.1.10: restored v0.1.8 zero-shock L1 mirror weight (0.085 shocked warmstart iter-20 LR -> 1e-5!)
 STUDENT_PPO_GRAD_COEF = 0.15          # v0.1.7: restored proven v0.1.4 MoE-safe PPO grad (v0.1.6 0.25 triggered iter-100 2.1x load_balance spike & LR collapse)
-STUDENT_DISTILL_TEACHER_RATIO = 0.30  # v0.1.7: gentle +20% L/R-paired teacher rollout boost (preserves 32/32 Teacher & on-policy balance)
+STUDENT_DISTILL_TEACHER_RATIO = 0.40  # v0.1.19: +33% L/R-paired 32/32 Teacher L9 rollout supervision (21% Teacher / 79% on-policy Student, zero reward change)
 MIN_POLICY_STD = 0.115                # v0.1.8: raised from 0.10 to prevent m1501->m2000 front-calf floor lockup & L7/fast-entry stiffness
 MIN_LEARNING_RATE = 2.0e-5            # v0.1.17: adaptive LR floor preventing late-run 1.0e-5 actor freeze & Student fstu slide (v0.1.16 s=1459->2000)
 WARMSTART_MAX_LEARNING_RATE = 1.6e-4  # v0.7.4: gentle polish LR cap preserving v0.6.7 L7 8/8, L9 4/8 & 4/9-5/9 4-wheel rolling
@@ -265,7 +265,7 @@ FRESH_FLAT_LOCAL_Z_SPAN_M = 0.04             # Retained for helper/test compatib
 FRESH_LEG_JOINT_VEL_L2_WEIGHT = -1.0e-3      # 1x light global damping on stairs/boxes/rough/wave
 FRESH_SMOOTH_LEG_VEL_SCALE = 20.0            # -0.02 on flat straight, local-flat pit floors & smooth slopes (kills startup kick & pumping)
 FRESH_FLAT_TURN_LEG_VEL_SCALE = 2.0          # -0.002 strictly on non-slope flat active turns/strafe (allows brisk diagonal stepping)
-FRESH_HILL_HOLD_LEG_VEL_SCALE = 10.0         # v0.1.18: -0.010 leg damping strictly during zero-cmd hill-hold on stairs/slopes (0.000 moving impact)
+FRESH_HILL_HOLD_LEG_VEL_SCALE = 0.0          # v0.1.19: disabled on stairs (v0.1.18 10x stair hill-hold poisoned L9 Student 15->10/32 & A2 restart; slopes already have 20x!)
 
 # v0.1.18: restored exact v0.1.16 upstairs/slope calf guards (0% blind L7-L9 interference!) + proven downhill soft rear-knee <= 48d
 FRESH_CALF_SPLAY_WEIGHT = -3.0               # Exact v0.1.8/v0.1.16 base weight (0% upstairs interference!)
@@ -300,7 +300,7 @@ FRESH_CLIMB_MAX_KNEE_ABOVE_HIP_M = 0.04      # v0.1.18: restored exact v0.1.16 +
 
 # v0.2.5 proven smooth-terrain 4-wheel contact + unified diagonal trot rhythm & 2.5 cm exact stair clearance
 FRESH_SMOOTH_WHEEL_AIRBORNE_WEIGHT = -0.80   # Keeps 4 wheels planted on straight flat/landings & 40-deg slopes (2.5x=-2.00)
-FRESH_HILL_HOLD_AIRBORNE_SCALE = 2.5         # v0.1.18: -2.00/wheel strictly when parked (||cmd||<0.05) on stairs/slopes/crossfall (0.000 moving impact!)
+FRESH_HILL_HOLD_AIRBORNE_SCALE = 0.0         # v0.1.19: disabled on stairs (v0.1.18 2.5x stair airborne lock conflicted with L9 swing clearance & A2 restart; slopes already have 2.5x!)
 FRESH_SMOOTH_WHEEL_AIRBORNE_FLAT_TURN_SCALE = 0.0         # Release flat active turns (||(vy,wz)||>=0.25) to clean rhythmic diagonal stepping
 FRESH_SMOOTH_WHEEL_AIRBORNE_FLAT_TURN_MULTI_SCALE = 0.0   # Unified with flat_turn_scale (double-flight + trot rhythm enforce clean 1-2 stepping)
 FRESH_SMOOTH_WHEEL_AIRBORNE_FLAT_LATERAL_SCALE = 0.0      # On flat deliberate lateral strafing (|vy|>=0.25), allow clean diagonal stepping
@@ -529,7 +529,7 @@ STAIR_UP_HIGH_LEVEL_MIN_LEVEL = 7
 STAIR_UP_HIGH_LEVEL_MAX_FWD_VX = 0.85        # v0.1.2: exact v0.7.12 L7-L9 (23-25 cm) ceiling (resampled uniformly into [0.35, 0.85] so no pile-up spike) while L0-L6 train full 0.25-1.50 m/s!
 STAIR_UP_LOW_LEVEL_FAST_STRAIGHT_PROB = 0.0           # v0.1.18: restored exact v0.1.16 0.0 (already passes 22cm 0.35-1.35 6/7 without hurting L9!)
 STAIR_UP_LOW_LEVEL_FAST_STRAIGHT_VX_RANGE = (1.00, 1.50)
-STAIR_UP_HIGH_LEVEL_ANCHOR_FRACTION = 0.12            # v0.1.7: gentle 12% permanent L7-L9 practice slice on pyramid_stairs_inv (~5.3x blind L9 data without dragging 88% free curriculum!)
+STAIR_UP_HIGH_LEVEL_ANCHOR_FRACTION = 0.18            # v0.1.19: +50% permanent L7-L9 practice slice on pyramid_stairs_inv (82% free curriculum untouched; honest fstu excludes anchors)
 STAIR_UP_HIGH_LEVEL_ANCHOR_MIN_LEVEL = 7
 STAIR_UP_REVERSE_CLIMB_PROB = 0.20
 STAIR_UP_REVERSE_MAX_LEVEL = 6

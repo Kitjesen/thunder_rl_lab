@@ -3385,7 +3385,7 @@ class FullContractTest(unittest.TestCase):
             STAIR_UP_HIGH_LEVEL_MIN_LEVEL,
             VERSION,
         )
-        self.assertEqual(VERSION, "0.1.18")
+        self.assertEqual(VERSION, "0.1.19")
         self.assertAlmostEqual(MIRROR_LOSS_L1_SCALE, 0.07, places=6)
         self.assertEqual(STAIR_UP_COMMAND_RANGES["lin_vel_x"], (-0.75, 1.50))
         self.assertEqual(STAIR_DOWN_COMMAND_RANGES["lin_vel_x"], (-0.75, 1.35))
@@ -3951,7 +3951,7 @@ class FullContractTest(unittest.TestCase):
         self.assertAlmostEqual(float(sd_out[1]), 0.0, places=6)
         self.assertAlmostEqual(float(sd_out[2]), 0.0, places=6)
 
-    def test_v0118_zero_regression_hill_hold_flat_wheel_lock_and_lr_floor(self):
+    def test_v0119_exact_v0116_stairs_lr_floor_flat_lock_and_l9_student_boost(self):
         from thunder_lab3.tasks.thunder.config import (
             DESIRED_KL_FINAL,
             FRESH_BASE_BELLY_CONTACT_WEIGHT,
@@ -3964,7 +3964,9 @@ class FullContractTest(unittest.TestCase):
             FRESH_HILL_HOLD_AIRBORNE_SCALE,
             FRESH_HILL_HOLD_LEG_VEL_SCALE,
             MIN_LEARNING_RATE,
+            STAIR_UP_HIGH_LEVEL_ANCHOR_FRACTION,
             STAIR_UP_LOW_LEVEL_FAST_STRAIGHT_PROB,
+            STUDENT_DISTILL_TEACHER_RATIO,
             WARMSTART_DESIRED_KL_INIT,
         )
         from thunder_lab3.tasks.thunder.rsl_rl_cfg import ThunderFreshMoeCtsRunnerCfg
@@ -3977,15 +3979,21 @@ class FullContractTest(unittest.TestCase):
         self.assertAlmostEqual(FRESH_CALF_CLIMB_INV_L2_SCALE, 0.0, places=6)
         self.assertAlmostEqual(FRESH_CALF_CLIMB_INV_L1_SCALE, 0.0, places=6)
         self.assertAlmostEqual(FRESH_CALF_CLIMB_INV_MAX_PENALTY, 4.0, places=6)
-        self.assertAlmostEqual(FRESH_HILL_HOLD_AIRBORNE_SCALE, 2.5, places=6)
-        self.assertAlmostEqual(FRESH_HILL_HOLD_LEG_VEL_SCALE, 10.0, places=6)
+        self.assertAlmostEqual(FRESH_HILL_HOLD_AIRBORNE_SCALE, 0.0, places=6)
+        self.assertAlmostEqual(FRESH_HILL_HOLD_LEG_VEL_SCALE, 0.0, places=6)
         self.assertAlmostEqual(FRESH_HEIGHT_CLIMB_UPPER_TOL_M, 0.035, places=6)
         self.assertAlmostEqual(FRESH_BASE_BELLY_CONTACT_WEIGHT, -3.5, places=6)
         self.assertAlmostEqual(STAIR_UP_LOW_LEVEL_FAST_STRAIGHT_PROB, 0.0, places=6)
-        self.assertAlmostEqual(ThunderFreshMoeCtsRunnerCfg().algorithm.min_learning_rate, 2.0e-5, places=8)
+        self.assertAlmostEqual(STAIR_UP_HIGH_LEVEL_ANCHOR_FRACTION, 0.18, places=6)
+        self.assertAlmostEqual(STUDENT_DISTILL_TEACHER_RATIO, 0.40, places=6)
+        runner_cfg = ThunderFreshMoeCtsRunnerCfg()
+        self.assertAlmostEqual(runner_cfg.algorithm.min_learning_rate, 2.0e-5, places=8)
+        self.assertAlmostEqual(runner_cfg.algorithm.student_distill_teacher_ratio, 0.40, places=6)
         fresh = FreshRewardsCfg()
         self.assertNotIn('climb_inv_l2_scale', fresh.calf_backward_splay_l2.params)
         self.assertNotIn('climb_max_knee_above_hip_m', fresh.knee_above_chassis_l2.params)
+        self.assertNotIn('hill_hold_scale', fresh.smooth_wheel_airborne_penalty.params)
+        self.assertNotIn('hill_hold_scale', fresh.leg_joint_vel_l2.params)
         self.assertIn('flat', fresh.stair_wheel_lock_l2.params['hill_hold_terrains'])
 
         class _Scene(dict):
