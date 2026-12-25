@@ -520,7 +520,7 @@ class FullContractTest(unittest.TestCase):
         self.assertEqual(fresh.hip_splay_l2.params['smooth_deadband_rad'],FRESH_HIP_SMOOTH_DEADBAND_RAD)
         self.assertEqual(fresh.stair_wheel_lock_l2.params['hill_hold_scale'],FRESH_STAIR_WHEEL_LOCK_HILL_HOLD_SCALE)
         self.assertEqual(fresh.stair_wheel_lock_l2.params['hill_hold_l1_scale'],FRESH_STAIR_WHEEL_LOCK_HILL_HOLD_L1_SCALE)
-        self.assertEqual(fresh.stair_wheel_lock_l2.params['hill_hold_terrains'],mdp.HILL_HOLD_TERRAINS)
+        self.assertEqual(fresh.stair_wheel_lock_l2.params['hill_hold_terrains'],mdp.HILL_HOLD_TERRAINS+('flat',))
         self.assertEqual(fresh.stair_straight_course_l2.params['wz_l2_scale'],1.8)
         self.assertEqual(fresh.stair_straight_course_l2.params['vy_l2_scale'],1.0)
         self.assertEqual(fresh.stair_straight_course_l2.params['firm_terrains'],STAIR_STRAIGHT_FIRM_TERRAINS)
@@ -2386,7 +2386,7 @@ class FullContractTest(unittest.TestCase):
             STAIR_STRAIGHT_WZ_L2_SCALE,
         )
         self.assertAlmostEqual(FRESH_HEIGHT_CLIMB_BOOST_M, 0.0, places=6)
-        self.assertAlmostEqual(FRESH_HEIGHT_CLIMB_UPPER_TOL_M, 0.045, places=6)
+        self.assertAlmostEqual(FRESH_HEIGHT_CLIMB_UPPER_TOL_M, 0.035, places=6)
         self.assertAlmostEqual(STAIR_STRAIGHT_WZ_L2_SCALE, 1.8, places=6)
 
         # Crossfall must keep 2.5x 4-wheel planted penalty BOTH when driving straight AND when turning/strafing,
@@ -3385,7 +3385,7 @@ class FullContractTest(unittest.TestCase):
             STAIR_UP_HIGH_LEVEL_MIN_LEVEL,
             VERSION,
         )
-        self.assertEqual(VERSION, "0.1.17")
+        self.assertEqual(VERSION, "0.1.18")
         self.assertAlmostEqual(MIRROR_LOSS_L1_SCALE, 0.07, places=6)
         self.assertEqual(STAIR_UP_COMMAND_RANGES["lin_vel_x"], (-0.75, 1.50))
         self.assertEqual(STAIR_DOWN_COMMAND_RANGES["lin_vel_x"], (-0.75, 1.35))
@@ -3598,7 +3598,7 @@ class FullContractTest(unittest.TestCase):
         self.assertAlmostEqual(FRESH_HIP_FLAT_MOVE_SCALE, 2.5, places=6)
         self.assertAlmostEqual(FRESH_HIP_SPLAY_L2_WEIGHT, -3.0, places=6)
         self.assertAlmostEqual(FRESH_ASYMMETRIC_MAX_ROLL_DEG, 14.0, places=6)
-        self.assertAlmostEqual(FRESH_BASE_BELLY_CONTACT_WEIGHT, -4.2, places=6)
+        self.assertAlmostEqual(FRESH_BASE_BELLY_CONTACT_WEIGHT, -3.5, places=6)
         self.assertAlmostEqual(FRESH_HEIGHT_L1_SCALE, 0.10, places=6)
         self.assertAlmostEqual(MIRROR_LOSS_L1_SCALE, 0.07, places=6)
 
@@ -3951,7 +3951,7 @@ class FullContractTest(unittest.TestCase):
         self.assertAlmostEqual(float(sd_out[1]), 0.0, places=6)
         self.assertAlmostEqual(float(sd_out[2]), 0.0, places=6)
 
-    def test_v0117_knee_release_true_inv_hill_hold_and_lr_floor(self):
+    def test_v0118_zero_regression_hill_hold_flat_wheel_lock_and_lr_floor(self):
         from thunder_lab3.tasks.thunder.config import (
             DESIRED_KL_FINAL,
             FRESH_BASE_BELLY_CONTACT_WEIGHT,
@@ -3970,19 +3970,23 @@ class FullContractTest(unittest.TestCase):
         from thunder_lab3.tasks.thunder.rsl_rl_cfg import ThunderFreshMoeCtsRunnerCfg
 
         self.assertAlmostEqual(MIN_LEARNING_RATE, 2.0e-5, places=8)
-        self.assertAlmostEqual(WARMSTART_DESIRED_KL_INIT, 0.0080, places=6)
-        self.assertAlmostEqual(DESIRED_KL_FINAL, 0.0068, places=6)
-        self.assertAlmostEqual(FRESH_CLIMB_MAX_KNEE_ABOVE_HIP_M, 0.11, places=6)
+        self.assertAlmostEqual(WARMSTART_DESIRED_KL_INIT, 0.0075, places=6)
+        self.assertAlmostEqual(DESIRED_KL_FINAL, 0.006, places=6)
+        self.assertAlmostEqual(FRESH_CLIMB_MAX_KNEE_ABOVE_HIP_M, 0.04, places=6)
         self.assertAlmostEqual(FRESH_CALF_CLIMB_INV_DEG, 0.0, places=6)
-        self.assertAlmostEqual(FRESH_CALF_CLIMB_INV_L2_SCALE, 2.0, places=6)
-        self.assertAlmostEqual(FRESH_CALF_CLIMB_INV_L1_SCALE, 0.25, places=6)
+        self.assertAlmostEqual(FRESH_CALF_CLIMB_INV_L2_SCALE, 0.0, places=6)
+        self.assertAlmostEqual(FRESH_CALF_CLIMB_INV_L1_SCALE, 0.0, places=6)
         self.assertAlmostEqual(FRESH_CALF_CLIMB_INV_MAX_PENALTY, 4.0, places=6)
-        self.assertAlmostEqual(FRESH_HILL_HOLD_AIRBORNE_SCALE, 2.0, places=6)
-        self.assertAlmostEqual(FRESH_HILL_HOLD_LEG_VEL_SCALE, 8.0, places=6)
-        self.assertAlmostEqual(FRESH_HEIGHT_CLIMB_UPPER_TOL_M, 0.045, places=6)
-        self.assertAlmostEqual(FRESH_BASE_BELLY_CONTACT_WEIGHT, -4.2, places=6)
-        self.assertAlmostEqual(STAIR_UP_LOW_LEVEL_FAST_STRAIGHT_PROB, 0.12, places=6)
+        self.assertAlmostEqual(FRESH_HILL_HOLD_AIRBORNE_SCALE, 2.5, places=6)
+        self.assertAlmostEqual(FRESH_HILL_HOLD_LEG_VEL_SCALE, 10.0, places=6)
+        self.assertAlmostEqual(FRESH_HEIGHT_CLIMB_UPPER_TOL_M, 0.035, places=6)
+        self.assertAlmostEqual(FRESH_BASE_BELLY_CONTACT_WEIGHT, -3.5, places=6)
+        self.assertAlmostEqual(STAIR_UP_LOW_LEVEL_FAST_STRAIGHT_PROB, 0.0, places=6)
         self.assertAlmostEqual(ThunderFreshMoeCtsRunnerCfg().algorithm.min_learning_rate, 2.0e-5, places=8)
+        fresh = FreshRewardsCfg()
+        self.assertNotIn('climb_inv_l2_scale', fresh.calf_backward_splay_l2.params)
+        self.assertNotIn('climb_max_knee_above_hip_m', fresh.knee_above_chassis_l2.params)
+        self.assertIn('flat', fresh.stair_wheel_lock_l2.params['hill_hold_terrains'])
 
         class _Scene(dict):
             pass
@@ -4072,6 +4076,29 @@ class FullContractTest(unittest.TestCase):
         self.assertAlmostEqual(float(air_v[1]), 0.0, places=6)
         self.assertAlmostEqual(float(vel_v[0]), 8.0 * 12.0, places=6)
         self.assertAlmostEqual(float(vel_v[1]), 1.0 * 12.0, places=6)
+
+        # 4. Flat zero-cmd wheel lock in stair_wheel_lock_l2: fires at cmd=0 on flat (>8mm/s), exact 0.0 when moving on flat
+        wvel_f = torch.tensor([[0.5, -0.5, 0.5, -0.5], [10.0, -10.0, 10.0, -10.0]])  # 0.05 m/s parked, 1.0 m/s moving
+        fw_f = torch.zeros(2, 4, 3)
+        fw_f[:, :, 2] = 120.0
+        sc_fl = _Scene(robot=NS(data=NS(joint_vel=NS(torch=wvel_f))))
+        sc_fl.sensors = {'contact_forces': NS(data=NS(net_normal_forces_w=NS(torch=fw_f)))}
+        sc_fl.terrain = NS(
+            cfg=NS(terrain_type='generator', terrain_generator=NS(sub_terrains={'flat': None})),
+            terrain_types=torch.zeros(2, dtype=torch.long),
+        )
+        cmds_fl = torch.tensor([[0.0, 0.0, 0.0], [1.0, 0.0, 0.0]])
+        env_fl = NS(scene=sc_fl, num_envs=2, device='cpu', command_manager=NS(get_command=lambda _: cmds_fl))
+        with patch.object(mdp, 'get_terrain_masks', return_value={'flat': torch.tensor([True, True])}):
+            fl_v = mdp.stair_wheel_lock_l2(
+                env_fl, NS(name='robot', joint_ids=[0, 1, 2, 3]), NS(name='contact_forces', body_ids=[0, 1, 2, 3]),
+                command_name='base_velocity', stair_terrains=mdp.ORTHO_STEP_TERRAINS,
+                wheel_radius_m=0.10, hill_hold_terrains=mdp.HILL_HOLD_TERRAINS + ('flat',),
+                hill_hold_cmd_max=0.05, hill_hold_deadband_mps=0.008, hill_hold_scale=8.0, hill_hold_l1_scale=4.0,
+            )
+        err_f = 0.05 - 0.008
+        self.assertAlmostEqual(float(fl_v[0]), 4.0 * (8.0 * err_f * err_f + 4.0 * err_f), places=6)
+        self.assertAlmostEqual(float(fl_v[1]), 0.0, places=6)
 
 
 
