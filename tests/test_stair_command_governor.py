@@ -1,4 +1,4 @@
-"""Offline unit tests for the onboard proprioceptive StairCommandGovernor."""
+"""Offline unit tests for the onboard proprioceptive + optional-lookahead StairCommandGovernor."""
 from __future__ import annotations
 
 import math
@@ -10,45 +10,70 @@ from thunder_lab3.control import ELBOW_STAND_CALF_RAD, StairCommandGovernor
 
 
 class StairCommandGovernorTests(unittest.TestCase):
-    def test_flat_sprint_and_startup_accel_never_false_trigger(self):
+    def test_flat_sprint_estop_and_reaccel_never_false_trigger(self):
         gov = StairCommandGovernor()
-        cmd = np.array([2.5, 0.0, 0.0])
-        for k in range(150):  # 3.0 s of 0 -> 2.5 m/s flat ramp-up & steady sprint
-            v_w = min(2.5, k * 0.14)  # ramps to 2.5 m/s in ~0.36 s
-            out = gov.filter(cmd, v_wheel_mps=v_w, pitch_deg=-0.5, calf_dev_deg=2.5, dt=0.02)
-            self.assertAlmostEqual(out[0], 2.5, places=6)
+        v_w = 0.0
+        for k in range(250):  # 5.0 s: 0->2.5 sprint, 2.5->0 E-stop, 0->2.0 re-accel
+            if k < 110:
+                cmd = np.array([2.5, 0.0, 0.0])
+            elif k < 170:
+                cmd = np.array([0.0, 0.0, 0.0])
+            else:
+                cmd = np.array([2.0, 0.0, 0.0])
+            v_w = 0.78 * v_w + 0.22 * cmd[0]
+            out = gov.filter(cmd, v_wheel_mps=v_w, pitch_deg=-0.4, calf_dev_deg=2.5, dt=0.02, v_front_wheel_mps=v_w)
+            self.assertAlmostEqual(out[0], cmd[0], places=6)
             self.assertEqual(gov.blend, 0.0)
             self.assertFalse(gov.in_stair_mode)
 
-    def test_stair_entry_engages_smoothly_and_releases_on_flat_landing(self):
+    def test_instant_impact_pulse_and_flat_landing_release(self):
         gov = StairCommandGovernor()
         cmd = np.array([1.4, 0.15, -0.25])
-        # Approach on flat for 0.6 s
+        # Smooth approach on flat for 0.6 s
         for _ in range(30):
-            out = gov.filter(cmd, v_wheel_mps=1.35, pitch_deg=-0.3, calf_dev_deg=3.0, dt=0.02)
+            out = gov.filter(cmd, v_wheel_mps=1.35, pitch_deg=-0.3, calf_dev_deg=3.0, dt=0.02, v_front_wheel_mps=1.35)
             self.assertAlmostEqual(out[0], 1.4, places=6)
 
-        # Hit Step 1: calf lifts 28 deg + wheel slows; governor must reach 0.85 within 0.2 s
-        for _ in range(10):
-            out = gov.filter(cmd, v_wheel_mps=0.55, pitch_deg=-3.0, calf_dev_deg=28.0, dt=0.02)
+        # Sudden 1-frame front-wheel riser impact (1.35 -> 0.45 m/s): fires 0.50 m/s decompression pulse immediately!
+        out_hit = gov.filter(cmd, v_wheel_mps=0.55, pitch_deg=-0.4, calf_dev_deg=4.0, dt=0.02, v_front_wheel_mps=0.45)
         self.assertTrue(gov.in_stair_mode)
-        self.assertAlmostEqual(out[0], 0.85, places=4)
-        # Lateral & yaw commands are always untouched
-        self.assertAlmostEqual(out[1], 0.15, places=6)
-        self.assertAlmostEqual(out[2], -0.25, places=6)
+        self.assertAlmostEqual(out_hit[0], 0.50, places=4)
+        self.assertAlmostEqual(out_hit[1], 0.15, places=6)
+        self.assertAlmostEqual(out_hit[2], -0.25, places=6)
 
-        # Mid-stair pitched hold for a long 10 s flight (must never saturate internal timers!)
+        # After 0.10 s decompression pulse expires, transitions cleanly to 0.85 m/s stair climb
+        for _ in range(8):
+            out = gov.filter(cmd, v_wheel_mps=0.50, pitch_deg=-5.0, calf_dev_deg=28.0, dt=0.02, v_front_wheel_mps=0.45)
+        self.assertAlmostEqual(out[0], 0.85, places=4)
+
+        # Long 10 s flight must not saturate internal timers
         for _ in range(500):
-            out = gov.filter(cmd, v_wheel_mps=0.75, pitch_deg=-18.0, calf_dev_deg=24.0, dt=0.02)
+            out = gov.filter(cmd, v_wheel_mps=0.75, pitch_deg=-18.0, calf_dev_deg=24.0, dt=0.02, v_front_wheel_mps=0.75)
         self.assertAlmostEqual(out[0], 0.85, places=4)
 
-        # Back on flat top landing: wheels track effective command with realistic lag -> releases cleanly <= 1.0 s
+        # Flat top landing: wheels track effective cmd -> releases back to 1.40 <= 1.0 s
         v_w = 0.85
         for _ in range(50):
-            out = gov.filter(cmd, v_wheel_mps=v_w, pitch_deg=-0.5, calf_dev_deg=2.0, dt=0.02)
+            out = gov.filter(cmd, v_wheel_mps=v_w, pitch_deg=-0.5, calf_dev_deg=2.0, dt=0.02, v_front_wheel_mps=v_w)
             v_w = 0.85 * v_w + 0.15 * out[0]
         self.assertFalse(gov.in_stair_mode)
         self.assertAlmostEqual(out[0], 1.4, places=4)
+
+    def test_optional_forward_lookahead_pre_decelerates_and_releases(self):
+        gov = StairCommandGovernor()
+        cmd = np.array([1.4, 0.0, 0.0])
+        # Far from obstacle (> 0.55 m): 100% pass-through
+        for _ in range(15):
+            out = gov.filter(cmd, v_wheel_mps=1.4, pitch_deg=0.0, calf_dev_deg=2.0, dt=0.02, front_obstacle_dist_m=1.2)
+            self.assertAlmostEqual(out[0], 1.4, places=6)
+        # Within 0.55 m of Step 0: pre-decelerates smoothly to 0.80 m/s BEFORE impact
+        for _ in range(15):
+            out = gov.filter(cmd, v_wheel_mps=1.1, pitch_deg=0.0, calf_dev_deg=2.0, dt=0.02, front_obstacle_dist_m=0.35)
+        self.assertAlmostEqual(out[0], 0.80, places=4)
+        # Path clears (> 0.55 m): ramps smoothly back up to 1.40 m/s
+        for _ in range(15):
+            out = gov.filter(cmd, v_wheel_mps=1.1, pitch_deg=0.0, calf_dev_deg=2.0, dt=0.02, front_obstacle_dist_m=2.0)
+        self.assertAlmostEqual(out[0], 1.40, places=4)
 
     def test_low_speed_and_reverse_commands_pass_through(self):
         gov = StairCommandGovernor()
