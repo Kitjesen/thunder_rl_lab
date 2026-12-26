@@ -1388,6 +1388,19 @@ def excess_tilt_l2(
     flat_pitch_local_flat_y=(-0.4, 0.4),
     flat_pitch_local_flat_max_ptp_m: float = 0.03,
     flat_pitch_exclude_terrains=None,
+    climb_entry_height_sensor_cfg=None,
+    climb_entry_rear_x=(-0.50, -0.10),
+    climb_entry_front_x=(0.0, 0.42),
+    climb_entry_y=(-0.30, 0.30),
+    climb_entry_rear_flat_max_ptp_m: float = 0.03,
+    climb_entry_min_step_m: float = 0.08,
+    climb_entry_min_cmd_vx: float = 0.10,
+    climb_entry_wheelbase_m: float = 0.655,
+    climb_entry_pitch_ratio: float = 0.42,
+    climb_entry_max_target_deg: float = 8.0,
+    climb_entry_pitch_scale: float = 0.0,
+    climb_entry_pitch_l1_scale: float = 0.0,
+    climb_entry_max_cost: float | None = 0.15,
 ):
     """Quadratic penalty for pitch/roll exceeding comfortable stair/slope deadbands.
 
@@ -1490,6 +1503,39 @@ def excess_tilt_l2(
         if flat_pitch_max_cost is not None:
             flat_cost = flat_cost.clamp(max=float(flat_pitch_max_cost))
         pitch_cost = torch.where(on_flat_p, flat_cost, pitch_cost)
+    if (
+        climb_terrains
+        and climb_entry_height_sensor_cfg is not None
+        and (float(climb_entry_pitch_scale) > 0.0 or float(climb_entry_pitch_l1_scale) > 0.0)
+    ):
+        if pitch_signed is None:
+            pitch_signed = torch.atan2(g[:, 0], torch.hypot(g[:, 1], down))
+        rear_ok, rear_min, rear_max, rear_mean = _height_scan_region_stats(
+            env, climb_entry_height_sensor_cfg, climb_entry_rear_x, climb_entry_y
+        )
+        front_ok, _, front_max, _ = _height_scan_region_stats(
+            env, climb_entry_height_sensor_cfg, climb_entry_front_x, climb_entry_y
+        )
+        if rear_ok is not None and front_ok is not None:
+            on_climb_e = _terrain_type_mask(env, climb_terrains)
+            rear_flat = rear_ok & ((rear_max - rear_min) < float(climb_entry_rear_flat_max_ptp_m))
+            step_dh = (front_max - rear_mean).clamp_min(0.0)
+            entry_active = on_climb_e & rear_flat & front_ok & (step_dh >= float(climb_entry_min_step_m))
+            if cmd_val is not None:
+                entry_active = entry_active & (cmd_val[:, 0] > float(climb_entry_min_cmd_vx))
+            min_pitch_up = (
+                float(climb_entry_pitch_ratio)
+                * torch.atan2(step_dh, torch.full_like(step_dh, float(climb_entry_wheelbase_m)))
+            ).clamp(max=math.radians(float(climb_entry_max_target_deg)))
+            # pitch_signed > 0 is nose-down, < 0 is nose-up; deficit > 0 when nose-up < min_pitch_up
+            entry_def = (pitch_signed + min_pitch_up).clamp_min(0.0)
+            entry_cost = (
+                float(climb_entry_pitch_scale) * entry_def.square()
+                + float(climb_entry_pitch_l1_scale) * entry_def
+            )
+            if climb_entry_max_cost is not None:
+                entry_cost = entry_cost.clamp(max=float(climb_entry_max_cost))
+            pitch_cost = pitch_cost + torch.where(entry_active, entry_cost, 0.0)
     return pitch_cost + roll_cost
 
 
@@ -2135,6 +2181,45 @@ def knee_collapse_guard_l2(
 # ---------------------------------------------------------------------------
 
 
+def _height_scan_region_stats(env, sensor_cfg=None, x_range=(-0.50, -0.10), y_range=(-0.30, 0.30)):
+    """Return ``(all_finite, z_min, z_max, z_mean)`` over a yaw-aligned height-scanner box."""
+    if sensor_cfg is None:
+        return None, None, None, None
+    sensors = getattr(env.scene, 'sensors', None)
+    if sensors is None or sensor_cfg.name not in sensors:
+        return None, None, None, None
+    sensor = sensors[sensor_cfg.name]
+    hits_w = tensor(sensor.data.ray_hits_w)
+    cache_key = (sensor_cfg.name, tuple(x_range), tuple(y_range), hits_w.device)
+    crop_cache = getattr(env, '_local_flat_crop_cache', None)
+    if crop_cache is None:
+        crop_cache = {}
+        try:
+            env._local_flat_crop_cache = crop_cache
+        except Exception:
+            pass
+    crop = crop_cache.get(cache_key)
+    if crop is None:
+        local = tensor(sensor.ray_starts)
+        if local.ndim == 3:
+            local = local[0]
+        local_xy = local[:, :2]
+        res = float(getattr(getattr(sensor.cfg, 'pattern_cfg', None), 'resolution', 0.0) or 0.0)
+        tol = max(1e-6, res * 1e-5)
+        crop = (
+            (local_xy[:, 0] >= x_range[0] - tol) & (local_xy[:, 0] <= x_range[1] + tol)
+            & (local_xy[:, 1] >= y_range[0] - tol) & (local_xy[:, 1] <= y_range[1] + tol)
+        ).to(device=hits_w.device)
+        if not bool(crop.any()):
+            raise ValueError(f'height scan crop {x_range}x{y_range} contains no rays')
+        crop_cache[cache_key] = crop
+    hits_z = hits_w[:, crop, 2]
+    finite = torch.isfinite(hits_z)
+    all_finite = finite.all(dim=1)
+    safe_z = torch.where(finite, hits_z, 0.0)
+    return all_finite, safe_z.amin(dim=1), safe_z.amax(dim=1), safe_z.mean(dim=1)
+
+
 def _local_flat_mask_cfg(env, sensor_cfg=None, x_range=(-0.5, 0.55), y_range=(-0.4, 0.4), max_ptp_m=0.03):
     """Return True where the yaw-aligned height scan over the wheel footprint + lookahead is locally flat."""
     if sensor_cfg is None:
@@ -2507,6 +2592,59 @@ def knee_above_chassis_l2(env, thigh_cfg, calf_cfg, max_knee_above_hip_m=-0.02,
         lim = float(max_knee_above_hip_m)
     excess = (rel_b[..., 2] - lim).clamp_min(0.0)
     return excess.square().sum(dim=1)
+
+
+def stair_entry_rear_stilt_l2(
+    env,
+    thigh_cfg,
+    height_sensor_cfg,
+    command_name: str = 'base_velocity',
+    climb_terrains=STAIRS_UP_TERRAINS,
+    rear_x_range=(-0.50, -0.10),
+    rear_y_range=(-0.30, 0.30),
+    rear_flat_max_ptp_m: float = 0.03,
+    max_rear_hip_height_m: float = 0.525,
+    min_cmd_vx: float = 0.10,
+    l1_scale: float = 0.12,
+    max_penalty: float | None = 0.10,
+) -> torch.Tensor:
+    """Penalize rear-leg stilt over-extension on flat ground during forward stair entry.
+
+    Strictly active on ``climb_terrains`` when moving forward (``cmd_vx > min_cmd_vx``) and the
+    height-scanner crop directly beneath the rear chassis (``rear_x_range``) is locally flat
+    (``ptp < rear_flat_max_ptp_m``). Measures per-rear-hip vertical height above the flat rear
+    floor ``z_rear_thigh - z_rear_ground`` (nominal POSE ~0.500 m; deadband 0.525 m allows +2.5 cm
+    compliance while suppressing +7..+11 cm stilt-butt bowing). Auto-disables mid-stair
+    (``ptp_rear >= 0.03 m``), on reverse climbing, standing hill-hold, and non-upstairs terrains.
+    Exact L/R mirror invariant.
+    """
+    data = env.scene[thigh_cfg.name].data
+    body_pos_w = tensor(data.body_pos_w)[:, thigh_cfg.body_ids, :]
+    if body_pos_w.shape[1] != 4:
+        raise ValueError(f'Expected 4 thigh links in [FR, FL, RR, RL] order, got {body_pos_w.shape[1]}')
+    rear_ok, rear_min, rear_max, rear_mean = _height_scan_region_stats(
+        env, height_sensor_cfg, rear_x_range, rear_y_range
+    )
+    if rear_ok is None:
+        return torch.zeros(body_pos_w.shape[0], device=body_pos_w.device, dtype=body_pos_w.dtype)
+    on_climb = _terrain_type_mask(env, climb_terrains)
+    rear_flat = rear_ok & ((rear_max - rear_min) < float(rear_flat_max_ptp_m))
+    active = on_climb & rear_flat
+    if command_name is not None and getattr(env, 'command_manager', None) is not None:
+        cmd = env.command_manager.get_command(command_name)
+        active = active & (cmd[:, 0] > float(min_cmd_vx))
+    rear_hip_h = body_pos_w[:, 2:4, 2] - rear_mean.unsqueeze(1)
+    excess = (rear_hip_h - float(max_rear_hip_height_m)).clamp_min(0.0)
+    per_leg = excess.square()
+    if float(l1_scale) > 0.0:
+        per_leg = per_leg + float(l1_scale) * excess
+    total = 0.5 * per_leg.sum(dim=1)
+    if max_penalty is not None:
+        total = total.clamp(max=float(max_penalty))
+    total = torch.where(active, total, 0.0)
+    if getattr(data, 'projected_gravity_b', None) is not None:
+        total = total * upright_scale(env)
+    return total
 
 
 def _wheel_contact_mask(env, sensor_cfg, contact_threshold_n=10.0):

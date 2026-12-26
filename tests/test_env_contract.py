@@ -377,12 +377,27 @@ class FullContractTest(unittest.TestCase):
         self.assertEqual(fresh.excess_tilt_l2.weight,FRESH_EXCESS_TILT_WEIGHT)
         from thunder_lab3.tasks.thunder.config import (
             FRESH_ASYMMETRIC_MAX_ROLL_DEG,
+            FRESH_CLIMB_ENTRY_FRONT_X,
+            FRESH_CLIMB_ENTRY_MAX_COST,
+            FRESH_CLIMB_ENTRY_MAX_TARGET_DEG,
+            FRESH_CLIMB_ENTRY_MIN_CMD_VX,
+            FRESH_CLIMB_ENTRY_MIN_STEP_M,
+            FRESH_CLIMB_ENTRY_PITCH_L1_SCALE,
+            FRESH_CLIMB_ENTRY_PITCH_RATIO,
+            FRESH_CLIMB_ENTRY_PITCH_SCALE,
+            FRESH_CLIMB_ENTRY_REAR_X,
+            FRESH_CLIMB_ENTRY_WHEELBASE_M,
+            FRESH_CLIMB_ENTRY_Y,
             FRESH_FLAT_PITCH_DEG,
             FRESH_FLAT_PITCH_L1_SCALE,
             FRESH_FLAT_PITCH_MAX_COST,
             FRESH_FLAT_PITCH_SCALE,
             FRESH_MANEUVER_MAX_ROLL_DEG,
             FRESH_SMOOTH_WHEEL_AIRBORNE_TURN_CMD,
+            FRESH_STAIR_ENTRY_MAX_REAR_HIP_H_M,
+            FRESH_STAIR_ENTRY_REAR_STILT_L1_SCALE,
+            FRESH_STAIR_ENTRY_REAR_STILT_MAX_PENALTY,
+            FRESH_STAIR_ENTRY_REAR_STILT_WEIGHT,
             FRESH_TOTAL_POWER_CAP_CLIMB_W,
             FRESH_TRACK_LIN_VEL_XY_SMOOTH_STD,
             FRESH_TRACK_LIN_VEL_XY_STD,
@@ -417,7 +432,26 @@ class FullContractTest(unittest.TestCase):
             'flat_pitch_height_sensor_cfg':HEIGHT_SCANNER,
             'flat_pitch_local_flat_x':FRESH_LOCAL_FLAT_X,
             'flat_pitch_local_flat_max_ptp_m':FRESH_LOCAL_FLAT_MAX_PTP_M,
-            'flat_pitch_exclude_terrains':mdp.SLOPE_TERRAINS+mdp.CROSSFALL_TERRAINS+mdp.STAIRS_UP_TERRAINS})
+            'flat_pitch_exclude_terrains':mdp.SLOPE_TERRAINS+mdp.CROSSFALL_TERRAINS+mdp.STAIRS_UP_TERRAINS,
+            'climb_entry_height_sensor_cfg':HEIGHT_SCANNER,
+            'climb_entry_rear_x':FRESH_CLIMB_ENTRY_REAR_X,
+            'climb_entry_front_x':FRESH_CLIMB_ENTRY_FRONT_X,
+            'climb_entry_y':FRESH_CLIMB_ENTRY_Y,
+            'climb_entry_rear_flat_max_ptp_m':FRESH_LOCAL_FLAT_MAX_PTP_M,
+            'climb_entry_min_step_m':FRESH_CLIMB_ENTRY_MIN_STEP_M,
+            'climb_entry_min_cmd_vx':FRESH_CLIMB_ENTRY_MIN_CMD_VX,
+            'climb_entry_wheelbase_m':FRESH_CLIMB_ENTRY_WHEELBASE_M,
+            'climb_entry_pitch_ratio':FRESH_CLIMB_ENTRY_PITCH_RATIO,
+            'climb_entry_max_target_deg':FRESH_CLIMB_ENTRY_MAX_TARGET_DEG,
+            'climb_entry_pitch_scale':FRESH_CLIMB_ENTRY_PITCH_SCALE,
+            'climb_entry_pitch_l1_scale':FRESH_CLIMB_ENTRY_PITCH_L1_SCALE,
+            'climb_entry_max_cost':FRESH_CLIMB_ENTRY_MAX_COST})
+        self.assertIs(fresh.stair_entry_rear_stilt_l2.func,mdp.stair_entry_rear_stilt_l2)
+        self.assertEqual(fresh.stair_entry_rear_stilt_l2.weight,FRESH_STAIR_ENTRY_REAR_STILT_WEIGHT)
+        self.assertEqual(fresh.stair_entry_rear_stilt_l2.params['max_rear_hip_height_m'],FRESH_STAIR_ENTRY_MAX_REAR_HIP_H_M)
+        self.assertEqual(fresh.stair_entry_rear_stilt_l2.params['l1_scale'],FRESH_STAIR_ENTRY_REAR_STILT_L1_SCALE)
+        self.assertEqual(fresh.stair_entry_rear_stilt_l2.params['max_penalty'],FRESH_STAIR_ENTRY_REAR_STILT_MAX_PENALTY)
+        self.assertFalse(hasattr(old,'stair_entry_rear_stilt_l2'))
         self.assertFalse(hasattr(old,'excess_tilt_l2'))
         self.assertIs(fresh.lin_vel_z_l2.func,mdp.non_climbing_lin_vel_z_l2)
         self.assertEqual(fresh.lin_vel_z_l2.weight,-2.)
@@ -4107,6 +4141,171 @@ class FullContractTest(unittest.TestCase):
         err_f = 0.05 - 0.008
         self.assertAlmostEqual(float(fl_v[0]), 4.0 * (8.0 * err_f * err_f + 4.0 * err_f), places=6)
         self.assertAlmostEqual(float(fl_v[1]), 0.0, places=6)
+
+    def test_v0121_stair_entry_anti_bow_and_rear_stilt_guard(self):
+        from thunder_lab3.tasks.thunder.config import (
+            FRESH_CLIMB_ENTRY_FRONT_X,
+            FRESH_CLIMB_ENTRY_MAX_COST,
+            FRESH_CLIMB_ENTRY_MAX_TARGET_DEG,
+            FRESH_CLIMB_ENTRY_MIN_CMD_VX,
+            FRESH_CLIMB_ENTRY_MIN_STEP_M,
+            FRESH_CLIMB_ENTRY_PITCH_L1_SCALE,
+            FRESH_CLIMB_ENTRY_PITCH_RATIO,
+            FRESH_CLIMB_ENTRY_PITCH_SCALE,
+            FRESH_CLIMB_ENTRY_REAR_X,
+            FRESH_CLIMB_ENTRY_WHEELBASE_M,
+            FRESH_CLIMB_ENTRY_Y,
+            FRESH_LOCAL_FLAT_X,
+            FRESH_STAIR_ENTRY_MAX_REAR_HIP_H_M,
+            FRESH_STAIR_ENTRY_REAR_STILT_L1_SCALE,
+            FRESH_STAIR_ENTRY_REAR_STILT_MAX_PENALTY,
+            FRESH_STAIR_ENTRY_REAR_STILT_WEIGHT,
+            VERSION,
+        )
+
+        self.assertEqual(VERSION, "0.1.21")
+        self.assertEqual(FRESH_LOCAL_FLAT_X, (-0.5, 0.55))
+        self.assertAlmostEqual(FRESH_STAIR_ENTRY_REAR_STILT_WEIGHT, -30.0, places=6)
+        self.assertAlmostEqual(FRESH_STAIR_ENTRY_MAX_REAR_HIP_H_M, 0.525, places=6)
+        self.assertAlmostEqual(FRESH_CLIMB_ENTRY_PITCH_RATIO, 0.42, places=6)
+        self.assertAlmostEqual(FRESH_CLIMB_ENTRY_MAX_TARGET_DEG, 8.0, places=6)
+        self.assertAlmostEqual(FRESH_CLIMB_ENTRY_PITCH_SCALE, 3.0, places=6)
+        self.assertAlmostEqual(FRESH_CLIMB_ENTRY_PITCH_L1_SCALE, 0.15, places=6)
+
+        class _Scene(dict):
+            pass
+
+        # 6 scanner rays: 3 rear in [-0.50, -0.10] and 3 front-under in [0.0, +0.42]
+        ray_xy = torch.tensor([
+            [-0.40, -0.20, 0.0], [-0.30, 0.00, 0.0], [-0.20, 0.20, 0.0],
+            [0.10, -0.20, 0.0], [0.25, 0.00, 0.0], [0.40, 0.20, 0.0],
+        ])
+
+        # 1) stair_entry_rear_stilt_l2: 10 cases covering deadband, stilt, L/R mirror, mid-stair,
+        #    reverse, standing, flat, downstairs, and max_penalty cap.
+        n_s = 10
+        hits_s = torch.zeros(n_s, 6, 3)
+        hits_s[4, 2, 2] = 0.22  # env 4: mid-stair (rear ptp = 0.22 >= 0.03 -> auto-off)
+        bpos_s = torch.zeros(n_s, 4, 3)
+        bpos_s[:, :, 2] = 0.500
+        bpos_s[1, 2:4, 2] = 0.525          # deadband edge -> exact 0.0
+        bpos_s[2, 2, 2], bpos_s[2, 3, 2] = 0.585, 0.565  # RR +6cm, RL +4cm stilt
+        bpos_s[3, 2, 2], bpos_s[3, 3, 2] = 0.565, 0.585  # exact L/R mirror of env 2
+        bpos_s[4:9, 2:4, 2] = 0.600        # stilts on mid-stair / reverse / stand / flat / down -> all 0.0
+        bpos_s[9, 2:4, 2] = 0.900          # extreme stilt -> clamped at max_penalty=0.10
+        cmds_s = torch.tensor([[0.8, 0.0, 0.0]] * n_s)
+        cmds_s[5, 0] = -0.5                # reverse climb
+        cmds_s[6, 0] = 0.0                 # standing hill-hold
+        g_up = torch.tensor([[0.0, 0.0, -1.0]] * n_s)
+        sc_s = _Scene(robot=NS(data=NS(body_pos_w=NS(torch=bpos_s), projected_gravity_b=NS(torch=g_up))))
+        sc_s.sensors = {
+            'height_scanner': NS(
+                cfg=NS(pattern_cfg=NS(resolution=0.1)),
+                ray_starts=NS(torch=ray_xy.unsqueeze(0).repeat(n_s, 1, 1)),
+                data=NS(ray_hits_w=NS(torch=hits_s)),
+            )
+        }
+        sc_s.terrain = NS(
+            cfg=NS(terrain_type='generator', terrain_generator=NS(sub_terrains={
+                'pyramid_stairs_inv': None, 'flat': None, 'pyramid_stairs': None,
+            })),
+            terrain_types=torch.tensor([0, 0, 0, 0, 0, 0, 0, 1, 2, 0]),
+        )
+        env_s = NS(scene=sc_s, num_envs=n_s, device='cpu', command_manager=NS(get_command=lambda _: cmds_s))
+        masks_s = {
+            'pyramid_stairs_inv': torch.tensor([True, True, True, True, True, True, True, False, False, True]),
+            'flat': torch.tensor([False, False, False, False, False, False, False, True, False, False]),
+            'pyramid_stairs': torch.tensor([False, False, False, False, False, False, False, False, True, False]),
+        }
+        with patch.object(mdp, 'get_terrain_masks', return_value=masks_s):
+            sv = mdp.stair_entry_rear_stilt_l2(
+                env_s, NS(name='robot', body_ids=[0, 1, 2, 3]), NS(name='height_scanner'),
+                command_name='base_velocity', climb_terrains=mdp.STAIRS_UP_TERRAINS,
+                rear_x_range=FRESH_CLIMB_ENTRY_REAR_X, rear_y_range=FRESH_CLIMB_ENTRY_Y,
+                rear_flat_max_ptp_m=0.03, max_rear_hip_height_m=FRESH_STAIR_ENTRY_MAX_REAR_HIP_H_M,
+                min_cmd_vx=FRESH_CLIMB_ENTRY_MIN_CMD_VX,
+                l1_scale=FRESH_STAIR_ENTRY_REAR_STILT_L1_SCALE,
+                max_penalty=FRESH_STAIR_ENTRY_REAR_STILT_MAX_PENALTY,
+            )
+        self.assertAlmostEqual(float(sv[0]), 0.0, places=6)
+        self.assertAlmostEqual(float(sv[1]), 0.0, places=6)
+        e_rr, e_rl = 0.06, 0.04
+        exp_2 = 0.5 * ((e_rr ** 2 + 0.12 * e_rr) + (e_rl ** 2 + 0.12 * e_rl))
+        self.assertAlmostEqual(float(sv[2]), exp_2, places=6)
+        self.assertAlmostEqual(float(sv[3]), float(sv[2]), places=6)
+        for idx in (4, 5, 6, 7, 8):
+            self.assertAlmostEqual(float(sv[idx]), 0.0, places=6)
+        self.assertAlmostEqual(float(sv[9]), 0.10, places=6)
+
+        # 2) excess_tilt_l2 Step-0 post-contact nose-up guidance: 8 cases.
+        def _g_pr(p_deg, r_deg=0.0):
+            p, r = math.radians(p_deg), math.radians(r_deg)
+            return [math.sin(p), math.sin(r) * math.cos(p), -math.cos(p) * math.cos(r)]
+
+        n_p = 8
+        hits_p = torch.zeros(n_p, 6, 3)
+        hits_p[1:, 3:, 2] = 0.22  # 22 cm step under front [0, +0.42] (env 0 stays flat pit!)
+        hits_p[4, 2, 2] = 0.22    # env 4: mid-stair (rear ptp = 0.22 >= 0.03 -> auto-off)
+        g_p = torch.tensor([
+            _g_pr(0.0),         # env 0: flat pit before Step 0 -> 0.0
+            _g_pr(-1.8, 0.5),   # env 1: Step-0 flat-bowed (-1.8 deg < 7.8 deg nose-up target) -> penalized
+            _g_pr(-1.8, -0.5),  # env 2: exact L/R mirror of env 1
+            _g_pr(-8.5),        # env 3: proud nose-up (-8.5 deg >= 7.8 deg target) -> exact 0.0
+            _g_pr(-1.8),        # env 4: mid-stair -> exact 0.0
+            _g_pr(15.0),        # env 5: reverse climb tail-up (+15 deg nose-down) -> exact 0.0
+            _g_pr(0.0),         # env 6: standing hill-hold -> exact 0.0
+            _g_pr(0.0),         # env 7: downstairs -> exact 0.0
+        ])
+        cmds_p = torch.tensor([[0.8, 0.0, 0.0]] * n_p)
+        cmds_p[5, 0] = -0.5
+        cmds_p[6, 0] = 0.0
+        sc_p = _Scene(robot=NS(data=NS(projected_gravity_b=g_p)))
+        sc_p.sensors = {
+            'height_scanner': NS(
+                cfg=NS(pattern_cfg=NS(resolution=0.1)),
+                ray_starts=NS(torch=ray_xy.unsqueeze(0).repeat(n_p, 1, 1)),
+                data=NS(ray_hits_w=NS(torch=hits_p)),
+            )
+        }
+        sc_p.terrain = NS(
+            cfg=NS(terrain_type='generator', terrain_generator=NS(sub_terrains={
+                'pyramid_stairs_inv': None, 'pyramid_stairs': None,
+            })),
+            terrain_types=torch.tensor([0, 0, 0, 0, 0, 0, 0, 1]),
+        )
+        env_p = NS(scene=sc_p, num_envs=n_p, device='cpu', command_manager=NS(get_command=lambda _: cmds_p))
+        masks_p = {
+            'pyramid_stairs_inv': torch.tensor([True, True, True, True, True, True, True, False]),
+            'pyramid_stairs': torch.tensor([False, False, False, False, False, False, False, True]),
+        }
+        with patch.object(mdp, 'get_terrain_masks', return_value=masks_p):
+            pv = mdp.excess_tilt_l2(
+                env_p, max_pitch_deg=42.0, max_roll_deg=1.5, max_pitch_down_deg=26.0,
+                pitch_down_scale=5.0, roll_scale=4.5,
+                climb_max_pitch_down_deg=1.0, climb_pitch_down_scale=8.0,
+                climb_terrains=mdp.STAIRS_UP_TERRAINS, command_name='base_velocity',
+                climb_entry_height_sensor_cfg=NS(name='height_scanner'),
+                climb_entry_rear_x=FRESH_CLIMB_ENTRY_REAR_X,
+                climb_entry_front_x=FRESH_CLIMB_ENTRY_FRONT_X,
+                climb_entry_y=FRESH_CLIMB_ENTRY_Y,
+                climb_entry_rear_flat_max_ptp_m=0.03,
+                climb_entry_min_step_m=FRESH_CLIMB_ENTRY_MIN_STEP_M,
+                climb_entry_min_cmd_vx=FRESH_CLIMB_ENTRY_MIN_CMD_VX,
+                climb_entry_wheelbase_m=FRESH_CLIMB_ENTRY_WHEELBASE_M,
+                climb_entry_pitch_ratio=FRESH_CLIMB_ENTRY_PITCH_RATIO,
+                climb_entry_max_target_deg=FRESH_CLIMB_ENTRY_MAX_TARGET_DEG,
+                climb_entry_pitch_scale=FRESH_CLIMB_ENTRY_PITCH_SCALE,
+                climb_entry_pitch_l1_scale=FRESH_CLIMB_ENTRY_PITCH_L1_SCALE,
+                climb_entry_max_cost=FRESH_CLIMB_ENTRY_MAX_COST,
+            )
+        target_22 = min(math.radians(8.0), 0.42 * math.atan2(0.22, 0.655))
+        d_1 = math.radians(-1.8) + target_22
+        exp_p1 = 3.0 * (d_1 ** 2) + 0.15 * d_1
+        self.assertAlmostEqual(float(pv[0]), 0.0, places=6)
+        self.assertAlmostEqual(float(pv[1]), exp_p1, places=5)
+        self.assertAlmostEqual(float(pv[2]), float(pv[1]), places=6)
+        for idx in (3, 4, 5, 6, 7):
+            self.assertAlmostEqual(float(pv[idx]), 0.0, places=6)
 
 
 
