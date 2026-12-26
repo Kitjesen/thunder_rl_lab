@@ -38,11 +38,15 @@ class StairGovernorConfig:
     engage_tau_s: float = 0.08
     release_delay_s: float = 0.45
     release_tau_s: float = 0.35
-    # 1-frame (20 ms) front-wheel impact decompression pulse (stops rear-wheel chassis shove)
+    # 1-frame (20 ms) front-wheel impact decompression pulse (speed-adaptive to stop Step-1 nose-down bow)
     impact_drop_mps: float = 0.35
     impact_ratio_max: float = 0.75
     impact_pulse_vx_mps: float = 0.50
     impact_pulse_s: float = 0.10
+    impact_high_speed_mps: float = 1.38
+    impact_low_speed_mps: float = 1.15
+    impact_high_pulse_vx_mps: float = 0.10  # stays > 0.05 stand-lock threshold while bleeding excess momentum
+    impact_high_pulse_s: float = 0.14
     # Optional forward distance lookahead pre-deceleration (when rangefinder / LiDAR is provided)
     lookahead_dist_m: float = 0.55
     lookahead_vx_mps: float = 0.80
@@ -75,6 +79,7 @@ class StairCommandGovernor:
         self._prev_cmd_vx: float = 0.0
         self._prev_v_front: float = 0.0
         self._pulse_rem_s: float = 0.0
+        self._pulse_active_vx: float = self.cfg.impact_pulse_vx_mps
         self._lookahead_vx: float | None = None
 
     def filter(
@@ -99,7 +104,8 @@ class StairCommandGovernor:
             self._cmd_start_timer = max(0.0, self._cmd_start_timer - dt)
 
         vf = float(v_wheel_mps if v_front_wheel_mps is None else v_front_wheel_mps)
-        dv_front = vf - self._prev_v_front
+        v_approach = self._prev_v_front
+        dv_front = vf - v_approach
         self._prev_v_front = vf
 
         if vx_c <= c.cap_vx_mps:
@@ -122,7 +128,7 @@ class StairCommandGovernor:
         else:
             self._lookahead_vx = None
 
-        # 1-frame (20 ms) front-wheel impact decompression pulse on blind high-speed riser hit
+        # 1-frame (20 ms) speed-adaptive front-wheel impact decompression pulse on blind high-speed riser hit
         if (
             (not self.in_stair_mode)
             and self._cmd_start_timer <= 0.0
@@ -135,7 +141,10 @@ class StairCommandGovernor:
             self._clear_timer = 0.0
             self._step_timer = c.engage_delay_s
             self.blend = 1.0
-            self._pulse_rem_s = c.impact_pulse_s
+            span = max(c.impact_high_speed_mps - c.impact_low_speed_mps, 1.0e-3)
+            alpha = max(0.0, min(1.0, (v_approach - c.impact_low_speed_mps) / span))
+            self._pulse_active_vx = c.impact_pulse_vx_mps * (1.0 - alpha) + c.impact_high_pulse_vx_mps * alpha
+            self._pulse_rem_s = c.impact_pulse_s * (1.0 - alpha) + c.impact_high_pulse_s * alpha
 
         stepping = calf_dev_deg >= c.step_calf_deg
         eff_vx_prev = eff_in_vx * (1.0 - self.blend) + c.cap_vx_mps * self.blend
@@ -170,7 +179,7 @@ class StairCommandGovernor:
         out_vx = eff_in_vx * (1.0 - self.blend) + min(eff_in_vx, c.cap_vx_mps) * self.blend
         if self._pulse_rem_s > 0.0:
             self._pulse_rem_s = max(0.0, self._pulse_rem_s - dt)
-            out_vx = min(out_vx, c.impact_pulse_vx_mps)
+            out_vx = min(out_vx, self._pulse_active_vx)
         out[0] = out_vx
         return out
 

@@ -34,15 +34,16 @@ class StairCommandGovernorTests(unittest.TestCase):
             out = gov.filter(cmd, v_wheel_mps=1.35, pitch_deg=-0.3, calf_dev_deg=3.0, dt=0.02, v_front_wheel_mps=1.35)
             self.assertAlmostEqual(out[0], 1.4, places=6)
 
-        # Sudden 1-frame front-wheel riser impact (1.35 -> 0.45 m/s): fires 0.50 m/s decompression pulse immediately!
+        # Sudden 1-frame front-wheel riser impact at 1.35 m/s -> adaptive deep decompression pulse (~0.15 m/s)
         out_hit = gov.filter(cmd, v_wheel_mps=0.55, pitch_deg=-0.4, calf_dev_deg=4.0, dt=0.02, v_front_wheel_mps=0.45)
         self.assertTrue(gov.in_stair_mode)
-        self.assertAlmostEqual(out_hit[0], 0.50, places=4)
+        self.assertGreaterEqual(out_hit[0], 0.10)
+        self.assertLessEqual(out_hit[0], 0.25)
         self.assertAlmostEqual(out_hit[1], 0.15, places=6)
         self.assertAlmostEqual(out_hit[2], -0.25, places=6)
 
-        # After 0.10 s decompression pulse expires, transitions cleanly to 0.85 m/s stair climb
-        for _ in range(8):
+        # After 0.14 s decompression pulse expires, transitions cleanly to 0.85 m/s stair climb
+        for _ in range(10):
             out = gov.filter(cmd, v_wheel_mps=0.50, pitch_deg=-5.0, calf_dev_deg=28.0, dt=0.02, v_front_wheel_mps=0.45)
         self.assertAlmostEqual(out[0], 0.85, places=4)
 
