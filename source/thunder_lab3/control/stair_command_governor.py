@@ -89,14 +89,15 @@ class StairCommandGovernor:
             return out
 
         stepping = calf_dev_deg >= c.step_calf_deg
+        eff_vx_prev = vx_c * (1.0 - self.blend) + c.cap_vx_mps * self.blend
         wheel_blocked = (
             self._cmd_start_timer <= 0.0
-            and v_wheel_mps < c.wheel_block_ratio * vx_c
+            and v_wheel_mps < c.wheel_block_ratio * eff_vx_prev
             and v_wheel_mps < c.wheel_block_max_mps
         )
 
         if stepping or wheel_blocked:
-            self._step_timer += dt
+            self._step_timer = min(c.engage_delay_s, self._step_timer + dt)
         else:
             self._step_timer = max(0.0, self._step_timer - 2.0 * dt)
 

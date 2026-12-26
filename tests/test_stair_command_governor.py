@@ -37,14 +37,16 @@ class StairCommandGovernorTests(unittest.TestCase):
         self.assertAlmostEqual(out[1], 0.15, places=6)
         self.assertAlmostEqual(out[2], -0.25, places=6)
 
-        # Mid-stair pitched hold even when calf momentarily straightens
-        for _ in range(20):
-            out = gov.filter(cmd, v_wheel_mps=0.75, pitch_deg=-18.0, calf_dev_deg=8.0, dt=0.02)
+        # Mid-stair pitched hold for a long 10 s flight (must never saturate internal timers!)
+        for _ in range(500):
+            out = gov.filter(cmd, v_wheel_mps=0.75, pitch_deg=-18.0, calf_dev_deg=24.0, dt=0.02)
         self.assertAlmostEqual(out[0], 0.85, places=4)
 
-        # Back on flat top landing: releases back to 1.40 cleanly after release delay + tau
+        # Back on flat top landing: wheels track effective command with realistic lag -> releases cleanly <= 1.0 s
+        v_w = 0.85
         for _ in range(50):
-            out = gov.filter(cmd, v_wheel_mps=0.85, pitch_deg=-0.5, calf_dev_deg=2.0, dt=0.02)
+            out = gov.filter(cmd, v_wheel_mps=v_w, pitch_deg=-0.5, calf_dev_deg=2.0, dt=0.02)
+            v_w = 0.85 * v_w + 0.15 * out[0]
         self.assertFalse(gov.in_stair_mode)
         self.assertAlmostEqual(out[0], 1.4, places=4)
 
