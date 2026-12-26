@@ -13,7 +13,7 @@ import numpy as np
 import torch
 
 # Release version, task & schema identifiers
-VERSION = "0.1.20"
+VERSION = "0.1.19"
 LOCOMOTION_TASK_ID = "Thunder-Locomotion-v0"
 LEGACY_TASK_ID = "Thunder-Newpose-Newton3-v0"
 EXPERIMENT_NAME = "thunder_locomotion"
@@ -526,12 +526,9 @@ BOXES_MAX_ADJACENT_DROP_M = 0.20
 STAIR_UP_MIN_FWD_VX = 0.25
 STAIR_EFFECTIVE_TRACK_MAX_SPEED_MPS = 0.78   # v0.1.2: self-governed physical stair target speed (0.50*0.78=0.39 m/s demotion floor clears 18/22/25 cm climbs under 1.0-1.5 m/s joystick inputs!)
 STAIR_UP_HIGH_LEVEL_MIN_LEVEL = 7
-STAIR_UP_HIGH_LEVEL_MAX_FWD_VX = 0.85        # v0.1.2: calm L7-L9 base ceiling (resampled uniformly into [0.35, 0.85])
-STAIR_UP_LOW_LEVEL_FAST_STRAIGHT_PROB = 0.28          # v0.1.20: 28% pure-straight [1.05, 1.50] m/s climb drills across L0-L8 (5-23 cm, incl. 18/20/22 cm!)
-STAIR_UP_LOW_LEVEL_FAST_STRAIGHT_MAX_LEVEL = 8        # v0.1.20: extends fast-straight coverage through L7(20cm) & L8(22cm) which previously saw 0% vx>0.85
-STAIR_UP_LOW_LEVEL_FAST_STRAIGHT_VX_RANGE = (1.05, 1.50)
-STAIR_UP_L9_FAST_STRAIGHT_PROB = 0.14                 # v0.1.20: 14% demotion-exempt pure-straight [1.00, 1.35] m/s drills on L9 (24-25 cm)
-STAIR_UP_L9_FAST_STRAIGHT_VX_RANGE = (1.00, 1.35)
+STAIR_UP_HIGH_LEVEL_MAX_FWD_VX = 0.85        # v0.1.2: exact v0.7.12 L7-L9 (23-25 cm) ceiling (resampled uniformly into [0.35, 0.85] so no pile-up spike) while L0-L6 train full 0.25-1.50 m/s!
+STAIR_UP_LOW_LEVEL_FAST_STRAIGHT_PROB = 0.0           # v0.1.18: restored exact v0.1.16 0.0 (already passes 22cm 0.35-1.35 6/7 without hurting L9!)
+STAIR_UP_LOW_LEVEL_FAST_STRAIGHT_VX_RANGE = (1.00, 1.50)
 STAIR_UP_HIGH_LEVEL_ANCHOR_FRACTION = 0.18            # v0.1.19: +50% permanent L7-L9 practice slice on pyramid_stairs_inv (82% free curriculum untouched; honest fstu excludes anchors)
 STAIR_UP_HIGH_LEVEL_ANCHOR_MIN_LEVEL = 7
 STAIR_UP_REVERSE_CLIMB_PROB = 0.20

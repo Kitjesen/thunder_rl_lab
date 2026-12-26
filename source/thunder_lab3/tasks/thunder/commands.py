@@ -49,9 +49,6 @@ from .config import (
     STAIR_UP_HIGH_LEVEL_COUPLED_MAX_WZ_RAD_S,
     STAIR_UP_HIGH_LEVEL_MAX_FWD_VX,
     STAIR_UP_HIGH_LEVEL_MIN_LEVEL,
-    STAIR_UP_L9_FAST_STRAIGHT_PROB,
-    STAIR_UP_L9_FAST_STRAIGHT_VX_RANGE,
-    STAIR_UP_LOW_LEVEL_FAST_STRAIGHT_MAX_LEVEL,
     STAIR_UP_LOW_LEVEL_FAST_STRAIGHT_PROB,
     STAIR_UP_LOW_LEVEL_FAST_STRAIGHT_VX_RANGE,
     STAIR_UP_MIN_FWD_VX,
@@ -444,65 +441,36 @@ class ThunderRLGymVelocityCommand(TerrainProgress, RLGymVelCommand):
                 self.velocity_command_b[s_ids, 2] = 0.0
                 self._requested_velocity_command_b[s_ids, 1] = 0.0
                 self._requested_velocity_command_b[s_ids, 2] = 0.0
-                # v0.1.20: Inject pure-straight high-speed blind stair climbs across L0-L8 (5-23 cm, incl. 18/20/22 cm)
-                # plus a demotion-exempt L9 (24-25 cm) fast-straight slice so blind Students stay in stair-trot mode
-                # under 1.05-1.50 m/s commands without weakening flat posture lock or hurting coupled-cmd safety.
+                # v0.1.5: Restore L0-L6 high-speed straight blind stair entry exposure ([1.00, 1.50] m/s)
+                # after coupled commands are capped <= 0.80 m/s, without touching L7-L9 <= 0.85 or [0.25, 0.50].
                 fast_p = float(
                     getattr(self.cfg, "stair_up_low_level_fast_straight_prob", STAIR_UP_LOW_LEVEL_FAST_STRAIGHT_PROB)
                 )
-                l9_fast_p = float(
-                    getattr(self.cfg, "stair_up_l9_fast_straight_prob", STAIR_UP_L9_FAST_STRAIGHT_PROB)
-                )
-                if (fast_p > 0.0 or l9_fast_p > 0.0) and bool(stairs_up_mask.any()):
+                if fast_p > 0.0 and bool(stairs_up_mask.any()):
                     terrain_obj = getattr(getattr(self._env, "scene", None), "terrain", None)
                     t_levels = getattr(terrain_obj, "terrain_levels", None) if terrain_obj is not None else None
                     if t_levels is not None:
-                        fast_max_lvl = int(
-                            getattr(
-                                self.cfg,
-                                "stair_up_low_level_fast_straight_max_level",
-                                STAIR_UP_LOW_LEVEL_FAST_STRAIGHT_MAX_LEVEL,
-                            )
+                        hi_min_lvl = int(
+                            getattr(self.cfg, "stair_up_high_level_min_level", STAIR_UP_HIGH_LEVEL_MIN_LEVEL)
                         )
-                        if fast_p > 0.0:
-                            lo_s = (
-                                straight_mask
-                                & stairs_up_mask
-                                & (t_levels[ids] <= fast_max_lvl)
-                                & (self.velocity_command_b[ids, 0] > 0.20)
-                            )
-                            fast_boost = lo_s & (torch.rand(len(ids), device=self.device) < fast_p)
-                            if bool(fast_boost.any()):
-                                fb_ids = ids[fast_boost]
-                                lo_f, hi_f = STAIR_UP_LOW_LEVEL_FAST_STRAIGHT_VX_RANGE
-                                hi_cap = self._env_command_ranges[fb_ids, 0, 1]
-                                lo_cap = torch.minimum(torch.full_like(hi_cap, float(lo_f)), hi_cap)
-                                hi_val = torch.minimum(torch.full_like(hi_cap, float(hi_f)), hi_cap)
-                                fb_vx = lo_cap + torch.rand(
-                                    len(fb_ids), device=self.device, dtype=self.velocity_command_b.dtype
-                                ) * (hi_val - lo_cap)
-                                self.velocity_command_b[fb_ids, 0] = fb_vx
-                                self._requested_velocity_command_b[fb_ids, 0] = fb_vx
-                        if l9_fast_p > 0.0:
-                            l9_s = (
-                                straight_mask
-                                & stairs_up_mask
-                                & (t_levels[ids] > fast_max_lvl)
-                                & (self.velocity_command_b[ids, 0] > 0.20)
-                            )
-                            l9_boost = l9_s & (torch.rand(len(ids), device=self.device) < l9_fast_p)
-                            if bool(l9_boost.any()):
-                                l9_ids = ids[l9_boost]
-                                lo_9, hi_9 = STAIR_UP_L9_FAST_STRAIGHT_VX_RANGE
-                                hi_cap = self._env_command_ranges[l9_ids, 0, 1]
-                                lo_cap = torch.minimum(torch.full_like(hi_cap, float(lo_9)), hi_cap)
-                                hi_val = torch.minimum(torch.full_like(hi_cap, float(hi_9)), hi_cap)
-                                l9_vx = lo_cap + torch.rand(
-                                    len(l9_ids), device=self.device, dtype=self.velocity_command_b.dtype
-                                ) * (hi_val - lo_cap)
-                                self.velocity_command_b[l9_ids, 0] = l9_vx
-                                self._requested_velocity_command_b[l9_ids, 0] = l9_vx
-                                self.had_disruptive_burst[l9_ids] = True
+                        lo_s = (
+                            straight_mask
+                            & stairs_up_mask
+                            & (t_levels[ids] < hi_min_lvl)
+                            & (self.velocity_command_b[ids, 0] > 0.20)
+                        )
+                        fast_boost = lo_s & (torch.rand(len(ids), device=self.device) < fast_p)
+                        if bool(fast_boost.any()):
+                            fb_ids = ids[fast_boost]
+                            lo_f, hi_f = STAIR_UP_LOW_LEVEL_FAST_STRAIGHT_VX_RANGE
+                            hi_cap = self._env_command_ranges[fb_ids, 0, 1]
+                            lo_cap = torch.minimum(torch.full_like(hi_cap, float(lo_f)), hi_cap)
+                            hi_val = torch.minimum(torch.full_like(hi_cap, float(hi_f)), hi_cap)
+                            fb_vx = lo_cap + torch.rand(
+                                len(fb_ids), device=self.device, dtype=self.velocity_command_b.dtype
+                            ) * (hi_val - lo_cap)
+                            self.velocity_command_b[fb_ids, 0] = fb_vx
+                            self._requested_velocity_command_b[fb_ids, 0] = fb_vx
         new_moving = torch.linalg.vector_norm(self.velocity_command_b[ids, :2], dim=1) > 0.1
         if omni_prob > 0.0:
             # Only convert moving resamples into omni drills so upstream's standing [0,0,0] budget stays intact!
@@ -987,8 +955,6 @@ class ThunderRLGymVelocityCommandCfg(RLGymVelCommandCfg):
     stair_up_reverse_climb_prob: float = STAIR_UP_REVERSE_CLIMB_PROB
     stair_up_reverse_max_level: int = STAIR_UP_REVERSE_MAX_LEVEL
     stair_up_low_level_fast_straight_prob: float = STAIR_UP_LOW_LEVEL_FAST_STRAIGHT_PROB
-    stair_up_low_level_fast_straight_max_level: int = STAIR_UP_LOW_LEVEL_FAST_STRAIGHT_MAX_LEVEL
-    stair_up_l9_fast_straight_prob: float = STAIR_UP_L9_FAST_STRAIGHT_PROB
     stair_straight_cmd_prob: float = STAIR_STRAIGHT_CMD_PROB
     flat_straight_cmd_prob: float = FLAT_STRAIGHT_CMD_PROB
     stair_omni_cmd_prob: float = STAIR_OMNI_CMD_PROB
