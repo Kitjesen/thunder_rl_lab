@@ -513,6 +513,8 @@ class CommandTests(unittest.TestCase):
         cfg = ThunderRLGymVelocityCommandCfg(debug_vis=False)
         cfg.stair_transient_burst_prob = 0.0
         cfg.stair_omni_cmd_prob = 0.0
+        cfg.stair_up_low_level_fast_straight_prob = 0.0
+        cfg.stair_up_l9_fast_straight_prob = 0.0
         n_lo, n_hi = 256, 256
         term, env, _ = fixture(("pyramid_stairs_inv",) * (n_lo + n_hi), counter=8000 * 24, cfg=cfg)
         names = list(TERRAIN_COMMAND_SOURCE)
@@ -614,6 +616,8 @@ class CommandTests(unittest.TestCase):
         cfg = ThunderRLGymVelocityCommandCfg(debug_vis=False)
         cfg.stair_transient_burst_prob = 0.0
         cfg.stair_up_low_level_fast_straight_prob = 0.25
+        cfg.stair_up_low_level_fast_straight_max_level = 6
+        cfg.stair_up_l9_fast_straight_prob = 0.0
         n_lo, n_hi = 700, 300
         term, env, _ = fixture(("pyramid_stairs_inv",) * (n_lo + n_hi), counter=8000 * 24, cfg=cfg)
         names = list(TERRAIN_COMMAND_SOURCE)
@@ -689,6 +693,47 @@ class CommandTests(unittest.TestCase):
         # Honest free-student mean level reports exact 6.0 (uninflated by anchor!)
         self.assertIn("pyramid_stairs_inv/free_student_mean_level", stats)
         self.assertAlmostEqual(float(stats["pyramid_stairs_inv/free_student_mean_level"]), 6.0, places=5)
+
+    def test_v0120_l0_l8_and_l9_fast_straight_stair_coverage(self):
+        torch.manual_seed(2029)
+        cfg = ThunderRLGymVelocityCommandCfg(debug_vis=False)
+        cfg.stair_transient_burst_prob = 0.0
+        n_l6, n_l78, n_l9 = 400, 600, 600
+        total = n_l6 + n_l78 + n_l9
+        term, env, _ = fixture(("pyramid_stairs_inv",) * total, counter=8000 * 24, cfg=cfg)
+        names = list(TERRAIN_COMMAND_SOURCE)
+        env.scene.terrain.terrain_types = torch.full((total,), names.index("pyramid_stairs_inv"), dtype=torch.long)
+        env.scene.terrain.terrain_levels = torch.tensor(
+            [6] * n_l6 + [7 + (i % 2) for i in range(n_l78)] + [9] * n_l9,
+            dtype=torch.long,
+        )
+        term.reset()
+        cmd = term.command
+        l6_cmd = cmd[:n_l6]
+        l78_cmd = cmd[n_l6 : n_l6 + n_l78]
+        l9_cmd = cmd[n_l6 + n_l78 :]
+        l9_exempt = term.had_disruptive_burst[n_l6 + n_l78 :]
+
+        # 1) L6 (18 cm) and L7-L8 (20-22 cm) both get strong pure-straight [1.05, 1.50] exposure
+        l6_fast = (l6_cmd[:, 0] >= 1.05) & (l6_cmd[:, 1].abs() <= 0.05) & (l6_cmd[:, 2].abs() <= 0.05)
+        l78_fast = (l78_cmd[:, 0] >= 1.05) & (l78_cmd[:, 1].abs() <= 0.05) & (l78_cmd[:, 2].abs() <= 0.05)
+        self.assertGreater(int(l6_fast.sum()), int(0.14 * n_l6))
+        self.assertGreater(int(l78_fast.sum()), int(0.08 * n_l78))
+        self.assertTrue(bool((l78_cmd[:, 0] <= 1.501).all()))
+        self.assertTrue(bool((l78_cmd[:, 0] >= -1.0e-6).all()))
+
+        # 2) L9 (24-25 cm) gets demotion-exempt pure-straight [1.00, 1.35] drills while base L9 stays <= 0.85
+        l9_fast = (l9_cmd[:, 0] > 0.851) & (l9_cmd[:, 1].abs() <= 0.05) & (l9_cmd[:, 2].abs() <= 0.05)
+        self.assertGreater(int(l9_fast.sum()), 15)
+        self.assertTrue(bool(((l9_cmd[l9_fast, 0] >= 0.999) & (l9_cmd[l9_fast, 0] <= 1.351)).all()))
+        self.assertTrue(bool(l9_exempt[l9_fast].all()))
+        self.assertFalse(bool(l9_exempt[~l9_fast].any()))
+        self.assertTrue(bool((l9_cmd[:, 0] >= -1.0e-6).all()))
+
+        # 3) Coupled commands (nonzero vy or wz) stay strictly capped <= 0.80 across ALL levels
+        coupled = (cmd[:, 1].abs() > 0.05) | (cmd[:, 2].abs() > 0.05)
+        self.assertGreater(int(coupled.sum()), 80)
+        self.assertTrue(bool((cmd[coupled, 0].abs() <= 0.801).all()))
 
 
 if __name__ == "__main__":

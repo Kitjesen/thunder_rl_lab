@@ -3385,7 +3385,7 @@ class FullContractTest(unittest.TestCase):
             STAIR_UP_HIGH_LEVEL_MIN_LEVEL,
             VERSION,
         )
-        self.assertEqual(VERSION, "0.1.19")
+        self.assertEqual(VERSION, "0.1.20")
         self.assertAlmostEqual(MIRROR_LOSS_L1_SCALE, 0.07, places=6)
         self.assertEqual(STAIR_UP_COMMAND_RANGES["lin_vel_x"], (-0.75, 1.50))
         self.assertEqual(STAIR_DOWN_COMMAND_RANGES["lin_vel_x"], (-0.75, 1.35))
@@ -3965,6 +3965,8 @@ class FullContractTest(unittest.TestCase):
             FRESH_HILL_HOLD_LEG_VEL_SCALE,
             MIN_LEARNING_RATE,
             STAIR_UP_HIGH_LEVEL_ANCHOR_FRACTION,
+            STAIR_UP_L9_FAST_STRAIGHT_PROB,
+            STAIR_UP_LOW_LEVEL_FAST_STRAIGHT_MAX_LEVEL,
             STAIR_UP_LOW_LEVEL_FAST_STRAIGHT_PROB,
             STUDENT_DISTILL_TEACHER_RATIO,
             WARMSTART_DESIRED_KL_INIT,
@@ -3983,7 +3985,9 @@ class FullContractTest(unittest.TestCase):
         self.assertAlmostEqual(FRESH_HILL_HOLD_LEG_VEL_SCALE, 0.0, places=6)
         self.assertAlmostEqual(FRESH_HEIGHT_CLIMB_UPPER_TOL_M, 0.035, places=6)
         self.assertAlmostEqual(FRESH_BASE_BELLY_CONTACT_WEIGHT, -3.5, places=6)
-        self.assertAlmostEqual(STAIR_UP_LOW_LEVEL_FAST_STRAIGHT_PROB, 0.0, places=6)
+        self.assertAlmostEqual(STAIR_UP_LOW_LEVEL_FAST_STRAIGHT_PROB, 0.28, places=6)
+        self.assertEqual(STAIR_UP_LOW_LEVEL_FAST_STRAIGHT_MAX_LEVEL, 8)
+        self.assertAlmostEqual(STAIR_UP_L9_FAST_STRAIGHT_PROB, 0.14, places=6)
         self.assertAlmostEqual(STAIR_UP_HIGH_LEVEL_ANCHOR_FRACTION, 0.18, places=6)
         self.assertAlmostEqual(STUDENT_DISTILL_TEACHER_RATIO, 0.40, places=6)
         runner_cfg = ThunderFreshMoeCtsRunnerCfg()
