@@ -133,6 +133,14 @@ class ThunderSymmetryMapper:
             cmd_pass = critic_obs[..., 9].abs() >= float(min_speed_mps)
             if float(min_yaw_rad_s) > 0.0:
                 cmd_pass = cmd_pass | (critic_obs[..., 11].abs() >= float(min_yaw_rad_s))
+                # v0.0.19u: Mirror pure spot-yaw (vx~0, vy~0, |wz|>=0.20) on planar ground so +-0.3..+-1.4 rad/s
+                # has exact L/R symmetry (kills one-sided +0.3..+0.6 freeze & diagonal lift asymmetry, 0% stair-turn leakage!).
+                pure_yaw_planar = (
+                    (critic_obs[..., 9].abs() < 0.08)
+                    & (critic_obs[..., 10].abs() < 0.08)
+                    & (critic_obs[..., 11].abs() >= 0.20)
+                )
+                cmd_pass = cmd_pass | pure_yaw_planar
             if float(min_lat_mps) > 0.0:
                 cmd_pass = cmd_pass | (critic_obs[..., 10].abs() >= float(min_lat_mps))
             is_planar = is_planar & cmd_pass

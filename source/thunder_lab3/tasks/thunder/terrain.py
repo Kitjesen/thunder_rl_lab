@@ -28,6 +28,7 @@ from .config import (
 from .terrain_builders import (
     boxes_amplitude,
     build_bounded_boxes_mesh,
+    build_corridor_slope_mesh,
     build_corridor_stairs_mesh,
     build_crossfall_mesh,
     build_moguls_wave_mesh,
@@ -141,6 +142,16 @@ def corridor_stairs_terrain(difficulty, cfg):
         step_height_jitter=float(getattr(cfg, "step_height_jitter", 0.0)),
         rng=rng,
         max_stair_run=float(getattr(cfg, "max_stair_run", 4.80)),
+    )
+    return [mesh], origin
+
+
+def corridor_slope_terrain(difficulty, cfg):
+    mesh, origin = build_corridor_slope_mesh(
+        size=tuple(float(v) for v in cfg.size),
+        difficulty=difficulty,
+        inverted=bool(getattr(cfg, "inverted", True)),
+        slope_deg_range=tuple(float(v) for v in getattr(cfg, "slope_deg_range", (4.0, 42.0))),
     )
     return [mesh], origin
 
@@ -589,7 +600,7 @@ def fresh_terrain_cfg():
             "single_curb_step": ThunderMeshTerrainCfg(
                 proportion=p["single_curb_step"],
                 function=single_curb_step_terrain,
-                curb_height_range=(0.05, 0.22),
+                curb_height_range=(0.08, 0.40),
             ),
             "ramp_jump_drop": ThunderMeshTerrainCfg(
                 proportion=p["ramp_jump_drop"],
@@ -638,25 +649,17 @@ def fresh_terrain_cfg():
                 swell_range=(0.015, 0.045),
                 border_width=0.25,
             ),
-            "hf_pyramid_slope": ThunderHybridPyramidSlopeTerrainCfg(
+            "hf_pyramid_slope": ThunderMeshTerrainCfg(
                 proportion=p["hf_pyramid_slope"],
-                border_width=0.25,
-                slope_range=(0.0, math.tan(math.radians(40.0))),
-                platform_width=2.0,
-                function=pyramid_slope,
-                hybrid_rough_slope=True,
-                rough_slope_deg_range=(0.0, 35.0),
-                rough_bump_range=(0.012, 0.038),
+                function=corridor_slope_terrain,
+                inverted=False,
+                slope_deg_range=(4.0, 42.0),
             ),
-            "hf_pyramid_slope_inv": ThunderHybridInvertedPyramidSlopeTerrainCfg(
+            "hf_pyramid_slope_inv": ThunderMeshTerrainCfg(
                 proportion=p["hf_pyramid_slope_inv"],
-                border_width=0.25,
-                slope_range=(0.0, math.tan(math.radians(40.0))),
-                platform_width=2.0,
-                function=pyramid_slope,
-                hybrid_rough_slope=True,
-                rough_slope_deg_range=(0.0, 35.0),
-                rough_bump_range=(0.012, 0.038),
+                function=corridor_slope_terrain,
+                inverted=True,
+                slope_deg_range=(4.0, 42.0),
             ),
             "crossfall": ThunderMeshTerrainCfg(
                 proportion=p["crossfall"],

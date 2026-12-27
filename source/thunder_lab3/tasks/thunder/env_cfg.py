@@ -71,7 +71,12 @@ from .config import (
     FLAT_STAND_ANCHOR_DRIFT_WEIGHT,
     FLAT_STAND_ANCHOR_MAX_PENALTY,
     FLAT_STAND_ANCHOR_POS_EPS_M,
+    FLAT_BRAKE_LOOKAHEAD_S,
+    FLAT_BRAKE_POWER_CAP_W,
     FLAT_STAND_ANCHOR_POS_SCALE_M,
+    FLAT_STAND_ANCHOR_SLOPE_POS_SCALE_M,
+    FLAT_STAND_ANCHOR_SLOPE_SCALE,
+    FLAT_STAND_ANCHOR_SLOPE_SHOVE_TILT_DEG,
     FLAT_STAND_ANCHOR_SETTLE_S,
     FLAT_STAND_ANCHOR_YAW_WEIGHT,
     FLAT_HIGHSPEED_HIP_MIN_SCALE,
@@ -105,6 +110,10 @@ from .config import (
     FLAT_VEL_STALL_VX_WHEEL_BOOST_WEIGHT,
     FLAT_VEL_STALL_VY_PROGRESS_RATIO,
     FLAT_WHEEL_TORQUE_FIGHT_WEIGHT,
+    FLAT_LIN_VEL_Z_TRANSIENT_SCALE,
+    FLAT_TRANSIENT_LEG_VEL_SCALE,
+    FLAT_TRANSIENT_POSTURE_SCALE,
+    FLAT_WHEEL_TORQUE_FIGHT_TRANSIENT_MIN_GATE,
     FLAT_WHEEL_TORQUE_FIGHT_YAW_STD,
     FLAT_WHEEL_TORQUE_STAND_FIGHT_SCALE,
     FLAT_WHEEL_TORQUE_STAND_MEAN_EPS_NM,
@@ -135,6 +144,8 @@ from .config import (
     FRESH_HEIGHT_MAX_REF_LAG,
     FRESH_HEIGHT_MAX_REF_SPEED,
     FRESH_HEIGHT_MIN_NORMAL_COS,
+    FRESH_HEIGHT_SLOPE_CROUCH_BONUS_M,
+    FRESH_HEIGHT_STAIR_CROUCH_BONUS_M,
     FRESH_HEIGHT_STAIR_YAW_UP_BONUS_M,
     FRESH_HEIGHT_TOLERANCE,
     FRESH_HIP_DEADBAND_RAD,
@@ -172,6 +183,21 @@ from .config import (
     FRESH_SCREE_POSTURE_SCALE,
     FRESH_SCREE_SYMMETRY_SCALE,
     FRESH_SLOPE_POSTURE_SCALE,
+    KNEE_COLLAPSE_STEEP_SLOPE_MIN_CALF_RAD,
+    REGEN_SLOPE_BUS_THRESHOLD_W,
+    REGEN_SLOPE_JOINT_THRESHOLD_W,
+    REGEN_FLAT_BUS_SCALE_W,
+    REGEN_FLAT_BUS_THRESHOLD_W,
+    REGEN_FLAT_JOINT_SCALE_W,
+    REGEN_FLAT_JOINT_THRESHOLD_W,
+    REGEN_FLAT_OVP_SCALE_W,
+    REGEN_FLAT_OVP_THRESHOLD_W,
+    REGEN_FLAT_OVP_WEIGHT,
+    REGEN_SLOPE_OVP_THRESHOLD_W,
+    SLOPE_POSTURE_PITCH_CLAMP_RAD,
+    SLOPE_POSTURE_PITCH_COMP_FRONT,
+    SLOPE_POSTURE_PITCH_COMP_REAR,
+    STEEP_SLOPE_HF_MIN_LEG_CLR_M,
     FRESH_SLOPE_WHEEL_AIR_SCALE,
     FRESH_SMOOTH_LEG_VEL_SCALE,
     FRESH_SMOOTH_SYMMETRY_HIGHSPEED_FLOOR,
@@ -182,6 +208,23 @@ from .config import (
     FRESH_SMOOTH_SYMMETRY_PURE_YAW_FLOOR,
     FRESH_SMOOTH_SYMMETRY_WEIGHT,
     FRESH_SMOOTH_WHEEL_AIR_WEIGHT,
+    FLAT_ANTI_FLING_AXLE_DEADBAND_M,
+    FLAT_ANTI_FLING_CALF_DEADBAND_RAD,
+    FLAT_ANTI_FLING_CALF_LOAD_SLOPE,
+    FLAT_ANTI_FLING_CALF_UP_DEADBAND_RAD,
+    FLAT_ANTI_FLING_MAX_PENALTY,
+    FLAT_ANTI_FLING_SCALE_RAD,
+    FLAT_ANTI_FLING_SCISSOR_DEADBAND_M,
+    FLAT_ANTI_FLING_SCISSOR_WEIGHT,
+    FLAT_ANTI_FLING_SHEAR_DEADBAND_M,
+    FLAT_ANTI_FLING_SHEAR_WEIGHT,
+    FLAT_ANTI_FLING_THIGH_DEADBAND_RAD,
+    FLAT_ANTI_FLING_WB_DEADBAND_M,
+    FLAT_ANTI_FLING_WB_NOM_M,
+    FLAT_ANTI_FLING_WB_SCALE_M,
+    FLAT_ANTI_FLING_WB_WEIGHT,
+    FLAT_ANTI_FLING_WEIGHT,
+    FRESH_STAIR_LATERAL_MAX_ROLL_DEG,
     FRESH_STAIR_YAW_MAX_ROLL_DEG,
     FRESH_STAIRS_DOWN_POSTURE_SCALE,
     FRESH_STAIRS_DOWN_SYMMETRY_SCALE,
@@ -294,6 +337,7 @@ from .config import (
     PURE_YAW_SLOPE_SCALE,
     PURE_YAW_STAIR_MAX_LIFT_M,
     PURE_YAW_STAIR_MIN_WZ_RAD_S,
+    PURE_YAW_STAIR_LATERAL_SCALE,
     PURE_YAW_STAIR_MOVING_SCALE,
     PURE_YAW_STAIR_SCALE,
     PURE_YAW_STAIR_TARGET_LIFT_M,
@@ -326,6 +370,8 @@ from .config import (
     REGEN_POWER_BARRIER_WEIGHT,
     REGEN_STAIRS_DOWN_BUS_THRESHOLD_W,
     REGEN_STAIRS_DOWN_JOINT_THRESHOLD_W,
+    REGEN_STAIRS_DOWN_OVP_THRESHOLD_W,
+    REGEN_STAIRS_DOWN_TERRAIN_SCALE,
     REGEN_STAIRS_DOWN_TRANSIENT_SCALE,
     REGEN_STAIR_TURN_SCALE,
     SCREE_POSTURE_PITCH_COMP_FRONT,
@@ -353,11 +399,16 @@ from .config import (
     STAIR_RISER_IMPACT_THRESHOLD_N,
     STAIR_RISER_IMPACT_WEIGHT,
     STAIR_STALL_BOULDER_LOG_SCALE,
+    STAIR_STALL_RAMP_DROP_SCALE,
+    STAIR_STALL_LATERAL_MIN_VY_MPS,
+    STAIR_STALL_LATERAL_SCALE,
+    STAIR_STALL_LATERAL_TARGET_RATIO,
     STAIR_STALL_MIN_CMD_MPS,
     STAIR_STALL_PENALTY_WEIGHT,
     STAIR_STALL_SCREE_SCALE,
     STAIR_STALL_SLOPE_PROGRESS_RATIO,
     STAIR_STALL_SLOPE_UP_SCALE,
+    STAIR_STALL_STAIRS_DOWN_SCALE,
     STAIR_STALL_STAIRS_UP_SCALE,
     STAIR_STALL_TARGET_PROGRESS_RATIO,
     STAIR_STANDSTILL_AIR_WHEEL_WEIGHT,
@@ -414,6 +465,18 @@ from .config import (
     STAIR_UPRIGHT_TARGET_LAG_M,
     STAIR_UPRIGHT_TARGET_ROLL_DEG,
     STAIR_UPRIGHT_UP_FRONT_H_STD_M,
+    STAIR_POSTURE_DIRECT_DOWN_CALF_SCALE_RAD,
+    STAIR_POSTURE_DIRECT_DOWN_LAG_SCALE_M,
+    STAIR_POSTURE_DIRECT_DOWN_MIN_REAR_CALF_RAD,
+    STAIR_POSTURE_DIRECT_DOWN_MIN_REAR_LAG_M,
+    STAIR_POSTURE_DIRECT_DOWN_MIN_REAR_THIGH_RAD,
+    STAIR_POSTURE_DIRECT_DOWN_THIGH_SCALE_RAD,
+    STAIR_POSTURE_DIRECT_MAX_PENALTY,
+    STAIR_POSTURE_DIRECT_UP_CALF_SCALE_RAD,
+    STAIR_POSTURE_DIRECT_UP_MAX_REAR_CALF_RAD,
+    STAIR_POSTURE_DIRECT_WEIGHT,
+    STAIR_UPRIGHT_UP_MAX_REAR_CALF_RAD,
+    STAIR_UPRIGHT_UP_REAR_CALF_STD_RAD,
     STAIR_UPRIGHT_UP_TARGET_FRONT_H_M,
     STAIRS_DOWN_EMERGENCY_PITCH_DEG,
     STAIRS_DOWN_ENDO_BRAKE_MAX_PENALTY,
@@ -473,7 +536,19 @@ from .config import (
     YAW_STALL_FLAT_ARC_SCALE,
     YAW_STALL_FLAT_ARC_WHEEL_DIFF_GAIN,
     YAW_STALL_FLAT_ARC_WHEEL_DIFF_WEIGHT,
+    STAIRS_UP_TRACK_CAP_HIGH_MPS,
+    STAIRS_UP_TRACK_CAP_LOW_MPS,
+    STAIRS_UP_WHEELIE_AIR_PITCH_DEG,
+    STAIRS_UP_WHEELIE_GUARD_WEIGHT,
+    STAIRS_UP_WHEELIE_MAX_PENALTY,
+    STAIR_RISER_SNAG_RECOVERY_WEIGHT,
+    STAIRS_UP_WHEELIE_PITCH_DEG,
+    WHEEL_TORQUE_SLOPE_STAND_SCALE,
     YAW_STALL_FLAT_HIGH_YAW_SCALE,
+    YAW_STALL_FLAT_PURE_SCALE,
+    YAW_STALL_FLAT_PURE_WHEEL_DIFF_GAIN,
+    YAW_STALL_FLAT_PURE_WHEEL_DIFF_MIN_RAD_S,
+    YAW_STALL_FLAT_PURE_WHEEL_DIFF_WEIGHT,
     YAW_STALL_MAX_LIN_CMD_MPS,
     YAW_STALL_MIN_CMD_RAD_S,
     YAW_STALL_PENALTY_WEIGHT,
@@ -605,7 +680,27 @@ class FreshRewardsCfg(RewardsCfg):
                 'stair_turn_scale':FRESH_ANG_VEL_XY_STAIR_TURN_SCALE,
                 'emergency_pitch_deg':STAIRS_DOWN_EMERGENCY_PITCH_DEG})
     flat_lin_vel_z_l2=RewardTermCfg(func=mdp.flat_lin_vel_z_l2,weight=FRESH_FLAT_LIN_VEL_Z_WEIGHT,
-        params={'shove_tilt_deg':FLAT_ROLLING_LOCK_SHOVE_TILT_DEG})
+        params={'command_name':'base_velocity','shove_tilt_deg':FLAT_ROLLING_LOCK_SHOVE_TILT_DEG,
+                'transient_scale':FLAT_LIN_VEL_Z_TRANSIENT_SCALE})
+    flat_anti_fling_l2=RewardTermCfg(func=mdp.flat_anti_fling_l2,weight=FLAT_ANTI_FLING_WEIGHT,
+        params={'asset_cfg':THIGH_CALF,'wheel_asset_cfg':WHEEL_SLIP_ROBOT,'command_name':'base_velocity',
+                'thigh_deadband_rad':FLAT_ANTI_FLING_THIGH_DEADBAND_RAD,
+                'calf_deadband_rad':FLAT_ANTI_FLING_CALF_DEADBAND_RAD,
+                'calf_up_deadband_rad':FLAT_ANTI_FLING_CALF_UP_DEADBAND_RAD,
+                'calf_load_slope':FLAT_ANTI_FLING_CALF_LOAD_SLOPE,
+                'scale_rad':FLAT_ANTI_FLING_SCALE_RAD,
+                'wheelbase_nom_m':FLAT_ANTI_FLING_WB_NOM_M,
+                'wheelbase_deadband_m':FLAT_ANTI_FLING_WB_DEADBAND_M,
+                'wheelbase_scale_m':FLAT_ANTI_FLING_WB_SCALE_M,
+                'axle_deadband_m':FLAT_ANTI_FLING_AXLE_DEADBAND_M,
+                'shear_deadband_m':FLAT_ANTI_FLING_SHEAR_DEADBAND_M,
+                'scissor_deadband_m':FLAT_ANTI_FLING_SCISSOR_DEADBAND_M,
+                'wheelbase_weight':FLAT_ANTI_FLING_WB_WEIGHT,
+                'shear_weight':FLAT_ANTI_FLING_SHEAR_WEIGHT,
+                'scissor_weight':FLAT_ANTI_FLING_SCISSOR_WEIGHT,
+                'flat_lateral_min_vy':FLAT_ROLLING_LOCK_MAX_VY_MPS,
+                'shove_tilt_deg':FLAT_ROLLING_LOCK_SHOVE_TILT_DEG,
+                'max_penalty':FLAT_ANTI_FLING_MAX_PENALTY})
     joint_acc_l2=RewardTermCfg(func=mdp.clipped_leg_joint_acc_l2,weight=FRESH_LEG_JOINT_ACC_L2_WEIGHT,
         params={'asset_cfg':LEGS,'command_name':'base_velocity',
                 'stair_turn_scale':LEG_ACTION_STAIR_TURN_SCALE,
@@ -632,7 +727,11 @@ class FreshRewardsCfg(RewardsCfg):
         params={'command_name':'base_velocity','std':FRESH_TRACK_LIN_STD,
                 'wide_std':FRESH_TRACK_LIN_WIDE_STD,'wide_weight':FRESH_TRACK_LIN_WIDE_WEIGHT,
                 'wide_min_cmd':FRESH_TRACK_LIN_WIDE_MIN_CMD_MPS,
-                'stairs_up_scale':FRESH_TRACK_LIN_STAIRS_UP_SCALE})
+                'stairs_up_scale':FRESH_TRACK_LIN_STAIRS_UP_SCALE,
+                'stairs_up_cap_low_mps':STAIRS_UP_TRACK_CAP_LOW_MPS,
+                'stairs_up_cap_high_mps':STAIRS_UP_TRACK_CAP_HIGH_MPS,
+                'flat_brake_power_cap_w':FLAT_BRAKE_POWER_CAP_W,
+                'flat_brake_lookahead_s':FLAT_BRAKE_LOOKAHEAD_S})
     track_ang_vel_z_exp=RewardTermCfg(func=mdp.track_ang_vel_z_dual_exp,weight=FRESH_TRACK_YAW_WEIGHT,
         params={'command_name':'base_velocity','std':FRESH_TRACK_YAW_STD,
                 'wide_std':FRESH_TRACK_YAW_WIDE_STD,'wide_weight':FRESH_TRACK_YAW_WIDE_WEIGHT,
@@ -655,7 +754,17 @@ class FreshRewardsCfg(RewardsCfg):
                 'non_smooth_deadband_nm':HIP_TORQUE_NON_SMOOTH_DEADBAND_NM,
                 'transient_scale':HIP_TORQUE_TRANSIENT_SCALE,
                 'max_penalty':HIP_TORQUE_DEADBAND_MAX_PENALTY})
-    wheel_torques_l2=RewardTermCfg(func=lab_mdp.joint_torques_l2,weight=FRESH_WHEEL_TORQUES_L2_WEIGHT,params={'asset_cfg':WHEELS})
+    wheel_torques_l2=RewardTermCfg(func=mdp.terrain_aware_wheel_torques_l2,weight=FRESH_WHEEL_TORQUES_L2_WEIGHT,
+        params={'asset_cfg':WHEELS,'command_name':'base_velocity','slope_stand_scale':WHEEL_TORQUE_SLOPE_STAND_SCALE})
+    stairs_up_wheelie_guard_l2=RewardTermCfg(func=mdp.stairs_up_wheelie_guard_l2,weight=STAIRS_UP_WHEELIE_GUARD_WEIGHT,
+        params={'asset_cfg':WHEELS,'sensor_cfg':WHEEL_CONTACTS,'command_name':'base_velocity',
+                'force_threshold':FRESH_WHEEL_CONTACT_THRESHOLD_N,'axis_signs':URDF_WHEEL_AXIS_SIGNS,
+                'pitch_deg':STAIRS_UP_WHEELIE_PITCH_DEG,'air_pitch_deg':STAIRS_UP_WHEELIE_AIR_PITCH_DEG,
+                'max_penalty':STAIRS_UP_WHEELIE_MAX_PENALTY})
+    stair_riser_snag_recovery_bonus=RewardTermCfg(func=mdp.stair_riser_snag_recovery_bonus,weight=STAIR_RISER_SNAG_RECOVERY_WEIGHT,
+        params={'asset_cfg':SceneEntityCfg('robot',body_names=list(WHEEL_BODIES),preserve_order=True),
+                'sensor_cfg':WHEEL_CONTACTS,'command_name':'base_velocity',
+                'force_threshold':FRESH_WHEEL_CONTACT_THRESHOLD_N})
     flat_wheel_torque_fight_l2=RewardTermCfg(func=mdp.flat_wheel_torque_fight_l2,weight=FLAT_WHEEL_TORQUE_FIGHT_WEIGHT,
         params={'asset_cfg':WHEELS,'command_name':'base_velocity','axis_signs':URDF_WHEEL_AXIS_SIGNS,
                 'lateral_std':FRESH_HIP_LATERAL_STD,
@@ -663,7 +772,8 @@ class FreshRewardsCfg(RewardsCfg):
                 'stand_fight_scale':FLAT_WHEEL_TORQUE_STAND_FIGHT_SCALE,
                 'stand_mean_torque_scale':FLAT_WHEEL_TORQUE_STAND_MEAN_SCALE,
                 'stand_mean_huber_scale':FLAT_WHEEL_TORQUE_STAND_MEAN_HUBER_SCALE,
-                'stand_mean_eps_nm':FLAT_WHEEL_TORQUE_STAND_MEAN_EPS_NM})
+                'stand_mean_eps_nm':FLAT_WHEEL_TORQUE_STAND_MEAN_EPS_NM,
+                'transient_min_gate':FLAT_WHEEL_TORQUE_FIGHT_TRANSIENT_MIN_GATE})
     joint_power=RewardTermCfg(func=mdp.asymmetric_joint_power,weight=FRESH_JOINT_POWER_WEIGHT,
         params={'asset_cfg':LEGS,'neg_power_scale':FRESH_JOINT_NEG_POWER_SCALE})
     joint_pos_limits=RewardTermCfg(func=lab_mdp.joint_pos_limits,weight=FRESH_JOINT_POS_LIMITS_WEIGHT,params={'asset_cfg':LEGS})
@@ -824,7 +934,9 @@ class FreshRewardsCfg(RewardsCfg):
     # Deadbanded anti-rearing & roll guard: free up to 48 deg pitch / 10 deg roll (38 deg during mid-stair yaw turns).
     excess_tilt_l2=RewardTermCfg(func=mdp.excess_tilt_l2,weight=FRESH_EXCESS_TILT_WEIGHT,
         params={'max_pitch_deg':FRESH_MAX_PITCH_DEG,'max_roll_deg':FRESH_MAX_ROLL_DEG,
-                'stair_yaw_max_roll_deg':FRESH_STAIR_YAW_MAX_ROLL_DEG,'command_name':'base_velocity'})
+                'stair_yaw_max_roll_deg':FRESH_STAIR_YAW_MAX_ROLL_DEG,
+                'stair_lat_max_roll_deg':FRESH_STAIR_LATERAL_MAX_ROLL_DEG,
+                'command_name':'base_velocity'})
     # Flat-only gimbal body levelness (L2 + deadbanded L1 above 0.5 deg, auto-released >16 deg shove; 0 on slopes/steps).
     flat_orientation_l2=RewardTermCfg(func=mdp.flat_orientation_l2,weight=FRESH_FLAT_ORIENTATION_L2_WEIGHT,
         params={'l1_scale':FRESH_FLAT_ORIENTATION_L1_SCALE,
@@ -848,6 +960,10 @@ class FreshRewardsCfg(RewardsCfg):
                 'scree_scale':FRESH_SCREE_POSTURE_SCALE,
                 'scree_pitch_comp_front':SCREE_POSTURE_PITCH_COMP_FRONT,
                 'scree_pitch_comp_rear':SCREE_POSTURE_PITCH_COMP_REAR,
+                'slope_pitch_comp_front':SLOPE_POSTURE_PITCH_COMP_FRONT,
+                'slope_pitch_comp_rear':SLOPE_POSTURE_PITCH_COMP_REAR,
+                'slope_pitch_clamp_rad':SLOPE_POSTURE_PITCH_CLAMP_RAD,
+                'flat_transient_scale':FLAT_TRANSIENT_POSTURE_SCALE,
                 'emergency_pitch_deg':STAIRS_DOWN_EMERGENCY_PITCH_DEG})
     smooth_leg_symmetry_l2=RewardTermCfg(func=mdp.smooth_leg_symmetry_l2,weight=FRESH_SMOOTH_SYMMETRY_WEIGHT,
         params={'command_name':'base_velocity','asset_cfg':LEGS,'lateral_std':FRESH_SMOOTH_SYMMETRY_LAT_STD,
@@ -891,6 +1007,9 @@ class FreshRewardsCfg(RewardsCfg):
                 'yaw_weight':FLAT_STAND_ANCHOR_YAW_WEIGHT,
                 'settle_s':FLAT_STAND_ANCHOR_SETTLE_S,
                 'shove_tilt_deg':FLAT_ROLLING_LOCK_SHOVE_TILT_DEG,
+                'slope_shove_tilt_deg':FLAT_STAND_ANCHOR_SLOPE_SHOVE_TILT_DEG,
+                'slope_scale':FLAT_STAND_ANCHOR_SLOPE_SCALE,
+                'slope_pos_scale_m':FLAT_STAND_ANCHOR_SLOPE_POS_SCALE_M,
                 'max_penalty':FLAT_STAND_ANCHOR_MAX_PENALTY})
     steep_slope_sprawl_guard_l2=RewardTermCfg(func=mdp.steep_slope_sprawl_guard_l2,
         weight=STEEP_SLOPE_SPRAWL_GUARD_WEIGHT,
@@ -899,12 +1018,14 @@ class FreshRewardsCfg(RewardsCfg):
                 'max_rear_reach_m':STEEP_SLOPE_MAX_REAR_REACH_M,
                 'min_leg_clr_m':STEEP_SLOPE_MIN_LEG_CLR_M,
                 'scale_m':STEEP_SLOPE_SPRAWL_SCALE_M,
-                'max_penalty':STEEP_SLOPE_SPRAWL_MAX_PENALTY})
+                'max_penalty':STEEP_SLOPE_SPRAWL_MAX_PENALTY,
+                'hf_slope_min_leg_clr_m':STEEP_SLOPE_HF_MIN_LEG_CLR_M})
     leg_joint_vel_l2=RewardTermCfg(func=mdp.smooth_terrain_leg_vel_l2,weight=FRESH_LEG_JOINT_VEL_L2_WEIGHT,
         params={'asset_cfg':LEGS,'smooth_scale':FRESH_SMOOTH_LEG_VEL_SCALE,
                 'flat_only_scale':FRESH_FLAT_ONLY_LEG_VEL_SCALE,
                 'flat_lateral_min_vy':FLAT_ROLLING_LOCK_MAX_VY_MPS,
                 'flat_lateral_scale':FRESH_FLAT_LATERAL_LEG_VEL_SCALE,
+                'flat_transient_scale':FLAT_TRANSIENT_LEG_VEL_SCALE,
                 'shove_tilt_deg':FLAT_ROLLING_LOCK_SHOVE_TILT_DEG,
                 'command_name':'base_velocity','pure_yaw_scale':FRESH_PURE_YAW_LEG_VEL_SCALE})
     smooth_wheel_airborne=RewardTermCfg(func=mdp.smooth_terrain_wheel_airborne,weight=FRESH_SMOOTH_WHEEL_AIR_WEIGHT,
@@ -926,6 +1047,7 @@ class FreshRewardsCfg(RewardsCfg):
                 'stair_target_lift_m':PURE_YAW_STAIR_TARGET_LIFT_M,
                 'stair_max_lift_m':PURE_YAW_STAIR_MAX_LIFT_M,
                 'stair_moving_scale':PURE_YAW_STAIR_MOVING_SCALE,
+                'stair_lat_scale':PURE_YAW_STAIR_LATERAL_SCALE,
                 'lateral_scale':OMNI_TROT_LATERAL_SCALE,
                 'min_lat_cmd':OMNI_TROT_MIN_VY_MPS,
                 'min_freq_hz':OMNI_TROT_MIN_FREQ_HZ,
@@ -980,10 +1102,15 @@ class FreshRewardsCfg(RewardsCfg):
         params={'command_name':'base_velocity','min_cmd_mps':STAIR_STALL_MIN_CMD_MPS,
                 'target_progress_ratio':STAIR_STALL_TARGET_PROGRESS_RATIO,
                 'stairs_up_scale':STAIR_STALL_STAIRS_UP_SCALE,
+                'stairs_down_scale':STAIR_STALL_STAIRS_DOWN_SCALE,
                 'scree_scale':STAIR_STALL_SCREE_SCALE,
                 'slope_up_scale':STAIR_STALL_SLOPE_UP_SCALE,
                 'boulder_log_scale':STAIR_STALL_BOULDER_LOG_SCALE,
-                'slope_target_progress_ratio':STAIR_STALL_SLOPE_PROGRESS_RATIO})
+                'ramp_drop_scale':STAIR_STALL_RAMP_DROP_SCALE,
+                'slope_target_progress_ratio':STAIR_STALL_SLOPE_PROGRESS_RATIO,
+                'lateral_min_vy_mps':STAIR_STALL_LATERAL_MIN_VY_MPS,
+                'lateral_target_ratio':STAIR_STALL_LATERAL_TARGET_RATIO,
+                'lateral_scale':STAIR_STALL_LATERAL_SCALE})
     stair_standstill_hold_l2=RewardTermCfg(func=mdp.stair_standstill_hold_l2,weight=STAIR_STANDSTILL_HOLD_WEIGHT,
         params={'asset_cfg':LEGS,'sensor_cfg':WHEEL_CONTACTS,'command_name':'base_velocity',
                 'force_threshold':FRESH_WHEEL_CONTACT_THRESHOLD_N,
@@ -1014,6 +1141,10 @@ class FreshRewardsCfg(RewardsCfg):
         params={'command_name':'base_velocity','min_yaw_cmd':YAW_STALL_MIN_CMD_RAD_S,
                 'max_lin_cmd':YAW_STALL_MAX_LIN_CMD_MPS,
                 'target_progress_ratio':YAW_STALL_TARGET_PROGRESS_RATIO,
+                'flat_pure_scale':YAW_STALL_FLAT_PURE_SCALE,
+                'flat_pure_wheel_diff_weight':YAW_STALL_FLAT_PURE_WHEEL_DIFF_WEIGHT,
+                'flat_pure_wheel_diff_min':YAW_STALL_FLAT_PURE_WHEEL_DIFF_MIN_RAD_S,
+                'flat_pure_wheel_diff_gain':YAW_STALL_FLAT_PURE_WHEEL_DIFF_GAIN,
                 'flat_high_yaw_scale':YAW_STALL_FLAT_HIGH_YAW_SCALE,
                 'stair_scale':YAW_STALL_STAIR_SCALE,
                 'stair_target_progress_ratio':YAW_STALL_STAIR_PROGRESS_RATIO,
@@ -1045,11 +1176,23 @@ class FreshRewardsCfg(RewardsCfg):
                 'linear_knee':REGEN_POWER_BARRIER_LINEAR_KNEE,
                 'max_penalty':REGEN_POWER_BARRIER_MAX_PENALTY,
                 'stairs_down_transient_scale':REGEN_STAIRS_DOWN_TRANSIENT_SCALE,
+                'stairs_down_terrain_scale':REGEN_STAIRS_DOWN_TERRAIN_SCALE,
+                'stairs_down_ovp_threshold_w':REGEN_STAIRS_DOWN_OVP_THRESHOLD_W,
                 'stair_turn_scale':REGEN_STAIR_TURN_SCALE,
                 'ovp_bus_threshold_w':REGEN_OVP_BUS_THRESHOLD_W,
                 'ovp_bus_scale_w':REGEN_OVP_BUS_SCALE_W,
                 'ovp_bus_weight':REGEN_OVP_BUS_WEIGHT,
-                'emergency_pitch_deg':STAIRS_DOWN_EMERGENCY_PITCH_DEG})
+                'emergency_pitch_deg':STAIRS_DOWN_EMERGENCY_PITCH_DEG,
+                'slope_total_threshold_w':REGEN_SLOPE_BUS_THRESHOLD_W,
+                'slope_joint_threshold_w':REGEN_SLOPE_JOINT_THRESHOLD_W,
+                'slope_ovp_threshold_w':REGEN_SLOPE_OVP_THRESHOLD_W,
+                'flat_total_threshold_w':REGEN_FLAT_BUS_THRESHOLD_W,
+                'flat_total_scale_w':REGEN_FLAT_BUS_SCALE_W,
+                'flat_joint_threshold_w':REGEN_FLAT_JOINT_THRESHOLD_W,
+                'flat_joint_scale_w':REGEN_FLAT_JOINT_SCALE_W,
+                'flat_ovp_threshold_w':REGEN_FLAT_OVP_THRESHOLD_W,
+                'flat_ovp_scale_w':REGEN_FLAT_OVP_SCALE_W,
+                'flat_ovp_weight':REGEN_FLAT_OVP_WEIGHT})
     knee_collapse_guard_l2=RewardTermCfg(func=mdp.knee_collapse_guard_l2,weight=KNEE_COLLAPSE_GUARD_L2_WEIGHT,
         params={'asset_cfg':CALVES,'thigh_asset_cfg':THIGHS,'min_calf_rad':KNEE_COLLAPSE_MIN_CALF_RAD,
                 'max_calf_rad':KNEE_COLLAPSE_MAX_CALF_RAD,
@@ -1063,6 +1206,7 @@ class FreshRewardsCfg(RewardsCfg):
                 'stairs_down_crash_min_calf_rad':KNEE_COLLAPSE_STAIRS_DOWN_CRASH_MIN_CALF_RAD,
                 'stairs_up_min_calf_rad':KNEE_COLLAPSE_STAIRS_UP_MIN_CALF_RAD,
                 'stairs_up_scale':KNEE_COLLAPSE_STAIRS_UP_SCALE,
+                'steep_slope_min_calf_rad':KNEE_COLLAPSE_STEEP_SLOPE_MIN_CALF_RAD,
                 'scree_min_calf_rad':KNEE_COLLAPSE_SCREE_MIN_CALF_RAD,
                 'scree_scale':KNEE_COLLAPSE_SCREE_SCALE,
                 'emergency_pitch_deg':STAIRS_DOWN_EMERGENCY_PITCH_DEG})
@@ -1095,7 +1239,22 @@ class FreshRewardsCfg(RewardsCfg):
                 'down_roll_std_deg':STAIR_UPRIGHT_DOWN_ROLL_STD_DEG,
                 'emergency_pitch_deg':STAIRS_DOWN_EMERGENCY_PITCH_DEG,
                 'up_target_front_h_m':STAIR_UPRIGHT_UP_TARGET_FRONT_H_M,
-                'up_front_h_std_m':STAIR_UPRIGHT_UP_FRONT_H_STD_M})
+                'up_front_h_std_m':STAIR_UPRIGHT_UP_FRONT_H_STD_M,
+                'up_max_rear_calf_rad':STAIR_UPRIGHT_UP_MAX_REAR_CALF_RAD,
+                'up_rear_calf_std_rad':STAIR_UPRIGHT_UP_REAR_CALF_STD_RAD})
+    stair_posture_direct_l2=RewardTermCfg(func=mdp.stair_posture_direct_l2,weight=STAIR_POSTURE_DIRECT_WEIGHT,
+        params={'asset_cfg':STAIR_POSTURE_BODIES,'thigh_asset_cfg':THIGHS,'calf_asset_cfg':CALVES,
+                'command_name':'base_velocity',
+                'up_max_rear_calf_rad':STAIR_POSTURE_DIRECT_UP_MAX_REAR_CALF_RAD,
+                'up_calf_scale_rad':STAIR_POSTURE_DIRECT_UP_CALF_SCALE_RAD,
+                'down_min_rear_lag_m':STAIR_POSTURE_DIRECT_DOWN_MIN_REAR_LAG_M,
+                'down_lag_scale_m':STAIR_POSTURE_DIRECT_DOWN_LAG_SCALE_M,
+                'down_min_rear_thigh_rad':STAIR_POSTURE_DIRECT_DOWN_MIN_REAR_THIGH_RAD,
+                'down_thigh_scale_rad':STAIR_POSTURE_DIRECT_DOWN_THIGH_SCALE_RAD,
+                'down_min_rear_calf_rad':STAIR_POSTURE_DIRECT_DOWN_MIN_REAR_CALF_RAD,
+                'down_calf_scale_rad':STAIR_POSTURE_DIRECT_DOWN_CALF_SCALE_RAD,
+                'emergency_pitch_deg':STAIRS_DOWN_EMERGENCY_PITCH_DEG,
+                'max_penalty':STAIR_POSTURE_DIRECT_MAX_PENALTY})
     ramp_flight_control_l2=RewardTermCfg(func=mdp.RampFlightAndLandingControl,weight=RAMP_FLIGHT_CONTROL_WEIGHT,
         params={'asset_cfg':LEGS,'sensor_cfg':WHEEL_CONTACTS,'command_name':'base_velocity',
                 'force_threshold':FRESH_WHEEL_CONTACT_THRESHOLD_N,
@@ -1132,6 +1291,7 @@ class FreshTerminationsCfg(TerminationsCfg):
         'upright_min_gz':BASE_CONTACT_UPRIGHT_MIN_GZ,
         'sensor_cfg':SceneEntityCfg('contact_forces',body_names='base_link')})
     corridor_tile_exit=TerminationTermCfg(func=mdp.corridor_tile_exit,time_out=True)
+    non_corridor_tile_exit=TerminationTermCfg(func=mdp.non_corridor_tile_exit,time_out=True)
     leg_contact=None
     body_inverted=TerminationTermCfg(func=mdp.body_inverted)
     stairs_down_endo_flip=TerminationTermCfg(func=mdp.stairs_down_endo_flip,
@@ -1175,6 +1335,8 @@ class ThunderNewposeEnvCfg(ManagerBasedRLEnvCfg):
     height_weight: float=0.
     height_options: object=None
     height_stair_yaw_up_bonus_m: float=0.
+    height_slope_crouch_bonus_m: float=0.
+    height_stair_crouch_bonus_m: float=0.
     hip_extra_weight: float=0.
     def __post_init__(self):
         self.scene.robot=robot_cfg()
@@ -1212,6 +1374,10 @@ class ThunderNewposeEnvCfg(ManagerBasedRLEnvCfg):
         if float(getattr(self, 'height_stair_yaw_up_bonus_m', 0.0)) > 0.0:
             height_params['stair_yaw_up_bonus_m']=float(getattr(self, 'height_stair_yaw_up_bonus_m', 0.0))
             height_params['command_name']='base_velocity'
+        if float(getattr(self, 'height_slope_crouch_bonus_m', 0.0)) > 0.0:
+            height_params['slope_crouch_bonus_m']=float(getattr(self, 'height_slope_crouch_bonus_m', 0.0))
+        if float(getattr(self, 'height_stair_crouch_bonus_m', 0.0)) > 0.0:
+            height_params['stair_crouch_bonus_m']=float(getattr(self, 'height_stair_crouch_bonus_m', 0.0))
         height_term=(RewardTermCfg(func=mdp.CroppedGroundHeight,weight=self.height_weight,
             params=height_params) if self.height_weight else None)
         self.height_options=options
@@ -1275,6 +1441,8 @@ class ThunderFreshEnvCfg(ThunderNewposeEnvCfg):
     gradual_boxes: bool=True
     height_weight: float=-1.
     height_stair_yaw_up_bonus_m: float=FRESH_HEIGHT_STAIR_YAW_UP_BONUS_M
+    height_slope_crouch_bonus_m: float=FRESH_HEIGHT_SLOPE_CROUCH_BONUS_M
+    height_stair_crouch_bonus_m: float=FRESH_HEIGHT_STAIR_CROUCH_BONUS_M
     height_options: object=mdp.HeightOptions(
         target_height=FRESH_TARGET_HEIGHT,tolerance=FRESH_HEIGHT_TOLERANCE,
         max_reference_speed=FRESH_HEIGHT_MAX_REF_SPEED,max_reference_lag=FRESH_HEIGHT_MAX_REF_LAG,

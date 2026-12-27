@@ -158,7 +158,8 @@ class SymmetryTests(unittest.TestCase):
         critic[0,11]=+2.0
         # 1: flat pure yaw -2.0 (>= 1.45) -> 1.0
         critic[1,11]=-2.0
-        # 2: flat stair-approach yaw +1.40 (< 1.45, max stair wz) -> 0.0 (zero stair leakage!)
+        # 2: flat moving stair-approach turn (vx=0.50, wz=+1.40 < 1.45) -> 0.0 (zero stair-turn leakage!)
+        critic[2,9]=0.50
         critic[2,11]=+1.40
         # 3: flat low-speed straight vx=0.80, wz=0.0 -> 0.0
         critic[3,9]=0.80

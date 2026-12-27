@@ -55,14 +55,24 @@ def clamp_and_normalize_terrain_shares(
     *,
     min_mult: float = DYNAMIC_TERRAIN_MIN_MULT,
     max_mult: float = DYNAMIC_TERRAIN_MAX_MULT,
+    allow_zero: bool = False,
 ) -> dict[str, float]:
-    """Clamp per-terrain multipliers to ``[min_mult, max_mult]`` and return normalized target shares."""
+    """Clamp per-terrain multipliers to ``[min_mult, max_mult]`` (preserving exact 0.0 when ``allow_zero=True``)."""
     mults = terrain_multipliers or {}
     raw: dict[str, float] = {}
     for name, cols in nominal_cols.items():
         if int(cols) <= 0:
             continue
-        m = _clamp_finite(mults.get(name, 1.0), min_mult, max_mult, 1.0)
+        v_raw = mults.get(name, 1.0)
+        if allow_zero:
+            try:
+                vf = float(v_raw)
+            except (TypeError, ValueError):
+                vf = 1.0
+            if math.isfinite(vf) and vf <= 0.0:
+                raw[name] = 0.0
+                continue
+        m = _clamp_finite(v_raw, min_mult, max_mult, 1.0)
         raw[name] = float(cols) * m
     total = sum(raw.values())
     if total <= 0.0:
@@ -182,12 +192,37 @@ def apply_static_terrain_shares(
     if lookup is None:
         return False
 
-    shares = clamp_and_normalize_terrain_shares(multipliers, nominal_cols)
+    shares = clamp_and_normalize_terrain_shares(
+        multipliers,
+        nominal_cols,
+        min_mult=DYNAMIC_TERRAIN_MIN_MULT,
+        max_mult=3.5,
+        allow_zero=True,
+    )
     col_names = [lookup.names[int(idx)] for idx in lookup.column_types.detach().cpu().tolist()]
     col_probs_list = terrain_shares_to_column_probs(shares, col_names)
-    env._thunder_dynamic_col_probs = torch.tensor(col_probs_list, dtype=torch.float32, device=env.device)
+    col_probs_t = torch.tensor(col_probs_list, dtype=torch.float32, device=env.device)
+    env._thunder_dynamic_col_probs = col_probs_t
     env._thunder_dynamic_col_types = lookup.column_types.to(device=env.device, dtype=torch.long)
     env._thunder_dynamic_terrain_shares = dict(shares)
+    # Immediately evacuate any initial envs placed on disabled (0.0-share) columns (e.g. mountain_platform_gap)
+    t_types = getattr(terrain, "terrain_types", None)
+    t_lvls = getattr(terrain, "terrain_levels", None)
+    t_origins = getattr(terrain, "terrain_origins", None)
+    e_origins = getattr(terrain, "env_origins", None)
+    if t_types is not None and t_lvls is not None and t_origins is not None and e_origins is not None:
+        if len(col_probs_t) > 0 and float(col_probs_t.sum()) > 0.0:
+            zero_mask = col_probs_t[t_types.long()] <= 0.0
+            if bool(zero_mask.any()):
+                z_ids = torch.nonzero(zero_mask, as_tuple=False).flatten()
+                new_cols = torch.multinomial(col_probs_t, len(z_ids), replacement=True).to(dtype=t_types.dtype)
+                t_types[z_ids] = new_cols
+                e_origins[z_ids] = t_origins[t_lvls[z_ids].long(), new_cols.long()]
+                if hasattr(env, "_reset_idx"):
+                    try:
+                        env._reset_idx(z_ids)
+                    except Exception:
+                        pass
 
     top_shares = sorted(shares.items(), key=lambda kv: -kv[1])[:6]
     share_str = ", ".join(f"{k}:{v*100:.1f}%" for k, v in top_shares)
@@ -409,6 +444,24 @@ def rebalance_reset_env_terrains(
     # Invalidate cached assigned terrain masks so reset_stair_aligned & curriculum stats see fresh assignments.
     if hasattr(terrain, "_assigned_terrain_masks"):
         terrain._assigned_terrain_masks = None
+    min_mu = getattr(env, "_thunder_env_min_mu", None)
+    f_term = getattr(env, "_thunder_floor_material_term", None)
+    if min_mu is not None and f_term is not None:
+        try:
+            slope_fam_ids = [i for i, nm in enumerate(terrain_names) if nm in ("hf_pyramid_slope", "hf_pyramid_slope_inv")]
+            if slope_fam_ids:
+                in_slp_mig = torch.zeros(len(mig_ids), device=device, dtype=torch.bool)
+                for sfid in slope_fam_ids:
+                    in_slp_mig |= (new_fams == sfid)
+                need_grip = in_slp_mig & (min_mu[mig_ids].to(device=device) < 0.85)
+                if bool(need_grip.any()):
+                    grip_ids = mig_ids[need_grip]
+                    em = getattr(env, "event_manager", None)
+                    params = dict(em.get_term_cfg("randomize_rigid_body_material").params) if em is not None else {}
+                    if params:
+                        f_term(env, grip_ids, **params)
+        except Exception:
+            pass
     return True
 
 
