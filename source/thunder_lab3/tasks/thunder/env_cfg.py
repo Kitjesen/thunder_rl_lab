@@ -587,12 +587,14 @@ class FreshRewardsCfg(RewardsCfg):
                 'command_name':'base_velocity','reverse_max_behind_hip_m':FRESH_REVERSE_MAX_WHEEL_BEHIND_HIP_M})
     knee_above_chassis_l2=RewardTermCfg(func=mdp.knee_above_chassis_l2,weight=FRESH_KNEE_ABOVE_CHASSIS_WEIGHT,
         params={'thigh_cfg':THIGH_LINKS,'calf_cfg':CALF_LINKS,'max_knee_above_hip_m':FRESH_MAX_KNEE_ABOVE_HIP_M})
-    # v0.1.21 blind-observable Step-0 anti-rear-stilt guard (curbs +7..+11 cm butt-high stilts on flat rear floor; 0 mid-stair/flat).
+    # v0.1.22 surgical Step-0-only anti-rear-stilt guard (active strictly over x in [0.70, 1.09] m; 0 on flat pit & Step 1-2!).
     stair_entry_rear_stilt_l2=RewardTermCfg(func=mdp.stair_entry_rear_stilt_l2,weight=FRESH_STAIR_ENTRY_REAR_STILT_WEIGHT,
         params={'thigh_cfg':THIGH_LINKS,'height_sensor_cfg':HEIGHT_SCANNER,'command_name':'base_velocity',
                 'climb_terrains':mdp.STAIRS_UP_TERRAINS,
                 'rear_x_range':FRESH_CLIMB_ENTRY_REAR_X,'rear_y_range':FRESH_CLIMB_ENTRY_Y,
                 'rear_flat_max_ptp_m':FRESH_LOCAL_FLAT_MAX_PTP_M,
+                'front_x_range':FRESH_CLIMB_ENTRY_FRONT_X,
+                'min_step_m':FRESH_CLIMB_ENTRY_MIN_STEP_M,
                 'max_rear_hip_height_m':FRESH_STAIR_ENTRY_MAX_REAR_HIP_H_M,
                 'min_cmd_vx':FRESH_CLIMB_ENTRY_MIN_CMD_VX,
                 'l1_scale':FRESH_STAIR_ENTRY_REAR_STILT_L1_SCALE,

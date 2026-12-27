@@ -1389,18 +1389,18 @@ def excess_tilt_l2(
     flat_pitch_local_flat_max_ptp_m: float = 0.03,
     flat_pitch_exclude_terrains=None,
     climb_entry_height_sensor_cfg=None,
-    climb_entry_rear_x=(-0.50, -0.10),
-    climb_entry_front_x=(0.0, 0.42),
+    climb_entry_rear_x=(-0.50, 0.12),
+    climb_entry_front_x=(0.20, 0.52),
     climb_entry_y=(-0.30, 0.30),
     climb_entry_rear_flat_max_ptp_m: float = 0.03,
     climb_entry_min_step_m: float = 0.08,
     climb_entry_min_cmd_vx: float = 0.10,
     climb_entry_wheelbase_m: float = 0.655,
-    climb_entry_pitch_ratio: float = 0.42,
-    climb_entry_max_target_deg: float = 8.0,
+    climb_entry_pitch_ratio: float = 0.52,
+    climb_entry_max_target_deg: float = 10.0,
     climb_entry_pitch_scale: float = 0.0,
     climb_entry_pitch_l1_scale: float = 0.0,
-    climb_entry_max_cost: float | None = 0.15,
+    climb_entry_max_cost: float | None = 0.40,
 ):
     """Quadratic penalty for pitch/roll exceeding comfortable stair/slope deadbands.
 
@@ -2600,23 +2600,23 @@ def stair_entry_rear_stilt_l2(
     height_sensor_cfg,
     command_name: str = 'base_velocity',
     climb_terrains=STAIRS_UP_TERRAINS,
-    rear_x_range=(-0.50, -0.10),
+    rear_x_range=(-0.50, 0.12),
     rear_y_range=(-0.30, 0.30),
     rear_flat_max_ptp_m: float = 0.03,
-    max_rear_hip_height_m: float = 0.525,
+    front_x_range=None,
+    min_step_m: float = 0.08,
+    max_rear_hip_height_m: float = 0.520,
     min_cmd_vx: float = 0.10,
-    l1_scale: float = 0.12,
-    max_penalty: float | None = 0.10,
+    l1_scale: float = 0.25,
+    max_penalty: float | None = 0.045,
 ) -> torch.Tensor:
-    """Penalize rear-leg stilt over-extension on flat ground during forward stair entry.
+    """Penalize rear-leg stilt over-extension strictly during the Step-0 entry window.
 
-    Strictly active on ``climb_terrains`` when moving forward (``cmd_vx > min_cmd_vx``) and the
-    height-scanner crop directly beneath the rear chassis (``rear_x_range``) is locally flat
-    (``ptp < rear_flat_max_ptp_m``). Measures per-rear-hip vertical height above the flat rear
-    floor ``z_rear_thigh - z_rear_ground`` (nominal POSE ~0.500 m; deadband 0.525 m allows +2.5 cm
-    compliance while suppressing +7..+11 cm stilt-butt bowing). Auto-disables mid-stair
-    (``ptp_rear >= 0.03 m``), on reverse climbing, standing hill-hold, and non-upstairs terrains.
-    Exact L/R mirror invariant.
+    Active on ``climb_terrains`` when moving forward (``cmd_vx > min_cmd_vx``), the rear+belly
+    ground box (``rear_x_range``, e.g. ``[-0.50, +0.12]``) is still locally flat (so it auto-shuts
+    off at ``x >= 1.10 m`` before the belly crosses Step 0 into Step 1-2, preserving 25 cm L9
+    clearance!), and—when ``front_x_range`` is provided—a real ``>= min_step_m`` riser has entered
+    the front contact box (exact 0 on flat pit & top landings). Exact L/R mirror invariant.
     """
     data = env.scene[thigh_cfg.name].data
     body_pos_w = tensor(data.body_pos_w)[:, thigh_cfg.body_ids, :]
@@ -2630,6 +2630,13 @@ def stair_entry_rear_stilt_l2(
     on_climb = _terrain_type_mask(env, climb_terrains)
     rear_flat = rear_ok & ((rear_max - rear_min) < float(rear_flat_max_ptp_m))
     active = on_climb & rear_flat
+    if front_x_range is not None and float(min_step_m) > 0.0:
+        front_ok, _, front_max, _ = _height_scan_region_stats(
+            env, height_sensor_cfg, front_x_range, rear_y_range
+        )
+        if front_ok is None:
+            return torch.zeros(body_pos_w.shape[0], device=body_pos_w.device, dtype=body_pos_w.dtype)
+        active = active & front_ok & ((front_max - rear_mean) >= float(min_step_m))
     if command_name is not None and getattr(env, 'command_manager', None) is not None:
         cmd = env.command_manager.get_command(command_name)
         active = active & (cmd[:, 0] > float(min_cmd_vx))

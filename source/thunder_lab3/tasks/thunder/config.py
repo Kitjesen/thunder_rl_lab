@@ -13,7 +13,7 @@ import numpy as np
 import torch
 
 # Release version, task & schema identifiers
-VERSION = "0.1.21"
+VERSION = "0.1.22"
 LOCOMOTION_TASK_ID = "Thunder-Locomotion-v0"
 LEGACY_TASK_ID = "Thunder-Newpose-Newton3-v0"
 EXPERIMENT_NAME = "thunder_locomotion"
@@ -181,22 +181,23 @@ FRESH_MAX_PITCH_DOWN_DEG = 26.0          # Curbs L9 downstairs pitch peaks while
 FRESH_PITCH_DOWN_SCALE = 5.0             # 5.0x (-50.0) on nose-down pitch > 26 deg so L9 stairs_down stays level and cushioned
 FRESH_CLIMB_MAX_PITCH_DOWN_DEG = 1.0     # v0.5.7: blocks +3.8 deg nose-dip on pyramid_stairs_inv Step 1-2 (raises L9 chin +4.5 cm -> 8/8!)
 FRESH_CLIMB_PITCH_DOWN_SCALE = 8.0       # v0.5.7: crisp nose-up poise when climbing stairs (nose-up -42 deg stays 100% free)
-# v0.1.21: blind-observable Step-0 anti-bow & anti-rear-stilt shaping (0% flat/mid-stair/downstairs/reverse interference!)
-FRESH_CLIMB_ENTRY_PITCH_RATIO = 0.42     # Proportional Step-0 nose-up floor: 0.42*atan2(dh, 0.655) -> 6.5d (18cm), 7.8d (22cm), cap 8.0d (25cm)
-FRESH_CLIMB_ENTRY_MAX_TARGET_DEG = 8.0   # Caps Step-0 min nose-up floor at -8.0 deg (cures -0.1..-2.0 deg flat bow without rearing)
-FRESH_CLIMB_ENTRY_PITCH_SCALE = 3.0      # Quadratic pull (-30/rad^2 under -10 excess_tilt_l2) strictly when front step is under [0, +0.42] m & rear flat
-FRESH_CLIMB_ENTRY_PITCH_L1_SCALE = 0.15  # Linear pull (-1.5/rad) so 3-6 deg flat-bow deficits smoothly pitch nose-up
-FRESH_CLIMB_ENTRY_MAX_COST = 0.15        # Bounded raw cost (max -1.5/step weighted; zero warmstart critic/KL shock)
-FRESH_CLIMB_ENTRY_MIN_STEP_M = 0.08      # Activates strictly on >=8 cm stair risers directly beneath front wheels (0 on flat/bumps)
+# v0.1.22: surgical Step-0-only anti-bow & anti-rear-stilt couple (active strictly over x in [0.70, 1.09] m before belly
+# reaches Step 0: rear_belly=[-0.50, +0.12] flat & front=[+0.20, +0.52] sees >=8 cm step -> exact 0 on flat pit & Step 1-2!).
+FRESH_CLIMB_ENTRY_PITCH_RATIO = 0.52     # Proportional Step-0 nose-up floor: 0.52*atan2(dh, 0.655) -> 8.0d (18cm), 9.7d (22cm), cap 10.0d (25cm)
+FRESH_CLIMB_ENTRY_MAX_TARGET_DEG = 10.0  # Caps Step-0 min nose-up floor at -10.0 deg (replaces -1.5 deg flat bow with proud nose-up)
+FRESH_CLIMB_ENTRY_PITCH_SCALE = 8.0      # Quadratic pull (-80/rad^2 under -10 excess_tilt_l2; -2.5/step at -1.5d on 22cm, 0 at <= -9.7d)
+FRESH_CLIMB_ENTRY_PITCH_L1_SCALE = 0.60  # Linear pull (-6.0/rad) for crisp gradient across 3-9 deg flat-bow deficits
+FRESH_CLIMB_ENTRY_MAX_COST = 0.40        # Bounded raw cost (max -4.0/step weighted strictly in the 40 cm Step-0 entry window)
+FRESH_CLIMB_ENTRY_MIN_STEP_M = 0.08      # Activates strictly on >=8 cm stair risers in front contact box (exact 0 on flat/pit/landing)
 FRESH_CLIMB_ENTRY_MIN_CMD_VX = 0.10      # Forward climb only (0 on reverse stair climbing & standing hill-hold)
 FRESH_CLIMB_ENTRY_WHEELBASE_M = 0.655    # Exact thunder_v5 front-to-rear thigh pivot spacing (+0.327 to -0.328 m)
-FRESH_CLIMB_ENTRY_REAR_X = (-0.50, -0.10)  # Flat-rear detection box beneath rear chassis (auto-turns off on mid-stair!)
-FRESH_CLIMB_ENTRY_FRONT_X = (0.0, 0.42)  # Post-contact front-under box (<=+0.40 m ray < +0.483 m tire edge -> 100% blind-observable!)
+FRESH_CLIMB_ENTRY_REAR_X = (-0.50, 0.12)   # Flat rear+belly box (rays -0.5..+0.1): turns OFF at x>=1.10 m before belly crosses Step 0!
+FRESH_CLIMB_ENTRY_FRONT_X = (0.20, 0.52)   # Front contact box (rays +0.2..+0.5): turns ON at x>=0.70 m right on tire contact (0.483 m)!
 FRESH_CLIMB_ENTRY_Y = (-0.30, 0.30)      # Exact L/R symmetric footprint width
-FRESH_STAIR_ENTRY_REAR_STILT_WEIGHT = -30.0  # Stops Step-0 rear-leg stilt-butt (+7.5..+11.2 cm) while leaving flat & mid-stair 100% untouched
-FRESH_STAIR_ENTRY_MAX_REAR_HIP_H_M = 0.525   # +2.5 cm compliance above 0.500 m standing rear-thigh height (0 on flat/pit, fires on 0.56..0.61 m stilts)
-FRESH_STAIR_ENTRY_REAR_STILT_L1_SCALE = 0.12 # Smooth linear restoring slope above +2.5 cm deadband
-FRESH_STAIR_ENTRY_REAR_STILT_MAX_PENALTY = 0.10  # Bounded raw cost (max -3.0/step weighted; zero warmstart critic shock)
+FRESH_STAIR_ENTRY_REAR_STILT_WEIGHT = -80.0  # Decisive Step-0-only rear-stilt curb (-1.34/step at +7.5 cm, exact 0 on flat pit & Step 1-2!)
+FRESH_STAIR_ENTRY_MAX_REAR_HIP_H_M = 0.520   # +2.0 cm compliance above 0.500 m standing rear-thigh height (stops +7..+11 cm stilt-butt)
+FRESH_STAIR_ENTRY_REAR_STILT_L1_SCALE = 0.25 # Crisp linear restoring slope above +2.0 cm deadband
+FRESH_STAIR_ENTRY_REAR_STILT_MAX_PENALTY = 0.045  # Bounded raw cost (max -3.6/step weighted strictly in Step-0 window)
 FRESH_MAX_ROLL_DEG = 1.5                 # v0.5.7+: gimbal-calm 1.5 deg roll deadband on straight walking/stairs/crossfall
 FRESH_MANEUVER_MAX_ROLL_DEG = 5.0        # v0.7.0: natural 5.0 deg roll clearance during active lateral/yaw trotting (||(vy,wz)|| >= 0.15)
 FRESH_ASYMMETRIC_MAX_ROLL_DEG = 14.0     # v0.1.9: 14.0 deg roll clearance strictly on asymmetric ramp_stair_split (unlocks B2/B3 18cm ramp+stair compliance)
