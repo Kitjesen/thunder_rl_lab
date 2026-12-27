@@ -113,6 +113,7 @@ class MoECTS(BaseAlgorithm):
         self.schedule = schedule
         self.normalize_advantage_per_mini_batch = normalize_advantage_per_mini_batch
         self.mirror_loss_coef = float(mirror_loss_coef)
+        self.critic_only_warmup: bool = False
 
     def act(self, obs: TensorDict) -> torch.Tensor:
         teacher_results = self._policy_results(obs[self.teacher_env_idxs], is_teacher=True)
@@ -223,16 +224,25 @@ class MoECTS(BaseAlgorithm):
         # PPO gradients so the student-only pass cannot reduce stale actor/critic
         # gradients from the final PPO mini-batch.
         self.optimizer.zero_grad(set_to_none=True)
-        student_totals, student_updates = self._update_student_batches(
-            self._mini_batch_generator(teacher_samples, batch_indices),
-            augmented_teacher_samples,
-        )
-        if student_updates != num_updates:
-            raise RuntimeError(
-                f"MoE-CTS generated {num_updates} PPO mini-batches but {student_updates} student mini-batches."
+        if not bool(getattr(self, "critic_only_warmup", False)):
+            student_totals, student_updates = self._update_student_batches(
+                self._mini_batch_generator(teacher_samples, batch_indices),
+                augmented_teacher_samples,
             )
-
-        totals.update(student_totals)
+            if student_updates != num_updates:
+                raise RuntimeError(
+                    f"MoE-CTS generated {num_updates} PPO mini-batches but {student_updates} student mini-batches."
+                )
+            totals.update(student_totals)
+        else:
+            # Populate zero Adam state for student encoder on warmup checkpoints while keeping weights bit-exact frozen.
+            for group in self.optimizer_stu_enc.param_groups:
+                for p in group["params"]:
+                    if p.requires_grad:
+                        p.grad = torch.zeros_like(p)
+            self.optimizer_stu_enc.step()
+            self.optimizer_stu_enc.zero_grad(set_to_none=True)
+            totals.update({"mean_latent_loss": 0.0, "mean_load_balance_loss": 0.0})
         self.storage.clear()
         return {name: value / num_updates for name, value in totals.items()}
 
@@ -284,19 +294,9 @@ class MoECTS(BaseAlgorithm):
                 for teacher, student in zip(teacher_results, student_results)
             ]
 
-            self._adapt_learning_rate(mu_batch, sigma_batch, old_mu_batch, old_sigma_batch, original_mask)
-
-            ratio = torch.exp(actions_log_prob_batch - torch.squeeze(old_actions_log_prob_batch))
-            surrogate = -torch.squeeze(advantages_batch) * ratio
-            surrogate_clipped = -torch.squeeze(advantages_batch) * torch.clamp(
-                ratio,
-                1.0 - self.clip_param,
-                1.0 + self.clip_param,
-            )
-            surrogate_losses = torch.max(surrogate, surrogate_clipped)
-            surrogate_loss = (
-                surrogate_losses[:teacher_samples].mean() + surrogate_losses[teacher_samples:student_stop].mean()
-            )
+            critic_only = bool(getattr(self, "critic_only_warmup", False))
+            if not critic_only:
+                self._adapt_learning_rate(mu_batch, sigma_batch, old_mu_batch, old_sigma_batch, original_mask)
 
             if self.use_clipped_value_loss:
                 value_clipped = target_values_batch + (value_batch - target_values_batch).clamp(
@@ -310,31 +310,53 @@ class MoECTS(BaseAlgorithm):
             else:
                 value_loss = (returns_batch - value_batch).pow(2).mean()
 
-            loss = (
-                surrogate_loss
-                + self.value_loss_coef * value_loss
-                - self.entropy_coef * entropy_batch[original_mask].mean()
-            )
-            if use_mirror:
-                t_half = teacher_samples // 2
-                s_half = student_samples // 2
-                rev = self.symmetry.mapper.reverse_joints
-                t_sq = (mu_batch[:t_half] - rev(mu_batch[t_half:teacher_samples])).pow(2).mean(dim=-1)
-                s_sq = (
-                    mu_batch[teacher_samples : teacher_samples + s_half]
-                    - rev(mu_batch[teacher_samples + s_half : student_stop])
-                ).pow(2).mean(dim=-1)
-                t_mask = self._mirror_planar_mask(obs_batch, 0, t_half, t_sq)
-                s_mask = self._mirror_planar_mask(obs_batch, teacher_samples, s_half, s_sq)
-                t_mir = (t_sq * t_mask).mean()
-                s_mir = (s_sq * s_mask).mean()
-                mirror_loss = 0.5 * (t_mir + s_mir)
-                loss = loss + self.mirror_loss_coef * mirror_loss
-                t_log = (t_sq * t_mask).sum() / t_mask.sum().clamp_min(1.0)
-                s_log = (s_sq * s_mask).sum() / s_mask.sum().clamp_min(1.0)
-                totals["mirror"] += 0.5 * (t_log.item() + s_log.item())
-            self.optimizer.zero_grad()
+            if critic_only:
+                surrogate_loss = value_loss.new_zeros(())
+                loss = self.value_loss_coef * value_loss
+            else:
+                ratio = torch.exp(actions_log_prob_batch - torch.squeeze(old_actions_log_prob_batch))
+                surrogate = -torch.squeeze(advantages_batch) * ratio
+                surrogate_clipped = -torch.squeeze(advantages_batch) * torch.clamp(
+                    ratio,
+                    1.0 - self.clip_param,
+                    1.0 + self.clip_param,
+                )
+                surrogate_losses = torch.max(surrogate, surrogate_clipped)
+                surrogate_loss = (
+                    surrogate_losses[:teacher_samples].mean() + surrogate_losses[teacher_samples:student_stop].mean()
+                )
+                loss = (
+                    surrogate_loss
+                    + self.value_loss_coef * value_loss
+                    - self.entropy_coef * entropy_batch[original_mask].mean()
+                )
+                if use_mirror:
+                    t_half = teacher_samples // 2
+                    s_half = student_samples // 2
+                    rev = self.symmetry.mapper.reverse_joints
+                    t_sq = (mu_batch[:t_half] - rev(mu_batch[t_half:teacher_samples])).pow(2).mean(dim=-1)
+                    s_sq = (
+                        mu_batch[teacher_samples : teacher_samples + s_half]
+                        - rev(mu_batch[teacher_samples + s_half : student_stop])
+                    ).pow(2).mean(dim=-1)
+                    t_mask = self._mirror_planar_mask(obs_batch, 0, t_half, t_sq)
+                    s_mask = self._mirror_planar_mask(obs_batch, teacher_samples, s_half, s_sq)
+                    t_mir = ((t_sq * t_mask).sum() / t_mask.sum().clamp_min(1.0)) * t_mask.any().to(t_sq.dtype)
+                    s_mir = ((s_sq * s_mask).sum() / s_mask.sum().clamp_min(1.0)) * s_mask.any().to(s_sq.dtype)
+                    mirror_loss = 0.5 * (t_mir + s_mir)
+                    loss = loss + self.mirror_loss_coef * mirror_loss
+                    t_log = (t_sq * t_mask).sum() / t_mask.sum().clamp_min(1.0)
+                    s_log = (s_sq * s_mask).sum() / s_mask.sum().clamp_min(1.0)
+                    totals["mirror"] += 0.5 * (t_log.item() + s_log.item())
+            self.optimizer.zero_grad(set_to_none=True)
             loss.backward()
+            if critic_only:
+                # Populate zero Adam state for frozen actor/teacher/std so early warmup checkpoints remain resumable,
+                # while guaranteeing zero weight movement (weight_decay == 0.0).
+                for group in self.optimizer.param_groups:
+                    for p in group["params"]:
+                        if p.requires_grad and p.grad is None:
+                            p.grad = torch.zeros_like(p)
             if self.is_multi_gpu:
                 self.reduce_parameters()
             parameters = (parameter for group in self.optimizer.param_groups for parameter in group["params"])
@@ -383,7 +405,7 @@ class MoECTS(BaseAlgorithm):
                     stu_mu[:s_half] - self.symmetry.mapper.reverse_joints(stu_mu[s_half:])
                 ).pow(2).mean(dim=-1)
                 stu_mask = self._mirror_planar_mask(obs_batch, teacher_samples, s_half, stu_sq)
-                stu_mirror_loss = (stu_sq * stu_mask).mean()
+                stu_mirror_loss = ((stu_sq * stu_mask).sum() / stu_mask.sum().clamp_min(1.0)) * stu_mask.any().to(stu_sq.dtype)
                 student_loss = student_loss + self.mirror_loss_coef * stu_mirror_loss
                 totals["mean_student_mirror_loss"] += (
                     (stu_sq * stu_mask).sum() / stu_mask.sum().clamp_min(1.0)

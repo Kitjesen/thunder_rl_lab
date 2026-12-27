@@ -91,8 +91,12 @@ class DelayedJointVelocityAction(mdp.JointVelocityAction):
             shared_lags=None if self._shared_delay is None else self._shared_delay.lags,
             packet_drop_prob=float(getattr(cfg, "packet_drop_prob", 0.0)),
         )
+        # v0.0.19l: Track exact 200 Hz substep peak wheel regen power across all 4 physics substeps
+        self._peak_wheel_regen_w = torch.zeros((self.num_envs, self.action_dim), device=self.device, dtype=self._raw_actions.dtype)
+        env._thunder_wheel_substep_peak_regen = self._peak_wheel_regen_w
 
     def process_actions(self, actions: torch.Tensor):
+        self._peak_wheel_regen_w.zero_()
         self._raw_actions[:] = actions
         if self._shared_delay is not None:
             self._shared_delay.materialize()
@@ -104,21 +108,39 @@ class DelayedJointVelocityAction(mdp.JointVelocityAction):
 
     def apply_actions(self):
         target = self.processed_actions
+        data = self._asset.data
+        has_dyn = hasattr(data, 'joint_vel') and hasattr(data, 'joint_damping') and hasattr(data, 'joint_effort_limits')
         if getattr(self.cfg, "enable_back_emf_clip", False):
-            data = self._asset.data
+            dq_w = data.joint_vel.torch[:, self._joint_ids]
+            kd_w = data.joint_damping.torch[:, self._joint_ids]
+            eff_w = data.joint_effort_limits.torch[:, self._joint_ids]
             target = clamp_wheel_velocity_target_back_emf(
                 target,
-                joint_vel=data.joint_vel.torch[:, self._joint_ids],
-                damping=data.joint_damping.torch[:, self._joint_ids],
-                effort_limit=data.joint_effort_limits.torch[:, self._joint_ids],
+                joint_vel=dq_w,
+                damping=kd_w,
+                effort_limit=eff_w,
                 nominal_effort_limit=float(self.cfg.nominal_effort_limit),
                 saturation_effort=float(self.cfg.saturation_effort),
                 no_load_velocity=float(self.cfg.no_load_velocity),
             )
+            tau_w = (kd_w * (target - dq_w)).clamp(-eff_w, eff_w)
+            p_reg_w = (-tau_w * dq_w).clamp_min(0.0)
+            torch.maximum(self._peak_wheel_regen_w, p_reg_w, out=self._peak_wheel_regen_w)
+        elif has_dyn:
+            dq_w = data.joint_vel.torch[:, self._joint_ids]
+            kd_w = data.joint_damping.torch[:, self._joint_ids]
+            eff_w = data.joint_effort_limits.torch[:, self._joint_ids]
+            tau_w = (kd_w * (target - dq_w)).clamp(-eff_w, eff_w)
+            p_reg_w = (-tau_w * dq_w).clamp_min(0.0)
+            torch.maximum(self._peak_wheel_regen_w, p_reg_w, out=self._peak_wheel_regen_w)
         self._asset.set_joint_velocity_target_index(target=target, joint_ids=self._joint_ids)
 
     def reset(self, env_ids: Sequence[int] | None = None) -> None:
         super().reset(env_ids)
+        if env_ids is None:
+            self._peak_wheel_regen_w.zero_()
+        else:
+            self._peak_wheel_regen_w[env_ids] = 0.0
         if self._shared_delay is not None:
             self._shared_delay.mark_reset(env_ids)
             self._delay_buffer.reset(env_ids, resample_lag=False)

@@ -360,35 +360,80 @@ def build_single_curb_step_mesh(
     size: tuple[float, float],
     difficulty: float,
     *,
-    curb_height_range: tuple[float, float] = (0.05, 0.22),
+    curb_height_range: tuple[float, float] = (0.08, 0.40),
     base_thickness: float = 0.10,
 ):
-    """Build isolated 90-deg sidewalk curb island (+x) and wide 2-step terrace (-x)."""
+    """Build v0.0.19o short-crest belly-clearance T-ramp/curb obstacles up to 40 cm.
+
+    Every tabletop crest is strictly shorter than Thunder V5's 0.72 m wheelbase (L_top = 0.28..0.54 m),
+    training active torso lift and breakover clearance against belly-scraping:
+    - +X side (ramp up ~24 deg -> ultra-short 0.28..0.42 m crest, H = 8..40 cm):
+        odd difficulty rows (incl. L9 = 40 cm): sharp vertical cliff drop H -> 0;
+        even difficulty rows (incl. L8 = 36.4 cm): symmetric steep downhill ramp (A-frame breakover ridge).
+    - -X side (90-deg vertical curb climb up to 36 cm -> narrow 0.36..0.54 m tabletop):
+        odd rows: steep downhill exit ramp;
+        even rows: narrow freestanding vertical wall block (drop off back edge before rear wheels finish climbing!).
+    All outer borders lie strictly at z = 0.0 with smooth lateral bevels and watertight hex prisms.
+    """
     d = _clamp01(difficulty)
     sx, sy = float(size[0]), float(size[1])
     hx, hy = 0.5 * sx, 0.5 * sy
     h = _lerp(curb_height_range[0], curb_height_range[1], d)
-    h_mid = 0.55 * h
+    h_curb = min(0.36, 0.90 * h)
+    row_idx = int(round(d * 9.0))
+    pos_vertical_drop = (row_idx % 2) == 1  # L1, L3, L5, L7, L9 (40 cm) -> ramp + short crest + vertical drop!
+
     bottom_z = -float(base_thickness)
+    cy = min(2.80, hy - 0.60)
+    y_bevel = min(cy + 0.35, hy - 0.20)
 
     prisms: list[tuple[float, float, float, float, float, float, float, float]] = []
 
-    def add_box(x0: float, x1: float, y0: float, y1: float, z: float) -> None:
+    def add_prism(x0: float, x1: float, y0: float, y1: float, z00: float, z10: float, z11: float, z01: float) -> None:
         if x1 - x0 > 1.0e-9 and y1 - y0 > 1.0e-9:
-            prisms.append((x0 + hx, x1 + hx, y0 + hy, y1 + hy, z, z, z, z))
+            prisms.append((x0 + hx, x1 + hx, y0 + hy, y1 + hy, z00, z10, z11, z01))
 
-    # Flat side borders (|y| >= 2.8)
-    add_box(-hx, hx, -hy, -2.80, 0.0)
-    add_box(-hx, hx, 2.80, hy, 0.0)
-    # Central band y in [-2.8, 2.8] partitioned cleanly along x:
-    # [-4.0, -3.3] flat, [-3.3, -2.35] upper terrace (h), [-2.35, -1.4] lower terrace (0.55h),
-    # [-1.4, 1.4] flat spawn pad, [1.4, 3.1] isolated single curb island (h), [3.1, 4.0] flat exit.
-    add_box(-hx, -3.30, -2.80, 2.80, 0.0)
-    add_box(-3.30, -2.35, -2.80, 2.80, h)
-    add_box(-2.35, -1.40, -2.80, 2.80, h_mid)
-    add_box(-1.40, 1.40, -2.80, 2.80, 0.0)
-    add_box(1.40, 3.10, -2.80, 2.80, h)
-    add_box(3.10, hx, -2.80, 2.80, 0.0)
+    # Flat side borders (|y| >= y_bevel) strictly at z = 0.0
+    add_prism(-hx, hx, -hy, -y_bevel, 0.0, 0.0, 0.0, 0.0)
+    add_prism(-hx, hx, y_bevel, hy, 0.0, 0.0, 0.0, 0.0)
+
+    def add_band(x0: float, x1: float, zx0: float, zx1: float) -> None:
+        add_prism(x0, x1, -cy, cy, zx0, zx1, zx1, zx0)
+        add_prism(x0, x1, cy, y_bevel, zx0, zx1, 0.0, 0.0)
+        add_prism(x0, x1, -y_bevel, -cy, 0.0, 0.0, zx1, zx0)
+
+    # Central flat spawn pad [-1.05, +1.05] (2.10 m wide)
+    pad = min(1.05, 0.30 * hx)
+    add_band(-pad, pad, 0.0, 0.0)
+
+    # +X obstacle: ~24 deg ramp -> ultra-short belly-scrape crest (0.42 -> 0.28 m) -> drop or symmetric down-ramp
+    tan24 = math.tan(math.radians(24.0))
+    l_ramp_pos = min(max(h / tan24, 0.42), 0.92)
+    l_top_pos = _lerp(0.42, 0.28, d)
+    xp0 = pad
+    xp1 = min(xp0 + l_ramp_pos, hx - 1.50)
+    xp2 = min(xp1 + l_top_pos, hx - 1.15)
+    add_band(xp0, xp1, 0.0, h)
+    add_band(xp1, xp2, h, h)
+    if pos_vertical_drop:
+        add_band(xp2, hx, 0.0, 0.0)
+    else:
+        xp3 = min(xp2 + l_ramp_pos, hx - 0.55)
+        add_band(xp2, xp3, h, 0.0)
+        add_band(xp3, hx, 0.0, 0.0)
+
+    # -X obstacle: 90-deg vertical curb climb (up to 36 cm) -> narrow tabletop (0.54 -> 0.36 m) -> down-ramp or vertical drop
+    l_top_neg = _lerp(0.54, 0.36, d)
+    xn1 = -pad
+    xn2 = max(xn1 - l_top_neg, -hx + 1.50)
+    add_band(xn2, xn1, h_curb, h_curb)
+    if pos_vertical_drop:
+        l_ramp_neg = min(max(h_curb / tan24, 0.42), 0.85)
+        xn3 = max(xn2 - l_ramp_neg, -hx + 0.55)
+        add_band(xn3, xn2, 0.0, h_curb)
+        add_band(-hx, xn3, 0.0, 0.0)
+    else:
+        add_band(-hx, xn2, 0.0, 0.0)
 
     mesh = build_hex_prisms_mesh(prisms, bottom_z=bottom_z)
     origin = np.array((hx, hy, 0.0), dtype=np.float64)
@@ -1245,4 +1290,66 @@ def build_mountain_narrow_bridge_mesh(
 
     mesh = build_hex_prisms_mesh(prisms, bottom_z=bottom_z)
     origin = np.array((hx - 2.80, hy, 0.0), dtype=np.float64)
+    return mesh, origin
+
+
+def build_corridor_slope_mesh(
+    size: tuple[float, float],
+    difficulty: float,
+    *,
+    inverted: bool = True,
+    slope_deg_range: tuple[float, float] = (4.0, 42.0),
+    ramp_run: float = 4.20,
+    back_ramp_x: float = 0.45,
+    pad_length_x: float = 1.50,
+    corridor_half_y: float = 3.30,
+    cheek_width_y: float = 0.55,
+    base_thickness: float = 0.10,
+):
+    """Build a watertight one-way +X corridor slope (6.60 m wide) with flat entry/exit pads and flush z=0 borders."""
+    d = _clamp01(difficulty)
+    sx, sy = float(size[0]), float(size[1])
+    hx, hy = 0.5 * sx, 0.5 * sy
+    slope_deg = _lerp(slope_deg_range[0], slope_deg_range[1], d)
+    run = float(ramp_run)
+    x_pad0 = -hx + float(back_ramp_x)
+    x_pad1 = x_pad0 + float(pad_length_x)
+    x_end = x_pad1 + run
+    cy = float(corridor_half_y)
+    y_outer = cy + float(cheek_width_y)
+    if x_end >= hx - 0.5 or y_outer >= hy - 0.1:
+        raise ValueError(
+            f"Corridor slope exceeds tile dimensions: x_end={x_end:.3f} vs hx={hx:.3f}, y_outer={y_outer:.3f} vs hy={hy:.3f}"
+        )
+
+    total_h = run * math.tan(math.radians(slope_deg))
+    z_start = -total_h if inverted else total_h
+    bottom_z = min(0.0, z_start) - float(base_thickness)
+    prisms: list[tuple[float, float, float, float, float, float, float, float]] = []
+
+    def add_prism(
+        x0: float, x1: float, y0: float, y1: float,
+        z00: float, z10: float, z11: float, z01: float,
+    ) -> None:
+        if x1 - x0 > 1.0e-9 and y1 - y0 > 1.0e-9:
+            prisms.append((x0 + hx, x1 + hx, y0 + hy, y1 + hy, z00, z10, z11, z01))
+
+    add_prism(-hx, hx, -hy, -y_outer, 0.0, 0.0, 0.0, 0.0)
+    add_prism(-hx, hx, y_outer, hy, 0.0, 0.0, 0.0, 0.0)
+    add_prism(x_end, hx, -y_outer, y_outer, 0.0, 0.0, 0.0, 0.0)
+
+    add_prism(-hx, x_pad0, -cy, cy, 0.0, z_start, z_start, 0.0)
+    add_prism(-hx, x_pad0, cy, y_outer, 0.0, z_start, 0.0, 0.0)
+    add_prism(-hx, x_pad0, -y_outer, -cy, 0.0, 0.0, z_start, 0.0)
+
+    add_prism(x_pad0, x_pad1, -cy, cy, z_start, z_start, z_start, z_start)
+    add_prism(x_pad0, x_pad1, cy, y_outer, z_start, z_start, 0.0, 0.0)
+    add_prism(x_pad0, x_pad1, -y_outer, -cy, 0.0, 0.0, z_start, z_start)
+
+    add_prism(x_pad1, x_end, -cy, cy, z_start, 0.0, 0.0, z_start)
+    add_prism(x_pad1, x_end, cy, y_outer, z_start, 0.0, 0.0, 0.0)
+    add_prism(x_pad1, x_end, -y_outer, -cy, 0.0, 0.0, 0.0, z_start)
+
+    mesh = build_hex_prisms_mesh(prisms, bottom_z=bottom_z)
+    origin = np.array((0.5 * (x_pad0 + x_pad1) + hx, hy, z_start), dtype=np.float64)
     return mesh, origin

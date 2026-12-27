@@ -81,7 +81,7 @@ class CommandTests(unittest.TestCase):
         self.assertEqual(set(cfg.terrain_max_command_ranges), set(TERRAIN_COMMAND_SOURCE))
         self.assertEqual(TERRAIN_COMMAND_SOURCE["random_rough"], "rough_slope")
         self.assertEqual(cfg.terrain_max_command_ranges["random_rough"], {
-            "lin_vel_x": (-1.5, 1.5), "lin_vel_y": (-1., 1.), "ang_vel_yaw": (-1.5, 1.5)})
+            "lin_vel_x": (-2.5, 2.5), "lin_vel_y": (-1.0, 1.0), "ang_vel_yaw": (-1.5, 1.5)})
         self.assertFalse(hasattr(cfg, "rel_pure_lateral_envs"))
         self.assertFalse(hasattr(cfg, "rel_pure_yaw_envs"))
         self.assertIs(ThunderRLGymVelocityCommand._apply_terrain_command_limits,

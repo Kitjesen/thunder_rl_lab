@@ -31,6 +31,10 @@ from thunder_lab3.tasks.thunder.config import (
     SYMMETRY_MIRROR_MIN_YAW_RAD_S,
     WARMSTART_INIT_LR,
     WARMSTART_SPEED_CATCHUP_RATE,
+    WARMSTART_CRITIC_WARMUP_ITERS,
+    WARMSTART_MAX_STD,
+    WARMSTART_SLOPE_HIGH_LEVEL_FRACTION,
+    WARMSTART_SLOPE_HIGH_LEVEL_RANGE,
     WARMSTART_STAIR_HIGH_LEVEL_FRACTION,
     WARMSTART_STAIR_HIGH_LEVEL_RANGE,
     effective_speed_curriculum_iter,
@@ -127,7 +131,41 @@ def apply_warmstart_stair_stratification(
         f"NEWPOSE_WARMSTART_STAIR_STRATIFICATION count={len(selected)} levels={lo}..{hi}",
         flush=True,
     )
-    return int(len(selected))
+    s_lo, s_hi = int(WARMSTART_SLOPE_HIGH_LEVEL_RANGE[0]), int(WARMSTART_SLOPE_HIGH_LEVEL_RANGE[1])
+    s_frac = float(WARMSTART_SLOPE_HIGH_LEVEL_FRACTION)
+    slope_count = 0
+    if s_frac > 0.0 and s_lo <= s_hi < num_rows:
+        slope_mask = masks.get("hf_pyramid_slope", zero) | masks.get("hf_pyramid_slope_inv", zero)
+        if bool(slope_mask.any()):
+            slp_chunks = []
+            if teacher_env_idxs is not None and student_env_idxs is not None:
+                t_idxs = teacher_env_idxs.to(device=slope_mask.device, dtype=torch.long)
+                s_idxs = student_env_idxs.to(device=slope_mask.device, dtype=torch.long)
+                s_groups = (t_idxs[slope_mask[t_idxs]], s_idxs[slope_mask[s_idxs]])
+            else:
+                s_groups = (torch.nonzero(slope_mask, as_tuple=False).flatten(),)
+            for grp in s_groups:
+                k = int(round(len(grp) * s_frac))
+                if k > 0:
+                    step_idx = torch.linspace(0, len(grp) - 1, steps=k, device=grp.device).round().long()
+                    slp_chunks.append(grp[step_idx])
+            if slp_chunks:
+                slp_sel = torch.unique(torch.cat(slp_chunks))
+                s_span = s_hi - s_lo + 1
+                s_lvls = s_lo + (torch.arange(len(slp_sel), device=slp_sel.device, dtype=terrain.terrain_levels.dtype) % s_span)
+                terrain.terrain_levels[slp_sel] = s_lvls
+                terrain.env_origins[slp_sel] = terrain.terrain_origins[s_lvls, terrain.terrain_types[slp_sel]]
+                if hasattr(raw_env, "_reset_idx"):
+                    try:
+                        raw_env._reset_idx(slp_sel)
+                    except Exception:
+                        pass
+                slope_count = int(len(slp_sel))
+                print(
+                    f"NEWPOSE_WARMSTART_SLOPE_STRATIFICATION count={slope_count} levels={s_lo}..{s_hi}",
+                    flush=True,
+                )
+    return int(len(selected)) + slope_count
 
 
 def _build_caps_noise_scale(device: torch.device, dtype: torch.dtype) -> torch.Tensor:
@@ -647,6 +685,18 @@ class ThunderMoeCtsRunner(MoeCtsRunner):
                 if not clamped:
                     raise ValueError("Policy exposes neither std nor log_std for NEWPOSE_WARMSTART_MIN_STD")
 
+            max_std_env = os.environ.get("NEWPOSE_WARMSTART_MAX_STD")
+            if max_std_env:
+                warmstart_max_std = float(max_std_env)
+                if not math.isfinite(warmstart_max_std) or warmstart_max_std <= 0.0:
+                    raise ValueError("NEWPOSE_WARMSTART_MAX_STD must be finite and positive")
+                policy = self.alg.policy
+                with torch.no_grad():
+                    if getattr(policy, "std", None) is not None:
+                        policy.std.clamp_max_(warmstart_max_std)
+                    if getattr(policy, "log_std", None) is not None:
+                        policy.log_std.clamp_max_(math.log(warmstart_max_std))
+                print(f"NEWPOSE_WARMSTART_MAX_STD applied={warmstart_max_std:.4f}", flush=True)
             self._prior_cumulative_updates = int(prior_updates)
             self._is_warmstart_run = True
             self._curriculum_schedule = {
@@ -815,6 +865,14 @@ class ThunderMoeCtsRunner(MoeCtsRunner):
                 )
                 actor_lr_cap = None
                 if self._is_warmstart_run:
+                    in_critic_warmup = int(self.completed_updates) < int(WARMSTART_CRITIC_WARMUP_ITERS)
+                    if hasattr(self.alg, "critic_only_warmup"):
+                        prev_w = bool(getattr(self.alg, "critic_only_warmup", False))
+                        self.alg.critic_only_warmup = in_critic_warmup
+                        if self.completed_updates == 0 and in_critic_warmup:
+                            print(f"NEWPOSE_CRITIC_WARMUP_START iters={int(WARMSTART_CRITIC_WARMUP_ITERS)}", flush=True)
+                        elif prev_w and not in_critic_warmup:
+                            print(f"NEWPOSE_CRITIC_WARMUP_DONE at_iter={int(self.completed_updates)}", flush=True)
                     actor_lr_cap, stu_lr, mir_coef = scheduled_warmstart_protection(
                         self.completed_updates,
                         self._base_mirror_loss_coef,

@@ -63,6 +63,8 @@ from ..config import (
     SOLVER_NJMAX,
     SPLIT_FRICTION_HIGH_RANGE,
     SPLIT_FRICTION_LOW_RANGE,
+    SLOPE_CONCRETE_FRICTION_MIN,
+    SLOPE_CONCRETE_FRICTION_RANGE,
     SPLIT_FRICTION_PROB,
     STAIR_SHOVE_DOWN_PROB,
     STAIR_SHOVE_INTERVAL_S,
@@ -803,6 +805,35 @@ class randomize_floor_material(ManagerTermBase):
             device=device,
             dtype=friction_view.dtype,
         )
+        # v0.0.19d: Match real MuJoCo 0.85 boundary (clamp_min=0.85 > tan(40)=0.839) strictly on SLOPE_TERRAINS.
+        try:
+            from go2_rl_lab.utils.terrains import get_assigned_terrain_masks
+            from .terms import SLOPE_TERRAINS
+            smasks = get_assigned_terrain_masks(env)
+            if smasks:
+                s0 = next(iter(smasks.values()))
+                on_slp_all = torch.zeros_like(s0, dtype=torch.bool)
+                for tn in SLOPE_TERRAINS:
+                    tm = smasks.get(tn)
+                    if tm is not None:
+                        on_slp_all = on_slp_all | tm.to(device=on_slp_all.device, dtype=torch.bool)
+                on_slp = on_slp_all[env_ids].to(device=device)
+                if bool(on_slp.any()):
+                    sl_lo, sl_hi = float(SLOPE_CONCRETE_FRICTION_RANGE[0]), float(SLOPE_CONCRETE_FRICTION_RANGE[1])
+                    jit_lo, jit_hi = float(shape_jitter_range[0]), float(shape_jitter_range[1])
+                    c_lo, c_hi = float(clamp_range[0]), float(clamp_range[1])
+                    slp_base = sl_lo + (sl_hi - sl_lo) * torch.rand((num_envs, 1), device=device, dtype=friction_view.dtype)
+                    slp_jit = jit_lo + (jit_hi - jit_lo) * torch.rand((num_envs, num_shapes), device=device, dtype=friction_view.dtype)
+                    slp_mu = (slp_base * slp_jit).clamp(min=max(c_lo, float(SLOPE_CONCRETE_FRICTION_MIN)), max=c_hi)
+                    friction_samples = torch.where(on_slp.unsqueeze(1), slp_mu, friction_samples)
+                    if num_envs >= 64:
+                        print(
+                            f"NEWPOSE_SLOPE_CONCRETE_FRICTION slope_envs={int(on_slp.sum().item())}/{num_envs} "
+                            f"range=({sl_lo:.2f}, {sl_hi:.2f}) floor={float(SLOPE_CONCRETE_FRICTION_MIN):.2f}",
+                            flush=True,
+                        )
+        except Exception as exc:
+            print(f"NEWPOSE_SLOPE_CONCRETE_FRICTION skip err={exc!r}", flush=True)
         r_lo, r_hi = float(restitution_range[0]), float(restitution_range[1])
         restitution_samples = r_lo + (r_hi - r_lo) * torch.rand(
             (num_envs, num_shapes), device=device, dtype=restitution_view.dtype
@@ -816,6 +847,10 @@ class randomize_floor_material(ManagerTermBase):
             )
             env._thunder_env_min_mu = min_mu_buf
         min_mu_buf[env_ids] = friction_samples.amin(dim=1)
+        try:
+            env._thunder_floor_material_term = self
+        except Exception:
+            pass
         self._newton_manager.add_model_change(ModelFlags.SHAPE_PROPERTIES)
 
 
@@ -863,6 +898,14 @@ def push_stair_shove(
         return
 
     hit_ids = ids[hit_mask]
+    shove_flag = getattr(env, '_thunder_had_stair_shove', None)
+    if shove_flag is None or shove_flag.shape[0] != env.num_envs:
+        shove_flag = torch.zeros(env.num_envs, device=device, dtype=torch.bool)
+        env._thunder_had_stair_shove = shove_flag
+    if ep_len is not None:
+        shove_flag = torch.where(ep_len <= 1, torch.zeros_like(shove_flag), shove_flag)
+        env._thunder_had_stair_shove = shove_flag
+    shove_flag[hit_ids] = True
     is_dn = down_hit[hit_mask]
     is_up = up_hit[hit_mask]
     k = len(hit_ids)
@@ -915,29 +958,65 @@ def push_stair_shove(
                     "steps": torch.zeros(env.num_envs, device=device, dtype=torch.long),
                     "ax_b": torch.zeros(env.num_envs, device=device, dtype=dtype),
                     "ay_b": torch.zeros(env.num_envs, device=device, dtype=dtype),
+                    "alpha_x_b": torch.zeros(env.num_envs, device=device, dtype=dtype),
                     "alpha_y_b": torch.zeros(env.num_envs, device=device, dtype=dtype),
+                    "alpha_z_b": torch.zeros(env.num_envs, device=device, dtype=dtype),
                 }
                 env._thunder_sustained_shove = buf
             buf["steps"][dn_ids] = torch.randint(15, 23, (m,), device=device, dtype=torch.long)
             buf["ax_b"][dn_ids] = 3.4 + 1.2 * torch.rand(m, device=device, dtype=dtype)
             buf["ay_b"][dn_ids] = -0.6 + 1.2 * torch.rand(m, device=device, dtype=dtype)
+            buf["alpha_x_b"][dn_ids] = 0.0
             buf["alpha_y_b"][dn_ids] = 6.5 + 5.0 * torch.rand(m, device=device, dtype=dtype)
+            buf["alpha_z_b"][dn_ids] = 0.0
 
     if bool(is_up.any()):
+        # v0.0.19l: True multi-step sustained C8_01 (220N lateral+roll+yaw) & C8_04 (riser snag + -140N/+60Nm pitch-up)!
         n_up = int(is_up.sum())
-        is_snag = torch.rand(n_up, device=device) < 0.5
-        snag_vx = -(0.55 + 0.55 * torch.rand(n_up, device=device, dtype=dtype))
+        up_ids_all = hit_ids[is_up]
+        is_snag = torch.rand(n_up, device=device) < 0.35
+        snag_vx = -(0.70 + 0.50 * torch.rand(n_up, device=device, dtype=dtype))
         snag_vy = -0.45 + 0.90 * torch.rand(n_up, device=device, dtype=dtype)
-        snag_wy = 0.50 + 0.85 * torch.rand(n_up, device=device, dtype=dtype)
+        snag_wy = 0.60 + 0.90 * torch.rand(n_up, device=device, dtype=dtype)
         lat_sign = torch.where(torch.rand(n_up, device=device) < 0.5, -1.0, 1.0).to(dtype)
-        lat_vx = -0.25 + 0.50 * torch.rand(n_up, device=device, dtype=dtype)
-        lat_vy = lat_sign * (0.65 + 0.50 * torch.rand(n_up, device=device, dtype=dtype))
-        lat_wx = -0.70 + 1.40 * torch.rand(n_up, device=device, dtype=dtype)
-        dvx_b[is_up] = torch.where(is_snag, snag_vx, lat_vx)
-        dvy_b[is_up] = torch.where(is_snag, snag_vy, lat_vy)
-        dwx_b[is_up] = torch.where(is_snag, torch.zeros_like(lat_wx), lat_wx)
+        # C8_01 sustained lateral push starts cleanly without instant spike; C8_04 snag has instant kick + 0.25s sustained drag
+        dvx_b[is_up] = torch.where(is_snag, snag_vx, torch.zeros_like(snag_vx))
+        dvy_b[is_up] = torch.where(is_snag, snag_vy, torch.zeros_like(snag_vy))
+        dwx_b[is_up] = torch.zeros_like(snag_vx)
         dwy_b[is_up] = torch.where(is_snag, snag_wy, torch.zeros_like(snag_wy))
-        dwz_b[is_up] = -0.50 + 1.00 * torch.rand(n_up, device=device, dtype=dtype)
+        dwz_b[is_up] = torch.where(is_snag, -0.55 + 1.10 * torch.rand(n_up, device=device, dtype=dtype), torch.zeros_like(snag_vx))
+
+        buf = getattr(env, "_thunder_sustained_shove", None)
+        if buf is None or buf["steps"].shape[0] != env.num_envs or "alpha_x_b" not in buf:
+            buf = {
+                "steps": torch.zeros(env.num_envs, device=device, dtype=torch.long),
+                "ax_b": torch.zeros(env.num_envs, device=device, dtype=dtype),
+                "ay_b": torch.zeros(env.num_envs, device=device, dtype=dtype),
+                "alpha_x_b": torch.zeros(env.num_envs, device=device, dtype=dtype),
+                "alpha_y_b": torch.zeros(env.num_envs, device=device, dtype=dtype),
+                "alpha_z_b": torch.zeros(env.num_envs, device=device, dtype=dtype),
+            }
+            env._thunder_sustained_shove = buf
+        if bool(is_snag.any()):
+            sn_ids = up_ids_all[is_snag]
+            ms = len(sn_ids)
+            buf["steps"][sn_ids] = torch.randint(10, 16, (ms,), device=device, dtype=torch.long)
+            buf["ax_b"][sn_ids] = -(2.2 + 1.0 * torch.rand(ms, device=device, dtype=dtype))
+            buf["ay_b"][sn_ids] = -0.5 + 1.0 * torch.rand(ms, device=device, dtype=dtype)
+            buf["alpha_x_b"][sn_ids] = -3.0 + 6.0 * torch.rand(ms, device=device, dtype=dtype)
+            buf["alpha_y_b"][sn_ids] = 12.0 + 8.0 * torch.rand(ms, device=device, dtype=dtype)
+            buf["alpha_z_b"][sn_ids] = -2.0 + 4.0 * torch.rand(ms, device=device, dtype=dtype)
+        is_lat = ~is_snag
+        if bool(is_lat.any()):
+            lt_ids = up_ids_all[is_lat]
+            ml = len(lt_ids)
+            ls = lat_sign[is_lat]
+            buf["steps"][lt_ids] = torch.randint(18, 27, (ml,), device=device, dtype=torch.long)
+            buf["ax_b"][lt_ids] = -0.5 + 1.0 * torch.rand(ml, device=device, dtype=dtype)
+            buf["ay_b"][lt_ids] = ls * (3.6 + 1.4 * torch.rand(ml, device=device, dtype=dtype))
+            buf["alpha_x_b"][lt_ids] = ls * (8.0 + 7.0 * torch.rand(ml, device=device, dtype=dtype))
+            buf["alpha_y_b"][lt_ids] = -1.5 + 3.0 * torch.rand(ml, device=device, dtype=dtype)
+            buf["alpha_z_b"][lt_ids] = ls * (3.0 + 3.0 * torch.rand(ml, device=device, dtype=dtype))
 
     vel_w[:, 0] += cy * dvx_b - sy * dvy_b
     vel_w[:, 1] += sy * dvx_b + cy * dvy_b
@@ -988,12 +1067,15 @@ def apply_sustained_stair_shove(
     dt = float(getattr(env, "step_dt", 0.02))
     dvx_b = buf["ax_b"][hit_ids].to(dtype) * dt
     dvy_b = buf["ay_b"][hit_ids].to(dtype) * dt
+    dwx_b = buf["alpha_x_b"][hit_ids].to(dtype) * dt if "alpha_x_b" in buf else torch.zeros_like(dvx_b)
     dwy_b = buf["alpha_y_b"][hit_ids].to(dtype) * dt
+    dwz_b = buf["alpha_z_b"][hit_ids].to(dtype) * dt if "alpha_z_b" in buf else torch.zeros_like(dvx_b)
 
     vel_w[:, 0] += cy * dvx_b - sy * dvy_b
     vel_w[:, 1] += sy * dvx_b + cy * dvy_b
-    vel_w[:, 3] += -sy * dwy_b
-    vel_w[:, 4] += cy * dwy_b
+    vel_w[:, 3] += cy * dwx_b - sy * dwy_b
+    vel_w[:, 4] += sy * dwx_b + cy * dwy_b
+    vel_w[:, 5] += dwz_b
     asset.write_root_velocity_to_sim_index(root_velocity=vel_w, env_ids=hit_ids)
 
 
